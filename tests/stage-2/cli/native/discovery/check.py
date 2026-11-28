@@ -33,9 +33,9 @@ def write_graph(root):
 		following = f"hop_{index + 1}"
 		uses = '\t(use wove-file "../shared.wove" (only shared_value))'
 		value = "(call shared_value)"
-		# Keep the shared edge active at every depth and forward only through the chain.
+		# Keep the shared edge active at every depth. Only the terminal hop needs its name.
 		if index + 1 < CHAIN_LENGTH:
-			uses += f'\n\t(use wove-file "./{following}.wove" (only {following}))'
+			uses = f'\t(use wove-file "../shared.wove" (only))\n\t(use wove-file "./{following}.wove" (only {following}))'
 			value = f"(call {following})"
 		write_module(chain / f"{name}.wove", name,
 			f"{uses}\n\t(fn {name} (params) (returns i32) (body (return {value})))")
