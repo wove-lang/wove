@@ -1,0 +1,351 @@
+(module clang_macro_paste
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Verify direct header uses of a one-argument numeric feature selector.")
+
+	(use wove-file "./macro_tokens.wove" (only read_macro_line macro_space macro_identifier_end macro_digit
+		numeric_macro_value contains_text (value define_prefix) (type MacroLine)))
+	(use wove-file "../c/identifiers.wove" (only is_c_identifier_start is_c_identifier_byte))
+	(use wove-file "../text/bytes.wove" (only same_bytes))
+
+	(let undef_prefix "#undef ")
+	(let paste_operator "##")
+	(struct Token (fields (start i32) (end i32)))
+
+	(fn feature_paste_prefix
+		(:doc "Recognize exactly NAME(formal) NAME_ ## formal, with a fixed identifier namespace.")
+		(params (source (shared-array u8)) (row MacroLine)) (returns i32)
+		(body
+			(let name row/first)
+			(let open row/last)
+			(let end row/end)
+			(if
+				(:doc "Require a function-like macro name outside the existing U/L suffix-paste destinations.")
+				(bool:or (name.ge open) (bool:or (open.ge end) (u8:not-eq (source.get open) 40u8)))
+				(then (return -1i32)))
+			(let-mut first_letter name)
+			(while
+				(:doc "A namespaced prefix cannot consist entirely of underscores.")
+				(bool:and (first_letter.lt open) (u8:eq (source.get first_letter) 95u8))
+				(body (set first_letter first_letter.inc)))
+			(if (first_letter.eq open) (then (return -1i32)))
+			(let tail (source.get open.dec))
+			(if (bool:or (tail.eq 76u8) (tail.eq 85u8)) (then (return -1i32)))
+			(let formal (call macro_space (borrow-shared source) open.inc end))
+			(if
+				(:doc "The sole operand must be a single named parameter.")
+				(bool:or (formal.eq end) (bool:not (call is_c_identifier_start (source.get formal))))
+				(then (return -1i32)))
+			(let formal_end (call macro_identifier_end (borrow-shared source) formal end))
+			(let close (call macro_space (borrow-shared source) formal_end end))
+			(if (bool:or (close.eq end) (u8:not-eq (source.get close) 41u8)) (then (return -1i32)))
+			(let prefix (call macro_space (borrow-shared source) close.inc end))
+			(let size (open.sub name))
+			(if
+				(:doc "Tie the literal left token to this selector's name and a separating underscore.")
+				(bool:or (i32:ge size (end.sub prefix))
+					(bool:or (u8:not-eq (source.get (prefix.add size)) 95u8)
+						(bool:not (call same_bytes (borrow-shared source) name open (borrow-shared source)
+							prefix (prefix.add size)))))
+				(then (return -1i32)))
+			(let prefix_end (prefix.add size.inc))
+			(if
+				(:doc "The namespace token must be literal. A matching formal would be substituted on both sides.")
+				(call same_bytes (borrow-shared source) formal formal_end (borrow-shared source) prefix prefix_end)
+				(then (return -1i32)))
+			(let paste (call macro_space (borrow-shared source) prefix_end end))
+			(if
+				(:doc "There must be one ordinary paste operator followed by the exact formal.")
+				(bool:or (i32:lt (end.sub paste) paste_operator.len)
+					(bool:not (call same_bytes (borrow-shared source) paste (paste.add paste_operator.len)
+						(borrow-shared paste_operator) 0i32 paste_operator.len)))
+				(then (return -1i32)))
+			(let right (call macro_space (borrow-shared source) (paste.add paste_operator.len) end))
+			(let last (call macro_identifier_end (borrow-shared source) right end))
+			(if
+				(:doc "Additional tokens could rescan the pasted result in an unproved way.")
+				(bool:or (i32:not-eq (call macro_space (borrow-shared source) last end) end)
+					(bool:not (call same_bytes (borrow-shared source) right last
+						(borrow-shared source) formal formal_end)))
+				(then (return -1i32)))
+			(return prefix)))
+
+	(fn feature_paste_observed
+		(:doc "A raw replacement needs a corresponding active definition in the ordered capture.")
+		(params (history (shared-array u8)) (name (shared-array u8))) (returns bool)
+		(body
+			(let-mut cursor 0i32)
+			(while
+				(:doc "The capture includes the active macro names and their normalized definitions.")
+				(cursor.lt history.len)
+				(body
+					(let row (call read_macro_line (borrow-shared history) cursor (borrow-shared define_prefix)))
+					(if
+						(:doc "Only the same full selector name can account for this raw paste.")
+						(bool:and (call same_bytes (borrow-shared history) row/first row/last
+								(borrow-shared name) 0i32 name.len)
+							(i32:not-ltz (call feature_paste_prefix (borrow-shared history) row)))
+						(then (return (bool true))))
+					(set cursor row/next)))
+			(return (bool false))))
+
+	(fn quoted_end
+		(:doc "Skip a C string or character token, including escaped delimiters.")
+		(params (source (shared-array u8)) (start i32) (quote u8)) (returns i32)
+		(body
+			(let-mut cursor start)
+			(while
+				(:doc "An escaped byte cannot close this literal.")
+				(cursor.lt source.len)
+				(body
+					(let byte (source.get cursor))
+					(if (byte.eq 10u8) (then (return -1i32)))
+					(set cursor cursor.inc)
+					(if (byte.eq quote) (then (return cursor)))
+					(if (bool:and (byte.eq 92u8) (cursor.lt source.len)) (then (set cursor cursor.inc)))))
+			(return -1i32)))
+
+	(fn block_comment_end
+		(:doc "Skip one C block comment without reading beyond the capture.")
+		(params (source (shared-array u8)) (start i32)) (returns i32)
+		(body
+			(let-mut cursor start)
+			(while
+				(:doc "Only the adjacent star and slash end this comment.")
+				(cursor.inc.lt source.len)
+				(body
+					(if (bool:and (u8:eq (source.get cursor) 42u8) (u8:eq (source.get cursor.inc) 47u8))
+						(then (return (cursor.add 2i32))))
+					(set cursor cursor.inc)))
+			(return source.len)))
+
+	(fn next_token
+		(:doc "Find the next identifier-shaped token outside comments and quoted literals.")
+		(params (source (shared-array u8)) (start i32)) (returns Token)
+		(body
+			(let-mut cursor start)
+			(while
+				(:doc "Lookup proof uses literal ASCII identifiers and rejects escaped spellings.")
+				(cursor.lt source.len)
+				(body
+					(let byte (source.get cursor))
+					(if (byte.eq 92u8) (then (return (Token.new (start -1i32) (end cursor)))))
+					(if
+						(:doc "Consume a whole identifier or number to avoid finding embedded name fragments.")
+						(call is_c_identifier_byte byte)
+						(then
+							(let end (call macro_identifier_end (borrow-shared source) cursor source.len))
+							(if
+								(:doc "Decline digit separators rather than misreading one as a character literal.")
+								(bool:and (call macro_digit byte) (bool:and (end.lt source.len)
+									(u8:eq (source.get end) 39u8)))
+								(then (return (Token.new (start -1i32) (end end)))))
+							(return (Token.new (start cursor) (end end)))))
+					(if
+						(:doc "Quoted tokens may contain characters that would otherwise begin a comment.")
+						(bool:or (byte.eq 34u8) (byte.eq 39u8))
+						(then
+							(set cursor (call quoted_end (borrow-shared source) cursor.inc byte))
+							(if cursor.ltz (then (return (Token.new (start -1i32) (end 0i32)))))
+							(continue)))
+					(if
+						(:doc "Clang preserves comments in the raw include rewrite.")
+						(bool:and (byte.eq 47u8) (cursor.inc.lt source.len))
+						(then
+							(let next (source.get cursor.inc))
+							(if
+								(:doc "Do not read feature selector names from comments.")
+								(next.eq 42u8)
+								(then
+									(set cursor (call block_comment_end (borrow-shared source) (cursor.add 2i32)))
+									(continue)))
+							(if
+								(:doc "The next physical line resumes token scanning.")
+								(next.eq 47u8)
+								(then
+									(let row (call read_macro_line (borrow-shared source) cursor (borrow-shared define_prefix)))
+									(set cursor row/next)
+									(continue)))))
+					(set cursor cursor.inc)))
+			(return (Token.new (start source.len) (end source.len)))))
+
+	(fn mentions_selector
+		(:doc "Detect a use of the selected spelling without treating substrings as identifiers.")
+		(params (source (shared-array u8)) (start i32) (name (shared-array u8))) (returns bool)
+		(body
+			(let-mut cursor start)
+			(while
+				(:doc "An escaped token cannot establish that a selector is absent.")
+				(cursor.lt source.len)
+				(body
+					(let token (call next_token (borrow-shared source) cursor))
+					(if token/start.ltz (then (return (bool true))))
+					(if
+						(:doc "A complete selector name in generated C or another macro can be an unevaluated use.")
+						(call same_bytes (borrow-shared source) token/start token/end (borrow-shared name) 0i32 name.len)
+						(then (return (bool true))))
+					(set cursor token/end)))
+			(return (bool false))))
+
+	(fn numeric_paste_target
+		(:doc "Resolve the synthesized name to numeric replacements in the actual Clang capture.")
+		(params (source (shared-array u8)) (prefix (shared-array u8)) (suffix (shared-array u8))) (returns bool)
+		(body
+			(let-mut found (bool false))
+			(let-mut cursor 0i32)
+			(while
+				(:doc "Check every observed definition of the exact concatenated name.")
+				(cursor.lt source.len)
+				(body
+					(let row (call read_macro_line (borrow-shared source) cursor (borrow-shared define_prefix)))
+					(let middle (row/first.add prefix.len))
+					(if
+						(:doc "Compare both pieces without allocating the synthesized C token.")
+						(bool:and (i32:eq (row/last.sub row/first) (prefix.len.add suffix.len))
+							(bool:and (call same_bytes (borrow-shared source) row/first middle
+									(borrow-shared prefix) 0i32 prefix.len)
+								(call same_bytes (borrow-shared source) middle row/last
+									(borrow-shared suffix) 0i32 suffix.len)))
+						(then
+							(if (bool:not (call numeric_macro_value (borrow-shared source) row))
+								(then (return (bool false))))
+							(set found (bool true))))
+					(set cursor row/next)))
+			(return found)))
+
+	(fn literal_selector_argument
+		(:doc "Read a direct call with one unexpanded identifier on the same physical line.")
+		(params (source (shared-array u8)) (start i32) (end i32)) (returns Token)
+		(body
+			(let open (call macro_space (borrow-shared source) start end))
+			(if (bool:or (open.eq end) (u8:not-eq (source.get open) 40u8))
+				(then (return (Token.new (start -1i32) (end 0i32)))))
+			(let first (call macro_space (borrow-shared source) open.inc end))
+			(if (bool:or (first.eq end) (bool:not (call is_c_identifier_start (source.get first))))
+				(then (return (Token.new (start -1i32) (end 0i32)))))
+			(let last (call macro_identifier_end (borrow-shared source) first end))
+			(let close (call macro_space (borrow-shared source) last end))
+			(if (bool:or (close.eq end) (u8:not-eq (source.get close) 41u8))
+				(then (return (Token.new (start -1i32) (end 0i32)))))
+			(return (Token.new (start first) (end last)))))
+
+	(fn physical_line_start
+		(:doc "Find the beginning of the line that contains an observed macro token.")
+		(params (source (shared-array u8)) (start i32)) (returns i32)
+		(body
+			(let-mut cursor start)
+			(while
+				(:doc "Leave the first byte after the preceding newline.")
+				(cursor.gtz.and (u8:not-eq (source.get cursor.dec) 10u8))
+				(body (set cursor cursor.dec)))
+			(return cursor)))
+
+	(fn observed_selector_uses
+		(:doc "Require literal selector invocations in the rewritten headers and numeric targets in both captures.")
+		(params (raw (shared-array u8)) (history (shared-array u8)) (state (shared-array u8))
+			(name (shared-array u8)) (prefix (shared-array u8))) (returns bool)
+		(body
+			(let-mut cursor 0i32)
+			(let-mut found (bool false))
+			(while
+				(:doc "Inspect occurrences outside strings and comments in Clang's complete raw observation.")
+				(cursor.lt raw.len)
+				(body
+					(let token (call next_token (borrow-shared raw) cursor))
+					(if token/start.ltz (then (return (bool false))))
+					(set cursor token/end)
+					(if
+						(:doc "Other raw identifiers do not participate in this selector.")
+						(bool:not (call same_bytes (borrow-shared raw) token/start token/end
+							(borrow-shared name) 0i32 name.len))
+						(then (continue)))
+					(let line (call physical_line_start (borrow-shared raw) token/start))
+					(let row (call read_macro_line (borrow-shared raw) line (borrow-shared define_prefix)))
+					(if
+						(:doc "The selector's own definition is checked separately in the directive history.")
+						(bool:and (row/first.eq token/start) (row/last.eq token/end))
+						(then (continue)))
+					(let reset (call read_macro_line (borrow-shared raw) line (borrow-shared undef_prefix)))
+					(if (bool:and (reset/first.eq token/start) (reset/last.eq token/end)) (then (continue)))
+					(let argument (call literal_selector_argument (borrow-shared raw) token/end row/end))
+					(if argument/start.ltz (then (return (bool false))))
+					(let suffix (borrow-shared (raw.range argument/start argument/end)))
+					(if
+						(:doc "An absent or context-sensitive expansion is outside this proof.")
+						(bool:not (bool:and (call numeric_paste_target (borrow-shared history)
+								(borrow-shared prefix) (borrow-shared suffix))
+							(call numeric_paste_target (borrow-shared state) (borrow-shared prefix) (borrow-shared suffix))))
+						(then (return (bool false))))
+					(set found (bool true))))
+			(return found)))
+
+	(fn selector_definitions_safe
+		(:doc "Keep the paste helper out of other replacements and check its own observed redefinitions.")
+		(params (source (shared-array u8)) (name (shared-array u8))) (returns bool)
+		(body
+			(let-mut cursor 0i32)
+			(while
+				(:doc "Another macro could otherwise defer selection to an unobserved use.")
+				(cursor.lt source.len)
+				(body
+					(let row (call read_macro_line (borrow-shared source) cursor (borrow-shared define_prefix)))
+					(set cursor row/next)
+					(if (row/first.ge row/last) (then (continue)))
+					(if
+						(:doc "A definition for this spelling must keep the checked paste shape.")
+						(call same_bytes (borrow-shared source) row/first row/last (borrow-shared name) 0i32 name.len)
+						(then
+							(if (i32:ltz (call feature_paste_prefix (borrow-shared source) row))
+								(then (return (bool false)))))
+						(else
+							(let replacement (borrow-shared (source.range row/last row/end)))
+							(if (call mentions_selector (borrow-shared replacement) 0i32 (borrow-shared name))
+								(then (return (bool false))))))))
+			(return (bool true))))
+
+	(fn feature_pastes_safe
+		(:doc "Certify each observed paste against the actual raw uses and macro table.")
+		(params (history (shared-array u8)) (raw (shared-array u8)) (state (shared-array u8))) (returns bool)
+		(body
+			(let-mut cursor 0i32)
+			(while
+				(:doc "Only complete namespaced paste definitions add use-site requirements.")
+				(cursor.lt history.len)
+				(body
+					(let row (call read_macro_line (borrow-shared history) cursor (borrow-shared define_prefix)))
+					(set cursor row/next)
+					(let start (call feature_paste_prefix (borrow-shared history) row))
+					(if start.ltz (then (continue)))
+					(let name (borrow-shared (history.range row/first row/last)))
+					(let prefix (borrow-shared (history.range start (start.add name.len.inc))))
+					(if
+						(:doc "Observe only direct header calls and exclude deferred macro uses.")
+						(bool:not (bool:and (call selector_definitions_safe (borrow-shared history) (borrow-shared name))
+							(bool:and (call selector_definitions_safe (borrow-shared state) (borrow-shared name))
+								(call observed_selector_uses (borrow-shared raw) (borrow-shared history)
+									(borrow-shared state) (borrow-shared name) (borrow-shared prefix)))))
+						(then (return (bool false))))))
+			(return (bool true))))
+
+	(fn pastes_stay_in_headers
+		(:doc "Do not admit a feature selector used by generated C or the compiler's private runtime inputs.")
+		(params (history (shared-array u8)) (generated (shared-array u8))
+			(runtime_source (shared-array u8)) (runtime_header (shared-array u8))) (returns bool)
+		(body
+			(let-mut cursor 0i32)
+			(while
+				(:doc "Any generated use needs an explicit operand witness outside this header-only proof.")
+				(cursor.lt history.len)
+				(body
+					(let row (call read_macro_line (borrow-shared history) cursor (borrow-shared define_prefix)))
+					(set cursor row/next)
+					(if (i32:ltz (call feature_paste_prefix (borrow-shared history) row)) (then (continue)))
+					(let name (borrow-shared (history.range row/first row/last)))
+					(if
+						(:doc "The runtime can use C names that do not appear in the retained user translation unit.")
+						(bool:or (call mentions_selector (borrow-shared generated) 0i32 (borrow-shared name))
+							(bool:or (call contains_text (borrow-shared runtime_source) (borrow-shared name))
+								(call contains_text (borrow-shared runtime_header) (borrow-shared name))))
+						(then (return (bool false))))))
+			(return (bool true))))
+)

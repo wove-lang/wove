@@ -1,0 +1,95 @@
+(module clang_macro_tokens
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Read bounded tokens and definitions from Clang preprocessor observations.")
+
+	(use wove-file "../c/identifiers.wove" (only is_c_identifier_start is_c_identifier_byte))
+	(use wove-file "../text/bytes.wove" (only same_bytes))
+
+	(let define_prefix "#define ")
+	(struct MacroLine (fields (first i32) (last i32) (end i32) (next i32)))
+
+	(fn read_macro_line
+		(:doc "Read one compiler output line and its exact directive name, when present.")
+		(params (source (shared-array u8)) (start i32) (prefix (shared-array u8))) (returns MacroLine)
+		(body
+			(let-mut end start)
+			(while
+				(:doc "Clang emits one normalized macro definition per physical output line.")
+				(bool:and (end.lt source.len) (u8:not-eq (source.get end) 10u8))
+				(body (set end end.inc)))
+			(let first (start.add prefix.len))
+			(let-mut last first)
+			(if
+				(:doc "Require the exact directive followed immediately by a C identifier.")
+				(bool:and (first.lt end)
+					(bool:and (call is_c_identifier_start (source.get first))
+						(call same_bytes (borrow-shared source) start first (borrow-shared prefix) 0i32 prefix.len)))
+				(then
+					(while
+						(:doc "Keep the function-like parameter parenthesis outside the directive name.")
+						(bool:and (last.lt end) (call is_c_identifier_byte (source.get last)))
+						(body (set last last.inc)))))
+			(return (MacroLine.new (first first) (last last) (end end)
+				(next (if (end.lt source.len) (then end.inc) (else end)))))))
+
+	(fn macro_space
+		(:doc "Skip only horizontal whitespace inside a single normalized definition.")
+		(params (source (shared-array u8)) (start i32) (end i32)) (returns i32)
+		(body
+			(let-mut cursor start)
+			(while
+				(:doc "Never consume a token beyond the supplied line.")
+				(bool:and (cursor.lt end)
+					(bool:or (u8:eq (source.get cursor) 32u8) (u8:eq (source.get cursor) 9u8)))
+				(body (set cursor cursor.inc)))
+			(return cursor)))
+
+	(fn macro_digit
+		(:doc "Recognize the opening byte of an ordinary numeric preprocessing token.")
+		(params (byte u8)) (returns bool)
+		(body (return (bool:and (byte.not-lt 48u8) (byte.lt 58u8)))))
+
+	(fn macro_identifier_end
+		(:doc "Advance over one counted C identifier or numeric token suffix.")
+		(params (source (shared-array u8)) (start i32) (end i32)) (returns i32)
+		(body
+			(let-mut cursor start)
+			(while
+				(:doc "The first nonidentifier byte terminates the token.")
+				(bool:and (cursor.lt end) (call is_c_identifier_byte (source.get cursor)))
+				(body (set cursor cursor.inc)))
+			(return cursor)))
+
+	(fn numeric_macro_value
+		(:doc "Check that an object-like macro replaces its name with a single numeric token.")
+		(params (source (shared-array u8)) (row MacroLine)) (returns bool)
+		(body
+			(let end row/end)
+			(let first (call macro_space (borrow-shared source) row/last end))
+			(if
+				(:doc "A number starts after a separator and must occupy the whole replacement.")
+				(bool:or (first.eq row/last)
+					(bool:or (first.eq end) (bool:not (call macro_digit (source.get first)))))
+				(then (return (bool false))))
+			(let last (call macro_identifier_end (borrow-shared source) first end))
+			(return (i32:eq (call macro_space (borrow-shared source) last end) end))))
+	(fn contains_text
+		(:doc "Find a literal fragment while staying inside the captured bytes.")
+		(params (source (shared-array u8)) (needle (shared-array u8))) (returns bool)
+		(body
+			(let last (source.len.sub needle.len))
+			(if (needle.len.eqz.or last.ltz) (then (return (bool false))))
+			(let first (needle.get 0i32))
+			(for
+				(:doc "Compare every possible starting position, including the final one.")
+				(let start) (range 0i32 last.inc)
+				(body
+					(if
+						(:doc "An exact byte match is enough to decline this bounded proof.")
+						(bool:and (u8:eq (source.get start) first)
+							(call same_bytes (borrow-shared source) start (start.add needle.len)
+								(borrow-shared needle) 0i32 needle.len))
+						(then (return (bool true))))))
+			(return (bool false))))
+)

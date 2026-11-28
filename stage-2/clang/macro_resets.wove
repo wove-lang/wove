@@ -3,7 +3,8 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Recognize normalized macro resets and require observable state at the end of the preamble.")
 
-	(use wove-file "./macro_directives.wove" (only read_macro_line macro_space (value define_prefix)))
+	(use wove-file "./macro_tokens.wove" (only read_macro_line macro_space contains_text (value define_prefix)))
+	(use wove-file "./macro_paste.wove" (only feature_paste_prefix feature_paste_observed))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 
 	(let undef_prefix "#undef ")
@@ -33,25 +34,6 @@
 					(let row (call read_macro_line (borrow-shared source) cursor (borrow-shared undef_prefix)))
 					(if (row/first.lt row/last) (then (return (bool true))))
 					(set cursor row/next)))
-			(return (bool false))))
-
-	(fn contains_text
-		(:doc "Find a literal fragment while staying inside the captured bytes.")
-		(params (source (shared-array u8)) (needle (shared-array u8))) (returns bool)
-		(body
-			(let last (source.len.sub needle.len))
-			(if (needle.len.eqz.or last.ltz) (then (return (bool false))))
-			(let first (needle.get 0i32))
-			(for
-				(:doc "Compare every possible starting position, including the final one.")
-				(let start) (range 0i32 last.inc)
-				(body
-					(if
-						(:doc "An exact byte match is enough to decline this bounded proof.")
-						(bool:and (u8:eq (source.get start) first)
-							(call same_bytes (borrow-shared source) start (start.add needle.len)
-								(borrow-shared needle) 0i32 needle.len))
-						(then (return (bool true))))))
 			(return (bool false))))
 
 	(fn contains_hidden_form
@@ -97,8 +79,8 @@
 				(i32:eq (call macro_space (borrow-shared source) last line_end) line_end)))))
 
 	(fn has_opaque_paste
-		(:doc "A paste outside the literal integer suffix form could synthesize a pragma operator.")
-		(params (source (shared-array u8))) (returns bool)
+		(:doc "A paste needs a literal numeric suffix or the observed feature-selector proof.")
+		(params (source (shared-array u8)) (history (shared-array u8))) (returns bool)
 		(body
 			(let-mut cursor 0i32)
 			(while
@@ -108,10 +90,13 @@
 					(let row (call read_macro_line (borrow-shared source) cursor (borrow-shared define_prefix)))
 					(let text (borrow-shared (source.range cursor row/end)))
 					(if
-						(:doc "Only the exact single-formal form can establish a harmless paste.")
+						(:doc "Other replacements could synthesize an unobserved operator or macro.")
 						(bool:and (call contains_text (borrow-shared text) (borrow-shared paste_operator))
 							(bool:not (bool:and (row/first.lt row/last)
-								(call numeric_paste (borrow-shared source) row/last row/end))))
+								(bool:or (call numeric_paste (borrow-shared source) row/last row/end)
+									(bool:and (i32:not-ltz (call feature_paste_prefix (borrow-shared source) row))
+										(call feature_paste_observed (borrow-shared history)
+											(borrow-shared (source.range row/first row/last))))))))
 						(then (return (bool true))))
 					(set cursor row/next)))
 			(return (bool false))))
@@ -140,12 +125,12 @@
 
 	(fn may_hide_directive_effect
 		(:doc "Find pragmas and token forms whose effects may be missing from the normalized directive stream.")
-		(params (source (shared-array u8))) (returns bool)
+		(params (source (shared-array u8)) (history (shared-array u8))) (returns bool)
 		(body
 			(return (bool:or (call contains_hidden_form (borrow-shared source) (borrow-shared opaque_pragma_words))
 				(bool:or (call contains_hidden_form (borrow-shared source) (borrow-shared hidden_token_forms))
 					(bool:or (call has_spliced_line (borrow-shared source))
-						(call has_opaque_paste (borrow-shared source))))))))
+						(call has_opaque_paste (borrow-shared source) (borrow-shared history))))))))
 
 	(fn complete_reset_history
 		(:doc "Exclude unproved pragma effects, including state changes that Clang omits from -dD.")
@@ -156,8 +141,8 @@
 			(return (bool:and
 				(start.not-ltz.and (call same_bytes (borrow-shared rewritten) start end
 					(borrow-shared end_marker) 0i32 end_marker.len))
-				(bool:not (bool:or (call may_hide_directive_effect (borrow-shared history))
-					(call may_hide_directive_effect (borrow-shared rewritten))))))))
+				(bool:not (bool:or (call may_hide_directive_effect (borrow-shared history) (borrow-shared history))
+					(call may_hide_directive_effect (borrow-shared rewritten) (borrow-shared history))))))))
 
 	(fn complete_macro_table
 		(:doc "Require an actual nonempty Clang -dM definition table with complete lines.")
