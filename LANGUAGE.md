@@ -1342,6 +1342,12 @@ directly to the operator. Clang must observe the complete result in the
 expanded header text and agree on the native declaration and linked
 symbol. Unresolved operands, reserved paste products, deferred uses, and
 macro rescans keep the serial path.
+Header type macros can replay when they contain literal C type words
+and pointer declarators or resolve through unchanged aliases to those
+words. Clang compares the expanded declarations and their written and
+resolved types, including qualifiers at each pointer level. The replay
+keeps existing prototype and layout checks. Rebound macros, unresolved
+type names, and later generated uses keep the serial path.
 The prototype check includes pure and const functions, allocation size and
 alignment operands, unused-result diagnostics, and deprecation metadata.
 It preserves Clang's inferred attributes and inheritance from earlier

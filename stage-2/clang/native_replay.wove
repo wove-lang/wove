@@ -1187,9 +1187,54 @@
 						inline_depth (borrow-mut output) attributes (borrow-mut scratch)))))
 			(return attributes)))
 
+	(fn append_resolved_type
+		(:doc "Preserve the written and desugared C spellings, including pointer-layer qualifiers.")
+		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (row i32)
+			(output (mut-array u8)) (offset i32) (scratch (mut-array u8))) (returns i32)
+		(body
+			(let written (call type_spelling (borrow-shared ast) (borrow-shared nodes) row (bool false) (borrow-mut scratch)))
+			(let resolved (call type_spelling (borrow-shared ast) (borrow-shared nodes) row (bool true) (borrow-mut scratch)))
+			(let length (call append_field (borrow-shared ast) (borrow-shared nodes) written (borrow-mut output) offset))
+			(return (call append_field (borrow-shared ast) (borrow-shared nodes) resolved (borrow-mut output) length))))
+
+	(fn append_header_types
+		(:doc "Observe the native types in typedefs, external objects, prototypes, and record fields.")
+		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (row i32)
+			(output (mut-array u8)) (offset i32) (scratch (mut-array u8))) (returns i32)
+		(body
+			(let type (call has_kind (borrow-shared ast) (borrow-shared nodes) row (borrow-shared typedef_kind) (borrow-mut scratch)))
+			(let object (call has_kind (borrow-shared ast) (borrow-shared nodes) row (borrow-shared object_kind) (borrow-mut scratch)))
+			(if
+				(:doc "A named type keeps its declaration identity as well as its full type.")
+				(type.or object)
+				(then
+					(let name (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) row
+						(borrow-shared name_key) (borrow-mut scratch)))
+					(let length (call append_field (borrow-shared ast) (borrow-shared nodes) name (borrow-mut output) offset))
+					(return (call append_resolved_type (borrow-shared ast) (borrow-shared nodes) row
+						(borrow-mut output) length (borrow-mut scratch)))))
+			(let function (call has_kind (borrow-shared ast) (borrow-shared nodes) row (borrow-shared function_kind) (borrow-mut scratch)))
+			(let record (call has_kind (borrow-shared ast) (borrow-shared nodes) row (borrow-shared record_kind) (borrow-mut scratch)))
+			(if (bool:not (function.or record)) (then (return offset)))
+			(let-mut length offset)
+			(let-mut child (call clang_inner (borrow-shared ast) 0i32 (borrow-shared nodes) row (borrow-mut scratch)))
+			(while
+				(:doc "Visit actual fields and parameters in declaration order, including unnamed parameters.")
+				(child.not-ltz.and length.not-ltz)
+				(body
+					(if
+						(:doc "Attributes and inline expressions have their own identity checks.")
+						(bool:or (call has_kind (borrow-shared ast) (borrow-shared nodes) child (borrow-shared parameter_kind) (borrow-mut scratch))
+							(call has_kind (borrow-shared ast) (borrow-shared nodes) child (borrow-shared field_kind) (borrow-mut scratch)))
+						(then
+							(set length (call append_resolved_type (borrow-shared ast) (borrow-shared nodes) child
+								(borrow-mut output) length (borrow-mut scratch)))))
+					(set child nodes[child]/next_sibling)))
+			(return length)))
+
 	(fn write_native_identities
 		(:doc "Write stable declaration attributes and resolved witness names, link symbols, and types.")
-		(params (ast (shared-array u8)) (nodes (mut-array JsonNode)) (output (mut-array u8)) (include_plain bool))
+		(params (ast (shared-array u8)) (nodes (mut-array JsonNode)) (output (mut-array u8)) (include_plain bool) (include_types bool))
 		(returns i32)
 		(body
 			(let parsed (call json_parse (borrow-shared ast) (borrow-mut nodes)))
@@ -1203,6 +1248,12 @@
 				(body
 					(set length (call append_attributed_declaration (borrow-shared ast) (borrow-shared nodes)
 						row include_plain (borrow-mut output) length (borrow-mut scratch)))
+					(if
+						(:doc "Type macro replay compares types even when no bridge selected the individual declaration.")
+						include_types
+						(then
+							(set length (call append_header_types (borrow-shared ast) (borrow-shared nodes)
+								row (borrow-mut output) length (borrow-mut scratch)))))
 					(let owner_type (call witness_name (borrow-shared ast) (borrow-shared nodes) row
 						(borrow-shared owner_type_witness_prefix) (borrow-mut scratch)))
 					(let type_name (if
