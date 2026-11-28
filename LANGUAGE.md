@@ -1298,6 +1298,12 @@ identifier argument to a Clang feature test such as `__has_attribute`,
 must report the same numeric result for each observed header operand in
 the serial and numbered contexts. Changes in macro history, header
 identity, or the resulting declarations still prevent replay.
+Header declaration macros can wrap `nothrow`, `cold`, and `leaf` attributes
+through `__attribute__`. The replay also accepts one unchanged declaration
+operand and an optional object-like leaf fragment. Clang compares the
+expanded declarations and their resolved signatures, symbols, and
+attributes in every unit. Deferred uses and rebound macros keep the
+serial path.
 The prototype check includes pure and const functions, allocation size and
 alignment operands, unused-result diagnostics, and deprecation metadata.
 It preserves Clang's inferred attributes and inheritance from earlier
