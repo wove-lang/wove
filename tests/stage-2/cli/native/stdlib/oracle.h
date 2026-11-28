@@ -64,3 +64,39 @@ static inline bool fixture_strtold_matches(const char *text, long double with_en
 		&& with_end == expected && !!signbit(with_end) == !!signbit(expected)
 		&& without_end == expected_without && !!signbit(without_end) == !!signbit(expected_without);
 }
+
+_Static_assert(_Generic(&strtof, float (*)(const char *, char **): 1, default: 0),
+	"native strtof prototype");
+
+// Compare both float bridge forms with independent native conversions.
+static inline bool fixture_strtof_matches(const char *text, float with_end,
+	float without_end, int32_t position, int32_t with_errno, int32_t without_errno)
+{
+	char *end = NULL;
+	errno = 0;
+	float expected = strtof(text, &end);
+	int expected_errno = errno;
+	errno = 0;
+	float expected_without = strtof(text, NULL);
+	return position == end - text && with_errno == expected_errno && without_errno == errno
+		&& with_end == expected && !!signbit(with_end) == !!signbit(expected)
+		&& without_end == expected_without && !!signbit(without_end) == !!signbit(expected_without);
+}
+
+_Static_assert(_Generic(&strtod, double (*)(const char *, char **): 1, default: 0),
+	"native strtod prototype");
+
+// Compare both double bridge forms with independent native conversions.
+static inline bool fixture_strtod_matches(const char *text, double with_end,
+	double without_end, int32_t position, int32_t with_errno, int32_t without_errno)
+{
+	char *end = NULL;
+	errno = 0;
+	double expected = strtod(text, &end);
+	int expected_errno = errno;
+	errno = 0;
+	double expected_without = strtod(text, NULL);
+	return position == end - text && with_errno == expected_errno && without_errno == errno
+		&& with_end == expected && !!signbit(with_end) == !!signbit(expected)
+		&& without_end == expected_without && !!signbit(without_end) == !!signbit(expected_without);
+}
