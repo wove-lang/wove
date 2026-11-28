@@ -19,7 +19,8 @@
 	(use wove-file "../emit/graph.wove" (only check_graph_plan bind_entry_assets write_graph_c (type GraphPlan)))
 	(use wove-file "../emit/embeds.wove" (only request_module_embeds))
 	(use wove-file "../scalar/graph.wove" (only layout_trees signature_capacity))
-	(use wove-file "../scalar/trees.wove" (only (type ScalarTree)))
+	(use wove-file "../scalar/trees.wove" (only source_span_owner (type ScalarTree)))
+	(use wove-file "../scalar/invariants.wove" (only check_invariants (value invariant_violation)))
 	(use wove-file "../scalar/plan.wove" (only (type CallSite)))
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "../scalar/records.wove" (only (type ScalarRecord)))
@@ -32,19 +33,41 @@
 	(use wove-file "../source/assets.wove" (only (type EmbedAsset) (type EmbedCheck)))
 	(use wove-file "../text/copy.wove" (only append_bytes))
 
-	(struct EntryEmission (fields (status i32) (file i32) (start i32) (end i32) (error u32) (asset bool)))
+	(struct EntryEmission (fields (status i32) (file i32) (start i32) (end i32) (error u32) (asset bool)
+		(verified i32) (unchecked i32)))
 
 	(fn entry_status
 		(:doc "Return the exit status from complete publication or an already reported input conflict.")
 		(params (status i32)) (returns EntryEmission)
 		(body (return (EntryEmission.new (status status) (file -1i32)
-			(start 0i32) (end 0i32) (error 0u32) (asset (bool false))))))
+			(start 0i32) (end 0i32) (error 0u32) (asset (bool false)) (verified 0i32) (unchecked 0i32)))))
 
 	(fn entry_failure
 		(:doc "Return a diagnostic for the driver to report using its original location format.")
 		(params (file i32) (start i32) (end i32) (error u32) (asset bool)) (returns EntryEmission)
 		(body (return (EntryEmission.new (status 1i32) (file file) (start start)
-			(end end) (error error) (asset asset)))))
+			(end end) (error error) (asset asset) (verified 0i32) (unchecked 0i32)))))
+
+	(fn verify_entry_invariants
+		(:doc "Return the proof summary or the violating value's span in its original file.")
+		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (shared-array GraphBinding))
+			(nodes (shared-array SourceNode)) (parameters (shared-array ScalarParameter)) (records (shared-array ScalarRecord))
+			(statements (shared-array ScalarStatement)) (expressions (shared-array ScalarExpression))) (returns EntryEmission)
+		(body
+			(let checked (call check_invariants (borrow-shared arena) (borrow-shared nodes)
+				(borrow-shared files) (borrow-shared bindings) (borrow-shared parameters) (borrow-shared records)
+				(borrow-shared statements) (borrow-shared expressions)))
+			(if
+				(:doc "The graph retains invariant value spans in the packed source arena.")
+				checked/violation.not-ltz
+				(then
+					(let node nodes[checked/violation])
+					(let file (call source_span_owner (borrow-shared files) node/start 0i32))
+					(let base files[file]/source_start)
+					(return (call entry_failure file (node/start.sub base)
+						(node/end.sub base) invariant_violation (bool false)))))
+			(return (EntryEmission.new (status 0i32) (file -1i32) (start 0i32) (end 0i32)
+				(error 0u32) (asset (bool false)) (verified checked/verified) (unchecked checked/unchecked)))))
 
 	(fn asset_failure
 		(:doc "Convert a host asset error from arena offsets to its defining file's byte coordinates.")
@@ -125,7 +148,9 @@
 			(if
 				(:doc "A check-only run without selected null operands is complete after semantic checking.")
 				skip_c
-				(then (return (call entry_status 0i32))))
+				(then (return (call verify_entry_invariants (borrow-shared arena) (borrow-shared files)
+					(borrow-shared bindings) (borrow-shared nodes) (borrow-shared parameters)
+					(borrow-shared records) (borrow-shared statements) (borrow-shared expressions)))))
 			(let size measured/count)
 			(let-mut prefix 0i32)
 			(if
@@ -190,7 +215,12 @@
 							(let site checked/site)
 							(return (call entry_failure site/file site/start
 								site/end checked/error (bool false)))))))
-			(if check_only (then (return (call entry_status 0i32))))
+			(if
+				(:doc "Report invariant findings after native null checks complete.")
+				check_only
+				(then (return (call verify_entry_invariants (borrow-shared arena) (borrow-shared files)
+					(borrow-shared bindings) (borrow-shared nodes) (borrow-shared parameters)
+					(borrow-shared records) (borrow-shared statements) (borrow-shared expressions)))))
 			(let published (call publish_entry (borrow-shared path) (borrow-shared destination)
 				(borrow-shared staged) target_index
 				(borrow-shared (output.range 0i32 (prefix.add written/count))) human))

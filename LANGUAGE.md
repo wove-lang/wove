@@ -730,6 +730,31 @@ Use `record/header/size` to read the `size` field. If the record is
 writable, `(set record/header/size 42i32)` replaces the field.
 See [Field paths](#field-paths) for the equivalent `struct:get` forms.
 
+Use `:invariant` on record fields to declare inclusive bounds for
+`wovec cc --check`.
+
+```wove
+(struct Sample
+    (fields
+        (score (:invariant (min-val -2i32) (max-val (i32 42))) i32)
+        (bytes (:invariant (max-len 64i32)) (owned-array u8))))
+```
+
+The initial check examines explicit field initializers and assignments.
+`min-val` and `max-val` use an integer literal of the field's exact type
+(up to 128 bits). `min-len` and `max-len` use nonnegative `i32` literals.
+The checker reuses known integer literals, evaluated `i32` module
+constants, and exact lengths from the checked program. A proved
+violation points to the value being written.
+
+A successful check with record or field predicates writes a JSON summary
+such as `{"invariants":{"verified":2,"unchecked":1}}` to stdout. A
+predicate counts as verified if the checker proves it at every direct
+field write it examines and finds at least one such write. Unknown
+values, unsupported predicates such as named `format` checks, and type-level
+predicates count as unchecked. Diagnostics still use stderr, and ordinary
+builds treat the metadata as informational.
+
 `(shared-ref Type)` and `(mut-ref Type)` form record parameter types.
 Use `borrow-shared` or `borrow-mut` on a named record place to lend it for a call.
 A `(mut-ref T)` parameter can also borrow a writable place of an exact
