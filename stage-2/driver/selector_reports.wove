@@ -3,9 +3,11 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Format Wove selector diagnostics with their original import spellings and spans.")
 
-	(use wove-file "./graph.wove" (only report_graph_location))
-	(use wove-file "../source/graph.wove" (only (type GraphResult) (type GraphUse)))
+	(use wove-file "./graph_locations.wove" (only report_graph_location))
+	(use wove-file "../source/graph.wove" (only (type GraphResult) (type GraphUse) (type GraphBinding) (value unreferenced_selector)))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
+	(use wove-file "../scalar/trees.wove" (only (type ScalarTree)))
+	(use wove-file "../scalar/loans.wove" (only (type ScalarExpression)))
 	(use wove-file "../text/copy.wove" (only append_bytes))
 
 	(let missing_export "missing Wove export")
@@ -42,4 +44,66 @@
 			(let written (call append_bytes (borrow-shared (arena.range path_start path_end)) (borrow-mut message) spelling))
 			(return (call report_graph_location (borrow-shared path) (borrow-shared arena)
 				(borrow-shared files) file result/error start end
-				(borrow-shared (message.range 0i32 written)) human)))))
+				(borrow-shared (message.range 0i32 written)) human))))
+
+	(let unused_selector 96u32)
+	(let unused_text "unused Wove selector")
+	(let unused_prefix "unused Wove selector '")
+	(let unused_suffix "'")
+
+	(fn report_unused_selector
+		(:doc "Point to the visible selected name, including the local spelling of an alias.")
+		(params (path (shared-array u8)) (arena (shared-array u8)) (files (shared-array SuppliedFile))
+			(binding GraphBinding) (human bool)) (returns i32)
+		(body
+			(let file binding/owner)
+			(let start binding/start)
+			(let end binding/end)
+			(let base files[file]/source_start)
+			(let name_width (end.sub start))
+			(let prefix_width (unused_prefix.len.add unused_suffix.len))
+			(if
+				(:doc "A fallback keeps the exact span when the full message cannot fit the output slice.")
+				(name_width.gt (i32:sub 2147483647i32 prefix_width))
+				(then (return (call report_graph_location (borrow-shared path) (borrow-shared arena)
+					(borrow-shared files) file unused_selector start end (borrow-shared unused_text) human))))
+			(let-mut message (array:alloc u8 (name_width.add prefix_width)))
+			(let name (call append_bytes (borrow-shared unused_prefix) (borrow-mut message) 0i32))
+			(let suffix (call append_bytes (borrow-shared (arena.range (base.add start) (base.add end)))
+				(borrow-mut message) name))
+			(let written (call append_bytes (borrow-shared unused_suffix) (borrow-mut message) suffix))
+			(return (call report_graph_location (borrow-shared path) (borrow-shared arena)
+				(borrow-shared files) file unused_selector start end
+				(borrow-shared (message.range 0i32 written)) human))))
+
+	(fn used_module_selector
+		(:doc "A lexical value read already marks the exact importing name row in the checked plan.")
+		(params (binding GraphBinding) (trees (shared-array ScalarTree))
+			(expressions (shared-array ScalarExpression))) (returns bool)
+		(body
+			(if (binding/namespace.not-eq 2u32) (then (return (bool false))))
+			(let base trees[binding/owner]/base)
+			(if base.ltz (then (return (bool false))))
+			(let name (base.add binding/name_node))
+			(return (u32:eq expressions[name]/kind 62u32))))
+
+	(fn report_unused_selectors
+		(:doc "Report each unresolved use mark on the successful active graph at its own selector span.")
+		(params (path (shared-array u8)) (arena (shared-array u8)) (files (shared-array SuppliedFile))
+			(trees (shared-array ScalarTree)) (bindings (shared-array GraphBinding))
+			(expressions (shared-array ScalarExpression)) (human bool)) (returns i32)
+		(body
+			(let-mut status 0i32)
+			(for
+				(:doc "Aliases of the same export have independent rows and independent use marks.")
+				(let binding) (borrow-shared bindings)
+				(body
+					(if
+						(:doc "Emit only for a Wove selector with no semantic use in any checked active declaration.")
+						(bool:and (binding/selector_use.eq unreferenced_selector)
+							(bool:not (call used_module_selector binding (borrow-shared trees) (borrow-shared expressions))))
+						(then
+							(let reported (call report_unused_selector (borrow-shared path) (borrow-shared arena)
+								(borrow-shared files) binding human))
+							(if (reported.gt status) (then (set status reported)))))))
+			(return status))))

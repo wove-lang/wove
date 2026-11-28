@@ -15,6 +15,7 @@
 	(use wove-file "./null_calls.wove" (only check_serial_nulls check_numbered_nulls))
 	(use wove-file "../emit/c_null.wove" (only named_null_argument))
 	(use wove-file "./paths.wove" (only directory_width))
+	(use wove-file "./selector_reports.wove" (only report_unused_selectors))
 	(use wove-file "../scalar/generics/workspace.wove" (only graph_function_workspace can_grow_function_workspace (value function_workspace_full)))
 	(use wove-file "../emit/graph.wove" (only check_graph_plan bind_entry_assets write_graph_c (type GraphPlan)))
 	(use wove-file "../emit/embeds.wove" (only request_module_embeds))
@@ -27,7 +28,7 @@
 	(use wove-file "../scalar/flow.wove" (only (type ScalarStatement)))
 	(use wove-file "../scalar/loans.wove" (only (type ScalarExpression)))
 	(use wove-file "../scalar/tests.wove" (only (type DiscoveredTest)))
-	(use wove-file "../source/graph.wove" (only copy_graph_bindings (type GraphModule) (type GraphBinding) (type GraphResult)))
+	(use wove-file "../source/graph.wove" (only copy_graph_bindings track_wove_selectors (type GraphModule) (type GraphBinding) (type GraphResult)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../source/assets.wove" (only (type EmbedAsset) (type EmbedCheck)))
@@ -48,14 +49,15 @@
 		(body (return (EntryEmission.new (status 1i32) (file file) (start start)
 			(end end) (error error) (asset asset) (verified 0i32) (unchecked 0i32)))))
 
-	(fn verify_entry_invariants
-		(:doc "Return the proof summary or the violating value's span in its original file.")
-		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (shared-array GraphBinding))
-			(nodes (shared-array SourceNode)) (parameters (shared-array ScalarParameter)) (records (shared-array ScalarRecord))
-			(statements (shared-array ScalarStatement)) (expressions (shared-array ScalarExpression))) (returns EntryEmission)
+	(fn finish_entry_check
+		(:doc "Finish check mode with original source diagnostics or the invariant summary.")
+		(params (path (shared-array u8)) (arena (shared-array u8)) (files (shared-array SuppliedFile))
+			(bindings (mut-array GraphBinding)) (trees (shared-array ScalarTree)) (nodes (shared-array SourceNode))
+			(parameters (shared-array ScalarParameter)) (records (shared-array ScalarRecord))
+			(statements (shared-array ScalarStatement)) (expressions (shared-array ScalarExpression)) (human bool)) (returns EntryEmission)
 		(body
 			(let checked (call check_invariants (borrow-shared arena) (borrow-shared nodes)
-				(borrow-shared files) (borrow-shared bindings) (borrow-shared parameters) (borrow-shared records)
+				(borrow-shared files) (borrow-mut bindings) (borrow-shared parameters) (borrow-shared records)
 				(borrow-shared statements) (borrow-shared expressions)))
 			(if
 				(:doc "The graph retains invariant value spans in the packed source arena.")
@@ -66,6 +68,10 @@
 					(let base files[file]/source_start)
 					(return (call entry_failure file (node/start.sub base)
 						(node/end.sub base) invariant_violation (bool false)))))
+			(let use_status (call report_unused_selectors (borrow-shared path) (borrow-shared arena)
+				(borrow-shared files) (borrow-shared trees) (borrow-shared bindings)
+				(borrow-shared expressions) human))
+			(if use_status.gtz (then (return (call entry_status use_status))))
 			(return (EntryEmission.new (status 0i32) (file -1i32) (start 0i32) (end 0i32)
 				(error 0u32) (asset (bool false)) (verified checked/verified) (unchecked checked/unchecked)))))
 
@@ -119,7 +125,7 @@
 		(:doc "Bind the loaded asset bytes, size the unit using the checked plan, and publish only complete C.")
 		(params (path (shared-array u8)) (canonical (shared-array u8)) (destination (shared-array u8)) (staged (shared-array u8)) (debug_source (shared-array u8))
 			(probe_options (shared-array u8)) (target_index i32) (check_only bool) (partition i32)
-			(arena (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (shared-array GraphBinding))
+			(arena (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (mut-array GraphBinding))
 			(trees (shared-array ScalarTree)) (nodes (shared-array SourceNode)) (functions (shared-array ScalarFunction))
 			(parameters (shared-array ScalarParameter)) (records (shared-array ScalarRecord)) (statements (shared-array ScalarStatement))
 			(expressions (mut-array ScalarExpression)) (tests (shared-array DiscoveredTest)) (plan GraphPlan) (requests (shared-array EmbedAsset)) (human bool))
@@ -136,7 +142,7 @@
 			(let skip_c (check_only.and verify_null.not))
 			(let-mut empty (array:alloc u8 0i32))
 			(let measured (call write_graph_c (borrow-shared arena) (borrow-shared files)
-				(borrow-shared bindings) (borrow-shared trees) (borrow-shared nodes)
+				(borrow-mut bindings) (borrow-shared trees) (borrow-shared nodes)
 				(borrow-shared functions) (borrow-shared parameters) (borrow-shared statements)
 				(borrow-shared records) (borrow-shared expressions) 0i32 plan
 				(borrow-shared tests) (bool false) skip_c (bool true) -1i32 (borrow-mut empty)))
@@ -148,9 +154,9 @@
 			(if
 				(:doc "A check-only run without selected null operands is complete after semantic checking.")
 				skip_c
-				(then (return (call verify_entry_invariants (borrow-shared arena) (borrow-shared files)
-					(borrow-shared bindings) (borrow-shared nodes) (borrow-shared parameters)
-					(borrow-shared records) (borrow-shared statements) (borrow-shared expressions)))))
+				(then (return (call finish_entry_check (borrow-shared path) (borrow-shared arena) (borrow-shared files)
+					(borrow-mut bindings) (borrow-shared trees) (borrow-shared nodes) (borrow-shared parameters)
+					(borrow-shared records) (borrow-shared statements) (borrow-shared expressions) human))))
 			(let size measured/count)
 			(let callback (plan/retained_argument.eq c_retained_callback_argument))
 			(let-mut prefix 0i32)
@@ -172,7 +178,7 @@
 						(else (set prefix (call append_bytes (borrow-shared executable_string_marker)
 							(borrow-mut output) 0i32))))))
 			(let written (call write_graph_c (borrow-shared arena) (borrow-shared files)
-				(borrow-shared bindings) (borrow-shared trees) (borrow-shared nodes)
+				(borrow-mut bindings) (borrow-shared trees) (borrow-shared nodes)
 				(borrow-shared functions) (borrow-shared parameters) (borrow-shared statements)
 				(borrow-shared records) (borrow-shared expressions) 0i32 plan
 				(borrow-shared tests) (bool false) (bool false) (bool false) size
@@ -196,7 +202,7 @@
 				(then
 					(set split (call stage_checked_units (borrow-shared staged) (borrow-shared probe_options)
 						(borrow-shared (output.range 0i32 (prefix.add written/count))) partition target_index human
-						(borrow-shared arena) (borrow-shared files) (borrow-shared bindings) (borrow-shared trees)
+						(borrow-shared arena) (borrow-shared files) (borrow-mut bindings) (borrow-shared trees)
 						(borrow-shared nodes) (borrow-shared functions) (borrow-shared parameters) (borrow-shared records)
 						(borrow-shared statements) (borrow-shared expressions) (borrow-shared tests) plan))
 					(if split.gtz (then (return (call entry_status split))))))
@@ -224,9 +230,9 @@
 			(if
 				(:doc "Report invariant findings after native null checks complete.")
 				check_only
-				(then (return (call verify_entry_invariants (borrow-shared arena) (borrow-shared files)
-					(borrow-shared bindings) (borrow-shared nodes) (borrow-shared parameters)
-					(borrow-shared records) (borrow-shared statements) (borrow-shared expressions)))))
+				(then (return (call finish_entry_check (borrow-shared path) (borrow-shared arena) (borrow-shared files)
+					(borrow-mut bindings) (borrow-shared trees) (borrow-shared nodes) (borrow-shared parameters)
+					(borrow-shared records) (borrow-shared statements) (borrow-shared expressions) human))))
 			(let published (call publish_entry (borrow-shared path) (borrow-shared destination)
 				(borrow-shared staged) target_index
 				(borrow-shared (output.range 0i32 (prefix.add written/count))) human))
@@ -235,7 +241,7 @@
 
 	(fn check_entry_frontend
 		(:doc "Check target-dependent numeric support before querying optional C declarations that may use those formats.")
-		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (shared-array GraphBinding))
+		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (mut-array GraphBinding))
 			(nodes (shared-array SourceNode)) (expressions (shared-array ScalarExpression)) (statements (shared-array ScalarStatement))
 			(functions (shared-array ScalarFunction)) (parameters (shared-array ScalarParameter)) (records (shared-array ScalarRecord))
 			(options (shared-array u8)) (libraries (shared-array u8)) (staged (shared-array u8)) (canonical (shared-array u8)) (checked bool)) (returns EntryEmission)
@@ -246,7 +252,7 @@
 				checked
 				(then
 					(let numeric (call check_numeric_targets (borrow-shared arena) (borrow-shared files)
-						(borrow-shared bindings) (borrow-shared nodes) (borrow-shared expressions)
+						(borrow-mut bindings) (borrow-shared nodes) (borrow-shared expressions)
 						(borrow-shared statements) (borrow-shared functions) (borrow-shared parameters)
 						(borrow-shared records) (borrow-shared options) (borrow-shared libraries)
 						(borrow-shared (staged.range 0i32 width))))
@@ -326,6 +332,10 @@
 		(body
 			(let-mut bindings (array:alloc GraphBinding resolved_bindings.len))
 			(call copy_graph_bindings (borrow-shared resolved_bindings) (borrow-mut bindings))
+			(if
+				(:doc "Only check mode records use facts in its private graph binding table.")
+				check_only
+				(then (call track_wove_selectors (borrow-mut bindings))))
 			(let test_executable (resolved/mode.eq 2u32))
 			(let-mut test_capacity 0i32)
 			(if test_executable (then (set test_capacity signatures)))
@@ -348,7 +358,7 @@
 				(error.eq function_workspace_full)
 				(then (return (call entry_failure plan/file plan/start
 					plan/end error (bool false)))))
-			(let frontend (call check_entry_frontend (borrow-shared arena) (borrow-shared files) (borrow-shared bindings)
+			(let frontend (call check_entry_frontend (borrow-shared arena) (borrow-shared files) (borrow-mut bindings)
 				(borrow-shared nodes) (borrow-shared expressions) (borrow-shared statements)
 				(borrow-shared functions) (borrow-shared parameters) (borrow-shared records)
 				(borrow-shared probe_options) (borrow-shared probe_libraries) (borrow-shared staged) (borrow-shared canonical) error.eqz))
@@ -376,7 +386,7 @@
 				count.eqz
 				(then (return (call finish_entry (borrow-shared path) (borrow-shared canonical) (borrow-shared destination)
 					(borrow-shared staged) (borrow-shared debug_source) (borrow-shared probe_options) target_index check_only partition (borrow-shared arena) (borrow-shared files)
-					(borrow-shared bindings) (borrow-shared trees) (borrow-shared nodes) (borrow-shared functions)
+					(borrow-mut bindings) (borrow-shared trees) (borrow-shared nodes) (borrow-shared functions)
 					(borrow-shared parameters) (borrow-shared records) (borrow-shared statements)
 					(borrow-mut expressions) (borrow-shared tests) plan (borrow-shared requests) human))))
 			(let-mut empty (array:alloc u8 0i32))
@@ -400,7 +410,7 @@
 				(then (return (call asset_failure (borrow-shared files) loaded))))
 			(return (call finish_entry (borrow-shared path) (borrow-shared canonical) (borrow-shared destination)
 				(borrow-shared staged) (borrow-shared debug_source) (borrow-shared probe_options) target_index check_only partition (borrow-shared extended) (borrow-shared files)
-				(borrow-shared bindings) (borrow-shared trees) (borrow-shared nodes) (borrow-shared functions)
+				(borrow-mut bindings) (borrow-shared trees) (borrow-shared nodes) (borrow-shared functions)
 				(borrow-shared parameters) (borrow-shared records) (borrow-shared statements)
 				(borrow-mut expressions) (borrow-shared tests) plan (borrow-shared requests) human))))
 )
