@@ -100,3 +100,48 @@ static inline bool fixture_strtod_matches(const char *text, double with_end,
 		&& with_end == expected && !!signbit(with_end) == !!signbit(expected)
 		&& without_end == expected_without && !!signbit(without_end) == !!signbit(expected_without);
 }
+
+_Static_assert(_Generic(&strtol, long (*)(const char *, char **, int): 1, default: 0),
+	"native strtol prototype");
+_Static_assert(_Generic(&strtoll, long long (*)(const char *, char **, int): 1, default: 0),
+	"native strtoll prototype");
+_Static_assert(_Generic(&strtoul, unsigned long (*)(const char *, char **, int): 1, default: 0),
+	"native strtoul prototype");
+_Static_assert(_Generic(&strtoull, unsigned long long (*)(const char *, char **, int): 1, default: 0),
+	"native strtoull prototype");
+
+// Compare both signed bridge forms after the exact native calls.
+static inline bool fixture_signed_matches(const char *text, int32_t base, int64_t with_end,
+	int64_t without_end, int32_t position, int32_t with_errno, int32_t without_errno,
+	int32_t expected_position, int32_t required_errno, bool long_long)
+{
+	char *end = NULL;
+	errno = 0;
+	int64_t expected = long_long ? strtoll(text, &end, base) : strtol(text, &end, base);
+	int expected_errno = errno;
+	errno = 0;
+	int64_t expected_without = long_long ? strtoll(text, NULL, base) : strtol(text, NULL, base);
+	// Negative expectations leave the position or errno to the active C header and library.
+	return position == end - text && (expected_position < 0 || position == expected_position)
+		&& with_errno == expected_errno && without_errno == errno
+		&& (required_errno < 0 || (with_errno == required_errno && without_errno == required_errno))
+		&& with_end == expected && without_end == expected_without;
+}
+
+// Compare both unsigned bridge forms after the exact native calls.
+static inline bool fixture_unsigned_matches(const char *text, int32_t base, uint64_t with_end,
+	uint64_t without_end, int32_t position, int32_t with_errno, int32_t without_errno,
+	int32_t expected_position, int32_t required_errno, bool long_long)
+{
+	char *end = NULL;
+	errno = 0;
+	uint64_t expected = long_long ? strtoull(text, &end, base) : strtoul(text, &end, base);
+	int expected_errno = errno;
+	errno = 0;
+	uint64_t expected_without = long_long ? strtoull(text, NULL, base) : strtoul(text, NULL, base);
+	// Negative expectations leave the position or errno to the active C header and library.
+	return position == end - text && (expected_position < 0 || position == expected_position)
+		&& with_errno == expected_errno && without_errno == errno
+		&& (required_errno < 0 || (with_errno == required_errno && without_errno == required_errno))
+		&& with_end == expected && without_end == expected_without;
+}
