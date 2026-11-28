@@ -1,0 +1,354 @@
+(module clang_macro_attributes
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Audit header macros that expand to checked, operand-free native declaration attributes.")
+
+	(use wove-file "./macro_tokens.wove" (only read_macro_line macro_space macro_identifier_end
+		contains_text (value define_prefix) (type MacroLine)))
+	(use wove-file "./macro_uses.wove" (only literal_selector_argument mentions_selector (type Token)))
+	(use wove-file "../text/bytes.wove" (only same_bytes))
+
+	(let undef_prefix "#undef ")
+	(let attribute_word "__attribute__")
+	(let attribute_names "nothrow\u0000__nothrow__\u0000cold\u0000__cold__\u0000leaf\u0000__leaf__\u0000")
+	(let leaf_word "leaf")
+	(let native_leaf_word "__leaf__")
+	(let wrapper_kind 1u8)
+	(let fragment_kind 2u8)
+	(struct DeclarationMacro (fields (kind u8) (alias_start i32) (alias_end i32)))
+
+	(fn declaration_attribute
+		(:doc "Accept only exact spellings of the zero-operand attributes covered by declaration identity.")
+		(params (source (shared-array u8)) (start i32) (end i32)) (returns bool)
+		(body
+			(if (start.eq end) (then (return (bool false))))
+			(let-mut first 0i32)
+			(for
+				(:doc "Walk the bounded list of complete attribute spellings.")
+				(let last) (range 0i32 attribute_names.len)
+				(body
+					(if
+						(:doc "The separator is outside the C token.")
+						(u8:eqz attribute_names[last])
+						(then
+							(if
+								(:doc "Only an exact C token names a checked attribute.")
+								(call same_bytes (borrow-shared source) start end
+									(borrow-shared attribute_names) first last)
+								(then (return (bool true))))
+							(set first last.inc)))))
+			(return (bool false))))
+
+	(fn after_byte
+		(:doc "Read one required punctuation byte after optional horizontal spaces.")
+		(params (source (shared-array u8)) (start i32) (end i32) (byte u8)) (returns i32)
+		(body
+			(let next (call macro_space (borrow-shared source) start end))
+			(return (if (bool:and (next.lt end) (u8:eq source[next] byte)) (then next.inc) (else -1i32)))))
+
+	(fn leaf_fragment
+		(:doc "Recognize a comma followed by a literal leaf attribute, as used by a declaration suffix.")
+		(params (source (shared-array u8)) (start i32) (end i32)) (returns bool)
+		(body
+			(let comma (call after_byte (borrow-shared source) start end 44u8))
+			(if comma.ltz (then (return (bool false))))
+			(let first (call macro_space (borrow-shared source) comma end))
+			(let last (call macro_identifier_end (borrow-shared source) first end))
+			(return (bool:and (i32:eq (call macro_space (borrow-shared source) last end) end)
+				(bool:or (call same_bytes (borrow-shared source) first last (borrow-shared leaf_word) 0i32 leaf_word.len)
+					(call same_bytes (borrow-shared source) first last (borrow-shared native_leaf_word) 0i32 native_leaf_word.len))))))
+
+	(fn attribute_list
+		(:doc "Read literal attribute names and at most one trailing leaf-fragment reference.")
+		(params (source (shared-array u8)) (start i32) (end i32) (formal Token)) (returns DeclarationMacro)
+		(body
+			(let invalid (DeclarationMacro.new (kind 0u8) (alias_start -1i32) (alias_end -1i32)))
+			(let-mut cursor start)
+			(let-mut alias_start -1i32)
+			(let-mut alias_end -1i32)
+			(while
+				(:doc "A comma must introduce another literal attribute and only a separating space can introduce the fragment.")
+				(cursor.lt end)
+				(body
+					(let first (call macro_space (borrow-shared source) cursor end))
+					(let last (call macro_identifier_end (borrow-shared source) first end))
+					(if
+						(:doc "A formal with the same spelling would be substituted in the attribute list.")
+						(bool:or (bool:not (call declaration_attribute (borrow-shared source) first last))
+							(call same_bytes (borrow-shared source) first last
+								(borrow-shared source) formal/start formal/end))
+						(then (return invalid)))
+					(let next (call macro_space (borrow-shared source) last end))
+					(if (next.eq end) (then (return invalid)))
+					(if
+						(:doc "A literal comma starts another checked list element.")
+						(u8:eq source[next] 44u8)
+						(then
+							(set cursor next.inc)
+							(continue)))
+					(let-mut close next)
+					(if
+						(:doc "The optional last name must resolve to empty or a comma and leaf.")
+						(u8:not-eq source[next] 41u8)
+						(then
+							(set alias_start next)
+							(set alias_end (call macro_identifier_end (borrow-shared source) next end))
+							(if
+								(:doc "Require a distinct literal identifier separated from the preceding name.")
+								(bool:or (next.eq last)
+									(bool:or (alias_start.eq alias_end)
+										(call same_bytes (borrow-shared source) alias_start alias_end
+											(borrow-shared source) formal/start formal/end)))
+								(then (return invalid)))
+							(set close (call after_byte (borrow-shared source) alias_end end 41u8))
+							(if close.ltz (then (return invalid)))))
+					(let inner_end (if (alias_start.ltz) (then close.inc) (else close)))
+					(let outer_end (call after_byte (borrow-shared source) inner_end end 41u8))
+					(if outer_end.ltz (then (return invalid)))
+					(let tail (call macro_space (borrow-shared source) outer_end end))
+					(if
+						(:doc "An object wrapper ends here. A function wrapper must reproduce its formal once.")
+						formal/start.ltz
+						(then
+							(if (tail.not-eq end) (then (return invalid))))
+						(else
+							(let last_token (call macro_identifier_end (borrow-shared source) tail end))
+							(if
+								(:doc "The only text after the attribute must be the exact formal operand.")
+								(bool:not (bool:and
+									(i32:eq (call macro_space (borrow-shared source) last_token end) end)
+									(call same_bytes (borrow-shared source) tail last_token
+										(borrow-shared source) formal/start formal/end)))
+								(then (return invalid)))))
+					(return (DeclarationMacro.new (kind wrapper_kind) (alias_start alias_start) (alias_end alias_end)))))
+			(return invalid)))
+
+	(fn declaration_macro
+		(:doc "Classify a closed declaration wrapper or a leaf fragment without expanding arbitrary tokens.")
+		(params (source (shared-array u8)) (row MacroLine)) (returns DeclarationMacro)
+		(body
+			(let invalid (DeclarationMacro.new (kind 0u8) (alias_start -1i32) (alias_end -1i32)))
+			(if (row/first.ge row/last) (then (return invalid)))
+			(let end row/end)
+			(let-mut start (call macro_space (borrow-shared source) row/last end))
+			(if (start.eq end) (then (return invalid)))
+			(if
+				(:doc "Only an object-like macro can provide a standalone leaf fragment.")
+				(bool:and (start.not-eq row/last) (call leaf_fragment (borrow-shared source) start end))
+				(then (return (DeclarationMacro.new (kind fragment_kind) (alias_start -1i32) (alias_end -1i32)))))
+			(let-mut formal (Token.new (start -1i32) (end -1i32)))
+			(if
+				(:doc "A function-like wrapper forwards exactly one named declaration operand.")
+				(start.eq row/last)
+				(then
+					(set formal (call literal_selector_argument (borrow-shared source) start end))
+					(if formal/start.ltz (then (return invalid)))
+					(let close (call after_byte (borrow-shared source) formal/end end 41u8))
+					(set start (call macro_space (borrow-shared source) close end))))
+			(let name_end (call macro_identifier_end (borrow-shared source) start end))
+			(if
+				(:doc "The introducer itself cannot be a substituted formal.")
+				(bool:or
+					(bool:not (call same_bytes (borrow-shared source) start name_end
+						(borrow-shared attribute_word) 0i32 attribute_word.len))
+					(call same_bytes (borrow-shared source) start name_end
+						(borrow-shared source) formal/start formal/end))
+				(then (return invalid)))
+			(let outer (call after_byte (borrow-shared source) name_end end 40u8))
+			(if outer.ltz (then (return invalid)))
+			(let inner (call after_byte (borrow-shared source) outer end 40u8))
+			(if inner.ltz (then (return invalid)))
+			(return (call attribute_list (borrow-shared source) inner end formal))))
+
+	(fn declaration_macro_present
+		(:doc "Find a declaration wrapper that requires native identity comparison.")
+		(params (history (shared-array u8))) (returns bool)
+		(body
+			(let-mut cursor 0i32)
+			(while
+				(:doc "Skip non-definition lines and keep every wrapper in the ordered context.")
+				(cursor.lt history.len)
+				(body
+					(let row (call read_macro_line (borrow-shared history) cursor (borrow-shared define_prefix)))
+					(let macro (call declaration_macro (borrow-shared history) row))
+					(if macro/kind.gtz (then (return (bool true))))
+					(set cursor row/next)))
+			(return (bool false))))
+
+	(fn literal_attribute_name
+		(:doc "Protect the introducer and attribute names from rebinding during preprocessing.")
+		(params (source (shared-array u8)) (row MacroLine)) (returns bool)
+		(body
+			(return (bool:or (call declaration_attribute (borrow-shared source) row/first row/last)
+				(call same_bytes (borrow-shared source) row/first row/last
+					(borrow-shared attribute_word) 0i32 attribute_word.len)))))
+
+	(fn literal_attributes_safe
+		(:doc "Reject macro definitions or resets of literal C tokens used by the declaration grammar.")
+		(params (source (shared-array u8))) (returns bool)
+		(body
+			(let-mut cursor 0i32)
+			(while
+				(:doc "Check the same exact spellings in the ordered history and the final macro table.")
+				(cursor.lt source.len)
+				(body
+					(let row (call read_macro_line (borrow-shared source) cursor (borrow-shared define_prefix)))
+					(let reset (call read_macro_line (borrow-shared source) cursor (borrow-shared undef_prefix)))
+					(if
+						(:doc "Builtin attribute spellings cannot be history-dependent aliases.")
+						(bool:or (call literal_attribute_name (borrow-shared source) row)
+							(call literal_attribute_name (borrow-shared source) reset))
+						(then (return (bool false))))
+					(set cursor row/next)))
+			(return (bool true))))
+
+	(fn binding_matches
+		(:doc "Require one unchanged replacement and constrain references from other macros.")
+		(params (source (shared-array u8)) (name (shared-array u8)) (replacement (shared-array u8))
+			(fragment bool)) (returns bool)
+		(body
+			(let-mut found (bool false))
+			(let-mut cursor 0i32)
+			(while
+				(:doc "A reset or a different historical definition defeats a final-state proof.")
+				(cursor.lt source.len)
+				(body
+					(let row (call read_macro_line (borrow-shared source) cursor (borrow-shared define_prefix)))
+					(let reset (call read_macro_line (borrow-shared source) cursor (borrow-shared undef_prefix)))
+					(set cursor row/next)
+					(if
+						(:doc "An observed reset breaks continuity for this exact spelling.")
+						(call same_bytes (borrow-shared source) reset/first reset/last (borrow-shared name) 0i32 name.len)
+						(then (return (bool false))))
+					(if (row/first.ge row/last) (then (continue)))
+					(let tokens (borrow-shared (source.range row/last row/end)))
+					(if
+						(:doc "A normalized function replacement includes its formal list.")
+						(call same_bytes (borrow-shared source) row/first row/last (borrow-shared name) 0i32 name.len)
+						(then
+							(if
+								(:doc "Compare the complete replacement, including the object-like separator or formal list.")
+								(bool:not (call same_bytes (borrow-shared tokens) 0i32 tokens.len
+									(borrow-shared replacement) 0i32 replacement.len))
+								(then (return (bool false))))
+							(set found (bool true))
+							(continue)))
+					(if
+						(:doc "Only a checked wrapper may consume a leaf fragment in a replacement.")
+						(bool:and (call contains_text (borrow-shared tokens) (borrow-shared name))
+							(call mentions_selector (borrow-shared tokens) 0i32 (borrow-shared name)))
+						(then
+							(let macro (call declaration_macro (borrow-shared source) row))
+							(if
+								(:doc "Other references may defer uses beyond the compared declarations.")
+								(bool:not (fragment.and (macro/alias_start.not-ltz.and
+									(call same_bytes (borrow-shared source) macro/alias_start macro/alias_end
+										(borrow-shared name) 0i32 name.len))))
+								(then (return (bool false))))))))
+			(return found)))
+
+	(fn leaf_binding
+		(:doc "Require the referenced object macro to have an empty or literal comma-leaf replacement.")
+		(params (source (shared-array u8)) (name (shared-array u8))) (returns Token)
+		(body
+			(let absent (Token.new (start -1i32) (end -1i32)))
+			(let-mut cursor 0i32)
+			(while
+				(:doc "Find the complete spelling in the effective definition table.")
+				(cursor.lt source.len)
+				(body
+					(let row (call read_macro_line (borrow-shared source) cursor (borrow-shared define_prefix)))
+					(set cursor row/next)
+					(if
+						(:doc "The tail reference takes no macro arguments.")
+						(call same_bytes (borrow-shared source) row/first row/last (borrow-shared name) 0i32 name.len)
+						(then
+							(let first (call macro_space (borrow-shared source) row/last row/end))
+							(if
+								(:doc "An empty object macro or a literal leaf fragment accounts for the full expansion.")
+								(bool:or (first.eq row/end) (bool:and (first.not-eq row/last)
+									(call leaf_fragment (borrow-shared source) first row/end)))
+								(then (return (Token.new (start row/last) (end row/end)))))
+							(return absent)))))
+			(return absent)))
+
+	(fn declaration_macros_safe
+		(:doc "Require closed declaration replacements in both the ordered history and the effective macro table.")
+		(params (history (shared-array u8)) (state (shared-array u8))) (returns bool)
+		(body
+			(if (bool:not (call declaration_macro_present (borrow-shared history))) (then (return (bool true))))
+			(if
+				(:doc "The literal attribute tokens must keep their C meaning across all definitions.")
+				(bool:not (bool:and (call literal_attributes_safe (borrow-shared history))
+					(call literal_attributes_safe (borrow-shared state))))
+				(then (return (bool false))))
+			(let-mut cursor 0i32)
+			(while
+				(:doc "Find the exact final binding of each observed wrapper and its optional fragment.")
+				(cursor.lt history.len)
+				(body
+					(let row (call read_macro_line (borrow-shared history) cursor (borrow-shared define_prefix)))
+					(set cursor row/next)
+					(let macro (call declaration_macro (borrow-shared history) row))
+					(if macro/kind.eqz (then (continue)))
+					(let name (borrow-shared (history.range row/first row/last)))
+					(let replacement (borrow-shared (history.range row/last row/end)))
+					(let fragment (macro/kind.eq fragment_kind))
+					(if
+						(:doc "Do not replay deferred or redefined uses of a declaration macro.")
+						(bool:not (bool:and
+							(call binding_matches (borrow-shared history) (borrow-shared name) (borrow-shared replacement) fragment)
+							(call binding_matches (borrow-shared state) (borrow-shared name) (borrow-shared replacement) fragment)))
+						(then (return (bool false))))
+					(if
+						(:doc "A leaf-fragment operand also needs an unchanged object-like binding.")
+						macro/alias_start.not-ltz
+						(then
+							(let alias (borrow-shared (history.range macro/alias_start macro/alias_end)))
+							(let effective (call leaf_binding (borrow-shared state) (borrow-shared alias)))
+							(if effective/start.ltz (then (return (bool false))))
+							(let tokens (borrow-shared (state.range effective/start effective/end)))
+							(if
+								(:doc "The effective fragment must agree at every historical point.")
+								(bool:not (bool:and
+									(call binding_matches (borrow-shared history) (borrow-shared alias) (borrow-shared tokens) (bool true))
+									(call binding_matches (borrow-shared state) (borrow-shared alias) (borrow-shared tokens) (bool true))))
+								(then (return (bool false))))))))
+			(return (bool true))))
+
+	(fn declaration_name_stays_in_headers
+		(:doc "The generated code and private runtime may not expand an audited declaration macro later.")
+		(params (name (shared-array u8)) (generated (shared-array u8)) (runtime_source (shared-array u8))
+			(runtime_header (shared-array u8))) (returns bool)
+		(body
+			(return (bool:not
+				(bool:or (call mentions_selector (borrow-shared generated) 0i32 (borrow-shared name))
+					(bool:or (call contains_text (borrow-shared runtime_source) (borrow-shared name))
+						(call contains_text (borrow-shared runtime_header) (borrow-shared name))))))))
+
+	(fn declaration_macros_stay_in_headers
+		(:doc "Keep these expansions within the compared preprocessed declarations.")
+		(params (history (shared-array u8)) (generated (shared-array u8))
+			(runtime_source (shared-array u8)) (runtime_header (shared-array u8))) (returns bool)
+		(body
+			(let-mut cursor 0i32)
+			(while
+				(:doc "Inspect both the wrapper and any literal name supplying its leaf fragment.")
+				(cursor.lt history.len)
+				(body
+					(let row (call read_macro_line (borrow-shared history) cursor (borrow-shared define_prefix)))
+					(set cursor row/next)
+					(let macro (call declaration_macro (borrow-shared history) row))
+					(if macro/kind.eqz (then (continue)))
+					(let name (borrow-shared (history.range row/first row/last)))
+					(if
+						(:doc "An identifier in generated C or the runtime needs a separate use-site witness.")
+						(bool:not (bool:and
+							(call declaration_name_stays_in_headers (borrow-shared name) (borrow-shared generated)
+								(borrow-shared runtime_source) (borrow-shared runtime_header))
+							(macro/alias_start.ltz.or (call declaration_name_stays_in_headers
+								(borrow-shared (history.range macro/alias_start macro/alias_end))
+								(borrow-shared generated) (borrow-shared runtime_source) (borrow-shared runtime_header)))))
+						(then (return (bool false))))))
+			(return (bool true))))
+)
