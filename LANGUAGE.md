@@ -1229,7 +1229,7 @@ redeclarations. An unavailable definition is reported at the type selector.
 Numbered native builds reuse checked C declarations when the selected Clang
 sees matching preprocessing and declaration identities in each unit.
 Header macro resets also require matching preexisting definitions, ordered
-changes, and final macro definitions. Macro-stack pragmas and resets of
+changes, and final macro definitions. Unproved pragma effects and resets of
 compiler builtins use serial C.
 The prototype check includes pure and const functions, allocation size and
 alignment operands, unused-result diagnostics, and deprecation metadata.

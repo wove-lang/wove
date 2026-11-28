@@ -18,6 +18,10 @@
 #undef fixture_reset_value
 #endif
 
+#if defined(FIXTURE_POISON_NUMBERED)
+#include "native-macro-reset-poison.h"
+#endif
+
 #if defined(FIXTURE_RESET_BUILTIN)
 #undef __TIMESTAMP__
 #endif
