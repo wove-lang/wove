@@ -191,3 +191,18 @@ static inline bool fixture_lldiv_matches(const lldiv_t *observed, long long nume
 	lldiv_t native = lldiv(numerator, denominator);
 	return observed->quot == native.quot && observed->rem == native.rem;
 }
+
+_Static_assert(_Generic(&labs, long (*)(long): 1, default: 0), "labs type");
+_Static_assert(_Generic(&llabs, long long (*)(long long): 1, default: 0), "llabs type");
+
+// Compare the Wove long result with the native libc call.
+static inline bool fixture_labs_matches(long input, long observed)
+{
+	return observed == labs(input);
+}
+
+// Compare the Wove long long result with the native libc call.
+static inline bool fixture_llabs_matches(long long input, long long observed)
+{
+	return observed == llabs(input);
+}
