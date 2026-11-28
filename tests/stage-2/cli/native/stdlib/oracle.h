@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <locale.h>
 #include <math.h>
+#include <stddef.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -144,4 +145,49 @@ static inline bool fixture_unsigned_matches(const char *text, int32_t base, uint
 		&& with_errno == expected_errno && without_errno == errno
 		&& (required_errno < 0 || (with_errno == required_errno && without_errno == required_errno))
 		&& with_end == expected && without_end == expected_without;
+}
+
+_Static_assert(_Generic(&div, div_t (*)(int, int): 1, default: 0), "div type");
+_Static_assert(_Generic(((div_t *)0)->quot, int: 1, default: 0), "div_t quotient type");
+_Static_assert(_Generic(((div_t *)0)->rem, int: 1, default: 0), "div_t remainder type");
+_Static_assert(sizeof(div_t) == 2 * sizeof(int), "div_t size");
+_Static_assert(_Alignof(div_t) == _Alignof(int), "div_t alignment");
+_Static_assert(offsetof(div_t, quot) == 0, "div_t quotient offset");
+_Static_assert(offsetof(div_t, rem) == sizeof(int), "div_t remainder offset");
+
+// Compare the complete record received from Wove with a direct div call.
+static inline bool fixture_div_matches(const div_t *observed, int numerator, int denominator)
+{
+	div_t native = div(numerator, denominator);
+	return observed->quot == native.quot && observed->rem == native.rem;
+}
+
+_Static_assert(_Generic(&ldiv, ldiv_t (*)(long, long): 1, default: 0), "ldiv type");
+_Static_assert(_Generic(((ldiv_t *)0)->quot, long: 1, default: 0), "ldiv_t quotient type");
+_Static_assert(_Generic(((ldiv_t *)0)->rem, long: 1, default: 0), "ldiv_t remainder type");
+_Static_assert(sizeof(ldiv_t) == 2 * sizeof(long), "ldiv_t size");
+_Static_assert(_Alignof(ldiv_t) == _Alignof(long), "ldiv_t alignment");
+_Static_assert(offsetof(ldiv_t, quot) == 0, "ldiv_t quotient offset");
+_Static_assert(offsetof(ldiv_t, rem) == sizeof(long), "ldiv_t remainder offset");
+
+// Compare the complete record received from Wove with a direct ldiv call.
+static inline bool fixture_ldiv_matches(const ldiv_t *observed, long numerator, long denominator)
+{
+	ldiv_t native = ldiv(numerator, denominator);
+	return observed->quot == native.quot && observed->rem == native.rem;
+}
+
+_Static_assert(_Generic(&lldiv, lldiv_t (*)(long long, long long): 1, default: 0), "lldiv type");
+_Static_assert(_Generic(((lldiv_t *)0)->quot, long long: 1, default: 0), "lldiv_t quotient type");
+_Static_assert(_Generic(((lldiv_t *)0)->rem, long long: 1, default: 0), "lldiv_t remainder type");
+_Static_assert(sizeof(lldiv_t) == 2 * sizeof(long long), "lldiv_t size");
+_Static_assert(_Alignof(lldiv_t) == _Alignof(long long), "lldiv_t alignment");
+_Static_assert(offsetof(lldiv_t, quot) == 0, "lldiv_t quotient offset");
+_Static_assert(offsetof(lldiv_t, rem) == sizeof(long long), "lldiv_t remainder offset");
+
+// Compare the complete record received from Wove with a direct lldiv call.
+static inline bool fixture_lldiv_matches(const lldiv_t *observed, long long numerator, long long denominator)
+{
+	lldiv_t native = lldiv(numerator, denominator);
+	return observed->quot == native.quot && observed->rem == native.rem;
 }
