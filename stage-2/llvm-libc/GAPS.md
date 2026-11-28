@@ -873,6 +873,7 @@ in C11, C17, and C23.
 | --- | --- |
 | `NULL` | The shared `c_null_value` contract passes the original macro to a fixed nullable slot. The fixture imports `NULL` from both `<stdlib.h>` and `<stddef.h>` under separate aliases and calls the native `mblen` reset with each. The allocating `realpath` bridge retains its existing literal-only `c_null` contract. |
 | `MB_CUR_MAX` | Each read evaluates the exact native expression through `c_macro`. The audited glibc headers return `size_t`, using the defining `Size` alias from `<stddef.h>`. Darwin expands to an `int` lvalue or an `int`-returning call, so its binding uses `i32`. The fixture compares with C in the startup locale, after setting a multibyte locale, and after restoring the `C` locale in the same isolated process. |
+| `strtold` | The result uses the exact `LongDouble` identity shared with `<math.h>`. The `strtold` selector reports a checked byte position within the original view, including its end, through `c_cstr_offset`. The `strtold_value` selector supplies a fixed native `char **` null. Both use the original C function, validate the declared prototype with Clang, and preserve the native result and `errno`. Installed bundled and project fixtures compare complete and partial conversion, no conversion, and range errors with C. |
 
 ## Bundled math coverage
 
@@ -932,7 +933,6 @@ interfaces and design constraints.
 | `stdio.h` `setbuf`, `setvbuf` | Track buffer storage retained until the stream closes. |
 | `stdio.h` `sprintf`, `fscanf`, `scanf`, and `sscanf` | Bound the unbounded output of `sprintf` and model format-directed writable tail arguments for the scanning functions. |
 | `stdio.h` `vfprintf`, `vprintf`, `vsprintf`, `vsnprintf`, `vfscanf`, `vscanf`, and `vsscanf` | Represent native `va_list` storage and `va_copy` or `va_end` lifetime rules alongside the format contracts. |
-| `stdlib.h` `strtold` | Preserve native `long double` and track an optional output pointer aliasing the input string. |
 | `sys/stat.h` timestamp aliases and host extensions | Represent overlapping timestamp aliases and add separate availability, ownership, and record contracts for host extensions. |
 | `sys/wait.h` `WCORE_DUMPED` and nullable usage for `wait3` and `wait4` | The audited headers omit `WCORE_DUMPED`. The wait calls use a live native `struct rusage` loan. Passing null needs the generic mutable native record contract. [Compiler prerequisite #686](https://github.com/wove-lang/wove/issues/686) |
 | `unistd.h` `execl`, `execle`, and `execlp` | Marshal each variable-length text operand to a call-scoped C string and supply a typed terminating null. `execle` also needs the environment vector after that null. The open scalar tail supplies neither pointer contract. |
