@@ -36,7 +36,7 @@
 	(use wove-file "../source/strings.wove" (only decode_string))
 	(use wove-file "../source/module.wove" (only form_parts next_form_operand skip_disabled_siblings validate_form_metadata (type ModuleRead) (type SelectedDeclaration)))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
-	(use wove-file "../source/graph.wove" (only find_binding (type GraphBinding)))
+	(use wove-file "../source/graph.wove" (only find_binding_use (type GraphBinding)))
 	(use wove-file "../source/c_headers.wove" (only read_c_native_parameter))
 	(use wove-file "../source/c_tokens.wove" (only c_macro_token_mode c_macro_token_operand))
 	(use wove-file "../source/c_formals.wove" (only next_c_value_formal))
@@ -844,8 +844,8 @@
 				value/start value/end
 				type index (borrow-mut expressions)))))
 
-	(fn find_module_binding
-		(:doc `Resolve a local or selected immutable name to its defining declaration.`)
+	(fn find_module_name
+		(:doc `Resolve the visible immutable name while retaining its own binding row.`)
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode))
 			(statements (shared-array ScalarStatement)) (first i32) (name SourceNode))
 		(returns i32)
@@ -857,17 +857,30 @@
 				(body
 					(let row statements[index])
 					(if
-						(:doc "Use the visible spelling to find the original storage.")
-						(call same_name (borrow-shared source)
-							nodes[row/target] name)
-						(then
-							(if
-								(:doc "An imported name points at the provider's checked declaration.")
-								(row/kind.eq 63u32)
-								(then (return row/value)))
-							(return index)))
+						(:doc "Each spelling names its own binding even when another alias uses the same storage.")
+						(call same_name (borrow-shared source) nodes[row/target] name)
+						(then (return index)))
 					(set index row/first)))
 			(return -1i32)))
+
+	(fn module_binding_definition
+		(:doc "Follow a selected module binding to the provider while preserving a missing row.")
+		(params (statements (shared-array ScalarStatement)) (binding i32)) (returns i32)
+		(body
+			(if binding.ltz (then (return binding)))
+			(let row statements[binding])
+			(if (row/kind.eq 63u32) (then (return row/value)))
+			(return binding)))
+
+	(fn find_module_binding
+		(:doc "Resolve a visible immutable name to the declaration that owns its storage.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode))
+			(statements (shared-array ScalarStatement)) (first i32) (name SourceNode))
+		(returns i32)
+		(body
+			(let binding (call find_module_name (borrow-shared source) (borrow-shared nodes)
+				(borrow-shared statements) first name))
+			(return (call module_binding_definition (borrow-shared statements) binding))))
 
 	(fn plan_binding_string
 		(:doc `Check a quoted module initializer as an exact decoded byte string.`)
@@ -1309,8 +1322,9 @@
 							(if for_call (then (return (call entry_at name -1i32 34u32))))
 							(return (call entry_at name -1i32 24u32))))
 					(let root statements[caller/tree_base])
-					(let module_binding (call find_module_binding (borrow-shared source) (borrow-shared nodes)
+					(let selected (call find_module_name (borrow-shared source) (borrow-shared nodes)
 						(borrow-shared statements) root/first name))
+					(let module_binding (call module_binding_definition (borrow-shared statements) selected))
 					(if
 						(:doc "A module value must be declared or explicitly selected here.")
 						module_binding.ltz
@@ -1369,6 +1383,10 @@
 						-1i32 0i32 0i32 (bool false)))
 					(expressions.set index reference)
 					(expressions.set module_binding reference)
+					(if
+						(:doc "Also mark the exact selected spelling so aliases of the same storage remain independent.")
+						(selected.not-eq module_binding)
+						(then (expressions.set selected reference)))
 					(return (call entry_at node module_binding 0u32))))
 			(let actual parameters[target]/type)
 			(if
@@ -4079,10 +4097,10 @@
 					operand.ltz)
 				(then (return (call entry_at node -1i32 24u32))))
 			(let name nodes[operand])
-			(let binding (call find_binding (borrow-shared source) (borrow-shared source)
+			(let binding (call find_binding_use (borrow-shared source) (borrow-shared source)
 				name/start name/end
-				(borrow-shared bindings) bindings.len
-				caller/file (bool false) caller/source_base 1u32))
+				(borrow-mut bindings)
+				caller/file caller/source_base 1u32))
 			(if
 				(:doc "The constructor must name a visible type in the current module.")
 				binding.ltz

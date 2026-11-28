@@ -39,7 +39,7 @@
 			(type_start i32) (type_end i32) (name_node i32)
 			(header_file i32) (bridge_node i32) (default_file i32) (default_node i32) (native_file i32)
 			(optional bool) (scalar_typedef bool) (requested_start i32) (requested_end i32) (value_macro bool) (value_lossless bool) (null_value bool) (extent i32)
-			(integer_constant bool) (constant_bits u32) (prerequisite_start i32) (prerequisite_end i32) (wove_result_layout bool)))
+			(integer_constant bool) (constant_bits u32) (prerequisite_start i32) (prerequisite_end i32) (wove_result_layout bool) (selector_use u8)))
 
 	(fn copy_graph_bindings
 		(:doc "Copy the initialized prefix into the exact binding view consumed by a checker.")
@@ -54,9 +54,9 @@
 					(bindings.set index source[index])
 					(set index index.inc)))))
 
-	(fn binding_with_integer_constant
-		(:doc "Attach one exact i32 result without changing the defining or imported binding identity.")
-		(params (binding GraphBinding) (bits u32) (extent i32)) (returns GraphBinding)
+	(fn binding_with_check_facts
+		(:doc "Attach checker facts while retaining the complete defining and selected binding identity.")
+		(params (binding GraphBinding) (constant bool) (bits u32) (extent i32) (use_state u8)) (returns GraphBinding)
 		(body
 			(return (GraphBinding.new
 				(owner binding/owner) (start binding/start) (end binding/end)
@@ -71,10 +71,15 @@
 				(requested_start binding/requested_start) (requested_end binding/requested_end)
 				(value_macro binding/value_macro) (value_lossless binding/value_lossless)
 				(null_value binding/null_value)
-				(extent extent) (integer_constant (bool true)) (constant_bits bits)
+				(extent extent) (integer_constant constant) (constant_bits bits)
 				(prerequisite_start binding/prerequisite_start)
 				(prerequisite_end binding/prerequisite_end)
-				(wove_result_layout binding/wove_result_layout)))))
+				(wove_result_layout binding/wove_result_layout) (selector_use use_state)))))
+
+	(fn binding_with_integer_constant
+		(:doc "Attach one exact i32 result without changing the binding's selector use state.")
+		(params (binding GraphBinding) (bits u32) (extent i32)) (returns GraphBinding)
+		(body (return (call binding_with_check_facts binding (bool true) bits extent binding/selector_use))))
 
 	(let c_dependency_provider 10u32)
 
@@ -187,6 +192,50 @@
 					(set index index.inc)))
 			(return -1i32)))
 
+	(let unreferenced_selector 1u8)
+	(let referenced_selector 2u8)
+
+	(fn binding_with_selector_use
+		(:doc "Change only the use state, preserving any evaluated constant.")
+		(params (binding GraphBinding) (state u8)) (returns GraphBinding)
+		(body (return (call binding_with_check_facts binding binding/integer_constant
+			binding/constant_bits binding/extent state))))
+
+	(fn track_wove_selectors
+		(:doc "Enable use tracking on the checker-owned binding view for Wove-file selections.")
+		(params (bindings (mut-array GraphBinding))) (returns void)
+		(body
+			(let-mut index 0i32)
+			(while
+				(:doc "A Wove selection points to another file's defining declaration.")
+				(index.lt bindings.len)
+				(body
+					(let binding bindings[index])
+					(if
+						(:doc "Local declarations and native providers keep their disabled state.")
+						(bool:and (binding/provider.eq 3u32) (binding/file.not-eq binding/owner))
+						(then (bindings.set index (call binding_with_selector_use binding unreferenced_selector))))
+					(set index index.inc)))))
+
+	(fn find_binding_use
+		(:doc "Resolve a semantic use and record the selected import identity when tracking is enabled.")
+		(params (names (shared-array u8)) (spelling (shared-array u8)) (start i32) (end i32)
+			(bindings (mut-array GraphBinding)) (owner i32) (base i32) (namespace u32))
+		(returns i32)
+		(body
+			(let index (call find_binding (borrow-shared names) (borrow-shared spelling) start end
+				(borrow-shared bindings) bindings.len owner (bool false) base namespace))
+			(if
+				(:doc "The selected spelling alone is used, even if other aliases have the same target.")
+				index.not-ltz
+				(then
+					(let binding bindings[index])
+					(if
+						(:doc "Ordinary builds leave tracking disabled and perform no extra writes.")
+						(binding/selector_use.eq unreferenced_selector)
+						(then (bindings.set index (call binding_with_selector_use binding referenced_selector))))))
+			(return index)))
+
 	(fn collect_definition
 		(:doc `Record a local definition before imports can add aliases to its namespace.`)
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (node SourceNode)
@@ -224,7 +273,7 @@
 					(type_start 0i32) (type_end 0i32) (name_node name)
 					(header_file -1i32) (bridge_node -1i32) (default_file -1i32) (default_node -1i32) (native_file -1i32)
 					(optional (bool false)) (scalar_typedef (bool false)) (requested_start -1i32) (requested_end -1i32) (value_macro (bool false)) (value_lossless (bool false)) (null_value (bool false)) (extent extent) (integer_constant (bool false)) (constant_bits 0u32)
-					(prerequisite_start 0i32) (prerequisite_end 0i32) (wove_result_layout (bool false))))
+					(prerequisite_start 0i32) (prerequisite_end 0i32) (wove_result_layout (bool false)) (selector_use 0u8)))
 			(return (call graph_read count.inc 0i32 0i32 0u32))))
 
 	(fn collect_wove_definition
@@ -615,7 +664,7 @@
 					(extent target/extent) (integer_constant (bool false)) (constant_bits 0u32)
 					(prerequisite_start target/prerequisite_start)
 					(prerequisite_end target/prerequisite_end)
-					(wove_result_layout target/wove_result_layout)))
+					(wove_result_layout target/wove_result_layout) (selector_use 0u8)))
 			(return (call graph_read index.inc 0i32 0i32 0u32))))
 
 	(fn bind_edge
@@ -793,7 +842,7 @@
 						(requested_start -1i32) (requested_end -1i32) (value_macro member/value_macro) (value_lossless member/value_lossless)
 						(null_value member/null_value) (extent -1i32) (integer_constant (bool false)) (constant_bits 0u32)
 						(prerequisite_start prerequisite_start) (prerequisite_end offset)
-						(wove_result_layout member/wove_result_layout)))
+						(wove_result_layout member/wove_result_layout) (selector_use 0u8)))
 					(let published (call publish_binding (borrow-shared source) selector importer
 						target (borrow-mut bindings) count))
 					(if
@@ -967,7 +1016,7 @@
 				(default_file use/default_file) (default_node use/default_node)
 				(native_file native_file) (optional (bool false)) (scalar_typedef (bool false))
 				(requested_start -1i32) (requested_end -1i32) (value_macro (bool false)) (value_lossless (bool false)) (null_value (bool false)) (extent -1i32) (integer_constant (bool false)) (constant_bits 0u32)
-				(prerequisite_start 0i32) (prerequisite_end 0i32) (wove_result_layout (bool false))))
+				(prerequisite_start 0i32) (prerequisite_end 0i32) (wove_result_layout (bool false)) (selector_use 0u8)))
 			(return (call graph_read count.inc 0i32 0i32 0u32))))
 
 	(fn c_scope_visiting

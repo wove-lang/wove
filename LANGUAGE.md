@@ -256,6 +256,11 @@ function if both use the same name. `(type (as Token ScanToken))` and
 An empty `(only)` visits the provider without binding a name. Aliases
 retain the original declaration's identity and storage.
 
+A missing Wove-file export is reported at the requested name with its
+provider. `wovec cc --check` also reports each unused Wove-file selector
+at its local name. A reference counts for the binding it resolves to in an
+active declaration. Ordinary builds accept unused selectors.
+
 A metadata entry uses a colon-prefixed tag such as `(:doc "text")`.
 Write each declared name immediately after its tag. This includes modules,
 functions, named types, local and module bindings, C bridge members, and
