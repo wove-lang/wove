@@ -19,6 +19,8 @@ select `build/editors/vscode/wove-language.vsix`.
 The grammar highlights form tags, names, metadata, types, and literals.
 It recognizes qualified constructors such as `Point.new`, `Point.alloc`, and
 `Status:Ok`.
+Conversion operations such as `i32:to-u32` and `index.to-u32` use the
+same operation highlighting as other qualified or receiver forms.
 Double-quoted strings use JSON escapes. Raw backtick strings can span lines and
 use a doubled backtick for an embedded backtick. Parentheses, double quotes,
 single quotes, and backticks pair while typing and can surround a selection.
