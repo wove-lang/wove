@@ -863,6 +863,17 @@ x86_64. Both bridge origins use the same native typedef and macro forms.
 | `offsetof` | The macro accepts a native record type and one directly declared field. Clang validates the native designator and exact `size_t` result. Nested fields and array element designators need a general checked member path operand. [Compiler support #785](https://github.com/wove-lang/wove/issues/785) |
 | `__STDC_VERSION_STDDEF_H__` | Absent in the audited profiles. |
 
+## Bundled `<stdlib.h>` coverage
+
+Both drivers load the renamed [stdlib.h.wove](stdlib.h.wove) provider.
+The installed fixture uses the same checks for bundled and project bridges
+in C11, C17, and C23.
+
+| Native members | Coverage or outstanding contract |
+| --- | --- |
+| `NULL` | The shared `c_null_value` contract passes the original macro to a fixed nullable slot. The fixture imports `NULL` from both `<stdlib.h>` and `<stddef.h>` under separate aliases and calls the native `mblen` reset with each. The allocating `realpath` bridge retains its existing literal-only `c_null` contract. |
+| `MB_CUR_MAX` | Each read evaluates the exact native expression through `c_macro`. The audited glibc headers return `size_t`, using the defining `Size` alias from `<stddef.h>`. Darwin expands to an `int` lvalue or an `int`-returning call, so its binding uses `i32`. The fixture compares with C in the startup locale, after setting a multibyte locale, and after restoring the `C` locale in the same isolated process. |
+
 ## Bundled math coverage
 
 Both compiler inventories load the checked-in `<math.h>` provider. The
@@ -916,12 +927,12 @@ interfaces and design constraints.
 | `signal.h` `Value`, `Event`, `sigqueue`, `sigwaitinfo`, `sigtimedwait`, and the `SIGEV_*` and `SIGRT*` values | Model union payloads, richer siginfo views, queued or retained callback notifications, and runtime signal bounds. |
 | `signal.h` `pthread_kill` and the deprecated XSI/BSD group | Use an explicit native pthread handle contract and select supported legacy declarations and callback records by target. |
 | `spawn.h` chdir, inherited descriptor, scheduling and Darwin architecture or port extensions in the disabled note | Check individual SDK and libc availability. Model native output arrays and state retained by exception-port configuration. |
-| `stdio.h` and `stdlib.h` `NULL` | Bind a pointer-valued header constant with an explicit nullable native pointer contract. |
+| `stdio.h` `NULL` | Bind a pointer-valued header constant with an explicit nullable native pointer contract. |
 | `stdio.h` `tmpnam` | Check caller storage against the actual header's `L_tmpnam` extent and track any result alias. |
 | `stdio.h` `setbuf`, `setvbuf` | Track buffer storage retained until the stream closes. |
 | `stdio.h` `sprintf`, `fscanf`, `scanf`, and `sscanf` | Bound the unbounded output of `sprintf` and model format-directed writable tail arguments for the scanning functions. |
 | `stdio.h` `vfprintf`, `vprintf`, `vsprintf`, `vsnprintf`, `vfscanf`, `vscanf`, and `vsscanf` | Represent native `va_list` storage and `va_copy` or `va_end` lifetime rules alongside the format contracts. |
-| `stdlib.h` `MB_CUR_MAX` and `strtold` | Read a locale-dependent native `size_t` expression at runtime. For `strtold`, preserve native `long double` and track an optional output pointer aliasing the input string. |
+| `stdlib.h` `strtold` | Preserve native `long double` and track an optional output pointer aliasing the input string. |
 | `sys/stat.h` timestamp aliases and host extensions | Represent overlapping timestamp aliases and add separate availability, ownership, and record contracts for host extensions. |
 | `sys/wait.h` `WCORE_DUMPED` and nullable usage for `wait3` and `wait4` | The audited headers omit `WCORE_DUMPED`. The wait calls use a live native `struct rusage` loan. Passing null needs the generic mutable native record contract. [Compiler prerequisite #686](https://github.com/wove-lang/wove/issues/686) |
 | `unistd.h` `execl`, `execle`, and `execlp` | Marshal each variable-length text operand to a call-scoped C string and supply a typed terminating null. `execle` also needs the environment vector after that null. The open scalar tail supplies neither pointer contract. |
