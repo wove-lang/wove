@@ -18,7 +18,12 @@
 #include "feature-paste-context.h"
 #endif
 
+#ifdef FIXTURE_SHADOW_PASTE
+#include "feature-paste-shadow.h"
+enum { FIXTURE_INPUT = FIXTURE_FEATURE(OUTPUT) + FIXTURE_SHADOW_RESULT };
+#else
 enum { FIXTURE_INPUT = FIXTURE_FEATURE(OUTPUT) };
+#endif
 extern int (fixture_ordinary_score)(int value);
 #define fixture_ordinary_score(value) ((value) + 8)
 
