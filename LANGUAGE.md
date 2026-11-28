@@ -1329,6 +1329,12 @@ operand and an optional object-like leaf fragment. Clang compares the
 expanded declarations and their resolved signatures, symbols, and
 attributes in every unit. Deferred uses and rebound macros keep the
 serial path.
+Two-identifier pastes and single-identifier stringification can also
+replay, including through a macro that forwards its formal arguments
+directly to the operator. Clang must observe the complete result in the
+expanded header text and agree on the native declaration and linked
+symbol. Unresolved operands, reserved paste products, deferred uses, and
+macro rescans keep the serial path.
 The prototype check includes pure and const functions, allocation size and
 alignment operands, unused-result diagnostics, and deprecation metadata.
 It preserves Clang's inferred attributes and inheritance from earlier
