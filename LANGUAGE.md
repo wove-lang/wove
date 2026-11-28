@@ -1454,6 +1454,7 @@ designator and the exact type of a value returned by the expansion.
 | Directive | Contract |
 | --- | --- |
 | `(c_macro)` | Bind a C macro with an exact signature or value type. Use a void macro call as a statement. Wove evaluates its ordinary arguments once in source order before invoking the macro. Put `(:pragma (c_macro_discard))` on a `shared-ref` formal when the header uses that operand only as a discarded expression. Wove checks and captures the borrow, then emits a C cast to `void` for that operand. |
+| `(c_prototype)` | Require an explicit fixed prototype for a native bridge function. Clang checks the declared native result and ordered parameter types against the selected C function. A declaration without parameter types in C11 or C17 is rejected. Use an explicit `(void)` prototype in C for a function with no parameters. |
 | `(c_cstr parameter ...)` | Copy byte views into NUL-terminated C strings and reject embedded NUL. Mutable views copy back their original length. |
 | `(c_cstr_offset output input)` | Adapt a native `char **` output into an exclusive `(mut-ref i32)` byte offset into a checked shared `c_cstr` input. The native function borrows the slot and input for the call and must write a pointer between the input start and the terminating NUL, inclusive. Wove checks the address before releasing the converted input and preserves the native return value and `errno`. This requires an exact, nonvariadic C function prototype. |
 | `(c_cstr_raw parameter ...)` | Copy all bytes, including embedded NUL, before adding a terminator. |
