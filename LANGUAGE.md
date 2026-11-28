@@ -175,8 +175,33 @@ namespace.
 | `record/header/samples.len.not-eqz` | `(i32:not-eqz (array:len record/header/samples))` |
 | `record/header/size.inc` | `(i32:inc (struct:get (struct:get record header) size))` for an `i32` field |
 
-A receiver path uses slash separators before the dot. Quoted import and
+A receiver path may use slash separators before a dot. Quoted import and
 embed paths continue to use string syntax.
+
+### Bracket indexing
+
+Use `array[index]` to read or borrow the place selected by
+`(array:get array index)`. Attach each opening bracket to its receiver.
+The brackets contain one ordinary expression of type `i32`. For example,
+`data[(call next_index)]` evaluates the index once. The same element-type,
+bounds, live-slot, and borrow checks apply as for `array:get`.
+
+Apply bracket, slash, and dot suffixes in their written order. Each
+operation takes its receiver from the checked result of the preceding
+step. For example, with a `u32` field `a`:
+
+| Shorthand | Canonical form |
+| --- | --- |
+| `rows[i].len` | `(array:len (array:get rows i))` |
+| `rows[i][j].gtz` | `(i32:gtz (array:get (array:get rows i) j))` for an `i32` element |
+| `rows[i]/path/a` | `(struct:get (struct:get (array:get rows i) path) a)` |
+| `rows[i]/path/a.gtz` | `(u32:gtz (struct:get (struct:get (array:get rows i) path) a))` |
+
+A selected owned row can supply a shared view for an immediate length or
+element read. Receiver evaluation precedes the index of its next access.
+Use `(array.set index value)` or `(array:set array index value)` to
+replace an element. Use the existing borrow and move forms when working
+with its place.
 
 ## Where forms go
 
