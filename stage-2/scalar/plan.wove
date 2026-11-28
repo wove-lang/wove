@@ -99,7 +99,8 @@
 	(use wove-file "./worker.wove" (only worker_signature worker_receipt_result worker_result_type worker_queue_loan))
 	(use wove-file "./syntax.wove"
 		(only entry_keyword value_keyword enum_operands place_keyword
-			is_aggregate_allocation (value struct_alloc_kind) (value enum_alloc_kind) (value qualified_alloc_kind) (value aggregate_unfilled_value) (value enum_short_kind) (value receiver_operation_kind) (value binding_reference) entry_at entry_form entry_operands (value array_try_copy_kind) (value fn_ref_kind) (value indirect_call_kind) is_direct_call is_worker_launch is_worker_submission is_worker_pool_operation (value worker_spawn_join_kind)
+			is_aggregate_allocation (value struct_alloc_kind) (value enum_alloc_kind) (value qualified_alloc_kind) (value aggregate_unfilled_value) (value enum_short_kind) (value receiver_operation_kind) (value binding_reference) entry_at entry_form entry_operands (value array_try_copy_kind) (value fn_ref_kind) (value indirect_call_kind) (value pending_indirect_call)
+			(value indirect_argument_gate) is_direct_call is_worker_launch is_worker_submission is_worker_pool_operation (value worker_spawn_join_kind)
 			(value worker_spawn_on_kind) (value worker_try_spawn_kind) (value worker_open_pool_kind) (value worker_try_close_kind) (value worker_join_kind) (value worker_queue_kind) (value worker_push_kind) (value worker_pop_front_kind) is_worker_queue_access is_worker_collect read_statement scalar_type scalar_operator is_fixed_initializer (value fixed_owner_take) (value fixed_owner_transfer) (value fixed_list_kind) (value pending_exact_move) (value fixed_take_request)
 			is_byte_view_type is_reborrow_keyword is_scalar_name same_name native_alloc_kind is_native_owner_constructor
 			(value native_tail_report_kind) (value native_tail_load_kind) (value native_tail_report_borrow_kind)
@@ -1933,8 +1934,9 @@
 			(return (call entry_at node index 0u32))))
 
 	(fn plan_indirect_call
-		(:doc "Check a resolved callable binding and its arguments in signature order.")
-		(:expect (tests "stage-2/cli/native/function_values/cases.tsv") (issues "gh:wove-lang/wove:475"))
+		(:doc "Check a resolved callable target and its arguments in signature order.")
+		(:expect (tests "stage-2/cli/native/function_values/cases.tsv")
+			(issues "gh:wove-lang/wove:475" "gh:wove-lang/wove:613"))
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (node SourceNode)
 			(index i32) (operand i32) (expected u32) (records (shared-array ScalarRecord))
 			(expressions (mut-array ScalarExpression)))
@@ -2121,6 +2123,21 @@
 						(:doc "Only an absent value permits checking the operation or function namespace.")
 						(error.not-eq 34u32)
 						(then (return resolved)))))
+			(if
+				(:doc "Check an inline target as a value before deriving the argument expectations.")
+				(bare.not.and (bool:not (operation.or specialization)))
+				(then
+					(expressions.set operand
+						(call expression_row 0u32 42u32 -1i32 -1i32 0i32 0i32 (bool false)))
+					(expressions.set index
+						(call expression_row pending_indirect_call expected -1i32 operand 0i32 0i32 (bool false)))
+					(let first name/next_sibling)
+					(if
+						(:doc "The first argument waits for the complete target subtree and its resolved signature.")
+						first.not-ltz
+						(then (expressions.set first
+							(call expression_row indirect_argument_gate 0u32 index -1i32 0i32 0i32 (bool false)))))
+					(return (call entry_at node index 0u32))))
 			(let-mut target -1i32)
 			(if
 				(:doc "A specialized call or unshadowed operation names its already registered declaration.")
@@ -2128,10 +2145,6 @@
 				(then (set target (call find_function_instance (borrow-shared functions)
 					name/generic_value.to-i32)))
 				(else
-					(if
-						(:doc "An ordinary direct call needs a bare name.")
-						bare.not
-						(then (return (call entry_at name -1i32 34u32))))
 					(set target (call resolve_call_target (borrow-shared source) (borrow-shared nodes)
 						(borrow-shared functions) (borrow-shared bindings) caller name))))
 			(if
@@ -5300,6 +5313,11 @@
 				(kind.eq pending_match_value)
 				(then (return (call finish_match_value (borrow-shared nodes)
 					index row (borrow-shared records) (borrow-mut expressions)))))
+			(if
+				(:doc "A call without written arguments can finish as soon as its target type is available.")
+				(kind.eq pending_indirect_call)
+				(then (return (call plan_indirect_call (borrow-shared source) (borrow-shared nodes)
+					nodes[index] index row/first row/type (borrow-shared records) (borrow-mut expressions)))))
 			(let receiver row/first)
 			(let expected row/type)
 			(if
@@ -5337,6 +5355,23 @@
 							(if checked/error.gtz (then (return checked)))))
 					(set index index.dec)))
 			(return (EntryRead.new (operand -1i32) (start 0i32) (end 0i32) (error 0u32) (related -1i32)))))
+
+	(fn prepare_indirect_arguments
+		(:doc "Finish the target before deriving the first argument's exact type.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (argument i32) (call_index i32)
+			(caller ScalarFunction) (view_start i32) (bindings (shared-array GraphBinding))
+			(records (shared-array ScalarRecord)) (expressions (mut-array ScalarExpression)))
+		(returns EntryRead)
+		(body
+			(let invocation expressions[call_index])
+			(let target invocation/first)
+			(let checked (call finish_value_rows (borrow-shared source) (borrow-shared nodes)
+				target argument.dec caller view_start
+				(borrow-shared bindings) (borrow-shared records) (borrow-mut expressions)))
+			(if checked/error.gtz (then (return checked)))
+			(return (call plan_indirect_call (borrow-shared source) (borrow-shared nodes)
+				nodes[call_index] call_index target invocation/type
+				(borrow-shared records) (borrow-mut expressions)))))
 
 	(fn prepare_match_results
 		(:doc "Finish the subject and resolve its cases at the point where their arm expressions become visible.")
@@ -5469,7 +5504,19 @@
 				(bool:and (index.lt caller/tree_limit)
 					(i32:lt nodes[index]/start end))
 				(body
-					(let row expressions[index])
+					(let-mut row expressions[index])
+					(if
+						(:doc "Resolve the inline target before visiting the first argument and imposing its exact type.")
+						(row/kind.eq indirect_argument_gate)
+						(then
+							(let checked (call prepare_indirect_arguments (borrow-shared source) (borrow-shared nodes)
+								index row/target caller view_start
+								(borrow-shared bindings) (borrow-shared records) (borrow-mut expressions)))
+							(if
+								(:doc "Keep the target or argument span reported while checking the call signature.")
+								checked/error.gtz
+								(then (return (call expression_error caller (borrow-shared nodes) checked))))
+							(set row expressions[index])))
 					(let type row/type)
 					(let kind row/kind)
 					(let member_move (kind.eq pending_member_move))
