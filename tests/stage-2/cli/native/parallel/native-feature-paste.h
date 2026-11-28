@@ -15,8 +15,7 @@
 #endif
 
 #ifdef FIXTURE_UNKNOWN_PASTE
-#define __BASE_FILE(part) __BASE_FILE_ ## part
-enum { FIXTURE_PATH_SIZE = sizeof(__BASE_FILE(_)) };
+#include "feature-paste-context.h"
 #endif
 
 enum { FIXTURE_INPUT = FIXTURE_FEATURE(OUTPUT) };
