@@ -1,8 +1,11 @@
 // Copyright (c) 2026 wove contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+#include <errno.h>
 #include <locale.h>
+#include <math.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdlib.h>
 
 #if defined(__APPLE__)
@@ -42,4 +45,22 @@ static inline bool fixture_multibyte_locale(void)
 static inline bool fixture_c_locale(void)
 {
 	return setlocale(LC_CTYPE, "C") != NULL && MB_CUR_MAX == 1;
+}
+
+_Static_assert(_Generic(&strtold, long double (*)(const char *, char **): 1, default: 0),
+	"native strtold prototype");
+
+// Compare each installed bridge form with an independent native conversion.
+static inline bool fixture_strtold_matches(const char *text, long double with_end,
+	long double without_end, int32_t position, int32_t with_errno, int32_t without_errno)
+{
+	char *end = NULL;
+	errno = 0;
+	long double expected = strtold(text, &end);
+	int expected_errno = errno;
+	errno = 0;
+	long double expected_without = strtold(text, NULL);
+	return position == end - text && with_errno == expected_errno && without_errno == errno
+		&& with_end == expected && !!signbit(with_end) == !!signbit(expected)
+		&& without_end == expected_without && !!signbit(without_end) == !!signbit(expected_without);
 }
