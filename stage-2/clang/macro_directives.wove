@@ -1,7 +1,7 @@
 (module clang_macro_directives
 	(:copyright "Copyright (c) 2026 wove contributors")
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(:doc "Verify that selected macro definitions can substitute scalar argument tokens without rewriting them.")
+	(:doc "Check scalar macro replacements in Clang's ordered history and effective definition table.")
 
 	(use wove-file "./macro_replay.wove" (only (value macro_guard_prefix)))
 	(use wove-file "../c/identifiers.wove" (only is_c_identifier_start is_c_identifier_byte))
@@ -163,18 +163,12 @@
 				(body (if (token.eq byte) (then (return (bool true))))))
 			(return (bool false))))
 
-	(fn substitutable_definition
-		(:doc "Require a fixed replacement using formal reads, scalar punctuation, and numeric operands.")
-		(params (source (shared-array u8)) (formals_open i32) (end i32)) (returns bool)
+	(fn scalar_replacement
+		(:doc "Require replacement tokens with no opaque operators or free context-sensitive names.")
+		(params (source (shared-array u8)) (replacement i32) (end i32) (formals i32) (close i32))
+		(returns bool)
 		(body
-			(if
-				(:doc "A function-like definition has no space before the opening parenthesis.")
-				(bool:or (formals_open.ge end) (u8:not-eq (source.get formals_open) 40u8))
-				(then (return (bool false))))
-			(let formals formals_open.inc)
-			(let close (call fixed_macro_formals_end (borrow-shared source) formals end))
-			(if close.ltz (then (return (bool false))))
-			(let first (call macro_space (borrow-shared source) close.inc end))
+			(let first (call macro_space (borrow-shared source) replacement end))
 			(let-mut cursor first)
 			(while
 				(:doc "Token pasting, stringification, variadic helpers, and context-sensitive names cannot enter this grammar.")
@@ -208,6 +202,79 @@
 									(set cursor cursor.inc)))))
 					(set cursor (call macro_space (borrow-shared source) cursor end))))
 			(return (first.lt end))))
+
+	(fn substitutable_definition
+		(:doc "Require a fixed replacement using formal reads, scalar punctuation, and numeric operands.")
+		(params (source (shared-array u8)) (formals_open i32) (end i32)) (returns bool)
+		(body
+			(if
+				(:doc "A function-like definition has no space before the opening parenthesis.")
+				(bool:or (formals_open.ge end) (u8:not-eq (source.get formals_open) 40u8))
+				(then (return (bool false))))
+			(let formals formals_open.inc)
+			(let close (call fixed_macro_formals_end (borrow-shared source) formals end))
+			(if close.ltz (then (return (bool false))))
+			(return (call scalar_replacement (borrow-shared source) close.inc end formals close))))
+
+	(fn ordinary_macro_definition
+		(:doc "Check either a fixed function-like replacement or an object-like scalar expression.")
+		(params (source (shared-array u8)) (row MacroLine)) (returns bool)
+		(body
+			(if (row/first.ge row/last) (then (return (bool false))))
+			(let start (call macro_space (borrow-shared source) row/last row/end))
+			(if (start.eq row/end) (then (return (bool false))))
+			(if
+				(:doc "Clang separates an object replacement from its name with whitespace.")
+				(start.eq row/last)
+				(then (return (call substitutable_definition (borrow-shared source) start row/end))))
+			(return (call scalar_replacement (borrow-shared source) start row/end 0i32 0i32))))
+
+	(fn ordinary_macro_line
+		(:doc "Classify a normalized definition from the ordered Clang capture.")
+		(params (source (shared-array u8)) (start i32)) (returns bool)
+		(body
+			(return (call ordinary_macro_definition (borrow-shared source)
+				(call read_macro_line (borrow-shared source) start (borrow-shared define_prefix))))))
+
+	(fn effective_ordinary_macro
+		(:doc "Check the final replacement and resolve all free numeric operands in that same table.")
+		(params (state (shared-array u8)) (name (shared-array u8))) (returns bool)
+		(body
+			(let-mut start 0i32)
+			(while
+				(:doc "The complete final table includes every name still available to generated C.")
+				(start.lt state.len)
+				(body
+					(let row (call read_macro_line (borrow-shared state) start (borrow-shared define_prefix)))
+					(if
+						(:doc "Recheck the effective definition even if an implicit header replaced it.")
+						(call same_bytes (borrow-shared state) row/first row/last
+							(borrow-shared name) 0i32 name.len)
+						(then
+							(return (bool:or (i32:eq row/end (call macro_space
+									(borrow-shared state) row/last row/end))
+								(call ordinary_macro_definition (borrow-shared state) row)))))
+					(set start row/next)))
+			(return (bool true))))
+
+	(fn ordinary_macro_state_safe
+		(:doc "Require each scalar replacement from the selected headers to remain safe at generated use sites.")
+		(params (history (shared-array u8)) (start i32) (state (shared-array u8))) (returns bool)
+		(body
+			(let-mut cursor start)
+			(while
+				(:doc "Previous definitions may have been replaced or removed as the preamble expanded.")
+				(cursor.lt history.len)
+				(body
+					(let row (call read_macro_line (borrow-shared history) cursor (borrow-shared define_prefix)))
+					(if
+						(:doc "An absent macro does not expand, and a live macro needs the same closed grammar.")
+						(bool:and (call ordinary_macro_definition (borrow-shared history) row)
+							(bool:not (call effective_ordinary_macro (borrow-shared state)
+								(borrow-shared (history.range row/first row/last)))))
+						(then (return (bool false))))
+					(set cursor row/next)))
+			(return (bool true))))
 
 	(fn safe_macro_definitions
 		(:doc "Require every requested macro spelling to have a safe definition in this complete preprocessor capture.")

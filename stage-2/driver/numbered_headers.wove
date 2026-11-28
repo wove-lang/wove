@@ -7,11 +7,11 @@
 	(use wove-file "../clang/capture.wove" (only run_clang_replay_capture capture_replay_prototypes check_replay_deployment capture_replay_dependency capture_replay_macro_state))
 	(use wove-file "../clang/attribute_replay.wove" (only needs_prototype_payloads append_prototype_payloads))
 	(use wove-file "../clang/trace.wove" (only include_line trace_length))
-	(use wove-file "../clang/replay.wove" (only replay_directives_safe replay_declaration_mode))
+	(use wove-file "../clang/replay.wove" (only replay_directive_mode replay_declaration_mode (value ordinary_macro_directives)))
 	(use wove-file "../clang/native_replay.wove" (only write_native_identities (value plain_declaration)))
 	(use wove-file "../clang/dependencies.wove" (only dependency_name_end unused_native_function))
 	(use wove-file "../clang/static_inline_uses.wove" (only static_inline_uses_safe))
-	(use wove-file "../clang/macro_directives.wove" (only safe_macro_definitions))
+	(use wove-file "../clang/macro_directives.wove" (only safe_macro_definitions ordinary_macro_state_safe))
 	(use wove-file "../clang/macro_resets.wove" (only has_observed_macro_reset complete_reset_history complete_macro_table))
 	(use wove-file "../clang/macro_replay.wove" (only append_macro_identities))
 	(use wove-file "../clang/variadic_replay.wove" (only append_variadic_identities))
@@ -114,7 +114,8 @@
 		(:doc "Check the serial prefix's preprocessing and declarations together before comparing numbered paths.")
 		(params (program (shared-array u8)) (options (shared-array u8)) (path (shared-array u8))
 			(baseline (shared-array u8)) (trace (mut-array u8)) (identities (mut-array FileStamp))
-			(declaration (mut-array u8)) (deferred (mut-array u8)) (macros (shared-array u8)) (borrowed bool) (writable bool) (fixed_calls bool) (variadic_calls bool))
+			(declaration (mut-array u8)) (deferred (mut-array u8)) (directives (mut-array u8))
+			(macros (shared-array u8)) (borrowed bool) (writable bool) (fixed_calls bool) (variadic_calls bool))
 		(returns (optional (owned-array u8)))
 		(body
 			(let captured (call run_clang_replay_capture (borrow-shared program) (borrow-shared options)
@@ -133,11 +134,10 @@
 				(bool:not (borrowed.or writable))
 				(then
 					(let no_ast (array:alloc JsonNode 0i32))
-					(if
-						(:doc "An ordinary plan can check directive shape without a declaration AST.")
-						(bool:not (call replay_directives_safe (borrow-shared output) base
-							(borrow-shared baseline) (borrow-shared no_ast) (bool false) (bool false) (borrow-shared macros)))
-						(then (return (optional:none (owned-array u8)))))))
+					(let mode (call replay_directive_mode (borrow-shared output) base
+						(borrow-shared baseline) (borrow-shared no_ast) (bool false) (bool false) (borrow-shared macros)))
+					(if mode.eqz (then (return (optional:none (owned-array u8)))))
+					(directives.set 0i32 mode)))
 			(if
 				(:doc "The trace must identify every header before the JSON AST pass.")
 				(bool:not (call include_identities (borrow-shared trace) (borrow-mut identities) (bool false)))
@@ -169,9 +169,12 @@
 				(then (return (optional:none (owned-array u8)))))
 			(if
 				(:doc "A borrowed object's new macro may only name an externally declared live slot.")
-				(bool:and (borrowed.or writable) (bool:not (call replay_directives_safe (borrow-shared output) base
-					(borrow-shared declarations_bytes) (borrow-shared statements) borrowed writable (borrow-shared macros))))
-				(then (return (optional:none (owned-array u8)))))
+				(borrowed.or writable)
+				(then
+					(let directive_mode (call replay_directive_mode (borrow-shared output) base
+						(borrow-shared declarations_bytes) (borrow-shared statements) borrowed writable (borrow-shared macros)))
+					(if directive_mode.eqz (then (return (optional:none (owned-array u8)))))
+					(directives.set 0i32 directive_mode)))
 			(declaration.set 0i32 mode)
 			(return (optional:some (move output)))))
 
@@ -282,7 +285,7 @@
 			(return (call append_variadic_identities (borrow-shared bytes) (borrow-shared statements)
 				(borrow-mut output) macros variadic_count))))
 
-	(fn observed_reset_state
+	(fn observed_macro_state
 		(:doc "Read the final macro table only when both Clang observations resolve the already witnessed includes.")
 		(params (program (shared-array u8)) (options (shared-array u8)) (path (shared-array u8))
 			(history (shared-array u8)) (serial_trace (shared-array u8)) (identities (mut-array FileStamp))
@@ -310,7 +313,7 @@
 				(then (return (array:alloc u8 0i32))))
 			(let state (move result.unwrap))
 			(if
-				(:doc "A malformed or missing table cannot authorize the reset.")
+				(:doc "A malformed or missing table cannot establish the effective replacements.")
 				(bool:not (call complete_macro_table (borrow-shared state)))
 				(then (return (array:alloc u8 0i32))))
 			(return (move state))))
@@ -360,7 +363,7 @@
 						(:doc "Matching ordered changes must leave the same effective definitions for later generated C.")
 						macro_state.len.gtz
 						(then
-							(let state (call observed_reset_state (borrow-shared program) (borrow-shared options)
+							(let state (call observed_macro_state (borrow-shared program) (borrow-shared options)
 								(borrow-shared path) (borrow-shared (output.range 0i32 result/length))
 								(borrow-shared serial_trace) (borrow-mut identities) boundary (borrow-shared shared)))
 							(if
@@ -556,7 +559,8 @@
 		(params (program (shared-array u8)) (options (shared-array u8)) (serial_path (shared-array u8)) (count i32)
 			(prefix (shared-array u8)) (names (shared-array u8)) (explicit_trace (shared-array u8))
 			(directive (shared-array u8)) (macros (shared-array u8)) (trace (mut-array u8))
-			(identities (mut-array FileStamp)) (resolve_native bool) (resets bool) (variadic_count i32))
+			(identities (mut-array FileStamp)) (resolve_native bool) (observe bool)
+			(explicit (shared-array u8)) (ordinary_start i32) (variadic_count i32))
 		(returns bool)
 		(body
 			(let serial (call implicit_replay_source (borrow-shared prefix) (borrow-shared names)
@@ -591,13 +595,18 @@
 				(else 0i32)))
 			(let-mut effective (array:alloc u8 0i32))
 			(if
-				(:doc "Resets must be compared after the implicit headers have applied their own effects.")
-				(resets.and macro_count.not-ltz)
-				(then (set effective (call observed_reset_state (borrow-shared program) (borrow-shared options)
+				(:doc "Read effective definitions after the implicit headers have applied their own effects.")
+				(observe.and macro_count.not-ltz)
+				(then (set effective (call observed_macro_state (borrow-shared program) (borrow-shared options)
 					(borrow-shared serial_path) (borrow-shared output) (borrow-shared trace)
 					(borrow-mut identities) -1i32 (borrow-shared serial_path)))))
 			(let removed (call unlink (borrow-shared serial_path)))
-			(if (resets.and effective.len.eqz) (then (return (bool false))))
+			(if (observe.and effective.len.eqz) (then (return (bool false))))
+			(if
+				(:doc "A newly admitted replacement must be safe where the generated C actually uses it.")
+				(ordinary_start.not-ltz.and (bool:not (call ordinary_macro_state_safe
+					(borrow-shared explicit) ordinary_start (borrow-shared effective))))
+				(then (return (bool false))))
 			(let boundary (call trace_length (borrow-shared explicit_trace)))
 			(if
 				(:doc "The implicit header must extend the already certified explicit include trace.")
@@ -619,6 +628,24 @@
 				(borrow-shared output) (borrow-shared trace) (borrow-mut identities) boundary
 				(borrow-shared (native.range 0i32 width)) (borrow-shared effective) macro_count variadic_count))))
 
+	(fn emitted_implicit_header
+		(:doc "Read the compiler-added header immediately after the verified includes in the serial artifact.")
+		(params (serial (shared-array u8)) (start i32)) (returns u8)
+		(body
+			(if
+				(:doc "The numbered emitter moves this same runtime directive inside program.h.")
+				(bool:and (i32:ge (serial.len.sub start) runtime_directive.len)
+					(call same_bytes (borrow-shared serial) start (start.add runtime_directive.len)
+					(borrow-shared runtime_directive) 0i32 runtime_directive.len))
+				(then (return implicit_runtime)))
+			(if
+				(:doc "The fixed-width preamble can also extend the effective macro context.")
+				(bool:and (i32:ge (serial.len.sub start) stdint_directive.len)
+					(call same_bytes (borrow-shared serial) start (start.add stdint_directive.len)
+					(borrow-shared stdint_directive) 0i32 stdint_directive.len))
+				(then (return implicit_stdint)))
+			(return 0u8)))
+
 	(fn certify_numbered_includes
 		(:doc `Certify the selected bytes from write_includes for the final staged frontend context.
 
@@ -630,7 +657,7 @@
 		expansion exposes preprocessing state that produces no source of its own.
 		An uncertain audit leaves the serial path and its diagnostics available.`)
 		(params (program (shared-array u8)) (options (shared-array u8)) (serial_path (shared-array u8))
-			(count i32) (prefix (shared-array u8)) (guards (shared-array u8)) (names (shared-array u8))
+			(count i32) (serial (shared-array u8)) (prefix (shared-array u8)) (guards (shared-array u8)) (names (shared-array u8))
 			(macros (shared-array u8)) (declaration (mut-array u8)) (deferred (mut-array u8))
 			(implicit u8) (borrowed bool) (writable bool) (resolve_native bool) (fixed_calls bool)
 			(variadic_count i32)) (returns bool)
@@ -666,10 +693,11 @@
 					(bool:not (call write_new_file (borrow-shared serial_path) (borrow-shared probe))))
 				(then (return (bool false))))
 			(let-mut identities (array:alloc FileStamp include_limit))
+			(let-mut directives (array:alloc u8 1i32))
 			(let captured (call serial_snapshot (borrow-shared program) (borrow-shared options) (borrow-shared serial_path)
 				(borrow-shared (baseline.range 0i32 base)) (borrow-mut trace)
-				(borrow-mut identities) (borrow-mut declaration) (borrow-mut deferred) (borrow-shared macros) borrowed writable
-				fixed_calls variadic_count.gtz))
+				(borrow-mut identities) (borrow-mut declaration) (borrow-mut deferred) (borrow-mut directives)
+				(borrow-shared macros) borrowed writable fixed_calls variadic_count.gtz))
 			(if
 				(:doc "Remove the temporary serial prefix even when preprocessing or certification failed.")
 				captured.is-null
@@ -677,14 +705,21 @@
 					(let removed (call unlink (borrow-shared serial_path)))
 					(return (bool false))))
 			(let source (move captured.unwrap))
-			(let resets (call has_observed_macro_reset (borrow-shared source) base))
+			(let ordinary (u8:eq (directives.get 0i32) ordinary_macro_directives))
+			(let effective_implicit (if
+				(:doc "Ordinary replacements need the actual header context even for simple native signatures.")
+				ordinary
+				(then (call emitted_implicit_header (borrow-shared serial) prefix.len))
+				(else implicit)))
+			(let ordinary_start (if ordinary (then base) (else -1i32)))
+			(let observe_state (ordinary.or (call has_observed_macro_reset (borrow-shared source) base)))
 			(let macro_count (if
 				(:doc "Check definitions in the exact translation unit when its preamble is already complete.")
-				implicit.eqz
+				effective_implicit.eqz
 				(then (call safe_macro_definitions (borrow-shared source) (borrow-shared macros)))
 				(else 0i32)))
 			(let compare_native (resolve_native.or (plain_declaration.lt (declaration.get 0i32))))
-			(let direct (implicit.eqz.and (compare_native.or macro_count.gtz)))
+			(let direct (effective_implicit.eqz.and (compare_native.or macro_count.gtz)))
 			(let-mut native (array:alloc u8 (if direct (then native_identity_capacity) (else 0i32))))
 			(let native_width (if
 				(:doc "Without an implicit include, the audited serial prefix is the actual identity context.")
@@ -693,16 +728,21 @@
 					(borrow-shared serial_path) (borrow-shared trace) (borrow-mut identities)
 					-1i32 (borrow-shared serial_path) macro_count variadic_count (borrow-mut native)))
 				(else 0i32)))
-			(let observe (resets.and implicit.eqz))
+			(let observe (observe_state.and effective_implicit.eqz))
 			(let-mut effective (array:alloc u8 0i32))
 			(if
 				(:doc "A flat preamble is complete at the same point as the ordered history.")
 				(observe.and macro_count.not-ltz)
-				(then (set effective (call observed_reset_state (borrow-shared program) (borrow-shared options)
+				(then (set effective (call observed_macro_state (borrow-shared program) (borrow-shared options)
 					(borrow-shared serial_path) (borrow-shared source) (borrow-shared trace)
 					(borrow-mut identities) -1i32 (borrow-shared serial_path)))))
 			(let removed (call unlink (borrow-shared serial_path)))
 			(if (observe.and effective.len.eqz) (then (return (bool false))))
+			(if
+				(:doc "The effective table must keep newly admitted replacement tokens context independent.")
+				(ordinary.and (effective_implicit.eqz.and (bool:not (call ordinary_macro_state_safe
+					(borrow-shared source) base (borrow-shared effective)))))
+				(then (return (bool false))))
 			(if
 				(:doc "A failed audit or missing required identity leaves the original serial path available.")
 				(bool:or (macro_count.ltz.or removed.not-eqz)
@@ -710,22 +750,22 @@
 				(then (return (bool false))))
 			(if
 				(:doc "Native layouts and operands can depend on the implicit preamble context.")
-				implicit.gtz
+				effective_implicit.gtz
 				(then
 					(let-mut implicit_trace (array:alloc u8 trace_capacity))
 					(if
 						(:doc "A fixed-width-only preamble includes stdint directly.")
-						(implicit.eq implicit_stdint)
+						(effective_implicit.eq implicit_stdint)
 						(then (return (call certify_implicit_context (borrow-shared program) (borrow-shared options)
 							(borrow-shared serial_path) count (borrow-shared (probe.range 0i32 next))
 							(borrow-shared names) (borrow-shared trace) (borrow-shared stdint_directive)
 							(borrow-shared macros) (borrow-mut implicit_trace) (borrow-mut identities)
-							compare_native resets variadic_count))))
+							compare_native observe_state (borrow-shared source) ordinary_start variadic_count))))
 					(return (call certify_implicit_context (borrow-shared program) (borrow-shared options)
 						(borrow-shared serial_path) count (borrow-shared (probe.range 0i32 next))
 						(borrow-shared names) (borrow-shared trace) (borrow-shared runtime_directive)
 						(borrow-shared macros) (borrow-mut implicit_trace) (borrow-mut identities)
-						compare_native resets variadic_count))))
+						compare_native observe_state (borrow-shared source) ordinary_start variadic_count))))
 			(return (call replay_numbered_context (borrow-shared program) (borrow-shared options)
 				(borrow-shared serial_path) count (borrow-shared probe) (borrow-shared common_probe)
 				(borrow-shared source) (borrow-shared trace) (borrow-mut identities) -1i32
