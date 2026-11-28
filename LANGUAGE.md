@@ -1227,8 +1227,11 @@ including tags defined inside a record, and follows record typedefs across
 redeclarations. An unavailable definition is reported at the type selector.
 
 Numbered native builds reuse checked C declarations when the selected Clang
-sees matching preprocessing and declaration identities in each unit. The
-prototype check includes pure and const functions, allocation size and
+sees matching preprocessing and declaration identities in each unit.
+Header macro resets also require matching preexisting definitions, ordered
+changes, and final macro definitions. Macro-stack pragmas and resets of
+compiler builtins use serial C.
+The prototype check includes pure and const functions, allocation size and
 alignment operands, unused-result diagnostics, and deprecation metadata.
 It preserves Clang's inferred attributes and inheritance from earlier
 declarations. A checked native release keeps its linked symbol, one-parameter

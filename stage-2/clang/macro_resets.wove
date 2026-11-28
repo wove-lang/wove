@@ -1,0 +1,189 @@
+(module clang_macro_resets
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Recognize normalized macro resets and require observable state at the end of the preamble.")
+
+	(use wove-file "./macro_directives.wove" (only read_macro_line macro_space (value define_prefix)))
+	(use wove-file "../text/bytes.wove" (only same_bytes))
+
+	(let undef_prefix "#undef ")
+	(let paste_operator "##")
+	(let paste_prefix "(c) c##")
+	(let hidden_pragma_words "push_macro\u0000pop_macro\u0000_Pragma\u0000__pragma\u0000")
+	(let hidden_token_forms "%:%:\u0000??=\u0000??/\u0000")
+
+	(fn observed_macro_reset
+		(:doc "Accept only a complete Clang undef directive with an ordinary C identifier operand.")
+		(params (source (shared-array u8)) (start i32) (end i32)) (returns bool)
+		(body
+			(let row (call read_macro_line (borrow-shared source) start (borrow-shared undef_prefix)))
+			(return (bool:and (row/first.lt row/last)
+				(bool:and (row/end.eq end) (i32:eq (call macro_space
+					(borrow-shared source) row/last end) end))))))
+
+	(fn has_observed_macro_reset
+		(:doc "Trigger the additional observations only for resets added by the audited headers.")
+		(params (source (shared-array u8)) (start i32)) (returns bool)
+		(body
+			(let-mut cursor start)
+			(while
+				(:doc "A reset starts on the same line as its complete operand.")
+				(cursor.lt source.len)
+				(body
+					(let row (call read_macro_line (borrow-shared source) cursor (borrow-shared undef_prefix)))
+					(if (row/first.lt row/last) (then (return (bool true))))
+					(set cursor row/next)))
+			(return (bool false))))
+
+	(fn contains_text
+		(:doc "Find a literal fragment while staying inside the captured bytes.")
+		(params (source (shared-array u8)) (needle (shared-array u8))) (returns bool)
+		(body
+			(let last (source.len.sub needle.len))
+			(if (needle.len.eqz.or last.ltz) (then (return (bool false))))
+			(let first (needle.get 0i32))
+			(for
+				(:doc "Compare every possible starting position, including the final one.")
+				(let start) (range 0i32 last.inc)
+				(body
+					(if
+						(:doc "An exact byte match is enough to decline this bounded proof.")
+						(bool:and (u8:eq (source.get start) first)
+							(call same_bytes (borrow-shared source) start (start.add needle.len)
+								(borrow-shared needle) 0i32 needle.len))
+						(then (return (bool true))))))
+			(return (bool false))))
+
+	(fn contains_hidden_form
+		(:doc "Look for any of the packed spellings whose effects the plain directive stream can omit.")
+		(params (source (shared-array u8)) (forms (shared-array u8))) (returns bool)
+		(body
+			(let-mut start 0i32)
+			(for
+				(:doc "Each NUL ends one nonempty candidate spelling.")
+				(let end) (range 0i32 forms.len)
+				(body
+					(if
+						(:doc "Use exact slices so the separator never reaches the source search.")
+						(u8:eqz (forms.get end))
+						(then
+							(if (call contains_text (borrow-shared source) (borrow-shared (forms.range start end)))
+								(then (return (bool true))))
+							(set start end.inc)))))
+			(return (bool false))))
+
+	(fn integer_suffix_byte
+		(:doc "Recognize the letters that Clang pastes onto its predefined integer tokens.")
+		(params (byte u8)) (returns bool)
+		(body (return (bool:or (byte.eq 76u8) (byte.eq 85u8)))))
+
+	(fn numeric_paste
+		(:doc "Recognize Clang's one-formal integer suffix paste with a literal right operand.")
+		(params (source (shared-array u8)) (name_end i32) (line_end i32)) (returns bool)
+		(body
+			(let first (name_end.add paste_prefix.len))
+			(if
+				(:doc "Requiring the entire formal list excludes a suffix that is itself a macro argument.")
+				(bool:or (first.ge line_end)
+					(bool:not (call same_bytes (borrow-shared source) name_end first
+						(borrow-shared paste_prefix) 0i32 paste_prefix.len)))
+				(then (return (bool false))))
+			(let-mut last first)
+			(while
+				(:doc "The literal uppercase suffix cannot form a pragma operator.")
+				(bool:and (last.lt line_end) (call integer_suffix_byte (source.get last)))
+				(body (set last last.inc)))
+			(return (bool:and (first.lt last)
+				(i32:eq (call macro_space (borrow-shared source) last line_end) line_end)))))
+
+	(fn has_opaque_paste
+		(:doc "A paste outside the literal integer suffix form could synthesize a pragma operator.")
+		(params (source (shared-array u8))) (returns bool)
+		(body
+			(let-mut cursor 0i32)
+			(while
+				(:doc "Check each line independently, including compiler-provided and command-line definitions.")
+				(cursor.lt source.len)
+				(body
+					(let row (call read_macro_line (borrow-shared source) cursor (borrow-shared define_prefix)))
+					(let text (borrow-shared (source.range cursor row/end)))
+					(if
+						(:doc "Only the exact single-formal form can establish a harmless paste.")
+						(bool:and (call contains_text (borrow-shared text) (borrow-shared paste_operator))
+							(bool:not (bool:and (row/first.lt row/last)
+								(call numeric_paste (borrow-shared source) row/last row/end))))
+						(then (return (bool true))))
+					(set cursor row/next)))
+			(return (bool false))))
+
+	(fn has_spliced_line
+		(:doc "A source splice can join pieces of a pragma operator before Clang reads the directive.")
+		(params (source (shared-array u8))) (returns bool)
+		(body
+			(for
+				(:doc "Check both normal splices and Clang's whitespace-before-newline extension.")
+				(let index) (range 0i32 source.len)
+				(body
+					(if
+						(:doc "Only a backslash can start a splice after trigraph spellings have been excluded.")
+						(u8:eq (source.get index) 92u8)
+						(then
+							(let-mut next index.inc)
+							(while
+								(:doc "Look through horizontal whitespace until a newline or the next source token.")
+								(bool:and (next.lt source.len) (u8:lt (source.get next) 33u8))
+								(body
+									(let byte (source.get next))
+									(if (bool:or (byte.eq 10u8) (byte.eq 13u8)) (then (return (bool true))))
+									(set next next.inc)))))))
+			(return (bool false))))
+
+	(fn may_hide_macro_stack
+		(:doc "Find source constructs that can hide a macro-stack change from the normalized directive stream.")
+		(params (source (shared-array u8))) (returns bool)
+		(body
+			(return (bool:or (call contains_hidden_form (borrow-shared source) (borrow-shared hidden_pragma_words))
+				(bool:or (call contains_hidden_form (borrow-shared source) (borrow-shared hidden_token_forms))
+					(bool:or (call has_spliced_line (borrow-shared source))
+						(call has_opaque_paste (borrow-shared source))))))))
+
+	(fn complete_reset_history
+		(:doc "Exclude stack operations that Clang omits from -dD, including generated or joined spellings.")
+		(params (history (shared-array u8)) (rewritten (shared-array u8)) (end_marker (shared-array u8))) (returns bool)
+		(body
+			(let end rewritten.len)
+			(let start (end.sub end_marker.len))
+			(return (bool:and
+				(start.not-ltz.and (call same_bytes (borrow-shared rewritten) start end
+					(borrow-shared end_marker) 0i32 end_marker.len))
+				(bool:not (bool:or (call may_hide_macro_stack (borrow-shared history))
+					(call may_hide_macro_stack (borrow-shared rewritten))))))))
+
+	(fn complete_macro_table
+		(:doc "Require an actual nonempty Clang -dM definition table with complete lines.")
+		(params (source (shared-array u8))) (returns bool)
+		(body
+			(if source.len.eqz (then (return (bool false))))
+			(let-mut cursor 0i32)
+			(while
+				(:doc "The table contains one definition per line, including empty replacements.")
+				(cursor.lt source.len)
+				(body
+					(let row (call read_macro_line (borrow-shared source) cursor (borrow-shared define_prefix)))
+					(if
+						(:doc "An empty, malformed, or unterminated observation cannot establish final state.")
+						(bool:or (row/first.ge row/last) (row/end.eq row/next))
+						(then (return (bool false))))
+					(if
+						(:doc "A replacement begins after horizontal whitespace or a function-like formal list.")
+						(row/last.lt row/end)
+						(then
+							(let delimiter (source.get row/last))
+							(if
+								(:doc "An invalid byte after the name means this is not a complete definition.")
+								(bool:not (bool:or (delimiter.eq 40u8)
+									(i32:lt row/last (call macro_space (borrow-shared source) row/last row/end))))
+								(then (return (bool false))))))
+					(set cursor row/next)))
+			(return (bool true))))
+)
