@@ -809,11 +809,14 @@ class FunctionEmitter:
 
 		line = node.line if is_atom else node.tag_line
 		# A bare type qualifier uses the canonical constructor's type namespace.
-		if not fields and operations == ["new"]:
+		type_constructor = len(operations) == 1 and (
+			operations[0] == "new" or (operations[0] == "alloc" and root in self.records)
+		)
+		if not fields and type_constructor:
 			# A constructor with no written initializers can also be a bare atom.
 			if is_atom:
 				node = Form(spelling, (), line, tag_line=line)
-			return replace(node, tag="struct:new", operands=(Atom(root, line), *node.operands))
+			return replace(node, tag=f"struct:{operations[0]}", operands=(Atom(root, line), *node.operands))
 		receiver: Node = ReceiverAtom(root, line) if operations else Atom(root, line)
 		# Each segment projects a field of the preceding value or place.
 		for field in fields:
@@ -1569,6 +1572,15 @@ class FunctionEmitter:
 		# A record construction produces a new value of its declared type.
 		if expr.tag == "struct:new":
 			return self.make_record(expr)
+
+		# A copyable aggregate starts with the same zeroed fields as a new array element.
+		if expr.tag == "struct:alloc":
+			element, = form(expr, arity=1).operands
+			kind = read_owned_element(element, self.records)
+			# The seed allocates standalone layouts with copyable fields.
+			if not isinstance(kind, Record) or not copyable(kind):
+				raise SourceError(element.line)
+			return self.temporary(kind, f"({c_type(kind)}){{0}}")
 
 		# A member access copies a non-owning value.
 		if expr.tag == "struct:get":

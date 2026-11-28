@@ -90,13 +90,14 @@
 			(value next_path) (value break_path) (value continue_path) (value break_statement) (value for_statement) (value for_source_owner) (value for_mut_binding) (value for_element_assignment)))
 	(use wove-file "./conditional.wove" (only plan_conditional finish_conditional_value conditional_transfer_reaches is_pending_value
 		(value conditional_value) (value pending_conditional) (value pending_field_read) (value pending_array_read)))
-	(use wove-file "./control.wove" (only plan_control_blocks enclosing_loop sequence_paths predicate_literal control_paths prior_owner_take has_path repeats_loop consumption_on_back_edge))
+	(use wove-file "./control.wove" (only plan_control_blocks enclosing_loop sequence_paths predicate_literal control_paths unavailable_owner_site has_path repeats_loop consumption_on_back_edge))
 	(use wove-file "../source/array_growth.wove" (only is_array_growth is_array_growth_statement (value indexed_row_owner)
 		(value array_capacity_kind) (value array_push_kind) (value array_remove_kind) (value array_try_reserve_kind) (value array_try_alloc_kind) (value array_try_extend_kind) (value array_try_push_kind)))
 	(use wove-file "../source/integer_bits.wove" (only word_count_type word_rotates))
 	(use wove-file "./worker.wove" (only worker_signature worker_receipt_result worker_result_type worker_queue_loan))
 	(use wove-file "./syntax.wove"
-		(only entry_keyword value_keyword enum_operands place_keyword (value enum_short_kind) (value receiver_operation_kind) (value binding_reference) entry_at entry_form entry_operands (value array_try_copy_kind) (value fn_ref_kind) (value indirect_call_kind) is_direct_call is_worker_launch is_worker_submission is_worker_pool_operation (value worker_spawn_join_kind)
+		(only entry_keyword value_keyword enum_operands place_keyword
+			is_aggregate_allocation (value struct_alloc_kind) (value enum_alloc_kind) (value qualified_alloc_kind) (value aggregate_unfilled_value) (value enum_short_kind) (value receiver_operation_kind) (value binding_reference) entry_at entry_form entry_operands (value array_try_copy_kind) (value fn_ref_kind) (value indirect_call_kind) is_direct_call is_worker_launch is_worker_submission is_worker_pool_operation (value worker_spawn_join_kind)
 			(value worker_spawn_on_kind) (value worker_try_spawn_kind) (value worker_open_pool_kind) (value worker_try_close_kind) (value worker_join_kind) (value worker_queue_kind) (value worker_push_kind) (value worker_pop_front_kind) is_worker_queue_access is_worker_collect read_statement scalar_type scalar_operator is_fixed_initializer (value fixed_owner_take) (value fixed_owner_transfer) (value fixed_list_kind) (value pending_exact_move) (value fixed_take_request)
 			is_byte_view_type is_reborrow_keyword is_scalar_name same_name native_alloc_kind is_native_owner_constructor
 			(value native_tail_report_kind) (value native_tail_load_kind) (value native_tail_report_borrow_kind)
@@ -1177,14 +1178,14 @@
 					(let worker (call is_worker_owner actual))
 					(let-mut transfer declaration/move_site)
 					(if
-						(:doc "An evaluating move or consuming call has emptied the whole local slot.")
+						(:doc "Find whether the whole local slot still needs a value.")
 						(transfer.ltz.and
 							(bool:or (bool:or (call is_native_owner actual) worker) (bool:or (bool:or (call is_array_owner actual) (call is_optional_owner actual))
 								(call is_owning_record (borrow-shared records) actual))))
-						(then (set transfer (call prior_owner_take (borrow-shared nodes) (borrow-shared statements)
+						(then (set transfer (call unavailable_owner_site (borrow-shared nodes) (borrow-shared statements)
 							(borrow-shared expressions) declaration/target -1i32 (bool true) (bool false) index statement))))
 					(if
-						(:doc "The original name remains resolvable so its transfer can be reported.")
+						(:doc "The original name remains resolvable so its unavailable slot can be reported.")
 						transfer.not-ltz
 						(then (return (EntryRead.new (operand -1i32)
 							(start node/start) (end node/end)
@@ -3602,6 +3603,52 @@
 				(call runtime_expression kind owner node count caller view_start))
 			(return (call entry_at node index 0u32))))
 
+	(fn plan_aggregate_allocation
+		(:doc "Apply the array element's allocation rules to one standalone nominal layout.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (node SourceNode)
+			(index i32) (name i32) (tag u32) (expected u32) (caller ScalarFunction) (statement i32)
+			(records (shared-array ScalarRecord)) (bindings (shared-array GraphBinding))
+			(expressions (mut-array ScalarExpression)))
+		(returns EntryRead)
+		(body
+			(if
+				(:doc "A standalone allocation names exactly one type and has no length.")
+				(name.ltz.or (i32:not-ltz (struct:get (nodes.get name) next_sibling)))
+				(then (return (call entry_at node -1i32 24u32))))
+			(let type (call owned_array_leaf_type (borrow-shared source) (borrow-shared nodes)
+				(borrow-shared records) (borrow-shared bindings) caller/file caller/source_base name))
+			(let spelling (nodes.get name))
+			(if
+				(:doc "Use the same eligible layouts as array allocation and require a nominal aggregate.")
+				(bool:not (call is_record_type type))
+				(then (return (call entry_at spelling -1i32 24u32))))
+			(let layout (records.get (call record_index type)))
+			(let enum (call is_enum_layout layout))
+			(if
+				(:doc "A named struct or enum must agree with any explicit constructor namespace.")
+				(bool:or (bool:or (layout/name.ltz) (layout/count.ltz))
+					(bool:or (enum.and (tag.eq struct_alloc_kind)) (enum.not.and (tag.eq enum_alloc_kind))))
+				(then (return (call entry_at spelling -1i32 24u32))))
+			(if
+				(:doc "A default value has the exact nominal type of the allocated layout.")
+				(bool:not (call value_matches_type expected type))
+				(then (return (call entry_at node -1i32 24u32))))
+			(let-mut kind 50u32)
+			(let-mut target (call record_index type))
+			(if
+				(:doc "An owning allocation declares an unfilled lexical slot. Only a later assignment makes it live.")
+				(call is_owning_record (borrow-shared records) type)
+				(then
+					(if
+						(:doc "Unfilled storage belongs to a named local and cannot be passed as a value.")
+						(bool:not (call local_initializer (borrow-shared source) (borrow-shared nodes) node statement))
+						(then (return (call entry_at node -1i32 24u32))))
+					(let parts (call form_parts (borrow-shared source) (borrow-shared nodes) (nodes.get statement)))
+					(set target parts/name)
+					(set kind aggregate_unfilled_value)))
+			(expressions.set index (call expression_row kind type target -1i32 0i32 0i32 (bool false)))
+			(return (call entry_at node index 0u32))))
+
 	(fn plan_enum_make
 		(:doc `Resolve the nominal variant and seed its exact payload if one is declared.`)
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (node SourceNode)
@@ -3854,7 +3901,8 @@
 								(bool:not (bool:or (bool:or (tag.eq conditional_value)
 									(tag.eq match_statement))
 									(bool:or (bool:or (tag.eq binding_reference) (tag.eq 9u32))
-										(bool:or (tag.eq 37u32) (tag.eq 50u32)))))
+										(bool:or (call is_aggregate_allocation tag)
+									(bool:or (tag.eq 37u32) (tag.eq 50u32))))))
 								(then (return (call entry_at reference -1i32 24u32))))
 							(if
 								(:doc "Only a named binding supplies storage for a projected call loan.")
@@ -4641,6 +4689,15 @@
 				(then (return (call plan_optional_constructor (borrow-shared source) (borrow-shared nodes)
 					node index tag expected (borrow-shared records) (borrow-shared bindings)
 					(call scope_at caller/file caller/source_base) (borrow-mut expressions)))))
+			(if
+				(:doc "Check the nominal layout for a standalone allocation before scalar operator dispatch.")
+				(call is_aggregate_allocation tag)
+				(then
+					(let form (call entry_operands (borrow-shared source) (borrow-shared nodes) node parts))
+					(if form/error.gtz (then (return form)))
+					(return (call plan_aggregate_allocation (borrow-shared source) (borrow-shared nodes)
+						node index form/operand tag expected caller statement (borrow-shared records)
+						(borrow-shared bindings) (borrow-mut expressions)))))
 			(if
 				(:doc "A native constructor creates a fresh inactive storage owner or empty pointer owner.")
 				(call is_native_owner_constructor tag)
@@ -6556,25 +6613,35 @@
 			(expressions (mut-array ScalarExpression)) (view_start i32))
 		(returns EntryRead)
 		(body
-			(if
-				(:doc "Resolve a dotted new in the type namespace before choosing its constructor.")
-				(bool:and (tag.eq 50u32)
-					(u32:eq (struct:get (nodes.get node/first_child) kind) type_new_head))
-				(then
-					(let parts (call form_parts (borrow-shared source) (borrow-shared nodes) node))
-					(let type (call value_type (borrow-shared source) (borrow-shared nodes)
-						(borrow-shared records) (borrow-shared bindings) caller/file caller/source_base parts/operands))
-					(if
-						(:doc "An enum qualifier selects the variant constructor. Records keep their existing checks.")
-						(bool:and (call is_record_type type)
-							(call is_enum_layout (records.get (call record_index type))))
-						(then (return (call entry_at node (i32:from-u32 enum_constructor) 0u32))))))
+			(let type_new (bool:and (tag.eq 50u32)
+				(u32:eq (struct:get (nodes.get node/first_child) kind) type_new_head)))
+			(let type_alloc (tag.eq qualified_alloc_kind))
 			(if
 				(:doc "An already qualified operation keeps its existing kind.")
-				(tag.not-eq receiver_operation_kind)
+				(bool:not (bool:or (type_new.or type_alloc) (tag.eq receiver_operation_kind)))
 				(then (return (call entry_at node (i32:from-u32 tag) 0u32))))
 			(let parts (call form_parts (borrow-shared source) (borrow-shared nodes) node))
 			(let receiver parts/operands)
+			(if
+				(:doc "Look up the type qualifier before applying the layout's operation.")
+				(type_new.or type_alloc)
+				(then
+					(let type (call value_type (borrow-shared source) (borrow-shared nodes)
+						(borrow-shared records) (borrow-shared bindings) caller/file caller/source_base receiver))
+					(let nominal (call is_record_type type))
+					(if
+						(:doc "Enum and struct constructors use their declared variant or field layout.")
+						type_new
+						(then
+							(if
+								(:doc "An enum qualifier selects the existing variant constructor.")
+								(nominal.and (call is_enum_layout (records.get (call record_index type))))
+								(then (return (call entry_at node (i32:from-u32 enum_constructor) 0u32))))
+							(return (call entry_at node 50i32 0u32))))
+					(if
+						(:doc "Without a nominal qualifier, a dotted allocation follows the existing value receiver checks.")
+						nominal
+						(then (return (call entry_at node (i32:from-u32 qualified_alloc_kind) 0u32))))))
 			(let reference (nodes.get receiver))
 			(if
 				(:doc "Every enclosing dot needs the actual type checked by the previous operation.")
