@@ -3,37 +3,14 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Check scalar macro replacements in Clang's ordered history and effective definition table.")
 
+	(use wove-file "./macro_tokens.wove" (only read_macro_line macro_space macro_digit macro_identifier_end
+		numeric_macro_value (value define_prefix) (type MacroLine)))
+	(use wove-file "./macro_paste.wove" (only feature_paste_prefix))
 	(use wove-file "./macro_replay.wove" (only (value macro_guard_prefix)))
 	(use wove-file "../c/identifiers.wove" (only is_c_identifier_start is_c_identifier_byte))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 
-	(let define_prefix "#define ")
 	(let scalar_punctuation "()+-*/%<>=!&|^~?:")
-	(struct MacroLine (fields (first i32) (last i32) (end i32) (next i32)))
-
-	(fn read_macro_line
-		(:doc "Read one compiler output line and its exact directive name, when present.")
-		(params (source (shared-array u8)) (start i32) (prefix (shared-array u8))) (returns MacroLine)
-		(body
-			(let-mut end start)
-			(while
-				(:doc "Clang emits one normalized macro definition per physical output line.")
-				(bool:and (end.lt source.len) (u8:not-eq (source.get end) 10u8))
-				(body (set end end.inc)))
-			(let first (start.add prefix.len))
-			(let-mut last first)
-			(if
-				(:doc "Require the exact directive followed immediately by a C identifier.")
-				(bool:and (first.lt end)
-					(bool:and (call is_c_identifier_start (source.get first))
-						(call same_bytes (borrow-shared source) start first (borrow-shared prefix) 0i32 prefix.len)))
-				(then
-					(while
-						(:doc "Keep the function-like parameter parenthesis outside the directive name.")
-						(bool:and (last.lt end) (call is_c_identifier_byte (source.get last)))
-						(body (set last last.inc)))))
-			(return (MacroLine.new (first first) (last last) (end end)
-				(next (if (end.lt source.len) (then end.inc) (else end)))))))
 
 	(fn declares_macro_probe
 		(:doc "Only exact native spellings emitted as private probe guards can enter the special audit.")
@@ -54,33 +31,6 @@
 					(set start guard/next)))
 			(return (bool false))))
 
-	(fn macro_space
-		(:doc "Skip only horizontal whitespace inside a single normalized definition.")
-		(params (source (shared-array u8)) (start i32) (end i32)) (returns i32)
-		(body
-			(let-mut cursor start)
-			(while
-				(:doc "Never consume a token beyond the supplied line.")
-				(bool:and (cursor.lt end)
-					(bool:or (u8:eq (source.get cursor) 32u8) (u8:eq (source.get cursor) 9u8)))
-				(body (set cursor cursor.inc)))
-			(return cursor)))
-
-	(fn macro_digit
-		(:doc "Recognize the opening byte of an ordinary numeric preprocessing token.")
-		(params (byte u8)) (returns bool)
-		(body (return (bool:and (byte.not-lt 48u8) (byte.lt 58u8)))))
-
-	(fn macro_identifier_end
-		(:doc "Advance over one counted C identifier or numeric token suffix.")
-		(params (source (shared-array u8)) (start i32) (end i32)) (returns i32)
-		(body
-			(let-mut cursor start)
-			(while
-				(:doc "The first nonidentifier byte terminates the token.")
-				(bool:and (cursor.lt end) (call is_c_identifier_byte (source.get cursor)))
-				(body (set cursor cursor.inc)))
-			(return cursor)))
 
 	(fn fixed_macro_formals_end
 		(:doc "Read the closing parenthesis of a fixed list of C identifiers.")
@@ -139,15 +89,9 @@
 							(call same_bytes (borrow-shared source) row/first last_byte
 								(borrow-shared source) first last))
 						(then
-							(let line_end row/end)
-							(let value (call macro_space (borrow-shared source) last_byte line_end))
 							(if
-								(:doc "A replacement starting with punctuation or another name can change token substitution.")
-								(bool:or (value.eq last_byte)
-									(bool:or (value.eq line_end) (bool:not (call macro_digit (source.get value)))))
-								(then (return (bool false))))
-							(let token_end (call macro_identifier_end (borrow-shared source) value line_end))
-							(if (i32:not-eq (call macro_space (borrow-shared source) token_end line_end) line_end)
+								(:doc "Free identifiers must resolve to numeric object-like replacements.")
+								(bool:not (call numeric_macro_value (borrow-shared source) row))
 								(then (return (bool false))))
 							(set found (bool true))))
 					(set cursor row/next)))
@@ -233,8 +177,9 @@
 		(:doc "Classify a normalized definition from the ordered Clang capture.")
 		(params (source (shared-array u8)) (start i32)) (returns bool)
 		(body
-			(return (call ordinary_macro_definition (borrow-shared source)
-				(call read_macro_line (borrow-shared source) start (borrow-shared define_prefix))))))
+			(let row (call read_macro_line (borrow-shared source) start (borrow-shared define_prefix)))
+			(return (bool:or (call ordinary_macro_definition (borrow-shared source) row)
+				(i32:not-ltz (call feature_paste_prefix (borrow-shared source) row))))))
 
 	(fn effective_ordinary_macro
 		(:doc "Check the final replacement and resolve all free numeric operands in that same table.")
