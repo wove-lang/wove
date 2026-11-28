@@ -1248,10 +1248,11 @@ Clang sees matching definitions and header expansions. Their replacement
 tokens can use numeric literals, scalar punctuation, formal parameters, and names
 with single numeric replacements. The final macro table after implicit
 includes must still establish the replacement and its numeric operands at
-generated use sites. Macro resets also require matching ordered changes.
-Unproved pragma effects and compiler builtin resets use serial C. The
-ordinary replacement proof also falls back for token pasting, stringification,
-and replacements that can depend on the generated file or line.
+generated use sites. Macros introduced by an implicit header need the same
+proof. Macro resets also require matching ordered changes. Unproved pragma
+effects and compiler builtin resets use serial C. The ordinary replacement
+proof also falls back for token pasting, stringification, and replacements
+that can depend on the generated file or line.
 The prototype check includes pure and const functions, allocation size and
 alignment operands, unused-result diagnostics, and deprecation metadata.
 It preserves Clang's inferred attributes and inheritance from earlier

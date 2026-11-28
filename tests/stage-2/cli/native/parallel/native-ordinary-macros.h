@@ -43,6 +43,8 @@ enum { FIXTURE_INPUT = 0 };
 
 // This call has a C declaration and also uses the function-like replacement.
 extern int fixture_ordinary_score(int value);
+#ifndef FIXTURE_LATE_NAME
 #define fixture_ordinary_score(value) ((value) + (FIXTURE_MAJOR << 1) + FIXTURE_EXTRA + FIXTURE_EXTRA_OFFSET)
+#endif
 
 #endif

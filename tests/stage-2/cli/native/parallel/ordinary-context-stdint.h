@@ -11,6 +11,8 @@ typedef int int32_t;
 #if defined(FIXTURE_LATE_CONTEXT)
 #undef FIXTURE_MAJOR
 #define FIXTURE_MAJOR __LINE__
+#elif defined(FIXTURE_LATE_NAME)
+#define fixture_ordinary_score(value) ((value) + (__LINE__ << 1) + FIXTURE_EXTRA)
 #endif
 
 #endif
