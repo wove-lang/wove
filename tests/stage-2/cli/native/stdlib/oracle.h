@@ -206,3 +206,27 @@ static inline bool fixture_llabs_matches(long long input, long long observed)
 {
 	return observed == llabs(input);
 }
+
+_Static_assert(_Generic(&atoi, int (*)(const char *): 1, default: 0), "native atoi prototype");
+_Static_assert(_Generic(&atol, long (*)(const char *): 1, default: 0), "native atol prototype");
+_Static_assert(_Generic(&atoll, long long (*)(const char *): 1, default: 0), "native atoll prototype");
+_Static_assert(_Generic(&atof, double (*)(const char *): 1, default: 0), "native atof prototype");
+
+// Compare the converted value with a direct C int conversion.
+static inline bool fixture_atoi_matches(const char *text, int result)
+{
+	return result == atoi(text);
+}
+
+// Keep the two wide results in their original and distinct C types.
+static inline bool fixture_atol_atoll_match(const char *text, long wide, long long wider)
+{
+	return wide == atol(text) && wider == atoll(text);
+}
+
+// Compare the double result and its sign, including negative zero.
+static inline bool fixture_atof_matches(const char *text, double result)
+{
+	double expected = atof(text);
+	return result == expected && !!signbit(result) == !!signbit(expected);
+}
