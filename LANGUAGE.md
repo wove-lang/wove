@@ -1281,7 +1281,12 @@ on the generated file or line. A header may paste a literal namespace with
 one identifier argument, as in `FEATURE(name) FEATURE_ ## name`. Clang
 must observe direct header calls, numeric definitions for each synthesized
 name, and matching expanded headers in every unit. Deferred uses and other
-token-pasting forms keep the serial path.
+token-pasting forms keep the serial path. A wrapper that forwards one
+identifier argument to a Clang feature test such as `__has_attribute`,
+`__has_builtin`, or `__has_extension` can also replay. The selected Clang
+must report the same numeric result for each observed header operand in
+the serial and numbered contexts. Changes in macro history, header
+identity, or the resulting declarations still prevent replay.
 The prototype check includes pure and const functions, allocation size and
 alignment operands, unused-result diagnostics, and deprecation metadata.
 It preserves Clang's inferred attributes and inheritance from earlier

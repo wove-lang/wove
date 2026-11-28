@@ -3,14 +3,13 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Verify direct header uses of a one-argument numeric feature selector.")
 
-	(use wove-file "./macro_tokens.wove" (only read_macro_line macro_space macro_identifier_end macro_digit
+	(use wove-file "./macro_tokens.wove" (only read_macro_line macro_space macro_identifier_end
 		numeric_macro_value contains_text (value define_prefix) (type MacroLine)))
-	(use wove-file "../c/identifiers.wove" (only is_c_identifier_start is_c_identifier_byte))
+	(use wove-file "./macro_uses.wove" (only next_token mentions_selector direct_macro_argument))
+	(use wove-file "../c/identifiers.wove" (only is_c_identifier_start))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 
-	(let undef_prefix "#undef ")
 	(let paste_operator "##")
-	(struct Token (fields (start i32) (end i32)))
 
 	(fn feature_paste_prefix
 		(:doc "Recognize exactly NAME(formal) NAME_ ## formal, with a fixed identifier namespace.")
@@ -89,104 +88,6 @@
 					(set cursor row/next)))
 			(return (bool false))))
 
-	(fn quoted_end
-		(:doc "Skip a C string or character token, including escaped delimiters.")
-		(params (source (shared-array u8)) (start i32) (quote u8)) (returns i32)
-		(body
-			(let-mut cursor start)
-			(while
-				(:doc "An escaped byte cannot close this literal.")
-				(cursor.lt source.len)
-				(body
-					(let byte source[cursor])
-					(if (byte.eq 10u8) (then (return -1i32)))
-					(set cursor cursor.inc)
-					(if (byte.eq quote) (then (return cursor)))
-					(if (bool:and (byte.eq 92u8) (cursor.lt source.len)) (then (set cursor cursor.inc)))))
-			(return -1i32)))
-
-	(fn block_comment_end
-		(:doc "Skip one C block comment without reading beyond the capture.")
-		(params (source (shared-array u8)) (start i32)) (returns i32)
-		(body
-			(let-mut cursor start)
-			(while
-				(:doc "Only the adjacent star and slash end this comment.")
-				(cursor.inc.lt source.len)
-				(body
-					(if (bool:and (u8:eq source[cursor] 42u8) (u8:eq source[cursor.inc] 47u8))
-						(then (return (cursor.add 2i32))))
-					(set cursor cursor.inc)))
-			(return source.len)))
-
-	(fn next_token
-		(:doc "Find the next identifier-shaped token outside comments and quoted literals.")
-		(params (source (shared-array u8)) (start i32)) (returns Token)
-		(body
-			(let-mut cursor start)
-			(while
-				(:doc "Lookup proof uses literal ASCII identifiers and rejects escaped spellings.")
-				(cursor.lt source.len)
-				(body
-					(let byte source[cursor])
-					(if (byte.eq 92u8) (then (return (Token.new (start -1i32) (end cursor)))))
-					(if
-						(:doc "Consume a whole identifier or number to avoid finding embedded name fragments.")
-						(call is_c_identifier_byte byte)
-						(then
-							(let end (call macro_identifier_end (borrow-shared source) cursor source.len))
-							(if
-								(:doc "Decline digit separators rather than misreading one as a character literal.")
-								(bool:and (call macro_digit byte) (bool:and (end.lt source.len)
-									(u8:eq source[end] 39u8)))
-								(then (return (Token.new (start -1i32) (end end)))))
-							(return (Token.new (start cursor) (end end)))))
-					(if
-						(:doc "Quoted tokens may contain characters that would otherwise begin a comment.")
-						(bool:or (byte.eq 34u8) (byte.eq 39u8))
-						(then
-							(set cursor (call quoted_end (borrow-shared source) cursor.inc byte))
-							(if cursor.ltz (then (return (Token.new (start -1i32) (end 0i32)))))
-							(continue)))
-					(if
-						(:doc "Clang preserves comments in the raw include rewrite.")
-						(bool:and (byte.eq 47u8) (cursor.inc.lt source.len))
-						(then
-							(let next source[cursor.inc])
-							(if
-								(:doc "Do not read feature selector names from comments.")
-								(next.eq 42u8)
-								(then
-									(set cursor (call block_comment_end (borrow-shared source) (cursor.add 2i32)))
-									(continue)))
-							(if
-								(:doc "The next physical line resumes token scanning.")
-								(next.eq 47u8)
-								(then
-									(let row (call read_macro_line (borrow-shared source) cursor (borrow-shared define_prefix)))
-									(set cursor row/next)
-									(continue)))))
-					(set cursor cursor.inc)))
-			(return (Token.new (start source.len) (end source.len)))))
-
-	(fn mentions_selector
-		(:doc "Detect a use of the selected spelling without treating substrings as identifiers.")
-		(params (source (shared-array u8)) (start i32) (name (shared-array u8))) (returns bool)
-		(body
-			(let-mut cursor start)
-			(while
-				(:doc "An escaped token cannot establish that a selector is absent.")
-				(cursor.lt source.len)
-				(body
-					(let token (call next_token (borrow-shared source) cursor))
-					(if token/start.ltz (then (return (bool true))))
-					(if
-						(:doc "A complete selector name in generated C or another macro can be an unevaluated use.")
-						(call same_bytes (borrow-shared source) token/start token/end (borrow-shared name) 0i32 name.len)
-						(then (return (bool true))))
-					(set cursor token/end)))
-			(return (bool false))))
-
 	(fn numeric_paste_target
 		(:doc "Resolve the synthesized name to numeric replacements in the actual Clang capture.")
 		(params (source (shared-array u8)) (prefix (shared-array u8)) (suffix (shared-array u8))) (returns bool)
@@ -213,33 +114,6 @@
 					(set cursor row/next)))
 			(return found)))
 
-	(fn literal_selector_argument
-		(:doc "Read a direct call with one unexpanded identifier on the same physical line.")
-		(params (source (shared-array u8)) (start i32) (end i32)) (returns Token)
-		(body
-			(let open (call macro_space (borrow-shared source) start end))
-			(if (bool:or (open.eq end) (u8:not-eq source[open] 40u8))
-				(then (return (Token.new (start -1i32) (end 0i32)))))
-			(let first (call macro_space (borrow-shared source) open.inc end))
-			(if (bool:or (first.eq end) (bool:not (call is_c_identifier_start source[first])))
-				(then (return (Token.new (start -1i32) (end 0i32)))))
-			(let last (call macro_identifier_end (borrow-shared source) first end))
-			(let close (call macro_space (borrow-shared source) last end))
-			(if (bool:or (close.eq end) (u8:not-eq source[close] 41u8))
-				(then (return (Token.new (start -1i32) (end 0i32)))))
-			(return (Token.new (start first) (end last)))))
-
-	(fn physical_line_start
-		(:doc "Find the beginning of the line that contains an observed macro token.")
-		(params (source (shared-array u8)) (start i32)) (returns i32)
-		(body
-			(let-mut cursor start)
-			(while
-				(:doc "Leave the first byte after the preceding newline.")
-				(cursor.gtz.and (u8:not-eq source[cursor.dec] 10u8))
-				(body (set cursor cursor.dec)))
-			(return cursor)))
-
 	(fn observed_selector_uses
 		(:doc "Require literal selector invocations in the rewritten headers and numeric targets in both captures.")
 		(params (raw (shared-array u8)) (history (shared-array u8)) (state (shared-array u8))
@@ -259,15 +133,8 @@
 						(bool:not (call same_bytes (borrow-shared raw) token/start token/end
 							(borrow-shared name) 0i32 name.len))
 						(then (continue)))
-					(let line (call physical_line_start (borrow-shared raw) token/start))
-					(let row (call read_macro_line (borrow-shared raw) line (borrow-shared define_prefix)))
-					(if
-						(:doc "The selector's own definition is checked separately in the directive history.")
-						(bool:and (row/first.eq token/start) (row/last.eq token/end))
-						(then (continue)))
-					(let reset (call read_macro_line (borrow-shared raw) line (borrow-shared undef_prefix)))
-					(if (bool:and (reset/first.eq token/start) (reset/last.eq token/end)) (then (continue)))
-					(let argument (call literal_selector_argument (borrow-shared raw) token/end row/end))
+					(let argument (call direct_macro_argument (borrow-shared raw) token))
+					(if (argument/start.eq -2i32) (then (continue)))
 					(if argument/start.ltz (then (return (bool false))))
 					(let suffix (borrow-shared (raw.range argument/start argument/end)))
 					(if
