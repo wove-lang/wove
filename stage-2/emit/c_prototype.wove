@@ -18,23 +18,29 @@
 	(use wove-file "../source/c_formals.wove" (only is_c_fixed_formal c_fixed_formal_at))
 	(use wove-file "./c_formals.wove" (only write_fixed_c_type native_uses_argument_mode native_exact_scalar_prototype native_record_result_needs_prototype))
 	(use wove-file "../c/arguments.wove" (only (value c_static_string_mode) (value c_string_offset_mode) (value c_terminated_array_mode) (value c_terminated_array_offset_mode) is_c_string_mode is_c_bytes_mode is_c_null_mode is_c_array_mode is_c_vector_mode
-			is_c_storage_mode is_c_storage_shared_mode is_c_handle_init_mode (value c_void_pointer_mode) (value c_shared_handle_slot_mode) (value c_record_storage_mode)
+			is_c_storage_mode is_c_storage_shared_mode is_c_handle_init_mode (value c_void_pointer_mode) (value c_shared_handle_slot_mode) (value c_record_storage_mode) (value c_retained_callback_mode)
 			(value c_marked_handle_out_mode) (value c_owner_marker_flag_mode) (value c_nullable_native_reference_mode)))
 	(use wove-file "../scalar/function_rows.wove" (only is_record_out_status is_record_input_hidden (type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "./c_record_snapshots.wove" (only write_record_snapshot_native_type))
-	(use wove-file "../scalar/records.wove" (only is_optional_record_borrow optional_record_borrow_reference is_mutable_place_reference place_reference_target slice_element_type (value native_nullptr_count) (type ScalarRecord)))
+	(use wove-file "../scalar/records.wove" (only is_optional_record_borrow optional_record_borrow_reference is_mutable_place_reference place_reference_target slice_element_type (value native_nullptr_count) callable_index callable_layout_shape (type ScalarRecord)))
 	(use wove-file "./records.wove" (only write_value_type))
 	(use wove-file "./c_extents.wove" (only write_c_array_pointer_type))
 	(use wove-file "./c_vectors.wove" (only (value vector_type)))
 	(use wove-file "./c_storage.wove" (only write_storage_pointer_type))
 	(use wove-file "./c_arguments.wove" (only c_symbol_text))
 	(use wove-file "./c_formals.wove" (only native_nullable_needs_prototype native_static_strings native_sync_callbacks native_c_string_offsets native_terminated_arrays))
-	(use wove-file "./text.wove" (only c_byte c_literal_text))
+	(use wove-file "./text.wove" (only c_byte c_literal_text c_type_text))
 
 	(let check_open "_Static_assert(_Generic(&(")
 	(let after_name "),")
 	(let before_formals "(*)(")
 	(let no_formals "void")
+	(let empty_prototype "(*)(void)")
+	(let int_prototype "(*)(int)")
+
+	(struct PrototypeProbe
+		(:doc "Name the callback formal to replace in a prototype comparison, or use -1 to compare the outer function.")
+		(fields (name i32) (integer bool)))
 	(let variadic_check_close "...):1,default:0),\"Wove C variadic prototype does not match its declared fixed prefix and result\");\n")
 	(let handle_check_open "):1,default:0),\"Wove C pointer-out prototype does not match its declared signature at file ")
 	(let prototype_check_open "):1,default:0),\"Wove C fixed prototype does not match its declared signature at file ")
@@ -87,6 +93,19 @@ const volatile void*wvrt_p12;const volatile char*wvrt_p13;const volatile signed 
 					(borrow-mut output) cursor writing))))
 			(return (call c_literal_text (borrow-shared readonly_pointer_members)
 				(borrow-mut output) cursor writing))))
+
+	(fn write_probe_pointer
+		(:doc "Use either of two incompatible fixed parameter lists with the supplied return type.")
+		(params (integer bool) (output (mut-array u8)) (offset u32) (writing bool))
+		(returns u32)
+		(body
+			(if
+				(:doc "This probe supplies one int operand instead of an empty prototype.")
+				integer
+				(then (return (call c_literal_text (borrow-shared int_prototype)
+					(borrow-mut output) offset writing))))
+			(return (call c_literal_text (borrow-shared empty_prototype)
+				(borrow-mut output) offset writing))))
 
 	(fn write_fixed_parameter_type
 		(:doc `Write the C argument type after applying a fixed formal's bridge contract.`)
@@ -321,10 +340,28 @@ const volatile void*wvrt_p12;const volatile char*wvrt_p13;const volatile signed 
 
 	(let borrowed_alternative "):1,")
 
-	(fn write_c_prototype_formals
+	(fn write_prototype_parameter
+		(:doc "Substitute the retained callback's parameter list only when it is the formal being compared.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (records (shared-array ScalarRecord))
+			(parameters (shared-array ScalarParameter)) (first i32) (param ScalarParameter) (probe PrototypeProbe)
+			(output (mut-array u8)) (offset u32) (name_prefix i32) (writing bool))
+		(returns u32)
+		(body
+			(if
+				(:doc "Keep the nested callback's result type and replace its parameter list.")
+				(probe/name.not-ltz.and (probe/name.eq param/name))
+				(then
+					(let shape (call callable_layout_shape records[(call callable_index param/type)]))
+					(let result (call c_type_text (borrow-mut output) offset shape/result writing))
+					(return (call write_probe_pointer probe/integer (borrow-mut output) result writing))))
+			(return (call write_fixed_parameter_type (borrow-shared source) (borrow-shared nodes)
+				(borrow-shared records) (borrow-shared parameters) first param (borrow-mut output)
+				offset name_prefix writing))))
+
+	(fn write_prototype_formals
 		(:doc "Append the exact fixed parameter types to one candidate function pointer prototype.")
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (records (shared-array ScalarRecord))
-			(parameters (shared-array ScalarParameter)) (function ScalarFunction) (output (mut-array u8))
+			(parameters (shared-array ScalarParameter)) (function ScalarFunction) (probe PrototypeProbe) (output (mut-array u8))
 			(offset u32) (name_prefix i32) (writing bool)) (returns u32)
 		(body
 			(let-mut cursor offset)
@@ -383,9 +420,9 @@ const volatile void*wvrt_p12;const volatile char*wvrt_p13;const volatile signed 
 												(then (set cursor (call c_literal_text (borrow-shared record_scratch_type)
 													(borrow-mut output) cursor writing)))
 												(else
-													(set cursor (call write_fixed_parameter_type (borrow-shared source) (borrow-shared nodes)
+													(set cursor (call write_prototype_parameter (borrow-shared source) (borrow-shared nodes)
 														(borrow-shared records) (borrow-shared parameters) function/params
-														parameters[parameter] (borrow-mut output) cursor name_prefix writing))))))
+														parameters[parameter] probe (borrow-mut output) cursor name_prefix writing))))))
 									(set parameter parameter.inc)))))
 					(set native_row item/next_sibling)))
 			(if
@@ -393,6 +430,17 @@ const volatile void*wvrt_p12;const volatile char*wvrt_p13;const volatile signed 
 				(wrote_formal.and tail.not-eqz)
 				(then (set cursor (call c_byte (borrow-mut output) cursor 44u8 writing))))
 			(return cursor)))
+
+	(fn write_c_prototype_formals
+		(:doc "Write the exact formals without substitutions for the native declaration check and probe consumers.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (records (shared-array ScalarRecord))
+			(parameters (shared-array ScalarParameter)) (function ScalarFunction) (output (mut-array u8))
+			(offset u32) (name_prefix i32) (writing bool)) (returns u32)
+		(body
+			(let ordinary (PrototypeProbe.new (name -1i32) (integer (bool false))))
+			(return (call write_prototype_formals (borrow-shared source) (borrow-shared nodes)
+				(borrow-shared records) (borrow-shared parameters) function ordinary
+				(borrow-mut output) offset name_prefix writing))))
 
 	(let complete_type_check_open "_Static_assert(sizeof(")
 	(let nullable_pointee_close ") > 0,\"Wove C nullable reference requires a complete pointee\");\n")
@@ -462,17 +510,35 @@ const volatile void*wvrt_p12;const volatile char*wvrt_p13;const volatile signed 
 
 	(let prototype_assert_open "_Static_assert(")
 	(let prototype_generic_open "_Generic(&(")
-	(let empty_prototype_match "(*)(void):0,")
-	(let int_prototype_match "(*)(int):0,")
+	(let incompatible_match ":0,")
 	(let prototype_generic_close "default:1)")
 	(let prototype_either "||")
 	(let nonempty_prototype_close ",\"Wove C record storage pointer requires a nonempty native prototype at file ")
 	(let explicit_prototype_close ",\"Wove C fixed function requires an explicit native prototype at file ")
+	(let explicit_callback_close ",\"Wove C retained callback requires an explicit native prototype at file ")
+
+	(fn write_prototype_probe
+		(:doc "Close a full C function type with a substitution for either the whole parameter list or one callback.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (records (shared-array ScalarRecord))
+			(parameters (shared-array ScalarParameter)) (function ScalarFunction) (probe PrototypeProbe)
+			(output (mut-array u8)) (offset u32) (name_prefix i32) (writing bool))
+		(returns u32)
+		(body
+			(if
+				(:doc "An outer function comparison substitutes the entire C parameter list.")
+				probe/name.ltz
+				(then (return (call write_probe_pointer probe/integer (borrow-mut output) offset writing))))
+			(let open (call c_literal_text (borrow-shared before_formals) (borrow-mut output) offset writing))
+			(let end (call write_prototype_formals (borrow-shared source) (borrow-shared nodes)
+				(borrow-shared records) (borrow-shared parameters) function probe (borrow-mut output)
+				open name_prefix writing))
+			(return (call c_byte (borrow-mut output) end 41u8 writing))))
 
 	(fn write_incompatible_prototype
 		(:doc "Test incompatibility with a candidate parameter list using the declared native result.")
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (records (shared-array ScalarRecord))
-			(function ScalarFunction) (name SourceNode) (match (shared-array u8)) (output (mut-array u8))
+			(parameters (shared-array ScalarParameter)) (function ScalarFunction) (name SourceNode) (probe PrototypeProbe)
+			(output (mut-array u8))
 			(offset u32) (name_prefix i32) (writing bool))
 		(returns u32)
 		(body
@@ -481,14 +547,20 @@ const volatile void*wvrt_p12;const volatile char*wvrt_p13;const volatile signed 
 			(let-mut cursor (call c_literal_text (borrow-shared after_name) (borrow-mut output) symbol writing))
 			(set cursor (call write_native_prototype_return (borrow-shared source) (borrow-shared nodes)
 				(borrow-shared records) function name (borrow-mut output) cursor name_prefix writing))
-			(set cursor (call c_literal_text (borrow-shared match) (borrow-mut output) cursor writing))
+			(set cursor (call write_prototype_probe (borrow-shared source) (borrow-shared nodes)
+				(borrow-shared records) (borrow-shared parameters) function probe
+				(borrow-mut output) cursor name_prefix writing))
+			(set cursor (call c_literal_text (borrow-shared incompatible_match) (borrow-mut output) cursor writing))
 			(if
 				(:doc "Apply the same exclusion to both allowed native result qualifications.")
 				(call is_optional_record_borrow function/result)
 				(then
 					(set cursor (call write_value_type (borrow-shared source) (borrow-shared nodes)
 						(borrow-shared records) function/result (borrow-mut output) cursor name_prefix writing))
-					(set cursor (call c_literal_text (borrow-shared match)
+					(set cursor (call write_prototype_probe (borrow-shared source) (borrow-shared nodes)
+						(borrow-shared records) (borrow-shared parameters) function probe
+						(borrow-mut output) cursor name_prefix writing))
+					(set cursor (call c_literal_text (borrow-shared incompatible_match)
 						(borrow-mut output) cursor writing))))
 			(return (call c_literal_text (borrow-shared prototype_generic_close)
 				(borrow-mut output) cursor writing))))
@@ -496,13 +568,15 @@ const volatile void*wvrt_p12;const volatile char*wvrt_p13;const volatile signed 
 	(fn write_explicit_prototype_check
 		(:doc "In pre-C23 C, an unprototyped declaration is compatible with both void and int parameter lists.")
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (records (shared-array ScalarRecord))
-			(function ScalarFunction) (name SourceNode) (record_storage bool) (output (mut-array u8))
+			(parameters (shared-array ScalarParameter)) (function ScalarFunction) (name SourceNode)
+			(callback i32) (record_storage bool) (output (mut-array u8))
 			(offset u32) (name_prefix i32) (writing bool))
 		(returns u32)
 		(body
 			(let open (call c_literal_text (borrow-shared prototype_assert_open) (borrow-mut output) offset writing))
 			(let empty (call write_incompatible_prototype (borrow-shared source) (borrow-shared nodes)
-				(borrow-shared records) function name (borrow-shared empty_prototype_match)
+				(borrow-shared records) (borrow-shared parameters) function name
+				(PrototypeProbe.new (name callback) (integer (bool false)))
 				(borrow-mut output) open name_prefix writing))
 			(let site nodes[function/declaration])
 			(if
@@ -514,8 +588,16 @@ const volatile void*wvrt_p12;const volatile char*wvrt_p13;const volatile signed 
 					(return (call write_prototype_site site function (borrow-mut output) end writing))))
 			(let either (call c_literal_text (borrow-shared prototype_either) (borrow-mut output) empty writing))
 			(let explicit (call write_incompatible_prototype (borrow-shared source) (borrow-shared nodes)
-				(borrow-shared records) function name (borrow-shared int_prototype_match)
+				(borrow-shared records) (borrow-shared parameters) function name
+				(PrototypeProbe.new (name callback) (integer (bool true)))
 				(borrow-mut output) either name_prefix writing))
+			(if
+				(:doc "Point an unprototyped retained callback to its own Wove formal.")
+				callback.not-ltz
+				(then
+					(let end (call c_literal_text (borrow-shared explicit_callback_close)
+						(borrow-mut output) explicit writing))
+					(return (call write_prototype_site nodes[callback] function (borrow-mut output) end writing))))
 			(let end (call c_literal_text (borrow-shared explicit_prototype_close)
 				(borrow-mut output) explicit writing))
 			(return (call write_prototype_site site function (borrow-mut output) end writing))))
@@ -552,7 +634,20 @@ const volatile void*wvrt_p12;const volatile char*wvrt_p13;const volatile signed 
 				(:doc "Compatibility with the full signature alone admits old C declarations with unspecified parameters.")
 				(record_storage.or function/c_prototype)
 				(then (set cursor (call write_explicit_prototype_check (borrow-shared source) (borrow-shared nodes)
-					(borrow-shared records) function name record_storage (borrow-mut output) cursor name_prefix writing))))
+					(borrow-shared records) (borrow-shared parameters) function name -1i32 record_storage
+					(borrow-mut output) cursor name_prefix writing))))
+			(let first function/params)
+			(for
+				(:doc "Pre-C23 type compatibility can admit an unprototyped function pointer inside an exact outer signature.")
+				(let index) (range first (first.add function/arity))
+				(body
+					(let param parameters[index])
+					(if
+						(:doc "Check each retained callback independently against both nested alternatives.")
+						(param/c_mode.eq c_retained_callback_mode)
+						(then (set cursor (call write_explicit_prototype_check (borrow-shared source)
+							(borrow-shared nodes) (borrow-shared records) (borrow-shared parameters)
+							function name param/name (bool false) (borrow-mut output) cursor name_prefix writing))))))
 			(set cursor (call c_literal_text (borrow-shared check_open) (borrow-mut output) cursor writing))
 			(set cursor (call c_symbol_text (borrow-shared source) name
 				(borrow-mut output) cursor writing))

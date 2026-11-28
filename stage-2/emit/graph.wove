@@ -27,7 +27,7 @@
 	(use wove-file "./ordinals.wove" (only assign_local_ordinals))
 	(use wove-file "./units.wove" (only plan_unit_assignments numbered_program_preamble write_numbered_pass (type UnitIndex)))
 	(use wove-file "./library.wove" (only check_library_exports write_library_abi))
-	(use wove-file "../c/arguments.wove" (only (value c_static_string_argument)))
+	(use wove-file "../c/arguments.wove" (only (value c_static_string_argument) (value c_retained_callback_argument)))
 	(use wove-file "../source/target.wove" (only (value library_mode)))
 	(use wove-file "./tests.wove" (only write_test_entry))
 	(use wove-file "./embeds.wove" (only bind_graph_embeds bind_module_embeds))
@@ -42,7 +42,7 @@
 
 	(struct GraphPlan
 		(:doc "Entry and inventory indices or the first error from checking the graph.")
-		(fields (entry i32) (library_os u8) (retained_strings bool) (test_count i32) (call_count i32) (file i32) (start i32) (end i32) (error u32)
+		(fields (entry i32) (library_os u8) (retained_argument u32) (test_count i32) (call_count i32) (file i32) (start i32) (end i32) (error u32)
 			(related_start i32) (related_end i32)))
 
 	(fn graph_output
@@ -663,22 +663,23 @@
 		(params (file i32) (start i32) (end i32) (error u32) (related_start i32) (related_end i32))
 		(returns GraphPlan)
 		(body
-			(return (GraphPlan.new (entry -1i32) (library_os 0u8) (retained_strings (bool false)) (test_count -1i32) (call_count 0i32)
+			(return (GraphPlan.new (entry -1i32) (library_os 0u8) (retained_argument 0u32) (test_count -1i32) (call_count 0i32)
 				(file file) (start start) (end end) (error error)
 				(related_start related_start) (related_end related_end)))))
 
-	(fn first_retained_literal
+	(fn first_retained_argument
 		(:doc "Find the first checked retained argument in this native image.")
 		(params (expressions (shared-array ScalarExpression))) (returns i32)
 		(body
 			(let-mut index 0i32)
 			(while
-				(:doc "Only checked retained arguments carry the original literal location.")
+				(:doc "Only checked retained arguments require their storage or code to outlive the call.")
 				(index.lt expressions.len)
 				(body
+					(let kind expressions[index]/kind)
 					(if
-						(:doc "This checked expression represents a retained native string.")
-						(u32:eq expressions[index]/kind c_static_string_argument)
+						(:doc "A retained C string or callback requires the main executable.")
+						(bool:or (kind.eq c_static_string_argument) (kind.eq c_retained_callback_argument))
 						(then (return index)))
 					(set index index.inc)))
 			(return -1i32)))
@@ -740,21 +741,28 @@
 				(then (return (call graph_plan_error checked/file
 					checked/start checked/end checked/error
 					checked/related_start checked/related_end))))
-			(let retained (call first_retained_literal (borrow-shared expressions)))
+			(let retained (call first_retained_argument (borrow-shared expressions)))
+			(let-mut retained_kind 0u32)
 			(if
-				(:doc "A retained literal needs process-lifetime backing, which a shared-library graph cannot provide.")
-				(resolved/mode.eq library_mode)
+				(:doc "A shared library can be unloaded while C still holds a retained argument.")
+				retained.not-ltz
 				(then
+					(let argument expressions[retained])
+					(set retained_kind argument/kind)
 					(if
-						(:doc "Report the original literal even when a dependency made the call.")
-						retained.not-ltz
+						(:doc "Report the original retained operand even when a dependency made the call.")
+						(resolved/mode.eq library_mode)
 						(then
-							(let argument expressions[retained])
-							(return (call graph_plan_error argument/target
+							(let file (if
+								(:doc "The retained function row keeps the caller separately from its referenced target.")
+								(retained_kind.eq c_retained_callback_argument)
+								(then argument/asset_start)
+								(else argument/target)))
+							(return (call graph_plan_error file
 								argument/start argument/end 24u32 -1i32 -1i32))))))
 			(call assign_local_ordinals (borrow-mut nodes) (borrow-shared functions))
 			(return (GraphPlan.new (entry signatures/entry)
-				(library_os library_os) (retained_strings retained.not-ltz) (test_count test_count)
+				(library_os library_os) (retained_argument retained_kind) (test_count test_count)
 				(call_count checked/count) (file root) (start 0i32) (end 0i32) (error 0u32)
 				(related_start -1i32) (related_end -1i32)))))
 )
