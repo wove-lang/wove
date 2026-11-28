@@ -601,9 +601,20 @@ scope after its initializer, and `(fn-ref name)` selects the named
 function explicitly. The explicit `(call (specialize name ...) args...)`
 form selects a checked generic function instance.
 
-A callable binding is read once before the arguments, which are then
-evaluated once from left to right. A call with a `void` result uses the
-standalone call statement.
+A call can also take an expression of a supported callable type. Use
+`(call (fn-ref increment) 41i32)` to call a function reference directly,
+or use a conditional to select the callable.
+
+```lisp
+(call (if condition
+    (then (fn-ref increment))
+    (else (fn-ref decrement))) 41i32)
+```
+
+The call evaluates and captures the target once before evaluating each
+argument from left to right. A conditional target evaluates only its
+selected arm. The checked signature supplies the argument and result
+types. A call with a `void` result uses the standalone call statement.
 
 Stage 2 supports built-in scalar parameters and scalar or `void`
 results in these signatures.
