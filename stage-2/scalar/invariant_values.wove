@@ -1,0 +1,166 @@
+(module scalar_invariant_values
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Recover exact integers and lengths from existing checker facts.")
+
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../source/types.wove" (only builtin_type_keyword is_builtin_integer is_128bit_integer))
+	(use wove-file "../source/literals.wove" (only integer_atom integer_scalar read_integer_magnitude (type IntegerMagnitude)))
+	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
+	(use wove-file "../source/graph.wove" (only (type GraphBinding)))
+	(use wove-file "../source/generics.wove" (only generic_i32_value (value normalized_i32_literal)))
+	(use wove-file "./constants.wove" (only fold_i32))
+	(use wove-file "./trees.wove" (only source_span_owner))
+	(use wove-file "./plan.wove" (only known_loan_extent))
+	(use wove-file "./loans.wove" (only (type ScalarExpression)))
+	(use wove-file "./function_rows.wove" (only (type ScalarParameter)))
+	(use wove-file "./records.wove" (only is_record_type record_index is_fixed_array (type ScalarRecord)))
+
+	(struct InvariantInteger (fields (known bool) (negative bool) (magnitude IntegerMagnitude)))
+
+	(fn small_integer
+		(:doc "Represent a signed i32 without negating its minimum in the signed lane.")
+		(params (value i32) (known bool)) (returns InvariantInteger)
+		(body
+			(let negative value.ltz)
+			(let-mut magnitude 0u32)
+			(if
+				(:doc "The unsigned magnitude also holds the absolute value of the signed minimum.")
+				negative
+				(then (set magnitude (u32:inc (u32:from-i32 (i32:sub -1i32 value)))))
+				(else (set magnitude value.to-u32)))
+			(return (InvariantInteger.new (known known) (negative negative)
+				(magnitude (IntegerMagnitude.new (highest 0u32) (upper 0u32) (high 0u32) (low magnitude)))))))
+
+	(fn literal_integer
+		(:doc "Read an already validated magnitude using the source literal reader.")
+		(params (source (shared-array u8)) (start i32) (end i32) (radix i32) (type u32) (negative bool))
+		(returns InvariantInteger)
+		(body
+			(return (InvariantInteger.new (known (bool true)) (negative negative)
+				(magnitude (call read_integer_magnitude (borrow-shared source)
+					start end radix (call is_128bit_integer type)))))))
+
+	(fn invariant_bound
+		(:doc "Read a bound with the exact type spelled as a suffix or as the literal head.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (bound i32) (type u32))
+		(returns InvariantInteger)
+		(body
+			(let unknown (call small_integer 0i32 (bool false)))
+			(if (bool:not (call is_builtin_integer type)) (then (return unknown)))
+			(let node nodes[bound])
+			(let-mut start node/start)
+			(let-mut end node/end)
+			(let-mut type_start end)
+			(let-mut type_end end)
+			(if
+				(:doc "A bare bound uses an explicit suffix. A parenthesized bound uses one literal operand.")
+				(node/kind.eq 1u32)
+				(then
+					(let atom (call integer_atom (borrow-shared source) start end))
+					(set type_start atom/end)
+					(set end type_start))
+				(else
+					(let head node/first_child)
+					(if head.ltz (then (return unknown)))
+					(let operand nodes[head]/next_sibling)
+					(if operand.ltz (then (return unknown)))
+					(let literal nodes[operand])
+					(if
+						(:doc "Only a complete typed integer literal supplies a bound.")
+						(bool:or (u32:not-eq nodes[head]/kind 1u32)
+							(bool:or (literal/kind.not-eq 1u32) literal/next_sibling.not-ltz))
+						(then (return unknown)))
+					(set type_start nodes[head]/start)
+					(set type_end nodes[head]/end)
+					(set start literal/start)
+					(set end literal/end)))
+			(let actual (call builtin_type_keyword (borrow-shared source) type_start (type_end.sub type_start)))
+			(if (actual.not-eq type) (then (return unknown)))
+			(let spelling (call integer_scalar (borrow-shared source) start end type))
+			(if spelling/digits.ltz (then (return unknown)))
+			(return (call literal_integer (borrow-shared source) spelling/digits end spelling/radix type spelling/negative))))
+
+	(fn known_invariant_integer
+		(:doc "Use checked literal rows and exact i32 module constants. Local or foreign reads have no proof.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (files (shared-array SuppliedFile))
+			(bindings (shared-array GraphBinding)) (value i32) (row ScalarExpression))
+		(returns InvariantInteger)
+		(body
+			(let unknown (call small_integer 0i32 (bool false)))
+			(let type row/type)
+			(if (bool:not (call is_builtin_integer type)) (then (return unknown)))
+			(if
+				(:doc "The checked literal already carries its type, sign and significant digits.")
+				(row/kind.eq 1u32)
+				(then
+					(let format row/target)
+					(if
+						(:doc "A substituted constant stores its signed bits directly instead of a source digit span.")
+						(format.eq normalized_i32_literal)
+						(then (return (call small_integer row/start (bool true)))))
+					(if format.not-ltz (then (return (call small_integer format (bool true)))))
+					(return (call literal_integer (borrow-shared source) row/start row/end
+						(i32:sub 0i32 format) type row/negative))))
+			(if
+				(:doc "A checked module value can reuse the constant evaluator without confusing a local shadow for a constant.")
+				(bool:and (row/kind.eq 62u32) (type.eq 5u32))
+				(then
+					(let file (call source_span_owner (borrow-shared files) nodes[value]/start -1i32))
+					(if file.ltz (then (return unknown)))
+					(let folded (call fold_i32 (borrow-shared source) (borrow-shared nodes)
+						(borrow-shared bindings) value file files[file]/source_start))
+					(if
+						(:doc "Only a successful constant result is an exact value for a bound comparison.")
+						folded/error.eqz
+						(then (return (call small_integer (call generic_i32_value folded/bits) (bool true)))))))
+			(return unknown)))
+
+	(fn invariant_length
+		(:doc "Use an exact layout, a bound embed, a fresh allocation or a checked descriptor extent.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (files (shared-array SuppliedFile))
+			(bindings (shared-array GraphBinding)) (parameters (shared-array ScalarParameter)) (records (shared-array ScalarRecord))
+			(expressions (shared-array ScalarExpression)) (row ScalarExpression))
+		(returns i32)
+		(body
+			(if
+				(:doc "The checked fixed-array type determines length independently of the stored elements.")
+				(call is_record_type row/type)
+				(then
+					(let layout records[(call record_index row/type)])
+					(if (call is_fixed_array layout) (then (return layout/count)))))
+			(if (row/kind.eq 60u32) (then (return (row/asset_end.sub row/asset_start))))
+			(if
+				(:doc "On a fresh allocation, a known nonnegative count is the allocated length.")
+				(row/kind.eq 41u32)
+				(then
+					(let count (call known_invariant_integer (borrow-shared source) (borrow-shared nodes)
+						(borrow-shared files) (borrow-shared bindings) row/first expressions[row/first]))
+					(if
+						(:doc "Only a valid nonnegative exact count supplies a length.")
+						(count/known.and count/negative.not)
+						(then (return count/magnitude/low.to-i32)))
+					(return -1i32)))
+			(return (call known_loan_extent (borrow-shared source) (borrow-shared nodes)
+				row (borrow-shared parameters) (borrow-shared expressions)))))
+
+	(fn magnitude_lt
+		(:doc "Compare the four unsigned words from most to least significant.")
+		(params (left IntegerMagnitude) (right IntegerMagnitude)) (returns bool)
+		(body
+			(if (left/highest.not-eq right/highest) (then (return (left/highest.lt right/highest))))
+			(if (left/upper.not-eq right/upper) (then (return (left/upper.lt right/upper))))
+			(if (left/high.not-eq right/high) (then (return (left/high.lt right/high))))
+			(return (left/low.lt right/low))))
+
+	(fn invariant_integer_lt
+		(:doc "Apply exact signed ordering to normalized sign and magnitude pairs.")
+		(params (left InvariantInteger) (right InvariantInteger)) (returns bool)
+		(body
+			(if
+				(:doc "When both values are negative, greater magnitude sorts first.")
+				left/negative
+				(then (return (right/negative.not.or
+					(call magnitude_lt right/magnitude left/magnitude)))))
+			(return (right/negative.not.and
+				(call magnitude_lt left/magnitude right/magnitude))))))

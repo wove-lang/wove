@@ -1,0 +1,278 @@
+(module scalar_invariants
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Verify record field bounds at direct writes in a checked Wove graph.")
+
+	(use wove-file "../source/scan.wove" (only head_matches (type SourceNode)))
+	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
+	(use wove-file "../source/graph.wove" (only (type GraphBinding)))
+	(use wove-file "./records.wove" (only record_index record_receiver_type is_enum_layout
+		(type ScalarRecord)))
+	(use wove-file "./flow.wove" (only (type ScalarStatement) (value field_assignment) (value owner_field_assignment)))
+	(use wove-file "./loans.wove" (only (type ScalarExpression)))
+	(use wove-file "./function_rows.wove" (only (type ScalarParameter)))
+	(use wove-file "./invariant_values.wove" (only invariant_bound known_invariant_integer invariant_length small_integer
+		invariant_integer_lt (type InvariantInteger)))
+
+	(let invariant_violation 95u32)
+	(let invariant_head ":invariant")
+	(let min_value "min-val")
+	(let max_value "max-val")
+	(let min_length "min-len")
+	(let max_length "max-len")
+	(let unseen_predicate 1u8)
+	(let verified_predicate 2u8)
+	(let unchecked_predicate 3u8)
+	(let violated_predicate 4u8)
+
+	(struct InvariantCheck (fields (violation i32) (verified i32) (unchecked i32)))
+
+	(fn is_invariant
+		(:doc "Recognize an attached invariant form by its exact head.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (node SourceNode)) (returns bool)
+		(body
+			(let head node/first_child)
+			(return (bool:and (head.not-ltz.and (node/kind.eq 40u32))
+				(call head_matches (borrow-shared source) nodes[head] (borrow-shared invariant_head))))))
+
+	(fn has_invariant_metadata
+		(:doc "Skip the invariant pass and extra graph setup in sources without invariant metadata.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode))) (returns bool)
+		(body
+			(for
+				(:doc "A lexical match is only a routing hint. The checked layouts determine which declarations apply.")
+				(let node) (borrow-shared nodes)
+				(body
+					(if
+						(:doc "The first annotation is enough to require a checked graph.")
+						(call is_invariant (borrow-shared source) (borrow-shared nodes) node)
+						(then (return (bool true))))))
+			(return (bool false))))
+
+	(fn next_predicate
+		(:doc "Walk the predicates of successive invariant metadata forms attached to one declaration or field.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (scope i32) (previous i32)) (returns i32)
+		(body
+			(let-mut entry nodes[scope]/first_child)
+			(if
+				(:doc "Finish the preceding metadata form before advancing to the next one.")
+				previous.not-ltz
+				(then
+					(let sibling nodes[previous]/next_sibling)
+					(if sibling.not-ltz (then (return sibling)))
+					(set entry nodes[nodes[previous]/parent]/next_sibling)))
+			(while
+				(:doc "Only immediate children can attach metadata to this scope.")
+				entry.not-ltz
+				(body
+					(let node nodes[entry])
+					(if
+						(:doc "An empty annotation has no predicate to tally.")
+						(call is_invariant (borrow-shared source) (borrow-shared nodes) node)
+						(then
+							(let first nodes[node/first_child]/next_sibling)
+							(if first.not-ltz (then (return first)))))
+					(set entry node/next_sibling)))
+			(return -1i32)))
+
+	(fn mark_predicates
+		(:doc "Record every distinct source predicate, including ones with no checked use.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (scope i32) (states (mut-array u8)))
+		(returns void)
+		(body
+			(let-mut predicate (call next_predicate (borrow-shared source) (borrow-shared nodes) scope -1i32))
+			(while
+				(:doc "Specialized layouts share their defining predicate rows.")
+				predicate.not-ltz
+				(body
+					(states.set predicate unseen_predicate)
+					(set predicate (call next_predicate (borrow-shared source) (borrow-shared nodes) scope predicate))))))
+
+	(fn has_wove_layout
+		(:doc "Select named Wove declarations and exclude anonymous layouts, native rows and unused capacity.")
+		(params (layout ScalarRecord)) (returns bool)
+		(body (return (layout/name.gtz.and (layout/native.not-gtz.and layout/count.not-ltz)))))
+
+	(fn mark_layout_predicates
+		(:doc "Visit the defining source rows retained by selected record and enum layouts.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (records (shared-array ScalarRecord))
+			(states (mut-array u8)))
+		(returns void)
+		(body
+			(for
+				(:doc "Ignore synthetic layouts and follow only real Wove source declarations.")
+				(let layout) (borrow-shared records)
+				(body
+					(if
+						(:doc "Aggregate and enum requirements are tracked even when there is no field proof.")
+						(call has_wove_layout layout)
+						(then
+							(call mark_predicates (borrow-shared source) (borrow-shared nodes)
+								layout/declaration (borrow-mut states))
+							(let-mut field layout/first)
+							(let-mut index 0i32)
+							(while
+								(:doc "Each checked field keeps its original sibling order.")
+								(index.lt layout/count)
+								(body
+									(call mark_predicates (borrow-shared source) (borrow-shared nodes)
+										field (borrow-mut states))
+									(set field nodes[field]/next_sibling)
+									(set index index.inc)))))))))
+
+	(fn predicate_kind
+		(:doc "Recognize the supported inclusive bounds, keeping any other predicate unchecked.")
+		(params (source (shared-array u8)) (head SourceNode)) (returns u32)
+		(body
+			(if (call head_matches (borrow-shared source) head (borrow-shared min_value)) (then (return 1u32)))
+			(if (call head_matches (borrow-shared source) head (borrow-shared max_value)) (then (return 2u32)))
+			(if (call head_matches (borrow-shared source) head (borrow-shared min_length)) (then (return 3u32)))
+			(if (call head_matches (borrow-shared source) head (borrow-shared max_length)) (then (return 4u32)))
+			(return 0u32)))
+
+	(fn check_predicate
+		(:doc "Return unchecked, verified, or violated for a single exact value and inclusive bound.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (predicate i32) (type u32)
+			(integer InvariantInteger) (length i32))
+		(returns u8)
+		(body
+			(let head nodes[predicate]/first_child)
+			(if head.ltz (then (return unchecked_predicate)))
+			(let kind (call predicate_kind (borrow-shared source) nodes[head]))
+			(let operand nodes[head]/next_sibling)
+			(if
+				(:doc "A supported predicate has exactly one bound operand.")
+				(bool:or kind.eqz (bool:or operand.ltz (i32:not-ltz nodes[operand]/next_sibling)))
+				(then (return unchecked_predicate)))
+			(let is_length (u32:lt 2u32 kind))
+			(let-mut actual integer)
+			(let-mut exact_type type)
+			(if
+				(:doc "Lengths use the signed i32 extent ABI and must be nonnegative.")
+				is_length
+				(then
+					(set actual (call small_integer length length.not-ltz))
+					(set exact_type 5u32)))
+			(if actual/known.not (then (return unchecked_predicate)))
+			(let limit (call invariant_bound (borrow-shared source) (borrow-shared nodes) operand exact_type))
+			(if (limit/known.not.or (is_length.and limit/negative)) (then (return unchecked_predicate)))
+			(let minimum (bool:or (kind.eq 1u32) (kind.eq 3u32)))
+			(if
+				(:doc "Only strict comparisons outside the inclusive bound are violations.")
+				(bool:or
+					(minimum.and (call invariant_integer_lt actual limit))
+					(minimum.not.and (call invariant_integer_lt limit actual)))
+				(then (return violated_predicate)))
+			(return verified_predicate)))
+
+	(fn check_field
+		(:doc "Check a write against the exact defining field, retaining unchecked status across writes.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (files (shared-array SuppliedFile))
+			(bindings (shared-array GraphBinding)) (parameters (shared-array ScalarParameter))
+			(records (shared-array ScalarRecord)) (expressions (shared-array ScalarExpression)) (states (mut-array u8))
+			(layout ScalarRecord) (ordinal i32) (value i32))
+		(returns bool)
+		(body
+			(if
+				(:doc "Only Wove record field ordinals address these predicates.")
+				(bool:or (bool:not (call has_wove_layout layout))
+					(bool:or (call is_enum_layout layout) (ordinal.ltz.or (ordinal.not-lt layout/count))))
+				(then (return (bool true))))
+			(let-mut field layout/first)
+			(let-mut offset 0i32)
+			(while
+				(:doc "Follow the checked member ordinal through the defining layout.")
+				(offset.lt ordinal)
+				(body
+					(set field nodes[field]/next_sibling)
+					(set offset offset.inc)))
+			(let-mut predicate (call next_predicate (borrow-shared source) (borrow-shared nodes)
+				field -1i32))
+			(if predicate.ltz (then (return (bool true))))
+			(let row expressions[value])
+			(let integer (call known_invariant_integer (borrow-shared source) (borrow-shared nodes)
+				(borrow-shared files) (borrow-shared bindings) value row))
+			(let length (call invariant_length (borrow-shared source) (borrow-shared nodes) (borrow-shared files)
+				(borrow-shared bindings) (borrow-shared parameters) (borrow-shared records) (borrow-shared expressions) row))
+			(while
+				(:doc "A dynamic write keeps the declaration unchecked even if another write has a proof.")
+				predicate.not-ltz
+				(body
+					(let result (call check_predicate (borrow-shared source) (borrow-shared nodes)
+						predicate row/type integer length))
+					(if (result.eq violated_predicate) (then (return (bool false))))
+					(if (u8:not-eq states[predicate] unchecked_predicate) (then (states.set predicate result)))
+					(set predicate (call next_predicate (borrow-shared source) (borrow-shared nodes) field predicate))))
+			(return (bool true))))
+
+	(fn check_invariants
+		(:doc "Check constructor initializers and assignments using the exact types in the checked graph.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (files (shared-array SuppliedFile))
+			(bindings (shared-array GraphBinding)) (parameters (shared-array ScalarParameter))
+			(records (shared-array ScalarRecord)) (statements (shared-array ScalarStatement))
+			(expressions (shared-array ScalarExpression)))
+		(returns InvariantCheck)
+		(body
+			(let empty (InvariantCheck.new (violation -1i32) (verified 0i32) (unchecked 0i32)))
+			(if
+				(:doc "Projects without metadata need no additional check workspace.")
+				(bool:not (call has_invariant_metadata (borrow-shared source) (borrow-shared nodes)))
+				(then (return empty)))
+			(let-mut states (array:alloc u8 nodes.len))
+			(call mark_layout_predicates (borrow-shared source) (borrow-shared nodes)
+				(borrow-shared records) (borrow-mut states))
+			(for
+				(:doc "Each checked initializer is stored at its source row, independently of declaration or member order.")
+				(let expression) (borrow-shared expressions)
+				(body
+					(if
+						(:doc "A struct constructor retains its layout row and the checked first initializer.")
+						(expression/kind.eq 50u32)
+						(then
+							(let layout records[expression/target])
+							(let-mut initializer expression/first)
+							(while
+								(:doc "Each initializer records the defining field ordinal and the checked value expression.")
+								initializer.not-ltz
+								(body
+									(let item expressions[initializer])
+									(let value item/first)
+									(if
+										(:doc "A proved violation stops at the original field value.")
+										(bool:not (call check_field (borrow-shared source) (borrow-shared nodes)
+											(borrow-shared files) (borrow-shared bindings) (borrow-shared parameters)
+											(borrow-shared records) (borrow-shared expressions) (borrow-mut states) layout item/target value))
+										(then (return (InvariantCheck.new (violation value) (verified 0i32) (unchecked 0i32)))))
+									(set initializer nodes[initializer]/next_sibling)))))))
+			(for
+				(:doc "Assignments carry a checked place whose receiver preserves the nominal layout.")
+				(let statement) (borrow-shared statements)
+				(body
+					(if
+						(:doc "Only ordinary and owner-replacing field assignments supply a complete field value.")
+						(bool:or (statement/kind.eq field_assignment) (statement/kind.eq owner_field_assignment))
+						(then
+							(let target expressions[statement/target])
+							(if
+								(:doc "Only a checked field projection carries a Wove field ordinal.")
+								(target/kind.eq 52u32)
+								(then
+									(let receiver expressions[target/first])
+									(let type (call record_receiver_type receiver/type))
+									(let layout records[(call record_index type)])
+									(let value statement/value)
+									(if
+										(:doc "Use the assignment's value span for the diagnostic.")
+										(bool:not (call check_field (borrow-shared source) (borrow-shared nodes)
+											(borrow-shared files) (borrow-shared bindings) (borrow-shared parameters)
+											(borrow-shared records) (borrow-shared expressions) (borrow-mut states) layout target/target value))
+										(then (return (InvariantCheck.new (violation value) (verified 0i32) (unchecked 0i32)))))))))))
+			(let-mut verified 0i32)
+			(let-mut unchecked 0i32)
+			(for
+				(:doc "Count each source predicate once, including declarations with no direct write.")
+				(let state) (borrow-shared states)
+				(body
+					(if (state.eq verified_predicate) (then (set verified verified.inc)))
+					(if (bool:or (state.eq unseen_predicate) (state.eq unchecked_predicate)) (then (set unchecked unchecked.inc)))))
+			(return (InvariantCheck.new (violation -1i32) (verified verified) (unchecked unchecked))))))
