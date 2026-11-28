@@ -1546,6 +1546,9 @@ class FunctionEmitter:
 
 		# Match the complete typed alias using only the seed's current integer types.
 		destination, separator, origin = expr.tag.partition(":from-")
+		# The source-qualified alias reverses the order of the same two types.
+		if not separator:
+			origin, separator, destination = expr.tag.partition(":to-")
 		typed_conversion = bool(separator and destination in SCALAR_LIMITS and origin in SCALAR_LIMITS)
 		if expr.tag == "int:convert" or typed_conversion:
 			# Both spellings evaluate the same single operand and use the same range limits.
@@ -1565,7 +1568,7 @@ class FunctionEmitter:
 				if value.kind not in SCALAR_LIMITS and not isinstance(value.kind, NativeType):
 					raise SourceError(node.line)
 			# Retain the seed's existing direct widening lowering for this alias.
-			if expr.tag == "i32:from-u8":
+			if typed_conversion and destination == I32 and origin == U8:
 				return self.temporary(I32, f"(int32_t){value.c}")
 			return self.convert_integer(value, kind, node.line)
 

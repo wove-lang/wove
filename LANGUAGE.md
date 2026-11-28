@@ -112,6 +112,7 @@ as `array:`, `struct:`, `optional:`, and `worker:`.
 | `(data.try-reserve count)` | `(array:try-reserve data count)` |
 | `(record.get field)` | `(struct:get record field)` |
 | `(width.gt 1u32)` | `(u32:gt width 1u32)` for `width` of type `u32` |
+| `index.to-u32` | `(i32:to-u32 index)` for `index` of type `i32` |
 | `index.dec` | `(u32:dec index)` for `index` of type `u32` |
 | `distance.neg` | `(f32:neg distance)` for `distance` of type `f32` |
 | `(ready.and predicate)` | `(bool:and ready predicate)` |
@@ -121,9 +122,8 @@ Array `.get` takes an index expression. Record `.get` takes a bare
 field name. When the receiver is the only operand, write `index.dec` or
 `data.len` directly. Both the bare and parenthesized spellings use the
 binding as a value or place. Calls with additional operands use parentheses.
-Use a qualified tag for destination-qualified conversions such as
-`u32:from-i32`. Receiver forms apply the same type and ownership checks
-and preserve operand order and Boolean short-circuiting.
+Receiver forms apply the same type and ownership checks and preserve operand
+order and Boolean short-circuiting.
 
 Chain dot operations to use each checked result as the next receiver.
 Every intermediate operation takes only its receiver. The terminal
@@ -378,7 +378,7 @@ available at every supported integer width.
 | Bitwise operations | `and`, `or`, `xor`, `not` |
 | Shifts and rotations | `shl`, `shr`, `rotl`, `rotr` |
 | Bit counts | `clz`, `ctz`, `popcnt` |
-| Range and checked conversion | `T:fits`, `T:from-S`, `int:convert` |
+| Range and checked conversion | `T:fits`, `T:from-S`, `S:to-T`, `int:convert` |
 | Endian byte conversions | `to-le-bytes`, `to-be-bytes`, `from-le-bytes`, `from-be-bytes` |
 | Boolean logic | `bool:and`, `bool:or`, `bool:not` |
 
@@ -416,9 +416,11 @@ available at every supported integer width.
   minimum by `-1` traps, and its remainder by `-1` is zero. Traps point to
   the full operation span.
 - `(int:convert Type value)` converts a fitting integer, including native
-  integer aliases, and traps on an out-of-range value. A typed checked form,
-  such as `(u8:from-u32 value)`, also requires the operand to have the exact
-  source type named in the tag.
+  integer aliases, and traps on an out-of-range value. Both
+  `(u8:from-u32 value)` and `(u32:to-u8 value)` require an exact `u32`
+  operand. A `u32` binding can also use `value.to-u8` or `(value.to-u8)`.
+  A chain such as `value.dec.to-u8` checks the conversion of the preceding
+  operation's result.
 - `(T:fits value)` evaluates the input once and returns whether the integer
   fits the built-in integer type `T`.
 - `(T:try_add left right (borrow-mut place))` and the corresponding
