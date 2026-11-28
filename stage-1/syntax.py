@@ -43,6 +43,12 @@ TOKEN = re.compile(
 	r'(?P<string>"(?:\\[^\n]|[^"\\\n])*"|`(?:``|[^`])*`(?!`))|'
 	r'(?P<atom>[^\s();"`]+)|(?P<invalid>.)'
 )
+# The seed only interprets brackets in executable operands.
+BODY_TOKEN = re.compile(TOKEN.pattern.replace(
+	r'(?P<atom>[^\s();"`]+)', r'(?P<index_open>\[)|(?P<index_close>\])|(?P<atom>[^\s();"`\[\]]+)'
+))
+INDEX_BASE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:/[A-Za-z_][A-Za-z0-9_]*)*")
+INDEX_FIELDS = re.compile(r"(?:/[A-Za-z_][A-Za-z0-9_]*)+")
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*")
 QUALIFIED_PART = r"[A-Za-z_][A-Za-z0-9_-]*"
@@ -226,14 +232,59 @@ def parse(source: str) -> Form:
 	# Keep logical lines and raw string values consistent with file input.
 	source = source.replace("\r\n", "\n").replace("\r", "\n")
 	stack: list[tuple[int, list[Node]]] = [(1, [])]
+	indexes: set[int] = set()
+	body_depth = metadata_depth = -1
 	line = 1
-	# Fold tokens into the current form while tracking source lines.
-	for match in TOKEN.finditer(source):
+	cursor = 0
+	previous_kind = None
+	# Fold tokens into the current form, enabling indexes only in an executable body.
+	while cursor < len(source):
+		lexer = BODY_TOKEN if body_depth >= 0 and metadata_depth < 0 else TOKEN
+		match = lexer.match(source, cursor)
+		assert match is not None
 		token = match.group()
 		kind = match.lastgroup
+		cursor = match.end()
+		prior = previous_kind
+		previous_kind = kind
 		# Count newlines while skipping inter-token whitespace.
 		if kind == "space":
 			line += token.count("\n")
+			continue
+		# Attach a bracket to one immediately preceding seed binding or indexed row.
+		if kind == "index_open":
+			children = stack[-1][1]
+			# A form head or a separate expression cannot provide an implicit array receiver.
+			if not children or prior not in ("atom", "index_close", "index_fields"):
+				raise SourceError(line)
+			receiver = children[-1]
+			# The seed needs only named array roots and existing nested array reads.
+			if isinstance(receiver, Atom) and not INDEX_BASE.fullmatch(receiver.text):
+				raise SourceError(receiver.line)
+			indexes.add(len(stack))
+			stack.append((line, [Atom("array:get", line), children.pop()]))
+			continue
+		# Complete an index with precisely one parsed expression.
+		if kind == "index_close":
+			depth = len(stack) - 1
+			# A closer cannot cross an ordinary parenthesis or omit its expression.
+			if depth not in indexes or len(stack[-1][1]) != 3:
+				raise SourceError(line)
+			start, children = stack.pop()
+			indexes.remove(depth)
+			stack[-1][1].append(Form("array:get", tuple(children[1:]), start, tag_line=start))
+			continue
+		# A slash after an index selects fields of the checked element.
+		if prior == "index_close" and kind in ("atom", "string"):
+			if kind != "atom" or not INDEX_FIELDS.fullmatch(token):
+				raise SourceError(line)
+			children = stack[-1][1]
+			receiver = children.pop()
+			# Each suffix retains the same canonical projection as an explicit field read.
+			for name in token[1:].split("/"):
+				receiver = Form("struct:get", (receiver, Atom(name, line)), receiver.line, tag_line=line)
+			children.append(receiver)
+			previous_kind = "index_fields"
 			continue
 		# Start a new operand list at the opening token.
 		if kind == "open":
@@ -242,10 +293,16 @@ def parse(source: str) -> Form:
 		# Complete the innermost form when its delimiter closes.
 		if kind == "close":
 			# The outer accumulator has no matching delimiter.
-			if len(stack) == 1:
+			depth = len(stack) - 1
+			if depth == 0 or depth in indexes:
 				raise SourceError(line)
 			start, children = stack.pop()
 			node = read_form(children, start, stack)
+			# Leave an opaque metadata entry or an executable body at its own closer.
+			if depth == metadata_depth:
+				metadata_depth = -1
+			if depth == body_depth:
+				body_depth = -1
 		# Raw strings collapse doubled backticks and retain the remaining text.
 		elif kind == "string" and token.startswith("`"):
 			node = Atom(token[1:-1].replace("``", "`"), line, quoted=True)
@@ -265,6 +322,15 @@ def parse(source: str) -> Form:
 		# Keep unquoted text for the operation that consumes it.
 		elif kind == "atom":
 			node = Atom(token, line)
+			depth = len(stack) - 1
+			# Metadata payloads stay raw. Only a real Wove function introduces an executable body.
+			if metadata_depth < 0 and not stack[-1][1] and depth not in indexes:
+				if token.startswith(":"):
+					metadata_depth = depth
+				elif (body_depth < 0 and token == "body" and depth > 1
+						and open_head(stack[-2][1]) == "fn"
+						and declaration_context(stack[:-2], "fn") == "wove"):
+					body_depth = depth
 		# Reject characters that match no token kind.
 		else:
 			raise SourceError(line)

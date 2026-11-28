@@ -17,7 +17,8 @@
 	(use wove-file "./slice_options.wove" (only plan_try_slice plan_view_option))
 	(use wove-file "../source/slice_options.wove" (only (value try_slice_kind) (value optional_view_type) (value optional_view_absent) (value optional_view_unwrap)))
 	(use wove-file "./locals.wove" (only find_local check_binding_name))
-	(use wove-file "../source/receiver_words.wove" (only receiver_separator (value receiver_chain_head) (value type_new_head)))
+	(use wove-file "../source/field_paths.wove" (only (value field_path_get_head)))
+	(use wove-file "../source/receiver_words.wove" (only checked_receiver_separator (value receiver_chain_head) (value postfix_operation_head) (value type_new_head)))
 	(use wove-file "./receivers.wove" (only receiver_value_operation))
 	(use wove-file "./integer_literals.wove" (only plan_integer_value))
 	(use wove-file "./matches.wove" (only plan_match_cases enter_case_owner match_continues seed_match_value seed_match_results finish_match_value find_match_binding))
@@ -30,6 +31,7 @@
 	(use wove-file "../text/character.wove" (only decode_character))
 	(use wove-file "../source/extent.wove" (only normalized_extent))
 	(use wove-file "../source/literals.wove" (only integer_atom))
+	(use wove-file "../source/postfix.wove" (only (value index_get_head)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode) (type Token) (value character_token)))
 	(use wove-file "../source/strings.wove" (only decode_string))
 	(use wove-file "../source/module.wove" (only form_parts next_form_operand skip_disabled_siblings validate_form_metadata (type ModuleRead) (type SelectedDeclaration)))
@@ -66,7 +68,7 @@
 		(type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "./function_refs.wove" (only plan_function_reference plan_adapted_callback))
 	(use wove-file "./callback_types.wove" (only read_callback_shape is_adapted_callback))
-	(use wove-file "./value_types.wove" (only value_matches_type (value static_number)))
+	(use wove-file "./value_types.wove" (only value_matches_type is_array_read_expectation (value postfix_receiver_value) (value static_number)))
 	(use wove-file "./borrowed_results.wove" (only borrowed_result_view is_provenance_return invalid_return_origin binding_initializer))
 	(use wove-file "./signatures.wove" (only read_signature_head complete_signature (type ScalarSignature)))
 	(use wove-file "../source/owned.wove" (only (value optional_none) (value optional_some) (value pending_optional_some)))
@@ -3351,15 +3353,29 @@
 			(return (u32:eq (call entry_keyword (borrow-shared source) (borrow-shared nodes)
 				binding/head) 15u32))))
 
+	(fn bracket_access_site
+		(:doc "Use the written brackets as the check site for a normalized load.")
+		(params (nodes (shared-array SourceNode)) (node SourceNode))
+		(returns SourceNode)
+		(body
+			(let head (nodes.get node/first_child))
+			(if (head/kind.not-eq index_get_head) (then (return node)))
+			(return (SourceNode.new (kind node/kind) (start head/start) (end head/end)
+				(parent node/parent) (first_child node/first_child) (next_sibling node/next_sibling)
+				(bridge_project node/bridge_project) (bridge_default node/bridge_default)
+				(generic_kind node/generic_kind) (generic_value node/generic_value)
+				(c_ordinal node/c_ordinal)))))
+
 	(fn plan_array_access
 		(:doc `Check the common array access grammar and select the lowering from its receiver.`)
-		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (node SourceNode) (receiver i32) (index i32)
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (access SourceNode) (receiver i32) (index i32)
 			(kind u32) (expected u32) (caller ScalarFunction) (statement i32) (view_start i32)
 			(functions (shared-array ScalarFunction)) (parameters (shared-array ScalarParameter)) (bindings (shared-array GraphBinding))
 			(records (shared-array ScalarRecord)) (statements (shared-array ScalarStatement))
 			(expressions (mut-array ScalarExpression)))
 		(returns EntryRead)
 		(body
+			(let node (call bracket_access_site (borrow-shared nodes) access))
 			(if
 				(:doc "Every array access needs a receiver.")
 				receiver.ltz
@@ -3508,8 +3524,8 @@
 							(row.or (shared_row.not.and (call is_reborrow_keyword expected))))
 						(then
 							(if
-								(:doc "Require the explicit shared borrow syntax on a row load.")
-								(bool:not (row.and (expected.eq 35u32)))
+								(:doc "A nested read or an explicit shared borrow can use the selected row in place.")
+								(bool:not (row.and (bool:or (call is_array_read_expectation expected) (expected.eq 35u32))))
 								(then (return (call entry_at node -1i32 24u32))))
 							(expressions.set index
 								(call runtime_expression kind (call owner_view_type element (bool false))
@@ -4506,6 +4522,25 @@
 			(return (call entry_at node index 0u32))))
 
 	(fn plan_expression
+		(:doc "Keep the failing postfix operation's own span when canonical checks reject the whole form.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (caller ScalarFunction)
+			(index i32) (expected u32) (statement i32) (functions (shared-array ScalarFunction))
+			(parameters (shared-array ScalarParameter)) (bindings (shared-array GraphBinding)) (records (shared-array ScalarRecord))
+			(statements (shared-array ScalarStatement)) (expressions (mut-array ScalarExpression)) (view_start i32))
+		(returns EntryRead)
+		(body
+			(let checked (call plan_expression_value (borrow-shared source) (borrow-shared nodes)
+				caller index expected statement (borrow-shared functions) (borrow-shared parameters)
+				(borrow-shared bindings) (borrow-shared records) (borrow-shared statements)
+				(borrow-mut expressions) view_start))
+			(if checked/error.eqz (then (return checked)))
+			(let node (nodes.get index))
+			(if (node/kind.not-eq 40u32) (then (return checked)))
+			(let head (nodes.get node/first_child))
+			(if (head/kind.not-eq postfix_operation_head) (then (return checked)))
+			(return (call receiver_step_error (borrow-shared source) (borrow-shared nodes) node checked))))
+
+	(fn plan_expression_value
 		(:doc `Check the scalar expression at a source row and keep its actual type.`)
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (caller ScalarFunction)
 			(index i32) (expected u32) (statement i32) (functions (shared-array ScalarFunction))
@@ -6494,6 +6529,27 @@
 			(return (bool:and (node/kind.eq 40u32)
 				(u32:eq (struct:get (nodes.get node/first_child) kind) receiver_chain_head)))))
 
+	(fn is_postfix_receiver
+		(:doc "Find an indexed or computed prefix underneath any following field projections.")
+		(params (nodes (shared-array SourceNode)) (receiver i32))
+		(returns bool)
+		(body
+			(let-mut cursor receiver)
+			(while
+				(:doc "A slash path lifts the output type of its original receiver.")
+				(cursor.not-ltz)
+				(body
+					(let value (nodes.get cursor))
+					(if (value/kind.not-eq 40u32) (then (return (bool false))))
+					(let head (nodes.get value/first_child))
+					(if
+						(:doc "Read dynamic types from the already checked postfix expression.")
+						(bool:or (head/kind.eq index_get_head) (head/kind.eq postfix_operation_head))
+						(then (return (bool true))))
+					(if (head/kind.not-eq field_path_get_head) (then (return (bool false))))
+					(set cursor head/next_sibling)))
+			(return (bool false))))
+
 	(fn resolve_receiver_type
 		(:doc "Resolve the lexical root and path member types without evaluating operands or reserving loans.")
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode))
@@ -6507,7 +6563,8 @@
 			(let-mut reference (nodes.get cursor))
 			(if
 				(:doc "A checked chain prefix supplies its exact result type without following field links.")
-				(call is_receiver_step (borrow-shared nodes) receiver)
+				(bool:or (call is_receiver_step (borrow-shared nodes) receiver)
+					(call is_postfix_receiver (borrow-shared nodes) receiver))
 				(then (return (ReceiverType.new (type (struct:get (expressions.get receiver) type))
 					(checked (call entry_at reference receiver 0u32))))))
 			(while
@@ -6596,9 +6653,9 @@
 			(let head (nodes.get node/first_child))
 			(if
 				(:doc "Only chain forms narrow the existing whole-form diagnostic.")
-				(head/kind.not-eq receiver_chain_head)
+				(bool:not (bool:or (head/kind.eq receiver_chain_head) (head/kind.eq postfix_operation_head)))
 				(then (return checked)))
-			(let separator (call receiver_separator (borrow-shared source) head/start head/end))
+			(let separator (call checked_receiver_separator (borrow-shared source) head/start head/end head/kind))
 			(return (EntryRead.new (operand checked/operand) (start separator.inc)
 				(end head/end) (error checked/error) (related checked/related)))))
 
@@ -6652,6 +6709,15 @@
 						(borrow-shared bindings) (borrow-shared records) (borrow-shared statements)
 						(borrow-mut expressions) view_start))
 					(if steps/error.gtz (then (return steps)))))
+			(if
+				(:doc "An indexed or mixed prefix supplies its checked result to type-directed dispatch.")
+				(call is_postfix_receiver (borrow-shared nodes) receiver)
+				(then
+					(let checked (call plan_expression (borrow-shared source) (borrow-shared nodes)
+						caller receiver postfix_receiver_value statement (borrow-shared functions)
+						(borrow-shared parameters) (borrow-shared bindings) (borrow-shared records)
+						(borrow-shared statements) (borrow-mut expressions) view_start))
+					(if checked/error.gtz (then (return checked)))))
 			(let selected (call resolve_receiver_type (borrow-shared source) (borrow-shared nodes)
 				caller statement receiver (borrow-shared parameters) (borrow-shared bindings)
 				(borrow-shared records) (borrow-shared statements) (borrow-shared expressions)))
@@ -6673,7 +6739,7 @@
 					(let head (nodes.get parts/head))
 					(if
 						(:doc "Keep the existing single-operation diagnostic span.")
-						(head/kind.eq receiver_chain_head)
+						(bool:or (head/kind.eq receiver_chain_head) (head/kind.eq postfix_operation_head))
 						(then (return (EntryRead.new (operand -1i32) (start start)
 							(end end) (error 24u32) (related -1i32)))))
 					(return (call entry_at head -1i32 24u32))))
