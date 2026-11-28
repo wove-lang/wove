@@ -71,13 +71,17 @@ module containing the embed.
 A named `struct` has scalar fields or nested Wove records, including
 records selected through imports. Use `struct:new` to supply every field
 exactly once and `struct:get` to read fields. Copyable records keep their
-defining identity, including through import aliases.
+defining identity, including through import aliases. Default allocation
+through `struct:alloc` or `Type.alloc` zeroes copyable fields using the
+same layout rules as `array:alloc`.
 
 Records can own byte arrays, `i32` arrays, and arrays of owned byte rows.
 Initialize an owning field with a fresh or moved value. Use a field
 projection such as `(borrow-shared (struct:get job arguments))` to lend
 its storage. Move the containing record to transfer its fields. Scope
-cleanup drops each remaining owned field.
+cleanup drops each remaining owned field. Standalone allocation of a
+supported owning record begins with an unfilled local that can be used
+after its first whole-value assignment.
 
 ## Control flow and ownership
 

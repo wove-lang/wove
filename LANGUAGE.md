@@ -145,6 +145,14 @@ order.
 A constructor with no written operands accepts either spelling,
 `Empty.new` or `(Empty.new)`, when `(struct:new Empty)` is valid.
 
+Use `(struct:alloc Point)`, `Point.alloc`, or `(Point.alloc)` to allocate
+one struct using the same layout rules as `array:alloc`. A copyable
+struct starts with zeroed fields. A supported owning struct starts as an
+unfilled local. For example, declare `(let-mut point Point.alloc)` and
+assign a fresh or moved `Point` before reading, borrowing, or moving the
+local. Replacement releases the previous owner. Scope exit releases
+the owner still held by the local.
+
 ### Field paths
 
 Write `record/header/size` to project successive fields from the bare
@@ -796,6 +804,11 @@ with `(Instruction:Push value)`, `(Instruction.new Push value)`, or
 variant's exact declared type. The immutable binding is scoped to that arm.
 A copyable payload is copied into its binding. Use `(let _)` to discard it.
 An arm-leading `(let name value)` is a declaration in the arm body.
+
+Use `(enum:alloc Status)`, `Status.alloc`, or `(Status.alloc)` for a
+copyable enum's default value. It starts at the first declared variant,
+with a zeroed payload if that variant has one. `array:alloc` uses the
+same default for each element.
 
 An enum with an owning variant is an owner. A statement match can consume
 a fresh enum or an explicit `(move name)`. The selected arm owns
