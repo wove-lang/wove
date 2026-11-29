@@ -167,7 +167,7 @@ def main(probe, wovec, manifest):
 	settings = json.loads("\n".join(line for line in manifest.read_text().splitlines() if not line.startswith("//")))
 	darwin = sys.platform == "darwin"
 	target = ["macos" if darwin else "linux", "-", "-"]
-	clang = shlex.split(os.environ.get("WOVE_TEST_CLANG", "clang"))
+	clang = [os.environ.get("WOVE_TEST_CLANG", "clang")]
 	command = [*clang, *shlex.split(os.environ.get("WOVE_TEST_CFLAGS", ""))]
 	for case in settings["cases"]:
 		with TemporaryDirectory(prefix="wove-numbered-library-") as temporary:

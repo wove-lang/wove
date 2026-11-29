@@ -34,7 +34,6 @@ SELF_HOST_FIXTURES := tests/stage-2/self_host
 # Track files and directories in the copied trees. The /. spelling avoids the stage-2 goal.
 COMPILER_INPUTS := stage-2/. $(sort $(filter-out stage-2,$(shell find stage-2 -print)))
 SELF_HOST_TREE_INPUTS := $(COMPILER_INPUTS) $(sort $(shell find runtime -print))
-BUILD_CLANG := tools/run-build-clang.sh
 BUILD_COMMAND := tools/run-build-command.py
 HASHING_FIXTURES := tests/stage-2/hashing
 HASHING_CASES := $(HASHING_FIXTURES)/cases.tsv
@@ -92,11 +91,11 @@ SOURCE_PROBE_EMITTER := tests/stage-2/emit_source_probe.py
 SEED_UTILITY_PROGRAMS := $(HASHING_PROGRAMS) $(JSON_PROGRAMS) $(CLI_PROGRAMS) $(DIAGNOSTIC_PROGRAM) $(SCALAR_KIND_CHECK)
 SEED_UTILITY_C := $(addsuffix .c,$(SEED_UTILITY_PROGRAMS) $(CONFIG_PROGRAM) $(COMMAND_PROGRAM))
 NATIVE_FIXTURE_C := $(addsuffix .c,$(TEST_RUNNER) $(AST_LIVE) $(HASHING_NATIVE_PROGRAMS) $(BLAKE2B_PROBE))
-SEED_TARGET := stage-1/target.py tools/run-build-clang.sh
+SEED_TARGET := stage-1/target.py
 SEED := stage-1/wovec.py stage-1/syntax.py stage-1/compiler.py stage-1/bridge_types.py stage-1/inputs.py stage-1/make_deps.py $(SEED_TARGET)
-# Keep quoted flag operands inside the command string consumed by the seed's tool wrapper.
+# Quote the seed executable and its separate native argument list for the shell.
 shell_quote = '$(subst ','"'"',$(1))'
-SEED_FRONTEND = WOVE_BUILD_CLANG=$(call shell_quote,$(CLANG) -std=c11 $(CFLAGS))
+SEED_FRONTEND = WOVE_SEED_CLANG=$(call shell_quote,$(CLANG)) WOVE_SEED_CFLAGS=$(call shell_quote,-std=c11 $(CFLAGS))
 SEED_COMPILER = $(SEED_FRONTEND) $(PYTHON) stage-1/wovec.py
 SEED_EMIT := stage-1/emit.py
 SEED_EMIT_SOURCES := $(SEED_EMIT) stage-1/inputs.py stage-1/syntax.py stage-1/make_deps.py
@@ -169,12 +168,11 @@ stage-1: $(BOOTSTRAP_COMPILER)
 stage-2: $(NATIVE_COMPILER)
 
 # Compare all native emissions from the same graph and exercise the final executable.
-self-host: export WOVE_BUILD_CLANG = $(CLANG)
 self-host: $(FINAL_COMPILER) $(SELF_HOST_SOURCE)/.ready
-	CLANG="$(abspath $(BUILD_CLANG))" "$(FINAL_COMPILER)" cc --release $(COMPILER_SOURCE_ARGS) -o "$(SELF_HOST_VERIFIED)"
+	"$(FINAL_COMPILER)" cc --release $(COMPILER_SOURCE_ARGS) -o "$(SELF_HOST_VERIFIED)"
 	cmp "$(STAGE2)/.wovec-cache/default/wovec/bin/main.c" "$(BUILD_DIR)/.wovec-cache/release/wovec/bin/main.c"
 	cmp "$(STAGE2)/.wovec-cache/default/wovec/bin/main.c" "$(STAGE2)/.wovec-cache/release/wovec-self-hosted/bin/main.c"
-	CLANG="$(abspath $(BUILD_CLANG))" "$(FINAL_COMPILER)" bin "$(NATIVE_CLI_FIXTURES)/input.wove" -o "$(SELF_HOST_SMOKE)"
+	"$(FINAL_COMPILER)" bin "$(NATIVE_CLI_FIXTURES)/input.wove" -o "$(SELF_HOST_SMOKE)"
 	@status=0; "$(SELF_HOST_SMOKE)" || status=$$?; test "$$status" -eq 42
 
 # Keep the complete local suite and expose independent groups for CI.
@@ -264,7 +262,6 @@ NATIVE_TESTS := $(NATIVE_CLI_TESTS) $(NATIVE_INTEROP_TESTS) $(NATIVE_PARALLEL_TA
 $(NATIVE_TESTS): export WOVE_TEST_CLANG = $(CLANG)
 $(NATIVE_TESTS): export WOVE_TEST_CFLAGS = $(CFLAGS)
 $(NATIVE_TESTS): export WOVE_TEST_RUNTIME = $(STAGE1)/runtime.o
-$(NATIVE_TESTS): export WOVE_BUILD_CLANG = $(CLANG)
 $(NATIVE_TESTS): $(NATIVE_COMPILER) $(STAGE1)/runtime.o
 
 # Preserve the native build and exact per-member proof before opting fixtures into batching.
@@ -287,7 +284,7 @@ test-native-dependency-plan: $(NATIVE_COMPILER)
 	$(PYTHON) tests/stage-2/native_plan/check.py "$(NATIVE_COMPILER)"
 
 test-native-discovery:
-	CLANG="$(abspath $(BUILD_CLANG))" $(PYTHON) "$(NATIVE_CLI_FIXTURES)/discovery/check.py" "$(BOOTSTRAP_COMPILER)" "$(NATIVE_COMPILER)"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/discovery/check.py" "$(BOOTSTRAP_COMPILER)" "$(NATIVE_COMPILER)"
 
 test-native-debug:
 	sh "$(NATIVE_CLI_FIXTURES)/debug/check.sh" "$(PYTHON)" "$(abspath $(NATIVE_COMPILER))" "$(NATIVE_CLI_FIXTURES)/debug/cases.tsv"
@@ -299,8 +296,8 @@ test-native-fmt:
 test-native-numeric:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/half/check.py" "$(NATIVE_COMPILER)"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/quad/check.py" "$(NATIVE_COMPILER)"
-	CLANG="$(abspath $(BUILD_CLANG))" $(PYTHON) "$(NATIVE_CLI_FIXTURES)/int128/check.py" "$(NATIVE_COMPILER)"
-	CLANG="$(abspath $(BUILD_CLANG))" $(PYTHON) "$(NATIVE_CLI_FIXTURES)/int256/check.py" "$(NATIVE_COMPILER)" runtime/probes/wide_integer.c stage-2/driver/bundled.wove
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/int128/check.py" "$(NATIVE_COMPILER)"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/int256/check.py" "$(NATIVE_COMPILER)" runtime/probes/wide_integer.c stage-2/driver/bundled.wove
 
 test-native-library: $(SOURCE_SCAN)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/library/check.py" "$(NATIVE_COMPILER)" "$(NATIVE_CLI_FIXTURES)/library/cases.jsonc"
@@ -310,13 +307,13 @@ test-native-emission:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/emission/check.py" "$(BOOTSTRAP_COMPILER)" "$(NATIVE_COMPILER)" "$(NATIVE_CLI_FIXTURES)/emission/cases.tsv"
 
 test-native-macro-modes:
-	CLANG="$(abspath $(BUILD_CLANG))" $(PYTHON) "$(NATIVE_CLI_FIXTURES)/check_macro_modes.py" "$(NATIVE_COMPILER)" "$(NATIVE_CLI_FIXTURES)/macro-modes.tsv"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check_macro_modes.py" "$(NATIVE_COMPILER)" "$(NATIVE_CLI_FIXTURES)/macro-modes.tsv"
 
 test-native-fcntl-optional:
-	CLANG="$(abspath $(BUILD_CLANG))" $(PYTHON) "$(NATIVE_CLI_FIXTURES)/fcntl/check_optional.py" "$(NATIVE_COMPILER)"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/fcntl/check_optional.py" "$(NATIVE_COMPILER)"
 
 test-native-limits:
-	CLANG="$(abspath $(BUILD_CLANG))" $(PYTHON) "$(NATIVE_CLI_FIXTURES)/limits/check.py" "$(NATIVE_COMPILER)" runtime
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/limits/check.py" "$(NATIVE_COMPILER)" runtime
 
 # Keep the public header targets while Make schedules their complete context groups.
 define native_header_prerequisites
@@ -333,7 +330,7 @@ native_header_index = $(word 2,$(subst /, ,$(1)))
 native_header_mode = $(if $(filter $(1),$(NATIVE_HEADER_IR_GROUPS)),ir,run)
 
 $(NATIVE_HEADER_TARGETS): test-native-header/%:
-	CLANG="$(abspath $(BUILD_CLANG))" $(PYTHON) "$(NATIVE_CLI_FIXTURES)/check_native_header.py" "$(NATIVE_COMPILER)" runtime "$(NATIVE_CLI_FIXTURES)/$(call native_header_group,$*)" \
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check_native_header.py" "$(NATIVE_COMPILER)" runtime "$(NATIVE_CLI_FIXTURES)/$(call native_header_group,$*)" \
 		$(call native_header_mode,$(call native_header_group,$*)) $(call native_header_index,$*) $(words $(NATIVE_HEADER_SHARDS))
 
 # Check the nullable timestamp allowance without depending on wall-clock scheduling.
@@ -344,24 +341,22 @@ test-native-utime-oracle: $(STAGE2)/utime/oracle
 
 $(STAGE2)/utime/oracle: $(NATIVE_CLI_FIXTURES)/utime/oracle.c $(NATIVE_CLI_FIXTURES)/utime/oracle.h
 	mkdir -p "$(@D)"
-	$(CLANG) -std=c11 $(CFLAGS) -Wall -Wextra -Wpedantic -Werror "$<" -o "$@"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -Wall -Wextra -Wpedantic -Werror "$<" -o "$@"
 
 # Compare stdlib termination and callback traces in installed subprocesses.
 test-native-stdlib: test-native-stdlib-termination
 test-native-stdlib-termination:
-	CLANG="$(abspath $(BUILD_CLANG))" $(PYTHON) "$(NATIVE_CLI_FIXTURES)/stdlib/termination/verify.py" "$(NATIVE_COMPILER)"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/stdlib/termination/verify.py" "$(NATIVE_COMPILER)"
 
 # Check f80 admission and run the native cases when the selected tool supports extended precision.
 test-stage-2-f80: export WOVE_TEST_CLANG = $(CLANG)
 test-stage-2-f80: export WOVE_TEST_CFLAGS = $(CFLAGS)
-test-stage-2-f80: export WOVE_BUILD_CLANG = $(CLANG)
 test-stage-2-f80: $(NATIVE_COMPILER)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/extended/check.py" "$(NATIVE_COMPILER)"
 
 # Run the Wove transfer fixtures and the host probe for thread API failures.
 test-stage-2-workers: export WOVE_TEST_CLANG = $(CLANG)
 test-stage-2-workers: export WOVE_TEST_CFLAGS = $(CFLAGS)
-test-stage-2-workers: export WOVE_BUILD_CLANG = $(CLANG)
 test-stage-2-workers: export WOVE_TEST_RUNTIME = $(STAGE1)/runtime.o
 test-stage-2-workers: export WOVE_TEST_WORKER_RUNTIME = $(WORKER_RUNTIME)
 test-stage-2-workers: $(NATIVE_COMPILER) $(SOURCE_SCAN) $(WORKER_PROBE) $(WORKER_QUEUE_PROBE) $(WORKER_POOL_PROBE) $(NUMBERED_HEADERS)
@@ -376,13 +371,13 @@ test-stage-2-workers: $(NATIVE_COMPILER) $(SOURCE_SCAN) $(WORKER_PROBE) $(WORKER
 # Intercept thread creation and join in the runtime object used by the worker probe.
 $(WORKER_RUNTIME): $(RUNTIME) $(RUNTIME_HEADER)
 	mkdir -p "$(@D)"
-	$(CLANG) -std=c11 $(CFLAGS) -pthread -Dpthread_create=fixture_worker_create \
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -pthread -Dpthread_create=fixture_worker_create \
 		-Dpthread_join=fixture_worker_join -Dmalloc=fixture_worker_malloc -Dfree=fixture_worker_free \
 		-Dcalloc=fixture_worker_calloc -c "$<" -o "$@"
 
 # The probe can still call the original thread APIs when a case allows them.
 $(WORKER_PROBE) $(WORKER_QUEUE_PROBE) $(WORKER_POOL_PROBE): $(STAGE2)/workers/%: $(WORKER_FIXTURES)/%.c $(WORKER_RUNTIME) $(RUNTIME_HEADER)
-	$(CLANG) -std=c11 $(CFLAGS) -pthread -I runtime $(filter-out %.h,$^) -o "$@"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -pthread -I runtime $(filter-out %.h,$^) -o "$@"
 
 # Check generated metadata and version invalidation in an isolated build.
 test-stage-2-version: $(NATIVE_COMPILER) $(BUILD_VERSION)
@@ -407,11 +402,11 @@ $(TEST_RUNNER).c: $(TEST_RUNNER_ROOT) $(NATIVE_FIXTURE_TOOLS)
 
 # Expose only the host argument entry under the test-specific C name.
 $(TEST_RUNNER).o: $(TEST_RUNNER).c $(RUNTIME_HEADER)
-	$(CLANG) -std=c11 $(CFLAGS) -D_XOPEN_SOURCE=700 -D_DARWIN_C_SOURCE -D_GNU_SOURCE -Dmain=wvrt_test_parent -I runtime -c "$<" -o "$@"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -D_XOPEN_SOURCE=700 -D_DARWIN_C_SOURCE -D_GNU_SOURCE -Dmain=wvrt_test_parent -I runtime -c "$<" -o "$@"
 
 $(STAGE2)/test/wove_test.o: stage-2/test/wove_test.c stage-2/test/wove_test.h
 	mkdir -p "$(@D)"
-	$(CLANG) -std=c11 $(CFLAGS) -c "$<" -o "$@"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -c "$<" -o "$@"
 
 $(TEST_RUNTIME): $(STAGE2)/test/wove_test.o $(TEST_RUNNER).o $(STAGE1)/runtime.o
 	$(AR) rcs "$@" $^
@@ -432,9 +427,8 @@ test-stage-2-process: $(SOURCE_SCAN)
 test-stage-2-object-jobs: $(STAGE2)/object-jobs
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$<" "$(OBJECT_JOB_FIXTURES)/cases.tsv"
 
-$(STAGE2)/object-jobs: export WOVE_BUILD_CLANG = $(CLANG) $(CFLAGS)
 $(STAGE2)/object-jobs: $(addprefix $(OBJECT_JOB_FIXTURES)/,main.wove tool.py scenarios.jsonc) $(NATIVE_COMPILER)
-	CLANG="$(abspath $(BUILD_CLANG))" "$(NATIVE_COMPILER)" bin "$<" -o "$@"
+	"$(NATIVE_COMPILER)" bin "$<" -o "$@"
 
 # Emit a private scalar foreign unit and build it through the staged object runner.
 .PHONY: test-stage-2-foreign-units
@@ -443,54 +437,49 @@ test-stage-2-foreign-units: $(SOURCE_SCAN) $(STAGE2)/staged-build
 
 # Exercise object compilation and linking from an already prepared private directory.
 .PHONY: test-stage-2-staged-build
-test-stage-2-staged-build: export WOVE_BUILD_CLANG = $(CLANG) $(CFLAGS)
 test-stage-2-staged-build: $(STAGE2)/staged-build
-	$(PYTHON) "$(STAGED_BUILD_FIXTURES)/check.py" "$<" "$(abspath $(BUILD_CLANG))" "$(STAGED_BUILD_FIXTURES)/cases.jsonc"
+	$(PYTHON) "$(STAGED_BUILD_FIXTURES)/check.py" "$<" $(call shell_quote,$(CLANG)) "$(STAGED_BUILD_FIXTURES)/cases.jsonc"
 
-$(STAGE2)/staged-build: export WOVE_BUILD_CLANG = $(CLANG) $(CFLAGS)
 $(STAGE2)/staged-build: $(STAGED_BUILD_FIXTURES)/main.wove $(NATIVE_COMPILER)
-	CLANG="$(abspath $(BUILD_CLANG))" "$(NATIVE_COMPILER)" bin "$<" -o "$@"
+	"$(NATIVE_COMPILER)" bin "$<" -o "$@"
 
 # Exercise entry preparation, input inspection, publication and discard through the shared driver.
 .PHONY: test-stage-2-prepared-entry
-test-stage-2-prepared-entry: export WOVE_BUILD_CLANG = $(CLANG) $(CFLAGS)
 test-stage-2-prepared-entry: export WOVE_TEST_CLANG = $(CLANG)
-test-stage-2-prepared-entry: export WOVE_PREPARED_REAL_CLANG = $(abspath $(BUILD_CLANG))
 test-stage-2-prepared-entry: $(STAGE2)/prepared-entry
-	CLANG="$(abspath $(BUILD_CLANG))" $(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" "$<" "$(PREPARED_ENTRY_FIXTURES)/cases.tsv"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" "$<" "$(PREPARED_ENTRY_FIXTURES)/cases.tsv"
 
-$(STAGE2)/prepared-entry: export WOVE_BUILD_CLANG = $(CLANG) $(CFLAGS)
 $(STAGE2)/prepared-entry: $(PREPARED_ENTRY_FIXTURES)/main.wove stage-2/driver/prepared/entry.wove $(NATIVE_COMPILER)
-	CLANG="$(abspath $(BUILD_CLANG))" "$(NATIVE_COMPILER)" bin "$<" --no-parallel -o "$@"
+	"$(NATIVE_COMPILER)" bin "$<" --no-parallel -o "$@"
 
 # Check generated C, archived JSON, and live tool invocation.
 test-stage-2-clang: $(AST_PROBE) $(AST_LIVE) $(MEMBER_INDEX_CHECK) $(PROTOTYPE_ASSERTIONS) $(SCALAR_KIND_CHECK) $(CLANG_TEMPLATE)
 	"$(MEMBER_INDEX_CHECK)"
 	"$(PROTOTYPE_ASSERTIONS)"
 	"$(SCALAR_KIND_CHECK)"
-	sh "$(AST_FIXTURES)/check.sh" "$(AST_PROBE)" "$(CLANG_TEMPLATE)" "$(CLANG_FIXTURES)/cases.tsv" $(CLANG)
-	sh "$(CLANG_FIXTURES)/check-live.sh" "$(AST_LIVE)" "$(CLANG_FIXTURES)/live.tsv" $(CLANG)
+	sh "$(AST_FIXTURES)/check.sh" "$(AST_PROBE)" "$(CLANG_TEMPLATE)" "$(CLANG_FIXTURES)/cases.tsv" $(call shell_quote,$(CLANG))
+	sh "$(CLANG_FIXTURES)/check-live.sh" "$(AST_LIVE)" "$(CLANG_FIXTURES)/live.tsv" $(call shell_quote,$(CLANG))
 
 # Exercise complete, malformed, and colliding optional-prototype assertion evidence.
 $(PROTOTYPE_ASSERTIONS).c: tests/stage-2/clang/prototype_assertions.wove $(SEED)
 	$(call emit_seed_graph,$(SEED_COMPILER))
 
 $(PROTOTYPE_ASSERTIONS): $(PROTOTYPE_ASSERTIONS).c $(STAGE1)/runtime.o
-	$(CLANG) -std=c11 $(CFLAGS) -I runtime "$<" "$(STAGE1)/runtime.o" -o "$@"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime "$<" "$(STAGE1)/runtime.o" -o "$@"
 
 # Build the live Clang fixture with its declared probe template embed.
 $(AST_LIVE).c: $(AST_FIXTURES)/live.wove $(NATIVE_FIXTURE_TOOLS)
 	$(call emit_seed_graph,$(EMIT_NATIVE_FIXTURE))
 
 $(AST_LIVE): $(AST_LIVE).c $(STAGE1)/runtime.o
-	$(CLANG) -std=c11 $(CFLAGS) -D_XOPEN_SOURCE=700 -D_DARWIN_C_SOURCE -D_GNU_SOURCE -I runtime $^ -o "$@"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -D_XOPEN_SOURCE=700 -D_DARWIN_C_SOURCE -D_GNU_SOURCE -I runtime $^ -o "$@"
 
 # Check colliding field IDs, repeated identities, nested fields, and exhausted tables.
 $(MEMBER_INDEX_CHECK).c: tests/stage-2/clang/member_index.wove $(SEED)
 	$(call emit_seed_graph,$(SEED_COMPILER))
 
 $(MEMBER_INDEX_CHECK): $(MEMBER_INDEX_CHECK).c $(STAGE1)/runtime.o
-	$(CLANG) -std=c11 $(CFLAGS) -D_XOPEN_SOURCE=700 -D_DARWIN_C_SOURCE -D_GNU_SOURCE -I runtime $^ -o "$@"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -D_XOPEN_SOURCE=700 -D_DARWIN_C_SOURCE -D_GNU_SOURCE -I runtime $^ -o "$@"
 
 # Check incremental hashes and field framing against independent digest vectors.
 test-stage-2-blake2b: $(BLAKE2B_PROBE)
@@ -539,17 +528,16 @@ $(foreach unit,$(SEED_GRAPH_C),$(eval $(call seed_graph_dependencies,$(unit))))
 # Link the first compiler with the ordinary runtime.
 $(BOOTSTRAP_COMPILER): $(STAGE1)/wovec.c $(RUNTIME) $(RUNTIME_HEADER) $(BUILD_COMMAND)
 	@printf 'Building %s\n' "$@"
-	@$(PYTHON) "$(BUILD_COMMAND)" $(CLANG) -std=c11 $(CFLAGS) -D_XOPEN_SOURCE=700 -D_DARWIN_C_SOURCE -D_GNU_SOURCE -I runtime \
+	@$(PYTHON) "$(BUILD_COMMAND)" $(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -D_XOPEN_SOURCE=700 -D_DARWIN_C_SOURCE -D_GNU_SOURCE -I runtime \
 		-include "$(RUNTIME)" "$<" -o "$@"
 
 # Compile the C harness with its generated fixture and the shared runtime.
 $(SOURCE_SCAN): tests/stage-2/source_scan.probe.c $(SOURCE_PROBE_C) $(STAGE1)/runtime.o
-	$(CLANG) -std=c11 $(CFLAGS) -I runtime -I "$(@D)" "$<" "$(STAGE1)/runtime.o" -o "$@"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime -I "$(@D)" "$<" "$(STAGE1)/runtime.o" -o "$@"
 
-$(NUMBERED_HEADERS): export WOVE_BUILD_CLANG = $(CLANG) $(CFLAGS)
 # All of this fixture's imports are in the tree already tracked by the native compiler.
-$(NUMBERED_HEADERS): tests/stage-2/numbered_units/bridges/check.wove $(NATIVE_COMPILER) $(BUILD_CLANG)
-	CLANG="$(abspath $(BUILD_CLANG))" "$(NATIVE_COMPILER)" bin "$<" -o "$@"
+$(NUMBERED_HEADERS): tests/stage-2/numbered_units/bridges/check.wove $(NATIVE_COMPILER)
+	"$(NATIVE_COMPILER)" bin "$<" -o "$@"
 
 # Check the current Git commit or explicit override on each native build.
 force-build-info:
@@ -574,20 +562,19 @@ $(SELF_HOST_SOURCE)/.ready: $(SELF_HOST_INPUTS) $(COMPILER_ROOT) $(SELF_HOST_TRE
 # Let native compiler builds resolve their flags from the selected profile.
 define build_with_wovec
 	$(call build_versioned,printf 'Building %s\n' "$@"; \
-		$(PYTHON) "$(BUILD_COMMAND)" env CLANG="$(abspath $(BUILD_CLANG))" \
+		$(PYTHON) "$(BUILD_COMMAND)" \
 		"$<" bin $(1) $(COMPILER_SOURCE_ARGS) $(2))
 endef
 
-$(NATIVE_COMPILER) $(FINAL_COMPILER): export WOVE_BUILD_CLANG = $(CLANG)
-$(NATIVE_COMPILER): $(BOOTSTRAP_COMPILER) $(SELF_HOST_SOURCE)/.ready $(BUILD_CLANG) $(BUILD_COMMAND) wovec.jsonc $(BUILD_VERSION) force-build-info
+$(NATIVE_COMPILER): $(BOOTSTRAP_COMPILER) $(SELF_HOST_SOURCE)/.ready $(BUILD_COMMAND) wovec.jsonc $(BUILD_VERSION) force-build-info
 	$(call build_with_wovec,,-o "$@")
 
-$(FINAL_COMPILER): $(NATIVE_COMPILER) $(SELF_HOST_SOURCE)/.ready $(BUILD_CLANG) $(BUILD_COMMAND) wovec.jsonc $(BUILD_VERSION) force-build-info
+$(FINAL_COMPILER): $(NATIVE_COMPILER) $(SELF_HOST_SOURCE)/.ready $(BUILD_COMMAND) wovec.jsonc $(BUILD_VERSION) force-build-info
 	$(call build_with_wovec,--release,$(if $(filter $(abspath build/wovec),$(abspath $@)),,-o "$@"))
 
 # Link the standalone seed utilities against the same runtime.
 $(SEED_UTILITY_PROGRAMS): %: %.c $(STAGE1)/runtime.o
-	$(CLANG) -std=c11 $(CFLAGS) -I runtime "$<" "$(STAGE1)/runtime.o" -o "$@"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime "$<" "$(STAGE1)/runtime.o" -o "$@"
 
 # Emit the native hash fixtures from their ordinary entry modules.
 $(addsuffix .c,$(HASHING_NATIVE_PROGRAMS)): $(STAGE2)/hashing/native/%.c: $(HASHING_FIXTURES)/%.wove $(NATIVE_FIXTURE_TOOLS)
@@ -597,25 +584,25 @@ $(BLAKE2B_PROBE).c: $(BLAKE2B_FIXTURES)/probe.wove $(NATIVE_FIXTURE_TOOLS)
 	$(call emit_seed_graph,$(EMIT_NATIVE_FIXTURE))
 
 $(HASHING_NATIVE_PROGRAMS): %: %.c $(STAGE1)/runtime.o
-	$(CLANG) -std=c11 $(CFLAGS) -I runtime "$<" "$(STAGE1)/runtime.o" -o "$@"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime "$<" "$(STAGE1)/runtime.o" -o "$@"
 
 $(BLAKE2B_PROBE): $(BLAKE2B_FIXTURES)/probe.probe.c $(BLAKE2B_PROBE).c $(STAGE1)/runtime.o
-	$(CLANG) -std=c11 $(CFLAGS) -I runtime -I "$(@D)" "$<" "$(STAGE1)/runtime.o" -o "$@"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime -I "$(@D)" "$<" "$(STAGE1)/runtime.o" -o "$@"
 
 # Build the project fixture with file input supplied by the probe.
 $(CONFIG_PROGRAM): $(CONFIG_FIXTURES)/project.probe.c $(CONFIG_PROGRAM).c $(STAGE1)/runtime.o
-	$(CLANG) -std=c11 $(CFLAGS) -I runtime -I "$(@D)" "$<" "$(STAGE1)/runtime.o" -o "$@"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime -I "$(@D)" "$<" "$(STAGE1)/runtime.o" -o "$@"
 
 # Supply an argv arena and config bytes to the standalone command fixture.
 $(COMMAND_PROGRAM): $(CLI_FIXTURES)/command.probe.c $(COMMAND_PROGRAM).c $(STAGE1)/runtime.o
-	$(CLANG) -std=c11 $(CFLAGS) -I runtime -I "$(@D)" "$<" "$(STAGE1)/runtime.o" -o "$@"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime -I "$(@D)" "$<" "$(STAGE1)/runtime.o" -o "$@"
 
 # Discover the standalone probe's imports with the Python seed.
 $(AST_PROBE).c: $(AST_FIXTURES)/probe.wove $(SEED)
 	$(call emit_seed_graph,$(SEED_COMPILER))
 
 $(AST_PROBE): $(AST_FIXTURES)/probe.probe.c $(AST_PROBE).c $(STAGE1)/runtime.o
-	$(CLANG) -std=c11 $(CFLAGS) -I runtime -I "$(@D)" "$<" "$(STAGE1)/runtime.o" -o "$@"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime -I "$(@D)" "$<" "$(STAGE1)/runtime.o" -o "$@"
 
 # Manifest-driven Stage 1 fixtures use the same successful-build sidecar rule.
 $(STAGE1_FIXTURE_C): $(STAGE1)/%.c: $(OWNERSHIP_TESTS)/%.wove $(SEED)
@@ -643,36 +630,36 @@ REQUIRED_BUILD_SOURCES := $(COMPILER_ROOT) $(SOURCE_PROBE_ROOT) \
 
 $(STAGE1)/runtime.o: $(RUNTIME) $(RUNTIME_HEADER)
 	mkdir -p "$(@D)"
-	$(CLANG) -std=c11 $(CFLAGS) -c "$<" -o "$@"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -c "$<" -o "$@"
 
 $(STAGE1)/%.fixture.o: $(STAGE1)/%.c $(RUNTIME_HEADER)
-	$(CLANG) -std=c11 $(CFLAGS) -I runtime -c "$<" -o "$@"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime -c "$<" -o "$@"
 
 $(STAGE1)/%: $(STAGE1)/%.fixture.o $(STAGE1)/runtime.o
-	$(CLANG) $(CFLAGS) $^ -o "$@"
+	$(call shell_quote,$(CLANG)) $(CFLAGS) $^ -o "$@"
 
 # Inspect full scalar results and static storage in the generated translation unit.
 $(addprefix $(STAGE1)/,scalar.round_trip scalar.convert scalar.wrapping scalar.compare module.bindings): $(STAGE1)/%: \
 	$(OWNERSHIP_TESTS)/%.probe.c $(STAGE1)/%.c $(STAGE1)/runtime.o
-	$(CLANG) -std=c11 $(CFLAGS) -I runtime -I "$(STAGE1)" "$<" "$(STAGE1)/runtime.o" -o "$@"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime -I "$(STAGE1)" "$<" "$(STAGE1)/runtime.o" -o "$@"
 
 $(STAGE1)/runtime.tracked.o: $(RUNTIME) $(RUNTIME_HEADER)
 	mkdir -p "$(@D)"
-	$(CLANG) -std=c11 $(CFLAGS) -Dmalloc=tracked_malloc -Dcalloc=tracked_calloc \
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -Dmalloc=tracked_malloc -Dcalloc=tracked_calloc \
 		-Dfree=tracked_free -c "$<" -o "$@"
 
 # Exercise rejected descriptor contracts directly at the copy ABI.
 $(STAGE2)/array-copy-runtime: tests/stage-2/array_copy/runtime.c $(STAGE1)/runtime.o $(RUNTIME_HEADER)
 	mkdir -p "$(@D)"
-	$(CLANG) -std=c11 $(CFLAGS) -I runtime "$<" "$(STAGE1)/runtime.o" -o "$@"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime "$<" "$(STAGE1)/runtime.o" -o "$@"
 
 # Simulate an allocator that clobbers errno when native call scratch is released.
 $(STAGE1)/runtime.cstr_cleanup: tests/support/cstr_cleanup.c $(STAGE1)/runtime.tracked.o $(RUNTIME_HEADER)
-	$(CLANG) -std=c11 $(CFLAGS) -I runtime $(filter-out %.h,$^) -o "$@"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime $(filter-out %.h,$^) -o "$@"
 
 $(STAGE1)/%.tracked.o: $(STAGE1)/%.c $(RUNTIME_HEADER)
-	$(CLANG) -std=c11 $(CFLAGS) -I runtime -Dmain=wove_test_main -c "$<" -o "$@"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime -Dmain=wove_test_main -c "$<" -o "$@"
 
 # Relink tracked fixtures when the shared allocator probe changes.
 $(STAGE1)/%.tracked: $(OWNERSHIP_TESTS)/allocations.c $(STAGE1)/%.tracked.o $(STAGE1)/runtime.tracked.o tests/support/array_tracking.h
-	$(CLANG) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"

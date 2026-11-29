@@ -81,7 +81,8 @@ def main(probe, clang, manifest_path, *selected):
 	# Controlled cases may target a platform independently of the host.
 	for case in data["cases"]:
 		if (not selected or case["name"] in selected) and case.get("host", host) == host:
-			check_case(case, manifest, data["defaults"], data["arguments"], Path(probe).resolve(), Path(clang).resolve(),
+			check_case(case, manifest, data["defaults"], data["arguments"], Path(probe).resolve(),
+				Path(shutil.which(clang) or clang).resolve(),
 				case.get("os", host))
 
 

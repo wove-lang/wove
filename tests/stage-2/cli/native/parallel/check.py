@@ -138,7 +138,7 @@ def main(compiler, manifest, shard="0", shards="1"):
 		raise ValueError(f"invalid case shard {index} of {count}")
 	manifest = Path(manifest).resolve()
 	data = json.loads("\n".join(line for line in manifest.read_text().splitlines() if not line.startswith("//")))
-	clang = shlex.split(os.environ.get("WOVE_TEST_CLANG", "clang")) + shlex.split(os.environ.get("WOVE_TEST_CFLAGS", ""))
+	clang = [os.environ.get("WOVE_TEST_CLANG", "clang")] + shlex.split(os.environ.get("WOVE_TEST_CFLAGS", ""))
 	system = data["platforms"][sys.platform]
 	with TemporaryDirectory(prefix="wove-parallel-bin-") as work:
 		parent = Path(work).resolve()

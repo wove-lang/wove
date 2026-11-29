@@ -97,7 +97,7 @@ def check_native(probe, label, emitted, fixture_flags, executions, rejection, so
 	header, _, source = emitted.partition("\n")
 	count = int(header.split()[1])
 	assert len(source.encode()) == count, (label, header)
-	compiler = shlex.split(os.environ.get("WOVE_TEST_CLANG", "clang"))
+	compiler = [os.environ.get("WOVE_TEST_CLANG", "clang")]
 	flags = shlex.split(os.environ.get("WOVE_TEST_CFLAGS", ""))
 	runtime = os.environ.get("WOVE_TEST_RUNTIME", "runtime/wove_runtime.c")
 	# Keep generated C and executables scoped to this fixture run.

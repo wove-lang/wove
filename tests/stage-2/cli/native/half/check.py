@@ -3,7 +3,6 @@
 
 import os
 from pathlib import Path
-import shlex
 import subprocess
 import sys
 
@@ -13,7 +12,7 @@ def main():
 	directory = Path(__file__).resolve().parent
 	compiler = Path(sys.argv[1]).resolve()
 	check = [sys.executable, str(directory.parent / "check.py"), str(compiler)]
-	clang = shlex.split(os.environ.get("WOVE_TEST_CLANG", "clang"))
+	clang = [os.environ.get("WOVE_TEST_CLANG", "clang")]
 	env = {**os.environ, "CLANG": clang[0]}
 	subprocess.run([*check, directory / "unavailable.tsv"], env=env, check=True)
 	macros = subprocess.check_output([*clang, "-dM", "-E", "-x", "c", "-"], input=b"")

@@ -11,6 +11,10 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 ## Implementation notes
 
+Make's native compiler recipes must use the public CLI, profiles, and normal
+single-executable `CLANG` environment interface used by direct invocations.
+Fix configuration gaps in Wove instead of adding private Make adapters.
+
 The installed compiler may launch Clang and the native linker for
 toolchain work. Use native bridges for filesystem operations, environment
 queries, cleanup, and other work inside the compiler process.

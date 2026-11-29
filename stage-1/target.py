@@ -5,25 +5,22 @@
 
 from functools import cache
 import os
-from pathlib import Path
+import shlex
 import subprocess
-
-
-ROOT = Path(__file__).resolve().parents[1]
 
 
 # Read the same target and deployment that Clang will use on the emitted C.
 def compiler_target() -> tuple[str, str, str]:
-	return clang_target(os.environ.get("WOVE_BUILD_CLANG", "clang -std=c11"))
+	program = os.environ.get("WOVE_SEED_CLANG", "clang")
+	flags = shlex.split(os.environ.get("WOVE_SEED_CFLAGS", "-std=c11"))
+	return clang_target((program, *flags))
 
 
-# Cache the predefined macros' interpretation for this Clang command.
+# Cache the predefined macros' interpretation for the seed's explicit native argv.
 @cache
-def clang_target(command: str) -> tuple[str, str, str]:
-	environment = dict(os.environ, WOVE_BUILD_CLANG=command)
+def clang_target(arguments: tuple[str, ...]) -> tuple[str, str, str]:
 	defines = subprocess.check_output(
-		[ROOT / "tools/run-build-clang.sh", "-Qunused-arguments", "-dM", "-E", "-x", "c", "-"],
-		input=b"", env=environment,
+		[*arguments, "-Qunused-arguments", "-dM", "-E", "-x", "c", "-"], input=b"",
 	)
 	macros = {}
 	# Clang also reports macros with an empty replacement list.

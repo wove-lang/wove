@@ -393,7 +393,7 @@ def main():
 		Path, sys.argv[1:])
 	compiler = os.environ.get("WOVE_TEST_CLANG", "clang")
 	flags = os.environ.get("WOVE_TEST_CFLAGS", "")
-	clang = [*shlex.split(compiler), "-std=c11", *shlex.split(flags)]
+	clang = [compiler, "-std=c11", *shlex.split(flags)]
 	for source in sources:
 		compare_stream(executable, source)
 

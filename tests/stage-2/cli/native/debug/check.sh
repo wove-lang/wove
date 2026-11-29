@@ -26,7 +26,7 @@ import json
 import os
 import shlex
 
-print(json.dumps([*shlex.split(os.environ.get("WOVE_TEST_CLANG", "clang")),
+print(json.dumps([os.environ.get("WOVE_TEST_CLANG", "clang"),
     "-std=c11", *shlex.split(os.environ.get("WOVE_TEST_CFLAGS", ""))]))
 ')
 export CLANG WOVE_CLANG_LOG WOVE_CLANG_CAPTURE_UNIT WOVE_REAL_CLANG

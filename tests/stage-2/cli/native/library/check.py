@@ -5,7 +5,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -103,7 +102,7 @@ def check_case(fixtures, common, case, variables, tools):
 def main(compiler, manifest):
 	settings = json.loads("\n".join(line for line in manifest.read_text().splitlines() if not line.startswith("//")))
 	variables = settings["platforms"][sys.platform]
-	clang = shlex.split(os.environ.get("WOVE_TEST_CLANG", "clang"))
+	clang = [os.environ.get("WOVE_TEST_CLANG", "clang")]
 	# Copy the compiler independently from every fixture and any retained C directories.
 	with TemporaryDirectory(prefix="wove-library-install-") as install:
 		installed = Path(install) / compiler.name
