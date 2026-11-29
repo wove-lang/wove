@@ -952,7 +952,7 @@ declarations. The remaining ABI gaps include these contracts:
 
 | Header | Native contract that needs more work |
 | --- | --- |
-| `<endian.h>` | In glibc, `htobe16` is a function-like macro with no same-named function declaration. Clang defines it with `_DEFAULT_SOURCE`, but Stage 2 rejects a `c_optional` and `c_macro` selection with diagnostic 71. The optional function probe currently looks for a C declaration. The other byte-order conversion macros have the same form. |
+| `<endian.h>` | glibc defines the conversion macros with `_DEFAULT_SOURCE`. The installed compiler checks `htobe16` with `c_optional` and `c_macro` through a project bridge and reports the selector span in a strict profile that hides it. Bundling the header remains a separate provider change. |
 | `<wordexp.h>` | `wordexp` can produce an owned string vector on success or a partially initialized vector on `WRDE_NOSPACE`. Both need `wordfree`. Append and reuse also need to preserve the original vector's ownership. |
 | `<wctype.h>`, `<wchar.h>` and `<uchar.h>` | glibc's `wctrans_t` is a borrowed pointer descriptor. Wide text and stateful conversion need wide string representation and exact nullable buffer and state contracts. Wide formatted I/O also uses `va_list`. |
 | `<utmpx.h>`, `<langinfo.h>` and `<libgen.h>` | The libc-returned records or strings have storage lifetimes tied to iteration, locale, or subsequent calls. `basename` and `dirname` can also return aliases into the caller's mutable path. |
