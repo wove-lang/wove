@@ -1089,12 +1089,13 @@ X/Open and ANSI hide them. Glibc GNU exposes 94 object selectors and the
 visibility. Darwin supplies that declaration through explicit
 `<xlocale.h>` inclusion.
 
-Fixed-operand availability currently reaches Clang during `bin`. A
-present function with a hidden selector can pass `cc --check`; that generic
-check-only gap is tracked by [#1111](https://github.com/wove-lang/wove/issues/1111).
-Fixtures retain Clang's undeclared-identifier diagnostics for every hidden
-operand, the retained C for inspection, and the absence of an executable.
-Missing actual functions retain their ordinary selection diagnostics.
+Selected fixed operands are validated together by Clang before `cc --check`
+succeeds or `bin` publishes an artifact. Function availability remains a
+separate observation. Native errors retain the original Clang diagnostics
+and the defining operand span. The batch reuses the ordinary serial C
+preamble and its selected include order. See [#1111](https://github.com/wove-lang/wove/issues/1111).
+Fixtures check every hidden operand's diagnostic and preserve prior artifacts
+in both modes. Missing functions retain their ordinary selection diagnostics.
 
 | Deliberately omitted full getter | Required generic contract |
 | --- | --- |

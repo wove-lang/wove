@@ -1,0 +1,359 @@
+(module driver_fixed_native_checks
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Validate selected fixed operands together in the ordinary emitted C preamble before publication.")
+
+	(use wove-file "../../clang/diagnostics.wove" (only diagnostic_source_line source_line_start))
+	(use wove-file "../../clang/observation.wove" (only capture_path capture_observation_with_policy))
+	(use wove-file "../../clang/query.wove" (only (type QuerySite)))
+	(use wove-file "../../clang/run.wove" (only clang_arguments (value private_probe)))
+	(use wove-file "../../clang/trace.wove" (only relay_trace_diagnostics))
+	(use wove-file "../../emit/c.wove" (only write_program_preamble))
+	(use wove-file "../../emit/c_formals.wove" (only write_fixed_c_check))
+	(use wove-file "../../emit/c_prototype.wove" (only write_c_prototype_check))
+	(use wove-file "../../emit/graph.wove" (only (type GraphCPreparation)))
+	(use wove-file "../../emit/headers.wove" (only write_includes))
+	(use wove-file "../../emit/bindings.wove" (only (value static_module_bindings)))
+	(use wove-file "../../emit/workers.wove" (only (value static_worker_adapters)))
+	(use wove-file "../../emit/text.wove" (only (value c_output_limit)))
+	(use wove-file "../../io/temporary.wove" (only create_temporary_directory))
+	(use wove-file "../../scalar/function_rows.wove" (only checked_function_count (type ScalarFunction) (type ScalarParameter)))
+	(use wove-file "../../scalar/flow.wove" (only (type ScalarStatement)))
+	(use wove-file "../../scalar/loans.wove" (only (type ScalarExpression)))
+	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord)))
+	(use wove-file "../../scalar/trees.wove" (only source_span_owner))
+	(use wove-file "../../source/c_formals.wove" (only find_c_fixed_formal c_fixed_formal_at))
+	(use wove-file "../../source/graph.wove" (only (type GraphBinding)))
+	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../text/search.wove" (only find_bytes))
+	(use wove-file "../bin/debug.wove" (only stage_debug_source))
+	(use wove-file "../bin/header.wove" (only library_header_options))
+	(use wove-file "../clang.wove" (only clang_program))
+	(use wove-file "../diagnostics.wove" (only report_argv))
+	(use wove-file "../output.wove" (only (value native_runtime_header)))
+	(use wove-file "../probe_context.wove" (only quote_search_options))
+	(use wove-file "../publication.wove" (only stage_file))
+	(use c-header "<unistd.h>" (only unlink rmdir))
+
+	(struct FixedCheck
+		(:doc "Retain a real native failure independently of function availability, with its original operand span.")
+		(fields (site QuerySite) (error u32)))
+	(struct FixedClaim
+		(:doc "Relate an unchanged emitted assertion range to its authored fixed formal.")
+		(fields (start i32) (end i32) (row i32)))
+	(let proof_directory "/wove-fixed.XXXXXX")
+	(let proof_file "/main.c")
+	(let runtime_file "/wove_runtime.h")
+	(let rejected "Clang rejected native C validation")
+	(let exhausted "native C validation exceeded workspace")
+	(let unavailable "could not prepare native C validation")
+	(let native_error ": error:")
+	(let fatal_error ": fatal error:")
+	(let check_flags "-Wno-unused-function\u0000-Wno-unused-variable\u0000-Wno-unused-const-variable\u0000-Wno-undefined-internal\u0000-Qunused-arguments\u0000-fno-color-diagnostics\u0000-fdiagnostics-format=clang\u0000-ferror-limit=0\u0000-fsyntax-only\u0000-x\u0000c\u0000--\u0000")
+
+	(fn fixed_claim_capacity
+		(:doc "Reserve one claim per fixed formal and one complete prototype per selected fixed function.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (functions (shared-array ScalarFunction))) (returns i32)
+		(body
+			(let-mut count 0i32)
+			(for
+				(:doc "Checked function rows contain selected declarations, excluding unused bridge members and inactive branches.")
+				(let index) (range 0i32 (call checked_function_count (borrow-shared functions)))
+				(body
+					(let function functions[index])
+					(if function/c_fixed.not (then (continue)))
+					(set count count.inc)
+					(let-mut row (call find_c_fixed_formal (borrow-shared source) (borrow-shared nodes) function/c_formals))
+					(while
+						(:doc "Each authored hidden operand contributes at most one assertion span.")
+						row.not-ltz
+						(body
+							(set count count.inc)
+							(set row (call find_c_fixed_formal (borrow-shared source) (borrow-shared nodes) nodes[row]/next_sibling))))))
+			(return count)))
+
+	(fn fixed_check_at
+		(:doc "Translate the offending constant, native null type, or literal formal to its defining source file.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (files (shared-array SuppliedFile))
+			(row i32) (error u32)) (returns FixedCheck)
+		(body
+			(if row.ltz (then (return (call fixed_failure error))))
+			(let formal (call c_fixed_formal_at (borrow-shared source) (borrow-shared nodes) row))
+			(let index (if
+				(:doc "A named value has the narrowest span; typed nulls belong to their native type literal.")
+				formal/constant.not-ltz (then formal/constant)
+				(else (if formal/native_type.not-ltz (then formal/native_type) (else row)))))
+			(let node nodes[index])
+			(let file (call source_span_owner (borrow-shared files) node/start 0i32))
+			(let base files[file]/source_start)
+			(return (FixedCheck.new (site (QuerySite.new (file file)
+				(start (node/start.sub base)) (end (node/end.sub base)))) (error error)))))
+
+	(fn fixed_failure
+		(:doc "Keep a transport or unrelated preamble failure separate from any particular valid operand.")
+		(params (error u32)) (returns FixedCheck)
+		(body (return (FixedCheck.new
+			(site (QuerySite.new (file -1i32) (start 0i32) (end 0i32))) (error error)))))
+
+	(fn report_fixed_failure
+		(:doc "Report an unmapped native batch failure after forwarding its original Clang diagnostics.")
+		(params (error u32) (target i32) (human bool)) (returns i32)
+		(body
+			(if (error.eq 68u32) (then (return (call report_argv error target (borrow-shared rejected) human))))
+			(if (error.eq 74u32) (then (return (call report_argv error target (borrow-shared exhausted) human))))
+			(return (call report_argv error target (borrow-shared unavailable) human))))
+
+	(fn write_fixed_source
+		(:doc "Reuse the serial include order and complete shared preamble, without compiling unrelated function bodies.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode))
+			(functions (shared-array ScalarFunction)) (parameters (shared-array ScalarParameter))
+			(records (shared-array ScalarRecord)) (bindings (mut-array GraphBinding))
+			(statements (shared-array ScalarStatement)) (expressions (shared-array ScalarExpression))
+			(prepared (shared-ref GraphCPreparation)) (library bool) (output (mut-array u8)) (writing bool)) (returns u32)
+		(body
+			(let headers prepared/headers)
+			(let first (call write_includes (borrow-shared prepared/paths) (borrow-shared prepared/include_rows)
+				headers/count (borrow-mut output) writing))
+			(return (call write_program_preamble (borrow-shared source) (borrow-shared nodes)
+				(borrow-shared functions) (borrow-shared parameters) (borrow-shared statements)
+				(borrow-shared records) (borrow-mut bindings) (borrow-shared expressions)
+				(borrow-mut output) first headers/stdint headers/runtime library
+				static_module_bindings static_worker_adapters prepared/name_prefix writing))))
+
+	(fn claim_range
+		(:doc "Locate an exact shared assertion in the unchanged C prefix, preserving repeated operands in order.")
+		(params (prefix (shared-array u8)) (assertion (shared-array u8)) (start i32) (row i32)) (returns FixedClaim)
+		(body
+			(let-mut at (call find_bytes (borrow-shared prefix) (borrow-shared assertion) start))
+			(if
+				(:doc "Some declarations can be emitted before their graph row; use the complete prefix as a compatibility fallback.")
+				at.ltz
+				(then (set at (call find_bytes (borrow-shared prefix) (borrow-shared assertion) 0i32))))
+			(return (FixedClaim.new (start at)
+				(end (if at.ltz (then -1i32) (else (at.add assertion.len)))) (row row)))))
+
+	(fn collect_fixed_claims
+		(:doc "Map each emitted operand and prototype assertion without inserting directives or changing native macro context.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (functions (shared-array ScalarFunction))
+			(parameters (shared-array ScalarParameter)) (records (shared-array ScalarRecord))
+			(prefix (shared-array u8)) (name_prefix i32) (claims (mut-array FixedClaim))) (returns i32)
+		(body
+			(let-mut count 0i32)
+			(let-mut at 0i32)
+			(let-mut empty (array:alloc u8 0i32))
+			(for
+				(:doc "Preserve the same selected-function order used by the ordinary C emitter.")
+				(let index) (range 0i32 (call checked_function_count (borrow-shared functions)))
+				(body
+					(let function functions[index])
+					(if function/c_fixed.not (then (continue)))
+					(let first (call find_c_fixed_formal (borrow-shared source) (borrow-shared nodes) function/c_formals))
+					(let-mut row first)
+					(while
+						(:doc "Give every fixed operand its own authored diagnostic span, including later operands in one signature.")
+						row.not-ltz
+						(body
+							(let formal (call c_fixed_formal_at (borrow-shared source) (borrow-shared nodes) row))
+							(let width (call write_fixed_c_check (borrow-shared source) (borrow-shared nodes)
+								(borrow-shared records) formal (borrow-mut empty) 0u32 name_prefix (bool false)))
+							(if (width.eq c_output_limit) (then (return -1i32)))
+							(if
+								(:doc "Pure literals can rely on the complete prototype rather than a separate header assertion.")
+								width.gtz
+								(then
+									(let-mut assertion (array:alloc u8 width.to-i32))
+									(let written (call write_fixed_c_check (borrow-shared source) (borrow-shared nodes)
+										(borrow-shared records) formal (borrow-mut assertion) 0u32 name_prefix (bool true)))
+									(let claim (call claim_range (borrow-shared prefix) (borrow-shared assertion) at row))
+									(if claim/start.ltz (then (return -1i32)))
+									(claims.set count claim)
+									(set count count.inc)
+									(set at claim/end)))
+							(set row (call find_c_fixed_formal (borrow-shared source) (borrow-shared nodes) nodes[row]/next_sibling))))
+					(let width (call write_c_prototype_check (borrow-shared source) (borrow-shared nodes)
+						(borrow-shared records) (borrow-shared parameters) function (borrow-mut empty) 0u32 name_prefix (bool false)))
+					(if (width.eq c_output_limit) (then (return -1i32)))
+					(let-mut assertion (array:alloc u8 width.to-i32))
+					(let written (call write_c_prototype_check (borrow-shared source) (borrow-shared nodes)
+						(borrow-shared records) (borrow-shared parameters) function (borrow-mut assertion) 0u32 name_prefix (bool true)))
+					(let claim (call claim_range (borrow-shared prefix) (borrow-shared assertion) at first))
+					(if
+						(:doc "A legacy untyped constant can have no authored complete-prototype assertion.")
+						claim/start.not-ltz
+						(then
+							(claims.set count claim)
+							(set count count.inc)
+							(set at claim/end)))))
+			(return count)))
+
+	(fn diagnostic_fixed_row
+		(:doc "Map a primary Clang error to an emitted fixed assertion without blaming unrelated expansion notes.")
+		(params (trace (shared-array u8)) (path (shared-array u8)) (logical (shared-array u8))
+			(prefix (shared-array u8)) (claims (shared-array FixedClaim)) (count i32)) (returns i32)
+		(body
+			(let-mut start 0i32)
+			(while
+				(:doc "Read complete diagnostic lines without changing or interpreting Clang's message text.")
+				(start.lt trace.len)
+				(body
+					(let-mut end start)
+					(while
+						(:doc "The final diagnostic line need not have a newline terminator.")
+						(bool:and (end.lt trace.len) (u8:not-eq trace[end] 10u8))
+						(body (set end end.inc)))
+					(let message (borrow-shared (trace.range start end)))
+					(if
+						(:doc "Warnings and explanatory notes cannot select the Wove location of an unrelated error.")
+						(bool:and (i32:ltz (call find_bytes (borrow-shared message) (borrow-shared native_error) 0i32))
+							(i32:ltz (call find_bytes (borrow-shared message) (borrow-shared fatal_error) 0i32)))
+						(then (set start end.inc) (continue)))
+					(let-mut line (call diagnostic_source_line (borrow-shared trace) (borrow-shared path) start end))
+					(if
+						(:doc "Debug staging preserves physical lines with a leading line directive naming the retained C file.")
+						logical.len.gtz
+						(then (set line (i32:sub (call diagnostic_source_line
+							(borrow-shared trace) (borrow-shared logical) start end) 1i32))))
+					(let offset (call source_line_start (borrow-shared prefix) line))
+					(if
+						(:doc "Only diagnostics in this unchanged C prefix can name an authored operand.")
+						offset.not-ltz
+						(then
+							(let-mut stop offset)
+							(while
+								(:doc "An assertion's start can follow another statement on the same emitted line.")
+								(bool:and (stop.lt prefix.len) (u8:not-eq prefix[stop] 10u8))
+								(body (set stop stop.inc)))
+							(for
+								(:doc "Preserve the first native diagnostic whose line overlaps an authored assertion.")
+								(let index) (range 0i32 count)
+								(body
+									(let claim claims[index])
+									(if
+										(:doc "Only a primary error overlapping this assertion can identify its operand.")
+										(bool:and (claim/start.le stop) (offset.lt claim/end))
+										(then (return claim/row)))))))
+					(set start end.inc)))
+			(return -1i32)))
+
+	(fn fixed_arguments
+		(:doc "Keep shared-library PIC and visibility flags identical to the final native compilation.")
+		(params (options (shared-array u8)) (path (shared-array u8)) (library bool)) (returns (optional (owned-array u8)))
+		(body
+			(if
+				(:doc "Shared-library flags follow user flags in the same order used by public-header validation.")
+				library
+				(then
+					(let native (call library_header_options (borrow-shared options)))
+					(if native.len.eqz (then (return (optional:none (owned-array u8)))))
+					(return (call clang_arguments (borrow-shared native) (borrow-shared check_flags) (borrow-shared path) private_probe))))
+			(return (call clang_arguments (borrow-shared options) (borrow-shared check_flags) (borrow-shared path) private_probe))))
+
+	(fn check_fixed_path
+		(:doc "Run exactly one side-output-restricted frontend for the complete selected preamble and forward its original errors.")
+		(params (options (shared-array u8)) (path (shared-array u8)) (logical (shared-array u8))
+			(prefix (shared-array u8)) (claims (shared-array FixedClaim)) (count i32) (library bool)
+			(source (shared-array u8)) (nodes (shared-array SourceNode)) (files (shared-array SuppliedFile))) (returns FixedCheck)
+		(body
+			(let first claims[0i32]/row)
+			(let saved (if
+				(:doc "Keep the same logical filename and line offsets as the eventual debug compilation.")
+				logical.len.gtz
+				(then (call stage_debug_source (borrow-shared path) (borrow-shared logical) (borrow-shared prefix)))
+				(else (call stage_file (borrow-shared path) (borrow-shared prefix)))))
+			(if saved.not (then (return (call fixed_check_at (borrow-shared source) (borrow-shared nodes) (borrow-shared files) first 75u32))))
+			(let packed (call fixed_arguments (borrow-shared options) (borrow-shared path) library))
+			(let-mut result (call fixed_check_at (borrow-shared source) (borrow-shared nodes) (borrow-shared files) first 75u32))
+			(if
+				(:doc "Only a complete packed argument block can enter the shared native capture transport.")
+				packed.is-null
+				(then
+					(let removed (call unlink (borrow-shared path)))
+					(return result)))
+			(let arguments (move packed.unwrap))
+			(let program (call clang_program))
+			(let observed (call capture_observation_with_policy (borrow-shared program) (borrow-shared arguments)
+				1048575i32 1048575i32 (bool false)))
+			(if
+				(:doc "Native success certifies the whole batch without any per-getter fallback process.")
+				observed/error.eqz
+				(then (set result FixedCheck.alloc))
+				(else
+					(let trace (borrow-shared observed/trace))
+					(let row (call diagnostic_fixed_row (borrow-shared trace) (borrow-shared path)
+						(borrow-shared logical) (borrow-shared prefix) (borrow-shared claims) count))
+					(call relay_trace_diagnostics (borrow-shared trace))
+					(let error (if
+						(:doc "Native rejection, exhausted capture and setup failure remain distinct outcomes.")
+						(observed/error.eq 4u32) (then 68u32)
+						(else (if (observed/error.eq 5u32) (then 74u32) (else 75u32)))))
+					(set result (call fixed_check_at (borrow-shared source) (borrow-shared nodes)
+						(borrow-shared files) row error))))
+			(let removed (call unlink (borrow-shared path)))
+			(if
+				(:doc "Even a successful observation must release its private source before the real emission can use that path.")
+				(result/error.eqz.and removed.not-eqz)
+				(then (return (call fixed_check_at (borrow-shared source) (borrow-shared nodes) (borrow-shared files) first 75u32))))
+			(return result)))
+
+	(fn check_fixed_operands
+		(:doc "Check fixed arguments after availability, before check-only success or publication, with no retained artifacts.")
+		(params (options (shared-array u8)) (staged (shared-array u8)) (canonical (shared-array u8)) (logical (shared-array u8))
+			(source (shared-array u8)) (nodes (shared-array SourceNode)) (files (shared-array SuppliedFile))
+			(functions (shared-array ScalarFunction)) (parameters (shared-array ScalarParameter))
+			(records (shared-array ScalarRecord)) (bindings (mut-array GraphBinding))
+			(statements (shared-array ScalarStatement)) (expressions (shared-array ScalarExpression))
+			(prepared (shared-ref GraphCPreparation)) (library bool)) (returns FixedCheck)
+		(body
+			(let capacity (call fixed_claim_capacity (borrow-shared source) (borrow-shared nodes) (borrow-shared functions)))
+			(if capacity.eqz (then (return FixedCheck.alloc)))
+			(let-mut empty (array:alloc u8 0i32))
+			(let width (call write_fixed_source (borrow-shared source) (borrow-shared nodes) (borrow-shared functions)
+				(borrow-shared parameters) (borrow-shared records) (borrow-mut bindings) (borrow-shared statements)
+				(borrow-shared expressions) (borrow-shared prepared) library (borrow-mut empty) (bool false)))
+			(if (width.eq c_output_limit) (then (return (call fixed_failure 75u32))))
+			(let-mut prefix (array:alloc u8 width.to-i32))
+			(let written (call write_fixed_source (borrow-shared source) (borrow-shared nodes) (borrow-shared functions)
+				(borrow-shared parameters) (borrow-shared records) (borrow-mut bindings) (borrow-shared statements)
+				(borrow-shared expressions) (borrow-shared prepared) library (borrow-mut prefix) (bool true)))
+			(let-mut claims (array:alloc FixedClaim capacity))
+			(let count (call collect_fixed_claims (borrow-shared source) (borrow-shared nodes) (borrow-shared functions)
+				(borrow-shared parameters) (borrow-shared records) (borrow-shared prefix) prepared/name_prefix (borrow-mut claims)))
+			(if count.eqz (then (return FixedCheck.alloc)))
+			(if count.ltz (then (return (call fixed_failure 75u32))))
+			(if
+				(:doc "A bin build already owns the final private source pathname and runtime header.")
+				staged.len.gtz
+				(then (return (call check_fixed_path (borrow-shared options) (borrow-shared staged) (borrow-shared logical)
+					(borrow-shared prefix) (borrow-shared claims) count library
+					(borrow-shared source) (borrow-shared nodes) (borrow-shared files)))))
+			(let directory (call create_temporary_directory (borrow-shared proof_directory)))
+			(let path_owner (call capture_path (borrow-shared directory) (borrow-shared proof_file)))
+			(let header_owner (call capture_path (borrow-shared directory) (borrow-shared runtime_file)))
+			(if
+				(:doc "Do not start a native process without all private paths and the complete quote-search context.")
+				(directory.len.eqz.or (path_owner.is-null.or header_owner.is-null))
+				(then
+					(if
+						(:doc "A path allocation failure still releases a directory already created by this check.")
+						directory.len.gtz
+						(then (let removed (call rmdir (borrow-shared directory)))))
+					(return (call fixed_failure 75u32))))
+			(let path (move path_owner.unwrap))
+			(let header (move header_owner.unwrap))
+			(let packed (call quote_search_options (borrow-shared options) (borrow-shared canonical)))
+			(let-mut result (call fixed_failure 75u32))
+			(if
+				(:doc "All check-only inputs live outside the project and are removed before success.")
+				(packed.len.gtz.and (call stage_file (borrow-shared header) (borrow-shared native_runtime_header)))
+				(then (set result (call check_fixed_path (borrow-shared packed) (borrow-shared path) (borrow-shared empty)
+					(borrow-shared prefix) (borrow-shared claims) count library
+					(borrow-shared source) (borrow-shared nodes) (borrow-shared files)))))
+			(let removed_header (call unlink (borrow-shared header)))
+			(let removed_directory (call rmdir (borrow-shared directory)))
+			(if
+				(:doc "A successful check includes successful cleanup of its temporary inputs.")
+				(result/error.eqz.and (removed_header.not-eqz.or removed_directory.not-eqz))
+				(then (return (call fixed_failure 75u32))))
+			(return result)))
+)
