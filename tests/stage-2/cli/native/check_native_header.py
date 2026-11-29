@@ -11,7 +11,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from check import check_phase, manifest_rows, run_program
-from check_macro_modes import macro_inventory
+from check_macro_modes import declaration_available, macro_inventory
 from constant_result import folded_i32_result
 from headers.shards import STANDARDS, context_owners, parse_shard
 
@@ -32,8 +32,13 @@ def stage_project(fixtures, project, header, source, standard, flags, macro=None
 		oracle = project / "oracle.h"
 		oracle.write_text(oracle.read_text().replace("TEST_MEMBER", macro))
 	(project / "main.wove").write_text(template.replace("TEST_HEADER", header))
+	build = {"cflags": flags}
+	libraries = fixtures / "ldlibs.tsv"
+	# Header-local library dependencies apply only to linking, not native probes.
+	if libraries.is_file():
+		build["ldlibs"] = [row[0] for row in manifest_rows(libraries)]
 	config = {"profiles": [{"name": "default", "cc": {"cstd": standard},
-		"build": {"default": {"cflags": flags}}}]}
+		"build": {"default": build}}]}
 	(project / "wovec.jsonc").write_text(json.dumps(config))
 
 
@@ -135,15 +140,20 @@ def main():
 				if case_origin != origin:
 					continue
 				required_macros = macro.split()
-				inventory = macro_inventory(clang, standard, native, tuple(flags))
-				present = all(name.encode() in inventory for name in required_macros)
-				# A positive-only fixture runs when all of its native macros are present.
+				extra_flags = json.loads(mode[1]) if len(mode) > 1 else []
+				effective_flags = (*flags, *extra_flags)
+				# A leading & asks about that native declaration, independently of macro guards.
+				if macro.startswith("&"):
+					present = declaration_available(clang, standard, native, macro[1:], effective_flags)
+				else:
+					inventory = macro_inventory(clang, standard, native, effective_flags)
+					present = all(name.encode() in inventory for name in required_macros)
+				# A positive-only fixture runs when its native requirement is present.
 				if not present and diagnostic == "-":
 					continue
 				run_fixture = mode[:1] == ["run"]
-				extra_flags = json.loads(mode[1]) if len(mode) > 1 else []
 				selection = mode[2] if len(mode) > 2 else None
-				label = macro if len(required_macros) == 1 else Path(source).stem
+				label = macro.removeprefix("&") if len(required_macros) == 1 else Path(source).stem
 				check_case(installed, clang, runtime, fixtures, project.with_name(f"{project.name}-{label}"),
 					header, standard, [*flags, *extra_flags], source=source, unavailable=None if present else diagnostic,
 					execute=run_fixture, macro=None if run_fixture else required_macros[0], selection=selection)

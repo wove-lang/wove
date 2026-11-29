@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 #include <math.h>
+#include <float.h>
+#include <stdint.h>
 #include <stdbool.h>
 
 // Create a finite long double for the native storage in the Wove fixture.
@@ -31,4 +33,32 @@ static inline bool payloads_match(bool nan_sample, double wide, float narrow, lo
 	return wide == (getpayload)(&wide_sample) && wide == expected
 		&& narrow == (getpayloadf)(&narrow_sample) && narrow == expected
 		&& extended == (getpayloadl)(&extended_sample) && extended == expected;
+}
+
+_Static_assert(_Generic(&setpayloadl, int (*)(long double *, long double): 1, default: 0), "setpayloadl ABI");
+_Static_assert(_Generic(&setpayloadsigl, int (*)(long double *, long double): 1, default: 0), "setpayloadsigl ABI");
+
+// Supply both valid payloads and values the native API rejects.
+static inline long double long_payload_value(int32_t index)
+{
+	const long double values[] = {0.0L, 37.0L, -1.0L, 1.5L, LDBL_MAX, HUGE_VALL, nanl("")};
+	return values[index];
+}
+
+// Compare status and defined output through the already-covered const-pointer getter.
+static inline bool long_payload_written(long double payload, const long double *actual, int32_t status, bool signaling)
+{
+	long double expected = 7.25L;
+	int expected_status = signaling ? (setpayloadsigl)(&expected, payload) : (setpayloadl)(&expected, payload);
+	if (status != expected_status) {
+		return false;
+	}
+	if (status != 0) {
+		return true;
+	}
+	bool result = isnan(*actual) && (getpayloadl)(actual) == (getpayloadl)(&expected);
+#ifdef issignaling
+	result = result && !!issignaling(*actual) == !!issignaling(expected);
+#endif
+	return result;
 }
