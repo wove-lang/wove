@@ -60,6 +60,7 @@ WORKER_POOL_PROBE := $(STAGE2)/workers/pool
 PROCESS_FIXTURES := tests/stage-2/process
 OBJECT_JOB_FIXTURES := tests/stage-2/cli/native/object_jobs
 STAGED_BUILD_FIXTURES := $(NATIVE_CLI_FIXTURES)/staged_build
+PREPARED_ENTRY_FIXTURES := $(NATIVE_CLI_FIXTURES)/prepared-entry
 PROCESS_CASES := $(PROCESS_FIXTURES)/cases.tsv
 PROCESS_DESCRIPTOR_CASES := $(PROCESS_FIXTURES)/descriptors.tsv
 PROCESS_INHERITANCE_CASES := $(PROCESS_FIXTURES)/inheritance.tsv
@@ -229,6 +230,7 @@ test-stage-2-cli: $(CLI_PROGRAMS) $(COMMAND_PROGRAM)
 test-stage-2-native: test-stage-2-native-cli test-stage-2-native-interop test-stage-2-f80 test-stage-2-workers
 
 test-stage-2-native-cli: test-native-parallel $(NATIVE_CLI_TESTS) test-native-discovery test-native-debug test-native-fmt test-native-dependency-plan
+test-stage-2-native-cli: test-stage-2-prepared-entry
 test-stage-2-native-interop: $(NATIVE_INTEROP_TESTS) test-native-numeric test-native-library test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits test-native-cpio test-native-tar test-native-utsname test-native-poll test-native-times test-native-resource test-native-timeval test-native-statvfs test-native-utime test-native-ulimit test-native-byteswap test-native-ipc test-native-monetary test-native-math test-native-signal test-native-string test-native-stdint test-native-inttypes test-native-inttypes-formats test-native-inttypes-wide test-native-stddef test-native-stdlib
 
 # Give independent numbered-build cases to Make's existing workers.
@@ -402,6 +404,18 @@ test-stage-2-staged-build: $(STAGE2)/staged-build
 $(STAGE2)/staged-build: export WOVE_BUILD_CLANG = $(CLANG) $(CFLAGS)
 $(STAGE2)/staged-build: $(STAGED_BUILD_FIXTURES)/main.wove $(NATIVE_COMPILER)
 	CLANG="$(abspath $(BUILD_CLANG))" "$(NATIVE_COMPILER)" bin "$<" -o "$@"
+
+# Exercise entry preparation, input inspection, publication and discard through the shared driver.
+.PHONY: test-stage-2-prepared-entry
+test-stage-2-prepared-entry: export WOVE_BUILD_CLANG = $(CLANG) $(CFLAGS)
+test-stage-2-prepared-entry: export WOVE_TEST_CLANG = $(CLANG)
+test-stage-2-prepared-entry: export WOVE_PREPARED_REAL_CLANG = $(abspath $(BUILD_CLANG))
+test-stage-2-prepared-entry: $(STAGE2)/prepared-entry
+	CLANG="$(abspath $(BUILD_CLANG))" $(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" "$<" "$(PREPARED_ENTRY_FIXTURES)/cases.tsv"
+
+$(STAGE2)/prepared-entry: export WOVE_BUILD_CLANG = $(CLANG) $(CFLAGS)
+$(STAGE2)/prepared-entry: $(PREPARED_ENTRY_FIXTURES)/main.wove stage-2/driver/prepared/entry.wove $(NATIVE_COMPILER)
+	CLANG="$(abspath $(BUILD_CLANG))" "$(NATIVE_COMPILER)" bin "$<" --no-parallel -o "$@"
 
 # Check generated C, archived JSON, and live tool invocation.
 test-stage-2-clang: $(AST_PROBE) $(AST_LIVE) $(MEMBER_INDEX_CHECK) $(CLANG_TEMPLATE)

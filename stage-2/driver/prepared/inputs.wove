@@ -1,0 +1,109 @@
+(module prepared_input_inventory
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Collect selected input spellings while the existing compiler walks and native checks already know them.")
+
+	(use wove-file "../../io/write.wove" (only write_all))
+	(use wove-file "../../io/write.wove" (only open_new_output))
+	(use wove-file "../../io/temporary.wove" (only create_temporary_directory))
+	(use wove-file "../../text/copy.wove" (only append_bytes))
+	(use wove-file "../files.wove" (only file_stamp read_source_file))
+	(use wove-file "../diagnostics.wove" (only report_file))
+	(use c-header "<unistd.h>" (only close unlink rmdir))
+
+	(struct InputJournal
+		(:doc "Keep the borrowed descriptor and its private storage outside every Clang quote-include directory.")
+		(fields (directory (owned-array u8)) (path (owned-array u8)) (descriptor i32)))
+
+	(let path_separator "\u0000")
+	(let inventory_failure "could not prepare build inputs")
+	(let directory_suffix "/wove-inputs.XXXXXX")
+	(let input_suffix "/inputs")
+
+	(fn create_input_journal
+		(:doc "Reserve journal storage separately from native source lookup, retaining ownership even if its open fails.")
+		(params) (returns InputJournal)
+		(body
+			(let directory (call create_temporary_directory (borrow-shared directory_suffix)))
+			(if
+				(:doc "An unavailable directory cannot name a journal file.")
+				(directory.len.eqz.or (i32:lt (i32:sub 2147483647i32 input_suffix.len) directory.len))
+				(then (return (InputJournal.new (directory (move directory))
+					(path (array:alloc u8 0i32)) (descriptor -1i32)))))
+			(let-mut path (array:alloc u8 (directory.len.add input_suffix.len)))
+			(let first (call append_bytes (borrow-shared directory) (borrow-mut path) 0i32))
+			(let end (call append_bytes (borrow-shared input_suffix) (borrow-mut path) first))
+			(let descriptor (call open_new_output (borrow-shared path)))
+			(return (InputJournal.new (directory (move directory)) (path (move path)) (descriptor descriptor)))))
+
+	(fn read_inputs
+		(:doc "Read the sealed journal's complete regular-file snapshot into its returned owner.")
+		(params (path (shared-array u8))) (returns (optional (owned-array u8)))
+		(body
+			(let stamp (call file_stamp (borrow-shared path)))
+			(if stamp/length.ltz (then (return (optional:none (owned-array u8)))))
+			(let allocation (array:try-alloc u8 stamp/length))
+			(if allocation.is-null (then (return (move allocation))))
+			(let-mut bytes (move allocation.unwrap))
+			(if
+				(:doc "A short or changed journal cannot authorize publication.")
+				(bool:not (call read_source_file (borrow-shared path) stamp (borrow-mut bytes)))
+				(then (return (optional:none (owned-array u8)))))
+			(return (optional:some (move bytes)))))
+
+	(fn remove_input_journal
+		(:doc "Remove the journal file and its separate directory without leaving private storage behind.")
+		(params (journal (shared-ref InputJournal))) (returns bool)
+		(body
+			(let descriptor (struct:get journal descriptor))
+			(let path (borrow-shared (struct:get journal path)))
+			(let directory (borrow-shared (struct:get journal directory)))
+			(let-mut cleaned (bool true))
+			(if descriptor.not-ltz (then (set cleaned (i32:eqz (call unlink (borrow-shared path))))))
+			(if
+				(:doc "A failed open can still own its newly created empty directory.")
+				directory.len.gtz
+				(then
+					(let removed (call rmdir (borrow-shared directory)))
+					(set cleaned (cleaned.and removed.eqz))))
+			(return cleaned)))
+
+	(fn seal_inputs
+		(:doc "Close exactly once and remove private journal storage on success and every failed preparation path.")
+		(params (journal (shared-ref InputJournal))) (returns (optional (owned-array u8)))
+		(body
+			(let descriptor (struct:get journal descriptor))
+			(if
+				(:doc "No descriptor exists after a failed open, but the owned directory still needs cleanup.")
+				descriptor.ltz
+				(then
+					(let cleaned (call remove_input_journal (borrow-shared journal)))
+					(return (optional:none (owned-array u8)))))
+			(let closed (call close descriptor))
+			(if
+				(:doc "Never retry close or expose incomplete journal bytes after a close failure.")
+				closed.not-eqz
+				(then
+					(let cleaned (call remove_input_journal (borrow-shared journal)))
+					(return (optional:none (owned-array u8)))))
+			(let result (call read_inputs (borrow-shared (struct:get journal path))))
+			(let cleaned (call remove_input_journal (borrow-shared journal)))
+			(if cleaned.not (then (return (optional:none (owned-array u8)))))
+			(return (move result))))
+
+	(fn record_input
+		(:doc "Append one exact path and its terminator to the caller-owned private journal, or fail preparation.")
+		(params (descriptor i32) (path (shared-array u8)) (human bool)) (returns i32)
+		(body
+			(if
+				(:doc "Ordinary single-entry calls do not request an input inventory.")
+				descriptor.ltz
+				(then (return 0i32)))
+			(if
+				(:doc "Write failures cannot leave a partial inventory eligible for publication.")
+				(bool:not (bool:and (call write_all descriptor (borrow-shared path))
+					(call write_all descriptor (borrow-shared path_separator))))
+				(then (return (call report_file (borrow-shared path) 65u32 0i32 0i32
+					(borrow-shared inventory_failure) human))))
+			(return 0i32)))
+)
