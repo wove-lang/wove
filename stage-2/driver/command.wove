@@ -1,15 +1,15 @@
 (module native_cli_command
 	(:copyright "Copyright (c) 2026 wove contributors")
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(:doc `Resolve a native invocation to check explicit entries or build one entry.
+	(:doc `Resolve native invocations to check or build the effective project entries.
 
-	Use the resolver's original argument rows to lend the source path,
+	Use the resolver's effective argument rows to lend the source path,
 	output target, and profile to the driver. An optional wovec.jsonc
 	in the current directory contributes the selected project profile.`)
 
 	(use wove-file "./diagnostics.wove"
 		(only report_argv report_file report_source report_native_argument_failure
-			(value project_file) (value explicit_target_required)
+			(value project_file)
 			(value invalid_arguments) (value invalid_config) (value unreadable_file) (value non_utf8_source) (value invalid_target)
 			(value unknown_command)))
 	(use wove-file "./help.wove" (only try_help_command))
@@ -18,6 +18,7 @@
 	(use wove-file "./timing.wove" (only (type CommandTiming) begin_command_timing timing_human time_phase report_timing
 		(value probe_phase) (value no_phase)))
 	(use wove-file "../cli/timing.wove" (only find_timing_argument skip_timing_argument))
+	(use wove-file "./inputs.wove" (only command_with_inputs materialize_command_inputs library_command_input))
 	(use wove-file "./output.wove" (only retained_c_path valid_output_target))
 	(use wove-file "./protection.wove" (only protect_destinations no_destination_protection protected_input report_input_collision (type BuildProtection)))
 	(use wove-file "../source/scan.wove" (only admit_source))
@@ -25,7 +26,7 @@
 	(use wove-file "./source.wove" (only compile_input))
 	(use wove-file "./arguments.wove" (only frontend_capacity write_probe_options))
 	(use wove-file "./target.wove" (only effective_selection))
-	(use wove-file "./bin/library.wove" (only configured_library_entry default_library_path public_header_path public_header_state))
+	(use wove-file "./bin/library.wove" (only default_library_path suffix_start public_header_path public_header_state))
 	(use wove-file "../text/copy.wove" (only append_bytes))
 	(use wove-file "../io/stdio.wove" (only write_stderr_line))
 	(use wove-file "./bin/build.wove" (only compile_binary compile_tests))
@@ -41,10 +42,13 @@
 
 	(let host_arguments_failed "runtime error: could not capture host arguments")
 	(let no_project_source "")
-	(let explicit_bin_target "bin requires one explicit source and an explicit output target")
+	(let explicit_target_required "cc requires at least one source")
+	(let explicit_bin_target "bin requires at least one source")
+	(let multiple_output_target "one output target requires exactly one source")
+	(let source_suffix ".wove")
 	(let invalid_library_target "shared libraries require a Linux or macOS target")
 	(let invalid_public_header "cannot replace the shared library's public header")
-	(let explicit_check_source "cc --check requires at least one explicit source")
+	(let explicit_check_source "cc --check requires at least one source")
 	(let explicit_test_source "test requires exactly one explicit source file")
 
 	(fn report_required_target
@@ -64,41 +68,6 @@
 				(i32:lt -1i32 (call admit_source (borrow-shared path)))
 				(then (return (call report_argv 3u32 index (borrow-shared non_utf8_source) human))))
 			(return 0i32)))
-
-	(fn check_entries
-		(:doc "Check each explicit entry in operand order and retain the highest reported exit status.")
-		(:expect (tests "stage-2/cli/native/check.tsv") (issues "gh:wove-lang/wove:94"))
-		(params (bytes (shared-array u8)) (arguments (shared-array CommandArgument)) (first i32) (rows i32)
-			(options (shared-array u8)) (context SelectionContext) (no_output (shared-array u8)) (protection BuildProtection) (human bool) (flags (shared-array u8))
-			(timer (mut-array CommandTiming)))
-		(returns i32)
-		(body
-			(let-mut row first)
-			(let-mut status 0i32)
-			(while
-				(:doc "Each graph reports its own failure and leaves subsequent entries available for checking.")
-				(i32:lt -1i32 row)
-				(body
-					(let input arguments[row])
-					(let start input/start)
-					(let end input/end)
-					(let-mut result (call admit_source_path (borrow-shared (bytes.range start end))
-						input/argv_index human))
-					(if
-						(:doc "Only admitted path spellings can be used to open the source graph.")
-						result.eqz
-						(then (set result (call compile_input
-							(borrow-shared (bytes.range start end))
-							(borrow-shared no_output) (borrow-shared no_output) (borrow-shared no_output)
-								(borrow-shared options) (borrow-shared no_output) context protection -1i32 (bool true) 0i32 human (borrow-shared flags) (borrow-mut timer)))))
-					(call time_phase (borrow-mut timer) no_phase)
-					(if
-						(:doc "Preserve a diagnostic stream failure even if later source checks produce ordinary failures.")
-						(status.lt result)
-						(then (set status result)))
-					(set row (call first_command_argument (borrow-shared arguments)
-						row.inc rows -1i32))))
-			(return status)))
 
 	(fn execute_cc
 		(:doc "Forward the same resolved probe options to cc and check-only compilation.")
@@ -121,25 +90,22 @@
 			(let end frontend/probe_end)
 			(let flags (borrow-shared (options.range frontend/defines_start frontend/defines_end)))
 			(call time_phase (borrow-mut timer) probe_phase)
-			(let context (call effective_selection (borrow-shared (options.range 0i32 end))))
-			(call time_phase (borrow-mut timer) no_phase)
-			(if
-				(:doc "Every explicit check entry uses the same resolved target and probe options.")
-				check_only
-				(then (return (call check_entries (borrow-shared bytes) (borrow-shared arguments)
-					first invocation/rows
-					(borrow-shared (options.range 0i32 end)) context
-					(borrow-shared no_stage) protection human (borrow-shared flags) (borrow-mut timer)))))
+			(let selected (call effective_selection (borrow-shared (options.range 0i32 end))))
 			(let input arguments[first])
+			(let library (call library_command_input input (borrow-shared (bytes.range input/start input/end))
+				(borrow-shared config) invocation (borrow-shared arguments) (borrow-shared nodes) (borrow-shared settings)))
+			(let context (SelectionContext.new (mode (if library (then library_mode) (else selected/mode)))
+				(os selected/os) (arch selected/arch) (deployment selected/deployment)))
+			(call time_phase (borrow-mut timer) no_phase)
 			(return (call compile_input
 				(borrow-shared (bytes.range input/start input/end))
 				(borrow-shared retained) (borrow-shared no_stage) (borrow-shared no_stage)
 				(borrow-shared (options.range 0i32 end)) (borrow-shared no_stage) context
-				protection target_index (bool false) 0i32 human (borrow-shared flags) (borrow-mut timer)))))
+				protection target_index check_only 0i32 human (borrow-shared flags) (borrow-mut timer)))))
 
 	(fn select_library_context
 		(:doc "Resolve the real frontend target before computing a library's platform-specific destination.")
-		(params (bytes (shared-array u8)) (config (shared-array u8)) (invocation CommandInvocation) (arguments (shared-array CommandArgument))
+		(params (native bool) (bytes (shared-array u8)) (config (shared-array u8)) (invocation CommandInvocation) (arguments (shared-array CommandArgument))
 			(nodes (shared-array JsonNode)) (settings (shared-array ProjectSetting))
 			(timer (mut-array CommandTiming))) (returns SelectionContext)
 		(body
@@ -148,16 +114,17 @@
 			(let-mut options (array:alloc u8 capacity))
 			(let frontend (call write_probe_options (borrow-shared bytes) (borrow-shared config)
 				invocation (borrow-shared arguments) (borrow-shared nodes)
-				(borrow-shared settings) (borrow-shared no_stage) (bool true) (borrow-mut options)))
+				(borrow-shared settings) (borrow-shared no_stage) native (borrow-mut options)))
 			(call time_phase (borrow-mut timer) probe_phase)
 			(let context (call effective_selection (borrow-shared (options.range 0i32 frontend/probe_end))))
 			(call time_phase (borrow-mut timer) no_phase)
 			(return (SelectionContext.new (mode library_mode) (os context/os)
 				(arch context/arch) (deployment context/deployment)))))
 
-	(fn execute_build
+	(fn execute_entry
 		(:doc `Pass the resolved source and profile to checking or compilation.`)
-		(params (bytes (shared-array u8)) (config (shared-array u8)) (invocation CommandInvocation) (arguments (shared-array CommandArgument))
+		(params (first i32) (preflight bool) (bytes (shared-array u8)) (config (shared-array u8))
+			(invocation CommandInvocation) (arguments (shared-array CommandArgument))
 			(nodes (shared-array JsonNode)) (settings (shared-array ProjectSetting)) (human bool)
 			(timer (mut-array CommandTiming)))
 		(returns i32)
@@ -170,7 +137,6 @@
 			(let checked (call first_command_argument (borrow-shared arguments) 0i32 rows -5i32))
 			(let check_only (bool:and (i32:lt -1i32 checked)
 				(u32:eq arguments[checked]/scalar 1u32)))
-			(let first (call first_command_argument (borrow-shared arguments) 0i32 rows -1i32))
 			(if
 				(:doc "Check mode accepts every explicit input and has no publication destination.")
 				check_only
@@ -179,23 +145,18 @@
 						(:doc "Report the missing source before preparing options for the entry checks.")
 						first.ltz
 						(then (return (call report_argv 12u32 0i32 (borrow-shared explicit_check_source) human))))
+					(let input arguments[first])
+					(let admitted (call admit_source_path (borrow-shared (bytes.range input/start input/end)) input/argv_index human))
+					(if admitted.gtz (then (return admitted)))
 					(let no_output (array:alloc u8 0i32))
 					(return (call execute_cc first (borrow-shared no_output)
 						(call no_destination_protection) -1i32 (bool true)
 						(borrow-shared bytes) (borrow-shared config) invocation
 						(borrow-shared arguments) (borrow-shared nodes) (borrow-shared settings) human (borrow-mut timer)))))
 			(if
-				(:doc "Each emitting command requires an explicit source file.")
+				(:doc "Each emitting command requires an effective source file.")
 				operands.eqz
 				(then (return (call report_required_target bin test 0i32 human))))
-			(if
-				(:doc "Point at the first extra source operand when the caller supplies several.")
-				(i32:lt 1i32 operands)
-				(then
-					(let extra (call first_command_argument (borrow-shared arguments)
-						first.inc rows -1i32))
-					(return (call report_required_target bin test
-						arguments[extra]/argv_index human))))
 			(let input arguments[first])
 			(let path_start input/start)
 			(let path_end input/end)
@@ -212,14 +173,10 @@
 						(borrow-shared arguments) (borrow-shared nodes) (borrow-shared settings) human (borrow-mut timer)))))
 			(let output (call command_setting invocation (borrow-shared arguments)
 				(borrow-shared nodes) (borrow-shared settings) 3u32 19i32))
-			(let library (bin.and (call configured_library_entry (borrow-shared path)
+			(let library (call library_command_input input (borrow-shared path)
 				(borrow-shared config) invocation (borrow-shared arguments)
-				(borrow-shared nodes) (borrow-shared settings))))
+				(borrow-shared nodes) (borrow-shared settings)))
 			(let explicit_output (output/origin.eq 2u32))
-			(if
-				(:doc "Only an explicitly configured shared library has an implicit destination.")
-				(bool:not (explicit_output.or library))
-				(then (return (call report_required_target bin (bool false) 0i32 human))))
 			(let profile (call first_command_argument (borrow-shared arguments) 0i32 rows -2i32))
 			(let-mut start 0i32)
 			(let-mut end 0i32)
@@ -238,7 +195,7 @@
 				(:doc "Use the selected build profile and the effective C target for a configured library.")
 				library
 				(then
-					(set context (call select_library_context (borrow-shared bytes) (borrow-shared config)
+					(set context (call select_library_context bin (borrow-shared bytes) (borrow-shared config)
 						invocation (borrow-shared arguments) (borrow-shared nodes) (borrow-shared settings) (borrow-mut timer)))
 					(if
 						(:doc "The loader and linker contracts are defined for ELF Linux and Mach-O macOS.")
@@ -246,7 +203,7 @@
 						(then (return (call report_argv 70u32 target_index (borrow-shared invalid_library_target) human))))))
 			(let-mut target (array:alloc u8 0i32))
 			(if
-				(:doc "Keep -o authoritative while allowing the platform-specific library default.")
+				(:doc "Keep the effective output authoritative and otherwise derive the entry-specific default.")
 				explicit_output
 				(then
 					(let slot arguments[output/row])
@@ -254,7 +211,15 @@
 					(let value (borrow-shared (bytes.range slot/start slot/end)))
 					(set target (array:alloc u8 value.len))
 					(let copied (call append_bytes (borrow-shared value) (borrow-mut target) 0i32)))
-				(else (set target (call default_library_path (borrow-shared path) context/os))))
+				(else
+					(if
+						(:doc "Configured libraries use their platform suffix, and executable defaults keep the source stem.")
+						library
+						(then (set target (call default_library_path (borrow-shared path) context/os)))
+						(else
+							(let width (call suffix_start (borrow-shared path) (borrow-shared source_suffix)))
+							(set target (array:alloc u8 width))
+							(let copied (call append_bytes (borrow-shared (path.range 0i32 width)) (borrow-mut target) 0i32))))))
 			(if
 				(:doc "The final target component must fit the retained publication layout.")
 				(bool:not (call valid_output_target (borrow-shared target)))
@@ -263,8 +228,8 @@
 				(borrow-shared (bytes.range start end)) invocation/mode))
 			(let-mut header (array:alloc u8 0i32))
 			(if
-				(:doc "Check the public header destination before opening either output for publication.")
-				library
+				(:doc "Native shared libraries check their public header destination before publication.")
+				(bin.and library)
 				(then
 					(set header (call public_header_path (borrow-shared target) context/os))
 					(if
@@ -275,14 +240,23 @@
 									(call path_identity (borrow-shared header)))))
 						(then (return (call report_argv 69u32 target_index (borrow-shared invalid_public_header) human))))))
 			(let protection (call protect_destinations (borrow-shared target) (borrow-shared retained) (borrow-shared header)))
-			(if
-				(:doc `Both publication paths protect the requested entry and its filesystem aliases.`)
-				(call protected_input (borrow-shared (bytes.range path_start path_end)) protection)
-				(then (return (call report_input_collision (borrow-shared (bytes.range path_start path_end)) human))))
+			(let-mut row (call first_command_argument (borrow-shared arguments) 0i32 rows -1i32))
+			(while
+				(:doc "Every selected root must survive every entry's publication destinations.")
+				row.not-ltz
+				(body
+					(let source arguments[row])
+					(let candidate (borrow-shared (bytes.range source/start source/end)))
+					(if
+						(:doc "A destination cannot replace another selected root or one of its filesystem aliases.")
+						(call protected_input (borrow-shared candidate) protection)
+						(then (return (call report_input_collision (borrow-shared candidate) human))))
+					(set row (call first_command_argument (borrow-shared arguments) row.inc rows -1i32))))
 			(if
 				(:doc `An existing project file supplies the invocation even when no named profile is selected.`)
 				(call protected_input (borrow-shared project_file) protection)
 				(then (return (call report_input_collision (borrow-shared project_file) human))))
+			(if preflight (then (return 0i32)))
 			(if
 				(:doc `Use the same checked destinations for native compilation and retained C.`)
 				bin
@@ -301,6 +275,55 @@
 				(borrow-shared retained) protection target_index (bool false)
 				(borrow-shared bytes) (borrow-shared config) invocation
 				(borrow-shared arguments) (borrow-shared nodes) (borrow-shared settings) human (borrow-mut timer)))))
+
+	(fn execute_build
+		(:doc "Preflight every emitting entry before publishing any output, then retain the highest per-entry status.")
+		(params (bytes (shared-array u8)) (config (shared-array u8)) (invocation CommandInvocation)
+			(arguments (shared-array CommandArgument)) (nodes (shared-array JsonNode))
+			(settings (shared-array ProjectSetting)) (human bool) (timer (mut-array CommandTiming))) (returns i32)
+		(body
+			(let rows invocation/rows)
+			(let first (call first_command_argument (borrow-shared arguments) 0i32 rows -1i32))
+			(let checked (call first_command_argument (borrow-shared arguments) 0i32 rows -5i32))
+			(let check_only (checked.not-ltz.and (u32:eq arguments[checked]/scalar 1u32)))
+			(let output (call first_command_argument (borrow-shared arguments) 0i32 rows 19i32))
+			(if
+				(:doc "A single configured or explicit destination cannot represent several emitting roots.")
+				(bool:and check_only.not (bool:and (invocation/operands.gt 1i32)
+					(bool:or output.not-ltz (invocation/command.eq test_command))))
+				(then
+					(let extra (call first_command_argument (borrow-shared arguments) first.inc rows -1i32))
+					(if
+						(:doc "Multiple test operands retain the command-specific source diagnostic.")
+						(invocation/command.eq test_command)
+						(then (return (call report_required_target (bool false) (bool true) arguments[extra]/argv_index human))))
+					(return (call report_argv 12u32 arguments[extra]/argv_index
+						(borrow-shared multiple_output_target) human))))
+			(if
+				(:doc "Missing input and test diagnostics are handled once by the single-entry driver.")
+				(bool:or first.ltz (invocation/command.eq test_command))
+				(then (return (call execute_entry first (bool false) (borrow-shared bytes) (borrow-shared config)
+					invocation (borrow-shared arguments) (borrow-shared nodes) (borrow-shared settings) human (borrow-mut timer)))))
+			(let-mut pass 0i32)
+			(if (check_only.or (invocation/operands.eq 1i32)) (then (set pass 1i32)))
+			(let-mut status 0i32)
+			(while
+				(:doc "The first pass checks destinations, and the second performs independent entry builds or checks.")
+				(pass.lt 2i32)
+				(body
+					(let-mut row first)
+					(while
+						(:doc "Keep configured bin roots before library roots and preserve explicit operand order.")
+						row.not-ltz
+						(body
+							(let result (call execute_entry row pass.eqz (borrow-shared bytes) (borrow-shared config)
+								invocation (borrow-shared arguments) (borrow-shared nodes) (borrow-shared settings) human (borrow-mut timer)))
+							(if (pass.eqz.and result.gtz) (then (return result)))
+							(if (status.lt result) (then (set status result)))
+							(set row (call first_command_argument (borrow-shared arguments) row.inc rows -1i32))))
+					(if (pass.eqz.and status.gtz) (then (return status)))
+					(set pass pass.inc)))
+			(return status)))
 
 	(fn report_project_read
 		(:doc "Report project I/O first, using any explicit diagnostic switch accepted by the argv parser.")
@@ -346,7 +369,13 @@
 			(let capacity length.inc)
 			(let-mut nodes (array:alloc JsonNode capacity))
 			(let-mut settings (array:alloc ProjectSetting capacity))
-			(let-mut arguments (array:alloc CommandArgument argv.len))
+			(let arguments_width (argv.len.to-u64.add config.len.to-u64))
+			(let bytes_width (bytes.len.to-u64.add config.len.to-u64))
+			(if
+				(:doc "Effective paths must fit the compiler's signed arena and argument views.")
+				(bool:or (u64:lt 2147483647u64 arguments_width) (u64:lt 2147483647u64 bytes_width))
+				(then (return (call report_native_argument_failure (bool false)))))
+			(let-mut arguments (array:alloc CommandArgument arguments_width.to-i32))
 			(let invocation (call resolve_timed_command (borrow-shared bytes) (borrow-shared argv) timing_index
 				(borrow-shared config) has_config
 				(borrow-mut nodes) (borrow-mut settings) (borrow-mut arguments)))
@@ -371,8 +400,20 @@
 				(borrow-shared nodes) (borrow-shared settings) 1u32 (call project_compiler_rule 0i32)))
 			(let human (style/scalar.eq 1u32))
 			(call timing_human (borrow-mut timer) human)
-			(return (call execute_build (borrow-shared bytes) (borrow-shared config) invocation (borrow-shared arguments)
-				(borrow-shared nodes) (borrow-shared settings) human (borrow-mut timer)))))
+			(let-mut effective_bytes (array:alloc u8 bytes_width.to-i32))
+			(let inputs (call materialize_command_inputs (borrow-shared bytes) (borrow-shared config)
+				(borrow-shared nodes) (borrow-shared settings) invocation
+				(borrow-mut effective_bytes) (borrow-mut arguments)))
+			(if
+				(:doc "Invalid configured paths preserve their original JSON location.")
+				inputs/invalid.not-ltz
+				(then
+					(let invalid nodes[inputs/invalid])
+					(return (call report_source (borrow-shared project_file) 3u32 invalid/start invalid/end
+						(borrow-shared invalid_config) (borrow-shared config) human))))
+			(let effective (call command_with_inputs invocation inputs/rows inputs/operands))
+			(return (call execute_build (borrow-shared (effective_bytes.range 0i32 inputs/end)) (borrow-shared config)
+				effective (borrow-shared arguments) (borrow-shared nodes) (borrow-shared settings) human (borrow-mut timer)))))
 
 	(fn dispatch_native_command
 		(:doc "Preserve the native parser's user-only argument spans by packing its private byte arena.")

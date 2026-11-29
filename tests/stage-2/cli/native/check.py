@@ -328,6 +328,9 @@ def check_case(compiler, clang, runtime, fixtures, row):
 			# Existing publication regressions separately exercise the preserved old target.
 			elif result.returncode and previous is not None and value != "-":
 				run_program(root, root / target, label, fixtures, {"exit": int(value)}, "preserved executable")
+			# Multiple-entry builds declare each additional executable and its run expectation.
+			for extra in phases.get("runs", []):
+				run_program(root, root / extra["program"], label, fixtures, extra, "run " + extra["program"])
 			return
 		# cc leaves the requested target alone even when a file already occupies that path.
 		assert entry_snapshot(root / target) == target_before, (label, target)
