@@ -1,0 +1,95 @@
+<!--
+Copyright (c) 2026 wove contributors
+SPDX-License-Identifier: MIT OR Apache-2.0
+-->
+
+# Original native context experiment
+
+This is the internal prototype for [#1099](https://github.com/wove-lang/wove/issues/1099).
+Production `--parallel` admission and its build path are unchanged.
+
+The Wove planner starts with the native dependency catalogue and closes each
+candidate over its exact checked signatures, layout fields/elements, ownership
+helpers, and canonical module-storage declarations. Unknown requirements, native
+scalar aliases, native layouts/owners and worker adapters keep a body in the
+original context. Pure callers can still call a retained Wove implementation
+through its checked Wove signature.
+
+The filtered interface uses the normal type, member, function-name, signature and
+ownership writers. It declares shared Wove objects and erased heap-slot callbacks;
+only the original native context defines their addresses. Inline take/drop and
+occupancy helpers remain local. The original native source keeps its header order
+and `main.c` pathname. Body units include this interface and the embedded runtime
+header, using `-ffreestanding` to obtain Clang resource declarations. Clang may
+still read SDK metadata; the body include trace must contain no SDK declaration
+headers.
+
+An explicit `WOVE_CONTEXT_PLAN=1`, `WOVE_CONTEXT_UNITS=1` or `4`, and
+`WOVE_CONTEXT_HEADER=build/context-experiment/context-interface.h` stages the experiment
+in a caller-owned test directory. `WOVE_CONTEXT_FACTS=1` additionally requires
+three bounded Clang observations: canonical serial C at the same `main.c` path,
+the retained native context, and the isolated interface. One generated record
+batches qualified signatures, underlying primitive types, runtime ABI, exact member types/offsets,
+layout size/alignment, and owning fixed/heap-slot dimensions. The request sequence has
+begin/end markers, and the reader rejects missing, extra, attributed or truncated
+facts. Clang's two printed spellings of the built-in Boolean type are normalized.
+The exact selected frontend option bytes are retained with the experiment.
+
+`closure-interface` reports a completed Wove interface and, when requested, a
+matching ABI batch. It is not production build admission. The test-only
+`certify.py` gate also compares the generated declarations, bodies, helper uses,
+storage definitions and runtime implementation after preprocessing each actual
+unit. Token boundaries, strings, literals, attributes and operative directives
+are preserved. The only permitted differences are the emitter's explicit
+storage/callback linkage changes, added exact prototypes, and redundant grouping
+around a single integer literal. Only identical pure static-inline helper bodies
+can appear in several units. Packing and diagnostic scopes must return to their
+baseline before generated declarations; unknown pragma effects and unproved
+source-location or compile-time-knowledge builtins decline.
+
+Each preprocessing capture has an EOF sentinel and rejects clock-dependent C
+macros. Source bytes and reported regular include files are checked for changes,
+and every temporary observation
+restores the actual compile source. The test runner requires both ABI and
+use/context evidence before compiling or linking experimental units. The normal
+compiler continues publishing its canonical one-unit C and ordinary artifact set.
+Failed evidence never selects the experimental objects.
+
+Run the focused manifest with:
+
+```sh
+make test-native-context-interface
+```
+
+Inputs, C flags, expected membership, failure cases and symbol patterns live in
+`cases.jsonc`. The cases use regular files with literal names. They cover nested
+ownership and callable layouts, shared storage, a single native static counter
+called across units, original-root/include-depth checks, pinned real native
+layouts, incomplete/changed/failed ABI observations, changed pragma/counter
+evidence, source-location builtins, and redirected native-owner cleanup.
+Successful parts are linked and executed with ASan/UBSan and an allocation ledger;
+the erased callbacks have exactly one definition. An invalid native declaration
+keeps the ordinary diagnostic, executable and retained C; matching ABI facts
+alone never mean that the native program is valid.
+
+For compiler-build measurements, first build one fixed self-host source snapshot,
+then run the development harness:
+
+```sh
+make self-host
+python3 tests/stage-2/native_context/experiment.py \
+  build/stage-2/wovec build/self-host-source build/context-experiment
+```
+
+`experiment.jsonc` selects the fixed C configuration and three repetitions of one
+and four body units. The runner retains command logs, sources, objects, exact
+frontend/tool counts, ABI/use-proof cost, unit sizes, normal/split build times,
+self-emitted C comparisons and smoke results. Object compilation is sequential;
+this experiment adds no process scheduler or cache. The output directory must be
+new. Results from a cross-link are not evidence that the compiler ran on that
+target.
+
+Remaining production work includes moving the complete use/context gate into the
+native build coordinator, binding it to normal private build staging/publication,
+and supporting currently declined worker adapters and source-context effects.
+No native bridge member is enabled by this internal partitioning experiment.

@@ -247,7 +247,7 @@ test-stage-2-cli: $(CLI_PROGRAMS) $(COMMAND_PROGRAM)
 # Keep the aggregate entry point for installed-compiler and worker checks.
 test-stage-2-native: test-stage-2-native-cli test-stage-2-native-interop test-stage-2-f80 test-stage-2-workers
 
-test-stage-2-native-cli: test-native-parallel $(NATIVE_CLI_TESTS) test-native-discovery test-native-debug test-native-fmt test-native-dependency-plan
+test-stage-2-native-cli: test-native-parallel $(NATIVE_CLI_TESTS) test-native-discovery test-native-debug test-native-fmt test-native-dependency-plan test-native-context-interface
 test-stage-2-native-cli: test-stage-2-prepared-entry
 test-stage-2-native-interop: $(NATIVE_INTEROP_TESTS) test-native-numeric test-native-library test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits $(NATIVE_HEADER_TESTS)
 

@@ -1,0 +1,195 @@
+(module emit_context_measures
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Observe the physical members of closed Wove layouts and the shared primitive/runtime ABI in one record.")
+
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../source/graph.wove" (only (type GraphBinding)))
+	(use wove-file "../../scalar/records.wove" (only record_type is_fixed_array is_payload_enum is_fieldless_enum
+			is_callable_layout member_value_type (type ScalarRecord)))
+	(use wove-file "../records.wove" (only write_value_type write_fixed_slot_name write_layout_role_name))
+	(use wove-file "../names.wove" (only (value heap_slot_role)))
+	(use wove-file "../members.wove" (only write_member named_member ordinal_member (type CMember)))
+	(use wove-file "../runtime.wove" (only write_c_number))
+	(use wove-file "../text.wove" (only c_literal_text))
+
+	(let empty "")
+	(let marker "/*context-fact:")
+	(let marker_end "*/")
+	(let key_prefix "member_")
+	(let underscore "_")
+	(let field_end ";\n")
+	(let pointer_open "__typeof__(&((")
+	(let pointer_member "*)0)->")
+	(let pointer_end ") ")
+	(let offset_open "char (*")
+	(let offset_type ")[__builtin_offsetof(")
+	(let comma ",")
+	(let offset_end ")+1];\n")
+	(let array_items "wvrt_items")
+	(let slot_live "wvrt_live")
+	(let slot_value "wvrt_value")
+	(let tag_name "wvrt_tag")
+	(let payload_prefix "wvrt_payload.")
+	(let slot_size ")[sizeof(")
+	(let slot_align ")[_Alignof(")
+	(let dimension_end ")];\n")
+
+	(fn write_measure_key
+		(:doc "Physical member keys distinguish the layout, member ordinal and measured property without using a fingerprint.")
+		(params (row i32) (ordinal i32) (kind i32) (output (mut-array u8)) (offset u32) (writing bool)) (returns u32)
+		(body
+			(let start (call c_literal_text (borrow-shared key_prefix) (borrow-mut output) offset writing))
+			(let layout (call write_c_number (borrow-mut output) start row writing))
+			(let a (call c_literal_text (borrow-shared underscore) (borrow-mut output) layout writing))
+			(let member (call write_c_number (borrow-mut output) a ordinal writing))
+			(let b (call c_literal_text (borrow-shared underscore) (borrow-mut output) member writing))
+			(return (call write_c_number (borrow-mut output) b kind writing))))
+
+	(fn mark_measure
+		(:doc "The same key is emitted in the requested field sequence and the Clang declaration.")
+		(params (row i32) (ordinal i32) (kind i32) (output (mut-array u8)) (offset u32) (writing bool)) (returns u32)
+		(body
+			(let start (call c_literal_text (borrow-shared marker) (borrow-mut output) offset writing))
+			(let key (call write_measure_key row ordinal kind (borrow-mut output) start writing))
+			(return (call c_literal_text (borrow-shared marker_end) (borrow-mut output) key writing))))
+
+	(fn write_measure_type
+		(:doc "An owning fixed array's occupancy slot is a separate physical C type even when the array extent is zero.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (records (shared-array ScalarRecord))
+			(row i32) (slot bool) (heap bool) (output (mut-array u8)) (offset u32) (name_prefix i32) (writing bool)) (returns u32)
+		(body
+			(if heap (then (return (call write_layout_role_name (borrow-shared source) (borrow-shared nodes) records[row]
+							heap_slot_role (borrow-mut output) offset name_prefix writing))))
+			(if slot (then (return (call write_fixed_slot_name (borrow-shared source) records[row]
+							(borrow-mut output) offset name_prefix writing))))
+			(return (call write_value_type (borrow-shared source) (borrow-shared nodes) (borrow-shared records)
+					(call record_type row) (borrow-mut output) offset name_prefix writing))))
+
+	(fn write_measure_path
+		(:doc "Use the ordinary member writer; only emitter-owned runtime and fixed-slot names are literal paths.")
+		(params (source (shared-array u8)) (literal (shared-array u8)) (member CMember) (named bool)
+			(output (mut-array u8)) (offset u32) (name_prefix i32) (writing bool)) (returns u32)
+		(body
+			(let end (call c_literal_text (borrow-shared literal) (borrow-mut output) offset writing))
+			(if named (then (return (call write_member (borrow-shared source) member (borrow-mut output) end name_prefix writing))))
+			(return end)))
+
+	(fn write_member_measure
+		(:doc "Observe exact qualified pointer-to-member type and a positive offset dimension, including union payloads and inline occupancy.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (records (shared-array ScalarRecord))
+			(row i32) (ordinal i32) (slot bool) (heap bool) (literal (shared-array u8)) (member CMember) (named bool)
+			(output (mut-array u8)) (offset u32) (name_prefix i32) (writing bool)) (returns u32)
+		(body
+			(let type_kind (if heap (then 6i32) (else 0i32)))
+			(let offset_kind (if heap (then 7i32) (else 1i32)))
+			(let marked (call mark_measure row ordinal type_kind (borrow-mut output) offset writing))
+			(let opened (call c_literal_text (borrow-shared pointer_open) (borrow-mut output) marked writing))
+			(let type (call write_measure_type (borrow-shared source) (borrow-shared nodes) (borrow-shared records) row slot heap
+					(borrow-mut output) opened name_prefix writing))
+			(let access (call c_literal_text (borrow-shared pointer_member) (borrow-mut output) type writing))
+			(let path (call write_measure_path (borrow-shared source) (borrow-shared literal) member named
+					(borrow-mut output) access name_prefix writing))
+			(let closed (call c_literal_text (borrow-shared pointer_end) (borrow-mut output) path writing))
+			(let key (call write_measure_key row ordinal type_kind (borrow-mut output) closed writing))
+			(let end (call c_literal_text (borrow-shared field_end) (borrow-mut output) key writing))
+			(let offset_marked (call mark_measure row ordinal offset_kind (borrow-mut output) end writing))
+			(let offset_opened (call c_literal_text (borrow-shared offset_open) (borrow-mut output) offset_marked writing))
+			(let offset_key (call write_measure_key row ordinal offset_kind (borrow-mut output) offset_opened writing))
+			(let offset_type_start (call c_literal_text (borrow-shared offset_type) (borrow-mut output) offset_key writing))
+			(let offset_type_end (call write_measure_type (borrow-shared source) (borrow-shared nodes) (borrow-shared records) row slot heap
+					(borrow-mut output) offset_type_start name_prefix writing))
+			(let separator (call c_literal_text (borrow-shared comma) (borrow-mut output) offset_type_end writing))
+			(let offset_path (call write_measure_path (borrow-shared source) (borrow-shared literal) member named
+					(borrow-mut output) separator name_prefix writing))
+			(return (call c_literal_text (borrow-shared offset_end) (borrow-mut output) offset_path writing))))
+
+	(fn write_slot_dimension
+		(:doc "Measure the fixed owning slot itself so its tail padding and alignment cannot escape field-offset checks.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (row i32) (layout ScalarRecord) (alignment bool) (heap bool)
+			(output (mut-array u8)) (offset u32) (name_prefix i32) (writing bool)) (returns u32)
+		(body
+			(let base (if heap (then 4i32) (else 2i32)))
+			(let kind (if alignment (then base.inc) (else base)))
+			(let marked (call mark_measure row 0i32 kind (borrow-mut output) offset writing))
+			(let opened (call c_literal_text (borrow-shared offset_open) (borrow-mut output) marked writing))
+			(let key (call write_measure_key row 0i32 kind (borrow-mut output) opened writing))
+			(let dimension (if alignment
+					(then (call c_literal_text (borrow-shared slot_align) (borrow-mut output) key writing))
+					(else (call c_literal_text (borrow-shared slot_size) (borrow-mut output) key writing))))
+			(let-mut type dimension)
+			(if
+				(:doc "Inline and heap occupancy slots have distinct generated C typedefs.")
+				heap
+				(then (set type (call write_layout_role_name (borrow-shared source) (borrow-shared nodes) layout heap_slot_role (borrow-mut output) dimension name_prefix writing)))
+				(else (set type (call write_fixed_slot_name (borrow-shared source) layout (borrow-mut output) dimension name_prefix writing))))
+			(return (call c_literal_text (borrow-shared dimension_end) (borrow-mut output) type writing))))
+
+	(fn write_heap_slot_measures
+		(:doc "Certify the heap occupancy wrapper shared by the runtime callback and SDK-free array operations, including tail padding.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (records (shared-array ScalarRecord))
+			(row i32) (output (mut-array u8)) (offset u32) (name_prefix i32) (writing bool)) (returns u32)
+		(body
+			(let member (call ordinal_member 0i32))
+			(let live (call write_member_measure (borrow-shared source) (borrow-shared nodes) (borrow-shared records)
+					row 0i32 (bool false) (bool true) (borrow-shared slot_live) member (bool false) (borrow-mut output) offset name_prefix writing))
+			(let value (call write_member_measure (borrow-shared source) (borrow-shared nodes) (borrow-shared records)
+					row 1i32 (bool false) (bool true) (borrow-shared slot_value) member (bool false) (borrow-mut output) live name_prefix writing))
+			(let size (call write_slot_dimension (borrow-shared source) (borrow-shared nodes) row records[row] (bool false) (bool true) (borrow-mut output) value name_prefix writing))
+			(return (call write_slot_dimension (borrow-shared source) (borrow-shared nodes) row records[row] (bool true) (bool true) (borrow-mut output) size name_prefix writing))))
+
+	(fn write_context_fields
+		(:doc "Walk the same physical field order as layout emission, preserving zero extents, exact payload variants and checked member names.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (records (shared-array ScalarRecord))
+			(bindings (mut-array GraphBinding)) (row i32) (output (mut-array u8)) (offset u32) (name_prefix i32) (writing bool)) (returns u32)
+		(body
+			(let layout records[row])
+			(if (bool:or (call is_callable_layout layout) (call is_fieldless_enum layout)) (then (return offset)))
+			(let-mut cursor offset)
+			(let placeholder (call ordinal_member 0i32))
+			(if
+				(:doc "Every fixed wrapper has an items member; owning elements also require their separately defined inline slot.")
+				(call is_fixed_array layout)
+				(then
+					(set cursor (call write_member_measure (borrow-shared source) (borrow-shared nodes) (borrow-shared records)
+							row 0i32 (bool false) (bool false) (borrow-shared array_items) placeholder (bool false) (borrow-mut output) cursor name_prefix writing))
+					(if
+						(:doc "A slot's flag, value, size and alignment are required even when the containing fixed extent is empty.")
+						layout/owns_arrays
+						(then
+							(set cursor (call write_member_measure (borrow-shared source) (borrow-shared nodes) (borrow-shared records)
+									row 1i32 (bool true) (bool false) (borrow-shared slot_live) placeholder (bool false) (borrow-mut output) cursor name_prefix writing))
+							(set cursor (call write_member_measure (borrow-shared source) (borrow-shared nodes) (borrow-shared records)
+									row 2i32 (bool true) (bool false) (borrow-shared slot_value) placeholder (bool false) (borrow-mut output) cursor name_prefix writing))
+							(set cursor (call write_slot_dimension (borrow-shared source) (borrow-shared nodes) row layout (bool false) (bool false) (borrow-mut output) cursor name_prefix writing))
+							(set cursor (call write_slot_dimension (borrow-shared source) (borrow-shared nodes) row layout (bool true) (bool false) (borrow-mut output) cursor name_prefix writing))))
+					(return cursor)))
+			(let payload (call is_payload_enum layout))
+			(if payload (then (set cursor (call write_member_measure (borrow-shared source) (borrow-shared nodes) (borrow-shared records)
+							row 0i32 (bool false) (bool false) (borrow-shared tag_name) placeholder (bool false) (borrow-mut output) cursor name_prefix writing))))
+			(if layout/count.eqz (then (return (call write_member_measure (borrow-shared source) (borrow-shared nodes) (borrow-shared records)
+							row 0i32 (bool false) (bool false) (borrow-shared empty) placeholder (bool true) (borrow-mut output) cursor name_prefix writing))))
+			(let-mut field layout/first)
+			(for
+				(:doc "Unit enum variants occupy no union field; all other members retain their source declaration identity.")
+				(let ordinal) (range 0i32 layout/count)
+				(body
+					(let node nodes[field])
+					(let type (call member_value_type (borrow-shared source) (borrow-shared nodes) (borrow-shared records) (borrow-mut bindings) layout node))
+					(let key (if payload (then ordinal.inc) (else ordinal)))
+					(if
+						(:doc "An anonymous payload union is measured through its named leaf, avoiding source-path-dependent anonymous type spellings.")
+						(type.gtz.or payload.not)
+						(then
+							(if
+								(:doc "Select the union path explicitly; borrow-valued conditional expressions are outside the seed subset.")
+								payload
+								(then (set cursor (call write_member_measure (borrow-shared source) (borrow-shared nodes) (borrow-shared records)
+											row key (bool false) (bool false) (borrow-shared payload_prefix) (call named_member layout nodes[node/first_child]) (bool true)
+											(borrow-mut output) cursor name_prefix writing)))
+								(else (set cursor (call write_member_measure (borrow-shared source) (borrow-shared nodes) (borrow-shared records)
+											row key (bool false) (bool false) (borrow-shared empty) (call named_member layout nodes[node/first_child]) (bool true)
+											(borrow-mut output) cursor name_prefix writing))))))
+					(set field node/next_sibling)))
+			(return cursor)))
+)
