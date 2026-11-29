@@ -1426,6 +1426,40 @@ static int probe_command(int argc, char **argv) {
 	return graph ? graph_mode(argc, argv, context) : source_mode(argc, argv, context);
 }
 
+// Reject changed extents and replaced identities before accepting a fresh source snapshot.
+static void check_source_freshness(void) {
+	char path[] = "/tmp/wove-source-stamp.XXXXXX";
+	char replacement[] = "/tmp/wove-source-replacement.XXXXXX";
+	int descriptor = mkstemp(path);
+	int other = -1;
+	bool complete = false;
+	if (descriptor < 0 || write(descriptor, "x", 1) != 1) goto done;
+	wvrt_slice name = {path, (int32_t)strlen(path), sizeof(uint8_t)};
+	const FileStamp before = file_stamp(name);
+	if (write(descriptor, "y", 1) != 1 || close(descriptor) != 0) goto done;
+	descriptor = -1;
+	uint8_t byte = 0xa5;
+	if (read_source_file(name, before, (wvrt_mut_slice){&byte, 1, sizeof(uint8_t)}) || byte != 0xa5) goto done;
+	const FileStamp enlarged = file_stamp(name);
+	other = mkstemp(replacement);
+	if (other < 0 || write(other, "xy", 2) != 2 || close(other) != 0) goto done;
+	other = -1;
+	if (rename(replacement, path) != 0) goto done;
+	uint8_t bytes[2] = {0xa5, 0xa5};
+	wvrt_mut_slice output = {bytes, 2, sizeof(uint8_t)};
+	if (read_source_file(name, enlarged, output) || bytes[0] != 0xa5 || bytes[1] != 0xa5) goto done;
+	complete = read_source_file(name, file_stamp(name), output) && bytes[0] == 'x' && bytes[1] == 'y';
+done:
+	if (descriptor >= 0) close(descriptor);
+	if (other >= 0) close(other);
+	unlink(path);
+	unlink(replacement);
+	if (!complete) {
+		fputs("source snapshot freshness check failed\n", stderr);
+		exit(EXIT_FAILURE);
+	}
+}
+
 // Exercise complete inputs and checked views into a larger buffer.
 int main(int argc, char **argv) {
 	// Copy through the Wove bridge once and retain the owner until the complete command returns.
@@ -1442,6 +1476,7 @@ int main(int argc, char **argv) {
 		fprintf(stderr, "seed emission fixture check %d failed\n", fixture_status);
 		return EXIT_FAILURE;
 	}
+	check_source_freshness();
 	// Each complete input supplies its own logical byte length.
 	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
 		const ScanCase *test = &cases[i];
