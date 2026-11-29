@@ -366,3 +366,48 @@ static inline bool fixture_jrand48_matches(unsigned short expected[3], const uns
 		&& fixture_rand48_words_match(expected, actual);
 }
 #endif
+
+// Compile the custom-configuration oracle only for visible native profiles.
+#if defined(WOVE_TEST_STDLIB_LCONG48)
+_Static_assert(_Generic(&lcong48, void (*)(unsigned short *): 1, default: 0), "native lcong48 prototype");
+
+// Give each variant a distinct 48-bit state, multiplier, and addend.
+static inline void fixture_lcong48_load(int variant, unsigned short output[7])
+{
+	static const unsigned short configurations[2][7] = {
+		{ 0x330e, 0x1234, 0x5678, 0x0001, 0x0000, 0x0000, 0x0001 },
+		{ 0xbeef, 0x8844, 0x3377, 0x6dcb, 0x1234, 0x0009, 0x00e7 },
+	};
+	const unsigned short *words = configurations[variant != 0];
+
+	// Initialize only the seven words consumed by libc.
+	for (size_t index = 0; index < 7; ++index) {
+		output[index] = words[index];
+	}
+}
+
+// Replay custom and reset draws in the same order using the direct C calls.
+static inline bool fixture_lcong48_matches(int variant, const unsigned short input[7], double fraction,
+	long nonnegative, long caller_result, long signed_result, double reset_fraction, long reset_signed)
+{
+	unsigned short configuration[7];
+	fixture_lcong48_load(variant, configuration);
+
+	// Check the original caller words before replaying the configuration.
+	for (size_t index = 0; index < 7; ++index) {
+		if (input[index] != configuration[index]) { return false; }
+	}
+
+	lcong48(configuration);
+	double native_fraction = drand48();
+	long native_nonnegative = lrand48();
+	unsigned short caller_state[3] = { 0xabcd, 0x5678, 0x1234 };
+	long native_caller = jrand48(caller_state);
+	long native_signed = mrand48();
+	srand48(-12345L);
+	double native_reset_fraction = drand48();
+	long native_reset_signed = mrand48();
+	return fraction == native_fraction && nonnegative == native_nonnegative && caller_result == native_caller
+		&& signed_result == native_signed && reset_fraction == native_reset_fraction && reset_signed == native_reset_signed;
+}
+#endif
