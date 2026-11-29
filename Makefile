@@ -57,6 +57,12 @@ CONFIG_PROGRAM := $(STAGE2)/config/project
 COMMAND_FIXTURES := $(CLI_FIXTURES)/command
 COMMAND_PROGRAM := $(STAGE2)/cli/command
 NATIVE_CLI_FIXTURES := $(CLI_FIXTURES)/native
+NATIVE_HEADER_CASES := $(NATIVE_CLI_FIXTURES)/headers/targets.tsv
+NATIVE_HEADER_GROUPS := $(shell awk '$$2 == "ir" || $$2 == "run" { print $$1 }' "$(NATIVE_HEADER_CASES)")
+NATIVE_HEADER_IR_GROUPS := $(shell awk '$$2 == "ir" { print $$1 }' "$(NATIVE_HEADER_CASES)")
+NATIVE_HEADER_SHARDS ?= 0 1 2 3
+NATIVE_HEADER_TESTS := $(addprefix test-native-,$(NATIVE_HEADER_GROUPS))
+NATIVE_HEADER_TARGETS := $(foreach group,$(NATIVE_HEADER_GROUPS),$(addprefix test-native-header/$(group)/,$(NATIVE_HEADER_SHARDS)))
 WORKER_FIXTURES := $(NATIVE_CLI_FIXTURES)/workers
 WORKER_RUNTIME := $(STAGE2)/workers/runtime.o
 WORKER_PROBE := $(STAGE2)/workers/failure
@@ -246,14 +252,14 @@ test-stage-2-native: test-stage-2-native-cli test-stage-2-native-interop test-st
 
 test-stage-2-native-cli: test-native-parallel $(NATIVE_CLI_TESTS) test-native-discovery test-native-debug test-native-fmt test-native-dependency-plan
 test-stage-2-native-cli: test-stage-2-prepared-entry
-test-stage-2-native-interop: $(NATIVE_INTEROP_TESTS) test-native-numeric test-native-library test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits test-native-cpio test-native-tar test-native-utsname test-native-poll test-native-times test-native-resource test-native-timeval test-native-statvfs test-native-utime test-native-ulimit test-native-byteswap test-native-ipc test-native-monetary test-native-math test-native-signal test-native-string test-native-stdint test-native-inttypes test-native-inttypes-formats test-native-inttypes-wide test-native-stddef test-native-stdlib
+test-stage-2-native-interop: $(NATIVE_INTEROP_TESTS) test-native-numeric test-native-library test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits $(NATIVE_HEADER_TESTS)
 
 # Give independent numbered-build cases to Make's existing workers.
 NATIVE_PARALLEL_SHARDS := 0 1 2 3
 NATIVE_PARALLEL_TARGETS := $(addprefix test-native-parallel-,$(NATIVE_PARALLEL_SHARDS))
 
-NATIVE_TESTS := $(NATIVE_CLI_TESTS) $(NATIVE_INTEROP_TESTS) $(NATIVE_PARALLEL_TARGETS) \
-	test-native-discovery test-native-debug test-native-parallel test-native-fmt test-native-numeric test-native-library test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits test-native-cpio test-native-tar test-native-utsname test-native-poll test-native-times test-native-resource test-native-timeval test-native-statvfs test-native-utime test-native-ulimit test-native-byteswap test-native-ipc test-native-monetary test-native-math test-native-signal test-native-string test-native-stdint test-native-inttypes test-native-inttypes-formats test-native-inttypes-wide test-native-stddef test-native-stdlib test-native-stdlib-termination
+NATIVE_TESTS := $(NATIVE_CLI_TESTS) $(NATIVE_INTEROP_TESTS) $(NATIVE_PARALLEL_TARGETS) $(NATIVE_HEADER_TARGETS) \
+	test-native-discovery test-native-debug test-native-parallel test-native-fmt test-native-numeric test-native-library test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits $(NATIVE_HEADER_TESTS) test-native-stdlib-termination
 .PHONY: $(NATIVE_TESTS)
 
 $(NATIVE_TESTS): export WOVE_TEST_CLANG = $(CLANG)
@@ -309,11 +315,22 @@ test-native-fcntl-optional:
 test-native-limits:
 	CLANG="$(abspath $(BUILD_CLANG))" $(PYTHON) "$(NATIVE_CLI_FIXTURES)/limits/check.py" "$(NATIVE_COMPILER)" runtime
 
-test-native-cpio test-native-tar: test-native-%:
-	CLANG="$(abspath $(BUILD_CLANG))" $(PYTHON) "$(NATIVE_CLI_FIXTURES)/check_native_header.py" "$(NATIVE_COMPILER)" runtime "$(NATIVE_CLI_FIXTURES)/$*" ir
+# Keep the public header targets while Make schedules their complete context groups.
+define native_header_prerequisites
+test-native-$(1): $(addprefix test-native-header/$(1)/,$(NATIVE_HEADER_SHARDS))
+endef
+$(foreach group,$(NATIVE_HEADER_GROUPS),$(eval $(call native_header_prerequisites,$(group))))
 
-test-native-utsname test-native-poll test-native-times test-native-resource test-native-timeval test-native-statvfs test-native-utime test-native-ulimit test-native-byteswap test-native-ipc test-native-monetary test-native-math test-native-signal test-native-string test-native-stdint test-native-inttypes test-native-inttypes-formats test-native-inttypes-wide test-native-stddef test-native-stdlib: test-native-%:
-	CLANG="$(abspath $(BUILD_CLANG))" $(PYTHON) "$(NATIVE_CLI_FIXTURES)/check_native_header.py" "$(NATIVE_COMPILER)" runtime "$(NATIVE_CLI_FIXTURES)/$*" run
+# Read the fixture directory from a header/shard target stem.
+native_header_group = $(word 1,$(subst /, ,$(1)))
+# Read the selected shard index from the same stem.
+native_header_index = $(word 2,$(subst /, ,$(1)))
+# Preserve the registered IR-only or executable validation mode.
+native_header_mode = $(if $(filter $(1),$(NATIVE_HEADER_IR_GROUPS)),ir,run)
+
+$(NATIVE_HEADER_TARGETS): test-native-header/%:
+	CLANG="$(abspath $(BUILD_CLANG))" $(PYTHON) "$(NATIVE_CLI_FIXTURES)/check_native_header.py" "$(NATIVE_COMPILER)" runtime "$(NATIVE_CLI_FIXTURES)/$(call native_header_group,$*)" \
+		$(call native_header_mode,$(call native_header_group,$*)) $(call native_header_index,$*) $(words $(NATIVE_HEADER_SHARDS))
 
 # Check the nullable timestamp allowance without depending on wall-clock scheduling.
 .PHONY: test-native-utime-oracle
