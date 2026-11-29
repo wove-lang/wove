@@ -72,6 +72,7 @@ AST_LIVE := $(STAGE2)/ast/live
 NUMBERED_HEADERS := $(STAGE2)/numbered-headers
 AST_FIXTURES := tests/support/ast
 AST_PROBE := $(STAGE2)/ast/probe
+MEMBER_INDEX_CHECK := $(STAGE2)/ast/member-index
 SOURCE_SCAN := $(STAGE2)/source_scan
 SOURCE_PROBE_ROOT := tests/stage-2/source_scan.wove
 SOURCE_PROBE_C := $(dir $(SOURCE_SCAN))source_scan.c
@@ -99,7 +100,7 @@ TEST_PROGRAMS := $(shell awk '$$1 ~ /^(run|run-argv|tracked|bounds-trap|conversi
 	}' "$(OWNERSHIP_CASES)")
 
 STAGE1_FIXTURE_C := $(addprefix $(STAGE1)/,$(addsuffix .c,$(sort $(filter-out %.tracked,$(TEST_PROGRAMS)))))
-SEED_GRAPH_C := $(SOURCE_PROBE_C) $(SEED_UTILITY_C) $(NATIVE_FIXTURE_C) $(AST_PROBE).c $(STAGE1_FIXTURE_C)
+SEED_GRAPH_C := $(SOURCE_PROBE_C) $(SEED_UTILITY_C) $(NATIVE_FIXTURE_C) $(AST_PROBE).c $(MEMBER_INDEX_CHECK).c $(STAGE1_FIXTURE_C)
 
 # Add a "# suite: <group>" comment to schedule a TSV fixture in one of these groups.
 # Read the comments only for goals that schedule graph or native manifests.
@@ -403,7 +404,8 @@ $(STAGE2)/staged-build: $(STAGED_BUILD_FIXTURES)/main.wove $(NATIVE_COMPILER)
 	CLANG="$(abspath $(BUILD_CLANG))" "$(NATIVE_COMPILER)" bin "$<" -o "$@"
 
 # Check generated C, archived JSON, and live tool invocation.
-test-stage-2-clang: $(AST_PROBE) $(AST_LIVE) $(CLANG_TEMPLATE)
+test-stage-2-clang: $(AST_PROBE) $(AST_LIVE) $(MEMBER_INDEX_CHECK) $(CLANG_TEMPLATE)
+	"$(MEMBER_INDEX_CHECK)"
 	sh "$(AST_FIXTURES)/check.sh" "$(AST_PROBE)" "$(CLANG_TEMPLATE)" "$(CLANG_FIXTURES)/cases.tsv" $(CLANG)
 	sh "$(CLANG_FIXTURES)/check-live.sh" "$(AST_LIVE)" "$(CLANG_FIXTURES)/live.tsv" $(CLANG)
 
@@ -412,6 +414,13 @@ $(AST_LIVE).c: $(AST_FIXTURES)/live.wove $(NATIVE_FIXTURE_TOOLS)
 	$(call emit_seed_graph,$(EMIT_NATIVE_FIXTURE))
 
 $(AST_LIVE): $(AST_LIVE).c $(STAGE1)/runtime.o
+	$(CLANG) -std=c11 $(CFLAGS) -D_XOPEN_SOURCE=700 -D_DARWIN_C_SOURCE -D_GNU_SOURCE -I runtime $^ -o "$@"
+
+# Check colliding field IDs, repeated identities, nested fields, and exhausted tables.
+$(MEMBER_INDEX_CHECK).c: tests/stage-2/clang/member_index.wove $(SEED)
+	$(call emit_seed_graph,$(SEED_COMPILER))
+
+$(MEMBER_INDEX_CHECK): $(MEMBER_INDEX_CHECK).c $(STAGE1)/runtime.o
 	$(CLANG) -std=c11 $(CFLAGS) -D_XOPEN_SOURCE=700 -D_DARWIN_C_SOURCE -D_GNU_SOURCE -I runtime $^ -o "$@"
 
 # Check incremental hashes and field framing against independent digest vectors.
