@@ -85,6 +85,7 @@
 	(let cold_kind "\"ColdAttr\"")
 	(let leaf_kind "\"LeafAttr\"")
 	(let pure_kind "\"PureAttr\"")
+	(let overloadable_kind "\"OverloadableAttr\"")
 	(let asm_label_kind "\"AsmLabelAttr\"")
 	(let availability_kind "\"AvailabilityAttr\"")
 	(let builtin_kind "\"BuiltinAttr\"")
@@ -268,6 +269,26 @@
 					(storage.ltz.or (call field_equals (borrow-shared ast) (borrow-shared nodes)
 						storage (borrow-shared extern_storage))))))))
 
+	(fn has_overload_attribute
+		(:doc "Recognize the effective overload marker on a particular FunctionDecl.")
+		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (row i32)
+			(scratch (mut-array u8))) (returns bool)
+		(body
+			(if
+				(:doc "Only a function declaration can carry this marker.")
+				(bool:not (call has_kind (borrow-shared ast) (borrow-shared nodes) row
+					(borrow-shared function_kind) (borrow-mut scratch)))
+				(then (return (bool false))))
+			(let-mut child (call clang_inner (borrow-shared ast) 0i32 (borrow-shared nodes) row (borrow-mut scratch)))
+			(while
+				(:doc "Inspect the direct attributes of this redeclaration, including inherited ones.")
+				child.not-ltz
+				(body
+					(if (call has_kind (borrow-shared ast) (borrow-shared nodes) child
+						(borrow-shared overloadable_kind) (borrow-mut scratch)) (then (return (bool true))))
+					(set child nodes[child]/next_sibling)))
+			(return (bool false))))
+
 	(fn external_object
 		(:doc "Certify an extern object declaration with no initializer, TLS, or attributes.")
 		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (row i32)
@@ -396,8 +417,10 @@
 						(borrow-shared nonnull_kind)))
 					(let asm_label (call field_equals (borrow-shared ast) (borrow-shared nodes) kind
 						(borrow-shared asm_label_kind)))
-					(let prototype_attribute (bool:and gnu.not
-						(call field_in (borrow-shared ast) (borrow-shared nodes) kind (borrow-shared prototype_attributes))))
+					(let prototype_attribute (bool:or
+						(call field_equals (borrow-shared ast) (borrow-shared nodes) kind (borrow-shared overloadable_kind))
+						(gnu.not.and
+							(call field_in (borrow-shared ast) (borrow-shared nodes) kind (borrow-shared prototype_attributes)))))
 					(let ordinary_attribute (plain.and
 						(bool:or (availability.or (restrict.or (nothrow.or pure)))
 							(bool:or (builtin.or asm_label) (format.or (nonnull.or (cold.or leaf)))))))
@@ -963,7 +986,16 @@
 					(let symbol (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) row
 						(borrow-shared mangled_key) (borrow-mut scratch)))
 					(set first (call append_field (borrow-shared ast) (borrow-shared nodes) symbol (borrow-mut output) first))))
-			(return (call append_field (borrow-shared ast) (borrow-shared nodes) type (borrow-mut output) first))))
+			(let length (call append_field (borrow-shared ast) (borrow-shared nodes) type (borrow-mut output) first))
+			(if
+				(:doc "Overload binding depends on the resolved prototype as well as its written spelling.")
+				(linked.and (call has_overload_attribute (borrow-shared ast) (borrow-shared nodes) row (borrow-mut scratch)))
+				(then
+					(let resolved (call type_spelling (borrow-shared ast) (borrow-shared nodes) row (bool true) (borrow-mut scratch)))
+					(let signature (call append_field (borrow-shared ast) (borrow-shared nodes) resolved (borrow-mut output) length))
+					(return (call append_header_types (borrow-shared ast) (borrow-shared nodes) row (bool true)
+						(borrow-mut output) signature (borrow-mut scratch)))))
+			(return length)))
 
 	(fn cast_reference
 		(:doc "Resolve the single direct declaration reference inside an implicit forwarding cast.")
@@ -979,7 +1011,7 @@
 				(borrow-shared reference_key) (borrow-mut scratch)))))
 
 	(fn append_inline_reference
-		(:doc "Record the identity of a reference to a parameter or a plain external object.")
+		(:doc "Record a parameter, external object, or resolved address of an overload.")
 		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (function i32) (reference i32)
 			(output (mut-array u8)) (offset i32) (scratch (mut-array u8))) (returns i32)
 		(body
@@ -990,6 +1022,24 @@
 			(let declared (call referenced_declaration (borrow-shared ast) (borrow-shared nodes) scope reference (borrow-mut scratch)))
 			(let actual_kind (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) declared
 				(borrow-shared clang_kind_key) (borrow-mut scratch)))
+			(if
+				(:doc "Resolve a function address through the exact body-free overload, including its effective attributes.")
+				(call field_equals (borrow-shared ast) (borrow-shared nodes) kind (borrow-shared function_kind))
+				(then
+					(if
+						(:doc "An unresolved, indirect, or unchecked address cannot certify a native operand.")
+						(bool:not (bool:and
+							(call is_linked_function (borrow-shared ast) (borrow-shared nodes) declared (borrow-mut scratch))
+							(bool:and
+								(call has_overload_attribute (borrow-shared ast) (borrow-shared nodes) declared (borrow-mut scratch))
+								(u8:not-eqz (call function_declaration_mode (borrow-shared ast) (borrow-shared nodes)
+									declared plain_function_witness (borrow-mut scratch))))))
+						(then (return -1i32)))
+					(let start (call append_field (borrow-shared ast) (borrow-shared nodes) kind (borrow-mut output) offset))
+					(let length (call append_declaration (borrow-shared ast) (borrow-shared nodes) declared (bool true)
+						(borrow-mut output) start (borrow-mut scratch)))
+					(return (call append_call_attributes (borrow-shared ast) (borrow-shared nodes) declared
+						(borrow-mut output) length (borrow-mut scratch)))))
 			(if
 				(:doc "Resolve the actual declaration, excluding local variables, TLS, and external object definitions.")
 				(bool:not (bool:and (call same_field (borrow-shared ast) (borrow-shared nodes) kind actual_kind)
@@ -1104,7 +1154,7 @@
 			(set length (call append_expression_field (borrow-shared ast) (borrow-shared nodes) row
 				(borrow-shared literal_value_key) (borrow-mut output) length (borrow-mut scratch)))
 			(if
-				(:doc "Only a parameter or an already linked object can supply a direct value reference.")
+				(:doc "Compare the declaration selected by each direct reference, including a checked overload address.")
 				(call field_equals (borrow-shared ast) (borrow-shared nodes) kind (borrow-shared reference_kind))
 				(then
 					(let reference (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) row
@@ -1199,7 +1249,7 @@
 
 	(fn append_header_types
 		(:doc "Observe the native types in typedefs, external objects, prototypes, and record fields.")
-		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (row i32)
+		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (row i32) (overloaded bool)
 			(output (mut-array u8)) (offset i32) (scratch (mut-array u8))) (returns i32)
 		(body
 			(let type (call has_kind (borrow-shared ast) (borrow-shared nodes) row (borrow-shared typedef_kind) (borrow-mut scratch)))
@@ -1227,6 +1277,11 @@
 						(bool:or (call has_kind (borrow-shared ast) (borrow-shared nodes) child (borrow-shared parameter_kind) (borrow-mut scratch))
 							(call has_kind (borrow-shared ast) (borrow-shared nodes) child (borrow-shared field_kind) (borrow-mut scratch)))
 						(then
+							(if
+								(:doc "Overload parameter attributes can alter the ABI and omit their operands from JSON.")
+								(overloaded.and
+									(i32:not-ltz (call clang_inner (borrow-shared ast) 0i32 (borrow-shared nodes) child (borrow-mut scratch))))
+								(then (return -1i32)))
 							(set length (call append_resolved_type (borrow-shared ast) (borrow-shared nodes) child
 								(borrow-mut output) length (borrow-mut scratch)))))
 					(set child nodes[child]/next_sibling)))
@@ -1253,7 +1308,7 @@
 						include_types
 						(then
 							(set length (call append_header_types (borrow-shared ast) (borrow-shared nodes)
-								row (borrow-mut output) length (borrow-mut scratch)))))
+								row (bool false) (borrow-mut output) length (borrow-mut scratch)))))
 					(let owner_type (call witness_name (borrow-shared ast) (borrow-shared nodes) row
 						(borrow-shared owner_type_witness_prefix) (borrow-mut scratch)))
 					(let type_name (if
@@ -1342,9 +1397,15 @@
 							(set length (call append_field (borrow-shared ast) (borrow-shared nodes) symbol (borrow-mut output) length))
 							(set length (call append_field (borrow-shared ast) (borrow-shared nodes) prototype (borrow-mut output) length))
 							(set length (call append_field (borrow-shared ast) (borrow-shared nodes) pointer (borrow-mut output) length))
+							(let overloaded (call has_overload_attribute (borrow-shared ast) (borrow-shared nodes) function (borrow-mut scratch)))
+							(if
+								(:doc "A direct address witness also records the exact selected overload identity.")
+								overloaded
+								(then (set length (call append_declaration (borrow-shared ast) (borrow-shared nodes) function (bool true)
+									(borrow-mut output) length (borrow-mut scratch)))))
 							(if
 								(:doc "Releases and adapted calls depend on the effective attributes of their resolved prototype.")
-								(drop.or (mode.not-eq plain_function_witness))
+								(overloaded.or (drop.or (mode.not-eq plain_function_witness)))
 								(then (set length (call append_call_attributes (borrow-shared ast) (borrow-shared nodes)
 									function (borrow-mut output) length (borrow-mut scratch)))))))
 					(if length.ltz (then (return -1i32)))
