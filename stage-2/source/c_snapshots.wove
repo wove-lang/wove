@@ -1,8 +1,9 @@
 (module source_c_snapshots
 	(:copyright "Copyright (c) 2026 wove contributors")
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(:doc `Read C text, record, and fixed-array snapshot contracts and their exact Wove results.`)
+	(:doc `Read native text, terminated byte, record and fixed-array contracts and their exact Wove results.`)
 
+	(use wove-file "./c_bytes.wove" (only read_byte_snapshot))
 	(use wove-file "./scan.wove" (only (type SourceNode)))
 	(use wove-file "./module.wove" (only form_parts next_form_metadata source_keyword (type FormParts)))
 	(use wove-file "./c_owners.wove" (only is_native_name))
@@ -13,7 +14,7 @@
 	(struct CSnapshot
 		(:doc "Collect the owner, source field, and extent needed to copy borrowed native storage into Wove.")
 		(fields (active bool) (drop i32) (field i32) (extent i32) (from i32)
-			(record i32) (array bool) (start i32) (end i32) (error u32)))
+			(record i32) (array bool) (bytes i32) (start i32) (end i32) (error u32)))
 
 	(let snapshot_keyword "c_snapshot")
 	(let vectors_kind "cstrs")
@@ -24,6 +25,7 @@
 	(let text_kind "cstr")
 	(let record_kind "record")
 	(let array_kind "array")
+	(let bytes_kind "bytes")
 	(let lifetime_keyword "lifetime")
 	(let thread_local_lifetime "thread_local")
 	(let drop_keyword "drop")
@@ -79,7 +81,7 @@
 			(let owner nodes[operand])
 			(let inner (call form_parts (borrow-shared source) (borrow-shared nodes) owner))
 			(if
-				(:doc "Only the exact byte owner is available for a C text snapshot.")
+				(:doc "A copied text or byte result uses the exact nullable byte owner.")
 				(bool:not (call has_head (borrow-shared source) (borrow-shared nodes) inner
 					(borrow-shared owner_keyword)))
 				(then (return (bool false))))
@@ -92,28 +94,34 @@
 		(params (node SourceNode) (active bool) (drop i32) (field i32) (error u32))
 		(returns CSnapshot)
 		(body (return (CSnapshot.new (active active) (drop drop) (field field) (extent -1i32) (from -1i32)
-			(record -1i32) (array (bool false)) (start node/start)
+			(record -1i32) (array (bool false)) (bytes -1i32) (start node/start)
 			(end node/end) (error error)))))
 
 	(fn array_snapshot_at
 		(:doc "Retain a fixed native integer array copy at the given source span.")
 		(params (node SourceNode)) (returns CSnapshot)
 		(body (return (CSnapshot.new (active (bool true)) (drop -1i32) (field -1i32) (extent -1i32) (from -1i32)
-			(record -1i32) (array (bool true)) (start node/start) (end node/end) (error 0u32)))))
+			(record -1i32) (array (bool true)) (bytes -1i32) (start node/start) (end node/end) (error 0u32)))))
+
+	(fn byte_snapshot_at
+		(:doc "Keep the explicit byte clauses on the adapted nullable owner result.")
+		(params (node SourceNode) (clauses i32)) (returns CSnapshot)
+		(body (return (CSnapshot.new (active (bool true)) (drop -1i32) (field -1i32) (extent -1i32) (from -1i32)
+			(record -1i32) (array (bool false)) (bytes clauses) (start node/start) (end node/end) (error 0u32)))))
 
 	(fn record_snapshot_at
 		(:doc "Retain the named mapping on a borrowed record result.")
 		(params (node SourceNode) (name i32))
 		(returns CSnapshot)
 		(body (return (CSnapshot.new (active (bool true)) (drop -1i32) (field -1i32) (extent -1i32) (from -1i32)
-			(record name) (array (bool false)) (start node/start) (end node/end) (error 0u32)))))
+			(record name) (array (bool false)) (bytes -1i32) (start node/start) (end node/end) (error 0u32)))))
 
 	(fn field_snapshot_at
 		(:doc "Retain the native field and extent and the optional source loan name.")
 		(params (node SourceNode) (field i32) (extent i32) (from i32))
 		(returns CSnapshot)
 		(body (return (CSnapshot.new (active (bool true)) (drop -1i32) (field field)
-			(extent extent) (from from) (record -1i32) (array (bool false)) (start node/start)
+			(extent extent) (from from) (record -1i32) (array (bool false)) (bytes -1i32) (start node/start)
 			(end node/end) (error 0u32)))))
 
 	(fn snapshot_option_name
@@ -181,6 +189,19 @@
 									(call matches_atom (borrow-shared source) kind (borrow-shared text_kind)))))
 						(then (return (call snapshot_at directive (bool true) -1i32 -1i32 0u32))))
 					(return (call snapshot_at directive (bool false) -1i32 -1i32 23u32))))
+			(if
+				(:doc "Byte snapshots require their own explicit sentinel and lifetime guarantees.")
+				(call matches_atom (borrow-shared source) kind (borrow-shared bytes_kind))
+				(then
+					(let checked (call read_byte_snapshot (borrow-shared source) (borrow-shared nodes) directive next))
+					(if
+						(:doc "Keep a malformed byte guarantee at its original authored clause.")
+						checked/error.gtz
+						(then (return (CSnapshot.new (active (bool false)) (drop -1i32) (field -1i32) (extent -1i32)
+							(from -1i32) (record -1i32) (array (bool false)) (bytes -1i32)
+							(start checked/start) (end checked/end) (error checked/error)))))
+					(return (call byte_snapshot_at directive next))))
+
 			(if
 				(:doc "The Wove result type supplies the extent for an array snapshot.")
 				(call matches_atom (borrow-shared source) kind (borrow-shared array_kind))
@@ -263,6 +284,7 @@
 			(let-mut from -1i32)
 			(let-mut record -1i32)
 			(let-mut array (bool false))
+			(let-mut bytes -1i32)
 			(let-mut entry declaration/metadata)
 			(while
 				(:doc "Search the declaration's attached metadata for native snapshot contracts.")
@@ -301,7 +323,8 @@
 											(set extent current/extent)
 											(set from current/from)
 											(set record current/record)
-											(set array current/array)))
+											(set array current/array)
+											(set bytes current/bytes)))
 									(set index item/next_sibling)))))
 					(set entry (call next_form_metadata (borrow-shared source) (borrow-shared nodes)
 						declaration node))))
@@ -344,6 +367,7 @@
 				(bool:or (active.and optional.not)
 					(optional.and active.not))
 				(then (return (call snapshot_at result (bool false) -1i32 -1i32 23u32))))
+			(if bytes.not-ltz (then (return (call byte_snapshot_at result bytes))))
 			(if extent.not-ltz (then (return (call field_snapshot_at result field extent from))))
 			(return (call snapshot_at result active drop field 0u32))))
 

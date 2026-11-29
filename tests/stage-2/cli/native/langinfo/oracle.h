@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 #include <langinfo.h>
+#include <limits.h>
 #include <locale.h>
 #ifdef __APPLE__
 #include <xlocale.h>
@@ -384,5 +385,34 @@ static inline bool fixture_require_currency(void) {
 #else
  return false;
 #endif
+}
+#endif
+
+/* Stop at the public semantic marker before considering any later native byte. */
+static inline bool fixture_grouping_matches(const char *native, const uint8_t *actual, size_t count) {
+ if (native == NULL) return false;
+ for (size_t i = 0; i < count; ++i) {
+  unsigned char byte = (unsigned char)native[i];
+  if (actual[i] != byte) return false;
+  if (byte == 0 || byte == CHAR_MAX) return i + 1 == count;
+ }
+ return false;
+}
+static inline bool fixture_grouping(int32_t index, const uint8_t *actual, size_t count) {
+ nl_item item;
+ return fixture_item(index,&item) && fixture_grouping_matches(nl_langinfo(item),actual,count);
+}
+#if defined(__APPLE__) || defined(LC_CTYPE_MASK)
+static inline bool fixture_locale_grouping(int32_t index, locale_t locale, const uint8_t *actual, size_t count) {
+ nl_item item;
+ return fixture_item(index,&item) && fixture_grouping_matches(nl_langinfo_l(item,locale),actual,count);
+}
+static inline locale_t fixture_grouping_locale(void) {
+ const char *names[] = {"en_US.UTF-8", "en_US.utf8", "hi_IN.UTF-8", "C"};
+ for (size_t i = 0; i < sizeof names / sizeof names[0]; ++i) {
+  locale_t locale = newlocale(LC_ALL_MASK,names[i],(locale_t)0);
+  if (locale != (locale_t)0) return locale;
+ }
+ return (locale_t)0;
 }
 #endif

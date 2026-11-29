@@ -62,6 +62,9 @@ WORKER_RUNTIME := $(STAGE2)/workers/runtime.o
 WORKER_PROBE := $(STAGE2)/workers/failure
 WORKER_QUEUE_PROBE := $(STAGE2)/workers/queue-failure
 WORKER_POOL_PROBE := $(STAGE2)/workers/pool
+BYTE_SNAPSHOT_FIXTURES := $(NATIVE_CLI_FIXTURES)/byte-snapshot
+BYTE_SNAPSHOT_RUNTIME := $(STAGE2)/byte-snapshot/runtime.o
+BYTE_SNAPSHOT_PROBE := $(STAGE2)/byte-snapshot/failure
 PROCESS_FIXTURES := tests/stage-2/process
 OBJECT_JOB_FIXTURES := tests/stage-2/cli/native/object_jobs
 STAGED_BUILD_FIXTURES := $(NATIVE_CLI_FIXTURES)/staged_build
@@ -110,7 +113,7 @@ TEST_PROGRAMS := $(shell awk '$$1 ~ /^(run|run-argv|tracked|bounds-trap|conversi
 	}' "$(OWNERSHIP_CASES)")
 
 STAGE1_FIXTURE_C := $(addprefix $(STAGE1)/,$(addsuffix .c,$(sort $(filter-out %.tracked,$(TEST_PROGRAMS)))))
-SEED_GRAPH_C := $(SOURCE_PROBE_C) $(SEED_UTILITY_C) $(NATIVE_FIXTURE_C) $(AST_PROBE).c $(MEMBER_INDEX_CHECK).c $(PROTOTYPE_ASSERTIONS).c $(STAGE1_FIXTURE_C)
+SEED_GRAPH_C := $(SOURCE_PROBE_C) $(SEED_UTILITY_C) $(NATIVE_FIXTURE_C) $(AST_PROBE).c $(MEMBER_INDEX_CHECK).c $(PROTOTYPE_ASSERTIONS).c $(STAGE1_FIXTURE_C) $(BYTE_SNAPSHOT_PROBE).c
 
 # Add a "# suite: <group>" comment to schedule a TSV fixture in one of these groups.
 # Read the comments only for goals that schedule graph or native manifests.
@@ -182,6 +185,7 @@ test-stage-2-utilities: test-stage-2-hashing test-stage-2-json test-stage-2-cli 
 test-stage-2-interop: $(GRAPH_INTEROP_TESTS) test-stage-2-clang test-stage-2-native-interop test-stage-2-f80
 test-stage-2-interop: test-stage-2-header-shards
 test-stage-2-interop: test-native-constant-batches
+test-stage-2-interop: test-native-byte-snapshot-failures
 
 # Keep complete header cases, runtime outcomes and native macro queries identical across shards.
 .PHONY: test-stage-2-header-shards
@@ -397,6 +401,23 @@ $(WORKER_RUNTIME): $(RUNTIME) $(RUNTIME_HEADER)
 # The probe can still call the original thread APIs when a case allows them.
 $(WORKER_PROBE) $(WORKER_QUEUE_PROBE) $(WORKER_POOL_PROBE): $(STAGE2)/workers/%: $(WORKER_FIXTURES)/%.c $(WORKER_RUNTIME) $(RUNTIME_HEADER)
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -pthread -I runtime $(filter-out %.h,$^) -o "$@"
+
+.PHONY: test-native-byte-snapshot-failures
+test-native-byte-snapshot-failures: $(BYTE_SNAPSHOT_PROBE)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(BYTE_SNAPSHOT_PROBE)" "$(BYTE_SNAPSHOT_FIXTURES)/failure.tsv"
+
+# Fail descriptor or backing allocation after the native call has supplied its stable bytes.
+$(BYTE_SNAPSHOT_RUNTIME): $(RUNTIME) $(RUNTIME_HEADER)
+	mkdir -p "$(@D)"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -Dmalloc=fixture_snapshot_malloc \
+		-Dcalloc=fixture_snapshot_calloc -Dfree=fixture_snapshot_free -c "$<" -o "$@"
+
+# Use the Stage 2 graph emitter and the ordinary test transport for allocation outcomes.
+$(BYTE_SNAPSHOT_PROBE).c: $(BYTE_SNAPSHOT_FIXTURES)/failure.wove $(NATIVE_FIXTURE_TOOLS)
+	$(call emit_seed_graph,$(EMIT_NATIVE_FIXTURE))
+
+$(BYTE_SNAPSHOT_PROBE): $(BYTE_SNAPSHOT_PROBE).c $(BYTE_SNAPSHOT_RUNTIME) $(BYTE_SNAPSHOT_FIXTURES)/failure.c $(BYTE_SNAPSHOT_FIXTURES)/failure.h
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime -I "$(BYTE_SNAPSHOT_FIXTURES)" $(filter-out %.h,$^) -o "$@"
 
 # Check generated metadata and version invalidation in an isolated build.
 test-stage-2-version: $(NATIVE_COMPILER) $(BUILD_VERSION)
