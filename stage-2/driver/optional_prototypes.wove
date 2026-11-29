@@ -3,6 +3,8 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Check the adapted native prototype after a selected header has supplied its declaration.")
 
+	(use wove-file "../clang/header_evidence.wove" (only observe_header_evidence))
+	(use wove-file "../clang/prototype_json.wove" (only json_prototype_status))
 	(use wove-file "../clang/run.wove" (only observe_header_with_flags))
 	(use wove-file "../clang/prototype_assertions.wove" (only read_prototype_assertions))
 	(use wove-file "../emit/headers.wove" (only append_include_range (type CInclude)))
@@ -165,6 +167,50 @@
 					(set base end)))
 			(return cursor)))
 
+	(fn needs_json_claims
+		(:doc "Request the original JSON proof only when text framing or a selected assertion is unavailable.")
+		(params (ends (shared-array i32)) (bindings (shared-array GraphBinding)) (results (shared-array u8))
+			(header GraphBinding) (statuses (shared-array u8))) (returns bool)
+		(body
+			(let-mut base 0i32)
+			(for
+				(:doc "Unselected and absent imports do not require prototype evidence.")
+				(let row end) (borrow-shared ends)
+				(body
+					(if
+						(:doc "A verified mismatch is complete evidence; only missing or malformed facts need fallback.")
+						(bool:and (call present_claim (borrow-shared bindings) (borrow-shared results) header row base end)
+							(bool:or (u8:eqz statuses[row]) (u8:eq statuses[row] 73u8)))
+						(then (return (bool true))))
+					(set base end)))
+			(return (bool false))))
+
+	(fn check_json_claims
+		(:doc "Preserve valid headers with raw multiline attributes by using the original exact-source JSON observation.")
+		(params (ends (shared-array i32)) (header GraphBinding)
+			(bindings (shared-array GraphBinding)) (results (mut-array u8))
+			(program (shared-array u8)) (options (shared-array u8)) (directory (shared-array u8)) (probe (shared-array u8)))
+		(returns void)
+		(body
+			(let evidence (call observe_header_evidence (borrow-shared program)
+				(borrow-shared options) (borrow-shared directory) (borrow-shared probe)))
+			(let failure (call availability_error evidence/error))
+			(let-mut base 0i32)
+			(for
+				(:doc "Apply the fallback in original selector order, retaining each source diagnostic span.")
+				(let row end) (borrow-shared ends)
+				(body
+					(if
+						(:doc "Only this header's present functions had prototype claims in the captured source.")
+						(call present_claim (borrow-shared bindings) (borrow-shared results) header row base end)
+						(then
+							(let status (if
+								(:doc "Preserve transport and JSON evidence errors ahead of per-selector interpretation.")
+								failure.gtz (then failure.to-u8)
+								(else (call json_prototype_status (borrow-shared evidence) row))))
+							(results.set row status)))
+					(set base end)))))
+
 	(fn check_optional_prototypes
 		(:doc "Keep each prototype result in the same selector order as the original presence results.")
 		(params (claims (shared-ref PrototypeClaims)) (header GraphBinding)
@@ -198,6 +244,15 @@
 				(:doc "Transport failures precede interpretation of the complete assertion dump.")
 				evidence/error.gtz (then evidence/error)
 				(else (call read_prototype_assertions (borrow-shared (struct:get evidence output)) (borrow-mut statuses)))))
+			(if
+				(:doc "Text dumping is ambiguous for some native payloads; successful captures can retry the original JSON proof.")
+				(bool:and evidence/error.eqz (bool:or error.gtz
+					(call needs_json_claims (borrow-shared ends) (borrow-shared bindings) (borrow-shared results)
+						header (borrow-shared statuses))))
+				(then
+					(call check_json_claims (borrow-shared ends) header (borrow-shared bindings) (borrow-mut results)
+						(borrow-shared program) (borrow-shared options) (borrow-shared directory) (borrow-shared probe))
+					(return)))
 			(let failure (call availability_error error))
 			(let-mut base 0i32)
 			(for
