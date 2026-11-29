@@ -186,6 +186,7 @@ test-stage-2-utilities: test-stage-2-hashing test-stage-2-json test-stage-2-cli 
 	test-stage-2-diagnostics test-stage-2-blake2b
 test-stage-2-interop: $(GRAPH_INTEROP_TESTS) test-stage-2-clang test-stage-2-native-interop test-stage-2-f80
 test-stage-2-interop: test-stage-2-header-shards
+test-stage-2-interop: test-native-constant-batches
 
 # Keep complete header cases, runtime outcomes and native macro queries identical across shards.
 .PHONY: test-stage-2-header-shards
@@ -257,7 +258,7 @@ NATIVE_PARALLEL_SHARDS := 0 1 2 3
 NATIVE_PARALLEL_TARGETS := $(addprefix test-native-parallel-,$(NATIVE_PARALLEL_SHARDS))
 
 NATIVE_TESTS := $(NATIVE_CLI_TESTS) $(NATIVE_INTEROP_TESTS) $(NATIVE_PARALLEL_TARGETS) $(NATIVE_HEADER_TARGETS) \
-	test-native-discovery test-native-debug test-native-parallel test-native-fmt test-native-numeric test-native-library test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits $(NATIVE_HEADER_TESTS) test-native-stdlib-termination
+	test-native-discovery test-native-debug test-native-parallel test-native-fmt test-native-numeric test-native-library test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits $(NATIVE_HEADER_TESTS) test-native-stdlib-termination test-native-constant-batches
 .PHONY: $(NATIVE_TESTS)
 
 $(NATIVE_TESTS): export WOVE_TEST_CLANG = $(CLANG)
@@ -265,6 +266,10 @@ $(NATIVE_TESTS): export WOVE_TEST_CFLAGS = $(CFLAGS)
 $(NATIVE_TESTS): export WOVE_TEST_RUNTIME = $(STAGE1)/runtime.o
 $(NATIVE_TESTS): export WOVE_BUILD_CLANG = $(CLANG)
 $(NATIVE_TESTS): $(NATIVE_COMPILER) $(STAGE1)/runtime.o
+
+# Preserve the native build and exact per-member proof before opting fixtures into batching.
+test-native-constant-batches:
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/headers/constants.py" "$(NATIVE_COMPILER)" runtime
 
 # Each manifest stages the compiler and its inputs in its own temporary directory.
 $(NATIVE_CLI_TESTS) $(NATIVE_INTEROP_TESTS): test-native/%: $(NATIVE_CLI_FIXTURES)/%
