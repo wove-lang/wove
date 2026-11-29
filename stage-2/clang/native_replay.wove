@@ -3,12 +3,12 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Compare the types and linked C functions resolved by native replay witnesses.")
 
-	(use wove-file "./fields.wove" (only clang_field clang_inner field_equals field_in (value clang_kind_key)))
+	(use wove-file "./fields.wove" (only append_identity_span clang_field clang_inner field_equals field_in (value clang_kind_key)))
 	(use wove-file "./attribute_replay.wove" (only (value prototype_attributes) extern_declaration swift_extern_attribute))
 	(use wove-file "./inline_expr.wove" (only checked_return_expression checked_static_integer_expression (value inline_depth)))
 	(use wove-file "../json/reader.wove" (only (type JsonNode) json_parse))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
-	(use wove-file "../text/copy.wove" (only append_bytes))
+	(use wove-file "./static_assertions.wove" (only append_static_assertion (value static_assertion_kind)))
 
 	(let lvalue_witness_prefix "wove_native_lvalue_probe_")
 	(let owner_type_witness_prefix "wove_native_owner_type_probe_")
@@ -85,6 +85,7 @@
 	(let pure_kind "\"PureAttr\"")
 	(let overloadable_kind "\"OverloadableAttr\"")
 	(let asm_label_kind "\"AsmLabelAttr\"")
+	(let unproved_asm_extern -2i32)
 	(let availability_kind "\"AvailabilityAttr\"")
 	(let builtin_kind "\"BuiltinAttr\"")
 	(let restrict_kind "\"RestrictAttr\"")
@@ -294,6 +295,45 @@
 		(body
 			(return (bool:and (call extern_declaration (borrow-shared ast) (borrow-shared nodes) row (borrow-mut scratch))
 				(i32:ltz (call clang_inner (borrow-shared ast) 0i32 (borrow-shared nodes) row (borrow-mut scratch)))))))
+
+	(fn extern_asm_label
+		(:doc "Find the sole asm label on a definition-free, non-TLS external object. A present but unproved label has its own result.")
+		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (row i32) (scratch (mut-array u8)))
+		(returns i32)
+		(body
+			(if
+				(:doc "Asm labels on functions are checked by the existing prototype path.")
+				(bool:not (call has_kind (borrow-shared ast) (borrow-shared nodes) row
+					(borrow-shared object_kind) (borrow-mut scratch)))
+				(then (return -1i32)))
+			(let first (call clang_inner (borrow-shared ast) 0i32 (borrow-shared nodes) row (borrow-mut scratch)))
+			(let-mut child first)
+			(while
+				(:doc "An asm label with additional children cannot use the external-object proof.")
+				child.not-ltz
+				(body
+					(if
+						(:doc "Require only one attribute and an actual extern declaration.")
+						(call has_kind (borrow-shared ast) (borrow-shared nodes) child
+							(borrow-shared asm_label_kind) (borrow-mut scratch))
+						(then
+							(if
+								(:doc "An initializer, TLS, local linkage, or a second child needs another proof.")
+								(bool:or (child.not-eq first)
+									(bool:or (i32:not-ltz nodes[child]/next_sibling)
+										(bool:not (call extern_declaration (borrow-shared ast) (borrow-shared nodes)
+											row (borrow-mut scratch)))))
+								(then (return unproved_asm_extern)))
+							(let symbol (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) row
+								(borrow-shared mangled_key) (borrow-mut scratch)))
+							(if
+								(:doc "Clang must report a nonempty effective assembler name for this exact row.")
+								(symbol.ltz.or (bool:or (u32:not-eq nodes[symbol]/kind 3u32)
+									(i32:le (i32:sub nodes[symbol]/end nodes[symbol]/start) 2i32)))
+								(then (return unproved_asm_extern)))
+							(return child)))
+					(set child nodes[child]/next_sibling)))
+			(return -1i32)))
 
 	(fn accepts_getter
 		(:doc "Require a body-free external void-parameter prototype with recognized non-linkage attributes.")
@@ -878,20 +918,6 @@
 					(set row nodes[row]/next_sibling)))
 			(return (bool false))))
 
-	(fn append_identity_span
-		(:doc "Append one delimited C identity field or stable attribute operand.")
-		(params (ast (shared-array u8)) (start i32) (end i32) (output (mut-array u8)) (offset i32))
-		(returns i32)
-		(body
-			(if
-				(:doc "Leave room for the delimiter after every nonempty source span.")
-				(bool:or (offset.ltz.or start.ltz)
-					(bool:or (end.le start) (i32:not-lt (end.sub start) (output.len.sub offset))))
-				(then (return -1i32)))
-			(let at (call append_bytes (borrow-shared (ast.range start end)) (borrow-mut output) offset))
-			(output.set at 0u8)
-			(return at.inc)))
-
 	(fn append_field
 		(:doc "Append a complete AST string to the comparable native identity.")
 		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (field i32)
@@ -1292,18 +1318,38 @@
 				(:doc "Compare declaration identities and witnesses in direct declaration order.")
 				row.not-ltz
 				(body
+					(let kind (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) row
+						(borrow-shared clang_kind_key) (borrow-mut scratch)))
+					(if
+						(:doc "Recheck each file-scope assertion that was admitted by the serial declaration audit.")
+						(call field_equals (borrow-shared ast) (borrow-shared nodes) kind (borrow-shared static_assertion_kind))
+						(then
+							(set length (call append_static_assertion (borrow-shared ast) (borrow-shared nodes)
+								row kind (borrow-mut output) length (borrow-mut scratch)))
+							(if length.ltz (then (return -1i32)))
+							(set row nodes[row]/next_sibling)
+							(continue)))
 					(set length (call append_attributed_declaration (borrow-shared ast) (borrow-shared nodes)
 						row include_plain (borrow-mut output) length (borrow-mut scratch)))
-					(let swift (call swift_extern_attribute (borrow-shared ast) (borrow-shared nodes) row (borrow-mut scratch)))
+					(let label (call extern_asm_label (borrow-shared ast) (borrow-shared nodes) row (borrow-mut scratch)))
+					(if
+						(:doc "A later context must not add an unproved asm-labeled object to the comparison.")
+						(label.eq unproved_asm_extern)
+						(then (return -1i32)))
+					(let attribute (if
+						(:doc "Asm labels expose their effective symbol in JSON. Swift can also require its text operand.")
+						label.not-ltz
+						(then label)
+						(else (call swift_extern_attribute (borrow-shared ast) (borrow-shared nodes) row (borrow-mut scratch)))))
 					(if
 						(:doc "Keep the linked symbol, both C type spellings, and stable JSON attribute fields.")
-						swift.not-ltz
+						attribute.not-ltz
 						(then
 							(let resolved (call type_spelling (borrow-shared ast) (borrow-shared nodes) row (bool true) (borrow-mut scratch)))
 							(set length (call append_declaration (borrow-shared ast) (borrow-shared nodes) row (bool true)
 								(borrow-mut output) length (borrow-mut scratch)))
 							(set length (call append_field (borrow-shared ast) (borrow-shared nodes) resolved (borrow-mut output) length))
-							(set length (call append_attribute (borrow-shared ast) (borrow-shared nodes) swift (borrow-mut output) length))))
+							(set length (call append_attribute (borrow-shared ast) (borrow-shared nodes) attribute (borrow-mut output) length))))
 					(if
 						(:doc "Type macro replay compares types even when no bridge selected the individual declaration.")
 						include_types

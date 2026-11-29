@@ -23,6 +23,10 @@ def await_marker(path):
 # Forward the actual frontend output, applying any manifest-supplied capture changes.
 def run_probe(command, action):
 	trace = action.get("trace")
+	# Apply fixture-only options before Clang's input separator.
+	if extra := action.get("arguments"):
+		boundary = command.index("--")
+		command = [*command[:boundary], *extra, *command[boundary:]]
 	append = action.get("append_source")
 	source = Path(command[-1])
 	original = source.read_bytes() if append else None

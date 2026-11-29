@@ -1,0 +1,235 @@
+(module source_receiver_edits
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Expand single checked receiver heads into explicit operations while keeping their original operands and metadata.")
+
+	(use wove-file "./edits.wove" (only record_source_edit publish_source_edits (type SourceEdit)))
+	(use wove-file "./generics.wove" (only function_generic_list))
+	(use wove-file "./graph.wove" (only (type GraphBinding)))
+	(use wove-file "./module.wove" (only form_parts))
+	(use wove-file "./numeric_ops.wove" (only integer_byte_width))
+	(use wove-file "./paths.wove" (only (type SuppliedFile)))
+	(use wove-file "./receiver_words.wove" (only (value receiver_call_head)))
+	(use wove-file "./scan.wove" (only is_disabled_form is_metadata_form new_source_node (type SourceNode)))
+	(use wove-file "./types.wove" (only is_builtin_integer_value is_signed_integer_value
+		(value f16_type) (value f32_type) (value f64_type) (value f80_type) (value f128_type)))
+	(use wove-file "../scalar/generics/workspace.wove" (only subtree_limit))
+	(use wove-file "../scalar/loans.wove" (only receiver_fact_type (type ScalarExpression)))
+	(use wove-file "../scalar/receivers.wove" (only
+		(value array_receiver_family) (value owner_receiver_family) (value optional_receiver_family)
+		(value worker_receiver_family) (value native_receiver_family) (value record_receiver_family)))
+	(use wove-file "../scalar/syntax.wove" (only entry_keyword))
+	(use wove-file "../scalar/trees.wove" (only (type ScalarTree)))
+	(use wove-file "../text/bytes.wove" (only write_byte))
+	(use wove-file "../json/text.wove" (only (as json_keyword write_fragment)))
+	(use wove-file "../text/decimal_write.wove" (only write_decimal_u32))
+
+	(let array_name "array")
+	(let owner_name "owner")
+	(let optional_name "optional")
+	(let worker_name "worker")
+	(let native_name "native")
+	(let struct_name "struct")
+	(let bool_name "bool")
+
+	(struct ReceiverEdits
+		(:doc "Return complete replacement prefixes or one diagnostic against the untouched input.")
+		(fields (count i32) (written i32) (error u32) (file i32) (start i32) (end i32)))
+
+	(fn receiver_edit_error
+		(:doc "Preserve the original span without exposing a partial result.")
+		(params (error u32) (file i32) (base i32) (head SourceNode)) (returns ReceiverEdits)
+		(body (return (ReceiverEdits.new (count 0i32) (written 0i32) (error error)
+			(file file) (start (head/start.sub base)) (end (head/end.sub base))))))
+
+	(fn float_width
+		(:doc "Translate a checked floating type into the width spelled in its source name.")
+		(params (type u32)) (returns u32)
+		(body
+			(if (type.eq f16_type) (then (return 16u32)))
+			(if (type.eq f32_type) (then (return 32u32)))
+			(if (type.eq f64_type) (then (return 64u32)))
+			(if (type.eq f80_type) (then (return 80u32)))
+			(if (type.eq f128_type) (then (return 128u32)))
+			(return 0u32)))
+
+	(fn write_receiver_namespace
+		(:doc "Spell the selected operation family or the exact integer, floating, or boolean receiver type.")
+		(params (family u32) (type u32) (output (mut-array u8)) (start i32)) (returns i32)
+		(body
+			(if (family.eq array_receiver_family) (then (return (call write_fragment (borrow-mut output) start (borrow-shared array_name)))))
+			(if (family.eq owner_receiver_family) (then (return (call write_fragment (borrow-mut output) start (borrow-shared owner_name)))))
+			(if (family.eq optional_receiver_family) (then (return (call write_fragment (borrow-mut output) start (borrow-shared optional_name)))))
+			(if (family.eq worker_receiver_family) (then (return (call write_fragment (borrow-mut output) start (borrow-shared worker_name)))))
+			(if (family.eq native_receiver_family) (then (return (call write_fragment (borrow-mut output) start (borrow-shared native_name)))))
+			(if (family.eq record_receiver_family) (then (return (call write_fragment (borrow-mut output) start (borrow-shared struct_name)))))
+			(if (type.eq 12u32) (then (return (call write_fragment (borrow-mut output) start (borrow-shared bool_name)))))
+			(if
+				(:doc "Use the checked signedness and bit width for integer operations and conversions.")
+				(call is_builtin_integer_value type)
+				(then
+					(let prefix (if (call is_signed_integer_value type) (then 105u8) (else 117u8)))
+					(let checked (call write_byte (borrow-mut output) start prefix))
+					(let width (i32:mul (call integer_byte_width type) 8i32))
+					(return (call write_decimal_u32 (borrow-mut output) checked width.to-u32))))
+			(let width (call float_width type))
+			(if width.eqz (then (return -1i32)))
+			(let checked (call write_byte (borrow-mut output) start 102u8))
+			(return (call write_decimal_u32 (borrow-mut output) checked width))))
+
+	(fn write_receiver_operand
+		(:doc "Insert the original binding once as the first explicit operand.")
+		(params (arena (shared-array u8)) (operand SourceNode) (output (mut-array u8)) (start i32)) (returns i32)
+		(body
+			(let gap (call write_byte (borrow-mut output) start 32u8))
+			(return (call write_fragment (borrow-mut output) gap
+				(borrow-shared (arena.range operand/start operand/end))))))
+
+	(fn edit_receiver
+		(:doc "Replace the head and move its implicit receiver after any authored metadata.")
+		(params (arena (shared-array u8)) (nodes (shared-array SourceNode))
+			(head SourceNode) (fact ScalarExpression) (file i32) (base i32) (state ReceiverEdits)
+			(probe (mut-array SourceNode)) (edits (mut-array SourceEdit)) (output (mut-array u8)))
+		(returns ReceiverEdits)
+		(body
+			(let form nodes[head/parent])
+			(let parts (call form_parts (borrow-shared arena) (borrow-shared nodes) form))
+			(let receiver nodes[parts/operands])
+			(let type (call receiver_fact_type fact))
+			(let bare (form/start.eq head/start))
+			(let first state/written)
+			(let spelling (if bare (then (call write_byte (borrow-mut output) first 40u8)) (else first)))
+			(let prefix (call write_receiver_namespace fact/start.to-u32 type (borrow-mut output) spelling))
+			(let colon (call write_byte (borrow-mut output) prefix 58u8))
+			(let keyword_end (call write_fragment (borrow-mut output) colon
+				(borrow-shared (arena.range receiver/end.inc head/end))))
+			(if keyword_end.ltz (then (return (call receiver_edit_error 16u32 file base head))))
+			(probe.set 0i32 (call new_source_node 1u32 spelling keyword_end -1i32))
+			(if
+				(:doc "Require the spelled explicit keyword to select the same operation as the checked receiver.")
+				(u32:not-eq (call entry_keyword (borrow-shared output) (borrow-shared probe) 0i32) fact/target.to-u32)
+				(then (return (call receiver_edit_error 24u32 file base head))))
+			(let-mut count state/count)
+			(let-mut end keyword_end)
+			(if
+				(:doc "A metadata prefix stays before the inserted first operand, with its exact original bytes.")
+				parts/metadata.not-ltz
+				(then
+					(let-mut tail parts/metadata)
+					(while
+						(:doc "The checked tree links the last attached metadata form to the implicit receiver.")
+						(i32:not-eq nodes[tail]/next_sibling parts/operands)
+						(body (set tail nodes[tail]/next_sibling)))
+					(let insertion nodes[tail]/end)
+					(set end (call write_receiver_operand (borrow-shared arena) receiver (borrow-mut output) keyword_end))
+					(let next receiver/next_sibling)
+					(if
+						(:doc "An operand touching the metadata needs a separator after the inserted binding.")
+						(next.not-ltz.and (i32:eq nodes[next]/start insertion))
+						(then (set end (call write_byte (borrow-mut output) end 32u8))))
+					(set count (call record_source_edit file base head/start head/end first keyword_end
+						(borrow-mut edits) count))
+					(if count.ltz (then (return (call receiver_edit_error 16u32 file base head))))
+					(set count (call record_source_edit file base insertion insertion keyword_end end
+						(borrow-mut edits) count)))
+				(else
+					(set end (call write_receiver_operand (borrow-shared arena) receiver (borrow-mut output) keyword_end))
+					(if bare (then (set end (call write_byte (borrow-mut output) end 41u8))))
+					(set count (call record_source_edit file base head/start head/end first end (borrow-mut edits) count))))
+			(if count.ltz (then (return (call receiver_edit_error 16u32 file base head))))
+			(return (ReceiverEdits.new (count count) (written end) (error 0u32) (file file) (start 0i32) (end 0i32)))))
+
+	(fn has_checked_receiver
+		(:doc "Match the facts recorded on a plain receiver's compiler-only head row.")
+		(params (head SourceNode) (fact ScalarExpression)) (returns bool)
+		(body (return (bool:and (head/kind.eq receiver_call_head) (fact/kind.eqz.and fact/target.gtz)))))
+
+	(fn unproved_template_receiver
+		(:doc "Find an active generic receiver whose authored type was not proved by the monomorphic plan.")
+		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (trees (shared-array ScalarTree))
+			(nodes (shared-array SourceNode)) (bindings (shared-array GraphBinding))) (returns ReceiverEdits)
+		(body
+			(for
+				(:doc "Only active defining Wove functions introduce editable template bodies.")
+				(let binding) (borrow-shared bindings)
+				(body
+					(if
+						(:doc "Skip foreign declarations, imports, and aliases of the same definition.")
+						(bool:not (bool:and (binding/provider.eq 3u32)
+							(bool:and binding/namespace.eqz (binding/file.eq binding/owner))))
+						(then (continue)))
+					(let file binding/file)
+					(let input files[file])
+					(if input/bundled (then (continue)))
+					(let tree trees[file])
+					(let declaration (tree/base.add binding/declaration))
+					(if
+						(:doc "Ordinary authored functions have concrete receiver facts from the checker.")
+						(i32:ltz (call function_generic_list (borrow-shared arena) (borrow-shared nodes) nodes[declaration]))
+						(then (continue)))
+					(let limit (call subtree_limit (borrow-shared nodes) declaration (tree/base.add tree/rows)))
+					(let-mut row declaration.inc)
+					(while
+						(:doc "A specialization's type cannot rewrite the shared source of a template.")
+						(row.lt limit)
+						(body
+							(let head nodes[row])
+							(if
+								(:doc "Skip disabled code and metadata, which supply no checked receiver operands.")
+								(bool:or (call is_disabled_form (borrow-shared arena) (borrow-shared nodes) head)
+									(call is_metadata_form (borrow-shared arena) (borrow-shared nodes) head))
+								(then
+									(set row (call subtree_limit (borrow-shared nodes) row limit))
+									(continue)))
+							(if
+								(:doc "Only single plain receivers belong to this rewrite's scope.")
+								(head/kind.eq receiver_call_head)
+								(then
+									(let parts (call form_parts (borrow-shared arena) (borrow-shared nodes) nodes[head/parent]))
+									(if
+										(:doc "Report the authored receiver when its template is still generic.")
+										(parts/operands.not-ltz.and (u32:eq nodes[parts/operands]/kind 1u32))
+										(then (return (call receiver_edit_error 24u32 file input/source_start head))))))
+							(set row row.inc)))))
+			(return ReceiverEdits.alloc)))
+
+	(fn write_receiver_edits
+		(:doc "Stage every checked single-receiver edit before copying a complete result to the caller.")
+		(params (arena (shared-array u8)) (files (shared-array SuppliedFile))
+			(trees (shared-array ScalarTree)) (nodes (shared-array SourceNode))
+			(bindings (shared-array GraphBinding)) (expressions (shared-array ScalarExpression))
+			(edits (mut-array SourceEdit)) (output (mut-array u8))) (returns ReceiverEdits)
+		(body
+			(let-mut state (call unproved_template_receiver (borrow-shared arena) (borrow-shared files)
+				(borrow-shared trees) (borrow-shared nodes) (borrow-shared bindings)))
+			(if state/error.gtz (then (return state)))
+			(let-mut pending (array:alloc SourceEdit edits.len))
+			(let-mut bytes (array:alloc u8 output.len))
+			(let-mut probe (array:alloc SourceNode 1i32))
+			(for
+				(:doc "Emit edit rows in file order. Bundled and aliased rows do not supply editable definitions.")
+				(let file input) (borrow-shared files)
+				(body
+					(let tree trees[file])
+					(if (input/bundled.or (input/identity.not-eq file)) (then (continue)))
+					(let-mut row tree/base)
+					(let limit (tree/base.add tree/rows))
+					(while
+						(:doc "Plain receiver heads occur in source order, independent of any synthetic fields and brackets.")
+						(row.lt limit)
+						(body
+							(let head nodes[row])
+							(let fact expressions[row])
+							(if
+								(:doc "Active, checked single receivers are the only sites this rewrite visits.")
+								(call has_checked_receiver head fact)
+								(then
+									(set state (call edit_receiver (borrow-shared arena) (borrow-shared nodes)
+										head fact file input/source_start state
+										(borrow-mut probe) (borrow-mut pending) (borrow-mut bytes)))
+									(if state/error.gtz (then (return state)))))
+							(set row row.inc)))))
+			(call publish_source_edits (borrow-shared pending) state/count
+				(borrow-shared (bytes.range 0i32 state/written)) (borrow-mut edits) (borrow-mut output))
+			(return state)))
+)
