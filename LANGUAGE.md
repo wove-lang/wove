@@ -1333,12 +1333,16 @@ identifier argument to a Clang feature test such as `__has_attribute`,
 must report the same numeric result for each observed header operand in
 the serial and numbered contexts. Changes in macro history, header
 identity, or the resulting declarations still prevent replay.
-Header declaration macros can wrap `nothrow`, `cold`, and `leaf` attributes
+Header declaration macros can wrap `nothrow`, `cold`, `leaf`, and `overloadable` attributes
 through `__attribute__`. The replay also accepts one unchanged declaration
 operand and an optional object-like leaf fragment. Clang compares the
 expanded declarations and their resolved signatures, symbols, and
 attributes in every unit. Deferred uses and rebound macros keep the
 serial path.
+For an overloaded function, Clang identifies the exact declaration selected
+by a checked call or typed address. Replay compares its resolved signature,
+effective attributes, and linked symbol. Ambiguous addresses and targets
+outside the checked declaration and inline expression forms use serial C.
 Two-identifier pastes and single-identifier stringification can also
 replay, including through a macro that forwards its formal arguments
 directly to the operator. Clang must observe the complete result in the

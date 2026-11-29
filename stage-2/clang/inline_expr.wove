@@ -10,6 +10,7 @@
 	(let paren_kind "\"ParenExpr\"")
 	(let call_kind "\"CallExpr\"")
 	(let reference_kind "\"DeclRefExpr\"")
+	(let function_kind "\"FunctionDecl\"")
 	(let parameter_kind "\"ParmVarDecl\"")
 	(let reference_key "referencedDecl")
 	(let member_kind "\"MemberExpr\"")
@@ -44,6 +45,7 @@
 	(let shift_right_op "\">>\"")
 	(let assignment_op "\"=\"")
 	(let deref_op "\"*\"")
+	(let address_op "\"&\"")
 	(let inc_op "\"++\"")
 	(let variable_arity -2i32)
 	(let inline_depth 64i32)
@@ -121,15 +123,17 @@
 						(then (return 2i32)))
 					(return -1i32)))
 			(if
-				(:doc "Dereference and increment operate on the already checked operand.")
+				(:doc "Dereference, increment and a direct function address operate on one checked operand.")
 				(call field_equals (borrow-shared ast) (borrow-shared nodes) kind (borrow-shared unary_kind))
 				(then
 					(let opcode (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) row
 						(borrow-shared opcode_key) (borrow-mut scratch)))
 					(if
 						(:doc "These are the unary operations needed to consume a buffered value.")
-						(bool:or (call field_equals (borrow-shared ast) (borrow-shared nodes) opcode (borrow-shared deref_op))
-							(call field_equals (borrow-shared ast) (borrow-shared nodes) opcode (borrow-shared inc_op)))
+						(bool:or
+							(call field_equals (borrow-shared ast) (borrow-shared nodes) opcode (borrow-shared deref_op))
+							(bool:or (call field_equals (borrow-shared ast) (borrow-shared nodes) opcode (borrow-shared inc_op))
+								(call function_address (borrow-shared ast) (borrow-shared nodes) row (borrow-mut scratch))))
 						(then (return 1i32)))
 					(return -1i32)))
 			(let cast (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) row
@@ -270,6 +274,35 @@
 				(borrow-shared key) (borrow-mut scratch)))
 			(return (call field_equals (borrow-shared ast) (borrow-shared nodes) field (borrow-shared value)))))
 
+	(fn function_address
+		(:doc "Recognize an explicit address or implicit decay of a single resolved function reference.")
+		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (row i32)
+			(scratch (mut-array u8))) (returns bool)
+		(body
+			(let kind (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) row
+				(borrow-shared clang_kind_key) (borrow-mut scratch)))
+			(if
+				(:doc "Only a native address or function decay can resolve an overload as a pointer value.")
+				(bool:not (bool:or
+					(bool:and (call field_equals (borrow-shared ast) (borrow-shared nodes) kind (borrow-shared unary_kind))
+						(call expression_field_matches (borrow-shared ast) (borrow-shared nodes) row
+							(borrow-shared opcode_key) (borrow-shared address_op) (borrow-mut scratch)))
+					(bool:and (call field_equals (borrow-shared ast) (borrow-shared nodes) kind (borrow-shared implicit_cast_kind))
+						(call expression_field_matches (borrow-shared ast) (borrow-shared nodes) row
+							(borrow-shared cast_key) (borrow-shared function_cast) (borrow-mut scratch)))))
+				(then (return (bool false))))
+			(let child (call clang_inner (borrow-shared ast) 0i32 (borrow-shared nodes) row (borrow-mut scratch)))
+			(let operand (call expression_root (borrow-shared ast) (borrow-shared nodes) child (borrow-mut scratch)))
+			(if
+				(:doc "An indirect reference or an address of a native object is outside the function address proof.")
+				(bool:not (call expression_field_matches (borrow-shared ast) (borrow-shared nodes) operand
+					(borrow-shared clang_kind_key) (borrow-shared reference_kind) (borrow-mut scratch)))
+				(then (return (bool false))))
+			(let reference (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) operand
+				(borrow-shared reference_key) (borrow-mut scratch)))
+			(return (call expression_field_matches (borrow-shared ast) (borrow-shared nodes) reference
+				(borrow-shared clang_kind_key) (borrow-shared function_kind) (borrow-mut scratch)))))
+
 	(fn forwarded_null
 		(:doc "Follow checked pointer casts to a null conversion of the integer literal zero.")
 		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (row i32)
@@ -296,7 +329,7 @@
 					(borrow-shared literal_key) (borrow-shared zero_literal) (borrow-mut scratch))))))
 
 	(fn forwarded_argument
-		(:doc "Admit direct declared reads, integer or character literals, and typed null arguments.")
+		(:doc "Admit direct reads, integer or character literals, typed nulls and resolved function addresses.")
 		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (row i32)
 			(scratch (mut-array u8))) (returns bool)
 		(body
@@ -320,7 +353,8 @@
 							(call field_equals (borrow-shared ast) (borrow-shared nodes) cast (borrow-shared array_cast)))
 						(then (return (call expression_field_matches (borrow-shared ast) (borrow-shared nodes) child
 							(borrow-shared clang_kind_key) (borrow-shared reference_kind) (borrow-mut scratch)))))))
-			(return (call forwarded_null (borrow-shared ast) (borrow-shared nodes) root (borrow-mut scratch)))))
+			(return (bool:or (call function_address (borrow-shared ast) (borrow-shared nodes) root (borrow-mut scratch))
+				(call forwarded_null (borrow-shared ast) (borrow-shared nodes) root (borrow-mut scratch))))))
 
 	(fn forwarding_return
 		(:doc "Require a direct call, optionally wrapped in one explicit integral return cast.")
@@ -401,7 +435,7 @@
 			(return (call field_equals (borrow-shared ast) (borrow-shared nodes) mask_kind (borrow-shared integer_kind)))))
 
 	(fn checked_return_expression
-		(:doc "Admit a bounded forwarding call, conditional, or literal mask comparison.")
+		(:doc "Admit a bounded forwarding call, selected function address, conditional, or literal mask comparison.")
 		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (row i32)
 			(scratch (mut-array u8))) (returns bool)
 		(body
@@ -418,5 +452,6 @@
 				(bool:or
 					(bool:and (call field_equals (borrow-shared ast) (borrow-shared nodes) kind (borrow-shared binary_kind))
 						(call mask_comparison (borrow-shared ast) (borrow-shared nodes) root (borrow-mut scratch)))
-					(call forwarding_return (borrow-shared ast) (borrow-shared nodes) root (borrow-mut scratch)))))))
+					(bool:or (call function_address (borrow-shared ast) (borrow-shared nodes) root (borrow-mut scratch))
+						(call forwarding_return (borrow-shared ast) (borrow-shared nodes) root (borrow-mut scratch))))))))
 )
