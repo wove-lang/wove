@@ -11,8 +11,8 @@
 	(use wove-file "../cli/command/args.wove" (only (type CommandArgument) first_command_argument))
 	(use wove-file "../cli/command/resolve.wove" (only (type CommandInvocation) command_setting))
 	(use wove-file "../config/project.wove" (only (type ProjectSetting)))
-	(use wove-file "../json/reader.wove" (only (type JsonNode) json_decode_string))
-	(use wove-file "./bin/library.wove" (only valid_configured_path))
+	(use wove-file "../json/reader.wove" (only (type JsonNode)))
+	(use wove-file "../config/paths.wove" (only resolve_config_path))
 	(use wove-file "./output.wove" (only valid_output_target))
 	(use wove-file "../source/scan.wove" (only admit_source))
 	(use wove-file "./sources/paths.wove" (only resolved_source_path))
@@ -22,13 +22,19 @@
 
 	(struct InputAppend
 		(:doc "Track populated argument storage and the original project or ambiguous operand location of failure.")
-		(fields (end i32) (rows i32) (operands i32) (invalid i32) (key bool) (ambiguous i32)))
+		(fields (end i32) (rows i32) (operands i32) (invalid i32) (key bool) (ambiguous i32) (path_error u32)))
 
 	(fn input_append
 		(:doc "Construct one materialization state without publishing partially resolved entries after an error.")
 		(params (end i32) (rows i32) (operands i32) (invalid i32) (key bool) (ambiguous i32)) (returns InputAppend)
 		(body (return (InputAppend.new (end end) (rows rows) (operands operands)
-			(invalid invalid) (key key) (ambiguous ambiguous)))))
+			(invalid invalid) (key key) (ambiguous ambiguous) (path_error 0u32)))))
+
+	(fn path_input_failure
+		(:doc "Retain the selected key or value and the reason its environment-backed path could not be resolved.")
+		(params (state InputAppend) (row i32) (key bool) (error u32)) (returns InputAppend)
+		(body (return (InputAppend.new (end state/end) (rows state/rows) (operands state/operands)
+			(invalid row) (key key) (ambiguous -1i32) (path_error error)))))
 
 	(fn command_with_inputs
 		(:doc "Preserve the resolved profile, mode, and diagnostic controls while publishing effective input rows.")
@@ -42,17 +48,15 @@
 	(fn append_project_entry
 		(:doc "Decode a source key and retain its destination row until effective root selection is complete.")
 		(params (config (shared-array u8)) (node JsonNode) (row i32) (kind u32) (operand bool)
-			(state InputAppend) (bytes (mut-array u8)) (arguments (mut-array CommandArgument))) (returns InputAppend)
+			(state InputAppend) (environment (shared-array u8)) (bytes (mut-array u8)) (arguments (mut-array CommandArgument))) (returns InputAppend)
 		(body
 			(let start state/end)
-			(let capacity bytes.len)
-			(let decoded (call json_decode_string (borrow-shared config) node/key_start node/key_end
-				(borrow-mut (bytes.range start capacity))))
-			(let source_end (start.add decoded/written))
+			(let resolved (call resolve_config_path (borrow-shared config) node/key_start node/key_end (borrow-shared environment)))
 			(if
-				(:doc "Invalid source keys are diagnosed at the key, rather than at the associated destination.")
-				(decoded/error.gtz.or (bool:not (call valid_configured_path (borrow-shared (bytes.range start source_end)))))
-				(then (return (call input_append start state/rows state/operands row (bool true) -1i32))))
+				(:doc "Report unknown names or invalid source keys at their original JSON key before matching aliases.")
+				resolved/error.gtz
+				(then (return (call path_input_failure state row (bool true) resolved/error))))
+			(let source_end (call append_bytes (borrow-shared resolved/bytes) (borrow-mut bytes) start))
 			(let destination state/rows.inc)
 			(arguments.set state/rows (CommandArgument.new
 				(rule (if operand (then -1i32) (else -8i32))) (form 5u32) (argv_index 0i32)
@@ -65,7 +69,7 @@
 	(fn append_project_entries
 		(:doc "Materialize each selected kind-map in source order, keeping executables before libraries.")
 		(params (config (shared-array u8)) (nodes (shared-array JsonNode)) (settings (shared-array ProjectSetting))
-			(invocation CommandInvocation) (rule i32) (operand bool) (state InputAppend)
+			(invocation CommandInvocation) (rule i32) (operand bool) (state InputAppend) (environment (shared-array u8))
 			(bytes (mut-array u8)) (arguments (mut-array CommandArgument))) (returns InputAppend)
 		(body
 			(let selected (call command_setting invocation (borrow-shared arguments)
@@ -77,7 +81,7 @@
 				(:doc "Every map member retains its own destination and the kind of the containing map.")
 				row.not-ltz
 				(body
-					(set result (call append_project_entry (borrow-shared config) nodes[row] row rule.to-u32 operand result
+					(set result (call append_project_entry (borrow-shared config) nodes[row] row rule.to-u32 operand result (borrow-shared environment)
 						(borrow-mut bytes) (borrow-mut arguments)))
 					(if result/invalid.not-ltz (then (return result)))
 					(set row nodes[row]/next_sibling)))
@@ -85,12 +89,11 @@
 
 	(fn materialize_entry_outputs
 		(:doc "Decode destinations only for effective roots unless check-only work or a public -o overrides them.")
-		(params (config (shared-array u8)) (nodes (shared-array JsonNode)) (skip bool) (state InputAppend)
+		(params (config (shared-array u8)) (nodes (shared-array JsonNode)) (environment (shared-array u8)) (skip bool) (state InputAppend)
 			(bytes (mut-array u8)) (arguments (mut-array CommandArgument))) (returns InputAppend)
 		(body
 			(if skip (then (return state)))
 			(let-mut end state/end)
-			(let capacity bytes.len)
 			(let-mut row (call first_command_argument (borrow-shared arguments) 0i32 state/rows -1i32))
 			(while
 				(:doc "Unused configured entries cannot require an output path or an output-only environment value.")
@@ -109,16 +112,18 @@
 								(bool:and (node/kind.eq 3u32) (selected/start.eq selected/end))
 								(then
 									(let start end)
-									(let decoded (call json_decode_string (borrow-shared config) node/start node/end
-										(borrow-mut (bytes.range start capacity))))
-									(set end (start.add decoded/written))
-									(let path (borrow-shared (bytes.range start end)))
+									(let resolved (call resolve_config_path (borrow-shared config) node/start node/end (borrow-shared environment)))
 									(if
-										(:doc "Validate the selected target before the driver touches any source or publication directory.")
-										(bool:or decoded/error.gtz (bool:not (bool:and
-											(call valid_configured_path (borrow-shared path)) (call valid_output_target (borrow-shared path)))))
+										(:doc "Only a selected destination can require an environment value or diagnose its original JSON span.")
+										resolved/error.gtz
+										(then (return (call path_input_failure state selected/form.to-i32 (bool false) resolved/error))))
+									(let path (borrow-shared resolved/bytes))
+									(if
+										(:doc "A final filename is required before any source or publication path is opened.")
+										(bool:not (call valid_output_target (borrow-shared path)))
 										(then (return (call input_append state/end state/rows state/operands
 											selected/form.to-i32 (bool false) -1i32))))
+									(set end (call append_bytes (borrow-shared path) (borrow-mut bytes) start))
 									(arguments.set destination (CommandArgument.new (rule -7i32) (form selected/form)
 										(argv_index 0i32) (start start) (end end) (scalar selected/scalar)))))))
 					(set row (call first_command_argument (borrow-shared arguments) row.inc state/rows -1i32))))
@@ -198,7 +203,7 @@
 	(fn materialize_command_inputs
 		(:doc "Explicit operands replace roots while retaining unique configured associations; -o remains a single-root override.")
 		(params (source (shared-array u8)) (config (shared-array u8)) (nodes (shared-array JsonNode))
-			(settings (shared-array ProjectSetting)) (invocation CommandInvocation)
+			(settings (shared-array ProjectSetting)) (invocation CommandInvocation) (environment (shared-array u8))
 			(bytes (mut-array u8)) (arguments (mut-array CommandArgument))) (returns InputAppend)
 		(body
 			(let end (call append_bytes (borrow-shared source) (borrow-mut bytes) 0i32))
@@ -214,15 +219,15 @@
 			(let explicit_output (call first_command_argument (borrow-shared arguments) 0i32 invocation/rows 19i32))
 			(let skip_outputs (checked.or explicit_output.not-ltz))
 			(set state (call append_project_entries (borrow-shared config) (borrow-shared nodes) (borrow-shared settings)
-				invocation 23i32 operands state (borrow-mut bytes) (borrow-mut arguments)))
+				invocation 23i32 operands state (borrow-shared environment) (borrow-mut bytes) (borrow-mut arguments)))
 			(if state/invalid.not-ltz (then (return state)))
 			(set state (call append_project_entries (borrow-shared config) (borrow-shared nodes) (borrow-shared settings)
-				invocation 24i32 operands state (borrow-mut bytes) (borrow-mut arguments)))
+				invocation 24i32 operands state (borrow-shared environment) (borrow-mut bytes) (borrow-mut arguments)))
 			(if state/invalid.not-ltz (then (return state)))
 			(if
 				(:doc "Implicit invocations select every configured root before decoding their individual destinations.")
 				operands
-				(then (return (call materialize_entry_outputs (borrow-shared config) (borrow-shared nodes)
+				(then (return (call materialize_entry_outputs (borrow-shared config) (borrow-shared nodes) (borrow-shared environment)
 					skip_outputs state (borrow-mut bytes) (borrow-mut arguments)))))
 			(let-mut row (call first_command_argument (borrow-shared arguments) 0i32 invocation/rows -1i32))
 			(while
@@ -242,6 +247,6 @@
 						(then (arguments.set row (CommandArgument.new (rule -1i32) (form 5u32)
 							(argv_index input/argv_index) (start input/start) (end input/end) (scalar arguments[matched]/scalar)))))
 					(set row (call first_command_argument (borrow-shared arguments) row.inc invocation/rows -1i32))))
-			(return (call materialize_entry_outputs (borrow-shared config) (borrow-shared nodes)
+			(return (call materialize_entry_outputs (borrow-shared config) (borrow-shared nodes) (borrow-shared environment)
 				skip_outputs state (borrow-mut bytes) (borrow-mut arguments)))))
 )

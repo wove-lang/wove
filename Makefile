@@ -5,6 +5,7 @@ PYTHON ?= python3
 CLANG ?= clang
 CFLAGS ?= -O1 -fno-inline-functions
 BUILD_DIR ?= build
+export BUILD_DIR
 VSCE ?= npx --yes @vscode/vsce@4.1.1
 VSCODE_EXTENSION := editors/vscode
 VSCODE_PACKAGE := $(BUILD_DIR)/editors/vscode/wove-language.vsix
@@ -327,6 +328,7 @@ test-native-numeric:
 # Exercise per-entry maps, profile selection and protected multi-entry publication.
 test-native-entries:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/library/check.py" "$(NATIVE_COMPILER)" "$(NATIVE_CLI_FIXTURES)/entries/cases.jsonc"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/library/check.py" "$(NATIVE_COMPILER)" "$(NATIVE_CLI_FIXTURES)/entries/environment.jsonc"
 
 test-native-library: $(SOURCE_SCAN)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/library/check.py" "$(NATIVE_COMPILER)" "$(NATIVE_CLI_FIXTURES)/library/cases.jsonc"
@@ -431,8 +433,13 @@ test-stage-2-version: $(NATIVE_COMPILER) $(BUILD_VERSION)
 		"$(VERSION_FIXTURES)/cases.tsv"
 
 # Exercise the project loader with the checked-in config and standalone cases.
-test-stage-2-config: $(CONFIG_PROGRAM)
+test-stage-2-config: $(CONFIG_PROGRAM) $(STAGE2)/config/paths
 	$(PYTHON) "$(CONFIG_FIXTURES)/check.py" "$(CONFIG_PROGRAM)" "$(CONFIG_FIXTURES)/cases.tsv"
+	"$(STAGE2)/config/paths"
+
+# Exercise configured-path expansion against supplied environment snapshots.
+$(STAGE2)/config/paths: $(CONFIG_FIXTURES)/paths.wove stage-2/config/paths.wove $(NATIVE_COMPILER)
+	"$(NATIVE_COMPILER)" bin "$<" -o "$@"
 
 # Run the generated inline-test entry against the separate Wove runner archive.
 test-stage-2-inventory: export WOVE_TEST_CLANG = $(CLANG)
@@ -610,14 +617,14 @@ endef
 define build_with_wovec
 	$(call build_versioned,printf 'Building %s\n' "$@"; \
 		$(PYTHON) "$(BUILD_COMMAND)" \
-		"$<" bin $(1) "$(COMPILER_ROOT)" $(2))
+		"$<" bin $(1) $(2))
 endef
 
 $(NATIVE_COMPILER): $(BOOTSTRAP_COMPILER) $(COMPILER_BUILD_INPUTS) $(BUILD_COMMAND) wovec.jsonc $(BUILD_VERSION) force-build-info
 	$(call build_with_wovec,,-o "$@")
 
 $(FINAL_COMPILER): $(NATIVE_COMPILER) $(COMPILER_BUILD_INPUTS) $(BUILD_COMMAND) wovec.jsonc $(BUILD_VERSION) force-build-info
-	$(call build_with_wovec,--release,$(if $(filter $(abspath build/wovec),$(abspath $@)),,-o "$@"))
+	$(call build_with_wovec,--release)
 
 # Link the standalone seed utilities against the same runtime.
 $(SEED_UTILITY_PROGRAMS): %: %.c $(STAGE1)/runtime.o
