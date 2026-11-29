@@ -5,7 +5,6 @@
 import json
 import os
 from pathlib import Path
-import shlex
 import subprocess
 import sys
 
@@ -17,7 +16,7 @@ def main():
 	arguments = sys.argv[1:]
 	with Path("clang.jsonl").open("a") as log:
 		log.write(json.dumps(arguments) + "\n")
-	command = shlex.split(os.environ.get("WOVE_TEST_CLANG", "clang"))
+	command = [os.environ.get("WOVE_TEST_CLANG", "clang")]
 	if "-###" in arguments and "c++" in arguments:
 		return record_frontend(arguments, command, Path(__file__))
 	# Header validation uses one complete AST action for each consumer language.

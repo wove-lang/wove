@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 
 # Compile the audit and numbered files with identical header lookup and C flags.
 def native_command(case, root):
-	compiler = shlex.split(os.environ.get("WOVE_TEST_CLANG", "clang"))
+	compiler = [os.environ.get("WOVE_TEST_CLANG", "clang")]
 	flags = shlex.split(os.environ.get("WOVE_TEST_CFLAGS", ""))
 	search = ["-I", str(root)] if "headers" in case and case.get("search_stage", True) else []
 	configured = [flag.replace("{root}", str(root)) for flag in case.get("cflags", [])]
@@ -164,7 +164,7 @@ def generated_symbol(name, role):
 
 # Independently compile each part, verify its symbols, then link and run all objects together.
 def check_native(certifier, probe, case, layout, parts, prefix):
-	compiler = shlex.split(os.environ.get("WOVE_TEST_CLANG", "clang"))
+	compiler = [os.environ.get("WOVE_TEST_CLANG", "clang")]
 	flags = shlex.split(os.environ.get("WOVE_TEST_CFLAGS", ""))
 	runtime = os.environ.get("WOVE_TEST_RUNTIME", "runtime/wove_runtime.c")
 	# The ownership fixture uses the existing runtime allocation ledger.

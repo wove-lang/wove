@@ -4,7 +4,6 @@
 import os
 from pathlib import Path
 import re
-import shlex
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -30,7 +29,7 @@ def main():
 	compiler, wide_probe, bundled = (Path(value).resolve() for value in sys.argv[1:])
 	check = [sys.executable, str(directory.parent / "check.py"), str(compiler)]
 	selected = os.environ.get("CLANG")
-	clang = [selected] if selected else shlex.split(os.environ.get("WOVE_TEST_CLANG", "clang"))
+	clang = [selected] if selected else [os.environ.get("WOVE_TEST_CLANG", "clang")]
 	clang = [*clang, "-O1", "-std=c23"]
 	subprocess.run([*check, directory / "unavailable.tsv"], check=True)
 	# A control link distinguishes missing 256-bit support from an unavailable C23 toolchain.

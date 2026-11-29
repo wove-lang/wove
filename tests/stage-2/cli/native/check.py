@@ -394,7 +394,7 @@ def check_host(program, manifest):
 
 # Run the supplied cases against an installed copy of this compiler.
 def check_manifest(compiler, fixtures, rows):
-	clang = [*shlex.split(os.environ.get("WOVE_TEST_CLANG", "clang")), "-std=c11",
+	clang = [os.environ.get("WOVE_TEST_CLANG", "clang"), "-std=c11",
 		*shlex.split(os.environ.get("WOVE_TEST_CFLAGS", ""))]
 	runtime = Path(os.environ.get("WOVE_TEST_RUNTIME", "runtime/wove_runtime.c")).resolve()
 	# Relocate the executable so its cases exercise an installed compiler outside the checkout.

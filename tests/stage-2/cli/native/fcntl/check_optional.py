@@ -4,7 +4,6 @@
 import json
 import os
 from pathlib import Path
-import shlex
 import shutil
 import subprocess
 import sys
@@ -52,7 +51,7 @@ def main():
 	fixtures = Path(__file__).resolve().parent
 	compiler = Path(sys.argv[1]).resolve()
 	template = (fixtures / "optional.wove").read_bytes()
-	clang = shlex.split(os.environ.get("WOVE_TEST_CLANG", "clang"))
+	clang = [os.environ.get("WOVE_TEST_CLANG", "clang")]
 	names = fcntl_names(clang)
 	# Keep the native working directory independent of any source checkout.
 	with TemporaryDirectory(prefix="wove-fcntl-optional-") as directory:

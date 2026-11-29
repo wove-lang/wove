@@ -45,7 +45,7 @@ def declaration_available(frontend, standard, header, name, flags=()):
 def main():
 	compiler, manifest = (Path(value).resolve() for value in sys.argv[1:])
 	frontend = os.environ.get("CLANG", "clang")
-	clang = [*shlex.split(os.environ.get("WOVE_TEST_CLANG", "clang")), "-std=c11",
+	clang = [os.environ.get("WOVE_TEST_CLANG", "clang"), "-std=c11",
 		*shlex.split(os.environ.get("WOVE_TEST_CFLAGS", ""))]
 	runtime = Path(os.environ.get("WOVE_TEST_RUNTIME", "runtime/wove_runtime.c")).resolve()
 	with TemporaryDirectory(prefix="native-macro-modes-") as install:
