@@ -61,6 +61,8 @@ def main(arguments):
 		for action in actions.get("preflight", []):
 			if action["flag"] not in arguments or ("file" in action and source.name != action["file"]):
 				continue
+			if action.get("exclude_flag") in arguments:
+				continue
 			# Distinguish a replay extension from the original probe at the same filename.
 			if "source_contains" in action and action["source_contains"].encode() not in source.read_bytes():
 				continue
