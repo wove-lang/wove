@@ -29,6 +29,7 @@
 	(use wove-file "./c_records.wove" (only is_c_record))
 
 	(use wove-file "./target.wove" (only default_selection (type SelectionContext)))
+	(use wove-file "./parsed.wove" (only parse_file matches_parsed_file (type ParsedFile)))
 
 	(struct GraphModule
 		(:doc "Save graph traversal order, pending import range, and whether a source module is active and usable.")
@@ -603,6 +604,44 @@
 					(bool false) module/start module/end error))))
 			(return (call collect_module (borrow-shared source) (borrow-shared nodes)
 				(borrow-shared declarations) module/count file check_headers
+				(borrow-mut bindings) (borrow-mut uses) (borrow-mut selectors)
+				binding_offset use_offset selector_offset))))
+
+	(fn collect_parsed_file
+		(:doc "Collect fresh bindings from immutable syntax using this walk's original header-check mode and table offsets.")
+		(params (source (shared-array u8)) (file i32) (parsed (shared-ref ParsedFile)) (check_headers bool)
+			(bindings (mut-array GraphBinding)) (uses (mut-array GraphUse)) (selectors (mut-array GraphSelector))
+			(binding_offset i32) (use_offset i32) (selector_offset i32)) (returns FileRead)
+		(body
+			(let module parsed/module)
+			(if
+				(:doc "Retained admission errors and excluded modules keep their original spans and publish no rows.")
+				(module/error.gtz.or module/active.not)
+				(then (return (call file_read binding_offset use_offset selector_offset
+					(bool false) module/start module/end module/error))))
+			(return (call collect_module (borrow-shared source) (borrow-shared parsed/nodes)
+				(borrow-shared parsed/declarations) module/count file check_headers
+				(borrow-mut bindings) (borrow-mut uses) (borrow-mut selectors)
+				binding_offset use_offset selector_offset))))
+
+	(fn read_reusable_graph_file
+		(:doc "Reuse only exact invocation-owned parse inputs; collect and check bindings anew on every walk and retry.")
+		(params (source (shared-array u8)) (file i32) (context SelectionContext) (check_headers bool)
+			(bindings (mut-array GraphBinding)) (uses (mut-array GraphUse)) (selectors (mut-array GraphSelector))
+			(binding_offset i32) (use_offset i32) (selector_offset i32) (flags (shared-array u8))
+			(parsed (mut-array ParsedFile))) (returns FileRead)
+		(body
+			(if
+				(:doc "Callers without retained file slots keep the original reader and allocation behavior.")
+				(file.ltz.or (file.not-lt parsed.len))
+				(then (return (call read_graph_file (borrow-shared source) file context check_headers
+					(borrow-mut bindings) (borrow-mut uses) (borrow-mut selectors)
+					binding_offset use_offset selector_offset (borrow-shared flags)))))
+			(if
+				(:doc "Changed bytes, identity or selection inputs invalidate the entire file-local state before collection.")
+				(bool:not (call matches_parsed_file (borrow-shared parsed[file]) (borrow-shared source) file context (borrow-shared flags)))
+				(then (parsed.set file (call parse_file (borrow-shared source) file context (borrow-shared flags)))))
+			(return (call collect_parsed_file (borrow-shared source) file (borrow-shared parsed[file]) check_headers
 				(borrow-mut bindings) (borrow-mut uses) (borrow-mut selectors)
 				binding_offset use_offset selector_offset))))
 
@@ -1496,12 +1535,26 @@
 		(body
 			(let edges (array:alloc DiskEdge 0i32))
 			(let-mut progress (array:alloc GraphProgress 1i32))
+			(let-mut parsed (array:alloc ParsedFile 0i32))
 			(return (call walk_graph (borrow-shared arena) (borrow-shared files) entry context
 				(borrow-mut modules) (borrow-mut bindings) (borrow-mut uses)
 				(borrow-mut selectors) (bool false) (bool false) (bool false) (borrow-shared edges)
-				(borrow-mut progress) (borrow-shared flags)))))
+				(borrow-mut progress) (borrow-shared flags) (borrow-mut parsed)))))
 
 	(fn resolve_disk_graph
+		(:doc "Resolve disk edges without retaining syntax when the caller supplies no parse workspace.")
+		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (entry i32) (context SelectionContext)
+			(modules (mut-array GraphModule)) (bindings (mut-array GraphBinding))
+			(uses (mut-array GraphUse)) (selectors (mut-array GraphSelector)) (edges (shared-array DiskEdge))
+			(progress (mut-array GraphProgress)) (recover bool) (flags (shared-array u8)))
+		(returns GraphResult)
+		(body
+			(let-mut parsed (array:alloc ParsedFile 0i32))
+			(return (call resolve_cached_disk_graph (borrow-shared arena) (borrow-shared files) entry context
+				(borrow-mut modules) (borrow-mut bindings) (borrow-mut uses) (borrow-mut selectors)
+				(borrow-shared edges) (borrow-mut progress) recover (borrow-shared flags) (borrow-mut parsed)))))
+
+	(fn resolve_cached_disk_graph
 		(:doc `Continue the depth-first disk walk or request the first active use with no cached target.
 
 		The caller keeps the progress cell and initialized rows across requests and
@@ -1513,7 +1566,7 @@
 		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (entry i32) (context SelectionContext)
 			(modules (mut-array GraphModule)) (bindings (mut-array GraphBinding))
 			(uses (mut-array GraphUse)) (selectors (mut-array GraphSelector)) (edges (shared-array DiskEdge))
-			(progress (mut-array GraphProgress)) (recover bool) (flags (shared-array u8)))
+			(progress (mut-array GraphProgress)) (recover bool) (flags (shared-array u8)) (parsed (mut-array ParsedFile)))
 		(returns GraphResult)
 		(body
 			(if
@@ -1523,7 +1576,7 @@
 					(let loaded (call walk_graph (borrow-shared arena) (borrow-shared files) entry context
 						(borrow-mut modules) (borrow-mut bindings) (borrow-mut uses)
 						(borrow-mut selectors) (bool true) (bool true) recover (borrow-shared edges)
-						(borrow-mut progress) (borrow-shared flags)))
+						(borrow-mut progress) (borrow-shared flags) (borrow-mut parsed)))
 					(if
 						(:doc "The resolver can resume after the driver appends the requested edge or reserves space.")
 						loaded/error.gtz
@@ -1533,7 +1586,7 @@
 			(return (call walk_graph (borrow-shared arena) (borrow-shared files) entry context
 				(borrow-mut modules) (borrow-mut bindings) (borrow-mut uses)
 				(borrow-mut selectors) (bool true) (bool false) recover (borrow-shared edges)
-				(borrow-mut progress) (borrow-shared flags)))))
+				(borrow-mut progress) (borrow-shared flags) (borrow-mut parsed)))))
 
 	(fn save_graph_progress
 		(:doc "Checkpoint table prefixes and the current operation so a short attempt can be retried in place.")
@@ -1585,7 +1638,7 @@
 		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (entry i32) (context SelectionContext)
 			(modules (mut-array GraphModule)) (bindings (mut-array GraphBinding))
 			(uses (mut-array GraphUse)) (selectors (mut-array GraphSelector)) (disk bool) (loading bool) (recover bool)
-			(edges (shared-array DiskEdge)) (progress (mut-array GraphProgress)) (flags (shared-array u8)))
+			(edges (shared-array DiskEdge)) (progress (mut-array GraphProgress)) (flags (shared-array u8)) (parsed (mut-array ParsedFile)))
 		(returns GraphResult)
 		(body
 			(let length files.len)
@@ -1635,12 +1688,12 @@
 						(:doc "Parse an identity only when the first active edge reaches it.")
 						pending_path.not-ltz
 						(then
-							(let loaded (call read_graph_file
+							(let loaded (call read_reusable_graph_file
 								(borrow-shared (arena.range source_start source_end))
 								current context
 								(bool:not (loading.or file/bundled))
 								(borrow-mut bindings) (borrow-mut uses)
-								(borrow-mut selectors) binding_count use_count selector_count (borrow-shared flags)))
+								(borrow-mut selectors) binding_count use_count selector_count (borrow-shared flags) (borrow-mut parsed)))
 							(let error loaded/error)
 							(if
 								(:doc "Keep the last complete table prefixes when an operation needs more space.")

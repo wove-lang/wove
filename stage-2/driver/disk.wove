@@ -21,8 +21,9 @@
 	(use wove-file "./selector_reports.wove" (only report_missing_export))
 	(use wove-file "../source/target.wove" (only (type SelectionContext)))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
-	(use wove-file "../source/graph.wove" (only resolve_disk_graph graph_recoverable (type GraphModule) (type GraphUse)
+	(use wove-file "../source/graph.wove" (only resolve_cached_disk_graph graph_recoverable (type GraphModule) (type GraphUse)
 		(type GraphSelector) (type GraphBinding) (type GraphResult) (type DiskEdge) (type GraphProgress)))
+	(use wove-file "../source/parsed.wove" (only parsed_files (type ParsedFile)))
 	(use wove-file "../text/copy.wove" (only append_bytes))
 
 	(fn grow_capacity
@@ -73,12 +74,13 @@
 			(used DiskSpace) (needed DiskSpace) (progress (mut-array GraphProgress)) (modules (shared-array GraphModule))
 			(bindings (mut-array GraphBinding)) (uses (mut-array GraphUse)) (selectors (mut-array GraphSelector))
 			(reported (shared-array GraphResult)) (report_count i32) (human bool) (flags (shared-array u8))
-			(timer (mut-array CommandTiming)) (environment (shared-array u8))) (returns i32)
+			(timer (mut-array CommandTiming)) (environment (shared-array u8)) (parsed (shared-array ParsedFile))) (returns i32)
 		(body
 			(let-mut bytes (array:alloc u8 (call grow_capacity arena.len needed/bytes)))
 			(let-mut files (array:alloc DiskFile (call grow_capacity staged.len needed/files)))
 			(let-mut next_edges (array:alloc DiskEdge (call grow_capacity edges.len needed/edges)))
 			(let-mut next_modules (array:alloc GraphModule files.len))
+			(let-mut next_parsed (call parsed_files (borrow-shared parsed) files.len))
 			(let-mut next_reports (array:alloc GraphResult (call report_capacity files.len
 				uses.len check_only)))
 			(call copy_graph_reports (borrow-shared reported) report_count (borrow-mut next_reports))
@@ -96,7 +98,7 @@
 				(call disk_space copied used/files used/edges)
 				(borrow-mut progress)
 				(borrow-mut next_modules) (borrow-mut bindings) (borrow-mut uses)
-				(borrow-mut selectors) (borrow-mut next_reports) report_count human (borrow-shared flags) (borrow-mut timer) (borrow-shared environment)))))
+				(borrow-mut selectors) (borrow-mut next_reports) report_count human (borrow-shared flags) (borrow-mut timer) (borrow-shared environment) (borrow-mut next_parsed)))))
 
 	(fn grow_tables
 		(:doc "Double the import tables while retaining the pending graph operation and disk snapshots.")
@@ -107,7 +109,7 @@
 			(progress (mut-array GraphProgress)) (modules (mut-array GraphModule))
 			(bindings (shared-array GraphBinding)) (uses (shared-array GraphUse)) (selectors (shared-array GraphSelector))
 			(reported (shared-array GraphResult)) (report_count i32) (human bool) (flags (shared-array u8))
-			(timer (mut-array CommandTiming)) (environment (shared-array u8))) (returns i32)
+			(timer (mut-array CommandTiming)) (environment (shared-array u8)) (parsed (mut-array ParsedFile))) (returns i32)
 		(body
 			(let capacity bindings.len)
 			(let next (capacity.add capacity))
@@ -127,19 +129,19 @@
 				(borrow-mut arena) (borrow-mut staged)
 				(borrow-mut edges) used (borrow-mut progress) (borrow-mut modules)
 				(borrow-mut next_bindings) (borrow-mut next_uses) (borrow-mut next_selectors)
-				(borrow-mut next_reports) report_count human (borrow-shared flags) (borrow-mut timer) (borrow-shared environment)))))
+				(borrow-mut next_reports) report_count human (borrow-shared flags) (borrow-mut timer) (borrow-shared environment) (borrow-mut parsed)))))
 
 	(fn resolve_loaded_edges
 		(:doc `Reborrow the arena as shared before exposing its initialized byte prefix to the resolver.`)
 		(params (arena (shared-array u8)) (length i32) (files (shared-array SuppliedFile)) (context SelectionContext)
 			(modules (mut-array GraphModule)) (bindings (mut-array GraphBinding)) (uses (mut-array GraphUse))
 			(selectors (mut-array GraphSelector)) (targets (shared-array DiskEdge))
-			(progress (mut-array GraphProgress)) (recover bool) (flags (shared-array u8))) (returns GraphResult)
+			(progress (mut-array GraphProgress)) (recover bool) (flags (shared-array u8)) (parsed (mut-array ParsedFile))) (returns GraphResult)
 		(body
-			(return (call resolve_disk_graph (borrow-shared (arena.range 0i32 length))
+			(return (call resolve_cached_disk_graph (borrow-shared (arena.range 0i32 length))
 				(borrow-shared files) 0i32 context (borrow-mut modules)
 				(borrow-mut bindings) (borrow-mut uses) (borrow-mut selectors)
-				(borrow-shared targets) (borrow-mut progress) recover (borrow-shared flags)))))
+				(borrow-shared targets) (borrow-mut progress) recover (borrow-shared flags) (borrow-mut parsed)))))
 
 	(fn report_disk_diagnostic
 		(:doc "Keep unreadable imports distinct from syntax and selection errors.")
@@ -208,7 +210,7 @@
 			(progress (mut-array GraphProgress)) (modules (mut-array GraphModule))
 			(bindings (mut-array GraphBinding)) (uses (mut-array GraphUse)) (selectors (mut-array GraphSelector))
 			(reported (mut-array GraphResult)) (initial_reports i32) (human bool) (flags (shared-array u8))
-			(timer (mut-array CommandTiming)) (environment (shared-array u8)))
+			(timer (mut-array CommandTiming)) (environment (shared-array u8)) (parsed (mut-array ParsedFile)))
 		(returns i32)
 		(body
 			(let-mut length initial/bytes)
@@ -226,7 +228,7 @@
 					(let resolved (call resolve_loaded_edges (borrow-shared arena) length
 						(borrow-shared files) context (borrow-mut modules)
 						(borrow-mut bindings) (borrow-mut uses) (borrow-mut selectors)
-						(borrow-shared targets) (borrow-mut progress) check_only (borrow-shared flags)))
+						(borrow-shared targets) (borrow-mut progress) check_only (borrow-shared flags) (borrow-mut parsed)))
 					(let error resolved/error)
 					(if
 						(:doc "One successful graph feeds one retained C translation unit.")
@@ -302,7 +304,7 @@
 									(borrow-shared staged) (borrow-shared edges) used next
 									(borrow-mut progress) (borrow-shared modules) (borrow-mut bindings)
 									(borrow-mut uses) (borrow-mut selectors)
-									(borrow-shared reported) report_count human (borrow-shared flags) (borrow-mut timer) (borrow-shared environment)))))
+									(borrow-shared reported) report_count human (borrow-shared flags) (borrow-mut timer) (borrow-shared environment) (borrow-shared parsed)))))
 							(set length next/bytes)
 							(set file_count next/files)
 							(set edge_count next/edges))
@@ -318,7 +320,7 @@
 									(borrow-mut edges) (call disk_space length file_count edge_count)
 									(borrow-mut progress) (borrow-mut modules) (borrow-shared bindings)
 									(borrow-shared uses) (borrow-shared selectors)
-									(borrow-shared reported) report_count human (borrow-shared flags) (borrow-mut timer) (borrow-shared environment))))
+									(borrow-shared reported) report_count human (borrow-shared flags) (borrow-mut timer) (borrow-shared environment) (borrow-mut parsed))))
 								(else (return (call report_graph_failure (borrow-shared path)
 									(borrow-shared arena) (borrow-shared files) (borrow-shared targets)
 									(borrow-shared uses) resolved human))))))))))
@@ -363,6 +365,8 @@
 			(let-mut edges (array:alloc DiskEdge 8i32))
 			(let-mut progress (array:alloc GraphProgress 1i32))
 			(let-mut modules (array:alloc GraphModule staged.len))
+			(let none (array:alloc ParsedFile 0i32))
+			(let-mut parsed (call parsed_files (borrow-shared none) staged.len))
 			(let-mut bindings (array:alloc GraphBinding 64i32))
 			(let-mut uses (array:alloc GraphUse 64i32))
 			(let-mut selectors (array:alloc GraphSelector 64i32))
@@ -376,5 +380,5 @@
 				(call disk_space written count 0i32)
 				(borrow-mut progress) (borrow-mut modules) (borrow-mut bindings)
 				(borrow-mut uses) (borrow-mut selectors)
-				(borrow-mut reported) 0i32 human (borrow-shared flags) (borrow-mut timer) (borrow-shared environment)))))
+				(borrow-mut reported) 0i32 human (borrow-shared flags) (borrow-mut timer) (borrow-shared environment) (borrow-mut parsed)))))
 )
