@@ -43,6 +43,15 @@ def copy_fixture(source, destination, replacements, repetitions):
 # Require the expected preflight, compile actions, and single ordered link.
 def check_calls(log, phase, values, groups):
 	calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+	# Public-header consumers have their own exact action sequence, separate from numbered admission.
+	header_log = log.with_name("public-header.jsonl")
+	headers = [json.loads(line) for line in header_log.read_text().splitlines()] if header_log.exists() else []
+	assert [record["action"] for record in headers] == phase.get("header_actions", []), (phase["argv"], headers)
+	# Every classified observation must still occur exactly once in the complete invocation log.
+	for record in headers:
+		indexes = [index for index, arguments in enumerate(calls) if arguments == record["arguments"]]
+		assert len(indexes) == 1, (record, calls)
+		calls.pop(indexes[0])
 	# Target discovery uses /dev/null. Inline semantics are checked on emitted source names.
 	if "inline_mode_units" in phase:
 		units = [Path(argv[-1]).name for argv in calls if "-###" in argv and argv[-1] != "/dev/null"]
@@ -71,13 +80,15 @@ def check_calls(log, phase, values, groups):
 def check_phase(phase, compiler, clang, root, manifest, values, groups):
 	log = root / "clang.jsonl"
 	log.unlink(missing_ok=True)
+	log.with_name("public-header.jsonl").unlink(missing_ok=True)
 	if "previous" in phase:
 		published = root / phase["previous"]["target"]
 		shutil.copyfile(manifest / phase["previous"]["source"], published)
 		published.chmod(0o700)
 	preserved = {path: entry_snapshot(root / path) for path in phase.get("preserve", [])}
 	env = {**os.environ, "CLANG": str(root / "clang"), "WOVE_PARALLEL_LOG": str(log),
-		"WOVE_PARALLEL_CLANG": json.dumps(clang), "WOVE_PARALLEL_ACTIONS": json.dumps(phase.get("actions", {}))}
+		"WOVE_PARALLEL_CLANG": json.dumps(clang), "WOVE_PARALLEL_ACTIONS": json.dumps(phase.get("actions", {})),
+		"PYTHONDONTWRITEBYTECODE": "1"}
 	# The compiler sees only the executable needed by the fixture's shebang.
 	if phase.get("isolated_path"):
 		minimal = root / "tool-path"
