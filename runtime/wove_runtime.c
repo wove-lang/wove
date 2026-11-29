@@ -470,6 +470,16 @@ void wvrt_check_c_array(wvrt_slice wvrtview, size_t wvrtelement_size, int64_t wv
 	}
 }
 
+// Copy a nonempty fixed value while the result pointer's declared storage is live.
+void wvrt_copy_c_array_snapshot_at_span(void *wvrt_destination, const void *wvrt_source, size_t wvrt_bytes,
+	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end) {
+	// A positive extent requires a nonnull pointer to readable storage.
+	if (wvrt_source == NULL) {
+		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "null C array snapshot result");
+	}
+	memcpy(wvrt_destination, wvrt_source, wvrt_bytes);
+}
+
 // Check every argument before allocating one short-lived backing store for the call.
 char *wvrt_cstr_prepare(wvrt_cstr_argument *wvrtarguments, size_t wvrtcount) {
 	if (wvrtcount == 0) { return NULL; }

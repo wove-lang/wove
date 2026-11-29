@@ -1,7 +1,7 @@
 (module source_c_snapshots
 	(:copyright "Copyright (c) 2026 wove contributors")
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(:doc `Read C text and record snapshot contracts and their exact Wove results.`)
+	(:doc `Read C text, record, and fixed-array snapshot contracts and their exact Wove results.`)
 
 	(use wove-file "./scan.wove" (only (type SourceNode)))
 	(use wove-file "./module.wove" (only form_parts next_form_metadata source_keyword (type FormParts)))
@@ -11,7 +11,7 @@
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 
 	(struct CSnapshot (fields (active bool) (drop i32) (field i32) (extent i32) (from i32)
-			(record i32) (start i32) (end i32) (error u32)))
+			(record i32) (array bool) (start i32) (end i32) (error u32)))
 
 	(let snapshot_keyword "c_snapshot")
 	(let vectors_kind "cstrs")
@@ -21,6 +21,7 @@
 	(let writable_string_global 3u32)
 	(let text_kind "cstr")
 	(let record_kind "record")
+	(let array_kind "array")
 	(let lifetime_keyword "lifetime")
 	(let thread_local_lifetime "thread_local")
 	(let drop_keyword "drop")
@@ -47,6 +48,25 @@
 				(call matches_atom (borrow-shared source) nodes[form/head]
 					(borrow-shared spelling)))))))
 
+	(fn array_snapshot_element
+		(:doc "Read the bare element name of a fixed-array result with one count operand.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (result SourceNode))
+		(returns i32)
+		(body
+			(let form (call form_parts (borrow-shared source) (borrow-shared nodes) result))
+			(if
+				(:doc "Both the fixed array constructor and its operand list must be present.")
+				(bool:not (call has_head (borrow-shared source) (borrow-shared nodes) form
+					(borrow-shared array_kind)))
+				(then (return -1i32)))
+			(let element nodes[form/operands])
+			(let count element/next_sibling)
+			(if
+				(:doc "The native alias is named directly and the count is the final operand.")
+				(bool:or (element/kind.not-eq 1u32) (count.ltz.or (i32:not-ltz nodes[count]/next_sibling)))
+				(then (return -1i32)))
+			(return form/operands)))
+
 	(fn is_optional_byte_owner
 		(:doc `Recognize the snapshot result descriptor (optional (owned-array u8)).`)
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (result SourceNode))
@@ -70,22 +90,28 @@
 		(params (node SourceNode) (active bool) (drop i32) (field i32) (error u32))
 		(returns CSnapshot)
 		(body (return (CSnapshot.new (active active) (drop drop) (field field) (extent -1i32) (from -1i32)
-			(record -1i32) (start node/start)
+			(record -1i32) (array (bool false)) (start node/start)
 			(end node/end) (error error)))))
+
+	(fn array_snapshot_at
+		(:doc "Retain a fixed native integer array copy at the given source span.")
+		(params (node SourceNode)) (returns CSnapshot)
+		(body (return (CSnapshot.new (active (bool true)) (drop -1i32) (field -1i32) (extent -1i32) (from -1i32)
+			(record -1i32) (array (bool true)) (start node/start) (end node/end) (error 0u32)))))
 
 	(fn record_snapshot_at
 		(:doc "Retain the named mapping on a borrowed record result.")
 		(params (node SourceNode) (name i32))
 		(returns CSnapshot)
 		(body (return (CSnapshot.new (active (bool true)) (drop -1i32) (field -1i32) (extent -1i32) (from -1i32)
-			(record name) (start node/start) (end node/end) (error 0u32)))))
+			(record name) (array (bool false)) (start node/start) (end node/end) (error 0u32)))))
 
 	(fn field_snapshot_at
 		(:doc "Retain the native field and extent and the optional source loan name.")
 		(params (node SourceNode) (field i32) (extent i32) (from i32))
 		(returns CSnapshot)
 		(body (return (CSnapshot.new (active (bool true)) (drop -1i32) (field field)
-			(extent extent) (from from) (record -1i32) (start node/start)
+			(extent extent) (from from) (record -1i32) (array (bool false)) (start node/start)
 			(end node/end) (error 0u32)))))
 
 	(fn snapshot_option_name
@@ -154,6 +180,12 @@
 						(then (return (call snapshot_at directive (bool true) -1i32 -1i32 0u32))))
 					(return (call snapshot_at directive (bool false) -1i32 -1i32 23u32))))
 			(if
+				(:doc "The Wove result type supplies the extent for an array snapshot.")
+				(call matches_atom (borrow-shared source) kind (borrow-shared array_kind))
+				(then
+					(if next.not-ltz (then (return (call snapshot_at directive (bool false) -1i32 -1i32 23u32))))
+					(return (call array_snapshot_at directive))))
+			(if
 				(:doc "A borrowed record snapshot requires a private mapping and an explicit copy lifetime.")
 				(call matches_atom (borrow-shared source) kind (borrow-shared record_kind))
 				(then
@@ -184,7 +216,7 @@
 						(then (return (call snapshot_at guarantee (bool false) -1i32 -1i32 23u32))))
 					(return (call record_snapshot_at directive next))))
 			(if
-				(:doc "A function snapshot must select a string or record contract.")
+				(:doc "A function snapshot must select a supported result contract.")
 				(bool:not (call matches_atom (borrow-shared source) kind (borrow-shared text_kind)))
 				(then (return (call snapshot_at directive (bool false) -1i32 -1i32 23u32))))
 			(if
@@ -228,6 +260,7 @@
 			(let-mut extent -1i32)
 			(let-mut from -1i32)
 			(let-mut record -1i32)
+			(let-mut array (bool false))
 			(let-mut entry declaration/metadata)
 			(while
 				(:doc "Search the declaration's attached metadata for native snapshot contracts.")
@@ -265,7 +298,8 @@
 											(set field current/field)
 											(set extent current/extent)
 											(set from current/from)
-											(set record current/record)))
+											(set record current/record)
+											(set array current/array)))
 									(set index item/next_sibling)))))
 					(set entry (call next_form_metadata (borrow-shared source) (borrow-shared nodes)
 						declaration node))))
@@ -293,6 +327,15 @@
 				(:doc "The signature pass checks the named owned result of a record snapshot.")
 				record.not-ltz
 				(then (return (call record_snapshot_at result record))))
+			(if
+				(:doc "The fixed array gives the exact result shape. Header resolution checks its native alias.")
+				array
+				(then
+					(if
+						(:doc "Report the malformed result at the type in the declaring bridge.")
+						(i32:ltz (call array_snapshot_element (borrow-shared source) (borrow-shared nodes) result))
+						(then (return (call snapshot_at result (bool false) -1i32 -1i32 23u32))))
+					(return (call array_snapshot_at result))))
 			(let optional (call is_optional_byte_owner (borrow-shared source) (borrow-shared nodes) result))
 			(if
 				(:doc "The snapshot and the optional byte owner result require each other.")
@@ -303,7 +346,7 @@
 			(return (call snapshot_at result active drop field 0u32))))
 
 	(fn read_c_snapshot
-		(:doc `Check the optional C string or borrowed record snapshot on a function result.`)
+		(:doc `Check the snapshot on a native function result.`)
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (function FormParts) (result SourceNode))
 		(returns CSnapshot)
 		(body (return (call read_snapshot_contract (borrow-shared source) (borrow-shared nodes)

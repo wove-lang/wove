@@ -200,6 +200,9 @@ void wvrt_check_c_bytes(wvrt_slice wvrt_view, int64_t wvrt_size, int64_t wvrt_co
 void wvrt_check_c_array(wvrt_slice wvrt_view, size_t wvrt_element_size, int64_t wvrt_count,
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
 
+void wvrt_copy_c_array_snapshot_at_span(void *wvrt_destination, const void *wvrt_source, size_t wvrt_bytes,
+	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
+
 // Test the sign without converting unsigned values into a signed domain.
 #define WVRT_INTEGER_NEGATIVE(value) ((value) <= 0 && (value) != 0)
 
