@@ -331,3 +331,38 @@ static inline bool fixture_rand48_sequence_matches(long seed, double first, long
 		&& fourth >= (-2147483647L - 1L) && fourth <= 2147483647L;
 }
 #endif
+
+// Compile the caller-state oracle only where the native profile exposes rand48.
+#if defined(WOVE_TEST_STDLIB_RAND48_STATE)
+_Static_assert(_Generic(&erand48, double (*)(unsigned short *): 1, default: 0), "native erand48 prototype");
+_Static_assert(_Generic(&nrand48, long (*)(unsigned short *): 1, default: 0), "native nrand48 prototype");
+_Static_assert(_Generic(&jrand48, long (*)(unsigned short *): 1, default: 0), "native jrand48 prototype");
+
+// Compare all three words after a direct native state update.
+static inline bool fixture_rand48_words_match(const unsigned short expected[3], const unsigned short actual[3])
+{
+	return expected[0] == actual[0] && expected[1] == actual[1] && expected[2] == actual[2];
+}
+
+// Compare the double result and the updated state of a single native step.
+static inline bool fixture_erand48_matches(unsigned short expected[3], const unsigned short actual[3], double value)
+{
+	double native = erand48(expected);
+	return value == native && value >= 0.0 && value < 1.0 && fixture_rand48_words_match(expected, actual);
+}
+
+// Check the nonnegative native long and the updated state.
+static inline bool fixture_nrand48_matches(unsigned short expected[3], const unsigned short actual[3], long value)
+{
+	long native = nrand48(expected);
+	return value == native && value >= 0 && value <= 2147483647L && fixture_rand48_words_match(expected, actual);
+}
+
+// Check the signed native long and the updated state.
+static inline bool fixture_jrand48_matches(unsigned short expected[3], const unsigned short actual[3], long value)
+{
+	long native = jrand48(expected);
+	return value == native && value >= (-2147483647L - 1L) && value <= 2147483647L
+		&& fixture_rand48_words_match(expected, actual);
+}
+#endif
