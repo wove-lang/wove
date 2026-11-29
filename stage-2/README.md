@@ -611,6 +611,10 @@ is a JSON object with `kind` set to `timing`. Commands using human diagnostics
 print `time PHASE N ms` lines and a final `time total N ms` line. Stdout and
 the command's exit status retain their normal meanings.
 
+The `probe` phase combines Clang target and feature queries, header checks,
+and numbered-build preflight. It includes capturing and interpreting the
+frontend output. The command total also includes time outside named phases.
+
 The profile's `cc.cstd` selects C11, C17, or C23 for the capability
 probes used by both native commands and for the final Clang invocation in
 `bin`. The default is C11. The `--cstd` option overrides the profile.
