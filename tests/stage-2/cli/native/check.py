@@ -41,20 +41,48 @@ def check_stream(label, phase, name, actual, expected, fixtures):
 	assert actual in snapshots, (label, phase, name, actual, snapshots)
 
 
+# Check the final timing report and return the original diagnostic bytes for the usual checks.
+def check_timing(label, stderr, expected):
+	phases = expected["phases"]
+	lines = stderr.splitlines(keepends=True)
+	# Human reports use one line per phase and a final total line.
+	if expected.get("style") == "human":
+		count = len(phases) + 1
+		assert len(lines) >= count, (label, stderr)
+		parsed = [re.fullmatch(rb"time ([a-z-]+) ([0-9]+) ms\n", line) for line in lines[-count:]]
+		assert all(parsed), (label, stderr)
+		assert [line[1].decode() for line in parsed] == [*phases, "total"], (label, stderr)
+		assert sum(int(line[2]) for line in parsed[:-1]) <= int(parsed[-1][2]), (label, stderr)
+		return b"".join(lines[:-count])
+	# JSON contains every phase and the independent total in one newline-terminated object.
+	assert lines and lines[-1].endswith(b"\n"), (label, stderr)
+	report = json.loads(lines[-1])
+	assert report.keys() == {"kind", "phases", "total_ms"} and report["kind"] == "timing", (label, report)
+	assert [entry["phase"] for entry in report["phases"]] == phases, (label, report)
+	# A report can include zero-millisecond phases on a fast host.
+	for entry in report["phases"]:
+		assert entry.keys() == {"phase", "elapsed_ms"}, (label, report)
+		assert type(entry["elapsed_ms"]) is int and entry["elapsed_ms"] >= 0, (label, report)
+	assert type(report["total_ms"]) is int, (label, report)
+	assert sum(entry["elapsed_ms"] for entry in report["phases"]) <= report["total_ms"], (label, report)
+	return b"".join(lines[:-1])
+
+
 # Check statuses and streams independently for compilation and execution.
 def check_phase(label, phase, result, expected, fixtures, diagnostic="-"):
 	assert result.returncode == int(expected["exit"]), (label, phase, result)
 	check_stream(label, phase, "stdout", result.stdout, expected.get("stdout", ""), fixtures)
+	stderr = check_timing(label, result.stderr, expected["timing"]) if "timing" in expected else result.stderr
 	# Compare one compact JSON record per line, retaining the order of check entries.
 	if diagnostic != "-":
 		records = json.loads(diagnostic)
 		if not isinstance(records, list):
 			records = [records]
-		assert result.stderr.count(b"\n") == len(records), (label, phase, result.stderr)
-		assert [json.loads(line) for line in result.stderr.splitlines()] == records, (label, phase, result.stderr)
+		assert stderr.count(b"\n") == len(records), (label, phase, stderr)
+		assert [json.loads(line) for line in stderr.splitlines()] == records, (label, phase, stderr)
 	# A byte-level snapshot can additionally check the original formatting.
 	if diagnostic == "-" or "stderr" in expected:
-		check_stream(label, phase, "stderr", result.stderr, expected.get("stderr", ""), fixtures)
+		check_stream(label, phase, "stderr", stderr, expected.get("stderr", ""), fixtures)
 
 
 # Execute a published program using only the argv and stdin declared for the run phase.
@@ -266,6 +294,9 @@ def check_case(compiler, clang, runtime, fixtures, row):
 		target_before = entry_snapshot(root / target)
 		result = subprocess.run([compiler, *compiler_argv], cwd=root, env=env, capture_output=True, timeout=30)
 		check_phase(label, "compile", result, compile_expected, fixtures, diagnostic)
+		# Compare changed output files against the manifest's exact byte expectations.
+		for path, expected in compile_options.get("files", {}).items():
+			check_stream(label, "compile", path, (root / path).read_bytes(), expected, fixtures)
 		assert all(path.read_bytes() == original for path, original in preserved.items()), label
 		# Check optional probes before inspecting published artifacts.
 		if tool:

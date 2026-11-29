@@ -3,6 +3,7 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Keep one checked entry graph alive through embed loading, C sizing, and publication.")
 
+	(use wove-file "./timing.wove" (only (type CommandTiming) time_phase (value check_phase) (value emit_phase) (value bridge_phase) (value load_phase)))
 	(use wove-file "./bin/library.wove" (only stage_library_abi))
 	(use wove-file "./graph_units.wove" (only stage_checked_units))
 	(use wove-file "./native_plan/plan.wove" (only native_plan_enabled report_native_plan))
@@ -140,7 +141,8 @@
 			(arena (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (mut-array GraphBinding))
 			(trees (shared-array ScalarTree)) (nodes (shared-array SourceNode)) (functions (shared-array ScalarFunction))
 			(parameters (shared-array ScalarParameter)) (records (shared-array ScalarRecord)) (statements (shared-array ScalarStatement))
-			(expressions (mut-array ScalarExpression)) (tests (shared-array DiscoveredTest)) (plan GraphPlan) (requests (shared-array EmbedAsset)) (human bool))
+			(expressions (mut-array ScalarExpression)) (tests (shared-array DiscoveredTest)) (plan GraphPlan) (requests (shared-array EmbedAsset)) (human bool)
+			(timer (mut-array CommandTiming)))
 		(returns EntryEmission)
 		(body
 			(let embedded (call bind_entry_assets arena.len (borrow-shared files)
@@ -154,6 +156,7 @@
 				(:doc "The opt-in inventory describes the checked graph without authorizing another emission path.")
 				(call native_plan_enabled)
 				(then
+					(call time_phase (borrow-mut timer) check_phase)
 					(let-mut inventory_bindings (array:alloc GraphBinding bindings.len))
 					(call copy_graph_bindings (borrow-shared bindings) (borrow-mut inventory_bindings))
 					(call report_native_plan (borrow-shared arena) (borrow-shared files)
@@ -162,6 +165,10 @@
 						(borrow-shared expressions) partition)))
 			(let verify_null (call has_named_null_uses (borrow-shared expressions)))
 			(let skip_c (check_only.and verify_null.not))
+			(if
+				(:doc "Check-only plans need C emission only when native null verification uses it.")
+				skip_c.not
+				(then (call time_phase (borrow-mut timer) emit_phase)))
 			(let-mut empty (array:alloc u8 0i32))
 			(let measured (call write_graph_c (borrow-shared arena) (borrow-shared files)
 				(borrow-mut bindings) (borrow-shared trees) (borrow-shared nodes)
@@ -226,12 +233,14 @@
 						(borrow-shared (output.range 0i32 (prefix.add written/count))) partition target_index human
 						(borrow-shared arena) (borrow-shared files) (borrow-mut bindings) (borrow-shared trees)
 						(borrow-shared nodes) (borrow-shared functions) (borrow-shared parameters) (borrow-shared records)
-						(borrow-shared statements) (borrow-shared expressions) (borrow-shared tests) plan))
-					(if split.gtz (then (return (call entry_status split))))))
+						(borrow-shared statements) (borrow-shared expressions) (borrow-shared tests) plan (borrow-mut timer)))
+					(if split.gtz (then (return (call entry_status split))))
+					(call time_phase (borrow-mut timer) emit_phase)))
 			(if
 				(:doc "Verify the native expansion in the unit that will be handed to the frontend.")
 				verify_null
 				(then
+					(call time_phase (borrow-mut timer) bridge_phase)
 					(let checked (if
 						(:doc "A numbered plan supplies its own translation-unit context for each call.")
 						split.ltz
@@ -255,6 +264,7 @@
 				(then (return (call finish_entry_check (borrow-shared path) (borrow-shared arena) (borrow-shared files)
 					(borrow-mut bindings) (borrow-shared trees) (borrow-shared nodes) (borrow-shared parameters)
 					(borrow-shared records) (borrow-shared statements) (borrow-shared expressions) report_check human))))
+			(call time_phase (borrow-mut timer) emit_phase)
 			(let published (call publish_entry (borrow-shared path) (borrow-shared destination)
 				(borrow-shared staged) target_index
 				(borrow-shared (output.range 0i32 (prefix.add written/count))) human))
@@ -266,7 +276,8 @@
 		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (mut-array GraphBinding))
 			(nodes (shared-array SourceNode)) (expressions (shared-array ScalarExpression)) (statements (shared-array ScalarStatement))
 			(functions (shared-array ScalarFunction)) (parameters (shared-array ScalarParameter)) (records (shared-array ScalarRecord))
-			(options (shared-array u8)) (libraries (shared-array u8)) (staged (shared-array u8)) (canonical (shared-array u8)) (checked bool)) (returns EntryEmission)
+			(options (shared-array u8)) (libraries (shared-array u8)) (staged (shared-array u8)) (canonical (shared-array u8)) (checked bool)
+			(timer (mut-array CommandTiming))) (returns EntryEmission)
 		(body
 			(let width (call directory_width (borrow-shared staged)))
 			(if
@@ -277,7 +288,7 @@
 						(borrow-mut bindings) (borrow-shared nodes) (borrow-shared expressions)
 						(borrow-shared statements) (borrow-shared functions) (borrow-shared parameters)
 						(borrow-shared records) (borrow-shared options) (borrow-shared libraries)
-						(borrow-shared (staged.range 0i32 width))))
+						(borrow-shared (staged.range 0i32 width)) (borrow-mut timer)))
 					(if
 						(:doc "Report an unsupported format before an optional header can fail to declare it.")
 						numeric/error.gtz
@@ -285,9 +296,10 @@
 							(let site numeric/site)
 							(return (call entry_failure site/file site/start
 								site/end numeric/error (bool false)))))))
+			(call time_phase (borrow-mut timer) check_phase)
 			(let available (call check_optional_c_members (borrow-shared arena)
 				(borrow-shared files) (borrow-shared bindings) (borrow-shared canonical)
-				(borrow-shared options) (borrow-shared (staged.range 0i32 width))))
+				(borrow-shared options) (borrow-shared (staged.range 0i32 width)) (borrow-mut timer)))
 			(if
 				(:doc "Keep the requesting name's span for the existing optional declaration diagnostics.")
 				available/error.gtz
@@ -303,7 +315,8 @@
 		(params (path (shared-array u8)) (canonical (shared-array u8)) (destination (shared-array u8)) (staged (shared-array u8)) (debug_source (shared-array u8))
 			(probe_options (shared-array u8)) (probe_libraries (shared-array u8))
 			(protection BuildProtection) (target_index i32) (check_only bool) (report_check bool) (partition i32) (arena (shared-array u8)) (files (shared-array SuppliedFile))
-			(modules (shared-array GraphModule)) (bindings (shared-array GraphBinding)) (resolved GraphResult) (human bool) (flags (shared-array u8)))
+			(modules (shared-array GraphModule)) (bindings (shared-array GraphBinding)) (resolved GraphResult) (human bool) (flags (shared-array u8))
+			(timer (mut-array CommandTiming)))
 		(returns EntryEmission)
 		(body
 			(let-mut trees (array:alloc ScalarTree files.len))
@@ -330,7 +343,7 @@
 						(borrow-shared destination) (borrow-shared staged) (borrow-shared debug_source) (borrow-shared probe_options)
 						(borrow-shared probe_libraries)
 						protection target_index check_only report_check partition (borrow-shared arena) (borrow-shared files) (borrow-shared modules)
-						(borrow-shared bindings) resolved human (borrow-mut trees) rows signatures (borrow-shared flags)))
+						(borrow-shared bindings) resolved human (borrow-mut trees) rows signatures (borrow-shared flags) (borrow-mut timer)))
 					(if
 						(:doc "A clone shortage precedes all embedding and publication side effects.")
 						(result/error.not-eq function_workspace_full)
@@ -350,8 +363,10 @@
 			(probe_options (shared-array u8)) (probe_libraries (shared-array u8))
 			(protection BuildProtection) (target_index i32) (check_only bool) (report_check bool) (partition i32) (arena (shared-array u8)) (files (shared-array SuppliedFile))
 			(modules (shared-array GraphModule)) (resolved_bindings (shared-array GraphBinding)) (resolved GraphResult) (human bool)
-			(trees (mut-array ScalarTree)) (rows i32) (signatures i32) (flags (shared-array u8))) (returns EntryEmission)
+			(trees (mut-array ScalarTree)) (rows i32) (signatures i32) (flags (shared-array u8))
+			(timer (mut-array CommandTiming))) (returns EntryEmission)
 		(body
+			(call time_phase (borrow-mut timer) check_phase)
 			(let-mut bindings (array:alloc GraphBinding resolved_bindings.len))
 			(call copy_graph_bindings (borrow-shared resolved_bindings) (borrow-mut bindings))
 			(if
@@ -383,7 +398,7 @@
 			(let frontend (call check_entry_frontend (borrow-shared arena) (borrow-shared files) (borrow-mut bindings)
 				(borrow-shared nodes) (borrow-shared expressions) (borrow-shared statements)
 				(borrow-shared functions) (borrow-shared parameters) (borrow-shared records)
-				(borrow-shared probe_options) (borrow-shared probe_libraries) (borrow-shared staged) (borrow-shared canonical) error.eqz))
+				(borrow-shared probe_options) (borrow-shared probe_libraries) (borrow-shared staged) (borrow-shared canonical) error.eqz (borrow-mut timer)))
 			(if
 				(:doc "A failed frontend check stops before opening embeds or writing C.")
 				frontend/error.gtz
@@ -393,6 +408,7 @@
 				error.gtz
 				(then (return (call entry_failure plan/file plan/start
 					plan/end error (bool false)))))
+			(call time_phase (borrow-mut timer) check_phase)
 			(let-mut requests (array:alloc EmbedAsset rows))
 			(let count (call request_module_embeds (borrow-shared expressions) (borrow-mut requests)))
 			(if
@@ -410,8 +426,9 @@
 					(borrow-shared staged) (borrow-shared debug_source) (borrow-shared probe_options) target_index check_only report_check partition (borrow-shared arena) (borrow-shared files)
 					(borrow-mut bindings) (borrow-shared trees) (borrow-shared nodes) (borrow-shared functions)
 					(borrow-shared parameters) (borrow-shared records) (borrow-shared statements)
-					(borrow-mut expressions) (borrow-shared tests) plan (borrow-shared requests) human))))
+					(borrow-mut expressions) (borrow-shared tests) plan (borrow-shared requests) human (borrow-mut timer)))))
 			(let-mut empty (array:alloc u8 0i32))
+			(call time_phase (borrow-mut timer) load_phase)
 			(let measured (call load_graph_assets (borrow-shared canonical) (borrow-shared arena)
 				(borrow-shared files) (borrow-mut requests) (borrow-mut empty) (bool false)))
 			(if
@@ -434,5 +451,5 @@
 				(borrow-shared staged) (borrow-shared debug_source) (borrow-shared probe_options) target_index check_only report_check partition (borrow-shared extended) (borrow-shared files)
 				(borrow-mut bindings) (borrow-shared trees) (borrow-shared nodes) (borrow-shared functions)
 				(borrow-shared parameters) (borrow-shared records) (borrow-shared statements)
-				(borrow-mut expressions) (borrow-shared tests) plan (borrow-shared requests) human))))
+				(borrow-mut expressions) (borrow-shared tests) plan (borrow-shared requests) human (borrow-mut timer)))))
 )
