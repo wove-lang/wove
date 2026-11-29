@@ -54,8 +54,12 @@ Each preprocessing capture has an EOF sentinel and rejects clock-dependent C
 macros. The same preprocessing calls emit bounded dependency graphs so forced
 includes cannot disappear from the header evidence. The selected Clang driver
 reports both its resource directory and SDK root; only structured metadata at
-that exact SDK path is exempted from the body declaration-header rule. Source
-bytes and reported regular include files are checked for changes,
+that exact SDK path is exempted from the body declaration-header rule.
+Dependency labels can be relative to the working directory or to Clang's
+sysroot, whose default is `/`. Both existing candidates are retained, including
+when stripping the default root removed an absolute path's leading slash. A
+small real-Clang manifest checks these encodings and rejects missing inputs.
+Source bytes and reported regular include files are checked for changes,
 and every temporary observation
 restores the actual compile source. The test runner requires both ABI and
 use/context evidence before compiling or linking experimental units. The normal
