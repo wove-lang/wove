@@ -165,6 +165,14 @@ def check_tool_calls(root, options):
 			expected.extend(builds)
 		else:
 			expected.append(builds)
+	# Cost fixtures count selected invocation shapes without fixing unrelated frontend queries.
+	if "counts" in options:
+		for pattern, count in options["counts"].items():
+			actual = sum(bool(re.search(pattern, json.dumps(arguments))) for arguments in calls)
+			assert actual == count, (pattern, actual, count, calls)
+		# Exact call ordering remains available when the manifest also declares it.
+		if not any(key in options for key in ("queries", "arguments", "target_query")):
+			return
 	assert len(calls) == len(expected), calls
 	# Fixture expressions account for the private paths chosen by the driver.
 	for arguments, patterns in zip(calls, expected, strict=True):

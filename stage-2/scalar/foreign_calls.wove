@@ -6,16 +6,29 @@
 	(use wove-file "../c/arguments.wove" (only is_c_value_mode))
 	(use wove-file "../source/types.wove" (only is_builtin_scalar void_type))
 	(use wove-file "./function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
-	(use wove-file "./records.wove" (only is_native_integer))
+	(use wove-file "./records.wove" (only is_native_integer native_scalar_kind is_record_type record_index (type ScalarRecord)))
 
 	(fn foreign_scalar
 		(:doc "Only the planner can consider an alias that still requires a native type header.")
 		(params (type u32) (aliases bool)) (returns bool)
 		(body (return (bool:or (call is_builtin_scalar type) (aliases.and (call is_native_integer type))))))
 
-	(fn fixed_scalar_signature
+	(fn foreign_scalar_with_facts
+		(:doc "Include exact native scalar aliases only when their defining layout facts are available.")
+		(params (records (shared-array ScalarRecord)) (type u32) (aliases bool)) (returns bool)
+		(body
+			(if (call foreign_scalar type aliases) (then (return (bool true))))
+			(if
+				(:doc "The legacy header-free emitter keeps its conservative scalar boundary.")
+				(bool:or aliases.not (bool:not (call is_record_type type)))
+				(then (return (bool false))))
+			(if (i32:not-lt (call record_index type) records.len) (then (return (bool false))))
+			(return (u8:gtz (call native_scalar_kind (borrow-shared records) type)))))
+
+	(fn check_fixed_scalar_signature
 		(:doc "Require the existing direct scalar ABI with no argument or result adapter.")
-		(params (function ScalarFunction) (parameters (shared-array ScalarParameter)) (aliases bool)) (returns bool)
+		(params (function ScalarFunction) (parameters (shared-array ScalarParameter)) (aliases bool)
+			(records (shared-array ScalarRecord))) (returns bool)
 		(body
 			(if
 				(:doc "Native-only operands and captured returns require separate lowering and proof.")
@@ -25,7 +38,7 @@
 				(then (return (bool false))))
 			(if
 				(:doc "A void result needs no carrier and other results must be direct scalars.")
-				(bool:not (bool:or (call foreign_scalar function/result aliases)
+				(bool:not (bool:or (call foreign_scalar_with_facts (borrow-shared records) function/result aliases)
 					(function/result.eq (call void_type))))
 				(then (return (bool false))))
 			(for
@@ -35,8 +48,21 @@
 					(let parameter parameters[index])
 					(if
 						(:doc "Native conversions and borrowed or owning formals stay in the original context.")
-						(bool:not (bool:and (call foreign_scalar parameter/type aliases)
+						(bool:not (bool:and (call foreign_scalar_with_facts (borrow-shared records) parameter/type aliases)
 							(call is_c_value_mode parameter/c_mode)))
 						(then (return (bool false))))))
 			(return (bool true))))
+	(fn fixed_scalar_signature
+		(:doc "Preserve the existing scalar eligibility check for consumers without native type layout facts.")
+		(params (function ScalarFunction) (parameters (shared-array ScalarParameter)) (aliases bool)) (returns bool)
+		(body
+			(let empty (array:alloc ScalarRecord 0i32))
+			(return (call check_fixed_scalar_signature function (borrow-shared parameters) aliases (borrow-shared empty)))))
+
+	(fn fixed_native_scalar_signature
+		(:doc "Let the native dependency reporter classify all checked native scalar aliases by their normalized categories.")
+		(params (records (shared-array ScalarRecord)) (function ScalarFunction)
+			(parameters (shared-array ScalarParameter))) (returns bool)
+		(body (return (call check_fixed_scalar_signature function (borrow-shared parameters) (bool true) (borrow-shared records)))))
+
 )

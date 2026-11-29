@@ -21,7 +21,7 @@
 	(use wove-file "./selector_reports.wove" (only report_unused_selectors))
 	(use wove-file "./invariant_report.wove" (only report_invariants report_invariant_violations))
 	(use wove-file "../scalar/generics/workspace.wove" (only graph_function_workspace can_grow_function_workspace (value function_workspace_full)))
-	(use wove-file "../emit/graph.wove" (only check_graph_plan bind_entry_assets prepare_graph_c write_graph_c (type GraphPlan)))
+	(use wove-file "../emit/graph.wove" (only prepare_graph_plan check_prepared_graph_plan bind_entry_assets prepare_graph_c write_graph_c (type GraphPlan)))
 	(use wove-file "../emit/embeds.wove" (only request_module_embeds))
 	(use wove-file "../scalar/graph.wove" (only layout_trees signature_capacity))
 	(use wove-file "../scalar/trees.wove" (only (type ScalarTree)))
@@ -34,6 +34,8 @@
 	(use wove-file "../scalar/tests.wove" (only (type DiscoveredTest)))
 	(use wove-file "../source/graph.wove" (only copy_graph_bindings track_wove_selectors (type GraphModule) (type GraphBinding) (type GraphResult)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../source/module.wove" (only (type SelectedDeclaration) (type ModuleRead)))
+	(use wove-file "./scalar_types.wove" (only classify_graph_scalars (type ScalarTypeFacts)))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../source/assets.wove" (only (type EmbedAsset) (type EmbedCheck)))
 	(use wove-file "../text/copy.wove" (only append_bytes))
@@ -341,6 +343,9 @@
 				(:doc "The checked arrays must hold each private declaration before emitting C.")
 				workspace/error.gtz
 				(then (return (call entry_failure 0i32 0i32 0i32 workspace/error (bool false)))))
+			(let-mut scalar_facts (array:alloc ScalarTypeFacts 1i32))
+			(scalar_facts.set 0i32 (ScalarTypeFacts.new
+				(source (array:alloc u8 0i32)) (kinds (array:alloc u8 0i32))))
 			(let-mut rows workspace/rows)
 			(let-mut signatures workspace/functions)
 			(while
@@ -351,7 +356,7 @@
 						(borrow-shared destination) (borrow-shared staged) (borrow-shared debug_source) (borrow-shared probe_options)
 						(borrow-shared probe_libraries)
 						protection target_index check_only report_check partition (borrow-shared arena) (borrow-shared files) (borrow-shared modules)
-						(borrow-shared bindings) resolved human (borrow-mut trees) rows signatures (borrow-shared flags) (borrow-mut timer)))
+						(borrow-shared bindings) resolved human (borrow-mut trees) rows signatures (borrow-shared flags) (borrow-mut scalar_facts) (borrow-mut timer)))
 					(if
 						(:doc "A clone shortage precedes all embedding and publication side effects.")
 						(result/error.not-eq function_workspace_full)
@@ -372,7 +377,7 @@
 			(protection BuildProtection) (target_index i32) (check_only bool) (report_check bool) (partition i32) (arena (shared-array u8)) (files (shared-array SuppliedFile))
 			(modules (shared-array GraphModule)) (resolved_bindings (shared-array GraphBinding)) (resolved GraphResult) (human bool)
 			(trees (mut-array ScalarTree)) (rows i32) (signatures i32) (flags (shared-array u8))
-			(timer (mut-array CommandTiming))) (returns EntryEmission)
+			(scalar_facts (mut-array ScalarTypeFacts)) (timer (mut-array CommandTiming))) (returns EntryEmission)
 		(body
 			(call time_phase (borrow-mut timer) check_phase)
 			(let-mut bindings (array:alloc GraphBinding resolved_bindings.len))
@@ -392,14 +397,33 @@
 			(let-mut expressions (array:alloc ScalarExpression rows))
 			(let-mut tests (array:alloc DiscoveredTest test_capacity))
 			(let-mut sites (array:alloc CallSite rows))
-			(let plan (call check_graph_plan (borrow-shared arena) (borrow-shared files)
+			(let-mut selected (array:alloc SelectedDeclaration rows))
+			(let-mut views (array:alloc ModuleRead files.len))
+			(let preparation (call prepare_graph_plan (borrow-shared arena) (borrow-shared files)
+				(borrow-shared modules) (borrow-mut bindings) resolved test_executable
+				(borrow-mut trees) (borrow-mut nodes) (borrow-mut records) (borrow-mut tests)
+				(borrow-mut selected) (borrow-mut views) (borrow-shared flags)))
+			(let prepared preparation/signatures)
+			(if
+				(:doc "Only a valid native type prefix can be observed before its signatures receive nominal type codes.")
+				prepared/error.eqz
+				(then
+					(let scalars (call classify_graph_scalars (borrow-shared arena) (borrow-shared files)
+						(borrow-shared bindings) (borrow-shared nodes) (borrow-mut records) prepared/records
+						(borrow-shared canonical) (borrow-shared probe_options) (borrow-shared staged)
+						(borrow-mut scalar_facts) (borrow-mut timer)))
+					(if
+						(:doc "A missing or invalid type observation cannot fall through to integer assumptions.")
+						scalars/error.gtz
+						(then (return (call entry_failure scalars/file scalars/start scalars/end scalars/error (bool false)))))))
+			(let plan (call check_prepared_graph_plan (borrow-shared arena) (borrow-shared files)
 				(borrow-shared modules) (borrow-mut bindings) resolved 0i32 test_executable
 				(borrow-mut trees) (borrow-mut nodes) (borrow-mut functions) (borrow-mut parameters)
 				(borrow-mut records) (borrow-mut statements) (borrow-mut expressions)
-				(borrow-mut sites) (borrow-mut tests) (borrow-shared flags)))
+				(borrow-mut sites) (borrow-mut tests) preparation (borrow-shared selected) (borrow-shared views) (borrow-shared flags)))
 			(let error plan/error)
 			(if
-				(:doc "Retry a workspace shortage before making any frontend observations.")
+				(:doc "Reuse established native scalar facts when a function workspace shortage requires another plan.")
 				(error.eq function_workspace_full)
 				(then (return (call entry_failure plan/file plan/start
 					plan/end error (bool false)))))

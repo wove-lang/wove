@@ -942,12 +942,11 @@ Clang observes the selected SDK and deployment settings for each check.
 
 The remaining ABI gaps include these contracts:
 
-- `FloatEval` and `DoubleEval` require generic floating typedef
-  classification tracked in #1076. A project typedef of `float` currently
-  reaches an integer-only emitted assertion. The wider `LongDouble`
-  surface still needs per-declaration target coverage. Each underlying C
-  type follows the selected target and header, including for macros and
-  writable outputs.
+- Native `FloatEval` and `DoubleEval` typedefs use the same Clang-derived
+  scalar classification as project bridges. Standalone fixtures cover
+  typedef chains, selected evaluation modes, qualifiers, locals, results,
+  and writable outputs. The wider `LongDouble` surface still needs
+  per-declaration target coverage for macros and writable outputs.
 - The separate `__STDC_VERSION_MATH_H__` markers need feature-macro checks.
 - Optional classification macros such as
   `iscanonical` and `issignaling` are absent from the tested macOS SDK,
