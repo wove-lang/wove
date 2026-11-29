@@ -119,7 +119,7 @@ the `WCORE_DUMPED` sketch disabled. Counts below describe the archive.
 | `c_macro` · 124 | `assert.h` `assert`, `math.h` macro functions and read-only macro values, `sys/stat.h` `S_IS*` and `S_TYPEIS*`, `sys/wait.h` wait status macros | Stage 2 captures arguments once in source order before expanding value macros such as `S_ISREG` and `S_TYPEISMQ` or statement macros such as `assert`. Additional object-like macro types still need lowering. |
 | `c_null` · 1 | `stdlib.h` `realpath` | Stage 2 supports the allocating `realpath` slot. It requires literal `null` and passes C `NULL`. |
 | `c_nullable` · 12 | `signal.h` `sigprocmask`, `pthread_sigmask`, `psignal`, `spawn.h` `posix_spawn{,p}`, `stdio.h` `freopen`, `fflush`, `perror`, `sys/stat.h` `futimens`, `utimensat`, `sys/wait.h` `wait`, `waitpid` | Native mutable scalar loans, shared native scalar aliases, shared or mutable complete native records, checked shared C strings, and synchronous C callbacks accept explicit null. Native handle references and nullable array descriptors still need their own contracts. |
-| `c_optional` · 289 | `math.h` optional functions, constants, and globals. The `fromfp`, `ufromfp`, `fromfpx`, and `ufromfpx` families use `__STDC_VERSION_MATH_H__`. The `totalorder` and `totalordermag` families use `pointer_parameters`. | Bare optional function markers probe for the selected native name and report an unavailable name at the import. Qualified markers need feature-macro or exact prototype queries. Optional constants and global values need their own availability checks. |
+| `c_optional` · 289 | `math.h` optional functions, constants, and globals. The `fromfp`, `ufromfp`, `fromfpx`, and `ufromfpx` families use `__STDC_VERSION_MATH_H__`. The `totalorder` and `totalordermag` families combine optional selection with the exact prototype contract. | Optional function markers probe the selected native name. With `c_prototype`, incompatible declarations also report the import selector. Qualified feature markers still need feature-macro queries. Optional constants and global values need their own availability checks. |
 | `c_owned` · 4 | `dirent.h` `Directory`, `stdio.h` `File`, `spawn.h` `Actions` and `Attributes` | The `c-header` provider supports pointer results as local owners with null preservation and lexical destruction. A `shared-ref` or `mut-ref` parameter can lend a present owned pointer for a call, with exclusive access for the mutable loan. A bare owner parameter consumes an explicit move. Storage owners allocate the exact C representation and track activation separately from the allocation. Nullable storage borrows and integer handles need further lowering. |
 | `c_snapshot` · 9 | `dirent.h` `readdir{,64}`, `stdio.h` `fgets`, `stdlib.h` `getenv`, `mkdtemp`, `realpath`, `string.h` `strerror`, `unistd.h` `mkdtemp` and `environ` | Stage 2 copies borrowed and allocating `cstr` function results and `cstrs` globals such as `environ`. Stage 2 also copies fixed inline `char` fields within their declared extent. The bundled `readdir` snapshots the terminated name returned by the native API, including extended entries. The Linux `readdir64` binding snapshots the name using the same field-and-extent contract. |
 | `c_variadic` · 16 | `fcntl.h` `open`, `openat`, and `fcntl_*`, `stdio.h` `fprintf`, `printf`, and `snprintf` | Named and open tails verify the fixed prefix and result against the header and use native default promotions. The fixed-command `fcntl_getfd`, `fcntl_getfl`, and `fcntl_getown` queries use an empty tail. Fixtures cover those queries, typed `fcntl` updates and opening modes, and the three open stdio bindings. |
@@ -912,6 +912,7 @@ library with Clang builtins disabled.
 | Built-in `f32` and `f64` parameters and results | `cos`, `sin`, `sqrt`, `cosf`, `hypot`, and `fma` |
 | Writable scalar references | `frexp` and `remquo` with `i32` outputs, and `modff` with an `f32` output |
 | Shared scalar references | `getpayload`, `getpayloadf`, and `getpayloadl` borrow pointers to `const double`, `const float`, and `const long double`, respectively. The installed fixtures compare their results with direct C on a quiet NaN and a finite value. |
+| Total ordering | `totalorder`, `totalorderf`, `totalorderl`, and the corresponding `totalordermag` forms use const pointers to the exact `double`, `float`, and native `long double` types. Optional prototype selection rejects older by-value declarations at the requesting selector. Fixtures compare signed zero, finite values, infinities, and quiet NaNs with direct C in both bridge origins. |
 | Native integer and fixed C-string contracts | `llround` returns a native `long long`, and `nan` converts a shared byte view |
 | Macro calls and header values | `fpclassify`, `isfinite`, `FP_NAN`, `HUGE_VAL`, and `M_PI_2` |
 | Target selection | The Linux/macOS POSIX group exposes `j0`. Graph fixtures reject Darwin `__sinpi` under Linux and Linux `drem` under macOS at the requesting name. |
@@ -922,6 +923,12 @@ pointer prototypes in C11, C17, and C23 with `_GNU_SOURCE`,
 The audited ISO, POSIX, X/Open, and `_DEFAULT_SOURCE` profiles hide all
 nine declarations. The macOS 27.2 SDK hides them in all audited profiles.
 
+Glibc changed the ordering families from by-value arguments to const pointers
+in version 2.31. The ordinary `c_optional` and `c_prototype` contracts select
+the compatible declaration before emission, including in `cc --check`.
+Representative legacy headers are rejected in both `cc --check` and `bin`.
+[Glibc 2.31 release notes](https://sourceware.org/legacy-ml/libc-announce/2020/msg00001.html)
+
 A macOS header audit built and linked wrappers for 151 existing function
 declarations. The remaining ABI gaps include these contracts:
 
@@ -929,10 +936,6 @@ declarations. The remaining ABI gaps include these contracts:
   per-declaration target coverage for `float_t`, `double_t`, and
   `long double`. The underlying C types follow the selected target and
   header, including for macros and writable outputs.
-- `totalorder*` and `totalordermag*` still use the archived
-  `pointer_parameters` marker. They can migrate to `c_optional` with
-  `c_prototype`, which checks the signature at the selector.
-  Glibc 2.31 changed the ordering families from values to const pointers. [#1053](https://github.com/wove-lang/wove/issues/1053) · [Glibc 2.31 release notes](https://sourceware.org/legacy-ml/libc-announce/2020/msg00001.html)
 - The separate `__STDC_VERSION_MATH_H__` markers need feature-macro checks.
 - The Darwin `__sincos*` functions use native `void` results and writable
   outputs. Their exact signatures and availability need activation coverage.
