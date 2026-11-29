@@ -302,6 +302,7 @@ group. Each `cfg` takes one predicate and all applied predicates must pass.
 | `(os "linux")`, `(os "macos")` | The selected Clang target has that OS. |
 | `(arch "aarch64")`, `(arch "x86_64")` | The target has that architecture. |
 | `(os_min 260400)`, `(os_max 260400)` | The target deployment version satisfies the inclusive lower or upper bound. |
+| `(flag name)` | The exact name is present in the effective definitions for this invocation. |
 | `(not predicate)` | The predicate is false. |
 | `(all predicate ...)`, `(any predicate ...)` | All or any of the enclosed predicates pass. Empty `all` is true and empty `any` is false. |
 | `test` | The graph is selected in test mode. |
@@ -318,6 +319,30 @@ to Clang.
 ```wove
 (:pragma (cfg (all (os "macos") (arch "aarch64") (os_min 260400))))
 ```
+
+Flag names use the same spelling as `--define` and are case-sensitive.
+The selected profile and CLI overrides determine the effective list.
+`--clear-defines` clears the list, and a definition such as `xyz=0` still
+selects `(flag xyz)`. The entry and its imports share the same list in
+`cc --check`, `cc`, and `bin`.
+
+Save this as `cfg-example.wove`.
+
+```wove
+(module cfg_example
+    (fn choose
+        (:pragma (cfg (flag xyz)))
+        (params) (returns i32) (body (return 42i32)))
+    (fn choose
+        (:pragma (cfg (not (flag xyz))))
+        (params) (returns i32) (body (return 7i32)))
+    (fn main (params (argv (shared-array (shared-array u8)))) (returns i32)
+        (body (return (call choose)))))
+```
+
+Run `wovec bin cfg-example.wove --define xyz -o cfg-example`.
+The compiled program exits with status 42. Omit `--define xyz` to build
+the branch that exits with status 7.
 
 ### Inline tests
 

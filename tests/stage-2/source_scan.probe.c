@@ -541,7 +541,7 @@ static int dump_module(wvrt_slice parent, wvrt_slice input, int32_t start, int32
 	unsigned char *bytes = selected->wvrt_items;
 	memset(bytes, 0xa5, size);
 	const wvrt_mut_slice output = {bytes, capacity, sizeof(SelectedDeclaration)};
-	const ModuleRead result = read_module_for_target(input, nodes, checked, context, output);
+	const ModuleRead result = read_module_for_target(input, nodes, checked, context, output, (wvrt_slice){0});
 	const int32_t count = result.wv_field_1;
 	int status = EXIT_FAILURE;
 	// Report rows only when the count and untouched destination tail are valid.
@@ -594,7 +594,7 @@ static CheckedModule checked_module(wvrt_slice input, SelectionContext context) 
 	const int32_t rows = nodes.wvrt_length;
 	wvrt_array *selected = wvrt_array_new(rows, sizeof(SelectedDeclaration), _Alignof(SelectedDeclaration), site);
 	const wvrt_mut_slice declarations = {selected->wvrt_items, rows, sizeof(SelectedDeclaration)};
-	const ModuleRead module = read_module_for_target(input, nodes, checked, context, declarations);
+	const ModuleRead module = read_module_for_target(input, nodes, checked, context, declarations, (wvrt_slice){0});
 	const wvrt_slice active = {selected->wvrt_items, module.wv_field_1, sizeof(SelectedDeclaration)};
 	return (CheckedModule){storage, selected, nodes, active, module};
 }
@@ -1082,7 +1082,7 @@ static int finish_tests(wvrt_slice arena, wvrt_slice supplied, wvrt_slice module
 	const wvrt_location site = {__FILE__, __LINE__, 1};
 	wvrt_array *storage = wvrt_array_new(capacity, sizeof(DiscoveredTest), _Alignof(DiscoveredTest), site);
 	const TestDiscovery result = discover_graph_tests(arena, supplied, modules, graph,
-		(wvrt_mut_slice){storage->wvrt_items, capacity, sizeof(DiscoveredTest)});
+		(wvrt_mut_slice){storage->wvrt_items, capacity, sizeof(DiscoveredTest)}, (wvrt_slice){0});
 	const SuppliedFile *files = supplied.wvrt_items;
 	const uint8_t *bytes = arena.wvrt_items;
 	int status = EXIT_FAILURE;
@@ -1222,7 +1222,7 @@ static int graph_mode(int argc, char **argv, SelectionContext context) {
 			(wvrt_mut_slice){modules->wvrt_items, module_capacity, sizeof(GraphModule)},
 			(wvrt_mut_slice){bindings->wvrt_items, capacity, sizeof(GraphBinding)},
 			(wvrt_mut_slice){uses->wvrt_items, capacity, sizeof(GraphUse)},
-			(wvrt_mut_slice){selectors->wvrt_items, capacity, sizeof(GraphSelector)});
+			(wvrt_mut_slice){selectors->wvrt_items, capacity, sizeof(GraphSelector)}, (wvrt_slice){0});
 		wvrt_array_drop(selectors);
 		wvrt_array_drop(uses);
 		if (!grow_scratch || result.wv_field_5 != 16 || capacity > INT32_MAX / 2) { break; }
