@@ -1,0 +1,117 @@
+(module driver_probe_evidence
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Reuse observations at the exact Clang source path, with the original options and input bytes.")
+
+	(use wove-file "../clang/header_evidence.wove" (only (type HeaderEvidence) failed_header_evidence observe_header_evidence))
+	(use wove-file "../clang/ast.wove" (only empty_clang_ast empty_clang_index))
+	(use wove-file "../clang/macros.wove" (only index_macros))
+	(use wove-file "../clang/run.wove" (only observe_header))
+	(use wove-file "../text/bytes.wove" (only same_bytes))
+	(use wove-file "../text/copy.wove" (only append_bytes))
+
+	(struct ProbeEntry
+		(:doc "Keep one declaration index or preprocessor table with the exact invocation context that supplied it.")
+		(fields (options (owned-array u8)) (directory (owned-array u8)) (source (owned-array u8))
+			(kind u8) (evidence HeaderEvidence)))
+
+	(fn copy_input
+		(:doc "Retain the original argument or source bytes for exact context comparison.")
+		(params (input (shared-array u8))) (returns (owned-array u8))
+		(body
+			(let-mut copy (array:alloc u8 input.len))
+			(let end (call append_bytes (borrow-shared input) (borrow-mut copy) 0i32))
+			(return (move copy))))
+
+	(fn equal_input
+		(:doc "Compare both byte lengths and the original contents.")
+		(params (left (shared-array u8)) (right (shared-array u8))) (returns bool)
+		(body (return (call same_bytes (borrow-shared left) 0i32 left.len (borrow-shared right) 0i32 right.len))))
+
+	(fn matching_probe
+		(:doc "Match the evidence kind, directory spelling, packed arguments and emitted source.")
+		(params (entry (shared-ref ProbeEntry)) (options (shared-array u8))
+			(directory (shared-array u8)) (source (shared-array u8)) (kind u8)) (returns bool)
+		(body (return (bool:and (u8:eq entry/kind kind)
+			(bool:and (call equal_input (borrow-shared (struct:get entry directory)) (borrow-shared directory))
+				(bool:and (call equal_input (borrow-shared (struct:get entry options)) (borrow-shared options))
+					(call equal_input (borrow-shared (struct:get entry source)) (borrow-shared source))))))))
+
+	(fn observe_macro_evidence
+		(:doc "Capture and validate the complete final macro table once in this input context.")
+		(params (program (shared-array u8)) (options (shared-array u8)) (directory (shared-array u8))
+			(source (shared-array u8))) (returns HeaderEvidence)
+		(body
+			(if source.len.eqz (then (return (call failed_header_evidence 2u32))))
+			(let observation (call observe_header (borrow-shared program) (borrow-shared options)
+				(borrow-shared directory) (borrow-shared source) (bool true)))
+			(if observation/error.gtz (then (return (call failed_header_evidence observation/error))))
+			(let indexed (call index_macros (borrow-shared (struct:get observation output))))
+			(let error indexed/error)
+			(let present (i32:eq indexed/present 1i32))
+			(return (HeaderEvidence.new (capture (move observation))
+				(tree (call empty_clang_ast 0u32)) (table (call empty_clang_index))
+				(macros (move indexed)) (present present) (error error)))))
+
+	(fn observe_probe
+		(:doc "Select the frontend action without changing its options, probe filename, or evidence interpretation.")
+		(params (program (shared-array u8)) (options (shared-array u8)) (directory (shared-array u8))
+			(source (shared-array u8)) (kind u8)) (returns HeaderEvidence)
+		(body
+			(if
+				(:doc "A macro table has a presence marker and definitions instead of JSON rows.")
+				(kind.eq 1u8)
+				(then (return (call observe_macro_evidence (borrow-shared program) (borrow-shared options)
+					(borrow-shared directory) (borrow-shared source)))))
+			(return (call observe_header_evidence (borrow-shared program) (borrow-shared options)
+				(borrow-shared directory) (borrow-shared source)))))
+
+	(fn find_probe
+		(:doc "Return the retained observation for the same concrete probe.c, if one exists.")
+		(params (entries (shared-array ProbeEntry)) (count i32) (options (shared-array u8))
+			(directory (shared-array u8)) (source (shared-array u8)) (kind u8)) (returns i32)
+		(body
+			(if
+				(:doc "An anonymous stage's temporary filename changes on each probe.")
+				directory.len.eqz
+				(then (return -1i32)))
+			(for
+				(:doc "Only the initialized prefix contains reusable contexts.")
+				(let row) (range 0i32 count)
+				(body
+					(if
+						(:doc "Keep parsed AST and macro observations separate and compare full context bytes.")
+						(call matching_probe (borrow-shared (array:get entries row)) (borrow-shared options)
+							(borrow-shared directory) (borrow-shared source) kind)
+						(then (return row)))))
+			(return -1i32)))
+
+	(fn probe_observation
+		(:doc "Return the row of the existing or newly acquired observation within this invocation.")
+		(params (entries (mut-array ProbeEntry)) (used (mut-array i32)) (program (shared-array u8))
+			(options (shared-array u8)) (directory (shared-array u8)) (source (shared-array u8))
+			(kind u8)) (returns i32)
+		(body
+			(let count used[0i32])
+			(let previous (call find_probe (borrow-shared entries) count (borrow-shared options)
+				(borrow-shared directory) (borrow-shared source) kind))
+			(if previous.not-ltz (then (return previous)))
+			(if (count.eq entries.len) (then (return -1i32)))
+			(let evidence (call observe_probe (borrow-shared program) (borrow-shared options)
+				(borrow-shared directory) (borrow-shared source) kind))
+			(entries.set count (ProbeEntry.new (options (call copy_input (borrow-shared options)))
+				(directory (call copy_input (borrow-shared directory))) (source (call copy_input (borrow-shared source)))
+				(kind kind) (evidence (move evidence))))
+			(used.set 0i32 count.inc)
+			(return count)))
+
+	(fn availability_error
+		(:doc "Map transport, workspace, and frontend failures to the established bridge diagnostics.")
+		(params (error u32)) (returns u32)
+		(body
+			(if error.eqz (then (return 0u32)))
+			(if (error.eq 4u32) (then (return 72u32)))
+			(if (error.eq 6u32) (then (return 73u32)))
+			(if (bool:or (error.eq 5u32) (error.eq 7u32)) (then (return 74u32)))
+			(return 75u32)))
+)

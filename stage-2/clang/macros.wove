@@ -6,52 +6,22 @@
 	(use wove-file "./macro_tokens.wove" (only read_macro_line macro_space))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 
-	(struct MacroValue
-		(:doc "Retain the byte interval of a preprocessor macro value for replaying its observed spelling.")
-		(fields (start i32) (end i32)))
+	(struct MacroDefinition
+		(:doc "Keep the native name and the admitted shape of one captured definition.")
+		(fields (first i32) (last i32) (arity i32) (object bool)))
+
+	(struct MacroIndex
+		(:doc "Retain the validated provider marker and definition rows for repeated native name lookups.")
+		(fields (definitions (owned-array MacroDefinition)) (count i32) (present i32) (error u32)))
+
 	(let define_prefix "#define ")
 	(let header_present "WVPR_HEADER_PRESENT")
 
-	(fn macro_line_end
-		(:doc "Find the end of a definition line inside the complete capture.")
-		(params (capture (shared-array u8)) (start i32)) (returns i32)
-		(body
-			(let-mut cursor start)
-			(while
-				(:doc "An unterminated final line still ends at the capture boundary.")
-				(bool:and (cursor.lt capture.len)
-					(u8:not-eq capture[cursor] 10u8))
-				(body (set cursor cursor.inc)))
-			(return cursor)))
-
-	(fn object_macro_value
-		(:doc "Find the nonempty replacement span for an exact object-like macro name.")
-		(params (capture (shared-array u8)) (name (shared-array u8))) (returns MacroValue)
-		(body
-			(let prefix_width define_prefix.len)
-			(let name_width name.len)
-			(let-mut line 0i32)
-			(while
-				(:doc "Compare the definition prefix, exact name, and its separating space within one line.")
-				(line.lt capture.len)
-				(body
-					(let end (call macro_line_end (borrow-shared capture) line))
-					(let name_start (line.add prefix_width))
-					(if
-						(:doc "A complete object-like definition has room for a name, a space, and a replacement.")
-						(name_width.lt (i32:dec (end.sub name_start)))
-						(then
-							(let name_end (name_start.add name_width))
-							(if
-								(:doc "The space after the name excludes function-like macros and longer names.")
-								(bool:and (u8:eq capture[name_end] 32u8)
-									(bool:and (call same_bytes (borrow-shared capture) line name_start
-										(borrow-shared define_prefix) 0i32 prefix_width)
-										(call same_bytes (borrow-shared capture) name_start name_end
-											(borrow-shared name) 0i32 name_width)))
-								(then (return (MacroValue.new (start name_end.inc) (end end)))))))
-					(set line end.inc)))
-			(return (MacroValue.new (start -1i32) (end -1i32)))))
+	(fn empty_macro_index
+		(:doc "Supply no preprocessor rows when this observation is absent or invalid.")
+		(params (error u32)) (returns MacroIndex)
+		(body (return (MacroIndex.new (definitions (array:alloc MacroDefinition 0i32))
+			(count 0i32) (present -1i32) (error error)))))
 
 	(fn fixed_call_arity
 		(:doc "Count the parameters of a normalized definition already parsed by Clang.")
@@ -71,57 +41,75 @@
 					(if (byte.eq 44u8) (then (set arity arity.inc)))))
 			(return -1i32)))
 
-	(fn function_macro_available
-		(:doc "Require the exact native name, function-like spelling, and fixed arity.")
-		(params (capture (shared-array u8)) (name (shared-array u8)) (arity i32)) (returns bool)
+	(fn index_macros
+		(:doc "Validate and index each complete definition once, retaining the first presence marker.")
+		(params (capture (shared-array u8))) (returns MacroIndex)
 		(body
+			(let minimum_line (define_prefix.len.add 2i32))
+			(let allocated (array:try-alloc MacroDefinition (capture.len.div minimum_line)))
+			(if allocated.is-null (then (return (call empty_macro_index 7u32))))
+			(let-mut definitions (move allocated.unwrap))
+			(let-mut row 0i32)
 			(let-mut cursor 0i32)
+			(let-mut marker -1i32)
 			(while
-				(:doc "Look through the final macro table without inspecting or evaluating replacements.")
+				(:doc "Only complete newline-terminated definition lines can form an observation.")
 				(cursor.lt capture.len)
 				(body
-					(let row (call read_macro_line (borrow-shared capture) cursor (borrow-shared define_prefix)))
-					(let last row/last)
+					(let line (call read_macro_line (borrow-shared capture) cursor (borrow-shared define_prefix)))
+					(let first line/first)
+					(let last line/last)
+					(let end line/end)
 					(if
-						(:doc "Only a parenthesis immediately after the exact name denotes a function-like macro.")
-						(bool:and (last.lt row/end)
-							(bool:and (u8:eq capture[last] 40u8)
-								(call same_bytes (borrow-shared capture) row/first last
-									(borrow-shared name) 0i32 name.len)))
-						(then (return (arity.eq (call fixed_call_arity (borrow-shared capture)
-							last.inc row/end)))))
-					(set cursor row/next)))
-			(return (bool false))))
+						(:doc "Reject an unrelated or truncated line before using any selected name.")
+						(bool:or (end.eq capture.len)
+							(bool:or (first.not-lt end) (bool:not (call same_bytes (borrow-shared capture)
+								cursor first (borrow-shared define_prefix) 0i32 define_prefix.len))))
+						(then (return (call empty_macro_index 6u32))))
+					(set cursor line/next)
+					(if (first.eq last) (then (continue)))
+					(let object (bool:and (last.inc.lt end) (u8:eq capture[last] 32u8)))
+					(let-mut arity -1i32)
+					(if
+						(:doc "A function-like definition has an immediately adjacent formal list.")
+						(bool:and (last.lt end) (u8:eq capture[last] 40u8))
+						(then (set arity (call fixed_call_arity (borrow-shared capture) last.inc end))))
+					(if
+						(:doc "Definitions of different shapes do not participate in positive lookups.")
+						(object.not.and arity.ltz)
+						(then (continue)))
+					(definitions.set row (MacroDefinition.new (first first) (last last) (arity arity) (object object)))
+					(set row row.inc)
+					(if
+						(:doc "Read the marker's exact one-digit object-like replacement.")
+						(marker.ltz.and (object.and (call same_bytes (borrow-shared capture)
+							first last (borrow-shared header_present) 0i32 header_present.len)))
+						(then
+							(if (i32:not-eq (last.add 2i32) end) (then (return (call empty_macro_index 6u32))))
+							(let value capture[last.inc])
+							(if
+								(:doc "Presence is either zero for an absent header or one for a present header.")
+								(bool:and (value.not-eq 48u8) (value.not-eq 49u8))
+								(then (return (call empty_macro_index 6u32))))
+							(set marker (i32:sub (i32:from-u8 value) 48i32))))))
+			(if marker.ltz (then (return (call empty_macro_index 6u32))))
+			(return (MacroIndex.new (definitions (move definitions)) (count row) (present marker) (error 0u32)))))
 
-	(fn macro_header_presence
-		(:doc "Read the probe's exact presence marker. A missing or malformed marker means invalid output.")
-		(params (capture (shared-array u8))) (returns i32)
+	(fn indexed_macro_available
+		(:doc "Resolve the expected exact object replacement or fixed arity without scanning the macro text again.")
+		(params (capture (shared-array u8)) (definitions (shared-array MacroDefinition)) (count i32)
+			(name (shared-array u8)) (arity i32)) (returns bool)
 		(body
-			(let width capture.len)
-			(let prefix_width define_prefix.len)
-			(let-mut line 0i32)
-			(while
-				(:doc "A complete Clang dump consists of newline-terminated macro definitions.")
-				(line.lt width)
+			(for
+				(:doc "Compare only admitted declaration rows, leaving replacement tokens uninterpreted.")
+				(let row) (range 0i32 count)
 				(body
-					(let end (call macro_line_end (borrow-shared capture) line))
-					(let name (line.add prefix_width))
+					(let item definitions[row])
 					(if
-						(:doc "A bare prefix, truncated line, or unrelated output invalidates the capture.")
-						(bool:or (end.eq width)
-							(bool:or (end.le name)
-								(bool:not (call same_bytes (borrow-shared capture) line name
-									(borrow-shared define_prefix) 0i32 prefix_width))))
-						(then (return -1i32)))
-					(set line end.inc)))
-			(let marker (call object_macro_value (borrow-shared capture) (borrow-shared header_present)))
-			(let start marker/start)
-			(if
-				(:doc "A complete marker has one digit after its name.")
-				(start.ltz.or (start.inc.not-eq marker/end))
-				(then (return -1i32)))
-			(let value capture[start])
-			(if (value.eq 48u8) (then (return 0i32)))
-			(if (value.eq 49u8) (then (return 1i32)))
-			(return -1i32)))
+						(:doc "Only the exact native name and requested shape satisfy the selection.")
+						(bool:and (if arity.ltz (then item/object) (else item/arity.not-ltz))
+							(call same_bytes (borrow-shared capture) item/first item/last
+								(borrow-shared name) 0i32 name.len))
+						(then (return (arity.ltz.or (arity.eq item/arity)))))))
+			(return (bool false))))
 )

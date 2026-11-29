@@ -10,9 +10,10 @@
 	(use wove-file "./arguments.wove" (only write_plain_argument))
 	(use wove-file "../c/headers.wove" (only c_header_form))
 	(use wove-file "../c/probe.wove" (only render_frontend_header_source (value header_begin)))
-	(use wove-file "../clang/query.wove" (only query_clang_frontend (type QuerySite)))
-	(use wove-file "../clang/run.wove" (only run_clang_macros))
-	(use wove-file "../clang/macros.wove" (only macro_header_presence object_macro_value function_macro_available))
+	(use wove-file "../clang/query.wove" (only (type QuerySite)))
+	(use wove-file "./probe_evidence.wove" (only (type ProbeEntry) probe_observation availability_error))
+	(use wove-file "../clang/macros.wove" (only indexed_macro_available (type MacroDefinition)))
+	(use wove-file "../clang/header_evidence.wove" (only (type HeaderEvidence)))
 	(use wove-file "../clang/index.wove" (only clang_declaration clang_matches_declaration (type ClangIndex) (type ClangDeclaration)))
 	(use wove-file "./header_origin.wove" (only declaration_in_earlier_include))
 	(use wove-file "./type_headers.wove" (only lookup_native_record lookup_native_scalar_typedef))
@@ -143,60 +144,51 @@
 							(results.set row status.to-u8)))
 					(set row row.inc)))))
 
+	(fn remember_ast_evidence
+		(:doc "Resolve bridge declarations by using the retained index and include witness.")
+		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (shared-array GraphBinding))
+			(first i32) (evidence (shared-ref HeaderEvidence)) (results (mut-array u8))) (returns u32)
+		(body
+			(let error (call availability_error evidence/error))
+			(if error.gtz (then (return error)))
+			(let index (struct:get (struct:get evidence table) index))
+			(let decls (borrow-shared (struct:get (struct:get evidence table) declarations)))
+			(let names (borrow-shared (struct:get (struct:get evidence table) names)))
+			(let marker (call clang_declaration index (borrow-shared decls) (borrow-shared names)
+				(borrow-shared enum_kind) (borrow-shared header_begin)))
+			(let boundary marker/node)
+			(if
+				(:doc "A complete native capture records where the selected header starts.")
+				boundary.ltz
+				(then (return 73u32)))
+			(call remember_header (borrow-shared arena) (borrow-shared files) (borrow-shared bindings)
+				first evidence/present index boundary (borrow-shared decls) (borrow-shared names)
+				(borrow-shared (struct:get (struct:get evidence capture) output)) (borrow-shared (struct:get (struct:get evidence tree) nodes))
+				(borrow-shared (struct:get (struct:get evidence capture) trace)) (borrow-mut results))
+			(return 0u32)))
+
+	(fn remember_ast_entry
+		(:doc "Read the saved observation without transferring its cache entry.")
+		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (shared-array GraphBinding))
+			(first i32) (entry (shared-ref ProbeEntry)) (results (mut-array u8))) (returns u32)
+		(body (return (call remember_ast_evidence (borrow-shared arena) (borrow-shared files)
+			(borrow-shared bindings) first (borrow-shared (struct:get entry evidence)) (borrow-mut results)))))
+
 	(fn lookup_header_ast
-		(:doc "Grow bounded capture and reader storage when an otherwise usable header needs more room.")
+		(:doc "Use one indexed AST and its original include witness for every selection in this context.")
 		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (shared-array GraphBinding))
 			(first i32) (program (shared-array u8)) (options (shared-array u8)) (header (shared-array u8))
-			(directory (shared-array u8)) (prefix (shared-array u8)) (results (mut-array u8)))
+			(directory (shared-array u8)) (prefix (shared-array u8)) (results (mut-array u8))
+			(cache (mut-array ProbeEntry)) (used (mut-array i32)))
 		(returns u32)
 		(body
-			(let site (call selected_site bindings[first]))
-			(let-mut width 1048576i32)
-			(while
-				(:doc "Each iteration owns its own storage, and growth stops at sixteen mebibytes of stdout.")
-				(width.lt 33554432i32)
-				(body
-					(let-mut capture (array:alloc u8 width))
-					(let-mut trace (array:alloc u8 width))
-					(let-mut nodes (array:alloc JsonNode (i32:from-u32 (width.to-u32.shr 3i32))))
-					(let-mut decls (array:alloc ClangDeclaration (i32:from-u32 (width.to-u32.shr 6i32))))
-					(let-mut names (array:alloc u8 (i32:from-u32 (width.to-u32.shr 1i32))))
-					(let query (call query_clang_frontend (borrow-shared program) (borrow-shared options)
-						(borrow-shared directory) (borrow-shared prefix) (borrow-shared header) site
-						(borrow-mut capture) (borrow-mut nodes) (borrow-mut decls) (borrow-mut names) (borrow-mut trace)))
-					(let error query/error)
-					(if
-						(:doc "A complete observation covers all the selected optional names for this header.")
-						error.eqz
-						(then
-							(let index query/index)
-							(let marker (call clang_declaration index (borrow-shared decls) (borrow-shared names)
-								(borrow-shared enum_kind) (borrow-shared header_begin)))
-							(let boundary marker/node)
-							(if
-								(:doc "A complete native capture records where the selected header starts.")
-								boundary.ltz
-								(then (return 73u32)))
-							(call remember_header (borrow-shared arena) (borrow-shared files)
-								(borrow-shared bindings) first query/present
-								index boundary (borrow-shared decls) (borrow-shared names)
-								(borrow-shared capture) (borrow-shared nodes) (borrow-shared trace)
-								(borrow-mut results))
-							(return 0u32)))
-					(if
-						(:doc "A tool failure is separate from a successful query reporting an unavailable declaration.")
-						(error.eq 4u32)
-						(then (return 72u32)))
-					(if
-						(:doc "A successful child must produce a valid header AST and presence fact.")
-						(error.eq 6u32)
-						(then (return 73u32)))
-					(if
-						(:doc "Only capture or AST storage exhaustion is recoverable by allocating more space.")
-						(bool:not (bool:or (error.eq 5u32) (error.eq 7u32)))
-						(then (return 75u32)))
-					(set width (width.add width))))
-			(return 74u32)))
+			(let source (call render_frontend_header_source (borrow-shared prefix) (borrow-shared header)))
+			(let row (call probe_observation (borrow-mut cache) (borrow-mut used) (borrow-shared program) (borrow-shared options)
+				(borrow-shared directory) (borrow-shared source) 0u8))
+			(if row.ltz (then (return 75u32)))
+			(return (call remember_ast_entry (borrow-shared arena) (borrow-shared files)
+				(borrow-shared bindings) first (borrow-shared (array:get cache row))
+				(borrow-mut results)))))
 
 	(fn needs_availability
 		(:doc "Query optional members and require an object-like definition for lossless macros.")
@@ -212,7 +204,8 @@
 	(fn remember_macros
 		(:doc "Resolve each selected macro that needs availability checking by its C spelling against the final macro definitions.")
 		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (shared-array GraphBinding))
-			(first i32) (present bool) (capture (shared-array u8)) (final bool) (results (mut-array u8)))
+			(first i32) (present bool) (capture (shared-array u8)) (definitions (shared-array MacroDefinition))
+			(count i32) (final bool) (results (mut-array u8)))
 		(returns void)
 		(body
 			(let header bindings[first])
@@ -238,13 +231,8 @@
 							(let start (base.add candidate/native_start))
 							(let end (base.add candidate/native_end))
 							(let name (borrow-shared (arena.range start end)))
-							(let matches (if
-								(:doc "A call macro must match its fixed formals. Other optional macros still require an object-like replacement.")
-								call_macro
-								(then (call function_macro_available (borrow-shared capture)
-									(borrow-shared name) candidate/macro_arity))
-								(else (i32:not-ltz (struct:get (call object_macro_value
-									(borrow-shared capture) (borrow-shared name)) start)))))
+							(let matches (call indexed_macro_available (borrow-shared capture)
+								(borrow-shared definitions) count (borrow-shared name) candidate/macro_arity))
 							(let-mut status (if call_macro (then 71u8) (else 76u8)))
 							(if candidate/null_value
 								(then (set status invalid_null_value.to-u8)))
@@ -263,58 +251,45 @@
 							(results.set row status)))
 					(set row row.inc)))))
 
+	(fn remember_macro_evidence
+		(:doc "Apply definitions from one observation to the selected bindings in their original order.")
+		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (shared-array GraphBinding))
+			(first i32) (evidence (shared-ref HeaderEvidence)) (final bool) (results (mut-array u8))) (returns u32)
+		(body
+			(let error (call availability_error evidence/error))
+			(if error.gtz (then (return error)))
+			(call remember_macros (borrow-shared arena) (borrow-shared files) (borrow-shared bindings)
+				first evidence/present (borrow-shared (struct:get (struct:get evidence capture) output))
+				(borrow-shared (struct:get (struct:get evidence macros) definitions))
+				(struct:get (struct:get evidence macros) count) final (borrow-mut results))
+			(return 0u32)))
+
+	(fn remember_macro_entry
+		(:doc "Read the saved observation without transferring its cache entry.")
+		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (shared-array GraphBinding))
+			(first i32) (entry (shared-ref ProbeEntry)) (final bool) (results (mut-array u8))) (returns u32)
+		(body (return (call remember_macro_evidence (borrow-shared arena) (borrow-shared files)
+			(borrow-shared bindings) first (borrow-shared (struct:get entry evidence)) final (borrow-mut results)))))
+
 	(fn lookup_header_macros
-		(:doc "Capture macro definitions using the same frontend settings as the native unit.")
+		(:doc "Resolve the selected macros using the validated capture of this exact C context.")
 		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (shared-array GraphBinding))
 			(first i32) (program (shared-array u8)) (options (shared-array u8)) (source (shared-array u8))
-			(directory (shared-array u8)) (final bool) (results (mut-array u8)))
+			(directory (shared-array u8)) (final bool) (results (mut-array u8)) (cache (mut-array ProbeEntry)) (used (mut-array i32)))
 		(returns u32)
 		(body
-			(if
-				(:doc "Source generation must succeed before launching the frontend.")
-				source.len.eqz
-				(then (return 75u32)))
-			(let-mut width 65536i32)
-			(while
-				(:doc "Retry exhausted capture storage up to the same output bound as an AST query.")
-				(width.lt 33554432i32)
-				(body
-					(let-mut capture (array:alloc u8 width))
-					(let-mut trace (array:alloc u8 width))
-					(let result (call run_clang_macros (borrow-shared program) (borrow-shared options)
-						(borrow-shared directory) (borrow-shared source)
-						(borrow-mut capture) (borrow-mut trace)))
-					(let error result/error)
-					(if
-						(:doc "A complete capture supplies the presence marker and exact macro definitions.")
-						error.eqz
-						(then
-							(let length result/length)
-							(let present (call macro_header_presence (borrow-shared (capture.range 0i32 length))))
-							(if
-								(:doc "Invalid capture output has its own import diagnostic.")
-								present.ltz
-								(then (return 73u32)))
-							(call remember_macros (borrow-shared arena) (borrow-shared files)
-								(borrow-shared bindings) first (present.eq 1i32)
-								(borrow-shared (capture.range 0i32 length)) final (borrow-mut results))
-							(return 0u32)))
-					(if
-						(:doc "A frontend failure differs from a successful capture of an absent macro.")
-						(error.eq 4u32)
-						(then (return 72u32)))
-					(if
-						(:doc "Only exhaustion of capture storage can be retried with a larger buffer.")
-						(error.not-eq 5u32)
-						(then (return 75u32)))
-					(set width (width.add width))))
-			(return 74u32)))
+			(let row (call probe_observation (borrow-mut cache) (borrow-mut used) (borrow-shared program) (borrow-shared options)
+				(borrow-shared directory) (borrow-shared source) 1u8))
+			(if row.ltz (then (return 75u32)))
+			(return (call remember_macro_entry (borrow-shared arena) (borrow-shared files)
+				(borrow-shared bindings) first (borrow-shared (array:get cache row)) final
+				(borrow-mut results)))))
 
 	(fn check_final_macro
 		(:doc "Recheck selected macros whose definitions must survive the native unit's include order.")
 		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (shared-array GraphBinding))
 			(first i32) (program (shared-array u8)) (options (shared-array u8)) (directory (shared-array u8))
-			(results (mut-array u8)))
+			(results (mut-array u8)) (cache (mut-array ProbeEntry)) (used (mut-array i32)))
 		(returns u32)
 		(body
 			(let stop bindings.len)
@@ -337,13 +312,13 @@
 			(return (call lookup_header_macros (borrow-shared arena) (borrow-shared files)
 				(borrow-shared bindings) first (borrow-shared program)
 				(borrow-shared options) (borrow-shared source) (borrow-shared directory)
-				(bool true) (borrow-mut results)))))
+				(bool true) (borrow-mut results) (borrow-mut cache) (borrow-mut used)))))
 
 	(fn lookup_header
 		(:doc "Probe macros and types with their declared prerequisites and native functions in the emitted include context.")
 		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (shared-array GraphBinding))
 			(first i32) (program (shared-array u8)) (options (shared-array u8)) (header (shared-array u8))
-			(directory (shared-array u8)) (results (mut-array u8)))
+			(directory (shared-array u8)) (results (mut-array u8)) (cache (mut-array ProbeEntry)) (used (mut-array i32)))
 		(returns u32)
 		(body
 			(let selected bindings[first])
@@ -399,25 +374,25 @@
 					(let result (call lookup_header_macros (borrow-shared arena) (borrow-shared files)
 						(borrow-shared bindings) first (borrow-shared program)
 						(borrow-shared options) (borrow-shared source) (borrow-shared directory)
-						(bool false) (borrow-mut results)))
+						(bool false) (borrow-mut results) (borrow-mut cache) (borrow-mut used)))
 					(if
 						(:doc "Check that a present null or call macro remains usable after the full include order.")
 						(bool:and (selected/null_value.or call_macro)
 							(result.eqz.and (u8:eq results[first] 1u8)))
 						(then (return (call check_final_macro (borrow-shared arena) (borrow-shared files)
 							(borrow-shared bindings) first (borrow-shared program) (borrow-shared options)
-							(borrow-shared directory) (borrow-mut results)))))
+							(borrow-shared directory) (borrow-mut results) (borrow-mut cache) (borrow-mut used)))))
 					(return result)))
 			(return (call lookup_header_ast (borrow-shared arena) (borrow-shared files)
 				(borrow-shared bindings) first (borrow-shared program)
 				(borrow-shared options) (borrow-shared header) (borrow-shared directory)
-				(borrow-shared (prefix.range 0i32 end.to-i32)) (borrow-mut results)))))
+				(borrow-shared (prefix.range 0i32 end.to-i32)) (borrow-mut results) (borrow-mut cache) (borrow-mut used)))))
 
 	(fn probe_include_path
 		(:doc "Use the defining Wove file's directory for project headers in retained-only builds.")
 		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (shared-array GraphBinding))
 			(canonical (shared-array u8)) (options (shared-array u8)) (header (shared-array u8))
-			(first i32) (program (shared-array u8)) (directory (shared-array u8)) (results (mut-array u8)))
+			(first i32) (program (shared-array u8)) (directory (shared-array u8)) (results (mut-array u8)) (cache (mut-array ProbeEntry)) (used (mut-array i32)))
 		(returns u32)
 		(body
 			(if
@@ -426,7 +401,7 @@
 				(then (return (call lookup_header (borrow-shared arena) (borrow-shared files)
 					(borrow-shared bindings) first (borrow-shared program)
 					(borrow-shared options) (borrow-shared header)
-					(borrow-shared directory) (borrow-mut results)))))
+					(borrow-shared directory) (borrow-mut results) (borrow-mut cache) (borrow-mut used)))))
 			(let binding bindings[first])
 			(if
 				(:doc "The entry path may be virtual in the bundled graph; use its canonical input path.")
@@ -434,19 +409,19 @@
 				(then (return (call lookup_quoted_header (borrow-shared arena) (borrow-shared files)
 					(borrow-shared bindings) first (borrow-shared program)
 					(borrow-shared options) (borrow-shared header) (borrow-shared canonical)
-					(borrow-mut results)))))
+					(borrow-mut results) (borrow-mut cache) (borrow-mut used)))))
 			(let provider files[binding/header_file])
 			(return (call lookup_quoted_header (borrow-shared arena) (borrow-shared files)
 				(borrow-shared bindings) first (borrow-shared program)
 				(borrow-shared options) (borrow-shared header)
 				(borrow-shared (arena.range provider/path_start provider/path_end))
-				(borrow-mut results)))))
+				(borrow-mut results) (borrow-mut cache) (borrow-mut used)))))
 
 	(fn lookup_quoted_header
 		(:doc "Lend an additional quote-only search directory for the retained source's project include.")
 		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (shared-array GraphBinding))
 			(first i32) (program (shared-array u8)) (options (shared-array u8)) (header (shared-array u8))
-			(defining_path (shared-array u8)) (results (mut-array u8)))
+			(defining_path (shared-array u8)) (results (mut-array u8)) (cache (mut-array ProbeEntry)) (used (mut-array i32)))
 		(returns u32)
 		(body
 			(let size options.len)
@@ -475,13 +450,13 @@
 			(return (call lookup_header (borrow-shared arena) (borrow-shared files)
 				(borrow-shared bindings) first (borrow-shared program)
 				(borrow-shared (packed.range 0i32 end)) (borrow-shared header)
-				(borrow-shared empty) (borrow-mut results)))))
+				(borrow-shared empty) (borrow-mut results) (borrow-mut cache) (borrow-mut used)))))
 
 	(fn probe_decoded_header
 		(:doc "Apply the same delimiter convention as C emission for a bare project path.")
 		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (shared-array GraphBinding))
 			(first i32) (program (shared-array u8)) (canonical (shared-array u8)) (options (shared-array u8))
-			(header (shared-array u8)) (directory (shared-array u8)) (results (mut-array u8)))
+			(header (shared-array u8)) (directory (shared-array u8)) (results (mut-array u8)) (cache (mut-array ProbeEntry)) (used (mut-array i32)))
 		(returns u32)
 		(body
 			(let form (call c_header_form (borrow-shared header)))
@@ -495,7 +470,7 @@
 				(then (return (call probe_include_path (borrow-shared arena) (borrow-shared files)
 					(borrow-shared bindings) (borrow-shared canonical)
 					(borrow-shared options) (borrow-shared header) first
-					(borrow-shared program) (borrow-shared directory) (borrow-mut results)))))
+					(borrow-shared program) (borrow-shared directory) (borrow-mut results) (borrow-mut cache) (borrow-mut used)))))
 			(let length header.len)
 			(if
 				(:doc "Reserve space for both project quotes.")
@@ -508,13 +483,13 @@
 			(return (call probe_include_path (borrow-shared arena) (borrow-shared files)
 				(borrow-shared bindings) (borrow-shared canonical)
 				(borrow-shared options) (borrow-shared quoted) first
-				(borrow-shared program) (borrow-shared directory) (borrow-mut results)))))
+				(borrow-shared program) (borrow-shared directory) (borrow-mut results) (borrow-mut cache) (borrow-mut used)))))
 
 	(fn probe_binding
 		(:doc "Decode the header from the selected bridge's own source file.")
 		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (shared-array GraphBinding))
 			(first i32) (program (shared-array u8)) (canonical (shared-array u8)) (options (shared-array u8))
-			(directory (shared-array u8)) (results (mut-array u8)))
+			(directory (shared-array u8)) (results (mut-array u8)) (cache (mut-array ProbeEntry)) (used (mut-array i32)))
 		(returns u32)
 		(body
 			(let binding bindings[first])
@@ -534,7 +509,7 @@
 				(borrow-shared bindings) first (borrow-shared program)
 				(borrow-shared canonical) (borrow-shared options)
 				(borrow-shared (spelling.range 0i32 decoded/written)) (borrow-shared directory)
-				(borrow-mut results)))))
+				(borrow-mut results) (borrow-mut cache) (borrow-mut used)))))
 
 	(fn cached_status
 		(:doc "Read the selected binding's cached availability through a shared loan.")
@@ -549,6 +524,10 @@
 		(body
 			(let program (call clang_program))
 			(let-mut results (array:alloc u8 bindings.len))
+			(let limit bindings.len)
+			(let capacity (if (limit.lt 1073741824i32) (then (limit.add limit)) (else 0i32)))
+			(let-mut cache (array:alloc ProbeEntry capacity))
+			(let-mut used (array:alloc i32 1i32))
 			(let-mut row first)
 			(while
 				(:doc "A zero result has yet to be checked; one means the member was available.")
@@ -567,7 +546,7 @@
 									(set status (call probe_binding (borrow-shared arena) (borrow-shared files)
 										(borrow-shared bindings) row (borrow-shared program)
 										(borrow-shared canonical) (borrow-shared options) (borrow-shared directory)
-										(borrow-mut results)))
+										(borrow-mut results) (borrow-mut cache) (borrow-mut used)))
 									(if
 										(:doc "Use the memoized exact lookup after a successful probe.")
 										status.eqz
