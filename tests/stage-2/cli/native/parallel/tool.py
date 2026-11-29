@@ -23,7 +23,17 @@ def await_marker(path):
 # Forward the actual frontend output, applying any manifest-supplied capture changes.
 def run_probe(command, action):
 	trace = action.get("trace")
-	result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE if trace else None)
+	append = action.get("append_source")
+	source = Path(command[-1])
+	original = source.read_bytes() if append else None
+	# Append a fixture only while observing the selected complete translation unit.
+	try:
+		if append:
+			source.write_bytes(original + Path(append).read_bytes())
+		result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE if trace else None)
+	finally:
+		if append:
+			source.write_bytes(original)
 	if trace:
 		observed = result.stderr
 		assert len(observed) >= trace["minimum"], len(observed)
@@ -67,7 +77,8 @@ def main(arguments):
 		os.environ["PATH"] = os.environ.pop("WOVE_FIXTURE_TOOL_PATH")
 	clang = json.loads(os.environ["WOVE_PARALLEL_CLANG"])
 	actions = json.loads(os.environ["WOVE_PARALLEL_ACTIONS"])
-	if "-o" not in arguments and "-###" not in arguments:
+	clang += actions.get("tool_arguments", [])
+	if "-o" not in arguments:
 		source = Path(arguments[-1])
 		for action in actions.get("preflight", []):
 			if action["flag"] not in arguments or ("file" in action and source.name != action["file"]):
