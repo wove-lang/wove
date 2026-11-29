@@ -90,6 +90,7 @@ def check_phase(label, phase, result, expected, fixtures, diagnostic="-"):
 
 # Execute a published program using only the argv and stdin declared for the run phase.
 def run_program(root, program, label, fixtures, expected, phase="run"):
+	label = expected.get("label", label)
 	inputs = {"input": phase_bytes(expected["stdin"], fixtures)} if "stdin" in expected else {"stdin": subprocess.DEVNULL}
 	arguments = supplied_arguments(expected.get("argv", []))
 	result = subprocess.run([program, *arguments], cwd=root, capture_output=True, timeout=30, **inputs)
