@@ -1,0 +1,89 @@
+(module emit_compile_inputs
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Expose checked compile-time input requests so host loaders never interpret Wove binding values.")
+	(use wove-file "./embeds.wove" (only embed_request embed_failure))
+	(use wove-file "./text.wove" (only c_byte c_literal_text))
+	(use wove-file "./runtime.wove" (only write_c_number))
+	(use wove-file "../source/environment.wove" (only environment_directive))
+	(use wove-file "../source/strings.wove" (only decode_string))
+	(use wove-file "../source/scan.wove" (only (type SourceNode) (type Token)))
+	(use wove-file "../source/graph.wove" (only (type GraphModule)))
+	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
+	(use wove-file "../source/assets.wove" (only decode_asset_value embed_check (type EmbedCheck)))
+	(use wove-file "../scalar/flow.wove" (only (type ScalarStatement)))
+	(use wove-file "../scalar/loans.wove" (only (type ScalarExpression)))
+	(fn write_compile_input_pass
+		(:doc "Frame environment names as E/name/NUL and files as F/owner/NUL/path/NUL using exact checked bytes.")
+		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (modules (shared-array GraphModule))
+			(nodes (shared-array SourceNode)) (statements (shared-array ScalarStatement)) (expressions (shared-array ScalarExpression))
+			(output (mut-array u8)) (writing bool)) (returns EmbedCheck)
+		(body
+			(let-mut cursor 0u32)
+			(let-mut row 0i32)
+			(while
+				(:doc "Every active environment-backed initializer affects the compiled artifact, including an absent selector.")
+				(row.lt statements.len)
+				(body
+					(let binding statements[row])
+					(if
+						(:doc "Inactive declarations and aliases do not create a second environment read.")
+						(bool:or (binding/kind.eq 62u32) (binding/kind.eq 15u32))
+						(then
+							(let directive (call environment_directive (borrow-shared arena) (borrow-shared nodes) nodes[row]))
+							(if
+								(:doc "The value pass has already validated every selected environment name.")
+								directive/name.not-ltz
+								(then
+									(let key nodes[directive/name])
+									(let-mut name (array:alloc u8 (key/end.sub key/start)))
+									(let decoded (call decode_string (borrow-shared arena)
+										(Token.new (kind 2u32) (start key/start) (end key/end) (error 0u32)) (borrow-mut name)))
+									(set cursor (call c_byte (borrow-mut output) cursor 69u8 writing))
+									(set cursor (call c_literal_text (borrow-shared (name.range 0i32 decoded/written)) (borrow-mut output) cursor writing))
+									(set cursor (call c_byte (borrow-mut output) cursor 0u8 writing))))))
+					(set row row.inc)))
+			(set row 0i32)
+			(while
+				(:doc "Only genuine checked embeds request files, and each request retains its reached module path.")
+				(row.lt expressions.len)
+				(body
+					(let expression expressions[row])
+					(if
+						(:doc "Selected raw strings supply values but do not themselves read files.")
+						(expression/kind.eq 60u32)
+						(then
+							(let request (call embed_request expression))
+							(let-mut path (array:alloc u8 (request/value_end.sub request/value_start)))
+							(let width (call decode_asset_value (borrow-shared arena) request (borrow-mut path)))
+							(if
+								(:doc "Invalid values keep the authored operand diagnostic before the loader receives a path.")
+								width.ltz
+								(then (return (call embed_failure expression files[expression/target]/source_start))))
+							(set cursor (call c_byte (borrow-mut output) cursor 70u8 writing))
+							(set cursor (call write_c_number (borrow-mut output) cursor modules[expression/target]/path writing))
+							(set cursor (call c_byte (borrow-mut output) cursor 0u8 writing))
+							(set cursor (call c_literal_text (borrow-shared (path.range 0i32 width)) (borrow-mut output) cursor writing))
+							(set cursor (call c_byte (borrow-mut output) cursor 0u8 writing))))
+					(set row row.inc)))
+			(if
+				(:doc "The byte protocol uses the same bounded output ABI as C emission.")
+				(cursor.gt 2147483647u32)
+				(then (return (call embed_check 0i32 0i32 0i32 0i32 16u32))))
+			(return (call embed_check cursor.to-i32 0i32 0i32 0i32 0u32))))
+	(fn write_compile_inputs
+		(:doc "Measure every checked request before writing, preserving short destinations unchanged.")
+		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (modules (shared-array GraphModule))
+			(nodes (shared-array SourceNode)) (statements (shared-array ScalarStatement)) (expressions (shared-array ScalarExpression))
+			(output (mut-array u8))) (returns EmbedCheck)
+		(body
+			(let measured (call write_compile_input_pass (borrow-shared arena) (borrow-shared files) (borrow-shared modules)
+				(borrow-shared nodes) (borrow-shared statements) (borrow-shared expressions) (borrow-mut output) (bool false)))
+			(if measured/error.gtz (then (return measured)))
+			(if
+				(:doc "A short sink cannot contain a complete framed request sequence.")
+				(output.len.lt measured/count)
+				(then (return (call embed_check 0i32 0i32 0i32 0i32 16u32))))
+			(return (call write_compile_input_pass (borrow-shared arena) (borrow-shared files) (borrow-shared modules)
+				(borrow-shared nodes) (borrow-shared statements) (borrow-shared expressions) (borrow-mut output) (bool true)))))
+)
