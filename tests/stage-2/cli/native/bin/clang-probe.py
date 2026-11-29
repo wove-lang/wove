@@ -36,6 +36,9 @@ def main():
 		if flag in arguments and (status in os.environ or output in os.environ):
 			sys.stdout.write(os.environ.get(output, ""))
 			return int(os.environ.get(status, "0"))
+	# Cross-target link fixtures check portable public headers with the real host SDK.
+	if "-ast-dump=json" in arguments and os.environ.get("WOVE_CLANG_HOST_AST") == "1":
+		run_clang([argument for argument in arguments if not argument.startswith("--target=")])
 	# Capture the bytes presented to Clang before the driver can clean up its stage.
 	if "WOVE_CLANG_CAPTURE_UNIT" in os.environ and "-o" in arguments:
 		output = Path(arguments[arguments.index("-o") + 1])
