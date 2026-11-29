@@ -3,8 +3,6 @@
 
 PYTHON ?= python3
 CLANG ?= clang
-# Only an explicit CFLAGS override replaces the final profile's release flags.
-EXPLICIT_CFLAGS := $(filter-out undefined default,$(origin CFLAGS))
 CFLAGS ?= -O1 -fno-inline-functions
 BUILD_DIR ?= build
 VSCE ?= npx --yes @vscode/vsce@4.1.1
@@ -171,7 +169,7 @@ stage-1: $(BOOTSTRAP_COMPILER)
 stage-2: $(NATIVE_COMPILER)
 
 # Compare all native emissions from the same graph and exercise the final executable.
-self-host: export WOVE_BUILD_CLANG = $(CLANG) $(CFLAGS)
+self-host: export WOVE_BUILD_CLANG = $(CLANG)
 self-host: $(FINAL_COMPILER) $(SELF_HOST_SOURCE)/.ready
 	CLANG="$(abspath $(BUILD_CLANG))" "$(FINAL_COMPILER)" cc --release $(COMPILER_SOURCE_ARGS) -o "$(SELF_HOST_VERIFIED)"
 	cmp "$(STAGE2)/.wovec-cache/default/wovec/bin/main.c" "$(BUILD_DIR)/.wovec-cache/release/wovec/bin/main.c"
@@ -568,21 +566,19 @@ endef
 $(SELF_HOST_SOURCE)/.ready: $(SELF_HOST_INPUTS) $(COMPILER_ROOT) $(SELF_HOST_TREE_INPUTS) $(BUILD_VERSION) force-build-info
 	$(call build_versioned,sh "$(SELF_HOST_INPUTS)" "$(@D)" "$(BUILD_VERSION)")
 
-# Use profile paths normally and forward intermediate or explicitly overridden Make flags.
+# Let native compiler builds resolve their flags from the selected profile.
 define build_with_wovec
-	$(call build_versioned,printf 'Building %s\n' "$@"; set --; \
-		$(if $(2),set -- $(CFLAGS); count=$$#; \
-		for flag do set -- "$$@" --cflag "$$flag"; done; shift "$$count"; set -- --clear-cflags "$$@";) \
+	$(call build_versioned,printf 'Building %s\n' "$@"; \
 		$(PYTHON) "$(BUILD_COMMAND)" env CLANG="$(abspath $(BUILD_CLANG))" \
-		"$<" bin $(1) $(COMPILER_SOURCE_ARGS) $(3) "$$@")
+		"$<" bin $(1) $(COMPILER_SOURCE_ARGS) $(2))
 endef
 
 $(NATIVE_COMPILER) $(FINAL_COMPILER): export WOVE_BUILD_CLANG = $(CLANG)
 $(NATIVE_COMPILER): $(BOOTSTRAP_COMPILER) $(SELF_HOST_SOURCE)/.ready $(BUILD_CLANG) $(BUILD_COMMAND) wovec.jsonc $(BUILD_VERSION) force-build-info
-	$(call build_with_wovec,,yes,-o "$@")
+	$(call build_with_wovec,,-o "$@")
 
 $(FINAL_COMPILER): $(NATIVE_COMPILER) $(SELF_HOST_SOURCE)/.ready $(BUILD_CLANG) $(BUILD_COMMAND) wovec.jsonc $(BUILD_VERSION) force-build-info
-	$(call build_with_wovec,--release,$(EXPLICIT_CFLAGS),$(if $(filter $(abspath build/wovec),$(abspath $@)),,-o "$@"))
+	$(call build_with_wovec,--release,$(if $(filter $(abspath build/wovec),$(abspath $@)),,-o "$@"))
 
 # Link the standalone seed utilities against the same runtime.
 $(SEED_UTILITY_PROGRAMS): %: %.c $(STAGE1)/runtime.o
