@@ -1,0 +1,118 @@
+(module native_context_capture
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Capture complete preprocessing bytes and dependency graphs through the selected native toolchain only.")
+
+	(use wove-file "../../clang/run.wove" (only clang_arguments (value private_probe)))
+	(use wove-file "../../clang/observation.wove" (only (type ClangObservation) capture_observation_files_with_policy read_capture capture_path failed_observation))
+	(use wove-file "../../io/temporary.wove" (only create_temporary_directory))
+	(use wove-file "../../text/copy.wove" (only append_bytes))
+	(use wove-file "../../text/bytes.wove" (only same_bytes))
+	(use wove-file "../publication.wove" (only stage_file))
+	(use c-header "<unistd.h>" (only unlink rmdir))
+
+	(let directory_suffix "/wove-context.XXXXXX")
+	(let graph_suffix "/dependencies.dot")
+	(let graph_flags "-Xclang\u0000-dependency-dot\u0000-Xclang\u0000")
+	(let preprocessing_flags "\u0000-Wno-everything\u0000-Wsystem-headers\u0000-Wdate-time\u0000-Werror=date-time\u0000-E\u0000-P\u0000-H\u0000--\u0000")
+	(let sentinel "\ntypedef int wvrt_context_observation_complete;\n")
+	(let complete_word "typedef int wvrt_context_observation_complete;")
+	(let capture_limit 67108864i32)
+
+	(struct ContextCapture
+		(:doc "Error 4 identifies tool execution failure; errors 3 and 5 identify unusable transport or bounded evidence.")
+		(fields (observation ClangObservation) (graph (owned-array u8)) (error u32)))
+
+	(fn failed_context_capture
+		(:doc "No failed observation exposes a partial token, include, or dependency stream.")
+		(params (error u32)) (returns ContextCapture)
+		(body (return (ContextCapture.new (observation (call failed_observation error))
+			(graph (array:alloc u8 0i32)) (error error)))))
+
+	(fn capture_context_in
+		(:doc "Collect stdout, stderr and the complete private DOT graph from one Clang invocation without changing caller dependency modes.")
+		(params (program (shared-array u8)) (options (shared-array u8)) (path (shared-array u8))
+			(directory (shared-array u8)) (graph (shared-array u8))) (returns ContextCapture)
+		(body
+			(let width (graph_flags.len.add (graph.len.add preprocessing_flags.len)))
+			(let allocation (array:try-alloc u8 width))
+			(if allocation.is-null (then (return (call failed_context_capture 3u32))))
+			(let-mut flags (move allocation.unwrap))
+			(let first (call append_bytes (borrow-shared graph_flags) (borrow-mut flags) 0i32))
+			(let second (call append_bytes (borrow-shared graph) (borrow-mut flags) first))
+			(let end (call append_bytes (borrow-shared preprocessing_flags) (borrow-mut flags) second))
+			(let packed (call clang_arguments (borrow-shared options) (borrow-shared flags) (borrow-shared path) private_probe))
+			(if packed.is-null (then (return (call failed_context_capture 3u32))))
+			(let arguments (move packed.unwrap))
+			(let observed (call capture_observation_files_with_policy (borrow-shared program) (borrow-shared arguments)
+				(borrow-shared directory) capture_limit.dec capture_limit.dec (bool false)))
+			(if observed/error.not-eqz (then (return (call failed_context_capture observed/error))))
+			(let dependency (call read_capture (borrow-shared graph) capture_limit.dec))
+			(if dependency.is-null (then (return (call failed_context_capture 5u32))))
+			(return (ContextCapture.new (observation (move observed))
+				(graph (move dependency.unwrap)) (error 0u32)))))
+
+	(fn capture_context
+		(:doc "Keep every temporary file outside quote include lookup and remove it through native bridges after the child is reaped.")
+		(params (program (shared-array u8)) (options (shared-array u8)) (path (shared-array u8))) (returns ContextCapture)
+		(body
+			(let directory (call create_temporary_directory (borrow-shared directory_suffix)))
+			(if directory.len.eqz (then (return (call failed_context_capture 3u32))))
+			(let graph_path (call capture_path (borrow-shared directory) (borrow-shared graph_suffix)))
+			(if
+				(:doc "Even a path allocation failure must release the privately owned empty directory.")
+				graph_path.is-null
+				(then (let removed (call rmdir (borrow-shared directory))) (return (call failed_context_capture 3u32))))
+			(let graph (move graph_path.unwrap))
+			(let result (call capture_context_in (borrow-shared program) (borrow-shared options) (borrow-shared path)
+				(borrow-shared directory) (borrow-shared graph)))
+			(let removed_graph (call unlink (borrow-shared graph)))
+			(let removed_directory (call rmdir (borrow-shared directory)))
+			(if
+				(:doc "A successful certificate may not leave private dependency evidence behind.")
+				(bool:and result/error.eqz (bool:or removed_graph.not-eqz removed_directory.not-eqz))
+				(then (return (call failed_context_capture 3u32))))
+			(return (move result))))
+
+	(fn complete_context_output
+		(:doc "The appended EOF declaration must survive preprocessing after every complete captured byte.")
+		(params (output (shared-array u8))) (returns bool)
+		(body
+			(let-mut end output.len)
+			(while
+				(:doc "Only trailing C whitespace may follow the exact EOF marker.")
+				end.gtz
+				(body
+					(let byte output[end.dec])
+					(if (bool:not (bool:or (byte.eq 32u8) (bool:and (byte.not-lt 9u8) (byte.lt 14u8)))) (then (break)))
+					(set end end.dec)))
+			(if (end.lt complete_word.len) (then (return (bool false))))
+			(return (call same_bytes (borrow-shared output) (end.sub complete_word.len) end
+				(borrow-shared complete_word) 0i32 complete_word.len))))
+
+	(fn capture_saved_context
+		(:doc "A failed staging write supplies no usable source to the selected frontend.")
+		(params (program (shared-array u8)) (options (shared-array u8)) (path (shared-array u8)) (saved bool)) (returns ContextCapture)
+		(body
+			(if saved.not (then (return (call failed_context_capture 3u32))))
+			(return (call capture_context (borrow-shared program) (borrow-shared options) (borrow-shared path)))))
+
+	(fn preprocess_context
+		(:doc "Observe at the actual source path, restoring the exact expected compile bytes on every outcome.")
+		(params (program (shared-array u8)) (options (shared-array u8)) (path (shared-array u8))
+			(source (shared-array u8)) (restore (shared-array u8))) (returns ContextCapture)
+		(body
+			(if (source.len.gt (i32:sub 67108863i32 sentinel.len)) (then (return (call failed_context_capture 5u32))))
+			(let allocation (array:try-alloc u8 (source.len.add sentinel.len)))
+			(if allocation.is-null (then (return (call failed_context_capture 3u32))))
+			(let-mut probe (move allocation.unwrap))
+			(let first (call append_bytes (borrow-shared source) (borrow-mut probe) 0i32))
+			(let end (call append_bytes (borrow-shared sentinel) (borrow-mut probe) first))
+			(let saved (call stage_file (borrow-shared path) (borrow-shared probe)))
+			(let result (call capture_saved_context (borrow-shared program) (borrow-shared options) (borrow-shared path) saved))
+			(let restored (call stage_file (borrow-shared path) (borrow-shared restore)))
+			(if restored.not (then (return (call failed_context_capture 3u32))))
+			(if result/error.not-eqz (then (return (move result))))
+			(if (bool:not (call complete_context_output (borrow-shared result/observation/output))) (then (return (call failed_context_capture 5u32))))
+			(return (move result))))
+)

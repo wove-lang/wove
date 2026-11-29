@@ -1,0 +1,67 @@
+(module context_inputs
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Retain exact regular-file bytes and canonical identities throughout the bounded native certificate.")
+
+	(use wove-file "../files.wove" (only file_stamp read_source_file canonical_path))
+	(use wove-file "../../clang/observation.wove" (only read_capture))
+	(use wove-file "../../text/bytes.wove" (only same_bytes))
+
+	(let context_input_limit 4096i32)
+	(let context_byte_limit 67108864i32)
+
+	(struct ContextInputAppend
+		(:doc "A nonzero error invalidates the whole inventory instead of admitting a partial input set.")
+		(fields (count i32) (bytes i32) (error u32)))
+
+	(fn context_input_failure
+		(:doc "Discard all partial inventory counts after an unavailable, changed or out-of-budget input.")
+		(params) (returns ContextInputAppend)
+		(body (return (ContextInputAppend.new (count 0i32) (bytes 0i32) (error 5u32)))))
+
+	(fn record_context_input
+		(:doc "Resolve each selected file once and retain complete bytes under explicit file-count and aggregate-byte budgets.")
+		(params (path (shared-array u8)) (paths (mut-array (owned-array u8))) (contents (mut-array (owned-array u8))) (count i32) (bytes i32)) (returns ContextInputAppend)
+		(body
+			(let canonical (call canonical_path (borrow-shared path)))
+			(if canonical.len.eqz (then (return (call context_input_failure))))
+			(for
+				(:doc "Aliases share one exact canonical snapshot, preserving the original complete file spelling for subsequent checks.")
+				(let index) (range 0i32 count)
+				(body
+					(let existing (borrow-shared paths[index]))
+					(if
+						(:doc "Already recorded canonical paths reuse their original complete snapshot.")
+						(call same_bytes (borrow-shared canonical) 0i32 canonical.len (borrow-shared existing) 0i32 existing.len)
+						(then (return (ContextInputAppend.new (count count) (bytes bytes) (error 0u32)))))))
+			(if (bool:or (count.not-lt paths.len) (count.not-lt contents.len)) (then (return (call context_input_failure))))
+			(let content (call read_capture (borrow-shared canonical) (context_byte_limit.dec.sub bytes)))
+			(if content.is-null (then (return (call context_input_failure))))
+			(let captured (move content.unwrap))
+			(let size captured.len)
+			(paths.set count (move canonical))
+			(contents.set count (move captured))
+			(return (ContextInputAppend.new (count count.inc) (bytes (bytes.add size)) (error 0u32)))))
+
+	(fn context_inputs_unchanged
+		(:doc "Reread each complete selected input after observations and compare every byte before publishing a certificate.")
+		(params (paths (shared-array (owned-array u8))) (contents (shared-array (owned-array u8))) (count i32)) (returns bool)
+		(body
+			(for
+				(:doc "A missing file, changed extent, changed identity while reading, or changed content invalidates the proof.")
+				(let index) (range 0i32 count)
+				(body
+					(let path (borrow-shared paths[index]))
+					(let expected (borrow-shared contents[index]))
+					(let stamp (call file_stamp (borrow-shared path)))
+					(if (stamp/length.not-eq expected.len) (then (return (bool false))))
+					(let allocation (array:try-alloc u8 expected.len))
+					(if allocation.is-null (then (return (bool false))))
+					(let-mut current (move allocation.unwrap))
+					(if (bool:not (call read_source_file (borrow-shared path) stamp (borrow-mut current))) (then (return (bool false))))
+					(if
+						(:doc "Byte equality is required even when size and identity remain unchanged.")
+						(bool:not (call same_bytes (borrow-shared expected) 0i32 expected.len (borrow-shared current) 0i32 current.len))
+						(then (return (bool false))))))
+			(return (bool true))))
+)

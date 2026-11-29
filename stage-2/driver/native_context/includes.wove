@@ -1,0 +1,183 @@
+(module context_include_inputs
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Keep exact include order and admit body headers only from the observed frontend resource and explicit staged interfaces.")
+
+	(use wove-file "./inputs.wove" (only (type ContextInputAppend) context_input_failure record_context_input))
+	(use wove-file "./paths.wove" (only (type ContextDependencies)))
+	(use wove-file "./paths.wove" (only restored_context_path))
+	(use wove-file "../files.wove" (only canonical_path))
+	(use wove-file "../paths.wove" (only join_file_path))
+	(use wove-file "../../clang/trace.wove" (only (type IncludeLine) include_line))
+	(use wove-file "../../clang/observation.wove" (only read_capture))
+	(use wove-file "../../clang/macro_uses.wove" (only quoted_end))
+	(use wove-file "../../json/reader.wove" (only json_parse json_decode_string))
+	(use wove-file "../../json/workspace.wove" (only allocate_json_workspace))
+	(use wove-file "../../text/bytes.wove" (only same_bytes))
+
+	(let metadata_leaf "SDKSettings.json")
+	(let interface_leaf "context-interface.h")
+	(let runtime_leaf "wove_runtime.h")
+	(let canonical_key "CanonicalName")
+	(let version_key "Version")
+	(let targets_key "SupportedTargets")
+
+	(fn same_context_path
+		(:doc "Compare full canonical path bytes rather than suffixes or hash fingerprints.")
+		(params (left (shared-array u8)) (right (shared-array u8))) (returns bool)
+		(body (return (call same_bytes (borrow-shared left) 0i32 left.len (borrow-shared right) 0i32 right.len))))
+
+	(fn within_context_resource
+		(:doc "The observed resource directory boundary must be followed by a slash, not merely a shared filename prefix.")
+		(params (path (shared-array u8)) (resource (shared-array u8))) (returns bool)
+		(body (return (bool:and (path.len.gt resource.len)
+			(bool:and (u8:eq path[resource.len] 47u8)
+				(call same_bytes (borrow-shared path) 0i32 resource.len (borrow-shared resource) 0i32 resource.len))))))
+
+	(fn strict_metadata_bytes
+		(:doc "The SDK data exemption requires JSON, so comments admitted by the shared JSONC parser are rejected outside strings.")
+		(params (source (shared-array u8))) (returns bool)
+		(body
+			(let-mut at 0i32)
+			(while
+				(:doc "Quoted slash bytes are data; any unquoted slash would introduce invalid JSON or a JSONC comment.")
+				(at.lt source.len)
+				(body
+					(if (u8:eq source[at] 47u8) (then (return (bool false))))
+					(if
+						(:doc "Skip complete quoted strings before looking for JSONC comments.")
+						(u8:eq source[at] 34u8)
+						(then
+							(let end (call quoted_end (borrow-shared source) at.inc 34u8))
+							(if end.ltz (then (return (bool false))))
+							(set at end))
+						(else (set at at.inc)))))
+			(return (bool true))))
+
+	(fn context_sdk_metadata
+		(:doc "Only structured SDKSettings.json at the exact effective SDK root can be data rather than an unproved C header.")
+		(params (path (shared-array u8)) (sdk (shared-array u8))) (returns bool)
+		(body
+			(if sdk.len.eqz (then (return (bool false))))
+			(let spelling (call restored_context_path (borrow-shared metadata_leaf) (borrow-shared sdk)))
+			(if (bool:not (call same_context_path (borrow-shared path) (borrow-shared spelling))) (then (return (bool false))))
+			(let capture (call read_capture (borrow-shared path) 67108863i32))
+			(if capture.is-null (then (return (bool false))))
+			(let source (move capture.unwrap))
+			(if (bool:not (call strict_metadata_bytes (borrow-shared source))) (then (return (bool false))))
+			(let allocation (call allocate_json_workspace (borrow-shared source)))
+			(if allocation.is-null (then (return (bool false))))
+			(let-mut nodes (move allocation.unwrap))
+			(let parsed (call json_parse (borrow-shared source) (borrow-mut nodes)))
+			(if (bool:or parsed/error.not-eqz (u32:not-eq nodes[0i32]/kind 1u32)) (then (return (bool false))))
+			(let-mut name (bool false))
+			(let-mut version (bool false))
+			(let-mut targets (bool false))
+			(let-mut scratch (array:repeat (array u8 16) 0u8))
+			(let-mut row nodes[0i32]/first_child)
+			(while
+				(:doc "The final occurrence of each decoded key takes precedence, matching the independent JSON reader.")
+				row.not-ltz
+				(body
+					(let value nodes[row])
+					(let key (call json_decode_string (borrow-shared source) value/key_start value/key_end (borrow-mut scratch)))
+					(if
+						(:doc "Unknown long keys do not affect the three required metadata fields.")
+						key/error.eqz
+						(then
+							(if (call same_bytes (borrow-shared scratch) 0i32 key/written (borrow-shared canonical_key) 0i32 canonical_key.len) (then (set name (value/kind.eq 3u32))))
+							(if (call same_bytes (borrow-shared scratch) 0i32 key/written (borrow-shared version_key) 0i32 version_key.len) (then (set version (value/kind.eq 3u32))))
+							(if (call same_bytes (borrow-shared scratch) 0i32 key/written (borrow-shared targets_key) 0i32 targets_key.len) (then (set targets (value/kind.eq 1u32))))))
+					(set row value/next_sibling)))
+			(return (bool:and name (bool:and version targets)))))
+
+	(fn allowed_context_body_input
+		(:doc "Reject every project or forced-include header in a body, with identical rules for bundled and user declarations.")
+		(params (path (shared-array u8)) (body (shared-array u8)) (anchor (shared-array u8))
+			(resource (shared-array u8)) (sdk (shared-array u8))) (returns bool)
+		(body
+			(if (call same_context_path (borrow-shared path) (borrow-shared body)) (then (return (bool true))))
+			(if (call within_context_resource (borrow-shared path) (borrow-shared resource)) (then (return (bool true))))
+			(let interface (call join_file_path (borrow-shared anchor) (borrow-shared interface_leaf)))
+			(let header (call canonical_path (borrow-shared interface)))
+			(if (call same_context_path (borrow-shared path) (borrow-shared header)) (then (return (bool true))))
+			(let runtime (call join_file_path (borrow-shared anchor) (borrow-shared runtime_leaf)))
+			(let runtime_header (call canonical_path (borrow-shared runtime)))
+			(if (call same_context_path (borrow-shared path) (borrow-shared runtime_header)) (then (return (bool true))))
+			(return (call context_sdk_metadata (borrow-shared path) (borrow-shared sdk)))))
+
+	(fn next_context_include
+		(:doc "Skip ordinary diagnostics while retaining every real -H entry in original order.")
+		(params (trace (shared-array u8)) (start i32)) (returns IncludeLine)
+		(body
+			(let-mut at start)
+			(while
+				(:doc "Each diagnostic or include line advances to its complete next boundary.")
+				(at.lt trace.len)
+				(body
+					(let line (call include_line (borrow-shared trace) at trace.len))
+					(if line/depth.gtz (then (return line)))
+					(set at line/next)))
+			(return (IncludeLine.new (depth 0i32) (start trace.len) (end trace.len) (next trace.len)))))
+
+	(fn same_context_include_order
+		(:doc "Native include order and original spellings remain observable even when their dependency path sets agree.")
+		(params (left (shared-array u8)) (right (shared-array u8))) (returns bool)
+		(body
+			(let-mut a 0i32)
+			(let-mut b 0i32)
+			(while
+				(:doc "Both include streams must end together after every exact depth/path comparison.")
+				(bool true)
+				(body
+					(let x (call next_context_include (borrow-shared left) a))
+					(let y (call next_context_include (borrow-shared right) b))
+					(if (x/depth.not-eq y/depth) (then (return (bool false))))
+					(if x/depth.eqz (then (return (bool true))))
+					(if (bool:not (call same_bytes (borrow-shared left) x/start x/end (borrow-shared right) y/start y/end)) (then (return (bool false))))
+					(set a x/next) (set b y/next)))))
+
+	(fn observe_context_input
+		(:doc "Apply body admission before retaining exact file bytes in the shared freshness inventory.")
+		(params (path (shared-array u8)) (body (shared-array u8)) (anchor (shared-array u8))
+			(resource (shared-array u8)) (sdk (shared-array u8)) (closed bool)
+			(paths (mut-array (owned-array u8))) (contents (mut-array (owned-array u8))) (count i32) (bytes i32)) (returns ContextInputAppend)
+		(body
+			(let canonical (call canonical_path (borrow-shared path)))
+			(if canonical.len.eqz (then (return (call context_input_failure))))
+			(if
+				(:doc "Each corresponding include retains its exact full path spelling.")
+				(bool:and closed (bool:not (call allowed_context_body_input (borrow-shared canonical) (borrow-shared body)
+				(borrow-shared anchor) (borrow-shared resource) (borrow-shared sdk)))) (then (return (call context_input_failure))))
+			(return (call record_context_input (borrow-shared canonical) (borrow-mut paths) (borrow-mut contents) count bytes))))
+
+	(fn observe_context_includes
+		(:doc "Snapshot both the ordered -H files and complete DOT candidates, including forced includes and ambiguous SDK spellings.")
+		(params (trace (shared-array u8)) (dependencies (shared-ref ContextDependencies))
+			(body (shared-array u8)) (anchor (shared-array u8)) (resource (shared-array u8)) (sdk (shared-array u8))
+			(closed bool) (paths (mut-array (owned-array u8))) (contents (mut-array (owned-array u8))) (count i32) (bytes i32)) (returns ContextInputAppend)
+		(body
+			(if dependencies/error.not-eqz (then (return (call context_input_failure))))
+			(let-mut state (ContextInputAppend.new (count count) (bytes bytes) (error 0u32)))
+			(let-mut cursor 0i32)
+			(while
+				(:doc "Every trace entry must remain available even if a redundant DOT candidate was already recorded.")
+				(cursor.lt trace.len)
+				(body
+					(let line (call next_context_include (borrow-shared trace) cursor))
+					(if line/depth.eqz (then (break)))
+					(set state (call observe_context_input (borrow-shared (trace.range line/start line/end))
+						(borrow-shared body) (borrow-shared anchor) (borrow-shared resource) (borrow-shared sdk) closed
+						(borrow-mut paths) (borrow-mut contents) state/count state/bytes))
+					(if state/error.not-eqz (then (return state)))
+					(set cursor line/next)))
+			(let dependencies_paths (borrow-shared dependencies/paths))
+			(for
+				(:doc "DOT supplies the forced and skipped dependencies absent from the ordered -H trace.")
+				(let index) (range 0i32 dependencies/count)
+				(body
+					(set state (call observe_context_input (borrow-shared dependencies_paths[index]) (borrow-shared body)
+						(borrow-shared anchor) (borrow-shared resource) (borrow-shared sdk) closed (borrow-mut paths) (borrow-mut contents) state/count state/bytes))
+					(if state/error.not-eqz (then (return state)))))
+			(return state)))
+)

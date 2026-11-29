@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import resource
 import sys
 import time
 
@@ -14,10 +15,14 @@ import time
 def main():
 	control = json.loads(Path(os.environ["WOVE_CONTEXT_CLANG_CONTROL"]).read_text())
 	arguments = sys.argv[1:]
+	before = resource.getrusage(resource.RUSAGE_CHILDREN)
 	started = time.perf_counter()
 	result = subprocess.run([control["program"], *arguments], capture_output=True)
 	if "log" in control:
-		record = {"arguments": arguments, "seconds": time.perf_counter() - started, "status": result.returncode}
+		after = resource.getrusage(resource.RUSAGE_CHILDREN)
+		record = {"arguments": arguments, "seconds": time.perf_counter() - started, "status": result.returncode,
+			"cpu_seconds": after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime,
+			"stdout_bytes": len(result.stdout), "stderr_bytes": len(result.stderr), "maxrss": after.ru_maxrss}
 		with open(control["log"], "a") as stream:
 			stream.write(json.dumps(record) + "\n")
 	output = result.stdout
@@ -33,6 +38,14 @@ def main():
 			output = output.replace(*(value.encode() for value in control["replace"]))
 		if "truncate" in control:
 			output = output[:control["truncate"]]
+		if "dependency_truncate" in control:
+			position = max(index for index, value in enumerate(arguments) if value == "-dependency-dot") + 2
+			graph = Path(arguments[position])
+			graph.write_bytes(graph.read_bytes()[:control["dependency_truncate"]])
+		if "append_input" in control:
+			change = control["append_input"]
+			target = Path(change["target"])
+			target.write_bytes(target.read_bytes() + Path(change["source"]).read_bytes())
 	sys.stdout.buffer.write(output)
 	sys.stderr.buffer.write(result.stderr)
 	return control.get("status", result.returncode) if all(word in arguments for word in control["query"]) else result.returncode
