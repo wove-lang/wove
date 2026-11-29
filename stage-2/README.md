@@ -664,7 +664,8 @@ checking independent files. A failed shared provider reports once.
 Files that depend on a failed input are excluded from subsequent
 semantic checks. The command exits successfully only if every entry
 passes. Without explicit or configured entries, checking recursively discovers
-project sources using the formatter exclusions. A check ignores any supplied `-o`.
+project sources using the formatter exclusions and diagnoses an empty
+selection. A check ignores any supplied `-o`.
 The `cc` command and ordinary `bin` builds write
 `main.c` below `<target-parent>/.wovec-cache/<profile>/<target-name>/bin/`.
 To compile retained C manually when it uses runtime operations, use
