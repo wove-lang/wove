@@ -12,7 +12,7 @@
 	(struct DumpNode (fields (start i32) (end i32) (next i32) (depth i32)))
 	(struct PayloadRead (fields (next i32) (length i32)))
 
-	(let prototype_attributes "\"AllocSizeAttr\"\u0000\"AllocAlignAttr\"\u0000\"WarnUnusedResultAttr\"\u0000\"ConstAttr\"\u0000\"DeprecatedAttr\"\u0000")
+	(let prototype_attributes "\"AllocSizeAttr\"\u0000\"AllocAlignAttr\"\u0000\"FormatArgAttr\"\u0000\"WarnUnusedResultAttr\"\u0000\"ConstAttr\"\u0000\"DeprecatedAttr\"\u0000")
 	(let function_kind "\"FunctionDecl\"")
 	(let function_tag "FunctionDecl ")
 	(let variable_kind "\"VarDecl\"")
@@ -31,6 +31,7 @@
 	(let root_tag "TranslationUnitDecl ")
 	(let size_tag "AllocSizeAttr")
 	(let align_tag "AllocAlignAttr")
+	(let format_argument_tag "FormatArgAttr")
 	(let builtin_tag "BuiltinAttr")
 	(let unused_tag "WarnUnusedResultAttr")
 	(let inherited_key "inherited")
@@ -45,6 +46,7 @@
 	(let unused_payload 3u8)
 	(let builtin_payload 4u8)
 	(let swift_payload 5u8)
+	(let format_argument_payload 6u8)
 
 	(fn payload_kind
 		(:doc "Classify the exact text tags whose operands require the second Clang observation.")
@@ -54,6 +56,8 @@
 				(then (return size_payload)))
 			(if (call same_bytes (borrow-shared bytes) start end (borrow-shared align_tag) 0i32 align_tag.len)
 				(then (return align_payload)))
+			(if (call same_bytes (borrow-shared bytes) start end (borrow-shared format_argument_tag) 0i32 format_argument_tag.len)
+				(then (return format_argument_payload)))
 			(if (call same_bytes (borrow-shared bytes) start end (borrow-shared unused_tag) 0i32 unused_tag.len)
 				(then (return unused_payload)))
 			(if (call same_bytes (borrow-shared bytes) start end (borrow-shared builtin_tag) 0i32 builtin_tag.len)
@@ -87,7 +91,7 @@
 			(return -1i32)))
 
 	(fn needs_prototype_payloads
-		(:doc "Request a second dump only when a prototype has allocation or unused-result operands.")
+		(:doc "Request a second dump only when a prototype has an operand that JSON omits.")
 		(params (ast (shared-array u8)) (nodes (shared-array JsonNode))) (returns bool)
 		(body
 			(let-mut scratch (array:alloc u8 24i32))
@@ -279,7 +283,7 @@
 				(i32:inc name/start) (i32:dec name/end)))))
 
 	(fn decimal_end
-		(:doc "Read one positive decimal builtin ID or one-based allocation argument index.")
+		(:doc "Read one positive decimal builtin ID or one-based parameter index.")
 		(params (dump (shared-array u8)) (start i32) (end i32)) (returns i32)
 		(body
 			(if (bool:or (start.ge end) (u8:eq dump[start] 48u8)) (then (return start)))
@@ -359,14 +363,15 @@
 	(fn read_function_payloads
 		(:doc "Match each direct text attribute to the next effective JSON attribute of this declaration.")
 		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (function i32)
-			(dump (shared-array u8)) (start i32) (output (mut-array u8)) (offset i32)
+			(dump (shared-array u8)) (prototype DumpNode) (output (mut-array u8)) (offset i32)
 			(scratch (mut-array u8))) (returns PayloadRead)
 		(body
-			(let failed (PayloadRead.new (next start) (length -1i32)))
+			(let failed (PayloadRead.new (next prototype/next) (length -1i32)))
 			(let first (call clang_inner (borrow-shared ast) 0i32 (borrow-shared nodes) function (borrow-mut scratch)))
 			(let-mut attribute (call next_payload_row (borrow-shared ast) (borrow-shared nodes) first (borrow-mut scratch)))
-			(let-mut line start)
+			(let-mut line prototype/next)
 			(let-mut length offset)
+			(let-mut format_argument_seen (bool false))
 			(while
 				(:doc "Stop at the next declaration instead of attributing its operands to this one.")
 				(line.lt dump.len)
@@ -388,6 +393,17 @@
 									(let expected (call json_payload_kind (borrow-shared ast) (borrow-shared nodes)
 										attribute (borrow-mut scratch)))
 									(if (kind.not-eq expected) (then (return failed)))
+									(if
+										(:doc "A format index requires one direct attribute on the matching prototype.")
+										(kind.eq format_argument_payload)
+										(then
+											(if
+												(:doc "Reject multiple indices and evidence from a different C signature or storage class.")
+												(format_argument_seen.or
+													(bool:not (call text_format_prototype_matches (borrow-shared ast) (borrow-shared nodes)
+														function (borrow-shared dump) prototype (borrow-mut scratch))))
+												(then (return failed)))
+											(set format_argument_seen (bool true))))
 									(set length (call append_payload (borrow-shared ast) (borrow-shared nodes) attribute
 										(borrow-shared dump) row kind (borrow-mut output) length (borrow-mut scratch)))
 									(if length.ltz (then (return failed)))
@@ -404,8 +420,9 @@
 			(let end (call until_byte (borrow-shared dump) 0i32 dump.len 10u8))
 			(if
 				(:doc "Recognize a complete, unfiltered translation-unit dump.")
-				(bool:not (bool:and (end.lt dump.len) (call starts_with (borrow-shared dump) 0i32 end
-					(borrow-shared root_tag))))
+				(bool:not (bool:and (end.lt dump.len)
+					(bool:and (u8:eq dump[dump.len.dec] 10u8)
+						(call starts_with (borrow-shared dump) 0i32 end (borrow-shared root_tag)))))
 				(then (return -1i32)))
 			(let-mut scratch (array:alloc u8 24i32))
 			(let-mut function (call clang_inner (borrow-shared ast) 0i32 (borrow-shared nodes) 0i32 (borrow-mut scratch)))
@@ -428,7 +445,7 @@
 									(borrow-shared dump) prototype (borrow-mut scratch)))
 								(then (return -1i32)))
 							(let read (call read_function_payloads (borrow-shared ast) (borrow-shared nodes) function
-								(borrow-shared dump) prototype/next (borrow-mut output) length (borrow-mut scratch)))
+								(borrow-shared dump) prototype (borrow-mut output) length (borrow-mut scratch)))
 							(set line read/next)
 							(set length read/length)))
 					(set function nodes[function]/next_sibling)))
@@ -436,10 +453,10 @@
 			(let extra (call text_declaration (borrow-shared dump) line (borrow-shared function_tag)))
 			(if (i32:not-eqz extra/depth) (then (return -1i32)))
 			(return length)))
-	(fn text_extern_matches
-		(:doc "Confirm the written C type and extern storage on the corresponding text declaration.")
+	(fn text_type_matches
+		(:doc "Compare the complete written and optional desugared type before the declaration suffix.")
 		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (declaration i32)
-			(dump (shared-array u8)) (row DumpNode) (scratch (mut-array u8))) (returns bool)
+			(dump (shared-array u8)) (row DumpNode) (type_end i32) (scratch (mut-array u8))) (returns bool)
 		(body
 			(let type (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) declaration
 				(borrow-shared type_key) (borrow-mut scratch)))
@@ -451,27 +468,53 @@
 			(if (quote.eq row/end) (then (return (bool false))))
 			(let end (call until_byte (borrow-shared dump) quote.inc row/end 39u8))
 			(let written nodes[qualified])
-			(let suffix (i32:sub row/end extern_suffix.len))
 			(if
-				(:doc "The written type must close before an exact external storage suffix.")
-				(bool:not (bool:and (end.lt suffix)
-					(bool:and (call same_bytes (borrow-shared dump) quote.inc end (borrow-shared ast)
-						written/start.inc written/end.dec)
-						(call starts_with (borrow-shared dump) suffix row/end (borrow-shared extern_suffix)))))
+				(:doc "A complete quoted type must precede any storage qualifier.")
+				(bool:not (bool:and (end.lt type_end)
+					(call same_bytes (borrow-shared dump) quote.inc end (borrow-shared ast)
+						written/start.inc written/end.dec)))
 				(then (return (bool false))))
 			(let following end.inc)
-			(if (following.eq suffix) (then (return (bool true))))
+			(if (following.eq type_end) (then (return (bool true))))
 			(let resolved (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) type
 				(borrow-shared desugared_key) (borrow-mut scratch)))
 			(if
 				(:doc "When present, the text alias expansion must also be the exact JSON type.")
 				(bool:or resolved.ltz
-					(bool:not (call starts_with (borrow-shared dump) following suffix.dec (borrow-shared desugared_prefix))))
+					(bool:not (call starts_with (borrow-shared dump) following type_end.dec (borrow-shared desugared_prefix))))
 				(then (return (bool false))))
 			(let canonical nodes[resolved])
-			(return (bool:and (u8:eq dump[suffix.dec] 39u8)
-				(call same_bytes (borrow-shared dump) (i32:add following desugared_prefix.len) suffix.dec
+			(return (bool:and (u8:eq dump[type_end.dec] 39u8)
+				(call same_bytes (borrow-shared dump) (i32:add following desugared_prefix.len) type_end.dec
 					(borrow-shared ast) canonical/start.inc canonical/end.dec)))))
+
+	(fn text_extern_matches
+		(:doc "Confirm the written C type and exact extern suffix in the text declaration.")
+		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (declaration i32)
+			(dump (shared-array u8)) (row DumpNode) (scratch (mut-array u8))) (returns bool)
+		(body
+			(let suffix (i32:sub row/end extern_suffix.len))
+			(return (bool:and (suffix.ge row/start)
+				(bool:and (call starts_with (borrow-shared dump) suffix row/end (borrow-shared extern_suffix))
+					(call text_type_matches (borrow-shared ast) (borrow-shared nodes) declaration
+						(borrow-shared dump) row suffix (borrow-mut scratch)))))))
+
+	(fn text_format_prototype_matches
+		(:doc "Match the already named format prototype by its type and implicit or explicit external storage.")
+		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (declaration i32)
+			(dump (shared-array u8)) (row DumpNode) (scratch (mut-array u8))) (returns bool)
+		(body
+			(let storage (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) declaration
+				(borrow-shared storage_key) (borrow-mut scratch)))
+			(if
+				(:doc "A prototype with implicit external storage must end immediately after its C type.")
+				storage.ltz
+				(then (return (call text_type_matches (borrow-shared ast) (borrow-shared nodes) declaration
+					(borrow-shared dump) row row/end (borrow-mut scratch)))))
+			(return (bool:and (call field_equals (borrow-shared ast) (borrow-shared nodes) storage
+					(borrow-shared extern_storage))
+				(call text_extern_matches (borrow-shared ast) (borrow-shared nodes) declaration
+					(borrow-shared dump) row (borrow-mut scratch))))))
 
 	(fn append_swift_payloads
 		(:doc "Match top-level variables in order so a nearby declaration cannot supply the Swift operand.")
