@@ -1,0 +1,136 @@
+(module native_plan_units
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Derive deterministic per-unit native dependency sets from checked defining identities.")
+
+	(use wove-file "./model.wove" (only (type NativePlan) (type NativeUnits) (type UnitDependency) (type UnitSummary)))
+	(use wove-file "./render.wove" (only render_use))
+	(use wove-file "./report.wove" (only report_native_row (type PlanSpan)))
+	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction)))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../text/decimal_wide.wove" (only write_decimal_u64))
+
+	(let unit_scope "unit-")
+	(let bytes_row "unit-source-bytes")
+	(let dependencies_row "unit-dependencies")
+	(let empty "")
+
+	(fn collect_unit_dependencies
+		(:doc "Deduplicate by exact kind and graph-local key, preserving the first checked use in each unit.")
+		(params (plan (shared-ref NativePlan)) (dependencies (mut-array UnitDependency))
+			(summaries (mut-array UnitSummary)) (stamps (mut-array i32)) (kinds (mut-array i32)) (writing bool)) (returns i32)
+		(body
+			(let uses (borrow-shared plan/uses))
+			(let assignments (borrow-shared plan/assignments))
+			(let-mut count 0i32)
+			(for
+				(:doc "A unit's first occurrences follow the catalogue's deterministic body and source walk.")
+				(let unit) (range 0i32 plan/width)
+				(body
+					(let first count)
+					(let stamp unit.inc)
+					(for
+						(:doc "A kind bit separates native type-table keys from flattened declaration keys.")
+						(let index use) (borrow-shared uses)
+						(body
+							(if
+								(:doc "Only the assigned unit owns this body's native requirements.")
+								(i32:eq assignments[use/body]/value unit)
+								(then
+									(let key use/key)
+									(if (i32:not-eq stamps[key] stamp) (then (stamps.set key stamp) (kinds.set key 0i32)))
+									(let bit (u32:shl 1u32 use/kind.to-i32))
+									(let seen (u32:from-i32 kinds[key]))
+									(if
+										(:doc "Repeated aliases and repeated sites share only an identical checked dependency.")
+										(u32:eqz (u32:and seen bit))
+										(then
+											(kinds.set key (i32:from-u32 (u32:or seen bit)))
+											(if writing (then (dependencies.set count (UnitDependency.new (unit unit) (use index)))))
+											(set count count.inc)))))))
+					(summaries.set unit (UnitSummary.new (first first) (count (count.sub first))
+							(bodies 0i32) (retained 0i32) (source_bytes 0u64)))))
+			(return count)))
+
+	(fn build_unit_dependencies
+		(:doc "Materialize exact per-unit sets and source-body balance without checking or emitting the graph again.")
+		(params (nodes (shared-array SourceNode)) (functions (shared-array ScalarFunction))
+			(plan (shared-ref NativePlan))) (returns NativeUnits)
+		(body
+			(let-mut summaries (array:alloc UnitSummary plan/width))
+			(let-mut dependencies (array:alloc UnitDependency 0i32))
+			(if plan/complete.not (then (return (NativeUnits.new (dependencies (move dependencies))
+							(summaries (move summaries)) (complete (bool false))))))
+			(let uses (borrow-shared plan/uses))
+			(let-mut bound 0i32)
+			(for
+				(:doc "Size identity marks from exact checked keys; no lossy fingerprint participates in deduplication.")
+				(let use) (borrow-shared uses)
+				(body
+					(if
+						(:doc "Unrepresentable keys or kind masks decline an incomplete inventory before indexing.")
+						(bool:or (bool:or use/key.ltz (use/key.eq 2147483647i32)) (bool:or use/kind.eqz (use/kind.not-lt 31u32)))
+						(then (return (NativeUnits.new (dependencies (move dependencies))
+									(summaries (move summaries)) (complete (bool false))))))
+					(if (use/key.not-lt bound) (then (set bound use/key.inc)))))
+			(let-mut stamps (array:alloc i32 bound))
+			(let-mut kinds (array:alloc i32 bound))
+			(let count (call collect_unit_dependencies (borrow-shared plan) (borrow-mut dependencies)
+					(borrow-mut summaries) (borrow-mut stamps) (borrow-mut kinds) (bool false)))
+			(set dependencies (array:alloc UnitDependency count))
+			(for
+				(:doc "Reset first-use stamps before the exact-sized materialization pass.")
+				(let index) (range 0i32 bound)
+				(body (stamps.set index 0i32)))
+			(let written (call collect_unit_dependencies (borrow-shared plan) (borrow-mut dependencies)
+					(borrow-mut summaries) (borrow-mut stamps) (borrow-mut kinds) (bool true)))
+			(let bodies (borrow-shared plan/bodies))
+			(let assignments (borrow-shared plan/assignments))
+			(for
+				(:doc "Report source-body bytes explicitly as an estimate, distinct from generated C or measured compile work.")
+				(let row body) (borrow-shared bodies)
+				(body
+					(let caller functions[row])
+					(if
+						(:doc "Native declarations have no numbered Wove body.")
+						caller/body.not-ltz
+						(then
+							(let unit assignments[row]/value)
+							(let old summaries[unit])
+							(let node nodes[caller/body])
+							(let-mut retained old/retained)
+							(if body/retained (then (set retained retained.inc)))
+							(summaries.set unit (UnitSummary.new (first old/first) (count old/count)
+									(bodies old/bodies.inc) (retained retained)
+									(source_bytes (old/source_bytes.add (u64:from-i32 (node/end.sub node/start))))))))))
+			(return (NativeUnits.new (dependencies (move dependencies)) (summaries (move summaries))
+					(complete (written.eq count))))))
+
+	(fn render_unit_dependencies
+		(:doc "Expose the reusable sets and balance in diagnostics while leaving production eligibility unchanged.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (functions (shared-array ScalarFunction))
+			(plan (shared-ref NativePlan))) (returns void)
+		(body
+			(let units (call build_unit_dependencies (borrow-shared nodes) (borrow-shared functions) (borrow-shared plan)))
+			(if units/complete.not (then (return)))
+			(let uses (borrow-shared plan/uses))
+			(let dependencies (borrow-shared units/dependencies))
+			(let summaries (borrow-shared units/summaries))
+			(let absent (PlanSpan.new (file -1i32) (start -1i32) (end -1i32)))
+			(let-mut decimal (array:alloc u8 20i32))
+			(for
+				(:doc "Keep every unit's distinct requirements contiguous and preserve their original definition and first-use spans.")
+				(let unit summary) (borrow-shared summaries)
+				(body
+					(for
+						(:doc "Dependency rows point back into the completed body catalogue rather than reconstructing names.")
+						(let index) (range summary/first (summary/first.add summary/count))
+						(body
+							(let dependency dependencies[index])
+							(call render_use (borrow-shared source) (borrow-shared unit_scope) unit uses[dependency/use])))
+					(let counts (PlanSpan.new (file unit) (start summary/count) (end summary/retained)))
+					(call report_native_row (borrow-shared dependencies_row) unit counts absent (borrow-shared empty))
+					(let width (call write_decimal_u64 (borrow-mut decimal) 0i32 summary/source_bytes))
+					(call report_native_row (borrow-shared bytes_row) unit absent absent
+						(borrow-shared (decimal.range 0i32 width)))))))
+)

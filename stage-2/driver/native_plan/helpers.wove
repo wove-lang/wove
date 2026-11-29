@@ -1,0 +1,73 @@
+(module native_plan_helpers
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Retain native requirements introduced only by checked bridge marshalling helpers.")
+
+	(use wove-file "./model.wove" (only (type NativeUse) (type BodySite)
+			(value helper_type_use) (value helper_field_use) (value helper_formal_use) (value helper_constant_use)))
+	(use wove-file "./origins.wove" (only collect_source collect_header))
+	(use wove-file "../../source/c_formals.wove" (only find_c_fixed_formal c_fixed_formal_at))
+	(use wove-file "../../source/c_record_snapshots.wove" (only read_snapshot_schema read_snapshot_field))
+	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction)))
+
+	(fn collect_helper_source
+		(:doc "Keep a helper operand's original declaration and header without resolving native C text ourselves.")
+		(params (source (shared-array u8)) (files (shared-array SuppliedFile)) (nodes (shared-array SourceNode))
+			(body_use BodySite) (kind u32) (key i32) (uses (mut-array NativeUse)) (cursor (mut-array i32)) (writing bool)) (returns void)
+		(body
+			(if key.ltz (then (return)))
+			(call collect_source (borrow-shared files) (borrow-shared nodes) kind body_use key
+				(borrow-mut uses) (borrow-mut cursor) writing)
+			(call collect_header (borrow-shared source) (borrow-shared files) (borrow-shared nodes)
+				body_use key (borrow-mut uses) (borrow-mut cursor) writing)))
+
+	(fn collect_helpers
+		(:doc "Follow checked private mappings and hidden formals even when their native types never become Wove values.")
+		(params (source (shared-array u8)) (files (shared-array SuppliedFile)) (nodes (shared-array SourceNode))
+			(body_use BodySite) (callee ScalarFunction) (uses (mut-array NativeUse)) (cursor (mut-array i32)) (writing bool)) (returns void)
+		(body
+			(if
+				(:doc "A deep snapshot depends on its private native record and every mapped field.")
+				callee/c_snapshot_record.not-ltz
+				(then
+					(let schema (call read_snapshot_schema (borrow-shared source) (borrow-shared nodes) callee/c_snapshot_record))
+					(call collect_helper_source (borrow-shared source) (borrow-shared files) (borrow-shared nodes)
+						body_use helper_type_use schema/native (borrow-mut uses) (borrow-mut cursor) writing)
+					(let-mut row schema/first)
+					(while
+						(:doc "Private native field spellings remain tied to the checked mapping in declaration order.")
+						row.not-ltz
+						(body
+							(let entry nodes[row])
+							(let field (call read_snapshot_field (borrow-shared source) (borrow-shared nodes) entry))
+							(call collect_helper_source (borrow-shared source) (borrow-shared files) (borrow-shared nodes)
+								body_use helper_field_use field/native (borrow-mut uses) (borrow-mut cursor) writing)
+							(set row entry/next_sibling)))))
+			(if
+				(:doc "Ordinary field snapshots retain their text and count operands; deep snapshots use variant ordinals instead.")
+				callee/c_snapshot_record.ltz
+				(then
+					(call collect_helper_source (borrow-shared source) (borrow-shared files) (borrow-shared nodes)
+						body_use helper_field_use callee/c_snapshot_field (borrow-mut uses) (borrow-mut cursor) writing)
+					(call collect_helper_source (borrow-shared source) (borrow-shared files) (borrow-shared nodes)
+						body_use helper_field_use callee/c_snapshot_extent (borrow-mut uses) (borrow-mut cursor) writing)))
+			(call collect_helper_source (borrow-shared source) (borrow-shared files) (borrow-shared nodes)
+				body_use helper_field_use callee/c_input_pointer_name (borrow-mut uses) (borrow-mut cursor) writing)
+			(call collect_helper_source (borrow-shared source) (borrow-shared files) (borrow-shared nodes)
+				body_use helper_field_use callee/c_input_count_name (borrow-mut uses) (borrow-mut cursor) writing)
+			(let-mut formal (call find_c_fixed_formal (borrow-shared source) (borrow-shared nodes) callee/c_formals))
+			(while
+				(:doc "Hidden C operands keep their native positions and exact type or header-constant requirements.")
+				formal.not-ltz
+				(body
+					(let fixed (call c_fixed_formal_at (borrow-shared source) (borrow-shared nodes) formal))
+					(call collect_helper_source (borrow-shared source) (borrow-shared files) (borrow-shared nodes)
+						body_use helper_formal_use formal (borrow-mut uses) (borrow-mut cursor) writing)
+					(call collect_helper_source (borrow-shared source) (borrow-shared files) (borrow-shared nodes)
+						body_use helper_type_use fixed/native_type (borrow-mut uses) (borrow-mut cursor) writing)
+					(call collect_helper_source (borrow-shared source) (borrow-shared files) (borrow-shared nodes)
+						body_use helper_constant_use fixed/constant (borrow-mut uses) (borrow-mut cursor) writing)
+					(set formal (call find_c_fixed_formal (borrow-shared source) (borrow-shared nodes) nodes[formal]/next_sibling))))))
+)
