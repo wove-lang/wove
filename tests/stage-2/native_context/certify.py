@@ -309,6 +309,7 @@ def compare(serial, parts, pattern, callbacks):
 
 # Read the selected frontend's complete dependency graph, including forced includes omitted by -H.
 def dependency_trace(source, path, directory, sdk):
+	root = sdk if sdk is not None else Path('/')
 	lines = source.splitlines()
 	if not lines or lines[0] != 'digraph "dependencies" {' or lines[-1] != '}':
 		raise Declined('incomplete preprocessing dependency graph')
@@ -326,8 +327,8 @@ def dependency_trace(source, path, directory, sdk):
 			except (ValueError, TypeError):
 				raise Declined('invalid preprocessing dependency path')
 			candidates = {value if value.is_absolute() else directory / value}
-			if sdk is not None and value.is_absolute():
-				candidates.add(sdk / value.relative_to('/'))
+			# Clang removes the sysroot prefix, including the slash for its default '/' root.
+			candidates.add(root / str(value).lstrip('/'))
 			nodes[key] = {candidate.resolve() for candidate in candidates if candidate.is_file()}
 			if not nodes[key]:
 				raise Declined('unresolved preprocessing dependency: ' + str(value))
