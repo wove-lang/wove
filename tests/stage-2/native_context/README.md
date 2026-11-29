@@ -88,13 +88,17 @@ the erased callbacks have exactly one definition. An invalid native declaration
 keeps the ordinary diagnostic, executable and retained C; matching ABI facts
 alone never mean that the native program is valid.
 
-For compiler-build measurements, first build one fixed self-host source snapshot,
+For compiler-build measurements, first build the compiler and copy fixed inputs,
 then run the development harness:
 
 ```sh
 make self-host
+context_source=$(mktemp -d build/context-source.XXXXXX)
+mkdir "$context_source/build"
+cp -R stage-2 runtime "$context_source/"
+cp build/version.txt "$context_source/build/version.txt"
 python3 tests/stage-2/native_context/experiment.py \
-  build/stage-2/wovec build/self-host-source build/context-experiment
+  build/stage-2/wovec "$context_source" build/context-experiment
 ```
 
 `experiment.jsonc` selects the fixed C configuration and three repetitions of one

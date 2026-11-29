@@ -18,6 +18,10 @@ cp -R Makefile stage-1 stage-2 runtime tools wovec.jsonc "$project/"
 # Make reads the seed manifest while loading targets, including for an all build.
 mkdir -p "$project/tests/stage-1"
 cp tests/stage-1/cases.tsv "$project/tests/stage-1/"
+# Make also reads the native header group inventory while loading ordinary build targets.
+header_groups=tests/stage-2/cli/native/headers/targets.tsv
+mkdir -p "$project/$(dirname "$header_groups")"
+cp "$header_groups" "$project/$header_groups"
 # Keep the native fixture entry beside the archived test inputs.
 numbered_entry=tests/stage-2/numbered_units/bridges/check.wove
 mkdir -p "$project/$(dirname "$numbered_entry")"
@@ -30,23 +34,21 @@ for entry in tests/stage-2/hashing/fnv1a.wove tests/stage-2/json/utf8.wove tests
 done
 
 output=custom-output
-snapshot="$output/self-host-source"
 numbered="$output/stage-2/numbered-headers"
 native_import=stage-2/clang/replay.wove
 seed_import=stage-2/source/scan.wove
 asset=stage-2/clang/templates/probe_header.tmpl.h
 native_unit=stage-2/.wovec-cache/default/wovec/bin/main.c
-products="stage-1/wovec.c stage-1/wovec self-host-source/.ready $native_unit stage-2/wovec wovec stage-2/numbered-headers"
+products="stage-1/wovec.c stage-1/wovec $native_unit stage-2/wovec wovec stage-2/numbered-headers"
 
 # Keep the version and output paths fixed while changing only source input bytes.
 build() {
 	"$make" -s "BUILD_DIR=$output" "WOVEC_BUILD_VERSION=$version" "$@"
 }
 
-# Check the copied inputs and byte parity between the two native generations.
-check_snapshot() {
-	diff -r stage-2 "$snapshot/stage-2"
-	diff -r runtime "$snapshot/runtime"
+# Check live-source adoption and byte parity between the two native generations.
+check_live_build() {
+	test ! -e "$output/self-host-source"
 	cmp "$output/$native_unit" "$output/.wovec-cache/release/wovec/bin/main.c"
 }
 
@@ -77,9 +79,18 @@ test ! -e "$output/stage-2/source_scan"
 # Supply the test-only probe and its local helper for later scanner and native fixture checks.
 cp "$source_root/tests/stage-2/source_scan.wove" "$source_root/tests/stage-2/source_scan.probe.c" \
 	"$source_root/tests/stage-2/binding_blocks.wove" "$source_root/tests/stage-2/emit_source_probe.py" tests/stage-2/
-check_snapshot
+check_live_build
+# Custom builds must select their own version file while leaving the ordinary default absent.
+test ! -e build/version.txt
+expected="wovec 0.0.$version"
+mv "$output/version.txt" "$work/selected-version"
+# Every compiler already owns its version bytes and can run after the selected file is removed.
+for compiler in stage-1/wovec stage-2/wovec wovec; do
+	test "$("$output/$compiler" --version)" = "$expected"
+done
+mv "$work/selected-version" "$output/version.txt"
 
-# Direct profile invocations must read live edits before Make refreshes the staged snapshot.
+# Direct profile invocations must read live source edits before another Make invocation.
 "$python" - "$output/wovec" <<'PYTHON'
 import json
 import os
@@ -114,7 +125,7 @@ check_unchanged
 sleep 1
 printf '\n' >> "$native_import"
 build all "$numbered"
-check_snapshot
+check_live_build
 # A transitive native edit must rebuild all compiler generations and the numbered fixture.
 for product in $products; do
 	test -n "$(find "$output/$product" -newer "$work/before/$product")"
@@ -125,8 +136,8 @@ sleep 1
 printf '\n' >> "$seed_import"
 printf '\n' >> "$asset"
 build all "$numbered"
-check_snapshot
-# Both the seed generation and the staged native generations should be fresh.
+check_live_build
+# Both the seed generation and the native generations should be fresh from the live inputs.
 for product in $products; do
 	test -n "$(find "$output/$product" -newer "$work/before/$product")"
 done
@@ -134,7 +145,7 @@ save_products
 build all "$numbered"
 check_unchanged
 
-# A new nested module with an old timestamp must reach both tests and the staged tree.
+# A new nested module with an old timestamp must reach source checks and invalidate the live compiler inventory.
 added=stage-2/incremental/nested/input.wove
 sleep 1
 mkdir -p "$(dirname "$added")"
@@ -142,14 +153,16 @@ cp stage-2/text/boolean.wove "$added"
 touch -t 200001010000 "$added"
 build -n test-stage-2-source > "$work/source-plan"
 sed -n '/check_streams[.]py/,$p' "$work/source-plan" | grep -Fq " $added "
-build "$snapshot/.ready"
-cmp "$added" "$snapshot/$added"
+cp -p "$output/stage-1/wovec.c" "$work/inventory-before.c"
+build "$output/stage-1/wovec.c"
+test -n "$(find "$output/stage-1/wovec.c" -newer "$work/inventory-before.c")"
 
-# Removing the input also invalidates the snapshot via its parent directory.
+# Removing the input also invalidates the compiler inventory through its parent directory.
 sleep 1
 rm "$added"
-build "$snapshot/.ready"
-test ! -e "$snapshot/$added"
+cp -p "$output/stage-1/wovec.c" "$work/inventory-before.c"
+build "$output/stage-1/wovec.c"
+test -n "$(find "$output/stage-1/wovec.c" -newer "$work/inventory-before.c")"
 
 # The native fixture tracks its transitive source and its template independently.
 live=stage-2/ast/live

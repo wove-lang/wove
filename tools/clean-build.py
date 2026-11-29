@@ -8,6 +8,7 @@ from pathlib import Path
 
 
 # Top-level products and staging paths of a dedicated Make output directory.
+# Retain the old source snapshot names so clean also accepts earlier build trees.
 BUILD_ENTRIES = {
 	".wovec-cache", "editors", "self-host-smoke", "self-host-source",
 	"stage-1", "stage-2", "version.txt", "wovec", "wovec.version",
