@@ -22,6 +22,32 @@ agents. Its self-hosted compiler emits C.
 
 License options are [MIT](LICENSE-MIT) and [Apache-2.0](LICENSE-APACHE).
 
+### Run inline tests
+
+Save this as `checks.wove`.
+
+```wove
+(module checks
+    (fn allocation_smoke
+        (:pragma (test))
+        (params) (returns void)
+        (body
+            (let data (array:alloc u8 1i32))
+            (let first (array:get data 0i32)))))
+```
+
+```sh
+wovec test checks.wove
+wovec test checks.wove --list
+```
+
+The command discovers tests in the entry and its reachable modules, including
+test-only imports. It supplies its own entry point and runs each test in a
+separate process. It reports the defining file and test name, continues after
+a failed test, and returns a nonzero status if the build or any test fails.
+Use `--list` to show the inventory without running test bodies. Both forms use
+the selected build settings and remove their private build files.
+
 ## Development
 
 Requires Python 3, Make, and Clang.

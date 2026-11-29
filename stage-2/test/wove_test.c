@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <string.h>
 
+// The standalone harness delegates complete runs to the Wove parent.
+#if !defined(WVRT_TEST_CHILD_ONLY)
 #if defined(__APPLE__)
 #include <libproc.h>
 #include <unistd.h>
@@ -15,9 +17,10 @@
 
 // The native Wove runner is compiled with this entry name.
 int wvrt_test_parent(int argc, char **argv);
+#endif
 
 // Admit only nonempty decimal indices within the dispatch table.
-static int run_selected(const char *text, const wove_test_case *tests, size_t count) {
+static int wvrt_test_run_selected(const char *text, const wove_test_case *tests, size_t count) {
 	if (*text < '0' || *text > '9') { return 2; }
 	char *end;
 	errno = 0;
@@ -28,7 +31,7 @@ static int run_selected(const char *text, const wove_test_case *tests, size_t co
 }
 
 // Keep report fields on one row even when a source path contains a separator.
-static void write_field(const char *text) {
+static void wvrt_test_write_field(const char *text) {
 	// Escape field and record separators, along with the escape character.
 	for (; *text != '\0'; ++text) {
 		// Each supported escape has the same backslash prefix.
@@ -43,19 +46,21 @@ static void write_field(const char *text) {
 }
 
 // List escaped labels in the same order as numeric dispatch.
-static int list_inventory(const wove_test_case *tests, size_t count) {
+static int wvrt_test_list_inventory(const wove_test_case *tests, size_t count) {
 	// Each record preserves the two report fields and occupies one physical line.
 	for (size_t index = 0; index < count; ++index) {
-		write_field(tests[index].file);
+		wvrt_test_write_field(tests[index].file);
 		putchar('\t');
-		write_field(tests[index].name);
+		wvrt_test_write_field(tests[index].name);
 		putchar('\n');
 	}
 	return fflush(stdout) == EOF || ferror(stdout);
 }
 
+// Only the standalone harness needs to resolve its own path for the parent.
+#if !defined(WVRT_TEST_CHILD_ONLY)
 // Pass the display name and the separately resolved program path to the Wove runner.
-static int run_parent(char *display_name) {
+static int wvrt_test_run_parent(char *display_name) {
 	char *program = NULL;
 	// Resolve the executable independently of the invocation's display name.
 #if defined(__APPLE__)
@@ -74,15 +79,21 @@ static int run_parent(char *display_name) {
 	char *arguments[] = {display_name, program, NULL};
 	return wvrt_test_parent(2, arguments);
 }
+#endif
 
 // List the inventory, run one numeric selection, or enter the Wove parent.
 int wove_test_entry(int argc, char **argv, const wove_test_case *tests, size_t count) {
 	// The inventory query and numeric selection both run directly in this process.
 	if (argc == 2) {
-		if (strcmp(argv[1], "--list") == 0) { return list_inventory(tests, count); }
-		return run_selected(argv[1], tests, count);
+		if (strcmp(argv[1], "--list") == 0) { return wvrt_test_list_inventory(tests, count); }
+		return wvrt_test_run_selected(argv[1], tests, count);
 	}
+	// The installed command supplies a single dispatch or inventory argument to its child.
+#if defined(WVRT_TEST_CHILD_ONLY)
+	return 2;
+#else
 	if (argc != 1) { return 2; }
 	if (count == 0) { return 0; }
-	return run_parent(argv[0]);
+	return wvrt_test_run_parent(argv[0]);
+#endif
 }

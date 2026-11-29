@@ -256,6 +256,12 @@ def check_case(compiler, clang, runtime, fixtures, row):
 			for argument in arguments]
 		preserved = {root / path: (root / path).read_bytes() for path in (tool or {}).get("unchanged", [])}
 		env, previous = prepare_tool(root, clang, tool, target) if tool else (None, None)
+		# Per-invocation environment values may name the isolated working directory.
+		if "environment" in compile_options:
+			env = {**(env if env is not None else os.environ), **{
+				name: value.replace("{workspace}", physical)
+				for name, value in compile_options["environment"].items()
+			}}
 		before = publication_snapshot(root) if preserve else None
 		target_before = entry_snapshot(root / target)
 		result = subprocess.run([compiler, *compiler_argv], cwd=root, env=env, capture_output=True, timeout=30)
@@ -270,6 +276,10 @@ def check_case(compiler, clang, runtime, fixtures, row):
 			# The manifest already checked any compiler observation recorded by the wrapper.
 			if tool:
 				after.pop(Path("clang.jsonl"), None)
+			# A native tool can create its own scratch files under a fixture's TMPDIR.
+			for scratch in compile_options.get("tool_scratch", []):
+				after = {path: entry for path, entry in after.items()
+					if path in before or not path.is_relative_to(scratch)}
 			assert after == before, label
 			return
 		# Bin runs the published program only after a successful compilation.
