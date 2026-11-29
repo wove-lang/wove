@@ -14,6 +14,7 @@ static char fixture_first_stop[] = {CHAR_MAX};
 static char fixture_high[] = {(char)0x80, (char)0xfe, 0};
 static char fixture_literal[] = {8};
 static char fixture_ff[] = {(char)0x80, (char)0xfe, (char)0xff};
+static char fixture_binary[] = {3, 0, 4, (char)0xff};
 static char *fixture_mapping;
 static size_t fixture_page_size;
 
@@ -33,6 +34,7 @@ static inline fixture_result fixture_sequence(int32_t kind) {
 	case 4: result = fixture_first_stop; break;
 	case 6: result = fixture_literal; break;
 	case 7: result = fixture_ff; break;
+	case 8: result = fixture_binary; break;
 	default: result = fixture_high; break;
 	}
 	return (fixture_result)(void *)result;
