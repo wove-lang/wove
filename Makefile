@@ -175,6 +175,7 @@ self-host: $(FINAL_COMPILER)
 	cmp "$(STAGE2)/.wovec-cache/default/wovec/bin/main.c" "$(STAGE2)/.wovec-cache/release/wovec-self-hosted/bin/main.c"
 	"$(FINAL_COMPILER)" bin "$(NATIVE_CLI_FIXTURES)/input.wove" -o "$(SELF_HOST_SMOKE)"
 	@status=0; "$(SELF_HOST_SMOKE)" || status=$$?; test "$$status" -eq 42
+	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) "$(SELF_HOST_FIXTURES)/check_only.py" "$(FINAL_COMPILER)" "$(BUILD_VERSION)"
 
 # Keep the complete local suite and expose independent groups for CI.
 test: test-stage-1 test-stage-2
