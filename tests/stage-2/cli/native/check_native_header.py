@@ -38,7 +38,7 @@ def stage_project(fixtures, project, header, source, standard, flags, macro=None
 
 # Verify values through the fixture result or check the original diagnostic.
 def check_case(compiler, clang, runtime, fixtures, project, header, standard, flags, *,
-		source="probe.wove", unavailable=None, execute=False, macro=None, native_error=None, selection=None):
+		source="probe.wove", unavailable=None, execute=False, macro=None, native_error=None, selection=None, runs=None):
 	flags = [*flags, "-I.", "-Wall", "-Wextra", "-Wpedantic", "-Werror"]
 	stage_project(fixtures, project, header, source, standard, flags, macro, selection)
 	env = {**os.environ, "CLANG": clang}
@@ -56,9 +56,12 @@ def check_case(compiler, clang, runtime, fixtures, project, header, standard, fl
 		assert not (project / "out").exists(), project
 		return
 	assert result.returncode == 0, (project.name, result.stderr)
-	# Runtime controls read the active native record and compare each bounded view.
-	if execute:
-		run_program(project, project / "out", project.name, fixtures, {"exit": 42})
+	# The selected profile can reuse one executable for several runtime outcomes.
+	if execute or runs is not None:
+		expected_runs = [{"exit": 42}] if runs is None else runs
+		# Check each invocation against its original result and diagnostics.
+		for expected in expected_runs:
+			run_program(project, project / "out", project.name, fixtures, expected)
 		return
 	# Give the optimizer the existing borrow guards for these constant views.
 	status = folded_i32_result(clang, runtime, project, standard,
@@ -109,7 +112,7 @@ def main():
 				check_case(installed, clang, runtime, fixtures, extension, header, standard, flags,
 					source=source, execute=True, native_error=None if diagnostic == "-" else diagnostic)
 			# Explicit profile cases exercise selected declarations and their diagnostic spans.
-			for platform, selected_profile, selected_origin, label, source, extra, selection, diagnostic in profile_cases:
+			for platform, selected_profile, selected_origin, label, source, extra, selection, diagnostic, *runs in profile_cases:
 				# Use the same target profile for the reference and project bridge.
 				if (platform, selected_profile, selected_origin) != (sys.platform, profile, origin):
 					continue
@@ -117,7 +120,8 @@ def main():
 				check_case(installed, clang, runtime, fixtures, extension, header, standard,
 					[*flags, *json.loads(extra)], source=source, execute=execute,
 					unavailable=None if diagnostic == "-" else diagnostic,
-					selection=None if selection == "-" else selection)
+					selection=None if selection == "-" else selection,
+					runs=json.loads(runs[0]) if runs else None)
 			# Test optional declarations according to the configured compiler's header.
 			for case_origin, native, macro, source, diagnostic, *mode in optional_cases:
 				if case_origin != origin:
