@@ -1,0 +1,107 @@
+(module invariant_utf8
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Validate exact bytes already available in the checked field write.")
+
+	(use wove-file "../source/scan.wove" (only (type SourceNode) (type Token)))
+	(use wove-file "../source/strings.wove" (only decode_string))
+	(use wove-file "../text/utf8.wove" (only utf8_invalid_offset))
+	(use wove-file "./flow.wove" (only (type ScalarStatement)))
+	(use wove-file "./invariant_values.wove" (only invariant_literal_integer))
+	(use wove-file "./loans.wove" (only (type ScalarExpression)))
+	(use wove-file "./records.wove" (only is_record_type record_index is_fixed_array (type ScalarRecord)))
+	(use wove-file "./syntax.wove" (only is_fixed_initializer (value fixed_list_kind)))
+
+	(let utf8_unknown 0u8)
+	(let utf8_valid 1u8)
+	(let utf8_invalid 2u8)
+
+	(fn validate_utf8_bytes
+		(:doc "Apply the existing UTF-8 scalar validator to the complete byte view.")
+		(params (bytes (shared-array u8))) (returns u8)
+		(body
+			(if
+				(:doc "A malformed sequence has a known lead-byte offset.")
+				(i32:not-ltz (call utf8_invalid_offset (borrow-shared bytes)))
+				(then (return utf8_invalid)))
+			(return utf8_valid)))
+
+	(fn check_literal_byte_array
+		(:doc "Validate a checked inline byte array whose elements all have exact literal values.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode))
+			(expressions (shared-array ScalarExpression)) (row ScalarExpression) (count i32))
+		(returns u8)
+		(body
+			(if count.eqz (then (return utf8_valid)))
+			(let-mut width count)
+			(if
+				(:doc "A repeated byte is valid UTF-8 exactly when the single byte is valid. Repeated non-ASCII bytes cannot supply a lead and its continuation.")
+				(row/kind.not-eq fixed_list_kind)
+				(then (set width 1i32)))
+			(let-mut bytes (array:alloc u8 width))
+			(let-mut operand row/first)
+			(let-mut index 0i32)
+			(while
+				(:doc "Collect the full sequence before making a claim about its format.")
+				(index.lt width)
+				(body
+					(let item expressions[operand])
+					(if
+						(:doc "Only a checked byte literal carries known bits here.")
+						(bool:or (item/kind.not-eq 1u32) (item/type.not-eq 10u32))
+						(then (return utf8_unknown)))
+					(let literal (call invariant_literal_integer (borrow-shared source) item))
+					(bytes.set index literal/magnitude/low.to-u8)
+					(set operand nodes[operand]/next_sibling)
+					(set index index.inc)))
+			(return (call validate_utf8_bytes (borrow-shared bytes)))))
+
+	(fn invariant_byte_origin
+		(:doc "Follow only an exact reference to immutable module storage, including imported aliases.")
+		(params (nodes (shared-array SourceNode)) (statements (shared-array ScalarStatement))
+			(expressions (shared-array ScalarExpression)) (value i32)) (returns i32)
+		(body
+			(let row expressions[value])
+			(if (row/kind.not-eq 62u32) (then (return value)))
+			(let name row/target)
+			(let declaration statements[nodes[name]/parent])
+			(if
+				(:doc "The checked name identifies a module initializer in its defining file.")
+				(bool:and (declaration/kind.eq 62u32) (declaration/target.eq name))
+				(then (return declaration/value)))
+			(return -1i32)))
+
+	(fn known_field_utf8
+		(:doc "Recover literal arrays, decoded strings and loaded assets from their checked origins.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode))
+			(records (shared-array ScalarRecord)) (statements (shared-array ScalarStatement))
+			(expressions (shared-array ScalarExpression)) (value i32)) (returns u8)
+		(body
+			(let origin (call invariant_byte_origin (borrow-shared nodes) (borrow-shared statements)
+				(borrow-shared expressions) value))
+			(if origin.ltz (then (return utf8_unknown)))
+			(let row expressions[origin])
+			(if
+				(:doc "The driver binds embed spans to the actual asset bytes before checking invariants.")
+				(row/kind.eq 60u32)
+				(then (return (call validate_utf8_bytes (borrow-shared (source.range row/asset_start row/asset_end))))))
+			(if
+				(:doc "A checked string initializer uses the ordinary Wove decoder before UTF-8 validation.")
+				(bool:and (row/kind.eqz.and (row/type.eq 34u32)) (u32:eq nodes[origin]/kind 2u32))
+				(then
+					(let-mut bytes (array:alloc u8 (row/end.sub row/start)))
+					(let token (Token.new (kind 2u32) (start row/start) (end row/end) (error 0u32)))
+					(let decoded (call decode_string (borrow-shared source) token (borrow-mut bytes)))
+					(if decoded/error.gtz (then (return utf8_unknown)))
+					(return (call validate_utf8_bytes (borrow-shared (bytes.range 0i32 decoded/written))))))
+			(if
+				(:doc "The checked fixed layout supplies the exact byte extent and element type.")
+				(bool:and (call is_fixed_initializer row/kind) (call is_record_type row/type))
+				(then
+					(let layout records[(call record_index row/type)])
+					(if
+						(:doc "Other integer and aggregate arrays have no UTF-8 byte proof.")
+						(bool:and (call is_fixed_array layout) (layout/first.eq 10i32))
+						(then (return (call check_literal_byte_array (borrow-shared source) (borrow-shared nodes)
+							(borrow-shared expressions) row layout/count))))))
+			(return utf8_unknown))))

@@ -737,14 +737,13 @@ Use `record/header/size` to read the `size` field. If the record is
 writable, `(set record/header/size 42i32)` replaces the field.
 See [Field paths](#field-paths) for the equivalent `struct:get` forms.
 
-Use `:invariant` on record fields to declare inclusive bounds for
-`wovec cc --check`.
+Use `:invariant` on record fields to declare predicates for `wovec cc --check`.
 
 ```wove
 (struct Sample
     (fields
         (score (:invariant (min-val -2i32) (max-val (i32 42))) i32)
-        (bytes (:invariant (max-len 64i32)) (owned-array u8))))
+        (bytes (:invariant (max-len 64i32) (format utf8)) (shared-array u8))))
 ```
 
 The initial check examines explicit field initializers and assignments.
@@ -754,13 +753,17 @@ The checker reuses known integer literals, evaluated `i32` module
 constants, and exact lengths from the checked program. A proved
 violation points to the value being written.
 
+`(format utf8)` checks complete, known byte sequences. The checker can
+read fixed `u8` array literals and repeats, decoded module strings, and
+embedded bytes from immutable module bindings.
+
 A successful check with record or field predicates writes a JSON summary
 such as `{"invariants":{"verified":2,"unchecked":1}}` to stdout. A
 predicate counts as verified if the checker proves it at every direct
 field write it examines and finds at least one such write. Unknown
-values, unsupported predicates such as named `format` checks, and type-level
-predicates count as unchecked. Diagnostics still use stderr, and ordinary
-builds treat the metadata as informational.
+values, unsupported format names, and type-level predicates count as
+unchecked. Diagnostics still use stderr, and ordinary builds treat the
+metadata as informational.
 
 `(shared-ref Type)` and `(mut-ref Type)` form record parameter types.
 Use `borrow-shared` or `borrow-mut` on a named record place to lend it for a call.
