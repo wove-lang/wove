@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import resource
 import shutil
 import subprocess
 import sys
@@ -59,6 +60,15 @@ def measure(compiler, source, directory, names, spec, clang):
 	selected = [word.decode() for word in packed.split(b'\0')[:-1]]
 	assert all(word in selected for word in spec['compile']), selected
 	assert not any(word.startswith(prefix) for word in selected for prefix in spec['excluded_compile_prefixes']), selected
+	native_started = time.perf_counter()
+	native_before = resource.getrusage(resource.RUSAGE_CHILDREN)
+	native_rows = invoke(compiler, directory, ['cc', str(entry), '-o', 'planned'], header, len(names),
+		dict(environment, WOVE_CONTEXT_CERTIFICATE='1'))
+	native_seconds = time.perf_counter() - native_started
+	native_after = resource.getrusage(resource.RUSAGE_CHILDREN)
+	native_cpu = native_after.ru_utime + native_after.ru_stime - native_before.ru_utime - native_before.ru_stime
+	native_proofs = [row for row in native_rows if row.kind == 'closure-certificate']
+	assert len(native_proofs) == 1 and native_proofs[0].start == native_proofs[0].end == 0, native_proofs
 	proof = certify(str(tool), selected, directory, names, spec['proof_pattern'], callbacks, abi_verified=True)
 	parts = [directory / 'main.c', *(directory / name for name in names)]
 	objects = [part.with_suffix('.o') for part in parts]
@@ -96,14 +106,14 @@ def measure(compiler, source, directory, names, spec, clang):
 	body_rows = [row for row in rows if row.kind == 'closure']
 	calls = [json.loads(line) for line in log.read_text().splitlines()]
 	abi = [call for call in calls if 'wvrt_context_certificate' in call['arguments']]
-	assert len(abi) == 3, abi
+	assert len(abi) == 6, abi
 	for call in calls:
 		call['frontend'] = not any(word in call['arguments'] for word in ('-print-resource-dir', '-###', '--version')) and (any(str(word).endswith('.c') for word in call['arguments']) or '-E' in call['arguments'])
 	return {'body_units': len(names), 'bodies': len(body_rows), 'admitted': sum(row.last == 0 for row in body_rows),
 		'reasons': {str(reason): sum(row.last == reason for row in body_rows) for reason in sorted({row.last for row in body_rows})},
 		'bytes': {path.name: path.stat().st_size for path in parts}, 'serial_emission_seconds': serial_emission,
 		'emission_and_abi_seconds': emission, 'serial_native_seconds': serial_native, 'split_native_seconds': native,
-		'certificate': proof, 'abi_frontends': len(abi), 'abi_seconds': sum(call['seconds'] for call in abi), 'clang_calls': calls, 'object_frontends': len(objects), 'links': 1, 'global_symbols': len(global_definitions), 'callbacks': len(callbacks),
+		'certificate': proof, 'native_certificate': native_proofs[0]._asdict(), 'native_emission_and_certificate_seconds': native_seconds, 'native_emission_and_certificate_cpu_seconds': native_cpu, 'abi_frontends': len(abi), 'abi_seconds': sum(call['seconds'] for call in abi), 'clang_calls': calls, 'object_frontends': len(objects), 'links': 1, 'global_symbols': len(global_definitions), 'callbacks': len(callbacks),
 		'build_seconds': emission + proof['seconds'] + native, 'smoke': result.returncode}
 
 

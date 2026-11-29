@@ -5,7 +5,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Original native context experiment
 
-This is the internal prototype for [#1099](https://github.com/wove-lang/wove/issues/1099).
+This is the internal prototype for [#1099](https://github.com/wove-lang/wove/issues/1099)
+and native certificate port [#1132](https://github.com/wove-lang/wove/issues/1132).
 Production `--parallel` admission and its build path are unchanged.
 
 The Wove planner starts with the native dependency catalogue and closes each
@@ -36,8 +37,12 @@ facts. Clang's two printed spellings of the built-in Boolean type are normalized
 The exact selected frontend option bytes are retained with the experiment.
 
 `closure-interface` reports a completed Wove interface and, when requested, a
-matching ABI batch. It is not production build admission. The test-only
-`certify.py` gate also compares the generated declarations, bodies, helper uses,
+matching ABI batch. It is not production build admission. Adding
+`WOVE_CONTEXT_CERTIFICATE=1` requires those same three ABI batches and runs the
+complete Stage 2 Wove certificate. Its `closure-certificate` row records the
+transport status and failed proof rule separately from declaration/definition
+counts. Tool execution failure is status 4; unusable bounded evidence is status 5.
+The independent test-only `certify.py` oracle compares the generated declarations, bodies, helper uses,
 storage definitions and runtime implementation after preprocessing each actual
 unit. Token boundaries, strings, literals, attributes and operative directives
 are preserved. The only permitted differences are the emitter's explicit
@@ -59,7 +64,12 @@ Dependency labels can be relative to the working directory or to Clang's
 sysroot, whose default is `/`. Both existing candidates are retained, including
 when stripping the default root removed an absolute path's leading slash. A
 small real-Clang manifest checks these encodings and rejects missing inputs.
-Source bytes and reported regular include files are checked for changes,
+Source bytes and reported regular include files are checked for changes.
+The native inventory retains complete file bytes and compares them exactly,
+without using hashes as identity. It admits at most 4,096 distinct regular
+input paths and less than 64 MiB of retained input bytes; each transport capture
+must also be smaller than 64 MiB. Exhausted bounds decline the experiment.
+The collection path uses native file and process bridges throughout,
 and every temporary observation
 restores the actual compile source. The test runner requires both ABI and
 use/context evidence before compiling or linking experimental units. The normal
@@ -128,4 +138,21 @@ token/declaration streams and certificate decisions against the independent
 Python reference, and builds a shared-source smoke fixture through the Python
 seed. `core/cases.jsonc` owns fixture configuration; `core/semantics.jsonc` adds
 normalization, completeness, builtin, counter, and pragma cases. The core accepts
-already captured bytes; collection and freshness remain separate driver work.
+already captured bytes. `capture/check.py` checks the real default-root dependency
+cases through the native collection and freshness modules. The integrated
+manifest additionally exercises failed preprocessing, missing EOF evidence,
+truncated DOT output, and comment-only changes to a snapshotted runtime header.
+The compiler invokes Clang only; Python remains outside the installed compiler
+as the independent fixture driver and oracle.
+
+For gate-only measurements, compile `capture/replay.wove` through the ordinary
+native CLI with `--cflag=-O2`. It consumes only the graph-derived staged sources
+and witness already produced by the compiler experiment; it does not discover
+or partition a graph. Run `measure_certificate.py REPLAY CONTEXT_HEADER 1` (or
+`4`) with `CLANG` set to the selected executable. The runner gives each native
+and Python gate a fresh measuring process, preserves the input hashes, checks
+byte-identical preprocessing captures, records actual Clang/ABI/capture counts,
+and writes `certificate-measurements.json` beside the staged inputs. Native gate
+measurements include the three ABI batches; the Python reference consumes their
+previously verified status. These measurements exclude object compilation, linking
+and the process-scheduling work tracked separately under #218.

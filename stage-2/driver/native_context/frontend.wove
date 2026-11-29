@@ -1,0 +1,102 @@
+(module context_frontend
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Resolve resource and SDK directories from exactly one effective selected Clang frontend job.")
+
+	(use wove-file "../../clang/run.wove" (only inline_job_arguments))
+	(use wove-file "../../clang/observation.wove" (only capture_observation_with_policy))
+	(use wove-file "../target.wove" (only scan_separator frontend_arguments quoted_argument_end))
+	(use wove-file "../bin/jobs.wove" (only copy_sysroot))
+	(use wove-file "../files.wove" (only canonical_path))
+	(use wove-file "../../text/bytes.wove" (only same_bytes))
+
+	(let resource_flag "-resource-dir")
+	(let sdk_flag "-isysroot")
+
+	(struct ContextFrontend
+		(:doc "An empty SDK means the ordinary root, never a basename exemption for a project file.")
+		(fields (resource (owned-array u8)) (sdk (owned-array u8)) (error u32)))
+
+	(fn failed_context_frontend
+		(:doc "A failed or ambiguous tool query cannot select a fallback resource or SDK directory.")
+		(params (error u32)) (returns ContextFrontend)
+		(body (return (ContextFrontend.new (resource (array:alloc u8 0i32)) (sdk (array:alloc u8 0i32)) (error error)))))
+
+	(fn frontend_context_paths
+		(:doc "Decode complete quoted command operands and reject duplicate path flags or multiple frontend jobs.")
+		(params (trace (shared-array u8))) (returns ContextFrontend)
+		(body
+			(let-mut resource (array:alloc u8 0i32))
+			(let-mut sdk (array:alloc u8 0i32))
+			(let-mut jobs 0i32)
+			(let-mut cursor 0i32)
+			(while
+				(:doc "Diagnostics remain outside the single canonical quoted frontend line.")
+				(cursor.lt trace.len)
+				(body
+					(let end (call scan_separator (borrow-shared trace) cursor 10u8))
+					(let line (borrow-shared (trace.range cursor end)))
+					(let first (call frontend_arguments (borrow-shared line)))
+					(if
+						(:doc "The same effective driver must select exactly one frontend environment.")
+						first.not-ltz
+						(then
+							(set jobs jobs.inc)
+							(if (jobs.not-eq 1i32) (then (return (call failed_context_frontend 5u32))))
+							(let-mut at first)
+							(let-mut wanted 0i32)
+							(while
+								(:doc "A path-looking option operand is not itself another path flag.")
+								(at.lt line.len)
+								(body
+									(if
+										(:doc "Every command word needs a complete quoted boundary.")
+										(bool:or (at.inc.not-lt line.len) (bool:or (u8:not-eq line[at] 32u8) (u8:not-eq line[at.inc] 34u8)))
+										(then (return (call failed_context_frontend 5u32))))
+									(let start (at.add 2i32))
+									(let last (call quoted_argument_end (borrow-shared line) start))
+									(if (last.eq line.len) (then (return (call failed_context_frontend 5u32))))
+									(let word (call copy_sysroot (borrow-shared line) start last))
+									(if
+										(:doc "Resolve selected directories through the same native canonical path layer used for imports.")
+										wanted.not-eqz
+										(then
+											(let canonical (call canonical_path (borrow-shared word)))
+											(if canonical.len.eqz (then (return (call failed_context_frontend 5u32))))
+											(if
+												(:doc "The resource operand selects the compiler resource directory.")
+												(wanted.eq 1i32)
+												(then
+													(if resource.len.not-eqz (then (return (call failed_context_frontend 5u32))))
+													(set resource (move canonical)))
+												(else
+													(if sdk.len.not-eqz (then (return (call failed_context_frontend 5u32))))
+													(set sdk (move canonical))))
+											(set wanted 0i32))
+										(else
+											(if
+												(:doc "Recognize the complete resource option, never its prefix.")
+												(call same_bytes (borrow-shared word) 0i32 word.len (borrow-shared resource_flag) 0i32 resource_flag.len)
+												(then (set wanted 1i32)))
+											(if
+												(:doc "Recognize the complete selected SDK option.")
+												(call same_bytes (borrow-shared word) 0i32 word.len (borrow-shared sdk_flag) 0i32 sdk_flag.len)
+												(then (set wanted 2i32)))))
+									(set at last.inc)))
+							(if wanted.not-eqz (then (return (call failed_context_frontend 5u32))))))
+					(set cursor end.inc)))
+			(if (bool:or (jobs.not-eq 1i32) resource.len.eqz) (then (return (call failed_context_frontend 5u32))))
+			(return (ContextFrontend.new (resource (move resource)) (sdk (move sdk)) (error 0u32)))))
+
+	(fn observe_context_frontend
+		(:doc "Use the exact selected executable and packed native flags, preserving failed execution separately from unusable job evidence.")
+		(params (program (shared-array u8)) (options (shared-array u8)) (path (shared-array u8))) (returns ContextFrontend)
+		(body
+			(let packed (call inline_job_arguments (borrow-shared options) (borrow-shared path)))
+			(if packed.is-null (then (return (call failed_context_frontend 3u32))))
+			(let arguments (move packed.unwrap))
+			(let observed (call capture_observation_with_policy (borrow-shared program) (borrow-shared arguments)
+				0i32 1048575i32 (bool false)))
+			(if observed/error.not-eqz (then (return (call failed_context_frontend observed/error))))
+			(return (call frontend_context_paths (borrow-shared observed/trace)))))
+)

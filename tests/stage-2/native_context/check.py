@@ -108,19 +108,56 @@ def check_case(case, compiler, fixtures, project):
 				assert not any(row.kind == "closure-interface" for row in failed), failed
 				assert before == [path.read_bytes() for path in [header, *parts]]
 				assert ordinary.read_bytes() == planned.read_bytes()
+		if len(names) == 4:
+			for fault in case.get("certificate_faults", []):
+				wrapper = project / "clang-fault.py"
+				shutil.copyfile(fixtures / "clang-fault.py", wrapper)
+				wrapper.chmod(0o755)
+				control = dict(fault, program=clang)
+				if "append_input" in control:
+					change = dict(control["append_input"])
+					change["target"] = str(project / change["target"])
+					change["source"] = str(fixtures / change["source"])
+					control["append_input"] = change
+				control_path = project / "clang-control.json"
+				control_path.write_text(json.dumps(control))
+				failed = invoke(compiler, project, ["cc", case["entry"], "-o", "planned"], header, len(names),
+					{"CLANG": str(wrapper), "WOVE_CONTEXT_CERTIFICATE": "1", "WOVE_CONTEXT_CLANG_CONTROL": str(control_path)})
+				proof = [row for row in failed if row.kind == "closure-certificate"]
+				assert len(proof) == 1 and proof[0].start == fault["error"], (fault, failed)
+				assert any(row.kind == "closure-incomplete" for row in failed), (fault, failed)
+				assert not any(row.kind == "closure-interface" for row in failed), (fault, failed)
+				assert before == [path.read_bytes() for path in [header, *parts]]
+				assert ordinary.read_bytes() == planned.read_bytes()
+				print(fault["name"], flush=True)
+			# Re-staging restores the exact bundled input after intentional external mutation.
+			invoke(compiler, project, ["cc", case["entry"], "-o", "planned"], header, len(names))
 		packed = (project / "context-options.bin").read_bytes()
 		assert packed.endswith(b"\0")
 		selected = [value.decode() for value in packed.split(b"\0")[:-1]]
 		assert all(value in selected for value in case["compile"]), selected
 		callbacks = re.findall(case["callback_pattern"], header.read_text()) if "callback_pattern" in case else []
+		assert (project / "context-callbacks.bin").read_bytes() == b"".join(name.encode() + b"\0" for name in callbacks)
+		native_report = invoke(compiler, project, ["cc", case["entry"], "-o", "planned"], header, len(names),
+			{"WOVE_CONTEXT_CERTIFICATE": "1"})
+		certificates = [row for row in native_report if row.kind == "closure-certificate"]
+		assert len(certificates) == 1, native_report
+		certificate = certificates[0]
+		assert before == [path.read_bytes() for path in [header, *parts]]
+		assert ordinary.read_bytes() == planned.read_bytes()
 		try:
 			proof = certify(clang, selected, project, names, case["proof_pattern"], callbacks, abi_verified=True)
 		except Declined as error:
 			assert case.get("context_rejection", "") and case["context_rejection"] in str(error), str(error)
+			assert certificate.start != 0 and any(row.kind == "closure-incomplete" for row in native_report), native_report
+			assert not any(row.kind == "closure-interface" for row in native_report), native_report
 			assert before == [path.read_bytes() for path in [header, *parts]]
 			assert subprocess.run([program], cwd=project, timeout=30).returncode == case["exit"]
 			continue
 		assert "context_rejection" not in case, proof
+		assert certificate.start == certificate.end == 0, certificate
+		assert (certificate.first, certificate.last) == (proof["declarations"], proof["definitions"]), (certificate, proof)
+		assert not any(row.kind == "closure-incomplete" for row in native_report), native_report
 		(project / "context-proof.json").write_text(json.dumps(proof, indent=2) + "\n")
 		assert (project / "context-serial.c").read_bytes() == ordinary.read_bytes() + case["runtime_suffix"].encode()
 
