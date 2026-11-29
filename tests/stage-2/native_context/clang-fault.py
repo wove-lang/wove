@@ -2,6 +2,7 @@
 # Copyright (c) 2026 wove contributors
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -22,7 +23,7 @@ def main():
 		after = resource.getrusage(resource.RUSAGE_CHILDREN)
 		record = {"arguments": arguments, "seconds": time.perf_counter() - started, "status": result.returncode,
 			"cpu_seconds": after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime,
-			"stdout_bytes": len(result.stdout), "stderr_bytes": len(result.stderr), "maxrss": after.ru_maxrss}
+			"stdout_bytes": len(result.stdout), "stdout_sha256": hashlib.sha256(result.stdout).hexdigest(), "stderr_bytes": len(result.stderr), "maxrss": after.ru_maxrss}
 		with open(control["log"], "a") as stream:
 			stream.write(json.dumps(record) + "\n")
 	output = result.stdout

@@ -144,3 +144,15 @@ manifest additionally exercises failed preprocessing, missing EOF evidence,
 truncated DOT output, and comment-only changes to a snapshotted runtime header.
 The compiler invokes Clang only; Python remains outside the installed compiler
 as the independent fixture driver and oracle.
+
+For gate-only measurements, compile `capture/replay.wove` through the ordinary
+native CLI with `--cflag=-O2`. It consumes only the graph-derived staged sources
+and witness already produced by the compiler experiment; it does not discover
+or partition a graph. Run `measure_certificate.py REPLAY CONTEXT_HEADER 1` (or
+`4`) with `CLANG` set to the selected executable. The runner gives each native
+and Python gate a fresh measuring process, preserves the input hashes, checks
+byte-identical preprocessing captures, records actual Clang/ABI/capture counts,
+and writes `certificate-measurements.json` beside the staged inputs. Native gate
+measurements include the three ABI batches; the Python reference consumes their
+previously verified status. These measurements exclude object compilation, linking
+and the process-scheduling work tracked separately under #218.
