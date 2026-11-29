@@ -1009,6 +1009,33 @@ and writable outputs. Remaining math work is confined to these contracts:
 | `<monetary.h>` | `strfmon` and optional `strfmon_l` use a checked byte capacity and a scalar variadic tail. The fixture compares the native count and formatted bytes and checks short capacity. `strfmon_l` lends a present locale from `<locale.h>`. glibc exposes it in the POSIX.1-2008, X/Open 700 and GNU profiles. On Darwin, the fixture enables the SDK's extended locale declarations. Strict profiles without the declaration report the original selection span. |
 | `<endian.h>` | Bundled on Linux. `BIG_ENDIAN`, `LITTLE_ENDIAN`, `BYTE_ORDER`, and the glibc extension `PDP_ENDIAN` are optional C integer macros. All twelve host/big/little conversions use the defining `UInt16`, `UInt32`, and `UInt64` types from `<stdint.h>` and the checked optional macro contract. Glibc 2.41 supplies these macros on aarch64 and x86-64 in the GNU and default-source profiles and unrestricted GNU dialects. Strict ISO, POSIX.1-2008, POSIX.1-2024, and X/Open profiles hide them in the tested C11, C17, and C23 modes. The installed fixture compares every member with direct C and verifies unavailable constants and calls at their selectors. The macOS 27.2 SDK has no top-level `<endian.h>`. [LLVM libc checklist](https://libc.llvm.org/headers/endian.html) |
 
+## Scalar wide-character interfaces
+
+The initial `<wctype.h>` slice exposes twelve classifiers (`iswalnum`,
+`iswalpha`, `iswblank`, `iswcntrl`, `iswdigit`, `iswgraph`, `iswlower`,
+`iswprint`, `iswpunct`, `iswspace`, `iswupper` and `iswxdigit`) and
+`towlower`/`towupper`. The `<wchar.h>` slice exposes only `btowc`/`wctob`.
+Both use the canonical `Wint` native `wint_t` alias and typed `WEOF` from
+`<wctype.h>`. Classifiers preserve the native C `int`, including nonzero
+values other than one. No wide string representation is implied.
+
+The public input contract requires a value representable as `wchar_t` or
+`WEOF`. Operations follow `LC_CTYPE`; byte conversion uses the initial
+shift state and retains no caller buffer or state object. See
+[C23 sections 7.31 and 7.32](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n3096.pdf),
+the [GNU conversion contract](https://sourceware.org/glibc/manual/latest/html_node/Converting-a-Character.html)
+and the [LLVM wctype](https://libc.llvm.org/headers/wctype.html)/
+[wchar](https://libc.llvm.org/headers/wchar.html) checklists.
+
+The preparatory ABI audit found all sixteen prototypes and the typed
+`WEOF` in 96 combinations of Apple Clang 21/LLVM Clang 22, macOS SDK 27.2/
+glibc 2.41, arm64/x86-64, C11/C17/C23 and the four header feature profiles.
+`wint_t` is signed `int` on Darwin and unsigned `int` on both glibc targets,
+always four bytes. The native typedef preserves this difference. The
+remaining descriptor, locale, wide-string, state and varargs interfaces
+are deliberately outside this slice; their concrete contracts remain
+listed below and in each provider. Neither header has full coverage.
+
 ### Remaining contracts from this screening
 
 | Header | Native contract that needs more work |
