@@ -227,7 +227,7 @@ test-stage-2-cli: $(CLI_PROGRAMS) $(COMMAND_PROGRAM)
 # Keep the aggregate entry point for installed-compiler and worker checks.
 test-stage-2-native: test-stage-2-native-cli test-stage-2-native-interop test-stage-2-f80 test-stage-2-workers
 
-test-stage-2-native-cli: $(NATIVE_CLI_TESTS) test-native-discovery test-native-debug test-native-parallel test-native-fmt
+test-stage-2-native-cli: $(NATIVE_CLI_TESTS) test-native-discovery test-native-debug test-native-parallel test-native-fmt test-native-dependency-plan
 test-stage-2-native-interop: $(NATIVE_INTEROP_TESTS) test-native-numeric test-native-library test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits test-native-cpio test-native-tar test-native-utsname test-native-poll test-native-times test-native-resource test-native-timeval test-native-statvfs test-native-utime test-native-ulimit test-native-byteswap test-native-ipc test-native-monetary test-native-signal test-native-string test-native-stdint test-native-inttypes test-native-inttypes-formats test-native-inttypes-wide test-native-stddef test-native-stdlib
 
 NATIVE_TESTS := $(NATIVE_CLI_TESTS) $(NATIVE_INTEROP_TESTS) \
@@ -247,6 +247,11 @@ $(NATIVE_CLI_TESTS) $(NATIVE_INTEROP_TESTS): test-native/%: $(NATIVE_CLI_FIXTURE
 # Exercise installed opt-in bin through the real compiler and a recorded Clang.
 test-native-parallel:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/parallel/check.py" "$(NATIVE_COMPILER)" "$(NATIVE_CLI_FIXTURES)/parallel/cases.jsonc"
+
+# Inspect the checked native dependency inventory through the installed compiler.
+.PHONY: test-native-dependency-plan
+test-native-dependency-plan: $(NATIVE_COMPILER)
+	$(PYTHON) tests/stage-2/native_plan/check.py "$(NATIVE_COMPILER)"
 
 test-native-discovery:
 	CLANG="$(abspath $(BUILD_CLANG))" $(PYTHON) "$(NATIVE_CLI_FIXTURES)/discovery/check.py" "$(BOOTSTRAP_COMPILER)" "$(NATIVE_COMPILER)"

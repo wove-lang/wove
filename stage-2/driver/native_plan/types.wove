@@ -1,0 +1,178 @@
+(module native_plan_types
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Follow checked value layouts to native types, field witnesses, and destructor contracts.")
+
+	(use wove-file "./report.wove" (only plan_span report_native_row (type PlanSpan)))
+	(use wove-file "../../emit/owners.wove" (only native_owner_contract))
+	(use wove-file "../../scalar/native_owner_types.wove" (only native_owner_declaration native_owner_type is_native_owner (value optional_array_base)))
+	(use wove-file "../../scalar/records.wove"
+		(only array_slot_code buffered_record_layout is_array_owner is_buffered_record is_fixed_array
+			is_optional_buffered_record is_optional_record_borrow is_place_reference is_record_type is_typed_slice
+			is_native_integer native_integer_index record_index place_reference_target optional_record_borrow_reference
+			slice_element_type is_native_pointer_owner_layout is_native_record is_fieldless_enum
+			native_field_type member_value_type (type ScalarRecord)))
+	(use wove-file "../../source/c_names.wove" (only native_symbol_start native_symbol_end))
+	(use wove-file "../../source/graph.wove" (only (type GraphBinding)))
+	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+
+	(let type_dependency "type")
+	(let field_witness "field")
+	(let native_owner "owner-type")
+	(let destructor "retain-drop")
+
+	(struct BodySite
+		(:doc "Keep the body and source location that first required a layout.")
+		(fields (row i32) (site PlanSpan)))
+
+	(fn layout_layer
+		(:doc "Recover the immediate checked element or pointee of a structural type.")
+		(params (records (shared-array ScalarRecord)) (type u32)) (returns u32)
+		(body
+			(if
+				(:doc "A checked reference keeps the exact pointee identity.")
+				(call is_place_reference type)
+				(then (return (call place_reference_target (borrow-shared records) type))))
+			(if
+				(:doc "Resolve a nullable record borrow through the usual place-reference encoding.")
+				(call is_optional_record_borrow type)
+				(then (return (call optional_record_borrow_reference type (bool false)))))
+			(if
+				(:doc "Caller-backed views depend on their underlying native record.")
+				(bool:or (call is_buffered_record type) (call is_optional_buffered_record type))
+				(then (return (call buffered_record_layout type))))
+			(if
+				(:doc "A typed view can carry an indirect element layout.")
+				(call is_typed_slice type)
+				(then (return (call slice_element_type (borrow-shared records) type))))
+			(if (call is_array_owner type) (then (return (call array_slot_code type))))
+			(if (type.not-lt optional_array_base) (then (return (type.sub optional_array_base))))
+			(return type)))
+
+	(fn layout_type
+		(:doc "Unwrap layers whose emitter depends on an element layout or native pointee.")
+		(params (records (shared-array ScalarRecord)) (type u32)) (returns u32)
+		(body
+			(let-mut value type)
+			(let-mut next (call layout_layer (borrow-shared records) value))
+			(while
+				(:doc "Each structural encoding reduces to its immediate checked value type.")
+				(next.not-eq value)
+				(body
+					(set value next)
+					(set next (call layout_layer (borrow-shared records) value))))
+			(return value)))
+
+	(fn defining_file
+		(:doc "Locate a flattened declaration in its supplied source range.")
+		(params (files (shared-array SuppliedFile)) (node SourceNode)) (returns i32)
+		(body
+			(for
+				(:doc "Owner type codes use flattened node identities independently of import aliases.")
+				(let index file) (borrow-shared files)
+				(body
+					(if
+						(:doc "The whole declaration must be inside the defining source view.")
+						(bool:and (node/start.not-lt file/source_start) (node/end.le file/source_end))
+						(then (return index)))))
+			(return -1i32)))
+
+	(fn report_owner
+		(:doc "Record the original owner layout and potential generated cleanup in the full native context.")
+		(params (source (shared-array u8)) (files (shared-array SuppliedFile)) (nodes (shared-array SourceNode))
+			(body_use BodySite) (type u32) (marks (mut-array i32))) (returns bool)
+		(body
+			(let index (call native_owner_declaration type))
+			(if (i32:eq marks[index] (i32:inc body_use/row)) (then (return (bool false))))
+			(marks.set index (i32:inc body_use/row))
+			(let node nodes[index])
+			(let file (call defining_file (borrow-shared files) node))
+			(if file.ltz (then (return (bool true))))
+			(let base files[file]/source_start)
+			(let site (call plan_span file base node))
+			(let owner (call native_owner_contract (borrow-shared source) (borrow-shared nodes) type))
+			(let spelling nodes[owner/native])
+			(call report_native_row (borrow-shared native_owner) body_use/row body_use/site site
+				(borrow-shared (source.range spelling/start spelling/end)))
+			(if
+				(:doc "The destructor may occur only in an emitted cleanup path or an erased callback.")
+				owner/drop.not-ltz
+				(then
+					(let drop nodes[owner/drop])
+					(call report_native_row (borrow-shared destructor) body_use/row body_use/site
+						(call plan_span file base drop)
+						(borrow-shared (source.range (call native_symbol_start drop) (call native_symbol_end drop))))))
+			(return (bool true))))
+
+	(fn report_layout
+		(:doc "Visit each distinct checked layout once per body, including nested fields and array elements.")
+		(params (source (shared-array u8)) (files (shared-array SuppliedFile)) (nodes (shared-array SourceNode))
+			(records (shared-array ScalarRecord)) (bindings (mut-array GraphBinding))
+			(body_use BodySite) (type u32) (marks (mut-array i32)) (owners (mut-array i32))) (returns bool)
+		(body
+			(let value (call layout_type (borrow-shared records) type))
+			(if
+				(:doc "A native owner is keyed by its defining source row.")
+				(call is_native_owner value)
+				(then (return (call report_owner (borrow-shared source) (borrow-shared files)
+					(borrow-shared nodes) body_use value (borrow-mut owners)))))
+			(let-mut index -1i32)
+			(if
+				(:doc "A native integer and a record use distinct encodings of the same type table.")
+				(call is_native_integer value) (then (set index (call native_integer_index value)))
+				(else (if (call is_record_type value) (then (set index (call record_index value))))))
+			(if index.ltz (then (return (bool false))))
+			(if (i32:eq marks[index] (i32:inc body_use/row)) (then (return (bool false))))
+			(marks.set index (i32:inc body_use/row))
+			(let layout records[index])
+			(if
+				(:doc "Resolve a native handle layout to its defining ownership contract.")
+				(call is_native_pointer_owner_layout layout)
+				(then (return (call report_owner (borrow-shared source) (borrow-shared files)
+					(borrow-shared nodes) body_use (call native_owner_type layout/first) (borrow-mut owners)))))
+			(if
+				(:doc "The array layout inherits its element's native requirements.")
+				(call is_fixed_array layout)
+				(then (return (call report_layout (borrow-shared source) (borrow-shared files) (borrow-shared nodes)
+					(borrow-shared records) (borrow-mut bindings) body_use layout/first.to-u32
+					(borrow-mut marks) (borrow-mut owners)))))
+			(let base layout/source_base)
+			(let file layout/file)
+			(if
+				(:doc "Keep compiler-facing type spelling separate from the Wove name and layout identity.")
+				layout/native.gtz
+				(then
+					(let literal nodes[layout/native])
+					(call report_native_row (borrow-shared type_dependency) body_use/row body_use/site
+						(call plan_span file base nodes[layout/name])
+						(borrow-shared (source.range literal/start literal/end)))))
+			(if (call is_fieldless_enum layout) (then (return (bool false))))
+			(let-mut field layout/first)
+			(let-mut ordinal 0i32)
+			(let-mut retained (bool false))
+			(let native (call is_native_record layout))
+			(while
+				(:doc "Record the field witnesses and recurse using the same type resolver as C emission.")
+				(ordinal.lt layout/count)
+				(body
+					(let node nodes[field])
+					(let-mut member 0u32)
+					(if
+						(:doc "Native members carry original C field witnesses and Wove fields carry resolved types.")
+						native
+						(then
+							(set member (call native_field_type (borrow-shared source) (borrow-shared nodes)
+								(borrow-shared records) layout field))
+							(call report_native_row (borrow-shared field_witness) body_use/row body_use/site
+								(call plan_span file base node) (borrow-shared (source.range node/start node/end))))
+						(else
+							(set member (call member_value_type (borrow-shared source) (borrow-shared nodes)
+								(borrow-shared records) (borrow-mut bindings) layout node))))
+					(set retained (bool:or (call report_layout (borrow-shared source) (borrow-shared files)
+						(borrow-shared nodes) (borrow-shared records) (borrow-mut bindings) body_use member
+						(borrow-mut marks) (borrow-mut owners)) retained))
+					(set field node/next_sibling)
+					(set ordinal ordinal.inc)))
+			(return retained)))
+)
