@@ -3,6 +3,7 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Compare Clang's folded object-size results and their resolved operands in complete C units.")
 
+	(use wove-file "./member_index.wove" (only (type NativeMember) index_member_record))
 	(use wove-file "./fields.wove" (only clang_field clang_inner field_equals field_in
 		(value clang_name_key) (value clang_value_key)))
 	(use wove-file "./macro_object_sizes.wove" (only size_builtin_token))
@@ -10,7 +11,7 @@
 		append_declaration append_resolved_type append_expression_identity append_field
 		(value call_kind) (value reference_kind) (value implicit_key) (value true_value)
 		(value cast_kind) (value cast_key) (value builtin_call_cast) (value opcode_key)
-		(value paren_kind) (value member_kind)))
+		(value paren_kind) (value member_kind) (value record_kind)))
 	(use wove-file "../json/reader.wove" (only json_parse (type JsonNode)))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 
@@ -128,7 +129,7 @@
 	(fn append_size_result
 		(:doc "Record one builtin, its typed pointer and mode, and Clang's exact folded value.")
 		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (reference i32)
-			(output (mut-array u8)) (offset i32) (scratch (mut-array u8))) (returns i32)
+			(members (shared-array NativeMember)) (output (mut-array u8)) (offset i32) (scratch (mut-array u8))) (returns i32)
 		(body
 			(let reference_expr nodes[reference]/parent)
 			(let callee (call enclosing_ast_node (borrow-shared nodes) reference_expr))
@@ -179,9 +180,9 @@
 				(borrow-shared clang_value_key) (borrow-mut scratch)))
 			(let folded (call append_field (borrow-shared ast) (borrow-shared nodes) value (borrow-mut output) type))
 			(let operand (call append_expression_identity (borrow-shared ast) (borrow-shared nodes) 0i32 pointer
-				object_size_depth (borrow-mut output) folded (borrow-mut scratch)))
+				object_size_depth (borrow-shared members) (borrow-mut output) folded (borrow-mut scratch)))
 			(return (call append_expression_identity (borrow-shared ast) (borrow-shared nodes) 0i32 mode
-				object_size_depth (borrow-mut output) operand (borrow-mut scratch)))))
+				object_size_depth (borrow-shared members) (borrow-mut output) operand (borrow-mut scratch)))))
 
 	(fn write_object_size_results
 		(:doc "Observe every exact builtin reference before certifying a nonempty full AST capture.")
@@ -194,12 +195,27 @@
 				(:doc "A complete translation unit supplies the enclosing declaration and every checked use.")
 				(bool:not (call has_kind (borrow-shared ast) (borrow-shared nodes) 0i32 (borrow-shared unit_kind) (borrow-mut scratch)))
 				(then (return -1i32)))
+			(let allocated (array:try-alloc NativeMember (i32:add (parsed/rows.div 2i32) 1i32)))
+			(if allocated.is-null (then (return -1i32)))
+			(let-mut members (move allocated.unwrap))
 			(let-mut length 1i32)
 			(for
 				(:doc "A builtin that occurs outside a witnessed folded initializer defeats the complete proof.")
 				(let row) (range 1i32 parsed/rows)
 				(body
 					(let node nodes[row])
+					(if
+						(:doc "Reuse the existing source-order AST walk to retain direct fields before folded member operands.")
+						(bool:and (node/kind.eq 1u32)
+							(bool:and (i32:eqz (call enclosing_ast_node (borrow-shared nodes) row))
+								(call has_kind (borrow-shared ast) (borrow-shared nodes) row
+									(borrow-shared record_kind) (borrow-mut scratch))))
+						(then
+							(if
+								(:doc "An exhausted field table cannot supply a complete object-size identity.")
+								(bool:not (call index_member_record (borrow-shared ast) (borrow-shared nodes) row
+									(borrow-mut members) (borrow-mut scratch)))
+								(then (return -1i32)))))
 					(if
 						(:doc "Only a resolved declaration reference can identify an object-size builtin invocation.")
 						(bool:and (node/kind.eq 1u32) (call same_bytes (borrow-shared ast) node/key_start node/key_end
@@ -214,7 +230,7 @@
 								(call size_builtin_token (borrow-shared ast) token/start.inc token/end.dec)
 								(then
 									(set length (call append_size_result (borrow-shared ast) (borrow-shared nodes) row
-										(borrow-mut output) length (borrow-mut scratch)))
+										(borrow-shared members) (borrow-mut output) length (borrow-mut scratch)))
 									(if length.ltz (then (return -1i32)))))))))
 			(return (if (length.gt 1i32) (then length) (else -1i32)))))
 )

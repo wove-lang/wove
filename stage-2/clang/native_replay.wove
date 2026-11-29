@@ -3,6 +3,7 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Compare the types and linked C functions resolved by native replay witnesses.")
 
+	(use wove-file "./member_index.wove" (only (type NativeMember) index_member_record indexed_member))
 	(use wove-file "./fields.wove" (only append_identity_span clang_field clang_inner field_equals field_in (value clang_kind_key)))
 	(use wove-file "./attribute_replay.wove" (only (value prototype_attributes) extern_declaration swift_extern_attribute prototype_payloads_needed
 		(value variable_kind)))
@@ -1114,44 +1115,28 @@
 				(borrow-mut output) first))))
 
 	(fn append_member_identity
-		(:doc "Resolve a selected field to its named translation-unit record and declared field type.")
+		(:doc "Resolve a selected field through the record facts retained by the shared declaration pass.")
 		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (member i32)
-			(output (mut-array u8)) (offset i32) (scratch (mut-array u8))) (returns i32)
+			(members (shared-array NativeMember)) (output (mut-array u8)) (offset i32) (scratch (mut-array u8))) (returns i32)
 		(body
 			(let reference (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) member
 				(borrow-shared member_reference_key) (borrow-mut scratch)))
-			(if reference.ltz (then (return -1i32)))
-			(let-mut record (call clang_inner (borrow-shared ast) 0i32 (borrow-shared nodes) 0i32 (borrow-mut scratch)))
-			(while
-				(:doc "Compare stable field identities rather than Clang's process-local IDs.")
-				record.not-ltz
-				(body
-					(if
-						(:doc "Only a direct field of a named record is in the supported member subset.")
-						(call has_kind (borrow-shared ast) (borrow-shared nodes) record (borrow-shared record_kind) (borrow-mut scratch))
-						(then
-							(let field (call declaration_with_id (borrow-shared ast) (borrow-shared nodes)
-								record reference (borrow-mut scratch)))
-							(if
-								(:doc "Qualify the field with both its enclosing tag kind and tag name.")
-								(call has_kind (borrow-shared ast) (borrow-shared nodes) field
-									(borrow-shared field_kind) (borrow-mut scratch))
-								(then
-									(let name (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) record
-										(borrow-shared name_key) (borrow-mut scratch)))
-									(let tag (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) record
-										(borrow-shared record_tag_key) (borrow-mut scratch)))
-									(let first (call append_field (borrow-shared ast) (borrow-shared nodes) tag (borrow-mut output) offset))
-									(let next (call append_field (borrow-shared ast) (borrow-shared nodes) name (borrow-mut output) first))
-									(return (call append_declaration (borrow-shared ast) (borrow-shared nodes) field (bool false)
-										(borrow-mut output) next (borrow-mut scratch)))))))
-					(set record nodes[record]/next_sibling)))
-			(return -1i32)))
+			(let entry (call indexed_member (borrow-shared ast) (borrow-shared nodes) reference (borrow-shared members)))
+			(if entry/identity.eqz (then (return -1i32)))
+			(let record entry/record)
+			(let name (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) record
+				(borrow-shared name_key) (borrow-mut scratch)))
+			(let tag (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) record
+				(borrow-shared record_tag_key) (borrow-mut scratch)))
+			(let first (call append_field (borrow-shared ast) (borrow-shared nodes) tag (borrow-mut output) offset))
+			(let next (call append_field (borrow-shared ast) (borrow-shared nodes) name (borrow-mut output) first))
+			(return (call append_declaration (borrow-shared ast) (borrow-shared nodes) entry/field (bool false)
+				(borrow-mut output) next (borrow-mut scratch)))))
 
 	(fn append_expression_identity
 		(:doc "Record an admitted expression's effective shape, types, and linked operands in order.")
 		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (function i32) (row i32) (depth i32)
-			(output (mut-array u8)) (offset i32) (scratch (mut-array u8))) (returns i32)
+			(members (shared-array NativeMember)) (output (mut-array u8)) (offset i32) (scratch (mut-array u8))) (returns i32)
 		(body
 			(if (depth.eqz.or offset.ltz) (then (return -1i32)))
 			(let kind (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) row
@@ -1183,7 +1168,7 @@
 				(:doc "A member keeps its exact record and field binding in each context.")
 				(call field_equals (borrow-shared ast) (borrow-shared nodes) kind (borrow-shared member_kind))
 				(then (set length (call append_member_identity (borrow-shared ast) (borrow-shared nodes) row
-					(borrow-mut output) length (borrow-mut scratch)))))
+					(borrow-shared members) (borrow-mut output) length (borrow-mut scratch)))))
 			(let-mut child (call clang_inner (borrow-shared ast) 0i32 (borrow-shared nodes) row (borrow-mut scratch)))
 			(if
 				(:doc "A call records its resolved callee separately from its argument expressions.")
@@ -1203,14 +1188,14 @@
 				(child.not-ltz.and length.not-ltz)
 				(body
 					(set length (call append_expression_identity (borrow-shared ast) (borrow-shared nodes) function child
-						depth.dec (borrow-mut output) length (borrow-mut scratch)))
+						depth.dec (borrow-shared members) (borrow-mut output) length (borrow-mut scratch)))
 					(set child nodes[child]/next_sibling)))
 			(return (call append_identity_span (borrow-shared expression_end) 0i32 expression_end.len (borrow-mut output) length))))
 
 	(fn append_attributed_declaration
 		(:doc "Compare attributed declarations, their linked symbols, and the admitted inline return expression.")
 		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (row i32) (include_plain bool)
-			(output (mut-array u8)) (offset i32) (scratch (mut-array u8))) (returns i32)
+			(members (shared-array NativeMember)) (output (mut-array u8)) (offset i32) (scratch (mut-array u8))) (returns i32)
 		(body
 			(if
 				(:doc "Native function rows carry the calling convention and the verified body.")
@@ -1243,7 +1228,7 @@
 					(let identity (call append_field (borrow-shared ast) (borrow-shared nodes) type (borrow-mut output) linkage))
 					(let expression (call static_return_expression (borrow-shared ast) (borrow-shared nodes) row (borrow-mut scratch)))
 					(return (call append_expression_identity (borrow-shared ast) (borrow-shared nodes) row expression
-						inline_depth (borrow-mut output) identity (borrow-mut scratch)))))
+						inline_depth (borrow-shared members) (borrow-mut output) identity (borrow-mut scratch)))))
 			(let attributes (call append_call_attributes (borrow-shared ast) (borrow-shared nodes) row
 				(borrow-mut output) declaration (borrow-mut scratch)))
 			(let returned (call gnu_return_expression (borrow-shared ast) (borrow-shared nodes) row (borrow-mut scratch)))
@@ -1252,7 +1237,7 @@
 				returned.not-ltz
 				(then
 					(return (call append_expression_identity (borrow-shared ast) (borrow-shared nodes) row returned
-						inline_depth (borrow-mut output) attributes (borrow-mut scratch)))))
+						inline_depth (borrow-shared members) (borrow-mut output) attributes (borrow-mut scratch)))))
 			(return attributes)))
 
 	(fn append_resolved_type
@@ -1310,33 +1295,51 @@
 					(set child nodes[child]/next_sibling)))
 			(return length)))
 
+	(let macro_witness_prefix "wove_native_macro_probe_")
+	(let promoted_call_prefix "wove_native_promoted_call_")
+
 	(struct NativeIdentityRead
 		(:doc "Record the identity byte count and retain ordered declaration rows for the payload consumers.")
-		(fields (length i32) (prototypes bool) (swift bool) (function_count i32) (variable_count i32)
-			(functions (owned-array i32)) (variables (owned-array i32))))
+		(fields (length i32) (prototypes bool) (swift bool) (function_count i32) (variable_count i32) (macro_count i32) (variadic_count i32)
+			(functions (owned-array i32)) (variables (owned-array i32))
+			(macros (owned-array i32)) (variadics (owned-array i32))))
 
 	(fn failed_native_identities
 		(:doc "A rejected identity observation provides no supplemental payload requests.")
 		(params) (returns NativeIdentityRead)
 		(body (return (NativeIdentityRead.new (length -1i32) (prototypes (bool false)) (swift (bool false))
-			(function_count 0i32) (variable_count 0i32)
-			(functions (array:alloc i32 0i32)) (variables (array:alloc i32 0i32))))))
+			(function_count 0i32) (variable_count 0i32) (macro_count 0i32) (variadic_count 0i32)
+			(functions (array:alloc i32 0i32)) (variables (array:alloc i32 0i32))
+			(macros (array:alloc i32 0i32)) (variadics (array:alloc i32 0i32))))))
 
 	(fn write_native_identities
 		(:doc "Write stable declaration attributes and resolved witness names, link symbols, and types.")
-		(params (ast (shared-array u8)) (nodes (mut-array JsonNode)) (output (mut-array u8)) (include_plain bool) (include_types bool))
+		(params (ast (shared-array u8)) (nodes (mut-array JsonNode)) (output (mut-array u8)) (include_plain bool) (include_types bool)
+			(macro_expected i32) (variadic_expected i32))
 		(returns NativeIdentityRead)
 		(body
 			(let parsed (call json_parse (borrow-shared ast) (borrow-mut nodes)))
-			(if parsed/error.not-eqz (then (return (call failed_native_identities))))
+			(if
+				(:doc "Reject a malformed capture or invalid requested witness counts before reserving their rows.")
+				(parsed/error.not-eqz.or (macro_expected.ltz.or variadic_expected.ltz))
+				(then (return (call failed_native_identities))))
 			(let function_slots (array:try-alloc i32 parsed/rows))
 			(let variable_slots (array:try-alloc i32 parsed/rows))
+			(let macro_slots (array:try-alloc i32 macro_expected))
+			(let variadic_slots (array:try-alloc i32 variadic_expected))
+			(let member_slots (array:try-alloc NativeMember (i32:add (parsed/rows.div 2i32) 1i32)))
 			(if
-				(:doc "The parsed row count bounds both declaration lists before any identity is published.")
-				(function_slots.is-null.or variable_slots.is-null)
+				(:doc "Bound declaration lists and member storage by parsed rows, and witness lists by the driver's exact expected counts.")
+				(function_slots.is-null.or (variable_slots.is-null.or
+					(macro_slots.is-null.or (variadic_slots.is-null.or member_slots.is-null))))
 				(then (return (call failed_native_identities))))
 			(let-mut functions (move function_slots.unwrap))
 			(let-mut variables (move variable_slots.unwrap))
+			(let-mut macros (move macro_slots.unwrap))
+			(let-mut variadics (move variadic_slots.unwrap))
+			(let-mut members (move member_slots.unwrap))
+			(let-mut macro_count 0i32)
+			(let-mut variadic_count 0i32)
 			(let-mut function_count 0i32)
 			(let-mut variable_count 0i32)
 			(let-mut prototypes (bool false))
@@ -1350,6 +1353,45 @@
 				(body
 					(let kind (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) row
 						(borrow-shared clang_kind_key) (borrow-mut scratch)))
+					(if
+						(:doc "A C record is complete before an admitted inline body can access its direct fields.")
+						(call field_equals (borrow-shared ast) (borrow-shared nodes) kind (borrow-shared record_kind))
+						(then
+							(if
+								(:doc "An exhausted field table cannot certify a native member identity.")
+								(bool:not (call index_member_record (borrow-shared ast) (borrow-shared nodes) row
+									(borrow-mut members) (borrow-mut scratch)))
+								(then (return (call failed_native_identities))))))
+					(let macro_name (if
+						(:doc "A context without selected macros ignores unrelated private-looking typedefs as before.")
+						macro_expected.gtz
+						(then (call witness_name (borrow-shared ast) (borrow-shared nodes) row
+							(borrow-shared macro_witness_prefix) (borrow-mut scratch)))
+						(else -1i32)))
+					(if
+						(:doc "Retain macro witnesses in declaration order and remember any excess without writing beyond the requested storage.")
+						macro_name.not-ltz
+						(then
+							(if
+								(:doc "Count every matching witness so the original payload consumer rejects missing or extra observations.")
+								(macro_count.lt macro_expected)
+								(then (macros.set macro_count row)))
+							(set macro_count macro_count.inc)))
+					(let promoted_name (if
+						(:doc "Only selected variadic calls require their promoted-invocation witness family.")
+						variadic_expected.gtz
+						(then (call witness_name (borrow-shared ast) (borrow-shared nodes) row
+							(borrow-shared promoted_call_prefix) (borrow-mut scratch)))
+						(else -1i32)))
+					(if
+						(:doc "Retain every promoted invocation and preserve the expected variadic witness count.")
+						promoted_name.not-ltz
+						(then
+							(if
+								(:doc "Keep count validation at the original variadic consumer while bounding retained rows.")
+								(variadic_count.lt variadic_expected)
+								(then (variadics.set variadic_count row)))
+							(set variadic_count variadic_count.inc)))
 					(if
 						(:doc "Retain every function in declaration order, including prototypes without omitted operands.")
 						(call field_equals (borrow-shared ast) (borrow-shared nodes) kind (borrow-shared function_kind))
@@ -1377,7 +1419,7 @@
 							(set row nodes[row]/next_sibling)
 							(continue)))
 					(set length (call append_attributed_declaration (borrow-shared ast) (borrow-shared nodes)
-						row include_plain (borrow-mut output) length (borrow-mut scratch)))
+						row include_plain (borrow-shared members) (borrow-mut output) length (borrow-mut scratch)))
 					(let label (call extern_asm_label (borrow-shared ast) (borrow-shared nodes) row (borrow-mut scratch)))
 					(if
 						(:doc "A later context must not add an unproved asm-labeled object to the comparison.")
@@ -1508,5 +1550,7 @@
 					(set row nodes[row]/next_sibling)))
 			(return (NativeIdentityRead.new (length length) (prototypes prototypes) (swift swift)
 				(function_count function_count) (variable_count variable_count)
-				(functions (move functions)) (variables (move variables))))))
+				(macro_count macro_count) (variadic_count variadic_count)
+				(functions (move functions)) (variables (move variables))
+				(macros (move macros)) (variadics (move variadics))))))
 )
