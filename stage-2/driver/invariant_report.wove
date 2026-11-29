@@ -1,18 +1,23 @@
 (module native_invariant_report
 	(:copyright "Copyright (c) 2026 wove contributors")
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(:doc "Write successful invariant findings as one JSON document with original source locations.")
+	(:doc "Render invariant findings and violations with their original source locations.")
 
+	(use wove-file "./check_reports.wove" (only remember_graph_report))
+	(use wove-file "./diagnostics.wove" (only (value invalid_source)))
 	(use wove-file "./files.wove" (only canonical_path))
+	(use wove-file "./graph_locations.wove" (only report_graph_location))
 	(use wove-file "./paths.wove" (only relative_provider_start))
 	(use wove-file "../diagnostics/json.wove" (only write_source_location))
 	(use wove-file "../io/stdio.wove" (only write_stdout))
 	(use wove-file "../json/writer.wove" (only json_writer writer_error json_begin_object json_end_object
 		json_begin_array json_end_array json_key json_i32 json_string json_finish (type JsonWriter)))
-	(use wove-file "../scalar/invariants.wove" (only (type InvariantFinding) (value verified_predicate)))
+	(use wove-file "../scalar/invariants.wove" (only (type InvariantFinding) (type InvariantViolation) (value verified_predicate)))
 	(use wove-file "../scalar/trees.wove" (only source_span_owner))
+	(use wove-file "../source/graph.wove" (only graph_result (type GraphResult)))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../source/target.wove" (only (type SelectionContext)))
 
 	(let current_directory ".")
 	(let invariants_name "invariants")
@@ -22,6 +27,39 @@
 	(let status_name "status")
 	(let constraint_name "constraint")
 	(let value_name "value")
+
+	(fn report_invariant_violations
+		(:doc "Emit the graph's collected invariant failures once at each distinct original span.")
+		(params (path (shared-array u8)) (arena (shared-array u8)) (files (shared-array SuppliedFile))
+			(nodes (shared-array SourceNode)) (violations (shared-array InvariantViolation)) (count i32) (human bool)) (returns i32)
+		(body
+			(let-mut reports (array:alloc GraphResult count))
+			(let-mut used 0i32)
+			(for
+				(:doc "Visit the packed source rows in graph order after all writes have been checked.")
+				(let index violation) (borrow-shared violations)
+				(body
+					(let code violation/code)
+					(if
+						(:doc "A recorded failure retains the original value or allocation node.")
+						code.gtz
+						(then
+							(let node nodes[index])
+							(let file (call source_span_owner (borrow-shared files) node/start 0i32))
+							(let base files[file]/source_start)
+							(let diagnostic (call graph_result SelectionContext.alloc 0i32 0i32 file
+								(node/start.sub base) (node/end.sub base) code))
+							(let next (call remember_graph_report (borrow-mut reports) used diagnostic))
+							(if
+								(:doc "Generic instances can share the same original write and diagnostic.")
+								(next.gt used)
+								(then
+									(set used next)
+									(let status (call report_graph_location (borrow-shared path) (borrow-shared arena)
+										(borrow-shared files) file code diagnostic/start diagnostic/end
+										(borrow-shared invalid_source) human))
+									(if (status.gt 1i32) (then (return status)))))))))
+			(return 1i32)))
 
 	(fn report_location
 		(:doc "Use the entry spelling and the same provider path convention as graph diagnostics.")

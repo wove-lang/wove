@@ -34,8 +34,9 @@
 	(let seen_known_extent 2u32)
 
 	(struct InvariantFinding (fields (state u8) (value i32)))
+	(struct InvariantViolation (fields (code u32)))
 
-	(struct InvariantCheck (fields (violation i32) (error u32) (verified i32) (unchecked i32)))
+	(struct InvariantCheck (fields (violations i32) (verified i32) (unchecked i32)))
 
 	(fn is_invariant
 		(:doc "Recognize an attached invariant form by its exact head.")
@@ -198,6 +199,16 @@
 				(u8:lt findings[predicate]/state result)
 				(then (findings.set predicate (InvariantFinding.new (state result) (value value)))))))
 
+	(fn remember_violation
+		(:doc "Keep the first proved failure at a checked write or allocation site.")
+		(params (violations (mut-array InvariantViolation)) (count i32) (value i32) (error u32)) (returns i32)
+		(body
+			(if error.eqz (then (return count)))
+			(let previous violations[value])
+			(if previous/code.gtz (then (return count)))
+			(violations.set value (InvariantViolation.new (code error)))
+			(return count.inc)))
+
 	(fn check_field
 		(:doc "Check a write against the exact defining field, retaining unchecked status across writes.")
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (files (shared-array SuppliedFile))
@@ -308,65 +319,102 @@
 					(set predicate (call next_predicate (borrow-shared source) (borrow-shared nodes) field predicate))))
 			(return 0u32)))
 
+	(fn check_allocation_layout
+		(:doc "Check one zeroed layout and its inline children, sharing complete proofs across allocation sites.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (bindings (mut-array GraphBinding))
+			(records (shared-array ScalarRecord)) (findings (mut-array InvariantFinding))
+			(seen (mut-array u8)) (pending (mut-array i32)) (failed (mut-array InvariantViolation))
+			(type u32) (known_extent bool) (value i32)) (returns u32)
+		(body
+			(let-mut flag seen_unknown_extent)
+			(if known_extent (then (set flag seen_known_extent)))
+			(let-mut size (call queue_zeroed_layout (borrow-shared records) (borrow-mut seen)
+				(borrow-mut pending) 0i32 type flag))
+			(let-mut cursor 0i32)
+			(let-mut error 0u32)
+			(while
+				(:doc "The queue retains every layout first visited at this allocation until its proof completes.")
+				(bool:and error.eqz (cursor.lt size))
+				(body
+					(let index pending[cursor])
+					(set cursor cursor.inc)
+					(if
+						(:doc "A cached violation applies to every allocation with a known live element.")
+						known_extent
+						(then (set error failed[index]/code)))
+					(if error.gtz (then (break)))
+					(let layout records[index])
+					(if
+						(:doc "An inline array contributes its element layout only when its length is positive.")
+						(call is_fixed_array layout)
+						(then
+							(if
+								(:doc "One element layout accounts for every zero-initialized element.")
+								layout/count.gtz
+								(then (set size (call queue_zeroed_layout (borrow-shared records) (borrow-mut seen)
+									(borrow-mut pending) size layout/first.to-u32 flag)))))
+						(else
+							(let-mut field layout/first)
+							(let-mut remaining layout/count)
+							(while
+								(:doc "Resolve each field’s concrete type before checking its initial value.")
+								(error.eqz.and remaining.gtz)
+								(body
+									(let member nodes[field])
+									(let member_type (call member_value_type (borrow-shared source) (borrow-shared nodes)
+										(borrow-shared records) (borrow-mut bindings) layout member))
+									(set error (call check_zeroed_field (borrow-shared source) (borrow-shared nodes)
+										(borrow-shared records) (borrow-mut findings) field member_type known_extent value))
+									(if
+										(:doc "A successful field can contribute a nested layout to the same proof.")
+										error.eqz
+										(then (set size (call queue_zeroed_layout (borrow-shared records) (borrow-mut seen)
+											(borrow-mut pending) size member_type flag))))
+									(set field member/next_sibling)
+									(set remaining remaining.dec)))))))
+			(if
+				(:doc "Retain the root failure, and let later sites revisit layouts whose proofs stopped early.")
+				error.gtz
+				(then
+					(failed.set (call record_index type) (InvariantViolation.new (code error)))
+					(while
+						(:doc "Only entries queued at this allocation carry this visit’s uncommitted flag.")
+						size.gtz
+						(body
+							(set size size.dec)
+							(let index pending[size])
+							(seen.set index (u8:from-u32 (u32:sub (u32:from-u8 seen[index]) flag)))))))
+			(return error)))
+
 	(fn check_allocations
-		(:doc "Check fields in the zero-initialized layouts selected by the planner, reporting the allocating expression.")
+		(:doc "Record failed zero-initialization proofs at each checked allocation expression.")
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (files (shared-array SuppliedFile))
 			(bindings (mut-array GraphBinding)) (records (shared-array ScalarRecord))
-			(expressions (shared-array ScalarExpression)) (findings (mut-array InvariantFinding))) (returns InvariantCheck)
+			(expressions (shared-array ScalarExpression)) (findings (mut-array InvariantFinding))
+			(violations (mut-array InvariantViolation)) (count i32)) (returns i32)
 		(body
 			(let layouts (call layout_count (borrow-shared records)))
 			(let-mut seen (array:alloc u8 layouts))
 			(let-mut pending (array:alloc i32 layouts))
-			(let-mut index 0i32)
-			(while
-				(:doc "Each expression row identifies the source span of its checked allocation.")
-				(index.lt expressions.len)
+			(let-mut failed (array:alloc InvariantViolation layouts))
+			(let-mut total count)
+			(for
+				(:doc "Each expression row identifies a distinct allocation site.")
+				(let index expression) (borrow-shared expressions)
 				(body
 					(let allocation (call invariant_allocation (borrow-shared source) (borrow-shared nodes)
 						(borrow-shared files) (borrow-mut bindings) (borrow-shared records)
-						(borrow-shared expressions) expressions[index]))
-					(let-mut flag seen_unknown_extent)
-					(if allocation/known_extent (then (set flag seen_known_extent)))
-					(let-mut size (call queue_zeroed_layout (borrow-shared records) (borrow-mut seen)
-						(borrow-mut pending) 0i32 allocation/type flag))
-					(while
-						(:doc "Visit each nested inline layout once without recursing on the native stack.")
-						size.gtz
-						(body
-							(set size size.dec)
-							(let layout records[pending[size]])
-							(if
-								(:doc "An inline array contains default elements only when its exact length is positive.")
-								(call is_fixed_array layout)
-								(then
-									(if
-										(:doc "One element layout accounts for every zero-initialized element.")
-										layout/count.gtz
-										(then (set size (call queue_zeroed_layout (borrow-shared records) (borrow-mut seen)
-											(borrow-mut pending) size layout/first.to-u32 flag)))))
-								(else
-									(let-mut field layout/first)
-									(let-mut remaining layout/count)
-									(while
-										(:doc "The defining source supplies the field type after generic substitution.")
-										remaining.gtz
-										(body
-											(let member nodes[field])
-											(let type (call member_value_type (borrow-shared source) (borrow-shared nodes)
-												(borrow-shared records) (borrow-mut bindings) layout member))
-											(let error (call check_zeroed_field (borrow-shared source) (borrow-shared nodes)
-												(borrow-shared records) (borrow-mut findings) field type allocation/known_extent index))
-											(if
-												(:doc "The allocator stands in for the implicit initialization of this field.")
-												error.gtz
-												(then (return (InvariantCheck.new (violation index) (error error)
-													(verified 0i32) (unchecked 0i32)))))
-											(set size (call queue_zeroed_layout (borrow-shared records) (borrow-mut seen)
-												(borrow-mut pending) size type flag))
-											(set field member/next_sibling)
-											(set remaining remaining.dec)))))))
-					(set index index.inc)))
-			(return (InvariantCheck.new (violation -1i32) (error 0u32) (verified 0i32) (unchecked 0i32)))))
+						(borrow-shared expressions) expression))
+					(if
+						(:doc "Only allocations that could initialize a live record need a layout proof.")
+						allocation/type.gtz
+						(then
+							(let error (call check_allocation_layout (borrow-shared source) (borrow-shared nodes)
+								(borrow-mut bindings) (borrow-shared records) (borrow-mut findings)
+								(borrow-mut seen) (borrow-mut pending) (borrow-mut failed)
+								allocation/type allocation/known_extent index))
+							(set total (call remember_violation (borrow-mut violations) total index error))))))
+			(return total)))
 
 	(fn check_invariants
 		(:doc "Check initializers, assignments and allocations using the exact types in the checked graph.")
@@ -374,16 +422,17 @@
 			(bindings (mut-array GraphBinding)) (parameters (shared-array ScalarParameter))
 			(records (shared-array ScalarRecord)) (statements (shared-array ScalarStatement))
 			(expressions (shared-array ScalarExpression)) (trees (shared-array ScalarTree))
-			(findings (mut-array InvariantFinding)))
+			(findings (mut-array InvariantFinding)) (violations (mut-array InvariantViolation)))
 		(returns InvariantCheck)
 		(body
-			(let empty (InvariantCheck.new (violation -1i32) (error 0u32) (verified 0i32) (unchecked 0i32)))
+			(let empty (InvariantCheck.new (violations 0i32) (verified 0i32) (unchecked 0i32)))
 			(if
 				(:doc "Projects without metadata need no additional check workspace.")
 				findings.len.eqz
 				(then (return empty)))
 			(call mark_layout_predicates (borrow-shared source) (borrow-shared nodes)
 				(borrow-shared records) (borrow-shared trees) (borrow-mut findings))
+			(let-mut count 0i32)
 			(for
 				(:doc "Each checked initializer is stored at its source row, independently of declaration or member order.")
 				(let expression) (borrow-shared expressions)
@@ -404,10 +453,7 @@
 										(borrow-shared files) (borrow-mut bindings) (borrow-shared parameters)
 										(borrow-shared records) (borrow-shared statements)
 										(borrow-shared expressions) (borrow-mut findings) layout item/target value))
-									(if
-										(:doc "A proved violation stops at the original field value.")
-										error.gtz
-										(then (return (InvariantCheck.new (violation value) (error error) (verified 0i32) (unchecked 0i32)))))
+									(set count (call remember_violation (borrow-mut violations) count value error))
 									(set initializer nodes[initializer]/next_sibling)))))))
 			(for
 				(:doc "Assignments carry a checked place whose receiver preserves the nominal layout.")
@@ -430,14 +476,11 @@
 										(borrow-shared files) (borrow-mut bindings) (borrow-shared parameters)
 										(borrow-shared records) (borrow-shared statements)
 										(borrow-shared expressions) (borrow-mut findings) layout target/target value))
-									(if
-										(:doc "Use the assignment's value span for the diagnostic.")
-										error.gtz
-										(then (return (InvariantCheck.new (violation value) (error error) (verified 0i32) (unchecked 0i32)))))))))))
-			(let allocation (call check_allocations (borrow-shared source) (borrow-shared nodes)
+									(set count (call remember_violation (borrow-mut violations) count value error))))))))
+			(set count (call check_allocations (borrow-shared source) (borrow-shared nodes)
 				(borrow-shared files) (borrow-mut bindings) (borrow-shared records)
-				(borrow-shared expressions) (borrow-mut findings)))
-			(if allocation/error.gtz (then (return allocation)))
+				(borrow-shared expressions) (borrow-mut findings) (borrow-mut violations) count))
+			(if (count.gtz) (then (return (InvariantCheck.new (violations count) (verified 0i32) (unchecked 0i32)))))
 			(let-mut verified 0i32)
 			(let-mut unchecked 0i32)
 			(for
@@ -447,4 +490,4 @@
 					(let state finding/state)
 					(if (state.eq verified_predicate) (then (set verified verified.inc)))
 					(if (bool:or (state.eq unseen_predicate) (state.eq unchecked_predicate)) (then (set unchecked unchecked.inc)))))
-			(return (InvariantCheck.new (violation -1i32) (error 0u32) (verified verified) (unchecked unchecked))))))
+			(return (InvariantCheck.new (violations 0i32) (verified verified) (unchecked unchecked))))))
