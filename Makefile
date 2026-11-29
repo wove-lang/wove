@@ -272,6 +272,12 @@ test-native-constant-batches:
 $(NATIVE_CLI_TESTS) $(NATIVE_INTEROP_TESTS): test-native/%: $(NATIVE_CLI_FIXTURES)/%
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" "$(NATIVE_COMPILER)" "$(NATIVE_CLI_FIXTURES)/$*"
 
+# Check phase labels and fresh-process isolation alongside the existing phase fixtures.
+.PHONY: test-native-phase-controls
+test-native/phases.tsv: test-native-phase-controls
+test-native-phase-controls:
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/phases/check.py"
+
 # Keep each numbered-build scenario together and distribute independent scenarios.
 test-native-parallel: $(NATIVE_PARALLEL_TARGETS)
 
