@@ -269,7 +269,7 @@ $(NATIVE_TESTS): $(NATIVE_COMPILER) $(STAGE1)/runtime.o
 
 # Preserve the native build and exact per-member proof before opting fixtures into batching.
 test-native-constant-batches:
-	CLANG="$(abspath $(BUILD_CLANG))" $(PYTHON) "$(NATIVE_CLI_FIXTURES)/headers/constants.py" "$(NATIVE_COMPILER)" runtime
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/headers/constants.py" "$(NATIVE_COMPILER)" runtime
 
 # Each manifest stages the compiler and its inputs in its own temporary directory.
 $(NATIVE_CLI_TESTS) $(NATIVE_INTEROP_TESTS): test-native/%: $(NATIVE_CLI_FIXTURES)/%
