@@ -37,3 +37,7 @@ static inline int32_t probe_peer(void) {
 #ifdef WOVE_FUNCTION_MACRO
 #define probe_order(left, right) 11
 #endif
+
+#ifdef WOVE_MULTILINE_ATTRIBUTE
+__attribute__((annotate("unrelated\nattribute"))) extern int probe_annotation;
+#endif

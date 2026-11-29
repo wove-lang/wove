@@ -3,10 +3,12 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Check the adapted native prototype after a selected header has supplied its declaration.")
 
-	(use wove-file "../clang/header_evidence.wove" (only observe_header_evidence (type HeaderEvidence)))
-	(use wove-file "../clang/index.wove" (only clang_matches_declaration))
-	(use wove-file "../clang/fields.wove" (only clang_inner clang_field (value clang_value_key)))
-	(use wove-file "../clang/values.wove" (only folded_probe_value clang_probe_u32 probe_name_matches))
+	(use wove-file "../clang/header_evidence.wove" (only observe_header_evidence))
+	(use wove-file "../clang/prototype_json.wove" (only json_prototype_status))
+	(use wove-file "../clang/run.wove" (only observe_header_with_flags (value directory_suffix)))
+	(use wove-file "../io/temporary.wove" (only create_temporary_directory))
+	(use c-header "<unistd.h>" (only rmdir))
+	(use wove-file "../clang/prototype_assertions.wove" (only read_prototype_assertions))
 	(use wove-file "../emit/headers.wove" (only append_include_range (type CInclude)))
 	(use wove-file "../emit/c_prototype.wove" (only write_fixed_prototype_witness))
 	(use wove-file "../emit/runtime.wove" (only write_c_number))
@@ -24,8 +26,7 @@
 		(:doc "Store the rendered claim spans by exact selected binding row.")
 		(fields (ends (owned-array i32)) (text (owned-array u8)) (failed i32)))
 
-	(let assertion_kind "StaticAssertDecl")
-	(let no_name "")
+	(let assertion_flags "-Wno-everything\u0000-fno-color-diagnostics\u0000-Xclang\u0000-ast-dump\u0000-fsyntax-only\u0000-x\u0000c\u0000--\u0000")
 	(let witness_prefix "wvpr_optional_prototype_")
 	(let witness_open "_Static_assert(__builtin_choose_expr(")
 	(let witness_label ",1,1),")
@@ -168,53 +169,69 @@
 					(set base end)))
 			(return cursor)))
 
-	(fn prototype_status
-		(:doc "Read the last assertion with the expected message after all native header declarations.")
-		(params (evidence (shared-ref HeaderEvidence)) (row i32)) (returns u8)
+	(fn needs_json_claims
+		(:doc "Request the original JSON proof only when text framing or a selected assertion is unavailable.")
+		(params (ends (shared-array i32)) (bindings (shared-array GraphBinding)) (results (shared-array u8))
+			(header GraphBinding) (statuses (shared-array u8))) (returns bool)
 		(body
-			(let-mut name (array:alloc u8 (witness_prefix.len.add 12i32)))
-			(let width (call write_optional_name row (borrow-mut name) 0u32 (bool true)))
-			(let index (struct:get (struct:get evidence table) index))
-			(let entries (borrow-shared (struct:get (struct:get evidence table) declarations)))
-			(let names (borrow-shared (struct:get (struct:get evidence table) names)))
-			(let ast (borrow-shared (struct:get (struct:get evidence capture) output)))
-			(let nodes (borrow-shared (struct:get (struct:get evidence tree) nodes)))
-			(let-mut scratch (array:alloc u8 name.len))
-			(let-mut cursor index/entries)
-			(while
-				(:doc "The generated assertion follows any native assertion with the same message.")
-				cursor.gtz
+			(let-mut base 0i32)
+			(for
+				(:doc "Unselected and absent imports do not require prototype evidence.")
+				(let row end) (borrow-shared ends)
 				(body
-					(set cursor cursor.dec)
-					(let entry entries[cursor])
 					(if
-						(:doc "Witnesses occupy no C identifier namespace.")
-						(call clang_matches_declaration entry (borrow-shared names)
-							(borrow-shared assertion_kind) (borrow-shared no_name))
+						(:doc "A verified mismatch is complete evidence; only missing or malformed facts need fallback.")
+						(bool:and (call present_claim (borrow-shared bindings) (borrow-shared results) header row base end)
+							(bool:or (u8:eqz statuses[row]) (u8:eq statuses[row] 73u8)))
+						(then (return (bool true))))
+					(set base end)))
+			(return (bool false))))
+
+	(fn read_json_claims
+		(:doc "Preserve valid headers with raw multiline attributes by using the original exact-source JSON observation.")
+		(params (ends (shared-array i32)) (header GraphBinding)
+			(bindings (shared-array GraphBinding)) (results (shared-array u8))
+			(program (shared-array u8)) (options (shared-array u8)) (directory (shared-array u8)) (probe (shared-array u8)) (statuses (mut-array u8)))
+		(returns u32)
+		(body
+			(let evidence (call observe_header_evidence (borrow-shared program)
+				(borrow-shared options) (borrow-shared directory) (borrow-shared probe)))
+			(if evidence/error.gtz (then (return evidence/error)))
+			(let-mut base 0i32)
+			(for
+				(:doc "Apply the fallback in original selector order, retaining each source diagnostic span.")
+				(let row end) (borrow-shared ends)
+				(body
+					(if
+						(:doc "Only this header's present functions had prototype claims in the captured source.")
+						(call present_claim (borrow-shared bindings) (borrow-shared results) header row base end)
 						(then
-							(let condition (call clang_inner (borrow-shared ast) index/start
-								(borrow-shared nodes) entry/node (borrow-mut scratch)))
-							(if
-								(:doc "A checked assertion contains a condition followed by its string literal.")
-								condition.not-ltz
-								(then
-									(let message nodes[condition]/next_sibling)
-									(let value (call clang_field (borrow-shared ast) index/start
-										(borrow-shared nodes) message (borrow-shared clang_value_key) (borrow-mut scratch)))
-									(if
-										(:doc "Only the exact message associates a folded condition with this selector.")
-										(call probe_name_matches (borrow-shared ast) index/start (borrow-shared nodes)
-											value (borrow-shared (name.range 0i32 width.to-i32)) (borrow-mut scratch))
-										(then
-											(let fact (call clang_probe_u32 (borrow-shared ast)
-												(call folded_probe_value (borrow-shared ast) index/start
-													(borrow-shared nodes) entry/node (borrow-mut scratch))))
-											(if
-												(:doc "Malformed evidence is a probe error, separate from a verified C mismatch.")
-												(fact/error.gtz.or (u32:lt 1u32 fact/value))
-												(then (return 73u8)))
-											(return (if (fact/value.eqz) (then 71u8) (else 1u8)))))))))))
-			(return 73u8)))
+							(statuses.set row (call json_prototype_status (borrow-shared evidence) row))))
+					(set base end)))
+			(return 0u32)))
+
+	(fn observe_prototype_source
+		(:doc "Read text and any compatibility JSON at one already-owned concrete probe.c path.")
+		(params (ends (shared-array i32)) (header GraphBinding)
+			(bindings (shared-array GraphBinding)) (results (shared-array u8))
+			(program (shared-array u8)) (options (shared-array u8)) (directory (shared-array u8))
+			(probe (shared-array u8)) (statuses (mut-array u8))) (returns u32)
+		(body
+			(let evidence (call observe_header_with_flags (borrow-shared program)
+				(borrow-shared options) (borrow-shared directory) (borrow-shared probe) (borrow-shared assertion_flags)))
+			(let error (if
+				(:doc "Transport failures precede interpretation of the complete assertion dump.")
+				evidence/error.gtz (then evidence/error)
+				(else (call read_prototype_assertions (borrow-shared (struct:get evidence output)) (borrow-mut statuses)))))
+			(if
+				(:doc "Text dumping is ambiguous for some native payloads; successful captures can retry the original JSON proof.")
+				(bool:and evidence/error.eqz (bool:or error.gtz
+					(call needs_json_claims (borrow-shared ends) (borrow-shared bindings) (borrow-shared results)
+						header (borrow-shared statuses))))
+				(then
+					(return (call read_json_claims (borrow-shared ends) header (borrow-shared bindings) (borrow-shared results)
+						(borrow-shared program) (borrow-shared options) (borrow-shared directory) (borrow-shared probe) (borrow-mut statuses)))))
+			(return error)))
 
 	(fn check_optional_prototypes
 		(:doc "Keep each prototype result in the same selector order as the original presence results.")
@@ -242,9 +259,29 @@
 				(then (let written (call collect_claims (borrow-shared ends) (borrow-shared text) (borrow-shared source)
 					(borrow-shared bindings) (borrow-shared results) header
 					(borrow-shared paths) (borrow-shared includes) tail count (borrow-mut probe) (bool true)))))
-			(let evidence (call observe_header_evidence (borrow-shared program)
-				(borrow-shared options) (borrow-shared directory) (borrow-shared probe)))
-			(let failure (call availability_error evidence/error))
+			(let-mut statuses (array:alloc u8 bindings.len))
+			(let-mut error 3u32)
+			(if
+				(:doc "Installed builds already own the original quote-lookup and filename-sensitive source directory.")
+				directory.len.gtz
+				(then (set error (call observe_prototype_source (borrow-shared ends) header
+					(borrow-shared bindings) (borrow-shared results) (borrow-shared program) (borrow-shared options)
+					(borrow-shared directory) (borrow-shared probe) (borrow-mut statuses))))
+				(else
+					(let temporary (call create_temporary_directory (borrow-shared directory_suffix)))
+					(if
+						(:doc "Anonymous checks retain one private directory until both formats have finished interpreting the same source.")
+						temporary.len.gtz
+						(then
+							(set error (call observe_prototype_source (borrow-shared ends) header
+								(borrow-shared bindings) (borrow-shared results) (borrow-shared program) (borrow-shared options)
+								(borrow-shared temporary) (borrow-shared probe) (borrow-mut statuses)))
+							(let removed (call rmdir (borrow-shared temporary)))
+							(if
+								(:doc "As in the shared launcher, failed directory cleanup invalidates an otherwise complete observation.")
+								(removed.not-eqz.and error.eqz)
+								(then (set error 3u32)))))))
+			(let failure (call availability_error error))
 			(let-mut base 0i32)
 			(for
 				(:doc "Return proof results through the existing availability traversal and its source locations.")
@@ -254,8 +291,10 @@
 						(:doc "Do not replace an absence or a status from a different header.")
 						(call present_claim (borrow-shared bindings) (borrow-shared results) header row base end)
 						(then
-							(let status (if failure.gtz (then failure.to-u8)
-								(else (call prototype_status (borrow-shared evidence) row))))
+							(let status (if
+								(:doc "A missing or malformed assertion remains a probe error at the original selector.")
+								failure.gtz (then failure.to-u8)
+								(else (if (u8:eqz statuses[row]) (then 73u8) (else statuses[row])))))
 							(results.set row status)))
 					(set base end)))))
 )
