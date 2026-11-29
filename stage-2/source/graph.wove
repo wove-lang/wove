@@ -40,7 +40,42 @@
 			(type_start i32) (type_end i32) (name_node i32)
 			(header_file i32) (bridge_node i32) (default_file i32) (default_node i32) (native_file i32)
 			(optional bool) (scalar_typedef bool) (requested_start i32) (requested_end i32) (value_macro bool) (value_lossless bool) (null_value bool) (extent i32)
-			(integer_constant bool) (constant_bits u32) (prerequisite_start i32) (prerequisite_end i32) (wove_result_layout bool) (selector_use u8)))
+			(integer_constant bool) (constant_bits u32) (prerequisite_start i32) (prerequisite_end i32) (wove_result_layout bool) (selector_use u8)
+			(lookup_buckets u64)))
+
+	(let binding_block_width 32i32)
+
+	(fn binding_bucket
+		(:doc "Map a file and namespace pair to one bucket. Exact lookup verifies both keys.")
+		(params (owner i32) (namespace u32)) (returns u64)
+		(body
+			(let remainder (i32:rem owner 64i32))
+			(let file_bits (u32:from-i32 (remainder.add 63i32)))
+			(let mixed (u32:xor (file_bits.mul 0x9e3779b1u32)
+				(u32:mul namespace 0x85ebca77u32)))
+			(return (u64:shl 1u64 (i32:from-u32 (mixed.and 63u32))))))
+
+	(fn append_graph_binding
+		(:doc `Publish one row and update the lookup mask in its block's first row.
+
+		The caller supplies the next index of the prefix and has reserved
+		room for that row. A new block starts with a fresh mask. A mask
+		may retain buckets from a rolled-back suffix, while lookups only
+		inspect entries inside their published prefix.`)
+		(params (bindings (mut-array GraphBinding)) (index i32) (binding GraphBinding))
+		(returns void)
+		(body
+			(let first (index.sub (i32:rem index binding_block_width)))
+			(let bucket (call binding_bucket binding/owner binding/namespace))
+			(if
+				(:doc "Start each new block with the first row's bucket.")
+				(index.eq first)
+				(then
+					(bindings.set index (call binding_with_lookup_buckets binding bucket))
+					(return)))
+			(bindings.set index (call binding_with_lookup_buckets binding 0u64))
+			(let head bindings[first])
+			(bindings.set first (call binding_with_lookup_buckets head (head/lookup_buckets.or bucket)))))
 
 	(fn copy_graph_bindings
 		(:doc "Copy the initialized prefix into the exact binding view consumed by a checker.")
@@ -55,9 +90,10 @@
 					(bindings.set index source[index])
 					(set index index.inc)))))
 
-	(fn binding_with_check_facts
-		(:doc "Attach checker facts while retaining the complete defining and selected binding identity.")
-		(params (binding GraphBinding) (constant bool) (bits u32) (extent i32) (use_state u8)) (returns GraphBinding)
+	(fn binding_with_state
+		(:doc "Update derived facts while retaining the complete defining and selected binding identity.")
+		(params (binding GraphBinding) (constant bool) (bits u32) (extent i32) (use_state u8) (buckets u64))
+		(returns GraphBinding)
 		(body
 			(return (GraphBinding.new
 				(owner binding/owner) (start binding/start) (end binding/end)
@@ -75,12 +111,20 @@
 				(extent extent) (integer_constant constant) (constant_bits bits)
 				(prerequisite_start binding/prerequisite_start)
 				(prerequisite_end binding/prerequisite_end)
-				(wove_result_layout binding/wove_result_layout) (selector_use use_state)))))
+				(wove_result_layout binding/wove_result_layout) (selector_use use_state)
+				(lookup_buckets buckets)))))
+
+	(fn binding_with_lookup_buckets
+		(:doc "Replace a block mask while retaining the row's semantic facts.")
+		(params (binding GraphBinding) (buckets u64)) (returns GraphBinding)
+		(body (return (call binding_with_state binding binding/integer_constant
+			binding/constant_bits binding/extent binding/selector_use buckets))))
 
 	(fn binding_with_integer_constant
 		(:doc "Attach one exact i32 result without changing the binding's selector use state.")
 		(params (binding GraphBinding) (bits u32) (extent i32)) (returns GraphBinding)
-		(body (return (call binding_with_check_facts binding (bool true) bits extent binding/selector_use))))
+		(body (return (call binding_with_state binding (bool true) bits extent
+			binding/selector_use binding/lookup_buckets))))
 
 	(let c_dependency_provider 10u32)
 
@@ -164,33 +208,51 @@
 	(fn find_binding
 		(:doc `Locate a name within one file's namespace, optionally including its imports.
 
-		The spelling may come from another file. The base is the owner's byte
-		offset when names refer to the complete arena. Definition lookup for an import
-		skips bindings that point to a different file, so imports do not re-export.`)
+		Walk blocks and matching rows in publication order. The spelling may
+		come from another file. The base is the owner's byte offset when names
+		refer to the complete arena. Definition lookup for an import skips
+		bindings that point to a different file, so imports do not re-export.`)
 		(params (names (shared-array u8)) (spelling (shared-array u8)) (start i32) (end i32)
 			(bindings (shared-array GraphBinding)) (count i32) (owner i32) (locals_only bool) (base i32) (namespace u32))
 		(returns i32)
 		(body
-			(let-mut index 0i32)
+			(let bucket (call binding_bucket owner namespace))
+			(let-mut first 0i32)
 			(while
-				(:doc "Search the published binding prefix for this file and spelling.")
-				(index.lt count)
+				(:doc "Each published block begins with a summary of its possible owner and namespace pairs.")
+				(first.lt count)
 				(body
-					(let item bindings[index])
+					(let-mut limit count)
 					(if
-						(:doc "Only compare a candidate from the requested namespace.")
-						(bool:and
-							(bool:and (item/owner.eq owner)
-								(item/namespace.eq namespace))
-							(bool:and
-								(locals_only.not.or
-									(bool:and (item/provider.eq 3u32)
-										(item/file.eq owner)))
-								(call same_bytes (borrow-shared names)
-									(base.add item/start)
-									(base.add item/end) (borrow-shared spelling) start end)))
-						(then (return index)))
-					(set index index.inc)))
+						(:doc "Clip the final block to the visible prefix, including after a rollback.")
+						(i32:lt binding_block_width (count.sub first))
+						(then (set limit (first.add binding_block_width))))
+					(let buckets bindings[first]/lookup_buckets)
+					(if
+						(:doc "A zero mask leaves a block eligible for an ordinary search.")
+						(buckets.eqz.or (bool:not (u64:eqz (u64:and buckets bucket))))
+						(then
+							(let-mut index first)
+							(while
+								(:doc "Check candidates in exactly the order they entered the table.")
+								(index.lt limit)
+								(body
+									(let item bindings[index])
+									(if
+										(:doc "A matching bucket still requires the full owner, namespace, and name checks.")
+										(bool:and
+											(bool:and (item/owner.eq owner)
+												(item/namespace.eq namespace))
+											(bool:and
+												(locals_only.not.or
+													(bool:and (item/provider.eq 3u32)
+														(item/file.eq owner)))
+												(call same_bytes (borrow-shared names)
+													(base.add item/start)
+													(base.add item/end) (borrow-shared spelling) start end)))
+										(then (return index)))
+									(set index index.inc)))))
+					(set first limit)))
 			(return -1i32)))
 
 	(let unreferenced_selector 1u8)
@@ -200,8 +262,8 @@
 	(fn binding_with_selector_use
 		(:doc "Change only the use state, preserving any evaluated constant.")
 		(params (binding GraphBinding) (state u8)) (returns GraphBinding)
-		(body (return (call binding_with_check_facts binding binding/integer_constant
-			binding/constant_bits binding/extent state))))
+		(body (return (call binding_with_state binding binding/integer_constant
+			binding/constant_bits binding/extent state binding/lookup_buckets))))
 
 	(fn track_wove_selectors
 		(:doc "Enable use tracking on the checker-owned binding view for Wove-file selections.")
@@ -276,7 +338,7 @@
 				(:doc "Capacity is checked before publishing another row.")
 				(count.not-lt bindings.len)
 				(then (return (call graph_read count start end 16u32))))
-			(bindings.set count
+			(call append_graph_binding (borrow-mut bindings) count
 				(GraphBinding.new (owner file) (start start) (end end)
 					(file file) (declaration declaration) (namespace namespace) (provider 3u32)
 					(header_start -1i32) (header_end -1i32) (native_start -1i32) (native_end -1i32)
@@ -285,7 +347,7 @@
 					(type_start 0i32) (type_end 0i32) (name_node name)
 					(header_file -1i32) (bridge_node -1i32) (default_file -1i32) (default_node -1i32) (native_file -1i32)
 					(optional (bool false)) (scalar_typedef (bool false)) (requested_start -1i32) (requested_end -1i32) (value_macro (bool false)) (value_lossless (bool false)) (null_value (bool false)) (extent extent) (integer_constant (bool false)) (constant_bits 0u32)
-					(prerequisite_start 0i32) (prerequisite_end 0i32) (wove_result_layout (bool false)) (selector_use 0u8)))
+					(prerequisite_start 0i32) (prerequisite_end 0i32) (wove_result_layout (bool false)) (selector_use 0u8) (lookup_buckets 0u64)))
 			(return (call graph_read count.inc 0i32 0i32 0u32))))
 
 	(fn collect_wove_definition
@@ -655,7 +717,7 @@
 				(:doc "Check binding capacity before adding the alias.")
 				(index.not-lt bindings.len)
 				(then (return (call graph_read index start end 16u32))))
-			(bindings.set index
+			(call append_graph_binding (borrow-mut bindings) index
 				(GraphBinding.new (owner importer) (start start) (end end)
 					(file target/file) (declaration target/declaration)
 					(namespace namespace) (provider target/provider)
@@ -676,7 +738,7 @@
 					(extent target/extent) (integer_constant (bool false)) (constant_bits 0u32)
 					(prerequisite_start target/prerequisite_start)
 					(prerequisite_end target/prerequisite_end)
-					(wove_result_layout target/wove_result_layout) (selector_use 0u8)))
+					(wove_result_layout target/wove_result_layout) (selector_use 0u8) (lookup_buckets 0u64)))
 			(return (call graph_read index.inc 0i32 0i32 0u32))))
 
 	(fn bind_edge
@@ -854,7 +916,7 @@
 						(requested_start -1i32) (requested_end -1i32) (value_macro member/value_macro) (value_lossless member/value_lossless)
 						(null_value member/null_value) (extent -1i32) (integer_constant (bool false)) (constant_bits 0u32)
 						(prerequisite_start prerequisite_start) (prerequisite_end offset)
-						(wove_result_layout member/wove_result_layout) (selector_use 0u8)))
+						(wove_result_layout member/wove_result_layout) (selector_use 0u8) (lookup_buckets 0u64)))
 					(let published (call publish_binding (borrow-shared source) selector importer
 						target (borrow-mut bindings) count))
 					(if
@@ -1017,7 +1079,7 @@
 					(set native_type (definition.sub
 						trees[native_file]/base))
 					(set node (selector.sub trees[owner]/base))))
-			(bindings.set count (GraphBinding.new
+			(call append_graph_binding (borrow-mut bindings) count (GraphBinding.new
 				(owner owner) (start -1i32) (end -1i32) (file native_file) (declaration node)
 				(namespace 3u32) (provider c_dependency_provider)
 				(header_start header_start) (header_end header_end)
@@ -1028,7 +1090,7 @@
 				(default_file use/default_file) (default_node use/default_node)
 				(native_file native_file) (optional (bool false)) (scalar_typedef (bool false))
 				(requested_start -1i32) (requested_end -1i32) (value_macro (bool false)) (value_lossless (bool false)) (null_value (bool false)) (extent -1i32) (integer_constant (bool false)) (constant_bits 0u32)
-				(prerequisite_start 0i32) (prerequisite_end 0i32) (wove_result_layout (bool false)) (selector_use 0u8)))
+				(prerequisite_start 0i32) (prerequisite_end 0i32) (wove_result_layout (bool false)) (selector_use 0u8) (lookup_buckets 0u64)))
 			(return (call graph_read count.inc 0i32 0i32 0u32))))
 
 	(fn c_scope_visiting
