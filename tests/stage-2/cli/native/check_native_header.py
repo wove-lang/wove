@@ -38,15 +38,17 @@ def stage_project(fixtures, project, header, source, standard, flags, macro=None
 
 # Verify values through the fixture result or check the original diagnostic.
 def check_case(compiler, clang, runtime, fixtures, project, header, standard, flags, *,
-		source="probe.wove", unavailable=None, execute=False, macro=None, native_error=None, selection=None, runs=None):
+		source="probe.wove", unavailable=None, execute=False, macro=None, native_error=None, selection=None, runs=None,
+		check_only=False):
 	flags = [*flags, "-I.", "-Wall", "-Wextra", "-Wpedantic", "-Werror"]
 	stage_project(fixtures, project, header, source, standard, flags, macro, selection)
 	env = {**os.environ, "CLANG": clang}
-	# Check-only matches the stored diagnostic when the SDK hides the selector.
-	if unavailable is not None:
+	# Check header admission independently of the runtime's deployment requirements.
+	if unavailable is not None or check_only:
 		result = subprocess.run([compiler, "cc", "--check", "main.wove"],
 			cwd=project, env=env, capture_output=True, timeout=30)
-		check_phase(project.name, "check", result, {"exit": 1}, fixtures, unavailable)
+		check_phase(project.name, "check", result, {"exit": 1 if unavailable is not None else 0},
+			fixtures, unavailable if unavailable is not None else "-")
 		return
 	result = subprocess.run([compiler, "bin", "main.wove", "-o", "out"],
 		cwd=project, env=env, capture_output=True, timeout=30)
@@ -121,7 +123,7 @@ def main():
 					[*flags, *json.loads(extra)], source=source, execute=execute,
 					unavailable=None if diagnostic == "-" else diagnostic,
 					selection=None if selection == "-" else selection,
-					runs=json.loads(runs[0]) if runs else None)
+					runs=json.loads(runs[0]) if runs else None, check_only=runs[1:2] == ["check"])
 			# Test optional declarations according to the configured compiler's header.
 			for case_origin, native, macro, source, diagnostic, *mode in optional_cases:
 				if case_origin != origin:

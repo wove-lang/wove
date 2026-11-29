@@ -930,16 +930,26 @@ Representative legacy headers are rejected in both `cc --check` and `bin`.
 [Glibc 2.31 release notes](https://sourceware.org/legacy-ml/libc-announce/2020/msg00001.html)
 
 A macOS header audit built and linked wrappers for 151 existing function
-declarations. The remaining ABI gaps include these contracts:
+declarations. The four Darwin `__sincos`, `__sincosf`, `__sincospi`, and
+`__sincospif` declarations use ordinary `c_optional` and `c_prototype` checks
+for a native `void` result and two exclusive writable outputs. Installed
+bundled and project fixtures compare both outputs with direct SDK calls,
+including signed zeros, finite fractions, infinities, and quiet NaNs.
+The fixtures reject overlapping mutable outputs and shared output loans.
+Matched x86-64 SDK deployment cases admit `__sincos` and `__sincosf` at
+macOS 10.8, reject the pi forms there, and admit the pi forms at 10.9.
+Clang observes the selected SDK and deployment settings for each check.
 
-- The wider `FloatEval`, `DoubleEval`, and `LongDouble` surfaces need
-  per-declaration target coverage for `float_t`, `double_t`, and
-  `long double`. The underlying C types follow the selected target and
-  header, including for macros and writable outputs.
+The remaining ABI gaps include these contracts:
+
+- `FloatEval` and `DoubleEval` require generic floating typedef
+  classification tracked in #1076. A project typedef of `float` currently
+  reaches an integer-only emitted assertion. The wider `LongDouble`
+  surface still needs per-declaration target coverage. Each underlying C
+  type follows the selected target and header, including for macros and
+  writable outputs.
 - The separate `__STDC_VERSION_MATH_H__` markers need feature-macro checks.
-- The Darwin `__sincos*` functions use native `void` results and writable
-  outputs. Their exact signatures and availability need activation coverage.
-  Optional classification macros such as
+- Optional classification macros such as
   `iscanonical` and `issignaling` are absent from the tested macOS SDK,
   where selecting them reports an unavailable import.
 - The archived Darwin half declarations need the `math_darwin_half`
