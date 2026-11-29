@@ -1,7 +1,7 @@
 (module scalar_invariants
 	(:copyright "Copyright (c) 2026 wove contributors")
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(:doc "Verify record field bounds at direct writes in a checked Wove graph.")
+	(:doc "Verify record field predicates at direct writes in a checked Wove graph.")
 
 	(use wove-file "../source/scan.wove" (only head_matches (type SourceNode)))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
@@ -14,18 +14,23 @@
 	(use wove-file "./invariant_values.wove" (only invariant_bound known_invariant_integer invariant_length small_integer
 		invariant_integer_lt (type InvariantInteger)))
 
+	(use wove-file "./invariant_utf8.wove" (only known_field_utf8 (value utf8_valid) (value utf8_invalid)))
+
 	(let invariant_violation 95u32)
+	(let invariant_utf8_violation 97u32)
 	(let invariant_head ":invariant")
 	(let min_value "min-val")
 	(let max_value "max-val")
 	(let min_length "min-len")
 	(let max_length "max-len")
+	(let format_head "format")
+	(let utf8_format "utf8")
 	(let unseen_predicate 1u8)
 	(let verified_predicate 2u8)
 	(let unchecked_predicate 3u8)
 	(let violated_predicate 4u8)
 
-	(struct InvariantCheck (fields (violation i32) (verified i32) (unchecked i32)))
+	(struct InvariantCheck (fields (violation i32) (error u32) (verified i32) (unchecked i32)))
 
 	(fn is_invariant
 		(:doc "Recognize an attached invariant form by its exact head.")
@@ -165,19 +170,34 @@
 				(then (return violated_predicate)))
 			(return verified_predicate)))
 
+	(fn is_utf8_predicate
+		(:doc "Match the format predicate with exactly one bare utf8 operand.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (predicate i32)) (returns bool)
+		(body
+			(let head nodes[predicate]/first_child)
+			(if head.ltz (then (return (bool false))))
+			(if
+				(:doc "Only the format predicate can name a concrete byte validator.")
+				(bool:not (call head_matches (borrow-shared source) nodes[head] (borrow-shared format_head)))
+				(then (return (bool false))))
+			(let operand nodes[head]/next_sibling)
+			(return (bool:and (operand.not-ltz.and (i32:ltz nodes[operand]/next_sibling))
+				(call head_matches (borrow-shared source) nodes[operand] (borrow-shared utf8_format))))))
+
 	(fn check_field
 		(:doc "Check a write against the exact defining field, retaining unchecked status across writes.")
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (files (shared-array SuppliedFile))
 			(bindings (mut-array GraphBinding)) (parameters (shared-array ScalarParameter))
-			(records (shared-array ScalarRecord)) (expressions (shared-array ScalarExpression)) (states (mut-array u8))
+			(records (shared-array ScalarRecord)) (statements (shared-array ScalarStatement))
+			(expressions (shared-array ScalarExpression)) (states (mut-array u8))
 			(layout ScalarRecord) (ordinal i32) (value i32))
-		(returns bool)
+		(returns u32)
 		(body
 			(if
 				(:doc "Only Wove record field ordinals address these predicates.")
 				(bool:or (bool:not (call has_wove_layout layout))
 					(bool:or (call is_enum_layout layout) (ordinal.ltz.or (ordinal.not-lt layout/count))))
-				(then (return (bool true))))
+				(then (return 0u32)))
 			(let-mut field layout/first)
 			(let-mut offset 0i32)
 			(while
@@ -188,7 +208,7 @@
 					(set offset offset.inc)))
 			(let-mut predicate (call next_predicate (borrow-shared source) (borrow-shared nodes)
 				field -1i32))
-			(if predicate.ltz (then (return (bool true))))
+			(if predicate.ltz (then (return 0u32)))
 			(let row expressions[value])
 			(let integer (call known_invariant_integer (borrow-shared source) (borrow-shared nodes)
 				(borrow-shared files) (borrow-mut bindings) value row))
@@ -198,12 +218,22 @@
 				(:doc "A dynamic write keeps the declaration unchecked even if another write has a proof.")
 				predicate.not-ltz
 				(body
-					(let result (call check_predicate (borrow-shared source) (borrow-shared nodes)
-						predicate row/type integer length))
-					(if (result.eq violated_predicate) (then (return (bool false))))
+					(let-mut result unchecked_predicate)
+					(if
+						(:doc "A named UTF-8 format checks the exact byte sequence of this write.")
+						(call is_utf8_predicate (borrow-shared source) (borrow-shared nodes) predicate)
+						(then
+							(let proof (call known_field_utf8 (borrow-shared source) (borrow-shared nodes)
+								(borrow-shared records) (borrow-shared statements) (borrow-shared expressions) value))
+							(if (proof.eq utf8_invalid) (then (return invariant_utf8_violation)))
+							(if (proof.eq utf8_valid) (then (set result verified_predicate))))
+						(else
+							(set result (call check_predicate (borrow-shared source) (borrow-shared nodes)
+								predicate row/type integer length))
+							(if (result.eq violated_predicate) (then (return invariant_violation)))))
 					(if (u8:not-eq states[predicate] unchecked_predicate) (then (states.set predicate result)))
 					(set predicate (call next_predicate (borrow-shared source) (borrow-shared nodes) field predicate))))
-			(return (bool true))))
+			(return 0u32)))
 
 	(fn check_invariants
 		(:doc "Check constructor initializers and assignments using the exact types in the checked graph.")
@@ -213,7 +243,7 @@
 			(expressions (shared-array ScalarExpression)))
 		(returns InvariantCheck)
 		(body
-			(let empty (InvariantCheck.new (violation -1i32) (verified 0i32) (unchecked 0i32)))
+			(let empty (InvariantCheck.new (violation -1i32) (error 0u32) (verified 0i32) (unchecked 0i32)))
 			(if
 				(:doc "Projects without metadata need no additional check workspace.")
 				(bool:not (call has_invariant_metadata (borrow-shared source) (borrow-shared nodes)))
@@ -237,12 +267,14 @@
 								(body
 									(let item expressions[initializer])
 									(let value item/first)
+									(let error (call check_field (borrow-shared source) (borrow-shared nodes)
+										(borrow-shared files) (borrow-mut bindings) (borrow-shared parameters)
+										(borrow-shared records) (borrow-shared statements)
+										(borrow-shared expressions) (borrow-mut states) layout item/target value))
 									(if
 										(:doc "A proved violation stops at the original field value.")
-										(bool:not (call check_field (borrow-shared source) (borrow-shared nodes)
-											(borrow-shared files) (borrow-mut bindings) (borrow-shared parameters)
-											(borrow-shared records) (borrow-shared expressions) (borrow-mut states) layout item/target value))
-										(then (return (InvariantCheck.new (violation value) (verified 0i32) (unchecked 0i32)))))
+										error.gtz
+										(then (return (InvariantCheck.new (violation value) (error error) (verified 0i32) (unchecked 0i32)))))
 									(set initializer nodes[initializer]/next_sibling)))))))
 			(for
 				(:doc "Assignments carry a checked place whose receiver preserves the nominal layout.")
@@ -261,12 +293,14 @@
 									(let type (call record_receiver_type receiver/type))
 									(let layout records[(call record_index type)])
 									(let value statement/value)
+									(let error (call check_field (borrow-shared source) (borrow-shared nodes)
+										(borrow-shared files) (borrow-mut bindings) (borrow-shared parameters)
+										(borrow-shared records) (borrow-shared statements)
+										(borrow-shared expressions) (borrow-mut states) layout target/target value))
 									(if
 										(:doc "Use the assignment's value span for the diagnostic.")
-										(bool:not (call check_field (borrow-shared source) (borrow-shared nodes)
-											(borrow-shared files) (borrow-mut bindings) (borrow-shared parameters)
-											(borrow-shared records) (borrow-shared expressions) (borrow-mut states) layout target/target value))
-										(then (return (InvariantCheck.new (violation value) (verified 0i32) (unchecked 0i32)))))))))))
+										error.gtz
+										(then (return (InvariantCheck.new (violation value) (error error) (verified 0i32) (unchecked 0i32)))))))))))
 			(let-mut verified 0i32)
 			(let-mut unchecked 0i32)
 			(for
@@ -275,4 +309,4 @@
 				(body
 					(if (state.eq verified_predicate) (then (set verified verified.inc)))
 					(if (bool:or (state.eq unseen_predicate) (state.eq unchecked_predicate)) (then (set unchecked unchecked.inc)))))
-			(return (InvariantCheck.new (violation -1i32) (verified verified) (unchecked unchecked))))))
+			(return (InvariantCheck.new (violation -1i32) (error 0u32) (verified verified) (unchecked unchecked))))))
