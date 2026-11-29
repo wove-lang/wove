@@ -13,6 +13,7 @@
 	(use wove-file "../source/scan.wove" (only (type SourceNode) (type Token)))
 	(use wove-file "../source/graph.wove" (only copy_graph_bindings graph_selection (type GraphModule) (type GraphBinding) (type GraphResult)))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
+	(use wove-file "../source/module.wove" (only (type SelectedDeclaration) (type ModuleRead)))
 	(use wove-file "../c/identifiers.wove" (only is_c_identifier_byte))
 	(use wove-file "../source/strings.wove" (only decode_string))
 	(use wove-file "../source/callers.wove" (only inspect_graph_name))
@@ -26,7 +27,7 @@
 	(use wove-file "../scalar/plan.wove" (only plan_bodies (type CallSite)))
 	(use wove-file "../scalar/function_rows.wove" (only checked_function_count (type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "../scalar/trees.wove" (only (type ScalarTree)))
-	(use wove-file "../scalar/graph.wove" (only layout_trees signature_capacity prepare_graph))
+	(use wove-file "../scalar/graph.wove" (only layout_trees signature_capacity prepare_graph_types prepare_graph_signatures (type GraphSignatures)))
 	(use wove-file "./c.wove" (only write_translation_unit))
 	(use wove-file "./ordinals.wove" (only assign_local_ordinals))
 	(use wove-file "./foreign.wove" (only select_foreign_entries))
@@ -820,33 +821,64 @@
 					(set index index.inc)))
 			(return -1i32)))
 
-	(fn check_graph_plan
-		(:doc "Check the inventory, signatures, and bodies once in their original order.")
+	(struct GraphPreparation
+		(:doc "Keep the inventory count and native layout prefix before function signatures consume its categories.")
+		(fields (signatures GraphSignatures) (test_count i32)))
+
+	(fn graph_preparation_error
+		(:doc "Keep a declaration failure in the preparation result before any frontend observation.")
+		(params (file i32) (start i32) (end i32) (error u32)) (returns GraphPreparation)
+		(body (return (GraphPreparation.new
+			(signatures (GraphSignatures.new (functions 0i32) (params 0i32) (records 0i32)
+				(entry -1i32) (file file) (start start) (end end) (error error))) (test_count -1i32)))))
+
+	(fn prepare_graph_plan
+		(:doc "Validate test declarations and collect defining layouts before native scalar classification.")
 		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (modules (shared-array GraphModule))
-			(bindings (mut-array GraphBinding)) (resolved GraphResult) (root i32) (test_executable bool)
-			(trees (mut-array ScalarTree)) (nodes (mut-array SourceNode)) (functions (mut-array ScalarFunction))
-			(parameters (mut-array ScalarParameter)) (records (mut-array ScalarRecord)) (statements (mut-array ScalarStatement))
-			(expressions (mut-array ScalarExpression)) (sites (mut-array CallSite)) (tests (mut-array DiscoveredTest)) (flags (shared-array u8)))
-		(returns GraphPlan)
+			(bindings (mut-array GraphBinding)) (resolved GraphResult) (test_executable bool)
+			(trees (mut-array ScalarTree)) (nodes (mut-array SourceNode)) (records (mut-array ScalarRecord))
+			(tests (mut-array DiscoveredTest)) (selected (mut-array SelectedDeclaration)) (views (mut-array ModuleRead))
+			(flags (shared-array u8))) (returns GraphPreparation)
 		(body
 			(let-mut test_count -1i32)
 			(if
-				(:doc "Use the existing inventory's ordering and signature diagnostics before lowering bodies.")
+				(:doc "Keep inventory diagnostics ahead of signature and body diagnostics.")
 				test_executable
 				(then
 					(let inventory (call discover_graph_tests (borrow-shared arena) (borrow-shared files)
 						(borrow-shared modules) resolved (borrow-mut tests) (borrow-shared flags)))
 					(if
-						(:doc "A test declaration error belongs to the defining file.")
+						(:doc "A malformed test remains at the original defining declaration.")
 						inventory/error.gtz
-						(then (return (call graph_plan_error inventory/file
-							inventory/start inventory/end
-							inventory/error -1i32 -1i32))))
+						(then (return (call graph_preparation_error inventory/file inventory/start inventory/end inventory/error))))
 					(set test_count inventory/count)))
-			(let signatures (call prepare_graph (borrow-shared arena) (borrow-shared files)
+			(let types (call prepare_graph_types (borrow-shared arena) (borrow-shared files)
+				(borrow-shared modules) (borrow-mut trees) (borrow-mut bindings) (call graph_selection resolved)
+				(borrow-mut nodes) (borrow-mut records) (borrow-mut selected) (borrow-mut views) (borrow-shared flags)))
+			(return (GraphPreparation.new (signatures types) (test_count test_count)))))
+
+	(fn check_prepared_graph_plan
+		(:doc "Check signatures and bodies after the native layout categories are known.")
+		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (modules (shared-array GraphModule))
+			(bindings (mut-array GraphBinding)) (resolved GraphResult) (root i32) (test_executable bool)
+			(trees (mut-array ScalarTree)) (nodes (mut-array SourceNode)) (functions (mut-array ScalarFunction))
+			(parameters (mut-array ScalarParameter)) (records (mut-array ScalarRecord)) (statements (mut-array ScalarStatement))
+			(expressions (mut-array ScalarExpression)) (sites (mut-array CallSite)) (tests (mut-array DiscoveredTest))
+			(preparation GraphPreparation) (selected (shared-array SelectedDeclaration)) (views (shared-array ModuleRead))
+			(flags (shared-array u8)))
+		(returns GraphPlan)
+		(body
+			(let types preparation/signatures)
+			(if
+				(:doc "A failed preparation keeps the same source diagnostic without using partial layouts.")
+				types/error.gtz
+				(then (return (call graph_plan_error types/file types/start types/end types/error -1i32 -1i32))))
+			(let test_count preparation/test_count)
+			(let signatures (call prepare_graph_signatures (borrow-shared arena) (borrow-shared files)
 				(borrow-shared modules) (borrow-mut trees) (borrow-mut bindings) root (call graph_selection resolved)
 				(borrow-mut nodes) (borrow-mut functions) (borrow-mut parameters) (borrow-mut records)
-				(borrow-mut statements) (borrow-mut expressions) (borrow-shared flags)))
+				(borrow-mut statements) (borrow-mut expressions) (borrow-shared selected) (borrow-shared views)
+				types/records (borrow-shared flags)))
 			(if
 				(:doc "Every reached signature must be valid before resolving cross-file calls.")
 				signatures/error.gtz
@@ -901,4 +933,25 @@
 				(library_os library_os) (retained_argument retained_kind) (test_count test_count)
 				(call_count checked/count) (file root) (start 0i32) (end 0i32) (error 0u32)
 				(related_start -1i32) (related_end -1i32)))))
+
+	(fn check_graph_plan
+		(:doc "Check the inventory, signatures, and bodies once in their original order.")
+		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (modules (shared-array GraphModule))
+			(bindings (mut-array GraphBinding)) (resolved GraphResult) (root i32) (test_executable bool)
+			(trees (mut-array ScalarTree)) (nodes (mut-array SourceNode)) (functions (mut-array ScalarFunction))
+			(parameters (mut-array ScalarParameter)) (records (mut-array ScalarRecord)) (statements (mut-array ScalarStatement))
+			(expressions (mut-array ScalarExpression)) (sites (mut-array CallSite)) (tests (mut-array DiscoveredTest)) (flags (shared-array u8)))
+		(returns GraphPlan)
+		(body
+			(let-mut selected (array:alloc SelectedDeclaration nodes.len))
+			(let-mut views (array:alloc ModuleRead files.len))
+			(let preparation (call prepare_graph_plan (borrow-shared arena) (borrow-shared files)
+				(borrow-shared modules) (borrow-mut bindings) resolved test_executable
+				(borrow-mut trees) (borrow-mut nodes) (borrow-mut records) (borrow-mut tests)
+				(borrow-mut selected) (borrow-mut views) (borrow-shared flags)))
+			(return (call check_prepared_graph_plan (borrow-shared arena) (borrow-shared files)
+				(borrow-shared modules) (borrow-mut bindings) resolved root test_executable
+				(borrow-mut trees) (borrow-mut nodes) (borrow-mut functions) (borrow-mut parameters)
+				(borrow-mut records) (borrow-mut statements) (borrow-mut expressions) (borrow-mut sites)
+				(borrow-mut tests) preparation (borrow-shared selected) (borrow-shared views) (borrow-shared flags)))))
 )
