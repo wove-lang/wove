@@ -6,7 +6,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 # Checked native dependency planning
 
 `WOVE_NATIVE_PLAN=1` inventories an already checked disk graph. It does not
-select an emitter, relax split eligibility, or certify a bridge. Normal
+select an emitter, relax split eligibility, or certify a bridge. The existing
+driver hook runs when graph emission is prepared; native-free check-only
+fast paths do not enter it. Normal
 builds perform no catalogue or unit-set work. The existing diagnostic hook
 runs when the driver prepares graph emission; native-free fast paths do not
 enter it.
