@@ -43,4 +43,14 @@ static inline bool fixture_timestamp_range(const char *path, time_t first_access
 		&& first_modification <= info.st_mtime && info.st_mtime <= last_modification;
 }
 
+// Filesystem and process clocks may cross a second boundary at different instants.
+static inline bool fixture_current_timestamp_range(const char *path, time_t before, time_t after)
+{
+	struct stat info;
+	return before != (time_t)-1 && after != (time_t)-1 && before <= after
+		&& stat(path, &info) == 0
+		&& difftime(info.st_atime, before) >= -1.0 && difftime(info.st_atime, after) <= 1.0
+		&& difftime(info.st_mtime, before) >= -1.0 && difftime(info.st_mtime, after) <= 1.0;
+}
+
 #endif
