@@ -433,10 +433,14 @@ void wvrt_array_push_owned_at_span(wvrt_array *owner, void *slot, int32_t file, 
 void wvrt_array_remove_owned_at_span(wvrt_array *owner, int32_t index, void *slot,
 	int32_t file, int32_t start, int32_t end);
 
-// Wrap an owning aggregate in a slot whose first member tracks initialization.
-#define WVRT_DEFINE_OWNED_SLOT(type, slot, drop, destroy) \
-	typedef struct { bool wvrt_live; type wvrt_value; } slot; \
-	static inline __attribute__((unused)) void drop(void *wvrt_item) { \
+// Declare the same owning slot in each unit without giving its callback multiple identities.
+#define WVRT_DECLARE_OWNED_SLOT(type, slot) \
+	typedef struct { bool wvrt_live; type wvrt_value; } slot
+
+// Share the exact recursive callback body between private and single-definition helpers.
+#define WVRT_DEFINE_OWNED_SLOT_LINKAGE(type, slot, drop, destroy, linkage) \
+	WVRT_DECLARE_OWNED_SLOT(type, slot); \
+	linkage void drop(void *wvrt_item) { \
 		slot *wvrt_slot = wvrt_item; \
 		/* The record storage belongs to the slot only while populated. */ \
 		if (wvrt_slot->wvrt_live) { \
@@ -444,6 +448,14 @@ void wvrt_array_remove_owned_at_span(wvrt_array *owner, int32_t index, void *slo
 			wvrt_slot->wvrt_live = false; \
 		} \
 	}
+
+// Wrap an owning aggregate in a private slot for the ordinary one-unit emitter.
+#define WVRT_DEFINE_OWNED_SLOT(type, slot, drop, destroy) \
+	WVRT_DEFINE_OWNED_SLOT_LINKAGE(type, slot, drop, destroy, static inline __attribute__((unused)))
+
+// Define the callback once in the original context while other units declare its address.
+#define WVRT_DEFINE_LINKED_OWNED_SLOT(type, slot, drop, destroy) \
+	WVRT_DEFINE_OWNED_SLOT_LINKAGE(type, slot, drop, destroy, )
 
 // Use the slot layout and its exact destructor for the owning descriptor.
 #define wvrt_owned_array_new(slot, drop, count, file, start, end) \

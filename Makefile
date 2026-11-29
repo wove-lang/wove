@@ -283,6 +283,11 @@ $(NATIVE_PARALLEL_TARGETS): test-native-parallel-%:
 test-native-dependency-plan: $(NATIVE_COMPILER)
 	$(PYTHON) tests/stage-2/native_plan/check.py "$(NATIVE_COMPILER)"
 
+# Check the internal Wove-only interface writer separately from production split admission.
+.PHONY: test-native-context-interface
+test-native-context-interface: $(NATIVE_COMPILER)
+	$(PYTHON) tests/stage-2/native_context/check.py "$(NATIVE_COMPILER)"
+
 test-native-discovery:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/discovery/check.py" "$(BOOTSTRAP_COMPILER)" "$(NATIVE_COMPILER)"
 

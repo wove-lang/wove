@@ -1,0 +1,89 @@
+(module native_context_storage
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Retain one defining module storage identity and close the exact checked initializer layouts.")
+
+	(use wove-file "./model.wove" (only capture_closure_use (type ClosureUse)
+			(value storage_dependency) (value native_requirement) (value missing_requirement)))
+	(use wove-file "./types.wove" (only collect_wove_type))
+	(use wove-file "../native_plan/plan.wove" (only next_body_node))
+	(use wove-file "../../source/c_scope.wove" (only declaring_c_bridge))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../source/graph.wove" (only (type GraphBinding)))
+	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord)))
+	(use wove-file "../../scalar/flow.wove" (only is_c_value_binding is_c_value_expression
+			(value c_value_snapshot_expression) (type ScalarStatement)))
+	(use wove-file "../../scalar/loans.wove" (only (type ScalarExpression)))
+
+	(fn storage_declaration
+		(:doc "Resolve imported aliases to the original defining module form without using a spelling or fingerprint.")
+		(params (nodes (shared-array SourceNode)) (statements (shared-array ScalarStatement)) (name i32)) (returns i32)
+		(body
+			(if (name.ltz.or (name.not-lt nodes.len)) (then (return -1i32)))
+			(let-mut row nodes[name]/parent)
+			(let-mut remaining nodes.len)
+			(while
+				(:doc "Checked aliases point at declarations; a bounded walk also rejects an incomplete or cyclic link.")
+				remaining.gtz
+				(body
+					(if (row.ltz.or (row.not-lt statements.len)) (then (return -1i32)))
+					(let declaration statements[row])
+					(if (declaration/kind.not-eq 63u32) (then (return row)))
+					(set row declaration/value)
+					(set remaining remaining.dec)))
+			(return -1i32)))
+
+	(fn collect_wove_storage
+		(:doc "Keep backing bytes and descriptors uniquely defined while collecting the interface required by their uses.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode))
+			(statements (shared-array ScalarStatement)) (expressions (shared-array ScalarExpression))
+			(records (shared-array ScalarRecord)) (bindings (mut-array GraphBinding))
+			(body_row i32) (site i32) (name i32) (marks (mut-array i32)) (storage (mut-array i32))
+			(helper_flags (shared-array u8)) (uses (mut-array ClosureUse)) (cursor (mut-array i32)) (writing bool)) (returns u32)
+		(body
+			(let definition (call storage_declaration (borrow-shared nodes) (borrow-shared statements) name))
+			(if definition.ltz (then (return missing_requirement)))
+			(let declaration statements[definition])
+			(if
+				(:doc "A native initializer and its header effects belong to the retained original context.")
+				(bool:or (call is_c_value_binding declaration/kind)
+					(i32:not-ltz (call declaring_c_bridge (borrow-shared source) (borrow-shared nodes) nodes[definition])))
+				(then (return native_requirement)))
+			(if (declaration/kind.not-eq 62u32) (then (return missing_requirement)))
+			(let stamp body_row.inc)
+			(if (i32:eq storage[definition] stamp) (then (return 0u32)))
+			(storage.set definition stamp)
+			(call capture_closure_use storage_dependency definition body_row site 0u32
+				(borrow-mut uses) (borrow-mut cursor) writing)
+			(let root declaration/value)
+			(if (root.ltz.or (root.not-lt expressions.len)) (then (return missing_requirement)))
+			(let-mut index root)
+			(while
+				(:doc "Aggregate initializers and referenced constants use their checked types, including nested arrays and records.")
+				index.not-ltz
+				(body
+					(let value expressions[index])
+					(if
+						(:doc "Private native projections cannot be inferred from their ordinary destination type.")
+						(bool:or (call is_c_value_expression value/kind) (value/kind.eq c_value_snapshot_expression))
+						(then (return native_requirement)))
+					(if
+						(:doc "Metadata and aggregate wrapper nodes without values do not declare a type.")
+						value/type.not-eqz
+						(then
+							(let reason (call collect_wove_type (borrow-shared source) (borrow-shared nodes) (borrow-shared records)
+									(borrow-mut bindings) body_row index value/type (borrow-mut marks) (borrow-shared helper_flags)
+									(borrow-mut uses) (borrow-mut cursor) writing))
+							(if reason.not-eqz (then (return reason)))))
+					(if
+						(:doc "A checked reference reuses the original storage rather than copying its bytes or address.")
+						(value/kind.eq 62u32)
+						(then
+							(let reason (call collect_wove_storage (borrow-shared source) (borrow-shared nodes)
+									(borrow-shared statements) (borrow-shared expressions) (borrow-shared records) (borrow-mut bindings)
+									body_row index value/target (borrow-mut marks) (borrow-mut storage) (borrow-shared helper_flags)
+									(borrow-mut uses) (borrow-mut cursor) writing))
+							(if reason.not-eqz (then (return reason)))))
+					(set index (call next_body_node (borrow-shared nodes) index root))))
+			(return 0u32)))
+)
