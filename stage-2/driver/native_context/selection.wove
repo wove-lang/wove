@@ -1,0 +1,88 @@
+(module native_context_selection
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Derive experimental body assignments and interface membership from complete checked closures.")
+
+	(use wove-file "./model.wove" (only (type WoveClosure)
+			(value layout_dependency) (value helper_dependency) (value signature_dependency) (value storage_dependency)))
+
+	(struct ContextSelection
+		(:doc "Keep original checked keys, with zero reserved for the native context and positive body-unit ordinals.")
+		(fields (assignments (owned-array i32)) (layouts (owned-array u8))
+			(helpers (owned-array u8)) (signatures (owned-array u8)) (storage (owned-array u8))
+			(candidates i32) (units i32) (complete bool)))
+
+	(fn select_context_units
+		(:doc "Union only successful body closures without renumbering a checked declaration or layout.")
+		(params (closure (shared-ref WoveClosure)) (layout_count i32) (node_count i32) (units i32))
+		(returns ContextSelection)
+		(body
+			(let bodies (borrow-shared closure/bodies))
+			(let uses (borrow-shared closure/uses))
+			(let-mut assignments (array:alloc i32 bodies.len))
+			(let-mut layouts (array:alloc u8 layout_count))
+			(let-mut helpers (array:alloc u8 layout_count))
+			(let-mut signatures (array:alloc u8 bodies.len))
+			(let-mut storage (array:alloc u8 node_count))
+			(let-mut complete (closure/complete.and (bool:or (units.eq 1i32) (units.eq 4i32))))
+			(let-mut candidates 0i32)
+			(for
+				(:doc "A partial body's collected prefix never contributes interface membership.")
+				(let body) (borrow-shared bodies)
+				(body (if body/reason.eqz (then (set candidates candidates.inc)))))
+			(let-mut ordinal 0i32)
+			(for
+				(:doc "Use checked row order to balance candidates deterministically across the requested body units.")
+				(let row body) (borrow-shared bodies)
+				(body
+					(if body/reason.not-eqz (then (continue)))
+					(if
+						(:doc "Round-robin checked ordinals avoid an overflowing graph-size product.")
+						complete
+						(then (assignments.set row (i32:inc (i32:rem ordinal units)))))
+					(set ordinal ordinal.inc)
+					(if
+						(:doc "Changed or truncated closure intervals invalidate the whole experimental selection.")
+						(bool:or (body/first.ltz.or body/count.ltz)
+							(bool:or (body/first.gt uses.len) (body/count.gt (i32:sub uses.len body/first))))
+						(then (set complete (bool false)) (continue)))
+					(let stop (i32:add body/first body/count))
+					(for
+						(:doc "Membership tables retain the exact key space used by the ordinary emitter.")
+						(let index) (range body/first stop)
+						(body
+							(let use uses[index])
+							(let key use/key)
+							(if (use/body.not-eq row) (then (set complete (bool false)) (continue)))
+							(if
+								(:doc "Layout and helper requirements share the original checked layout table.")
+								(bool:or (use/kind.eq layout_dependency) (use/kind.eq helper_dependency))
+								(then
+									(if (key.ltz.or (key.not-lt layout_count)) (then (set complete (bool false)) (continue)))
+									(if
+										(:doc "Bit four records take/drop membership even when no slot or validator flag is set.")
+										(use/kind.eq helper_dependency)
+										(then
+											(let flags (u32:from-u8 helpers[key]))
+											(helpers.set key (u8:from-u32 (flags.or (use/flags.or 4u32)))))
+										(else (layouts.set key 1u8)))
+									(continue)))
+							(if
+								(:doc "Only ordinary Wove prototypes can enter the SDK-free interface.")
+								(use/kind.eq signature_dependency)
+								(then
+									(if (key.ltz.or (key.not-lt signatures.len)) (then (set complete (bool false)) (continue)))
+									(signatures.set key 1u8)
+									(continue)))
+							(if
+								(:doc "Storage keys are defining declaration nodes rather than imported aliases.")
+								(use/kind.eq storage_dependency)
+								(then
+									(if (key.ltz.or (key.not-lt storage.len)) (then (set complete (bool false)) (continue)))
+									(storage.set key 1u8)
+									(continue)))
+							(set complete (bool false))))))
+			(return (ContextSelection.new (assignments (move assignments)) (layouts (move layouts))
+					(helpers (move helpers)) (signatures (move signatures)) (storage (move storage))
+					(candidates candidates) (units units) (complete complete)))))
+)

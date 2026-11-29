@@ -1,0 +1,130 @@
+(module emit_context_interface
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Write SDK-free Wove interfaces directly from checked dependency membership.")
+
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../source/graph.wove" (only (type GraphBinding)))
+	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord)))
+	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
+	(use wove-file "../../scalar/flow.wove" (only (type ScalarStatement)))
+	(use wove-file "../../scalar/loans.wove" (only (type ScalarExpression)))
+	(use wove-file "../c.wove" (only write_signature))
+	(use wove-file "../records.wove" (only write_value_layout))
+	(use wove-file "../owned_aggregates.wove" (only write_take_helper write_drop_helper write_slot_declaration))
+	(use wove-file "../owner_checks.wove" (only has_owner_check write_owner_check))
+	(use wove-file "../bindings.wove" (only write_typed_binding (value declared_module_bindings)))
+	(use wove-file "../runtime.wove" (only write_runtime_header))
+	(use wove-file "../text.wove" (only c_literal_text))
+
+	(let begin "#ifndef WVRT_CHECKED_CONTEXT_INTERFACE\n#define WVRT_CHECKED_CONTEXT_INTERFACE\n")
+	(let end "#endif\n")
+	(let declaration_end ";\n")
+
+	(fn write_context_layouts
+		(:doc "Filter the existing dependency-ordered layout permutation while preserving every checked key and C spelling.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode))
+			(records (shared-array ScalarRecord)) (bindings (mut-array GraphBinding))
+			(layouts (shared-array u8)) (output (mut-array u8)) (offset u32) (name_prefix i32) (writing bool))
+		(returns u32)
+		(body
+			(let-mut no_native_fields (array:alloc u8 0i32))
+			(let-mut cursor offset)
+			(for
+				(:doc "Only successful closure membership can authorize an ordinary layout in this interface.")
+				(let row) (borrow-shared records)
+				(body
+					(if row/name.eqz (then (break)))
+					(if
+						(:doc "Emission order is a permutation; membership remains indexed by its logical layout row.")
+						(u8:not-eqz layouts[row/emit_row])
+						(then (set cursor (call write_value_layout (borrow-shared source) (borrow-shared nodes)
+									(borrow-shared records) (borrow-mut bindings) records[row/emit_row]
+									(borrow-shared no_native_fields) (borrow-mut output) cursor name_prefix writing))))))
+			(return cursor)))
+
+	(fn write_context_helpers
+		(:doc "Reuse pure inline ownership helpers and declare each erased slot callback's single original-context definition.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode))
+			(records (shared-array ScalarRecord)) (bindings (mut-array GraphBinding))
+			(helpers (shared-array u8)) (output (mut-array u8)) (offset u32) (name_prefix i32) (writing bool))
+		(returns u32)
+		(body
+			(let-mut cursor offset)
+			(for
+				(:doc "Nested destructors and occupancy validators precede the enclosing helpers that call them.")
+				(let row) (borrow-shared records)
+				(body
+					(if row/name.eqz (then (break)))
+					(let key row/emit_row)
+					(let flags helpers[key])
+					(if flags.eqz (then (continue)))
+					(let layout records[key])
+					(set cursor (call write_take_helper (borrow-shared source) (borrow-shared nodes) layout
+							(borrow-mut output) cursor name_prefix writing))
+					(set cursor (call write_drop_helper (borrow-shared source) (borrow-shared nodes)
+							(borrow-shared records) (borrow-mut bindings) layout (borrow-mut output) cursor name_prefix writing))
+					(if
+						(:doc "The runtime keeps this exact callback pointer with a heap owner until recursive cleanup.")
+						(u32:not-eqz (flags.to-u32.and 1u32))
+						(then (set cursor (call write_slot_declaration (borrow-shared source) (borrow-shared nodes)
+									layout (borrow-mut output) cursor name_prefix writing))))
+					(if
+						(:doc "Argument completeness checks remain the same pure inline operation in each body unit.")
+						(call has_owner_check flags)
+						(then (set cursor (call write_owner_check (borrow-shared source) (borrow-shared nodes)
+									(borrow-shared records) (borrow-mut bindings) layout (borrow-mut output) cursor name_prefix writing))))))
+			(return cursor)))
+
+	(fn write_context_storage
+		(:doc "Declare only referenced Wove objects, leaving every backing byte array and descriptor defined once.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode))
+			(statements (shared-array ScalarStatement)) (expressions (shared-array ScalarExpression))
+			(records (shared-array ScalarRecord)) (storage (shared-array u8))
+			(output (mut-array u8)) (offset u32) (name_prefix i32) (writing bool))
+		(returns u32)
+		(body
+			(let-mut cursor offset)
+			(for
+				(:doc "Storage membership is already canonicalized to the defining declaration, including imported aliases.")
+				(let index) (range 0i32 storage.len)
+				(body
+					(if (u8:eqz storage[index]) (then (continue)))
+					(let row statements[index])
+					(set cursor (call write_typed_binding (borrow-shared source) (borrow-shared nodes)
+							row/target expressions[row/target] row/value (borrow-shared expressions) (borrow-shared records)
+							declared_module_bindings (borrow-mut output) cursor name_prefix writing))))
+			(return cursor)))
+
+	(fn write_context_interface
+		(:doc "Measure and write the same selected Wove ABI without invoking the whole-program native preamble.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode))
+			(functions (shared-array ScalarFunction)) (parameters (shared-array ScalarParameter))
+			(statements (shared-array ScalarStatement)) (expressions (shared-array ScalarExpression))
+			(records (shared-array ScalarRecord)) (bindings (mut-array GraphBinding))
+			(layouts (shared-array u8)) (helpers (shared-array u8)) (signatures (shared-array u8)) (storage (shared-array u8))
+			(output (mut-array u8)) (offset u32) (name_prefix i32) (writing bool))
+		(returns u32)
+		(body
+			(let opened (call c_literal_text (borrow-shared begin) (borrow-mut output) offset writing))
+			(let runtime (call write_runtime_header (borrow-mut output) opened writing))
+			(let types (call write_context_layouts (borrow-shared source) (borrow-shared nodes)
+					(borrow-shared records) (borrow-mut bindings) (borrow-shared layouts)
+					(borrow-mut output) runtime name_prefix writing))
+			(let owners (call write_context_helpers (borrow-shared source) (borrow-shared nodes)
+					(borrow-shared records) (borrow-mut bindings) (borrow-shared helpers)
+					(borrow-mut output) types name_prefix writing))
+			(let-mut cursor (call write_context_storage (borrow-shared source) (borrow-shared nodes)
+					(borrow-shared statements) (borrow-shared expressions) (borrow-shared records) (borrow-shared storage)
+					(borrow-mut output) owners name_prefix writing))
+			(for
+				(:doc "Cross-unit declarations use the existing exact signature writer and original function row.")
+				(let row) (range 0i32 signatures.len)
+				(body
+					(if (u8:eqz signatures[row]) (then (continue)))
+					(set cursor (call write_signature (borrow-shared source) (borrow-shared nodes) functions[row]
+							(borrow-shared parameters) (borrow-shared records) (bool true) (bool false)
+							(borrow-mut output) cursor name_prefix writing))
+					(set cursor (call c_literal_text (borrow-shared declaration_end) (borrow-mut output) cursor writing))))
+			(return (call c_literal_text (borrow-shared end) (borrow-mut output) cursor writing))))
+)
