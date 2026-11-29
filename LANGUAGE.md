@@ -312,6 +312,9 @@ integers up to 2147483647. A target version is encoded as
 `major * 10000 + minor * 100 + patch`, so 26.4 is `260400`.
 A target without a deployment version matches neither bound.
 
+The CLI option `--define NAME[=VALUE]` supplies a C preprocessor definition
+to Clang.
+
 ```wove
 (:pragma (cfg (all (os "macos") (arch "aarch64") (os_min 260400))))
 ```
@@ -868,7 +871,7 @@ chosen expression. An arm can produce a fresh owner or move an existing one.
 | Half-open range | `(for (let i) (range start end) (body ...))` |
 | Read array elements | `(for (let item) (borrow-shared data) (body ...))` |
 | Write array elements | `(for (let item) (borrow-mut data) (body ...))` |
-| Consume owned rows | `(for (let item) (move rows) (body ...))` |
+| Consume an owned array | `(for (let item) (move data) (body ...))` |
 
 Range bounds have the same type, `i32` or `u64`. They evaluate once, from
 left to right. An array loop can use `(let index item)` for a zero-based
@@ -877,8 +880,10 @@ When iterating an array of owned rows with `borrow-shared`, the item is a
 shared view of the current populated row with its exact element type.
 It lasts through the iteration body, and the loop holds its parent loan
 until exit. An unfilled row traps when visited. Mutable iteration gives a
-writable place for copyable elements. Consuming iteration transfers each
-row to the loop body.
+writable place for copyable elements. Consuming iteration takes ownership of
+the array. For a scalar array such as `(owned-array i32)`, the item binding
+receives the element value. For an array of owned rows, the binding takes
+ownership of the current row.
 
 `(break)` and `(continue)` act on the innermost loop. They release owners
 in the scopes they leave. Exiting consuming iteration also releases any
@@ -964,7 +969,7 @@ with no overlapping live loan.
 | `(array:truncate data length)` | Keep the first `length` live elements, with no capacity change. |
 | `(array:reserve data capacity)` | Ensure room for the requested `i32` capacity, trapping on failure. |
 | `(array:try-reserve data capacity)` | Return `false` for an invalid capacity or allocation failure, preserving the array. |
-| `(array:try-alloc T length)` | Allocate a zeroed array of copyable elements. Return an optional owner. |
+| `(array:try-alloc T length)` | Allocate a zeroed heap array with a supported element layout. Return an optional owner. |
 | `(array:try-extend data (borrow-shared source))` | Append an exact shared view of copyable elements. Return `bool`. |
 | `(array:try-push data Outcome value)` | Append an exact element or return it in the rejection variant of `Outcome`. |
 
@@ -973,9 +978,12 @@ copy of a live element from the same array. Reserving capacity leaves
 the logical length unchanged. Removal and truncation use the logical
 length for bounds and retain the reserved storage.
 
-`array:try-alloc` takes an exact `i32` length. A negative length,
-size overflow, or allocation failure returns absence. Zero length
-returns a present empty array when allocation succeeds.
+`array:try-alloc` takes an exact `i32` length. It accepts supported built-in
+integer and floating types, native integer aliases, and supported copyable
+struct, enum, native-record, and fixed-array layouts. An unsupported element
+type, such as `bool` on its own or `(owned-array u8)`, is a compile error.
+A negative length, size overflow, or allocation failure returns absence.
+Zero length returns a present empty array when allocation succeeds.
 
 `array:try-extend` takes a nonoverlapping shared view. An empty view
 succeeds without allocating. Both recoverable append operations
