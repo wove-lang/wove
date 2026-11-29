@@ -929,12 +929,10 @@ declarations. The remaining ABI gaps include these contracts:
   per-declaration target coverage for `float_t`, `double_t`, and
   `long double`. The underlying C types follow the selected target and
   header, including for macros and writable outputs.
-- `totalorder*` and `totalordermag*` still need prototype-aware optional
-  selection at the import. Bare `c_optional` resolves names, and
-  `c_prototype` checks the signature when Clang compiles emitted C.
-  Glibc 2.31 changed the ordering families from values to const pointers.
-  The archived `pointer_parameters` marker is pending this generic
-  prerequisite. [#1053](https://github.com/wove-lang/wove/issues/1053) · [Glibc 2.31 release notes](https://sourceware.org/legacy-ml/libc-announce/2020/msg00001.html)
+- `totalorder*` and `totalordermag*` still use the archived
+  `pointer_parameters` marker. They can migrate to `c_optional` with
+  `c_prototype`, which checks the signature at the selector.
+  Glibc 2.31 changed the ordering families from values to const pointers. [#1053](https://github.com/wove-lang/wove/issues/1053) · [Glibc 2.31 release notes](https://sourceware.org/legacy-ml/libc-announce/2020/msg00001.html)
 - The separate `__STDC_VERSION_MATH_H__` markers need feature-macro checks.
 - The Darwin `__sincos*` functions use native `void` results and writable
   outputs. Their exact signatures and availability need activation coverage.
