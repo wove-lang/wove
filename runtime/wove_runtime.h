@@ -5,6 +5,7 @@
 #define WVRT_RUNTIME_H
 
 #include <stdbool.h>
+#include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -494,6 +495,9 @@ void wvrt_array_remove_owned_at_span(wvrt_array *owner, int32_t index, void *slo
 	})
 
 wvrt_array *wvrt_snapshot_borrowed_cstr_at_span(const char *wvrt_text,
+	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
+wvrt_array *wvrt_snapshot_bytes_at_span(const char *wvrt_source, const uint8_t *wvrt_terminators,
+	size_t wvrt_count, size_t wvrt_bound, bool wvrt_bounded,
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
 wvrt_array *wvrt_snapshot_record_cstr_at_span(const char *wvrt_text, bool wvrt_required,
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);

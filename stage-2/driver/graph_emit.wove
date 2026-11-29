@@ -20,7 +20,8 @@
 	(use wove-file "./optional_prototypes.wove" (only prepare_prototype_claims))
 	(use wove-file "./numeric_target.wove" (only check_numeric_targets))
 	(use wove-file "./null_calls.wove" (only check_serial_nulls check_numbered_nulls))
-	(use wove-file "./native_checks/fixed.wove" (only fixed_claim_capacity check_fixed_operands report_fixed_failure))
+	(use wove-file "./native_checks/fixed.wove" (only fixed_claim_capacity check_fixed_operands check_emitted_operands report_fixed_failure))
+	(use wove-file "../scalar/c_byte_snapshots.wove" (only byte_macro_call_count))
 	(use wove-file "../emit/c_null.wove" (only named_null_argument))
 	(use wove-file "./paths.wove" (only directory_width))
 	(use wove-file "./selector_reports.wove" (only report_unused_selectors))
@@ -183,11 +184,12 @@
 						(borrow-shared functions) (borrow-shared parameters) (borrow-shared statements) (borrow-shared expressions)
 						(borrow-shared records) (borrow-mut context_bindings) partition)))
 			(let verify_null (call has_named_null_uses (borrow-shared expressions)))
+			(let verify_macro (i32:lt 0i32 (call byte_macro_call_count (borrow-shared functions) (borrow-shared expressions))))
 			(let verify_fixed (i32:lt 0i32 (call fixed_claim_capacity (borrow-shared arena)
-				(borrow-shared nodes) (borrow-shared functions))))
-			(let skip_c (check_only.and verify_null.not))
+				(borrow-shared nodes) (borrow-shared functions) (borrow-shared expressions))))
+			(let skip_c (check_only.and (verify_null.not.and verify_macro.not)))
 			(if
-				(:doc "Check-only plans need C emission only when native null verification uses it.")
+				(:doc "Check-only plans render actual C when native nulls or byte macros require their original operands.")
 				skip_c.not
 				(then (call time_phase (borrow-mut timer) emit_phase)))
 			(let prepared (call prepare_graph_c (borrow-shared arena) (borrow-shared files)
@@ -206,7 +208,7 @@
 					measured/start measured/end measured/error (bool false)))))
 			(if
 				(:doc "Keep function availability independent from one batched check of the selected fixed operands.")
-				verify_fixed
+				(verify_fixed.and verify_macro.not)
 				(then
 					(call time_phase (borrow-mut timer) probe_phase)
 					(let fixed (call check_fixed_operands (borrow-shared probe_options) (borrow-shared staged)
@@ -262,6 +264,27 @@
 				written/error.gtz
 				(then (return (call entry_failure written/file
 					written/start written/end written/error (bool false)))))
+			(if
+				(:doc "Actual byte macros share one frontend with function assertions, using the identical emitted C context.")
+				verify_macro
+				(then
+					(call time_phase (borrow-mut timer) probe_phase)
+					(let fixed (call check_emitted_operands (borrow-shared probe_options) (borrow-shared staged)
+						(borrow-shared canonical) (borrow-shared debug_source) (borrow-shared arena)
+						(borrow-shared nodes) (borrow-shared files) (borrow-shared functions)
+						(borrow-shared parameters) (borrow-shared records) (borrow-shared expressions)
+						(borrow-shared (output.range 0i32 (prefix.add written/count))) prepared/name_prefix plan/library_os.not-eqz))
+					(if
+						(:doc "Relay Clang's original macro diagnostics at the authored call before publication.")
+						fixed/error.gtz
+						(then
+							(let site fixed/site)
+							(if
+								(:doc "An unrelated C error keeps its native message without blaming a valid contract.")
+								site/file.ltz
+								(then (return (call entry_status (call report_fixed_failure fixed/error target_index human)))))
+							(return (call entry_failure site/file site/start site/end fixed/error (bool false)))))
+					(call time_phase (borrow-mut timer) emit_phase)))
 			(if
 				(:doc "The native link consumes a checked header and symbol list staged with the same C unit.")
 				(bool:and (check_only.not.and plan/library_os.not-eqz)

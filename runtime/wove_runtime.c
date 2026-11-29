@@ -1000,8 +1000,8 @@ void wvrt_array_store_owned_at_span(wvrt_mut_slice view, int32_t index, void *sl
 	memcpy(destination, slot, view.wvrt_element_size);
 }
 
-// Copy a measured native string into an independent owner, including an empty string.
-static wvrt_array *wvrt_try_copy_cstr_bytes(const char *wvrttext, size_t wvrtlength) {
+// Copy measured native bytes into an independent owner, including an empty payload.
+static wvrt_array *wvrt_try_copy_bytes(const char *wvrttext, size_t wvrtlength) {
 	if (wvrtlength > INT32_MAX) { return NULL; }
 	wvrt_array *wvrt_result = wvrt_array_try_new((int32_t)wvrtlength, sizeof(uint8_t), _Alignof(uint8_t));
 	if (wvrt_result != NULL && wvrtlength != 0) { memcpy(wvrt_result->wvrt_items, wvrttext, wvrtlength); }
@@ -1010,7 +1010,7 @@ static wvrt_array *wvrt_try_copy_cstr_bytes(const char *wvrttext, size_t wvrtlen
 
 // Measure a null-terminated native string before copying it.
 static wvrt_array *wvrt_try_copy_cstr(const char *wvrttext) {
-	return wvrt_try_copy_cstr_bytes(wvrttext, strlen(wvrttext));
+	return wvrt_try_copy_bytes(wvrttext, strlen(wvrttext));
 }
 
 // Report snapshot failure after releasing owned native storage, or restore the call's errno.
@@ -1028,6 +1028,40 @@ wvrt_array *wvrt_snapshot_borrowed_cstr_at_span(const char *wvrttext,
 	const int wvrt_saved_errno = errno;
 	wvrt_array *wvrt_result = wvrt_try_copy_cstr(wvrttext);
 	return wvrt_finish_cstr_snapshot(wvrt_result, wvrt_saved_errno, wvrtfile, wvrtstart, wvrtend);
+}
+
+// Copy through the first listed stop byte while the caller keeps all native backing stable.
+wvrt_array *wvrt_snapshot_bytes_at_span(const char *wvrt_source, const uint8_t *wvrt_terminators,
+	size_t wvrt_count, size_t wvrt_bound, bool wvrt_bounded,
+	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end) {
+	if (wvrt_source == NULL) { return NULL; }
+	const int wvrt_saved_errno = errno;
+	size_t wvrt_length = 0;
+	// Check bounds and descriptor sizing before reading any source byte, including at bound zero.
+	for (;;) {
+		// A bound certifies no readability beyond its last byte, even if no sentinel was found.
+		if (wvrt_bounded && wvrt_length >= wvrt_bound) {
+			wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "unterminated C byte snapshot within bound");
+		}
+		// The matched byte is included and the complete result must fit an i32 descriptor.
+		if (wvrt_length >= INT32_MAX) {
+			wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "C byte snapshot is too long");
+		}
+		const uint8_t wvrt_byte = ((const unsigned char *)wvrt_source)[wvrt_length++];
+		bool wvrt_terminal = false;
+		// Native char signedness does not change the copied bits or unsigned sentinel comparison.
+		for (size_t wvrt_index = 0; wvrt_index < wvrt_count; ++wvrt_index) {
+			if (wvrt_byte == wvrt_terminators[wvrt_index]) { wvrt_terminal = true; break; }
+		}
+		if (wvrt_terminal) { break; }
+	}
+	wvrt_array *wvrt_result = wvrt_try_copy_bytes(wvrt_source, wvrt_length);
+	// Allocation failure remains distinct from a null native result and never yields partial data.
+	if (wvrt_result == NULL) {
+		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "could not snapshot C bytes");
+	}
+	errno = wvrt_saved_errno;
+	return wvrt_result;
 }
 
 // Copy a native record string or give an absent field empty owned backing.
@@ -1053,7 +1087,7 @@ wvrt_array *wvrt_snapshot_bounded_cstr_at_span(const char *wvrttext, size_t wvrt
 	if (wvrt_length == wvrtcapacity) {
 		wvrt_trap_at_span(wvrtfile, wvrtstart, wvrtend, "unterminated C snapshot field");
 	}
-	wvrt_array *wvrt_result = wvrt_try_copy_cstr_bytes(wvrttext, wvrt_length);
+	wvrt_array *wvrt_result = wvrt_try_copy_bytes(wvrttext, wvrt_length);
 	return wvrt_finish_cstr_snapshot(wvrt_result, wvrt_saved_errno, wvrtfile, wvrtstart, wvrtend);
 }
 

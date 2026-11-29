@@ -1,7 +1,7 @@
 (module driver_fixed_native_checks
 	(:copyright "Copyright (c) 2026 wove contributors")
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(:doc "Validate selected fixed operands together in the ordinary emitted C preamble before publication.")
+	(:doc "Validate selected native operand and byte-result contracts together in the ordinary emitted C preamble before publication.")
 
 	(use wove-file "../../clang/diagnostics.wove" (only diagnostic_source_line source_line_start))
 	(use wove-file "../../clang/observation.wove" (only capture_path capture_observation_with_policy))
@@ -9,6 +9,9 @@
 	(use wove-file "../../clang/run.wove" (only clang_arguments (value private_probe)))
 	(use wove-file "../../clang/trace.wove" (only relay_trace_diagnostics))
 	(use wove-file "../../emit/c.wove" (only write_program_preamble))
+	(use wove-file "../../emit/c_bytes.wove" (only write_byte_snapshot_check))
+	(use wove-file "../../emit/c_byte_macros.wove" (only write_byte_macro_check))
+	(use wove-file "../../scalar/c_byte_snapshots.wove" (only is_byte_macro_call byte_macro_call_count))
 	(use wove-file "../../emit/c_formals.wove" (only write_fixed_c_check))
 	(use wove-file "../../emit/c_prototype.wove" (only write_c_prototype_check))
 	(use wove-file "../../emit/graph.wove" (only (type GraphCPreparation)))
@@ -40,7 +43,7 @@
 		(:doc "Retain a real native failure independently of function availability, with its original operand span.")
 		(fields (site QuerySite) (error u32)))
 	(struct FixedClaim
-		(:doc "Relate an unchanged emitted assertion range to its authored fixed formal.")
+		(:doc "Relate an unchanged emitted assertion range to its exact authored contract node.")
 		(fields (start i32) (end i32) (row i32)))
 	(let proof_directory "/wove-fixed.XXXXXX")
 	(let proof_file "/main.c")
@@ -53,17 +56,19 @@
 	(let check_flags "-Wno-unused-function\u0000-Wno-unused-variable\u0000-Wno-unused-const-variable\u0000-Wno-undefined-internal\u0000-Qunused-arguments\u0000-fno-color-diagnostics\u0000-fdiagnostics-format=clang\u0000-ferror-limit=0\u0000-fsyntax-only\u0000-x\u0000c\u0000--\u0000")
 
 	(fn fixed_claim_capacity
-		(:doc "Reserve one claim per fixed formal and one complete prototype per selected fixed function.")
-		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (functions (shared-array ScalarFunction))) (returns i32)
+		(:doc "Reserve each selected operand, byte result and complete native prototype claim.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (functions (shared-array ScalarFunction))
+			(expressions (shared-array ScalarExpression))) (returns i32)
 		(body
-			(let-mut count 0i32)
+			(let-mut count (call byte_macro_call_count (borrow-shared functions) (borrow-shared expressions)))
 			(for
 				(:doc "Checked function rows contain selected declarations, excluding unused bridge members and inactive branches.")
 				(let index) (range 0i32 (call checked_function_count (borrow-shared functions)))
 				(body
 					(let function functions[index])
-					(if function/c_fixed.not (then (continue)))
+					(if (function/c_macro.or (function/c_fixed.not.and function/c_snapshot_bytes.ltz)) (then (continue)))
 					(set count count.inc)
+					(if function/c_snapshot_bytes.not-ltz (then (set count count.inc)))
 					(let-mut row (call find_c_fixed_formal (borrow-shared source) (borrow-shared nodes) function/c_formals))
 					(while
 						(:doc "Each authored hidden operand contributes at most one assertion span.")
@@ -73,18 +78,22 @@
 							(set row (call find_c_fixed_formal (borrow-shared source) (borrow-shared nodes) nodes[row]/next_sibling))))))
 			(return count)))
 
+	(fn fixed_operand_node
+		(:doc "Choose the constant, native null type or literal formal before storing its source claim.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (row i32)) (returns i32)
+		(body
+			(let formal (call c_fixed_formal_at (borrow-shared source) (borrow-shared nodes) row))
+			(if formal/constant.not-ltz (then (return formal/constant)))
+			(if formal/native_type.not-ltz (then (return formal/native_type)))
+			(return row)))
+
 	(fn fixed_check_at
-		(:doc "Translate the offending constant, native null type, or literal formal to its defining source file.")
+		(:doc "Translate an already selected operand or snapshot contract node to its defining source file.")
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (files (shared-array SuppliedFile))
 			(row i32) (error u32)) (returns FixedCheck)
 		(body
 			(if row.ltz (then (return (call fixed_failure error))))
-			(let formal (call c_fixed_formal_at (borrow-shared source) (borrow-shared nodes) row))
-			(let index (if
-				(:doc "A named value has the narrowest span; typed nulls belong to their native type literal.")
-				formal/constant.not-ltz (then formal/constant)
-				(else (if formal/native_type.not-ltz (then formal/native_type) (else row)))))
-			(let node nodes[index])
+			(let node nodes[row])
 			(let file (call source_span_owner (borrow-shared files) node/start 0i32))
 			(let base files[file]/source_start)
 			(return (FixedCheck.new (site (QuerySite.new (file file)
@@ -135,7 +144,8 @@
 
 	(fn collect_fixed_claims
 		(:doc "Map each emitted operand and prototype assertion without inserting directives or changing native macro context.")
-		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (functions (shared-array ScalarFunction))
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (files (shared-array SuppliedFile))
+			(functions (shared-array ScalarFunction)) (expressions (shared-array ScalarExpression))
 			(parameters (shared-array ScalarParameter)) (records (shared-array ScalarRecord))
 			(prefix (shared-array u8)) (name_prefix i32) (claims (mut-array FixedClaim))) (returns i32)
 		(body
@@ -147,7 +157,22 @@
 				(let index) (range 0i32 (call checked_function_count (borrow-shared functions)))
 				(body
 					(let function functions[index])
-					(if function/c_fixed.not (then (continue)))
+					(if (function/c_macro.or (function/c_fixed.not.and function/c_snapshot_bytes.ltz)) (then (continue)))
+					(if
+						(:doc "The same batch checks a byte adapter's native return without adding a per-function frontend.")
+						function/c_snapshot_bytes.not-ltz
+						(then
+							(let width (call write_byte_snapshot_check (borrow-shared source) (borrow-shared nodes)
+								function (borrow-mut empty) 0u32 (bool false)))
+							(if (width.eq c_output_limit) (then (return -1i32)))
+							(let-mut assertion (array:alloc u8 width.to-i32))
+							(let written (call write_byte_snapshot_check (borrow-shared source) (borrow-shared nodes)
+								function (borrow-mut assertion) 0u32 (bool true)))
+							(let claim (call claim_range (borrow-shared prefix) (borrow-shared assertion) at function/c_snapshot_bytes))
+							(if claim/start.ltz (then (return -1i32)))
+							(claims.set count claim)
+							(set count count.inc)
+							(set at claim/end)))
 					(let first (call find_c_fixed_formal (borrow-shared source) (borrow-shared nodes) function/c_formals))
 					(let-mut row first)
 					(while
@@ -165,7 +190,8 @@
 									(let-mut assertion (array:alloc u8 width.to-i32))
 									(let written (call write_fixed_c_check (borrow-shared source) (borrow-shared nodes)
 										(borrow-shared records) formal (borrow-mut assertion) 0u32 name_prefix (bool true)))
-									(let claim (call claim_range (borrow-shared prefix) (borrow-shared assertion) at row))
+									(let claim (call claim_range (borrow-shared prefix) (borrow-shared assertion) at
+										(call fixed_operand_node (borrow-shared source) (borrow-shared nodes) row)))
 									(if claim/start.ltz (then (return -1i32)))
 									(claims.set count claim)
 									(set count count.inc)
@@ -177,7 +203,11 @@
 					(let-mut assertion (array:alloc u8 width.to-i32))
 					(let written (call write_c_prototype_check (borrow-shared source) (borrow-shared nodes)
 						(borrow-shared records) (borrow-shared parameters) function (borrow-mut assertion) 0u32 name_prefix (bool true)))
-					(let claim (call claim_range (borrow-shared prefix) (borrow-shared assertion) at first))
+					(let claim (call claim_range (borrow-shared prefix) (borrow-shared assertion) at
+						(if
+							(:doc "A byte-only adapter has a contract span without a native-only formal.")
+							first.ltz (then function/c_snapshot_bytes)
+							(else (call fixed_operand_node (borrow-shared source) (borrow-shared nodes) first)))))
 					(if
 						(:doc "A legacy untyped constant can have no authored complete-prototype assertion.")
 						claim/start.not-ltz
@@ -185,6 +215,25 @@
 							(claims.set count claim)
 							(set count count.inc)
 							(set at claim/end)))))
+			(for
+				(:doc "Check each real macro expansion with its original captured operands and preserve its call span.")
+				(let index) (range 0i32 expressions.len)
+				(body
+					(if (bool:not (call is_byte_macro_call (borrow-shared functions) expressions[index])) (then (continue)))
+					(let node nodes[index])
+					(let file (call source_span_owner (borrow-shared files) node/start 0i32))
+					(let base files[file]/source_start)
+					(let width (call write_byte_macro_check file (node/start.sub base) (node/end.sub base)
+						(borrow-mut empty) 0u32 (bool false)))
+					(if (width.eq c_output_limit) (then (return -1i32)))
+					(let-mut assertion (array:alloc u8 width.to-i32))
+					(let written (call write_byte_macro_check file (node/start.sub base) (node/end.sub base)
+						(borrow-mut assertion) 0u32 (bool true)))
+					(let claim (call claim_range (borrow-shared prefix) (borrow-shared assertion) at index))
+					(if claim/start.ltz (then (return -1i32)))
+					(claims.set count claim)
+					(set count count.inc)
+					(set at claim/end)))
 			(return count)))
 
 	(fn diagnostic_fixed_row
@@ -305,7 +354,8 @@
 			(statements (shared-array ScalarStatement)) (expressions (shared-array ScalarExpression))
 			(prepared (shared-ref GraphCPreparation)) (library bool)) (returns FixedCheck)
 		(body
-			(let capacity (call fixed_claim_capacity (borrow-shared source) (borrow-shared nodes) (borrow-shared functions)))
+			(let capacity (call fixed_claim_capacity (borrow-shared source) (borrow-shared nodes)
+				(borrow-shared functions) (borrow-shared expressions)))
 			(if capacity.eqz (then (return FixedCheck.alloc)))
 			(let-mut empty (array:alloc u8 0i32))
 			(let width (call write_fixed_source (borrow-shared source) (borrow-shared nodes) (borrow-shared functions)
@@ -316,9 +366,27 @@
 			(let written (call write_fixed_source (borrow-shared source) (borrow-shared nodes) (borrow-shared functions)
 				(borrow-shared parameters) (borrow-shared records) (borrow-mut bindings) (borrow-shared statements)
 				(borrow-shared expressions) (borrow-shared prepared) library (borrow-mut prefix) (bool true)))
+			(return (call check_emitted_operands (borrow-shared options) (borrow-shared staged)
+				(borrow-shared canonical) (borrow-shared logical) (borrow-shared source) (borrow-shared nodes)
+				(borrow-shared files) (borrow-shared functions) (borrow-shared parameters) (borrow-shared records)
+				(borrow-shared expressions) (borrow-shared prefix) prepared/name_prefix library))))
+
+	(fn check_emitted_operands
+		(:doc "Use one native batch for function assertions and actual macro expansions before any artifact is published.")
+		(params (options (shared-array u8)) (staged (shared-array u8)) (canonical (shared-array u8)) (logical (shared-array u8))
+			(source (shared-array u8)) (nodes (shared-array SourceNode)) (files (shared-array SuppliedFile))
+			(functions (shared-array ScalarFunction)) (parameters (shared-array ScalarParameter))
+			(records (shared-array ScalarRecord)) (expressions (shared-array ScalarExpression))
+			(prefix (shared-array u8)) (name_prefix i32) (library bool)) (returns FixedCheck)
+		(body
+			(let capacity (call fixed_claim_capacity (borrow-shared source) (borrow-shared nodes)
+				(borrow-shared functions) (borrow-shared expressions)))
+			(if capacity.eqz (then (return FixedCheck.alloc)))
+			(let-mut empty (array:alloc u8 0i32))
 			(let-mut claims (array:alloc FixedClaim capacity))
-			(let count (call collect_fixed_claims (borrow-shared source) (borrow-shared nodes) (borrow-shared functions)
-				(borrow-shared parameters) (borrow-shared records) (borrow-shared prefix) prepared/name_prefix (borrow-mut claims)))
+			(let count (call collect_fixed_claims (borrow-shared source) (borrow-shared nodes) (borrow-shared files)
+				(borrow-shared functions) (borrow-shared expressions) (borrow-shared parameters)
+				(borrow-shared records) (borrow-shared prefix) name_prefix (borrow-mut claims)))
 			(if count.eqz (then (return FixedCheck.alloc)))
 			(if count.ltz (then (return (call fixed_failure 75u32))))
 			(if

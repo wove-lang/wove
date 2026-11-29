@@ -1099,11 +1099,31 @@ in both modes. Missing functions retain their ordinary selection diagnostics.
 
 | Deliberately omitted full getter | Required generic contract |
 | --- | --- |
-| `GROUPING`, `MON_GROUPING` | Copy a variable byte sequence with native 0/CHAR_MAX sentinel semantics. [#1108](https://github.com/wove-lang/wove/issues/1108) |
 | `ERA`, `ALT_DIGITS` | Preserve packed native string sequences with an explicit count/extent/layout contract. One C-string snapshot would truncate them. [#1109](https://github.com/wove-lang/wove/issues/1109) |
 
-The Item constants remain available for these four selectors. Private
+The Item constants remain available for these two selectors. Private
 `_NL_*` implementation entries are outside this public surface.
+
+GNU `GROUPING` and `MON_GROUPING` getters, including their explicit-Locale
+forms, use the [generic native byte contract](../c/snapshots.md). The public
+GNU manual maps both selectors to their `lconv` members and specifies a
+last element of 0 or native `CHAR_MAX`. Each getter copies through the
+first such byte, inclusive. Zero retains repetition semantics; `CHAR_MAX`
+retains stopping semantics. It never reads a byte after that marker or
+relies on private glibc writer padding. The copied bytes are unsigned;
+`NativeChar` and the target's `CHAR_MAX` retain their separate native facts.
+The native header must expose the GNU selectors. The audited Darwin
+interface does not supply them, and its `<xlocale.h>` provider does not
+activate grouping getters. No platform guard is widened.
+
+The caller must keep locale storage stable and serialize conflicting
+locale mutation until copying finishes. Explicit-Locale calls also retain
+the shared Locale loan through the copy. This contract supplies no lock.
+The glibc implementation audit corroborates the representation but is not
+used to grant readability beyond a public terminal marker.
+[Public selector mapping and grouping semantics](https://github.com/bminor/glibc/blob/glibc-2.41/manual/locale.texi),
+[public result lifetime](https://github.com/bminor/glibc/blob/glibc-2.41/locale/langinfo.h),
+[raw locale writer audit](https://github.com/bminor/glibc/blob/glibc-2.41/locale/programs/ld-numeric.c).
 
 [Darwin storage implementation](https://github.com/apple-oss-distributions/Libc/blob/71bbe350ab79eef58113991d817ccc6165061a64/locale/FreeBSD/nl_langinfo.c),
 [GNU locale interface](https://sourceware.org/glibc/manual/latest/html_node/The-Elegant-and-Fast-Way.html).

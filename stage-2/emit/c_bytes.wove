@@ -1,0 +1,79 @@
+(module emit_c_bytes
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Copy an explicitly terminated native byte result before any argument loan or scratch ends.")
+	(use wove-file "../source/c_bytes.wove" (only read_byte_snapshot byte_contract_integer))
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction)))
+	(use wove-file "./text.wove" (only c_literal_text c_span c_byte))
+	(use wove-file "./runtime.wove" (only close_runtime_call write_c_number))
+	(use wove-file "./c_byte_macros.wove" (only open_byte_macro byte_macro_copy close_byte_macro))
+	(use wove-file "./c_result.wove" (only write_snapshot_prototype_result))
+
+	(let bytes_open "wvrt_snapshot_bytes_at_span(")
+	(let terms_open ",(const uint8_t[]){")
+	(let terms_close "},")
+	(let unbounded ",false")
+	(let bounded ",true")
+	(let check_open "_Static_assert(_Generic(((")
+	(let check_close ")0),char*:1,const char*:1,default:0),\"Wove byte snapshot requires a native char pointer\");\n")
+
+	(fn open_byte_snapshot
+		(:doc "Wrap the native invocation so its result is copied before cleanup of captured arguments.")
+		(params (macro bool) (output (mut-array u8)) (offset u32) (writing bool)) (returns u32)
+		(body
+			(if macro (then (return (call open_byte_macro (borrow-mut output) offset writing))))
+			(return (call c_literal_text (borrow-shared bytes_open) (borrow-mut output) offset writing))))
+
+	(fn close_byte_snapshot
+		(:doc "Pass the native target's sentinel values, optional read limit and original call span.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (clauses i32) (macro bool)
+			(file i32) (start i32) (end i32) (output (mut-array u8)) (offset u32) (writing bool)) (returns u32)
+		(body
+			(let contract (call read_byte_snapshot (borrow-shared source) (borrow-shared nodes) nodes[clauses] clauses))
+			(let-mut cursor offset)
+			(if
+				(:doc "The original macro expansion is captured and checked before its storage is copied.")
+				macro
+				(then (set cursor (call byte_macro_copy file start end (borrow-mut output) cursor writing))))
+			(set cursor (call c_literal_text (borrow-shared terms_open) (borrow-mut output) cursor writing))
+			(let-mut count 0i32)
+			(let-mut row contract/terminators)
+			(while
+				(:doc "Each validated literal or CHAR_MAX is evaluated in the same native context as the call.")
+				row.not-ltz
+				(body
+					(if count.gtz (then (set cursor (call c_byte (borrow-mut output) cursor 44u8 writing))))
+					(let number (call byte_contract_integer (borrow-shared source) nodes[row]))
+					(if
+						(:doc "Normalize decimal literals before writing C, where leading zeroes would otherwise mean octal.")
+						number.not-ltz
+						(then (set cursor (call write_c_number (borrow-mut output) cursor number writing)))
+						(else (set cursor (call c_span (borrow-shared source) nodes[row]/start nodes[row]/end
+							(borrow-mut output) cursor writing))))
+					(set count count.inc)
+					(set row nodes[row]/next_sibling)))
+			(set cursor (call c_literal_text (borrow-shared terms_close) (borrow-mut output) cursor writing))
+			(set cursor (call write_c_number (borrow-mut output) cursor count writing))
+			(set cursor (call c_byte (borrow-mut output) cursor 44u8 writing))
+			(set cursor (call write_c_number (borrow-mut output) cursor (if contract/bound.ltz (then 0i32) (else contract/bound)) writing))
+			(if
+				(:doc "Keep bound zero distinct from the explicitly unbounded scanning guarantee.")
+				contract/bound.ltz
+				(then (set cursor (call c_literal_text (borrow-shared unbounded) (borrow-mut output) cursor writing)))
+				(else (set cursor (call c_literal_text (borrow-shared bounded) (borrow-mut output) cursor writing))))
+			(let closed (call close_runtime_call (borrow-mut output) cursor file start end writing))
+			(if macro (then (return (call close_byte_macro (borrow-mut output) closed writing))))
+			(return closed)))
+
+	(fn write_byte_snapshot_check
+		(:doc "Validate the exact native pointer type in the shared selected-declaration preamble.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (function ScalarFunction)
+			(output (mut-array u8)) (offset u32) (writing bool)) (returns u32)
+		(body
+			(if (function/c_snapshot_bytes.ltz.or function/c_macro) (then (return offset)))
+			(let open (call c_literal_text (borrow-shared check_open) (borrow-mut output) offset writing))
+			(let type (call write_snapshot_prototype_result (borrow-shared source) (borrow-shared nodes)
+				nodes[function/name] function/c_formals (borrow-mut output) open writing))
+			(return (call c_literal_text (borrow-shared check_close) (borrow-mut output) type writing))))
+)
