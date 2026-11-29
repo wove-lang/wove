@@ -25,8 +25,19 @@ def main():
 	# An append records every launch, so retries or duplicate invocations fail the case.
 	with Path(os.environ["WOVE_CLANG_LOG"]).open("a", encoding="utf-8") as log:
 		log.write(json.dumps(arguments) + "\n")
-	# Target and scalar facts use the real frontend independently of fixture-controlled declaration captures.
-	if "-###" in arguments or any(arg.startswith("-ast-dump-filter=wvpr_native_scalar_types_") for arg in arguments):
+	# Portable cross-target header fixtures record their normalized host frontend too.
+	if arguments[:1] == ["-cc1"] and os.environ.get("WOVE_CLANG_HOST_AST") == "1":
+		from frontend_probe import run_frontend
+		run_frontend(arguments)
+	# Target selection still uses the requested target; only the portable consumer probe uses the host SDK.
+	if "-###" in arguments:
+		if "c++" in arguments and os.environ.get("WOVE_CLANG_HOST_AST") == "1":
+			from frontend_probe import record_frontend
+			return record_frontend([arg for arg in arguments if not arg.startswith("--target=")],
+				json.loads(os.environ["WOVE_REAL_CLANG"]), Path(__file__))
+		run_clang(arguments)
+	# Scalar classification remains independent of fixture-controlled declaration captures.
+	if any(arg.startswith("-ast-dump-filter=wvpr_native_scalar_types_") for arg in arguments):
 		run_clang(arguments)
 	# A header query can synthesize a capture or fail before producing one.
 	for flag, kind in (("-ast-dump=json", "AST"), ("-dM", "MACRO")):

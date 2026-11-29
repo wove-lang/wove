@@ -215,7 +215,9 @@ Worker handlers take and return one owned array or named Wove struct. Move an ex
 Before `bin` publishes a shared library, the selected Clang toolchain validates the
 complete generated public header in the build's C standard and in C++20. The C
 check uses the actual emitted native declarations, project headers, runtime and
-macro environment. The C++ check requires a self-contained consumer header.
+macro environment. The C++ check requires a self-contained consumer header. It
+preserves target, ABI, sysroot and header-search settings, without forcing C
+implementation headers, macro files or precompiled C state into the consumer.
 Both checks require the header itself to declare every advertised name after
 preprocessing. A macro that renames an export is rejected even if another native
 header already declares its original name. Validation runs once per consumer

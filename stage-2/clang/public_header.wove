@@ -14,6 +14,8 @@
 	(let name_key "name")
 	(let translation_unit "\"TranslationUnitDecl\"")
 	(let function_declaration "\"FunctionDecl\"")
+	(let compound_statement "\"CompoundStmt\"")
+	(let inner_key "inner")
 
 	(fn public_header_origin
 		(:doc "Resolve omitted and macro-expansion filenames before comparing physical header identity.")
@@ -90,23 +92,61 @@
 			(return (call public_name_index (borrow-shared (name.range 0i32 decoded/written))
 					(borrow-shared source) (borrow-shared names)))))
 
+	(fn public_header_root
+		(:doc "Select exactly the named proof definition, or the whole translation unit for a standalone consumer.")
+		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (rows i32) (proof (shared-array u8)))
+		(returns bool)
+		(body
+			(if (bool:or (rows.le 0i32) (nodes.len.lt rows)) (then (return (bool false))))
+			(let-mut key (array:alloc u8 5i32))
+			(let kind (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes)
+					0i32 (borrow-shared kind_key) (borrow-mut key)))
+			(if
+				(:doc "The C++ consumer supplies one whole translation unit.")
+				proof.len.eqz (then (return (call field_equals (borrow-shared ast) (borrow-shared nodes)
+							kind (borrow-shared translation_unit)))))
+			(if
+				(:doc "Ignore substring matches that are not a function declaration.")
+				(bool:not (call field_equals (borrow-shared ast) (borrow-shared nodes)
+						kind (borrow-shared function_declaration))) (then (return (bool false))))
+			(let field (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes)
+					0i32 (borrow-shared name_key) (borrow-mut key)))
+			(if field.ltz (then (return (bool false))))
+			(let text nodes[field])
+			(let-mut name (array:alloc u8 proof.len))
+			(let decoded (call json_decode_string (borrow-shared ast) text/start text/end (borrow-mut name)))
+			(if
+				(:doc "An exact decoded name prevents a substring-matched declaration from supplying evidence.")
+				(bool:or decoded/error.gtz (bool:not (call same_bytes (borrow-shared name) 0i32 decoded/written
+							(borrow-shared proof) 0i32 proof.len))) (then (return (bool false))))
+			(let inner (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes)
+					0i32 (borrow-shared inner_key) (borrow-mut key)))
+			(if inner.ltz (then (return (bool false))))
+			(let-mut row nodes[inner]/first_child)
+			(while
+				(:doc "A prototype has no direct compound body and cannot certify declarations inside the proof definition.")
+				row.not-ltz
+				(body
+					(let child nodes[row])
+					(let child_kind (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes)
+							row (borrow-shared kind_key) (borrow-mut key)))
+					(if
+						(:doc "Only the direct function body establishes that the filtered declaration is a definition.")
+						(call field_equals (borrow-shared ast) (borrow-shared nodes) child_kind
+							(borrow-shared compound_statement)) (then (return (bool true))))
+					(set row child/next_sibling)))
+			(return (bool false))))
+
 	(fn observe_public_header_names
 		(:doc "Walk one complete C or C++ AST, including linkage blocks, and record only declarations from the staged header.")
 		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (rows i32) (path (shared-array u8))
 			(source (shared-array u8)) (names (shared-array SourceNode)) (seen (mut-array u8))) (returns u32)
 		(body
 			(if
-				(:doc "A complete document needs a translation-unit object and one flag per expected row.")
+				(:doc "A complete selected document needs an AST object and one flag per expected row.")
 				(bool:or (bool:or (rows.le 0i32) (nodes.len.lt rows)) (seen.len.lt names.len))
 				(then (return 73u32)))
 			(let-mut key (array:alloc u8 5i32))
-			(let root_kind (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes)
-					0i32 (borrow-shared kind_key) (borrow-mut key)))
-			(if
-				(:doc "An unrelated JSON object cannot certify a public interface.")
-				(bool:not (call field_equals (borrow-shared ast) (borrow-shared nodes) root_kind
-						(borrow-shared translation_unit)))
-				(then (return 73u32)))
 			(let header (call path_identity (borrow-shared path)))
 			(if header/present.not (then (return 75u32)))
 			(let-mut name (array:alloc u8 (call maximum_public_name (borrow-shared names))))

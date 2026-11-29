@@ -77,6 +77,8 @@ def check_case(fixtures, common, case, variables, tools):
 		for name, expected in case.get("inspect", {}).items():
 			path = root / name.format_map(variables)
 			text = path.read_text()
+			if "max_bytes" in expected:
+				assert path.stat().st_size <= expected["max_bytes"], (path, path.stat().st_size)
 			assert all(re.search(pattern, text) for pattern in expected.get("matches", [])), (path, expected)
 			assert not any(re.search(pattern, text) for pattern in expected.get("omits", [])), (path, expected)
 			# Batch-validation fixtures require a fixed frontend count regardless of export count.
@@ -100,10 +102,11 @@ def main(compiler, manifest):
 	with TemporaryDirectory(prefix="wove-library-install-") as install:
 		installed = Path(install) / compiler.name
 		shutil.copy2(compiler, installed)
-		tools = {"{wovec}": [str(installed)], "{clang}": clang}
+		tools = {"{wovec}": [str(installed)], "{clang}": clang, "{python}": [sys.executable]}
 		# Run the same manifest for macOS and Linux with their native symbol and loader tools.
 		for case in settings["cases"]:
 			check_case(manifest.parent, settings["files"], case, variables, tools)
+			print(case["name"], flush=True)
 
 
 if __name__ == "__main__":
