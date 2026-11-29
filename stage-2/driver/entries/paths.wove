@@ -1,0 +1,144 @@
+(module command_entry_paths
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Resolve each entry's publication paths once for immediate or deferred compilation.")
+
+	(use wove-file "../inputs.wove" (only library_command_input))
+	(use wove-file "../arguments.wove" (only frontend_capacity write_probe_options))
+	(use wove-file "../target.wove" (only effective_selection))
+	(use wove-file "../bin/library.wove" (only default_library_path suffix_start public_header_path public_header_state))
+	(use wove-file "../output.wove" (only retained_c_path valid_output_target))
+	(use wove-file "../files.wove" (only path_identity same_path_identity))
+	(use wove-file "../diagnostics.wove" (only report_argv (value invalid_target) (value non_utf8_source)))
+	(use wove-file "../timing.wove" (only (type CommandTiming) time_phase (value probe_phase) (value no_phase)))
+	(use wove-file "../../source/scan.wove" (only admit_source))
+	(use wove-file "../../source/target.wove" (only (type SelectionContext) default_selection (value library_mode)))
+	(use wove-file "../../text/copy.wove" (only append_bytes))
+	(use wove-file "../../cli/command/args.wove" (only (type CommandArgument) first_command_argument))
+	(use wove-file "../../cli/command/resolve.wove" (only (type CommandInvocation) command_setting))
+	(use wove-file "../../config/project.wove" (only (type ProjectSetting)))
+	(use wove-file "../../json/reader.wove" (only (type JsonNode)))
+
+	(struct BuildPaths
+		(:doc "Own the resolved destinations and preserve the selected library target or a reported path failure.")
+		(fields (target (owned-array u8)) (retained (owned-array u8)) (header (owned-array u8))
+			(context SelectionContext) (target_index i32) (status i32)))
+
+	(let source_suffix ".wove")
+	(let invalid_library_target "shared libraries require a Linux or macOS target")
+	(let invalid_public_header "cannot replace the shared library's public header")
+
+	(fn failed_build_paths
+		(:doc "Return a diagnosed path failure without exposing partial publication destinations.")
+		(params (index i32) (status i32)) (returns BuildPaths)
+		(body (return (BuildPaths.new (target (array:alloc u8 0i32)) (retained (array:alloc u8 0i32))
+			(header (array:alloc u8 0i32)) (context (call default_selection 0u32)) (target_index index) (status status)))))
+
+	(fn admit_entry_path
+		(:doc "Keep invalid UTF-8 source spellings at their original operand before any filesystem work.")
+		(params (path (shared-array u8)) (index i32) (human bool)) (returns i32)
+		(body
+			(if
+				(:doc "Invalid UTF-8 paths cannot supply filesystem or source diagnostic spellings.")
+				(i32:not-ltz (call admit_source (borrow-shared path)))
+				(then (return (call report_argv 3u32 index (borrow-shared non_utf8_source) human))))
+			(return 0i32)))
+
+	(fn select_library_context
+		(:doc "Resolve the real frontend target before computing a library's platform-specific destination.")
+		(params (native bool) (bytes (shared-array u8)) (config (shared-array u8)) (invocation CommandInvocation) (arguments (shared-array CommandArgument))
+			(nodes (shared-array JsonNode)) (settings (shared-array ProjectSetting))
+			(timer (mut-array CommandTiming))) (returns SelectionContext)
+		(body
+			(let no_stage (array:alloc u8 0i32))
+			(let capacity (call frontend_capacity bytes.len config.len invocation/rows 0u64))
+			(let-mut options (array:alloc u8 capacity))
+			(let frontend (call write_probe_options (borrow-shared bytes) (borrow-shared config)
+				invocation (borrow-shared arguments) (borrow-shared nodes)
+				(borrow-shared settings) (borrow-shared no_stage) native (borrow-mut options)))
+			(call time_phase (borrow-mut timer) probe_phase)
+			(let context (call effective_selection (borrow-shared (options.range 0i32 frontend/probe_end))))
+			(call time_phase (borrow-mut timer) no_phase)
+			(return (SelectionContext.new (mode library_mode) (os context/os)
+				(arch context/arch) (deployment context/deployment)))))
+
+	(fn resolve_build_paths
+		(:doc "Apply effective output precedence and the existing per-entry defaults before private preparation or publication.")
+		(params (input CommandArgument) (path (shared-array u8)) (bytes (shared-array u8)) (config (shared-array u8))
+			(invocation CommandInvocation) (arguments (shared-array CommandArgument))
+			(nodes (shared-array JsonNode)) (settings (shared-array ProjectSetting)) (human bool)
+			(timer (mut-array CommandTiming))) (returns BuildPaths)
+		(body
+			(let bin (invocation/command.eq 2u32))
+			(let rows invocation/rows)
+			(let output (call command_setting invocation (borrow-shared arguments)
+				(borrow-shared nodes) (borrow-shared settings) 3u32 19i32))
+			(let library (call library_command_input input (borrow-shared path)
+				(borrow-shared config) invocation (borrow-shared arguments)
+				(borrow-shared nodes) (borrow-shared settings)))
+			(let explicit_output (output/origin.eq 2u32))
+			(let profile (call first_command_argument (borrow-shared arguments) 0i32 rows -2i32))
+			(let-mut start 0i32)
+			(let-mut end 0i32)
+			(if
+				(:doc "An omitted profile names the default retained tree. A named profile was validated by resolve_command.")
+				profile.not-ltz
+				(then
+					(let selection arguments[profile])
+					(set start selection/start)
+					(set end selection/end)))
+			(let-mut target_index input/argv_index)
+			(let admitted (call admit_entry_path (borrow-shared path) target_index human))
+			(if admitted.gtz (then (return (call failed_build_paths target_index admitted))))
+			(let-mut context (call default_selection 0u32))
+			(if
+				(:doc "Use the selected build profile and the effective C target for a configured library.")
+				library
+				(then
+					(set context (call select_library_context bin (borrow-shared bytes) (borrow-shared config)
+						invocation (borrow-shared arguments) (borrow-shared nodes) (borrow-shared settings) (borrow-mut timer)))
+					(if
+						(:doc "The loader and linker contracts are defined for ELF Linux and Mach-O macOS.")
+						context/os.eqz
+						(then (return (call failed_build_paths target_index (call report_argv 70u32 target_index (borrow-shared invalid_library_target) human)))))))
+			(let-mut target (array:alloc u8 0i32))
+			(if
+				(:doc "Keep the effective output authoritative and otherwise derive the entry-specific default.")
+				explicit_output
+				(then
+					(let slot arguments[output/row])
+					(set target_index slot/argv_index)
+					(let value (borrow-shared (bytes.range slot/start slot/end)))
+					(set target (array:alloc u8 value.len))
+					(let copied (call append_bytes (borrow-shared value) (borrow-mut target) 0i32)))
+				(else
+					(if
+						(:doc "Configured libraries use their platform suffix, and executable defaults keep the source stem.")
+						library
+						(then (set target (call default_library_path (borrow-shared path) context/os)))
+						(else
+							(let width (call suffix_start (borrow-shared path) (borrow-shared source_suffix)))
+							(set target (array:alloc u8 width))
+							(let copied (call append_bytes (borrow-shared (path.range 0i32 width)) (borrow-mut target) 0i32))))))
+			(if
+				(:doc "The final target component must fit the retained publication layout.")
+				(bool:not (call valid_output_target (borrow-shared target)))
+				(then (return (call failed_build_paths target_index (call report_argv 3u32 target_index (borrow-shared invalid_target) human)))))
+			(let retained (call retained_c_path (borrow-shared target)
+				(borrow-shared (bytes.range start end)) invocation/mode))
+			(let-mut header (array:alloc u8 0i32))
+			(if
+				(:doc "Native shared libraries check their public header destination before publication.")
+				(bin.and library)
+				(then
+					(set header (call public_header_path (borrow-shared target) context/os))
+					(if
+						(:doc "Never replace a handwritten header or merge the header and binary identities.")
+						(header.len.eqz.or
+							(bool:or (i32:ltz (call public_header_state (borrow-shared header)))
+								(call same_path_identity (call path_identity (borrow-shared target))
+									(call path_identity (borrow-shared header)))))
+						(then (return (call failed_build_paths target_index (call report_argv 69u32 target_index (borrow-shared invalid_public_header) human)))))))
+			(return (BuildPaths.new (target (move target)) (retained (move retained)) (header (move header))
+				(context context) (target_index target_index) (status 0i32)))))
+)
