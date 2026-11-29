@@ -29,6 +29,7 @@
 	(use wove-file "../scalar/graph.wove" (only layout_trees signature_capacity prepare_graph))
 	(use wove-file "./c.wove" (only write_translation_unit))
 	(use wove-file "./ordinals.wove" (only assign_local_ordinals))
+	(use wove-file "./foreign.wove" (only select_foreign_entries))
 	(use wove-file "./units.wove" (only plan_unit_assignments numbered_program_preamble write_numbered_pass (type UnitIndex)))
 	(use wove-file "./library.wove" (only check_library_exports write_library_abi))
 	(use wove-file "../c/arguments.wove" (only (value c_static_string_argument) (value c_retained_callback_argument)))
@@ -432,15 +433,15 @@
 			(trees (shared-array ScalarTree)) (nodes (shared-array SourceNode)) (functions (shared-array ScalarFunction))
 			(parameters (shared-array ScalarParameter)) (statements (shared-array ScalarStatement))
 			(records (shared-array ScalarRecord)) (expressions (shared-array ScalarExpression))
-			(root i32) (plan GraphPlan) (tests (shared-array DiscoveredTest)) (assignments (shared-array UnitIndex)) (count i32) (verified_includes (shared-array u8))
+			(root i32) (plan GraphPlan) (tests (shared-array DiscoveredTest)) (assignments (shared-array UnitIndex)) (count i32) (verified_includes (shared-array u8)) (foreign bool)
 			(output (mut-array u8)) (unit_ends (mut-array UnitIndex)) (sizing bool)) (returns GraphOutput)
 		(body
 			(let tree trees[root])
 			(if
 				(:doc "Nonordinary native bridges still need the serial preamble.")
-				(u8:eqz (call numbered_program_preamble (borrow-shared arena) (borrow-shared nodes)
+				(foreign.not.and (u8:eqz (call numbered_program_preamble (borrow-shared arena) (borrow-shared nodes)
 					(borrow-shared bindings) (borrow-shared functions)
-					(borrow-shared parameters) (borrow-shared records) (borrow-shared trees) (borrow-shared statements)))
+					(borrow-shared parameters) (borrow-shared records) (borrow-shared trees) (borrow-shared statements))))
 				(then (return (call graph_output 0i32 -2i32 root
 					tree/start tree/end 0u32))))
 			(let binding_count bindings.len)
@@ -461,9 +462,9 @@
 				(then (return (call graph_output 0i32 -1i32 headers/file
 					headers/start headers/end headers/error))))
 			(if
-				(:doc "Every split unit replays the complete audited include context, including prerequisites not named by its calls.")
-				(bool:not (call matches_verified_includes (borrow-shared paths) (borrow-shared includes)
-					headers/count (borrow-shared verified_includes)))
+				(:doc "The installed split still requires its audit. The private foreign probe renders the separate context for inspection.")
+				(foreign.not.and (bool:not (call matches_verified_includes (borrow-shared paths) (borrow-shared includes)
+					headers/count (borrow-shared verified_includes))))
 				(then (return (call graph_output 0i32 -2i32 root
 					tree/start tree/end 0u32))))
 			(let-mut occupied (array:alloc u8 (call native_prefix_capacity (borrow-shared bindings) (borrow-shared records))))
@@ -475,7 +476,7 @@
 				(borrow-shared statements) (borrow-shared records) (borrow-shared expressions)
 				(borrow-shared assignments) count name_prefix
 				(borrow-shared paths) (borrow-shared includes) headers
-				(borrow-shared tests) plan/test_count plan/library_os.not-eqz
+				(borrow-shared tests) plan/test_count plan/library_os.not-eqz foreign
 				(borrow-mut output) (borrow-mut unit_ends) (bool false)))
 			(if
 				(:doc "Both measured and materialized output must fit the signed byte view.")
@@ -494,13 +495,14 @@
 				(borrow-shared statements) (borrow-shared records) (borrow-shared expressions)
 				(borrow-shared assignments) count name_prefix
 				(borrow-shared paths) (borrow-shared includes) headers
-				(borrow-shared tests) plan/test_count plan/library_os.not-eqz
+				(borrow-shared tests) plan/test_count plan/library_os.not-eqz foreign
 				(borrow-mut output) (borrow-mut unit_ends) (bool true)))
 			(return (call graph_output written.to-i32 -1i32 root
 				tree/start tree/end 0u32))))
 
 	(let caller_rewrite 1u32)
 	(let receiver_rewrite 2u32)
+	(let foreign_probe 3u32)
 
 	(fn run_scalar_graph
 		(:doc "Emit or inspect a supplied source graph with the existing scalar plan.")
@@ -509,14 +511,15 @@
 			(issues "gh:wove-lang/wove:71" "gh:wove-lang/wove:129" "gh:wove-lang/wove:140" "gh:wove-lang/wove:142" "gh:wove-lang/wove:144" "gh:wove-lang/wove:146" "gh:wove-lang/wove:154" "gh:wove-lang/wove:186" "gh:wove-lang/wove:194" "gh:wove-lang/wove:223" "gh:wove-lang/wove:222"))
 		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (modules (shared-array GraphModule))
 			(bindings (shared-array GraphBinding)) (resolved GraphResult) (root i32) (query_path i32) (name (shared-array u8))
-			(assets (shared-array SuppliedFile)) (private_helpers bool) (verified_includes (shared-array u8))
+			(assets (shared-array SuppliedFile)) (private_helpers bool) (verified_includes (shared-array u8)) (foreign bool)
 			(output (mut-array u8)) (callers (mut-array CallSite)) (unit_ends (mut-array UnitIndex))) (returns GraphOutput)
 		(body
+			(let operation (if foreign (then foreign_probe) (else 0u32)))
 			(let-mut edits (array:alloc SourceEdit 0i32))
 			(return (call run_graph_operation (borrow-shared arena) (borrow-shared files) (borrow-shared modules)
 				(borrow-shared bindings) resolved root query_path (borrow-shared name) (borrow-shared assets)
 				private_helpers (borrow-shared verified_includes) (borrow-mut output) (borrow-mut callers)
-				(borrow-mut unit_ends) 0u32 (bool true) (borrow-shared no_graph_text) (borrow-mut edits)))))
+				(borrow-mut unit_ends) operation (bool true) (borrow-shared no_graph_text) (borrow-mut edits)))))
 
 	(fn run_graph_caller_edits
 		(:doc "Check a supplied graph once and return edits against its immutable source snapshots.")
@@ -577,7 +580,7 @@
 		(returns GraphOutput)
 		(body
 			(if
-				(:doc "Source rewrites need a successful resolver before checking bodies.")
+				(:doc "Private graph operations need a successful resolver before checking bodies.")
 				rewrite.gtz
 				(then
 					(if
@@ -698,23 +701,41 @@
 						(borrow-shared trees) (borrow-shared nodes) (borrow-shared bindings)
 						(borrow-shared expressions) (borrow-mut edits) (borrow-mut output)))
 					(return (call graph_output result/written result/count result/file result/start result/end result/error))))
+			(let foreign (rewrite.eq foreign_probe))
+			(if
+				(:doc "Only the private executable probe may redirect native calls to a foreign entry.")
+				foreign
+				(then
+					(if
+						(:doc "The first foreign shape covers ordinary executable graphs only.")
+						(bool:or resolved/mode.not-eqz (unit_ends.len.lt 3i32))
+						(then (return (call graph_output 0i32 -2i32 root 0i32 0i32 0u32))))
+					(let selection (call select_foreign_entries (borrow-shared nodes) (borrow-shared bindings)
+						(borrow-shared parameters) (borrow-shared expressions) (borrow-mut functions)))
+					(if
+						(:doc "No output part is written when a dependency must stay in the original context.")
+						selection/reason.ltz
+						(then (return (call graph_output 0i32 selection/reason selection/file
+							selection/start selection/end 0u32))))))
 			(if
 				(:doc "The private probe can group the checked definitions before rendering any C.")
 				(i32:lt 2i32 unit_ends.len)
 				(then
 					(let function_count (call checked_function_count (borrow-shared functions)))
 					(let-mut assignments (array:alloc UnitIndex function_count))
+					(let-mut limit unit_ends.len.dec)
+					(if foreign (then (set limit limit.dec)))
 					(let count (call plan_unit_assignments
 						(borrow-shared functions)
-						files.len unit_ends.len.dec (borrow-mut assignments)))
+						files.len limit (borrow-mut assignments)))
 					(if
 						(:doc "A graph with one body fits the complete serial emitter.")
-						(i32:lt 1i32 count)
+						(foreign.or (i32:lt 1i32 count))
 						(then (return (call write_partitioned_graph (borrow-shared arena) (borrow-shared files)
 							(borrow-mut bindings) (borrow-shared trees) (borrow-shared nodes)
 							(borrow-shared functions) (borrow-shared parameters) (borrow-shared statements)
 							(borrow-shared records) (borrow-shared expressions) root plan (borrow-shared tests)
-							(borrow-shared assignments) count (borrow-shared verified_includes)
+							(borrow-shared assignments) count (borrow-shared verified_includes) foreign
 							(borrow-mut output) (borrow-mut unit_ends) (bool false)))))))
 			(let emitted (call write_graph_c (borrow-shared arena) (borrow-shared files)
 				(borrow-mut bindings) (borrow-shared trees)

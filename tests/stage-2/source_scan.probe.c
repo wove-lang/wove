@@ -916,13 +916,15 @@ static int32_t graph_part_count(const UnitIndex *ends, int32_t capacity, int32_t
 }
 
 // Frame the compiler's C parts with their names and byte sizes for the fixture runner.
-static bool write_graph_parts(const UnitIndex *ends, int32_t count) {
+static bool write_graph_parts(const UnitIndex *ends, int32_t count, bool foreign) {
 	int32_t start = 0;
 	// A grouped program begins with the common header. The one-unit result is self-contained.
 	for (int32_t part = 0; part < count; ++part) {
 		const int32_t end = ends[part].wv_field_0;
 		if (count > 1 && part == 0) {
 			printf("unit program.h %" PRId32 "\n", end);
+		} else if (foreign && part == count - 1) {
+			printf("unit foreign.c %" PRId32 "\n", end - start);
 		} else {
 			uint8_t name[21];
 			const int32_t ordinal = count > 1 ? part - 1 : part;
@@ -937,7 +939,7 @@ static bool write_graph_parts(const UnitIndex *ends, int32_t count) {
 
 // Compile or inspect a resolved graph and check that the chosen destination remains bounded.
 static int finish_graph(wvrt_slice arena, wvrt_slice files, wvrt_slice assets, wvrt_slice modules, wvrt_slice bindings,
-		GraphResult resolved, int32_t root, int32_t query, const char *name, int32_t capacity, bool private_helpers, int32_t unit_limit, const char *verified_includes) {
+		GraphResult resolved, int32_t root, int32_t query, const char *name, int32_t capacity, bool private_helpers, int32_t unit_limit, const char *verified_includes, bool foreign) {
 	const bool emit = query < 0;
 	const int32_t byte_capacity = emit ? capacity : 0;
 	const int32_t site_capacity = emit ? 0 : capacity;
@@ -950,14 +952,14 @@ static int finish_graph(wvrt_slice arena, wvrt_slice files, wvrt_slice assets, w
 	unsigned char *sites = storage->wvrt_items;
 	const size_t site_bytes = (size_t)site_capacity * sizeof(CallSite);
 	memset(sites, 0xa5, site_bytes);
-	const int32_t end_capacity = unit_limit == 0 ? 0 : unit_limit + 1;
+	const int32_t end_capacity = unit_limit == 0 ? 0 : unit_limit + (foreign ? 2 : 1);
 	wvrt_array *unit_storage = wvrt_array_new(end_capacity, sizeof(UnitIndex), _Alignof(UnitIndex), site);
 	UnitIndex *ends = unit_storage->wvrt_items;
 	// Keep a sentinel in spare rows so failure and clamping cannot publish an unintended part.
 	for (int32_t index = 0; index < end_capacity; ++index) { ends[index].wv_field_0 = -1; }
 	const GraphOutput result = run_scalar_graph(arena, files, modules, bindings, resolved, root, query,
 		(wvrt_slice){name, (int32_t)strlen(name), sizeof(uint8_t)}, assets, private_helpers,
-		(wvrt_slice){verified_includes, (int32_t)strlen(verified_includes), sizeof(uint8_t)},
+		(wvrt_slice){verified_includes, (int32_t)strlen(verified_includes), sizeof(uint8_t)}, foreign,
 		(wvrt_mut_slice){bytes + 1, byte_capacity, sizeof(uint8_t)},
 		(wvrt_mut_slice){sites, site_capacity, sizeof(CallSite)},
 		(wvrt_mut_slice){ends, end_capacity, sizeof(UnitIndex)});
@@ -978,6 +980,12 @@ static int finish_graph(wvrt_slice arena, wvrt_slice files, wvrt_slice assets, w
 			fputs("scalar graph modified unused caller rows\n", stderr);
 		} else if (unit_limit != 0 && result.wv_field_1 == -2) {
 			fputs("unsupported numbered graph\n", stdout);
+		// Expose the unsupported dependency and its defining span without publishing any C.
+		} else if (foreign && result.wv_field_1 <= -3 && result.wv_field_1 >= -7) {
+			static const char *const reasons[] = {"variadic call", "macro call", "unsupported scalar ABI",
+				"native type, value, or optional binding", "native address"};
+			printf("original context: %s (%" PRId32 " %" PRId32 " %" PRId32 ")\n",
+				reasons[-3 - result.wv_field_1], result.wv_field_2, result.wv_field_3, result.wv_field_4);
 		} else if (result.wv_field_5 != 0) {
 			write_graph_error(arena, files.wvrt_items, result.wv_field_5, result.wv_field_2,
 				result.wv_field_3, result.wv_field_4, result.wv_field_6, result.wv_field_7);
@@ -985,7 +993,7 @@ static int finish_graph(wvrt_slice arena, wvrt_slice files, wvrt_slice assets, w
 			printf("ok %" PRId32 " %" PRId32 " %" PRId32 " %" PRId32 "\n",
 				written, result.wv_field_2, result.wv_field_3, result.wv_field_4);
 			if (emit) {
-				if ((unit_limit == 0 || write_graph_parts(ends, parts)) &&
+				if ((unit_limit == 0 || write_graph_parts(ends, parts, foreign)) &&
 						fwrite(bytes + 1, 1, (size_t)written, stdout) == (size_t)written) {
 					status = EXIT_SUCCESS;
 				}
@@ -1155,7 +1163,8 @@ static int finish_expectations(wvrt_slice arena, wvrt_slice supplied, wvrt_slice
 // Resolve a supplied graph before exposing bindings, compiled C, or inspection rows.
 static int graph_mode(int argc, char **argv, SelectionContext context) {
 	const bool private_helpers = strcmp(argv[1], "--emit-private-graph") == 0;
-	const bool grouped = strcmp(argv[1], "--emit-graph-units") == 0;
+	const bool foreign = strcmp(argv[1], "--emit-graph-foreign") == 0;
+	const bool grouped = foreign || strcmp(argv[1], "--emit-graph-units") == 0;
 	const bool emit = grouped || private_helpers || strcmp(argv[1], "--emit-graph") == 0;
 	const bool grow_scratch = emit && !grouped && argc > 3 && strncmp(argv[3], "auto:", 5) == 0;
 	const bool inspect = strcmp(argv[1], "--graph-callers") == 0;
@@ -1167,7 +1176,7 @@ static int graph_mode(int argc, char **argv, SelectionContext context) {
 	const bool expect_link = strcmp(argv[1], "--graph-expect-link") == 0;
 	const bool expectations = expect_name || expect_link;
 	// A verified prefix comes from the caller's audit of the actual C include context.
-	const bool verified = grouped && argc > 7 && strcmp(argv[6], "--verified-c-prefix") == 0;
+	const bool verified = grouped && !foreign && argc > 7 && strcmp(argv[6], "--verified-c-prefix") == 0;
 	const int first_file = caller_edit ? 8 : receiver_edit ? 6 : (inspect || expectations) ? 7 :
 		grouped ? (verified ? 8 : 6) : (emit || tests) ? 5 : 4;
 	int32_t entry;
@@ -1184,12 +1193,13 @@ static int graph_mode(int argc, char **argv, SelectionContext context) {
 			(caller_edit && (!read_offset(argv[6], &output) || !read_offset(argv[7], &edit_capacity) ||
 				(strcmp(argv[5], "complete") != 0 && strcmp(argv[5], "partial") != 0))) ||
 			(receiver_edit && (!read_offset(argv[4], &output) || !read_offset(argv[5], &edit_capacity))) ||
-			(grouped && (!read_offset(argv[5], &unit_limit) || unit_limit < 1 || unit_limit == INT32_MAX)) ||
+			(grouped && (!read_offset(argv[5], &unit_limit) || unit_limit < 1 || unit_limit > INT32_MAX - (foreign ? 2 : 1))) ||
 			((inspect || expect_name) && !read_offset(argv[4], &query)) ||
 			(expect_link && strcmp(argv[4], "issue") != 0 && strcmp(argv[4], "test") != 0)) {
 		fputs("usage: source_scan --graph ENTRY SCRATCH (IDENTITY PATH FILE)...\n"
 			"       source_scan --emit-graph ENTRY SCRATCH|auto:SCRATCH CAPACITY (IDENTITY PATH FILE)... [--asset PATH FILE]...\n"
 			"       source_scan --emit-graph-units ENTRY SCRATCH CAPACITY UNITS [--verified-c-prefix PREFIX] (IDENTITY PATH FILE)... [--asset PATH FILE]...\n"
+			"       source_scan --emit-graph-foreign ENTRY SCRATCH CAPACITY UNITS (IDENTITY PATH FILE)... [--asset PATH FILE]...\n"
 			"       source_scan --emit-private-graph ENTRY SCRATCH|auto:SCRATCH CAPACITY (IDENTITY PATH FILE)... [--asset PATH FILE]...\n"
 			"       source_scan --graph-callers ENTRY SCRATCH FILE NAME CAPACITY (IDENTITY PATH FILE)...\n"
 			"       source_scan --graph-caller-edits ENTRY SCRATCH PROJECT {complete|partial} BYTES EDITS (IDENTITY PATH FILE)...\n"
@@ -1266,7 +1276,7 @@ static int graph_mode(int argc, char **argv, SelectionContext context) {
 		status = finish_graph(arena, supplied, (wvrt_slice){asset_storage->wvrt_items, asset_count, sizeof(SuppliedFile)},
 			(wvrt_slice){modules->wvrt_items, count, sizeof(GraphModule)},
 			(wvrt_slice){bindings->wvrt_items, result.wv_field_1, sizeof(GraphBinding)}, result, files[entry].wv_field_0,
-			query, inspect ? argv[5] : "", output, private_helpers, unit_limit, verified ? argv[7] : "");
+			query, inspect ? argv[5] : "", output, private_helpers, unit_limit, verified ? argv[7] : "", foreign);
 	} else {
 		write_graph(bytes, files, count, modules->wvrt_items, bindings->wvrt_items, result);
 		status = EXIT_SUCCESS;
@@ -1401,6 +1411,7 @@ static int probe_command(int argc, char **argv) {
 	}
 	const bool graph = strcmp(argv[1], "--graph") == 0 || strcmp(argv[1], "--emit-graph") == 0 ||
 		strcmp(argv[1], "--emit-private-graph") == 0 || strcmp(argv[1], "--emit-graph-units") == 0 ||
+		strcmp(argv[1], "--emit-graph-foreign") == 0 ||
 		strcmp(argv[1], "--graph-callers") == 0 || strcmp(argv[1], "--graph-caller-edits") == 0 ||
 		strcmp(argv[1], "--graph-receiver-edits") == 0 || strcmp(argv[1], "--graph-tests") == 0 ||
 		strcmp(argv[1], "--graph-expect") == 0 || strcmp(argv[1], "--graph-expect-link") == 0;

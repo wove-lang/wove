@@ -1,0 +1,111 @@
+# Copyright (c) 2026 wove contributors
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+from check_units import generated_symbol, read_parts, symbols
+
+
+# Pass the same supplied file identities to both graph emission modes.
+def emit(probe, fixture, case, width=None):
+	files = [str(value) for identity, path, source in case["files"]
+		for value in (identity, path, fixture / source)]
+	operation = ["--emit-graph"] if width is None else ["--emit-graph-foreign"]
+	bounds = ["0", "131072", "262144"] + ([] if width is None else [str(width)])
+	return subprocess.run([probe, "--mode", "native", *operation, *bounds, *files], capture_output=True, timeout=30)
+
+
+# Submit generated body, foreign and support sources through the existing object runner.
+def build(runner, compiler, root, fixture, case, parts, flags=()):
+	root.mkdir()
+	for name in (*case.get("headers", []), *case.get("sources", [])):
+		shutil.copyfile(fixture / name, root / name)
+	for name in ("wove_runtime.c", "wove_runtime.h"):
+		shutil.copyfile(fixture.parents[3] / "runtime" / name, root / name)
+	for name, data in parts.items():
+		(root / name).write_bytes(data)
+	units = [root / name for name in parts if name.endswith(".c")]
+	units += [root / name for name in (*case.get("sources", []), "wove_runtime.c")]
+	target = root / "app"
+	run = subprocess.run([runner, compiler, root / "image", target, sys.platform,
+		"", "", "4", str(len(units)), *units, "bin", "unused.wove", "-o", target,
+		"--cstd=c11", "--cflag=-O0", "--cflag=-I.", *(f"--cflag={flag}" for flag in flags)],
+		cwd=root, text=True, capture_output=True, check=True, timeout=60)
+	return tuple(map(int, run.stdout.split())), run.stderr, units
+
+
+# Inspect physical units, symbol ownership and native linkage before comparing execution.
+def check_split(probe, runner, compiler, fixture, case, root):
+	baseline = emit(probe, fixture, case)
+	assert baseline.returncode == 0 and not baseline.stderr, baseline
+	header, source = baseline.stdout.split(b"\n", 1)
+	assert header.startswith(b"ok ") and int(header.split()[1]) == len(source), header
+	split = emit(probe, fixture, case, 2)
+	assert split.returncode == 0 and not split.stderr, split
+	parts = read_parts(split.stdout)
+	assert list(parts) == ["program.h", "unit-0000000.c", "unit-0000001.c", "foreign.c"], parts.keys()
+	for name, data in parts.items():
+		assert data.startswith(case["include"].encode()) == (name == "foreign.c"), name
+		for symbol in case["native"]:
+			present = re.search(rb"\b" + symbol.encode() + rb"\b", data)
+			assert bool(present) == (name == "foreign.c"), (name, symbol)
+		assert (b"Wove C fixed prototype" in data) == (name == "foreign.c"), name
+
+	for directory, units in (("serial", {"main.c": source}), ("numbered", parts)):
+		stage = root / directory
+		result, stderr, paths = build(runner, compiler, stage, fixture, case, units)
+		assert result == (0, -1, len(paths), 1) and not stderr, (result, stderr)
+		run = subprocess.run([stage / "app"], capture_output=True, timeout=30)
+		assert (run.returncode, run.stdout, run.stderr) == (case["exit"], b"", b""), run
+
+	foreign = symbols(root / "numbered/object-2.o")
+	body_symbols = [symbols(root / f"numbered/object-{index}.o") for index in range(2)]
+	wrappers = {name for name, kind in foreign.items() if kind == "T" and generated_symbol(name, "n")}
+	assert len(wrappers) == case["bindings"], foreign
+	used = [{name for name, kind in table.items() if kind == "U" and generated_symbol(name, "n")}
+		for table in body_symbols]
+	assert used[0] | used[1] == wrappers and len(used[0] & used[1]) == case["shared_calls"], used
+	if "symbol" in case:
+		assert foreign.get(case["symbol"]) == "U", foreign
+	for failure in case.get("bad", []):
+		stage = root / failure["name"]
+		result, stderr, _ = build(runner, compiler, stage, fixture, case, parts, failure["flags"])
+		assert result[0] != 0 and result[1] == 2 and result[3] == 0, (result, stderr)
+		diagnostic = (stage / "object-2.stderr").read_text()
+		assert failure["diagnostic"] in diagnostic, diagnostic
+		assert not (stage / "app").exists()
+
+
+# A dependency outside the supported ABI reports its defining Wove span and publishes no units.
+def check_retained(probe, fixture, case):
+	run = emit(probe, fixture, case, 2)
+	prefix = f'original context: {case["retain"]} ('.encode()
+	assert run.returncode != 0 and not run.stderr and run.stdout.startswith(prefix), run
+	file, start, end = map(int, run.stdout[len(prefix):].removesuffix(b")\n").split())
+	source = (fixture / case["files"][file][2]).read_bytes()
+	assert source[start:end].startswith(case["declaration"].encode()), source[start:end]
+
+
+# Run the fixture matrix using the configured Clang executable and private output directories.
+def main(probe, runner, manifest):
+	fixture = Path(manifest).resolve().parent
+	compiler = os.environ.get("CLANG", "clang")
+	lines = Path(manifest).read_text().splitlines()
+	for case in json.loads("\n".join(line for line in lines if not line.startswith("//"))):
+		if "retain" in case:
+			check_retained(probe, fixture, case)
+		else:
+			with TemporaryDirectory(prefix="wove-foreign-") as directory:
+				check_split(probe, runner, compiler, fixture, case, Path(directory))
+		print(case["name"])
+
+
+if __name__ == "__main__":
+	main(*sys.argv[1:])

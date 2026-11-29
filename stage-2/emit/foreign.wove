@@ -1,0 +1,171 @@
+(module emit_scalar_foreign
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Plan and render the private fixed-scalar foreign unit from checked native declarations.")
+
+	(use wove-file "../c/arguments.wove" (only (value c_retained_callback_argument)))
+	(use wove-file "../scalar/foreign_calls.wove" (only fixed_scalar_signature))
+	(use wove-file "../scalar/function_rows.wove" (only checked_function_count function_with_c_name_ordinal
+		is_foreign_entry (type ScalarFunction) (type ScalarParameter)))
+	(use wove-file "../scalar/loans.wove" (only (type ScalarExpression)))
+	(use wove-file "../scalar/records.wove" (only (type ScalarRecord)))
+	(use wove-file "../scalar/syntax.wove" (only (value fn_ref_kind)))
+	(use wove-file "../source/graph.wove" (only references_c_header (value c_dependency_provider) (type GraphBinding)))
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../source/types.wove" (only void_type))
+	(use wove-file "./c.wove" (only write_signature))
+	(use wove-file "./c_arguments.wove" (only c_symbol_text))
+	(use wove-file "./c_prototype.wove" (only write_c_prototype_check))
+	(use wove-file "./records.wove" (only write_parameter_name))
+	(use wove-file "./text.wove" (only c_byte c_literal_text))
+
+	(struct ForeignContext
+		(:doc "Keep the first retained original-context reason and its defining file and byte span.")
+		(fields (reason i32) (file i32) (start i32) (end i32)))
+
+	(let macro_guard "#ifdef ")
+	(let macro_rejection "\n#error Wove foreign scalar entry requires a native function without macro substitution\n#endif\n")
+	(let foreign_return "return ")
+	(let foreign_close ");}\n")
+
+	(fn foreign_call_context
+		(:doc "Reject native operations whose exact ABI or expansion cannot use a direct fixed scalar wrapper.")
+		(params (function ScalarFunction) (parameters (shared-array ScalarParameter))) (returns i32)
+		(body
+			(if function/c_variadic.not-eqz (then (return -3i32)))
+			(if function/c_macro (then (return -4i32)))
+			(if
+				(:doc "This unit has no body-side native layout headers and cannot lower an adapted call.")
+				(bool:not (call fixed_scalar_signature function (borrow-shared parameters) (bool false)))
+				(then (return -5i32)))
+			(return 0i32)))
+
+	(fn function_context
+		(:doc "Locate a foreign dependency at its checked defining declaration instead of its local alias.")
+		(params (nodes (shared-array SourceNode)) (function ScalarFunction) (reason i32)) (returns ForeignContext)
+		(body
+			(let declaration nodes[function/declaration])
+			(return (ForeignContext.new (reason reason) (file function/file)
+				(start (declaration/start.sub function/source_base)) (end (declaration/end.sub function/source_base))))))
+
+	(fn select_foreign_entries
+		(:doc "Route each resolved scalar declaration once if the graph can leave all native uses in one context.")
+		(params (nodes (shared-array SourceNode)) (bindings (shared-array GraphBinding))
+			(parameters (shared-array ScalarParameter)) (expressions (shared-array ScalarExpression))
+			(functions (mut-array ScalarFunction))) (returns ForeignContext)
+		(body
+			(let count (call checked_function_count (borrow-shared functions)))
+			(let-mut selected (bool false))
+			(for
+				(:doc "The checked table interns aliases of one native declaration into a single function row.")
+				(let index) (range 0i32 count)
+				(body
+					(let function functions[index])
+					(if
+						(:doc "Non-scalar calls cannot be distributed across contexts in this slice.")
+						function/body.ltz
+						(then
+							(let reason (call foreign_call_context function (borrow-shared parameters)))
+							(if
+								(:doc "Return the original declaration before staging any partial output.")
+								reason.ltz
+								(then (return (call function_context (borrow-shared nodes) function reason))))
+							(let ordinal (i32:sub -1i32 index))
+							(functions.set index (call function_with_c_name_ordinal function ordinal))
+							(set selected (bool true))))))
+			(for
+				(:doc "A native type, value, or optional import needs its own dependency and replay proof.")
+				(let binding) (borrow-shared bindings)
+				(body
+					(if
+						(:doc "Private header prerequisites remain in the native unit's ordered include list.")
+						(bool:and (call references_c_header binding)
+							(binding/optional.or
+								(bool:and (binding/provider.not-eq c_dependency_provider) binding/namespace.not-eqz)))
+						(then (return (ForeignContext.new (reason -6i32) (file binding/owner)
+							(start binding/start) (end binding/end)))))))
+			(for
+				(:doc "Taking a native address cannot silently substitute the address of a wrapper.")
+				(let expression) (borrow-shared expressions)
+				(body
+					(if
+						(:doc "An explicit function reference or retained callback has a checked target row.")
+						(bool:or (expression/kind.eq fn_ref_kind) (expression/kind.eq c_retained_callback_argument))
+						(then
+							(let function functions[expression/target])
+							(if
+								(:doc "Report an address identity only for a routed native declaration.")
+								(call is_foreign_entry function)
+								(then (return (call function_context (borrow-shared nodes) function -7i32))))))))
+			(if selected.not (then (return (ForeignContext.new (reason -2i32) (file -1i32) (start 0i32) (end 0i32)))))
+			(return (ForeignContext.new (reason 0i32) (file -1i32) (start 0i32) (end 0i32)))))
+
+	(fn write_foreign_definition
+		(:doc "Verify the real native prototype and forward the already evaluated scalar formals in order.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (function ScalarFunction)
+			(parameters (shared-array ScalarParameter)) (records (shared-array ScalarRecord))
+			(output (mut-array u8)) (offset u32) (name_prefix i32) (writing bool)) (returns u32)
+		(body
+			(let guard (call c_literal_text (borrow-shared macro_guard) (borrow-mut output) offset writing))
+			(let name (call c_symbol_text (borrow-shared source) nodes[function/name]
+				(borrow-mut output) guard writing))
+			(let admitted (call c_literal_text (borrow-shared macro_rejection) (borrow-mut output) name writing))
+			(let checked (call write_c_prototype_check (borrow-shared source) (borrow-shared nodes)
+				(borrow-shared records) (borrow-shared parameters) function
+				(borrow-mut output) admitted name_prefix writing))
+			(let signature (call write_signature (borrow-shared source) (borrow-shared nodes) function
+				(borrow-shared parameters) (borrow-shared records) (bool false) (bool false)
+				(borrow-mut output) checked name_prefix writing))
+			(let-mut cursor (call c_byte (borrow-mut output) signature 123u8 writing))
+			(if
+				(:doc "Void wrappers invoke the native function without a result expression.")
+				(function/result.not-eq (call void_type))
+				(then (set cursor (call c_literal_text (borrow-shared foreign_return) (borrow-mut output) cursor writing))))
+			(set cursor (call c_byte (borrow-mut output) cursor 40u8 writing))
+			(set cursor (call c_symbol_text (borrow-shared source) nodes[function/name]
+				(borrow-mut output) cursor writing))
+			(set cursor (call c_byte (borrow-mut output) cursor 41u8 writing))
+			(set cursor (call c_byte (borrow-mut output) cursor 40u8 writing))
+			(for
+				(:doc "Use the definition's exact generated formals without reevaluating caller operands.")
+				(let index) (range function/params (function/params.add function/arity))
+				(body
+					(if
+						(:doc "Place a separator before every operand after the first.")
+						(index.not-eq function/params)
+						(then (set cursor (call c_byte (borrow-mut output) cursor 44u8 writing))))
+					(set cursor (call write_parameter_name (borrow-shared source) (borrow-shared nodes)
+						parameters[index] (borrow-mut output) cursor name_prefix writing))))
+			(return (call c_literal_text (borrow-shared foreign_close) (borrow-mut output) cursor writing))))
+
+	(fn write_foreign_entries
+		(:doc "Render the shared prototypes or the single set of native wrapper definitions.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (functions (shared-array ScalarFunction))
+			(parameters (shared-array ScalarParameter)) (records (shared-array ScalarRecord)) (definitions bool)
+			(output (mut-array u8)) (offset u32) (name_prefix i32) (writing bool)) (returns u32)
+		(body
+			(let-mut cursor offset)
+			(let count (call checked_function_count (borrow-shared functions)))
+			(for
+				(:doc "Only explicitly routed native rows contribute to the boundary.")
+				(let index) (range 0i32 count)
+				(body
+					(let function functions[index])
+					(if
+						(:doc "The header and foreign unit use the same checked shape and wrapper spelling.")
+						(call is_foreign_entry function)
+						(then
+							(if
+								(:doc "Only the foreign unit has access to the original native spelling.")
+								definitions
+								(then (set cursor (call write_foreign_definition (borrow-shared source) (borrow-shared nodes)
+									function (borrow-shared parameters) (borrow-shared records)
+									(borrow-mut output) cursor name_prefix writing)))
+								(else
+									(set cursor (call write_signature (borrow-shared source) (borrow-shared nodes) function
+										(borrow-shared parameters) (borrow-shared records) (bool true) (bool false)
+										(borrow-mut output) cursor name_prefix writing))
+									(set cursor (call c_byte (borrow-mut output) cursor 59u8 writing))
+									(set cursor (call c_byte (borrow-mut output) cursor 10u8 writing))))))))
+			(return cursor)))
+)

@@ -688,6 +688,26 @@ C are still private. A collision reports
 code 71 with the conflicting input path and preserves prior artifacts.
 An unusable dependency trace reports code 72.
 
+### Supplied-graph scalar foreign units
+
+The private supplied-graph probe accepts `--mode native --emit-graph-foreign`
+for ordinary executable graphs with fixed, built-in scalar C calls. It
+emits `program.h`, numbered Wove bodies, and `foreign.c`. The common header
+contains one generated prototype per resolved native declaration. Only
+`foreign.c` replays the ordered selected C headers with direct includes.
+It checks the full native prototypes under Clang and calls the selected
+symbols from one fixed-scalar entry per declaration. The normal Wove
+body emitter retains operand evaluation order.
+
+The probe reports the defining span when a variadic call, macro call,
+adapted ABI, C type or value selection, optional binding, or native address
+needs the original context. A macro substituted by the effective native
+header also blocks the fixed wrapper. The supplied-graph test stages the
+emitted units through the normal object runner and compares them with
+serial C. The installed driver retains its existing numbered eligibility
+gate. Header filename and macro-state equivalence remain frontend
+certificate work.
+
 ### Checked native dependency inventory
 
 Set `WOVE_NATIVE_PLAN=1` to inspect a checked source graph. For example,

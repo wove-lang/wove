@@ -170,7 +170,7 @@ test-stage-2-language: test-stage-2-source $(GRAPH_LANGUAGE_TESTS) $(GRAPH_TRACK
 test-stage-2-utilities: test-stage-2-hashing test-stage-2-json test-stage-2-cli test-stage-2-config \
 	test-stage-2-diagnostics test-stage-2-blake2b
 test-stage-2-interop: $(GRAPH_INTEROP_TESTS) test-stage-2-clang test-stage-2-native-interop test-stage-2-f80
-test-stage-2-runtime: test-stage-2-array-copy test-stage-2-process test-stage-2-workers test-stage-2-inventory test-stage-2-object-jobs test-stage-2-staged-build
+test-stage-2-runtime: test-stage-2-foreign-units test-stage-2-array-copy test-stage-2-process test-stage-2-workers test-stage-2-inventory test-stage-2-object-jobs test-stage-2-staged-build
 test-stage-2-self-host: self-host test-stage-2-version
 
 # Exercise real incremental builds in a disposable source archive.
@@ -380,6 +380,11 @@ test-stage-2-object-jobs: $(STAGE2)/object-jobs
 $(STAGE2)/object-jobs: export WOVE_BUILD_CLANG = $(CLANG) $(CFLAGS)
 $(STAGE2)/object-jobs: $(addprefix $(OBJECT_JOB_FIXTURES)/,main.wove tool.py scenarios.jsonc) $(NATIVE_COMPILER)
 	CLANG="$(abspath $(BUILD_CLANG))" "$(NATIVE_COMPILER)" bin "$<" -o "$@"
+
+# Emit a private scalar foreign unit and build it through the staged object runner.
+.PHONY: test-stage-2-foreign-units
+test-stage-2-foreign-units: $(SOURCE_SCAN) $(STAGE2)/staged-build
+	$(PYTHON) tests/stage-2/check_foreign_units.py "$(abspath $(SOURCE_SCAN))" "$(abspath $(STAGE2)/staged-build)" tests/stage-2/numbered_units/foreign/cases.jsonc
 
 # Exercise object compilation and linking from an already prepared private directory.
 .PHONY: test-stage-2-staged-build
