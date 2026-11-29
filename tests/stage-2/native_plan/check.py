@@ -1,125 +1,128 @@
 # Copyright (c) 2026 wove contributors
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
+import json
 import os
-import re
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from typing import NamedTuple
+
+
+class Row(NamedTuple):
+	kind: str
+	body: int
+	file: int
+	start: int
+	end: int
+	origin: int
+	first: int
+	last: int
+	spelling: str
 
 
 # Decode the diagnostic rows while preserving the original source spellings.
 def plan_rows(stderr):
-    rows = []
-    for line in stderr.splitlines():
-        if line.startswith("native-plan "):
-            _, kind, body, file, start, end, origin, first, last, spelling = line.split(" ", 9)
-            rows.append((kind, int(body), int(file), int(start), int(end),
-                         int(origin), int(first), int(last), spelling))
-    return rows
+	rows = []
+	for line in stderr.splitlines():
+		if line.startswith("native-plan "):
+			_, kind, body, file, start, end, origin, first, last, spelling = line.split(" ", 9)
+			rows.append(Row(kind, int(body), int(file), int(start), int(end),
+				int(origin), int(first), int(last), spelling))
+	return rows
 
 
-# Run the compiler in a private project and expose its checked plan.
-def invoke(compiler, project, args, plan=True):
-    environment = dict(os.environ)
-    environment.pop("WOVE_NATIVE_PLAN", None)
-    if plan:
-        environment["WOVE_NATIVE_PLAN"] = "1"
-    run = subprocess.run([compiler, *args], cwd=project, env=environment,
-                         text=True, capture_output=True, timeout=60)
-    assert run.returncode == 0, (run.args, run.stdout, run.stderr)
-    rows = plan_rows(run.stderr)
-    assert bool(rows) == plan, run.stderr
-    return rows
+# Run the requested compiler mode in a private fixture project.
+def invoke(compiler, project, args, plan):
+	environment = dict(os.environ)
+	environment.pop("WOVE_NATIVE_PLAN", None)
+	if plan:
+		environment["WOVE_NATIVE_PLAN"] = "1"
+	run = subprocess.run([compiler, *args], cwd=project, env=environment,
+		text=True, capture_output=True, timeout=60)
+	assert run.returncode == 0, (run.args, run.stdout, run.stderr)
+	rows = plan_rows(run.stderr)
+	assert bool(rows) == plan, run.stderr
+	return rows
 
 
-# Assert that each operation references its defining file and the original call span.
-def verify_site(rows, project, kind, name, call, origin):
-    files = {}
-    for row in rows:
-        if row[0] == "file":
-            path = Path(row[-1])
-            files[row[1]] = path if path.is_file() else project / row[-1].lstrip("/")
-    selected = [row for row in rows if row[0] == kind and row[-1] == name]
-    assert selected, (kind, name, rows)
-    for _, _, file, start, end, target, first, last, _ in selected:
-        assert call.encode() in files[file].read_bytes()[start:end]
-        assert origin.encode() in files[target].read_bytes()[first:last]
-    return selected
+# Resolve virtual file paths against the fixture project for source-span checks.
+def source_paths(rows, project):
+	files = {}
+	for row in rows:
+		if row.kind == "file":
+			path = Path(row.spelling)
+			files[row.body] = path if path.is_file() else project / row.spelling.lstrip("/")
+	return files
 
 
-# Keep the serial outcome through the normal planner gate even for a root-sensitive user header.
-def check_context(compiler, fixtures, project):
-    for name in ("context.wove", "context-inner.wove", "context.h"):
-        shutil.copyfile(fixtures / name, project / name)
-    args = ["bin", "context.wove", "--parallel", "--parallel-jobs=4", "--cflag=-I.", "-o"]
-    rows = invoke(compiler, project, [*args, "planned"])
-    invoke(compiler, project, [*args, "ordinary"], plan=False)
-    assert subprocess.run([project / "planned"], cwd=project).returncode == 42
-    assert subprocess.run([project / "ordinary"], cwd=project).returncode == 42
-    assert (project / "planned").read_bytes() == (project / "ordinary").read_bytes()
-    calls = verify_site(rows, project, "foreign-call", "header_next", "(call next)", '"header_next"')
-    assert len({row[1] for row in calls}) == 2
-    verify_site(rows, project, "foreign-macro", "PLAN_VALUE", "(call plan_value", '"PLAN_VALUE"')
-    assert sum(row[0] == "header-context" and row[-1] == '"<context.h>"' for row in rows) == 3
-    assert [row[3:5] for row in rows if row[0] == "unit"] == [(1, 0), (1, 0)]
+# Compare a selected dependency's locations and body assignments with the manifest.
+def check_rows(expect, rows, files, bodies):
+	selected = [row for row in rows if row.kind == expect["kind"] and row.spelling == expect["spelling"]]
+	assert selected, (expect, rows)
+	if "count" in expect:
+		assert len(selected) == expect["count"], selected
+	if "bodies" in expect:
+		assert {bodies[row.body].spelling for row in selected} == set(expect["bodies"]), selected
+	if "units" in expect:
+		assert {bodies[row.body].origin for row in selected} == set(expect["units"]), selected
+	if expect.get("one_definition"):
+		assert len({(row.origin, row.first, row.last) for row in selected}) == 1, selected
+	for row in selected:
+		if "use" in expect:
+			assert expect["use"].encode() in files[row.file].read_bytes()[row.start:row.end], row
+		if "definition" in expect:
+			assert expect["definition"].encode() in files[row.origin].read_bytes()[row.first:row.last], row
 
 
-# Check shared native layout dependencies across two laid-out body units.
-def check_record(compiler, parallel, project):
-    for name in ("record-root.wove", "record-leaf.wove", "native-record.h"):
-        shutil.copyfile(parallel / name, project / name)
-    rows = invoke(compiler, project, ["bin", "record-root.wove", "--parallel",
-                                      "--parallel-jobs=2", "--cflag=-I.", "-o", "record"])
-    assert subprocess.run([project / "record"], cwd=project).returncode == 42
-    bodies = {row[1]: row[5] for row in rows if row[0] == "body"}
-    for spelling in ('"struct fixture_record"', '"struct fixture_detail"'):
-        selected = [row for row in rows if row[0] == "type" and row[-1] == spelling]
-        assert {bodies[row[1]] for row in selected} == {0, 1}
-        assert len({row[5:8] for row in selected}) == 1
-    assert any(row[0] == "field" and row[-1] == "(extra i32)" for row in rows)
+# Let Clang resolve the actual linkage of the compiler's retained C.
+def check_ir(expect, project, runtime):
+	clang = os.environ.get("CLANG", "clang")
+	retained = project / ".wovec-cache/default" / expect["output"] / "bin/main.c"
+	probe = subprocess.run([clang, "-std=c11", "-I", str(project), "-I", str(runtime),
+		"-S", "-emit-llvm", retained, "-o", "-"], cwd=project,
+		text=True, capture_output=True, timeout=30, check=True)
+	assert len(re.findall(expect["pattern"], probe.stdout)) == expect["count"], probe.stdout
 
 
-# A named variadic call retains its raw frontend context under either Wove alias.
-def check_variadic(compiler, parallel, project):
-    for name in ("variadic-root.wove", "variadic-leaf.wove", "native-variadic.h"):
-        shutil.copyfile(parallel / name, project / name)
-    rows = invoke(compiler, project, ["cc", "variadic-root.wove", "-o", "variadic"])
-    calls = verify_site(rows, project, "retain-variadic", "fixture_open", "(call ", "fixture_open")
-    retained = {row[1] for row in rows if row[0] == "full-context"}
-    assert retained == {row[1] for row in calls}
-    clang = os.environ.get("CLANG", "clang")
-    runtime = Path(__file__).resolve().parents[3] / "runtime"
-    retained = project / ".wovec-cache/default/variadic/bin/main.c"
-    probe = subprocess.run([clang, "-std=c11", "-I", str(project), "-I", str(runtime),
-                            "-S", "-emit-llvm", retained, "-o", "-"], cwd=project,
-                           text=True, capture_output=True, timeout=30, check=True)
-    assert len(re.findall(r'\bcall\b[^\n]*@(?:"\\01)?_?fixture_native_open"?\(', probe.stdout)) == 2
+# Check a diagnostic plan and any optional compilation or execution controls.
+def check_case(case, compiler, fixtures, project):
+	for name in case["files"]:
+		source = fixtures / name
+		shutil.copyfile(source, project / source.name)
+	rows = invoke(compiler, project, case["build"], plan=True)
+	if "control" in case:
+		invoke(compiler, project, case["control"], plan=False)
+	if "identical" in case:
+		first, second = case["identical"]
+		assert (project / first).read_bytes() == (project / second).read_bytes()
+	for name, code in case.get("exits", {}).items():
+		assert subprocess.run([project / name], cwd=project, timeout=30).returncode == code
+	if "units" in case:
+		assert [[row.start, row.end] for row in rows if row.kind == "unit"] == case["units"]
+	bodies = {row.body: row for row in rows if row.kind == "body"}
+	if "retained" in case:
+		assert {bodies[row.body].spelling for row in rows if row.kind == "full-context"} == set(case["retained"])
+	files = source_paths(rows, project)
+	for expect in case["rows"]:
+		check_rows(expect, rows, files, bodies)
+	if "ir" in case:
+		check_ir(case["ir"], project, fixtures.parents[2] / "runtime")
 
 
-# A generated native drop is a dependency even when no explicit destructor call occurs.
-def check_owner(compiler, parallel, project):
-    for name in ("pointer-owner-root.wove", "pointer-owner-leaf.wove", "native-pointer-owner.h"):
-        shutil.copyfile(parallel / name, project / name)
-    rows = invoke(compiler, project, ["cc", "--check", "pointer-owner-root.wove"])
-    drops = [row for row in rows if row[0] == "retain-drop"]
-    assert drops and all(row[-1] == "fixture_close" for row in drops)
-    assert {row[1] for row in drops} <= {row[1] for row in rows if row[0] == "full-context"}
-
-
-# Run each fixture under its own discovered build configuration and file identities.
+# Run each fixture with its own project configuration and file identities.
 def main():
-    compiler = Path(sys.argv[1]).resolve()
-    fixtures = Path(__file__).resolve().parent
-    parallel = fixtures.parent / "cli/native/parallel"
-    for check, files in ((check_context, fixtures), (check_record, parallel), (check_variadic, parallel),
-                         (check_owner, parallel)):
-        with TemporaryDirectory(prefix="native-plan-") as directory:
-            check(compiler, files, Path(directory))
-    print("native dependency plan fixtures passed")
+	compiler = Path(sys.argv[1]).resolve()
+	fixtures = Path(__file__).resolve().parent
+	lines = (fixtures / "cases.jsonc").read_text().splitlines()
+	for case in json.loads("\n".join(line for line in lines if not line.startswith("//"))):
+		with TemporaryDirectory(prefix="native-plan-") as directory:
+			check_case(case, compiler, fixtures, Path(directory))
+		print(case["name"])
 
 
 if __name__ == "__main__":
-    main()
+	main()
