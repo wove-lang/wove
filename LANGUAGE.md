@@ -254,4 +254,11 @@ See the [native bridge contracts](https://github.com/wove-lang/wove/blob/441100e
 | `wovec test checks.wove --list` | List the discovered test files and function names. |
 | `wovec help`, `wovec help bin` | Show the command list or options for one command. |
 
+For `bin`, `cc`, `fmt` and `test`, set `"time": true` in a project profile to
+report phase and total wall time on stderr. Named profiles inherit omitted
+settings from the default profile. An explicit `--time` enables the same report
+even when the selected profile sets false. Timing follows the effective human
+diagnostic setting; otherwise it uses JSON. Help and version bypass project
+configuration and accept explicit `--time`.
+
 From a compiler checkout, use `build/wovec` if `wovec` is outside your PATH.
