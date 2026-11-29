@@ -33,8 +33,8 @@
 	(let milliseconds " ms")
 
 	(struct CommandTiming
-		(:doc "The first row stores the invocation and active interval. Each following row stores one phase's accumulated duration.")
-		(fields (start u64) (since u64) (phase i32) (human bool) (seen bool) (elapsed u64)))
+		(:doc "The first row stores invocation start, enablement and the active interval. Each following row stores one phase's accumulated duration.")
+		(fields (start u64) (since u64) (phase i32) (human bool) (enabled bool) (seen bool) (elapsed u64)))
 
 	(fn monotonic_milliseconds
 		(:doc "Read the POSIX monotonic clock and use zero for an unavailable or unrepresentable reading.")
@@ -53,16 +53,24 @@
 			(return (u64:add (u64:mul seconds.to-u64 1000u64) fraction.to-u64))))
 
 	(fn begin_command_timing
-		(:doc "Use an empty timer when the flag is absent or a monotonic reading is unavailable.")
+		(:doc "Retain invocation start before profile resolution; inactive timers collect no phase readings or reports.")
 		(params (enabled bool)) (returns (owned-array CommandTiming))
 		(body
-			(let-mut start 0u64)
-			(if enabled (then (set start (call monotonic_milliseconds))))
+			(let start (call monotonic_milliseconds))
 			(if start.eqz (then (return (array:alloc CommandTiming 0i32))))
 			(let-mut timer (array:alloc CommandTiming phase_count.inc))
 			(timer.set 0i32 (CommandTiming.new (start start) (since start) (phase no_phase)
-				(human (bool false)) (seen (bool false)) (elapsed 0u64)))
+				(human (bool false)) (enabled enabled) (seen (bool false)) (elapsed 0u64)))
 			(return (move timer))))
+
+	(fn enable_command_timing
+		(:doc "Enable configured timing without disabling an explicit CLI request or losing configuration-resolution time.")
+		(params (timer (mut-array CommandTiming)) (enabled bool)) (returns void)
+		(body
+			(if (timer.len.eqz.or enabled.not) (then (return)))
+			(let current timer[0i32])
+			(timer.set 0i32 (CommandTiming.new (start current/start) (since current/since) (phase current/phase)
+				(human current/human) (enabled (bool true)) (seen (bool false)) (elapsed 0u64)))))
 
 	(fn timing_human
 		(:doc "Keep the report in the same output style as the current invocation's diagnostics.")
@@ -71,7 +79,7 @@
 			(if timer.len.eqz (then (return)))
 			(let current timer[0i32])
 			(timer.set 0i32 (CommandTiming.new (start current/start) (since current/since) (phase current/phase)
-				(human human) (seen (bool false)) (elapsed 0u64)))))
+				(human human) (enabled current/enabled) (seen (bool false)) (elapsed 0u64)))))
 
 	(fn accrue_phase
 		(:doc "Finish the current interval and record it even when less than a millisecond elapsed.")
@@ -84,7 +92,7 @@
 					(let index current/phase.inc)
 					(let prior timer[index])
 					(timer.set index (CommandTiming.new (start 0u64) (since 0u64) (phase no_phase)
-						(human (bool false)) (seen (bool true))
+						(human (bool false)) (enabled (bool false)) (seen (bool true))
 						(elapsed (prior/elapsed.add (now.sub current/since)))))))))
 
 	(fn time_phase
@@ -93,11 +101,12 @@
 		(body
 			(if timer.len.eqz (then (return)))
 			(let current timer[0i32])
+			(if current/enabled.not (then (return)))
 			(if (current/phase.eq phase) (then (return)))
 			(let now (call monotonic_milliseconds))
 			(call accrue_phase (borrow-mut timer) current now)
 			(timer.set 0i32 (CommandTiming.new (start current/start) (since now) (phase phase)
-				(human current/human) (seen (bool false)) (elapsed 0u64)))))
+				(human current/human) (enabled current/enabled) (seen (bool false)) (elapsed 0u64)))))
 
 	(fn write_timing_phase
 		(:doc "Append one phase in the selected report format, with a separator after the first phase.")
@@ -130,8 +139,9 @@
 		(params (timer (mut-array CommandTiming))) (returns void)
 		(body
 			(if timer.len.eqz (then (return)))
-			(let now (call monotonic_milliseconds))
 			(let current timer[0i32])
+			(if current/enabled.not (then (return)))
+			(let now (call monotonic_milliseconds))
 			(if (now.lt current/start) (then (return)))
 			(call accrue_phase (borrow-mut timer) current now)
 			(let total (now.sub current/start))
