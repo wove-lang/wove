@@ -4,7 +4,7 @@
 	(:doc "Read one complete frontend observation from a separate private directory.")
 
 	(use wove-file "./run.wove" (only replay_arguments replay_prototype_arguments deployment_arguments dependency_arguments replay_macro_state_arguments))
-	(use wove-file "./trace.wove" (only read_trace))
+	(use wove-file "./trace.wove" (only trace_length))
 	(use wove-file "../driver/files.wove" (only file_stamp read_source_file))
 	(use wove-file "../io/capture/child.wove" (only reap_capture_child))
 	(use wove-file "../io/process_file.wove" (only start_process_files))
@@ -18,6 +18,16 @@
 	(let dependency_ast_limit 1048576i32)
 	(let macro_state_limit 4194304i32)
 	(let result_ast_limit 67108864i32)
+	(let include_trace_limit 4194304i32)
+
+	(struct ReplayCapture
+		(fields (output (owned-array u8)) (trace (owned-array u8)) (ok bool)))
+
+	(fn failed_replay_capture
+		(:doc "A failed frontend observation contains neither stdout nor include evidence.")
+		(params) (returns ReplayCapture)
+		(body (return (ReplayCapture.new
+			(output (array:alloc u8 0i32)) (trace (array:alloc u8 0i32)) (ok (bool false))))))
 
 	(fn capture_path
 		(:doc "Reserve the complete child pathname before opening a capture file.")
@@ -37,7 +47,7 @@
 			(return (optional:some (move path)))))
 
 	(fn read_capture
-		(:doc "Measure completed regular stdout, then read its full extent and check EOF.")
+		(:doc "Measure a completed regular capture, then read its full extent and check EOF.")
 		(params (path (shared-array u8)) (limit i32))
 		(returns (optional (owned-array u8)))
 		(body
@@ -54,115 +64,122 @@
 			(return (optional:some (move bytes)))))
 
 	(fn capture_frontend
-		(:doc "Reap the frontend, verify both captures, and remove both privately owned files on every result.")
+		(:doc "Reap the frontend, read both complete observations, and remove the privately owned files.")
 		(params (program (shared-array u8)) (arguments (shared-array u8)) (directory (shared-array u8))
-			(trace (mut-array u8)) (limit i32)) (returns (optional (owned-array u8)))
+			(limit i32)) (returns ReplayCapture)
 		(body
 			(let output_path (call capture_path (borrow-shared directory) (borrow-shared stdout_suffix)))
 			(let trace_path (call capture_path (borrow-shared directory) (borrow-shared trace_suffix)))
 			(if
 				(:doc "Neither file is created until both private names are ready.")
 				(output_path.is-null.or trace_path.is-null)
-				(then (return (optional:none (owned-array u8)))))
+				(then (return (call failed_replay_capture))))
 			(let output (move output_path.unwrap))
 			(let diagnostics (move trace_path.unwrap))
 			(let environment environ)
 			(let child (call start_process_files (borrow-shared program) (borrow-shared arguments)
 				(borrow-shared output) (borrow-shared diagnostics) (borrow-shared environment)))
 			(let status (call reap_capture_child child/pid))
-			(let result (if
-				(:doc "Trust stdout only when the child exits successfully and its complete include trace fits.")
-				(child/ok.and (status.eqz.and
-					(u32:eqz (call read_trace (borrow-shared diagnostics) (borrow-mut trace)))))
+			(let success (child/ok.and status.eqz))
+			(let trace (if
+				(:doc "Size the trace from the completed file, independently of the stdout limit.")
+				success
+				(then (call read_capture (borrow-shared diagnostics) include_trace_limit))
+				(else (optional:none (owned-array u8)))))
+			(let bytes (if
+				(:doc "A failed trace cannot certify the corresponding stdout.")
+				trace.is-null.not
 				(then (call read_capture (borrow-shared output) limit))
 				(else (optional:none (owned-array u8)))))
 			(let removed_output (call unlink (borrow-shared output)))
 			(let removed_trace (call unlink (borrow-shared diagnostics)))
 			(if
-				(:doc "Do not certify a capture if either private file could not be removed.")
-				(removed_output.not-eqz.or removed_trace.not-eqz)
-				(then (return (optional:none (owned-array u8)))))
-			(return (move result))))
+				(:doc "A partial capture or cleanup failure cannot certify numbered output.")
+				(bytes.is-null.or (removed_output.not-eqz.or removed_trace.not-eqz))
+				(then (return (call failed_replay_capture))))
+			(let observed (move trace.unwrap))
+			(if
+				(:doc "The Clang include stream is text and cannot hide a suffix after an embedded NUL.")
+				(i32:not-eq (call trace_length (borrow-shared observed)) observed.len)
+				(then (return (call failed_replay_capture))))
+			(return (ReplayCapture.new (output (move bytes.unwrap)) (trace (move observed)) (ok (bool true))))))
 
 	(fn capture_replay_arguments
 		(:doc "Capture one staged frontend invocation and discard its private temporary directory.")
-		(params (program (shared-array u8)) (arguments (shared-array u8)) (trace (mut-array u8)) (limit i32))
-		(returns (optional (owned-array u8)))
+		(params (program (shared-array u8)) (arguments (shared-array u8)) (limit i32))
+		(returns ReplayCapture)
 		(body
 			(let directory (call create_temporary_directory (borrow-shared directory_suffix)))
-			(if directory.len.eqz (then (return (optional:none (owned-array u8)))))
+			(if directory.len.eqz (then (return (call failed_replay_capture))))
 			(let result (call capture_frontend (borrow-shared program) (borrow-shared arguments)
-				(borrow-shared directory) (borrow-mut trace) limit))
+				(borrow-shared directory) limit))
 			(if
 				(:doc "A retained private directory makes the audit unsuccessful.")
 				(i32:not-eqz (call rmdir (borrow-shared directory)))
-				(then (return (optional:none (owned-array u8)))))
+				(then (return (call failed_replay_capture))))
 			(return (move result))))
 
 	(fn run_clang_replay_capture
 		(:doc "Capture preprocessing or the declaration AST once, with both output files outside include lookup.")
 		(params (program (shared-array u8)) (options (shared-array u8)) (source (shared-array u8))
-			(preprocess bool) (trace (mut-array u8))) (returns (optional (owned-array u8)))
+			(preprocess bool) (limit i32)) (returns ReplayCapture)
 		(body
-			(if trace.len.eqz (then (return (optional:none (owned-array u8)))))
 			(let packed (call replay_arguments (borrow-shared options) (borrow-shared source) preprocess))
-			(if packed.is-null (then (return (optional:none (owned-array u8)))))
+			(if packed.is-null (then (return (call failed_replay_capture))))
 			(let arguments (move packed.unwrap))
 			(return (call capture_replay_arguments (borrow-shared program) (borrow-shared arguments)
-				(borrow-mut trace) 2147483647i32))))
+				limit))))
 
 	(fn capture_replay_macro_state
 		(:doc "Read a bounded macro observation with stderr kept separate from the observation.")
 		(params (program (shared-array u8)) (options (shared-array u8)) (path (shared-array u8))
-			(final_state bool) (trace (mut-array u8))) (returns (optional (owned-array u8)))
+			(final_state bool)) (returns ReplayCapture)
 		(body
 			(let packed (call replay_macro_state_arguments (borrow-shared options) (borrow-shared path) final_state))
-			(if packed.is-null (then (return (move packed))))
+			(if packed.is-null (then (return (call failed_replay_capture))))
 			(let arguments (move packed.unwrap))
 			(return (call capture_replay_arguments (borrow-shared program) (borrow-shared arguments)
-				(borrow-mut trace) macro_state_limit))))
+				macro_state_limit))))
 
 	(fn capture_replay_dependency
 		(:doc "Capture a filtered declaration from a complete emitted translation unit.")
 		(params (program (shared-array u8)) (options (shared-array u8)) (source (shared-array u8))
-			(name (shared-array u8)) (trace (mut-array u8))) (returns (optional (owned-array u8)))
+			(name (shared-array u8))) (returns ReplayCapture)
 		(body
 			(let packed (call dependency_arguments (borrow-shared options) (borrow-shared source) (borrow-shared name)))
-			(if packed.is-null (then (return (move packed))))
+			(if packed.is-null (then (return (call failed_replay_capture))))
 			(let arguments (move packed.unwrap))
 			(return (call capture_replay_arguments (borrow-shared program) (borrow-shared arguments)
-				(borrow-mut trace) dependency_ast_limit))))
+				dependency_ast_limit))))
 
 	(fn capture_replay_result_ast
 		(:doc "Read a bounded complete AST when a filtered observation finds a builtin use.")
-		(params (program (shared-array u8)) (options (shared-array u8)) (source (shared-array u8))
-			(trace (mut-array u8))) (returns (optional (owned-array u8)))
+		(params (program (shared-array u8)) (options (shared-array u8)) (source (shared-array u8))) (returns ReplayCapture)
 		(body
 			(let packed (call replay_arguments (borrow-shared options) (borrow-shared source) (bool false)))
-			(if packed.is-null (then (return (move packed))))
+			(if packed.is-null (then (return (call failed_replay_capture))))
 			(let arguments (move packed.unwrap))
 			(return (call capture_replay_arguments (borrow-shared program) (borrow-shared arguments)
-				(borrow-mut trace) result_ast_limit))))
+				result_ast_limit))))
 
 	(fn capture_replay_prototypes
 		(:doc "Capture the missing prototype payloads without changing the eventual native compilation.")
-		(params (program (shared-array u8)) (options (shared-array u8)) (source (shared-array u8))
-			(trace (mut-array u8))) (returns (optional (owned-array u8)))
+		(params (program (shared-array u8)) (options (shared-array u8)) (source (shared-array u8))) (returns ReplayCapture)
 		(body
 			(let packed (call replay_prototype_arguments (borrow-shared options) (borrow-shared source)))
-			(if packed.is-null (then (return (move packed))))
+			(if packed.is-null (then (return (call failed_replay_capture))))
 			(let arguments (move packed.unwrap))
 			(return (call capture_replay_arguments (borrow-shared program) (borrow-shared arguments)
-				(borrow-mut trace) 2147483647i32))))
+				2147483647i32))))
 
 	(fn check_replay_deployment
 		(:doc "Require successful syntax checking of a complete unit with unguarded availability treated as an error.")
-		(params (program (shared-array u8)) (options (shared-array u8)) (source (shared-array u8))
-			(trace (mut-array u8))) (returns bool)
+		(params (program (shared-array u8)) (options (shared-array u8)) (source (shared-array u8)))
+		(returns bool)
 		(body
 			(let packed (call deployment_arguments (borrow-shared options) (borrow-shared source)))
 			(if packed.is-null (then (return (bool false))))
 			(let arguments (move packed.unwrap))
-			(let output (call capture_replay_arguments (borrow-shared program) (borrow-shared arguments) (borrow-mut trace) 2147483647i32))
-			(return output.is-null.not)))
+			(let output (call capture_replay_arguments (borrow-shared program) (borrow-shared arguments) 2147483647i32))
+			(return output/ok)))
 )

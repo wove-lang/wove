@@ -20,9 +20,20 @@ def await_marker(path):
 		time.sleep(0.005)
 
 
-# Forward the actual frontend trace while applying the requested stdout control.
+# Forward the actual frontend output, applying any manifest-supplied capture changes.
 def run_probe(command, action):
-	result = subprocess.run(command, stdout=subprocess.PIPE)
+	trace = action.get("trace")
+	result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE if trace else None)
+	if trace:
+		observed = result.stderr
+		assert len(observed) >= trace["minimum"], len(observed)
+		if "replace" in trace:
+			old, new = (part.encode() for part in trace["replace"])
+			offset = observed.index(old)
+			assert offset >= trace["minimum"], offset
+			observed = observed[:offset] + new + observed[offset+len(old):]
+		sys.stderr.buffer.write(observed)
+		sys.stderr.buffer.flush()
 	if result.returncode:
 		return result.returncode
 	output = result.stdout
