@@ -635,9 +635,16 @@ For eligible ordinary C bridges, the include audit uses the object
 compile's Clang settings. A successful split into N units adds N + 3
 Clang invocations for the audit. A graph with no selected C headers adds
 zero, and an unsuccessful audit stops at its first failed check.
-Ordinary `cc` and `bin` builds take one explicit UTF-8 source path and
-require an output target with a basename. `cc --check` accepts one or
-more explicit UTF-8 source paths and checks each entry's imports, embeds,
+Ordinary `cc` and `bin` builds use explicit UTF-8 source paths or, when
+none are supplied, the effective profile's `entry.bin` and `entry.lib`
+lists. Named profiles inherit each omitted list independently from
+`default`. An empty list clears that entry kind. `--release` selects
+`build.release` settings, and `--debug` selects `build.debug`.
+An explicit `-o` overrides the selected mode's `output`. Either output
+setting requires exactly one effective entry. Without an output setting,
+each executable target is its source path with `.wove` removed, and
+configured libraries keep their platform-specific default names.
+`cc --check` uses the same entry selection and checks each entry's imports, embeds,
 and C availability without creating output. It checks entries in operand
 order and continues after an entry fails. Within a disk import graph,
 it reports primary import failures in traversal order and continues
