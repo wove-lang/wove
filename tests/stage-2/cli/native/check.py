@@ -173,6 +173,10 @@ def check_tool_calls(root, options):
 		# Exact call ordering remains available when the manifest also declares it.
 		if not any(key in options for key in ("queries", "arguments", "target_query")):
 			return
+	# Scalar classification is one batched phase, checked separately from declaration and build queries.
+	scalar = [argv for argv in calls if "-ast-dump-filter=wvpr_native_scalar_types" in argv]
+	assert len(scalar) <= 1, scalar
+	calls = [argv for argv in calls if argv not in scalar]
 	assert len(calls) == len(expected), calls
 	# Fixture expressions account for the private paths chosen by the driver.
 	for arguments, patterns in zip(calls, expected, strict=True):
