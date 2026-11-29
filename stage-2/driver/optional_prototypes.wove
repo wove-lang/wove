@@ -4,12 +4,13 @@
 	(:doc "Check the adapted native prototype after a selected header has supplied its declaration.")
 
 	(use wove-file "../clang/header_evidence.wove" (only observe_header_evidence (type HeaderEvidence)))
-	(use wove-file "../clang/index.wove" (only clang_declaration))
-	(use wove-file "../clang/values.wove" (only clang_enum_value clang_probe_u32))
+	(use wove-file "../clang/index.wove" (only clang_matches_declaration))
+	(use wove-file "../clang/fields.wove" (only clang_inner clang_field (value clang_value_key)))
+	(use wove-file "../clang/values.wove" (only folded_probe_value clang_probe_u32 probe_name_matches))
 	(use wove-file "../emit/headers.wove" (only append_include_range (type CInclude)))
 	(use wove-file "../emit/c_prototype.wove" (only write_fixed_prototype_witness))
 	(use wove-file "../emit/runtime.wove" (only write_c_number))
-	(use wove-file "../emit/text.wove" (only c_literal_text (value c_output_limit)))
+	(use wove-file "../emit/text.wove" (only c_literal_text c_byte (value c_output_limit)))
 	(use wove-file "../scalar/function_rows.wove" (only checked_function_count (type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "../scalar/records.wove" (only (type ScalarRecord)))
 	(use wove-file "../source/c_markers.wove" (only read_c_prototype))
@@ -23,12 +24,12 @@
 		(:doc "Store the rendered claim spans by exact selected binding row.")
 		(fields (ends (owned-array i32)) (text (owned-array u8)) (failed i32)))
 
-	(let enum_kind "EnumDecl")
-	(let enum_begin "enum ")
-	(let enum_prefix "wvpr_optional_prototype_")
-	(let enum_body " { ")
-	(let enum_value " = ")
-	(let enum_end " };\n")
+	(let assertion_kind "StaticAssertDecl")
+	(let no_name "")
+	(let witness_prefix "wvpr_optional_prototype_")
+	(let witness_open "_Static_assert(__builtin_choose_expr(")
+	(let witness_label ",1,1),")
+	(let witness_end ");\n")
 
 	(fn same_header
 		(:doc "Match two bindings that refer to the same defining header literal.")
@@ -62,26 +63,26 @@
 			(return -1i32)))
 
 	(fn write_optional_name
-		(:doc "Give each witness a stable exact name derived from its selector row.")
+		(:doc "Identify each witness with a string literal containing its selector row.")
 		(params (row i32) (output (mut-array u8)) (offset u32) (writing bool)) (returns u32)
 		(body
-			(let after (call c_literal_text (borrow-shared enum_prefix) (borrow-mut output) offset writing))
-			(return (call write_c_number (borrow-mut output) after row writing))))
+			(let quote (call c_byte (borrow-mut output) offset 34u8 writing))
+			(let after (call c_literal_text (borrow-shared witness_prefix) (borrow-mut output) quote writing))
+			(let end (call write_c_number (borrow-mut output) after row writing))
+			(return (call c_byte (borrow-mut output) end 34u8 writing))))
 
 	(fn write_optional_claim
-		(:doc "Construct an integer constant expression so a mismatched declaration still yields valid C.")
+		(:doc "Fold the prototype condition inside an always-valid assertion without declaring C names.")
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (records (shared-array ScalarRecord))
 			(parameters (shared-array ScalarParameter)) (function ScalarFunction) (row i32)
 			(output (mut-array u8)) (offset u32) (writing bool)) (returns u32)
 		(body
-			(let label (call c_literal_text (borrow-shared enum_begin) (borrow-mut output) offset writing))
-			(let name (call write_optional_name row (borrow-mut output) label writing))
-			(let member (call c_literal_text (borrow-shared enum_body) (borrow-mut output) name writing))
-			(let member_end (call write_optional_name row (borrow-mut output) member writing))
-			(let open (call c_literal_text (borrow-shared enum_value) (borrow-mut output) member_end writing))
+			(let open (call c_literal_text (borrow-shared witness_open) (borrow-mut output) offset writing))
 			(let end (call write_fixed_prototype_witness (borrow-shared source) (borrow-shared nodes)
 				(borrow-shared records) (borrow-shared parameters) function (borrow-mut output) open writing))
-			(return (call c_literal_text (borrow-shared enum_end) (borrow-mut output) end writing))))
+			(let label (call c_literal_text (borrow-shared witness_label) (borrow-mut output) end writing))
+			(let name (call write_optional_name row (borrow-mut output) label writing))
+			(return (call c_literal_text (borrow-shared witness_end) (borrow-mut output) name writing))))
 
 	(fn prepare_prototype_claims
 		(:doc "Measure explicit optional prototypes before rendering their C claims from the checked graph.")
@@ -168,25 +169,52 @@
 			(return cursor)))
 
 	(fn prototype_status
-		(:doc "Read Clang's folded type-compatibility fact for this exact binding.")
+		(:doc "Read the last assertion with the expected message after all native header declarations.")
 		(params (evidence (shared-ref HeaderEvidence)) (row i32)) (returns u8)
 		(body
-			(let-mut name (array:alloc u8 (enum_prefix.len.add 10i32)))
+			(let-mut name (array:alloc u8 (witness_prefix.len.add 12i32)))
 			(let width (call write_optional_name row (borrow-mut name) 0u32 (bool true)))
 			(let index (struct:get (struct:get evidence table) index))
-			(let entry (call clang_declaration index
-				(borrow-shared (struct:get (struct:get evidence table) declarations))
-				(borrow-shared (struct:get (struct:get evidence table) names))
-				(borrow-shared enum_kind) (borrow-shared (name.range 0i32 width.to-i32))))
+			(let entries (borrow-shared (struct:get (struct:get evidence table) declarations)))
+			(let names (borrow-shared (struct:get (struct:get evidence table) names)))
 			(let ast (borrow-shared (struct:get (struct:get evidence capture) output)))
-			(let fact (call clang_probe_u32 (borrow-shared ast)
-				(call clang_enum_value (borrow-shared ast) index
-					(borrow-shared (struct:get (struct:get evidence tree) nodes)) entry (borrow-shared (name.range 0i32 width.to-i32)))))
-			(if
-				(:doc "Malformed evidence is a probe error, separate from a verified C mismatch.")
-				(fact/error.gtz.or (u32:lt 1u32 fact/value))
-				(then (return 73u8)))
-			(return (if (fact/value.eqz) (then 71u8) (else 1u8)))))
+			(let nodes (borrow-shared (struct:get (struct:get evidence tree) nodes)))
+			(let-mut scratch (array:alloc u8 name.len))
+			(let-mut cursor index/entries)
+			(while
+				(:doc "The generated assertion follows any native assertion with the same message.")
+				cursor.gtz
+				(body
+					(set cursor cursor.dec)
+					(let entry entries[cursor])
+					(if
+						(:doc "Witnesses occupy no C identifier namespace.")
+						(call clang_matches_declaration entry (borrow-shared names)
+							(borrow-shared assertion_kind) (borrow-shared no_name))
+						(then
+							(let condition (call clang_inner (borrow-shared ast) index/start
+								(borrow-shared nodes) entry/node (borrow-mut scratch)))
+							(if
+								(:doc "A checked assertion contains a condition followed by its string literal.")
+								condition.not-ltz
+								(then
+									(let message nodes[condition]/next_sibling)
+									(let value (call clang_field (borrow-shared ast) index/start
+										(borrow-shared nodes) message (borrow-shared clang_value_key) (borrow-mut scratch)))
+									(if
+										(:doc "Only the exact message associates a folded condition with this selector.")
+										(call probe_name_matches (borrow-shared ast) index/start (borrow-shared nodes)
+											value (borrow-shared (name.range 0i32 width.to-i32)) (borrow-mut scratch))
+										(then
+											(let fact (call clang_probe_u32 (borrow-shared ast)
+												(call folded_probe_value (borrow-shared ast) index/start
+													(borrow-shared nodes) entry/node (borrow-mut scratch))))
+											(if
+												(:doc "Malformed evidence is a probe error, separate from a verified C mismatch.")
+												(fact/error.gtz.or (u32:lt 1u32 fact/value))
+												(then (return 73u8)))
+											(return (if (fact/value.eqz) (then 71u8) (else 1u8)))))))))))
+			(return 73u8)))
 
 	(fn check_optional_prototypes
 		(:doc "Keep each prototype result in the same selector order as the original presence results.")

@@ -9,4 +9,8 @@ static inline int32_t legacy_order(double left, double right) {
 static inline int32_t probe_marker(void) {
     return 0;
 }
+#ifdef WOVE_NAMES_ONLY
+#include "./names.h"
+#else
 #define probe_order legacy_order
+#endif

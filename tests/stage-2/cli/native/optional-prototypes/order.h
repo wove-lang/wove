@@ -3,6 +3,10 @@
 
 #include <stdint.h>
 
+#ifdef WOVE_WITNESS_COLLISIONS
+#include "./names.h"
+#endif
+
 typedef double OrderValue;
 
 #if defined(WOVE_LEGACY)
