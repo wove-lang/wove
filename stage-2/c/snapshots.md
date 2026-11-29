@@ -50,6 +50,11 @@ is released.
 
 Only selected declarations are checked. Native result validation reuses
 the complete preamble batch used for fixed operands in `cc --check` and
-`bin`; it adds no per-getter frontend. Function availability remains a
-separate check. Bundled and project bridges use the same parser, native
+`bin`; it adds no per-getter frontend. A `c_macro` result is captured once
+and asserted beside its actual expansion, so typed, literal, type-token
+and member-token operands retain their original meaning. If byte macros
+are selected, the same batch checks the ordinary serial C unit containing
+those expansions; function-only contexts keep the preamble-only check.
+The private validation and ordinary emission use identical macro context.
+Function availability remains a separate check. Bundled and project bridges use the same parser, native
 assertion, copy implementation and loan rules.

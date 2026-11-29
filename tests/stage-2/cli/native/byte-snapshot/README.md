@@ -23,6 +23,13 @@ descriptor or byte backing, checks descriptor rollback, and deliberately
 changes `errno` during successful allocation. These cases distinguish
 allocation failure from native absence and verify native errno restoration.
 
+Macro fixtures cover scalar and typed-owner operands, literal-sensitive
+results, type/member tokens, one-time evaluation, independent ownership,
+and later-call error spans in both commands. Debug, serial, parallel and
+sanitized builds use the same actual expansion. Mixed contexts with 24
+macro getters and an ordinary function assert one shared validation batch;
+the corresponding text snapshots need no byte-validation batch.
+
 The 24-getter recorder cases compare byte snapshots with ordinary text
 snapshots and assert one shared byte-validation invocation in every C
 mode. Observed C17 Apple Clang invocation counts, including the target
