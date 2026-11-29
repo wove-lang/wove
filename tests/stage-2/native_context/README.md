@@ -42,13 +42,20 @@ storage definitions and runtime implementation after preprocessing each actual
 unit. Token boundaries, strings, literals, attributes and operative directives
 are preserved. The only permitted differences are the emitter's explicit
 storage/callback linkage changes, added exact prototypes, and redundant grouping
-around a single integer literal. Only identical pure static-inline helper bodies
-can appear in several units. Packing and diagnostic scopes must return to their
+around a single integer literal. Every original storage object needs an actual
+definition. Repeated static-inline helpers must have no local static/TLS objects
+or string identities, and their names may only occur in direct calls. Erased
+callbacks always have one definition. Body units reject untracked code/storage;
+the retained native declarations and directives must remain identical. Packing and diagnostic scopes must return to their
 baseline before generated declarations; unknown pragma effects and unproved
 source-location or compile-time-knowledge builtins decline.
 
 Each preprocessing capture has an EOF sentinel and rejects clock-dependent C
-macros. Source bytes and reported regular include files are checked for changes,
+macros. The same preprocessing calls emit bounded dependency graphs so forced
+includes cannot disappear from the header evidence. The selected Clang driver
+reports both its resource directory and SDK root; only structured metadata at
+that exact SDK path is exempted from the body declaration-header rule. Source
+bytes and reported regular include files are checked for changes,
 and every temporary observation
 restores the actual compile source. The test runner requires both ABI and
 use/context evidence before compiling or linking experimental units. The normal
@@ -67,6 +74,11 @@ ownership and callable layouts, shared storage, a single native static counter
 called across units, original-root/include-depth checks, pinned real native
 layouts, incomplete/changed/failed ABI observations, changed pragma/counter
 evidence, source-location builtins, and redirected native-owner cleanup.
+The certificate manifest also checks lost definitions, cloned static state,
+function-address identity and changed native declarations. A real Wove case
+rejects a forced C include named `SDKSettings.json` while preserving its normal
+38 result. The intentional counter extension has a fixture-local warning setting
+for Clang 22.
 Successful parts are linked and executed with ASan/UBSan and an allocation ledger;
 the erased callbacks have exactly one definition. An invalid native declaration
 keeps the ordinary diagnostic, executable and retained C; matching ABI facts

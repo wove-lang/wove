@@ -5,9 +5,12 @@
 
 from dataclasses import dataclass
 import hashlib
+import json
 from pathlib import Path
 import re
+import shlex
 import subprocess
+from tempfile import TemporaryDirectory
 import time
 
 
@@ -20,6 +23,10 @@ class Token:
 	text: str
 	start: int
 	end: int
+
+
+IDENTIFIER = re.compile(r'[A-Za-z_][A-Za-z_0-9]*')
+C_WORDS = frozenset('auto break case char const continue default do double else enum extern float for goto if inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while _Alignas _Alignof _Atomic _BitInt _Bool _Complex _Generic _Imaginary _Noreturn _Static_assert _Thread_local static_assert typeof_unqual'.split())
 
 
 # Keep token boundaries, quoted bytes and preprocessor directives; whitespace is not C identity.
@@ -84,7 +91,7 @@ def neutral(state):
 
 
 # Split balanced preprocessed C declarations; only closed emitter-owned declarations enter the proof map.
-def declarations(source, names):
+def declarations(source, names, closed=False, context=None):
 	state = {'pack': (), 'pack_stack': [], 'diagnostics': [], 'nonnull': 0}
 	chunk = []
 	braces = parentheses = brackets = 0
@@ -92,6 +99,7 @@ def declarations(source, names):
 	assigned = False
 	start_neutral = True
 	inner_directive = False
+	type_names = set()
 	for match in TOKEN.finditer(source):
 		if match.lastgroup in ('space', 'comment'):
 			continue
@@ -99,12 +107,15 @@ def declarations(source, names):
 		if match.lastgroup == 'directive':
 			if chunk:
 				inner_directive = True
+				chunk.append(Token(text, match.start(), match.end()))
+			elif context is not None:
+				context.append((text,))
 			pragma_step(text, state)
 			continue
 		if not chunk:
 			start_neutral = neutral(state)
 		at_top = braces == parentheses == brackets == 0
-		if text == '(' and at_top and chunk and not assigned and chunk[-1].text not in ('__attribute__', '__attribute', '__asm', '__asm__', '_Static_assert', '_Alignas', '__typeof__', 'typeof'):
+		if text == '(' and at_top and chunk and not assigned and IDENTIFIER.fullmatch(chunk[-1].text) and chunk[-1].text not in type_names and chunk[-1].text not in C_WORDS and (len(chunk) < 2 or chunk[-2].text not in ('struct', 'union', 'enum')) and chunk[-1].text not in ('__attribute__', '__attribute', '__asm', '__asm__', '__typeof__', 'typeof'):
 			function = chunk[-1].text
 		if text == '=' and at_top:
 			assigned = True
@@ -123,6 +134,11 @@ def declarations(source, names):
 		words = tuple(token.text for token in chunk)
 		key = None
 		if 'typedef' in words[:3]:
+			if IDENTIFIER.fullmatch(words[-2]):
+				type_names.add(words[-2])
+			for index, word in enumerate(words[:-1]):
+				if IDENTIFIER.fullmatch(word) and (words[index + 1] == '[' or (index > 1 and words[index - 2:index] == ('(', '*') and words[index + 1] == ')')):
+					type_names.add(word)
 			if len(words) > 1 and names.fullmatch(words[-2]):
 				key = ('type', words[-2])
 			else:
@@ -131,14 +147,26 @@ def declarations(source, names):
 						key = ('type', words[index])
 		elif function and names.fullmatch(function):
 			key = ('function' if text == '}' else 'prototype', function)
+		elif len(words) == 3 and words[0] in ('struct', 'union', 'enum') and words[2] == ';' and names.fullmatch(words[1]):
+			key = ('type', words[1])
 		else:
 			depth = 0
 			for index, word in enumerate(words[:-1]):
-				if not depth and names.fullmatch(word) and words[index + 1] in ('=', '[', ';'):
+				if not depth and word not in C_WORDS and names.fullmatch(word) and words[index + 1] in ('=', '[', ';', ','):
 					key = ('object', word)
 					break
 				if word in ('(', '{', '['): depth += 1
 				elif word in (')', '}', ']'): depth -= 1
+		if closed and key is None:
+			# Resource headers can supply pure type declarations and compile-time assertions, never unobserved code or storage.
+			if words == (';',) or words[0] in ('_Static_assert', 'static_assert') or (words[0] in ('struct', 'union') and words[-2:] == ('}', ';')):
+				key = ('type-context', '')
+			else:
+				raise Declined('unproved body declaration: ' + ' '.join(words[:8]))
+		if closed and 'enum' in words[:3] and '{' in words:
+			raise Declined('unproved body enum definition')
+		if context is not None and key is None:
+			context.append(words)
 		if key:
 			location = {'__builtin_LINE', '__builtin_FILE', '__builtin_COLUMN', '__builtin_FUNCTION', '__builtin_source_location', '__func__', '__FUNCTION__', '__PRETTY_FUNCTION__'}
 			knowledge = {'__builtin_constant_p', '__builtin_object_size', '__builtin_dynamic_object_size', '__builtin_frame_address', '__builtin_return_address'}
@@ -193,19 +221,58 @@ def object_signature(words):
 	return words[:words.index('=')] if '=' in words else words[:-1]
 
 
+# An extern declaration is not a definition unless it also supplies an initializer.
+def object_definition(words):
+	return '=' in words or 'extern' not in words
+
+
+# An inline copy cannot carry persistent local objects or anonymous string identity between units.
+def repeatable_inline(words):
+	if words[:2] != ('static', 'inline') or '{' not in words:
+		return False
+	body = words[words.index('{') + 1:]
+	return not any(word in ('static', '_Thread_local', '__thread', 'thread_local') or re.match(r'^(?:u8|u|U|L)?"', word) for word in body)
+
+
+# Duplicated helpers may only be called directly; decay, address-taking and unknown expression uses retain per-unit identities.
+def check_inline_uses(rows, helpers):
+	for key, words in rows:
+		if key[0] == 'function':
+			words = words[words.index('{') + 1:]
+		elif key[0] == 'prototype':
+			continue
+		for index, word in enumerate(words):
+			if word in helpers and (index + 1 == len(words) or words[index + 1] != '(' or (index and words[index - 1] == '&')):
+				raise Declined('unproved inline helper address identity: ' + word)
+
+
 # Native use contexts are compared by complete token sequences, not their hash or readable suffix.
 def compare(serial, parts, pattern, callbacks):
 	names = re.compile(pattern)
 	original = {}
-	for key, words in declarations(serial, names):
+	original_context = []
+	for key, words in declarations(serial, names, context=original_context):
 		value = normalized(key, words, callbacks)
 		if key in original and original[key] != value:
 			raise Declined('conflicting original declaration: ' + str(key))
 		original[key] = value
 	seen = set()
 	definitions = set()
-	for part in parts:
-		for key, words in declarations(part, names):
+	required_definitions = {key for key, words in original.items() if key[0] == 'function' or (key[0] == 'object' and object_definition(words))}
+	units = []
+	counts = {}
+	for index, part in enumerate(parts):
+		native_context = [] if index == 0 else None
+		rows = list(declarations(part, names if index == 0 else IDENTIFIER, closed=index != 0, context=native_context))
+		if native_context is not None and native_context != original_context:
+			raise Declined('changed original native declarations or directives')
+		if index:
+			for key, words in rows:
+				if key[0] in ('function', 'prototype', 'object') and not names.fullmatch(key[1]):
+					raise Declined('unproved body code or storage: ' + key[1])
+		rows = [(key, words) for key, words in rows if names.fullmatch(key[1])]
+		units.append(rows)
+		for key, words in rows:
 			value = normalized(key, words, callbacks)
 			expected = original.get(key)
 			if expected is None and key[0] == 'prototype':
@@ -215,31 +282,79 @@ def compare(serial, parts, pattern, callbacks):
 						if not re.fullmatch(r'wgp[A-Za-z0-9_]+|wvrt_item', word))
 			if expected is None:
 				raise Declined('unproved generated declaration: ' + str(key))
-			if key[0] == 'object' and words[0] == 'extern':
+			if key[0] == 'object' and not object_definition(words):
 				if object_signature(value) != object_signature(expected):
 					raise Declined('changed shared-storage declaration: ' + key[1])
 			else:
 				if value != expected:
 					raise Declined('changed generated-use/context tokens: ' + str(key))
 				if key[0] in ('object', 'function'):
-					if key in definitions and not (key[0] == 'function' and words[:2] == ('static', 'inline')):
-						raise Declined('duplicated generated address identity: ' + str(key))
+					counts[key] = counts.get(key, 0) + 1
+					if key in definitions:
+						if key[0] != 'function' or key[1] in callbacks or not repeatable_inline(words):
+							raise Declined('duplicated generated state or address identity: ' + str(key))
 					definitions.add(key)
 			seen.add(key)
 	if set(original) - seen:
 		raise Declined('missing generated-use observations: ' + str(sorted(set(original) - seen)[:4]))
+	if required_definitions - definitions:
+		raise Declined('missing generated definitions: ' + str(sorted(required_definitions - definitions)[:4]))
+	helpers = {key[1] for key, count in counts.items() if count > 1 and key[0] == 'function'}
+	for rows in units:
+		check_inline_uses(rows, helpers)
 	if not definitions:
 		raise Declined('empty generated-use observation')
 	return {'declarations': len(original), 'definitions': len(definitions)}
 
 
-# An EOF declaration rejects a successful but truncated preprocessing capture; restore every observed compile input.
-def preprocess(program, options, path, directory):
+# Read the selected frontend's complete dependency graph, including forced includes omitted by -H.
+def dependency_trace(source, path, directory, sdk):
+	lines = source.splitlines()
+	if not lines or lines[0] != 'digraph "dependencies" {' or lines[-1] != '}':
+		raise Declined('incomplete preprocessing dependency graph')
+	nodes = {}
+	edges = []
+	for line in lines[1:-1]:
+		node = re.fullmatch(r'\s+header_([0-9]+) \[ shape="box", label=("(?:\\.|[^"\\])*")\];', line)
+		edge = re.fullmatch(r'\s+header_([0-9]+) -> header_([0-9]+);', line)
+		if node:
+			key = int(node[1])
+			if key in nodes:
+				raise Declined('duplicate preprocessing dependency node')
+			try:
+				value = Path(json.loads(node[2]))
+			except (ValueError, TypeError):
+				raise Declined('invalid preprocessing dependency path')
+			candidates = {value if value.is_absolute() else directory / value}
+			if sdk is not None and value.is_absolute():
+				candidates.add(sdk / value.relative_to('/'))
+			nodes[key] = {candidate.resolve() for candidate in candidates if candidate.is_file()}
+			if not nodes[key]:
+				raise Declined('unresolved preprocessing dependency: ' + str(value))
+		elif edge:
+			edges.append((int(edge[1]), int(edge[2])))
+		else:
+			raise Declined('unsupported preprocessing dependency graph')
+	if path.resolve() not in nodes.get(0, set()) or any(left not in nodes or right not in nodes for left, right in edges):
+		raise Declined('missing preprocessing source or dependency node')
+	return ''.join('dependency ' + str(value) + '\n' for value in sorted(set().union(*nodes.values())))
+
+
+# An EOF declaration and a complete dependency graph reject truncated captures; restore every observed compile input.
+def preprocess(program, options, path, directory, sdk=None):
 	raw = path.read_bytes()
 	marker = b'\ntypedef int wvrt_context_observation_complete;\n'
 	try:
 		path.write_bytes(raw + marker)
-		output, trace, elapsed = capture(program, [*options, '-Wno-everything', '-Wsystem-headers', '-Wdate-time', '-Werror=date-time', '-E', '-P', '-H', path], directory)
+		with TemporaryDirectory(prefix='context-observe-', dir=directory) as temporary:
+			graph = Path(temporary) / 'dependencies.dot'
+			output, trace, elapsed = capture(program, [*options,
+				'-Xclang', '-dependency-file', '-Xclang', '/dev/null', '-Xclang', '-MT', '-Xclang', 'wove-context', '-MJ', '/dev/null',
+				'-Xclang', '-header-include-file', '-Xclang', '/dev/null', '-Xclang', '-dependency-dot', '-Xclang', graph,
+				'-Wno-everything', '-Wsystem-headers', '-Wdate-time', '-Werror=date-time', '-E', '-P', '-H', path], directory)
+			if not graph.is_file() or graph.stat().st_size >= 67108864:
+				raise Declined('missing or oversized preprocessing dependency graph')
+			trace += dependency_trace(graph.read_text(), path, directory, sdk)
 	finally:
 		path.write_bytes(raw)
 	if not output.rstrip().endswith('typedef int wvrt_context_observation_complete;'):
@@ -252,8 +367,8 @@ def include_paths(trace, directory):
 	paths = []
 	for line in trace.splitlines():
 		match = re.fullmatch(r'\.+ (.+)', line)
-		if match:
-			path = Path(match[1])
+		if match or line.startswith('dependency '):
+			path = Path(match[1] if match else line[len('dependency '):])
 			paths.append(path if path.is_absolute() else directory / path)
 	return paths
 
@@ -274,6 +389,41 @@ def unchanged_includes(snapshot):
 		return False
 
 
+# One driver-only command reports both the actual frontend resource directory and selected SDK root.
+def frontend_paths(program, options, main, directory):
+	_, trace, elapsed = capture(program, [*options, '-###', '-x', 'c', '-c', main, '-o', '/dev/null'], directory)
+	commands = []
+	for line in trace.splitlines():
+		try:
+			words = shlex.split(line)
+		except ValueError as error:
+			raise Declined('incomplete frontend driver command') from error
+		if '-cc1' in words:
+			commands.append(words)
+	if len(commands) != 1:
+		raise Declined('missing or ambiguous frontend driver command')
+	result = []
+	for option in ('-resource-dir', '-isysroot'):
+		positions = [index for index, word in enumerate(commands[0]) if word == option]
+		if len(positions) > 1 or (positions and positions[0] + 1 == len(commands[0])):
+			raise Declined('ambiguous frontend path: ' + option)
+		result.append(Path(commands[0][positions[0] + 1]).resolve() if positions else None)
+	if result[0] is None:
+		raise Declined('missing selected frontend resource directory')
+	return (*result, elapsed)
+
+
+# SDK metadata is a structured data file at the SDK path observed from that exact Clang command, never a C-header basename exception.
+def sdk_metadata(path, sdk):
+	if sdk is None or path != sdk / 'SDKSettings.json':
+		return False
+	try:
+		value = json.loads(path.read_bytes())
+	except (OSError, ValueError, UnicodeError):
+		return False
+	return isinstance(value, dict) and isinstance(value.get('CanonicalName'), str) and isinstance(value.get('Version'), str) and isinstance(value.get('SupportedTargets'), dict)
+
+
 # Observe canonical serial and split inputs at the same original main.c path, restoring it even when Clang fails.
 def certify(program, options, directory, bodies, pattern, callbacks, abi_verified=False):
 	if not abi_verified:
@@ -285,12 +435,13 @@ def certify(program, options, directory, bodies, pattern, callbacks, abi_verifie
 	paths = [main, serial, directory / 'context-interface.h', directory / 'wove_runtime.h', directory / 'wove_runtime.c', *body_paths]
 	before = {path: path.read_bytes() for path in paths}
 	started = time.perf_counter()
+	resource, sdk, _ = frontend_paths(program, options, main, directory)
 	observations = []
 	traces = []
 	frontend_seconds = 0
 	try:
 		main.write_bytes(before[serial])
-		output, trace, elapsed = preprocess(program, options, main, directory)
+		output, trace, elapsed = preprocess(program, options, main, directory, sdk)
 		observations.append(output)
 		traces.append(trace)
 		frontend_seconds += elapsed
@@ -299,7 +450,7 @@ def certify(program, options, directory, bodies, pattern, callbacks, abi_verifie
 	dependencies = include_snapshot(traces[0], directory)
 	for index, path in enumerate([main, *body_paths]):
 		flags = ['-ffreestanding'] if index else []
-		output, trace, elapsed = preprocess(program, [*options, *flags], path, directory)
+		output, trace, elapsed = preprocess(program, [*options, *flags], path, directory, sdk)
 		observations.append(output)
 		traces.append(trace)
 		frontend_seconds += elapsed
@@ -309,20 +460,17 @@ def certify(program, options, directory, bodies, pattern, callbacks, abi_verifie
 		raise Declined("changed original include/guard observation")
 	if not unchanged_includes(dependencies):
 		raise Declined('changed observed include inputs')
-	# Resource includes are observed from the selected tool, not guessed from SDK file names.
-	resource, _, _ = capture(program, [*options, '-print-resource-dir'], directory)
-	resource = Path(resource.strip()).resolve()
+	# Both paths belong to the same selected frontend; a project file cannot claim to be SDK metadata by its leaf name.
 	allowed = {str((directory / name).resolve()) for name in ('context-interface.h', 'wove_runtime.h')}
-	for trace in traces[2:]:
-		for line in trace.splitlines():
-			match = re.fullmatch(r'\.+ (.+)', line)
-			if not match: continue
-			path = Path(match[1])
-			path = (path if path.is_absolute() else directory / path).resolve()
-			# Clang can read the SDK metadata file even when no SDK declaration header is included.
-			if path.name == 'SDKSettings.json': continue
-			if str(path) not in allowed and not path.is_relative_to(resource):
+	for body, trace in zip(body_paths, traces[2:]):
+		for path in include_paths(trace, directory):
+			path = path.resolve()
+			if sdk_metadata(path, sdk): continue
+			if path != body.resolve() and str(path) not in allowed and not path.is_relative_to(resource):
 				raise Declined('body includes a non-resource declaration header: ' + str(path))
+		dependencies.update(include_snapshot(trace, directory))
+	if not unchanged_includes(dependencies):
+		raise Declined('changed observed include inputs')
 	for path, value in before.items():
 		if path.read_bytes() != value:
 			raise Declined('compile input changed during certification: ' + str(path))
