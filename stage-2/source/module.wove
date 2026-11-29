@@ -8,6 +8,7 @@
 	source order. Mode 0 is native, mode 1 is bootstrap, and mode 2 is test.
 	Keep each declaration's original node index and direct test marker.`)
 
+	(use wove-file "./flags.wove" (only cfg_flag_name has_cfg_flag (value no_cfg_flags)))
 	(use wove-file "../text/match.wove" (only (as is_byte_at is_head_byte) is_three_bytes))
 	(use wove-file "./scan.wove"
 		(only is_wove_name is_metadata_form is_disabled_form form_name_mode second_form_name first_ordinary_child read_c_bridge_opening (type SourceNode) (type FormCheck)))
@@ -195,7 +196,7 @@
 				(start node/start) (end node/end)))))
 
 	(fn cfg_operator
-		(:doc `Classify not, all, any, os, arch, os_min, and os_max with codes 6 and 8 through 13.`)
+		(:doc `Classify the Boolean, target, and definition predicate heads.`)
 		(params (source (shared-array u8)) (head SourceNode))
 		(returns u32)
 		(body
@@ -226,6 +227,12 @@
 					(bool:and (call is_three_bytes (borrow-shared source) start 97u8 114u8 99u8)
 						(call is_head_byte (borrow-shared source) start 3i32 104u8)))
 				(then (return 11u32)))
+			(if
+				(:doc "Match the complete named flag operator.")
+				(bool:and (width.eq 4i32)
+					(bool:and (call is_three_bytes (borrow-shared source) start 102u8 108u8 97u8)
+						(call is_head_byte (borrow-shared source) start 3i32 103u8)))
+				(then (return 14u32)))
 			(if
 				(:doc "The two deployment selectors share the os_m prefix.")
 				(bool:and (width.eq 6i32)
@@ -275,7 +282,7 @@
 	(fn cfg_selection
 		(:doc `Evaluate one predicate while validating every operand, including inactive alternatives.`)
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode))
-			(operand i32) (context SelectionContext) (depth i32))
+			(operand i32) (context SelectionContext) (depth i32) (flags (shared-array u8)))
 		(returns Selection)
 		(body
 			(let node nodes[operand])
@@ -312,7 +319,7 @@
 						(i32:lt -1i32 child)
 						(body
 							(let result (call cfg_selection (borrow-shared source) (borrow-shared nodes)
-								child context next_depth))
+								child context next_depth (borrow-shared flags)))
 							(if result/error.gtz (then (return result)))
 							(if
 								(:doc "Combine the checked child using the parent's Boolean operator.")
@@ -323,7 +330,7 @@
 					(return (call selection_at node active 0u32 (bool false)))))
 			(let negation (operator.eq 6u32))
 			(if
-				(:doc "Only negation and the target predicates take a single operand.")
+				(:doc "Negation, named flags, and target predicates take a single operand.")
 				(argument.ltz.or
 					(bool:not (negation.or (u32:lt 9u32 operator))))
 				(then (return (call selection_at node (bool false) 21u32 (bool false)))))
@@ -337,14 +344,25 @@
 				negation
 				(then
 					(let result (call cfg_selection (borrow-shared source) (borrow-shared nodes)
-						argument context next_depth))
+						argument context next_depth (borrow-shared flags)))
 					(if result/error.gtz (then (return result)))
 					(return (call selection_at node result/active.not 0u32 (bool false)))))
+			(if
+				(:doc "An explicit flag accepts one bare cfg name and tests its exact spelling.")
+				(operator.eq 14u32)
+				(then
+					(if
+						(:doc "Keep an invalid flag name at the supplied operand.")
+						(bool:not (bool:and (value/kind.eq 1u32)
+							(call cfg_flag_name (borrow-shared source) value/start value/end)))
+						(then (return (call selection_at value (bool false) 21u32 (bool false)))))
+					(return (call selection_at node (call has_cfg_flag (borrow-shared flags)
+						(borrow-shared source) value/start value/end) 0u32 (bool false)))))
 			(return (call cfg_target_selection (borrow-shared source) value operator context))))
 
 	(fn select_directive
 		(:doc `Read a checked pragma directive and retain a direct test marker on the selected form.`)
-		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (node SourceNode) (selectable bool) (context SelectionContext))
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (node SourceNode) (selectable bool) (context SelectionContext) (flags (shared-array u8)))
 		(returns Selection)
 		(body
 			(if
@@ -377,7 +395,7 @@
 				(:doc "A cfg accepts exactly one predicate.")
 				predicate/next_sibling.not-ltz
 				(then (return (call selection_at node (bool false) 21u32 (bool false)))))
-			(let choice (call cfg_selection (borrow-shared source) (borrow-shared nodes) operand context 0i32))
+			(let choice (call cfg_selection (borrow-shared source) (borrow-shared nodes) operand context 0i32 (borrow-shared flags)))
 			(if
 				(:doc "A valid cfg is still invalid where declaration selection is unavailable.")
 				(selectable.not.and choice/error.eqz)
@@ -404,7 +422,7 @@
 		Every known directive is checked in source order even after one excludes
 		the target. Other entries and unknown directive contents remain opaque.`)
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode))
-			(node SourceNode) (parts FormParts) (selectable bool) (context SelectionContext))
+			(node SourceNode) (parts FormParts) (selectable bool) (context SelectionContext) (flags (shared-array u8)))
 		(returns Selection)
 		(body
 			(if
@@ -433,7 +451,7 @@
 								(body
 									(let item nodes[directive])
 									(let result (call select_directive (borrow-shared source)
-										(borrow-shared nodes) item selectable context))
+										(borrow-shared nodes) item selectable context (borrow-shared flags)))
 									(if
 										(:doc "Return the first malformed directive's original span.")
 										result/error.gtz
@@ -450,7 +468,7 @@
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (node SourceNode) (parts FormParts))
 		(returns Selection)
 		(body (return (call select_form (borrow-shared source) (borrow-shared nodes)
-			node parts (bool false) (call default_selection 0u32)))))
+			node parts (bool false) (call default_selection 0u32) (borrow-shared no_cfg_flags)))))
 
 	(fn is_declaration_group
 		(:doc `Identify the transparent decls form in a checked declaration list.`)
@@ -489,7 +507,7 @@
 	(fn select_module_root
 		(:doc `Validate a checked module root and evaluate its selection metadata before walking its declarations.`)
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (node SourceNode)
-			(parts FormParts) (context SelectionContext))
+			(parts FormParts) (context SelectionContext) (flags (shared-array u8)))
 		(returns ModuleRead)
 		(body
 			(let mode context/mode)
@@ -513,7 +531,7 @@
 				(then (return (call module_result mode -1i32 0i32 (bool false)
 					name_node/start name_node/end 19u32))))
 			(let selected (call select_form (borrow-shared source) (borrow-shared nodes)
-				node parts (bool true) context))
+				node parts (bool true) context (borrow-shared flags)))
 			(if
 				(:doc "A malformed module selector keeps its own coordinates.")
 				selected/error.gtz
@@ -528,7 +546,7 @@
 			(output (mut-array SelectedDeclaration)))
 		(returns ModuleRead)
 		(body (return (call read_module_for_target (borrow-shared source) (borrow-shared nodes)
-			checked (call default_selection mode) (borrow-mut output)))))
+			checked (call default_selection mode) (borrow-mut output) (borrow-shared no_cfg_flags)))))
 
 	(fn read_module_for_target
 		(:doc `Read a checked module and collect selected declarations in source order.
@@ -540,7 +558,7 @@
 			(tests "stage-2/source_modules.tsv")
 			(issues "gh:wove-lang/wove:66" "gh:wove-lang/wove:146" "gh:wove-lang/wove:190"))
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (checked FormCheck) (context SelectionContext)
-			(output (mut-array SelectedDeclaration)))
+			(output (mut-array SelectedDeclaration)) (flags (shared-array u8)))
 		(returns ModuleRead)
 		(body
 			(let mode context/mode)
@@ -556,7 +574,7 @@
 			(let node nodes[module])
 			(let parts (call form_parts (borrow-shared source) (borrow-shared nodes) node))
 			(let selected (call select_module_root (borrow-shared source) (borrow-shared nodes)
-				node parts context))
+				node parts context (borrow-shared flags)))
 			(if
 				(:doc "An excluded or invalid module contributes no declarations.")
 				selected/active.not
@@ -576,7 +594,7 @@
 							item/start item/end 20u32))))
 					(let item_parts (call form_parts (borrow-shared source) (borrow-shared nodes) item))
 					(let choice (call select_form (borrow-shared source) (borrow-shared nodes)
-						item item_parts (bool true) context))
+						item item_parts (bool true) context (borrow-shared flags)))
 					(if
 						(:doc "Selection failures keep the directive span and any earlier indices.")
 						choice/error.gtz
