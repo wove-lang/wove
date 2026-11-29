@@ -25,8 +25,8 @@ def main():
 	# An append records every launch, so retries or duplicate invocations fail the case.
 	with Path(os.environ["WOVE_CLANG_LOG"]).open("a", encoding="utf-8") as log:
 		log.write(json.dumps(arguments) + "\n")
-	# Dry runs construct the real frontend job without producing an output artifact.
-	if "-###" in arguments:
+	# Target and scalar facts use the real frontend independently of fixture-controlled declaration captures.
+	if "-###" in arguments or any(arg.startswith("-ast-dump-filter=wvpr_native_scalar_types_") for arg in arguments):
 		run_clang(arguments)
 	# A header query can synthesize a capture or fail before producing one.
 	for flag, kind in (("-ast-dump=json", "AST"), ("-dM", "MACRO")):

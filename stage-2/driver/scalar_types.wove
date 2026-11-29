@@ -1,0 +1,283 @@
+(module driver_native_scalar_types
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Observe native scalar categories before assigning nominal types to signatures and bodies.")
+
+	(use wove-file "./availability.wove" (only check_optional_c_members (type Availability)))
+	(use wove-file "./probe_evidence.wove" (only availability_error equal_input))
+	(use wove-file "./clang.wove" (only clang_program))
+	(use wove-file "./timing.wove" (only time_phase (value probe_phase) (value check_phase) (type CommandTiming)))
+	(use wove-file "./optional_prototypes.wove" (only (type PrototypeClaims)))
+	(use wove-file "./output.wove" (only (value native_runtime_header)))
+	(use wove-file "./probe_context.wove" (only fallback_search_options))
+	(use wove-file "./paths.wove" (only directory_width))
+	(use wove-file "../clang/observation.wove" (only failed_observation (type ClangObservation)))
+	(use wove-file "../clang/source_observation.wove" (only observe_source_prefix))
+	(use wove-file "../clang/trace.wove" (only relay_trace_diagnostics))
+	(use wove-file "../io/temporary.wove" (only create_temporary_directory))
+	(use wove-file "../text/copy.wove" (only append_bytes))
+	(use wove-file "../c/scalars.wove" (only write_scalar_probe_name))
+	(use wove-file "../emit/text.wove" (only c_literal_text))
+	(use c-header "<unistd.h>" (only rmdir))
+	(use wove-file "../clang/scalars.wove" (only read_scalar_kinds))
+	(use wove-file "../emit/c_scalar_types.wove" (only write_native_scalar_probe))
+	(use wove-file "../emit/headers.wove" (only include_capacity prepare_includes append_includes (type CInclude)))
+	(use wove-file "../scalar/records.wove" (only pending_native_scalar record_with_scalar_category (type ScalarRecord)))
+	(use wove-file "../source/graph.wove" (only (type GraphBinding)))
+	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+
+	(struct ScalarTypeFacts
+		(:doc "Reuse exact probe source and its row categories across workspace retries in one fixed frontend context.")
+		(fields (nonce (owned-array u8)) (source (owned-array u8)) (kinds (owned-array u8))))
+
+	(let scalar_flags_prefix "-Wno-everything\u0000-Xclang\u0000-ast-dump=json\u0000-Xclang\u0000-ast-dump-filter=")
+	(let scalar_flags_suffix "\u0000-fsyntax-only\u0000-x\u0000c\u0000--\u0000")
+	(let nonce_directory "/wove-scalar-id.XXXXXX")
+
+	(fn fresh_scalar_nonce
+		(:doc "Reserve an unpredictable identifier suffix without launching another native tool.")
+		(params) (returns (owned-array u8))
+		(body
+			(let directory (call create_temporary_directory (borrow-shared nonce_directory)))
+			(if (directory.len.lt 6i32) (then (return (array:alloc u8 0i32))))
+			(let-mut nonce (array:alloc u8 6i32))
+			(let end (call append_bytes (borrow-shared (directory.range (directory.len.sub 6i32) directory.len))
+				(borrow-mut nonce) 0i32))
+			(let removed (call rmdir (borrow-shared directory)))
+			(if removed.not-eqz (then (return (array:alloc u8 0i32))))
+			(return (move nonce))))
+
+	(fn scalar_nonce_copy
+		(:doc "Copy the entry's short identifier suffix without moving cached source facts.")
+		(params (cached (shared-ref ScalarTypeFacts))) (returns (owned-array u8))
+		(body
+			(let value (borrow-shared (struct:get cached nonce)))
+			(let-mut copied (array:alloc u8 value.len))
+			(let end (call append_bytes (borrow-shared value) (borrow-mut copied) 0i32))
+			(return (move copied))))
+
+	(fn scalar_probe_flags
+		(:doc "Filter by the complete fresh enum tag so fixed user prefixes cannot produce adjacent JSON roots.")
+		(params (nonce (shared-array u8))) (returns (owned-array u8))
+		(body
+			(let-mut name (array:alloc u8 64i32))
+			(let end (call write_scalar_probe_name (borrow-shared nonce) (borrow-mut name)))
+			(let-mut packed (array:alloc u8 (scalar_flags_prefix.len.add (end.add scalar_flags_suffix.len))))
+			(let start (call append_bytes (borrow-shared scalar_flags_prefix) (borrow-mut packed) 0i32))
+			(let next (call append_bytes (borrow-shared (name.range 0i32 end)) (borrow-mut packed) start))
+			(let finish (call append_bytes (borrow-shared scalar_flags_suffix) (borrow-mut packed) next))
+			(return (move packed))))
+
+
+	(fn scalar_type_failure
+		(:doc "Prefer the requesting selector and otherwise retain the native type's defining span.")
+		(params (records (shared-array ScalarRecord)) (nodes (shared-array SourceNode))
+			(bindings (shared-array GraphBinding)) (row i32) (error u32)) (returns Availability)
+		(body
+			(let record records[row])
+			(for
+				(:doc "A direct type selection or a function result can expose the same canonical native definition.")
+				(let binding) (borrow-shared bindings)
+				(body
+					(if
+						(:doc "Keep aliases and inherited types at the caller's original requested name.")
+						(bool:and (binding/native_file.eq record/file)
+							(bool:and (binding/native_type.eq record/declaration) binding/requested_start.not-ltz))
+						(then (return (Availability.new (error error) (file binding/owner)
+							(start binding/requested_start) (end binding/requested_end)))))))
+			(let site nodes[record/native])
+			(return (Availability.new (error error) (file record/file)
+				(start (site/start.sub record/source_base)) (end (site/end.sub record/source_base))))))
+
+	(fn scalar_probe_source
+		(:doc "Render the same ordered includes as the final unit followed by unevaluated scalar witnesses.")
+		(params (source (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (shared-array GraphBinding))
+			(nodes (shared-array SourceNode)) (records (shared-array ScalarRecord)) (count i32) (nonce (shared-array u8))) (returns (owned-array u8))
+		(body
+			(let capacity (call include_capacity (borrow-shared bindings) 0i32 bindings.len))
+			(let-mut bytes (array:alloc u8 capacity/bytes))
+			(let-mut headers (array:alloc CInclude capacity/rows))
+			(let includes (call prepare_includes (borrow-shared source) (borrow-shared files)
+				(borrow-shared bindings) 0i32 bindings.len (borrow-mut bytes) (borrow-mut headers)))
+			(if (includes/error.gtz) (then (return (array:alloc u8 0i32))))
+			(let-mut measure (array:alloc u8 0i32))
+			(let headers_end (call append_includes (borrow-shared bytes) (borrow-shared headers) includes/count
+				(borrow-mut measure) 0u32 (bool false)))
+			(let prefix (call c_literal_text (borrow-shared native_runtime_header) (borrow-mut measure) headers_end (bool false)))
+			(let width (call write_native_scalar_probe (borrow-shared source) (borrow-shared nodes)
+				(borrow-shared records) count (borrow-shared nonce) (borrow-mut measure) prefix (bool false)))
+			(if (width.gt 2147483647u32) (then (return (array:alloc u8 0i32))))
+			(let-mut output (array:alloc u8 width.to-i32))
+			(let ready (call append_includes (borrow-shared bytes) (borrow-shared headers) includes/count
+				(borrow-mut output) 0u32 (bool true)))
+			(let start (call c_literal_text (borrow-shared native_runtime_header) (borrow-mut output) ready (bool true)))
+			(let end (call write_native_scalar_probe (borrow-shared source) (borrow-shared nodes)
+				(borrow-shared records) count (borrow-shared nonce) (borrow-mut output) start (bool true)))
+			(if (end.not-eq width) (then (return (array:alloc u8 0i32))))
+			(return (move output))))
+
+	(fn apply_scalar_kinds
+		(:doc "Change nominal categories before any signature or body stores a type code derived from these rows.")
+		(params (records (mut-array ScalarRecord)) (count i32) (kinds (shared-array u8))) (returns bool)
+		(body
+			(if (count.not-eq kinds.len) (then (return (bool false))))
+			(for
+				(:doc "Each pending row requires one complete fact from the exact source observation.")
+				(let row) (range 0i32 count)
+				(body
+					(let record records[row])
+					(if
+						(:doc "Already exact types and native records preserve their existing checked layouts.")
+						(call pending_native_scalar record)
+						(then
+							(let category kinds[row])
+							(if (bool:or category.eqz (u8:lt 4u8 category)) (then (return (bool false))))
+							(records.set row (call record_with_scalar_category record kinds[row]))))))
+			(return (bool true))))
+
+	(fn apply_cached_scalar_kinds
+		(:doc "Borrow an owning cache row only for the exact-source comparison and category application.")
+		(params (records (mut-array ScalarRecord)) (count i32) (cached (shared-ref ScalarTypeFacts))
+			(source (shared-array u8))) (returns bool)
+		(body
+			(if
+				(:doc "A different native row set or include prefix requires a fresh observation.")
+				(bool:not (call equal_input (borrow-shared source) (borrow-shared (struct:get cached source))))
+				(then (return (bool false))))
+			(return (call apply_scalar_kinds (borrow-mut records) count (borrow-shared (struct:get cached kinds))))))
+
+	(let temporary_suffix "/wove-scalars.XXXXXX")
+	(let unit_suffix "/main.c")
+
+	(fn observe_scalar_source
+		(:doc "Use the planned native C path, or a private check-only main.c with the same basename.")
+		(params (program (shared-array u8)) (options (shared-array u8)) (path (shared-array u8))
+			(source (shared-array u8)) (nonce (shared-array u8))) (returns ClangObservation)
+		(body
+			(let scalar_flags (call scalar_probe_flags (borrow-shared nonce)))
+			(if
+				(:doc "A staged native input keeps filename-sensitive typedefs in the final unit's source context.")
+				path.len.gtz
+				(then (return (call observe_source_prefix (borrow-shared program) (borrow-shared options)
+					(borrow-shared scalar_flags) (borrow-shared path) (borrow-shared source)))))
+			(let directory (call create_temporary_directory (borrow-shared temporary_suffix)))
+			(if directory.len.eqz (then (return (call failed_observation 3u32))))
+			(let-mut filename (array:alloc u8 (directory.len.add unit_suffix.len)))
+			(let next (call append_bytes (borrow-shared directory) (borrow-mut filename) 0i32))
+			(let end (call append_bytes (borrow-shared unit_suffix) (borrow-mut filename) next))
+			(let observed (call observe_source_prefix (borrow-shared program) (borrow-shared options)
+				(borrow-shared scalar_flags) (borrow-shared filename) (borrow-shared source)))
+			(let removed (call rmdir (borrow-shared directory)))
+			(if
+				(:doc "Discarding the check-only source must leave no private filesystem state.")
+				(removed.not-eqz.and observed/error.eqz)
+				(then (return (call failed_observation 3u32))))
+			(return (move observed))))
+
+	(fn observe_scalar_context
+		(:doc "Preserve staged native include precedence and a final source-directory fallback for check-only sources.")
+		(params (program (shared-array u8)) (options (shared-array u8)) (canonical (shared-array u8))
+			(path (shared-array u8)) (source (shared-array u8)) (nonce (shared-array u8))) (returns ClangObservation)
+		(body
+			(if
+				(:doc "A native build already supplies its precise staging and user include paths.")
+				path.len.gtz
+				(then (return (call observe_scalar_source (borrow-shared program) (borrow-shared options)
+					(borrow-shared path) (borrow-shared source) (borrow-shared nonce)))))
+			(let context (call fallback_search_options (borrow-shared options) (borrow-shared canonical)))
+			(if context.len.eqz (then (return (call failed_observation 2u32))))
+			(return (call observe_scalar_source (borrow-shared program) (borrow-shared context)
+				(borrow-shared path) (borrow-shared source) (borrow-shared nonce)))))
+
+	(fn scalar_observation_failure
+		(:doc "Keep existing optional selection diagnostics ahead of a failed private type witness.")
+		(params (source (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (shared-array GraphBinding))
+			(nodes (shared-array SourceNode)) (records (shared-array ScalarRecord)) (first i32)
+			(canonical (shared-array u8)) (options (shared-array u8)) (path (shared-array u8))
+			(observed (shared-ref ClangObservation)) (timer (mut-array CommandTiming))) (returns Availability)
+		(body
+			(let claims (PrototypeClaims.new (ends (array:alloc i32 bindings.len))
+				(text (array:alloc u8 0i32)) (failed -1i32)))
+			(let width (call directory_width (borrow-shared path)))
+			(let available (call check_optional_c_members (borrow-shared source) (borrow-shared files)
+				(borrow-shared bindings) (borrow-shared canonical) (borrow-shared options)
+				(borrow-shared (path.range 0i32 width)) (borrow-mut timer) (borrow-shared claims)))
+			(if
+				(:doc "Clang's normal header observation can establish an unavailable optional typedef without exposing a speculative C error.")
+				available/error.gtz
+				(then (return available)))
+			(call relay_trace_diagnostics (borrow-shared (struct:get observed trace)))
+			(return (call scalar_type_failure (borrow-shared records) (borrow-shared nodes) (borrow-shared bindings)
+				first (call availability_error observed/error)))))
+
+	(fn classify_graph_scalars
+		(:doc "Acquire one filtered Clang observation for pending native scalars and reuse it across graph workspace growth.")
+		(params (source (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (shared-array GraphBinding))
+			(nodes (shared-array SourceNode)) (records (mut-array ScalarRecord)) (count i32)
+			(canonical (shared-array u8)) (options (shared-array u8)) (path (shared-array u8)) (cache (mut-array ScalarTypeFacts))
+			(timer (mut-array CommandTiming))) (returns Availability)
+		(body
+			(let-mut first -1i32)
+			(let-mut requested (array:alloc u8 count))
+			(for
+				(:doc "Only ordinary scalar aliases require a new frontend fact.")
+				(let row) (range 0i32 count)
+				(body
+					(if
+						(:doc "The first pending row supplies the fallback diagnostic site.")
+						(call pending_native_scalar records[row])
+						(then
+							(requested.set row 1u8)
+							(if first.ltz (then (set first row)))))))
+			(if first.ltz (then (return (Availability.new (error 0u32) (file -1i32) (start 0i32) (end 0i32)))))
+			(if cache.len.eqz (then (return (call scalar_type_failure (borrow-shared records)
+				(borrow-shared nodes) (borrow-shared bindings) first 75u32))))
+			(let-mut nonce (call scalar_nonce_copy (borrow-shared (array:get cache 0i32))))
+			(if
+				(:doc "Only the first observation in this entry reserves a new identifier suffix.")
+				nonce.len.eqz
+				(then (set nonce (call fresh_scalar_nonce))))
+			(if (nonce.len.not-eq 6i32) (then (return (call scalar_type_failure (borrow-shared records)
+				(borrow-shared nodes) (borrow-shared bindings) first 75u32))))
+			(let probe (call scalar_probe_source (borrow-shared source) (borrow-shared files) (borrow-shared bindings)
+				(borrow-shared nodes) (borrow-shared records) count (borrow-shared nonce)))
+			(if
+				(:doc "A missing include plan or incomplete rendering cannot establish a category.")
+				(probe.len.eqz.or cache.len.eqz)
+				(then (return (call scalar_type_failure (borrow-shared records) (borrow-shared nodes)
+					(borrow-shared bindings) first 75u32))))
+			(if
+				(:doc "The entry's frontend options and source directory are fixed throughout workspace retries.")
+				(call apply_cached_scalar_kinds (borrow-mut records) count
+					(borrow-shared (array:get cache 0i32)) (borrow-shared probe))
+				(then (return (Availability.new (error 0u32) (file -1i32) (start 0i32) (end 0i32)))))
+			(call time_phase (borrow-mut timer) probe_phase)
+			(let program (call clang_program))
+			(let observed (call observe_scalar_context (borrow-shared program) (borrow-shared options)
+				(borrow-shared canonical) (borrow-shared path) (borrow-shared probe) (borrow-shared nonce)))
+			(call time_phase (borrow-mut timer) check_phase)
+			(if
+				(:doc "A failed tool or incomplete capture remains a frontend diagnostic at the requesting type.")
+				observed/error.gtz
+				(then (return (call scalar_observation_failure (borrow-shared source) (borrow-shared files)
+					(borrow-shared bindings) (borrow-shared nodes) (borrow-shared records) first
+					(borrow-shared canonical) (borrow-shared options) (borrow-shared path)
+					(borrow-shared observed) (borrow-mut timer)))))
+			(let-mut kinds (array:alloc u8 count))
+			(let error (call read_scalar_kinds (borrow-shared (struct:get observed output)) (borrow-shared nonce)
+				(borrow-shared requested) (borrow-mut kinds)))
+			(if
+				(:doc "A malformed or mismatched witness is never substituted with an assumed integer fact.")
+				error.gtz
+				(then (return (call scalar_type_failure (borrow-shared records) (borrow-shared nodes)
+					(borrow-shared bindings) first 73u32))))
+			(let applied (call apply_scalar_kinds (borrow-mut records) count (borrow-shared kinds)))
+			(if
+				(:doc "The successful reader supplied exactly the pending native row set.")
+				applied.not
+				(then (return (call scalar_type_failure (borrow-shared records) (borrow-shared nodes)
+					(borrow-shared bindings) first 73u32))))
+			(cache.set 0i32 (ScalarTypeFacts.new (nonce (move nonce)) (source (move probe)) (kinds (move kinds))))
+			(return (Availability.new (error 0u32) (file -1i32) (start 0i32) (end 0i32)))))
+)
