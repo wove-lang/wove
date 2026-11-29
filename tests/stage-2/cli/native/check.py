@@ -324,8 +324,10 @@ def check_case(compiler, clang, runtime, fixtures, row):
 				# Preserve the difference between an absent key and a present empty string.
 				if value is None:
 					env.pop(name, None)
-				else:
+				elif isinstance(value, str):
 					env[name] = value.replace("{workspace}", physical)
+				else:
+					env[name] = supplied_arguments([value])[0]
 		before = publication_snapshot(root) if preserve else None
 		target_before = entry_snapshot(root / target)
 		result = subprocess.run([compiler, *compiler_argv], cwd=root, env=env, capture_output=True, timeout=30)
