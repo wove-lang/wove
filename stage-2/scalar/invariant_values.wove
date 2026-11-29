@@ -13,6 +13,7 @@
 	(use wove-file "./constants.wove" (only fold_i32))
 	(use wove-file "./trees.wove" (only source_span_owner))
 	(use wove-file "./plan.wove" (only known_loan_extent))
+	(use wove-file "./flow.wove" (only (type ScalarStatement)))
 	(use wove-file "./loans.wove" (only (type ScalarExpression)))
 	(use wove-file "./function_rows.wove" (only (type ScalarParameter)))
 	(use wove-file "./owners.wove" (only optional_owner_payload))
@@ -97,6 +98,20 @@
 			(return (call literal_integer (borrow-shared source) row/start row/end
 				(i32:sub 0i32 format) row/type row/negative))))
 
+	(fn invariant_value_origin
+		(:doc "Follow only an exact reference to immutable module storage, including imported aliases.")
+		(params (nodes (shared-array SourceNode)) (statements (shared-array ScalarStatement))
+			(row ScalarExpression) (value i32)) (returns i32)
+		(body
+			(if (row/kind.not-eq 62u32) (then (return value)))
+			(let name row/target)
+			(let declaration statements[nodes[name]/parent])
+			(if
+				(:doc "The checked name identifies a module initializer in its defining file.")
+				(bool:and (declaration/kind.eq 62u32) (declaration/target.eq name))
+				(then (return declaration/value)))
+			(return -1i32)))
+
 	(fn known_invariant_integer
 		(:doc "Use checked literal rows and exact i32 module constants. Local or foreign reads have no proof.")
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (files (shared-array SuppliedFile))
@@ -123,6 +138,30 @@
 						(:doc "Only a successful constant result is an exact value for a bound comparison.")
 						folded/error.eqz
 						(then (return (call small_integer (call generic_i32_value folded/bits) (bool true)))))))
+			(return unknown)))
+
+	(fn known_field_integer
+		(:doc "Use a module binding's checked literal initializer at its exact width for field bounds.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (files (shared-array SuppliedFile))
+			(bindings (mut-array GraphBinding)) (statements (shared-array ScalarStatement))
+			(expressions (shared-array ScalarExpression)) (value i32)) (returns InvariantInteger)
+		(body
+			(let row expressions[value])
+			(let type row/type)
+			(if
+				(:doc "Direct expressions and the existing i32 evaluator keep their established proof path.")
+				(bool:or (row/kind.not-eq 62u32) (type.eq 5u32))
+				(then (return (call known_invariant_integer (borrow-shared source) (borrow-shared nodes)
+					(borrow-shared files) (borrow-mut bindings) value row))))
+			(let unknown (call small_integer 0i32 (bool false)))
+			(if (bool:not (call is_builtin_integer type)) (then (return unknown)))
+			(let origin (call invariant_value_origin (borrow-shared nodes) (borrow-shared statements) row value))
+			(if origin.ltz (then (return unknown)))
+			(let initializer expressions[origin])
+			(if
+				(:doc "Only a literal of the binding's exact integer type supplies a sign and magnitude.")
+				(bool:and (initializer/kind.eq 1u32) (initializer/type.eq type))
+				(then (return (call invariant_literal_integer (borrow-shared source) initializer))))
 			(return unknown)))
 
 	(fn invariant_length

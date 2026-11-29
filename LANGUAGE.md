@@ -749,9 +749,10 @@ Use `:invariant` on record fields to declare predicates for `wovec cc --check`.
 `cc --check` examines explicit field initializers and assignments.
 `min-val` and `max-val` use an integer literal of the field's exact type
 (up to 128 bits). `min-len` and `max-len` use nonnegative `i32` literals.
-The checker reuses known integer literals, evaluated `i32` module
-constants, and exact lengths from the checked program. A proved
-violation points to the value being written.
+The checker uses exact integer literals and immutable module bindings
+backed by integer literals, including selected imports. It also reuses
+evaluated `i32` module constants and exact lengths from the checked
+program. A proved violation points to the value being written.
 
 `(format utf8)` checks complete, known byte sequences. The checker can
 read fixed `u8` array literals and repeats, decoded module strings, and
