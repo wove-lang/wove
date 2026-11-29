@@ -39,10 +39,11 @@ user bridge. Use shared pragmas to express and check ownership, borrowing,
 and lifetimes. Surface Clang's diagnostics when native declarations fail
 under the effective build settings.
 
-In Wove modules under `stage-2/`, document each function and multiline
-control-flow form with a `(:doc "...")` entry at the start of its metadata
-prefix. Explain the form's purpose or an important invariant. Attach a
-standalone note to the existing form it describes.
+In Wove modules under `stage-2/`, document each function, named type
+declaration (`struct`, `type`, or `enum`), and multiline control-flow form.
+Put a `(:doc "...")` entry first in the form's metadata. Explain the form's
+purpose or an important invariant. Attach a standalone note to the existing
+form it describes.
 
 In implementation files written in other languages, place a descriptive
 comment above each function definition and immediately before each multiline
