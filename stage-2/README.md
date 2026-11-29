@@ -602,7 +602,22 @@ leave the original bytes intact.
 ## Native source graph compilation
 
 Run `make` to build `build/wovec` or `make stage-2` to stop at
-`build/stage-2/wovec`. The linked
+`build/stage-2/wovec`. The repository default profile selects the live
+`stage-2/wovec.wove` graph, so `build/wovec cc --check` sees source edits
+immediately and `build/wovec bin --release` uses the configured final
+output and release flags.
+
+Make compiles the seed and intermediate compiler with `-O1` and
+`-fno-inline-functions`, then runs `build/stage-2/wovec bin --release`
+for the final build. `wovec.jsonc` supplies its entry, output, and release
+settings. An explicit `CFLAGS` overrides the native compilation flags,
+including an empty override. `CLANG` selects the toolchain. Custom
+`BUILD_DIR` builds use explicit staged source and output paths so their
+version and runtime embeds stay inside that build tree. Build commands
+remain visible under `make -s`, including argument quoting and the seed
+C-output destination.
+
+The linked
 executable reads host arguments, resolves command and project settings, and
 reads source files through explicit checked-in POSIX C-header imports.
 

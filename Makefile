@@ -3,7 +3,9 @@
 
 PYTHON ?= python3
 CLANG ?= clang
-CFLAGS ?= -O2 -Wall -Wextra
+# Only an explicit CFLAGS override replaces the final profile's release flags.
+EXPLICIT_CFLAGS := $(filter-out undefined default,$(origin CFLAGS))
+CFLAGS ?= -O1 -fno-inline-functions
 BUILD_DIR ?= build
 VSCE ?= npx --yes @vscode/vsce@4.1.1
 VSCODE_EXTENSION := editors/vscode
@@ -25,6 +27,8 @@ NATIVE_COMPILER := $(STAGE2)/wovec
 FINAL_COMPILER := $(BUILD_DIR)/wovec
 SELF_HOST_SOURCE := $(BUILD_DIR)/self-host-source
 SELF_HOST_ENTRY := $(SELF_HOST_SOURCE)/$(COMPILER_ROOT)
+# A custom build directory isolates embeds in its staged graph.
+COMPILER_SOURCE_ARGS := $(if $(filter $(abspath build),$(abspath $(BUILD_DIR))),,"$(SELF_HOST_ENTRY)")
 SELF_HOST_VERIFIED := $(STAGE2)/wovec-self-hosted
 SELF_HOST_SMOKE := $(BUILD_DIR)/self-host-smoke
 SELF_HOST_INPUTS := tools/stage-compiler-inputs.sh
@@ -33,6 +37,7 @@ SELF_HOST_FIXTURES := tests/stage-2/self_host
 COMPILER_INPUTS := stage-2/. $(sort $(filter-out stage-2,$(shell find stage-2 -print)))
 SELF_HOST_TREE_INPUTS := $(COMPILER_INPUTS) $(sort $(shell find runtime -print))
 BUILD_CLANG := tools/run-build-clang.sh
+BUILD_COMMAND := tools/run-build-command.py
 HASHING_FIXTURES := tests/stage-2/hashing
 HASHING_CASES := $(HASHING_FIXTURES)/cases.tsv
 HASHING_PROGRAMS := $(addprefix $(STAGE2)/hashing/,fnv1a base62 base16)
@@ -83,7 +88,9 @@ SEED_UTILITY_C := $(addsuffix .c,$(SEED_UTILITY_PROGRAMS) $(CONFIG_PROGRAM) $(CO
 NATIVE_FIXTURE_C := $(addsuffix .c,$(TEST_RUNNER) $(AST_LIVE) $(HASHING_NATIVE_PROGRAMS) $(BLAKE2B_PROBE))
 SEED_TARGET := stage-1/target.py tools/run-build-clang.sh
 SEED := stage-1/wovec.py stage-1/syntax.py stage-1/compiler.py stage-1/bridge_types.py stage-1/inputs.py stage-1/make_deps.py $(SEED_TARGET)
-SEED_FRONTEND = WOVE_BUILD_CLANG="$(CLANG) -std=c11 $(CFLAGS)"
+# Keep quoted flag operands inside the command string consumed by the seed's tool wrapper.
+shell_quote = '$(subst ','"'"',$(1))'
+SEED_FRONTEND = WOVE_BUILD_CLANG=$(call shell_quote,$(CLANG) -std=c11 $(CFLAGS))
 SEED_COMPILER = $(SEED_FRONTEND) $(PYTHON) stage-1/wovec.py
 SEED_EMIT := stage-1/emit.py
 SEED_EMIT_SOURCES := $(SEED_EMIT) stage-1/inputs.py stage-1/syntax.py stage-1/make_deps.py
@@ -158,9 +165,9 @@ stage-2: $(NATIVE_COMPILER)
 # Compare all native emissions from the same graph and exercise the final executable.
 self-host: export WOVE_BUILD_CLANG = $(CLANG) $(CFLAGS)
 self-host: $(FINAL_COMPILER) $(SELF_HOST_SOURCE)/.ready
-	CLANG="$(abspath $(BUILD_CLANG))" "$(FINAL_COMPILER)" cc "$(SELF_HOST_ENTRY)" -o "$(SELF_HOST_VERIFIED)"
-	cmp "$(STAGE2)/.wovec-cache/default/wovec/bin/main.c" "$(BUILD_DIR)/.wovec-cache/default/wovec/bin/main.c"
-	cmp "$(STAGE2)/.wovec-cache/default/wovec/bin/main.c" "$(STAGE2)/.wovec-cache/default/wovec-self-hosted/bin/main.c"
+	CLANG="$(abspath $(BUILD_CLANG))" "$(FINAL_COMPILER)" cc --release $(COMPILER_SOURCE_ARGS) -o "$(SELF_HOST_VERIFIED)"
+	cmp "$(STAGE2)/.wovec-cache/default/wovec/bin/main.c" "$(BUILD_DIR)/.wovec-cache/release/wovec/bin/main.c"
+	cmp "$(STAGE2)/.wovec-cache/default/wovec/bin/main.c" "$(STAGE2)/.wovec-cache/release/wovec-self-hosted/bin/main.c"
 	CLANG="$(abspath $(BUILD_CLANG))" "$(FINAL_COMPILER)" bin "$(NATIVE_CLI_FIXTURES)/input.wove" -o "$(SELF_HOST_SMOKE)"
 	@status=0; "$(SELF_HOST_SMOKE)" || status=$$?; test "$$status" -eq 42
 
@@ -177,7 +184,7 @@ test-stage-2-self-host: self-host test-stage-2-version
 
 # Exercise real incremental builds in a disposable source archive.
 test-stage-2-self-host-incremental: $(BUILD_VERSION)
-	sh "$(SELF_HOST_FIXTURES)/check.sh" "$(MAKE)" "$(abspath $(BUILD_DIR))" "$(BUILD_VERSION)"
+	sh "$(SELF_HOST_FIXTURES)/check.sh" "$(MAKE)" "$(abspath $(BUILD_DIR))" "$(BUILD_VERSION)" "$(PYTHON)"
 
 # Preserve quoting in compiler settings until the runner splits them into arguments.
 test-stage-2-source: export WOVE_TEST_CLANG = $(CLANG)
@@ -449,9 +456,10 @@ test-stage-1: stage-1 $(STAGE1)/runtime.cstr_cleanup $(addprefix $(STAGE1)/,$(TE
 	sh "$(OWNERSHIP_TESTS)/check_includes.sh" "$(STAGE1)/imports.c_headers.c" "$(OWNERSHIP_TESTS)/imports/c_headers/includes.txt"
 
 # Lower the ordinary compiler entry directly with the Python seed.
-$(STAGE1)/wovec.c: $(SELF_HOST_SOURCE)/.ready $(SEED) $(BUILD_VERSION) force-build-info
+$(STAGE1)/wovec.c: $(SELF_HOST_SOURCE)/.ready $(SEED) $(BUILD_COMMAND) $(BUILD_VERSION) force-build-info
 	$(call build_versioned,mkdir -p "$(@D)"; c_output="$@.tmp.$$$$"; \
-		trap 'rm -f "$$c_output"' 0; WOVE_SEED_SOURCE="$(abspath $(SELF_HOST_SOURCE))" $(SEED_COMPILER) > "$$c_output"; \
+		trap 'rm -f "$$c_output"' 0; $(PYTHON) "$(BUILD_COMMAND)" --stdout "$$c_output" -- \
+		env WOVE_SEED_SOURCE="$(abspath $(SELF_HOST_SOURCE))" $(SEED_COMPILER); \
 		mv "$$c_output" "$@")
 
 # Publish the generated pair after the seed has resolved and emitted its graph.
@@ -481,9 +489,9 @@ endef
 $(foreach unit,$(SEED_GRAPH_C),$(eval $(call seed_graph_dependencies,$(unit))))
 
 # Link the first compiler with the ordinary runtime.
-$(BOOTSTRAP_COMPILER): $(STAGE1)/wovec.c $(RUNTIME) $(RUNTIME_HEADER)
+$(BOOTSTRAP_COMPILER): $(STAGE1)/wovec.c $(RUNTIME) $(RUNTIME_HEADER) $(BUILD_COMMAND)
 	@printf 'Building %s\n' "$@"
-	$(CLANG) -std=c11 $(CFLAGS) -D_XOPEN_SOURCE=700 -D_DARWIN_C_SOURCE -D_GNU_SOURCE -I runtime \
+	@$(PYTHON) "$(BUILD_COMMAND)" $(CLANG) -std=c11 $(CFLAGS) -D_XOPEN_SOURCE=700 -D_DARWIN_C_SOURCE -D_GNU_SOURCE -I runtime \
 		-include "$(RUNTIME)" "$<" -o "$@"
 
 # Compile the C harness with its generated fixture and the shared runtime.
@@ -515,19 +523,21 @@ endef
 $(SELF_HOST_SOURCE)/.ready: $(SELF_HOST_INPUTS) $(COMPILER_ROOT) $(SELF_HOST_TREE_INPUTS) $(BUILD_VERSION) force-build-info
 	$(call build_versioned,sh "$(SELF_HOST_INPUTS)" "$(@D)" "$(BUILD_VERSION)")
 
-# Preserve the configured Make command and forward each flag as one native CLI option.
+# Use profile paths normally and forward intermediate or explicitly overridden Make flags.
 define build_with_wovec
-	$(call build_versioned,printf 'Building %s\n' "$@"; set -- $(CFLAGS); count=$$#; \
-		for flag do set -- "$$@" --cflag "$$flag"; done; shift "$$count"; \
-		CLANG="$(abspath $(BUILD_CLANG))" "$<" bin "$(SELF_HOST_ENTRY)" -o "$@" "$$@")
+	$(call build_versioned,printf 'Building %s\n' "$@"; set --; \
+		$(if $(2),set -- $(CFLAGS); count=$$#; \
+		for flag do set -- "$$@" --cflag "$$flag"; done; shift "$$count"; set -- --clear-cflags "$$@";) \
+		$(PYTHON) "$(BUILD_COMMAND)" env CLANG="$(abspath $(BUILD_CLANG))" \
+		"$<" bin $(1) $(COMPILER_SOURCE_ARGS) $(3) "$$@")
 endef
 
 $(NATIVE_COMPILER) $(FINAL_COMPILER): export WOVE_BUILD_CLANG = $(CLANG)
-$(NATIVE_COMPILER): $(BOOTSTRAP_COMPILER) $(SELF_HOST_SOURCE)/.ready $(BUILD_CLANG) wovec.jsonc $(BUILD_VERSION) force-build-info
-	$(build_with_wovec)
+$(NATIVE_COMPILER): $(BOOTSTRAP_COMPILER) $(SELF_HOST_SOURCE)/.ready $(BUILD_CLANG) $(BUILD_COMMAND) wovec.jsonc $(BUILD_VERSION) force-build-info
+	$(call build_with_wovec,,yes,-o "$@")
 
-$(FINAL_COMPILER): $(NATIVE_COMPILER) $(SELF_HOST_SOURCE)/.ready $(BUILD_CLANG) wovec.jsonc $(BUILD_VERSION) force-build-info
-	$(build_with_wovec)
+$(FINAL_COMPILER): $(NATIVE_COMPILER) $(SELF_HOST_SOURCE)/.ready $(BUILD_CLANG) $(BUILD_COMMAND) wovec.jsonc $(BUILD_VERSION) force-build-info
+	$(call build_with_wovec,--release,$(EXPLICIT_CFLAGS),$(if $(filter $(abspath build/wovec),$(abspath $@)),,-o "$@"))
 
 # Link the standalone seed utilities against the same runtime.
 $(SEED_UTILITY_PROGRAMS): %: %.c $(STAGE1)/runtime.o
