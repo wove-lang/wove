@@ -583,7 +583,7 @@ tracks the wider header surface.
 | `SIGPOLL`, `SIGEMT`, `SIGINFO`, `SIGWINCH`, `SIG_BLOCK`, `SIG_UNBLOCK`, `SIG_SETMASK`, and the six `CLD_*` names | Optional integer declarations follow the selected header. Darwin exposes `SIGPOLL` in the audited POSIX/X/Open profiles and `SIGEMT`, `SIGINFO`, and `SIGWINCH` in its audited extension and default ISO profiles. Glibc gates the mask selectors and child codes on different POSIX feature levels. |
 | `raise`, `kill`, `killpg`, and the PID type | `raise` is available in all audited profiles. `kill` and `killpg` follow Clang's function availability. Darwin uses `pid_t`. Glibc uses the header's `__pid_t`, including early POSIX profiles that declare `kill` without publishing `pid_t`. |
 | `sigset_t` and `sigemptyset` | The complete Linux `SignalSet` has one defining declaration and exposes no implementation fields. `ppoll` borrows that same type. The existing nullable Linux fixtures verify the shared type and its initializer. |
-| `sigfillset`, `sigaddset`, `sigdelset`, `sigpending`, `sigprocmask`, `pthread_sigmask`, `sigismember`, `sigsuspend`, `sigwait`, and `psignal` | Retain the declarations for subsequent profile and runtime coverage. Darwin represents `sigset_t` as a scalar, and its ordinary nonnullable shared set calls still need the corresponding typed loan contract. The nullable mask calls use the contract from [#686](https://github.com/wove-lang/wove/issues/686). |
+| `sigfillset`, `sigaddset`, `sigdelset`, `sigpending`, `sigprocmask`, `pthread_sigmask`, `sigismember`, `sigsuspend`, `sigwait`, and `psignal` | Retain the declarations for subsequent profile and runtime coverage. The provider still needs a Darwin `SignalSet` scalar alias for calls such as `sigismember`, `sigsuspend`, and `sigwait` that borrow it. The nullable mask calls use the contract from [#686](https://github.com/wove-lang/wove/issues/686). |
 | `SIG_DFL`, `SIG_IGN`, `SIG_ERR`, `SIG_HOLD`, `signal` and callback-bearing `sigaction` members | Follow-up for native disposition sentinels and callback lifetime at signal delivery. |
 | `sigaltstack`, `stack_t`, `SS_*`, `SIGSTKSZ`, and `MINSIGSTKSZ` | The stack address may remain live until disabled or thread exit. Some native stack-size expressions depend on the selected libc configuration. |
 | `sigqueue`, `sigwaitinfo`, `sigtimedwait`, `sigevent`, `sigval`, `SIGEV_*`, `SIGRTMIN`, `SIGRTMAX`, and `pthread_kill` | Retain the union, runtime-valued macro, notification, and thread-handle requirements recorded in the provider. |
@@ -914,10 +914,12 @@ declarations. The remaining ABI gaps include these contracts:
   the long-double function families, macros such as `HUGE_VALL`, and
   writable outputs such as `modfl`. The underlying C type must follow
   the selected target and header.
-- `totalorder*`, `totalordermag*`, and `getpayload*` require shared
-  scalar references. The qualified `pointer_parameters` marker and
-  the `__STDC_VERSION_MATH_H__` markers also need their respective
-  prototype and feature-macro checks.
+- `totalorder*`, `totalordermag*`, and `getpayload*` use shared scalar
+  references in the pointer forms. The provider still needs feature-profile
+  coverage and a prototype availability check for `pointer_parameters`
+  because older glibc headers declared the ordering functions by value.
+  Long-double variants also require the native alias above. Separate
+  `__STDC_VERSION_MATH_H__` markers need feature-macro checks.
 - The Darwin `__sincos*` functions use native `void` results and writable
   outputs. Their exact signatures and availability need activation coverage.
   Optional classification macros such as
