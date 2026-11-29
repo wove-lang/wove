@@ -116,7 +116,11 @@ def check_phase(phase, compiler, clang, root, manifest, values, groups):
 
 
 # Resolve platform-specific data while keeping scenario selection in the manifest.
-def main(compiler, manifest):
+def main(compiler, manifest, shard="0", shards="1"):
+	index, count = int(shard), int(shards)
+	# Every shard selects a disjoint slice of the same manifest.
+	if not 0 <= index < count:
+		raise ValueError(f"invalid case shard {index} of {count}")
 	manifest = Path(manifest).resolve()
 	data = json.loads("\n".join(line for line in manifest.read_text().splitlines() if not line.startswith("//")))
 	clang = shlex.split(os.environ.get("WOVE_TEST_CLANG", "clang")) + shlex.split(os.environ.get("WOVE_TEST_CFLAGS", ""))
@@ -125,7 +129,7 @@ def main(compiler, manifest):
 		parent = Path(work).resolve()
 		installed = parent / "wovec"
 		shutil.copy2(compiler, installed)
-		for case in data["cases"]:
+		for case in data["cases"][index::count]:
 			root = parent / case["name"]
 			root.mkdir()
 			for path, fixture in (data["files"] | case.get("files", {})).items():
