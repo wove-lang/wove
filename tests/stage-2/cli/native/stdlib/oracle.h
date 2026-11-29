@@ -304,3 +304,30 @@ static inline bool fixture_srandomdev_result_valid(long result)
 	return result >= 0 && result <= 2147483647L;
 }
 #endif
+
+// Compile the native rand48 oracle only when the feature profile exposes it.
+#if defined(WOVE_TEST_STDLIB_RAND48)
+_Static_assert(_Generic(&drand48, double (*)(void): 1, default: 0), "native drand48 prototype");
+_Static_assert(_Generic(&lrand48, long (*)(void): 1, default: 0), "native lrand48 prototype");
+_Static_assert(_Generic(&mrand48, long (*)(void): 1, default: 0), "native mrand48 prototype");
+_Static_assert(_Generic(&srand48, void (*)(long): 1, default: 0), "native srand48 prototype");
+
+// Replay the interleaving in order and compare the exact native results and ranges.
+static inline bool fixture_rand48_sequence_matches(long seed, double first, long second, long third, long fourth,
+	double fifth, long sixth)
+{
+	srand48(seed);
+	double expected_first = drand48();
+	long expected_second = lrand48();
+	long expected_third = mrand48();
+	long expected_fourth = mrand48();
+	double expected_fifth = drand48();
+	long expected_sixth = lrand48();
+	return first == expected_first && second == expected_second && third == expected_third
+		&& fourth == expected_fourth && fifth == expected_fifth && sixth == expected_sixth
+		&& first >= 0.0 && first < 1.0 && fifth >= 0.0 && fifth < 1.0
+		&& second >= 0 && second <= 2147483647L && sixth >= 0 && sixth <= 2147483647L
+		&& third >= (-2147483647L - 1L) && third <= 2147483647L
+		&& fourth >= (-2147483647L - 1L) && fourth <= 2147483647L;
+}
+#endif
