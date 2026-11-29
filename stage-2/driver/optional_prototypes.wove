@@ -5,7 +5,9 @@
 
 	(use wove-file "../clang/header_evidence.wove" (only observe_header_evidence))
 	(use wove-file "../clang/prototype_json.wove" (only json_prototype_status))
-	(use wove-file "../clang/run.wove" (only observe_header_with_flags))
+	(use wove-file "../clang/run.wove" (only observe_header_with_flags (value directory_suffix)))
+	(use wove-file "../io/temporary.wove" (only create_temporary_directory))
+	(use c-header "<unistd.h>" (only rmdir))
 	(use wove-file "../clang/prototype_assertions.wove" (only read_prototype_assertions))
 	(use wove-file "../emit/headers.wove" (only append_include_range (type CInclude)))
 	(use wove-file "../emit/c_prototype.wove" (only write_fixed_prototype_witness))
@@ -185,16 +187,16 @@
 					(set base end)))
 			(return (bool false))))
 
-	(fn check_json_claims
+	(fn read_json_claims
 		(:doc "Preserve valid headers with raw multiline attributes by using the original exact-source JSON observation.")
 		(params (ends (shared-array i32)) (header GraphBinding)
-			(bindings (shared-array GraphBinding)) (results (mut-array u8))
-			(program (shared-array u8)) (options (shared-array u8)) (directory (shared-array u8)) (probe (shared-array u8)))
-		(returns void)
+			(bindings (shared-array GraphBinding)) (results (shared-array u8))
+			(program (shared-array u8)) (options (shared-array u8)) (directory (shared-array u8)) (probe (shared-array u8)) (statuses (mut-array u8)))
+		(returns u32)
 		(body
 			(let evidence (call observe_header_evidence (borrow-shared program)
 				(borrow-shared options) (borrow-shared directory) (borrow-shared probe)))
-			(let failure (call availability_error evidence/error))
+			(if evidence/error.gtz (then (return evidence/error)))
 			(let-mut base 0i32)
 			(for
 				(:doc "Apply the fallback in original selector order, retaining each source diagnostic span.")
@@ -204,12 +206,32 @@
 						(:doc "Only this header's present functions had prototype claims in the captured source.")
 						(call present_claim (borrow-shared bindings) (borrow-shared results) header row base end)
 						(then
-							(let status (if
-								(:doc "Preserve transport and JSON evidence errors ahead of per-selector interpretation.")
-								failure.gtz (then failure.to-u8)
-								(else (call json_prototype_status (borrow-shared evidence) row))))
-							(results.set row status)))
-					(set base end)))))
+							(statuses.set row (call json_prototype_status (borrow-shared evidence) row))))
+					(set base end)))
+			(return 0u32)))
+
+	(fn observe_prototype_source
+		(:doc "Read text and any compatibility JSON at one already-owned concrete probe.c path.")
+		(params (ends (shared-array i32)) (header GraphBinding)
+			(bindings (shared-array GraphBinding)) (results (shared-array u8))
+			(program (shared-array u8)) (options (shared-array u8)) (directory (shared-array u8))
+			(probe (shared-array u8)) (statuses (mut-array u8))) (returns u32)
+		(body
+			(let evidence (call observe_header_with_flags (borrow-shared program)
+				(borrow-shared options) (borrow-shared directory) (borrow-shared probe) (borrow-shared assertion_flags)))
+			(let error (if
+				(:doc "Transport failures precede interpretation of the complete assertion dump.")
+				evidence/error.gtz (then evidence/error)
+				(else (call read_prototype_assertions (borrow-shared (struct:get evidence output)) (borrow-mut statuses)))))
+			(if
+				(:doc "Text dumping is ambiguous for some native payloads; successful captures can retry the original JSON proof.")
+				(bool:and evidence/error.eqz (bool:or error.gtz
+					(call needs_json_claims (borrow-shared ends) (borrow-shared bindings) (borrow-shared results)
+						header (borrow-shared statuses))))
+				(then
+					(return (call read_json_claims (borrow-shared ends) header (borrow-shared bindings) (borrow-shared results)
+						(borrow-shared program) (borrow-shared options) (borrow-shared directory) (borrow-shared probe) (borrow-mut statuses)))))
+			(return error)))
 
 	(fn check_optional_prototypes
 		(:doc "Keep each prototype result in the same selector order as the original presence results.")
@@ -237,22 +259,28 @@
 				(then (let written (call collect_claims (borrow-shared ends) (borrow-shared text) (borrow-shared source)
 					(borrow-shared bindings) (borrow-shared results) header
 					(borrow-shared paths) (borrow-shared includes) tail count (borrow-mut probe) (bool true)))))
-			(let evidence (call observe_header_with_flags (borrow-shared program)
-				(borrow-shared options) (borrow-shared directory) (borrow-shared probe) (borrow-shared assertion_flags)))
 			(let-mut statuses (array:alloc u8 bindings.len))
-			(let error (if
-				(:doc "Transport failures precede interpretation of the complete assertion dump.")
-				evidence/error.gtz (then evidence/error)
-				(else (call read_prototype_assertions (borrow-shared (struct:get evidence output)) (borrow-mut statuses)))))
+			(let-mut error 3u32)
 			(if
-				(:doc "Text dumping is ambiguous for some native payloads; successful captures can retry the original JSON proof.")
-				(bool:and evidence/error.eqz (bool:or error.gtz
-					(call needs_json_claims (borrow-shared ends) (borrow-shared bindings) (borrow-shared results)
-						header (borrow-shared statuses))))
-				(then
-					(call check_json_claims (borrow-shared ends) header (borrow-shared bindings) (borrow-mut results)
-						(borrow-shared program) (borrow-shared options) (borrow-shared directory) (borrow-shared probe))
-					(return)))
+				(:doc "Installed builds already own the original quote-lookup and filename-sensitive source directory.")
+				directory.len.gtz
+				(then (set error (call observe_prototype_source (borrow-shared ends) header
+					(borrow-shared bindings) (borrow-shared results) (borrow-shared program) (borrow-shared options)
+					(borrow-shared directory) (borrow-shared probe) (borrow-mut statuses))))
+				(else
+					(let temporary (call create_temporary_directory (borrow-shared directory_suffix)))
+					(if
+						(:doc "Anonymous checks retain one private directory until both formats have finished interpreting the same source.")
+						temporary.len.gtz
+						(then
+							(set error (call observe_prototype_source (borrow-shared ends) header
+								(borrow-shared bindings) (borrow-shared results) (borrow-shared program) (borrow-shared options)
+								(borrow-shared temporary) (borrow-shared probe) (borrow-mut statuses)))
+							(let removed (call rmdir (borrow-shared temporary)))
+							(if
+								(:doc "As in the shared launcher, failed directory cleanup invalidates an otherwise complete observation.")
+								(removed.not-eqz.and error.eqz)
+								(then (set error 3u32)))))))
 			(let failure (call availability_error error))
 			(let-mut base 0i32)
 			(for
