@@ -125,6 +125,8 @@ Indices and range endpoints are `i32`. Ranges are half-open and indexing checks 
 | Optional owner | `(optional:none (owned-array u8))`, `(optional:some (move data))`, `(owner:is-null result)`, `(move (optional:unwrap result))`. |
 | Optional shared view | Bind an `array:try-slice` result with `let`, test `(optional:is-none view)`, then borrow through `(optional:unwrap view)`. |
 
+A writable view of owning elements accepts a fresh result or an explicit move of the exact element type, such as `(rows.set 0i32 (move child))`. Replacing a populated slot drops its previous owner. A conditional store transfers the local only on the path where the store runs.
+
 A borrow in a call lasts through the call. Binding a borrow with `let` holds the loan through the block. Exclusive loans require writable storage and exclude other access to the same place. Views can require an exact length, as in `(shared-array u8 4)`.
 
 ## Structs and enums
