@@ -755,7 +755,8 @@ evaluated `i32` module constants and exact lengths from the checked
 program. Field writes can use the same `i32` arithmetic operations as
 module constants when their checked operands have exact values. Plain
 arithmetic wraps. Runtime operands and expressions whose arithmetic would
-trap are unchecked. A proved violation points to the value being written.
+trap are unchecked. Check mode reports independent proved violations at
+the original value spans in the checked graph.
 
 `(format utf8)` checks complete, known byte sequences. The checker can
 read fixed `u8` array literals and repeats, decoded module strings, and
