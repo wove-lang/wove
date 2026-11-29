@@ -1,0 +1,194 @@
+(module context_lex
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Scan each complete preprocessed capture once, retaining token spans in caller-owned contiguous storage.")
+
+	(use wove-file "./tokens.wove" (only (type ContextToken) (type ContextTokenScan)
+		(value identifier_token) (value number_token) (value quoted_token)
+		(value punctuation_token) (value directive_token)))
+	(use wove-file "../macro_uses.wove" (only quoted_end block_comment_end))
+	(use wove-file "../macro_tokens.wove" (only macro_digit macro_identifier_end))
+	(use wove-file "../../c/identifiers.wove" (only is_c_identifier_start is_c_identifier_byte))
+	(use wove-file "../../text/bytes.wove" (only same_bytes))
+
+	(let double_punctuation "->++--&&||<=>===!=<<>>+=-=*=/=%=&=|=^=##")
+	(let triple_punctuation ">>=<<=...")
+
+	(fn context_space
+		(:doc "Skip ASCII whitespace, including the control separators recognized by the reference scanner.")
+		(params (byte u8)) (returns bool)
+		(body (return (bool:or (bool:and (byte.not-lt 9u8) (u8:not-lt 13u8 byte))
+			(bool:and (byte.not-lt 28u8) (u8:not-lt 32u8 byte))))))
+
+	(fn line_end
+		(:doc "Retain directive text through the last byte before its newline.")
+		(params (source (shared-array u8)) (start i32)) (returns i32)
+		(body
+			(let-mut end start)
+			(while
+				(:doc "The final physical line may end exactly at the capture boundary.")
+				(bool:and (end.lt source.len) (u8:not-eq source[end] 10u8))
+				(body (set end end.inc)))
+			(return end)))
+
+	(fn quote_offset
+		(:doc "Recognize ordinary, wide and UTF-prefixed string or character tokens before identifier scanning.")
+		(params (source (shared-array u8)) (start i32)) (returns i32)
+		(body
+			(let first source[start])
+			(if (bool:or (first.eq 34u8) (first.eq 39u8)) (then (return start)))
+			(if (start.inc.eq source.len) (then (return -1i32)))
+			(if
+				(:doc "The single-letter prefixes are literal token bytes, not independent identifiers.")
+				(bool:or (first.eq 117u8) (bool:or (first.eq 85u8) (first.eq 76u8)))
+				(then
+					(let next source[start.inc])
+					(if (bool:or (next.eq 34u8) (next.eq 39u8)) (then (return start.inc)))
+					(if
+						(:doc "Only lowercase u may introduce the two-byte u8 prefix.")
+						(bool:and (bool:and (first.eq 117u8) (next.eq 56u8)) (i32:lt (start.add 2i32) source.len))
+						(then
+							(let quote source[(start.add 2i32)])
+							(if (bool:or (quote.eq 34u8) (quote.eq 39u8)) (then (return (start.add 2i32))))))))
+			(return -1i32)))
+
+	(fn number_end
+		(:doc "Match the reference's counted numeric words, retaining exponent signs as separate punctuation.")
+		(params (source (shared-array u8)) (start i32)) (returns i32)
+		(body
+			(let-mut end start.inc)
+			(while
+				(:doc "Letters, digits, underscores and dots continue one numeric observation token.")
+				(end.lt source.len)
+				(body
+					(let byte source[end])
+					(if
+						(:doc "The first nonnumeric-word byte remains for the next token.")
+						(bool:not (bool:or (call is_c_identifier_byte byte) (byte.eq 46u8)))
+						(then (return end)))
+					(set end end.inc)))
+			(return end)))
+
+	(fn punctuation_width
+		(:doc "Use maximal matching for the reference scanner's multi-byte punctuation set.")
+		(params (source (shared-array u8)) (start i32)) (returns i32)
+		(body
+			(if
+				(:doc "Check all three-byte spellings before shorter punctuation.")
+				(i32:ge (source.len.sub start) 3i32)
+				(then
+					(for
+						(:doc "The packed table has three equal-width entries.")
+						(let index) (range 0i32 3i32)
+						(body
+							(let offset (index.mul 3i32))
+							(if
+								(:doc "Only the complete three-byte spelling selects this operator.")
+								(call same_bytes (borrow-shared source) start (start.add 3i32)
+								(borrow-shared triple_punctuation) offset (offset.add 3i32))
+								(then (return 3i32)))))))
+			(if
+				(:doc "A trailing single byte cannot match a two-byte operator.")
+				(i32:ge (source.len.sub start) 2i32)
+				(then
+					(for
+						(:doc "Each adjacent pair is one closed operator spelling.")
+						(let index) (range 0i32 (i32:div double_punctuation.len 2i32))
+						(body
+							(let offset (index.mul 2i32))
+							(if
+								(:doc "A pair matches its whole spelling, never a prefix.")
+								(call same_bytes (borrow-shared source) start (start.add 2i32)
+								(borrow-shared double_punctuation) offset (offset.add 2i32))
+								(then (return 2i32)))))))
+			(return 1i32)))
+
+	(fn next_context_token
+		(:doc "Skip comments and whitespace, rejecting incomplete quoted/comment captures instead of inventing a token.")
+		(params (source (shared-array u8)) (start i32)) (returns ContextToken)
+		(body
+			(let-mut cursor start)
+			(while
+				(:doc "Every skipped item advances the byte cursor within the supplied capture.")
+				(cursor.lt source.len)
+				(body
+					(let byte source[cursor])
+					(if (call context_space byte) (then (set cursor cursor.inc) (continue)))
+					(if
+						(:doc "Comments never contribute declaration identity or operative directives.")
+						(bool:and (byte.eq 47u8) (cursor.inc.lt source.len))
+						(then
+							(let next source[cursor.inc])
+							(if
+								(:doc "A block comment must have an observed closing delimiter.")
+								(next.eq 42u8)
+								(then
+									(let end (call block_comment_end (borrow-shared source) (cursor.add 2i32)))
+									(if
+										(:doc "The shared reader reports the boundary for both a closed final comment and a truncated one.")
+										(bool:or (end.lt (cursor.add 4i32)) (bool:or (u8:not-eq source[(end.sub 2i32)] 42u8)
+											(u8:not-eq source[end.dec] 47u8)))
+										(then (return (ContextToken.new (start cursor) (end end) (kind -1i32)))))
+									(set cursor end)
+									(continue)))
+							(if
+								(:doc "A line comment ends before the next physical line's tokens.")
+								(next.eq 47u8)
+								(then (set cursor (call line_end (borrow-shared source) cursor)) (continue)))))
+					(if
+						(:doc "Preserve the complete directive spelling; later policy checks every pragma and its scope.")
+						(byte.eq 35u8)
+						(then (return (ContextToken.new (start cursor)
+							(end (call line_end (borrow-shared source) cursor)) (kind directive_token)))))
+					(let quote (call quote_offset (borrow-shared source) cursor))
+					(if
+						(:doc "Prefixes belong to their quoted token, and escape bytes cannot terminate it.")
+						quote.not-ltz
+						(then
+							(let end (call quoted_end (borrow-shared source) quote.inc source[quote]))
+							(if end.ltz (then (return (ContextToken.new (start cursor) (end source.len) (kind -1i32)))))
+							(return (ContextToken.new (start cursor) (end end) (kind quoted_token)))))
+					(if
+						(:doc "Only complete ASCII identifiers can be generated names or declaration words.")
+						(call is_c_identifier_start byte)
+						(then (return (ContextToken.new (start cursor)
+							(end (call macro_identifier_end (borrow-shared source) cursor source.len)) (kind identifier_token)))))
+					(let-mut numeric (call macro_digit byte))
+					(if
+						(:doc "A dot followed by a decimal digit begins a numeric token.")
+						(bool:and (byte.eq 46u8) (cursor.inc.lt source.len))
+						(then (set numeric (call macro_digit source[cursor.inc]))))
+					(if
+						(:doc "Numeric words retain their whole spelling before comparison or literal normalization.")
+						numeric
+						(then (return (ContextToken.new (start cursor)
+							(end (call number_end (borrow-shared source) cursor)) (kind number_token)))))
+					(return (ContextToken.new (start cursor)
+						(end (cursor.add (call punctuation_width (borrow-shared source) cursor))) (kind punctuation_token)))))
+			(return (ContextToken.new (start source.len) (end source.len) (kind 0i32)))))
+
+	(fn write_context_tokens
+		(:doc "Fill one contiguous token table; an exhausted table or incomplete input supplies no complete proof.")
+		(params (source (shared-array u8)) (tokens (mut-array ContextToken))) (returns ContextTokenScan)
+		(body
+			(if
+				(:doc "A capture at the transport limit may be truncated and cannot supply evidence.")
+				(source.len.not-lt 67108864i32)
+				(then (return (ContextTokenScan.new (count 0i32) (complete (bool false))))))
+			(let-mut cursor 0i32)
+			(let-mut count 0i32)
+			(while
+				(:doc "Each stored token advances beyond the previous cursor, bounding both scans and row writes.")
+				(cursor.lt source.len)
+				(body
+					(let token (call next_context_token (borrow-shared source) cursor))
+					(if token/kind.eqz (then (return (ContextTokenScan.new (count count) (complete (bool true))))))
+					(if
+						(:doc "No partial or over-capacity observation may be certified.")
+						(bool:or (token/kind.ltz.or (token/end.le cursor)) (count.eq tokens.len))
+						(then (return (ContextTokenScan.new (count count) (complete (bool false))))))
+					(tokens.set count token)
+					(set count count.inc)
+					(set cursor token/end)))
+			(return (ContextTokenScan.new (count count) (complete (bool true))))))
+)

@@ -1,0 +1,170 @@
+(module context_classify
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Classify complete balanced declarations with the reference's exact generated-name rules.")
+
+	(use wove-file "./tokens.wove" (only (type ContextToken) generated_context_name token_equals token_punctuation
+		(value identifier_token)))
+	(use wove-file "./model.wove" (only (type ContextDeclaration)
+		(value native_context) (value type_declaration) (value function_definition)
+		(value function_prototype) (value object_declaration)))
+	(use wove-file "./names.wove" (only register_context_type))
+	(use wove-file "./words.wove" (only context_word_in (value c_words) (value tag_words)))
+
+	(let typedef_word "typedef")
+	(let enum_word "enum")
+	(let struct_word "struct")
+	(let union_word "union")
+	(let assertion_words "_Static_assert\u0000static_assert\u0000")
+
+	(fn selected_context_name
+		(:doc "Closed body parsing first observes every identifier; the native context selects only generated families.")
+		(params (source (shared-array u8)) (token ContextToken) (closed bool)) (returns bool)
+		(body
+			(if (token/kind.not-eq identifier_token) (then (return (bool false))))
+			(return (bool:or closed (call generated_context_name (borrow-shared source) token)))))
+
+	(fn context_typedef
+		(:doc "Only a typedef among the first three words enters the reference's typedef declaration path.")
+		(params (source (shared-array u8)) (tokens (shared-array ContextToken)) (first i32) (last i32)) (returns bool)
+		(body
+			(let-mut end (first.add 3i32))
+			(if (last.lt end) (then (set end last)))
+			(for
+				(:doc "Leading extension words may precede typedef without changing its alias identity.")
+				(let index) (range first end)
+				(body
+					(if
+						(:doc "Pointer typedefs enter the type-name index using their complete identifier.")
+						(call token_equals (borrow-shared source) tokens[index] (borrow-shared typedef_word))
+						(then (return (bool true))))))
+			(return (bool false))))
+
+	(fn pointer_typedef_name
+		(:doc "Recognize the exact parenthesized pointer-name pattern used by the reference.")
+		(params (source (shared-array u8)) (tokens (shared-array ContextToken))
+			(first i32) (last i32) (index i32)) (returns bool)
+		(body
+			(if (bool:or (index.lt (first.add 2i32)) (index.inc.not-lt last)) (then (return (bool false))))
+			(return (bool:and (call token_punctuation (borrow-shared source) tokens[(index.sub 2i32)] 40u8)
+				(bool:and (call token_punctuation (borrow-shared source) tokens[index.dec] 42u8)
+					(call token_punctuation (borrow-shared source) tokens[index.inc] 41u8))))))
+
+	(fn register_context_typedefs
+		(:doc "Record all reference-recognized aliases before they can be mistaken for a function declarator.")
+		(params (source (shared-array u8)) (tokens (shared-array ContextToken))
+			(first i32) (last i32) (names (mut-array i32))) (returns bool)
+		(body
+			(if (i32:lt (last.sub first) 2i32) (then (return (bool false))))
+			(let final last.dec.dec)
+			(if
+				(:doc "A trailing scalar or record alias is one exact identifier.")
+				(i32:eq tokens[final]/kind identifier_token)
+				(then
+					(if
+						(:doc "Function identity uses the candidate proven by the balanced declaration walk.")
+						(bool:not (call register_context_type (borrow-shared source) (borrow-shared tokens) (borrow-mut names) final))
+						(then (return (bool false))))))
+			(for
+				(:doc "Array aliases and parenthesized pointer aliases retain their original token rows.")
+				(let index) (range first last.dec)
+				(body
+					(if
+						(:doc "Only identifier-shaped names can populate the typedef index.")
+						(bool:and (i32:eq tokens[index]/kind identifier_token)
+							(bool:or (call token_punctuation (borrow-shared source) tokens[index.inc] 91u8)
+								(call pointer_typedef_name (borrow-shared source) (borrow-shared tokens) first last index)))
+						(then
+							(if
+								(:doc "Only a selected exact tag name identifies a forward type declaration.")
+								(bool:not (call register_context_type (borrow-shared source) (borrow-shared tokens) (borrow-mut names) index))
+								(then (return (bool false))))))))
+			(return (bool true))))
+
+	(fn context_declaration_key
+		(:doc "Compute kind and complete name from one balanced declaration; native declarations without a selected key remain ordered context.")
+		(params (source (shared-array u8)) (tokens (shared-array ContextToken))
+			(first i32) (last i32) (function i32) (closed bool)) (returns ContextDeclaration)
+		(body
+			(let-mut kind native_context)
+			(let-mut name -1i32)
+			(if
+				(:doc "A typedef's trailing alias takes precedence over any nested pointer-name pattern.")
+				(call context_typedef (borrow-shared source) (borrow-shared tokens) first last)
+				(then
+					(if
+						(:doc "A selected trailing name identifies the whole typedef declaration.")
+						(bool:and (i32:ge (last.sub first) 2i32)
+							(call selected_context_name (borrow-shared source) tokens[last.dec.dec] closed))
+						(then (set name last.dec.dec))
+						(else
+							(let-mut index (first.add 2i32))
+							(while
+								(:doc "The last selected pointer alias matches the reference's declaration walk.")
+								(index.lt last.dec)
+								(body
+									(if
+										(:doc "Parenthesized pointer names are checked as complete identifiers.")
+										(bool:and (call pointer_typedef_name (borrow-shared source) (borrow-shared tokens) first last index)
+											(call selected_context_name (borrow-shared source) tokens[index] closed))
+										(then (set name index)))
+									(set index index.inc)))))
+					(if name.not-ltz (then (set kind type_declaration))))
+				(else
+					(if
+						(:doc "An observed function name wins over forward tags and object declarators.")
+						(bool:and function.not-ltz (call selected_context_name (borrow-shared source) tokens[function] closed))
+						(then
+							(set name function)
+							(set kind function_prototype)
+							(if
+								(:doc "Only a closing body brace marks a definition.")
+								(call token_punctuation (borrow-shared source) tokens[last.dec] 125u8)
+								(then (set kind function_definition))))
+						(else
+							(if
+								(:doc "A forward tag has exactly its keyword, selected name and semicolon.")
+								(bool:and (i32:eq (last.sub first) 3i32)
+									(bool:and (call context_word_in (borrow-shared source) tokens[first] (borrow-shared tag_words))
+										(bool:and (call selected_context_name (borrow-shared source) tokens[first.inc] closed)
+											(call token_punctuation (borrow-shared source) tokens[last.dec] 59u8))))
+								(then (set name first.inc) (set kind type_declaration))
+								(else
+									(let-mut depth 0i32)
+									(for
+										(:doc "An object name must appear at declaration depth zero before an initializer, extent, separator or terminator.")
+										(let index) (range first last.dec)
+										(body
+											(let token tokens[index])
+											(let next tokens[index.inc])
+											(if
+												(:doc "Keywords and nested fields are never object identities.")
+												(bool:and depth.eqz (bool:and
+													(bool:not (call context_word_in (borrow-shared source) token (borrow-shared c_words)))
+													(bool:and (call selected_context_name (borrow-shared source) token closed)
+														(bool:or (call token_punctuation (borrow-shared source) next 61u8)
+															(bool:or (call token_punctuation (borrow-shared source) next 91u8)
+																(bool:or (call token_punctuation (borrow-shared source) next 59u8)
+																	(call token_punctuation (borrow-shared source) next 44u8)))))))
+												(then (set name index) (set kind object_declaration) (break)))
+											(if
+												(:doc "Opening delimiters protect nested declaration names.")
+												(bool:or (call token_punctuation (borrow-shared source) token 40u8)
+													(bool:or (call token_punctuation (borrow-shared source) token 123u8)
+														(call token_punctuation (borrow-shared source) token 91u8)))
+												(then (set depth depth.inc)))
+											(if
+												(:doc "Closing delimiters restore the enclosing declaration depth.")
+												(bool:or (call token_punctuation (borrow-shared source) token 41u8)
+													(bool:or (call token_punctuation (borrow-shared source) token 125u8)
+														(call token_punctuation (borrow-shared source) token 93u8)))
+												(then (set depth depth.dec)))))))))))
+			(let-mut name_start -1i32)
+			(let-mut name_end -1i32)
+			(if
+				(:doc "Keep byte identity stable even when later normalization compacts token indices.")
+				name.not-ltz
+				(then (set name_start tokens[name]/start) (set name_end tokens[name]/end)))
+			(return (ContextDeclaration.new (first first) (last last) (kind kind)
+				(name_start name_start) (name_end name_end) (body -1i32) (flags 0u32)))))
+)

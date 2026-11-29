@@ -1,0 +1,61 @@
+(module context_helpers
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Track helper uses and prohibit duplicated state or observable per-unit addresses.")
+
+	(use wove-file "./tokens.wove" (only (type ContextToken) token_punctuation (value identifier_token)))
+	(use wove-file "./model.wove" (only (type ContextDeclaration) (value function_definition)
+		(value function_prototype) (value static_inline) (value persistent_body) (value string_body)))
+	(use wove-file "./index.wove" (only context_row_name))
+	(use wove-file "./equality.wove" (only context_key_slot))
+	(use wove-file "./words.wove" (only context_word_in))
+
+	(fn repeatable_context_helper
+		(:doc "Only a stateless static-inline function outside the closed callback set may have multiple copies.")
+		(params (source (shared-array u8)) (row ContextDeclaration) (callbacks (shared-array u8))) (returns bool)
+		(body
+			(let inline (row/flags.and static_inline))
+			(let persistent (row/flags.and persistent_body))
+			(let string (row/flags.and string_body))
+			(return (bool:and (row/kind.eq function_definition)
+				(bool:and row/body.not-ltz (bool:and inline.not-eqz
+					(bool:and persistent.eqz (bool:and string.eqz
+						(bool:not (call context_word_in (borrow-shared source) (call context_row_name row)
+							(borrow-shared callbacks)))))))))))
+
+	(fn observe_context_helper_uses
+		(:doc "Retain address-sensitive uses until definition counts reveal which helpers are duplicated.")
+		(params (original (shared-array u8)) (rows (shared-array ContextDeclaration)) (slots (shared-array i32))
+			(source (shared-array u8)) (tokens (shared-array ContextToken)) (row ContextDeclaration)
+			(addresses (mut-array u8))) (returns i32)
+		(body
+			(if (row/kind.eq function_prototype) (then (return 0i32)))
+			(let-mut first row/first)
+			(if (row/kind.eq function_definition) (then (set first row/body.inc)))
+			(for
+				(:doc "A function's own declarator is excluded, while initializers and actual body expressions retain identity uses.")
+				(let index) (range first row/last)
+				(body
+					(let token tokens[index])
+					(if (token/kind.not-eq identifier_token) (then (continue)))
+					(let slot (call context_key_slot (borrow-shared original) (borrow-shared rows) (borrow-shared slots)
+						(borrow-shared source) function_definition token))
+					(if slot.ltz (then (return 21i32)))
+					(let stored slots[slot])
+					(if stored.eqz (then (continue)))
+					(let-mut address (bool true))
+					(if
+						(:doc "Only a direct call immediately followed by an opening parenthesis can be identity independent.")
+						(index.inc.lt row/last)
+						(then (set address (bool:not (call token_punctuation (borrow-shared source) tokens[index.inc] 40u8)))))
+					(if
+						(:doc "Explicit address-taking remains observable even in a parenthesized call expression.")
+						(index.gt first)
+						(then
+							(if
+								(:doc "An explicit address operator also forbids treating the following apparent call as identity-free.")
+								(call token_punctuation (borrow-shared source) tokens[index.dec] 38u8)
+								(then (set address (bool true))))))
+					(if address (then (addresses.set stored.dec 1u8)))))
+			(return 0i32)))
+)

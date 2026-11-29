@@ -302,6 +302,7 @@ test-native-dependency-plan: $(NATIVE_COMPILER)
 # Check the internal Wove-only interface writer separately from production split admission.
 .PHONY: test-native-context-interface
 test-native-context-interface: $(NATIVE_COMPILER)
+	$(PYTHON) tests/stage-2/native_context/core/check.py "$(NATIVE_COMPILER)"
 	$(PYTHON) tests/stage-2/native_context/check_certificate.py
 	$(PYTHON) tests/stage-2/native_context/check_dependencies.py
 	$(PYTHON) tests/stage-2/native_context/check.py "$(NATIVE_COMPILER)"
