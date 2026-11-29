@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -71,7 +70,7 @@ def check_case(case, settings, fixtures, tools, runtime):
 # Keep compiler paths and all case inputs outside the isolated project being compiled.
 def main(seed, runtime, manifest):
 	settings = json.loads("\n".join(line for line in manifest.read_text().splitlines() if not line.startswith("//")))
-	tools = {"{seed}": [sys.executable, str(seed)], "{clang}": shlex.split(os.environ.get("WOVE_TEST_CLANG", "clang"))}
+	tools = {"{seed}": [sys.executable, str(seed)], "{clang}": [os.environ.get("WOVE_TEST_CLANG", "clang")]}
 	for case in settings["cases"]:
 		check_case(case, settings, manifest.parent, tools, runtime)
 		print(case["name"], flush=True)

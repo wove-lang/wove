@@ -45,6 +45,11 @@ def environment_name(node: Form) -> str | None:
 				raise SourceError(directive.line)
 			if not operand.text or "\0" in operand.text or "=" in operand.text:
 				raise SourceError(operand.line)
+			# A source key must be valid Unicode before it can enter the native environment query.
+			try:
+				operand.text.encode("utf-8")
+			except UnicodeEncodeError:
+				raise SourceError(operand.line) from None
 			name = operand.text
 	return name
 
