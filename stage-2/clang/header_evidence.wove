@@ -1,0 +1,59 @@
+(module clang_header_evidence
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Retain parsed declarations and include evidence for one header observation.")
+
+	(use wove-file "./ast.wove" (only parse_clang_ast index_clang_ast empty_clang_ast empty_clang_index
+		(type ClangAst) (type OwnedClangIndex)))
+	(use wove-file "./observation.wove" (only (type ClangObservation) failed_observation))
+	(use wove-file "./macros.wove" (only (type MacroIndex) empty_macro_index))
+	(use wove-file "./run.wove" (only observe_header))
+	(use wove-file "../c/probe.wove" (only query_indexed probe_run_at (type QuerySite) (type HeaderQuery)))
+	(use wove-file "./index.wove" (only (type ClangIndex) (type ClangDeclaration)))
+	(use wove-file "../json/reader.wove" (only (type JsonNode)))
+
+	(struct HeaderEvidence
+		(:doc "Own the frontend result and its parsed tree and declaration index until the last lookup.")
+		(fields (capture ClangObservation) (tree ClangAst) (table OwnedClangIndex) (macros MacroIndex)
+			(present bool) (error u32)))
+
+	(fn failed_header_evidence
+		(:doc "A failed observation has no usable declarations or include witness.")
+		(params (error u32)) (returns HeaderEvidence)
+		(body (return (HeaderEvidence.new (capture (call failed_observation error))
+			(tree (call empty_clang_ast 0u32)) (table (call empty_clang_index))
+			(macros (call empty_macro_index 0u32)) (present (bool false)) (error error)))))
+
+	(fn header_presence
+		(:doc "Resolve the presence enum using the index already built for this capture.")
+		(params (capture (shared-array u8)) (index ClangIndex) (nodes (shared-array JsonNode))
+			(declarations (shared-array ClangDeclaration)) (names (shared-array u8))) (returns HeaderQuery)
+		(body (return (call query_indexed (borrow-shared capture) QuerySite.alloc
+			(call probe_run_at 0u32 0i32 capture.len) index (borrow-shared nodes)
+			(borrow-shared declarations) (borrow-shared names)))))
+
+	(fn observe_header_evidence
+		(:doc "Capture and index one complete rendered header probe in its original frontend context.")
+		(params (program (shared-array u8)) (options (shared-array u8)) (directory (shared-array u8))
+			(source (shared-array u8))) (returns HeaderEvidence)
+		(body
+			(if source.len.eqz (then (return (call failed_header_evidence 1u32))))
+			(let observation (call observe_header (borrow-shared program) (borrow-shared options)
+				(borrow-shared directory) (borrow-shared source) (bool false)))
+			(if observation/error.gtz (then (return (call failed_header_evidence observation/error))))
+			(let tree (call parse_clang_ast (borrow-shared (struct:get observation output)) 2097152i32))
+			(let parsed tree/parsed)
+			(if
+				(:doc "Keep exhausted workspace distinct from malformed frontend stdout.")
+				parsed/error.gtz
+				(then
+					(let error (if (parsed/error.eq 11u32) (then 7u32) (else 6u32)))
+					(return (call failed_header_evidence error))))
+			(let indexed (call index_clang_ast (borrow-shared (struct:get observation output))
+				(borrow-shared (struct:get tree nodes)) parsed))
+			(let query (call header_presence (borrow-shared (struct:get observation output))
+				indexed/index (borrow-shared (struct:get tree nodes))
+				(borrow-shared (struct:get indexed declarations)) (borrow-shared (struct:get indexed names))))
+			(return (HeaderEvidence.new (capture (move observation)) (tree (move tree)) (table (move indexed))
+				(macros (call empty_macro_index 0u32)) (present query/present) (error query/error)))))
+)

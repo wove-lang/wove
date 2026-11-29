@@ -6,7 +6,9 @@
 	(use wove-file "./timing.wove" (only (type CommandTiming) time_phase (value target_phase)))
 	(use wove-file "./clang.wove" (only clang_program))
 	(use wove-file "./int256_target.wove" (only probe_int256))
-	(use wove-file "../clang/query.wove" (only query_clang_frontend (type QuerySite)))
+	(use wove-file "../c/probe.wove" (only render_frontend_header_source))
+	(use wove-file "../clang/header_evidence.wove" (only observe_header_evidence))
+	(use wove-file "../clang/query.wove" (only (type QuerySite)))
 	(use wove-file "../clang/index.wove" (only (type ClangDeclaration) (type ClangIndex)))
 	(use wove-file "../clang/values.wove" (only clang_probe_value clang_probe_u32 (type ProbeWord)))
 	(use wove-file "../json/reader.wove" (only (type JsonNode)))
@@ -156,65 +158,52 @@
 
 	(fn query_numeric_support
 		(:doc "Read the archive's capability facts in one query using the selected frontend options.")
-		(params (options (shared-array u8)) (directory (shared-array u8)) (site QuerySite)) (returns NumericSupport)
+		(params (options (shared-array u8)) (directory (shared-array u8))) (returns NumericSupport)
 		(body
 			(let program (call clang_program))
 			(let empty (array:alloc u8 0i32))
-			(let-mut width 1048576i32)
-			(while
-				(:doc "The same workspace bound as other live Clang probes accommodates forwarded includes.")
-				(width.lt 33554432i32)
-				(body
-					(let-mut capture (array:alloc u8 width))
-					(let-mut trace (array:alloc u8 width))
-					(let-mut nodes (array:alloc JsonNode (i32:from-u32 (width.to-u32.shr 3i32))))
-					(let-mut declarations (array:alloc ClangDeclaration (i32:from-u32 (width.to-u32.shr 6i32))))
-					(let-mut names (array:alloc u8 (i32:from-u32 (width.to-u32.shr 1i32))))
-					(let result (call query_clang_frontend (borrow-shared program) (borrow-shared options)
-						(borrow-shared directory) (borrow-shared empty) (borrow-shared float_header)
-						site (borrow-mut capture) (borrow-mut nodes)
-						(borrow-mut declarations) (borrow-mut names) (borrow-mut trace)))
-					(let error result/error)
+			(let source (call render_frontend_header_source (borrow-shared empty) (borrow-shared float_header)))
+			(let result (call observe_header_evidence (borrow-shared program) (borrow-shared options)
+				(borrow-shared directory) (borrow-shared source)))
+			(if
+				(:doc "Only a successful, indexed capability probe can distinguish availability from failure.")
+				result/error.gtz
+				(then (return (NumericSupport.new (half f16_probe_failed) (extended f80_probe_failed)
+					(quad f128_probe_failed) (wide_integer int128_probe_failed)))))
+			(let capture (borrow-shared (struct:get (struct:get result capture) output)))
+			(let nodes (borrow-shared (struct:get (struct:get result tree) nodes)))
+			(let declarations (borrow-shared (struct:get (struct:get result table) declarations)))
+			(let names (borrow-shared (struct:get (struct:get result table) names)))
+			(let index (struct:get (struct:get result table) index))
+			(let half_flag (call target_numeric_fact (borrow-shared capture) index
+				(borrow-shared nodes) (borrow-shared declarations) (borrow-shared names)
+				(borrow-shared half_fact)))
+			(let mantissa (call target_numeric_fact (borrow-shared capture) index
+				(borrow-shared nodes) (borrow-shared declarations) (borrow-shared names)
+				(borrow-shared mantissa_fact)))
+			(let quad_flag (call target_numeric_fact (borrow-shared capture) index
+				(borrow-shared nodes) (borrow-shared declarations) (borrow-shared names)
+				(borrow-shared quad_fact)))
+			(let wide_flag (call target_numeric_fact (borrow-shared capture) index
+				(borrow-shared nodes) (borrow-shared declarations) (borrow-shared names)
+				(borrow-shared wide_integer_fact)))
+			(let wide_integer (call numeric_fact_status wide_flag 1u32 int128_unavailable int128_probe_failed))
+			(let half (call numeric_fact_status half_flag 1u32 f16_unavailable f16_probe_failed))
+			(let extended (call numeric_fact_status mantissa 64u32 f80_unavailable f80_probe_failed))
+			(let quad_native (call numeric_fact_status mantissa 113u32 f128_unavailable f128_probe_failed))
+			(let quad_extension (call numeric_fact_status quad_flag 1u32 f128_unavailable f128_probe_failed))
+			(let-mut quad 0u32)
+			(if
+				(:doc "Either native spelling suffices. A failed fact matters only when the other spelling is unavailable.")
+				(quad_native.gtz.and quad_extension.gtz)
+				(then
+					(set quad f128_unavailable)
 					(if
-						(:doc "Only a successful, indexed capability probe can distinguish availability from failure.")
-						error.eqz
-						(then
-							(let index result/index)
-							(let half_flag (call target_numeric_fact (borrow-shared capture) index
-								(borrow-shared nodes) (borrow-shared declarations) (borrow-shared names)
-								(borrow-shared half_fact)))
-							(let mantissa (call target_numeric_fact (borrow-shared capture) index
-								(borrow-shared nodes) (borrow-shared declarations) (borrow-shared names)
-								(borrow-shared mantissa_fact)))
-							(let quad_flag (call target_numeric_fact (borrow-shared capture) index
-								(borrow-shared nodes) (borrow-shared declarations) (borrow-shared names)
-								(borrow-shared quad_fact)))
-							(let wide_flag (call target_numeric_fact (borrow-shared capture) index
-								(borrow-shared nodes) (borrow-shared declarations) (borrow-shared names)
-								(borrow-shared wide_integer_fact)))
-							(let wide_integer (call numeric_fact_status wide_flag 1u32 int128_unavailable int128_probe_failed))
-							(let half (call numeric_fact_status half_flag 1u32 f16_unavailable f16_probe_failed))
-							(let extended (call numeric_fact_status mantissa 64u32 f80_unavailable f80_probe_failed))
-							(let quad_native (call numeric_fact_status mantissa 113u32 f128_unavailable f128_probe_failed))
-							(let quad_extension (call numeric_fact_status quad_flag 1u32 f128_unavailable f128_probe_failed))
-							(let-mut quad 0u32)
-							(if
-								(:doc "Either native spelling suffices. A failed fact matters only when the other spelling is unavailable.")
-								(quad_native.gtz.and quad_extension.gtz)
-								(then
-									(set quad f128_unavailable)
-									(if
-										(:doc "A missing fact prevents a definite unavailable result.")
-										(bool:or (quad_native.eq f128_probe_failed)
-											(quad_extension.eq f128_probe_failed))
-										(then (set quad f128_probe_failed)))))
-							(return (NumericSupport.new (half half) (extended extended) (quad quad) (wide_integer wide_integer)))))
-					(if
-						(:doc "Only output or index exhaustion can be repaired with a larger workspace.")
-						(bool:not (bool:or (error.eq 5u32) (error.eq 7u32)))
-						(then (return (NumericSupport.new (half f16_probe_failed) (extended f80_probe_failed) (quad f128_probe_failed) (wide_integer int128_probe_failed)))))
-					(set width (width.add width))))
-			(return (NumericSupport.new (half f16_probe_failed) (extended f80_probe_failed) (quad f128_probe_failed) (wide_integer int128_probe_failed)))))
+						(:doc "A missing fact prevents a definite unavailable result.")
+						(bool:or (quad_native.eq f128_probe_failed)
+							(quad_extension.eq f128_probe_failed))
+						(then (set quad f128_probe_failed)))))
+			(return (NumericSupport.new (half half) (extended extended) (quad quad) (wide_integer wide_integer)))))
 
 	(fn check_bit_integer_support
 		(:doc "Run the independent link probe only for a checked exact 256-bit type or literal.")
@@ -293,7 +282,7 @@
 				(then (return (call check_bit_integer_support (borrow-shared files) (borrow-shared nodes)
 					(borrow-shared options) (borrow-shared libraries) bit_integer accepted))))
 			(let site (call target_site (borrow-shared files) nodes[first]))
-			(let support (call query_numeric_support (borrow-shared options) (borrow-shared directory) site))
+			(let support (call query_numeric_support (borrow-shared options) (borrow-shared directory)))
 			(if
 				(:doc "Retain the original binary16 source span when it is the unsupported width.")
 				(bool:and (i32:lt -1i32 half) support/half.gtz)
