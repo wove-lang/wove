@@ -1,0 +1,306 @@
+(module native_dependency_plan
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Inventory native dependencies in the checked graph without changing numbered build eligibility.")
+
+	(use c-header "<stdlib.h>" (only getenv))
+	(use wove-file "./report.wove" (only plan_span report_native_row (type PlanSpan)))
+	(use wove-file "./types.wove" (only defining_file report_layout (type BodySite)))
+	(use wove-file "../../c/arguments.wove" (only is_c_value_mode (value c_retained_callback_argument)))
+	(use wove-file "../../emit/c_null.wove" (only named_null_argument))
+	(use wove-file "../../emit/units.wove" (only plan_unit_assignments (type UnitIndex)))
+	(use wove-file "../../scalar/flow.wove" (only is_c_value_expression (value c_value_assignment) (value c_value_snapshot_expression) (type ScalarStatement)))
+	(use wove-file "../../scalar/function_rows.wove" (only checked_function_count (type ScalarFunction) (type ScalarParameter)))
+	(use wove-file "../../scalar/loans.wove" (only (type ScalarExpression)))
+	(use wove-file "../../scalar/records.wove" (only is_native_integer (type ScalarRecord)))
+	(use wove-file "../../scalar/syntax.wove" (only is_direct_call (value fn_ref_kind)))
+	(use wove-file "../../source/c_names.wove" (only native_symbol_start native_symbol_end))
+	(use wove-file "../../source/c_scope.wove" (only declaring_c_bridge))
+	(use wove-file "../../source/module.wove" (only form_parts))
+	(use wove-file "../../source/graph.wove" (only (type GraphBinding)))
+	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../source/types.wove" (only is_builtin_scalar void_type))
+
+	(let environment "WOVE_NATIVE_PLAN")
+	(let file_row "file")
+	(let body_row "body")
+	(let unit_row "unit")
+	(let full_context "full-context")
+	(let candidate "candidate")
+	(let scalar_call "foreign-call")
+	(let scalar_macro "foreign-macro")
+	(let native_value "foreign-value")
+	(let variadic "retain-variadic")
+	(let adapter "retain-adapter")
+	(let source_context "retain-source-context")
+	(let native_release "retain-release")
+	(let native_address "retain-address")
+	(let header_context "header-context")
+	(let empty "")
+
+	(fn native_plan_enabled
+		(:doc "Keep normal builds free of dependency inventory work.")
+		(params) (returns bool)
+		(body
+			(let configured (call getenv (borrow-shared environment)))
+			(return configured.is-null.not)))
+
+	(fn plain_scalar
+		(:doc "Identify the direct value ABI considered by the first foreign-context experiment.")
+		(params (type u32)) (returns bool)
+		(body (return (bool:or (call is_builtin_scalar type) (call is_native_integer type)))))
+
+	(fn scalar_signature
+		(:doc "Require scalar formals with no checked argument adapters.")
+		(params (function ScalarFunction) (parameters (shared-array ScalarParameter))) (returns bool)
+		(body
+			(if
+				(:doc "Return values must cross the same plain scalar ABI.")
+				(bool:not (bool:or (call plain_scalar function/result) (function/result.eq (call void_type))))
+				(then (return (bool false))))
+			(let end (function/params.add function/arity))
+			(for
+				(:doc "A pointer, view, or converted operand needs an adapter-specific proof.")
+				(let index) (range function/params end)
+				(body
+					(let parameter parameters[index])
+					(if
+						(:doc "Exclude any parameter that needs native conversion.")
+						(bool:not (bool:and (call plain_scalar parameter/type) (call is_c_value_mode parameter/c_mode)))
+						(then (return (bool false))))))
+			(return (bool true))))
+
+	(fn report_operation
+		(:doc "Use the emitter's resolved C spelling and retain its original defining span.")
+		(params (source (shared-array u8)) (files (shared-array SuppliedFile))
+			(nodes (shared-array SourceNode)) (kind (shared-array u8)) (body_use BodySite) (symbol SourceNode)) (returns void)
+		(body
+			(let file (call defining_file (borrow-shared files) symbol))
+			(if file.ltz (then (return)))
+			(call report_native_row (borrow-shared kind) body_use/row body_use/site
+				(call plan_span file files[file]/source_start symbol)
+				(borrow-shared (source.range (call native_symbol_start symbol) (call native_symbol_end symbol))))
+			(let bridge (call declaring_c_bridge (borrow-shared source) (borrow-shared nodes) symbol))
+			(if
+				(:doc "Carry the declaring header to the Clang witness, including filename-sensitive user headers.")
+				bridge.not-ltz
+				(then
+					(let parts (call form_parts (borrow-shared source) (borrow-shared nodes) nodes[bridge]))
+					(let header nodes[parts/header])
+					(call report_native_row (borrow-shared header_context) body_use/row body_use/site
+						(call plan_span file files[file]/source_start header)
+						(borrow-shared (source.range header/start header/end)))))))
+
+	(fn report_call
+		(:doc "Separate candidate C shims from contracts whose current lowering needs the original context.")
+		(params (source (shared-array u8)) (files (shared-array SuppliedFile)) (nodes (shared-array SourceNode))
+			(parameters (shared-array ScalarParameter)) (body_use BodySite) (callee ScalarFunction) (address bool)) (returns bool)
+		(body
+			(if callee/body.not-ltz (then (return (bool false))))
+			(let symbol nodes[callee/name])
+			(if
+				(:doc "Replacing an address with a wrapper could change pointer identity.")
+				address
+				(then
+					(call report_operation (borrow-shared source) (borrow-shared files) (borrow-shared nodes)
+						(borrow-shared native_address) body_use symbol)
+					(return (bool true))))
+			(if
+				(:doc "A generic forwarder would lose the original variadic call site and its checked operands.")
+				callee/c_variadic.not-eqz
+				(then
+					(call report_operation (borrow-shared source) (borrow-shared files) (borrow-shared nodes)
+						(borrow-shared variadic) body_use symbol)
+					(return (bool true))))
+			(if
+				(:doc "The snapshot release can be emitted independently of the apparent result type.")
+				callee/c_snapshot_drop.not-ltz
+				(then
+					(call report_operation (borrow-shared source) (borrow-shared files) (borrow-shared nodes)
+						(borrow-shared native_release) body_use nodes[callee/c_snapshot_drop])))
+			(if
+				(:doc "Exclude adapter shapes until their ownership, layout and argument semantics have their own proof.")
+				(bool:or (callee/c_fixed.or callee/c_snapshot)
+					(bool:not (call scalar_signature callee (borrow-shared parameters))))
+				(then
+					(call report_operation (borrow-shared source) (borrow-shared files) (borrow-shared nodes)
+						(borrow-shared adapter) body_use symbol)
+					(return (bool true))))
+			(if
+				(:doc "A macro candidate keeps its individual source site for subsequent Clang certification.")
+				callee/c_macro
+				(then (call report_operation (borrow-shared source) (borrow-shared files) (borrow-shared nodes)
+					(borrow-shared scalar_macro) body_use symbol))
+				(else (call report_operation (borrow-shared source) (borrow-shared files) (borrow-shared nodes)
+					(borrow-shared scalar_call) body_use symbol)))
+			(return (bool false))))
+
+	(fn next_body_node
+		(:doc "Walk exactly the checked body's tree, including nodes with synthesized receiver expressions.")
+		(params (nodes (shared-array SourceNode)) (index i32) (root i32)) (returns i32)
+		(body
+			(let child nodes[index]/first_child)
+			(if child.not-ltz (then (return child)))
+			(let-mut cursor index)
+			(while
+				(:doc "Climb only within the body and never visit its following declaration.")
+				(bool:and cursor.not-ltz (cursor.not-eq root))
+				(body
+					(let node nodes[cursor])
+					(if node/next_sibling.not-ltz (then (return node/next_sibling)))
+					(set cursor node/parent)))
+			(return -1i32)))
+
+	(fn report_value
+		(:doc "Resolve live native expressions and native assignments through their checked original symbol nodes.")
+		(params (source (shared-array u8)) (files (shared-array SuppliedFile)) (nodes (shared-array SourceNode))
+			(body_use BodySite) (expression ScalarExpression) (statement ScalarStatement)) (returns bool)
+		(body
+			(if
+				(:doc "A named null witness must retain the frontend context of its call site.")
+				(call named_null_argument expression)
+				(then
+					(call report_operation (borrow-shared source) (borrow-shared files) (borrow-shared nodes)
+						(borrow-shared source_context) body_use nodes[expression/target])
+					(return (bool true))))
+			(if
+				(:doc "Snapshots use the checked native spelling in the projection slot.")
+				(expression/kind.eq c_value_snapshot_expression)
+				(then
+					(call report_operation (borrow-shared source) (borrow-shared files) (borrow-shared nodes)
+						(borrow-shared native_value) body_use nodes[expression/projection])))
+			(if
+				(:doc "A getter or setter must keep live storage semantics when certified.")
+				(call is_c_value_expression expression/kind)
+				(then
+					(call report_operation (borrow-shared source) (borrow-shared files) (borrow-shared nodes)
+						(borrow-shared native_value) body_use nodes[expression/target])))
+			(if
+				(:doc "A writable binding keeps the same backing C lvalue.")
+				(statement/kind.eq c_value_assignment)
+				(then
+					(call report_operation (borrow-shared source) (borrow-shared files) (borrow-shared nodes)
+						(borrow-shared native_value) body_use nodes[statement/target])))
+			(return (bool false))))
+
+	(fn report_signature
+		(:doc "Include native layouts that appear only in a result or formal C declaration.")
+		(params (source (shared-array u8)) (files (shared-array SuppliedFile)) (nodes (shared-array SourceNode))
+			(parameters (shared-array ScalarParameter)) (records (shared-array ScalarRecord)) (bindings (mut-array GraphBinding))
+			(body_use BodySite) (function ScalarFunction) (marks (mut-array i32)) (owners (mut-array i32))) (returns bool)
+		(body
+			(let-mut retained (call report_layout (borrow-shared source) (borrow-shared files) (borrow-shared nodes)
+				(borrow-shared records) (borrow-mut bindings) body_use function/result (borrow-mut marks) (borrow-mut owners)))
+			(let end (function/params.add function/arity))
+			(for
+				(:doc "Visit the complete checked parameter interval.")
+				(let index) (range function/params end)
+				(body
+					(set retained (bool:or (call report_layout (borrow-shared source) (borrow-shared files) (borrow-shared nodes)
+						(borrow-shared records) (borrow-mut bindings) body_use parameters[index]/type
+						(borrow-mut marks) (borrow-mut owners)) retained))))
+			(return retained)))
+
+	(fn report_body
+		(:doc "Inventory a body's checked expression types, call edges, and generated layout requirements.")
+		(params (source (shared-array u8)) (files (shared-array SuppliedFile)) (nodes (shared-array SourceNode))
+			(functions (shared-array ScalarFunction)) (parameters (shared-array ScalarParameter))
+			(records (shared-array ScalarRecord)) (bindings (mut-array GraphBinding))
+			(statements (shared-array ScalarStatement)) (expressions (shared-array ScalarExpression))
+			(row i32) (marks (mut-array i32)) (owners (mut-array i32))) (returns bool)
+		(body
+			(let caller functions[row])
+			(let name (call plan_span caller/file caller/source_base nodes[caller/name]))
+			(let body_use (BodySite.new (row row) (site name)))
+			(let-mut pinned (call report_signature (borrow-shared source) (borrow-shared files) (borrow-shared nodes)
+				(borrow-shared parameters) (borrow-shared records) (borrow-mut bindings) body_use caller
+				(borrow-mut marks) (borrow-mut owners)))
+			(let-mut index caller/body)
+			(while
+				(:doc "Read the already checked facts at each body row without reinterpreting its source spelling.")
+				index.not-ltz
+				(body
+					(let expression expressions[index])
+					(let statement statements[index])
+					(let use_site (call plan_span caller/file caller/source_base nodes[index]))
+					(let use (BodySite.new (row row) (site use_site)))
+					(set pinned (bool:or (call report_layout (borrow-shared source) (borrow-shared files) (borrow-shared nodes)
+						(borrow-shared records) (borrow-mut bindings) use expression/type (borrow-mut marks) (borrow-mut owners)) pinned))
+					(set pinned (bool:or (call report_layout (borrow-shared source) (borrow-shared files) (borrow-shared nodes)
+						(borrow-shared records) (borrow-mut bindings) use statement/type (borrow-mut marks) (borrow-mut owners)) pinned))
+					(set pinned (bool:or (call report_value (borrow-shared source) (borrow-shared files)
+						(borrow-shared nodes) use expression statement) pinned))
+					(let address (bool:or (expression/kind.eq fn_ref_kind)
+						(expression/kind.eq c_retained_callback_argument)))
+					(if
+						(:doc "A call or address keeps the defining signature even when the source uses an alias.")
+						(bool:or (call is_direct_call expression/kind) address)
+						(then
+							(let callee functions[expression/target])
+							(set pinned (bool:or (call report_signature (borrow-shared source) (borrow-shared files)
+								(borrow-shared nodes) (borrow-shared parameters) (borrow-shared records) (borrow-mut bindings)
+								use callee (borrow-mut marks) (borrow-mut owners)) pinned))
+							(set pinned (bool:or (call report_call (borrow-shared source) (borrow-shared files)
+								(borrow-shared nodes) (borrow-shared parameters) use callee address) pinned))))
+					(set index (call next_body_node (borrow-shared nodes) index caller/body))))
+			(return pinned)))
+
+	(fn report_native_plan
+		(:doc "Print the existing candidate balance and classify each body independently of build admission.")
+		(params (source (shared-array u8)) (files (shared-array SuppliedFile)) (nodes (shared-array SourceNode))
+			(functions (shared-array ScalarFunction)) (parameters (shared-array ScalarParameter))
+			(records (shared-array ScalarRecord)) (bindings (mut-array GraphBinding))
+			(statements (shared-array ScalarStatement)) (expressions (shared-array ScalarExpression)) (requested i32)) (returns void)
+		(body
+			(let count (call checked_function_count (borrow-shared functions)))
+			(let-mut units (array:alloc UnitIndex count))
+			(let-mut limit requested)
+			(if (limit.lt 1i32) (then (set limit 1i32)))
+			(let width (call plan_unit_assignments (borrow-shared functions) files.len limit (borrow-mut units)))
+			(let-mut marks (array:alloc i32 records.len))
+			(let-mut owners (array:alloc i32 nodes.len))
+			(let-mut totals (array:alloc i32 width))
+			(let-mut retained (array:alloc i32 width))
+			(let absent (PlanSpan.new (file -1i32) (start -1i32) (end -1i32)))
+			(for
+				(:doc "Record the source file table once for all half-open spans in the report.")
+				(let index file) (borrow-shared files)
+				(body
+					(call report_native_row (borrow-shared file_row) index absent absent
+						(borrow-shared (source.range file/path_start file/path_end)))))
+			(for
+				(:doc "Every emitted Wove definition has one diagnostic body row and one disposition.")
+				(let row) (range 0i32 count)
+				(body
+					(let caller functions[row])
+					(if
+						(:doc "Native declarations are dependencies, never members of body units.")
+						caller/body.not-ltz
+						(then
+							(let unit units[row]/value)
+							(let name nodes[caller/name])
+							(let span (call plan_span caller/file caller/source_base name))
+							(let placement (PlanSpan.new (file unit) (start -1i32) (end -1i32)))
+							(call report_native_row (borrow-shared body_row) row span placement
+								(borrow-shared (source.range name/start name/end)))
+							(let pinned (call report_body (borrow-shared source) (borrow-shared files) (borrow-shared nodes)
+								(borrow-shared functions) (borrow-shared parameters) (borrow-shared records) (borrow-mut bindings)
+								(borrow-shared statements) (borrow-shared expressions) row (borrow-mut marks) (borrow-mut owners)))
+							(let total totals[unit])
+							(totals.set unit total.inc)
+							(if
+								(:doc "Record a full-context reason without changing the existing balanced placement.")
+								pinned
+								(then
+									(let count retained[unit])
+									(retained.set unit count.inc)
+									(call report_native_row (borrow-shared full_context) row span placement (borrow-shared empty)))
+								(else (call report_native_row (borrow-shared candidate) row span placement (borrow-shared empty))))))))
+			(for
+				(:doc "Include every planned unit, including the full-context count of zero.")
+				(let unit) (range 0i32 width)
+				(body
+					(let counts (PlanSpan.new (file unit) (start totals[unit]) (end retained[unit])))
+					(call report_native_row (borrow-shared unit_row) unit counts absent (borrow-shared empty))))))
+)

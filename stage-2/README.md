@@ -680,6 +680,39 @@ C are still private. A collision reports
 code 71 with the conflicting input path and preserves prior artifacts.
 An unusable dependency trace reports code 72.
 
+### Checked native dependency inventory
+
+Set `WOVE_NATIVE_PLAN=1` to inspect a checked source graph. For example,
+`WOVE_NATIVE_PLAN=1 wovec bin main.wove --parallel --parallel-jobs=4 -o app`
+prints an inventory on standard error. The build still follows its usual
+eligibility checks and emits its usual artifacts.
+
+A `body` row gives the checked function row and the unit assigned by the
+existing balance planner. A `unit` row reports the total number of bodies
+and the number with full-context reasons. A `type` or `field` row records a
+native type or declared field witness, including dependencies reached through
+record fields and function signatures. Owner types also record their
+potential emitted destructor. The inventory conservatively includes
+declared fields that a future layout certificate may be able to omit.
+
+The `foreign-call`, `foreign-macro`, and `foreign-value` rows identify
+candidates for a shared context. `retain-*` rows give the reason an operation
+still needs the original native context, such as variadic arguments, a
+checked adapter, or a generated release. Each `header-context` row
+associates the original header spelling with an operation that needs a
+frontend witness. The inventory retains the resolved Wove declaration and
+its selected C spelling. Clang will still need to establish the actual
+linkage identity, macro state, and native layout in the effective tool
+context, including when a header depends on the translation-unit filename.
+
+Rows start with `native-plan`, the row kind and the body index, followed by
+the use and declaration locations. A location is a file index and two
+half-open byte offsets. `file` rows map the indexes to source paths.
+The trailing spelling escapes backslash, carriage return, and newline.
+The `body` row uses the declaration file column for the planned unit
+number. A `unit` row uses its use columns for the unit number, total
+body count, and full-context count.
+
 ## Structured JSON diagnostics
 
 Use [the diagnostic record](diagnostics/record.wove) to retain an error's
