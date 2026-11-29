@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 
 from compiler import compile_source
+from environment import CompileTimeEnvironment
 from inputs import COMPILER_ENTRY, bundled_provider_inputs
 from make_deps import write_make_deps
 from syntax import SourceError
@@ -48,10 +49,12 @@ def main() -> int:
 			if imports is not None:
 				for source in inventory:
 					imports[str(root / source) if path.is_absolute() else os.path.relpath(root / source)] = None
-		output = compile_source(path.read_text(encoding="utf-8"), filename, imports=imports, bridge_files=bridge_files)
+		environment = CompileTimeEnvironment.capture()
+		output = compile_source(path.read_text(encoding="utf-8"), filename, imports=imports,
+			bridge_files=bridge_files, environment=environment)
 		# A failed graph never replaces the previous dependency inventory.
 		if imports is not None:
-			write_make_deps(destination, imports)
+			write_make_deps(destination, imports, environment.dependencies)
 	# Show the line of a rejected source operation.
 	except SourceError as error:
 		print(f"{error.filename or filename}:{error.line}", file=sys.stderr)

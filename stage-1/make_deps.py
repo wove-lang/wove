@@ -4,6 +4,10 @@
 """Write Make prerequisites from a successful seed build."""
 
 from pathlib import Path
+import shlex
+import sys
+
+from environment import ENVIRONMENT_QUERY, environment_signature
 
 
 # Quote paths for a Make dependency file without expanding source text as Make syntax.
@@ -19,11 +23,19 @@ def make_word(path: str) -> str:
 
 
 # Keep missing imports visible despite the build's global .SECONDARY rule.
-def write_make_deps(destination: str, imports: dict[str, None]) -> None:
+def write_make_deps(
+	destination: str, imports: dict[str, None], environment: dict[str, bytes | None] | None = None
+) -> None:
 	rules = []
 	# Make supplies the target at include time, even when BUILD_DIR changes spelling.
 	for filename in imports:
 		quoted = make_word(filename)
 		rules.extend((f"wove_seed_input := {quoted}", "$(wove_seed_target): $(wove_seed_input)",
 			"ifeq ($(wildcard $(wove_seed_input)),)", ".PHONY: $(wove_seed_input)", "endif"))
+	# Environment changes invalidate this unit even when the newly selected file has an older timestamp.
+	if environment:
+		names, digest = environment_signature(environment)
+		query = shlex.join((sys.executable, "-c", ENVIRONMENT_QUERY, names)).replace("$", "$$")
+		rules.extend((f"ifneq ($(shell {query}),{digest})", ".PHONY: wove_seed_environment_changed",
+			"$(wove_seed_target): wove_seed_environment_changed", "endif"))
 	Path(destination).write_text("\n".join(rules) + "\n", encoding="utf-8")

@@ -19,6 +19,7 @@ from bridge_types import (
 )
 from syntax import IDENTIFIER, QUALIFIED_PART, WORD, Atom, Form, Node, SourceError, form, identifier, parse
 from target import compiler_target
+from environment import CompileTimeEnvironment, environment_name
 
 
 RECEIVER_OPERATION = re.compile(QUALIFIED_PART)
@@ -214,6 +215,7 @@ _HOST_ARGV = BufferType(SHARED, _BYTE_VIEW)
 class Value:
 	kind: Type
 	c: str
+	constant_bytes: bytes | None = None
 
 
 @dataclass(eq=False)
@@ -285,6 +287,7 @@ class Module:
 	values: dict[str, ModuleValue] = field(default_factory=dict)
 	value_bindings: dict[str, Binding] = field(default_factory=dict)
 	syntax: Form | None = None
+	environment: CompileTimeEnvironment = field(default_factory=CompileTimeEnvironment.capture, repr=False)
 
 
 # Identify values whose storage must transfer or be released.
@@ -430,12 +433,18 @@ def track_file(imports: dict[str, None], candidate: Path, target: Path, absolute
 
 
 # Load static bytes relative to the declaring Wove file.
-def read_embed(node: Form, filename: str, imports: dict[str, None] | None) -> bytes:
+def read_embed(
+	node: Form, filename: str, imports: dict[str, None] | None, constant_bytes: bytes | None = None
+) -> bytes:
 	operand, = form(node, "embed", 1).operands
-	# An embed takes a quoted path whose final component denotes a file.
-	if not isinstance(operand, Atom) or not operand.quoted or operand.text.rsplit("/", 1)[-1] in ("", ".", ".."):
+	# A binding supplies immutable known bytes; its spelling never changes the embed site's base directory.
+	if not isinstance(operand, Atom) or (not operand.quoted and constant_bytes is None):
 		raise SourceError(operand.line)
-	candidate = Path(filename).resolve().parent / operand.text
+	path = operand.text if operand.quoted else os.fsdecode(constant_bytes)
+	# A path must have a file component and cannot carry a native string terminator.
+	if "\0" in path or path.rsplit("/", 1)[-1] in ("", ".", ".."):
+		raise SourceError(operand.line)
+	candidate = Path(filename).resolve().parent / path
 	# Resolve aliases for dependency tracking and read binary data without decoding it.
 	try:
 		target = candidate.resolve(strict=True)
@@ -453,12 +462,17 @@ def read_embed(node: Form, filename: str, imports: dict[str, None] | None) -> by
 
 # Read an immutable scalar or array without evaluating runtime expressions.
 def read_module_value(
-	node: Form, index: int, filename: str, imports: dict[str, None] | None
+	node: Form, index: int, filename: str, imports: dict[str, None] | None,
+	values: dict[str, ModuleValue], environment: CompileTimeEnvironment
 ) -> tuple[str, ModuleValue]:
 	initializer, = form(node, "let", 1).operands
 	name_node, = node.names
 	name = identifier(name_node)
 	c_name = f"wv_seed_binding_{index}"
+	env_name = environment_name(node)
+	# The seed supports the compiler's constant-string module fallback subset.
+	if env_name is not None and (not isinstance(initializer, Atom) or not initializer.quoted):
+		raise SourceError(initializer.line)
 	# A quoted string supplies the exact bytes of a shared u8 slice.
 	if isinstance(initializer, Atom) and initializer.quoted:
 		# Reject string contents that cannot be represented as UTF-8.
@@ -466,15 +480,27 @@ def read_module_value(
 			data = initializer.text.encode("utf-8")
 		except UnicodeEncodeError:
 			raise SourceError(initializer.line) from None
+		# An environment selection cannot conceal an unrepresentable fallback view.
+		if len(data) > SCALAR_LIMITS[I32][1]:
+			raise SourceError(initializer.line)
+		# Check the fallback before selecting another value of the same immutable byte-view type.
+		if env_name is not None:
+			selected = environment.read(env_name)
+			# None denotes absence; zero bytes denote an explicitly empty selection.
+			if selected is not None:
+				data = selected
 		# Slice lengths fit the signed i32 domain.
 		if len(data) > SCALAR_LIMITS[I32][1]:
 			raise SourceError(initializer.line)
-		return name, ModuleValue(Binding(Value(_BYTE_VIEW, c_name)), data)
+		return name, ModuleValue(Binding(Value(_BYTE_VIEW, c_name, data)), data)
 	literal = value_form(initializer)
 	# An embedded asset supplies the same representation as a static byte string.
 	if literal.tag == "embed":
-		data = read_embed(literal, filename, imports)
-		return name, ModuleValue(Binding(Value(_BYTE_VIEW, c_name)), data)
+		operand, = form(literal, arity=1).operands
+		binding = values.get(operand.text) if isinstance(operand, Atom) and not operand.quoted else None
+		constant = binding.binding.value.constant_bytes if binding is not None else None
+		data = read_embed(literal, filename, imports, constant)
+		return name, ModuleValue(Binding(Value(_BYTE_VIEW, c_name, data)), data)
 	# Static inline arrays carry their own element storage.
 	if literal.tag in ("array:new", "array:repeat"):
 		kind, elements = fixed_array_initializer(literal)
@@ -1030,7 +1056,10 @@ class FunctionEmitter:
 				f"{fields}wvrt_length, {fields}wvrt_element_size}}"
 			)
 		self.loans.append((binding, kind.access))
-		return self.temporary(kind, expression)
+		value = self.temporary(kind, expression)
+		# A whole shared loan of an immutable constant preserves its static payload facts.
+		constant = origin.constant_bytes if range_bounds is None and not exclusive and not binding.writable else None
+		return Value(value.kind, value.c, constant)
 
 	# Borrow a stable record place for the remaining arguments and the call.
 	def borrow_record(self, node: Node, kind: SharedRef) -> Value:
@@ -1512,12 +1541,19 @@ class FunctionEmitter:
 
 		# Store embedded bytes in the translation unit rather than reading them at runtime.
 		if expr.tag == "embed":
-			data = read_embed(expr, self.filename, self.imports)
+			operand, = form(expr, arity=1).operands
+			constant = None
+			# Imported aliases and immutable local aliases retain their defining constant bytes.
+			if isinstance(operand, Atom) and not operand.quoted:
+				binding = self.binding(operand, read=True)
+				if not binding.writable:
+					constant = binding.value.constant_bytes
+			data = read_embed(expr, self.filename, self.imports, constant)
 			value = self.value_slot(_BYTE_VIEW)
 			# A function-local embed still has static backing storage.
 			for line in static_byte_view(value.c, data):
 				self.emit_line(line)
-			return value
+			return Value(value.kind, value.c, data)
 
 		# Fixed-size constructors do not allocate a runtime-owned array.
 		if expr.tag in ("array:new", "array:repeat"):
@@ -2110,6 +2146,9 @@ class FunctionEmitter:
 		# Every other statement in the seed introduces a binding.
 		if statement.tag not in ("let", "let-mut"):
 			raise SourceError(node.line)
+		# Environment-backed locals remain outside the compiler-used seed subset.
+		if environment_name(statement) is not None:
+			raise SourceError(statement.line)
 		initializer, = form(statement, arity=1).operands
 		name, = statement.names
 		symbol = identifier(name)
@@ -2199,6 +2238,7 @@ def cfg_matches(node: Node) -> bool:
 
 # Apply the seed's known selection pragmas to an eligible form.
 def metadata_enabled(node: Form, *, selectable: bool = False) -> bool:
+	environment_name(node)
 	enabled = True
 	# Other metadata entries and unknown pragma payloads stay opaque to Stage 1.
 	for entry in node.metadata:
@@ -2284,8 +2324,12 @@ def source_file(filename: str) -> Iterator[None]:
 # Collect active local declarations and preserve their emission order.
 def read_module(
 	source: str, filename: str, record_index: int, function_index: int, value_index: int,
-	*, entry: bool = False, imports: dict[str, None] | None = None
+	*, entry: bool = False, imports: dict[str, None] | None = None,
+	environment: CompileTimeEnvironment | None = None
 ) -> Module:
+	# Every provider shares the root invocation's snapshot.
+	if environment is None:
+		environment = CompileTimeEnvironment.capture()
 	# Parsing and declaration selection belong to the defining file.
 	with source_file(filename):
 		module = form(parse(source), "module")
@@ -2294,7 +2338,7 @@ def read_module(
 			# A build still needs its entry module to be active.
 			if entry:
 				raise SourceError(module.line)
-			return Module(filename, function_index)
+			return Module(filename, function_index, environment=environment)
 		records = {}
 		function_declarations = {}
 		uses = []
@@ -2313,7 +2357,7 @@ def read_module(
 				records[name] = record
 			# Seed module storage only accepts immutable literal declarations.
 			elif node.tag == "let":
-				name, value = read_module_value(node, value_index + len(values), filename, imports)
+				name, value = read_module_value(node, value_index + len(values), filename, imports, values, environment)
 				# A file has one module binding per value name.
 				if name in values:
 					raise SourceError(node.line)
@@ -2329,7 +2373,7 @@ def read_module(
 		if entry and "main" not in function_declarations:
 			raise SourceError(module.line)
 		return Module(filename, function_index, records, function_declarations, uses, records.copy(),
-			values=values, syntax=module)
+			values=values, syntax=module, environment=environment)
 
 
 # Resolve record fields and signatures in the defining module's complete type namespace.
@@ -2955,7 +2999,8 @@ def load_modules(
 				continue
 			filename = str(target) if absolute_paths else os.path.relpath(target)
 			source = read_provider(target, filename, use)
-			provider = read_module(source, filename, record_index, function_index, value_index, imports=imports)
+			provider = read_module(source, filename, record_index, function_index, value_index, imports=imports,
+				environment=root.environment)
 			modules[target_identity] = provider
 			record_index += len(provider.records)
 			function_index += len(provider.function_declarations)
@@ -3028,9 +3073,10 @@ def ordered_records(modules: list[Module]) -> Iterator[Record]:
 
 # Emit a complete C translation unit after the source graph succeeds.
 def compile_source(
-	source: str, filename: str, *, imports: dict[str, None] | None = None, bridge_files: tuple[str, ...] = ()
+	source: str, filename: str, *, imports: dict[str, None] | None = None, bridge_files: tuple[str, ...] = (),
+	environment: CompileTimeEnvironment | None = None
 ) -> str:
-	root = read_module(source, filename, 0, 0, 0, entry=True, imports=imports)
+	root = read_module(source, filename, 0, 0, 0, entry=True, imports=imports, environment=environment)
 	modules, headers = load_modules(root, imports=imports, bridge_files=bridge_files)
 	return emit_graph(modules, headers, imports=imports)
 
