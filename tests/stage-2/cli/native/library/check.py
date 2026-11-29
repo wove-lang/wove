@@ -51,6 +51,12 @@ def check_case(fixtures, common, case, variables, tools):
 			output = root / destination.format_map(variables)
 			output.parent.mkdir(parents=True, exist_ok=True)
 			shutil.copyfile(fixtures / source, output)
+		# Materialize manifest-owned UTF-8 text or repeated raw bytes with the same recipe.
+		for destination, recipe in case.get("generate", {}).items():
+			output = root / destination.format_map(variables)
+			output.parent.mkdir(parents=True, exist_ok=True)
+			data = recipe["text"].encode("utf-8") if "text" in recipe else bytes.fromhex(recipe["hex"])
+			output.write_bytes(data * recipe.get("repeat", 1))
 		# Only explicitly marked fixture tools gain executable permissions.
 		for name in case.get("executables", []):
 			tool = root / name.format_map(variables)
