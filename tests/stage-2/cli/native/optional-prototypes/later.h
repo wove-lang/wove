@@ -11,6 +11,11 @@ static inline int32_t probe_marker(void) {
 }
 #ifdef WOVE_NAMES_ONLY
 #include "./names.h"
+#elif defined(WOVE_COMPATIBLE_LATER)
+static inline int32_t good_order(const double *left, const double *right) {
+    return *left <= *right ? 42 : 1;
+}
+#define probe_order good_order
 #else
 #define probe_order legacy_order
 #endif

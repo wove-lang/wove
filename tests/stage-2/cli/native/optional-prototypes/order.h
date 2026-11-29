@@ -8,6 +8,7 @@
 #endif
 
 typedef double OrderValue;
+typedef unsigned int ProbeToken;
 
 #if defined(WOVE_LEGACY)
 static inline int32_t probe_order(OrderValue left, OrderValue right) {
