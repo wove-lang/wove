@@ -92,13 +92,13 @@ SEED_UTILITY_PROGRAMS := $(HASHING_PROGRAMS) $(JSON_PROGRAMS) $(CLI_PROGRAMS) $(
 SEED_UTILITY_C := $(addsuffix .c,$(SEED_UTILITY_PROGRAMS) $(CONFIG_PROGRAM) $(COMMAND_PROGRAM))
 NATIVE_FIXTURE_C := $(addsuffix .c,$(TEST_RUNNER) $(AST_LIVE) $(HASHING_NATIVE_PROGRAMS) $(BLAKE2B_PROBE))
 SEED_TARGET := stage-1/target.py
-SEED := stage-1/wovec.py stage-1/syntax.py stage-1/compiler.py stage-1/bridge_types.py stage-1/inputs.py stage-1/make_deps.py $(SEED_TARGET)
+SEED := stage-1/wovec.py stage-1/syntax.py stage-1/compiler.py stage-1/bridge_types.py stage-1/environment.py stage-1/inputs.py stage-1/make_deps.py $(SEED_TARGET)
 # Quote the seed executable and its separate native argument list for the shell.
 shell_quote = '$(subst ','"'"',$(1))'
 SEED_FRONTEND = WOVE_SEED_CLANG=$(call shell_quote,$(CLANG)) WOVE_SEED_CFLAGS=$(call shell_quote,-std=c11 $(CFLAGS))
 SEED_COMPILER = $(SEED_FRONTEND) $(PYTHON) stage-1/wovec.py
 SEED_EMIT := stage-1/emit.py
-SEED_EMIT_SOURCES := $(SEED_EMIT) stage-1/inputs.py stage-1/syntax.py stage-1/make_deps.py
+SEED_EMIT_SOURCES := $(SEED_EMIT) stage-1/inputs.py stage-1/syntax.py stage-1/make_deps.py stage-1/environment.py
 NATIVE_FIXTURE_TOOLS := $(SOURCE_SCAN) $(SEED_EMIT_SOURCES)
 EMIT_NATIVE_FIXTURE = $(PYTHON) "$(SEED_EMIT)" "$(SOURCE_SCAN)"
 RUNTIME := runtime/wove_runtime.c
@@ -499,11 +499,16 @@ test-stage-2-blake2b: $(BLAKE2B_PROBE)
 	sh "$(BLAKE2B_FIXTURES)/check.sh" "$(BLAKE2B_PROBE)" "$(BLAKE2B_FIXTURES)/cases.tsv"
 
 # Exercise the seed's programs, diagnostics, and emitted headers independently.
-test-stage-1: stage-1 $(STAGE1)/runtime.cstr_cleanup $(addprefix $(STAGE1)/,$(TEST_PROGRAMS))
+test-stage-1: stage-1 $(STAGE1)/runtime.cstr_cleanup $(addprefix $(STAGE1)/,$(TEST_PROGRAMS)) test-stage-1-environment
 	"$(STAGE1)/runtime.cstr_cleanup"
 	sh "$(OWNERSHIP_TESTS)/check.sh" "$(PYTHON)" "$(STAGE1)" "$(OWNERSHIP_CASES)"
 	$(PYTHON) "$(OWNERSHIP_TESTS)/check_strings.py" "$(OWNERSHIP_TESTS)/strings.tsv"
 	sh "$(OWNERSHIP_TESTS)/check_includes.sh" "$(STAGE1)/imports.c_headers.c" "$(OWNERSHIP_TESTS)/imports/c_headers/includes.txt"
+
+# Check compile-time environment values and selected static asset paths with standalone seed projects.
+.PHONY: test-stage-1-environment
+test-stage-1-environment:
+	WOVE_TEST_CLANG="$(CLANG)" $(PYTHON) "$(OWNERSHIP_TESTS)/environment/check.py" stage-1/wovec.py runtime "$(OWNERSHIP_TESTS)/environment/cases.jsonc"
 
 # Lower the ordinary compiler entry directly with the Python seed.
 $(STAGE1)/wovec.c: $(SELF_HOST_SOURCE)/.ready $(SEED) $(BUILD_COMMAND) $(BUILD_VERSION) force-build-info

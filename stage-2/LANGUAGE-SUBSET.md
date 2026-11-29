@@ -66,7 +66,17 @@ with the same name. A string or raw backtick string gives a static
 
 Use `(embed "./data.bin")` at module or function scope to read a file at
 compile time as a static `(shared-array u8)`. Relative paths start at the
-module containing the embed.
+module containing the embed. An immutable binding with known byte-string
+contents can also supply the path, including an imported name or local alias.
+The embed operation's module remains its path base.
+
+The seed accepts `(:pragma (env "NAME"))` on immutable module bindings with a
+quoted-string fallback initializer. It snapshots the compilation environment
+once and stores the selected bytes as static immutable data. Absence uses the
+ordinary initializer; an explicitly empty value remains empty. An embed of an
+empty or runtime-dependent path fails at its original operand. Environment-backed
+local declarations and broader fallback expressions remain outside the seed's
+compiler-required subset.
 
 A named `struct` has scalar fields or nested Wove records, including
 records selected through imports. Use `struct:new` to supply every field
