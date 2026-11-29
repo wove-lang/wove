@@ -16,7 +16,9 @@
 	(use wove-file "../c/identifiers.wove" (only is_c_identifier_byte))
 	(use wove-file "../source/strings.wove" (only decode_string))
 	(use wove-file "../source/callers.wove" (only inspect_graph_name))
-	(use wove-file "../source/caller_edits.wove" (only write_caller_edits (type CallerEdit)))
+	(use wove-file "../source/caller_edits.wove" (only write_caller_edits))
+	(use wove-file "../source/edits.wove" (only (type SourceEdit)))
+	(use wove-file "../source/receiver_edits.wove" (only write_receiver_edits))
 	(use wove-file "../scalar/records.wove" (only is_native_record (type ScalarRecord)))
 	(use wove-file "../scalar/flow.wove" (only (type ScalarStatement)))
 	(use wove-file "../scalar/tests.wove" (only discover_graph_tests (type DiscoveredTest)))
@@ -496,6 +498,9 @@
 			(return (call graph_output written.to-i32 -1i32 root
 				tree/start tree/end 0u32))))
 
+	(let caller_rewrite 1u32)
+	(let receiver_rewrite 2u32)
+
 	(fn run_scalar_graph
 		(:doc "Emit or inspect a supplied source graph with the existing scalar plan.")
 		(:expect
@@ -506,17 +511,17 @@
 			(assets (shared-array SuppliedFile)) (private_helpers bool) (verified_includes (shared-array u8))
 			(output (mut-array u8)) (callers (mut-array CallSite)) (unit_ends (mut-array UnitIndex))) (returns GraphOutput)
 		(body
-			(let-mut edits (array:alloc CallerEdit 0i32))
+			(let-mut edits (array:alloc SourceEdit 0i32))
 			(return (call run_graph_operation (borrow-shared arena) (borrow-shared files) (borrow-shared modules)
 				(borrow-shared bindings) resolved root query_path (borrow-shared name) (borrow-shared assets)
 				private_helpers (borrow-shared verified_includes) (borrow-mut output) (borrow-mut callers)
-				(borrow-mut unit_ends) (bool false) (bool true) (borrow-shared no_graph_text) (borrow-mut edits)))))
+				(borrow-mut unit_ends) 0u32 (bool true) (borrow-shared no_graph_text) (borrow-mut edits)))))
 
 	(fn run_graph_caller_edits
 		(:doc "Check a supplied graph once and return edits against its immutable source snapshots.")
 		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (modules (shared-array GraphModule))
 			(bindings (shared-array GraphBinding)) (resolved GraphResult) (root i32) (assets (shared-array SuppliedFile))
-			(project (shared-array u8)) (complete bool) (output (mut-array u8)) (edits (mut-array CallerEdit)))
+			(project (shared-array u8)) (complete bool) (output (mut-array u8)) (edits (mut-array SourceEdit)))
 		(returns GraphOutput)
 		(body
 			(let-mut callers (array:alloc CallSite 0i32))
@@ -524,7 +529,21 @@
 			(return (call run_graph_operation (borrow-shared arena) (borrow-shared files) (borrow-shared modules)
 				(borrow-shared bindings) resolved root -1i32 (borrow-shared no_graph_text) (borrow-shared assets)
 				(bool false) (borrow-shared no_graph_text) (borrow-mut output) (borrow-mut callers) (borrow-mut unit_ends)
-				(bool true) complete (borrow-shared project) (borrow-mut edits)))))
+				caller_rewrite complete (borrow-shared project) (borrow-mut edits)))))
+
+	(fn run_graph_receiver_edits
+		(:doc "Check the supplied graph once and expand its single typed receivers on the immutable source snapshots.")
+		(:expect (tests "stage-2/receiver_edits.tsv") (issues "gh:wove-lang/wove:993"))
+		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (modules (shared-array GraphModule))
+			(bindings (shared-array GraphBinding)) (resolved GraphResult) (root i32) (assets (shared-array SuppliedFile))
+			(output (mut-array u8)) (edits (mut-array SourceEdit))) (returns GraphOutput)
+		(body
+			(let-mut callers (array:alloc CallSite 0i32))
+			(let-mut unit_ends (array:alloc UnitIndex 0i32))
+			(return (call run_graph_operation (borrow-shared arena) (borrow-shared files) (borrow-shared modules)
+				(borrow-shared bindings) resolved root -1i32 (borrow-shared no_graph_text) (borrow-shared assets)
+				(bool false) (borrow-shared no_graph_text) (borrow-mut output) (borrow-mut callers) (borrow-mut unit_ends)
+				receiver_rewrite (bool true) (borrow-shared no_graph_text) (borrow-mut edits)))))
 
 	(fn run_graph_operation
 		(:doc `Consume the successful graph resolver's active modules and populated binding prefix.
@@ -546,19 +565,19 @@
 		for the checked external declarations and ordered header identities.
 		An empty audit accepts only graphs without selected native headers.
 
-		A caller rewrite returns replacement bytes in count and edit rows in
-		declaration. A negative declaration on success signals a partial graph.
-		The caller supplies an absolute project directory prefix with a final slash.`)
+		A rewrite returns replacement bytes in count and edit rows in declaration.
+		Caller metadata needs an absolute project directory prefix with a final
+		slash. A negative declaration on success signals a partial caller graph.`)
 		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (modules (shared-array GraphModule))
 			(bindings (shared-array GraphBinding)) (resolved GraphResult) (root i32) (query_path i32) (name (shared-array u8))
 			(assets (shared-array SuppliedFile)) (private_helpers bool) (verified_includes (shared-array u8))
 			(output (mut-array u8)) (callers (mut-array CallSite)) (unit_ends (mut-array UnitIndex))
-			(rewrite bool) (complete bool) (project (shared-array u8)) (edits (mut-array CallerEdit)))
+			(rewrite u32) (complete bool) (project (shared-array u8)) (edits (mut-array SourceEdit)))
 		(returns GraphOutput)
 		(body
 			(if
-				(:doc "A caller rewrite needs explicit completeness and a successful resolver before checking bodies.")
-				rewrite
+				(:doc "Source rewrites need a successful resolver before checking bodies.")
+				rewrite.gtz
 				(then
 					(if
 						(:doc "Preserve the resolver's exact diagnostic and leave the edit views untouched.")
@@ -612,12 +631,12 @@
 			(resolved_bindings (shared-array GraphBinding)) (resolved GraphResult) (root i32) (query_path i32) (name (shared-array u8))
 			(assets (shared-array SuppliedFile)) (private_helpers bool) (verified_includes (shared-array u8)) (trees (mut-array ScalarTree)) (rows i32)
 			(signatures_capacity i32) (output (mut-array u8)) (callers (mut-array CallSite)) (unit_ends (mut-array UnitIndex))
-			(rewrite bool) (project (shared-array u8)) (edits (mut-array CallerEdit))) (returns GraphOutput)
+			(rewrite u32) (project (shared-array u8)) (edits (mut-array SourceEdit))) (returns GraphOutput)
 		(body
 			(let-mut bindings (array:alloc GraphBinding resolved_bindings.len))
 			(call copy_graph_bindings (borrow-shared resolved_bindings) (borrow-mut bindings))
 			(let-mut nodes (array:alloc SourceNode rows))
-			(let test_executable (bool:and (resolved/mode.eq 2u32) (query_path.ltz.and rewrite.not)))
+			(let test_executable (bool:and (resolved/mode.eq 2u32) (query_path.ltz.and rewrite.eqz)))
 			(let-mut test_capacity 0i32)
 			(if
 				(:doc "Every discovered test is one of the checked Wove signatures.")
@@ -663,13 +682,21 @@
 					embedded/start embedded/end embedded/error))))
 			(if
 				(:doc "Consume all defining identities and call facts from this one checked plan.")
-				rewrite
+				(rewrite.eq caller_rewrite)
 				(then
 					(let result (call write_caller_edits (borrow-shared arena) (borrow-shared files)
 						(borrow-shared trees) (borrow-shared nodes) (borrow-shared bindings)
 						(borrow-shared sites) plan/call_count (borrow-shared project)
 						(bool true) plan/error (borrow-mut edits) (borrow-mut output)))
 					(return (call graph_output result/written result/count root 0i32 0i32 result/error))))
+			(if
+				(:doc "Reuse the exact receiver operations established by this one checked plan.")
+				(rewrite.eq receiver_rewrite)
+				(then
+					(let result (call write_receiver_edits (borrow-shared arena) (borrow-shared files)
+						(borrow-shared trees) (borrow-shared nodes) (borrow-shared bindings)
+						(borrow-shared expressions) (borrow-mut edits) (borrow-mut output)))
+					(return (call graph_output result/written result/count result/file result/start result/end result/error))))
 			(if
 				(:doc "The private probe can group the checked definitions before rendering any C.")
 				(i32:lt 2i32 unit_ends.len)

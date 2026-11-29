@@ -449,6 +449,17 @@ count and the resulting canonical file views as hex bytes. The
 [write-back fixtures](../tests/stage-2/caller_edits.tsv) compare exact source
 bytes, including repeated runs and changes in layout.
 
+Use `--graph-receiver-edits ENTRY SCRATCH BYTES EDITS (IDENTITY PATH FILE)...`
+to expand single plain receivers from one complete checked graph. For
+example, `count.inc` becomes `(u32:inc count)` and `(count.ge 1u32)`
+becomes `(u32:ge count 1u32)` when the checker resolves `count` to `u32`.
+The rewrite retains attached metadata and the order of the original
+operands. An active generic body whose receiver type has no checked fact
+returns a diagnostic at the receiver's source span. On success the probe
+reports the edit count and each resulting canonical file as hex bytes.
+The [receiver fixtures](../tests/stage-2/receiver_edits.tsv) check exact
+bytes, repeat runs, and native execution before and after rewriting.
+
 Use `--emit-graph ENTRY SCRATCH CAPACITY (IDENTITY PATH FILE)...` to emit
 one C translation unit from a supplied scalar graph. Use
 `--graph-callers ENTRY SCRATCH FILE NAME CAPACITY (IDENTITY PATH FILE)...`
