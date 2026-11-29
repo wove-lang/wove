@@ -94,33 +94,23 @@
 					(set row nodes[row]/next_sibling)))
 			(return -1i32)))
 
-	(fn needs_prototype_payloads
-		(:doc "Request a second dump only when a prototype has an operand that JSON omits.")
-		(params (ast (shared-array u8)) (nodes (shared-array JsonNode))) (returns bool)
+	(fn prototype_payloads_needed
+		(:doc "Read the omitted-operand requirement while visiting this top-level function.")
+		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (function i32)
+			(scratch (mut-array u8))) (returns bool)
 		(body
-			(let-mut scratch (array:alloc u8 24i32))
-			(let-mut function (call clang_inner (borrow-shared ast) 0i32 (borrow-shared nodes) 0i32 (borrow-mut scratch)))
+			(let first (call clang_inner (borrow-shared ast) 0i32 (borrow-shared nodes)
+				function (borrow-mut scratch)))
+			(let-mut row (call next_payload_row (borrow-shared ast) (borrow-shared nodes)
+				first (borrow-mut scratch)))
 			(while
-				(:doc "Only attributes attached directly to top-level functions affect this proof.")
-				function.not-ltz
+				(:doc "A builtin identity alone needs no supplementary operand dump.")
+				row.not-ltz
 				(body
-					(let kind (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) function
-						(borrow-shared clang_kind_key) (borrow-mut scratch)))
-					(if
-						(:doc "Inline bodies and typedefs can contain unrelated nested metadata.")
-						(call field_equals (borrow-shared ast) (borrow-shared nodes) kind (borrow-shared function_kind))
-						(then
-							(let first (call clang_inner (borrow-shared ast) 0i32 (borrow-shared nodes) function (borrow-mut scratch)))
-							(let-mut row (call next_payload_row (borrow-shared ast) (borrow-shared nodes) first (borrow-mut scratch)))
-							(while
-								(:doc "Verify builtin IDs alongside new payloads when the supplementary capture is needed.")
-								row.not-ltz
-								(body
-									(if (u8:not-eq (call json_payload_kind (borrow-shared ast) (borrow-shared nodes) row
-										(borrow-mut scratch)) builtin_payload) (then (return (bool true))))
-									(set row (call next_payload_row (borrow-shared ast) (borrow-shared nodes)
-										nodes[row]/next_sibling (borrow-mut scratch)))))))
-					(set function nodes[function]/next_sibling)))
+					(if (u8:not-eq (call json_payload_kind (borrow-shared ast) (borrow-shared nodes)
+						row (borrow-mut scratch)) builtin_payload) (then (return (bool true))))
+					(set row (call next_payload_row (borrow-shared ast) (borrow-shared nodes)
+						nodes[row]/next_sibling (borrow-mut scratch)))))
 			(return (bool false))))
 
 	(fn extern_declaration
@@ -162,22 +152,6 @@
 				(then (return child)))
 			(return -1i32)))
 
-	(fn needs_swift_payloads
-		(:doc "Request supplementary text only when a top-level extern needs the Swift operand.")
-		(params (ast (shared-array u8)) (nodes (shared-array JsonNode))) (returns bool)
-		(body
-			(let-mut scratch (array:alloc u8 24i32))
-			(let-mut row (call clang_inner (borrow-shared ast) 0i32 (borrow-shared nodes) 0i32 (borrow-mut scratch)))
-			(while
-				(:doc "Nested variables cannot witness the borrowed external declaration.")
-				row.not-ltz
-				(body
-					(if
-						(:doc "Only a declaration admitted by the extern shape needs another capture.")
-						(i32:not-ltz (call swift_extern_attribute (borrow-shared ast) (borrow-shared nodes) row (borrow-mut scratch)))
-						(then (return (bool true))))
-					(set row nodes[row]/next_sibling)))
-			(return (bool false))))
 
 	(fn until_byte
 		(:doc "Find a delimiter with the current text line as an exclusive bound.")
@@ -418,7 +392,7 @@
 
 	(fn append_prototype_payloads
 		(:doc "Walk both top-level function sequences and append the omitted payloads in declaration order.")
-		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (dump (shared-array u8))
+		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (dump (shared-array u8)) (declarations (shared-array i32)) (count i32)
 			(output (mut-array u8)) (offset i32)) (returns i32)
 		(body
 			(let end (call until_byte (borrow-shared dump) 0i32 dump.len 10u8))
@@ -429,30 +403,25 @@
 						(call starts_with (borrow-shared dump) 0i32 end (borrow-shared root_tag)))))
 				(then (return -1i32)))
 			(let-mut scratch (array:alloc u8 24i32))
-			(let-mut function (call clang_inner (borrow-shared ast) 0i32 (borrow-shared nodes) 0i32 (borrow-mut scratch)))
+			(let-mut ordinal 0i32)
 			(let-mut line end.inc)
 			(let-mut length offset)
 			(while
 				(:doc "Top-level function siblings in both dumps occur in the same order.")
-				(bool:and function.not-ltz length.not-ltz)
+				(bool:and (ordinal.lt count) length.not-ltz)
 				(body
-					(let kind (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) function
-						(borrow-shared clang_kind_key) (borrow-mut scratch)))
+					(let function declarations[ordinal])
+					(let prototype (call text_declaration (borrow-shared dump) line (borrow-shared function_tag)))
 					(if
-						(:doc "Match function identity before comparing its direct attribute sequence.")
-						(call field_equals (borrow-shared ast) (borrow-shared nodes) kind (borrow-shared function_kind))
-						(then
-							(let prototype (call text_declaration (borrow-shared dump) line (borrow-shared function_tag)))
-							(if
-								(:doc "Even same-named redeclarations stay distinct by their position in both dumps.")
-								(bool:not (call text_names_declaration (borrow-shared ast) (borrow-shared nodes) function
-									(borrow-shared dump) prototype (borrow-mut scratch)))
-								(then (return -1i32)))
-							(let read (call read_function_payloads (borrow-shared ast) (borrow-shared nodes) function
-								(borrow-shared dump) prototype (borrow-mut output) length (borrow-mut scratch)))
-							(set line read/next)
-							(set length read/length)))
-					(set function nodes[function]/next_sibling)))
+						(:doc "Even same-named redeclarations stay distinct by their position in both dumps.")
+						(bool:not (call text_names_declaration (borrow-shared ast) (borrow-shared nodes) function
+							(borrow-shared dump) prototype (borrow-mut scratch)))
+						(then (return -1i32)))
+					(let read (call read_function_payloads (borrow-shared ast) (borrow-shared nodes) function
+						(borrow-shared dump) prototype (borrow-mut output) length (borrow-mut scratch)))
+					(set line read/next)
+					(set length read/length)
+					(set ordinal ordinal.inc)))
 			(if length.ltz (then (return length)))
 			(let extra (call text_declaration (borrow-shared dump) line (borrow-shared function_tag)))
 			(if (i32:not-eqz extra/depth) (then (return -1i32)))
@@ -522,7 +491,7 @@
 
 	(fn append_swift_payloads
 		(:doc "Match top-level variables in order so a nearby declaration cannot supply the Swift operand.")
-		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (dump (shared-array u8))
+		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (dump (shared-array u8)) (declarations (shared-array i32)) (count i32)
 			(output (mut-array u8)) (offset i32)) (returns i32)
 		(body
 			(let end (call until_byte (borrow-shared dump) 0i32 dump.len 10u8))
@@ -533,46 +502,41 @@
 						(call starts_with (borrow-shared dump) 0i32 end (borrow-shared root_tag)))))
 				(then (return -1i32)))
 			(let-mut scratch (array:alloc u8 24i32))
-			(let-mut declaration (call clang_inner (borrow-shared ast) 0i32 (borrow-shared nodes) 0i32 (borrow-mut scratch)))
+			(let-mut ordinal 0i32)
 			(let-mut line end.inc)
 			(let-mut length offset)
 			(while
 				(:doc "Every top-level variable must match, including declarations without an operand.")
-				(declaration.not-ltz.and length.not-ltz)
+				(bool:and (ordinal.lt count) length.not-ltz)
 				(body
-					(let kind (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) declaration
-						(borrow-shared clang_kind_key) (borrow-mut scratch)))
+					(let declaration declarations[ordinal])
+					(let row (call text_declaration (borrow-shared dump) line (borrow-shared variable_tag)))
 					(if
-						(:doc "Name and position identify the same variable even when names share a prefix.")
-						(call field_equals (borrow-shared ast) (borrow-shared nodes) kind (borrow-shared variable_kind))
+						(:doc "Reject any missing or reordered text variable before matching its children.")
+						(bool:not (call text_names_declaration (borrow-shared ast) (borrow-shared nodes)
+							declaration (borrow-shared dump) row (borrow-mut scratch)))
+						(then (return -1i32)))
+					(set line row/next)
+					(let attribute (call swift_extern_attribute (borrow-shared ast) (borrow-shared nodes)
+						declaration (borrow-mut scratch)))
+					(if
+						(:doc "The resolved extern must have exactly one complete direct Swift attribute in the text tree.")
+						attribute.not-ltz
 						(then
-							(let row (call text_declaration (borrow-shared dump) line (borrow-shared variable_tag)))
+							(let child (call read_dump_node (borrow-shared dump) line))
+							(let next (call read_dump_node (borrow-shared dump) child/next))
 							(if
-								(:doc "Reject any missing or reordered text variable before matching its children.")
-								(bool:not (call text_names_declaration (borrow-shared ast) (borrow-shared nodes)
-									declaration (borrow-shared dump) row (borrow-mut scratch)))
+								(:doc "Incomplete, nested, or extra text evidence leaves this variable uncertified.")
+								(bool:not (bool:and (call text_extern_matches (borrow-shared ast) (borrow-shared nodes)
+										declaration (borrow-shared dump) row (borrow-mut scratch))
+									(bool:and (i32:eq child/depth 2i32)
+										(bool:and (call starts_with (borrow-shared dump) child/start child/end (borrow-shared swift_tag))
+											(i32:eq next/depth 1i32)))))
 								(then (return -1i32)))
-							(set line row/next)
-							(let attribute (call swift_extern_attribute (borrow-shared ast) (borrow-shared nodes)
-								declaration (borrow-mut scratch)))
-							(if
-								(:doc "The resolved extern must have exactly one complete direct Swift attribute in the text tree.")
-								attribute.not-ltz
-								(then
-									(let child (call read_dump_node (borrow-shared dump) line))
-									(let next (call read_dump_node (borrow-shared dump) child/next))
-									(if
-										(:doc "Incomplete, nested, or extra text evidence leaves this variable uncertified.")
-										(bool:not (bool:and (call text_extern_matches (borrow-shared ast) (borrow-shared nodes)
-												declaration (borrow-shared dump) row (borrow-mut scratch))
-											(bool:and (i32:eq child/depth 2i32)
-												(bool:and (call starts_with (borrow-shared dump) child/start child/end (borrow-shared swift_tag))
-													(i32:eq next/depth 1i32)))))
-										(then (return -1i32)))
-									(set length (call append_payload (borrow-shared ast) (borrow-shared nodes) attribute
-										(borrow-shared dump) child swift_payload (borrow-mut output) length (borrow-mut scratch)))
-									(set line child/next)))))
-					(set declaration nodes[declaration]/next_sibling)))
+							(set length (call append_payload (borrow-shared ast) (borrow-shared nodes) attribute
+								(borrow-shared dump) child swift_payload (borrow-mut output) length (borrow-mut scratch)))
+							(set line child/next)))
+					(set ordinal ordinal.inc)))
 			(if length.ltz (then (return length)))
 			(let extra (call text_declaration (borrow-shared dump) line (borrow-shared variable_tag)))
 			(if (i32:not-eqz extra/depth) (then (return -1i32)))
