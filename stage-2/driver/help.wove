@@ -10,6 +10,8 @@
 	(use wove-file "../text/copy.wove" (only append_bytes))
 	(use wove-file "./diagnostics.wove" (only report_argv (value invalid_arguments)))
 	(use wove-file "./format.wove" (only is_format_argument))
+	(use wove-file "./timing.wove" (only timing_human (type CommandTiming)))
+	(use wove-file "../cli/timing.wove" (only skip_timing_argument))
 
 	(let usage "Usage: wovec [help|bin|cc|fmt|test] [ARGS...]\n")
 	(let format_topic 4u32)
@@ -21,6 +23,7 @@ Commands:
   test Discover and run inline Wove tests.
 
 Run wovec help COMMAND for command options. Run wovec --version to show the version.
+Pass --time before or after the command to report wall-clock timing on stderr.
 `)
 	(let bin_usage `Usage: wovec bin [OPTIONS] -o OUTPUT [--] SOURCE
        wovec bin [OPTIONS] [--] LIBRARY_SOURCE  (configured shared library)
@@ -32,10 +35,11 @@ Options:
 
 Options:
 `)
-	(let fmt_help `Usage: wovec fmt [--] SOURCE
+	(let fmt_help `Usage: wovec fmt [--time] [--] SOURCE
 
 Format one Wove source file in place.
   --help  Show this help.
+  --time  Report elapsed wall time on stderr.
   --      Treat the following argument as a source path.
 `)
 	(let test_usage `Usage: wovec test [OPTIONS] [--] SOURCE
@@ -60,7 +64,8 @@ Options:
   --link PATH                      Link another input file. Repeatable.
   --lto off|thin|full              Select link-time optimization.
 `)
-	(let build_help_end `  --help                           Show this help.
+	(let build_help_end `  --time                           Report elapsed wall time on stderr.
+  --help                           Show this help.
   --                               Treat the remaining arguments as source paths.
 
 Long options with values accept both --option VALUE and --option=VALUE.
@@ -149,7 +154,8 @@ Long options with values accept both --option VALUE and --option=VALUE.
 
 	(fn run_help_arguments
 		(:doc "Read at most one help topic and a diagnostic switch in original argv order.")
-		(params (argv (shared-array (shared-array u8))) (start i32) (selected u32)) (returns i32)
+		(params (argv (shared-array (shared-array u8))) (start i32) (selected u32) (timing_index i32)
+			(timer (mut-array CommandTiming))) (returns i32)
 		(body
 			(let-mut topic selected)
 			(let-mut human (bool false))
@@ -158,13 +164,18 @@ Long options with values accept both --option VALUE and --option=VALUE.
 				(:doc "Reject the first extra or unknown argument at its user-argv index.")
 				(index.lt argv.len)
 				(body
+					(if
+						(:doc "Skip the timing control without renumbering any help arguments.")
+						(index.eq timing_index)
+						(then (set index index.inc) (continue)))
 					(let word argv[index])
 					(if
 						(:doc "Only an accepted diagnostic switch selects human errors for subsequent arguments.")
 						(call same_argument (borrow-shared word) (borrow-shared human_switch))
 						(then
 							(if human (then (return (call report_argv 5u32 index.dec (borrow-shared invalid_arguments) human))))
-							(set human (bool true)))
+							(set human (bool true))
+							(call timing_human (borrow-mut timer) human))
 						(else
 							(if
 								(:doc "The suffix help alias already supplies a topic, and named options are invalid here.")
@@ -182,25 +193,28 @@ Long options with values accept both --option VALUE and --option=VALUE.
 
 	(fn try_help_command
 		(:doc "Handle no arguments and the help entry points before opening the project. Return -1 for other invocations.")
-		(params (argv (shared-array (shared-array u8)))) (returns i32)
+		(params (argv (shared-array (shared-array u8))) (command i32) (timing_index i32)
+			(timer (mut-array CommandTiming))) (returns i32)
 		(body
-			(if (argv.len.lt 2i32) (then (return (call print_help_text (borrow-shared usage)))))
-			(let first argv[1i32])
+			(if (command.not-lt argv.len) (then (return (call print_help_text (borrow-shared usage)))))
+			(let first argv[command])
+			(let next_index (call skip_timing_argument command.inc timing_index))
 			(if
 				(:doc "The named command and leading alias both accept an optional topic.")
 				(bool:or (call same_argument (borrow-shared first) (borrow-shared help_word))
 					(call same_argument (borrow-shared first) (borrow-shared help_switch)))
-				(then (return (call run_help_arguments (borrow-shared argv) 2i32 0u32))))
+				(then (return (call run_help_arguments (borrow-shared argv) next_index 0u32 timing_index (borrow-mut timer)))))
 			(if
 				(:doc "A trailing help switch must immediately follow a recognized command, before any path marker or operand.")
-				(argv.len.gt 2i32)
+				(next_index.lt argv.len)
 				(then
-					(let next argv[2i32])
+					(let next argv[next_index])
 					(if
 						(:doc "Leave option-like paths in ordinary command arguments to the installed parser.")
 						(call same_argument (borrow-shared next) (borrow-shared help_switch))
 						(then
 							(let topic (call help_topic (borrow-shared first)))
-							(if (topic.gtz) (then (return (call run_help_arguments (borrow-shared argv) 3i32 topic))))))))
+							(if (topic.gtz) (then (return (call run_help_arguments (borrow-shared argv)
+								next_index.inc topic timing_index (borrow-mut timer)))))))))
 			(return -1i32)))
 )

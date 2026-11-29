@@ -3,6 +3,8 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Validate and format one source file without selecting declarations or resolving imports.")
 
+	(use wove-file "../cli/timing.wove" (only skip_timing_argument))
+	(use wove-file "./timing.wove" (only (type CommandTiming) time_phase (value format_phase) (value write_phase)))
 	(use c-header "<sys/stat.h>" (only lstat (type Stat)))
 	(use wove-file "../source/scan.wove" (only admit_source check_source_form build_source_tree
 		check_source_metadata render_source_tree (type SourceNode)))
@@ -28,7 +30,8 @@
 	(fn publish_format
 		(:doc "Skip a clean file and refuse to detach an existing hard-link alias.")
 		(params (path (shared-array u8)) (target (shared-array u8)) (before Stat)
-			(source (shared-array u8)) (output (shared-array u8))) (returns i32)
+			(source (shared-array u8)) (output (shared-array u8))
+			(timer (mut-array CommandTiming))) (returns i32)
 		(body
 			(if
 				(:doc "A byte-identical file keeps its inode, permissions, and modification time.")
@@ -40,6 +43,7 @@
 				(bool:not (call has_single_link before))
 				(then (return (call report_file (borrow-shared path) 65u32 0i32 0i32
 					(borrow-shared hard_link_failure) (bool false)))))
+			(call time_phase (borrow-mut timer) write_phase)
 			(if
 				(:doc "Stage a complete replacement on the target filesystem and keep the requested spelling for errors.")
 				(call publish_formatted_source (borrow-shared target) before (borrow-shared output))
@@ -50,7 +54,8 @@
 	(fn render_format
 		(:doc "Grow the render buffer until it fits the complete file and its terminal LF.")
 		(params (path (shared-array u8)) (target (shared-array u8)) (before Stat)
-			(source (shared-array u8)) (nodes (shared-array SourceNode))) (returns i32)
+			(source (shared-array u8)) (nodes (shared-array SourceNode))
+			(timer (mut-array CommandTiming))) (returns i32)
 		(body
 			(let-mut capacity 4096i32)
 			(while
@@ -68,7 +73,7 @@
 						(then
 							(output.set result/written 10u8)
 							(return (call publish_format (borrow-shared path) (borrow-shared target) before
-								(borrow-shared source) (borrow-shared (output.range 0i32 result/written.inc))))))
+								(borrow-shared source) (borrow-shared (output.range 0i32 result/written.inc)) (borrow-mut timer)))))
 					(if
 						(:doc "Retry only a short output and stop at the signed slice limit.")
 						(bool:or (result/error.not-eq 16u32) (capacity.eq 2147483647i32))
@@ -84,7 +89,8 @@
 	(fn format_source
 		(:doc "Check the complete raw source tree and its metadata with original byte coordinates.")
 		(params (path (shared-array u8)) (target (shared-array u8)) (before Stat)
-			(source (shared-array u8))) (returns i32)
+			(source (shared-array u8))
+			(timer (mut-array CommandTiming))) (returns i32)
 		(body
 			(let checked (call check_source_form (borrow-shared source)))
 			(if
@@ -107,12 +113,14 @@
 				(then (return (call report_source (borrow-shared path) metadata/error metadata/start metadata/end
 					(borrow-shared invalid_source) (borrow-shared source) (bool false)))))
 			(return (call render_format (borrow-shared path) (borrow-shared target) before
-				(borrow-shared source) (borrow-shared nodes)))))
+				(borrow-shared source) (borrow-shared nodes) (borrow-mut timer)))))
 
 	(fn format_file
 		(:doc "Resolve symbolic links once and read a verified regular-file snapshot before formatting.")
-		(params (path (shared-array u8))) (returns i32)
+		(params (path (shared-array u8))
+			(timer (mut-array CommandTiming))) (returns i32)
 		(body
+			(call time_phase (borrow-mut timer) format_phase)
 			(let target (call canonical_path (borrow-shared path)))
 			(let-mut info Stat.new)
 			(if
@@ -135,14 +143,16 @@
 				(bool:not (call read_source_file (borrow-shared target) stamp (borrow-mut source)))
 				(then (return (call report_file (borrow-shared path) 64u32 0i32 0i32
 					(borrow-shared unreadable_file) (bool false)))))
-			(return (call format_source (borrow-shared path) (borrow-shared target) info (borrow-shared source)))))
+			(return (call format_source (borrow-shared path) (borrow-shared target) info (borrow-shared source) (borrow-mut timer)))))
 
 	(fn run_format_command
 		(:doc "Accept exactly one path, allowing an option-like name after the end-of-options marker.")
 		(:expect (tests "stage-2/cli/native/fmt/check.sh") (issues "gh:wove-lang/wove:95"))
-		(params (argv (shared-array (shared-array u8)))) (returns i32)
+		(params (argv (shared-array (shared-array u8))) (command i32) (timing_index i32)
+			(timer (mut-array CommandTiming))) (returns i32)
 		(body
-			(let-mut operand 2i32)
+			(let-mut operand (call skip_timing_argument command.inc timing_index))
+			(let-mut named (bool true))
 			(if
 				(:doc "The marker is optional and has no effect on the source spelling that follows it.")
 				(operand.lt argv.len)
@@ -150,25 +160,26 @@
 					(let argument argv[operand])
 					(if (call same_bytes (borrow-shared argument) 0i32 argument.len
 						(borrow-shared end_options) 0i32 end_options.len)
-						(then (set operand operand.inc)))))
+						(then (set operand operand.inc) (set named (bool false))))))
 			(if
 				(:doc "A missing path points to the command at user argv index zero.")
 				(operand.not-lt argv.len)
-				(then (return (call report_argv 12u32 0i32 (borrow-shared explicit_format_source) (bool false)))))
+				(then (return (call report_argv 12u32 command.dec (borrow-shared explicit_format_source) (bool false)))))
+			(let next (call skip_timing_argument operand.inc timing_index))
 			(if
 				(:doc "The first extra operand has its own user-only argument index.")
-				(operand.lt argv.len.dec)
-				(then (return (call report_argv 12u32 operand (borrow-shared explicit_format_source) (bool false)))))
+				(next.lt argv.len)
+				(then (return (call report_argv 12u32 next.dec (borrow-shared explicit_format_source) (bool false)))))
 			(let path argv[operand])
 			(let index operand.dec)
 			(if path.len.eqz (then (return (call report_argv 12u32 index
 				(borrow-shared explicit_format_source) (bool false)))))
 			(if
 				(:doc "Option-like operands need the marker or an explicit directory component.")
-				(bool:and (operand.eq 2i32) (bool:and (path.len.gt 1i32) (u8:eq path[0i32] 45u8)))
+				(bool:and named (bool:and (path.len.gt 1i32) (u8:eq path[0i32] 45u8)))
 				(then (return (call report_argv 1u32 index (borrow-shared invalid_arguments) (bool false)))))
 			(if
 				(:doc "Path diagnostics use the original operand and require UTF-8.")
 				(i32:not-ltz (call admit_source (borrow-shared path)))
 				(then (return (call report_argv 3u32 index (borrow-shared non_utf8_source) (bool false)))))
-			(return (call format_file (borrow-shared path))))))
+			(return (call format_file (borrow-shared path) (borrow-mut timer))))))

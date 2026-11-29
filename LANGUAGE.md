@@ -206,7 +206,7 @@ Worker handlers take and return one owned array or named Wove struct. Move an ex
 | Declare a bridge | `(bridge c-header "<header.h>" ...)` or use a relative project header such as `"./project.h"`. A bridge function declares a signature without a body. |
 | Lend a C string | `(:pragma (c_cstr path))` on the bridge function adapts the byte view for `path`. |
 | Own a C handle | `(type File (:pragma (c_owned (drop fclose))) (c-type "FILE *"))`. |
-| Select an optional native declaration | `(:pragma (c_optional))` checks availability against the header and target. |
+| Select an optional native declaration | `(:pragma (c_optional))` checks availability against the header and target. With `c_macro`, the definition must be function-like and have the declared fixed arity. |
 | Export a shared-library function | Add its source to `entry.lib` in `wovec.jsonc` and mark the function `(:pragma (c_export))`. |
 
 See the [native bridge contracts](https://github.com/wove-lang/wove/blob/441100e53b916fe12accbfea89a0cfc66af8c41c/LANGUAGE.md#c-interop) and [shared-library ABI](https://github.com/wove-lang/wove/blob/441100e53b916fe12accbfea89a0cfc66af8c41c/LANGUAGE.md#shared-libraries) for exact signatures and lifetimes.

@@ -92,7 +92,7 @@ The archive sketch remains disabled.
 | `dirent.h` aliases for stream positions, GNU byte counts and offsets, `fcntl.h` typedefs, `math.h` floating and integer aliases, `signal.h` signal types, `spawn.h` attributes and actions, `stdio.h` file and position types, `sys/stat.h`, `sys/wait.h`, `time.h`, and `unistd.h` aliases | `(type Name (c-type "…"))` | Integer aliases keep the selected native spelling and nominal identity in parameters, results, and locals. Wider native value classes, checked casts, and aliases as buffer extents require additional lowering. |
 | `fcntl.h` `Lock`, `spawn.h` `Scheduling`, `sys/stat.h` `Timespec` and both `Stat` views, `sys/wait.h` `SignalInfo`, and `time.h` `Stamp` | `struct` with `c-type` and `fields` | Allocate, borrow, and read the header's complete native object. The Linux and macOS `Stat` fixtures cover target-specific timestamps and native field types. The installed `waitid` test checks the native child-status view in `siginfo_t` on Darwin and glibc. |
 | `sys/wait.h` `IdType` | `type` with `c-type` and typed `const` declarations | The native `idtype_t` carries the selected header values for `P_ALL`, `P_PID`, and `P_PGID`. |
-| `time.h` `Clock` | `type` with `c-type "clockid_t"` and typed `const` | Keep the native clock identifier and the live header's `CLOCK_MONOTONIC` value. |
+| `time.h` `Clock` | `type` with `c-type "clockid_t"` and typed `const` | Keep the native `clockid_t` argument and the live C `int` constant as distinct types. |
 | `errno.h`, `fcntl.h`, `math.h`, `signal.h`, `spawn.h`, `stdio.h`, `sys/stat.h`, `sys/wait.h`, and `unistd.h` constant declarations | `const` with an explicit type | Select guarded integer constants with their declared Wove types and check the C value and constant expression. Wider Wove widths remain needed for some `UTIME_NOW` and `UTIME_OMIT` alternatives. |
 | `errno.h` `errno`, `math.h` `signgam` and floating values, `stdio.h` standard streams, `unistd.h` `optind`, `opterr`, `optopt`, and `environ` | Typed `let` and `let-mut` | Read scalar lvalues and borrow standard streams live. Writable scalar bindings such as `errno` retain the original C lvalue. Read-only expression macros and copied snapshots have separate contracts. |
 | `math.h` native floating aliases and Darwin half-width family | `float_t`, `double_t`, `long double`, and target-selected `f16` | Preserve the native floating representation in named aliases and out pointees. The Darwin half family still needs its feature and deployment contract. |
@@ -372,7 +372,8 @@ C11, C17, and C23 on both architectures. On glibc, `O_DIRECTORY`, `O_DIRECT`,
 
 `time.h.wove` supplies the existing monotonic-clock view to both compiler
 paths. It exposes `clockid_t`, `time_t`, `long`, `struct timespec`, the
-`CLOCK_MONOTONIC` constant, and `clock_gettime`. The installed fixture
+`CLOCK_MONOTONIC` constant as `i32`, and `clock_gettime`. Callers convert the
+constant to `Clock` for the native `clockid_t` argument. The installed fixture
 checks that the call replaces the sentinel fields with a valid native
 timestamp. The Darwin timed fcntl functions use this same `Stamp` identity.
 
@@ -582,12 +583,20 @@ tracks the wider header surface.
 | `SIGABRT`, `SIGFPE`, `SIGILL`, `SIGINT`, `SIGSEGV`, `SIGTERM`, and the other 20 constants common to the audited profiles | Required integer constants. The fixtures compare each value against native C under the same C mode and flags. |
 | `SIGPOLL`, `SIGEMT`, `SIGINFO`, `SIGWINCH`, `SIG_BLOCK`, `SIG_UNBLOCK`, `SIG_SETMASK`, and the six `CLD_*` names | Optional integer declarations follow the selected header. Darwin exposes `SIGPOLL` in the audited POSIX/X/Open profiles and `SIGEMT`, `SIGINFO`, and `SIGWINCH` in its audited extension and default ISO profiles. Glibc gates the mask selectors and child codes on different POSIX feature levels. |
 | `raise`, `kill`, `killpg`, and the PID type | `raise` is available in all audited profiles. `kill` and `killpg` follow Clang's function availability. Darwin uses `pid_t`. Glibc uses the header's `__pid_t`, including early POSIX profiles that declare `kill` without publishing `pid_t`. |
-| `sigset_t` and `sigemptyset` | The complete Linux `SignalSet` has one defining declaration and exposes no implementation fields. `ppoll` borrows that same type. The existing nullable Linux fixtures verify the shared type and its initializer. |
-| `sigfillset`, `sigaddset`, `sigdelset`, `sigpending`, `sigprocmask`, `pthread_sigmask`, `sigismember`, `sigsuspend`, `sigwait`, and `psignal` | Retain the declarations for subsequent profile and runtime coverage. The provider still needs a Darwin `SignalSet` scalar alias for calls such as `sigismember`, `sigsuspend`, and `sigwait` that borrow it. The nullable mask calls use the contract from [#686](https://github.com/wove-lang/wove/issues/686). |
+| `sigset_t` and the basic set operations | `SignalSet` is a native scalar alias on Darwin and the same complete opaque Linux record used by `ppoll`. `sigemptyset`, `sigfillset`, `sigaddset`, and `sigdelset` use writable loans. `sigismember` borrows a const pointer. |
+| `sigpending`, `sigprocmask`, `pthread_sigmask`, `sigsuspend`, `sigwait`, and `psignal` | The declarations remain pending profile and call coverage. The two nullable mask calls use the contract from [#686](https://github.com/wove-lang/wove/issues/686). Wait and suspension need controlled signal delivery fixtures. |
 | `SIG_DFL`, `SIG_IGN`, `SIG_ERR`, `SIG_HOLD`, `signal` and callback-bearing `sigaction` members | Follow-up for native disposition sentinels and callback lifetime at signal delivery. |
 | `sigaltstack`, `stack_t`, `SS_*`, `SIGSTKSZ`, and `MINSIGSTKSZ` | The stack address may remain live until disabled or thread exit. Some native stack-size expressions depend on the selected libc configuration. |
 | `sigqueue`, `sigwaitinfo`, `sigtimedwait`, `sigevent`, `sigval`, `SIGEV_*`, `SIGRTMIN`, `SIGRTMAX`, and `pthread_kill` | Retain the union, runtime-valued macro, notification, and thread-handle requirements recorded in the provider. |
 | `SIGIO`, `SIGIOT`, `SIGSYS`, and Darwin `CLD_NOOP` | Additional scalar aliases found by the audit. They are outside the existing scalar corpus and await the next signal inventory slice. |
+
+Clang verifies the five set prototypes in C11, C17, and C23. The audited
+macOS 27.2 SDK exposes them in the default, POSIX, X/Open, and Darwin
+extension profiles and hides them under `_ANSI_SOURCE`. Glibc exposes them
+in the POSIX, X/Open, and GNU extension profiles and hides them in the ISO
+profile. The installed compiler checks both bundled and project bridges
+with these flags and exercises initialization, membership, filling, and
+deletion against the real set.
 
 ## Bundled `<sys/times.h>` CPU accounting
 
@@ -943,7 +952,7 @@ declarations. The remaining ABI gaps include these contracts:
 
 | Header | Native contract that needs more work |
 | --- | --- |
-| `<endian.h>` | In glibc, `htobe16` is a function-like macro with no same-named function declaration. Clang defines it with `_DEFAULT_SOURCE`, but Stage 2 rejects a `c_optional` and `c_macro` selection with diagnostic 71. The optional function probe currently looks for a C declaration. The other byte-order conversion macros have the same form. |
+| `<endian.h>` | glibc defines the conversion macros with `_DEFAULT_SOURCE`. The installed compiler checks `htobe16` with `c_optional` and `c_macro` through a project bridge and reports the selector span in a strict profile that hides it. Bundling the header remains a separate provider change. |
 | `<wordexp.h>` | `wordexp` can produce an owned string vector on success or a partially initialized vector on `WRDE_NOSPACE`. Both need `wordfree`. Append and reuse also need to preserve the original vector's ownership. |
 | `<wctype.h>`, `<wchar.h>` and `<uchar.h>` | glibc's `wctrans_t` is a borrowed pointer descriptor. Wide text and stateful conversion need wide string representation and exact nullable buffer and state contracts. Wide formatted I/O also uses `va_list`. |
 | `<utmpx.h>`, `<langinfo.h>` and `<libgen.h>` | The libc-returned records or strings have storage lifetimes tied to iteration, locale, or subsequent calls. `basename` and `dirname` can also return aliases into the caller's mutable path. |

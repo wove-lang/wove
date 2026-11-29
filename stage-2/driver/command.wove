@@ -15,6 +15,9 @@
 	(use wove-file "./help.wove" (only try_help_command))
 	(use wove-file "./version.wove" (only is_version_argument print_version))
 	(use wove-file "./format.wove" (only is_format_argument run_format_command))
+	(use wove-file "./timing.wove" (only (type CommandTiming) begin_command_timing timing_human time_phase report_timing
+		(value target_phase) (value no_phase)))
+	(use wove-file "../cli/timing.wove" (only find_timing_argument skip_timing_argument))
 	(use wove-file "./output.wove" (only retained_c_path valid_output_target))
 	(use wove-file "./protection.wove" (only protect_destinations no_destination_protection protected_input report_input_collision (type BuildProtection)))
 	(use wove-file "../source/scan.wove" (only admit_source))
@@ -30,7 +33,7 @@
 	(use wove-file "./files.wove" (only file_stamp file_is_absent read_source_file path_identity same_path_identity))
 	(use wove-file "../cli/argv.wove" (only (type ArgSpan)))
 	(use wove-file "../cli/command/args.wove" (only first_command_argument (type CommandArgument)))
-	(use wove-file "../cli/command/resolve.wove" (only resolve_command command_setting (type CommandInvocation)))
+	(use wove-file "../cli/command/resolve.wove" (only resolve_timed_command command_setting (type CommandInvocation)))
 	(use wove-file "../cli/command/schema.wove" (only (value test_command) (value test_list_rule)))
 	(use wove-file "../config/project.wove" (only (type ProjectSetting)))
 	(use wove-file "../config/schema.wove" (only project_compiler_rule))
@@ -66,7 +69,8 @@
 		(:doc "Check each explicit entry in operand order and retain the highest reported exit status.")
 		(:expect (tests "stage-2/cli/native/check.tsv") (issues "gh:wove-lang/wove:94"))
 		(params (bytes (shared-array u8)) (arguments (shared-array CommandArgument)) (first i32) (rows i32)
-			(options (shared-array u8)) (context SelectionContext) (no_output (shared-array u8)) (protection BuildProtection) (human bool) (flags (shared-array u8)))
+			(options (shared-array u8)) (context SelectionContext) (no_output (shared-array u8)) (protection BuildProtection) (human bool) (flags (shared-array u8))
+			(timer (mut-array CommandTiming)))
 		(returns i32)
 		(body
 			(let-mut row first)
@@ -86,7 +90,8 @@
 						(then (set result (call compile_input
 							(borrow-shared (bytes.range start end))
 							(borrow-shared no_output) (borrow-shared no_output) (borrow-shared no_output)
-								(borrow-shared options) (borrow-shared no_output) context protection -1i32 (bool true) 0i32 human (borrow-shared flags)))))
+								(borrow-shared options) (borrow-shared no_output) context protection -1i32 (bool true) 0i32 human (borrow-shared flags) (borrow-mut timer)))))
+					(call time_phase (borrow-mut timer) no_phase)
 					(if
 						(:doc "Preserve a diagnostic stream failure even if later source checks produce ordinary failures.")
 						(status.lt result)
@@ -99,7 +104,8 @@
 		(:doc "Forward the same resolved probe options to cc and check-only compilation.")
 		(params (first i32) (retained (shared-array u8)) (protection BuildProtection) (target_index i32)
 			(check_only bool) (bytes (shared-array u8)) (config (shared-array u8)) (invocation CommandInvocation)
-			(arguments (shared-array CommandArgument)) (nodes (shared-array JsonNode)) (settings (shared-array ProjectSetting)) (human bool))
+			(arguments (shared-array CommandArgument)) (nodes (shared-array JsonNode)) (settings (shared-array ProjectSetting)) (human bool)
+			(timer (mut-array CommandTiming)))
 		(returns i32)
 		(body
 			(let no_stage (array:alloc u8 0i32))
@@ -114,25 +120,28 @@
 				(then (return (call report_native_argument_failure human))))
 			(let end frontend/probe_end)
 			(let flags (borrow-shared (options.range frontend/defines_start frontend/defines_end)))
+			(call time_phase (borrow-mut timer) target_phase)
 			(let context (call effective_selection (borrow-shared (options.range 0i32 end))))
+			(call time_phase (borrow-mut timer) no_phase)
 			(if
 				(:doc "Every explicit check entry uses the same resolved target and probe options.")
 				check_only
 				(then (return (call check_entries (borrow-shared bytes) (borrow-shared arguments)
 					first invocation/rows
 					(borrow-shared (options.range 0i32 end)) context
-					(borrow-shared no_stage) protection human (borrow-shared flags)))))
+					(borrow-shared no_stage) protection human (borrow-shared flags) (borrow-mut timer)))))
 			(let input arguments[first])
 			(return (call compile_input
 				(borrow-shared (bytes.range input/start input/end))
 				(borrow-shared retained) (borrow-shared no_stage) (borrow-shared no_stage)
 				(borrow-shared (options.range 0i32 end)) (borrow-shared no_stage) context
-				protection target_index (bool false) 0i32 human (borrow-shared flags)))))
+				protection target_index (bool false) 0i32 human (borrow-shared flags) (borrow-mut timer)))))
 
 	(fn select_library_context
 		(:doc "Resolve the real frontend target before computing a library's platform-specific destination.")
 		(params (bytes (shared-array u8)) (config (shared-array u8)) (invocation CommandInvocation) (arguments (shared-array CommandArgument))
-			(nodes (shared-array JsonNode)) (settings (shared-array ProjectSetting))) (returns SelectionContext)
+			(nodes (shared-array JsonNode)) (settings (shared-array ProjectSetting))
+			(timer (mut-array CommandTiming))) (returns SelectionContext)
 		(body
 			(let no_stage (array:alloc u8 0i32))
 			(let capacity (call frontend_capacity bytes.len config.len invocation/rows 0u64))
@@ -140,14 +149,17 @@
 			(let frontend (call write_probe_options (borrow-shared bytes) (borrow-shared config)
 				invocation (borrow-shared arguments) (borrow-shared nodes)
 				(borrow-shared settings) (borrow-shared no_stage) (bool true) (borrow-mut options)))
+			(call time_phase (borrow-mut timer) target_phase)
 			(let context (call effective_selection (borrow-shared (options.range 0i32 frontend/probe_end))))
+			(call time_phase (borrow-mut timer) no_phase)
 			(return (SelectionContext.new (mode library_mode) (os context/os)
 				(arch context/arch) (deployment context/deployment)))))
 
 	(fn execute_build
 		(:doc `Pass the resolved source and profile to checking or compilation.`)
 		(params (bytes (shared-array u8)) (config (shared-array u8)) (invocation CommandInvocation) (arguments (shared-array CommandArgument))
-			(nodes (shared-array JsonNode)) (settings (shared-array ProjectSetting)) (human bool))
+			(nodes (shared-array JsonNode)) (settings (shared-array ProjectSetting)) (human bool)
+			(timer (mut-array CommandTiming)))
 		(returns i32)
 		(body
 			(let command invocation/command)
@@ -171,7 +183,7 @@
 					(return (call execute_cc first (borrow-shared no_output)
 						(call no_destination_protection) -1i32 (bool true)
 						(borrow-shared bytes) (borrow-shared config) invocation
-						(borrow-shared arguments) (borrow-shared nodes) (borrow-shared settings) human))))
+						(borrow-shared arguments) (borrow-shared nodes) (borrow-shared settings) human (borrow-mut timer)))))
 			(if
 				(:doc "Each emitting command requires an explicit source file.")
 				operands.eqz
@@ -197,7 +209,7 @@
 					(let listed (call first_command_argument (borrow-shared arguments) 0i32 rows test_list_rule))
 					(return (call compile_tests (borrow-shared path) input/argv_index listed.not-ltz
 						(borrow-shared bytes) (borrow-shared config) invocation
-						(borrow-shared arguments) (borrow-shared nodes) (borrow-shared settings) human))))
+						(borrow-shared arguments) (borrow-shared nodes) (borrow-shared settings) human (borrow-mut timer)))))
 			(let output (call command_setting invocation (borrow-shared arguments)
 				(borrow-shared nodes) (borrow-shared settings) 3u32 19i32))
 			(let library (bin.and (call configured_library_entry (borrow-shared path)
@@ -227,7 +239,7 @@
 				library
 				(then
 					(set context (call select_library_context (borrow-shared bytes) (borrow-shared config)
-						invocation (borrow-shared arguments) (borrow-shared nodes) (borrow-shared settings)))
+						invocation (borrow-shared arguments) (borrow-shared nodes) (borrow-shared settings) (borrow-mut timer)))
 					(if
 						(:doc "The loader and linker contracts are defined for ELF Linux and Mach-O macOS.")
 						context/os.eqz
@@ -284,28 +296,29 @@
 						(borrow-shared target) (borrow-shared header)
 						(borrow-shared retained) protection target_index context
 						(borrow-shared bytes) (borrow-shared config) invocation
-						(borrow-shared arguments) (borrow-shared nodes) (borrow-shared settings) human))))
+						(borrow-shared arguments) (borrow-shared nodes) (borrow-shared settings) human (borrow-mut timer)))))
 			(return (call execute_cc first
 				(borrow-shared retained) protection target_index (bool false)
 				(borrow-shared bytes) (borrow-shared config) invocation
-				(borrow-shared arguments) (borrow-shared nodes) (borrow-shared settings) human))))
+				(borrow-shared arguments) (borrow-shared nodes) (borrow-shared settings) human (borrow-mut timer)))))
 
 	(fn report_project_read
 		(:doc "Report project I/O first, using any explicit diagnostic switch accepted by the argv parser.")
-		(params (bytes (shared-array u8)) (argv (shared-array ArgSpan))) (returns i32)
+		(params (bytes (shared-array u8)) (argv (shared-array ArgSpan)) (timing_index i32) (timer (mut-array CommandTiming))) (returns i32)
 		(body
 			(let-mut nodes (array:alloc JsonNode 0i32))
 			(let-mut settings (array:alloc ProjectSetting 0i32))
 			(let-mut arguments (array:alloc CommandArgument argv.len))
-			(let invocation (call resolve_command (borrow-shared bytes) (borrow-shared argv)
+			(let invocation (call resolve_timed_command (borrow-shared bytes) (borrow-shared argv) timing_index
 				(borrow-shared no_project_source) (bool false) (borrow-mut nodes) (borrow-mut settings)
 				(borrow-mut arguments)))
+			(call timing_human (borrow-mut timer) invocation/argv_human)
 			(return (call report_file (borrow-shared project_file) 64u32 0i32 0i32
 				(borrow-shared unreadable_file) invocation/argv_human))))
 
 	(fn run_native_build
 		(:doc `Read the optional project and resolve the host argv before opening the requested source.`)
-		(params (bytes (shared-array u8)) (argv (shared-array ArgSpan)))
+		(params (bytes (shared-array u8)) (argv (shared-array ArgSpan)) (timing_index i32) (timer (mut-array CommandTiming)))
 		(returns i32)
 		(body
 			(let stamp (call file_stamp (borrow-shared project_file)))
@@ -314,7 +327,7 @@
 			(if
 				(:doc "Only a genuinely absent project falls back to built-in defaults.")
 				(has_config.and size.ltz)
-				(then (return (call report_project_read (borrow-shared bytes) (borrow-shared argv)))))
+				(then (return (call report_project_read (borrow-shared bytes) (borrow-shared argv) timing_index (borrow-mut timer)))))
 			(let-mut length 0i32)
 			(if
 				(:doc "Size the Wove-owned config view from the optional file.")
@@ -329,15 +342,16 @@
 					(if
 						(:doc "Read failures belong to the project file.")
 						read.not
-						(then (return (call report_project_read (borrow-shared bytes) (borrow-shared argv)))))))
+						(then (return (call report_project_read (borrow-shared bytes) (borrow-shared argv) timing_index (borrow-mut timer)))))))
 			(let capacity length.inc)
 			(let-mut nodes (array:alloc JsonNode capacity))
 			(let-mut settings (array:alloc ProjectSetting capacity))
 			(let-mut arguments (array:alloc CommandArgument argv.len))
-			(let invocation (call resolve_command (borrow-shared bytes) (borrow-shared argv)
+			(let invocation (call resolve_timed_command (borrow-shared bytes) (borrow-shared argv) timing_index
 				(borrow-shared config) has_config
 				(borrow-mut nodes) (borrow-mut settings) (borrow-mut arguments)))
 			(let error invocation/error)
+			(call timing_human (borrow-mut timer) invocation/argv_human)
 			(if
 				(:doc "Preserve either the argv index or the original JSONC span from command resolution.")
 				error.gtz
@@ -356,31 +370,34 @@
 			(let style (call command_setting invocation (borrow-shared arguments)
 				(borrow-shared nodes) (borrow-shared settings) 1u32 (call project_compiler_rule 0i32)))
 			(let human (style/scalar.eq 1u32))
+			(call timing_human (borrow-mut timer) human)
 			(return (call execute_build (borrow-shared bytes) (borrow-shared config) invocation (borrow-shared arguments)
-				(borrow-shared nodes) (borrow-shared settings) human))))
+				(borrow-shared nodes) (borrow-shared settings) human (borrow-mut timer)))))
 
-	(fn run_native_command
+	(fn dispatch_native_command
 		(:doc "Preserve the native parser's user-only argument spans by packing its private byte arena.")
-		(params (argv (shared-array (shared-array u8))))
+		(params (argv (shared-array (shared-array u8))) (timing_index i32) (timer (mut-array CommandTiming)))
 		(returns i32)
 		(body
-			(let help (call try_help_command (borrow-shared argv)))
+			(let command (call skip_timing_argument 1i32 timing_index))
+			(let help (call try_help_command (borrow-shared argv) command timing_index (borrow-mut timer)))
 			(if help.not-ltz (then (return help)))
 			(let count argv.len)
 			(let-mut first 0i32)
 			(if count.gtz (then (set first 1i32)))
 			(if
 				(:doc "File formatting and version output bypass project and compiler setup.")
-				(count.gt 1i32)
+				(command.lt count)
 				(then
-					(let argument argv[1i32])
+					(let argument argv[command])
 					(if
 						(:doc "Formatting uses the original host operands and the raw source tree.")
 						(call is_format_argument (borrow-shared argument))
-						(then (return (call run_format_command (borrow-shared argv)))))
+						(then (return (call run_format_command (borrow-shared argv) command timing_index (borrow-mut timer)))))
 					(if
 						(:doc "The version command needs neither a byte arena nor a project file.")
-						(bool:and (count.eq 2i32) (call is_version_argument (borrow-shared argument)))
+						(bool:and (i32:eq (call skip_timing_argument command.inc timing_index) count)
+							(call is_version_argument (borrow-shared argument)))
 						(then (return (call print_version))))))
 			(let-mut index first)
 			(let-mut length 0i32)
@@ -411,5 +428,15 @@
 						(ArgSpan.new (start offset) (end end)))
 					(set offset end)
 					(set index index.inc)))
-			(return (call run_native_build (borrow-shared bytes) (borrow-shared spans)))))
+			(return (call run_native_build (borrow-shared bytes) (borrow-shared spans) timing_index.dec (borrow-mut timer)))))
+
+	(fn run_native_command
+		(:doc "Dispatch once and finish timing after normal output, diagnostics, and cleanup.")
+		(params (argv (shared-array (shared-array u8)))) (returns i32)
+		(body
+			(let timing_index (call find_timing_argument (borrow-shared argv)))
+			(let-mut timer (call begin_command_timing timing_index.not-ltz))
+			(let status (call dispatch_native_command (borrow-shared argv) timing_index (borrow-mut timer)))
+			(call report_timing (borrow-mut timer))
+			(return status)))
 )
