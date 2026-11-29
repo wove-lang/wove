@@ -746,7 +746,7 @@ Use `:invariant` on record fields to declare predicates for `wovec cc --check`.
         (bytes (:invariant (max-len 64i32) (format utf8)) (shared-array u8))))
 ```
 
-The initial check examines explicit field initializers and assignments.
+`cc --check` examines explicit field initializers and assignments.
 `min-val` and `max-val` use an integer literal of the field's exact type
 (up to 128 bits). `min-len` and `max-len` use nonnegative `i32` literals.
 The checker reuses known integer literals, evaluated `i32` module
@@ -757,10 +757,18 @@ violation points to the value being written.
 read fixed `u8` array literals and repeats, decoded module strings, and
 embedded bytes from immutable module bindings.
 
+Allocating a copyable struct also checks its zero-initialized fields,
+including fields of nested structs and elements of inline arrays. The
+same check applies to copyable struct elements of `array:alloc` and
+`array:try-alloc` with a known positive count. A proved violation points
+to the allocation expression. An unknown count leaves the affected
+predicates unchecked. Empty arrays and unfilled owning slots have no
+initialized element fields to check.
+
 A successful check with record or field predicates writes a JSON summary
 such as `{"invariants":{"verified":2,"unchecked":1}}` to stdout. A
-predicate counts as verified if the checker proves it at every direct
-field write it examines and finds at least one such write. Unknown
+predicate counts as verified if the checker proves it at every field
+initialization or assignment it examines and finds at least one. Unknown
 values, unsupported format names, and type-level predicates count as
 unchecked. Diagnostics still use stderr, and ordinary builds treat the
 metadata as informational.

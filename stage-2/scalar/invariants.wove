@@ -1,18 +1,18 @@
 (module scalar_invariants
 	(:copyright "Copyright (c) 2026 wove contributors")
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(:doc "Verify record field predicates at direct writes in a checked Wove graph.")
+	(:doc "Verify record field predicates at writes and allocations in a checked Wove graph.")
 
 	(use wove-file "../source/scan.wove" (only head_matches (type SourceNode)))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../source/graph.wove" (only (type GraphBinding)))
-	(use wove-file "./records.wove" (only record_index record_receiver_type is_enum_layout
-		(type ScalarRecord)))
+	(use wove-file "./records.wove" (only record_index record_receiver_type is_record_type is_enum_layout is_fixed_array
+		member_value_type layout_count (type ScalarRecord)))
 	(use wove-file "./flow.wove" (only (type ScalarStatement) (value field_assignment) (value owner_field_assignment)))
 	(use wove-file "./loans.wove" (only (type ScalarExpression)))
 	(use wove-file "./function_rows.wove" (only (type ScalarParameter)))
 	(use wove-file "./invariant_values.wove" (only invariant_bound known_invariant_integer invariant_length small_integer
-		invariant_integer_lt (type InvariantInteger)))
+		invariant_integer_lt invariant_allocation (type InvariantInteger)))
 
 	(use wove-file "./invariant_utf8.wove" (only known_field_utf8 (value utf8_valid) (value utf8_invalid)))
 
@@ -29,6 +29,8 @@
 	(let verified_predicate 2u8)
 	(let unchecked_predicate 3u8)
 	(let violated_predicate 4u8)
+	(let seen_unknown_extent 1u32)
+	(let seen_known_extent 2u32)
 
 	(struct InvariantCheck (fields (violation i32) (error u32) (verified i32) (unchecked i32)))
 
@@ -184,6 +186,12 @@
 			(return (bool:and (operand.not-ltz.and (i32:ltz nodes[operand]/next_sibling))
 				(call head_matches (borrow-shared source) nodes[operand] (borrow-shared utf8_format))))))
 
+	(fn remember_predicate
+		(:doc "An unchecked write keeps its predicate unchecked even when other writes have a proof.")
+		(params (states (mut-array u8)) (predicate i32) (result u8)) (returns void)
+		(body
+			(if (u8:not-eq states[predicate] unchecked_predicate) (then (states.set predicate result)))))
+
 	(fn check_field
 		(:doc "Check a write against the exact defining field, retaining unchecked status across writes.")
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (files (shared-array SuppliedFile))
@@ -231,12 +239,131 @@
 							(set result (call check_predicate (borrow-shared source) (borrow-shared nodes)
 								predicate row/type integer length))
 							(if (result.eq violated_predicate) (then (return invariant_violation)))))
-					(if (u8:not-eq states[predicate] unchecked_predicate) (then (states.set predicate result)))
+					(call remember_predicate (borrow-mut states) predicate result)
 					(set predicate (call next_predicate (borrow-shared source) (borrow-shared nodes) field predicate))))
 			(return 0u32)))
 
+	(fn queue_zeroed_layout
+		(:doc "Visit a copyable layout at most once per extent proof, regardless of nesting or allocation count.")
+		(params (records (shared-array ScalarRecord)) (seen (mut-array u8)) (pending (mut-array i32))
+			(size i32) (type u32) (flag u32)) (returns i32)
+		(body
+			(if (bool:not (call is_record_type type)) (then (return size)))
+			(let index (call record_index type))
+			(let previous (u32:from-u8 seen[index]))
+			(if (u32:not-eqz (u32:and previous flag)) (then (return size)))
+			(let layout records[index])
+			(if
+				(:doc "Owning slots and scoped records have no live default value. Only structs and inline arrays have fields here.")
+				(bool:or (layout/owns_arrays.or layout/borrows_bytes)
+					(bool:not (bool:or (call is_fixed_array layout)
+						(bool:and (call has_wove_layout layout) (bool:not (call is_enum_layout layout))))))
+				(then (return size)))
+			(seen.set index (u8:from-u32 (u32:or previous flag)))
+			(pending.set size index)
+			(return size.inc)))
+
+	(fn check_zeroed_field
+		(:doc "Use the exact numeric zero, inline extent, or all-NUL bytes of an initialized copyable field.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (records (shared-array ScalarRecord))
+			(states (mut-array u8)) (field i32) (type u32) (known_extent bool)) (returns u32)
+		(body
+			(let-mut predicate (call next_predicate (borrow-shared source) (borrow-shared nodes) field -1i32))
+			(if predicate.ltz (then (return 0u32)))
+			(let integer (call small_integer 0i32 known_extent))
+			(let-mut length -1i32)
+			(let-mut utf8 (bool false))
+			(if
+				(:doc "Only a proven element exposes the extent and bytes stored inline in its fields.")
+				(bool:and known_extent (call is_record_type type))
+				(then
+					(let layout records[(call record_index type)])
+					(if
+						(:doc "Every fixed byte array initialized to zero is valid UTF-8.")
+						(call is_fixed_array layout)
+						(then
+							(set length layout/count)
+							(set utf8 (layout/first.eq 10i32))))))
+			(while
+				(:doc "An unknown count leaves the predicates unchecked even if another site initializes this layout.")
+				predicate.not-ltz
+				(body
+					(let-mut result unchecked_predicate)
+					(if
+						(:doc "Format predicates and scalar bounds use their respective checked facts.")
+						(call is_utf8_predicate (borrow-shared source) (borrow-shared nodes) predicate)
+						(then
+							(if utf8 (then (set result verified_predicate))))
+						(else
+							(set result (call check_predicate (borrow-shared source) (borrow-shared nodes)
+								predicate type integer length))))
+					(if (result.eq violated_predicate) (then (return invariant_violation)))
+					(call remember_predicate (borrow-mut states) predicate result)
+					(set predicate (call next_predicate (borrow-shared source) (borrow-shared nodes) field predicate))))
+			(return 0u32)))
+
+	(fn check_allocations
+		(:doc "Check fields in the zero-initialized layouts selected by the planner, reporting the allocating expression.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (files (shared-array SuppliedFile))
+			(bindings (mut-array GraphBinding)) (records (shared-array ScalarRecord))
+			(expressions (shared-array ScalarExpression)) (states (mut-array u8))) (returns InvariantCheck)
+		(body
+			(let layouts (call layout_count (borrow-shared records)))
+			(let-mut seen (array:alloc u8 layouts))
+			(let-mut pending (array:alloc i32 layouts))
+			(let-mut index 0i32)
+			(while
+				(:doc "Each expression row identifies the source span of its checked allocation.")
+				(index.lt expressions.len)
+				(body
+					(let allocation (call invariant_allocation (borrow-shared source) (borrow-shared nodes)
+						(borrow-shared files) (borrow-mut bindings) (borrow-shared records)
+						(borrow-shared expressions) expressions[index]))
+					(let-mut flag seen_unknown_extent)
+					(if allocation/known_extent (then (set flag seen_known_extent)))
+					(let-mut size (call queue_zeroed_layout (borrow-shared records) (borrow-mut seen)
+						(borrow-mut pending) 0i32 allocation/type flag))
+					(while
+						(:doc "Visit each nested inline layout once without recursing on the native stack.")
+						size.gtz
+						(body
+							(set size size.dec)
+							(let layout records[pending[size]])
+							(if
+								(:doc "An inline array contains default elements only when its exact length is positive.")
+								(call is_fixed_array layout)
+								(then
+									(if
+										(:doc "One element layout accounts for every zero-initialized element.")
+										layout/count.gtz
+										(then (set size (call queue_zeroed_layout (borrow-shared records) (borrow-mut seen)
+											(borrow-mut pending) size layout/first.to-u32 flag)))))
+								(else
+									(let-mut field layout/first)
+									(let-mut remaining layout/count)
+									(while
+										(:doc "The defining source supplies the field type after generic substitution.")
+										remaining.gtz
+										(body
+											(let member nodes[field])
+											(let type (call member_value_type (borrow-shared source) (borrow-shared nodes)
+												(borrow-shared records) (borrow-mut bindings) layout member))
+											(let error (call check_zeroed_field (borrow-shared source) (borrow-shared nodes)
+												(borrow-shared records) (borrow-mut states) field type allocation/known_extent))
+											(if
+												(:doc "The allocator stands in for the implicit initialization of this field.")
+												error.gtz
+												(then (return (InvariantCheck.new (violation index) (error error)
+													(verified 0i32) (unchecked 0i32)))))
+											(set size (call queue_zeroed_layout (borrow-shared records) (borrow-mut seen)
+												(borrow-mut pending) size type flag))
+											(set field member/next_sibling)
+											(set remaining remaining.dec)))))))
+					(set index index.inc)))
+			(return (InvariantCheck.new (violation -1i32) (error 0u32) (verified 0i32) (unchecked 0i32)))))
+
 	(fn check_invariants
-		(:doc "Check constructor initializers and assignments using the exact types in the checked graph.")
+		(:doc "Check initializers, assignments and allocations using the exact types in the checked graph.")
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (files (shared-array SuppliedFile))
 			(bindings (mut-array GraphBinding)) (parameters (shared-array ScalarParameter))
 			(records (shared-array ScalarRecord)) (statements (shared-array ScalarStatement))
@@ -301,6 +428,10 @@
 										(:doc "Use the assignment's value span for the diagnostic.")
 										error.gtz
 										(then (return (InvariantCheck.new (violation value) (error error) (verified 0i32) (unchecked 0i32)))))))))))
+			(let allocation (call check_allocations (borrow-shared source) (borrow-shared nodes)
+				(borrow-shared files) (borrow-mut bindings) (borrow-shared records)
+				(borrow-shared expressions) (borrow-mut states)))
+			(if allocation/error.gtz (then (return allocation)))
 			(let-mut verified 0i32)
 			(let-mut unchecked 0i32)
 			(for
