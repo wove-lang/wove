@@ -216,9 +216,11 @@ See the [native bridge contracts](https://github.com/wove-lang/wove/blob/441100e
 | Command | Use |
 | --- | --- |
 | `wovec bin hello.wove -o ./hello` | Build an executable. |
-| `wovec cc hello.wove` | Emit C. |
+| `wovec cc -o ./hello hello.wove` | Emit C to `.wovec-cache/default/hello/bin/main.c` with the default profile. |
 | `wovec cc --check --human hello.wove` | Check without emitting C. `--human` renders diagnostics for the terminal. The default is JSON Lines. |
-| `wovec fmt hello.wove` | Format Wove source. See `wovec help fmt` for output options. |
+| `wovec fmt hello.wove` | Format a file in place. |
+| `wovec test checks.wove` | Run inline tests from the entry and its reachable modules. |
+| `wovec test checks.wove --list` | List the discovered test files and function names. |
 | `wovec help`, `wovec help bin` | Show the command list or options for one command. |
 
 From a compiler checkout, use `build/wovec` if `wovec` is outside your PATH.
