@@ -1015,7 +1015,7 @@ and writable outputs. Remaining math work is confined to these contracts:
 | --- | --- |
 | `<wordexp.h>` | `wordexp` can produce an owned string vector on success or a partially initialized vector on `WRDE_NOSPACE`. Both need `wordfree`. Append and reuse also need to preserve the original vector's ownership. |
 | `<wctype.h>`, `<wchar.h>` and `<uchar.h>` | glibc's `wctrans_t` is a borrowed pointer descriptor. Wide text and stateful conversion need wide string representation and exact nullable buffer and state contracts. Wide formatted I/O also uses `va_list`. |
-| `<utmpx.h>`, `<langinfo.h>` and `<libgen.h>` | The libc-returned records or strings have storage lifetimes tied to iteration, locale, or subsequent calls. `basename` and `dirname` can also return aliases into the caller's mutable path. |
+| `<utmpx.h>` and `<libgen.h>` | The libc-returned records or strings have storage lifetimes tied to iteration, locale, or subsequent calls. `basename` and `dirname` can also return aliases into the caller's mutable path. |
 | `<threads.h>` and `<sys/uio.h>` | `thrd_create` and `tss_create` retain C callbacks. `readv` needs a native record vector containing nested mutable buffer loans. |
 | `<sys/un.h>` and `<sys/mman.h>` | `SUN_LEN` needs a terminating NUL within the fixed `sun_path` field and is an optional function-like macro. `mmap` uses a non-null failure sentinel and `munmap` needs the retained mapping length. |
 | `<stdckdint.h>` and `<stdbit.h>` | The generic macros require the selected C integer types. `ckd_add` and its peers permit independently typed operands and a writable result, and the generic bit macros select their operation from the operand's unsigned type. |
@@ -1054,3 +1054,55 @@ interfaces and design constraints.
 Each corpus file can be checked and round-tripped with the existing Stage 2
 source probe. This checks Wove structure and metadata layout independently
 of bridge activation. [Stage 2 source probe](../README.md)
+
+## Fixed langinfo queries
+
+The `langinfo.h.wove` provider keeps `nl_item` as `Item` and C `char` as
+`NativeChar`. The audited union has 95 object-like Item selectors, exposed
+independently from any result contract. GNU `NL_LOCALE_NAME` is a separate
+function-like Item constructor. No unrestricted Item-to-C-string binding
+is exposed.
+
+Fixed `nl_langinfo_NAME` and `nl_langinfo_NAME_l` aliases cover 77 text
+selectors with `c_snapshot cstr`, including present empty strings, and 14
+GNU one-char selectors with `c_snapshot array` and `(array NativeChar 1)`.
+Their fixed operand uses the exact native spelling `(c-type "nl_item")`.
+Current-locale queries belong to `<langinfo.h>`. Explicit-locale queries
+belong there on glibc and to `<xlocale.h>` on Darwin. Both use the same
+ordinary contracts as the equivalent project bridge.
+
+A shared Locale loan remains active through copying, before `freelocale`.
+Callers must keep native locale storage stable for the complete call and
+copy, and serialize conflicting locale mutation and native queries. The
+Darwin `CRNCYSTR` implementation has a process-shared reallocating scratch
+buffer even for distinct Locale objects. Its query and copy need
+process-wide synchronization with conflicting currency queries. Neither a
+thread-local stability promise nor an automatic lock is asserted.
+`LC_GLOBAL_LOCALE` is not an owned/freeable Locale.
+
+The 102-context SDK audit covers Darwin 27.2 and glibc 2.41 in C11, C17 and
+C23. All share 55 ordinary selectors. Darwin additionally publishes
+`YESSTR`, `NOSTR` and `D_MD_ORDER` in full profiles, while strict POSIX,
+X/Open and ANSI hide them. Glibc GNU exposes 94 object selectors and the
+`NL_LOCALE_NAME` macro; the other audited profiles expose 55. Its
+`nl_langinfo_l` declaration requires POSIX.1-2008/X/Open/default/GNU
+visibility. Darwin supplies that declaration through explicit
+`<xlocale.h>` inclusion.
+
+Fixed-operand availability currently reaches Clang during `bin`. A
+present function with a hidden selector can pass `cc --check`; that generic
+check-only gap is tracked by [#1111](https://github.com/wove-lang/wove/issues/1111).
+Fixtures retain Clang's undeclared-identifier diagnostics for every hidden
+operand, the retained C for inspection, and the absence of an executable.
+Missing actual functions retain their ordinary selection diagnostics.
+
+| Deliberately omitted full getter | Required generic contract |
+| --- | --- |
+| `GROUPING`, `MON_GROUPING` | Copy a variable byte sequence with native 0/CHAR_MAX sentinel semantics. [#1108](https://github.com/wove-lang/wove/issues/1108) |
+| `ERA`, `ALT_DIGITS` | Preserve packed native string sequences with an explicit count/extent/layout contract. One C-string snapshot would truncate them. [#1109](https://github.com/wove-lang/wove/issues/1109) |
+
+The Item constants remain available for these four selectors. Private
+`_NL_*` implementation entries are outside this public surface.
+
+[Darwin storage implementation](https://github.com/apple-oss-distributions/Libc/blob/71bbe350ab79eef58113991d817ccc6165061a64/locale/FreeBSD/nl_langinfo.c),
+[GNU locale interface](https://sourceware.org/glibc/manual/latest/html_node/The-Elegant-and-Fast-Way.html).
