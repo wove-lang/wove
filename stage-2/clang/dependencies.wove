@@ -5,9 +5,9 @@
 
 	(use wove-file "./fields.wove" (only clang_field clang_inner field_equals field_in
 		(value clang_kind_key) (value clang_name_key)))
-	(use wove-file "./native_replay.wove" (only has_kind
+	(use wove-file "./native_replay.wove" (only has_kind type_spelling
 		(value function_kind) (value storage_key) (value extern_storage) (value static_storage) (value inline_key)
-		(value true_value) (value compound_kind) (value gnu_inline_kind)))
+		(value true_value) (value compound_kind) (value gnu_inline_kind) (value mangled_key) (value parameter_kind)))
 	(use wove-file "../c/identifiers.wove" (only is_c_identifier))
 	(use wove-file "../json/lex.wove" (only json_scan_string json_skip_trivia))
 	(use wove-file "../json/reader.wove" (only json_parse (type JsonNode)))
@@ -16,6 +16,7 @@
 	(use wove-file "../text/copy.wove" (only append_bytes))
 
 	(let inert_children "\"ParmVarDecl\"\u0000\"BuiltinAttr\"\u0000\"ReturnsTwiceAttr\"\u0000\"NoThrowAttr\"\u0000\"NonNullAttr\"\u0000")
+	(let diagnostic_children "\"AvailabilityAttr\"\u0000\"DeprecatedAttr\"\u0000")
 	(let used_key "isUsed")
 	(let referenced_key "isReferenced")
 	(let declaration_id_key "id")
@@ -24,9 +25,16 @@
 	(let legacy_dependency 1u8)
 	(let inline_dependency 2u8)
 	(let static_inline_dependency 3u8)
+	(let diagnostic_dependency 4u8)
 	(let dependency_names_capacity 384i32)
 
 	(struct DeferredFunction (fields (mode u8) (definition bool)))
+	(struct PrototypeIdentity (fields (type_start i32) (type_end i32) (symbol_start i32) (symbol_end i32) (valid bool)))
+
+	(fn inline_dependency_mode
+		(:doc "Only inline bodies require an effective object-job observation.")
+		(params (mode u8)) (returns bool)
+		(body (return (bool:or (mode.eq inline_dependency) (mode.eq static_inline_dependency)))))
 
 	(fn deferred_function_shape
 		(:doc "Classify declarations that can be inert after the complete-unit dependency proof.")
@@ -45,6 +53,7 @@
 			(let-mut body_seen (bool false))
 			(let-mut gnu (bool false))
 			(let-mut always_inline (bool false))
+			(let-mut diagnostic (bool false))
 			(let-mut child (call clang_inner (borrow-shared ast) 0i32 (borrow-shared nodes) row (borrow-mut scratch)))
 			(while
 				(:doc "Reject attributes that can force emission or change linkage.")
@@ -67,10 +76,20 @@
 								(call field_equals (borrow-shared ast) (borrow-shared nodes) kind (borrow-shared always_inline_kind))
 								(then (set always_inline (bool true)))
 								(else (if
-									(:doc "Keep the existing whitelist for non-emitting declaration metadata.")
-									(bool:not (call field_in (borrow-shared ast) (borrow-shared nodes) kind (borrow-shared inert_children)))
-									(then (return unproved)))))))))
+									(:doc "Diagnostic metadata is eligible only on an unused external prototype.")
+									(call field_in (borrow-shared ast) (borrow-shared nodes) kind (borrow-shared diagnostic_children))
+									(then (set diagnostic (bool true)))
+									(else (if
+										(:doc "Reject every other unverified child.")
+										(bool:not (call field_in (borrow-shared ast) (borrow-shared nodes) kind (borrow-shared inert_children)))
+										(then (return unproved)))))))))))
 					(set child nodes[child]/next_sibling)))
+			(if
+				(:doc "Diagnostic metadata cannot qualify a definition or an inline declaration for this proof.")
+				diagnostic
+				(then
+					(if (inline.not-ltz.or (internal.or (body_seen.or (gnu.or always_inline)))) (then (return unproved)))
+					(return (DeferredFunction.new (mode diagnostic_dependency) (definition (bool false))))))
 			(if
 				(:doc "The complete chain must consistently use static inline or plain standard C inline.")
 				(specified.and (gnu.not.and external.not))
@@ -138,7 +157,15 @@
 					(if
 						(:doc "An earlier entry for this name must describe the same linkage form.")
 						(call same_bytes (borrow-shared ast) start end (borrow-shared names) cursor.inc next)
-						(then (return (prior.eq shape/mode))))
+						(then
+							(if
+								(:doc "A diagnostic redeclaration and an ordinary predecessor require the stronger proof together.")
+								(bool:or (bool:and (prior.eq diagnostic_dependency) (shape/mode.eq legacy_dependency))
+									(bool:and (prior.eq legacy_dependency) (shape/mode.eq diagnostic_dependency)))
+								(then
+									(names.set cursor diagnostic_dependency)
+									(return (bool true))))
+							(return (prior.eq shape/mode))))
 					(set cursor next.inc)))
 			(return (bool false))))
 
@@ -172,12 +199,59 @@
 							(if depth.eqz (then (return cursor)))))))
 			(return -1i32)))
 
+	(fn nonempty_json_string
+		(:doc "Require a present JSON string with at least one byte between its quotes.")
+		(params (nodes (shared-array JsonNode)) (row i32)) (returns bool)
+		(body (return (row.not-ltz.and (bool:and (u32:eq nodes[row]/kind 3u32)
+			(i32:lt 2i32 (i32:sub nodes[row]/end nodes[row]/start)))))))
+
+	(fn prototype_identity
+		(:doc "Capture the spelling of the external function's type and object symbol in this AST.")
+		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (base i32) (scratch (mut-array u8)))
+		(returns PrototypeIdentity)
+		(body
+			(let type (call type_spelling (borrow-shared ast) (borrow-shared nodes) 0i32 (bool true) (borrow-mut scratch)))
+			(let symbol (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) 0i32
+				(borrow-shared mangled_key) (borrow-mut scratch)))
+			(if
+				(:doc "Missing or malformed linkage evidence cannot prove an inert prototype.")
+				(bool:not (bool:and (call nonempty_json_string (borrow-shared nodes) type)
+					(call nonempty_json_string (borrow-shared nodes) symbol)))
+				(then (return PrototypeIdentity.alloc)))
+			(let-mut child (call clang_inner (borrow-shared ast) 0i32 (borrow-shared nodes) 0i32 (borrow-mut scratch)))
+			(while
+				(:doc "Decline unchecked parameter attributes as well as unchecked function attributes.")
+				child.not-ltz
+				(body
+					(if
+						(:doc "A parameter with nested AST content needs an independent ABI proof.")
+						(bool:and (call has_kind (borrow-shared ast) (borrow-shared nodes) child
+							(borrow-shared parameter_kind) (borrow-mut scratch))
+							(i32:not-ltz (call clang_inner (borrow-shared ast) 0i32 (borrow-shared nodes) child (borrow-mut scratch))))
+						(then (return PrototypeIdentity.alloc)))
+					(set child nodes[child]/next_sibling)))
+			(return (PrototypeIdentity.new
+				(type_start (base.add nodes[type]/start)) (type_end (base.add nodes[type]/end))
+				(symbol_start (base.add nodes[symbol]/start)) (symbol_end (base.add nodes[symbol]/end))
+				(valid (bool true))))))
+
+	(fn same_prototype_identity
+		(:doc "Compare the C type and object symbol without assuming their target-specific spelling.")
+		(params (ast (shared-array u8)) (first PrototypeIdentity) (current PrototypeIdentity)) (returns bool)
+		(body (return (bool:and
+			(call same_bytes (borrow-shared ast) first/type_start first/type_end
+				(borrow-shared ast) current/type_start current/type_end)
+			(call same_bytes (borrow-shared ast) first/symbol_start first/symbol_end
+				(borrow-shared ast) current/symbol_start current/symbol_end)))))
+
 	(fn unused_native_mode
 		(:doc "Check every exact declaration in a filtered AST, including uses in header and runtime bodies.")
-		(params (ast (shared-array u8)) (name (shared-array u8))) (returns u8)
+		(params (ast (shared-array u8)) (name (shared-array u8)) (expected u8)) (returns u8)
 		(body
 			(if ast.len.eqz (then (return 0u8)))
 			(let-mut scratch (array:alloc u8 24i32))
+			(let annotated (expected.eq diagnostic_dependency))
+			(let-mut prototype PrototypeIdentity.alloc)
 			(let-mut mode 0u8)
 			(let-mut body_seen (bool false))
 			(let-mut previous_start -1i32)
@@ -225,19 +299,31 @@
 						(then (return 0u8)))
 					(let current declared/mode)
 					(if
-						(:doc "Every declaration must agree on the inline and linkage form.")
-						(mode.not-eqz.and (mode.not-eq current))
+						(:doc "Only the diagnostic proof allows a mix of bare and attributed external prototypes.")
+						(bool:not (bool:or (current.eq expected) (annotated.and
+							(bool:and (current.eq legacy_dependency) declared/definition.not))))
 						(then (return 0u8)))
-					(set mode current)
+					(if (current.eq expected) (then (set mode expected)))
 					(if
-						(:doc "All declarations of either inline form must belong to one complete chain.")
-						(mode.not-eq legacy_dependency)
+						(:doc "Every row in an attributed chain must retain one external type and symbol.")
+						annotated
+						(then
+							(let identity (call prototype_identity (borrow-shared root) (borrow-shared nodes) start (borrow-mut scratch)))
+							(if identity/valid.not (then (return 0u8)))
+							(if
+								(:doc "Only the first complete row can establish the identity.")
+								prototype/valid
+								(then (if (bool:not (call same_prototype_identity (borrow-shared ast) prototype identity)) (then (return 0u8))))
+								(else (set prototype identity)))))
+					(if
+						(:doc "Each newly admitted prototype or inline declaration belongs to one complete chain.")
+						(expected.not-eq legacy_dependency)
 						(then
 							(let previous (call clang_field (borrow-shared root) 0i32 (borrow-shared nodes) 0i32
 								(borrow-shared previous_key) (borrow-mut scratch)))
 							(let id (call clang_field (borrow-shared root) 0i32 (borrow-shared nodes) 0i32
 								(borrow-shared declaration_id_key) (borrow-mut scratch)))
-							(if id.ltz (then (return 0u8)))
+							(if (bool:not (call nonempty_json_string (borrow-shared nodes) id)) (then (return 0u8)))
 							(if
 								(:doc "A declaration with no observed predecessor must be the first in the chain.")
 								previous.ltz
@@ -250,6 +336,11 @@
 											(borrow-shared root) link/start link/end)))
 										(then (return 0u8)))))
 							(let span nodes[id])
+							(if
+								(:doc "A repeated row cannot be its own distinct redeclaration.")
+								(previous_start.not-ltz.and (call same_bytes (borrow-shared ast) previous_start previous_end
+									(borrow-shared root) span/start span/end))
+								(then (return 0u8)))
 							(set previous_start (start.add span/start))
 							(set previous_end (start.add span/end))
 							(if
@@ -258,6 +349,9 @@
 								(then
 									(if body_seen (then (return 0u8)))
 									(set body_seen (bool true))))))))
-			(if (mode.not-eq legacy_dependency) (then (if body_seen.not (then (return 0u8)))))
+			(if
+				(:doc "Inline dependency chains must contain their single definition.")
+				(body_seen.not.and (call inline_dependency_mode mode))
+				(then (return 0u8)))
 			(return mode)))
 )
