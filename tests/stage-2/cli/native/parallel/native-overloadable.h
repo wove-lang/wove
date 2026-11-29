@@ -10,6 +10,10 @@ extern int fixture_overload(int value) FIXTURE_OVERLOADABLE;
 extern int fixture_overload(unsigned int value) FIXTURE_OVERLOADABLE;
 extern int fixture_apply(int (*callback)(unsigned int), unsigned int value);
 
+#ifdef FIXTURE_SIZED_OVERLOAD
+extern int fixture_overload(const char *const input __attribute__((__pass_object_size__(0)))) FIXTURE_OVERLOADABLE;
+#endif
+
 #ifndef FIXTURE_OUT_OF_LINE
 extern inline __attribute__((__gnu_inline__)) int fixture_forward(int value) {
 #if defined(FIXTURE_CHANGED_OVERLOAD) && __has_include("unit-0000000.c")

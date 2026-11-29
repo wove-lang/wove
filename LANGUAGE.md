@@ -1341,8 +1341,9 @@ attributes in every unit. Deferred uses and rebound macros keep the
 serial path.
 For an overloaded function, Clang identifies the exact declaration selected
 by a checked call or typed address. Replay compares its resolved signature,
-effective attributes, and linked symbol. Ambiguous addresses and targets
-outside the checked declaration and inline expression forms use serial C.
+effective attributes, and linked symbol. Ambiguous addresses, unproved
+parameter ABI attributes, and targets outside the checked declaration and
+inline expression forms use serial C.
 Two-identifier pastes and single-identifier stringification can also
 replay, including through a macro that forwards its formal arguments
 directly to the operator. Clang must observe the complete result in the
