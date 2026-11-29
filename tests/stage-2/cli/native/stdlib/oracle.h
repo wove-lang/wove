@@ -368,7 +368,7 @@ static inline bool fixture_jrand48_matches(unsigned short expected[3], const uns
 #endif
 
 // Compile the custom-configuration oracle only for visible native profiles.
-#if defined(WOVE_TEST_STDLIB_LCONG48) || defined(WOVE_TEST_STDLIB_SEED48)
+#if defined(WOVE_TEST_STDLIB_LCONG48) || defined(WOVE_TEST_STDLIB_SEED48) || defined(WOVE_TEST_STDLIB_RAND48_ARRAYS)
 _Static_assert(_Generic(&lcong48, void (*)(unsigned short *): 1, default: 0), "native lcong48 prototype");
 
 // Give each variant a distinct 48-bit state, multiplier, and addend.
@@ -523,5 +523,102 @@ static inline bool fixture_rand48r_process_matches(long before_seed, long after_
 	srand48(after_seed);
 	long native_signed = mrand48();
 	return before_fraction == native_fraction && before_long == native_long && after_signed == native_signed;
+}
+#endif
+
+// Activate the independent controls only where the native extensions are selected.
+#if defined(WOVE_TEST_STDLIB_RAND48_ARRAYS)
+#define WOVE_TEST_RAND48R_EXACT(function, signature) \
+	_Static_assert(_Generic(&(function), signature: 1, default: 0), "native rand48_r array prototype")
+WOVE_TEST_RAND48R_EXACT(erand48_r, int (*)(unsigned short *, struct drand48_data *, double *));
+WOVE_TEST_RAND48R_EXACT(nrand48_r, int (*)(unsigned short *, struct drand48_data *, long *));
+WOVE_TEST_RAND48R_EXACT(jrand48_r, int (*)(unsigned short *, struct drand48_data *, long *));
+WOVE_TEST_RAND48R_EXACT(seed48_r, int (*)(unsigned short *, struct drand48_data *));
+WOVE_TEST_RAND48R_EXACT(lcong48_r, int (*)(unsigned short *, struct drand48_data *));
+#undef WOVE_TEST_RAND48R_EXACT
+
+static const unsigned short fixture_rand48ra_inputs[4][3] = {
+	{ 15339, 18341, 61387 }, { 64732, 42197, 60378 },
+	{ 19478, 23761, 47683 }, { 60523, 58431, 12087 },
+};
+static struct drand48_data fixture_rand48ra_states[2];
+static unsigned short fixture_rand48ra_words[2][3];
+
+// Load an independent copy of the initial caller words or the later seed.
+static inline void fixture_rand48ra_load_words(int index, unsigned short output[3])
+{
+	// Initialize each native word in the declared prefix.
+	for (size_t position = 0; position < 3; ++position) {
+		output[position] = fixture_rand48ra_inputs[index][position];
+	}
+}
+
+// Compare every active word, including positions whose high bits are populated.
+static inline bool fixture_rand48ra_words_match(const unsigned short *actual, const unsigned short *expected, size_t count)
+{
+	// Confirm that each word has the exact native value at the same position.
+	for (size_t position = 0; position < count; ++position) {
+		if (actual[position] != expected[position]) { return false; }
+	}
+	return true;
+}
+
+// Set up one direct C control using the matching custom generator parameters.
+static inline bool fixture_rand48ra_config_matches(int index, int status, const unsigned short input[7])
+{
+	unsigned short config[7];
+	fixture_lcong48_load(index, config);
+	bool unchanged = fixture_rand48ra_words_match(input, config, 7);
+	fixture_rand48ra_load_words(index, fixture_rand48ra_words[index]);
+	int expected = lcong48_r(config, &fixture_rand48ra_states[index]);
+	return expected == 0 && status == expected && unchanged;
+}
+
+// Reseed one control, leaving the other control and both caller arrays alone.
+static inline bool fixture_rand48ra_seed_matches(int index, int status, const unsigned short input[3])
+{
+	unsigned short seed[3];
+	fixture_rand48ra_load_words(index + 2, seed);
+	bool unchanged = fixture_rand48ra_words_match(input, seed, 3);
+	int expected = seed48_r(seed, &fixture_rand48ra_states[index]);
+	return expected == 0 && status == expected && unchanged;
+}
+
+// Verify the state internal to the opaque record independently of the caller words.
+static inline bool fixture_rand48ra_internal_matches(int index, int status, double result)
+{
+	double expected;
+	int native_status = drand48_r(&fixture_rand48ra_states[index], &expected);
+	return native_status == 0 && status == native_status && result == expected;
+}
+
+// Compare the original status, output, and all three caller words with direct erand48_r.
+static inline bool fixture_rand48ra_fraction_matches(int index, int status, double result, const unsigned short words[3])
+{
+	double expected;
+	unsigned short *native_words = fixture_rand48ra_words[index];
+	int native_status = erand48_r(native_words, &fixture_rand48ra_states[index], &expected);
+	return native_status == 0 && status == native_status && result == expected
+		&& fixture_rand48ra_words_match(words, native_words, 3);
+}
+
+// Compare the nonnegative output and updated caller prefix with direct nrand48_r.
+static inline bool fixture_rand48ra_nonnegative_matches(int index, int status, long result, const unsigned short words[3])
+{
+	long expected;
+	unsigned short *native_words = fixture_rand48ra_words[index];
+	int native_status = nrand48_r(native_words, &fixture_rand48ra_states[index], &expected);
+	return native_status == 0 && status == native_status && result == expected
+		&& fixture_rand48ra_words_match(words, native_words, 3);
+}
+
+// Compare the signed output and updated caller prefix with direct jrand48_r.
+static inline bool fixture_rand48ra_signed_matches(int index, int status, long result, const unsigned short words[3])
+{
+	long expected;
+	unsigned short *native_words = fixture_rand48ra_words[index];
+	int native_status = jrand48_r(native_words, &fixture_rand48ra_states[index], &expected);
+	return native_status == 0 && status == native_status && result == expected
+		&& fixture_rand48ra_words_match(words, native_words, 3);
 }
 #endif
