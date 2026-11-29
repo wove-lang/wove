@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 from check import check_phase, manifest_rows, run_program
 from check_macro_modes import macro_inventory
 from constant_result import folded_i32_result
+from headers.shards import STANDARDS, context_owners, parse_shard
 
 
 # Stage the shared fixture and give cc and bin the same C mode and feature flags.
@@ -75,6 +76,7 @@ def check_case(compiler, clang, runtime, fixtures, project, header, standard, fl
 def main():
 	compiler, runtime, fixtures = (Path(value).resolve() for value in sys.argv[1:4])
 	execute = sys.argv[4] == "run"
+	shard, shard_count = parse_shard(sys.argv[5:])
 	clang = os.environ.get("CLANG", "clang")
 	cases = list(manifest_rows(fixtures / "cases.tsv"))
 	optional = fixtures / "optional.tsv"
@@ -89,13 +91,17 @@ def main():
 	# Add profiles specific to one header without changing the shared baseline.
 	if extra_profiles.is_file():
 		profiles.extend((label, json.loads(flags)) for label, flags in manifest_rows(extra_profiles))
+	owners = context_owners(profiles, shard_count)
 	# Move the compiler and every project outside the source checkout.
 	with TemporaryDirectory(prefix=f"wove-{fixtures.name}-") as directory:
 		stage = Path(directory)
 		installed = stage / compiler.name
 		shutil.copy2(compiler, installed)
 		# Hold each origin to the same C flags and shared native oracle.
-		for case, standard, (profile, flags) in product(cases, ("c11", "c17", "c23"), profiles):
+		for case, standard, (profile, flags) in product(cases, STANDARDS, profiles):
+			# Keep both origins and every related outcome with their macro-inventory context.
+			if owners[standard, tuple(flags)] != shard:
+				continue
 			origin, header, *variant = case
 			project = stage / f"{origin}-{standard}-{profile}"
 			# A separate fixture can provide C flags for an exact native control.
@@ -141,7 +147,14 @@ def main():
 				check_case(installed, clang, runtime, fixtures, project.with_name(f"{project.name}-{label}"),
 					header, standard, [*flags, *extra_flags], source=source, unavailable=None if present else diagnostic,
 					execute=run_fixture, macro=None if run_fixture else required_macros[0], selection=selection)
-	print(f"{fixtures.name}.h: bundled and project values checked in {3 * len(profiles)} host profiles")
+	# Preserve standalone output while making each scheduled shard's coverage explicit.
+	if shard_count == 1:
+		print(f"{fixtures.name}.h: bundled and project values checked in {len(STANDARDS) * len(profiles)} host profiles")
+	else:
+		selected = sum(owners[standard, tuple(flags)] == shard
+			for standard, (_, flags) in product(STANDARDS, profiles))
+		print(f"{fixtures.name}.h: bundled and project values checked in {selected} of "
+			f"{len(STANDARDS) * len(profiles)} host profiles (shard {shard + 1}/{shard_count})")
 
 
 if __name__ == "__main__":
