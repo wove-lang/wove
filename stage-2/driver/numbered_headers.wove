@@ -4,13 +4,13 @@
 	(:doc "Certify a checked include prefix in the private directory that will compile the numbered units.")
 
 	(use wove-file "../clang/capture.wove" (only run_clang_replay_capture capture_replay_prototypes check_replay_deployment capture_replay_dependency
-			capture_replay_macro_state failed_replay_capture (type ReplayCapture)))
+			capture_replay_macro_state capture_inline_job failed_replay_capture (type ReplayCapture)))
 	(use wove-file "../clang/attribute_replay.wove" (only needs_prototype_payloads append_prototype_payloads
 		needs_swift_payloads append_swift_payloads))
 	(use wove-file "../clang/trace.wove" (only include_line))
 	(use wove-file "../clang/replay.wove" (only replay_directive_mode replay_declaration_mode (value ordinary_macro_directives)))
 	(use wove-file "../clang/native_replay.wove" (only write_native_identities (value plain_declaration)))
-	(use wove-file "../clang/dependencies.wove" (only dependency_name_end unused_native_function))
+	(use wove-file "../clang/dependencies.wove" (only dependency_name_end unused_native_mode (value standard_inline_dependency)))
 	(use wove-file "../clang/static_inline_uses.wove" (only static_inline_uses_safe))
 	(use wove-file "../clang/macro_directives.wove" (only safe_macro_definitions ordinary_macro_state_safe first_changed_macro_line))
 	(use wove-file "../clang/macro_resets.wove" (only has_observed_macro_reset complete_reset_history complete_macro_table))
@@ -31,6 +31,7 @@
 	(use wove-file "./bin/parallel_options.wove" (only configured_macros_safe))
 	(use wove-file "./numbered_object_sizes.wove" (only read_object_size_results))
 	(use wove-file "./output.wove" (only stage_native_unit (value native_runtime_header) (value native_runtime_source)))
+	(use wove-file "./target.wove" (only standard_inline_frontend))
 	(use wove-file "./paths.wove" (only join_file_path))
 	(use wove-file "./publication.wove" (only stage_file))
 	(use wove-file "./files.wove" (only file_stamp same_file_stamp (type FileStamp)))
@@ -518,20 +519,30 @@
 			(deferred (shared-array u8))) (returns bool)
 		(body
 			(let-mut start 0i32)
+			(let-mut needs_mode (bool false))
 			(while
 				(:doc "Each exact name is audited once per emitted unit, including all its redeclarations.")
 				(start.lt deferred.len)
 				(body
 					(let end (call dependency_name_end (borrow-shared deferred) start))
-					(if (end.eq start) (then (return (bool true))))
+					(if (end.eq start) (then (break)))
 					(let name (borrow-shared (deferred.range start end)))
 					(let result (call capture_replay_dependency (borrow-shared program) (borrow-shared options)
 						(borrow-shared path) (borrow-shared name)))
 					(if result/ok.not (then (return (bool false))))
 					(let ast (borrow-shared result/output))
-					(if (bool:not (call unused_native_function (borrow-shared ast) (borrow-shared name))) (then (return (bool false))))
+					(let mode (call unused_native_mode (borrow-shared ast) (borrow-shared name)))
+					(if mode.eqz (then (return (bool false))))
+					(set needs_mode (needs_mode.or (mode.eq standard_inline_dependency)))
 					(set start end.inc)))
-			(return (bool false))))
+			(if (start.ge deferred.len) (then (return (bool false))))
+			(if
+				(:doc "One effective object job establishes inline semantics for all deferred names in this unit.")
+				needs_mode
+				(then
+					(let observed (call capture_inline_job (borrow-shared program) (borrow-shared options) (borrow-shared path)))
+					(return (observed/ok.and (call standard_inline_frontend (borrow-shared observed/trace))))))
+			(return (bool true))))
 
 	(fn check_serial_dependencies
 		(:doc "Observe the complete canonical unit before numbered files exist and return the evidence width plus one.")

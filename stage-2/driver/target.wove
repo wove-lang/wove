@@ -20,6 +20,22 @@
 	(let arm64e_spelling "arm64e")
 	(let x86_64h_spelling "x86_64h")
 
+	(let standard_option "-std=")
+	(let standard_inline_modes "-std=c11\u0000-std=c17\u0000-std=c23\u0000-std=gnu11\u0000-std=gnu17\u0000-std=gnu23\u0000")
+	(let gnu_inline_option "-fgnu89-inline")
+	(let force_emission "-femit-all-decls")
+	(let keep_inline "-fkeep-inline-functions")
+	(let language_option "-x")
+	(let c_language "c")
+	(let object_job "-emit-obj")
+
+	(let inline_job_inputs "-I\u0000-isystem\u0000-iquote\u0000-idirafter\u0000-isysroot\u0000-include\u0000-include-pch\u0000-imacros\u0000-ivfsoverlay\u0000-ivfsstatcache\u0000-iapinotes-path\u0000-iapinotes-modules\u0000-iprefix\u0000-iwithprefix\u0000-iwithprefixbefore\u0000-iwithsysroot\u0000-iframeworkwithsysroot\u0000-internal-isystem\u0000-internal-externc-isystem\u0000-internal-iframework\u0000-F\u0000-iframework\u0000-working-directory\u0000-resource-dir\u0000")
+	(let inline_job_operands "-D\u0000-U\u0000-target-cpu\u0000-target-feature\u0000-target-abi\u0000-o\u0000-main-file-name\u0000-dependency-file\u0000-MT\u0000-MQ\u0000-dependency-dot\u0000-header-include-file\u0000-serialize-diagnostic-file\u0000-index-store-path\u0000-index-unit-output-path\u0000")
+	(let job_option 0u8)
+	(let job_operand 1u8)
+	(let job_language 2u8)
+	(let job_triple 3u8)
+
 	(struct TargetArgument (fields (start i32) (end i32)))
 
 	(fn scan_separator
@@ -209,6 +225,113 @@
 									(set found (bool true))))))
 					(set cursor end.inc)))
 			(return selection)))
+
+	(fn inline_job_word
+		(:doc "Match one full word in a list of frontend spellings.")
+		(params (option (shared-array u8)) (words (shared-array u8))) (returns bool)
+		(body
+			(let-mut first 0i32)
+			(while
+				(:doc "Each candidate occupies one terminated word.")
+				(first.lt words.len)
+				(body
+					(let end (call scan_separator (borrow-shared words) first 0u8))
+					(if
+						(:doc "Compare the complete name instead of accepting an option prefix.")
+						(call same_bytes (borrow-shared words) first end (borrow-shared option) 0i32 option.len)
+						(then (return (bool true))))
+					(set first end.inc)))
+			(return (bool false))))
+
+	(fn standard_inline_job
+		(:doc "Prove that the effective Clang object frontend uses ISO C inline emission rules.")
+		(params (line (shared-array u8)) (first i32)) (returns bool)
+		(body
+			(let-mut cursor first)
+			(let-mut standard (bool false))
+			(let-mut c (bool false))
+			(let-mut role job_option)
+			(let-mut triple (TargetArgument.new (start -1i32) (end -1i32)))
+			(let-mut object (bool false))
+			(while
+				(:doc "Walk the driver's complete quoted words including forwarded overrides.")
+				(cursor.lt line.len)
+				(body
+					(if
+						(:doc "An incomplete frontend job cannot establish emission semantics.")
+						(bool:or (cursor.inc.ge line.len)
+							(bool:or (u8:not-eq line[cursor] 32u8) (u8:not-eq line[cursor.inc] 34u8)))
+						(then (return (bool false))))
+					(let start (cursor.add 2i32))
+					(let end (call quoted_argument_end (borrow-shared line) start))
+					(if (end.eq line.len) (then (return (bool false))))
+					(let word (borrow-shared (line.range start end)))
+					(set cursor end.inc)
+					(if
+						(:doc "A consumed operand cannot specify a standard, language, target or object action.")
+						role.not-eqz
+						(then
+							(if (role.eq job_language) (then (set c (call equal_bytes (borrow-shared word) (borrow-shared c_language)))))
+							(if (role.eq job_triple) (then (set triple (TargetArgument.new (start start) (end end)))))
+							(set role job_option)
+							(continue)))
+					(if
+						(:doc "GNU inline, forced emission, and opaque response arguments are outside this proof.")
+						(bool:or (bool:and word.len.gtz (u8:eq word[0i32] 64u8))
+							(bool:or (call equal_bytes (borrow-shared word) (borrow-shared gnu_inline_option))
+								(bool:or (call equal_bytes (borrow-shared word) (borrow-shared force_emission))
+									(call equal_bytes (borrow-shared word) (borrow-shared keep_inline)))))
+						(then (return (bool false))))
+					(if
+						(:doc "The last standard and language options are the ones Clang parses.")
+						(bool:and (word.len.ge standard_option.len)
+							(call same_bytes (borrow-shared word) 0i32 standard_option.len
+								(borrow-shared standard_option) 0i32 standard_option.len))
+						(then (set standard (call inline_job_word (borrow-shared word) (borrow-shared standard_inline_modes)))))
+					(set object (object.or (call equal_bytes (borrow-shared word) (borrow-shared object_job))))
+					(if
+						(:doc "Read the language and triple operands as data and skip other separate values.")
+						(call equal_bytes (borrow-shared word) (borrow-shared language_option))
+						(then (set role job_language))
+						(else (if
+							(:doc "Use the final actual triple option, including forwarded target values.")
+							(call equal_bytes (borrow-shared word) (borrow-shared triple_option))
+							(then (set role job_triple))
+							(else (if
+								(:doc "Recognize separate value options emitted for the supported native settings.")
+								(bool:or (call inline_job_word (borrow-shared word) (borrow-shared inline_job_inputs))
+									(call inline_job_word (borrow-shared word) (borrow-shared inline_job_operands)))
+								(then (set role job_operand)))))))))
+			(if (bool:not (standard.and (c.and (object.and role.eqz)))) (then (return (bool false))))
+			(if triple/start.ltz (then (return (bool false))))
+			(let target (call parse_frontend_target (borrow-shared (line.range triple/start triple/end))))
+			(return target/os.not-eqz)))
+
+	(fn standard_inline_frontend
+		(:doc "Require exactly one effective Clang C object job with standard inline semantics.")
+		(params (output (shared-array u8))) (returns bool)
+		(body
+			(let-mut cursor 0i32)
+			(let-mut found (bool false))
+			(while
+				(:doc "Inspect the complete job output, including any additional frontend jobs.")
+				(cursor.lt output.len)
+				(body
+					(let end (call scan_separator (borrow-shared output) cursor 10u8))
+					(if (end.eq output.len) (then (return (bool false))))
+					(let line (borrow-shared (output.range cursor end)))
+					(let first (call frontend_arguments (borrow-shared line)))
+					(if
+						(:doc "An ambiguous or incompatible frontend job leaves the serial build available.")
+						first.not-ltz
+						(then
+							(if
+								(:doc "Only a single standard C object job can authorize the non-emission rule.")
+								(found.or (bool:not (call standard_inline_job (borrow-shared line) first)))
+								(then (return (bool false))))
+							(set found (bool true))))
+					(set cursor end.inc)))
+			(return found)))
 
 	(fn effective_selection
 		(:doc "Ask the chosen Clang to construct its C frontend job without compiling or reading the input.")

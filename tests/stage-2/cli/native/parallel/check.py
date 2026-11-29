@@ -43,6 +43,10 @@ def copy_fixture(source, destination, replacements, repetitions):
 # Require the expected preflight, compile actions, and single ordered link.
 def check_calls(log, phase, values, groups):
 	calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+	# Target discovery uses /dev/null. Inline semantics are checked on emitted source names.
+	if "inline_mode_units" in phase:
+		units = [Path(argv[-1]).name for argv in calls if "-###" in argv and argv[-1] != "/dev/null"]
+		assert units == phase["inline_mode_units"], (phase["argv"], units)
 	calls = [argv for argv in calls if "-###" not in argv]
 	preflight = [argv for argv in calls if "-o" not in argv]
 	assert calls[:len(preflight)] == preflight, calls
