@@ -144,6 +144,10 @@ def prepare_tool(root, clang, options, target):
 def check_tool_calls(root, options):
 	log = root / "clang.jsonl"
 	calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+	# Lifecycle fixtures can count every launch without duplicating the complete argv matrix.
+	if "call_count" in options:
+		assert len(calls) == options["call_count"], calls
+		return
 	expected = list(options.get("queries", []))
 	# Target selection is an independent query before any header or final compiler invocation.
 	if "target_query" in options:
@@ -172,8 +176,8 @@ def check_c_patterns(label, generated, patterns):
 
 
 # Check retained C and executable publication.
-def check_binary(label, root, options, target, retained, result, patterns, previous, existing_c):
-	check_c_artifacts(root, retained, existing_c)
+def check_binary(label, root, options, target, retained, result, patterns, previous, existing_c, extra_retained=()):
+	check_c_artifacts(root, retained, existing_c, extra_retained)
 	generated = (root / retained).read_text()
 	# Apply the same retained-C pattern checks used by cc fixtures.
 	check_c_patterns(label, generated, patterns)
@@ -195,14 +199,16 @@ def check_binary(label, root, options, target, retained, result, patterns, previ
 		assert binary.is_file(), target
 
 
-# Confirm that emission changed only the declared retained C path.
-def check_c_artifacts(root, retained, existing):
+# Confirm that emission changed only the declared retained C paths.
+def check_c_artifacts(root, retained, existing, extra_retained=()):
 	artifacts = {path.relative_to(root).as_posix() for path in root.rglob("*.c") if path.is_file()}
 	expected = set(existing)
+	changed = set(extra_retained)
 	if retained != "-":
-		expected.add(retained)
+		changed.add(retained)
+	expected.update(changed)
 	assert artifacts == expected, sorted(artifacts)
-	assert all((root / path).read_bytes() == data for path, data in existing.items() if path != retained)
+	assert all((root / path).read_bytes() == data for path, data in existing.items() if path not in changed)
 
 
 # Capture an entry without following its final symlink.
@@ -315,7 +321,8 @@ def check_case(compiler, clang, runtime, fixtures, row):
 			return
 		# Bin runs the published program only after a successful compilation.
 		if bin_command and (result.returncode == 0 or (tool and "arguments" in tool)):
-			check_binary(label, root, tool or {}, target, retained, result, patterns, previous, existing_c)
+			check_binary(label, root, tool or {}, target, retained, result, patterns, previous, existing_c,
+				compile_options.get("retained", []))
 			if run_expected is not None:
 				run_program(root, root / target, label, fixtures, run_expected)
 			# Existing publication regressions separately exercise the preserved old target.
@@ -324,7 +331,7 @@ def check_case(compiler, clang, runtime, fixtures, row):
 			return
 		# cc leaves the requested target alone even when a file already occupies that path.
 		assert entry_snapshot(root / target) == target_before, (label, target)
-		check_c_artifacts(root, retained, existing_c)
+		check_c_artifacts(root, retained, existing_c, compile_options.get("retained", []))
 		assert {path.relative_to(root): path.read_bytes() for path in root.rglob("main.c.*") if path.is_file()} == stages, label
 		if retained != "-":
 			generated = (root / retained).read_text()

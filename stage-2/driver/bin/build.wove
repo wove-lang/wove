@@ -27,6 +27,7 @@
 	(use wove-file "./jobs.wove" (only clang_trace_environment read_job_sysroot))
 	(use wove-file "./parallel_options.wove" (only parallel_partition))
 	(use wove-file "./parallel.wove" (only run_parallel_clang (type NativeTool)))
+	(use wove-file "../prepared/state.wove" (only (type NativePreparation)))
 	(use wove-file "../../emit/units.wove" (only write_unit_name (value max_unit_name_length)))
 	(use wove-file "../output.wove" (only retain_checked_unit (value native_runtime_header) (value native_runtime_source)))
 	(use wove-file "../diagnostics.wove" (only report_argv report_native_argument_failure (value project_file)))
@@ -261,7 +262,7 @@
 			(return (call native_build_result status status.eqz))))
 
 	(fn build_in_directory
-		(:doc `Keep the runtime and executable private until the generated source has compiled successfully.`)
+		(:doc "Prepare once, then apply the ordinary single-entry publication policy to the completed native result.")
 		(params (path (shared-array u8)) (target (shared-array u8)) (retained (shared-array u8))
 			(protection BuildProtection) (target_index i32) (library_context SelectionContext)
 			(public_header (shared-array u8)) (directory (shared-array u8))
@@ -270,6 +271,40 @@
 			(bytes (shared-array u8)) (config (shared-array u8)) (invocation CommandInvocation)
 			(arguments (shared-array CommandArgument)) (nodes (shared-array JsonNode)) (settings (shared-array ProjectSetting)) (human bool)
 			(timer (mut-array CommandTiming))) (returns NativeBuild)
+		(body
+			(let prepared (call prepare_in_directory (borrow-shared path) (borrow-shared target) (borrow-shared retained)
+				protection target_index library_context (borrow-shared public_header) (borrow-shared directory)
+				(borrow-shared debug) (borrow-shared unit) (borrow-shared runtime) (borrow-shared header)
+				(borrow-shared binary) (borrow-shared trace) (borrow-shared jobs)
+				(borrow-shared bytes) (borrow-shared config) invocation (borrow-shared arguments)
+				(borrow-shared nodes) (borrow-shared settings) human (borrow-mut timer)))
+			(if
+				(:doc "Preparation failures keep numbered cleanup and have already reported their original diagnostic.")
+				prepared/status.gtz
+				(then (return (NativeBuild.new (status prepared/status) (retained (bool false)) (numbered prepared/numbered)))))
+			(let result (call publish_clang_result (borrow-shared path) (borrow-shared target)
+				(borrow-shared retained) (borrow-shared unit) (borrow-shared binary) (borrow-shared public_header)
+				(borrow-shared directory) (borrow-shared debug) (borrow-shared trace) (borrow-shared jobs)
+				library_context/os prepared/debug_build (invocation/command.eq test_command)
+				prepared/executable_requirement prepared/tool target_index human))
+			(return (NativeBuild.new (status result/status) (retained result/retained) (numbered prepared/numbered)))))
+
+	(fn preparation_failure
+		(:doc "Preserve a reported preparation error before any native publication can occur.")
+		(params (status i32)) (returns NativePreparation)
+		(body (return (NativePreparation.new (status status) (tool NativeTool.alloc)
+			(numbered (bool false)) (debug_build (bool false)) (executable_requirement 0u32)))))
+
+	(fn prepare_in_directory
+		(:doc `Keep the runtime and executable private until the generated source has compiled successfully.`)
+		(params (path (shared-array u8)) (target (shared-array u8)) (retained (shared-array u8))
+			(protection BuildProtection) (target_index i32) (library_context SelectionContext)
+			(public_header (shared-array u8)) (directory (shared-array u8))
+			(debug (shared-array u8)) (unit (shared-array u8))
+			(runtime (shared-array u8)) (header (shared-array u8)) (binary (shared-array u8)) (trace (shared-array u8)) (jobs (shared-array u8))
+			(bytes (shared-array u8)) (config (shared-array u8)) (invocation CommandInvocation)
+			(arguments (shared-array CommandArgument)) (nodes (shared-array JsonNode)) (settings (shared-array ProjectSetting)) (human bool)
+			(timer (mut-array CommandTiming))) (returns NativePreparation)
 		(body
 			(let test (invocation/command.eq test_command))
 			(let runtime_ready (if
@@ -283,8 +318,8 @@
 				(bool:not (bool:and runtime_ready
 					(call stage_runtime_asset (borrow-shared header) (borrow-shared debug)
 						(borrow-shared header_suffix) (borrow-shared native_runtime_header))))
-				(then (return (call native_build_result
-					(call report_argv 69u32 target_index (borrow-shared publish_binary_failure) human) (bool false)))))
+				(then (return (call preparation_failure
+					(call report_argv 69u32 target_index (borrow-shared publish_binary_failure) human)))))
 			(let library_os library_context/os)
 			(let library library_os.not-eqz)
 			(let exports (call join_file_path (borrow-shared unit) (borrow-shared library_stage_exports)))
@@ -305,8 +340,8 @@
 			(if
 				(:doc "Stop before selecting declarations from an incomplete definition list.")
 				frontend/common_end.ltz
-				(then (return (call native_build_result
-					(call report_native_argument_failure human) (bool false)))))
+				(then (return (call preparation_failure
+					(call report_native_argument_failure human)))))
 			(let probe_end frontend/probe_end)
 			(let libraries_end (call write_probe_libraries (borrow-shared bytes) (borrow-shared config)
 				invocation (borrow-shared arguments) (borrow-shared nodes)
@@ -338,7 +373,7 @@
 				context protection target_index (bool false) partition human
 				(borrow-shared (options.range frontend/defines_start frontend/defines_end)) (borrow-mut timer)))
 			(call time_phase (borrow-mut timer) no_phase)
-			(if emitted.gtz (then (return (call native_build_result emitted (bool false)))))
+			(if emitted.gtz (then (return (call preparation_failure emitted))))
 			(let executable_requirement (call executable_image_requirement (borrow-shared unit)))
 			(if
 				(:doc "A negative emission result is the complete private numbered stage's unit count.")
@@ -350,12 +385,8 @@
 						(borrow-shared exports) (borrow-shared name) (borrow-shared bytes) (borrow-shared config)
 						invocation (borrow-shared arguments) (borrow-shared nodes) (borrow-shared settings)
 						protection target_index human (borrow-mut timer)))
-					(let result (call publish_clang_result (borrow-shared path) (borrow-shared target)
-						(borrow-shared retained) (borrow-shared unit) (borrow-shared binary) (borrow-shared public_header)
-						(borrow-shared directory) (borrow-shared debug) (borrow-shared trace) (borrow-shared jobs)
-						library_os (bool false) test executable_requirement tool target_index human))
-					(return (NativeBuild.new (status result/status)
-						(retained result/retained) (numbered (bool true))))))
+					(return (NativePreparation.new (status tool/checked) (tool tool) (numbered (bool true))
+						(debug_build (bool false)) (executable_requirement executable_requirement)))))
 			(if
 				(:doc "Add the final source location while the exact translation unit is still private.")
 				debug_build
@@ -363,9 +394,8 @@
 					(if
 						(:doc `Do not invoke Clang with an incomplete debug source.`)
 						(bool:not (call name_debug_unit (borrow-shared unit) (borrow-shared debug_source)))
-						(then (return (call native_build_result
-							(call report_argv 69u32 target_index (borrow-shared publish_binary_failure) human)
-							(bool false)))))))
+						(then (return (call preparation_failure
+							(call report_argv 69u32 target_index (borrow-shared publish_binary_failure) human)))))))
 			(let end (call write_clang_arguments (borrow-shared bytes) (borrow-shared config) invocation
 				(borrow-shared arguments) (borrow-shared nodes) (borrow-shared settings)
 				(borrow-shared unit) (borrow-shared binary) library_os
@@ -373,18 +403,16 @@
 			(if
 				(:doc `Reject invalid compiler or linker arguments before starting the native tool.`)
 				end.ltz
-				(then (return (call native_build_result
-					(call report_native_argument_failure human) (bool false)))))
+				(then (return (call preparation_failure
+					(call report_native_argument_failure human)))))
 			(let program (call clang_program))
 			(call time_phase (borrow-mut timer) native_phase)
 			(let tool (call run_clang_with_trace (borrow-shared program)
 				(borrow-shared (options.range 0i32 end)) (borrow-shared trace)
 				(borrow-shared jobs) protection target_index human))
 			(call time_phase (borrow-mut timer) no_phase)
-			(return (call publish_clang_result (borrow-shared path) (borrow-shared target)
-				(borrow-shared retained) (borrow-shared unit) (borrow-shared binary) (borrow-shared public_header)
-				(borrow-shared directory) (borrow-shared debug) (borrow-shared trace) (borrow-shared jobs)
-				library_os debug_build test executable_requirement tool target_index human))))
+			(return (NativePreparation.new (status tool/checked) (tool tool) (numbered (bool false))
+				(debug_build debug_build) (executable_requirement executable_requirement)))))
 
 	(fn publish_clang_result
 		(:doc "Use the same executable and library publication policy for both native compile paths.")
@@ -502,17 +530,29 @@
 				(borrow-shared runtime) (borrow-shared header) (borrow-shared binary) (borrow-shared trace) (borrow-shared jobs)
 				(borrow-shared bytes) (borrow-shared config) invocation
 				(borrow-shared arguments) (borrow-shared nodes) (borrow-shared settings) human (borrow-mut timer)))
+			(call finish_binary_stage (borrow-shared directory) (borrow-shared retained)
+				(borrow-shared unit) (borrow-shared runtime) (borrow-shared header)
+				(borrow-shared binary) (borrow-shared trace) (borrow-shared jobs)
+				library_context/os invocation/mode result)
+			(return result/status)))
+
+	(fn finish_binary_stage
+		(:doc "Release or retain the completed native stage using the same policy for immediate and deferred publication.")
+		(params (directory (shared-array u8)) (retained (shared-array u8)) (unit (shared-array u8))
+			(runtime (shared-array u8)) (header (shared-array u8)) (binary (shared-array u8))
+			(trace (shared-array u8)) (jobs (shared-array u8)) (library_os u8) (mode u32) (result NativeBuild)) (returns void)
+		(body
 			(if
 				(:doc "Numbered units, objects, and traces remain private. The canonical serial C is retained separately.")
 				result/numbered
 				(then
 					(call discard_private_stage (borrow-shared directory))
-					(return result/status)))
+					(return)))
 			(if
 				(:doc `A published debug directory already owns the private source and runtime files.`)
-				(bool:and (library_context/os.eqz.and (invocation/mode.eq 1u32))
+				(bool:and (library_os.eqz.and (mode.eq 1u32))
 					result/status.eqz)
-				(then (return 0i32)))
+				(then (return)))
 			(let removed_binary (call unlink (borrow-shared binary)))
 			(let removed_header (call unlink (borrow-shared header)))
 			(let removed_runtime (call unlink (borrow-shared runtime)))
@@ -521,14 +561,14 @@
 			(let removed_jobs (call unlink (borrow-shared jobs)))
 			(if
 				(:doc "Remove the private symbol list and any remaining interface stage on either result.")
-				library_context/os.not-eqz
+				library_os.not-eqz
 				(then
 					(let exports (call join_file_path (borrow-shared unit) (borrow-shared library_stage_exports)))
 					(let public (call join_file_path (borrow-shared unit) (borrow-shared library_stage_header)))
 					(let removed_exports (call unlink (borrow-shared exports)))
 					(let removed_public (call unlink (borrow-shared public)))))
 			(call finish_stage (borrow-shared directory) (borrow-shared retained) result/retained)
-			(return result/status)))
+			(return)))
 
 	(fn compile_tests
 		(:doc "Build, run or list, and discard the test executable and all of its private native artifacts.")
