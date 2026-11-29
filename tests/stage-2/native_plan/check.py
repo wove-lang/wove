@@ -68,7 +68,8 @@ def check_rows(expect, rows, files, bodies):
 	if "bodies" in expect:
 		assert {bodies[row.body].spelling for row in selected} == set(expect["bodies"]), selected
 	if "units" in expect:
-		assert {bodies[row.body].origin for row in selected} == set(expect["units"]), selected
+		assert {row.body if row.kind.startswith("unit-") else bodies[row.body].origin
+			for row in selected} == set(expect["units"]), selected
 	if expect.get("one_definition"):
 		assert len({(row.origin, row.first, row.last) for row in selected}) == 1, selected
 	for row in selected:
@@ -76,6 +77,28 @@ def check_rows(expect, rows, files, bodies):
 			assert expect["use"].encode() in files[row.file].read_bytes()[row.start:row.end], row
 		if "definition" in expect:
 			assert expect["definition"].encode() in files[row.origin].read_bytes()[row.first:row.last], row
+
+
+# Derive the same exact per-unit sets independently from the emitted checked-use rows.
+def check_unit_sets(rows, bodies):
+	kinds = {"type", "field", "owner-type", "retain-drop", "foreign-call", "foreign-macro",
+		"foreign-value", "retain-variadic", "retain-adapter", "retain-source-context", "retain-release",
+		"retain-address", "header-context", "helper-type", "helper-field", "helper-formal", "helper-constant"}
+	for summary in (row for row in rows if row.kind == "unit"):
+		unit = summary.body
+		expected = {}
+		for row in rows:
+			if row.kind in kinds and bodies[row.body].origin == unit:
+				key = (row.kind, row.origin, row.first, row.last)
+				expected.setdefault(key, row._replace(kind="unit-" + row.kind, body=unit))
+		actual = [row for row in rows if row.kind.startswith("unit-")
+			and row.kind[5:] in kinds and row.body == unit]
+		assert actual == list(expected.values()), (unit, actual, expected)
+		counts = [row for row in rows if row.kind == "unit-dependencies" and row.body == unit]
+		assert len(counts) == 1 and counts[0].start == len(actual), counts
+		assert counts[0].end == summary.end, counts
+		widths = [row for row in rows if row.kind == "unit-source-bytes" and row.body == unit]
+		assert len(widths) == 1 and int(widths[0].spelling) > 0, widths
 
 
 # Let Clang resolve the actual linkage of the compiler's retained C.
@@ -94,6 +117,12 @@ def check_case(case, compiler, fixtures, project):
 		source = fixtures / name
 		shutil.copyfile(source, project / source.name)
 	rows = invoke(compiler, project, case["build"], plan=True)
+	repeated = invoke(compiler, project, case["build"], plan=True)
+	assert [row for row in rows if row.kind != "original-context"] == [
+		row for row in repeated if row.kind != "original-context"], (rows, repeated)
+	context = [row for row in rows if row.kind in {"original-context", "pending-context"}]
+	assert len(context) == 1, context
+	assert bool(context[0].spelling) == (context[0].kind == "original-context"), context
 	if "control" in case:
 		invoke(compiler, project, case["control"], plan=False)
 	if "identical" in case:
@@ -106,6 +135,7 @@ def check_case(case, compiler, fixtures, project):
 	bodies = {row.body: row for row in rows if row.kind == "body"}
 	if "retained" in case:
 		assert {bodies[row.body].spelling for row in rows if row.kind == "full-context"} == set(case["retained"])
+	check_unit_sets(rows, bodies)
 	files = source_paths(rows, project)
 	for expect in case["rows"]:
 		check_rows(expect, rows, files, bodies)
