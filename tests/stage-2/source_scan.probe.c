@@ -1,11 +1,16 @@
 // Copyright (c) 2026 wove contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+// The source snapshot controls use the same POSIX declarations as the native compiler.
+#define _GNU_SOURCE 1
+#define _DARWIN_C_SOURCE 1
+
 #include <errno.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
 
 #define main wove_fixture_main
 #include "source_scan.c"
