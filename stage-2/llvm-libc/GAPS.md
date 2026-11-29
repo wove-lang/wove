@@ -929,6 +929,30 @@ declarations. The remaining ABI gaps include these contracts:
   selection and minimum-deployment check before probing individual
   optional symbols. Core `f16` already has a target admission check.
 
+## Additional native header coverage
+
+| Header | Bundled declarations and verified profiles |
+| --- | --- |
+| `<utime.h>` | `utime` takes a checked path and a shared `struct utimbuf` or explicit null. Its fields use the defining `Time` alias from `<time.h>`, which also supplies the typedef in glibc profiles where `<utime.h>` omits it. The installed fixture checks explicit timestamps, current-time updates and an absent file on Darwin and glibc. |
+| `<ulimit.h>` | `ulimit_getfsize` and `ulimit_setfsize` use the public fixed commands. The setter passes the exact C `long` tail and the getter has no tail. The fixtures compare the process-local file-size limit with `getrlimit` on Darwin and glibc. glibc's double-underscore command enumerators are private. |
+| `<byteswap.h>` | The Linux provider exposes `bswap_16`, `bswap_32` and `bswap_64`. The 64-bit declaration uses the defining `UInt64` alias from `<stdint.h>`. The installed fixtures verify all three widths against the glibc macros. The audited Darwin SDK has no `<byteswap.h>`. |
+| `<sys/ipc.h>` | `ftok` keeps the native `key_t` result, including the failure sentinel. `Permissions` exposes the public fields of `struct ipc_perm`. The native fixture verifies the fields, portable constants, and real file key on Darwin and glibc. Darwin's `IPC_R`, `IPC_W` and `IPC_M` and glibc's `IPC_INFO` are selection-checked extensions. The sequence, stored key and padding fields are reserved. |
+| `<monetary.h>` | `strfmon` and optional `strfmon_l` use a checked byte capacity and a scalar variadic tail. The fixture compares the native count and formatted bytes and checks short capacity. `strfmon_l` lends a present locale from `<locale.h>`. glibc exposes it in the POSIX.1-2008, X/Open 700 and GNU profiles. On Darwin, the fixture enables the SDK's extended locale declarations. Strict profiles without the declaration report the original selection span. |
+
+### Remaining contracts from this screening
+
+| Header | Native contract that needs more work |
+| --- | --- |
+| `<endian.h>` | In glibc, `htobe16` is a function-like macro with no same-named function declaration. Clang defines it with `_DEFAULT_SOURCE`, but Stage 2 rejects a `c_optional` and `c_macro` selection with diagnostic 71. The optional function probe currently looks for a C declaration. The other byte-order conversion macros have the same form. |
+| `<wordexp.h>` | `wordexp` can produce an owned string vector on success or a partially initialized vector on `WRDE_NOSPACE`. Both need `wordfree`. Append and reuse also need to preserve the original vector's ownership. |
+| `<wctype.h>`, `<wchar.h>` and `<uchar.h>` | glibc's `wctrans_t` is a borrowed pointer descriptor. Wide text and stateful conversion need wide string representation and exact nullable buffer and state contracts. Wide formatted I/O also uses `va_list`. |
+| `<utmpx.h>`, `<langinfo.h>` and `<libgen.h>` | The libc-returned records or strings have storage lifetimes tied to iteration, locale, or subsequent calls. `basename` and `dirname` can also return aliases into the caller's mutable path. |
+| `<threads.h>` and `<sys/uio.h>` | `thrd_create` and `tss_create` retain C callbacks. `readv` needs a native record vector containing nested mutable buffer loans. |
+| `<sys/un.h>` and `<sys/mman.h>` | `SUN_LEN` needs a terminating NUL within the fixed `sun_path` field and is an optional function-like macro. `mmap` uses a non-null failure sentinel and `munmap` needs the retained mapping length. |
+| `<stdckdint.h>` and `<stdbit.h>` | The generic macros require the selected C integer types. `ckd_add` and its peers permit independently typed operands and a writable result, and the generic bit macros select their operation from the operand's unsigned type. |
+
+[LLVM libc header checklist](https://libc.llvm.org/headers/index.html#all-headers)
+
 ## Archived disabled material
 
 These portions were already comments in the archive. With the exception of
