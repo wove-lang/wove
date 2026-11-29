@@ -308,6 +308,16 @@ test-native-cpio test-native-tar: test-native-%:
 test-native-utsname test-native-poll test-native-times test-native-resource test-native-timeval test-native-statvfs test-native-utime test-native-ulimit test-native-byteswap test-native-ipc test-native-monetary test-native-math test-native-signal test-native-string test-native-stdint test-native-inttypes test-native-inttypes-formats test-native-inttypes-wide test-native-stddef test-native-stdlib: test-native-%:
 	CLANG="$(abspath $(BUILD_CLANG))" $(PYTHON) "$(NATIVE_CLI_FIXTURES)/check_native_header.py" "$(NATIVE_COMPILER)" runtime "$(NATIVE_CLI_FIXTURES)/$*" run
 
+# Check the nullable timestamp allowance without depending on wall-clock scheduling.
+.PHONY: test-native-utime-oracle
+test-native-utime: test-native-utime-oracle
+test-native-utime-oracle: $(STAGE2)/utime/oracle
+	"$<" "$<.target"
+
+$(STAGE2)/utime/oracle: $(NATIVE_CLI_FIXTURES)/utime/oracle.c $(NATIVE_CLI_FIXTURES)/utime/oracle.h
+	mkdir -p "$(@D)"
+	$(CLANG) -std=c11 $(CFLAGS) -Wall -Wextra -Wpedantic -Werror "$<" -o "$@"
+
 # Compare stdlib termination and callback traces in installed subprocesses.
 test-native-stdlib: test-native-stdlib-termination
 test-native-stdlib-termination:
