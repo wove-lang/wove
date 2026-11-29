@@ -978,12 +978,12 @@ copy of a live element from the same array. Reserving capacity leaves
 the logical length unchanged. Removal and truncation use the logical
 length for bounds and retain the reserved storage.
 
-`array:try-alloc` takes an exact `i32` length. It accepts supported built-in
-integer and floating types, native integer aliases, and supported copyable
-struct, enum, native-record, and fixed-array layouts. An unsupported element
-type, such as `bool` on its own or `(owned-array u8)`, is a compile error.
-A negative length, size overflow, or allocation failure returns absence.
-Zero length returns a present empty array when allocation succeeds.
+`array:try-alloc` takes an exact `i32` length. It accepts `bool`, supported
+built-in integer and floating types, native integer aliases, and supported
+copyable struct, enum, native-record, and fixed-array layouts. An unsupported
+element type, such as `(owned-array u8)`, is a compile error. A negative length,
+size overflow, or allocation failure returns absence. Zero length returns a
+present empty array when allocation succeeds.
 
 `array:try-extend` takes a nonoverlapping shared view. An empty view
 succeeds without allocating. Both recoverable append operations
@@ -1004,8 +1004,12 @@ appends to a populated batch. An indexed receiver is checked before later
 operands run, and each index evaluates once. The outer slot keeps the row
 owner as its storage grows. Selecting an unfilled slot traps.
 
-`array:alloc` supports numeric elements, Wove records, and nested owners.
-For example, `(array:alloc (owned-array Digest) count)` creates an
+`array:alloc` supports built-in scalar elements, Wove records, and nested
+owners. Both `array:alloc` and `array:try-alloc` initialize `bool` elements
+to `false`. Boolean arrays and their shared or mutable views preserve the
+exact `bool` element type when indexing, storing, or iterating.
+
+`(array:alloc (owned-array Digest) count)` creates an
 `(owned-array (owned-array Digest))` with unfilled row slots. Fill a slot
 with `array:set` and a row returned by a call or transferred with `move`.
 Bind an allocation before moving it into the slot. Replacing a slot drops
