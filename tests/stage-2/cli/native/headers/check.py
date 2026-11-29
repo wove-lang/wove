@@ -34,8 +34,10 @@ def inventory(compiler, fixtures, mode, platform, present, selection):
 
 	# Retain every input that controls compilation, diagnostics or grouped runtime outcomes.
 	def check_case(installed, clang, runtime, fixture, project, header, standard, flags, **options):
+		libraries = fixture / "ldlibs.tsv"
 		cases.append(json.dumps({"project": project.name, "header": header,
-			"standard": standard, "flags": flags, "outcomes": options}, sort_keys=True))
+			"standard": standard, "flags": flags, "outcomes": options,
+			"libraries": libraries.read_text() if libraries.is_file() else None}, sort_keys=True))
 
 	previous = runner.check_case, runner.macro_inventory, runner.sys
 	# The full and each shard represent independent driver processes and caches.

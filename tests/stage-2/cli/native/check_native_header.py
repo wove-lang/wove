@@ -32,8 +32,13 @@ def stage_project(fixtures, project, header, source, standard, flags, macro=None
 		oracle = project / "oracle.h"
 		oracle.write_text(oracle.read_text().replace("TEST_MEMBER", macro))
 	(project / "main.wove").write_text(template.replace("TEST_HEADER", header))
+	build = {"cflags": flags}
+	libraries = fixtures / "ldlibs.tsv"
+	# Header-local library dependencies apply only to linking, not native probes.
+	if libraries.is_file():
+		build["ldlibs"] = [row[0] for row in manifest_rows(libraries)]
 	config = {"profiles": [{"name": "default", "cc": {"cstd": standard},
-		"build": {"default": {"cflags": flags}}}]}
+		"build": {"default": build}}]}
 	(project / "wovec.jsonc").write_text(json.dumps(config))
 
 

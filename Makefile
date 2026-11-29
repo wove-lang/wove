@@ -318,6 +318,7 @@ test-native-limits:
 # Keep the public header targets while Make schedules their complete context groups.
 define native_header_prerequisites
 test-native-$(1): $(addprefix test-native-header/$(1)/,$(NATIVE_HEADER_SHARDS))
+$(addprefix test-native-header/$(1)/,$(NATIVE_HEADER_SHARDS)): $(wildcard $(NATIVE_CLI_FIXTURES)/$(1)/ldlibs.tsv)
 endef
 $(foreach group,$(NATIVE_HEADER_GROUPS),$(eval $(call native_header_prerequisites,$(group))))
 
