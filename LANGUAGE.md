@@ -212,6 +212,34 @@ Worker handlers take and return one owned array or named Wove struct. Move an ex
 | Select an optional native declaration | `(:pragma (c_optional))` checks availability against the header and target. With `c_macro`, the definition must be function-like and have the declared fixed arity. With `c_prototype`, Clang must see a compatible fixed C prototype, including pointee qualifiers and result type. A missing or incompatible declaration is diagnosed at the selector. |
 | Export a shared-library function | Add its source to `entry.lib` in `wovec.jsonc` and mark the function `(:pragma (c_export))`. |
 
+Before `bin` publishes a shared library, the selected Clang toolchain validates the
+complete generated public header in the build's C standard and in C++20. The C
+check uses the actual emitted native declarations, project headers, runtime and
+macro environment. The C++ check requires a self-contained consumer header. It
+preserves target, ABI, sysroot and header-search settings, without forcing C
+implementation headers, macro files or precompiled C state into the consumer.
+Both checks require the header itself to declare every advertised name after
+preprocessing. A macro that renames an export is rejected even if another native
+header already declares its original name. Validation runs once per consumer
+mode for the complete header.
+
+Public names must be unique and must not claim Wove's generated or runtime
+namespace, or the native symbol of a selected bridge. Renaming an import in
+Wove, or giving its bridge declaration a `c-name`, does not change that native
+symbol. A compatible prototype still counts as a collision. Bundled and project
+bridges follow the same rule.
+
+Choose application-specific public identifiers. Authors must also respect C and
+C++ reserved identifiers, including leading underscores at file scope and
+standard-library external names. Clang can accept a compatible redeclaration or
+link an interposing definition, so successful validation does not establish that
+an arbitrary external name is available to every consumer.
+
+A validation failure forwards Clang's diagnostics and preserves the previous
+shared library, public header and retained C. The `cc` command emits C without
+publishing a shared-library header; these consumer checks run when `bin` builds
+the library.
+
 See the [native bridge contracts](https://github.com/wove-lang/wove/blob/441100e53b916fe12accbfea89a0cfc66af8c41c/LANGUAGE.md#c-interop) and [shared-library ABI](https://github.com/wove-lang/wove/blob/441100e53b916fe12accbfea89a0cfc66af8c41c/LANGUAGE.md#shared-libraries) for exact signatures and lifetimes.
 
 ## Commands

@@ -1,0 +1,168 @@
+(module clang_public_header
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Require the staged public header itself to declare each advertised identifier after preprocessing.")
+
+	(use wove-file "./fields.wove" (only clang_field field_equals))
+	(use wove-file "../driver/header_origin.wove" (only declaration_file))
+	(use wove-file "../driver/files.wove" (only path_identity same_path_identity (type FileIdentity)))
+	(use wove-file "../json/reader.wove" (only json_decode_string (type JsonNode)))
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../text/bytes.wove" (only same_bytes))
+
+	(let kind_key "kind")
+	(let name_key "name")
+	(let translation_unit "\"TranslationUnitDecl\"")
+	(let function_declaration "\"FunctionDecl\"")
+	(let compound_statement "\"CompoundStmt\"")
+	(let inner_key "inner")
+
+	(fn public_header_origin
+		(:doc "Resolve omitted and macro-expansion filenames before comparing physical header identity.")
+		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (row i32) (header FileIdentity))
+		(returns bool)
+		(body
+			(let field (call declaration_file (borrow-shared ast) 0i32 (borrow-shared nodes) row))
+			(if field.ltz (then (return (bool false))))
+			(let file nodes[field])
+			(let-mut path (array:alloc u8 (file/end.sub file/start)))
+			(let decoded (call json_decode_string (borrow-shared ast) file/start file/end (borrow-mut path)))
+			(if decoded/error.gtz (then (return (bool false))))
+			(return (call same_path_identity header
+					(call path_identity (borrow-shared (path.range 0i32 decoded/written)))))))
+
+	(fn maximum_public_name
+		(:doc "Size the reusable decoded-name workspace from the expected source identifiers.")
+		(params (names (shared-array SourceNode))) (returns i32)
+		(body
+			(let-mut width 0i32)
+			(for
+				(:doc "Non-export rows have empty spans and need no decoding storage.")
+				(let name) (borrow-shared names)
+				(body
+					(let size (name/end.sub name/start))
+					(if (width.lt size) (then (set width size)))))
+			(return width)))
+
+	(fn public_name_index
+		(:doc "Match a complete decoded Clang identifier against original source bytes.")
+		(params (name (shared-array u8)) (source (shared-array u8)) (names (shared-array SourceNode)))
+		(returns i32)
+		(body
+			(let-mut index 0i32)
+			(while
+				(:doc "The graph has already rejected duplicate public spellings.")
+				(index.lt names.len)
+				(body
+					(let expected names[index])
+					(if
+						(:doc "Empty spans represent functions that do not export a public wrapper.")
+						(bool:and (expected/start.lt expected/end)
+							(call same_bytes (borrow-shared source) expected/start expected/end
+								(borrow-shared name) 0i32 name.len))
+						(then (return index)))
+					(set index index.inc)))
+			(return -1i32)))
+
+	(fn public_function_index
+		(:doc "Decode a function's expected public name, returning -1 for unrelated nodes and -2 for malformed names.")
+		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (row i32)
+			(source (shared-array u8)) (names (shared-array SourceNode)) (key (mut-array u8)) (name (mut-array u8)))
+		(returns i32)
+		(body
+			(let node nodes[row])
+			(if (node/kind.not-eq 1u32) (then (return -1i32)))
+			(let kind (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes)
+					row (borrow-shared kind_key) (borrow-mut key)))
+			(if
+				(:doc "References and typedefs cannot supply a public function declaration.")
+				(bool:not (call field_equals (borrow-shared ast) (borrow-shared nodes) kind
+						(borrow-shared function_declaration)))
+				(then (return -1i32)))
+			(let field (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes)
+					row (borrow-shared name_key) (borrow-mut key)))
+			(if field.ltz (then (return -1i32)))
+			(let text nodes[field])
+			(if (text/kind.not-eq 3u32) (then (return -2i32)))
+			(let decoded (call json_decode_string (borrow-shared ast) text/start text/end (borrow-mut name)))
+			(if
+				(:doc "A longer unrelated identifier may exceed the export-sized scratch view.")
+				decoded/error.gtz
+				(then (return -1i32)))
+			(return (call public_name_index (borrow-shared (name.range 0i32 decoded/written))
+					(borrow-shared source) (borrow-shared names)))))
+
+	(fn public_header_root
+		(:doc "Select exactly the named proof definition, or the whole translation unit for a standalone consumer.")
+		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (rows i32) (proof (shared-array u8)))
+		(returns bool)
+		(body
+			(if (bool:or (rows.le 0i32) (nodes.len.lt rows)) (then (return (bool false))))
+			(let-mut key (array:alloc u8 5i32))
+			(let kind (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes)
+					0i32 (borrow-shared kind_key) (borrow-mut key)))
+			(if
+				(:doc "The C++ consumer supplies one whole translation unit.")
+				proof.len.eqz (then (return (call field_equals (borrow-shared ast) (borrow-shared nodes)
+							kind (borrow-shared translation_unit)))))
+			(if
+				(:doc "Ignore substring matches that are not a function declaration.")
+				(bool:not (call field_equals (borrow-shared ast) (borrow-shared nodes)
+						kind (borrow-shared function_declaration))) (then (return (bool false))))
+			(let field (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes)
+					0i32 (borrow-shared name_key) (borrow-mut key)))
+			(if field.ltz (then (return (bool false))))
+			(let text nodes[field])
+			(let-mut name (array:alloc u8 proof.len))
+			(let decoded (call json_decode_string (borrow-shared ast) text/start text/end (borrow-mut name)))
+			(if
+				(:doc "An exact decoded name prevents a substring-matched declaration from supplying evidence.")
+				(bool:or decoded/error.gtz (bool:not (call same_bytes (borrow-shared name) 0i32 decoded/written
+							(borrow-shared proof) 0i32 proof.len))) (then (return (bool false))))
+			(let inner (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes)
+					0i32 (borrow-shared inner_key) (borrow-mut key)))
+			(if inner.ltz (then (return (bool false))))
+			(let-mut row nodes[inner]/first_child)
+			(while
+				(:doc "A prototype has no direct compound body and cannot certify declarations inside the proof definition.")
+				row.not-ltz
+				(body
+					(let child nodes[row])
+					(let child_kind (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes)
+							row (borrow-shared kind_key) (borrow-mut key)))
+					(if
+						(:doc "Only the direct function body establishes that the filtered declaration is a definition.")
+						(call field_equals (borrow-shared ast) (borrow-shared nodes) child_kind
+							(borrow-shared compound_statement)) (then (return (bool true))))
+					(set row child/next_sibling)))
+			(return (bool false))))
+
+	(fn observe_public_header_names
+		(:doc "Walk one complete C or C++ AST, including linkage blocks, and record only declarations from the staged header.")
+		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (rows i32) (path (shared-array u8))
+			(source (shared-array u8)) (names (shared-array SourceNode)) (seen (mut-array u8))) (returns u32)
+		(body
+			(if
+				(:doc "A complete selected document needs an AST object and one flag per expected row.")
+				(bool:or (bool:or (rows.le 0i32) (nodes.len.lt rows)) (seen.len.lt names.len))
+				(then (return 73u32)))
+			(let-mut key (array:alloc u8 5i32))
+			(let header (call path_identity (borrow-shared path)))
+			(if header/present.not (then (return 75u32)))
+			(let-mut name (array:alloc u8 (call maximum_public_name (borrow-shared names))))
+			(let-mut row 0i32)
+			(while
+				(:doc "A flat source-order walk includes functions nested in C++ extern-C linkage declarations.")
+				(row.lt rows)
+				(body
+					(let index (call public_function_index (borrow-shared ast) (borrow-shared nodes) row
+							(borrow-shared source) (borrow-shared names) (borrow-mut key) (borrow-mut name)))
+					(if (index.eq -2i32) (then (return 73u32)))
+					(if
+						(:doc "A native declaration with the same name cannot substitute for the header's own declaration.")
+						(bool:and index.not-ltz
+							(call public_header_origin (borrow-shared ast) (borrow-shared nodes) row header))
+						(then (seen.set index 1u8)))
+					(set row row.inc)))
+			(return 0u32)))
+)

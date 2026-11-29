@@ -152,6 +152,11 @@ def check_tool_calls(root, options):
 		assert len(calls) == options["call_count"], calls
 		return
 	expected = list(options.get("queries", []))
+	# Compare the normalized consumer with the recorded canonical target, ABI and header-search job.
+	if options.get("consumer_frontend"):
+		from frontend_probe import check_frontend
+		jobs = check_frontend(calls, root)
+		calls = [arguments for arguments in calls if arguments not in jobs]
 	# Target selection is an independent query before any header or final compiler invocation.
 	if "target_query" in options:
 		expected.insert(0, options["target_query"])
@@ -333,6 +338,9 @@ def check_case(compiler, clang, runtime, fixtures, row):
 			# The manifest already checked any compiler observation recorded by the wrapper.
 			if tool:
 				after.pop(Path("clang.jsonl"), None)
+				# The canonical job was checked against the actual standalone frontend above.
+				if tool.get("consumer_frontend"):
+					after.pop(Path("frontend.json"), None)
 			# A native tool can create its own scratch files under a fixture's TMPDIR.
 			for scratch in compile_options.get("tool_scratch", []):
 				after = {path: entry for path, entry in after.items()
