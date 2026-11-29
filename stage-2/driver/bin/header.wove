@@ -1,0 +1,181 @@
+(module driver_library_header
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Validate the complete staged public interface before publishing a shared library or its header.")
+
+	(use wove-file "../../clang/run.wove" (only observe_clang_path))
+	(use wove-file "../../clang/ast.wove" (only parse_clang_ast))
+	(use wove-file "../../clang/public_header.wove" (only observe_public_header_names))
+	(use wove-file "../../c/probe.wove" (only probe_options_complete))
+	(use wove-file "../../emit/library.wove" (only is_library_export export_error write_export_assertions
+			(type ExportCheck) (value header_validation_include)))
+	(use wove-file "../../scalar/function_rows.wove" (only checked_function_count (type ScalarFunction)))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../io/write.wove" (only write_new_file))
+	(use wove-file "../../text/copy.wove" (only append_bytes))
+	(use wove-file "../clang.wove" (only clang_program))
+	(use wove-file "../paths.wove" (only join_file_path))
+	(use wove-file "../diagnostics.wove" (only report_argv))
+	(use wove-file "../arguments.wove" (only write_library_compile_options (value pic) (value hidden_visibility)))
+	(use wove-file "../output.wove" (only (value runtime_include)))
+	(use wove-file "./debug.wove" (only stage_debug_source))
+	(use c-header "<unistd.h>" (only unlink))
+
+	(let public_header "library.h")
+	(let c_flags "-Wno-everything\u0000-fno-color-diagnostics\u0000-Xclang\u0000-skip-function-bodies\u0000-Xclang\u0000-ast-dump=json\u0000-fsyntax-only\u0000-x\u0000c\u0000--\u0000")
+	(let cpp_flags "-Wno-everything\u0000-fno-color-diagnostics\u0000-std=c++20\u0000-Xclang\u0000-std=c++20\u0000-Xclang\u0000-skip-function-bodies\u0000-Xclang\u0000-ast-dump=json\u0000-fsyntax-only\u0000-x\u0000c++\u0000--\u0000")
+	(let validation_failed "Clang public header validation failed")
+	(let invalid_capture "Clang public header output is invalid")
+	(let exceeded_workspace "Clang public header validation exceeded workspace")
+	(let setup_failed "could not prepare Clang public header validation")
+
+	(fn header_failure
+		(:doc "Keep capture and setup failures separate from any particular exported declaration.")
+		(params (error u32)) (returns ExportCheck)
+		(body (return (ExportCheck.new (file -1i32) (start 0i32) (end 0i32) (error error)))))
+
+	(fn library_header_options
+		(:doc "Apply the library's final compilation settings after the caller's frontend flags, as the native build does.")
+		(params (options (shared-array u8))) (returns (owned-array u8))
+		(body
+			(if
+				(:doc "An incomplete caller option must not join the first appended library flag.")
+				(bool:not (call probe_options_complete (borrow-shared options)))
+				(then (return (array:alloc u8 0i32))))
+			(let extra (pic.len.add (hidden_visibility.len.add 2i32)))
+			(if
+				(:doc "Both added flags need their terminating packed-argument separators.")
+				(i32:lt (i32:sub 2147483647i32 extra) options.len)
+				(then (return (array:alloc u8 0i32))))
+			(let-mut extended (array:alloc u8 (options.len.add extra)))
+			(let start (call append_bytes (borrow-shared options) (borrow-mut extended) 0i32))
+			(let end (call write_library_compile_options (borrow-mut extended) start))
+			(if (end.not-eq extended.len) (then (return (array:alloc u8 0i32))))
+			(return (move extended))))
+
+	(fn report_library_header_failure
+		(:doc "Report a batch frontend failure after its original Clang diagnostics have been forwarded.")
+		(params (error u32) (target_index i32) (human bool)) (returns i32)
+		(body
+			(if (error.eq 72u32) (then (return (call report_argv error target_index (borrow-shared validation_failed) human))))
+			(if (error.eq 73u32) (then (return (call report_argv error target_index (borrow-shared invalid_capture) human))))
+			(if (error.eq 74u32) (then (return (call report_argv error target_index (borrow-shared exceeded_workspace) human))))
+			(return (call report_argv error target_index (borrow-shared setup_failed) human))))
+
+	(fn observe_library_header
+		(:doc "Use one bounded AST capture for every export in one selected consumer mode.")
+		(params (options (shared-array u8)) (path (shared-array u8)) (header (shared-array u8))
+			(source (shared-array u8)) (names (shared-array SourceNode)) (functions (shared-array ScalarFunction))
+			(flags (shared-array u8))) (returns ExportCheck)
+		(body
+			(let program (call clang_program))
+			(let captured (call observe_clang_path (borrow-shared program) (borrow-shared options)
+					(borrow-shared flags) (borrow-shared path) 67108864i32 1048575i32))
+			(if
+				(:doc "A failed invocation cannot certify any of the public declarations.")
+				captured/error.gtz
+				(then
+					(let-mut error 75u32)
+					(if (captured/error.eq 4u32) (then (set error 72u32)))
+					(if (captured/error.eq 5u32) (then (set error 74u32)))
+					(return (call header_failure error))))
+			(let ast (borrow-shared (struct:get captured output)))
+			(let parsed (call parse_clang_ast (borrow-shared ast) 4194304i32))
+			(let tree parsed/parsed)
+			(if
+				(:doc "Preserve the distinction between malformed output and exhausted row storage.")
+				tree/error.gtz
+				(then (return (call header_failure (if (tree/error.eq 11u32) (then 74u32) (else 73u32))))))
+			(let-mut seen (array:alloc u8 names.len))
+			(let observed (call observe_public_header_names (borrow-shared ast)
+					(borrow-shared (struct:get parsed nodes)) tree/rows (borrow-shared header)
+					(borrow-shared source) (borrow-shared names) (borrow-mut seen)))
+			(if observed.gtz (then (return (call header_failure observed))))
+			(let-mut index 0i32)
+			(while
+				(:doc "A rewritten or erased identifier belongs to its own original Wove export span.")
+				(index.lt names.len)
+				(body
+					(let name names[index])
+					(if
+						(:doc "Native declarations with the same name cannot substitute for the public header's declaration.")
+						(bool:and (name/start.lt name/end) (u8:eqz seen[index]))
+						(then (return (call export_error functions[index] name 33u32))))
+					(set index index.inc)))
+			(return ExportCheck.alloc)))
+
+	(fn check_library_header_source
+		(:doc "Own the real private C pathname until its complete frontend observation and cleanup finish.")
+		(params (options (shared-array u8)) (path (shared-array u8)) (header (shared-array u8))
+			(debug_source (shared-array u8)) (unit (shared-array u8)) (source (shared-array u8))
+			(names (shared-array SourceNode)) (functions (shared-array ScalarFunction)) (flags (shared-array u8)))
+		(returns ExportCheck)
+		(body
+			(let saved (if
+					(:doc "A debug build keeps the same logical filename and native macro context as its eventual C input.")
+					debug_source.len.gtz
+					(then (call stage_debug_source (borrow-shared path) (borrow-shared debug_source) (borrow-shared unit)))
+					(else (call write_new_file (borrow-shared path) (borrow-shared unit)))))
+			(if saved.not (then (return (call header_failure 75u32))))
+			(let result (call observe_library_header (borrow-shared options) (borrow-shared path)
+					(borrow-shared header) (borrow-shared source) (borrow-shared names) (borrow-shared functions) (borrow-shared flags)))
+			(let removed (call unlink (borrow-shared path)))
+			(if
+				(:doc "Later emission can use this pathname only after the verification input has been removed.")
+				(result/error.eqz.and removed.not-eqz)
+				(then (return (call header_failure 75u32))))
+			(return result)))
+
+	(fn check_library_header
+		(:doc "Check C against the real emitted translation unit, then check the self-contained C++20 consumer header.")
+		(:expect (tests "stage-2/cli/native/library/cases.jsonc") (issues "gh:wove-lang/wove:1022"))
+		(params (options (shared-array u8)) (path (shared-array u8)) (debug_source (shared-array u8))
+			(unit (shared-array u8)) (source (shared-array u8)) (nodes (shared-array SourceNode))
+			(functions (shared-array ScalarFunction)) (name_prefix i32)) (returns ExportCheck)
+		(body
+			(let frontend (call library_header_options (borrow-shared options)))
+			(if frontend.len.eqz (then (return (call header_failure 75u32))))
+			(let count (call checked_function_count (borrow-shared functions)))
+			(let-mut names (array:alloc SourceNode count))
+			(let-mut index 0i32)
+			(while
+				(:doc "Preserve defining function indices so a failed name keeps its exact original source location.")
+				(index.lt count)
+				(body
+					(let function functions[index])
+					(if
+						(:doc "Non-export functions retain an empty expected-name span.")
+						(call is_library_export (borrow-shared source) (borrow-shared nodes) function)
+						(then (names.set index nodes[function/name])))
+					(set index index.inc)))
+			(let header (call join_file_path (borrow-shared path) (borrow-shared public_header)))
+			(let-mut empty (array:alloc u8 0i32))
+			(if
+				(:doc "The verification input includes the same runtime suffix as the native compiler's staged C.")
+				(i32:lt (i32:sub 1073741824i32 runtime_include.len) unit.len)
+				(then (return (call header_failure 74u32))))
+			(let native_width (unit.len.add runtime_include.len))
+			(let width (call write_export_assertions (borrow-shared source) (borrow-shared nodes)
+					(borrow-shared functions) (borrow-mut empty) native_width.to-u32 name_prefix (bool false)))
+			(if
+				(:doc "The verification suffix follows the emitter's existing saturated output-size contract.")
+				(width.not-lt 1073741824u32)
+				(then (return (call header_failure 74u32))))
+			(let-mut proof (array:alloc u8 width.to-i32))
+			(let emitted (call append_bytes (borrow-shared unit) (borrow-mut proof) 0i32))
+			(let prefix (call append_bytes (borrow-shared runtime_include) (borrow-mut proof) emitted))
+			(let written (call write_export_assertions (borrow-shared source) (borrow-shared nodes)
+					(borrow-shared functions) (borrow-mut proof) prefix.to-u32 name_prefix (bool true)))
+			(if
+				(:doc "Only a complete copy of the native C and all assertions may reach Clang.")
+				(bool:or (emitted.not-eq unit.len)
+					(bool:or (prefix.not-eq native_width) (written.not-eq width)))
+				(then (return (call header_failure 75u32))))
+			(let checked (call check_library_header_source (borrow-shared frontend) (borrow-shared path)
+					(borrow-shared header) (borrow-shared debug_source) (borrow-shared proof)
+					(borrow-shared source) (borrow-shared names) (borrow-shared functions) (borrow-shared c_flags)))
+			(if checked/error.gtz (then (return checked)))
+			(return (call check_library_header_source (borrow-shared frontend) (borrow-shared path)
+					(borrow-shared header) (borrow-shared debug_source) (borrow-shared header_validation_include)
+					(borrow-shared source) (borrow-shared names) (borrow-shared functions) (borrow-shared cpp_flags)))))
+)

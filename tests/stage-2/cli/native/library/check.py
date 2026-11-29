@@ -20,7 +20,8 @@ def command_words(words, variables, tools):
 # Run a manifest phase and verify the declared process exit and complete streams.
 def run_phase(root, phase, variables, tools):
 	argv = command_words(phase["argv"], variables, tools)
-	result = subprocess.run(argv, cwd=root, capture_output=True, timeout=45)
+	env = {**os.environ, **{name: value.format_map(variables) for name, value in phase.get("env", {}).items()}}
+	result = subprocess.run(argv, cwd=root, env=env, capture_output=True, timeout=45)
 	assert result.returncode == phase.get("exit", 0), (argv, result)
 	assert re.fullmatch(phase.get("stdout", ""), result.stdout.decode()), (argv, result.stdout)
 	stderr = result.stderr.decode()
@@ -50,6 +51,10 @@ def check_case(fixtures, common, case, variables, tools):
 			output = root / destination.format_map(variables)
 			output.parent.mkdir(parents=True, exist_ok=True)
 			shutil.copyfile(fixtures / source, output)
+		# Only explicitly marked fixture tools gain executable permissions.
+		for name in case.get("executables", []):
+			tool = root / name.format_map(variables)
+			tool.chmod(tool.stat().st_mode | 0o111)
 		# A setup build can use exactly the same installed compiler as the failure under test.
 		for phase in case.get("prepare", []):
 			run_phase(root, phase, variables, tools)
@@ -74,6 +79,13 @@ def check_case(fixtures, common, case, variables, tools):
 			text = path.read_text()
 			assert all(re.search(pattern, text) for pattern in expected.get("matches", [])), (path, expected)
 			assert not any(re.search(pattern, text) for pattern in expected.get("omits", [])), (path, expected)
+			# Batch-validation fixtures require a fixed frontend count regardless of export count.
+			for pattern, count in expected.get("counts", {}).items():
+				assert len(re.findall(pattern, text)) == count, (path, pattern, count, text)
+			# A verification suffix must preserve the complete native C and runtime context.
+			if "starts_with" in expected:
+				prefix = root / expected["starts_with"].format_map(variables)
+				assert path.read_bytes().startswith(prefix.read_bytes()), (path, prefix)
 		# Native consumer and linker-introspection commands run only after publication.
 		for phase in case.get("verify", []) + case.get(sys.platform, []):
 			run_phase(root, phase, variables, tools)
