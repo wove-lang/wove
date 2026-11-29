@@ -18,9 +18,10 @@
 	(use wove-file "../../c/arguments.wove" (only (value c_retained_callback_argument)))
 	(use wove-file "./image.wove" (only linked_image executable_image_requirement linked_executable_image))
 	(use wove-file "./library.wove" (only lock_library_directory install_library (value library_stage_header) (value library_stage_exports)))
-	(use wove-file "../../source/target.wove" (only (type SelectionContext)))
+	(use wove-file "../../source/target.wove" (only default_selection (value test_mode) (type SelectionContext)))
 	(use wove-file "./debug.wove" (only debug_directory name_debug_unit stage_debug_source))
 	(use wove-file "./cleanup.wove" (only discard_private_stage (value temporary_name)))
+	(use wove-file "./test_runtime.wove" (only create_test_stage stage_test_runtime))
 	(use wove-file "./dependencies.wove" (only check_resolved_headers))
 	(use wove-file "./jobs.wove" (only clang_trace_environment read_job_sysroot))
 	(use wove-file "./parallel_options.wove" (only parallel_partition))
@@ -28,7 +29,7 @@
 	(use wove-file "../../emit/units.wove" (only write_unit_name (value max_unit_name_length)))
 	(use wove-file "../output.wove" (only retain_checked_unit (value native_runtime_header) (value native_runtime_source)))
 	(use wove-file "../diagnostics.wove" (only report_argv report_native_argument_failure (value project_file)))
-	(use wove-file "../protection.wove" (only (type BuildProtection)))
+	(use wove-file "../protection.wove" (only no_destination_protection (type BuildProtection)))
 	(use wove-file "../publication.wove" (only ensure_parents stage_file))
 	(use wove-file "../files.wove" (only canonical_path path_identity same_path_identity))
 	(use wove-file "../paths.wove" (only directory_width join_file_path))
@@ -36,11 +37,13 @@
 	(use wove-file "../target.wove" (only effective_selection))
 	(use wove-file "../../cli/command/resolve.wove" (only (type CommandInvocation)))
 	(use wove-file "../../cli/command/args.wove" (only (type CommandArgument)))
+	(use wove-file "../../cli/command/schema.wove" (only (value test_command)))
 	(use wove-file "../../config/project.wove" (only (type ProjectSetting)))
 	(use wove-file "../../json/reader.wove" (only (type JsonNode)))
 	(use wove-file "../../io/process_file.wove" (only run_process_stdout_file))
 	(use wove-file "../../text/copy.wove" (only append_bytes))
 	(use wove-file "../../text/decimal_write.wove" (only write_decimal_i32))
+	(use wove-file "../../test/runner.wove" (only run_inventory))
 
 	(struct NativeBuild (fields (status i32) (retained bool) (numbered bool)))
 
@@ -56,6 +59,8 @@
 	(let retained_callback_image_failure "retained C callbacks require an executable image")
 	(let clang_failure "clang failed with status ")
 	(let compile_unit " while compiling ")
+	(let test_stage_failure "could not prepare private test build")
+	(let test_image_failure "could not build a runnable test executable")
 
 	(fn empty_path
 		(:doc `Return a zero-length owner to mark a failed path operation.`)
@@ -262,10 +267,16 @@
 			(bytes (shared-array u8)) (config (shared-array u8)) (invocation CommandInvocation)
 			(arguments (shared-array CommandArgument)) (nodes (shared-array JsonNode)) (settings (shared-array ProjectSetting)) (human bool)) (returns NativeBuild)
 		(body
+			(let test (invocation/command.eq test_command))
+			(let runtime_ready (if
+				(:doc "Only a test build includes the native test dispatcher in its runtime.")
+				test
+				(then (call stage_test_runtime (borrow-shared runtime)))
+				(else (call stage_runtime_asset (borrow-shared runtime) (borrow-shared debug)
+					(borrow-shared source_suffix) (borrow-shared native_runtime_source)))))
 			(if
 				(:doc `Both runtime assets must be available next to the private generated C unit.`)
-				(bool:not (bool:and (call stage_runtime_asset (borrow-shared runtime) (borrow-shared debug)
-						(borrow-shared source_suffix) (borrow-shared native_runtime_source))
+				(bool:not (bool:and runtime_ready
 					(call stage_runtime_asset (borrow-shared header) (borrow-shared debug)
 						(borrow-shared header_suffix) (borrow-shared native_runtime_header))))
 				(then (return (call native_build_result
@@ -301,9 +312,14 @@
 				(:doc "The ordinary binary still resolves its own target from the staged frontend options.")
 				library.not
 				(then (set context (call effective_selection (borrow-shared (options.range 0i32 probe_end))))))
+			(if
+				(:doc "Use test-mode selection across the entire graph with the resolved native target.")
+				test
+				(then (set context (SelectionContext.new (mode test_mode) (os context/os)
+					(arch context/arch) (deployment context/deployment)))))
 			(let partition (call parallel_partition invocation (borrow-shared arguments)
 				(borrow-shared nodes) (borrow-shared settings) (borrow-shared (options.range 0i32 probe_end))))
-			(let debug_build (library.not.and (invocation/mode.eq 1u32)))
+			(let debug_build (bool:and (library.not.and test.not) (invocation/mode.eq 1u32)))
 			(let-mut debug_source (array:alloc u8 0i32))
 			(if
 				(:doc "The null operand probe and the native compiler use the same logical C filename.")
@@ -329,7 +345,7 @@
 					(let result (call publish_clang_result (borrow-shared path) (borrow-shared target)
 						(borrow-shared retained) (borrow-shared unit) (borrow-shared binary) (borrow-shared public_header)
 						(borrow-shared directory) (borrow-shared debug) (borrow-shared trace) (borrow-shared jobs)
-						library_os (bool false) executable_requirement tool target_index human))
+						library_os (bool false) test executable_requirement tool target_index human))
 					(return (NativeBuild.new (status result/status)
 						(retained result/retained) (numbered (bool true))))))
 			(if
@@ -358,13 +374,13 @@
 			(return (call publish_clang_result (borrow-shared path) (borrow-shared target)
 				(borrow-shared retained) (borrow-shared unit) (borrow-shared binary) (borrow-shared public_header)
 				(borrow-shared directory) (borrow-shared debug) (borrow-shared trace) (borrow-shared jobs)
-				library_os debug_build executable_requirement tool target_index human))))
+				library_os debug_build test executable_requirement tool target_index human))))
 
 	(fn publish_clang_result
 		(:doc "Use the same executable and library publication policy for both native compile paths.")
 		(params (path (shared-array u8)) (target (shared-array u8)) (retained (shared-array u8)) (unit (shared-array u8))
 			(binary (shared-array u8)) (public_header (shared-array u8)) (directory (shared-array u8)) (debug (shared-array u8))
-			(trace (shared-array u8)) (jobs (shared-array u8)) (library_os u8) (debug_build bool) (executable_requirement u32)
+			(trace (shared-array u8)) (jobs (shared-array u8)) (library_os u8) (debug_build bool) (test bool) (executable_requirement u32)
 			(tool NativeTool) (target_index i32) (human bool)) (returns NativeBuild)
 		(body
 			(let library library_os.gtz)
@@ -382,6 +398,20 @@
 						(then (call report_argv 69u32 target_index (borrow-shared retained_callback_image_failure) human))
 						(else (call report_argv 69u32 target_index (borrow-shared retained_image_failure) human))))
 					(return (call native_build_result diagnostic (bool false)))))
+			(if
+				(:doc "A test image remains in its private directory until execution or listing finishes.")
+				test
+				(then
+					(if
+						(:doc "Report the failed tool before looking for a runnable test image.")
+						status.not-eqz
+						(then (return (call native_build_result (call report_clang_status status tool/failed_unit human) (bool false)))))
+					(if
+						(:doc "Verify that the private output is an executable before dispatching the inventory.")
+						(bool:not (call linked_executable_image (borrow-shared binary)))
+						(then (return (call native_build_result
+							(call report_argv 69u32 target_index (borrow-shared test_image_failure) human) (bool false)))))
+					(return (call native_build_result 0i32 (bool false)))))
 			(if
 				(:doc "A failed shared link leaves the last library, header, and retained source intact.")
 				library
@@ -488,4 +518,38 @@
 					(let removed_public (call unlink (borrow-shared public)))))
 			(call finish_stage (borrow-shared directory) (borrow-shared retained) result/retained)
 			(return result/status)))
+
+	(fn compile_tests
+		(:doc "Build, run or list, and discard the test executable and all of its private native artifacts.")
+		(:expect (tests "stage-2/cli/native/test.tsv") (issues "gh:wove-lang/wove:1003"))
+		(params (path (shared-array u8)) (input_index i32) (list_only bool)
+			(bytes (shared-array u8)) (config (shared-array u8)) (invocation CommandInvocation)
+			(arguments (shared-array CommandArgument)) (nodes (shared-array JsonNode)) (settings (shared-array ProjectSetting)) (human bool))
+		(returns i32)
+		(body
+			(let directory (call create_test_stage))
+			(if
+				(:doc "An unsuccessful reservation leaves no directory to clean up.")
+				directory.len.eqz
+				(then (return (call report_argv 69u32 input_index (borrow-shared test_stage_failure) human))))
+			(let unit (call append_path (borrow-shared directory) (borrow-shared main_suffix)))
+			(let runtime (call append_path (borrow-shared directory) (borrow-shared source_suffix)))
+			(let header (call append_path (borrow-shared directory) (borrow-shared header_suffix)))
+			(let binary (call append_path (borrow-shared directory) (borrow-shared binary_suffix)))
+			(let trace (call append_path (borrow-shared directory) (borrow-shared dependency_suffix)))
+			(let jobs (call append_path (borrow-shared directory) (borrow-shared job_suffix)))
+			(let empty (call empty_path))
+			(let result (call build_in_directory (borrow-shared path) (borrow-shared binary) (borrow-shared unit)
+				(call no_destination_protection) input_index (call default_selection test_mode)
+				(borrow-shared empty) (borrow-shared directory) (borrow-shared empty) (borrow-shared unit)
+				(borrow-shared runtime) (borrow-shared header) (borrow-shared binary) (borrow-shared trace) (borrow-shared jobs)
+				(borrow-shared bytes) (borrow-shared config) invocation
+				(borrow-shared arguments) (borrow-shared nodes) (borrow-shared settings) human))
+			(let-mut status result/status)
+			(if
+				(:doc "No child is launched if graph emission or the native build failed.")
+				status.eqz
+				(then (set status (call run_inventory (borrow-shared binary) list_only))))
+			(call discard_private_stage (borrow-shared directory))
+			(return status)))
 )
