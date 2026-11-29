@@ -5,16 +5,25 @@ import re
 import subprocess
 
 
-# Read the optimized Wove entry's constant return without running the executable.
-def folded_i32_result(clang, runtime, project, standard, flags):
+# Read each requested Wove function using one unchanged optimized C compilation.
+def folded_i32_results(clang, runtime, project, standard, flags, functions):
 	source = project / ".wovec-cache/default/out/bin/main.c"
 	result = subprocess.run([clang, f"-std={standard}", *flags, "-I", project, "-I", runtime,
 		"-O2", "-S", "-emit-llvm", source, "-o", "-"],
 		cwd=project, capture_output=True, text=True, timeout=30)
 	assert result.returncode == 0, (project.name, result.stderr)
-	entry = re.search(r"^define [^\n]* @wg[A-Za-z0-9_]*main\([^\n]*\{\n(.*?)^}", result.stdout, re.S | re.M)
-	assert entry, (project.name, result.stdout)
-	body = entry[1].strip().removeprefix("entry:").strip()
-	returned = re.fullmatch(r"ret i32 ([0-9]+)", body)
-	assert returned, (project.name, entry[1])
-	return int(returned[1])
+	values = {}
+	for name in functions:
+		entries = re.findall(r"^define [^\n]* @wg[A-Za-z0-9_]*" + re.escape(name)
+			+ r"\([^\n]*\{\n(.*?)^}", result.stdout, re.S | re.M)
+		assert len(entries) == 1, (project.name, name, result.stdout)
+		body = entries[0].strip().removeprefix("entry:").strip()
+		returned = re.fullmatch(r"ret i32 ([0-9]+)", body)
+		assert returned, (project.name, name, entries[0])
+		values[name] = int(returned[1])
+	return values
+
+
+# Read the optimized Wove entry's constant return without running the executable.
+def folded_i32_result(clang, runtime, project, standard, flags):
+	return folded_i32_results(clang, runtime, project, standard, flags, ("main",))["main"]

@@ -22,7 +22,7 @@ from headers.shards import parse_shard
 
 
 # Observe the existing runner with native members present or absent and no execution.
-def inventory(compiler, fixtures, mode, platform, present, selection):
+def inventory(compiler, fixtures, mode, platform, present, selection, batching=True):
 	cases, probes = [], []
 	optional = fixtures / "optional.tsv"
 	macros = frozenset(name.encode() for row in manifest_rows(optional) for name in row[2].split()) if optional.is_file() else frozenset()
@@ -46,19 +46,29 @@ def inventory(compiler, fixtures, mode, platform, present, selection):
 			"standard": standard, "flags": flags, "outcomes": options,
 			"libraries": libraries.read_text() if libraries.is_file() else None}, sort_keys=True))
 
-	previous = runner.check_case, runner.macro_inventory, runner.declaration_available, runner.sys
+	def check_batch(installed, clang, runtime, fixture, group, definition):
+		for case in group:
+			check_case(installed, clang, runtime, fixture, case.project, case.header,
+				case.standard, list(case.flags), **case.options())
+
+	previous = (runner.check_case, runner.check_batch, runner.macro_inventory,
+		runner.declaration_available, runner.sys, runner.batch.definitions)
 	# The full and each shard represent independent driver processes and caches.
 	try:
 		runner.check_case = check_case
+		runner.check_batch = check_batch
 		runner.macro_inventory = macro_inventory
 		runner.declaration_available = declaration_available
+		if not batching:
+			runner.batch.definitions = lambda fixture: {}
 		runner.sys = SimpleNamespace(platform=platform, argv=["check_native_header.py", str(compiler),
 			str(fixtures.parent), str(fixtures), mode, *map(str, selection)])
 		# Only the equivalence summary belongs in this check's output.
 		with redirect_stdout(io.StringIO()):
 			runner.main()
 	finally:
-		runner.check_case, runner.macro_inventory, runner.declaration_available, runner.sys = previous
+		(runner.check_case, runner.check_batch, runner.macro_inventory,
+			runner.declaration_available, runner.sys, runner.batch.definitions) = previous
 	return cases, probes
 
 
@@ -71,6 +81,8 @@ def is_subsequence(selected, complete):
 # Compare the union of all four workers with the full runner, including cached queries.
 def check_fixture(compiler, fixtures, mode, platform, present):
 	complete, probes = inventory(compiler, fixtures, mode, platform, present, ())
+	unbatched, unbatched_probes = inventory(compiler, fixtures, mode, platform, present, (), batching=False)
+	assert complete == unbatched and probes == unbatched_probes, (fixtures, platform, present, "batches")
 	serial, serial_probes = inventory(compiler, fixtures, mode, platform, present, (0, 1))
 	assert complete == serial and probes == serial_probes, (fixtures, platform, present, "serial")
 	sharded, shard_probes = [], []
