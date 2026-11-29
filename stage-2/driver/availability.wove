@@ -12,7 +12,7 @@
 	(use wove-file "../c/probe.wove" (only render_frontend_header_source (value header_begin)))
 	(use wove-file "../clang/query.wove" (only query_clang_frontend (type QuerySite)))
 	(use wove-file "../clang/run.wove" (only run_clang_macros))
-	(use wove-file "../clang/macros.wove" (only macro_header_presence object_macro_value))
+	(use wove-file "../clang/macros.wove" (only macro_header_presence object_macro_value function_macro_available))
 	(use wove-file "../clang/index.wove" (only clang_declaration clang_matches_declaration (type ClangIndex) (type ClangDeclaration)))
 	(use wove-file "./header_origin.wove" (only declaration_in_earlier_include))
 	(use wove-file "./type_headers.wove" (only lookup_native_record lookup_native_scalar_typedef))
@@ -122,7 +122,7 @@
 					(let candidate bindings[row])
 					(if
 						(:doc "Ordinary bindings and other headers do not depend on this query.")
-						(candidate/optional.and
+						(bool:and (candidate/optional.and candidate/macro_arity.ltz)
 							(bool:and (candidate/namespace.eq header/namespace)
 								(call same_header header candidate)))
 						(then
@@ -212,30 +212,40 @@
 	(fn remember_macros
 		(:doc "Resolve each selected macro that needs availability checking by its C spelling against the final macro definitions.")
 		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (shared-array GraphBinding))
-			(first i32) (present bool) (capture (shared-array u8)) (null_only bool) (results (mut-array u8)))
+			(first i32) (present bool) (capture (shared-array u8)) (final bool) (results (mut-array u8)))
 		(returns void)
 		(body
 			(let header bindings[first])
+			(let call_macro header/macro_arity.not-ltz)
 			(let-mut row first)
 			(while
-				(:doc "Integer, expression, and string macros from this header share one capture.")
+				(:doc "Bindings checked in the same context can share one macro capture.")
 				(row.lt bindings.len)
 				(body
 					(let candidate bindings[row])
+					(let macro_candidate (bool:or (candidate/namespace.eq 2u32) candidate/macro_arity.not-ltz))
 					(if
-						(:doc "Keep function observations in their own capture.")
-						(bool:and (bool:or (null_only.not.and (call needs_availability candidate))
-							(bool:and (row.eq first) candidate/null_value))
-							(bool:and (candidate/namespace.eq 2u32)
-								(call same_header header candidate)))
+						(:doc "Share observations by provider and macro kind. The final context can only invalidate a provider match.")
+						(bool:and
+							(bool:or (header/null_value.not.and (call needs_availability candidate))
+								(bool:and (row.eq first) candidate/null_value))
+							(bool:and (candidate/namespace.eq header/namespace)
+								(bool:and (call same_header header candidate)
+									(macro_candidate.and (final.not.or (u8:eq results[row] 1u8))))))
 						(then
 							(let file files[candidate/file])
 							(let base file/source_start)
 							(let start (base.add candidate/native_start))
 							(let end (base.add candidate/native_end))
-							(let value (call object_macro_value (borrow-shared capture)
-								(borrow-shared (arena.range start end))))
-							(let-mut status 76u8)
+							(let name (borrow-shared (arena.range start end)))
+							(let matches (if
+								(:doc "A call macro must match its fixed formals. Other optional macros still require an object-like replacement.")
+								call_macro
+								(then (call function_macro_available (borrow-shared capture)
+									(borrow-shared name) candidate/macro_arity))
+								(else (i32:not-ltz (struct:get (call object_macro_value
+									(borrow-shared capture) (borrow-shared name)) start)))))
+							(let-mut status (if call_macro (then 71u8) (else 76u8)))
 							(if candidate/null_value
 								(then (set status invalid_null_value.to-u8)))
 							(if
@@ -248,7 +258,7 @@
 								(then (set status lossless_macro_unavailable.to-u8)))
 							(if
 								(:doc "A matching definition is usable when the requested header exists.")
-								(present.and (i32:lt -1i32 value/start))
+								(present.and matches)
 								(then (set status 1u8)))
 							(results.set row status)))
 					(set row row.inc)))))
@@ -257,7 +267,7 @@
 		(:doc "Capture macro definitions using the same frontend settings as the native unit.")
 		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (shared-array GraphBinding))
 			(first i32) (program (shared-array u8)) (options (shared-array u8)) (source (shared-array u8))
-			(directory (shared-array u8)) (null_only bool) (results (mut-array u8)))
+			(directory (shared-array u8)) (final bool) (results (mut-array u8)))
 		(returns u32)
 		(body
 			(if
@@ -276,7 +286,7 @@
 						(borrow-mut capture) (borrow-mut trace)))
 					(let error result/error)
 					(if
-						(:doc "A complete capture supplies the presence marker and exact object-like names.")
+						(:doc "A complete capture supplies the presence marker and exact macro definitions.")
 						error.eqz
 						(then
 							(let length result/length)
@@ -287,7 +297,7 @@
 								(then (return 73u32)))
 							(call remember_macros (borrow-shared arena) (borrow-shared files)
 								(borrow-shared bindings) first (present.eq 1i32)
-								(borrow-shared (capture.range 0i32 length)) null_only (borrow-mut results))
+								(borrow-shared (capture.range 0i32 length)) final (borrow-mut results))
 							(return 0u32)))
 					(if
 						(:doc "A frontend failure differs from a successful capture of an absent macro.")
@@ -300,8 +310,8 @@
 					(set width (width.add width))))
 			(return 74u32)))
 
-	(fn check_final_null_macro
-		(:doc "Check a selected null macro again in the include order used by the native unit.")
+	(fn check_final_macro
+		(:doc "Recheck selected macros whose definitions must survive the native unit's include order.")
 		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (shared-array GraphBinding))
 			(first i32) (program (shared-array u8)) (options (shared-array u8)) (directory (shared-array u8))
 			(results (mut-array u8)))
@@ -330,15 +340,16 @@
 				(bool true) (borrow-mut results)))))
 
 	(fn lookup_header
-		(:doc "Probe macros and records with declared prerequisites. Function queries use the emitted include order.")
+		(:doc "Probe macros and types with their declared prerequisites and native functions in the emitted include context.")
 		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (shared-array GraphBinding))
 			(first i32) (program (shared-array u8)) (options (shared-array u8)) (header (shared-array u8))
 			(directory (shared-array u8)) (results (mut-array u8)))
 		(returns u32)
 		(body
 			(let selected bindings[first])
-			(let macro (selected/namespace.eq 2u32))
-			(let function selected/namespace.eqz)
+			(let call_macro selected/macro_arity.not-ltz)
+			(let macro (bool:or (selected/namespace.eq 2u32) call_macro))
+			(let function (selected/namespace.eqz.and call_macro.not))
 			(let-mut start 0i32)
 			(let-mut limit bindings.len)
 			(if
@@ -380,20 +391,20 @@
 			(let end (call write_includes (borrow-shared paths) (borrow-shared headers)
 				before (borrow-mut prefix) (bool true)))
 			(if
-				(:doc "Read object-like definitions after the selected header and its prerequisites have been processed.")
+				(:doc "Read macro definitions after processing the selected header and its declared prerequisites.")
 				macro
 				(then
 					(let source (call render_frontend_header_source
 						(borrow-shared (prefix.range 0i32 end.to-i32)) (borrow-shared header)))
-					(let null_value selected/null_value)
 					(let result (call lookup_header_macros (borrow-shared arena) (borrow-shared files)
 						(borrow-shared bindings) first (borrow-shared program)
 						(borrow-shared options) (borrow-shared source) (borrow-shared directory)
-						null_value (borrow-mut results)))
+						(bool false) (borrow-mut results)))
 					(if
-						(:doc "A null macro must be present at its provider before checking the full include order.")
-						(null_value.and (result.eqz.and (u8:eq results[first] 1u8)))
-						(then (return (call check_final_null_macro (borrow-shared arena) (borrow-shared files)
+						(:doc "Check that a present null or call macro remains usable after the full include order.")
+						(bool:and (selected/null_value.or call_macro)
+							(result.eqz.and (u8:eq results[first] 1u8)))
+						(then (return (call check_final_macro (borrow-shared arena) (borrow-shared files)
 							(borrow-shared bindings) first (borrow-shared program) (borrow-shared options)
 							(borrow-shared directory) (borrow-mut results)))))
 					(return result)))
@@ -575,11 +586,12 @@
 	(fn check_optional_c_members
 		(:doc "Leave graphs without availability contracts on their filesystem-only path.")
 		(:expect (tests "stage-2/cli/native/cases.tsv" "stage-2/cli/native/bin.tsv"
-				"stage-2/cli/native/optional-macros.tsv" "stage-2/cli/native/optional-typedefs/cases.tsv"
+				"stage-2/cli/native/optional-macros.tsv" "stage-2/cli/native/optional-call-macros/cases.tsv"
+				"stage-2/cli/native/optional-typedefs/cases.tsv"
 				"stage-2/cli/native/string-macros/cases.tsv" "stage-2/cli/native/macro-modes.tsv"
 				"stage-2/cli/native/lossless-macros/cases.tsv")
 			(issues "gh:wove-lang/wove:212" "gh:wove-lang/wove:539" "gh:wove-lang/wove:577" "gh:wove-lang/wove:638"
-				"gh:wove-lang/wove:639" "gh:wove-lang/wove:677"))
+				"gh:wove-lang/wove:639" "gh:wove-lang/wove:677" "gh:wove-lang/wove:1044"))
 		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (shared-array GraphBinding))
 			(canonical (shared-array u8)) (options (shared-array u8)) (directory (shared-array u8))
 			(timer (mut-array CommandTiming)))
