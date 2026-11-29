@@ -15,6 +15,7 @@
 	(use wove-file "../c/identifiers.wove" (only is_c_identifier_byte))
 	(use wove-file "../source/strings.wove" (only decode_string))
 	(use wove-file "../source/callers.wove" (only inspect_graph_name))
+	(use wove-file "../source/caller_edits.wove" (only write_caller_edits (type CallerEdit)))
 	(use wove-file "../scalar/records.wove" (only is_native_record (type ScalarRecord)))
 	(use wove-file "../scalar/flow.wove" (only (type ScalarStatement)))
 	(use wove-file "../scalar/tests.wove" (only discover_graph_tests (type DiscoveredTest)))
@@ -44,6 +45,8 @@
 		(:doc "Entry and inventory indices or the first error from checking the graph.")
 		(fields (entry i32) (library_os u8) (retained_argument u32) (test_count i32) (call_count i32) (file i32) (start i32) (end i32) (error u32)
 			(related_start i32) (related_end i32)))
+
+	(let no_graph_text "")
 
 	(fn graph_output
 		(:doc `Package an output count, inspected declaration, or original source diagnostic.`)
@@ -493,6 +496,36 @@
 				tree/start tree/end 0u32))))
 
 	(fn run_scalar_graph
+		(:doc "Emit or inspect a supplied source graph with the existing scalar plan.")
+		(:expect
+			(tests "stage-2/scalar_graphs.tsv" "stage-2/test_execution.tsv" "stage-2/native_alias/cases.tsv" "stage-2/native_records/cases.tsv" "stage-2/native_values/cases.tsv")
+			(issues "gh:wove-lang/wove:71" "gh:wove-lang/wove:129" "gh:wove-lang/wove:140" "gh:wove-lang/wove:142" "gh:wove-lang/wove:144" "gh:wove-lang/wove:146" "gh:wove-lang/wove:154" "gh:wove-lang/wove:186" "gh:wove-lang/wove:194" "gh:wove-lang/wove:223" "gh:wove-lang/wove:222"))
+		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (modules (shared-array GraphModule))
+			(bindings (shared-array GraphBinding)) (resolved GraphResult) (root i32) (query_path i32) (name (shared-array u8))
+			(assets (shared-array SuppliedFile)) (private_helpers bool) (verified_includes (shared-array u8))
+			(output (mut-array u8)) (callers (mut-array CallSite)) (unit_ends (mut-array UnitIndex))) (returns GraphOutput)
+		(body
+			(let-mut edits (array:alloc CallerEdit 0i32))
+			(return (call run_graph_operation (borrow-shared arena) (borrow-shared files) (borrow-shared modules)
+				(borrow-shared bindings) resolved root query_path (borrow-shared name) (borrow-shared assets)
+				private_helpers (borrow-shared verified_includes) (borrow-mut output) (borrow-mut callers)
+				(borrow-mut unit_ends) (bool false) (bool true) (borrow-shared no_graph_text) (borrow-mut edits)))))
+
+	(fn run_graph_caller_edits
+		(:doc "Check a supplied graph once and return edits against its immutable source snapshots.")
+		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (modules (shared-array GraphModule))
+			(bindings (shared-array GraphBinding)) (resolved GraphResult) (root i32) (assets (shared-array SuppliedFile))
+			(project (shared-array u8)) (complete bool) (output (mut-array u8)) (edits (mut-array CallerEdit)))
+		(returns GraphOutput)
+		(body
+			(let-mut callers (array:alloc CallSite 0i32))
+			(let-mut unit_ends (array:alloc UnitIndex 0i32))
+			(return (call run_graph_operation (borrow-shared arena) (borrow-shared files) (borrow-shared modules)
+				(borrow-shared bindings) resolved root -1i32 (borrow-shared no_graph_text) (borrow-shared assets)
+				(bool false) (borrow-shared no_graph_text) (borrow-mut output) (borrow-mut callers) (borrow-mut unit_ends)
+				(bool true) complete (borrow-shared project) (borrow-mut edits)))))
+
+	(fn run_graph_operation
 		(:doc `Consume the successful graph resolver's active modules and populated binding prefix.
 
 		Reuse the resolver's target context for signature selection.
@@ -510,15 +543,30 @@
 		exact include prefix under the eventual C compilation context. Native
 		drivers use certify_numbered_includes in driver/numbered_headers.wove
 		for the checked external declarations and ordered header identities.
-		An empty audit accepts only graphs without selected native headers.`)
-		(:expect
-			(tests "stage-2/scalar_graphs.tsv" "stage-2/test_execution.tsv" "stage-2/native_alias/cases.tsv" "stage-2/native_records/cases.tsv" "stage-2/native_values/cases.tsv")
-			(issues "gh:wove-lang/wove:71" "gh:wove-lang/wove:129" "gh:wove-lang/wove:140" "gh:wove-lang/wove:142" "gh:wove-lang/wove:144" "gh:wove-lang/wove:146" "gh:wove-lang/wove:154" "gh:wove-lang/wove:186" "gh:wove-lang/wove:194" "gh:wove-lang/wove:223" "gh:wove-lang/wove:222"))
+		An empty audit accepts only graphs without selected native headers.
+
+		A caller rewrite returns replacement bytes in count and edit rows in
+		declaration. A negative declaration on success signals a partial graph.
+		The caller supplies an absolute project directory prefix with a final slash.`)
 		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (modules (shared-array GraphModule))
 			(bindings (shared-array GraphBinding)) (resolved GraphResult) (root i32) (query_path i32) (name (shared-array u8))
-			(assets (shared-array SuppliedFile)) (private_helpers bool) (verified_includes (shared-array u8)) (output (mut-array u8)) (callers (mut-array CallSite)) (unit_ends (mut-array UnitIndex)))
+			(assets (shared-array SuppliedFile)) (private_helpers bool) (verified_includes (shared-array u8))
+			(output (mut-array u8)) (callers (mut-array CallSite)) (unit_ends (mut-array UnitIndex))
+			(rewrite bool) (complete bool) (project (shared-array u8)) (edits (mut-array CallerEdit)))
 		(returns GraphOutput)
 		(body
+			(if
+				(:doc "A caller rewrite needs explicit completeness and a successful resolver before checking bodies.")
+				rewrite
+				(then
+					(if
+						(:doc "Preserve the resolver's exact diagnostic and leave the edit views untouched.")
+						resolved/error.gtz
+						(then (return (call graph_output 0i32 -1i32 resolved/file resolved/start resolved/end resolved/error))))
+					(if
+						(:doc "An explicitly partial graph has no authoritative caller list.")
+						complete.not
+						(then (return (call graph_output 0i32 -1i32 root 0i32 0i32 0u32))))))
 			(let-mut trees (array:alloc ScalarTree files.len))
 			(let layout (call layout_trees (borrow-shared arena) (borrow-shared files)
 				(borrow-shared modules) (borrow-shared bindings) (borrow-mut trees)))
@@ -543,7 +591,7 @@
 						(borrow-shared modules) (borrow-shared bindings) resolved root
 						query_path (borrow-shared name) (borrow-shared assets) private_helpers (borrow-shared verified_includes)
 						(borrow-mut trees) rows capacity (borrow-mut output) (borrow-mut callers)
-						(borrow-mut unit_ends)))
+						(borrow-mut unit_ends) rewrite (borrow-shared project) (borrow-mut edits)))
 					(if
 						(:doc "Only the private pre-emission clone shortage can be retried.")
 						(result/error.not-eq function_workspace_full)
@@ -562,12 +610,13 @@
 		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (modules (shared-array GraphModule))
 			(resolved_bindings (shared-array GraphBinding)) (resolved GraphResult) (root i32) (query_path i32) (name (shared-array u8))
 			(assets (shared-array SuppliedFile)) (private_helpers bool) (verified_includes (shared-array u8)) (trees (mut-array ScalarTree)) (rows i32)
-			(signatures_capacity i32) (output (mut-array u8)) (callers (mut-array CallSite)) (unit_ends (mut-array UnitIndex))) (returns GraphOutput)
+			(signatures_capacity i32) (output (mut-array u8)) (callers (mut-array CallSite)) (unit_ends (mut-array UnitIndex))
+			(rewrite bool) (project (shared-array u8)) (edits (mut-array CallerEdit))) (returns GraphOutput)
 		(body
 			(let-mut bindings (array:alloc GraphBinding resolved_bindings.len))
 			(call copy_graph_bindings (borrow-shared resolved_bindings) (borrow-mut bindings))
 			(let-mut nodes (array:alloc SourceNode rows))
-			(let test_executable (bool:and (resolved/mode.eq 2u32) query_path.ltz))
+			(let test_executable (bool:and (resolved/mode.eq 2u32) (query_path.ltz.and rewrite.not)))
 			(let-mut test_capacity 0i32)
 			(if
 				(:doc "Every discovered test is one of the checked Wove signatures.")
@@ -611,6 +660,15 @@
 				embedded/error.gtz
 				(then (return (call graph_output 0i32 -1i32 embedded/file
 					embedded/start embedded/end embedded/error))))
+			(if
+				(:doc "Consume all defining identities and call facts from this one checked plan.")
+				rewrite
+				(then
+					(let result (call write_caller_edits (borrow-shared arena) (borrow-shared files)
+						(borrow-shared trees) (borrow-shared nodes) (borrow-shared bindings)
+						(borrow-shared sites) plan/call_count (borrow-shared project)
+						(bool true) plan/error (borrow-mut edits) (borrow-mut output)))
+					(return (call graph_output result/written result/count root 0i32 0i32 result/error))))
 			(if
 				(:doc "The private probe can group the checked definitions before rendering any C.")
 				(i32:lt 2i32 unit_ends.len)

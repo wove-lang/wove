@@ -1,0 +1,92 @@
+(module source_caller_sites
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Index resolved sites by defining callee, then caller path and source order.")
+
+	(use wove-file "./paths.wove" (only (type SuppliedFile)))
+
+	(struct CallerOccurrence
+		(:doc "Keep original packed declaration rows and one written call span.")
+		(fields (callee i32) (file i32) (caller i32) (start i32) (end i32)))
+
+	(fn path_less
+		(:doc "Compare canonical caller paths by unsigned bytes, independent of supplied file order.")
+		(params (source (shared-array u8)) (left SuppliedFile) (right SuppliedFile)) (returns bool)
+		(body
+			(let-mut a left/path_start)
+			(let-mut b right/path_start)
+			(while
+				(:doc "The first differing byte orders the two paths.")
+				(bool:and (a.lt left/path_end) (b.lt right/path_end))
+				(body
+					(let first source[a])
+					(let second source[b])
+					(if (first.not-eq second) (then (return (first.lt second))))
+					(set a a.inc)
+					(set b b.inc)))
+			(return (b.lt right/path_end))))
+
+	(fn occurrence_less
+		(:doc "Group incoming sites and order authored calls within each caller.")
+		(params (source (shared-array u8)) (files (shared-array SuppliedFile))
+			(left CallerOccurrence) (right CallerOccurrence)) (returns bool)
+		(body
+			(if (left/callee.not-eq right/callee) (then (return (left/callee.lt right/callee))))
+			(if (left/file.not-eq right/file)
+				(then (return (call path_less (borrow-shared source) files[left/file] files[right/file]))))
+			(if (left/caller.not-eq right/caller) (then (return (left/caller.lt right/caller))))
+			(if (left/start.not-eq right/start) (then (return (left/start.lt right/start))))
+			(return (left/end.lt right/end))))
+
+	(fn sift_occurrences
+		(:doc "Restore the ordering heap beneath one parent.")
+		(params (source (shared-array u8)) (files (shared-array SuppliedFile))
+			(sites (mut-array CallerOccurrence)) (start i32) (count i32)) (returns void)
+		(body
+			(let-mut parent start)
+			(let branches (count.div 2i32))
+			(while
+				(:doc "Parents below the branch limit have a left child in range.")
+				(parent.lt branches)
+				(body
+					(let-mut child (i32:inc (parent.add parent)))
+					(let right child.inc)
+					(if
+						(:doc "Compare with the larger child when both are present.")
+						(bool:and (right.lt count) (call occurrence_less (borrow-shared source)
+							(borrow-shared files) sites[child] sites[right]))
+						(then (set child right)))
+					(let value sites[parent])
+					(let next sites[child])
+					(if
+						(:doc "The parent is in place when neither child belongs after it.")
+						(bool:not (call occurrence_less (borrow-shared source) (borrow-shared files) value next))
+						(then (return)))
+					(sites.set parent next)
+					(sites.set child value)
+					(set parent child)))))
+
+	(fn order_occurrences
+		(:doc "Sort in place without per-callee scans or recursion.")
+		(params (source (shared-array u8)) (files (shared-array SuppliedFile))
+			(sites (mut-array CallerOccurrence)) (count i32)) (returns void)
+		(body
+			(let-mut parent (count.div 2i32))
+			(while
+				(:doc "Build the heap from the last parent back to its root.")
+				parent.gtz
+				(body
+					(set parent parent.dec)
+					(call sift_occurrences (borrow-shared source) (borrow-shared files)
+						(borrow-mut sites) parent count)))
+			(let-mut remaining count)
+			(while
+				(:doc "Move the largest pending occurrence to its final index.")
+				(remaining.gt 1i32)
+				(body
+					(set remaining remaining.dec)
+					(let largest sites[0i32])
+					(sites.set 0i32 sites[remaining])
+					(sites.set remaining largest)
+					(call sift_occurrences (borrow-shared source) (borrow-shared files)
+						(borrow-mut sites) 0i32 remaining))))))

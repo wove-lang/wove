@@ -426,6 +426,29 @@ original file-relative span. A function with no incoming calls has
 check repeated sites, an empty result, bootstrap selection, and file offsets
 after layout and module-name changes.
 
+Caller write-back consumes the resolved sites from one complete checked
+graph. It generates entries on each active Wove function definition,
+including an empty list for an uncalled function. For example, the second
+call to a callee from `dispatch` is recorded as follows.
+
+```wove
+(:callers (call-site "src/main.wove" dispatch 2))
+```
+
+The quoted path is relative to the project directory. The ordinal counts
+calls to the same defining function in the caller's source order, so aliases
+share a destination and reflow preserves each locator. Entries are ordered
+by caller path and source position. Replacements change only the attached
+`:callers` forms. A partial graph skips the rewrite and a failed check
+returns its diagnostic. Both leave source and saved callers intact.
+
+Use `--graph-caller-edits ENTRY SCRATCH PROJECT {complete|partial} BYTES EDITS (IDENTITY PATH FILE)...`
+in the source probe to exercise write-back. `PROJECT` is an absolute
+directory prefix ending with a slash. A successful run reports the edit
+count and the resulting canonical file views as hex bytes. The
+[write-back fixtures](../tests/stage-2/caller_edits.tsv) compare exact source
+bytes, including repeated runs and changes in layout.
+
 Use `--emit-graph ENTRY SCRATCH CAPACITY (IDENTITY PATH FILE)...` to emit
 one C translation unit from a supplied scalar graph. Use
 `--graph-callers ENTRY SCRATCH FILE NAME CAPACITY (IDENTITY PATH FILE)...`

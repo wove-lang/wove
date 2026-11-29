@@ -996,6 +996,86 @@ static int finish_graph(wvrt_slice arena, wvrt_slice files, wvrt_slice assets, w
 	return status;
 }
 
+// Write exact bytes as hex so graph fixtures can compare physical line endings.
+static void write_hex(const uint8_t *bytes, int32_t length) {
+	// The original source and generated replacements have signed view lengths.
+	for (int32_t i = 0; i < length; ++i) { printf("%02x", (unsigned)bytes[i]); }
+}
+
+// Apply all edits to the immutable source arena, keeping every unedited byte.
+static bool write_edited_files(wvrt_slice arena, wvrt_slice supplied, const CallerEdit *edits, int32_t count,
+		const uint8_t *replacement, int32_t written) {
+	const SuppliedFile *files = supplied.wvrt_items;
+	const uint8_t *bytes = arena.wvrt_items;
+	int32_t next = 0;
+	// Each defining file is printed once, including files that receive no edits.
+	for (int32_t file = 0; file < supplied.wvrt_length; ++file) {
+		const SuppliedFile input = files[file];
+		if (input.wv_field_0 != file) { continue; }
+		const uint8_t *source = bytes + input.wv_field_3;
+		const int32_t length = input.wv_field_4 - input.wv_field_3;
+		int32_t cursor = 0;
+		printf("file %" PRId32 " ", file);
+		// Only sorted, bounded edits can be applied to these source snapshots.
+		while (next < count && edits[next].wv_field_0 == file) {
+			const CallerEdit edit = edits[next++];
+			const int32_t start = edit.wv_field_1, end = edit.wv_field_2;
+			const int32_t first = edit.wv_field_3, last = edit.wv_field_4;
+			// Validate both views before reading a span.
+			if (start < cursor || end < start || end > length || first < 0 || last < first || last > written) {
+				return false;
+			}
+			write_hex(source + cursor, start - cursor);
+			write_hex(replacement + first, last - first);
+			cursor = end;
+		}
+		write_hex(source + cursor, length - cursor);
+		putchar('\n');
+	}
+	return next == count && !ferror(stdout);
+}
+
+// Plan caller edits once and verify that failed or skipped runs leave the output views untouched.
+static int finish_caller_edits(wvrt_slice arena, wvrt_slice files, wvrt_slice assets, wvrt_slice modules,
+		wvrt_slice bindings, GraphResult graph, int32_t root, const char *project, bool complete,
+		int32_t capacity, int32_t edit_capacity) {
+	uint8_t *bytes = guarded_output(capacity);
+	if (bytes == NULL) { return EXIT_FAILURE; }
+	const wvrt_location site = {__FILE__, __LINE__, 1};
+	wvrt_array *storage = wvrt_array_new(edit_capacity, sizeof(CallerEdit), _Alignof(CallerEdit), site);
+	unsigned char *rows = storage->wvrt_items;
+	const size_t limit = (size_t)edit_capacity * sizeof(CallerEdit);
+	memset(rows, 0xa5, limit);
+	const GraphOutput result = run_graph_caller_edits(arena, files, modules, bindings, graph, root, assets,
+		(wvrt_slice){project, (int32_t)strlen(project), sizeof(uint8_t)}, complete,
+		(wvrt_mut_slice){bytes + 1, capacity, sizeof(uint8_t)},
+		(wvrt_mut_slice){rows, edit_capacity, sizeof(CallerEdit)});
+	const int32_t written = result.wv_field_0;
+	const int32_t count = result.wv_field_1 < 0 ? 0 : result.wv_field_1;
+	int status = EXIT_FAILURE;
+	// A short destination or early failure must preserve every unused byte and row.
+	if (output_intact(bytes, capacity, written) && count <= edit_capacity) {
+		size_t offset = (size_t)count * sizeof(CallerEdit);
+		// Scan through the untouched tail, including the whole table on failure.
+		while (offset < limit && rows[offset] == 0xa5) { ++offset; }
+		// Report a changed sentinel separately from a source diagnostic.
+		if (offset != limit) {
+			fputs("caller rewrite modified unused edit rows\n", stderr);
+		} else if (result.wv_field_5 != 0) {
+			write_graph_error(arena, files.wvrt_items, result.wv_field_5, result.wv_field_2,
+				result.wv_field_3, result.wv_field_4, result.wv_field_6, result.wv_field_7);
+		} else {
+			printf("%s %" PRId32 "\n", result.wv_field_1 < 0 ? "skipped" : "ok", count);
+			if (write_edited_files(arena, files, storage->wvrt_items, count, bytes + 1, written)) {
+				status = EXIT_SUCCESS;
+			}
+		}
+	}
+	wvrt_array_drop(storage);
+	free(bytes);
+	return status;
+}
+
 // Expose inventory rows with canonical file paths, original spelling, and declaration spans.
 static int finish_tests(wvrt_slice arena, wvrt_slice supplied, wvrt_slice modules, GraphResult graph,
 		int32_t capacity) {
@@ -1070,23 +1150,27 @@ static int graph_mode(int argc, char **argv, SelectionContext context) {
 	const bool emit = grouped || private_helpers || strcmp(argv[1], "--emit-graph") == 0;
 	const bool grow_scratch = emit && !grouped && argc > 3 && strncmp(argv[3], "auto:", 5) == 0;
 	const bool inspect = strcmp(argv[1], "--graph-callers") == 0;
+	const bool rewrite = strcmp(argv[1], "--graph-caller-edits") == 0;
 	const bool tests = strcmp(argv[1], "--graph-tests") == 0;
 	const bool expect_name = strcmp(argv[1], "--graph-expect") == 0;
 	const bool expect_link = strcmp(argv[1], "--graph-expect-link") == 0;
 	const bool expectations = expect_name || expect_link;
 	// A verified prefix comes from the caller's audit of the actual C include context.
 	const bool verified = grouped && argc > 7 && strcmp(argv[6], "--verified-c-prefix") == 0;
-	const int first_file = (inspect || expectations) ? 7 : grouped ? (verified ? 8 : 6) : (emit || tests) ? 5 : 4;
+	const int first_file = rewrite ? 8 : (inspect || expectations) ? 7 : grouped ? (verified ? 8 : 6) : (emit || tests) ? 5 : 4;
 	int32_t entry;
 	int32_t capacity;
 	int32_t output = 0;
 	int32_t query = -1;
 	int32_t unit_limit = 0;
+	int32_t edit_capacity = 0;
 	// The seed can grow graph scratch. Fixtures can set fixed scratch and result limits.
 	if (argc < first_file + 3 || (argc - first_file) % 3 != 0 ||
 			!read_offset(argv[2], &entry) || !read_offset(argv[3] + (grow_scratch ? 5 : 0), &capacity) ||
 			(grow_scratch && capacity == 0) ||
 			((emit || inspect || tests || expectations) && !read_offset(argv[grouped ? 4 : first_file - 1], &output)) ||
+			(rewrite && (!read_offset(argv[6], &output) || !read_offset(argv[7], &edit_capacity) ||
+				(strcmp(argv[5], "complete") != 0 && strcmp(argv[5], "partial") != 0))) ||
 			(grouped && (!read_offset(argv[5], &unit_limit) || unit_limit < 1 || unit_limit == INT32_MAX)) ||
 			((inspect || expect_name) && !read_offset(argv[4], &query)) ||
 			(expect_link && strcmp(argv[4], "issue") != 0 && strcmp(argv[4], "test") != 0)) {
@@ -1095,6 +1179,7 @@ static int graph_mode(int argc, char **argv, SelectionContext context) {
 			"       source_scan --emit-graph-units ENTRY SCRATCH CAPACITY UNITS [--verified-c-prefix PREFIX] (IDENTITY PATH FILE)... [--asset PATH FILE]...\n"
 			"       source_scan --emit-private-graph ENTRY SCRATCH|auto:SCRATCH CAPACITY (IDENTITY PATH FILE)... [--asset PATH FILE]...\n"
 			"       source_scan --graph-callers ENTRY SCRATCH FILE NAME CAPACITY (IDENTITY PATH FILE)...\n"
+			"       source_scan --graph-caller-edits ENTRY SCRATCH PROJECT {complete|partial} BYTES EDITS (IDENTITY PATH FILE)...\n"
 			"       source_scan --graph-tests ENTRY SCRATCH CAPACITY (IDENTITY PATH FILE)...\n"
 			"       source_scan --graph-expect ENTRY SCRATCH FILE NAME CAPACITY (IDENTITY PATH FILE)...\n"
 			"       source_scan --graph-expect-link ENTRY SCRATCH {issue|test} LINK CAPACITY (IDENTITY PATH FILE)...\n", stderr);
@@ -1105,7 +1190,7 @@ static int graph_mode(int argc, char **argv, SelectionContext context) {
 	while (first_asset < argc && strcmp(argv[first_asset], "--asset") != 0) { first_asset += 3; }
 	const int32_t count = (int32_t)((first_asset - first_file) / 3);
 	const int32_t asset_count = (int32_t)((argc - first_asset) / 3);
-	if (count == 0 || (!emit && asset_count != 0)) { return EXIT_FAILURE; }
+	if (count == 0 || (!(emit || rewrite) && asset_count != 0)) { return EXIT_FAILURE; }
 	const wvrt_location site = {__FILE__, __LINE__, 1};
 	wvrt_array *file_storage = wvrt_array_new(count, sizeof(SuppliedFile), _Alignof(SuppliedFile), site);
 	SuppliedFile *files = file_storage->wvrt_items;
@@ -1157,6 +1242,11 @@ static int graph_mode(int argc, char **argv, SelectionContext context) {
 		status = finish_expectations(arena, supplied,
 			(wvrt_slice){modules->wvrt_items, count, sizeof(GraphModule)}, result,
 			(ExpectationQuery){kind, query}, argv[5], output);
+	} else if (rewrite) {
+		status = finish_caller_edits(arena, supplied, (wvrt_slice){asset_storage->wvrt_items, asset_count, sizeof(SuppliedFile)},
+			(wvrt_slice){modules->wvrt_items, count, sizeof(GraphModule)},
+			(wvrt_slice){bindings->wvrt_items, result.wv_field_1, sizeof(GraphBinding)}, result, files[entry].wv_field_0,
+			argv[4], strcmp(argv[5], "complete") == 0, output, edit_capacity);
 	} else if (emit || inspect) {
 		status = finish_graph(arena, supplied, (wvrt_slice){asset_storage->wvrt_items, asset_count, sizeof(SuppliedFile)},
 			(wvrt_slice){modules->wvrt_items, count, sizeof(GraphModule)},
@@ -1296,7 +1386,7 @@ static int probe_command(int argc, char **argv) {
 	}
 	const bool graph = strcmp(argv[1], "--graph") == 0 || strcmp(argv[1], "--emit-graph") == 0 ||
 		strcmp(argv[1], "--emit-private-graph") == 0 || strcmp(argv[1], "--emit-graph-units") == 0 ||
-		strcmp(argv[1], "--graph-callers") == 0 || strcmp(argv[1], "--graph-tests") == 0 ||
+		strcmp(argv[1], "--graph-callers") == 0 || strcmp(argv[1], "--graph-caller-edits") == 0 || strcmp(argv[1], "--graph-tests") == 0 ||
 		strcmp(argv[1], "--graph-expect") == 0 || strcmp(argv[1], "--graph-expect-link") == 0;
 	return graph ? graph_mode(argc, argv, context) : source_mode(argc, argv, context);
 }
