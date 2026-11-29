@@ -79,6 +79,7 @@ NUMBERED_HEADERS := $(STAGE2)/numbered-headers
 AST_FIXTURES := tests/support/ast
 AST_PROBE := $(STAGE2)/ast/probe
 MEMBER_INDEX_CHECK := $(STAGE2)/ast/member-index
+PROTOTYPE_ASSERTIONS := $(STAGE2)/ast/prototype-assertions
 SOURCE_SCAN := $(STAGE2)/source_scan
 SOURCE_PROBE_ROOT := tests/stage-2/source_scan.wove
 SOURCE_PROBE_C := $(dir $(SOURCE_SCAN))source_scan.c
@@ -108,7 +109,7 @@ TEST_PROGRAMS := $(shell awk '$$1 ~ /^(run|run-argv|tracked|bounds-trap|conversi
 	}' "$(OWNERSHIP_CASES)")
 
 STAGE1_FIXTURE_C := $(addprefix $(STAGE1)/,$(addsuffix .c,$(sort $(filter-out %.tracked,$(TEST_PROGRAMS)))))
-SEED_GRAPH_C := $(SOURCE_PROBE_C) $(SEED_UTILITY_C) $(NATIVE_FIXTURE_C) $(AST_PROBE).c $(MEMBER_INDEX_CHECK).c $(STAGE1_FIXTURE_C)
+SEED_GRAPH_C := $(SOURCE_PROBE_C) $(SEED_UTILITY_C) $(NATIVE_FIXTURE_C) $(AST_PROBE).c $(MEMBER_INDEX_CHECK).c $(PROTOTYPE_ASSERTIONS).c $(STAGE1_FIXTURE_C)
 
 # Add a "# suite: <group>" comment to schedule a TSV fixture in one of these groups.
 # Read the comments only for goals that schedule graph or native manifests.
@@ -425,10 +426,18 @@ $(STAGE2)/prepared-entry: $(PREPARED_ENTRY_FIXTURES)/main.wove stage-2/driver/pr
 	CLANG="$(abspath $(BUILD_CLANG))" "$(NATIVE_COMPILER)" bin "$<" --no-parallel -o "$@"
 
 # Check generated C, archived JSON, and live tool invocation.
-test-stage-2-clang: $(AST_PROBE) $(AST_LIVE) $(MEMBER_INDEX_CHECK) $(CLANG_TEMPLATE)
+test-stage-2-clang: $(AST_PROBE) $(AST_LIVE) $(MEMBER_INDEX_CHECK) $(PROTOTYPE_ASSERTIONS) $(CLANG_TEMPLATE)
 	"$(MEMBER_INDEX_CHECK)"
+	"$(PROTOTYPE_ASSERTIONS)"
 	sh "$(AST_FIXTURES)/check.sh" "$(AST_PROBE)" "$(CLANG_TEMPLATE)" "$(CLANG_FIXTURES)/cases.tsv" $(CLANG)
 	sh "$(CLANG_FIXTURES)/check-live.sh" "$(AST_LIVE)" "$(CLANG_FIXTURES)/live.tsv" $(CLANG)
+
+# Exercise complete, malformed, and colliding optional-prototype assertion evidence.
+$(PROTOTYPE_ASSERTIONS).c: tests/stage-2/clang/prototype_assertions.wove $(SEED)
+	$(call emit_seed_graph,$(SEED_COMPILER))
+
+$(PROTOTYPE_ASSERTIONS): $(PROTOTYPE_ASSERTIONS).c $(STAGE1)/runtime.o
+	$(CLANG) -std=c11 $(CFLAGS) -I runtime "$<" "$(STAGE1)/runtime.o" -o "$@"
 
 # Build the live Clang fixture with its declared probe template embed.
 $(AST_LIVE).c: $(AST_FIXTURES)/live.wove $(NATIVE_FIXTURE_TOOLS)
