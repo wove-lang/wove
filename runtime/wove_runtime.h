@@ -227,24 +227,36 @@ void wvrt_copy_c_array_snapshot_at_span(void *wvrt_destination, const void *wvrt
 		wvrt_check_c_bytes((view), 1, wvrt_extent, (file), (start), (end)); \
 	})
 
+// Reduce one captured native integer without changing its sign or truncating high bits.
+#define WVRT_INTEGER_EXTENT(value) \
+	__extension__ ({ \
+		__auto_type wvrt_dimension = (value); \
+		int32_t wvrt_checked_dimension; \
+		int64_t wvrt_extent_result; \
+		/* Preserve a negative value before reducing to the descriptor domain. */ \
+		if (WVRT_INTEGER_NEGATIVE(wvrt_dimension)) { \
+			wvrt_extent_result = -1; \
+		/* Checked conversion covers native aliases and integers wider than uintmax_t. */ \
+		} else if (__builtin_add_overflow(wvrt_dimension, 0, &wvrt_checked_dimension)) { \
+			wvrt_extent_result = (int64_t)INT32_MAX + 1; \
+		/* A fitting nonnegative dimension retains its exact mathematical value. */ \
+		} else { \
+			wvrt_extent_result = wvrt_checked_dimension; \
+		} \
+		wvrt_extent_result; \
+	})
+
 // Forward a named count without narrowing or reinterpreting its signedness.
 #define wvrt_check_c_array_native(view, element_size, count, file, start, end) \
 	__extension__ ({ \
-		__auto_type wvrt_count = (count); \
-		int32_t wvrt_checked; \
-		int64_t wvrt_extent; \
-		/* Preserve the original count's sign before reducing to slice length. */ \
-		if (WVRT_INTEGER_NEGATIVE(wvrt_count)) { \
-			wvrt_extent = -1; \
-		/* A count above INT32_MAX exceeds every supported slice length. */ \
-		} else if (__builtin_add_overflow(wvrt_count, 0, &wvrt_checked)) { \
-			wvrt_extent = (int64_t)INT32_MAX + 1; \
-		/* The reduced count fits in the runtime's length domain. */ \
-		} else { \
-			wvrt_extent = wvrt_checked; \
-		} \
+		const int64_t wvrt_extent = WVRT_INTEGER_EXTENT(count); \
 		wvrt_check_c_array((view), (element_size), wvrt_extent, (file), (start), (end)); \
 	})
+
+// Validate snapshot dimensions before invoking the native producer.
+int32_t wvrt_snapshot_extent_at_span(int64_t extent, int32_t file, int32_t start, int32_t end);
+#define wvrt_snapshot_extent(value, file, start, end) \
+	wvrt_snapshot_extent_at_span(WVRT_INTEGER_EXTENT(value), (file), (start), (end))
 
 // Clang classifies pointer expressions as 5, including pointers to incomplete types.
 #define WVRT_CHECK_C_POINTER_TYPEDEF(type) \
@@ -541,6 +553,9 @@ wvrt_array *wvrt_snapshot_cstr_at_span(char *wvrt_text, void (*wvrt_release)(voi
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
 wvrt_array *wvrt_snapshot_chars_at_span(char *wvrt_text, void (*wvrt_release)(char *),
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
+wvrt_array *wvrt_snapshot_packed_cstrs_at_span(const char *source, int32_t count, int32_t bound,
+	bool bounded, int32_t file, int32_t start, int32_t end);
+
 wvrt_array *wvrt_snapshot_cstrs_at_span(char *const *wvrt_table,
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
 wvrt_array *wvrt_require_array_at_span(wvrt_array *wvrt_value, int32_t wvrt_file,

@@ -1,0 +1,110 @@
+(module emit_c_packed
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Validate captured dimensions before C and copy packed rows before any argument loan or scratch expires.")
+	(use wove-file "../source/c_packed.wove" (only read_packed_snapshot))
+	(use wove-file "../source/c_dimensions.wove" (only snapshot_contract_integer))
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../scalar/c_packed.wove" (only packed_dimension_parameter))
+	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
+	(use wove-file "./c_extents.wove" (only map_c_actuals (type CActual)))
+	(use wove-file "./c_byte_macros.wove" (only open_byte_macro finish_byte_macro_capture close_byte_macro))
+	(use wove-file "./text.wove" (only c_literal_text c_byte write_temporary_name))
+	(use wove-file "./runtime.wove" (only write_c_number close_runtime_call))
+	(let count_suffix "_packed_count")
+	(let bound_suffix "_packed_bound")
+	(let dimension_type "const int32_t ")
+	(let dimension_check "=wvrt_snapshot_extent(")
+	(let empty_bound "=0;")
+	(let open_copy "wvrt_snapshot_packed_cstrs_at_span(")
+	(let captured_copy "wvrt_snapshot_packed_cstrs_at_span(wvrt_byte_source")
+	(let bounded ",true")
+	(let unbounded ",false")
+
+	(fn write_packed_dimension_name
+		(:doc "Use the call's unique temporary identity for both checked dimensions.")
+		(params (nodes (shared-array SourceNode)) (index i32) (bound bool)
+			(output (mut-array u8)) (offset u32) (name_prefix i32) (writing bool)) (returns u32)
+		(body
+			(let first (call write_temporary_name (borrow-shared nodes) index (borrow-mut output) offset name_prefix writing))
+			(if bound (then (return (call c_literal_text (borrow-shared bound_suffix) (borrow-mut output) first writing))))
+			(return (call c_literal_text (borrow-shared count_suffix) (borrow-mut output) first writing))))
+
+	(fn write_packed_dimension
+		(:doc "Normalize a literal or read one existing operand capture, checking its original width before narrowing.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (dimension i32) (bound bool)
+			(actuals (shared-array CActual)) (callee ScalarFunction) (caller ScalarFunction) (index i32)
+			(output (mut-array u8)) (offset u32) (name_prefix i32) (writing bool)) (returns u32)
+		(body
+			(let first (call c_literal_text (borrow-shared dimension_type) (borrow-mut output) offset writing))
+			(let name (call write_packed_dimension_name (borrow-shared nodes) index bound (borrow-mut output) first name_prefix writing))
+			(if dimension.ltz (then (return (call c_literal_text (borrow-shared empty_bound) (borrow-mut output) name writing))))
+			(let-mut cursor (call c_literal_text (borrow-shared dimension_check) (borrow-mut output) name writing))
+			(let literal (call snapshot_contract_integer (borrow-shared source) nodes[dimension]))
+			(if
+				(:doc "The signature pass established either a fitting decimal or an ordinary integer formal ordinal.")
+				literal.not-ltz
+				(then (set cursor (call write_c_number (borrow-mut output) cursor literal writing)))
+				(else
+					(let ordinal (call packed_dimension_parameter (borrow-shared source) (borrow-shared nodes) callee/c_formals dimension))
+					(set cursor (call write_temporary_name (borrow-shared nodes) actuals[ordinal]/node
+						(borrow-mut output) cursor name_prefix writing))))
+			(let site nodes[index])
+			(let closed (call close_runtime_call (borrow-mut output) cursor caller/file
+				(site/start.sub caller/source_base) (site/end.sub caller/source_base) writing))
+			(return (call c_byte (borrow-mut output) closed 59u8 writing))))
+
+	(fn write_packed_dimensions
+		(:doc "Validate both dimensions before scratch allocation or native entry, reusing the ordinary actual/formal mapping.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (parameters (shared-array ScalarParameter))
+			(first i32) (caller ScalarFunction) (callee ScalarFunction) (index i32)
+			(output (mut-array u8)) (offset u32) (name_prefix i32) (writing bool)) (returns u32)
+		(body
+			(let contract (call read_packed_snapshot (borrow-shared source) (borrow-shared nodes)
+				nodes[callee/c_snapshot_packed] callee/c_snapshot_packed))
+			(let-mut actuals (array:alloc CActual callee/arity))
+			(call map_c_actuals (borrow-shared nodes) first (borrow-shared parameters) callee/params (borrow-mut actuals))
+			(let count (call write_packed_dimension (borrow-shared source) (borrow-shared nodes) contract/count (bool false)
+				(borrow-shared actuals) callee caller index (borrow-mut output) offset name_prefix writing))
+			(return (call write_packed_dimension (borrow-shared source) (borrow-shared nodes) contract/bound (bool true)
+				(borrow-shared actuals) callee caller index (borrow-mut output) count name_prefix writing))))
+
+	(fn open_packed_snapshot
+		(:doc "Keep the original native call or macro expansion inside the complete snapshot expression.")
+		(params (macro bool) (output (mut-array u8)) (offset u32) (writing bool)) (returns u32)
+		(body
+			(if macro (then (return (call open_byte_macro (borrow-mut output) offset writing))))
+			(return (call c_literal_text (borrow-shared open_copy) (borrow-mut output) offset writing))))
+
+	(fn close_packed_snapshot
+		(:doc "Supply the already checked dimensions and source span before releasing captured native arguments.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (callee ScalarFunction) (caller ScalarFunction)
+			(index i32) (output (mut-array u8)) (offset u32) (name_prefix i32) (writing bool)) (returns u32)
+		(body
+			(let contract (call read_packed_snapshot (borrow-shared source) (borrow-shared nodes)
+				nodes[callee/c_snapshot_packed] callee/c_snapshot_packed))
+			(let site nodes[index])
+			(let start (site/start.sub caller/source_base))
+			(let end (site/end.sub caller/source_base))
+			(let-mut cursor offset)
+			(if
+				(:doc "A macro's actual expansion is captured once and checked in the same native batch as ordinary function results.")
+				callee/c_macro
+				(then
+					(set cursor (call finish_byte_macro_capture caller/file start end (borrow-mut output) cursor writing))
+					(set cursor (call c_literal_text (borrow-shared captured_copy) (borrow-mut output) cursor writing))))
+			(set cursor (call c_byte (borrow-mut output) cursor 44u8 writing))
+			(set cursor (call write_packed_dimension_name (borrow-shared nodes) index (bool false)
+				(borrow-mut output) cursor name_prefix writing))
+			(set cursor (call c_byte (borrow-mut output) cursor 44u8 writing))
+			(set cursor (call write_packed_dimension_name (borrow-shared nodes) index (bool true)
+				(borrow-mut output) cursor name_prefix writing))
+			(if
+				(:doc "Bound zero remains an actual readable extent; an omitted bound is a distinct explicit promise.")
+				contract/bound.not-ltz
+				(then (set cursor (call c_literal_text (borrow-shared bounded) (borrow-mut output) cursor writing)))
+				(else (set cursor (call c_literal_text (borrow-shared unbounded) (borrow-mut output) cursor writing))))
+			(let closed (call close_runtime_call (borrow-mut output) cursor caller/file start end writing))
+			(if callee/c_macro (then (return (call close_byte_macro (borrow-mut output) closed writing))))
+			(return closed)))
+)
