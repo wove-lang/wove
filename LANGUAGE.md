@@ -1816,6 +1816,29 @@ names a local projection and has no native callee. The returned-pointer
 form keeps a native null absent. After testing presence, use
 `(move (optional:unwrap result))` to extract the byte owner. The owner
 keeps the copied bytes after the native loan or storage ends.
+
+`(c_snapshot array)` copies a fixed number of native integer elements from
+a C function result. In a result type `(array Word N)`, `Word` names a
+native integer alias in the bridge, and the Wove array extent `N` is the
+number of elements to copy. Clang checks the full native prototype with
+the exact result `Word *`.
+
+```wove
+(bridge c-header "./state.h"
+    (type Word (c-type "unsigned short"))
+    (fn replace_state
+        (:pragma (c_array state 3) (c_snapshot array))
+        (params (state (mut-array Word)))
+        (returns (array Word 3))))
+```
+
+The declaration guarantees that the pointer covers `N` initialized,
+properly aligned elements that stay readable and unchanged through the
+copy immediately after the call. A null result traps when `N` is positive.
+For a zero extent the native call still runs and its result is unused.
+Wove owns the independent array by value as soon as the call returns.
+Coordinate access to any shared native storage until the copy finishes.
+
 `(c_snapshot cstrs)` on a read-only native table copies it into an
 `(owned-array (owned-array u8))`.
 

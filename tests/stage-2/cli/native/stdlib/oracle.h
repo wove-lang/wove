@@ -410,4 +410,51 @@ static inline bool fixture_lcong48_matches(int variant, const unsigned short inp
 	return fraction == native_fraction && nonnegative == native_nonnegative && caller_result == native_caller
 		&& signed_result == native_signed && reset_fraction == native_reset_fraction && reset_signed == native_reset_signed;
 }
+// Exercise seed48 only under profiles that expose the SVID RNG family.
+#if defined(WOVE_TEST_STDLIB_SEED48)
+_Static_assert(_Generic(&seed48, unsigned short *(*)(unsigned short *): 1, default: 0), "native seed48 prototype");
+
+// Compare all words in one native state without relying on its address.
+static inline bool fixture_seed48_words_match(const unsigned short first[3], const unsigned short second[3])
+{
+	return first[0] == second[0] && first[1] == second[1] && first[2] == second[2];
+}
+
+// Replay both calls, copying the native static result before it can be overwritten.
+static inline bool fixture_seed48_matches(const unsigned short state_a[3], const unsigned short state_b[3],
+	const unsigned short previous_a[3], const unsigned short previous_b[3],
+	double fraction_a, long long_a, long signed_a, double fraction_b, long long_b, long signed_b)
+{
+	unsigned short input_a[3] = { 42330, 23456, 45678 };
+	unsigned short input_b[3] = { 7654, 19283, 41526 };
+	unsigned short configuration[7];
+	fixture_lcong48_load(0, configuration);
+
+	lcong48(configuration);
+	const unsigned short *native_a = seed48(input_a);
+	unsigned short saved_a[3] = { native_a[0], native_a[1], native_a[2] };
+	double native_fraction_a = drand48();
+	long native_long_a = lrand48();
+	long native_signed_a = mrand48();
+	const unsigned short *native_b = seed48(input_b);
+	unsigned short saved_b[3] = { native_b[0], native_b[1], native_b[2] };
+	double native_fraction_b = drand48();
+	long native_long_b = lrand48();
+	long native_signed_b = mrand48();
+
+	// Install the published default parameters explicitly for an independent reset check.
+	unsigned short default_parameters[7] = { 42330, 23456, 45678, 0xe66d, 0xdeec, 0x0005, 0x000b };
+	lcong48(default_parameters);
+	double default_fraction = drand48();
+	long default_long = lrand48();
+	long default_signed = mrand48();
+	return fixture_seed48_words_match(input_a, state_a) && fixture_seed48_words_match(input_b, state_b)
+		&& fixture_seed48_words_match(saved_a, configuration) && fixture_seed48_words_match(saved_a, previous_a)
+		&& fixture_seed48_words_match(saved_b, previous_b) && !fixture_seed48_words_match(saved_a, saved_b)
+		&& fraction_a == native_fraction_a && long_a == native_long_a && signed_a == native_signed_a
+		&& fraction_a == default_fraction && long_a == default_long && signed_a == default_signed
+		&& fraction_b == native_fraction_b && long_b == native_long_b && signed_b == native_signed_b;
+}
+#endif
+
 #endif
