@@ -1,22 +1,24 @@
 (module native_cli_format
 	(:copyright "Copyright (c) 2026 wove contributors")
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(:doc "Validate and format one source file without selecting declarations or resolving imports.")
+	(:doc "Select, validate and format source files without selecting declarations or resolving imports.")
 
-	(use wove-file "../cli/timing.wove" (only skip_timing_argument))
+	(use wove-file "./sources/select.wove" (only select_source_paths))
+	(use wove-file "../cli/command/args.wove" (only (type CommandArgument)))
+	(use wove-file "../cli/command/resolve.wove" (only (type CommandInvocation)))
+	(use wove-file "../config/project.wove" (only (type ProjectSetting)))
+	(use wove-file "../json/reader.wove" (only (type JsonNode)))
 	(use wove-file "./timing.wove" (only (type CommandTiming) time_phase (value format_phase) (value write_phase)))
 	(use c-header "<sys/stat.h>" (only lstat (type Stat)))
-	(use wove-file "../source/scan.wove" (only admit_source check_source_form build_source_tree
+	(use wove-file "../source/scan.wove" (only check_source_form build_source_tree
 		check_source_metadata render_source_tree (type SourceNode)))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
-	(use wove-file "./diagnostics.wove" (only report_argv report_file report_source
-		(value invalid_arguments) (value invalid_source) (value non_utf8_source) (value unreadable_file)))
+	(use wove-file "./diagnostics.wove" (only report_file report_source
+		(value invalid_source) (value unreadable_file)))
 	(use wove-file "./files.wove" (only canonical_path checked_stamp read_source_file))
 	(use wove-file "./source_replace.wove" (only has_single_link publish_formatted_source))
 
 	(let format_command "fmt")
-	(let end_options "--")
-	(let explicit_format_source "fmt requires exactly one explicit source file")
 	(let render_failure "could not render complete source")
 	(let hard_link_failure "could not replace source file with multiple hard links")
 	(let replace_failure "could not replace source file")
@@ -31,7 +33,7 @@
 		(:doc "Skip a clean file and refuse to detach an existing hard-link alias.")
 		(params (path (shared-array u8)) (target (shared-array u8)) (before Stat)
 			(source (shared-array u8)) (output (shared-array u8))
-			(timer (mut-array CommandTiming))) (returns i32)
+			(human bool) (timer (mut-array CommandTiming))) (returns i32)
 		(body
 			(if
 				(:doc "A byte-identical file keeps its inode, permissions, and modification time.")
@@ -42,20 +44,20 @@
 				(:doc "Only changes can detach a hard-linked file from its aliases.")
 				(bool:not (call has_single_link before))
 				(then (return (call report_file (borrow-shared path) 65u32 0i32 0i32
-					(borrow-shared hard_link_failure) (bool false)))))
+					(borrow-shared hard_link_failure) human))))
 			(call time_phase (borrow-mut timer) write_phase)
 			(if
 				(:doc "Stage a complete replacement on the target filesystem and keep the requested spelling for errors.")
 				(call publish_formatted_source (borrow-shared target) before (borrow-shared output))
 				(then (return 0i32)))
 			(return (call report_file (borrow-shared path) 65u32 0i32 0i32
-				(borrow-shared replace_failure) (bool false)))))
+				(borrow-shared replace_failure) human))))
 
 	(fn render_format
 		(:doc "Grow the render buffer until it fits the complete file and its terminal LF.")
 		(params (path (shared-array u8)) (target (shared-array u8)) (before Stat)
 			(source (shared-array u8)) (nodes (shared-array SourceNode))
-			(timer (mut-array CommandTiming))) (returns i32)
+			(human bool) (timer (mut-array CommandTiming))) (returns i32)
 		(body
 			(let-mut capacity 4096i32)
 			(while
@@ -73,7 +75,7 @@
 						(then
 							(output.set result/written 10u8)
 							(return (call publish_format (borrow-shared path) (borrow-shared target) before
-								(borrow-shared source) (borrow-shared (output.range 0i32 result/written.inc)) (borrow-mut timer)))))
+								(borrow-shared source) (borrow-shared (output.range 0i32 result/written.inc)) human (borrow-mut timer)))))
 					(if
 						(:doc "Retry only a short output and stop at the signed slice limit.")
 						(bool:or (result/error.not-eq 16u32) (capacity.eq 2147483647i32))
@@ -84,26 +86,26 @@
 						(then (set capacity 2147483647i32))
 						(else (set capacity (capacity.add capacity))))))
 			(return (call report_file (borrow-shared path) 16u32 0i32 0i32
-				(borrow-shared render_failure) (bool false)))))
+				(borrow-shared render_failure) human))))
 
 	(fn format_source
 		(:doc "Check the complete raw source tree and its metadata with original byte coordinates.")
 		(params (path (shared-array u8)) (target (shared-array u8)) (before Stat)
 			(source (shared-array u8))
-			(timer (mut-array CommandTiming))) (returns i32)
+			(human bool) (timer (mut-array CommandTiming))) (returns i32)
 		(body
 			(let checked (call check_source_form (borrow-shared source)))
 			(if
 				(:doc "Reject an invalid token stream or unmatched delimiter before allocating tree rows.")
 				checked/error.gtz
 				(then (return (call report_source (borrow-shared path) checked/error checked/start checked/end
-					(borrow-shared invalid_source) (borrow-shared source) (bool false)))))
+					(borrow-shared invalid_source) (borrow-shared source) human))))
 			(let allocated (array:try-alloc SourceNode checked/rows.to-i32))
 			(if
 				(:doc "An unavailable raw tree cannot be rendered.")
 				allocated.is-null
 				(then (return (call report_file (borrow-shared path) 16u32 0i32 0i32
-					(borrow-shared render_failure) (bool false)))))
+					(borrow-shared render_failure) human))))
 			(let-mut nodes (move allocated.unwrap))
 			(let built (call build_source_tree (borrow-shared source) checked (borrow-mut nodes)))
 			(let metadata (call check_source_metadata (borrow-shared source) built (borrow-shared nodes)))
@@ -111,14 +113,14 @@
 				(:doc "Metadata validation visits inactive forms as well as active forms.")
 				metadata/error.gtz
 				(then (return (call report_source (borrow-shared path) metadata/error metadata/start metadata/end
-					(borrow-shared invalid_source) (borrow-shared source) (bool false)))))
+					(borrow-shared invalid_source) (borrow-shared source) human))))
 			(return (call render_format (borrow-shared path) (borrow-shared target) before
-				(borrow-shared source) (borrow-shared nodes) (borrow-mut timer)))))
+				(borrow-shared source) (borrow-shared nodes) human (borrow-mut timer)))))
 
 	(fn format_file
 		(:doc "Resolve symbolic links once and read a verified regular-file snapshot before formatting.")
 		(params (path (shared-array u8))
-			(timer (mut-array CommandTiming))) (returns i32)
+			(human bool) (timer (mut-array CommandTiming))) (returns i32)
 		(body
 			(call time_phase (borrow-mut timer) format_phase)
 			(let target (call canonical_path (borrow-shared path)))
@@ -127,59 +129,44 @@
 				(:doc "A failed lookup has no source bytes to diagnose.")
 				(target.len.eqz.or (i32:not-eqz (call lstat (borrow-shared target) (borrow-mut info))))
 				(then (return (call report_file (borrow-shared path) 64u32 0i32 0i32
-					(borrow-shared unreadable_file) (bool false)))))
+					(borrow-shared unreadable_file) human))))
 			(let stamp (call checked_stamp info))
 			(if
 				(:doc "Only a regular source in the signed slice range can be read.")
 				stamp/length.ltz
 				(then (return (call report_file (borrow-shared path) 64u32 0i32 0i32
-					(borrow-shared unreadable_file) (bool false)))))
+					(borrow-shared unreadable_file) human))))
 			(let allocated (array:try-alloc u8 stamp/length))
 			(if allocated.is-null (then (return (call report_file (borrow-shared path) 64u32 0i32 0i32
-				(borrow-shared unreadable_file) (bool false)))))
+				(borrow-shared unreadable_file) human))))
 			(let-mut source (move allocated.unwrap))
 			(if
 				(:doc "A failed or changed read leaves the original file untouched.")
 				(bool:not (call read_source_file (borrow-shared target) stamp (borrow-mut source)))
 				(then (return (call report_file (borrow-shared path) 64u32 0i32 0i32
-					(borrow-shared unreadable_file) (bool false)))))
-			(return (call format_source (borrow-shared path) (borrow-shared target) info (borrow-shared source) (borrow-mut timer)))))
+					(borrow-shared unreadable_file) human))))
+			(return (call format_source (borrow-shared path) (borrow-shared target) info (borrow-shared source) human (borrow-mut timer)))))
 
 	(fn run_format_command
-		(:doc "Accept exactly one path, allowing an option-like name after the end-of-options marker.")
-		(:expect (tests "stage-2/cli/native/fmt/check.sh") (issues "gh:wove-lang/wove:95"))
-		(params (argv (shared-array (shared-array u8))) (command i32) (timing_index i32)
-			(timer (mut-array CommandTiming))) (returns i32)
+		(:doc "Apply profile diagnostics and exclusions before formatting explicit or recursively discovered files.")
+		(:expect (tests "stage-2/cli/native/fmt/check.sh") (issues "gh:wove-lang/wove:95" "gh:wove-lang/wove:1064"))
+		(params (bytes (shared-array u8)) (config (shared-array u8)) (invocation CommandInvocation)
+			(arguments (shared-array CommandArgument)) (nodes (shared-array JsonNode))
+			(settings (shared-array ProjectSetting)) (human bool) (timer (mut-array CommandTiming))) (returns i32)
 		(body
-			(let-mut operand (call skip_timing_argument command.inc timing_index))
-			(let-mut named (bool true))
-			(if
-				(:doc "The marker is optional and has no effect on the source spelling that follows it.")
-				(operand.lt argv.len)
-				(then
-					(let argument argv[operand])
-					(if (call same_bytes (borrow-shared argument) 0i32 argument.len
-						(borrow-shared end_options) 0i32 end_options.len)
-						(then (set operand operand.inc) (set named (bool false))))))
-			(if
-				(:doc "A missing path points to the command at user argv index zero.")
-				(operand.not-lt argv.len)
-				(then (return (call report_argv 12u32 command.dec (borrow-shared explicit_format_source) (bool false)))))
-			(let next (call skip_timing_argument operand.inc timing_index))
-			(if
-				(:doc "The first extra operand has its own user-only argument index.")
-				(next.lt argv.len)
-				(then (return (call report_argv 12u32 next.dec (borrow-shared explicit_format_source) (bool false)))))
-			(let path argv[operand])
-			(let index operand.dec)
-			(if path.len.eqz (then (return (call report_argv 12u32 index
-				(borrow-shared explicit_format_source) (bool false)))))
-			(if
-				(:doc "Option-like operands need the marker or an explicit directory component.")
-				(bool:and named (bool:and (path.len.gt 1i32) (u8:eq path[0i32] 45u8)))
-				(then (return (call report_argv 1u32 index (borrow-shared invalid_arguments) (bool false)))))
-			(if
-				(:doc "Path diagnostics use the original operand and require UTF-8.")
-				(i32:not-ltz (call admit_source (borrow-shared path)))
-				(then (return (call report_argv 3u32 index (borrow-shared non_utf8_source) (bool false)))))
-			(return (call format_file (borrow-shared path) (borrow-mut timer))))))
+			(call time_phase (borrow-mut timer) format_phase)
+			(let selected (call select_source_paths (borrow-shared bytes) (borrow-shared config) invocation
+				(borrow-shared arguments) (borrow-shared nodes) (borrow-shared settings) human))
+			(if selected/status.gtz (then (return selected/status)))
+			(let paths (borrow-shared selected/paths))
+			(let order (borrow-shared selected/order))
+			(let-mut status 0i32)
+			(let-mut row 0i32)
+			(while
+				(:doc "Format every selected file in order and retain failures without hiding subsequent diagnostics.")
+				(row.lt selected/count)
+				(body
+					(let result (call format_file (borrow-shared paths[order[row]]) human (borrow-mut timer)))
+					(if (status.lt result) (then (set status result)))
+					(set row row.inc)))
+			(return status))))

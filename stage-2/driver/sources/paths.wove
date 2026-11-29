@@ -1,0 +1,157 @@
+(module driver_source_paths
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Match source exclusions by file identity and complete directory components.")
+
+	(use c-header "<sys/stat.h>" (only stat S_ISDIR (type Stat)))
+	(use wove-file "../files.wove" (only canonical_path path_identity same_path_identity))
+	(use wove-file "../paths.wove" (only directory_width))
+	(use wove-file "../../text/bytes.wove" (only same_bytes))
+	(use wove-file "../../text/copy.wove" (only append_bytes))
+
+	(let current_directory ".")
+	(let source_suffix ".wove")
+
+	(fn source_path
+		(:doc "Recognize source files by their exact lowercase suffix.")
+		(params (path (shared-array u8))) (returns bool)
+		(body
+			(let start (path.len.sub source_suffix.len))
+			(return (start.not-ltz.and (call same_bytes (borrow-shared path) start path.len
+				(borrow-shared source_suffix) 0i32 source_suffix.len)))))
+
+	(fn source_within
+		(:doc "Accept an exact directory or one of its descendants without matching a partial component.")
+		(params (path (shared-array u8)) (directory (shared-array u8))) (returns bool)
+		(body
+			(let width directory.len)
+			(return (bool:and (width.gtz.and (path.len.not-lt width))
+				(bool:and (call same_bytes (borrow-shared path) 0i32 width (borrow-shared directory) 0i32 width)
+					(bool:or (path.len.eq width) (bool:or (width.eq 1i32) (u8:eq path[width] 47u8))))))))
+
+	(fn absolute_source_path
+		(:doc "Normalize lexical components only for missing paths whose identities cannot be compared.")
+		(params (path (shared-array u8))) (returns (owned-array u8))
+		(body
+			(let cwd (call canonical_path (borrow-shared current_directory)))
+			(let-mut full (array:alloc u8 (cwd.len.add path.len.inc)))
+			(let-mut width 0i32)
+			(if
+				(:doc "Relative spellings inherit the same current directory as project and argv paths.")
+				(path.len.eqz.or (u8:not-eq path[0i32] 47u8))
+				(then
+					(set width (call append_bytes (borrow-shared cwd) (borrow-mut full) 0i32))
+					(full.set width 47u8)
+					(set width width.inc)))
+			(set width (call append_bytes (borrow-shared path) (borrow-mut full) width))
+			(let-mut output (array:alloc u8 width.inc))
+			(output.set 0i32 47u8)
+			(let-mut end 1i32)
+			(let-mut at 0i32)
+			(while
+				(:doc "Dot components disappear and parent components remove one preceding lexical component.")
+				(at.lt width)
+				(body
+					(if (u8:eq full[at] 47u8) (then (set at at.inc) (continue)))
+					(let start at)
+					(while (bool:and (at.lt width) (u8:not-eq full[at] 47u8)) (body (set at at.inc)))
+					(let size (at.sub start))
+					(if (bool:and (size.eq 1i32) (u8:eq full[start] 46u8)) (then (continue)))
+					(if
+						(:doc "Parents cannot escape the absolute filesystem root.")
+						(bool:and (size.eq 2i32) (bool:and (u8:eq full[start] 46u8) (u8:eq full[start.inc] 46u8)))
+						(then
+							(while (bool:and (end.gt 1i32) (u8:not-eq output[end.dec] 47u8)) (body (set end end.dec)))
+							(if (end.gt 1i32) (then (set end end.dec)))
+							(continue)))
+					(if (end.gt 1i32) (then (output.set end 47u8) (set end end.inc)))
+					(set end (call append_bytes (borrow-shared (full.range start at)) (borrow-mut output) end))))
+			(let-mut result (array:alloc u8 end))
+			(let copied (call append_bytes (borrow-shared (output.range 0i32 end)) (borrow-mut result) 0i32))
+			(return (move result))))
+
+	(fn resolved_source_path
+		(:doc "Resolve the nearest existing parent before normalizing a missing suffix, preserving directory aliases.")
+		(params (path (shared-array u8))) (returns (owned-array u8))
+		(body
+			(let-mut stop path.len)
+			(while
+				(:doc "Shorten only the unresolved suffix until a real directory or file supplies its canonical prefix.")
+				(bool true)
+				(body
+					(let-mut prefix (call canonical_path (borrow-shared current_directory)))
+					(if stop.gtz (then (set prefix (call canonical_path (borrow-shared (path.range 0i32 stop))))))
+					(if
+						(:doc "Canonicalize existing components before applying lexical parents in the absent suffix.")
+						prefix.len.gtz
+						(then
+							(if (stop.eq path.len) (then (return (move prefix))))
+							(let suffix_width (path.len.sub stop))
+							(let-mut full (array:alloc u8 (prefix.len.add suffix_width.inc)))
+							(let end (call append_bytes (borrow-shared prefix) (borrow-mut full) 0i32))
+							(full.set end 47u8)
+							(let copied (call append_bytes (borrow-shared (path.range stop path.len)) (borrow-mut full) end.inc))
+							(return (call absolute_source_path (borrow-shared full)))))
+					(if stop.eqz (then (return (move prefix))))
+					(while
+						(:doc "Discard trailing separators before finding the next shorter parent prefix.")
+						(stop.gtz.and (u8:eq path[stop.dec] 47u8))
+						(body (set stop stop.dec)))
+					(while
+						(:doc "The next attempt includes the complete parent separator without splitting a component.")
+						(stop.gtz.and (u8:not-eq path[stop.dec] 47u8))
+						(body (set stop stop.dec)))))))
+
+	(fn source_skipped
+		(:doc "Honor hard links, directory aliases, and the parent of a symlink inside an excluded tree.")
+		(params (path (shared-array u8)) (skips (shared-array (owned-array u8))) (count i32)) (returns bool)
+		(body
+			(if count.eqz (then (return (bool false))))
+			(let identity (call path_identity (borrow-shared path)))
+			(let resolved (call canonical_path (borrow-shared path)))
+			(let absolute (call absolute_source_path (borrow-shared path)))
+			(let parent_width (call directory_width (borrow-shared path)))
+			(let-mut parent (call canonical_path (borrow-shared current_directory)))
+			(if parent_width.gtz (then (set parent (call resolved_source_path (borrow-shared (path.range 0i32 parent_width))))))
+			(let-mut row 0i32)
+			(while
+				(:doc "Configured and command-line exclusions have the same cwd-relative filesystem meaning.")
+				(row.lt count)
+				(body
+					(let skipped (borrow-shared skips[row]))
+					(let selected (call path_identity (borrow-shared skipped)))
+					(if (call same_path_identity identity selected) (then (return (bool true))))
+					(let-mut info Stat.new)
+					(if
+						(:doc "Existing excluded directories cover canonical descendants and lexical containing directories.")
+						(bool:and (i32:eqz (call stat (borrow-shared skipped) (borrow-mut info))) (call S_ISDIR info/st_mode))
+						(then
+							(let directory (call canonical_path (borrow-shared skipped)))
+							(if
+								(:doc "An excluded directory covers the resolved source and its containing directory.")
+								(bool:or (call source_within (borrow-shared resolved) (borrow-shared directory))
+								(call source_within (borrow-shared parent) (borrow-shared directory)))
+								(then (return (bool true))))))
+					(if
+						(:doc "Absent exclusions keep their normalized spelling until files or directories appear.")
+						(identity/present.not.and selected/present.not)
+						(then
+							(let directory (call absolute_source_path (borrow-shared skipped)))
+							(if
+								(:doc "The source suffix distinguishes missing file exclusions from directory exclusions.")
+								(call source_path (borrow-shared skipped))
+								(then
+									(if
+										(:doc "Missing individual source exclusions compare the entire normalized spelling.")
+										(call same_bytes (borrow-shared absolute) 0i32 absolute.len
+										(borrow-shared directory) 0i32 directory.len) (then (return (bool true)))))
+								(else
+									(let location (call resolved_source_path (borrow-shared path)))
+									(let resolved_directory (call resolved_source_path (borrow-shared skipped)))
+									(if
+										(:doc "Missing directory exclusions cover only complete path components.")
+										(call source_within (borrow-shared location) (borrow-shared resolved_directory))
+										(then (return (bool true))))))))
+					(set row row.inc)))
+			(return (bool false))))
+)

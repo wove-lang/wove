@@ -1,0 +1,159 @@
+(module driver_source_discovery
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Discover regular Wove sources recursively while pruning exclusions and directory alias cycles.")
+
+	(use c-header "<dirent.h>" (only opendir readdir closedir))
+	(use c-header "<sys/stat.h>" (only stat S_ISDIR S_ISREG (type Stat)))
+	(use c-header "<errno.h>" (only (value errno)))
+	(use wove-file "./rows.wove" (only (type SourcePaths)))
+	(use wove-file "./paths.wove" (only source_skipped source_path))
+	(use wove-file "../files.wove" (only canonical_path path_identity same_path_identity (type FileIdentity)))
+	(use wove-file "../diagnostics.wove" (only report_file (value unreadable_file)))
+	(use wove-file "../../text/bytes.wove" (only same_bytes))
+	(use wove-file "../../text/copy.wove" (only append_bytes))
+
+	(let current_directory ".")
+	(let parent_directory "..")
+	(let nesting_failure "source directory nesting limit exceeded")
+	(let changed_failure "source tree changed during discovery")
+
+	(fn discovery_failure
+		(:doc "Report a filesystem discovery failure once and return a negative count sentinel.")
+		(params (path (shared-array u8)) (message (shared-array u8)) (human bool)) (returns i32)
+		(body
+			(let reported (call report_file (borrow-shared path) 64u32 0i32 0i32 (borrow-shared message) human))
+			(return (i32:sub 0i32 reported))))
+
+	(fn discover_directory
+		(:doc "Count or collect sources without revisiting an ancestor through a symbolic directory alias.")
+		(params (path (shared-array u8)) (skips (shared-array (owned-array u8))) (skip_count i32)
+			(ancestors (mut-array FileIdentity)) (depth i32) (paths (mut-array (owned-array u8)))
+			(start i32) (collect bool) (human bool)) (returns i32)
+		(body
+			(if (call source_skipped (borrow-shared path) (borrow-shared skips) skip_count) (then (return start)))
+			(if
+				(:doc "Bound recursive traversal before opening another directory stream.")
+				(depth.not-lt ancestors.len)
+				(then (return (call discovery_failure (borrow-shared path) (borrow-shared nesting_failure) human))))
+			(let identity (call path_identity (borrow-shared path)))
+			(let-mut row 0i32)
+			(while
+				(:doc "Only ancestor aliases are cycles; independent directory aliases retain their source spellings.")
+				(row.lt depth)
+				(body
+					(if (call same_path_identity identity ancestors[row]) (then (return start)))
+					(set row row.inc)))
+			(ancestors.set depth identity)
+			(let-mut stream (call opendir (borrow-shared path)))
+			(if
+				(:doc "A failed directory open cannot supply any source names.")
+				stream.is-null
+				(then (return (call discovery_failure (borrow-shared path) (borrow-shared unreadable_file) human))))
+			(let-mut count start)
+			(while
+				(:doc "Snapshot each returned name before the next read or any recursive directory traversal.")
+				(bool true)
+				(body
+					(set errno 0i32)
+					(let entry (call readdir (borrow-mut stream)))
+					(if
+						(:doc "A null result is EOF only when libc left no directory-read error.")
+						entry.is-null
+						(then
+							(if errno.not-eqz (then (return (call discovery_failure (borrow-shared path) (borrow-shared unreadable_file) human))))
+							(break)))
+					(let name (move entry.unwrap))
+					(if
+						(:doc "Dot entries never introduce child roots or recursion.")
+						(bool:or (call same_bytes (borrow-shared name) 0i32 name.len (borrow-shared current_directory) 0i32 1i32)
+						(call same_bytes (borrow-shared name) 0i32 name.len (borrow-shared parent_directory) 0i32 2i32)) (then (continue)))
+					(let-mut child (array:alloc u8 (path.len.add name.len.inc)))
+					(let prefix (call append_bytes (borrow-shared path) (borrow-mut child) 0i32))
+					(child.set prefix 47u8)
+					(let end (call append_bytes (borrow-shared name) (borrow-mut child) prefix.inc))
+					(if (call source_skipped (borrow-shared child) (borrow-shared skips) skip_count) (then (continue)))
+					(let-mut info Stat.new)
+					(if
+						(:doc "Inspect each unexcluded child before treating it as a source or directory.")
+						(i32:not-eqz (call stat (borrow-shared child) (borrow-mut info)))
+						(then (return (call discovery_failure (borrow-shared child) (borrow-shared unreadable_file) human))))
+					(if
+						(:doc "Directories contribute their descendant sources, and other regular files need the source suffix.")
+						(call S_ISDIR info/st_mode)
+						(then
+							(set count (call discover_directory (borrow-shared child) (borrow-shared skips) skip_count
+								(borrow-mut ancestors) depth.inc (borrow-mut paths) count collect human))
+							(if count.ltz (then (return count))))
+						(else
+							(if
+								(:doc "Only regular .wove files become independent roots; required imports are loaded by checking.")
+								(bool:and (call S_ISREG info/st_mode) (call source_path (borrow-shared child)))
+								(then
+									(if
+										(:doc "A counting overflow or a growing second pass must not silently drop a source.")
+										(bool:or (count.eq 2147483647i32) (collect.and (count.not-lt paths.len)))
+										(then (return (call discovery_failure (borrow-shared child) (borrow-shared changed_failure) human))))
+									(if collect (then (paths.set count (move child))))
+									(set count count.inc)))))))
+			(let closed (call closedir (move stream)))
+			(return count)))
+
+	(fn earlier_source
+		(:doc "Compare raw path bytes to sort a permutation without moving path owners.")
+		(params (left (shared-array u8)) (right (shared-array u8))) (returns bool)
+		(body
+			(let-mut at 0i32)
+			(while
+				(:doc "The first differing byte orders paths, and a complete prefix precedes its longer path.")
+			(bool:and (at.lt left.len) (at.lt right.len))
+			(body
+				(if (u8:not-eq left[at] right[at]) (then (return (u8:lt left[at] right[at]))))
+				(set at at.inc)))
+			(return (left.len.lt right.len))))
+
+	(fn discover_source_paths
+		(:doc "Collect the complete cwd project, reject a changed tree, and return deterministic path order.")
+		(params (skips (shared-array (owned-array u8))) (skip_count i32) (human bool)) (returns SourcePaths)
+		(body
+			(let root (call canonical_path (borrow-shared current_directory)))
+			(let-mut ancestors (array:alloc FileIdentity 128i32))
+			(let-mut empty (array:alloc (owned-array u8) 0i32))
+			(let count (call discover_directory (borrow-shared root) (borrow-shared skips) skip_count
+				(borrow-mut ancestors) 0i32 (borrow-mut empty) 0i32 (bool false) human))
+			(let-mut paths (array:alloc (owned-array u8) (if count.ltz (then 0i32) (else count))))
+			(let-mut order (array:alloc i32 paths.len))
+			(let-mut status 0i32)
+			(if count.ltz (then (set status (i32:sub 0i32 count))))
+			(if
+				(:doc "The second pass must observe the counted number of sources before processing begins.")
+				status.eqz
+				(then
+					(let found (call discover_directory (borrow-shared root) (borrow-shared skips) skip_count
+						(borrow-mut ancestors) 0i32 (borrow-mut paths) 0i32 (bool true) human))
+					(if found.ltz (then (set status (i32:sub 0i32 found))))
+					(if
+						(:doc "A shrinking second pass also invalidates the complete source selection.")
+						(bool:and status.eqz (found.not-eq count))
+						(then (set status (call report_file (borrow-shared root) 64u32 0i32 0i32 (borrow-shared changed_failure) human))))))
+			(let-mut at 0i32)
+			(while (at.lt order.len) (body (order.set at at) (set at at.inc)))
+			(set at 1i32)
+			(while
+				(:doc "Adjacent insertion sorts only integer indices, preserving the owners' fixed storage.")
+				(bool:and status.eqz (at.lt count))
+				(body
+					(let-mut next at)
+					(while
+						(:doc "Stable ordering keeps equal spellings in their original discovery order.")
+						(next.gtz.and (call earlier_source (borrow-shared paths[order[next]]) (borrow-shared paths[order[next.dec]])))
+						(body
+							(let previous order[next])
+							(let before order[next.dec])
+							(order.set next before)
+							(order.set next.dec previous)
+							(set next next.dec)))
+					(set at at.inc)))
+			(return (SourcePaths.new (paths (move paths)) (order (move order))
+				(count (if count.ltz (then 0i32) (else count))) (status status)))))
+)
