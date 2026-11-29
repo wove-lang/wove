@@ -752,7 +752,10 @@ Use `:invariant` on record fields to declare predicates for `wovec cc --check`.
 The checker uses exact integer literals and immutable module bindings
 backed by integer literals, including selected imports. It also reuses
 evaluated `i32` module constants and exact lengths from the checked
-program. A proved violation points to the value being written.
+program. Field writes can use the same `i32` arithmetic operations as
+module constants when their checked operands have exact values. Plain
+arithmetic wraps. Runtime operands and expressions whose arithmetic would
+trap are unchecked. A proved violation points to the value being written.
 
 `(format utf8)` checks complete, known byte sequences. The checker can
 read fixed `u8` array literals and repeats, decoded module strings, and

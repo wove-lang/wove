@@ -10,7 +10,10 @@
 	(use wove-file "../source/graph.wove" (only (type GraphBinding)))
 	(use wove-file "../source/generics.wove" (only generic_i32_value (value normalized_i32_literal)))
 	(use wove-file "../source/array_growth.wove" (only (value array_try_alloc_kind)))
+	(use wove-file "../source/integer_ops.wove" (only integer_operator is_integer_step))
 	(use wove-file "./constants.wove" (only fold_i32))
+	(use wove-file "./constant_arithmetic.wove" (only apply_i32_constant_operation))
+	(use wove-file "./generics/workspace.wove" (only subtree_limit))
 	(use wove-file "./trees.wove" (only source_span_owner))
 	(use wove-file "./plan.wove" (only known_loan_extent))
 	(use wove-file "./flow.wove" (only (type ScalarStatement)))
@@ -21,6 +24,7 @@
 
 	(struct InvariantInteger (fields (known bool) (negative bool) (magnitude IntegerMagnitude)))
 	(struct InvariantAllocation (fields (type u32) (known_extent bool)))
+	(struct InvariantI32Frame (fields (kind u32) (right i32) (left u32)))
 
 	(fn small_integer
 		(:doc "Represent a signed i32 without negating its minimum in the signed lane.")
@@ -140,14 +144,96 @@
 						(then (return (call small_integer (call generic_i32_value folded/bits) (bool true)))))))
 			(return unknown)))
 
+	(fn fold_field_i32
+		(:doc "Evaluate checked i32 arithmetic at a field write with the existing constant operation rules.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode))
+			(statements (shared-array ScalarStatement)) (expressions (shared-array ScalarExpression)) (root i32))
+		(returns InvariantInteger)
+		(body
+			(let unknown (call small_integer 0i32 (bool false)))
+			(let limit (call subtree_limit (borrow-shared nodes) root nodes.len))
+			(let capacity (limit.sub root))
+			(if capacity.not-gtz (then (return unknown)))
+			(let-mut stack (array:alloc InvariantI32Frame capacity))
+			(let-mut depth 0i32)
+			(let-mut index root)
+			(let-mut result 0u32)
+			(while
+				(:doc "Descend through checked operand links and return each completed word to its parent frame.")
+				(bool true)
+				(body
+					(if
+						(:doc "A nonnegative row is the next operand to evaluate.")
+						index.not-ltz
+						(then
+							(let row expressions[index])
+							(if (row/type.not-eq 5u32) (then (return unknown)))
+							(let kind row/kind)
+							(let operator (call integer_operator kind))
+							(if
+								(:doc "The resolved opcode and first operand cover both prefix and receiver spellings.")
+								(operator/operand.eq 5u32)
+								(then
+									(let first row/first)
+									(if (first.ltz.or (depth.not-lt capacity)) (then (return unknown)))
+									(let-mut right -1i32)
+									(if
+										(:doc "A binary operation retains its right operand while evaluating its left.")
+										(bool:not (call is_integer_step kind))
+										(then
+											(set right nodes[first]/next_sibling)
+											(if right.ltz (then (return unknown)))))
+									(stack.set depth (InvariantI32Frame.new (kind kind) (right right) (left 0u32)))
+									(set depth depth.inc)
+									(set index first))
+								(else
+									(let origin (call invariant_value_origin (borrow-shared nodes)
+										(borrow-shared statements) row index))
+									(if origin.ltz (then (return unknown)))
+									(let literal expressions[origin])
+									(if
+										(:doc "An operand must already be a checked literal or an evaluated immutable module initializer.")
+										(bool:or (literal/kind.not-eq 1u32) (literal/type.not-eq 5u32))
+										(then (return unknown)))
+									(let word (call invariant_literal_integer (borrow-shared source) literal))
+									(set result word/magnitude/low)
+									(if word/negative (then (set result (u32:sub 0u32 result))))
+									(set index -1i32))))
+						(else
+							(if depth.eqz (then (return (call small_integer (call generic_i32_value result) (bool true)))))
+							(let top depth.dec)
+							(let frame stack[top])
+							(let kind frame/kind)
+							(if
+								(:doc "A pending right operand starts after the left word has been saved.")
+								frame/right.not-ltz
+								(then
+									(stack.set top (InvariantI32Frame.new (kind kind) (right -1i32) (left result)))
+									(set index frame/right))
+								(else
+									(let folded (if
+										(:doc "A unary step uses the same wrapping arithmetic with one.")
+										(call is_integer_step kind)
+										(then (call apply_i32_constant_operation kind result 1u32))
+										(else (call apply_i32_constant_operation kind frame/left result))))
+									(if folded/valid.not (then (return unknown)))
+									(set result folded/bits)
+									(set depth top)))))))))
+
 	(fn known_field_integer
-		(:doc "Use a module binding's checked literal initializer at its exact width for field bounds.")
+		(:doc "Use checked arithmetic and exact literal-backed values to prove field bounds.")
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (files (shared-array SuppliedFile))
 			(bindings (mut-array GraphBinding)) (statements (shared-array ScalarStatement))
 			(expressions (shared-array ScalarExpression)) (value i32)) (returns InvariantInteger)
 		(body
 			(let row expressions[value])
 			(let type row/type)
+			(if
+				(:doc "Only field writes request arithmetic proofs from checked operands.")
+				(bool:and (type.eq 5u32)
+					(u32:eq (struct:get (call integer_operator row/kind) operand) 5u32))
+				(then (return (call fold_field_i32 (borrow-shared source) (borrow-shared nodes)
+					(borrow-shared statements) (borrow-shared expressions) value))))
 			(if
 				(:doc "Direct expressions and the existing i32 evaluator keep their established proof path.")
 				(bool:or (row/kind.not-eq 62u32) (type.eq 5u32))
