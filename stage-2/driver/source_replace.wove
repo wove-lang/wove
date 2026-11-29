@@ -1,0 +1,80 @@
+(module native_source_replace
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Publish formatted source through a private sibling directory.")
+
+	(use c-header "<sys/stat.h>" (only lstat chmod (type Stat) (type Mode) (type Timespec)))
+	(use c-header "<stdio.h>" (only rename))
+	(use c-header "<unistd.h>" (only unlink rmdir))
+
+	(use wove-file "../io/temporary.wove" (only create_under))
+	(use wove-file "../io/write.wove" (only write_new_file))
+	(use wove-file "../text/copy.wove" (only append_bytes))
+	(use wove-file "./files.wove" (only checked_stamp same_file_stamp))
+	(use wove-file "./paths.wove" (only directory_width))
+
+	(let private_directory ".wovec-fmt.XXXXXX")
+	(let staged_filename "/source.wove")
+
+	(fn has_single_link
+		(:doc "Require one directory entry before replacing a source inode.")
+		(params (info Stat)) (returns bool)
+		(body (return (u64:eq (int:convert u64 info/st_nlink) 1u64))))
+
+	(fn same_timestamp
+		(:doc "Compare both signed seconds and nanoseconds in the native timestamp.")
+		(params (left Timespec) (right Timespec)) (returns bool)
+		(body (return (bool:and
+			(i64:eq (int:convert i64 left/tv_sec) (int:convert i64 right/tv_sec))
+			(i64:eq (int:convert i64 left/tv_nsec) (int:convert i64 right/tv_nsec))))))
+
+	(fn same_edit_times
+		(:doc "Detect content and metadata edits using the Linux timestamp members.")
+		(:pragma (cfg (os "linux")))
+		(params (left Stat) (right Stat)) (returns bool)
+		(body (return (bool:and (call same_timestamp left/st_mtim right/st_mtim)
+			(call same_timestamp left/st_ctim right/st_ctim)))))
+
+	(fn same_edit_times
+		(:doc "Detect content and metadata edits using the Darwin timestamp members.")
+		(:pragma (cfg (os "macos")))
+		(params (left Stat) (right Stat)) (returns bool)
+		(body (return (bool:and (call same_timestamp left/st_mtimespec right/st_mtimespec)
+			(call same_timestamp left/st_ctimespec right/st_ctimespec)))))
+
+	(fn unchanged_target
+		(:doc "Recheck the regular file snapshot and its link count immediately before replacement.")
+		(params (path (shared-array u8)) (before Stat)) (returns bool)
+		(body
+			(let-mut current Stat.new)
+			(if
+				(:doc "Inspect the final directory entry without following a newly inserted symlink.")
+				(i32:not-eqz (call lstat (borrow-shared path) (borrow-mut current)))
+				(then (return (bool false))))
+			(let expected (call checked_stamp before))
+			(let observed (call checked_stamp current))
+			(return (bool:and (call has_single_link current)
+				(bool:and (call same_file_stamp expected observed)
+					(bool:and (expected/length.eq observed/length)
+						(call same_edit_times before current)))))))
+
+	(fn publish_formatted_source
+		(:doc "Write and close the private file, set the original permissions, and rename it over the source.")
+		(params (path (shared-array u8)) (before Stat) (bytes (shared-array u8))) (returns bool)
+		(body
+			(let parent (call directory_width (borrow-shared path)))
+			(let directory (call create_under (borrow-shared (path.range 0i32 parent))
+				(borrow-shared private_directory)))
+			(if directory.len.eqz (then (return (bool false))))
+			(let length (directory.len.add staged_filename.len))
+			(let-mut stage (array:alloc u8 length))
+			(let first (call append_bytes (borrow-shared directory) (borrow-mut stage) 0i32))
+			(let end (call append_bytes (borrow-shared staged_filename) (borrow-mut stage) first))
+			(let mode (int:convert Mode (u32:and (int:convert u32 before/st_mode) 4095u32)))
+			(let replaced (bool:and (call write_new_file (borrow-shared stage) (borrow-shared bytes))
+				(bool:and (i32:eqz (call chmod (borrow-shared stage) mode))
+					(bool:and (call unchanged_target (borrow-shared path) before)
+						(i32:eqz (call rename (borrow-shared stage) (borrow-shared path)))))))
+			(let unlinked (call unlink (borrow-shared stage)))
+			(let removed (call rmdir (borrow-shared directory)))
+			(return replaced))))

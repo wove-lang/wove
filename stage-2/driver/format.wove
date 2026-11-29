@@ -1,0 +1,174 @@
+(module native_cli_format
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Validate and format one source file without selecting declarations or resolving imports.")
+
+	(use c-header "<sys/stat.h>" (only lstat (type Stat)))
+	(use wove-file "../source/scan.wove" (only admit_source check_source_form build_source_tree
+		check_source_metadata render_source_tree (type SourceNode)))
+	(use wove-file "../text/bytes.wove" (only same_bytes))
+	(use wove-file "./diagnostics.wove" (only report_argv report_file report_source
+		(value invalid_arguments) (value invalid_source) (value non_utf8_source) (value unreadable_file)))
+	(use wove-file "./files.wove" (only canonical_path checked_stamp read_source_file))
+	(use wove-file "./source_replace.wove" (only has_single_link publish_formatted_source))
+
+	(let format_command "fmt")
+	(let end_options "--")
+	(let explicit_format_source "fmt requires exactly one explicit source file")
+	(let render_failure "could not render complete source")
+	(let hard_link_failure "could not replace source file with multiple hard links")
+	(let replace_failure "could not replace source file")
+
+	(fn is_format_argument
+		(:doc "Recognize the source-only subcommand before build option and project resolution.")
+		(params (argument (shared-array u8))) (returns bool)
+		(body (return (call same_bytes (borrow-shared argument) 0i32 argument.len
+			(borrow-shared format_command) 0i32 format_command.len))))
+
+	(fn publish_format
+		(:doc "Skip a clean file and refuse to detach an existing hard-link alias.")
+		(params (path (shared-array u8)) (target (shared-array u8)) (before Stat)
+			(source (shared-array u8)) (output (shared-array u8))) (returns i32)
+		(body
+			(if
+				(:doc "A byte-identical file keeps its inode, permissions, and modification time.")
+				(call same_bytes (borrow-shared source) 0i32 source.len
+					(borrow-shared output) 0i32 output.len)
+				(then (return 0i32)))
+			(if
+				(:doc "Only changes can detach a hard-linked file from its aliases.")
+				(bool:not (call has_single_link before))
+				(then (return (call report_file (borrow-shared path) 65u32 0i32 0i32
+					(borrow-shared hard_link_failure) (bool false)))))
+			(if
+				(:doc "Stage a complete replacement on the target filesystem and keep the requested spelling for errors.")
+				(call publish_formatted_source (borrow-shared target) before (borrow-shared output))
+				(then (return 0i32)))
+			(return (call report_file (borrow-shared path) 65u32 0i32 0i32
+				(borrow-shared replace_failure) (bool false)))))
+
+	(fn render_format
+		(:doc "Grow the render buffer until it fits the complete file and its terminal LF.")
+		(params (path (shared-array u8)) (target (shared-array u8)) (before Stat)
+			(source (shared-array u8)) (nodes (shared-array SourceNode))) (returns i32)
+		(body
+			(let-mut capacity 4096i32)
+			(while
+				(:doc "Publish only after the raw renderer completes all tokens.")
+				(bool true)
+				(body
+					(let allocated (array:try-alloc u8 capacity))
+					(if allocated.is-null (then (break)))
+					(let-mut output (move allocated.unwrap))
+					(let result (call render_source_tree (borrow-shared source) (borrow-shared nodes)
+						(borrow-mut (output.range 0i32 capacity.dec))))
+					(if
+						(:doc "The renderer leaves outer layout to its caller, so append one file-ending LF.")
+						result/error.eqz
+						(then
+							(output.set result/written 10u8)
+							(return (call publish_format (borrow-shared path) (borrow-shared target) before
+								(borrow-shared source) (borrow-shared (output.range 0i32 result/written.inc))))))
+					(if
+						(:doc "Retry only a short output and stop at the signed slice limit.")
+						(bool:or (result/error.not-eq 16u32) (capacity.eq 2147483647i32))
+						(then (break)))
+					(if
+						(:doc "Double the buffer up to the largest representable slice.")
+						(capacity.gt 1073741823i32)
+						(then (set capacity 2147483647i32))
+						(else (set capacity (capacity.add capacity))))))
+			(return (call report_file (borrow-shared path) 16u32 0i32 0i32
+				(borrow-shared render_failure) (bool false)))))
+
+	(fn format_source
+		(:doc "Check the complete raw source tree and its metadata with original byte coordinates.")
+		(params (path (shared-array u8)) (target (shared-array u8)) (before Stat)
+			(source (shared-array u8))) (returns i32)
+		(body
+			(let checked (call check_source_form (borrow-shared source)))
+			(if
+				(:doc "Reject an invalid token stream or unmatched delimiter before allocating tree rows.")
+				checked/error.gtz
+				(then (return (call report_source (borrow-shared path) checked/error checked/start checked/end
+					(borrow-shared invalid_source) (borrow-shared source) (bool false)))))
+			(let allocated (array:try-alloc SourceNode checked/rows.to-i32))
+			(if
+				(:doc "An unavailable raw tree cannot be rendered.")
+				allocated.is-null
+				(then (return (call report_file (borrow-shared path) 16u32 0i32 0i32
+					(borrow-shared render_failure) (bool false)))))
+			(let-mut nodes (move allocated.unwrap))
+			(let built (call build_source_tree (borrow-shared source) checked (borrow-mut nodes)))
+			(let metadata (call check_source_metadata (borrow-shared source) built (borrow-shared nodes)))
+			(if
+				(:doc "Metadata validation visits inactive forms as well as active forms.")
+				metadata/error.gtz
+				(then (return (call report_source (borrow-shared path) metadata/error metadata/start metadata/end
+					(borrow-shared invalid_source) (borrow-shared source) (bool false)))))
+			(return (call render_format (borrow-shared path) (borrow-shared target) before
+				(borrow-shared source) (borrow-shared nodes)))))
+
+	(fn format_file
+		(:doc "Resolve symbolic links once and read a verified regular-file snapshot before formatting.")
+		(params (path (shared-array u8))) (returns i32)
+		(body
+			(let target (call canonical_path (borrow-shared path)))
+			(let-mut info Stat.new)
+			(if
+				(:doc "A failed lookup has no source bytes to diagnose.")
+				(target.len.eqz.or (i32:not-eqz (call lstat (borrow-shared target) (borrow-mut info))))
+				(then (return (call report_file (borrow-shared path) 64u32 0i32 0i32
+					(borrow-shared unreadable_file) (bool false)))))
+			(let stamp (call checked_stamp info))
+			(if
+				(:doc "Only a regular source in the signed slice range can be read.")
+				stamp/length.ltz
+				(then (return (call report_file (borrow-shared path) 64u32 0i32 0i32
+					(borrow-shared unreadable_file) (bool false)))))
+			(let allocated (array:try-alloc u8 stamp/length))
+			(if allocated.is-null (then (return (call report_file (borrow-shared path) 64u32 0i32 0i32
+				(borrow-shared unreadable_file) (bool false)))))
+			(let-mut source (move allocated.unwrap))
+			(if
+				(:doc "A failed or changed read leaves the original file untouched.")
+				(bool:not (call read_source_file (borrow-shared target) stamp (borrow-mut source)))
+				(then (return (call report_file (borrow-shared path) 64u32 0i32 0i32
+					(borrow-shared unreadable_file) (bool false)))))
+			(return (call format_source (borrow-shared path) (borrow-shared target) info (borrow-shared source)))))
+
+	(fn run_format_command
+		(:doc "Accept exactly one path, allowing an option-like name after the end-of-options marker.")
+		(:expect (tests "stage-2/cli/native/fmt/check.sh") (issues "gh:wove-lang/wove:95"))
+		(params (argv (shared-array (shared-array u8)))) (returns i32)
+		(body
+			(let-mut operand 2i32)
+			(if
+				(:doc "The marker is optional and has no effect on the source spelling that follows it.")
+				(operand.lt argv.len)
+				(then
+					(let argument argv[operand])
+					(if (call same_bytes (borrow-shared argument) 0i32 argument.len
+						(borrow-shared end_options) 0i32 end_options.len)
+						(then (set operand operand.inc)))))
+			(if
+				(:doc "A missing path points to the command at user argv index zero.")
+				(operand.not-lt argv.len)
+				(then (return (call report_argv 12u32 0i32 (borrow-shared explicit_format_source) (bool false)))))
+			(if
+				(:doc "The first extra operand has its own user-only argument index.")
+				(operand.lt argv.len.dec)
+				(then (return (call report_argv 12u32 operand (borrow-shared explicit_format_source) (bool false)))))
+			(let path argv[operand])
+			(let index operand.dec)
+			(if path.len.eqz (then (return (call report_argv 12u32 index
+				(borrow-shared explicit_format_source) (bool false)))))
+			(if
+				(:doc "Option-like operands need the marker or an explicit directory component.")
+				(bool:and (operand.eq 2i32) (bool:and (path.len.gt 1i32) (u8:eq path[0i32] 45u8)))
+				(then (return (call report_argv 1u32 index (borrow-shared invalid_arguments) (bool false)))))
+			(if
+				(:doc "Path diagnostics use the original operand and require UTF-8.")
+				(i32:not-ltz (call admit_source (borrow-shared path)))
+				(then (return (call report_argv 3u32 index (borrow-shared non_utf8_source) (bool false)))))
+			(return (call format_file (borrow-shared path))))))

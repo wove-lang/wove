@@ -227,11 +227,11 @@ test-stage-2-cli: $(CLI_PROGRAMS) $(COMMAND_PROGRAM)
 # Keep the aggregate entry point for installed-compiler and worker checks.
 test-stage-2-native: test-stage-2-native-cli test-stage-2-native-interop test-stage-2-f80 test-stage-2-workers
 
-test-stage-2-native-cli: $(NATIVE_CLI_TESTS) test-native-discovery test-native-debug test-native-parallel
+test-stage-2-native-cli: $(NATIVE_CLI_TESTS) test-native-discovery test-native-debug test-native-parallel test-native-fmt
 test-stage-2-native-interop: $(NATIVE_INTEROP_TESTS) test-native-numeric test-native-library test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits test-native-cpio test-native-tar test-native-utsname test-native-poll test-native-times test-native-resource test-native-timeval test-native-statvfs test-native-signal test-native-string test-native-stdint test-native-inttypes test-native-inttypes-formats test-native-inttypes-wide test-native-stddef test-native-stdlib
 
 NATIVE_TESTS := $(NATIVE_CLI_TESTS) $(NATIVE_INTEROP_TESTS) \
-	test-native-discovery test-native-debug test-native-parallel test-native-numeric test-native-library test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits test-native-cpio test-native-tar test-native-utsname test-native-poll test-native-times test-native-resource test-native-timeval test-native-statvfs test-native-signal test-native-string test-native-stdint test-native-inttypes test-native-inttypes-formats test-native-inttypes-wide test-native-stddef test-native-stdlib test-native-stdlib-termination
+	test-native-discovery test-native-debug test-native-parallel test-native-fmt test-native-numeric test-native-library test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits test-native-cpio test-native-tar test-native-utsname test-native-poll test-native-times test-native-resource test-native-timeval test-native-statvfs test-native-signal test-native-string test-native-stdint test-native-inttypes test-native-inttypes-formats test-native-inttypes-wide test-native-stddef test-native-stdlib test-native-stdlib-termination
 .PHONY: $(NATIVE_TESTS)
 
 $(NATIVE_TESTS): export WOVE_TEST_CLANG = $(CLANG)
@@ -253,6 +253,10 @@ test-native-discovery:
 
 test-native-debug:
 	sh "$(NATIVE_CLI_FIXTURES)/debug/check.sh" "$(PYTHON)" "$(abspath $(NATIVE_COMPILER))" "$(NATIVE_CLI_FIXTURES)/debug/cases.tsv"
+
+# Check source formatting and filesystem replacement through a relocated compiler.
+test-native-fmt:
+	sh "$(NATIVE_CLI_FIXTURES)/fmt/check.sh" "$(PYTHON)" "$(abspath $(NATIVE_COMPILER))"
 
 test-native-numeric:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/half/check.py" "$(NATIVE_COMPILER)"
