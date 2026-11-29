@@ -662,15 +662,42 @@ Clang invocations for the audit. A graph with no selected C headers adds
 zero, and an unsuccessful audit stops at its first failed check.
 Ordinary `cc` and `bin` builds use explicit UTF-8 source paths or, when
 none are supplied, the effective profile's `entry.bin` and `entry.lib`
-lists. Named profiles inherit each omitted list independently from
-`default`. An empty list clears that entry kind. `--release` selects
-`build.release` settings, and `--debug` selects `build.debug`.
-`--cflag` replaces inherited compiler flags; `--clear-cflags` supplies an
-empty list or resets earlier flags before later `--cflag` values.
-An explicit `-o` overrides the selected mode's `output`. Either output
-setting requires exactly one effective entry. Without an output setting,
-each executable target is its source path with `.wove` removed, and
-configured libraries keep their platform-specific default names.
+source-to-destination maps. For example:
+
+```json
+"entry": {
+  "bin": {"apps/first.wove": "products/first", "apps/second.wove": "products/second"},
+  "lib": {"library.wove": "products/library"}
+}
+```
+
+A string selects that entry's destination. `null` derives an executable
+name by removing `.wove` from its source or a library name using the
+selected target's normal library prefix and suffix. An empty destination
+string is invalid. Each library derives its own public header from its
+destination, and every entry derives its retained artifacts from its own
+destination. Shared flags remain at profile/build-mode level.
+
+A profile's baseline `entry` applies in every mode. `build.default.entry`,
+`build.debug.entry` and `build.release.entry` accept the identical map
+schema for mode-specific entries. Resolve each kind independently in this
+order: selected profile's mode, selected profile's baseline, default
+profile's mode, default profile's baseline. An omitted kind inherits;
+a supplied kind-map replaces the inherited map in full. `{}` clears that
+kind. A partial map selects only its own sources. Build flags keep their
+ordinary selected-profile/default-profile precedence in the selected mode;
+`--cflag` replaces inherited compiler flags and `--clear-cflags` clears
+them or earlier explicit flags before later values.
+
+Explicit source operands replace the configured root set. Each operand
+retains its unambiguous configured kind and destination: an exact source
+spelling takes precedence, otherwise existing file aliases and resolved
+relative spellings can match. Multiple equally strong matches, including
+one source configured as both an executable and a library, are errors.
+Unmatched explicit sources are executables with derived destinations.
+`-o` overrides the destination of exactly one effective root, including
+when the configured destination would otherwise be invalid. There is no
+global `build.output` field. Unselected destinations are not required.
 `cc --check` uses the same entry selection and checks each entry's imports, embeds,
 and C availability without creating output. It checks entries in operand
 order and continues after an entry fails. Within a disk import graph,
@@ -726,6 +753,11 @@ its resolved include graphs separately from the caller's make depfile
 settings. The driver checks their paths while the binary and generated
 C are still private. A collision reports
 code 71 with the conflicting input path and preserves prior artifacts.
+Multi-entry commands also reject overlapping targets, public headers and
+retained trees before preparation, including missing destinations and
+existing symlink or hard-link aliases. Destination conflicts report code
+71 with `output destinations conflict`. A preparation or collision failure
+preserves every entry's prior products.
 An unusable dependency trace reports code 72.
 
 ### Supplied-graph scalar foreign units
