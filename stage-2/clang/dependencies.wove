@@ -6,7 +6,7 @@
 	(use wove-file "./fields.wove" (only clang_field clang_inner field_equals field_in
 		(value clang_kind_key) (value clang_name_key)))
 	(use wove-file "./native_replay.wove" (only has_kind
-		(value function_kind) (value storage_key) (value extern_storage) (value inline_key)
+		(value function_kind) (value storage_key) (value extern_storage) (value static_storage) (value inline_key)
 		(value true_value) (value compound_kind) (value gnu_inline_kind)))
 	(use wove-file "../c/identifiers.wove" (only is_c_identifier))
 	(use wove-file "../json/lex.wove" (only json_scan_string json_skip_trivia))
@@ -22,24 +22,26 @@
 	(let previous_key "previousDecl")
 	(let always_inline_kind "\"AlwaysInlineAttr\"")
 	(let legacy_dependency 1u8)
-	(let standard_inline_declaration 2u8)
-	(let standard_inline_definition 3u8)
-	(let standard_inline_dependency 2u8)
-	(let dependency_names_capacity 256i32)
+	(let inline_dependency 2u8)
+	(let static_inline_dependency 3u8)
+	(let dependency_names_capacity 384i32)
 
-	(fn deferred_function_mode
+	(struct DeferredFunction (fields (mode u8) (definition bool)))
+
+	(fn deferred_function_shape
 		(:doc "Classify declarations that can be inert after the complete-unit dependency proof.")
 		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (row i32) (scratch (mut-array u8)))
-		(returns u8)
+		(returns DeferredFunction)
 		(body
+			(let unproved (DeferredFunction.new (mode 0u8) (definition (bool false))))
 			(let storage (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) row
 				(borrow-shared storage_key) (borrow-mut scratch)))
 			(let external (call field_equals (borrow-shared ast) (borrow-shared nodes) storage (borrow-shared extern_storage)))
-			(if (storage.not-ltz.and external.not) (then (return 0u8)))
+			(let internal (call field_equals (borrow-shared ast) (borrow-shared nodes) storage (borrow-shared static_storage)))
+			(if (storage.not-ltz.and (external.not.and internal.not)) (then (return unproved)))
 			(let inline (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) row
 				(borrow-shared inline_key) (borrow-mut scratch)))
 			(let specified (call field_equals (borrow-shared ast) (borrow-shared nodes) inline (borrow-shared true_value)))
-			(let standard (storage.ltz.and specified))
 			(let-mut body_seen (bool false))
 			(let-mut gnu (bool false))
 			(let-mut always_inline (bool false))
@@ -54,39 +56,41 @@
 						(:doc "A second body cannot describe a single native definition.")
 						(call field_equals (borrow-shared ast) (borrow-shared nodes) kind (borrow-shared compound_kind))
 						(then
-							(if body_seen (then (return 0u8)))
+							(if body_seen (then (return unproved)))
 							(set body_seen (bool true)))
 						(else (if
 							(:doc "Clang lets a GNUInlineAttr override the active C mode.")
 							(call field_equals (borrow-shared ast) (borrow-shared nodes) kind (borrow-shared gnu_inline_kind))
 							(then (set gnu (bool true)))
 							(else (if
-								(:doc "Always-inline is eligible only with the standard C declaration shape.")
+								(:doc "Always-inline is eligible only with an explicit inline declaration.")
 								(call field_equals (borrow-shared ast) (borrow-shared nodes) kind (borrow-shared always_inline_kind))
 								(then (set always_inline (bool true)))
 								(else (if
 									(:doc "Keep the existing whitelist for non-emitting declaration metadata.")
 									(bool:not (call field_in (borrow-shared ast) (borrow-shared nodes) kind (borrow-shared inert_children)))
-									(then (return 0u8)))))))))
+									(then (return unproved)))))))))
 					(set child nodes[child]/next_sibling)))
 			(if
-				(:doc "In standard C, every redeclaration must explicitly say inline without extern.")
-				(standard.and gnu.not)
-				(then (return (if body_seen (then standard_inline_definition) (else standard_inline_declaration)))))
-			(if always_inline (then (return 0u8)))
+				(:doc "The complete chain must consistently use static inline or plain standard C inline.")
+				(specified.and (gnu.not.and external.not))
+				(then
+					(let mode (if internal (then static_inline_dependency) (else inline_dependency)))
+					(return (DeferredFunction.new (mode mode) (definition body_seen)))))
+			(if (always_inline.or internal) (then (return unproved)))
 			(if
 				(:doc "Keep the existing GNU extern-inline contract and ordinary prototype admission.")
 				(if body_seen (then (external.and (gnu.and specified))) (else inline.ltz))
-				(then (return legacy_dependency)))
-			(return 0u8)))
+				(then (return (DeferredFunction.new (mode legacy_dependency) (definition body_seen)))))
+			(return unproved)))
 
 	(fn dependency_name_end
-		(:doc "Find a complete name in the zero-terminated list of deferred declarations.")
+		(:doc "Find the terminator after one deferred name.")
 		(params (names (shared-array u8)) (start i32)) (returns i32)
 		(body
 			(let-mut end start)
 			(while
-				(:doc "The unused, zero-filled tail marks the end of the list.")
+				(:doc "Only the name bytes belong to this scan.")
 				(end.lt names.len)
 				(body
 					(if (u8:eqz names[end]) (then (return end)))
@@ -94,16 +98,17 @@
 			(return end)))
 
 	(fn defer_native_function
-		(:doc "Record one exact external name, treating all of its redeclarations as one dependency.")
+		(:doc "Record one exact C name, treating all of its redeclarations as one dependency.")
 		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (row i32)
 			(names (mut-array u8)) (scratch (mut-array u8))) (returns bool)
 		(body
 			(if
-				(:doc "Non-functions and even unused definitions with observable linkage retain the whole-header rejection.")
-				(bool:not (bool:and (call has_kind (borrow-shared ast) (borrow-shared nodes) row
-							(borrow-shared function_kind) (borrow-mut scratch))
-						(u8:not-eqz (call deferred_function_mode (borrow-shared ast) (borrow-shared nodes) row (borrow-mut scratch)))))
+				(:doc "Only C functions can be deferred to the complete-unit dependency audit.")
+				(bool:not (call has_kind (borrow-shared ast) (borrow-shared nodes) row
+					(borrow-shared function_kind) (borrow-mut scratch)))
 				(then (return (bool false))))
+			(let shape (call deferred_function_shape (borrow-shared ast) (borrow-shared nodes) row (borrow-mut scratch)))
+			(if shape/mode.eqz (then (return (bool false))))
 			(let field (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) row
 				(borrow-shared clang_name_key) (borrow-mut scratch)))
 			(if field.ltz (then (return (bool false))))
@@ -116,21 +121,24 @@
 				(then (return (bool false))))
 			(let-mut cursor 0i32)
 			(while
-				(:doc "Keep the query list deduplicated and reserve both terminators before appending.")
+				(:doc "Each entry contains the expected linkage form, the C name, and a zero terminator.")
 				(cursor.lt names.len)
 				(body
-					(let next (call dependency_name_end (borrow-shared names) cursor))
+					(let prior names[cursor])
 					(if
-						(:doc "The first empty name is the insertion point.")
-						(next.eq cursor)
+						(:doc "The first zero linkage byte marks the end of the stored entries.")
+						prior.eqz
 						(then
-							(if (i32:le (names.len.sub cursor) (i32:inc (end.sub start))) (then (return (bool false))))
-							(let written (call append_bytes (borrow-shared (ast.range start end)) (borrow-mut names) cursor))
-							(return written.not-ltz)))
+							(if (i32:le (names.len.sub cursor) (i32:add 2i32 (end.sub start))) (then (return (bool false))))
+							(let written (call append_bytes (borrow-shared (ast.range start end)) (borrow-mut names) cursor.inc))
+							(if written.ltz (then (return (bool false))))
+							(names.set cursor shape/mode)
+							(return (bool true))))
+					(let next (call dependency_name_end (borrow-shared names) cursor.inc))
 					(if
-						(:doc "Earlier declarations of this same function already request the audit.")
-						(call same_bytes (borrow-shared ast) start end (borrow-shared names) cursor next)
-						(then (return (bool true))))
+						(:doc "An earlier entry for this name must describe the same linkage form.")
+						(call same_bytes (borrow-shared ast) start end (borrow-shared names) cursor.inc next)
+						(then (return (prior.eq shape/mode))))
 					(set cursor next.inc)))
 			(return (bool false))))
 
@@ -210,20 +218,20 @@
 						(borrow-shared used_key) (borrow-mut scratch)))
 					(let referenced (call clang_field (borrow-shared root) 0i32 (borrow-shared nodes) 0i32
 						(borrow-shared referenced_key) (borrow-mut scratch)))
-					(let declared (call deferred_function_mode (borrow-shared root) (borrow-shared nodes) 0i32 (borrow-mut scratch)))
+					(let declared (call deferred_function_shape (borrow-shared root) (borrow-shared nodes) 0i32 (borrow-mut scratch)))
 					(if
 						(:doc "Any use, including a reference from a header body, defeats absence.")
-						(used.not-ltz.or (referenced.not-ltz.or declared.eqz))
+						(used.not-ltz.or (referenced.not-ltz.or declared/mode.eqz))
 						(then (return 0u8)))
-					(let current (if (declared.eq legacy_dependency) (then legacy_dependency) (else standard_inline_dependency)))
+					(let current declared/mode)
 					(if
-						(:doc "A plain or extern declaration can force emission of an otherwise inline definition.")
+						(:doc "Every declaration must agree on the inline and linkage form.")
 						(mode.not-eqz.and (mode.not-eq current))
 						(then (return 0u8)))
 					(set mode current)
 					(if
-						(:doc "All declarations of a standard inline definition must form one complete chain.")
-						(mode.eq standard_inline_dependency)
+						(:doc "All declarations of either inline form must belong to one complete chain.")
+						(mode.not-eq legacy_dependency)
 						(then
 							(let previous (call clang_field (borrow-shared root) 0i32 (borrow-shared nodes) 0i32
 								(borrow-shared previous_key) (borrow-mut scratch)))
@@ -246,10 +254,10 @@
 							(set previous_end (start.add span/end))
 							(if
 								(:doc "Only one definition can belong to the resolved chain.")
-								(declared.eq standard_inline_definition)
+								declared/definition
 								(then
 									(if body_seen (then (return 0u8)))
 									(set body_seen (bool true))))))))
-			(if (bool:and (mode.eq standard_inline_dependency) body_seen.not) (then (return 0u8)))
+			(if (mode.not-eq legacy_dependency) (then (if body_seen.not (then (return 0u8)))))
 			(return mode)))
 )
