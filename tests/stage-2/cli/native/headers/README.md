@@ -60,3 +60,12 @@ checks, including their diagnostic spans. No producer object is reused.
 nonconstant and wrong members, aggregate-only false positives, runtime macro
 context and optimization-sensitive constant predicates. The inventory check
 also compares batched and individual logical cases, order and cached queries.
+
+Control inputs live under `constant-controls/`: `members.tsv` declares native
+members, `native.tsv` supplies flags and admission/fallback expectations,
+`planning.tsv` describes grouping boundaries, and `proofs.tsv` names the C
+fixtures, requested functions and LLVM results. Proof flags expand `{runtime}`
+to the selected runtime directory. The proof matcher uses the compiler's
+function-role/Base62-ordinal/name separator, so an unrelated source-name suffix
+cannot satisfy a missing member. The manifest includes a collision rejection
+and valid Base62/extended-prefix cases.

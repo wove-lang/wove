@@ -14,7 +14,7 @@ def folded_i32_results(clang, runtime, project, standard, flags, functions):
 	assert result.returncode == 0, (project.name, result.stderr)
 	values = {}
 	for name in functions:
-		entries = re.findall(r"^define [^\n]* @wg[A-Za-z0-9_]*" + re.escape(name)
+		entries = re.findall(r"^define [^\n]* @w+gf[A-Za-z0-9]+_" + re.escape(name)
 			+ r"\([^\n]*\{\n(.*?)^}", result.stdout, re.S | re.M)
 		assert len(entries) == 1, (project.name, name, result.stdout)
 		body = entries[0].strip().removeprefix("entry:").strip()
