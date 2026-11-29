@@ -1,0 +1,115 @@
+(module parsed_source_files
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc `Own immutable file-local syntax and selected declarations for one invocation.
+
+	Bindings and graph checks remain outside this state. Exact source bytes,
+	canonical identity, selection context and cfg flags determine reuse.`)
+
+	(use wove-file "./scan.wove" (only check_source_form semantic_tree_rows build_semantic_tree
+		check_source_metadata (type SourceNode)))
+	(use wove-file "./module.wove" (only read_module_for_target (type SelectedDeclaration) (type ModuleRead)))
+	(use wove-file "./target.wove" (only (type SelectionContext)))
+	(use wove-file "../text/equal.wove" (only equal_bytes))
+
+	(struct ParsedFile
+		(:doc "Own relative syntax rows and selection results independently of a growing source arena.")
+		(fields (file i32) (source (owned-array u8)) (flags (owned-array u8)) (context SelectionContext)
+			(nodes (owned-array SourceNode)) (declarations (owned-array SelectedDeclaration)) (module ModuleRead)))
+
+	(fn copy_bytes
+		(:doc "Retain exact key bytes without depending on the caller's allocation address or a hash.")
+		(params (source (shared-array u8))) (returns (owned-array u8))
+		(body
+			(let-mut output (array:alloc u8 source.len))
+			(for
+				(:doc "Every copied byte stays at its original file-local offset.")
+				(let index) (range 0i32 source.len)
+				(body (output.set index source[index])))
+			(return (move output))))
+
+	(fn empty_parsed_file
+		(:doc "Initialize an owning slot before any shared read; a negative identity cannot be reused.")
+		(params) (returns ParsedFile)
+		(body
+			(return (ParsedFile.new (file -1i32) (source (array:alloc u8 0i32)) (flags (array:alloc u8 0i32))
+				(context SelectionContext.alloc) (nodes (array:alloc SourceNode 0i32))
+				(declarations (array:alloc SelectedDeclaration 0i32)) (module ModuleRead.alloc)))))
+
+	(fn same_selection
+		(:doc "Compare every selection input explicitly, without comparing record padding.")
+		(params (left SelectionContext) (right SelectionContext)) (returns bool)
+		(body (return (bool:and (left/mode.eq right/mode)
+			(bool:and (left/os.eq right/os) (bool:and (left/arch.eq right/arch)
+				(left/deployment.eq right/deployment)))))))
+
+	(fn matches_parsed_file
+		(:doc "Require canonical identity and complete input equality before sharing retained syntax.")
+		(params (parsed (shared-ref ParsedFile)) (source (shared-array u8)) (file i32)
+			(context SelectionContext) (flags (shared-array u8))) (returns bool)
+		(body (return (bool:and (file.not-ltz.and (parsed/file.eq file))
+			(bool:and (call same_selection parsed/context context)
+				(bool:and (call equal_bytes (borrow-shared parsed/flags) (borrow-shared flags))
+					(call equal_bytes (borrow-shared parsed/source) (borrow-shared source))))))))
+
+	(fn parse_file
+		(:doc "Run the original form, tree, metadata and target selection checks before retaining their immutable results.")
+		(params (source (shared-array u8)) (file i32) (context SelectionContext) (flags (shared-array u8)))
+		(returns ParsedFile)
+		(body
+			(let checked (call check_source_form (borrow-shared source)))
+			(if
+				(:doc "A structural failure retains its original span without allocating a tree or a reusable source key.")
+				checked/error.gtz
+				(then (return (ParsedFile.new (file -1i32) (source (array:alloc u8 0i32))
+					(flags (array:alloc u8 0i32)) (context context) (nodes (array:alloc SourceNode 0i32))
+					(declarations (array:alloc SelectedDeclaration 0i32))
+					(module (ModuleRead.new (name -1i32) (count 0i32) (active (bool false))
+						(start checked/start) (end checked/end) (error checked/error) (mode context/mode)))))))
+			(let rows (i32:from-u32 (call semantic_tree_rows checked)))
+			(let-mut nodes (array:alloc SourceNode rows))
+			(let built (call build_semantic_tree (borrow-shared source) checked (borrow-mut nodes)))
+			(let validated (call check_source_metadata (borrow-shared source) built (borrow-shared nodes)))
+			(let-mut declarations (array:alloc SelectedDeclaration rows))
+			(let module (call read_module_for_target (borrow-shared source) (borrow-shared nodes)
+				validated context (borrow-mut declarations) (borrow-shared flags)))
+			(return (ParsedFile.new (file file) (source (call copy_bytes (borrow-shared source)))
+				(flags (call copy_bytes (borrow-shared flags))) (context context) (nodes (move nodes))
+				(declarations (move declarations)) (module module)))))
+
+	(fn clone_parsed_file
+		(:doc "Retain initialized syntax while a caller grows its file slots; never rerun scanning or selection.")
+		(params (parsed (shared-ref ParsedFile))) (returns ParsedFile)
+		(body
+			(let original_nodes (borrow-shared parsed/nodes))
+			(let original_declarations (borrow-shared parsed/declarations))
+			(let-mut nodes (array:alloc SourceNode original_nodes.len))
+			(for
+				(:doc "Source nodes are relative, copyable rows with no references into the old arena.")
+				(let index) (range 0i32 original_nodes.len)
+				(body (nodes.set index original_nodes[index])))
+			(let-mut declarations (array:alloc SelectedDeclaration original_declarations.len))
+			(for
+				(:doc "Only the selected declaration prefix was initialized by the module reader.")
+				(let index) (range 0i32 parsed/module/count)
+				(body (declarations.set index original_declarations[index])))
+			(return (ParsedFile.new (file parsed/file) (source (call copy_bytes (borrow-shared parsed/source)))
+				(flags (call copy_bytes (borrow-shared parsed/flags))) (context parsed/context)
+				(nodes (move nodes)) (declarations (move declarations)) (module parsed/module)))))
+
+	(fn parsed_files
+		(:doc "Initialize owning cache slots, copying only prepared entries during geometric workspace growth.")
+		(params (previous (shared-array ParsedFile)) (capacity i32)) (returns (owned-array ParsedFile))
+		(body
+			(let-mut output (array:alloc ParsedFile capacity))
+			(for
+				(:doc "Every destination slot is initialized exactly once, including currently unseen file identities.")
+				(let index) (range 0i32 capacity)
+				(body
+					(if
+						(:doc "A prepared existing entry carries its original diagnostic and selection state into the new workspace.")
+						(index.lt previous.len)
+						(then (output.set index (call clone_parsed_file (borrow-shared previous[index]))))
+						(else (output.set index (call empty_parsed_file))))))
+			(return (move output))))
+)
