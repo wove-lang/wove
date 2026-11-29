@@ -368,7 +368,7 @@ static inline bool fixture_jrand48_matches(unsigned short expected[3], const uns
 #endif
 
 // Compile the custom-configuration oracle only for visible native profiles.
-#if defined(WOVE_TEST_STDLIB_LCONG48)
+#if defined(WOVE_TEST_STDLIB_LCONG48) || defined(WOVE_TEST_STDLIB_SEED48)
 _Static_assert(_Generic(&lcong48, void (*)(unsigned short *): 1, default: 0), "native lcong48 prototype");
 
 // Give each variant a distinct 48-bit state, multiplier, and addend.
@@ -410,6 +410,8 @@ static inline bool fixture_lcong48_matches(int variant, const unsigned short inp
 	return fraction == native_fraction && nonnegative == native_nonnegative && caller_result == native_caller
 		&& signed_result == native_signed && reset_fraction == native_reset_fraction && reset_signed == native_reset_signed;
 }
+#endif
+
 // Exercise seed48 only under profiles that expose the SVID RNG family.
 #if defined(WOVE_TEST_STDLIB_SEED48)
 _Static_assert(_Generic(&seed48, unsigned short *(*)(unsigned short *): 1, default: 0), "native seed48 prototype");
@@ -457,4 +459,69 @@ static inline bool fixture_seed48_matches(const unsigned short state_a[3], const
 }
 #endif
 
+// Exercise the opaque reentrant generator where the effective header defines it.
+#if defined(WOVE_TEST_STDLIB_RAND48_REENTRANT)
+#define WOVE_TEST_RAND48R_EXACT(function, signature) \
+	_Static_assert(_Generic(&(function), signature: 1, default: 0), "native rand48_r prototype")
+WOVE_TEST_RAND48R_EXACT(srand48_r, int (*)(long, struct drand48_data *));
+WOVE_TEST_RAND48R_EXACT(drand48_r, int (*)(struct drand48_data *, double *));
+WOVE_TEST_RAND48R_EXACT(lrand48_r, int (*)(struct drand48_data *, long *));
+WOVE_TEST_RAND48R_EXACT(mrand48_r, int (*)(struct drand48_data *, long *));
+#undef WOVE_TEST_RAND48R_EXACT
+
+static struct drand48_data fixture_rand48r_states[2];
+
+// Compare a fresh Wove allocation with a native zero-initialized state.
+static inline bool fixture_rand48r_zero_matches(int status, double result)
+{
+	struct drand48_data state = {0};
+	double expected;
+	int native_status = drand48_r(&state, &expected);
+	return native_status == 0 && status == native_status && result == expected;
+}
+
+// Seed both independent native controls and preserve each status.
+static inline bool fixture_rand48r_seed_matches(long first_seed, long second_seed,
+	int first_status, int second_status)
+{
+	int native_first = srand48_r(first_seed, &fixture_rand48r_states[0]);
+	int native_second = srand48_r(second_seed, &fixture_rand48r_states[1]);
+	return native_first == 0 && native_second == 0 && first_status == native_first && second_status == native_second;
+}
+
+// Advance only the selected native control and compare its floating-point output.
+static inline bool fixture_rand48r_fraction_matches(int index, int status, double result)
+{
+	double expected;
+	int native_status = drand48_r(&fixture_rand48r_states[index], &expected);
+	return native_status == 0 && status == native_status && result == expected;
+}
+
+// Compare the matching status and nonnegative native long from the selected state.
+static inline bool fixture_rand48r_nonnegative_matches(int index, int status, long result)
+{
+	long expected;
+	int native_status = lrand48_r(&fixture_rand48r_states[index], &expected);
+	return native_status == 0 && status == native_status && result == expected;
+}
+
+// Compare the signed native long and its original status from the selected state.
+static inline bool fixture_rand48r_signed_matches(int index, int status, long result)
+{
+	long expected;
+	int native_status = mrand48_r(&fixture_rand48r_states[index], &expected);
+	return native_status == 0 && status == native_status && result == expected;
+}
+
+// Replay process-wide draws without any operations on the private state records.
+static inline bool fixture_rand48r_process_matches(long before_seed, long after_seed,
+	double before_fraction, long before_long, long after_signed)
+{
+	srand48(before_seed);
+	double native_fraction = drand48();
+	long native_long = lrand48();
+	srand48(after_seed);
+	long native_signed = mrand48();
+	return before_fraction == native_fraction && before_long == native_long && after_signed == native_signed;
+}
 #endif
