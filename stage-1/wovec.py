@@ -22,9 +22,8 @@ def main() -> int:
 	arguments = sys.argv[1:]
 	imports = None
 	root = ROOT
-	# The build supplies only the source snapshot root and uses the fixed entry.
+	# The default entry uses live compiler source beside this seed.
 	if not arguments:
-		root = Path(os.environ.get("WOVE_SEED_SOURCE", ROOT))
 		filename = os.path.relpath(root / COMPILER_ENTRY)
 	# Make requests a dependency sidecar from the same successful compilation.
 	elif len(arguments) == 3 and arguments[0] == "--make-deps":

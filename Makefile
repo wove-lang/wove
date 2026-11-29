@@ -14,6 +14,8 @@ VSCODE_SOURCES := $(addprefix $(VSCODE_EXTENSION)/,package.json package.json.lic
 VSCODE_LICENSES := LICENSE-MIT LICENSE-APACHE
 
 BUILD_VERSION := $(BUILD_DIR)/version.txt
+# Select build metadata through the same compile-time binding used by user modules.
+export WOVE_VERSION_PATH := $(abspath $(BUILD_VERSION))
 VERSION_GENERATOR := tools/build-info.sh
 VERSION_FIXTURES := tests/stage-2/version
 
@@ -23,17 +25,12 @@ BOOTSTRAP_COMPILER := $(STAGE1)/wovec
 COMPILER_ROOT := stage-2/wovec.wove
 NATIVE_COMPILER := $(STAGE2)/wovec
 FINAL_COMPILER := $(BUILD_DIR)/wovec
-SELF_HOST_SOURCE := $(BUILD_DIR)/self-host-source
-SELF_HOST_ENTRY := $(SELF_HOST_SOURCE)/$(COMPILER_ROOT)
-# A custom build directory isolates embeds in its staged graph.
-COMPILER_SOURCE_ARGS := $(if $(filter $(abspath build),$(abspath $(BUILD_DIR))),,"$(SELF_HOST_ENTRY)")
 SELF_HOST_VERIFIED := $(STAGE2)/wovec-self-hosted
 SELF_HOST_SMOKE := $(BUILD_DIR)/self-host-smoke
-SELF_HOST_INPUTS := tools/stage-compiler-inputs.sh
 SELF_HOST_FIXTURES := tests/stage-2/self_host
-# Track files and directories in the copied trees. The /. spelling avoids the stage-2 goal.
+# Track live files and directories, including newly added or removed inputs. The /. spelling avoids the stage-2 goal.
 COMPILER_INPUTS := stage-2/. $(sort $(filter-out stage-2,$(shell find stage-2 -print)))
-SELF_HOST_TREE_INPUTS := $(COMPILER_INPUTS) $(sort $(shell find runtime -print))
+COMPILER_BUILD_INPUTS := $(COMPILER_INPUTS) $(sort $(shell find runtime -print))
 BUILD_COMMAND := tools/run-build-command.py
 HASHING_FIXTURES := tests/stage-2/hashing
 HASHING_CASES := $(HASHING_FIXTURES)/cases.tsv
@@ -168,8 +165,8 @@ stage-1: $(BOOTSTRAP_COMPILER)
 stage-2: $(NATIVE_COMPILER)
 
 # Compare all native emissions from the same graph and exercise the final executable.
-self-host: $(FINAL_COMPILER) $(SELF_HOST_SOURCE)/.ready
-	"$(FINAL_COMPILER)" cc --release $(COMPILER_SOURCE_ARGS) -o "$(SELF_HOST_VERIFIED)"
+self-host: $(FINAL_COMPILER)
+	"$(FINAL_COMPILER)" cc --release "$(COMPILER_ROOT)" -o "$(SELF_HOST_VERIFIED)"
 	cmp "$(STAGE2)/.wovec-cache/default/wovec/bin/main.c" "$(BUILD_DIR)/.wovec-cache/release/wovec/bin/main.c"
 	cmp "$(STAGE2)/.wovec-cache/default/wovec/bin/main.c" "$(STAGE2)/.wovec-cache/release/wovec-self-hosted/bin/main.c"
 	"$(FINAL_COMPILER)" bin "$(NATIVE_CLI_FIXTURES)/input.wove" -o "$(SELF_HOST_SMOKE)"
@@ -520,10 +517,10 @@ test-stage-1-environment:
 	WOVE_TEST_CLANG="$(CLANG)" $(PYTHON) "$(OWNERSHIP_TESTS)/environment/check.py" stage-1/wovec.py runtime "$(OWNERSHIP_TESTS)/environment/cases.jsonc"
 
 # Lower the ordinary compiler entry directly with the Python seed.
-$(STAGE1)/wovec.c: $(SELF_HOST_SOURCE)/.ready $(SEED) $(BUILD_COMMAND) $(BUILD_VERSION) force-build-info
+$(STAGE1)/wovec.c: $(COMPILER_ROOT) $(COMPILER_BUILD_INPUTS) $(SEED) $(BUILD_COMMAND) $(BUILD_VERSION) force-build-info
 	$(call build_versioned,mkdir -p "$(@D)"; c_output="$@.tmp.$$$$"; \
 		trap 'rm -f "$$c_output"' 0; $(PYTHON) "$(BUILD_COMMAND)" --stdout "$$c_output" -- \
-		env WOVE_SEED_SOURCE="$(abspath $(SELF_HOST_SOURCE))" $(SEED_COMPILER); \
+		env $(SEED_COMPILER) "$(COMPILER_ROOT)"; \
 		mv "$$c_output" "$@")
 
 # Publish the generated pair after the seed has resolved and emitted its graph.
@@ -582,21 +579,17 @@ define build_versioned
 	fi
 endef
 
-# Keep the relative version and runtime embeds inside the selected build directory.
-$(SELF_HOST_SOURCE)/.ready: $(SELF_HOST_INPUTS) $(COMPILER_ROOT) $(SELF_HOST_TREE_INPUTS) $(BUILD_VERSION) force-build-info
-	$(call build_versioned,sh "$(SELF_HOST_INPUTS)" "$(@D)" "$(BUILD_VERSION)")
-
 # Let native compiler builds resolve their flags from the selected profile.
 define build_with_wovec
 	$(call build_versioned,printf 'Building %s\n' "$@"; \
 		$(PYTHON) "$(BUILD_COMMAND)" \
-		"$<" bin $(1) $(COMPILER_SOURCE_ARGS) $(2))
+		"$<" bin $(1) "$(COMPILER_ROOT)" $(2))
 endef
 
-$(NATIVE_COMPILER): $(BOOTSTRAP_COMPILER) $(SELF_HOST_SOURCE)/.ready $(BUILD_COMMAND) wovec.jsonc $(BUILD_VERSION) force-build-info
+$(NATIVE_COMPILER): $(BOOTSTRAP_COMPILER) $(COMPILER_BUILD_INPUTS) $(BUILD_COMMAND) wovec.jsonc $(BUILD_VERSION) force-build-info
 	$(call build_with_wovec,,-o "$@")
 
-$(FINAL_COMPILER): $(NATIVE_COMPILER) $(SELF_HOST_SOURCE)/.ready $(BUILD_COMMAND) wovec.jsonc $(BUILD_VERSION) force-build-info
+$(FINAL_COMPILER): $(NATIVE_COMPILER) $(COMPILER_BUILD_INPUTS) $(BUILD_COMMAND) wovec.jsonc $(BUILD_VERSION) force-build-info
 	$(call build_with_wovec,--release,$(if $(filter $(abspath build/wovec),$(abspath $@)),,-o "$@"))
 
 # Link the standalone seed utilities against the same runtime.
