@@ -12,16 +12,22 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from native_plan.check import plan_rows
+from certify import certify, Declined
 
 
 # Capture the internal report without changing the ordinary native build options.
-def invoke(compiler, project, arguments, header=None):
+def invoke(compiler, project, arguments, header=None, units=None, overrides=None):
 	environment = dict(os.environ)
-	for name in ("WOVE_NATIVE_PLAN", "WOVE_CONTEXT_PLAN", "WOVE_CONTEXT_HEADER"):
+	for name in ("WOVE_NATIVE_PLAN", "WOVE_CONTEXT_PLAN", "WOVE_CONTEXT_HEADER", "WOVE_CONTEXT_UNITS"):
 		environment.pop(name, None)
 	if header is not None:
 		environment["WOVE_CONTEXT_PLAN"] = "1"
 		environment["WOVE_CONTEXT_HEADER"] = str(header)
+	if units is not None:
+		environment["WOVE_CONTEXT_UNITS"] = str(units)
+		environment["WOVE_CONTEXT_FACTS"] = "1"
+	if overrides:
+		environment.update(overrides)
 	result = subprocess.run([compiler, *arguments], cwd=project, env=environment,
 		text=True, capture_output=True, timeout=120)
 	assert result.returncode == 0, (result.args, result.stdout, result.stderr)
@@ -33,7 +39,20 @@ def check_case(case, compiler, fixtures, project):
 	for name in case["files"]:
 		source = fixtures / name
 		shutil.copyfile(source, project / source.name)
-	options = ["--cflag=" + value for value in case.get("cflags", [])]
+	if case.get("runtime_fixture"):
+		shutil.copyfile(fixtures.parents[2] / "runtime/wove_runtime.h", project / "wove_runtime.h")
+	for copy in case.get("copies", []):
+		shutil.copyfile(project / copy["from"], project / copy["to"])
+	if "project" in case:
+		(project / "wovec.jsonc").write_text(json.dumps(case["project"]))
+	clang = os.environ.get("CLANG", "clang")
+	native_objects = []
+	for name in case.get("native_sources", []):
+		path = project / name
+		output = path.with_suffix(".o")
+		subprocess.run([clang, *case["compile"], "-I", project, "-c", path, "-o", output], check=True, timeout=60)
+		native_objects.append(output)
+	options = ([] if "project" in case else ["--cflag=" + value for value in case.get("cflags", [])]) + ["--link=" + str(path) for path in native_objects]
 	header = project / "context-interface.h"
 	ordinary = project / ".wovec-cache/default/ordinary/bin/main.c"
 	planned = project / ".wovec-cache/default/planned/bin/main.c"
@@ -65,6 +84,103 @@ def check_case(case, compiler, fixtures, project):
 	program = project / "program"
 	invoke(compiler, project, ["bin", case["entry"], *options, "-o", str(program)], header)
 	assert subprocess.run([program], cwd=project, timeout=30).returncode == case["exit"]
+	for names in case.get("parts", []):
+		parts = [project / "main.c", *(project / name for name in names)]
+		report = invoke(compiler, project, ["cc", case["entry"], "-o", "planned"], header, len(names))
+		assert not any(row.kind == "closure-incomplete" for row in report), report
+		assert ordinary.read_bytes() == planned.read_bytes()
+		before = [path.read_bytes() for path in [header, *parts]]
+		invoke(compiler, project, ["cc", case["entry"], "-o", "planned"], header, len(names))
+		assert before == [path.read_bytes() for path in [header, *parts]]
+		if len(names) == 4:
+			for fault in case.get("abi_faults", []):
+				wrapper = project / "clang-fault.py"
+				shutil.copyfile(fixtures / "clang-fault.py", wrapper)
+				wrapper.chmod(0o755)
+				control = dict(fault, program=clang, query=case["abi_query"])
+				if "stdout" in control:
+					control["stdout"] = str(fixtures / control["stdout"])
+				control_path = project / "clang-control.json"
+				control_path.write_text(json.dumps(control))
+				failed = invoke(compiler, project, ["cc", case["entry"], "-o", "planned"], header, len(names),
+					{"CLANG": str(wrapper), "WOVE_CONTEXT_FACTS": "1", "WOVE_CONTEXT_CLANG_CONTROL": str(control_path)})
+				assert any(row.kind == "closure-incomplete" for row in failed), failed
+				assert not any(row.kind == "closure-interface" for row in failed), failed
+				assert before == [path.read_bytes() for path in [header, *parts]]
+				assert ordinary.read_bytes() == planned.read_bytes()
+		packed = (project / "context-options.bin").read_bytes()
+		assert packed.endswith(b"\0")
+		selected = [value.decode() for value in packed.split(b"\0")[:-1]]
+		assert all(value in selected for value in case["compile"]), selected
+		callbacks = re.findall(case["callback_pattern"], header.read_text()) if "callback_pattern" in case else []
+		try:
+			proof = certify(clang, selected, project, names, case["proof_pattern"], callbacks, abi_verified=True)
+		except Declined as error:
+			assert case.get("context_rejection", "") and case["context_rejection"] in str(error), str(error)
+			assert before == [path.read_bytes() for path in [header, *parts]]
+			assert subprocess.run([program], cwd=project, timeout=30).returncode == case["exit"]
+			continue
+		assert "context_rejection" not in case, proof
+		(project / "context-proof.json").write_text(json.dumps(proof, indent=2) + "\n")
+		assert (project / "context-serial.c").read_bytes() == ordinary.read_bytes() + case["runtime_suffix"].encode()
+
+		split = project / "split-program"
+		objects = [part.with_suffix(".o") for part in parts]
+		for index, (part, output) in enumerate(zip(parts, objects)):
+			body_flags = case.get("body_compile", []) if index else []
+			subprocess.run([clang, *selected, *body_flags, "-c", part, "-o", output], cwd=project, check=True, timeout=120)
+		subprocess.run([clang, *case["link"], *objects, *native_objects, "-o", split], cwd=project, check=True, timeout=120)
+		assert subprocess.run([split], cwd=project, timeout=30).returncode == case["exit"]
+		if "tracking" in case:
+			tracking = case["tracking"]
+			tracked_objects = []
+			for index, part in enumerate(parts):
+				output = part.with_suffix(".tracked.o")
+				flags = tracking["body"] if index else tracking["native"]
+				body_flags = case.get("body_compile", []) if index else []
+				subprocess.run([clang, *selected, *body_flags, *flags, "-c", part, "-o", output], check=True, timeout=120)
+				tracked_objects.append(output)
+			tracked = project / "tracked-program"
+			subprocess.run([clang, *selected, project / tracking["source"], *tracked_objects, "-o", tracked], check=True, timeout=120)
+			result = subprocess.run([tracked], capture_output=True, timeout=30)
+			assert result.returncode == case["exit"] and not result.stdout and not result.stderr, result
+		if "callback_pattern" not in case:
+			continue
+		callbacks = re.findall(case["callback_pattern"], header.read_text())
+		assert callbacks
+		symbols = [subprocess.run(["nm", "-g", path], check=True, capture_output=True, text=True).stdout
+			for path in objects]
+		for callback in callbacks:
+			definitions = [line.split() for table in symbols for line in table.splitlines()
+				if line.split() and line.split()[-1].lstrip("_") == callback and line.split()[-2] != "U"]
+			assert len(definitions) == 1, (callback, definitions)
+	if "native_failure" in case:
+		check_native_failure(case, compiler, project, options, header, program)
+
+
+# An invalid native program keeps its ordinary diagnostic and previous published artifacts with the experiment enabled.
+def check_native_failure(case, compiler, project, options, header, program):
+	failure = case["native_failure"]
+	shutil.copyfile(project / failure["source"], project / failure["target"])
+	retained = project / failure["retained"]
+	before = {path: path.read_bytes() for path in (program, retained)}
+	diagnostics = []
+	for enabled in (False, True):
+		environment = {key: value for key, value in os.environ.items() if not key.startswith("WOVE_CONTEXT_")}
+		if enabled:
+			environment.update(WOVE_CONTEXT_PLAN="1", WOVE_CONTEXT_UNITS="4", WOVE_CONTEXT_FACTS="1", WOVE_CONTEXT_HEADER=str(header))
+		result = subprocess.run([compiler, "bin", case["entry"], *options, "-o", str(program)],
+			cwd=project, env=environment, capture_output=True, text=True, timeout=120)
+		assert result.returncode == failure["status"] and not result.stdout, result
+		assert failure["message"] in result.stderr, result.stderr
+		diagnostics.append([json.loads(line) for line in result.stderr.splitlines() if line.startswith("{")])
+		assert diagnostics[-1] and diagnostics[-1][-1]["code"] == failure["code"], result.stderr
+		assert all(path.read_bytes() == contents for path, contents in before.items())
+		assert subprocess.run([program], cwd=project, timeout=30).returncode == case["exit"]
+		if enabled:
+			rows = plan_rows(result.stderr)
+			assert sum(row.kind in ("closure-incomplete", "closure-interface") for row in rows) == 1, rows
+	assert diagnostics[0] == diagnostics[1], diagnostics
 
 
 # Keep all inputs and expected spellings in the fixture manifest and use only regular literal paths.

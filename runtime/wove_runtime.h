@@ -878,14 +878,15 @@ static inline bool wvrt_u256_mul_overflow(wvrt_u256 wvrt_left, wvrt_u256 wvrt_ri
 
 // Include the signed 128-bit minimum only when the target defines the native type.
 #ifdef WVRT_HAS_INT128
-#define WVRT_WIDE_SIGNED_MIN wvrt_i128: WVRT_I128_NEG_C(UINT64_C(0x8000000000000000), 0),
+#define WVRT_WIDE_SIGNED_MIN wvrt_i128: WVRT_I128_NEG_C(0x8000000000000000ULL, 0),
 #else
 #define WVRT_WIDE_SIGNED_MIN
 #endif
 
 // Return the selected signed minimum, or zero for an unsigned integer.
+// Narrow minima keep one promoted-int spelling with hosted or resource headers.
 #define wvrt_int_signed_min(value) \
-	_Generic((value), int8_t: INT8_MIN, int16_t: INT16_MIN, \
+	_Generic((value), int8_t: (-127 - 1), int16_t: (-32767 - 1), \
 		int32_t: INT32_MIN, int64_t: INT64_MIN, WVRT_WIDE_SIGNED_MIN WVRT_INT256_SIGNED_MIN default: 0)
 
 // Avoid undefined signed arithmetic and leave the destination alone on failure.
