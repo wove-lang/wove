@@ -163,7 +163,7 @@ stage-1: $(BOOTSTRAP_COMPILER)
 stage-2: $(NATIVE_COMPILER)
 
 # Compare all native emissions from the same graph and exercise the final executable.
-self-host: export WOVE_BUILD_CLANG = $(CLANG)
+self-host: export WOVE_BUILD_CLANG = $(CLANG) $(CFLAGS)
 self-host: $(FINAL_COMPILER) $(SELF_HOST_SOURCE)/.ready
 	CLANG="$(abspath $(BUILD_CLANG))" "$(FINAL_COMPILER)" cc --release $(COMPILER_SOURCE_ARGS) -o "$(SELF_HOST_VERIFIED)"
 	cmp "$(STAGE2)/.wovec-cache/default/wovec/bin/main.c" "$(BUILD_DIR)/.wovec-cache/release/wovec/bin/main.c"
