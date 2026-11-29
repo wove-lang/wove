@@ -911,24 +911,31 @@ library with Clang builtins disabled.
 | --- | --- |
 | Built-in `f32` and `f64` parameters and results | `cos`, `sin`, `sqrt`, `cosf`, `hypot`, and `fma` |
 | Writable scalar references | `frexp` and `remquo` with `i32` outputs, and `modff` with an `f32` output |
+| Shared scalar references | `getpayload`, `getpayloadf`, and `getpayloadl` borrow pointers to `const double`, `const float`, and `const long double`, respectively. The installed fixtures compare their results with direct C on a quiet NaN and a finite value. |
 | Native integer and fixed C-string contracts | `llround` returns a native `long long`, and `nan` converts a shared byte view |
 | Macro calls and header values | `fpclassify`, `isfinite`, `FP_NAN`, `HUGE_VAL`, and `M_PI_2` |
 | Target selection | The Linux/macOS POSIX group exposes `j0`. Graph fixtures reject Darwin `__sinpi` under Linux and Linux `drem` under macOS at the requesting name. |
 
+On glibc 2.41, the payload and ordering functions have the expected
+pointer prototypes in C11, C17, and C23 with `_GNU_SOURCE`,
+`__STDC_WANT_IEC_60559_EXT__`, or `__STDC_WANT_IEC_60559_BFP_EXT__`.
+The audited ISO, POSIX, X/Open, and `_DEFAULT_SOURCE` profiles hide all
+nine declarations. The macOS 27.2 SDK hides them in all audited profiles.
+
 A macOS header audit built and linked wrappers for 151 existing function
 declarations. The remaining ABI gaps include these contracts:
 
-- `FloatEval`, `DoubleEval`, and `LongDouble` require native floating
-  aliases for `float_t`, `double_t`, and `long double`. This includes
-  the long-double function families, macros such as `HUGE_VALL`, and
-  writable outputs such as `modfl`. The underlying C type must follow
-  the selected target and header.
-- `totalorder*`, `totalordermag*`, and `getpayload*` use shared scalar
-  references in the pointer forms. The provider still needs feature-profile
-  coverage and a prototype availability check for `pointer_parameters`
-  because older glibc headers declared the ordering functions by value.
-  Long-double variants also require the native alias above. Separate
-  `__STDC_VERSION_MATH_H__` markers need feature-macro checks.
+- The wider `FloatEval`, `DoubleEval`, and `LongDouble` surfaces need
+  per-declaration target coverage for `float_t`, `double_t`, and
+  `long double`. The underlying C types follow the selected target and
+  header, including for macros and writable outputs.
+- `totalorder*` and `totalordermag*` still need prototype-aware optional
+  selection at the import. Bare `c_optional` resolves names, and
+  `c_prototype` checks the signature when Clang compiles emitted C.
+  Glibc 2.31 changed the ordering families from values to const pointers.
+  The archived `pointer_parameters` marker is pending this generic
+  prerequisite. [#1053](https://github.com/wove-lang/wove/issues/1053) · [Glibc 2.31 release notes](https://sourceware.org/legacy-ml/libc-announce/2020/msg00001.html)
+- The separate `__STDC_VERSION_MATH_H__` markers need feature-macro checks.
 - The Darwin `__sincos*` functions use native `void` results and writable
   outputs. Their exact signatures and availability need activation coverage.
   Optional classification macros such as
