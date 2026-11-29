@@ -8,6 +8,7 @@ make=$1
 work=$(mktemp -d "$2/self-host-check.XXXXXX")
 version=$(cat "$3")
 source_root=$(pwd -P)
+python=${4:-python3}
 trap 'rm -rf -- "$work"' 0
 trap 'exit 1' HUP INT TERM
 
@@ -46,7 +47,7 @@ build() {
 check_snapshot() {
 	diff -r stage-2 "$snapshot/stage-2"
 	diff -r runtime "$snapshot/runtime"
-	cmp "$output/$native_unit" "$output/.wovec-cache/default/wovec/bin/main.c"
+	cmp "$output/$native_unit" "$output/.wovec-cache/release/wovec/bin/main.c"
 }
 
 # Record both artifact bytes and timestamps before a rebuild.
@@ -77,6 +78,33 @@ test ! -e "$output/stage-2/source_scan"
 cp "$source_root/tests/stage-2/source_scan.wove" "$source_root/tests/stage-2/source_scan.probe.c" \
 	"$source_root/tests/stage-2/emit_source_probe.py" tests/stage-2/
 check_snapshot
+
+# Direct profile invocations must read live edits before Make refreshes the staged snapshot.
+"$python" - "$output/wovec" <<'PYTHON'
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+path = Path("stage-2/wovec.wove")
+original = path.read_bytes()
+stamp = path.stat()
+# An unmatched live delimiter must be diagnosed through both implicit entry commands.
+try:
+    path.write_bytes(original + b"(")
+    for arguments in (("cc", "--check"), ("bin", "--release")):
+        result = subprocess.run([sys.argv[1], *arguments], capture_output=True, timeout=60)
+        assert result.returncode == 1 and not result.stdout, result
+        diagnostic = json.loads(result.stderr)
+        assert diagnostic["code"] == 9, diagnostic
+        assert diagnostic["location"]["file"] == str(path), diagnostic
+# Keep both the source bytes and Make's freshness checks intact for the incremental scenarios.
+finally:
+    path.write_bytes(original)
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+PYTHON
+
 save_products
 build all "$numbered"
 check_unchanged
