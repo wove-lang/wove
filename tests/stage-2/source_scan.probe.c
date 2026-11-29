@@ -790,16 +790,22 @@ static bool read_graph_files(char **args, SuppliedFile *files, int32_t count, ui
 			return false;
 		}
 		const int32_t source_start = *length;
+		uint64_t excluded_headers = 0;
+		// Index each canonical source once while its immutable bytes are available.
 		if (i == identity) {
 			int32_t width;
 			uint8_t *bytes = read_source(args[2], &width);
 			const bool added = bytes != NULL && append_graph_bytes(arena, length, bytes, (size_t)width);
+			// Calculate the mask for the same bytes the graph will read.
+			if (added) {
+				excluded_headers = excluded_c_header_bits((wvrt_slice){bytes, width, sizeof(*bytes)});
+			}
 			free(bytes);
 			if (!added) {
 				return false;
 			}
 		}
-		files[i] = (SuppliedFile){identity, path_start, source_start, source_start, *length, false};
+		files[i] = (SuppliedFile){identity, path_start, source_start, source_start, *length, false, excluded_headers};
 	}
 	// Every path points directly to its canonical file row.
 	for (int32_t i = 0; i < count; ++i) {
@@ -828,7 +834,7 @@ static bool read_graph_assets(char **args, SuppliedFile *assets, int32_t count, 
 		const bool added = bytes != NULL && append_graph_bytes(arena, length, bytes, (size_t)width);
 		free(bytes);
 		if (!added) { return false; }
-		assets[i] = (SuppliedFile){i, start, payload, payload, *length, false};
+		assets[i] = (SuppliedFile){i, start, payload, payload, *length, false, 0};
 	}
 	return true;
 }
