@@ -300,8 +300,47 @@
 				(body (set slot slot.inc)))
 			(return slot)))
 
+	(struct GraphCPreparation
+		(:doc "Keep the serial include operands, validation result, and generated name prefix for both emission passes.")
+		(fields (paths (owned-array u8)) (include_rows (owned-array CInclude))
+			(headers Includes) (name_prefix i32)))
+
+	(fn prepare_graph_c
+		(:doc "Validate and retain the serial include order. Choose generated names when C is needed.")
+		(params (arena (shared-array u8)) (files (shared-array SuppliedFile)) (bindings (shared-array GraphBinding))
+			(trees (shared-array ScalarTree)) (nodes (shared-array SourceNode)) (functions (shared-array ScalarFunction))
+			(records (shared-array ScalarRecord)) (root i32) (check_only bool))
+		(returns GraphCPreparation)
+		(body
+			(let capacity (call include_capacity (borrow-shared bindings) 0i32 bindings.len))
+			(if
+				(:doc "An oversized include arena reports capacity at the original module span.")
+				capacity/bytes.ltz
+				(then
+					(let tree trees[root])
+					(let failure (Includes.new (count 0i32) (length 0i32) (file root)
+						(start tree/start) (end tree/end) (error 16u32) (stdint (bool false)) (runtime (bool false))))
+					(return (GraphCPreparation.new (paths (array:alloc u8 0i32))
+						(include_rows (array:alloc CInclude 0i32)) (headers failure) (name_prefix 0i32)))))
+			(let-mut paths (array:alloc u8 capacity/bytes))
+			(let-mut includes (array:alloc CInclude capacity/rows))
+			(let headers (call prepare_includes (borrow-shared arena) (borrow-shared files)
+				(borrow-shared bindings) 0i32 bindings.len (borrow-mut paths) (borrow-mut includes)))
+			(let-mut name_prefix 0i32)
+			(if
+				(:doc "Header failure and check-only mode complete before reserving generated identifiers.")
+				(check_only.not.and headers/error.eqz)
+				(then
+					(let-mut occupied (array:alloc u8 (call native_prefix_capacity
+						(borrow-shared bindings) (borrow-shared records))))
+					(set name_prefix (call choose_name_prefix (borrow-shared arena) (borrow-shared files)
+						(borrow-shared bindings) (borrow-shared nodes) (borrow-shared records)
+						(borrow-shared functions) (borrow-mut occupied)))))
+			(return (GraphCPreparation.new (paths (move paths)) (include_rows (move includes))
+				(headers headers) (name_prefix name_prefix)))))
+
 	(fn write_graph_c
-		(:doc `Measure or emit a complete C unit using the checked graph tables.
+		(:doc `Measure or emit a complete C unit using the checked graph and prepared header data.
 
 		A sizing call returns the byte count. The disk driver requests that count,
 		allocates exactly that many bytes, and calls again with the known size.
@@ -312,25 +351,14 @@
 			(parameters (shared-array ScalarParameter)) (statements (shared-array ScalarStatement))
 			(records (shared-array ScalarRecord)) (expressions (shared-array ScalarExpression))
 			(root i32) (plan GraphPlan) (tests (shared-array DiscoveredTest)) (private_helpers bool)
-			(check_only bool) (measuring bool) (size i32) (output (mut-array u8)))
+			(prepared (shared-ref GraphCPreparation)) (check_only bool) (measuring bool) (size i32) (output (mut-array u8)))
 		(returns GraphOutput)
 		(body
 			(let tree trees[root])
 			(let source_base files[root]/source_start)
-			(let binding_count bindings.len)
-			(let capacity (call include_capacity (borrow-shared bindings) 0i32 binding_count))
+			(let headers prepared/headers)
 			(if
-				(:doc "The aggregate include storage must fit in the signed slice length.")
-				capacity/bytes.ltz
-				(then (return (call graph_output 0i32 -1i32 root
-					tree/start tree/end 16u32))))
-			(let-mut paths (array:alloc u8 capacity/bytes))
-			(let-mut includes (array:alloc CInclude capacity/rows))
-			(let headers (call prepare_includes (borrow-shared arena) (borrow-shared files)
-				(borrow-shared bindings) 0i32 binding_count
-				(borrow-mut paths) (borrow-mut includes)))
-			(if
-				(:doc "A malformed header operand belongs to the original bridge declaration.")
+				(:doc "Preparation retains the original diagnostic for an invalid header or capacity.")
 				headers/error.gtz
 				(then (return (call graph_output 0i32 -1i32 headers/file
 					headers/start headers/end headers/error))))
@@ -339,10 +367,7 @@
 				check_only
 				(then (return (call graph_output 0i32 -1i32 root
 					tree/start tree/end 0u32))))
-			(let-mut occupied (array:alloc u8 (call native_prefix_capacity (borrow-shared bindings) (borrow-shared records))))
-			(let name_prefix (call choose_name_prefix (borrow-shared arena) (borrow-shared files)
-				(borrow-shared bindings) (borrow-shared nodes) (borrow-shared records)
-				(borrow-shared functions) (borrow-mut occupied)))
+			(let name_prefix prepared/name_prefix)
 			(let test_count plan/test_count)
 			(let-mut limit output.len)
 			(if
@@ -357,7 +382,7 @@
 						(borrow-mut bindings) (borrow-shared nodes) (borrow-shared functions)
 						(borrow-shared parameters) (borrow-shared statements) (borrow-shared records)
 						(borrow-shared expressions) (borrow-shared tests) test_count private_helpers plan/library_os
-						(borrow-shared paths) (borrow-shared includes) headers name_prefix
+						(borrow-shared prepared/paths) (borrow-shared prepared/include_rows) headers name_prefix
 						(borrow-mut output) (bool false)))
 					(if
 						(:doc "A short destination keeps its bytes and reports the original entry span.")
@@ -380,7 +405,7 @@
 				(borrow-mut bindings) (borrow-shared nodes) (borrow-shared functions)
 				(borrow-shared parameters) (borrow-shared statements) (borrow-shared records)
 				(borrow-shared expressions) (borrow-shared tests) test_count private_helpers plan/library_os
-				(borrow-shared paths) (borrow-shared includes) headers name_prefix
+				(borrow-shared prepared/paths) (borrow-shared prepared/include_rows) headers name_prefix
 				(borrow-mut output) (bool true)))
 			(return (call graph_output written.to-i32 -1i32 root
 				tree/start tree/end 0u32))))
@@ -737,11 +762,14 @@
 							(borrow-shared records) (borrow-shared expressions) root plan (borrow-shared tests)
 							(borrow-shared assignments) count (borrow-shared verified_includes) foreign
 							(borrow-mut output) (borrow-mut unit_ends) (bool false)))))))
+			(let prepared (call prepare_graph_c (borrow-shared arena) (borrow-shared files)
+				(borrow-shared bindings) (borrow-shared trees) (borrow-shared nodes) (borrow-shared functions)
+				(borrow-shared records) root (bool false)))
 			(let emitted (call write_graph_c (borrow-shared arena) (borrow-shared files)
 				(borrow-mut bindings) (borrow-shared trees)
 				(borrow-shared nodes) (borrow-shared functions) (borrow-shared parameters)
 				(borrow-shared statements) (borrow-shared records) (borrow-shared expressions)
-				root plan (borrow-shared tests) private_helpers
+				root plan (borrow-shared tests) private_helpers (borrow-shared prepared)
 				(bool false) (bool false) -1i32 (borrow-mut output)))
 			(if
 				(:doc "Expose the serial translation unit as one numbered part on a successful probe request.")
