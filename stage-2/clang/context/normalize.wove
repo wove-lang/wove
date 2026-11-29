@@ -1,0 +1,177 @@
+(module context_normalize
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Normalize only the linkage and literal-grouping differences admitted by the reference certificate.")
+
+	(use wove-file "./tokens.wove" (only (type ContextToken) token_equals token_punctuation
+		(value identifier_token) (value number_token)))
+	(use wove-file "./model.wove" (only (type ContextDeclaration) (type ContextParse)
+		(value native_context) (value context_directive) (value function_prototype) (value object_declaration)))
+	(use wove-file "./words.wove" (only context_word_in))
+	(use wove-file "../macro_tokens.wove" (only macro_digit))
+	(use wove-file "../../c/identifiers.wove" (only is_c_identifier_byte))
+
+	(let extern_word "extern")
+	(let extension_word "__extension__")
+	(let static_word "static")
+	(let const_word "const")
+	(let inline_word "inline")
+	(let attribute_word "__attribute__")
+	(let unused_word "unused")
+	(let return_words "return\u0000case\u0000")
+
+	(fn context_integer_digit
+		(:doc "Recognize a radix digit without interpreting the integer's value or signedness.")
+		(params (byte u8) (radix i32)) (returns bool)
+		(body
+			(if
+				(:doc "Binary words admit only zero or one; other radices retain every decimal digit.")
+				(call macro_digit byte)
+				(then (return (bool:or (radix.not-eq 2i32) (u8:not-lt 49u8 byte)))))
+			(return (bool:and (radix.eq 16i32)
+				(bool:or (bool:and (byte.not-lt 65u8) (byte.lt 71u8))
+					(bool:and (byte.not-lt 97u8) (byte.lt 103u8)))))))
+
+	(fn context_integer_token
+		(:doc "Match the reference's whole decimal/binary/hex integer spelling with only u/U/l/L suffix bytes.")
+		(params (source (shared-array u8)) (token ContextToken)) (returns bool)
+		(body
+			(if (token/kind.not-eq number_token) (then (return (bool false))))
+			(let-mut cursor token/start)
+			(let-mut radix 10i32)
+			(if
+				(:doc "Only explicit 0x or 0b changes the digit alphabet; leading decimal zeros remain part of the spelling.")
+				(bool:and (i32:ge (token/end.sub cursor) 2i32) (u8:eq source[cursor] 48u8))
+				(then
+					(let prefix source[cursor.inc])
+					(if (bool:or (prefix.eq 120u8) (prefix.eq 88u8)) (then (set radix 16i32) (set cursor (cursor.add 2i32))))
+					(if (bool:or (prefix.eq 98u8) (prefix.eq 66u8)) (then (set radix 2i32) (set cursor (cursor.add 2i32))))))
+			(let start cursor)
+			(while
+				(:doc "At least one radix digit must precede any suffix.")
+				(bool:and (cursor.lt token/end) (call context_integer_digit source[cursor] radix))
+				(body (set cursor cursor.inc)))
+			(if (cursor.eq start) (then (return (bool false))))
+			(while
+				(:doc "An exponent, decimal point or other identifier suffix prevents literal-group removal.")
+				(cursor.lt token/end)
+				(body
+					(let byte source[cursor])
+					(if
+						(:doc "The reference admits exactly these integer suffix bytes.")
+						(bool:not (bool:or (bool:or (byte.eq 117u8) (byte.eq 85u8))
+							(bool:or (byte.eq 108u8) (byte.eq 76u8))))
+						(then (return (bool false))))
+					(set cursor cursor.inc)))
+			(return (bool true))))
+
+	(fn context_group_can_close
+		(:doc "Remove a single integer's redundant grouping, preserving call, declarator and control parentheses.")
+		(params (source (shared-array u8)) (tokens (shared-array ContextToken)) (first i32) (end i32)) (returns bool)
+		(body
+			(if (i32:lt (end.sub first) 3i32) (then (return (bool false))))
+			(if
+				(:doc "Only the complete three-token grouping can collapse.")
+				(bool:or (bool:not (call token_punctuation (borrow-shared source) tokens[(end.sub 3i32)] 40u8))
+					(bool:or (bool:not (call context_integer_token (borrow-shared source) tokens[end.dec.dec]))
+						(bool:not (call token_punctuation (borrow-shared source) tokens[end.dec] 41u8))))
+				(then (return (bool false))))
+			(if (i32:eq (end.sub first) 3i32) (then (return (bool true))))
+			(let previous tokens[(end.sub 4i32)])
+			(if
+				(:doc "A preceding close-delimiter keeps its following parenthesis syntactic.")
+				(bool:or (call token_punctuation (borrow-shared source) previous 41u8)
+					(call token_punctuation (borrow-shared source) previous 93u8))
+				(then (return (bool false))))
+			(if
+				(:doc "Only return and case may introduce a removable parenthesized integer after an identifier.")
+				(previous/kind.eq identifier_token)
+				(then (return (call context_word_in (borrow-shared source) previous (borrow-shared return_words)))))
+			(return (bool true))))
+
+	(fn context_callback_prefix
+		(:doc "Recognize the exact original static-inline-unused callback prefix that becomes one external definition.")
+		(params (source (shared-array u8)) (tokens (shared-array ContextToken)) (first i32) (end i32)) (returns bool)
+		(body
+			(if (i32:lt (end.sub first) 8i32) (then (return (bool false))))
+			(if (bool:not (call token_equals (borrow-shared source) tokens[first] (borrow-shared static_word))) (then (return (bool false))))
+			(if (bool:not (call token_equals (borrow-shared source) tokens[first.inc] (borrow-shared inline_word))) (then (return (bool false))))
+			(if (bool:not (call token_equals (borrow-shared source) tokens[(first.add 2i32)] (borrow-shared attribute_word))) (then (return (bool false))))
+			(if (bool:not (call token_punctuation (borrow-shared source) tokens[(first.add 3i32)] 40u8)) (then (return (bool false))))
+			(if (bool:not (call token_punctuation (borrow-shared source) tokens[(first.add 4i32)] 40u8)) (then (return (bool false))))
+			(if (bool:not (call token_equals (borrow-shared source) tokens[(first.add 5i32)] (borrow-shared unused_word))) (then (return (bool false))))
+			(return (bool:and (call token_punctuation (borrow-shared source) tokens[(first.add 6i32)] 41u8)
+				(call token_punctuation (borrow-shared source) tokens[(first.add 7i32)] 41u8)))))
+
+	(fn normalize_context_declarations
+		(:doc "Compact selected declarations in place while preserving opaque native context and stable byte-span keys.")
+		(params (source (shared-array u8)) (tokens (mut-array ContextToken))
+			(rows (mut-array ContextDeclaration)) (count i32) (callbacks (shared-array u8))) (returns ContextParse)
+		(body
+			(let-mut output 0i32)
+			(for
+				(:doc "Every output write is at or before its input token, so later declarations stay readable.")
+				(let index) (range 0i32 count)
+				(body
+					(let row rows[index])
+					(let first output)
+					(let-mut body -1i32)
+					(let selected (bool:and (row/kind.not-eq native_context) (row/kind.not-eq context_directive)))
+					(for
+						(:doc "Literal grouping is normalized only for selected observations, never for retained native context.")
+						(let token_index) (range row/first row/last)
+						(body
+							(let token tokens[token_index])
+							(if (token_index.eq row/body) (then (set body output)))
+							(tokens.set output token)
+							(set output output.inc)
+							(while
+								(:doc "Nested groups collapse only after the complete inner integer group has been observed.")
+								(bool:and selected
+									(call context_group_can_close (borrow-shared source) (borrow-shared tokens) first output))
+								(body
+									(let value tokens[output.dec.dec])
+									(tokens.set (output.sub 3i32) value)
+									(set output (output.sub 2i32))))))
+					(let-mut skip 0i32)
+					(if
+						(:doc "An added extern on an exact prototype is the only prototype linkage normalization.")
+						(bool:and (row/kind.eq function_prototype)
+							(call token_equals (borrow-shared source) tokens[first] (borrow-shared extern_word)))
+						(then (set skip 1i32)))
+					(if
+						(:doc "Shared storage drops only the extension marker and the static preceding const.")
+						(row/kind.eq object_declaration)
+						(then
+							(if (call token_equals (borrow-shared source) tokens[first] (borrow-shared extension_word)) (then (set skip 1i32)))
+							(let start (first.add skip))
+							(if
+								(:doc "Other storage specifiers and qualifiers remain part of exact identity.")
+								(bool:and (i32:ge (output.sub start) 2i32)
+									(bool:and (call token_equals (borrow-shared source) tokens[start] (borrow-shared static_word))
+										(call token_equals (borrow-shared source) tokens[start.inc] (borrow-shared const_word))))
+								(then (set skip skip.inc)))))
+					(if
+						(:doc "Only the closed graph-derived callback list can authorize the erased callback linkage change.")
+						(row/name_start.not-ltz)
+						(then
+							(let name (ContextToken.new (start row/name_start) (end row/name_end) (kind identifier_token)))
+							(if
+								(:doc "A matching name still requires the complete original prefix.")
+								(bool:and (call context_word_in (borrow-shared source) name (borrow-shared callbacks))
+									(call context_callback_prefix (borrow-shared source) (borrow-shared tokens) (first.add skip) output))
+								(then (set skip (skip.add 8i32))))))
+					(if
+						(:doc "Remove only the proven prefix, keeping body indices synchronized with the compacted token interval.")
+						skip.gtz
+						(then
+							(for
+								(:doc "Forward copying is safe because the destination prefix is strictly earlier.")
+								(let at) (range (first.add skip) output)
+								(body (tokens.set (at.sub skip) tokens[at])))
+							(set output (output.sub skip))
+							(if body.not-ltz (then (set body (body.sub skip))))))
+					(rows.set index (ContextDeclaration.new (first first) (last output) (kind row/kind)
+						(name_start row/name_start) (name_end row/name_end) (body body) (flags row/flags)))))
+			(return (ContextParse.new (count output) (error 0i32)))))
+)

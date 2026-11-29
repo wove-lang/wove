@@ -1,0 +1,134 @@
+(module context_equality
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Compare complete declaration keys and token values across different capture buffers.")
+
+	(use wove-file "./tokens.wove" (only (type ContextToken) matching_tokens token_equals token_punctuation
+		(value identifier_token)))
+	(use wove-file "./model.wove" (only (type ContextDeclaration) (value native_context) (value context_directive)))
+	(use wove-file "./names.wove" (only context_token_hash))
+	(use wove-file "../../hashing/fnv1a.wove" (only fnv1a_byte))
+
+	(let extern_word "extern")
+	(let item_word "wvrt_item")
+
+	(fn same_context_interval
+		(:doc "Compare every normalized token, including its full spelling and boundaries.")
+		(params (left (shared-array u8)) (a (shared-array ContextToken)) (first i32) (last i32)
+			(right (shared-array u8)) (b (shared-array ContextToken)) (other_first i32) (other_last i32)) (returns bool)
+		(body
+			(if (i32:not-eq (last.sub first) (other_last.sub other_first)) (then (return (bool false))))
+			(let-mut index first)
+			(let-mut other other_first)
+			(while
+				(:doc "A matching hash or byte count never substitutes for exact token equality.")
+				(index.lt last)
+				(body
+					(if
+						(:doc "Every corresponding normalized token must have the same complete spelling.")
+						(bool:not (call matching_tokens (borrow-shared left) a[index] (borrow-shared right) b[other]))
+						(then (return (bool false))))
+					(set index index.inc)
+					(set other other.inc)))
+			(return (bool true))))
+
+	(fn context_key_slot
+		(:doc "Index a kind plus complete name, comparing full bytes after every hash match.")
+		(params (source (shared-array u8)) (rows (shared-array ContextDeclaration)) (slots (shared-array i32))
+			(other (shared-array u8)) (kind i32) (name ContextToken)) (returns i32)
+		(body
+			(if slots.len.eqz (then (return -1i32)))
+			(let hash (call context_token_hash (borrow-shared other) name))
+			(let keyed (call fnv1a_byte hash kind.to-u8))
+			(let mask slots.len.dec.to-u32)
+			(let initial (keyed.and mask))
+			(let-mut slot initial.to-i32)
+			(let-mut probes 0i32)
+			(while
+				(:doc "Probe only this bounded table, retaining distinct complete keys that share a fingerprint.")
+				(probes.lt slots.len)
+				(body
+					(let stored slots[slot])
+					(if stored.eqz (then (return slot)))
+					(if (bool:or stored.ltz (stored.gt rows.len)) (then (return -1i32)))
+					(let row rows[stored.dec])
+					(if
+						(:doc "Kind separates types, prototypes, definitions and objects with the same C spelling.")
+						(bool:and (row/kind.eq kind) (row/name_start.not-ltz))
+						(then
+							(let original (ContextToken.new (start row/name_start) (end row/name_end) (kind identifier_token)))
+							(if
+								(:doc "Hash collisions retain distinct rows until their full names agree.")
+								(call matching_tokens (borrow-shared source) original (borrow-shared other) name)
+								(then (return slot)))))
+					(let wrapped (slot.inc.to-u32.and mask))
+					(set slot wrapped.to-i32)
+					(set probes probes.inc)))
+			(return -1i32)))
+
+	(fn context_signature_start
+		(:doc "An extern object declaration omits only its first extern word when matching the unique storage definition.")
+		(params (source (shared-array u8)) (tokens (shared-array ContextToken)) (row ContextDeclaration)) (returns i32)
+		(body
+			(if
+				(:doc "The first extern word is the sole object signature linkage difference.")
+				(call token_equals (borrow-shared source) tokens[row/first] (borrow-shared extern_word))
+				(then (return row/first.inc)))
+			(return row/first)))
+
+	(fn context_signature_end
+		(:doc "The object signature ends before its first initializer or its final semicolon.")
+		(params (source (shared-array u8)) (tokens (shared-array ContextToken)) (row ContextDeclaration)) (returns i32)
+		(body
+			(for
+				(:doc "Retain all exact extent and qualifier tokens before the initializer.")
+				(let index) (range row/first row/last)
+				(body
+					(if (call token_punctuation (borrow-shared source) tokens[index] 61u8) (then (return index)))))
+			(return row/last.dec)))
+
+	(fn context_parameter_name
+		(:doc "Only emitter-owned formal names disappear when deriving an added prototype from a definition.")
+		(params (source (shared-array u8)) (token ContextToken)) (returns bool)
+		(body
+			(if (call token_equals (borrow-shared source) token (borrow-shared item_word)) (then (return (bool true))))
+			(if (token/kind.not-eq identifier_token) (then (return (bool false))))
+			(if (i32:le (token/end.sub token/start) 3i32) (then (return (bool false))))
+			(return (bool:and (u8:eq source[token/start] 119u8)
+				(bool:and (u8:eq source[token/start.inc] 103u8) (u8:eq source[(token/start.add 2i32)] 112u8))))))
+
+	(fn matching_context_prototype
+		(:doc "An added exact prototype may omit only generated formal names from the original definition prefix.")
+		(params (source (shared-array u8)) (tokens (shared-array ContextToken)) (definition ContextDeclaration)
+			(other (shared-array u8)) (observed (shared-array ContextToken)) (prototype ContextDeclaration)) (returns bool)
+		(body
+			(if definition/body.ltz (then (return (bool false))))
+			(let-mut current prototype/first)
+			(for
+				(:doc "The original function body is outside its derived declaration.")
+				(let index) (range definition/first definition/body)
+				(body
+					(if (call context_parameter_name (borrow-shared source) tokens[index]) (then (continue)))
+					(if (current.not-lt prototype/last) (then (return (bool false))))
+					(if
+						(:doc "Only emitter-owned parameter names may disappear from an added prototype.")
+						(bool:not (call matching_tokens (borrow-shared source) tokens[index] (borrow-shared other) observed[current]))
+						(then (return (bool false))))
+					(set current current.inc)))
+			(return (bool:and (current.eq prototype/last.dec)
+				(call token_punctuation (borrow-shared other) observed[current] 59u8)))))
+
+	(fn next_context_row
+		(:doc "Find the next ordered opaque native declaration or operative directive.")
+		(params (rows (shared-array ContextDeclaration)) (count i32) (start i32)) (returns i32)
+		(body
+			(let-mut index start)
+			(while
+				(:doc "Selected declarations do not replace any native-context sequence element.")
+				(index.lt count)
+				(body
+					(let row rows[index])
+					(if (bool:or (row/kind.eq native_context) (row/kind.eq context_directive)) (then (return index)))
+					(set index index.inc)))
+			(return count)))
+)

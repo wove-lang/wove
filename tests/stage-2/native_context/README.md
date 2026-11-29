@@ -113,3 +113,19 @@ Remaining production work includes moving the complete use/context gate into the
 native build coordinator, binding it to normal private build staging/publication,
 and supporting currently declined worker adapters and source-context effects.
 No native bridge member is enabled by this internal partitioning experiment.
+
+The pure native certificate reader lives in `stage-2/clang/context/`. It retains
+byte spans in contiguous token/declaration tables, indexes complete keys with
+full equality after hash lookup, and consumes each part before releasing its
+scratch. It compares the complete ordered native context, every generated
+observation and required definition, and permits duplicated inline helpers only
+without persistent state, string identity, or address-sensitive uses. The
+normalizer admits only the reference's literal grouping, object/prototype linkage,
+and explicitly enumerated callback changes.
+
+`core/check.py` builds the native readers through `wovec bin`, checks complete
+token/declaration streams and certificate decisions against the independent
+Python reference, and builds a shared-source smoke fixture through the Python
+seed. `core/cases.jsonc` owns fixture configuration; `core/semantics.jsonc` adds
+normalization, completeness, builtin, counter, and pragma cases. The core accepts
+already captured bytes; collection and freshness remain separate driver work.
