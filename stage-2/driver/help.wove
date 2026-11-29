@@ -1,0 +1,194 @@
+(module native_cli_help
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Show installed command help before project or toolchain discovery.")
+
+	(use wove-file "../cli/command/schema.wove" (only command_name find_command_option))
+	(use wove-file "../config/schema.wove" (only (type ProjectRule) project_rule_count project_key_bytes write_project_schema))
+	(use wove-file "../io/stdio.wove" (only write_stdout))
+	(use wove-file "../text/bytes.wove" (only same_bytes))
+	(use wove-file "../text/copy.wove" (only append_bytes))
+	(use wove-file "./diagnostics.wove" (only report_argv (value invalid_arguments)))
+	(use wove-file "./format.wove" (only is_format_argument))
+
+	(let usage "Usage: wovec [help|bin|cc|fmt] [ARGS...]\n")
+	(let general_help `
+Commands:
+  bin  Build a native executable or a configured shared library.
+  cc   Emit C or check Wove source without writing output.
+  fmt  Format one Wove source file in place.
+
+Run wovec help COMMAND for command options. Run wovec --version to show the version.
+`)
+	(let bin_usage `Usage: wovec bin [OPTIONS] -o OUTPUT [--] SOURCE
+       wovec bin [OPTIONS] [--] LIBRARY_SOURCE  (configured shared library)
+
+Options:
+`)
+	(let cc_usage `Usage: wovec cc [OPTIONS] -o OUTPUT [--] SOURCE
+       wovec cc --check [OPTIONS] [--] SOURCE [SOURCE ...]
+
+Options:
+`)
+	(let fmt_help `Usage: wovec fmt [--] SOURCE
+
+Format one Wove source file in place.
+  --help  Show this help.
+  --      Treat the following argument as a source path.
+`)
+	(let build_options `  --profile NAME                   Select a project profile.
+  --debug                          Select debug build settings.
+  --release                        Select release build settings.
+  --human, --no-human              Select readable or JSON diagnostics.
+  --output OUTPUT, -o OUTPUT       Set the output path.
+  --cstd c11|c17|c23               Select the C language standard.
+  --define NAME[=VALUE]            Define a Wove cfg flag and a C macro. Repeatable.
+  --clear-defines                  Clear inherited and earlier definitions.
+  --check, --no-check              Enable or disable checking without output.
+  --parallel, --no-parallel        Enable or disable grouped native build jobs.
+  --parallel-jobs JOBS             Set the native build job limit as an unsigned count.
+  --cflag FLAG                     Pass a compiler flag. Repeatable.
+  --ldflag FLAG                    Pass a linker flag. Repeatable.
+  --ldlib LIBRARY                  Add a linker library argument. Repeatable.
+  --link PATH                      Link another input file. Repeatable.
+  --lto off|thin|full              Select link-time optimization.
+`)
+	(let build_help_end `  --help                           Show this help.
+  --                               Treat the remaining arguments as source paths.
+
+Long options with values accept both --option VALUE and --option=VALUE.
+`)
+	(let help_word "help")
+	(let help_switch "--help")
+	(let human_switch "--human")
+	(let unknown_topic "unknown help topic. Run wovec help")
+
+	(fn same_argument
+		(:doc "Compare the complete host argument with a help command or switch.")
+		(params (argument (shared-array u8)) (word (shared-array u8))) (returns bool)
+		(body (return (call same_bytes (borrow-shared argument) 0i32 argument.len
+			(borrow-shared word) 0i32 word.len))))
+
+	(fn help_topic
+		(:doc "Use the installed command spellings. Topic zero marks an unknown command.")
+		(params (word (shared-array u8))) (returns u32)
+		(body
+			(if (call is_format_argument (borrow-shared word)) (then (return 3u32)))
+			(return (call command_name (borrow-shared word) 0i32 word.len))))
+
+	(fn print_help_text
+		(:doc "Return success only after the help text reaches stdout.")
+		(params (bytes (shared-array u8))) (returns i32)
+		(body
+			(if (call write_stdout (borrow-shared bytes)) (then (return 0i32)))
+			(return 2i32)))
+
+	(fn append_build_help
+		(:doc "Copy descriptions only for options admitted by the selected command's parser.")
+		(params (command u32) (catalog (shared-array u8)) (output (mut-array u8)) (offset i32)) (returns i32)
+		(body
+			(let-mut names (array:alloc u8 (call project_key_bytes)))
+			(let-mut rules (array:alloc ProjectRule (call project_rule_count)))
+			(call write_project_schema (borrow-mut names) (borrow-mut rules))
+			(let-mut row 0i32)
+			(let-mut at offset)
+			(while
+				(:doc "Each row starts with two spaces and a canonical long option, followed by its value or aliases.")
+				(row.lt catalog.len)
+				(body
+					(let name (row.add 4i32))
+					(let-mut stop name)
+					(while
+						(:doc "An alias separator or space ends the canonical name.")
+						(bool:and (stop.lt catalog.len)
+							(bool:and (u8:not-eq catalog[stop] 32u8) (u8:not-eq catalog[stop] 44u8)))
+						(body (set stop stop.inc)))
+					(let-mut end stop)
+					(while
+						(:doc "Include the row's terminating line feed in the output.")
+						(bool:and (end.lt catalog.len) (u8:not-eq catalog[end] 10u8))
+						(body (set end end.inc)))
+					(if (end.lt catalog.len) (then (set end end.inc)))
+					(let option (call find_command_option command (borrow-shared catalog) name stop
+						(borrow-shared names) (borrow-shared rules)))
+					(if
+						(:doc "The parser determines scope for config-backed options and invocation controls alike.")
+						option/form.gtz
+						(then (set at (call append_bytes (borrow-shared (catalog.range row end)) (borrow-mut output) at))))
+					(set row end)))
+			(return at)))
+
+	(fn print_command_help
+		(:doc "Print one command's operand syntax and only its admitted options.")
+		(params (topic u32)) (returns i32)
+		(body
+			(if (topic.eq 3u32) (then (return (call print_help_text (borrow-shared fmt_help)))))
+			(let headers (bin_usage.len.add cc_usage.len))
+			(let-mut output (array:alloc u8 (headers.add (build_options.len.add build_help_end.len))))
+			(let-mut at 0i32)
+			(if
+				(:doc "Check-only compilation has a separate multi-source operand form.")
+				(topic.eq 1u32)
+				(then (set at (call append_bytes (borrow-shared cc_usage) (borrow-mut output) 0i32)))
+				(else (set at (call append_bytes (borrow-shared bin_usage) (borrow-mut output) 0i32))))
+			(set at (call append_build_help topic (borrow-shared build_options) (borrow-mut output) at))
+			(set at (call append_bytes (borrow-shared build_help_end) (borrow-mut output) at))
+			(return (call print_help_text (borrow-shared (output.range 0i32 at))))))
+
+	(fn run_help_arguments
+		(:doc "Read at most one help topic and a diagnostic switch in original argv order.")
+		(params (argv (shared-array (shared-array u8))) (start i32) (selected u32)) (returns i32)
+		(body
+			(let-mut topic selected)
+			(let-mut human (bool false))
+			(let-mut index start)
+			(while
+				(:doc "Reject the first extra or unknown argument at its user-argv index.")
+				(index.lt argv.len)
+				(body
+					(let word argv[index])
+					(if
+						(:doc "Only an accepted diagnostic switch selects human errors for subsequent arguments.")
+						(call same_argument (borrow-shared word) (borrow-shared human_switch))
+						(then
+							(if human (then (return (call report_argv 5u32 index.dec (borrow-shared invalid_arguments) human))))
+							(set human (bool true)))
+						(else
+							(if
+								(:doc "The suffix help alias already supplies a topic, and named options are invalid here.")
+								(bool:or topic.gtz (bool:and word.len.gtz (u8:eq word[0i32] 45u8)))
+								(then (return (call report_argv 1u32 index.dec (borrow-shared invalid_arguments) human))))
+							(set topic (call help_topic (borrow-shared word)))
+							(if
+								(:doc "An unknown topic keeps the position of the word that requested it.")
+								topic.eqz
+								(then (return (call report_argv 9u32 index.dec (borrow-shared unknown_topic) human))))))
+					(set index index.inc)))
+			(if (topic.gtz) (then (return (call print_command_help topic))))
+			(if (bool:not (call write_stdout (borrow-shared usage))) (then (return 2i32)))
+			(return (call print_help_text (borrow-shared general_help)))))
+
+	(fn try_help_command
+		(:doc "Handle no arguments and the help entry points before opening the project. Return -1 for other invocations.")
+		(params (argv (shared-array (shared-array u8)))) (returns i32)
+		(body
+			(if (argv.len.lt 2i32) (then (return (call print_help_text (borrow-shared usage)))))
+			(let first argv[1i32])
+			(if
+				(:doc "The named command and leading alias both accept an optional topic.")
+				(bool:or (call same_argument (borrow-shared first) (borrow-shared help_word))
+					(call same_argument (borrow-shared first) (borrow-shared help_switch)))
+				(then (return (call run_help_arguments (borrow-shared argv) 2i32 0u32))))
+			(if
+				(:doc "A trailing help switch must immediately follow a recognized command, before any path marker or operand.")
+				(argv.len.gt 2i32)
+				(then
+					(let next argv[2i32])
+					(if
+						(:doc "Leave option-like paths in ordinary command arguments to the installed parser.")
+						(call same_argument (borrow-shared next) (borrow-shared help_switch))
+						(then
+							(let topic (call help_topic (borrow-shared first)))
+							(if (topic.gtz) (then (return (call run_help_arguments (borrow-shared argv) 3i32 topic))))))))
+			(return -1i32)))
+)

@@ -33,6 +33,9 @@ The program exits with status 42. Run `./example extra` to exercise the
 branch that exits with status 2. From a compiler checkout, use `build/wovec`
 if `wovec` is outside your PATH.
 
+Run `wovec help` to discover commands, or `wovec help bin`, `wovec help cc`,
+and `wovec help fmt` for their operands and options.
+
 ### Print text
 
 ```wove
