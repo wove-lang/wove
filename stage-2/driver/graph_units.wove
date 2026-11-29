@@ -18,8 +18,9 @@
 	(use wove-file "./variadic_probes.wove" (only write_variadic_probes))
 	(use wove-file "../clang/dependencies.wove" (only (value dependency_names_capacity)))
 	(use wove-file "./numbered_headers.wove" (only certify_numbered_includes check_serial_dependencies check_numbered_uses discard_numbered_sources
-		(value names_begin) (value names_end)
+		(value names_begin) (value names_end) (value object_size_query_index)
 		(value implicit_runtime) (value implicit_stdint)))
+	(use wove-file "./numbered_object_sizes.wove" (only (value object_size_identity_capacity)))
 	(use wove-file "./output.wove" (only stage_native_unit))
 	(use wove-file "./paths.wove" (only join_file_path))
 	(use wove-file "./publication.wove" (only stage_file))
@@ -456,7 +457,7 @@
 				header_plan/count (borrow-mut empty) (bool false)))
 			(if (width.gt 2147483647u32) (then (return 0i32)))
 			(let-mut prefix (array:alloc u8 width.to-i32))
-			(let-mut declaration (array:alloc u8 1i32))
+			(let-mut declaration (array:alloc u8 object_size_query_index.inc))
 			(let-mut deferred (array:alloc u8 dependency_names_capacity))
 			(if
 				(:doc "Certify the exact ordered prefix only when the checked graph selected C headers.")
@@ -576,18 +577,24 @@
 								(owners/pointer.or call_witnesses/fixed) variadic_count)))
 						(then (return 0i32)))))
 			(let pending (u8:gtz deferred[0i32]))
+			(let object_sizes (u8:not-eqz declaration[object_size_query_index]))
+			(let pending_width (if pending (then deferred.len) (else 0i32)))
+			(let-mut object_results (array:alloc u8 (if object_sizes (then object_size_identity_capacity) (else 0i32))))
+			(let-mut object_width 0i32)
 			(if
-				(:doc "Prove absence in the real serial context before staging any numbered file.")
-				pending
+				(:doc "Observe dependencies and object-size uses in the real serial context before staging numbered files.")
+				(pending.or object_sizes)
 				(then
 					(let program (call clang_program))
 					(let checked (call check_serial_dependencies (borrow-shared program) (borrow-shared probe_options)
-						(borrow-shared staged) (borrow-shared serial) (borrow-shared deferred)))
+						(borrow-shared staged) (borrow-shared serial)
+						(borrow-shared (deferred.range 0i32 pending_width)) (borrow-mut object_results)))
 					(if
 						(:doc "A failed private write or removal prevents further staging.")
 						checked.ltz
 						(then (return (call report_argv 65u32 target_index (borrow-shared publish_failure) human))))
-					(if checked.eqz (then (return 0i32)))))
+					(if checked.eqz (then (return 0i32)))
+					(set object_width checked.dec)))
 			(let-mut ends (array:alloc UnitIndex count.inc))
 			(let measured (call write_partitioned_graph (borrow-shared arena) (borrow-shared files) (borrow-mut bindings)
 				(borrow-shared trees) (borrow-shared nodes) (borrow-shared functions) (borrow-shared parameters)
@@ -612,10 +619,9 @@
 				(then (return (call report_argv 65u32 target_index (borrow-shared publish_failure) human))))
 			(let replay declaration[0i32])
 			(let deployment (replay.not-lt availability_declaration))
-			(let pending_width (if pending (then deferred.len) (else 0i32)))
 			(if
-				(:doc "Check availability, static helpers, and deferred declarations in the actual emitted units.")
-				(deployment.or pending)
+				(:doc "Compare the required checks on actual numbered C before handing it to Clang for objects.")
+				(deployment.or (pending.or object_sizes))
 				(then
 					(let program (call clang_program))
 					(let options (call numbered_probe_arguments (borrow-shared probe_options) (borrow-shared staged)
@@ -625,7 +631,8 @@
 						(options.len.eqz.or
 							(bool:not (call check_numbered_uses (borrow-shared program) (borrow-shared options)
 								(borrow-shared staged) count deployment (replay.eq static_inline_declaration)
-								(borrow-shared (deferred.range 0i32 pending_width)))))
+								(borrow-shared (deferred.range 0i32 pending_width))
+								(borrow-shared (object_results.range 0i32 object_width)))))
 						(then
 							(if
 								(:doc "An incomplete private cleanup is an ordinary staging failure.")

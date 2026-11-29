@@ -1364,6 +1364,12 @@ words. Clang compares the expanded declarations and their written and
 resolved types, including qualifiers at each pointer level. The replay
 keeps existing prototype and layout checks. Rebound macros, unresolved
 type names, and later generated uses keep the serial path.
+Header object-size macros can forward one pointer to Clang's static or
+dynamic object-size builtin with a literal mode or a numeric comparison.
+The compiler checks the complete serial and numbered C units for builtin uses.
+For a folded file-scope enum initializer, replay compares the resolved pointer,
+the mode, and Clang's exact folded result. Unproved uses or changed results
+use serial C with the original fortification settings.
 The prototype check includes pure and const functions, allocation size and
 alignment operands, unused-result diagnostics, and deprecation metadata.
 It preserves Clang's inferred attributes and inheritance from earlier

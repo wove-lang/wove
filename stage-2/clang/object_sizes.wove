@@ -1,0 +1,220 @@
+(module clang_object_sizes
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Compare Clang's folded object-size results and their resolved operands in complete C units.")
+
+	(use wove-file "./fields.wove" (only clang_field clang_inner field_equals field_in
+		(value clang_name_key) (value clang_value_key)))
+	(use wove-file "./macro_object_sizes.wove" (only size_builtin_token))
+	(use wove-file "./native_replay.wove" (only has_kind single_inner cast_reference referenced_function
+		append_declaration append_resolved_type append_expression_identity append_field
+		(value call_kind) (value reference_kind) (value implicit_key) (value true_value)
+		(value cast_kind) (value cast_key) (value builtin_call_cast) (value opcode_key)
+		(value paren_kind) (value member_kind)))
+	(use wove-file "../json/reader.wove" (only json_parse (type JsonNode)))
+	(use wove-file "../text/bytes.wove" (only same_bytes))
+
+	(let unit_kind "\"TranslationUnitDecl\"")
+	(let enum_kind "\"EnumDecl\"")
+	(let enumerator_kind "\"EnumConstantDecl\"")
+	(let constant_kind "\"ConstantExpr\"")
+	(let string_kind "\"StringLiteral\"")
+	(let integer_kind "\"IntegerLiteral\"")
+	(let binary_kind "\"BinaryOperator\"")
+	(let gt_op "\">\"")
+	(let integral_cast "\"IntegralCast\"")
+	(let pointer_casts "\"ArrayToPointerDecay\"\u0000\"BitCast\"\u0000")
+	(let raw_reference_key "\"referencedDecl\"")
+	(let object_size_depth 16i32)
+
+	(fn enclosing_ast_node
+		(:doc "Follow a node's inner-array parent to its enclosing AST node.")
+		(params (nodes (shared-array JsonNode)) (row i32)) (returns i32)
+		(body
+			(if row.ltz (then (return -1i32)))
+			(let parent nodes[row]/parent)
+			(if (parent.ltz.or (u32:not-eq nodes[parent]/kind 2u32)) (then (return -1i32)))
+			(return nodes[parent]/parent)))
+
+	(fn checked_size_pointer
+		(:doc "Accept only literal arrays, named objects or direct fields through known pointer conversions.")
+		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (row i32) (depth i32)
+			(scratch (mut-array u8))) (returns bool)
+		(body
+			(if (depth.eqz.or row.ltz) (then (return (bool false))))
+			(let child (call single_inner (borrow-shared ast) (borrow-shared nodes) row (borrow-mut scratch)))
+			(if
+				(:doc "The identity writer records the complete literal or resolves the named declaration.")
+				(bool:or (call has_kind (borrow-shared ast) (borrow-shared nodes) row (borrow-shared string_kind) (borrow-mut scratch))
+					(call has_kind (borrow-shared ast) (borrow-shared nodes) row (borrow-shared reference_kind) (borrow-mut scratch)))
+				(then (return (i32:ltz (call clang_inner (borrow-shared ast) 0i32 (borrow-shared nodes) row (borrow-mut scratch))))))
+			(let cast (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) row
+				(borrow-shared cast_key) (borrow-mut scratch)))
+			(let conversion (bool:and (call has_kind (borrow-shared ast) (borrow-shared nodes) row
+					(borrow-shared cast_kind) (borrow-mut scratch))
+				(call field_in (borrow-shared ast) (borrow-shared nodes) cast (borrow-shared pointer_casts))))
+			(return (bool:and
+				(bool:or conversion
+					(bool:or (call has_kind (borrow-shared ast) (borrow-shared nodes) row
+							(borrow-shared paren_kind) (borrow-mut scratch))
+						(call has_kind (borrow-shared ast) (borrow-shared nodes) row
+							(borrow-shared member_kind) (borrow-mut scratch))))
+				(call checked_size_pointer (borrow-shared ast) (borrow-shared nodes) child depth.dec (borrow-mut scratch))))))
+
+	(fn checked_size_mode
+		(:doc "Keep the literal mode or the exact greater-than comparison made by an expanded numeric selector.")
+		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (row i32)
+			(scratch (mut-array u8))) (returns bool)
+		(body
+			(if
+				(:doc "Clang has checked a literal mode against the builtin's accepted range.")
+				(call has_kind (borrow-shared ast) (borrow-shared nodes) row (borrow-shared integer_kind) (borrow-mut scratch))
+				(then (return (bool true))))
+			(let opcode (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) row
+				(borrow-shared opcode_key) (borrow-mut scratch)))
+			(if
+				(:doc "Clang records both numeric operands of the glibc mode selector.")
+				(bool:not (bool:and (call has_kind (borrow-shared ast) (borrow-shared nodes) row
+						(borrow-shared binary_kind) (borrow-mut scratch))
+					(call field_equals (borrow-shared ast) (borrow-shared nodes) opcode (borrow-shared gt_op))))
+				(then (return (bool false))))
+			(let left (call clang_inner (borrow-shared ast) 0i32 (borrow-shared nodes) row (borrow-mut scratch)))
+			(if left.ltz (then (return (bool false))))
+			(let right nodes[left]/next_sibling)
+			(return (bool:and right.not-ltz
+				(bool:and (i32:ltz nodes[right]/next_sibling)
+					(bool:and (call has_kind (borrow-shared ast) (borrow-shared nodes) left
+							(borrow-shared integer_kind) (borrow-mut scratch))
+						(call has_kind (borrow-shared ast) (borrow-shared nodes) right
+							(borrow-shared integer_kind) (borrow-mut scratch))))))))
+
+	(fn size_enumerator
+		(:doc "Only the initializer of a file-scope enum member supplies a supported folded result.")
+		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (constant i32)
+			(scratch (mut-array u8))) (returns i32)
+		(body
+			(let-mut child constant)
+			(let-mut enum_member (call enclosing_ast_node (borrow-shared nodes) child))
+			(if
+				(:doc "Clang can convert the folded size result to the integer type of the enum member.")
+				(call has_kind (borrow-shared ast) (borrow-shared nodes) enum_member (borrow-shared cast_kind) (borrow-mut scratch))
+				(then
+					(let cast (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) enum_member
+						(borrow-shared cast_key) (borrow-mut scratch)))
+					(if
+						(:doc "Only the ordinary conversion to the enum member's integer type can wrap the folded value.")
+						(bool:not (call field_equals (borrow-shared ast) (borrow-shared nodes) cast (borrow-shared integral_cast)))
+						(then (return -1i32)))
+					(if
+						(:doc "The conversion must consume exactly this folded expression.")
+						(i32:not-eq (call single_inner (borrow-shared ast) (borrow-shared nodes) enum_member
+							(borrow-mut scratch)) child)
+						(then (return -1i32)))
+					(set child enum_member)
+					(set enum_member (call enclosing_ast_node (borrow-shared nodes) child))))
+			(let enum (call enclosing_ast_node (borrow-shared nodes) enum_member))
+			(if
+				(:doc "Keep the same named enum constant from the common file scope.")
+				(bool:and (i32:eqz (call enclosing_ast_node (borrow-shared nodes) enum))
+					(bool:and (call has_kind (borrow-shared ast) (borrow-shared nodes) enum
+							(borrow-shared enum_kind) (borrow-mut scratch))
+						(bool:and (call has_kind (borrow-shared ast) (borrow-shared nodes) enum_member
+								(borrow-shared enumerator_kind) (borrow-mut scratch))
+							(i32:eq (call single_inner (borrow-shared ast) (borrow-shared nodes) enum_member
+								(borrow-mut scratch)) child))))
+				(then (return enum_member)))
+			(return -1i32)))
+
+	(fn append_size_result
+		(:doc "Record one builtin, its typed pointer and mode, and Clang's exact folded value.")
+		(params (ast (shared-array u8)) (nodes (shared-array JsonNode)) (reference i32)
+			(output (mut-array u8)) (offset i32) (scratch (mut-array u8))) (returns i32)
+		(body
+			(let reference_expr nodes[reference]/parent)
+			(let callee (call enclosing_ast_node (borrow-shared nodes) reference_expr))
+			(let invocation (call enclosing_ast_node (borrow-shared nodes) callee))
+			(let constant (call enclosing_ast_node (borrow-shared nodes) invocation))
+			(let enumerator (call size_enumerator (borrow-shared ast) (borrow-shared nodes) constant (borrow-mut scratch)))
+			(if enumerator.ltz (then (return -1i32)))
+			(let cast (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) callee
+				(borrow-shared cast_key) (borrow-mut scratch)))
+			(if
+				(:doc "Require the builtin call as the sole folded expression, with its exact direct callee.")
+				(bool:not (bool:and
+					(call field_equals (borrow-shared ast) (borrow-shared nodes) cast (borrow-shared builtin_call_cast))
+					(bool:and (i32:eq (call cast_reference (borrow-shared ast) (borrow-shared nodes) callee (borrow-mut scratch)) reference)
+						(bool:and (call has_kind (borrow-shared ast) (borrow-shared nodes) invocation
+								(borrow-shared call_kind) (borrow-mut scratch))
+							(bool:and (i32:eq (call clang_inner (borrow-shared ast) 0i32 (borrow-shared nodes) invocation
+									(borrow-mut scratch)) callee)
+								(bool:and (call has_kind (borrow-shared ast) (borrow-shared nodes) constant
+										(borrow-shared constant_kind) (borrow-mut scratch))
+									(i32:eq (call single_inner (borrow-shared ast) (borrow-shared nodes) constant
+										(borrow-mut scratch)) invocation)))))))
+				(then (return -1i32)))
+			(let builtin (call referenced_function (borrow-shared ast) (borrow-shared nodes) reference (borrow-mut scratch)))
+			(let implicit (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) builtin
+				(borrow-shared implicit_key) (borrow-mut scratch)))
+			(if
+				(:doc "The resolved symbol must be the frontend's implicit builtin declaration.")
+				(bool:not (call field_equals (borrow-shared ast) (borrow-shared nodes) implicit (borrow-shared true_value)))
+				(then (return -1i32)))
+			(let pointer nodes[callee]/next_sibling)
+			(if pointer.ltz (then (return -1i32)))
+			(let mode nodes[pointer]/next_sibling)
+			(if
+				(:doc "Unsupported pointer expressions or modes require the original native compile.")
+				(bool:not (bool:and (mode.not-ltz.and (i32:ltz nodes[mode]/next_sibling))
+					(bool:and (call checked_size_pointer (borrow-shared ast) (borrow-shared nodes) pointer
+							object_size_depth (borrow-mut scratch))
+						(call checked_size_mode (borrow-shared ast) (borrow-shared nodes) mode (borrow-mut scratch)))))
+				(then (return -1i32)))
+			(let identity (call append_declaration (borrow-shared ast) (borrow-shared nodes) enumerator (bool false)
+				(borrow-mut output) offset (borrow-mut scratch)))
+			(let function (call append_declaration (borrow-shared ast) (borrow-shared nodes) builtin (bool true)
+				(borrow-mut output) identity (borrow-mut scratch)))
+			(let type (call append_resolved_type (borrow-shared ast) (borrow-shared nodes) constant
+				(borrow-mut output) function (borrow-mut scratch)))
+			(let value (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) constant
+				(borrow-shared clang_value_key) (borrow-mut scratch)))
+			(let folded (call append_field (borrow-shared ast) (borrow-shared nodes) value (borrow-mut output) type))
+			(let operand (call append_expression_identity (borrow-shared ast) (borrow-shared nodes) 0i32 pointer
+				object_size_depth (borrow-mut output) folded (borrow-mut scratch)))
+			(return (call append_expression_identity (borrow-shared ast) (borrow-shared nodes) 0i32 mode
+				object_size_depth (borrow-mut output) operand (borrow-mut scratch)))))
+
+	(fn write_object_size_results
+		(:doc "Observe every exact builtin reference before certifying a nonempty full AST capture.")
+		(params (ast (shared-array u8)) (nodes (mut-array JsonNode)) (output (mut-array u8))) (returns i32)
+		(body
+			(let parsed (call json_parse (borrow-shared ast) (borrow-mut nodes)))
+			(if parsed/error.not-eqz (then (return -1i32)))
+			(let-mut scratch (array:alloc u8 24i32))
+			(if
+				(:doc "A complete translation unit supplies the enclosing declaration and every checked use.")
+				(bool:not (call has_kind (borrow-shared ast) (borrow-shared nodes) 0i32 (borrow-shared unit_kind) (borrow-mut scratch)))
+				(then (return -1i32)))
+			(let-mut length 1i32)
+			(for
+				(:doc "A builtin that occurs outside a witnessed folded initializer defeats the complete proof.")
+				(let row) (range 1i32 parsed/rows)
+				(body
+					(let node nodes[row])
+					(if
+						(:doc "Only a resolved declaration reference can identify an object-size builtin invocation.")
+						(bool:and (node/kind.eq 1u32) (call same_bytes (borrow-shared ast) node/key_start node/key_end
+							(borrow-shared raw_reference_key) 0i32 raw_reference_key.len))
+						(then
+							(let name (call clang_field (borrow-shared ast) 0i32 (borrow-shared nodes) row
+								(borrow-shared clang_name_key) (borrow-mut scratch)))
+							(if name.ltz (then (continue)))
+							(let token nodes[name])
+							(if
+								(:doc "Other reference names do not participate in the object-size proof.")
+								(call size_builtin_token (borrow-shared ast) token/start.inc token/end.dec)
+								(then
+									(set length (call append_size_result (borrow-shared ast) (borrow-shared nodes) row
+										(borrow-mut output) length (borrow-mut scratch)))
+									(if length.ltz (then (return -1i32)))))))))
+			(return (if (length.gt 1i32) (then length) (else -1i32)))))
+)
