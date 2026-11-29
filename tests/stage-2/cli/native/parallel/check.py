@@ -49,7 +49,7 @@ def check_calls(log, phase, values, groups):
 		assert units == phase["inline_mode_units"], (phase["argv"], units)
 	calls = [argv for argv in calls if "-###" not in argv]
 	# The early scalar facts are batched independently of optional declaration preflights.
-	scalar = [argv for argv in calls if "-ast-dump-filter=wvpr_native_scalar_types" in argv]
+	scalar = [argv for argv in calls if any(arg.startswith("-ast-dump-filter=wvpr_native_scalar_types_") for arg in argv)]
 	assert len(scalar) <= 1, scalar
 	calls = [argv for argv in calls if argv not in scalar]
 	preflight = [argv for argv in calls if "-o" not in argv]

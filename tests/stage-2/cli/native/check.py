@@ -174,7 +174,7 @@ def check_tool_calls(root, options):
 		if not any(key in options for key in ("queries", "arguments", "target_query")):
 			return
 	# Scalar classification is one batched phase, checked separately from declaration and build queries.
-	scalar = [argv for argv in calls if "-ast-dump-filter=wvpr_native_scalar_types" in argv]
+	scalar = [argv for argv in calls if any(arg.startswith("-ast-dump-filter=wvpr_native_scalar_types_") for arg in argv)]
 	assert len(scalar) <= 1, scalar
 	calls = [argv for argv in calls if argv not in scalar]
 	assert len(calls) == len(expected), calls
