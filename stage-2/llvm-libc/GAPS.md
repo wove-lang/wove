@@ -947,7 +947,9 @@ builtins disabled in C11, C17, and C23. Inputs include both signed zeros,
 finite fractions, values separated from one by `LDBL_EPSILON`, the smallest
 normal and subnormal values, native extrema, infinities, and a quiet NaN.
 The oracle produces `long double` values directly. No Wove built-in floating
-width stands in for the native type.
+width stands in for the native type. Each received value is checked against
+its original corpus index before reuse, so narrowing cannot redefine the
+oracle's expected input.
 
 | Members | Verified contract |
 | --- | --- |

@@ -17,10 +17,11 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import check_native_header as runner
 from check import manifest_rows
+from check_macro_modes import macro_names
 from headers.shards import parse_shard
 
 
-# Observe the existing runner with all macros present or absent and no native execution.
+# Observe the existing runner with native members present or absent and no execution.
 def inventory(compiler, fixtures, mode, platform, present, selection):
 	cases, probes = [], []
 	optional = fixtures / "optional.tsv"
@@ -32,6 +33,12 @@ def inventory(compiler, fixtures, mode, platform, present, selection):
 		probes.append((frontend, standard, header, flags))
 		return macros if present else frozenset()
 
+	# Function availability has its own cached native query and shard owner.
+	@cache
+	def declaration_available(frontend, standard, header, name, flags=()):
+		probes.append((frontend, standard, header, name, flags))
+		return present
+
 	# Retain every input that controls compilation, diagnostics or grouped runtime outcomes.
 	def check_case(installed, clang, runtime, fixture, project, header, standard, flags, **options):
 		libraries = fixture / "ldlibs.tsv"
@@ -39,18 +46,19 @@ def inventory(compiler, fixtures, mode, platform, present, selection):
 			"standard": standard, "flags": flags, "outcomes": options,
 			"libraries": libraries.read_text() if libraries.is_file() else None}, sort_keys=True))
 
-	previous = runner.check_case, runner.macro_inventory, runner.sys
+	previous = runner.check_case, runner.macro_inventory, runner.declaration_available, runner.sys
 	# The full and each shard represent independent driver processes and caches.
 	try:
 		runner.check_case = check_case
 		runner.macro_inventory = macro_inventory
+		runner.declaration_available = declaration_available
 		runner.sys = SimpleNamespace(platform=platform, argv=["check_native_header.py", str(compiler),
 			str(fixtures.parent), str(fixtures), mode, *map(str, selection)])
 		# Only the equivalence summary belongs in this check's output.
 		with redirect_stdout(io.StringIO()):
 			runner.main()
 	finally:
-		runner.check_case, runner.macro_inventory, runner.sys = previous
+		runner.check_case, runner.macro_inventory, runner.declaration_available, runner.sys = previous
 	return cases, probes
 
 
@@ -80,6 +88,9 @@ def check_fixture(compiler, fixtures, mode, platform, present):
 # Exercise every registered header under both native platform branches and macro outcomes.
 def main():
 	fixtures = Path(sys.argv[1]).resolve()
+	# Captured definition shapes preserve object, zero-argument and multi-argument markers.
+	for label, definition, expected in manifest_rows(fixtures / "headers/macros.tsv"):
+		assert macro_names(definition.encode()) == frozenset(name.encode() for name in json.loads(expected)), label
 	targets = list(manifest_rows(fixtures / "headers/targets.tsv"))
 	assert len({name for name, _ in targets}) == len(targets)
 	assert all(mode in ("ir", "run") for _, mode in targets)
@@ -114,7 +125,7 @@ def main():
 		for platform in ("linux", "darwin"):
 			for present in (False, True):
 				check_fixture(compiler, alias_root / "stdlib", "run", platform, present)
-	print(f"{len(targets)} header groups: {case_count} cases/outcomes and {probe_count} macro queries "
+	print(f"{len(targets)} header groups: {case_count} cases/outcomes and {probe_count} native queries "
 		"preserved across four shards, both platforms and present/absent controls")
 
 

@@ -71,6 +71,12 @@ static inline bool long_same(long double actual, long double expected)
 		|| (actual == expected && !!signbit(actual) == !!signbit(expected));
 }
 
+// Protect constructor precision independently of values passed back through Wove.
+static inline bool long_value_matches(int32_t index, long double actual)
+{
+	return long_same(actual, long_value(index));
+}
+
 // Compare the native error value with the header's exact long-double expression.
 static inline bool long_huge_matches(long double actual)
 {
@@ -161,7 +167,7 @@ static inline bool long_optional_iseqsig(long double left, long double right, bo
 }
 #endif
 
-#ifdef iscanonical
+#ifdef WOVE_TEST_LONG_CANONICAL
 _Static_assert(_Generic(&canonicalizel, int (*)(long double *, const long double *): 1, default: 0), "canonicalizel ABI");
 // Verify the canonicalization status and the value in caller-owned storage.
 static inline bool long_canonical_matches(const long double *value, const long double *actual, int32_t status)
