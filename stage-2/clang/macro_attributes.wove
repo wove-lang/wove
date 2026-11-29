@@ -13,15 +13,25 @@
 	(let attribute_names "nothrow\u0000__nothrow__\u0000cold\u0000__cold__\u0000leaf\u0000__leaf__\u0000overloadable\u0000__overloadable__\u0000")
 	(let leaf_word "leaf")
 	(let native_leaf_word "__leaf__")
+	(let noreturn_word "noreturn")
+	(let native_noreturn_word "__noreturn__")
 	(let wrapper_kind 1u8)
 	(let fragment_kind 2u8)
+	(let typed_wrapper_kind 3u8)
 	(struct DeclarationMacro (fields (kind u8) (alias_start i32) (alias_end i32)))
 
 	(fn declaration_attribute
-		(:doc "Accept only exact spellings of the zero-operand attributes covered by declaration identity.")
-		(params (source (shared-array u8)) (start i32) (end i32)) (returns bool)
+		(:doc "Classify the exact zero-operand attributes and identify forms that Clang stores in C types.")
+		(params (source (shared-array u8)) (start i32) (end i32)) (returns u8)
 		(body
-			(if (start.eq end) (then (return (bool false))))
+			(if (start.eq end) (then (return 0u8)))
+			(if
+				(:doc "GNU noreturn is part of Clang's function type, including in pointer declarations.")
+				(bool:or (call same_bytes (borrow-shared source) start end
+						(borrow-shared noreturn_word) 0i32 noreturn_word.len)
+					(call same_bytes (borrow-shared source) start end
+						(borrow-shared native_noreturn_word) 0i32 native_noreturn_word.len))
+				(then (return typed_wrapper_kind)))
 			(let-mut first 0i32)
 			(for
 				(:doc "Walk the bounded list of complete attribute spellings.")
@@ -35,9 +45,9 @@
 								(:doc "Only an exact C token names a checked attribute.")
 								(call same_bytes (borrow-shared source) start end
 									(borrow-shared attribute_names) first last)
-								(then (return (bool true))))
+								(then (return wrapper_kind)))
 							(set first last.inc)))))
-			(return (bool false))))
+			(return 0u8)))
 
 	(fn after_byte
 		(:doc "Read one required punctuation byte after optional horizontal spaces.")
@@ -64,6 +74,7 @@
 		(body
 			(let invalid (DeclarationMacro.new (kind 0u8) (alias_start -1i32) (alias_end -1i32)))
 			(let-mut cursor start)
+			(let-mut kind wrapper_kind)
 			(let-mut alias_start -1i32)
 			(let-mut alias_end -1i32)
 			(while
@@ -72,12 +83,14 @@
 				(body
 					(let first (call macro_space (borrow-shared source) cursor end))
 					(let last (call macro_identifier_end (borrow-shared source) first end))
+					(let attribute (call declaration_attribute (borrow-shared source) first last))
 					(if
 						(:doc "A formal with the same spelling would be substituted in the attribute list.")
-						(bool:or (bool:not (call declaration_attribute (borrow-shared source) first last))
+						(bool:or attribute.eqz
 							(call same_bytes (borrow-shared source) first last
 								(borrow-shared source) formal/start formal/end))
 						(then (return invalid)))
+					(if (attribute.eq typed_wrapper_kind) (then (set kind typed_wrapper_kind)))
 					(let next (call macro_space (borrow-shared source) last end))
 					(if (next.eq end) (then (return invalid)))
 					(if
@@ -120,7 +133,7 @@
 									(call same_bytes (borrow-shared source) tail last_token
 										(borrow-shared source) formal/start formal/end)))
 								(then (return invalid)))))
-					(return (DeclarationMacro.new (kind wrapper_kind) (alias_start alias_start) (alias_end alias_end)))))
+					(return (DeclarationMacro.new (kind kind) (alias_start alias_start) (alias_end alias_end)))))
 			(return invalid)))
 
 	(fn declaration_macro
@@ -160,26 +173,28 @@
 			(if inner.ltz (then (return invalid)))
 			(return (call attribute_list (borrow-shared source) inner end formal))))
 
-	(fn declaration_macro_present
-		(:doc "Find a declaration wrapper that requires native identity comparison.")
-		(params (history (shared-array u8))) (returns bool)
+	(fn declaration_macro_mode
+		(:doc "Find whether the header needs declaration attributes alone or a full comparison of native types.")
+		(params (history (shared-array u8))) (returns u8)
 		(body
+			(let-mut mode 0u8)
 			(let-mut cursor 0i32)
 			(while
-				(:doc "Skip non-definition lines and keep every wrapper in the ordered context.")
+				(:doc "Any wrapper with a type attribute extends the comparison to native types.")
 				(cursor.lt history.len)
 				(body
 					(let row (call read_macro_line (borrow-shared history) cursor (borrow-shared define_prefix)))
 					(let macro (call declaration_macro (borrow-shared history) row))
-					(if macro/kind.gtz (then (return (bool true))))
+					(if (macro/kind.eq typed_wrapper_kind) (then (return typed_wrapper_kind)))
+					(if macro/kind.gtz (then (set mode wrapper_kind)))
 					(set cursor row/next)))
-			(return (bool false))))
+			(return mode)))
 
 	(fn literal_attribute_name
 		(:doc "Protect the introducer and attribute names from rebinding during preprocessing.")
 		(params (source (shared-array u8)) (row MacroLine)) (returns bool)
 		(body
-			(return (bool:or (call declaration_attribute (borrow-shared source) row/first row/last)
+			(return (bool:or (u8:not-eqz (call declaration_attribute (borrow-shared source) row/first row/last))
 				(call same_bytes (borrow-shared source) row/first row/last
 					(borrow-shared attribute_word) 0i32 attribute_word.len)))))
 
@@ -276,7 +291,7 @@
 		(:doc "Require closed declaration replacements in both the ordered history and the effective macro table.")
 		(params (history (shared-array u8)) (state (shared-array u8))) (returns bool)
 		(body
-			(if (bool:not (call declaration_macro_present (borrow-shared history))) (then (return (bool true))))
+			(if (u8:eqz (call declaration_macro_mode (borrow-shared history))) (then (return (bool true))))
 			(if
 				(:doc "The literal attribute tokens must keep their C meaning across all definitions.")
 				(bool:not (bool:and (call literal_attributes_safe (borrow-shared history))
