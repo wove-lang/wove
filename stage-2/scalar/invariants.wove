@@ -11,6 +11,7 @@
 	(use wove-file "./flow.wove" (only (type ScalarStatement) (value field_assignment) (value owner_field_assignment)))
 	(use wove-file "./loans.wove" (only (type ScalarExpression)))
 	(use wove-file "./function_rows.wove" (only (type ScalarParameter)))
+	(use wove-file "./trees.wove" (only (type ScalarTree)))
 	(use wove-file "./invariant_values.wove" (only invariant_bound known_invariant_integer invariant_length small_integer
 		invariant_integer_lt invariant_allocation (type InvariantInteger)))
 
@@ -31,6 +32,8 @@
 	(let violated_predicate 4u8)
 	(let seen_unknown_extent 1u32)
 	(let seen_known_extent 2u32)
+
+	(struct InvariantFinding (fields (state u8) (value i32)))
 
 	(struct InvariantCheck (fields (violation i32) (error u32) (verified i32) (unchecked i32)))
 
@@ -84,7 +87,7 @@
 
 	(fn mark_predicates
 		(:doc "Record every distinct source predicate, including ones with no checked use.")
-		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (scope i32) (states (mut-array u8)))
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (scope i32) (findings (mut-array InvariantFinding)))
 		(returns void)
 		(body
 			(let-mut predicate (call next_predicate (borrow-shared source) (borrow-shared nodes) scope -1i32))
@@ -92,7 +95,7 @@
 				(:doc "Specialized layouts share their defining predicate rows.")
 				predicate.not-ltz
 				(body
-					(states.set predicate unseen_predicate)
+					(findings.set predicate (InvariantFinding.new (state unseen_predicate) (value -1i32)))
 					(set predicate (call next_predicate (borrow-shared source) (borrow-shared nodes) scope predicate))))))
 
 	(fn has_wove_layout
@@ -103,7 +106,7 @@
 	(fn mark_layout_predicates
 		(:doc "Visit the defining source rows retained by selected record and enum layouts.")
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (records (shared-array ScalarRecord))
-			(states (mut-array u8)))
+			(trees (shared-array ScalarTree)) (findings (mut-array InvariantFinding)))
 		(returns void)
 		(body
 			(for
@@ -115,7 +118,7 @@
 						(call has_wove_layout layout)
 						(then
 							(call mark_predicates (borrow-shared source) (borrow-shared nodes)
-								layout/declaration (borrow-mut states))
+								(i32:add trees[layout/file]/base layout/declaration) (borrow-mut findings))
 							(let-mut field layout/first)
 							(let-mut index 0i32)
 							(while
@@ -123,7 +126,7 @@
 								(index.lt layout/count)
 								(body
 									(call mark_predicates (borrow-shared source) (borrow-shared nodes)
-										field (borrow-mut states))
+										field (borrow-mut findings))
 									(set field nodes[field]/next_sibling)
 									(set index index.inc)))))))))
 
@@ -187,17 +190,20 @@
 				(call head_matches (borrow-shared source) nodes[operand] (borrow-shared utf8_format))))))
 
 	(fn remember_predicate
-		(:doc "An unchecked write keeps its predicate unchecked even when other writes have a proof.")
-		(params (states (mut-array u8)) (predicate i32) (result u8)) (returns void)
+		(:doc "Keep the first site at the strongest reporting state, including the first unchecked write.")
+		(params (findings (mut-array InvariantFinding)) (predicate i32) (result u8) (value i32)) (returns void)
 		(body
-			(if (u8:not-eq states[predicate] unchecked_predicate) (then (states.set predicate result)))))
+			(if
+				(:doc "Unchecked takes precedence over verified across writes, preserving its original value site.")
+				(u8:lt findings[predicate]/state result)
+				(then (findings.set predicate (InvariantFinding.new (state result) (value value)))))))
 
 	(fn check_field
 		(:doc "Check a write against the exact defining field, retaining unchecked status across writes.")
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (files (shared-array SuppliedFile))
 			(bindings (mut-array GraphBinding)) (parameters (shared-array ScalarParameter))
 			(records (shared-array ScalarRecord)) (statements (shared-array ScalarStatement))
-			(expressions (shared-array ScalarExpression)) (states (mut-array u8))
+			(expressions (shared-array ScalarExpression)) (findings (mut-array InvariantFinding))
 			(layout ScalarRecord) (ordinal i32) (value i32))
 		(returns u32)
 		(body
@@ -239,7 +245,7 @@
 							(set result (call check_predicate (borrow-shared source) (borrow-shared nodes)
 								predicate row/type integer length))
 							(if (result.eq violated_predicate) (then (return invariant_violation)))))
-					(call remember_predicate (borrow-mut states) predicate result)
+					(call remember_predicate (borrow-mut findings) predicate result value)
 					(set predicate (call next_predicate (borrow-shared source) (borrow-shared nodes) field predicate))))
 			(return 0u32)))
 
@@ -266,7 +272,7 @@
 	(fn check_zeroed_field
 		(:doc "Use the exact numeric zero, inline extent, or all-NUL bytes of an initialized copyable field.")
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (records (shared-array ScalarRecord))
-			(states (mut-array u8)) (field i32) (type u32) (known_extent bool)) (returns u32)
+			(findings (mut-array InvariantFinding)) (field i32) (type u32) (known_extent bool) (value i32)) (returns u32)
 		(body
 			(let-mut predicate (call next_predicate (borrow-shared source) (borrow-shared nodes) field -1i32))
 			(if predicate.ltz (then (return 0u32)))
@@ -298,7 +304,7 @@
 							(set result (call check_predicate (borrow-shared source) (borrow-shared nodes)
 								predicate type integer length))))
 					(if (result.eq violated_predicate) (then (return invariant_violation)))
-					(call remember_predicate (borrow-mut states) predicate result)
+					(call remember_predicate (borrow-mut findings) predicate result value)
 					(set predicate (call next_predicate (borrow-shared source) (borrow-shared nodes) field predicate))))
 			(return 0u32)))
 
@@ -306,7 +312,7 @@
 		(:doc "Check fields in the zero-initialized layouts selected by the planner, reporting the allocating expression.")
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (files (shared-array SuppliedFile))
 			(bindings (mut-array GraphBinding)) (records (shared-array ScalarRecord))
-			(expressions (shared-array ScalarExpression)) (states (mut-array u8))) (returns InvariantCheck)
+			(expressions (shared-array ScalarExpression)) (findings (mut-array InvariantFinding))) (returns InvariantCheck)
 		(body
 			(let layouts (call layout_count (borrow-shared records)))
 			(let-mut seen (array:alloc u8 layouts))
@@ -349,7 +355,7 @@
 											(let type (call member_value_type (borrow-shared source) (borrow-shared nodes)
 												(borrow-shared records) (borrow-mut bindings) layout member))
 											(let error (call check_zeroed_field (borrow-shared source) (borrow-shared nodes)
-												(borrow-shared records) (borrow-mut states) field type allocation/known_extent))
+												(borrow-shared records) (borrow-mut findings) field type allocation/known_extent index))
 											(if
 												(:doc "The allocator stands in for the implicit initialization of this field.")
 												error.gtz
@@ -367,17 +373,17 @@
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (files (shared-array SuppliedFile))
 			(bindings (mut-array GraphBinding)) (parameters (shared-array ScalarParameter))
 			(records (shared-array ScalarRecord)) (statements (shared-array ScalarStatement))
-			(expressions (shared-array ScalarExpression)))
+			(expressions (shared-array ScalarExpression)) (trees (shared-array ScalarTree))
+			(findings (mut-array InvariantFinding)))
 		(returns InvariantCheck)
 		(body
 			(let empty (InvariantCheck.new (violation -1i32) (error 0u32) (verified 0i32) (unchecked 0i32)))
 			(if
 				(:doc "Projects without metadata need no additional check workspace.")
-				(bool:not (call has_invariant_metadata (borrow-shared source) (borrow-shared nodes)))
+				findings.len.eqz
 				(then (return empty)))
-			(let-mut states (array:alloc u8 nodes.len))
 			(call mark_layout_predicates (borrow-shared source) (borrow-shared nodes)
-				(borrow-shared records) (borrow-mut states))
+				(borrow-shared records) (borrow-shared trees) (borrow-mut findings))
 			(for
 				(:doc "Each checked initializer is stored at its source row, independently of declaration or member order.")
 				(let expression) (borrow-shared expressions)
@@ -397,7 +403,7 @@
 									(let error (call check_field (borrow-shared source) (borrow-shared nodes)
 										(borrow-shared files) (borrow-mut bindings) (borrow-shared parameters)
 										(borrow-shared records) (borrow-shared statements)
-										(borrow-shared expressions) (borrow-mut states) layout item/target value))
+										(borrow-shared expressions) (borrow-mut findings) layout item/target value))
 									(if
 										(:doc "A proved violation stops at the original field value.")
 										error.gtz
@@ -423,21 +429,22 @@
 									(let error (call check_field (borrow-shared source) (borrow-shared nodes)
 										(borrow-shared files) (borrow-mut bindings) (borrow-shared parameters)
 										(borrow-shared records) (borrow-shared statements)
-										(borrow-shared expressions) (borrow-mut states) layout target/target value))
+										(borrow-shared expressions) (borrow-mut findings) layout target/target value))
 									(if
 										(:doc "Use the assignment's value span for the diagnostic.")
 										error.gtz
 										(then (return (InvariantCheck.new (violation value) (error error) (verified 0i32) (unchecked 0i32)))))))))))
 			(let allocation (call check_allocations (borrow-shared source) (borrow-shared nodes)
 				(borrow-shared files) (borrow-mut bindings) (borrow-shared records)
-				(borrow-shared expressions) (borrow-mut states)))
+				(borrow-shared expressions) (borrow-mut findings)))
 			(if allocation/error.gtz (then (return allocation)))
 			(let-mut verified 0i32)
 			(let-mut unchecked 0i32)
 			(for
 				(:doc "Count each source predicate once, including declarations with no direct write.")
-				(let state) (borrow-shared states)
+				(let finding) (borrow-shared findings)
 				(body
+					(let state finding/state)
 					(if (state.eq verified_predicate) (then (set verified verified.inc)))
 					(if (bool:or (state.eq unseen_predicate) (state.eq unchecked_predicate)) (then (set unchecked unchecked.inc)))))
 			(return (InvariantCheck.new (violation -1i32) (error 0u32) (verified verified) (unchecked unchecked))))))

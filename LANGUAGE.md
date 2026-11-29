@@ -765,9 +765,18 @@ to the allocation expression. An unknown count leaves the affected
 predicates unchecked. Empty arrays and unfilled owning slots have no
 initialized element fields to check.
 
-A successful check with record or field predicates writes a JSON summary
-such as `{"invariants":{"verified":2,"unchecked":1}}` to stdout. A
-predicate counts as verified if the checker proves it at every field
+A successful check with record or field predicates writes one JSON line
+to stdout. The `invariants` object contains the `verified` and
+`unchecked` totals and a `constraints` array with one entry per
+predicate in graph file order and source order within each file.
+Each entry has a `status` and a `constraint` source location. When
+there is a value site, `value` gives a representative field value or
+allocation location for that status. An unchecked entry uses the first
+unproved site the checker encounters. A verified entry uses the first
+proved site. Locations use the diagnostic format with a file path and
+half-open, file-relative byte offsets.
+
+A predicate counts as verified if the checker proves it at every field
 initialization or assignment it examines and finds at least one. Unknown
 values, unsupported format names, and type-level predicates count as
 unchecked. Diagnostics still use stderr, and ordinary builds treat the
