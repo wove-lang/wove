@@ -74,9 +74,9 @@ check_unchanged() {
 cd "$project"
 build all "$numbered"
 test ! -e "$output/stage-2/source_scan"
-# Supply the test-only probe for the later scanner and native fixture checks.
+# Supply the test-only probe and its local helper for later scanner and native fixture checks.
 cp "$source_root/tests/stage-2/source_scan.wove" "$source_root/tests/stage-2/source_scan.probe.c" \
-	"$source_root/tests/stage-2/emit_source_probe.py" tests/stage-2/
+	"$source_root/tests/stage-2/binding_blocks.wove" "$source_root/tests/stage-2/emit_source_probe.py" tests/stage-2/
 check_snapshot
 
 # Direct profile invocations must read live edits before Make refreshes the staged snapshot.
@@ -90,9 +90,10 @@ import sys
 path = Path("stage-2/wovec.wove")
 original = path.read_bytes()
 stamp = path.stat()
-# An unmatched live delimiter must be diagnosed through both implicit entry commands.
+# Removing the live outer delimiter must be diagnosed through both implicit entry commands.
 try:
-    path.write_bytes(original + b"(")
+    closing = original.rindex(b")")
+    path.write_bytes(original[:closing] + original[closing + 1:])
     for arguments in (("cc", "--check"), ("bin", "--release")):
         result = subprocess.run([sys.argv[1], *arguments], capture_output=True, timeout=60)
         assert result.returncode == 1 and not result.stdout, result
