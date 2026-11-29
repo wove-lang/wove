@@ -230,3 +230,34 @@ static inline bool fixture_atof_matches(const char *text, double result)
 	double expected = atof(text);
 	return result == expected && !!signbit(result) == !!signbit(expected);
 }
+
+_Static_assert(_Generic(&rand, int (*)(void): 1, default: 0), "native rand prototype");
+_Static_assert(_Generic(&srand, void (*)(unsigned int): 1, default: 0), "native srand prototype");
+_Static_assert(_Generic((RAND_MAX), int: 1, default: 0), "native RAND_MAX type");
+
+// Read the inclusive range bound defined by the active stdlib header.
+static inline int fixture_rand_max(void)
+{
+	return RAND_MAX;
+}
+
+// Compare three consecutive results after reseeding the native generator.
+static inline bool fixture_rand_sequence_matches(unsigned int seed, int first, int second, int third)
+{
+	srand(seed);
+	return first == rand() && second == rand() && third == rand()
+		&& first >= 0 && first <= RAND_MAX && second >= 0 && second <= RAND_MAX
+		&& third >= 0 && third <= RAND_MAX;
+}
+
+// Only the externally selected visible profiles compile the rand_r oracle.
+#if defined(WOVE_TEST_STDLIB_RAND_R)
+_Static_assert(_Generic(&rand_r, int (*)(unsigned int *): 1, default: 0), "native rand_r prototype");
+
+// Compare the result and the updated caller seed of one independent native step.
+static inline bool fixture_rand_r_step_matches(unsigned int initial, int result, unsigned int updated)
+{
+	int expected = rand_r(&initial);
+	return result == expected && initial == updated && result >= 0 && result <= RAND_MAX;
+}
+#endif
