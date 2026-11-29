@@ -1034,10 +1034,11 @@ dropping a slot releases its remaining owners, including after a partial
 move.
 
 Fixed arrays keep their elements inline. Use
-`(array T extent)` for a builtin scalar, a Wove record, an owned array,
-or another fixed array. Each extent is a nonnegative decimal, an
-immutable module integer, or a constant `i32` expression. For example, `(array (array i32 3) 2)` holds two
-rows of three `i32` values. The type includes the leaf type and every extent.
+`(array T extent)` for a builtin scalar, a native integer alias, a Wove
+record, an owned array, or another fixed array. Each extent is a nonnegative
+decimal, an immutable module integer, or a constant `i32` expression.
+`(array (array i32 3) 2)` holds two rows of three `i32` values. The type
+includes the leaf type and every extent.
 A fixed array of copyable elements copies by value.
 
 - `(array:new (array u8 2) (u8 17) (u8 25))` lists the elements.
