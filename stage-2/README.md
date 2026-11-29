@@ -121,9 +121,13 @@ keeps its order, parent link, spelling, and original byte span.
 `render_source_tree` takes the original byte view, its built and validated
 shared node slice, and a writable byte slice. It walks the tree links in
 source order and copies each token's raw bytes, including parentheses,
-metadata entries, quoted escapes, and physical line endings inside raw
-strings. It adds one space between tokens except immediately inside
-parentheses. Layout around the outermost tokens is discarded.
+metadata entries, quoted escapes, physical line endings inside raw strings,
+and complete bracket and receiver chains. Between those spans it keeps
+existing line breaks as LF, with one tab per enclosing form. A standalone
+closer aligns with its opener. On the same line it uses one space between
+tokens and keeps the interior edges of parentheses tight. It joins heads
+to their openers and adds one blank line before each function declaration
+after the first token. Layout around the outermost tokens is discarded.
 
 The result contains the number of bytes written and an error code. Code 0
 means the emitted prefix contains the entire source. Code 16 means the next
@@ -360,10 +364,12 @@ tree. On success it emits the same rows as `--tree`.
 Use `--render FILE [START END [OUTPUT_CAPACITY]]` to render the validated
 tree. The first output line contains the written byte count and error
 code, separated by a tab. The remaining output is the exact written prefix.
+Without an explicit capacity, the probe grows the buffer as needed.
 The probe checks guard bytes around the output view and compares unwritten
 bytes against their original values. The
 [rendering fixtures](../tests/stage-2/source_renderings.tsv) compare the
-original and reparsed trees and tokens on each successful render.
+original and reparsed trees and tokens and require byte-identical output on
+a second render.
 
 Use `--decode FILE [START END [OUTPUT_CAPACITY]]` with a view whose first
 token is a string. The first output row contains the written count, span start,

@@ -411,26 +411,39 @@ static bool output_intact(const uint8_t *storage, int32_t capacity, int32_t writ
 	return true;
 }
 
-// Render into an interior slice and check the guards before reporting bytes.
+// Render into a guarded slice, growing it when the caller omitted a capacity.
 static int dump_render(wvrt_slice input, wvrt_slice nodes, int32_t capacity) {
-	if (capacity < 0) {
+	const bool automatic = capacity < 0;
+	// Start with the previous estimate for ordinary input.
+	if (automatic) {
 		capacity = input.wvrt_length > INT32_MAX / 2 ? INT32_MAX : input.wvrt_length * 2;
 	}
-	uint8_t *storage = guarded_output(capacity);
-	if (storage == NULL) {
-		return EXIT_FAILURE;
-	}
-	const wvrt_mut_slice output = {storage + 1, capacity, sizeof(uint8_t)};
-	const RenderResult result = render_source_tree(input, nodes, output);
-	const int32_t written = result.wv_field_0;
-	if (!output_intact(storage, capacity, written)) {
+	// Validate guard bytes on every attempt, including those that run out of space.
+	for (;;) {
+		uint8_t *storage = guarded_output(capacity);
+		// The allocator reports failure before any renderer call.
+		if (storage == NULL) {
+			return EXIT_FAILURE;
+		}
+		const wvrt_mut_slice output = {storage + 1, capacity, sizeof(uint8_t)};
+		const RenderResult result = render_source_tree(input, nodes, output);
+		const int32_t written = result.wv_field_0;
+		// A clobbered guard or unwritten byte invalidates the attempt.
+		if (!output_intact(storage, capacity, written)) {
+			free(storage);
+			return EXIT_FAILURE;
+		}
+		// Retry only buffer exhaustion and saturate at the largest slice length.
+		if (automatic && result.wv_field_1 == 16 && capacity < INT32_MAX) {
+			free(storage);
+			capacity = capacity > INT32_MAX / 2 ? INT32_MAX : capacity * 2;
+			continue;
+		}
+		printf("%" PRId32 "\t%" PRIu32 "\n", written, result.wv_field_1);
+		const size_t emitted = fwrite(storage + 1, 1, (size_t)written, stdout);
 		free(storage);
-		return EXIT_FAILURE;
+		return result.wv_field_1 == 0 && emitted == (size_t)written ? EXIT_SUCCESS : EXIT_FAILURE;
 	}
-	printf("%" PRId32 "\t%" PRIu32 "\n", written, result.wv_field_1);
-	const size_t emitted = fwrite(storage + 1, 1, (size_t)written, stdout);
-	free(storage);
-	return result.wv_field_1 == 0 && emitted == (size_t)written ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
 // Check the input and decode its first token into a guarded output view.

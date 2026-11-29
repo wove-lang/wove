@@ -172,14 +172,19 @@ def check_trees(executable, directory, manifest, mode):
 		assert status == int(expected[0][3] != 0), label
 
 
-# Compare node kinds and links independently of byte offsets and layout.
+# Compare node kinds, links, and complete raw leaves independently of surrounding layout.
 def tree_shape(executable, source, bounds=()):
 	rows, status = probe_rows(executable, "--metadata", source, bounds)
 	assert status == 0 and rows[0][0] == len(rows) - 1, (source, rows)
-	return [(index, kind, parent, child, sibling) for index, kind, _, _, parent, child, sibling, _, _ in rows[1:]]
+	raw = source.read_bytes()
+	base = bounds[0] if bounds else 0
+	return [
+		(index, kind, parent, child, sibling, raw[base + start:base + end] if kind not in (0, 40) else None)
+		for index, kind, start, end, parent, child, sibling, _, _ in rows[1:]
+	]
 
 
-# Check the renderer's byte count, exact layout, and successful parse-render-parse cases.
+# Check exact layout, reparsing, and a byte-identical second render.
 def check_renderings(executable, directory, manifest):
 	source = directory / "render-input.wove"
 	rendered = directory / "render-output.wove"
@@ -188,7 +193,8 @@ def check_renderings(executable, directory, manifest):
 		source.write_bytes(fixture_bytes(raw))
 		bounds = (int(base), int(end))
 		expected_count, expected_error = int(written), int(error)
-		output, status = run_probe(executable, "--render", source, (*bounds, int(capacity)))
+		render_bounds = bounds if capacity == "-" else (*bounds, int(capacity))
+		output, status = run_probe(executable, "--render", source, render_bounds)
 		header, delimiter, prefix = output.partition(b"\n")
 		assert delimiter, (label, output)
 		assert tuple(map(int, header.split(b"\t"))) == (expected_count, expected_error), (label, header)
@@ -200,6 +206,8 @@ def check_renderings(executable, directory, manifest):
 			rendered.write_bytes(prefix)
 			assert compare_stream(executable, source, bounds) == compare_stream(executable, rendered), label
 			assert tree_shape(executable, source, bounds) == tree_shape(executable, rendered), label
+			second, second_status = run_probe(executable, "--render", rendered, (0, len(prefix), len(prefix)))
+			assert second_status == 0 and second == output, (label, second)
 
 
 # Compare exact decoded bytes and source spans, including prefixes on failure.
