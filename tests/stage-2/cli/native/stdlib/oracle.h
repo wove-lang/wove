@@ -261,3 +261,46 @@ static inline bool fixture_rand_r_step_matches(unsigned int initial, int result,
 	return result == expected && initial == updated && result >= 0 && result <= RAND_MAX;
 }
 #endif
+
+// Assert the visible functions keep the native result and seed types.
+#if defined(WOVE_TEST_STDLIB_BSD_RANDOM)
+_Static_assert(_Generic(&random, long (*)(void): 1, default: 0), "native random prototype");
+_Static_assert(_Generic(&srandom, void (*)(unsigned int): 1, default: 0), "native srandom prototype");
+
+// Compare a reseeded sequence and its inclusive range with direct C.
+static inline bool fixture_bsd_random_sequence_matches(unsigned int seed, long first, long second, long third)
+{
+	srandom(seed);
+	return first == random() && second == random() && third == random()
+		&& first >= 0 && first <= 2147483647L && second >= 0 && second <= 2147483647L
+		&& third >= 0 && third <= 2147483647L;
+}
+
+// Reproduce the calls in order so libc decides which operations share state.
+static inline bool fixture_bsd_random_interleaving_matches(int initial, long first,
+	int after_srandom, long after_srand, int last)
+{
+	srand(17);
+	srandom(29);
+	int expected_initial = rand();
+	long expected_first = random();
+	srandom(53);
+	int expected_after_srandom = rand();
+	srand(71);
+	long expected_after_srand = random();
+	int expected_last = rand();
+	return initial == expected_initial && first == expected_first && after_srandom == expected_after_srandom
+		&& after_srand == expected_after_srand && last == expected_last;
+}
+#endif
+
+// Assert the exact device reseeding declaration where the profile exposes it.
+#if defined(WOVE_TEST_STDLIB_SRANDOMDEV)
+_Static_assert(_Generic(&srandomdev, void (*)(void): 1, default: 0), "native srandomdev prototype");
+
+// Check the result range after device reseeding without comparing random samples.
+static inline bool fixture_srandomdev_result_valid(long result)
+{
+	return result >= 0 && result <= 2147483647L;
+}
+#endif
