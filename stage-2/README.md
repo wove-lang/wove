@@ -576,12 +576,22 @@ printing the version.
 build/wovec fmt input.wove
 ```
 
-`wovec fmt FILE` takes one explicit UTF-8 path and formats the file in place.
+`wovec fmt [FILE ...]` formats explicit UTF-8 paths in operand order.
+Without operands it recursively discovers regular `.wove` files below the
+project directory, sorting their path spellings and avoiding directory
+alias cycles. Build entry lists do not narrow formatter discovery.
+`--profile NAME` selects formatter settings and diagnostic style. The
+effective `fmt.skip` list excludes files by identity and directories by
+complete path components. A named profile replaces that list when it
+supplies one. `--skip PATH` appends an exclusion, and `--clear-skip`
+clears inherited and earlier exclusions.
 Use `wovec fmt -- FILE` for a filename that starts with a dash. The command
 validates the whole source tree and preserves inactive forms, unresolved
-import spellings, and raw literal bytes. Formatting needs neither Clang nor a
-project configuration. The output uses the source renderer's layout and ends
-in one LF.
+import spellings, and raw literal bytes. Formatting needs no Clang.
+A present `wovec.jsonc` is validated before source processing. The output
+uses the source renderer's layout and ends in one LF. The existing
+`fmt.lineWidth` setting does not yet affect layout, tracked in
+[#1065](https://github.com/wove-lang/wove/issues/1065).
 
 The command follows symlinks and atomically replaces changed files on the
 target filesystem, preserving permissions. A byte-identical file keeps its
@@ -653,7 +663,8 @@ it reports primary import failures in traversal order and continues
 checking independent files. A failed shared provider reports once.
 Files that depend on a failed input are excluded from subsequent
 semantic checks. The command exits successfully only if every entry
-passes. A check ignores any supplied `-o`.
+passes. Without explicit or configured entries, checking recursively discovers
+project sources using the formatter exclusions. A check ignores any supplied `-o`.
 The `cc` command and ordinary `bin` builds write
 `main.c` below `<target-parent>/.wovec-cache/<profile>/<target-name>/bin/`.
 To compile retained C manually when it uses runtime operations, use

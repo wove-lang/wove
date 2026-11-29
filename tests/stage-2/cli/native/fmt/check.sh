@@ -104,10 +104,12 @@ test "$original_device" = "$1"
 test "$original_inode" != "$2"
 test "$3" = 641
 
-# A malformed build configuration is ignored, and clean source keeps its inode and mtime.
+# Validate a supplied profile before touching an already formatted source.
 cp "$data/invalid.jsonc" wovec.jsonc
 touch -t 202001010000 source.wove
 before=$(metadata source.wove)
+run_fmt invalid-project source.wove
+rm wovec.jsonc
 run_fmt success source.wove
 test "$(metadata source.wove)" = "$before"
 cmp "$data/formatted.wove" source.wove
@@ -180,9 +182,9 @@ cmp "$work/deep-expected.wove" deep.wove
 long_name=$(awk -v width="$(getconf NAME_MAX .)" 'BEGIN { printf "-"; for (i = 1; i < width; ++i) printf "x" }')
 stage_source "$data/source.wove" "./$long_name" 641
 before=$(metadata "./$long_name")
-run_fmt missing-operand
+mkdir empty-project
+(cd empty-project && run_fmt success)
 run_fmt empty-operand ''
-run_fmt extra-operand -- "$long_name" other
 run_fmt unsupported-option --check
 run_fmt non-utf8-path "$(printf '\377.wove')"
 test "$(metadata "./$long_name")" = "$before"
