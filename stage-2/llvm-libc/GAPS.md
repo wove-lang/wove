@@ -582,12 +582,20 @@ tracks the wider header surface.
 | `SIGABRT`, `SIGFPE`, `SIGILL`, `SIGINT`, `SIGSEGV`, `SIGTERM`, and the other 20 constants common to the audited profiles | Required integer constants. The fixtures compare each value against native C under the same C mode and flags. |
 | `SIGPOLL`, `SIGEMT`, `SIGINFO`, `SIGWINCH`, `SIG_BLOCK`, `SIG_UNBLOCK`, `SIG_SETMASK`, and the six `CLD_*` names | Optional integer declarations follow the selected header. Darwin exposes `SIGPOLL` in the audited POSIX/X/Open profiles and `SIGEMT`, `SIGINFO`, and `SIGWINCH` in its audited extension and default ISO profiles. Glibc gates the mask selectors and child codes on different POSIX feature levels. |
 | `raise`, `kill`, `killpg`, and the PID type | `raise` is available in all audited profiles. `kill` and `killpg` follow Clang's function availability. Darwin uses `pid_t`. Glibc uses the header's `__pid_t`, including early POSIX profiles that declare `kill` without publishing `pid_t`. |
-| `sigset_t` and `sigemptyset` | The complete Linux `SignalSet` has one defining declaration and exposes no implementation fields. `ppoll` borrows that same type. The existing nullable Linux fixtures verify the shared type and its initializer. |
-| `sigfillset`, `sigaddset`, `sigdelset`, `sigpending`, `sigprocmask`, `pthread_sigmask`, `sigismember`, `sigsuspend`, `sigwait`, and `psignal` | Retain the declarations for subsequent profile and runtime coverage. The provider still needs a Darwin `SignalSet` scalar alias for calls such as `sigismember`, `sigsuspend`, and `sigwait` that borrow it. The nullable mask calls use the contract from [#686](https://github.com/wove-lang/wove/issues/686). |
+| `sigset_t` and the basic set operations | `SignalSet` is a native scalar alias on Darwin and the same complete opaque Linux record used by `ppoll`. `sigemptyset`, `sigfillset`, `sigaddset`, and `sigdelset` use writable loans. `sigismember` borrows a const pointer. |
+| `sigpending`, `sigprocmask`, `pthread_sigmask`, `sigsuspend`, `sigwait`, and `psignal` | The declarations remain pending profile and call coverage. The two nullable mask calls use the contract from [#686](https://github.com/wove-lang/wove/issues/686). Wait and suspension need controlled signal delivery fixtures. |
 | `SIG_DFL`, `SIG_IGN`, `SIG_ERR`, `SIG_HOLD`, `signal` and callback-bearing `sigaction` members | Follow-up for native disposition sentinels and callback lifetime at signal delivery. |
 | `sigaltstack`, `stack_t`, `SS_*`, `SIGSTKSZ`, and `MINSIGSTKSZ` | The stack address may remain live until disabled or thread exit. Some native stack-size expressions depend on the selected libc configuration. |
 | `sigqueue`, `sigwaitinfo`, `sigtimedwait`, `sigevent`, `sigval`, `SIGEV_*`, `SIGRTMIN`, `SIGRTMAX`, and `pthread_kill` | Retain the union, runtime-valued macro, notification, and thread-handle requirements recorded in the provider. |
 | `SIGIO`, `SIGIOT`, `SIGSYS`, and Darwin `CLD_NOOP` | Additional scalar aliases found by the audit. They are outside the existing scalar corpus and await the next signal inventory slice. |
+
+Clang verifies the five set prototypes in C11, C17, and C23. The audited
+macOS 27.2 SDK exposes them in the default, POSIX, X/Open, and Darwin
+extension profiles and hides them under `_ANSI_SOURCE`. Glibc exposes them
+in the POSIX, X/Open, and GNU extension profiles and hides them in the ISO
+profile. The installed compiler checks both bundled and project bridges
+with these flags and exercises initialization, membership, filling, and
+deletion against the real set.
 
 ## Bundled `<sys/times.h>` CPU accounting
 
