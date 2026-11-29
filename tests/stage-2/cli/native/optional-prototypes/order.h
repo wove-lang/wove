@@ -1,0 +1,34 @@
+// Copyright (c) 2026 wove contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#include <stdint.h>
+
+typedef double OrderValue;
+
+#if defined(WOVE_LEGACY)
+static inline int32_t probe_order(OrderValue left, OrderValue right) {
+    return left <= right ? 42 : 1;
+}
+#elif defined(WOVE_MUTABLE)
+static inline int32_t probe_order(OrderValue *left, const OrderValue *right) {
+    return *left <= *right ? 42 : 1;
+}
+#elif defined(WOVE_WRONG_RESULT)
+static inline unsigned int probe_order(const OrderValue *left, const OrderValue *right) {
+    return *left <= *right ? 42u : 1u;
+}
+#elif defined(WOVE_OLD_STYLE)
+extern int32_t probe_order();
+#elif !defined(WOVE_ABSENT)
+static inline int32_t probe_order(const OrderValue *left, const OrderValue *right) {
+    return *left <= *right ? 42 : 1;
+}
+#endif
+
+static inline int32_t probe_peer(void) {
+    return 7;
+}
+
+#ifdef WOVE_FUNCTION_MACRO
+#define probe_order(left, right) 11
+#endif
