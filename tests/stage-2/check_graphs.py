@@ -20,6 +20,7 @@ def read_cases(manifest):
 	prefix = False
 	native = None
 	assets = []
+	environment = {}
 	# A case header starts a new argv and stdout expectation.
 	for line in manifest.read_text(encoding="utf-8").splitlines():
 		if not line or line.startswith("#"):
@@ -28,7 +29,7 @@ def read_cases(manifest):
 		fields = payload.split("\t")
 		if kind == "case":
 			if label is not None:
-				yield label, arguments, expected, prefix, native, assets
+				yield label, arguments, expected, prefix, native, assets, environment
 			label, entry, capacity, *options = fields
 			command = options[0] if options else "--graph"
 			arguments = [command, entry, capacity, *options[1:]]
@@ -36,6 +37,9 @@ def read_cases(manifest):
 			prefix = False
 			native = None
 			assets = []
+			environment = {}
+		elif kind == "environment" and label is not None:
+			environment.update(json.loads(payload))
 		elif kind == "mode" and label is not None:
 			arguments[:0] = ["--mode", payload]
 		elif kind == "target" and label is not None:
@@ -89,7 +93,7 @@ def read_cases(manifest):
 		else:
 			raise ValueError(f"invalid graph manifest record {kind}")
 	if label is not None:
-		yield label, arguments, expected, prefix, native, assets
+		yield label, arguments, expected, prefix, native, assets, environment
 
 
 # Compile and run an emitted translation unit with the same compiler settings as the rest of the suite.
@@ -123,7 +127,7 @@ def check_native(probe, label, emitted, fixture_flags, executions, rejection, so
 
 
 # Materialize supplied assets for emission and move them before native verification.
-def run_graph(probe, arguments, assets):
+def run_graph(probe, arguments, assets, environment):
 	context = TemporaryDirectory(prefix="assets-", dir=Path(probe).parent) if assets else nullcontext()
 	with context as directory:
 		paths = []
@@ -134,7 +138,15 @@ def run_graph(probe, arguments, assets):
 			path.write_bytes(contents)
 			paths.append(path)
 			command.extend(("--asset", virtual, str(path)))
-		result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+		env = dict(os.environ)
+		# Manifest null requests an absent variable, preserving the empty-string distinction.
+		for name, value in environment.items():
+			# Apply the fixture selection independently of the runner's inherited environment.
+			if value is None:
+				env.pop(name, None)
+			else:
+				env[name] = value
+		result = subprocess.run(command, capture_output=True, text=True, timeout=30, env=env)
 		# Retained C must compile and execute with every original asset path absent.
 		for path in paths:
 			path.rename(path.with_suffix(".moved"))
@@ -144,8 +156,8 @@ def run_graph(probe, arguments, assets):
 # Run each supplied graph through the seed-built executable.
 def check_manifest(probe, manifest):
 	# The fixture owns the graph, consumer mode, expected output, and optional native result.
-	for label, arguments, expected, prefix, native, assets in read_cases(Path(manifest)):
-		run = run_graph(probe, arguments, assets)
+	for label, arguments, expected, prefix, native, assets, environment in read_cases(Path(manifest)):
+		run = run_graph(probe, arguments, assets, environment)
 		status = int(expected[0].startswith("error "))
 		actual = run.stdout.splitlines()
 		if prefix:

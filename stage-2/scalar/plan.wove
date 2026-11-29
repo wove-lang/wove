@@ -12,6 +12,7 @@
 	Retain source-level call sites before either inspection or lowering.
 	Array borrow inference uses expectation codes below defining record types.`)
 
+	(use wove-file "./module_bindings.wove" (only find_module_name module_binding_definition find_module_binding))
 	(use wove-file "../source/flags.wove" (only (value no_cfg_flags)))
 	(use wove-file "../source/enum_forms.wove" (only (value enum_declaration) (value enum_constructor) (value enum_payload_constructor) (value match_statement)
 		(value pending_match_value) (value match_case_gate)))
@@ -845,44 +846,6 @@
 			(return (call plan_integer_value (borrow-shared source) value
 				value/start value/end
 				type index (borrow-mut expressions)))))
-
-	(fn find_module_name
-		(:doc `Resolve the visible immutable name while retaining its own binding row.`)
-		(params (source (shared-array u8)) (nodes (shared-array SourceNode))
-			(statements (shared-array ScalarStatement)) (first i32) (name SourceNode))
-		(returns i32)
-		(body
-			(let-mut index first)
-			(while
-				(:doc "Each link identifies another selected binding in the same module.")
-				(i32:lt -1i32 index)
-				(body
-					(let row statements[index])
-					(if
-						(:doc "Each spelling names its own binding even when another alias uses the same storage.")
-						(call same_name (borrow-shared source) nodes[row/target] name)
-						(then (return index)))
-					(set index row/first)))
-			(return -1i32)))
-
-	(fn module_binding_definition
-		(:doc "Follow a selected module binding to the provider while preserving a missing row.")
-		(params (statements (shared-array ScalarStatement)) (binding i32)) (returns i32)
-		(body
-			(if binding.ltz (then (return binding)))
-			(let row statements[binding])
-			(if (row/kind.eq 63u32) (then (return row/value)))
-			(return binding)))
-
-	(fn find_module_binding
-		(:doc "Resolve a visible immutable name to the declaration that owns its storage.")
-		(params (source (shared-array u8)) (nodes (shared-array SourceNode))
-			(statements (shared-array ScalarStatement)) (first i32) (name SourceNode))
-		(returns i32)
-		(body
-			(let binding (call find_module_name (borrow-shared source) (borrow-shared nodes)
-				(borrow-shared statements) first name))
-			(return (call module_binding_definition (borrow-shared statements) binding))))
 
 	(fn plan_binding_string
 		(:doc `Check a quoted module initializer as an exact decoded byte string.`)
@@ -2632,7 +2595,9 @@
 						(inferring.and
 							(bool:not (bool:or
 								(u32:eq expressions[use/parent]/kind try_slice_kind)
-								(call is_iteration_statement (borrow-shared source) (borrow-shared nodes) statement))))
+								(bool:or (call is_iteration_statement (borrow-shared source) (borrow-shared nodes) statement)
+									(bool:and (expectation.eq infer_shared_array)
+										(call local_initializer (borrow-shared source) (borrow-shared nodes) use statement))))))
 						(then (return (call entry_at reference -1i32 24u32))))
 					(return checked)))
 			(let-mut expected expectation)
@@ -4061,7 +4026,7 @@
 				(mutable_place (bool false)) (projection -1i32) (asset_start asset_start) (asset_end asset_end) (extent_check -1i32)))))
 
 	(fn plan_embed
-		(:doc `Check one literal path relative to the defining module.`)
+		(:doc `Retain one literal or named path operand for compile-time resolution in its defining module.`)
 		(params (nodes (shared-array SourceNode)) (node SourceNode) (operand i32)
 			(index i32) (file i32) (expressions (mut-array ScalarExpression)))
 		(returns EntryRead)
@@ -4076,8 +4041,8 @@
 				path/next_sibling.not-ltz
 				(then (return (call entry_at node -1i32 24u32))))
 			(if
-				(:doc "Only a quoted or raw string token can identify an asset.")
-				(path/kind.not-eq 2u32)
+				(:doc "A path is a string literal or one immutable byte binding, never an executable expression.")
+				(bool:not (bool:or (path/kind.eq 2u32) (path/kind.eq 1u32)))
 				(then (return (call entry_at path -1i32 24u32))))
 			(expressions.set index
 				(call embed_expression file node/start node/end
@@ -4948,8 +4913,19 @@
 			(if
 				(:doc "The local descriptor borrows immutable compile-time bytes.")
 				embed
-				(then (return (call plan_embed (borrow-shared nodes) node operand
-					index caller/file (borrow-mut expressions)))))
+				(then
+					(let checked (call plan_embed (borrow-shared nodes) node operand
+						index caller/file (borrow-mut expressions)))
+					(if checked/error.gtz (then (return checked)))
+					(if
+						(:doc "Named local operands use ordinary lexical, type and ownership checking before constant-value resolution.")
+						(u32:eq nodes[operand]/kind 1u32)
+						(then
+							(let path (call plan_local (bool false) (borrow-shared source) (borrow-shared nodes)
+								nodes[operand] 34u32 operand caller statement (borrow-shared parameters)
+								(borrow-shared records) (borrow-shared statements) (borrow-mut expressions)))
+							(if path/error.gtz (then (return path)))))
+					(return checked)))
 			(if
 				(:doc "An allocation creates an owner for a local, an owning field, or an owned result.")
 				allocation

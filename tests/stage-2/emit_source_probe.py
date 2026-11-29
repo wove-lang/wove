@@ -9,6 +9,8 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "stage-1"))
 from compiler import Function, Module, Record, emit_graph, load_modules, read_module
+from environment import CompileTimeEnvironment
+from inputs import bundled_provider_inputs
 from make_deps import write_make_deps
 from syntax import SourceError
 
@@ -37,11 +39,14 @@ def main() -> int:
 	imports = {}
 	try:
 		source = Path(args.source).read_text(encoding="utf-8")
-		root = read_module(source, args.source, 0, 0, 0, entry=True, imports=imports)
-		modules, headers = load_modules(root, imports=imports)
+		environment = CompileTimeEnvironment.capture()
+		root = read_module(source, args.source, 0, 0, 0, entry=True, imports=imports, environment=environment)
+		inventory, providers = bundled_provider_inputs(Path("."))
+		imports.update(inventory)
+		modules, headers = load_modules(root, imports=imports, bridge_files=tuple(providers))
 		output = emit_graph(modules, headers, imports=imports)
 		aliases = probe_aliases(root)
-		write_make_deps(args.make_deps, imports)
+		write_make_deps(args.make_deps, imports, environment.dependencies)
 	except SourceError as error:
 		print(f"{error.filename or args.source}:{error.line}", file=sys.stderr)
 		return 1

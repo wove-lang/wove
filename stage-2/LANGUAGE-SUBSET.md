@@ -70,6 +70,23 @@ module containing the embed. An immutable binding with known byte-string
 contents can also supply the path, including an imported name or local alias.
 The embed operation's module remains its path base.
 
+The native compiler accepts `(:pragma (env "NAME"))` on immutable byte-view
+bindings. It checks the ordinary initializer's type and ownership first, then
+selects immutable static bytes from one invocation snapshot. A local fallback
+can be any ordinarily valid shared-byte expression. An absent selector leaves
+that expression unchanged; a present empty selector supplies empty bytes.
+Only compile-time-known whole immutable values and shared aliases can supply
+an embed path. Selected file paths enter the prepared input inventory, and
+the supplied-graph emitter reports selected environment names and files for
+dependency tracking. Relative paths use the embed site even when the value
+comes from another module.
+
+This slice does not evaluate file payloads as paths for a second embed or
+perform general compile-time expression evaluation. An embedded payload can
+still be the ordinary byte value of an environment-backed binding; selecting
+an environment value skips that fallback's file read. Without an override,
+using the payload itself as another embed's path is unresolved at that operand.
+
 The seed accepts `(:pragma (env "NAME"))` on immutable module bindings with a
 quoted-string fallback initializer. It snapshots the compilation environment
 once and stores the selected bytes as static immutable data. Absence uses the

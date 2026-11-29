@@ -13,6 +13,9 @@
 
 enum { MODE_NATIVE = 0, MODE_BOOTSTRAP = 1, MODE_TEST = 2, MODE_LIBRARY = 3 };
 
+// The command entry owns this immutable view through every graph planning attempt.
+static wvrt_slice invocation_environment;
+
 _Static_assert(_Generic(&wove_fixture_main, int (*)(int, char **): 1, default: 0), "source probe entry type");
 _Static_assert(_Generic(&source_offset, int32_t (*)(wvrt_slice): 1, default: 0), "source offset type");
 _Static_assert(_Generic(&source_kind, uint32_t (*)(wvrt_slice): 1, default: 0), "source kind type");
@@ -939,7 +942,7 @@ static bool write_graph_parts(const UnitIndex *ends, int32_t count, bool foreign
 
 // Compile or inspect a resolved graph and check that the chosen destination remains bounded.
 static int finish_graph(wvrt_slice arena, wvrt_slice files, wvrt_slice assets, wvrt_slice modules, wvrt_slice bindings,
-		GraphResult resolved, int32_t root, int32_t query, const char *name, int32_t capacity, bool private_helpers, int32_t unit_limit, const char *verified_includes, bool foreign) {
+		GraphResult resolved, int32_t root, int32_t query, const char *name, int32_t capacity, bool private_helpers, int32_t unit_limit, const char *verified_includes, bool foreign, bool input_requests) {
 	const bool emit = query < 0;
 	const int32_t byte_capacity = emit ? capacity : 0;
 	const int32_t site_capacity = emit ? 0 : capacity;
@@ -957,12 +960,14 @@ static int finish_graph(wvrt_slice arena, wvrt_slice files, wvrt_slice assets, w
 	UnitIndex *ends = unit_storage->wvrt_items;
 	// Keep a sentinel in spare rows so failure and clamping cannot publish an unintended part.
 	for (int32_t index = 0; index < end_capacity; ++index) { ends[index].wv_field_0 = -1; }
-	const GraphOutput result = run_scalar_graph(arena, files, modules, bindings, resolved, root, query,
+	const GraphOutput result = input_requests ? run_graph_compile_inputs(arena, files, modules, bindings,
+		resolved, root, (wvrt_mut_slice){bytes + 1, byte_capacity, sizeof(uint8_t)}, invocation_environment) :
+		run_scalar_graph(arena, files, modules, bindings, resolved, root, query,
 		(wvrt_slice){name, (int32_t)strlen(name), sizeof(uint8_t)}, assets, private_helpers,
 		(wvrt_slice){verified_includes, (int32_t)strlen(verified_includes), sizeof(uint8_t)}, foreign,
 		(wvrt_mut_slice){bytes + 1, byte_capacity, sizeof(uint8_t)},
 		(wvrt_mut_slice){sites, site_capacity, sizeof(CallSite)},
-		(wvrt_mut_slice){ends, end_capacity, sizeof(UnitIndex)});
+		(wvrt_mut_slice){ends, end_capacity, sizeof(UnitIndex)}, invocation_environment);
 	const int32_t written = result.wv_field_0;
 	const int32_t byte_count = emit ? written : 0;
 	const int32_t site_count = emit ? 0 : written;
@@ -1063,10 +1068,10 @@ static int finish_source_edits(wvrt_slice arena, wvrt_slice files, wvrt_slice as
 	const wvrt_mut_slice output = {bytes + 1, capacity, sizeof(uint8_t)};
 	const wvrt_mut_slice edits = {rows, edit_capacity, sizeof(SourceEdit)};
 	const GraphOutput result = receiver ?
-		run_graph_receiver_edits(arena, files, modules, bindings, graph, root, assets, output, edits) :
+		run_graph_receiver_edits(arena, files, modules, bindings, graph, root, assets, output, edits, invocation_environment) :
 		run_graph_caller_edits(arena, files, modules, bindings, graph, root, assets,
 		(wvrt_slice){project, (int32_t)strlen(project), sizeof(uint8_t)}, complete,
-		output, edits);
+		output, edits, invocation_environment);
 	const int32_t written = result.wv_field_0;
 	const int32_t count = result.wv_field_1 < 0 ? 0 : result.wv_field_1;
 	int status = EXIT_FAILURE;
@@ -1163,9 +1168,10 @@ static int finish_expectations(wvrt_slice arena, wvrt_slice supplied, wvrt_slice
 // Resolve a supplied graph before exposing bindings, compiled C, or inspection rows.
 static int graph_mode(int argc, char **argv, SelectionContext context) {
 	const bool private_helpers = strcmp(argv[1], "--emit-private-graph") == 0;
+	const bool input_requests = strcmp(argv[1], "--graph-inputs") == 0;
 	const bool foreign = strcmp(argv[1], "--emit-graph-foreign") == 0;
 	const bool grouped = foreign || strcmp(argv[1], "--emit-graph-units") == 0;
-	const bool emit = grouped || private_helpers || strcmp(argv[1], "--emit-graph") == 0;
+	const bool emit = grouped || private_helpers || input_requests || strcmp(argv[1], "--emit-graph") == 0;
 	const bool grow_scratch = emit && !grouped && argc > 3 && strncmp(argv[3], "auto:", 5) == 0;
 	const bool inspect = strcmp(argv[1], "--graph-callers") == 0;
 	const bool caller_edit = strcmp(argv[1], "--graph-caller-edits") == 0;
@@ -1197,6 +1203,7 @@ static int graph_mode(int argc, char **argv, SelectionContext context) {
 			((inspect || expect_name) && !read_offset(argv[4], &query)) ||
 			(expect_link && strcmp(argv[4], "issue") != 0 && strcmp(argv[4], "test") != 0)) {
 		fputs("usage: source_scan --graph ENTRY SCRATCH (IDENTITY PATH FILE)...\n"
+			"       source_scan --graph-inputs ENTRY SCRATCH|auto:SCRATCH CAPACITY (IDENTITY PATH FILE)...\n"
 			"       source_scan --emit-graph ENTRY SCRATCH|auto:SCRATCH CAPACITY (IDENTITY PATH FILE)... [--asset PATH FILE]...\n"
 			"       source_scan --emit-graph-units ENTRY SCRATCH CAPACITY UNITS [--verified-c-prefix PREFIX] (IDENTITY PATH FILE)... [--asset PATH FILE]...\n"
 			"       source_scan --emit-graph-foreign ENTRY SCRATCH CAPACITY UNITS (IDENTITY PATH FILE)... [--asset PATH FILE]...\n"
@@ -1276,7 +1283,7 @@ static int graph_mode(int argc, char **argv, SelectionContext context) {
 		status = finish_graph(arena, supplied, (wvrt_slice){asset_storage->wvrt_items, asset_count, sizeof(SuppliedFile)},
 			(wvrt_slice){modules->wvrt_items, count, sizeof(GraphModule)},
 			(wvrt_slice){bindings->wvrt_items, result.wv_field_1, sizeof(GraphBinding)}, result, files[entry].wv_field_0,
-			query, inspect ? argv[5] : "", output, private_helpers, unit_limit, verified ? argv[7] : "", foreign);
+			query, inspect ? argv[5] : "", output, private_helpers, unit_limit, verified ? argv[7] : "", foreign, input_requests);
 	} else {
 		write_graph(bytes, files, count, modules->wvrt_items, bindings->wvrt_items, result);
 		status = EXIT_SUCCESS;
@@ -1410,6 +1417,7 @@ static int probe_command(int argc, char **argv) {
 		return EXIT_FAILURE;
 	}
 	const bool graph = strcmp(argv[1], "--graph") == 0 || strcmp(argv[1], "--emit-graph") == 0 ||
+		strcmp(argv[1], "--graph-inputs") == 0 ||
 		strcmp(argv[1], "--emit-private-graph") == 0 || strcmp(argv[1], "--emit-graph-units") == 0 ||
 		strcmp(argv[1], "--emit-graph-foreign") == 0 ||
 		strcmp(argv[1], "--graph-callers") == 0 || strcmp(argv[1], "--graph-caller-edits") == 0 ||
@@ -1420,7 +1428,14 @@ static int probe_command(int argc, char **argv) {
 
 // Exercise complete inputs and checked views into a larger buffer.
 int main(int argc, char **argv) {
-	if (argc > 1) { return probe_command(argc, argv); }
+	// Copy through the Wove bridge once and retain the owner until the complete command returns.
+	if (argc > 1) {
+		wvrt_array *environment = capture_environment();
+		invocation_environment = (wvrt_slice){environment->wvrt_items, environment->wvrt_length, sizeof(uint8_t)};
+		const int status = probe_command(argc, argv);
+		wvrt_array_drop(environment);
+		return status;
+	}
 	const int fixture_status = wove_fixture_main(argc, argv);
 	// The seed-built entry checks decimal emission and C-name collisions before the scanner fixtures.
 	if (fixture_status != 0) {

@@ -3,6 +3,7 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Keep one checked entry graph alive through embed loading, C sizing, and publication.")
 
+	(use wove-file "../values/bytes.wove" (only compile_values))
 	(use wove-file "./timing.wove" (only (type CommandTiming) time_phase (value check_phase) (value emit_phase) (value probe_phase) (value load_phase)))
 	(use wove-file "./bin/library.wove" (only stage_library_abi))
 	(use wove-file "./bin/header.wove" (only check_library_header report_library_header_failure))
@@ -383,7 +384,7 @@
 			(probe_options (shared-array u8)) (probe_libraries (shared-array u8))
 			(protection BuildProtection) (target_index i32) (check_only bool) (report_check bool) (partition i32) (arena (shared-array u8)) (files (shared-array SuppliedFile))
 			(modules (shared-array GraphModule)) (bindings (shared-array GraphBinding)) (resolved GraphResult) (human bool) (flags (shared-array u8))
-			(timer (mut-array CommandTiming)))
+			(timer (mut-array CommandTiming)) (environment (shared-array u8)))
 		(returns EntryEmission)
 		(body
 			(let-mut trees (array:alloc ScalarTree files.len))
@@ -414,7 +415,7 @@
 						(borrow-shared destination) (borrow-shared staged) (borrow-shared debug_source) (borrow-shared probe_options)
 						(borrow-shared probe_libraries)
 						protection target_index check_only report_check partition (borrow-shared arena) (borrow-shared files) (borrow-shared modules)
-						(borrow-shared bindings) resolved human (borrow-mut trees) rows signatures (borrow-shared flags) (borrow-mut scalar_facts) (borrow-mut timer)))
+						(borrow-shared bindings) resolved human (borrow-mut trees) rows signatures (borrow-shared flags) (borrow-mut scalar_facts) (borrow-mut timer) (borrow-shared environment)))
 					(if
 						(:doc "A clone shortage precedes all embedding and publication side effects.")
 						(result/error.not-eq function_workspace_full)
@@ -435,7 +436,7 @@
 			(protection BuildProtection) (target_index i32) (check_only bool) (report_check bool) (partition i32) (arena (shared-array u8)) (files (shared-array SuppliedFile))
 			(modules (shared-array GraphModule)) (resolved_bindings (shared-array GraphBinding)) (resolved GraphResult) (human bool)
 			(trees (mut-array ScalarTree)) (rows i32) (signatures i32) (flags (shared-array u8))
-			(scalar_facts (mut-array ScalarTypeFacts)) (timer (mut-array CommandTiming))) (returns EntryEmission)
+			(scalar_facts (mut-array ScalarTypeFacts)) (timer (mut-array CommandTiming)) (environment (shared-array u8))) (returns EntryEmission)
 		(body
 			(call time_phase (borrow-mut timer) check_phase)
 			(let-mut bindings (array:alloc GraphBinding resolved_bindings.len))
@@ -499,6 +500,14 @@
 				(then (return (call entry_failure plan/file plan/start
 					plan/end error (bool false)))))
 			(call time_phase (borrow-mut timer) check_phase)
+			(let values (call compile_values (borrow-shared arena) (borrow-shared environment)
+				(borrow-shared files) (borrow-shared trees) (borrow-shared nodes) (borrow-shared statements) (borrow-mut expressions)))
+			(let value_arena (borrow-shared values/arena))
+			(let value_check values/checked)
+			(if
+				(:doc "A failed selector or nonconstant path keeps its original source diagnostic before asset I/O.")
+				value_check/error.gtz
+				(then (return (call entry_failure value_check/file value_check/start value_check/end value_check/error (bool false)))))
 			(let-mut requests (array:alloc EmbedAsset rows))
 			(let count (call request_module_embeds (borrow-shared expressions) (borrow-mut requests)))
 			(if
@@ -506,33 +515,33 @@
 				check_only.not
 				(then
 					(let conflict (call check_entry_inputs (borrow-shared canonical)
-						(borrow-shared staged) (borrow-shared arena) (borrow-shared files)
+						(borrow-shared staged) (borrow-shared value_arena) (borrow-shared files)
 						(borrow-shared bindings) (borrow-shared requests) protection count human))
 					(if conflict.gtz (then (return (call entry_status conflict))))))
 			(if
 				(:doc "An entry without embeds already has a complete arena.")
 				count.eqz
 				(then (return (call finish_entry (borrow-shared path) (borrow-shared canonical) (borrow-shared destination)
-					(borrow-shared staged) (borrow-shared debug_source) (borrow-shared probe_options) target_index check_only report_check partition (borrow-shared arena) (borrow-shared files)
+					(borrow-shared staged) (borrow-shared debug_source) (borrow-shared probe_options) target_index check_only report_check partition (borrow-shared value_arena) (borrow-shared files)
 					(borrow-mut bindings) (borrow-shared trees) (borrow-shared nodes) (borrow-shared functions)
 					(borrow-shared parameters) (borrow-shared records) (borrow-shared statements)
 							(borrow-mut expressions) (borrow-shared tests) plan (borrow-shared requests) human
 							protection/cc_headers.not (borrow-mut timer)))))
 			(let-mut empty (array:alloc u8 0i32))
 			(call time_phase (borrow-mut timer) load_phase)
-			(let measured (call load_graph_assets (borrow-shared canonical) (borrow-shared arena)
+			(let measured (call load_graph_assets (borrow-shared canonical) (borrow-shared value_arena)
 				(borrow-shared files) (borrow-mut requests) (borrow-mut empty) (bool false)))
 			(if
 				(:doc "An unavailable embed keeps the defining file's original operand span.")
 				measured/error.gtz
 				(then (return (call asset_failure (borrow-shared files) measured))))
 			(let-mut extended (array:alloc u8 measured/count))
-			(let copied (call append_bytes (borrow-shared arena) (borrow-mut extended) 0i32))
+			(let copied (call append_bytes (borrow-shared value_arena) (borrow-mut extended) 0i32))
 			(if
 				(:doc "Every checked source offset still addresses the original byte prefix.")
-				(copied.not-eq arena.len)
+				(copied.not-eq value_arena.len)
 				(then (return (call entry_status 1i32))))
-			(let loaded (call load_graph_assets (borrow-shared canonical) (borrow-shared arena)
+			(let loaded (call load_graph_assets (borrow-shared canonical) (borrow-shared value_arena)
 				(borrow-shared files) (borrow-mut requests) (borrow-mut extended) (bool true)))
 			(if
 				(:doc "A file that changes during the read cannot reach publication.")

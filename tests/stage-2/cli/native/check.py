@@ -318,10 +318,16 @@ def check_case(compiler, clang, runtime, fixtures, row):
 		env, previous = prepare_tool(root, clang, tool, target) if tool else (None, None)
 		# Per-invocation environment values may name the isolated working directory.
 		if "environment" in compile_options:
-			env = {**(env if env is not None else os.environ), **{
-				name: value.replace("{workspace}", physical)
-				for name, value in compile_options["environment"].items()
-			}}
+			env = dict(env if env is not None else os.environ)
+			# A null value requests absence independently of the host test environment.
+			for name, value in compile_options["environment"].items():
+				# Preserve the difference between an absent key and a present empty string.
+				if value is None:
+					env.pop(name, None)
+				elif isinstance(value, str):
+					env[name] = value.replace("{workspace}", physical)
+				else:
+					env[name] = supplied_arguments([value])[0]
 		before = publication_snapshot(root) if preserve else None
 		target_before = entry_snapshot(root / target)
 		result = subprocess.run([compiler, *compiler_argv], cwd=root, env=env, capture_output=True, timeout=30)

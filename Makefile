@@ -248,7 +248,16 @@ test-stage-2-cli: $(CLI_PROGRAMS) $(COMMAND_PROGRAM)
 test-stage-2-native: test-stage-2-native-cli test-stage-2-native-interop test-stage-2-f80 test-stage-2-workers
 
 test-stage-2-native-cli: test-native-parallel $(NATIVE_CLI_TESTS) test-native-discovery test-native-debug test-native-fmt test-native-dependency-plan test-native-context-interface
-test-stage-2-native-cli: test-stage-2-prepared-entry
+test-stage-2-native-cli: test-stage-2-prepared-entry test-stage-2-compile-environment
+
+# Check that native environment capture owns stable bytes across later libc changes.
+.PHONY: test-stage-2-compile-environment
+test-stage-2-compile-environment: $(STAGE2)/environment-lookup $(SOURCE_SCAN)
+	"$(STAGE2)/environment-lookup"
+	WOVE_TEST_CLANG="$(CLANG)" $(PYTHON) tests/stage-2/environment/check.py "$(SOURCE_SCAN)" stage-1/emit.py runtime tests/stage-2/environment/cases.jsonc
+
+$(STAGE2)/environment-lookup: tests/stage-2/environment_lookup.wove $(NATIVE_COMPILER)
+	"$(NATIVE_COMPILER)" bin "$<" -o "$@"
 test-stage-2-native-interop: $(NATIVE_INTEROP_TESTS) test-native-numeric test-native-library test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits $(NATIVE_HEADER_TESTS)
 
 # Give independent numbered-build cases to Make's existing workers.
