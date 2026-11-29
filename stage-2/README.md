@@ -536,6 +536,25 @@ without Git metadata. Identical content keeps the asset's modification time.
 The compiler embeds the generated line and reads its compiled bytes when
 printing the version.
 
+## Format a source file
+
+```sh
+build/wovec fmt input.wove
+```
+
+`wovec fmt FILE` takes one explicit UTF-8 path and formats the file in place.
+Use `wovec fmt -- FILE` for a filename that starts with a dash. The command
+validates the whole source tree and preserves inactive forms, unresolved
+import spellings, and raw literal bytes. Formatting needs neither Clang nor a
+project configuration. The output uses the source renderer's layout and ends
+in one LF.
+
+The command follows symlinks and atomically replaces changed files on the
+target filesystem, preserving permissions. A byte-identical file keeps its
+inode and modification time. A changed file with more than one hard link is
+refused. Syntax and filesystem failures emit JSON diagnostics on stderr and
+leave the original bytes intact.
+
 ## Native source graph compilation
 
 Run `make` to build `build/wovec` or `make stage-2` to stop at
