@@ -82,6 +82,10 @@ def read_cases(manifest):
 		elif kind in {"expect", "expect-prefix"} and label is not None:
 			prefix = prefix or kind == "expect-prefix"
 			expected.append(payload)
+		# Source-edit probes report exact file bytes, including physical line endings.
+		elif kind == "expect-file" and label is not None:
+			index, path = fields
+			expected.append(f"file {index} {Path(path).read_bytes().hex()}")
 		else:
 			raise ValueError(f"invalid graph manifest record {kind}")
 	if label is not None:
