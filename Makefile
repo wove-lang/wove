@@ -181,6 +181,12 @@ test-stage-2-language: test-stage-2-source $(GRAPH_LANGUAGE_TESTS) $(GRAPH_TRACK
 test-stage-2-utilities: test-stage-2-hashing test-stage-2-json test-stage-2-cli test-stage-2-config \
 	test-stage-2-diagnostics test-stage-2-blake2b
 test-stage-2-interop: $(GRAPH_INTEROP_TESTS) test-stage-2-clang test-stage-2-native-interop test-stage-2-f80
+test-stage-2-interop: test-stage-2-header-shards
+
+# Keep complete header cases, runtime outcomes and native macro queries identical across shards.
+.PHONY: test-stage-2-header-shards
+test-stage-2-header-shards:
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/headers/check.py" "$(NATIVE_CLI_FIXTURES)"
 test-stage-2-runtime: test-stage-2-foreign-units test-stage-2-array-copy test-stage-2-process test-stage-2-workers test-stage-2-inventory test-stage-2-object-jobs test-stage-2-staged-build
 test-stage-2-self-host: self-host test-stage-2-version
 
