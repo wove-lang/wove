@@ -1064,7 +1064,7 @@ function-like Item constructor. No unrestricted Item-to-C-string binding
 is exposed.
 
 Fixed `nl_langinfo_NAME` and `nl_langinfo_NAME_l` aliases cover 77 text
-selectors with `c_snapshot cstr`, including present empty strings, and 14
+selectors plus Darwin ERA/ALT_DIGITS with `c_snapshot cstr`, including present empty strings, and 14
 GNU one-char selectors with `c_snapshot array` and `(array NativeChar 1)`.
 Their fixed operand uses the exact native spelling `(c-type "nl_item")`.
 Current-locale queries belong to `<langinfo.h>`. Explicit-locale queries
@@ -1099,7 +1099,7 @@ in both modes. Missing functions retain their ordinary selection diagnostics.
 
 | Deliberately omitted full getter | Required generic contract |
 | --- | --- |
-| `ERA`, `ALT_DIGITS` | Preserve packed native string sequences with an explicit count/extent/layout contract. One C-string snapshot would truncate them. [#1109](https://github.com/wove-lang/wove/issues/1109) |
+| GNU `ERA`, `ALT_DIGITS` | The public interface provides no exact packed entry count or readable extent. Keep complete getters disabled; private locale writer storage cannot supply a public bound. [#1109](https://github.com/wove-lang/wove/issues/1109) |
 
 The Item constants remain available for these two selectors. Private
 `_NL_*` implementation entries are outside this public surface.
@@ -1127,3 +1127,26 @@ used to grant readability beyond a public terminal marker.
 
 [Darwin storage implementation](https://github.com/apple-oss-distributions/Libc/blob/71bbe350ab79eef58113991d817ccc6165061a64/locale/FreeBSD/nl_langinfo.c),
 [GNU locale interface](https://sourceware.org/glibc/manual/latest/html_node/The-Elegant-and-Fast-Way.html).
+
+## Darwin ERA and ALT_DIGITS text
+
+Darwin's `nl_langinfo_era` and `nl_langinfo_alt_digits`, and the corresponding
+`_l` aliases in `<xlocale.h>`, use the existing `c_snapshot cstr` contract.
+The [public Darwin manual](https://github.com/apple-oss-distributions/Libc/blob/0432a948ba54a0d62e6d3dd0b96a0f1e7dfd5fac/locale/FreeBSD/nl_langinfo.3)
+describes a string result, and the [audited implementation](https://github.com/apple-oss-distributions/Libc/blob/0432a948ba54a0d62e6d3dd0b96a0f1e7dfd5fac/locale/FreeBSD/nl_langinfo.c)
+returns an ordinary empty string for each selector. Preserve that present
+empty owner and copy before the effective locale backing or borrowed
+Locale can become invalid. Callers coordinate native mutations through
+copy completion; the bridge acquires no lock. Bundled and project
+providers have identical contracts.
+
+The GNU public manual describes ERA's representation as unspecified and
+ALT_DIGITS as representing up to 100 values. It supplies neither an exact
+packed count nor a readable byte extent. The [glibc locale writer](https://github.com/bminor/glibc/blob/glibc-2.41/locale/programs/ld-time.c)
+stores adjacent strings and the internal alternative-digit reader uses
+private counts, while the [built-in C locale](https://github.com/bminor/glibc/blob/glibc-2.41/locale/C-time.c)
+can supply an ordinary empty string. These implementation facts do not
+authorize reading a public result past its first terminator or assuming
+100 readable entries. Complete GNU getters remain disabled. The generic
+counted/bounded packed adapter in #1109 is for interfaces with a sufficient
+explicit count, readability and stable-copy contract.
