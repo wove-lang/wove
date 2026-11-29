@@ -640,6 +640,8 @@ none are supplied, the effective profile's `entry.bin` and `entry.lib`
 lists. Named profiles inherit each omitted list independently from
 `default`. An empty list clears that entry kind. `--release` selects
 `build.release` settings, and `--debug` selects `build.debug`.
+`--cflag` replaces inherited compiler flags; `--clear-cflags` supplies an
+empty list or resets earlier flags before later `--cflag` values.
 An explicit `-o` overrides the selected mode's `output`. Either output
 setting requires exactly one effective entry. Without an output setting,
 each executable target is its source path with `.wove` removed, and
