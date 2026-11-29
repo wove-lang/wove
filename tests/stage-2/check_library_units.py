@@ -114,7 +114,7 @@ def check_library(probe, wovec, target, darwin, root, clang, command, fixture_ro
 		files.append([index, source, source])
 	graph = dict(case, mode="library", target=target, files=files)
 	entry = case["files"][case["entry"]][0]
-	config = {"profiles": [{"name": "default", "entry": {"lib": [entry]}}]}
+	config = {"profiles": [{"name": "default", "entry": {"lib": {entry: None}}}]}
 	(root / "wovec.jsonc").write_text(json.dumps(config))
 	allowlist = root / "serial.exports"
 	wrapper = root / "capture-clang"

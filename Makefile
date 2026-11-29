@@ -249,7 +249,7 @@ test-stage-2-cli: $(CLI_PROGRAMS) $(COMMAND_PROGRAM)
 test-stage-2-native: test-stage-2-native-cli test-stage-2-native-interop test-stage-2-f80 test-stage-2-workers
 
 test-stage-2-native-cli: test-native-parallel $(NATIVE_CLI_TESTS) test-native-discovery test-native-debug test-native-fmt test-native-dependency-plan test-native-context-interface
-test-stage-2-native-cli: test-stage-2-prepared-entry test-stage-2-compile-environment
+test-stage-2-native-cli: test-stage-2-prepared-entry test-stage-2-compile-environment test-native-entries
 
 # Check that native environment capture owns stable bytes across later libc changes.
 .PHONY: test-stage-2-compile-environment
@@ -266,7 +266,7 @@ NATIVE_PARALLEL_SHARDS := 0 1 2 3
 NATIVE_PARALLEL_TARGETS := $(addprefix test-native-parallel-,$(NATIVE_PARALLEL_SHARDS))
 
 NATIVE_TESTS := $(NATIVE_CLI_TESTS) $(NATIVE_INTEROP_TESTS) $(NATIVE_PARALLEL_TARGETS) $(NATIVE_HEADER_TARGETS) \
-	test-native-discovery test-native-debug test-native-parallel test-native-fmt test-native-numeric test-native-library test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits $(NATIVE_HEADER_TESTS) test-native-stdlib-termination test-native-constant-batches
+	test-native-discovery test-native-debug test-native-parallel test-native-fmt test-native-numeric test-native-library test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits $(NATIVE_HEADER_TESTS) test-native-stdlib-termination test-native-constant-batches test-native-entries
 .PHONY: $(NATIVE_TESTS)
 
 $(NATIVE_TESTS): export WOVE_TEST_CLANG = $(CLANG)
@@ -323,6 +323,10 @@ test-native-numeric:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/quad/check.py" "$(NATIVE_COMPILER)"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/int128/check.py" "$(NATIVE_COMPILER)"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/int256/check.py" "$(NATIVE_COMPILER)" runtime/probes/wide_integer.c stage-2/driver/bundled.wove
+
+# Exercise per-entry maps, profile selection and protected multi-entry publication.
+test-native-entries:
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/library/check.py" "$(NATIVE_COMPILER)" "$(NATIVE_CLI_FIXTURES)/entries/cases.jsonc"
 
 test-native-library: $(SOURCE_SCAN)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/library/check.py" "$(NATIVE_COMPILER)" "$(NATIVE_CLI_FIXTURES)/library/cases.jsonc"

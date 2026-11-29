@@ -1,0 +1,66 @@
+(module command_output_conflicts
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Reject overlapping publication destinations before preparing or publishing any entry.")
+
+	(use wove-file "./paths.wove" (only (type BuildPaths)))
+	(use wove-file "../files.wove" (only path_identity same_path_identity))
+	(use wove-file "../sources/paths.wove" (only resolved_source_path source_within))
+	(use wove-file "../output.wove" (only retained_tree_end))
+	(use wove-file "../diagnostics.wove" (only report_argv))
+
+	(let conflicting_outputs "output destinations conflict")
+
+	(fn output_paths_conflict
+		(:doc "Compare existing file identities and resolved complete components, including destinations that do not exist yet.")
+		(params (left (shared-array u8)) (right (shared-array u8))) (returns bool)
+		(body
+			(if
+				(:doc "An absent public header does not stand for the current directory.")
+				(left.len.eqz.or right.len.eqz)
+				(then (return (bool false))))
+			(if
+				(:doc "Hard links and existing symlink targets remain conflicting even under different path spellings.")
+				(call same_path_identity (call path_identity (borrow-shared left)) (call path_identity (borrow-shared right)))
+				(then (return (bool true))))
+			(let first (call resolved_source_path (borrow-shared left)))
+			(let second (call resolved_source_path (borrow-shared right)))
+			(return (bool:or (call source_within (borrow-shared first) (borrow-shared second))
+				(call source_within (borrow-shared second) (borrow-shared first))))))
+
+	(fn conflicts_with_plan
+		(:doc "A target, header or retained tree cannot be replaced by or contain another entry's products.")
+		(params (path (shared-array u8)) (plan (shared-ref BuildPaths))) (returns bool)
+		(body
+			(let retained (borrow-shared plan/retained))
+			(let end (call retained_tree_end (borrow-shared retained)))
+			(return (bool:or (call output_paths_conflict (borrow-shared path) (borrow-shared plan/target))
+				(bool:or (call output_paths_conflict (borrow-shared path) (borrow-shared plan/header))
+					(call output_paths_conflict (borrow-shared path) (borrow-shared (retained.range 0i32 end))))))))
+
+	(fn check_output_conflicts
+		(:doc "Check one plan internally and against each preceding plan while all publication directories remain untouched.")
+		(params (plan (shared-ref BuildPaths)) (plans (shared-array BuildPaths)) (count i32) (human bool)) (returns i32)
+		(body
+			(let retained (borrow-shared plan/retained))
+			(let end (call retained_tree_end (borrow-shared retained)))
+			(let tree (borrow-shared (retained.range 0i32 end)))
+			(if
+				(:doc "An entry's own target, public header and retained tree must also be independent destinations.")
+				(bool:or (call output_paths_conflict (borrow-shared plan/target) (borrow-shared tree))
+					(call output_paths_conflict (borrow-shared plan/header) (borrow-shared tree)))
+				(then (return (call report_argv 71u32 plan/target_index (borrow-shared conflicting_outputs) human))))
+			(let-mut row 0i32)
+			(while
+				(:doc "Only already resolved plans participate, so each cross-entry pair is checked once.")
+				(row.lt count)
+				(body
+					(if
+						(:doc "Sharing a basename in different directories is safe unless their resolved output locations overlap.")
+						(bool:or (call conflicts_with_plan (borrow-shared plan/target) (borrow-shared plans[row]))
+							(bool:or (call conflicts_with_plan (borrow-shared plan/header) (borrow-shared plans[row]))
+								(call conflicts_with_plan (borrow-shared tree) (borrow-shared plans[row]))))
+						(then (return (call report_argv 71u32 plan/target_index (borrow-shared conflicting_outputs) human))))
+					(set row row.inc)))
+			(return 0i32)))
+)
