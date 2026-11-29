@@ -698,6 +698,30 @@ Unmatched explicit sources are executables with derived destinations.
 `-o` overrides the destination of exactly one effective root, including
 when the configured destination would otherwise be invalid. There is no
 global `build.output` field. Unselected destinations are not required.
+Configured entry source and destination paths expand `$NAME` and `${NAME}`
+from one environment snapshot captured for the command. Names follow ASCII
+shell identifier syntax. `$$` is one literal dollar; values are inserted
+without recursive substitution, word splitting or shell evaluation. Missing
+names are configuration errors, except that an unset `BUILD_DIR` uses
+`build`. An explicitly empty `BUILD_DIR` is an error when referenced, rather
+than selecting `/wovec`. Other empty values may occur within a nonempty
+path. Repeated slash boundaries join once, including a directory value
+with trailing slashes. Dot and parent components retain POSIX lookup
+semantics; matching and collision checks resolve filesystem aliases.
+Paths remain relative to the command's working directory after expansion.
+Explicit CLI source paths and `-o` are used literally. Source keys in the
+effective maps resolve before operand matching, so their environment names
+remain required even when explicit operands replace the root set.
+
+The repository maps its live compiler source to `$BUILD_DIR/wovec`. Make
+exports the selected directory and the absolute `WOVE_VERSION_PATH` input
+for the compiler's existing environment-backed version embed. The ordinary
+final command is `build/stage-2/wovec bin --release`; custom-directory
+builds select their entry and destination through the same configuration.
+A direct invocation with `BUILD_DIR` unset resolves the destination to
+`build/wovec`. `cc --check`, `-o`, and unselected entries do not require
+configured destinations or environment names used only in those destinations.
+
 `cc --check` uses the same entry selection and checks each entry's imports, embeds,
 and C availability without creating output. It checks entries in operand
 order and continues after an entry fails. Within a disk import graph,

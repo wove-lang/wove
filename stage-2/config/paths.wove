@@ -1,0 +1,167 @@
+(module configured_paths
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Expand configured paths from one invocation snapshot without shell evaluation or recursive substitution.")
+
+	(use wove-file "../json/reader.wove" (only json_decode_string))
+	(use wove-file "../values/environment.wove" (only environment_value))
+	(use wove-file "../text/bytes.wove" (only same_bytes))
+	(use wove-file "../text/utf8.wove" (only utf8_invalid_offset))
+
+	(struct ConfigPath
+		(:doc "Own the resolved path; errors 1, 2 and 3 mean invalid path, unknown variable and empty BUILD_DIR.")
+		(fields (bytes (owned-array u8)) (error u32)))
+	(struct PathCursor
+		(:doc "Share exact measurement and emission state while remembering slash boundaries between substitutions.")
+		(fields (end i32) (last u8)))
+
+	(let build_directory_name "BUILD_DIR")
+	(let default_build_directory "build")
+	(let literal_dollar "$")
+
+	(fn failed_config_path
+		(:doc "Return an unusable owner with a stable reason, without exposing partial path bytes.")
+		(params (error u32)) (returns ConfigPath)
+		(body (return (ConfigPath.new (bytes (array:alloc u8 0i32)) (error error)))))
+
+	(fn path_name_start
+		(:doc "Environment references use ASCII shell names beginning with a letter or underscore.")
+		(params (byte u8)) (returns bool)
+		(body (return (bool:or (byte.eq 95u8) (bool:or
+			(bool:and (byte.not-lt 65u8) (byte.lt 91u8))
+			(bool:and (byte.not-lt 97u8) (byte.lt 123u8)))))))
+
+	(fn path_name_byte
+		(:doc "Digits can continue an environment name after its first character.")
+		(params (byte u8)) (returns bool)
+		(body (return (bool:or (call path_name_start byte)
+			(bool:and (byte.not-lt 48u8) (byte.lt 58u8))))))
+
+	(fn append_path_segment
+		(:doc "Measure or emit opaque bytes while joining repeated slashes once and retaining POSIX dot components.")
+		(params (bytes (shared-array u8)) (output (mut-array u8)) (state PathCursor)) (returns PathCursor)
+		(body
+			(let-mut end state/end)
+			(let-mut last state/last)
+			(let-mut at 0i32)
+			(while
+				(:doc "The same cursor logic serves a zero-sized measurement view and the exactly sized output view.")
+				(at.lt bytes.len)
+				(body
+					(let byte bytes[at])
+					(if
+						(:doc "A configured path must be representable as one native C string and signed byte view.")
+						(byte.eqz.or (end.eq 2147483647i32))
+						(then (return (PathCursor.new (end -1i32) (last last)))))
+					(if
+						(:doc "A directory value ending in slash joins the following filename with one separator.")
+						(bool:not (bool:and (last.eq 47u8) (byte.eq 47u8)))
+						(then
+							(if (end.lt output.len) (then (output.set end byte)))
+							(set end end.inc)
+							(set last byte)))
+					(set at at.inc)))
+			(return (PathCursor.new (end end) (last last)))))
+
+	(fn write_environment_path
+		(:doc "Expand $NAME and ${NAME}, preserve $$ literally, and return negative failure reasons or the complete width.")
+		(params (path (shared-array u8)) (environment (shared-array u8)) (output (mut-array u8))) (returns i32)
+		(body
+			(let-mut cursor (PathCursor.new (end 0i32) (last 0u8)))
+			(let-mut at 0i32)
+			(while
+				(:doc "Only authored path bytes are scanned for substitutions; selected values are appended opaquely.")
+				(at.lt path.len)
+				(body
+					(if
+						(:doc "Ordinary UTF-8 bytes, quotes and spaces retain their literal filesystem meaning.")
+						(u8:not-eq path[at] 36u8)
+						(then
+							(set cursor (call append_path_segment (borrow-shared (path.range at at.inc)) (borrow-mut output) cursor))
+							(if cursor/end.ltz (then (return -1i32)))
+							(set at at.inc)
+							(continue)))
+					(set at at.inc)
+					(if (at.eq path.len) (then (return -1i32)))
+					(if
+						(:doc "A doubled dollar requests one literal dollar without consulting the environment.")
+						(u8:eq path[at] 36u8)
+						(then
+							(set cursor (call append_path_segment (borrow-shared literal_dollar) (borrow-mut output) cursor))
+							(if cursor/end.ltz (then (return -1i32)))
+							(set at at.inc)
+							(continue)))
+					(let braced (u8:eq path[at] 123u8))
+					(if braced (then (set at at.inc)))
+					(if
+						(:doc "Empty, numeric-first and unterminated references are invalid configuration spellings.")
+						(bool:or (at.eq path.len) (bool:not (call path_name_start path[at])))
+						(then (return -1i32)))
+					(let start at)
+					(while
+						(:doc "A bare reference ends at its first non-name byte; a braced reference requires an immediate close.")
+						(bool:and (at.lt path.len) (call path_name_byte path[at]))
+						(body (set at at.inc)))
+					(let end at)
+					(if
+						(:doc "Braces delimit the name only; they do not introduce shell operators or nested expressions.")
+						braced
+						(then
+							(if (bool:or (at.eq path.len) (u8:not-eq path[at] 125u8)) (then (return -1i32)))
+							(set at at.inc)))
+					(let name (borrow-shared (path.range start end)))
+					(let selected (call environment_value (borrow-shared environment) (borrow-shared name)))
+					(let build_dir (call same_bytes (borrow-shared name) 0i32 name.len
+						(borrow-shared build_directory_name) 0i32 build_directory_name.len))
+					(if
+						(:doc "BUILD_DIR alone has a compiler-owned fallback; other missing names must be supplied explicitly.")
+						selected/present.not
+						(then
+							(if build_dir.not (then (return -2i32)))
+							(set cursor (call append_path_segment (borrow-shared default_build_directory) (borrow-mut output) cursor)))
+						(else
+							(if
+								(:doc "An explicitly empty build directory must never turn a relative configured destination into a root path.")
+								(build_dir.and (selected/start.eq selected/end))
+								(then (return -3i32)))
+							(set cursor (call append_path_segment
+								(borrow-shared (environment.range selected/start selected/end)) (borrow-mut output) cursor))))
+					(if cursor/end.ltz (then (return -1i32)))))
+			(return cursor/end)))
+
+	(fn configured_path_width
+		(:doc "Measure a potential configured path without allocating its expanded value or requiring it to be selected.")
+		(params (source (shared-array u8)) (start i32) (end i32) (environment (shared-array u8))) (returns i32)
+		(body
+			(let-mut decoded (array:alloc u8 (end.sub start)))
+			(let text (call json_decode_string (borrow-shared source) start end (borrow-mut decoded)))
+			(if text/error.gtz (then (return -1i32)))
+			(let-mut empty (array:alloc u8 0i32))
+			(return (call write_environment_path (borrow-shared (decoded.range 0i32 text/written))
+				(borrow-shared environment) (borrow-mut empty)))))
+
+	(fn resolve_config_path
+		(:doc "Decode and measure before allocating exactly the expanded path, then require valid nonempty UTF-8 bytes.")
+		(params (source (shared-array u8)) (start i32) (end i32) (environment (shared-array u8))) (returns ConfigPath)
+		(body
+			(let-mut decoded (array:alloc u8 (end.sub start)))
+			(let text (call json_decode_string (borrow-shared source) start end (borrow-mut decoded)))
+			(if text/error.gtz (then (return (call failed_config_path 1u32))))
+			(let raw (borrow-shared (decoded.range 0i32 text/written)))
+			(let-mut empty (array:alloc u8 0i32))
+			(let width (call write_environment_path (borrow-shared raw) (borrow-shared environment) (borrow-mut empty)))
+			(if
+				(:doc "The writer reports stable positive diagnostic reasons through negative widths.")
+				width.ltz
+				(then
+					(let reason (i32:sub 0i32 width))
+					(return (call failed_config_path reason.to-u32))))
+			(if width.eqz (then (return (call failed_config_path 1u32))))
+			(let-mut bytes (array:alloc u8 width))
+			(let written (call write_environment_path (borrow-shared raw) (borrow-shared environment) (borrow-mut bytes)))
+			(if
+				(:doc "The immutable invocation snapshot makes measurement and emission identical, including raw environment values.")
+				(bool:or (written.not-eq width) (i32:not-ltz (call utf8_invalid_offset (borrow-shared bytes))))
+				(then (return (call failed_config_path 1u32))))
+			(return (ConfigPath.new (bytes (move bytes)) (error 0u32)))))
+)

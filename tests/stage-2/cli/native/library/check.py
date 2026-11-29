@@ -19,7 +19,16 @@ def command_words(words, variables, tools):
 # Run a manifest phase and verify the declared process exit and complete streams.
 def run_phase(root, phase, variables, tools):
 	argv = command_words(phase["argv"], variables, tools)
-	env = {**os.environ, **{name: value.format_map(variables) for name, value in phase.get("env", {}).items()}}
+	env = dict(os.environ)
+	# Phase-owned overrides can unset inherited paths or supply exact raw environment bytes.
+	for name, value in phase.get("env", {}).items():
+		# Absence stays distinct from an explicitly empty directory.
+		if value is None:
+			env.pop(name, None)
+		elif isinstance(value, dict) and value.keys() == {"hex"}:
+			env[name] = bytes.fromhex(value["hex"])
+		else:
+			env[name] = value.format_map(variables)
 	result = subprocess.run(argv, cwd=root, env=env, capture_output=True, timeout=45)
 	assert result.returncode == phase.get("exit", 0), (argv, result)
 	assert re.fullmatch(phase.get("stdout", ""), result.stdout.decode()), (argv, result.stdout)
@@ -45,6 +54,7 @@ def publication_snapshot(path):
 def check_case(fixtures, common, case, variables, tools):
 	with TemporaryDirectory(prefix="wove-library-") as workspace:
 		root = Path(workspace)
+		variables = variables | {"root": str(root)}
 		# Test data, replacement sources, and all output paths come from the manifest.
 		for destination, source in (common | case.get("files", {})).items():
 			output = root / destination.format_map(variables)
