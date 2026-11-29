@@ -7,7 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 The fourteen Wove files mirror the archived directory at `8ac13c06`. They are
 standalone source for the bridge design. Each uses the current `c-header`
-provider. Native fixtures select bundled members from `assert.h.wove`, `stdio.wove`, `math.wove`, and the Linux and macOS `Stat` views. [Archived directory](https://github.com/wove-lang/.0.wove/tree/8ac13c06c422a2e2e9c66f59ec1a54f1fe106e52/stage-2/c-stdlib)
+provider. Native fixtures select bundled members from `assert.h.wove`, `stdio.wove`, `math.h.wove`, and the Linux and macOS `Stat` views. [Archived directory](https://github.com/wove-lang/.0.wove/tree/8ac13c06c422a2e2e9c66f59ec1a54f1fe106e52/stage-2/c-stdlib)
 
 The bundled `sys/file.h.wove` provider exposes `flock` and `LOCK_EX` for
 serializing shared-library publication. The `c_export` pragma applies to
@@ -940,17 +940,58 @@ Matched x86-64 SDK deployment cases admit `__sincos` and `__sincosf` at
 macOS 10.8, reject the pi forms there, and admit the pi forms at 10.9.
 Clang observes the selected SDK and deployment settings for each check.
 
-The remaining ABI gaps include these contracts:
+### Native long-double members
 
-- Native `FloatEval` and `DoubleEval` typedefs use the same Clang-derived
-  scalar classification as project bridges. Standalone fixtures cover
-  typedef chains, selected evaluation modes, qualifiers, locals, results,
-  and writable outputs. The wider `LongDouble` surface still needs
-  per-declaration target coverage for macros and writable outputs.
+The installed fixtures exercise bundled and equivalent project bridges with
+builtins disabled in C11, C17, and C23. Inputs include both signed zeros,
+finite fractions, values separated from one by `LDBL_EPSILON`, the smallest
+normal and subnormal values, native extrema, infinities, and a quiet NaN.
+The oracle produces `long double` values directly. No Wove built-in floating
+width stands in for the native type.
+
+| Members | Verified contract |
+| --- | --- |
+| `HUGE_VALL` | Exact native `long double` expression, positive infinity and sign. |
+| `fpclassifyl`, `isfinitel`, `isinfl`, `isnanl`, `isnormall`, `signbitl` | Native classification and normalized boolean macro results. |
+| `isgreaterl`, `isgreaterequall`, `islessl`, `islessequall`, `islessgreaterl`, `isunorderedl` | Every pair of the native test values, including unordered NaN comparisons. |
+| `iscanonicall`, `issignalingl`, `issubnormall`, `iszerol`, `iseqsigl` | Optional native macro expansion, comparison with direct C, and unavailable selection at the original import. |
+| `frexpl`, `modfl`, `remquol` | Exact native returns and each writable result. The oracle ignores outputs unspecified for exceptional inputs. |
+| `canonicalizel` | Native status and canonical output through distinct shared input and exclusive output loans. |
+| `setpayloadl`, `setpayloadsigl` | Native status for valid and rejected payloads, and successful quiet/signaling output retained in caller-owned memory. The existing payload fixture checks the result with `getpayloadl` and, when exposed, `issignaling`. |
+| `lgammal_r`, `sincosl` | Exact native return and sign output away from poles, or both sine/cosine outputs. |
+
+The existing payload and total-order suites remain the controls for their
+shared-pointer contracts. `tests/stage-2/cli/native/math/payload/control.c`
+runs the same payload oracle without Wove, so emulator behavior can be
+checked independently of generated code.
+
+All writable outputs require mutable loans. Fixtures reject shared output
+loans, overlapping `sincosl` outputs, and a canonicalization input that
+aliases its mutable output. Optional functions use the same `c_optional`
+and `c_prototype` contracts as the equivalent project declarations.
+
+The header audit spans seven profiles in each C mode on the macOS 27.2 SDK
+and glibc 2.41. Darwin arm64 has an 8-byte, 53-bit-mantissa `long double`.
+Darwin x86-64 and glibc x86-64 use 16-byte storage with a 64-bit mantissa.
+Glibc arm64 uses 16-byte storage with a 113-bit mantissa. Cross-target
+compilation checks exact prototypes and generated calls. It does not count
+as execution on those targets.
+
+The audited Darwin SDK omits all five optional classification macros and
+all five optional output functions above in every tested profile. In glibc
+C11/C17, the GNU and `__STDC_WANT_IEC_60559_BFP_EXT__` profiles expose the
+five macros and `canonicalizel`. C23 exposes those members in all seven
+profiles. The GNU profile exposes `sincosl`, and GNU/default-source expose
+`lgammal_r`. GNU, `__STDC_WANT_IEC_60559_EXT__`, and
+`__STDC_WANT_IEC_60559_BFP_EXT__` expose the payload setters. The pure IEC
+and BFP fixture profiles clear implicit GNU/default feature definitions.
+
+Native `FloatEval` and `DoubleEval` typedefs use the same Clang-derived
+scalar classification as project bridges. Their separate fixtures cover
+typedef chains, selected evaluation modes, qualifiers, locals, results,
+and writable outputs. Remaining math work is confined to these contracts:
+
 - The separate `__STDC_VERSION_MATH_H__` markers need feature-macro checks.
-- Optional classification macros such as
-  `iscanonical` and `issignaling` are absent from the tested macOS SDK,
-  where selecting them reports an unavailable import.
 - The archived Darwin half declarations need the `math_darwin_half`
   selection and minimum-deployment check before probing individual
   optional symbols. Core `f16` already has a target admission check.
