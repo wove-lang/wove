@@ -746,17 +746,22 @@ Use `:invariant` on record fields to declare predicates for `wovec cc --check`.
         (bytes (:invariant (max-len 64i32) (format utf8)) (shared-array u8))))
 ```
 
-`cc --check` examines explicit field initializers and assignments.
-`min-val` and `max-val` use an integer literal of the field's exact type
-(up to 128 bits). `min-len` and `max-len` use nonnegative `i32` literals.
-The checker uses exact integer literals and immutable module bindings
-backed by integer literals, including selected imports. It also reuses
-evaluated `i32` module constants and exact lengths from the checked
-program. Field writes can use the same `i32` arithmetic operations as
-module constants when their checked operands have exact values. Plain
-arithmetic wraps. Runtime operands and expressions whose arithmetic would
-trap are unchecked. Check mode reports independent proved violations at
-the original value spans in the checked graph.
+`cc --check` validates supported bounds on concrete record fields, including
+fields with no observed writes. `min-val` and `max-val` require one
+representable integer literal of the field's exact type (up to 128 bits).
+`min-len` and `max-len` require one nonnegative `i32` literal on an
+array field. A malformed bound points to its operand or, for missing or
+extra operands, to the complete predicate.
+
+For field initializers and assignments, the checker uses exact integer
+literals and immutable module bindings backed by integer literals,
+including selected imports. It also reuses evaluated `i32` module
+constants and exact lengths from the checked program. Field writes can
+use the same `i32` arithmetic operations as module constants when their
+checked operands have exact values. Plain arithmetic wraps. Runtime
+operands and expressions whose arithmetic would trap are unchecked.
+Check mode reports independent proved violations at the original value
+spans in the checked graph.
 
 `(format utf8)` checks complete, known byte sequences. The checker can
 read fixed `u8` array literals and repeats, decoded module strings, and
@@ -782,10 +787,10 @@ proved site. Locations use the diagnostic format with a file path and
 half-open, file-relative byte offsets.
 
 A predicate counts as verified if the checker proves it at every field
-initialization or assignment it examines and finds at least one. Unknown
-values, unsupported format names, and type-level predicates count as
-unchecked. Diagnostics still use stderr, and ordinary builds treat the
-metadata as informational.
+initialization or assignment it examines and finds at least one. Unproved
+values, unknown predicates and format names, bounds on unsupported field
+types, and type-level predicates count as unchecked. Diagnostics use
+stderr, and ordinary builds treat the metadata as informational.
 
 `(shared-ref Type)` and `(mut-ref Type)` form record parameter types.
 Use `borrow-shared` or `borrow-mut` on a named record place to lend it for a call.
