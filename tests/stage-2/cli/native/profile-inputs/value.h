@@ -1,0 +1,4 @@
+/* Copyright (c) 2026 wove contributors
+ * SPDX-License-Identifier: MIT OR Apache-2.0 */
+#include <stdint.h>
+static inline int32_t value(void) { return 42; }

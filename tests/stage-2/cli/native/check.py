@@ -18,6 +18,9 @@ from tempfile import TemporaryDirectory
 def phase_bytes(value, fixtures):
 	if isinstance(value, str):
 		return value.encode("utf-8")
+	# Raw byte expectations also cover preserved binary inputs.
+	if isinstance(value, dict) and value.keys() == {"hex"}:
+		return bytes.fromhex(value["hex"])
 	# File references are relative to the case manifest.
 	if isinstance(value, dict) and value.keys() == {"file"}:
 		return (fixtures / value["file"]).read_bytes()
@@ -156,7 +159,12 @@ def check_tool_calls(root, options):
 		calls = [arguments for arguments in calls if "-###" not in arguments]
 	# Binary cases also verify their final build invocation and platform link flags.
 	if "arguments" in options:
-		expected.append(options.get(sys.platform, options["arguments"]))
+		builds = options.get(sys.platform, options["arguments"])
+		# Multi-entry cases assert each native compilation before publication.
+		if builds and isinstance(builds[0], list):
+			expected.extend(builds)
+		else:
+			expected.append(builds)
 	assert len(calls) == len(expected), calls
 	# Fixture expressions account for the private paths chosen by the driver.
 	for arguments, patterns in zip(calls, expected, strict=True):
