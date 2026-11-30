@@ -213,6 +213,14 @@ of an existing record or array element. Its fields refer to the original
 storage; mutable references also support projected field assignment and
 mutable array-field borrows. A mutable record reference can be forwarded or
 reborrowed as shared. Copying a record value keeps independent inline fields.
+Ordinary Wove helpers also accept `(mut NativeRecord)` for an existing
+non-owning C record view. The helper receives the caller's complete native
+object through its exact C pointer type; forwarding and shared reborrows do
+not copy it. Native calls and supported inline-byte accesses can update that
+storage. The same exact-type, writable-place and call-loan rules apply.
+These call-scoped references cannot escape as local values or results, or
+cross the function-value, worker or C-export ABI. Native records remain
+unsupported as generic type arguments.
 An array of owning records starts with empty slots.
 A store initializes or replaces a slot, dropping its previous value.
 Borrowing an empty slot traps.
