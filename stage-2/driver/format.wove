@@ -1,9 +1,13 @@
 (module native_cli_format
 	(:copyright "Copyright (c) 2026 wove contributors")
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(:doc "Select, validate and format source files without selecting declarations or resolving imports.")
+	(:doc "Format raw source and refresh callers only from a complete checked discovered project.")
 
 	(use wove-file "./sources/select.wove" (only select_source_paths))
+	(use wove-file "./format/callers.wove" (only prepare_format_callers (type FormatCallers)))
+	(use wove-file "./format/edits.wove" (only edited_format_source))
+	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
+	(use wove-file "../io/stdio.wove" (only write_stderr_line))
 	(use wove-file "../cli/command/args.wove" (only (type CommandArgument)))
 	(use wove-file "../cli/command/resolve.wove" (only (type CommandInvocation)))
 	(use wove-file "../config/project.wove" (only (type ProjectSetting)))
@@ -15,10 +19,11 @@
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 	(use wove-file "./diagnostics.wove" (only report_file report_source
 		(value invalid_source) (value unreadable_file)))
-	(use wove-file "./files.wove" (only canonical_path checked_stamp read_source_file))
+	(use wove-file "./files.wove" (only canonical_path checked_stamp read_source_file same_file_stamp))
 	(use wove-file "./source_replace.wove" (only has_single_link publish_formatted_source))
 
 	(let format_command "fmt")
+	(let skipped_callers "fmt: skipped caller refresh; complete checked project unavailable")
 	(let render_failure "could not render complete source")
 	(let hard_link_failure "could not replace source file with multiple hard links")
 	(let replace_failure "could not replace source file")
@@ -56,7 +61,7 @@
 	(fn render_format
 		(:doc "Grow the render buffer until it fits the complete file and its terminal LF.")
 		(params (path (shared (array u8))) (target (shared (array u8))) (before Stat)
-			(source (shared (array u8))) (nodes (shared (array SourceNode)))
+			(source (shared (array u8))) (original (shared (array u8))) (nodes (shared (array SourceNode)))
 			(human bool) (timer (mut (array CommandTiming)))) (returns i32)
 		(body
 			(let-mut capacity 4096i32)
@@ -75,7 +80,7 @@
 						(then
 							(output.set result/written 10u8)
 							(return (call publish_format (&shared path) (&shared target) before
-								(&shared source) (&shared (output.range 0i32 result/written.inc)) human (&mut timer)))))
+								(&shared original) (&shared (output.range 0i32 result/written.inc)) human (&mut timer)))))
 					(if
 						(:doc "Retry only a short output and stop at the signed slice limit.")
 						(bool:or (result/error.not-eq 16u32) (capacity.eq 2147483647i32))
@@ -91,7 +96,7 @@
 	(fn format_source
 		(:doc "Check the complete raw source tree and its metadata with original byte coordinates.")
 		(params (path (shared (array u8))) (target (shared (array u8))) (before Stat)
-			(source (shared (array u8)))
+			(source (shared (array u8))) (original (shared (array u8)))
 			(human bool) (timer (mut (array CommandTiming)))) (returns i32)
 		(body
 			(let checked (call check_source_form (&shared source)))
@@ -115,11 +120,11 @@
 				(then (return (call report_source (&shared path) metadata/error metadata/start metadata/end
 					(&shared invalid_source) (&shared source) human))))
 			(return (call render_format (&shared path) (&shared target) before
-				(&shared source) (&shared nodes) human (&mut timer)))))
+				(&shared source) (&shared original) (&shared nodes) human (&mut timer)))))
 
 	(fn format_file
 		(:doc "Resolve symbolic links once and read a verified regular-file snapshot before formatting.")
-		(params (path (shared (array u8)))
+		(params (path (shared (array u8))) (callers (shared FormatCallers))
 			(human bool) (timer (mut (array CommandTiming)))) (returns i32)
 		(body
 			(call time_phase (&mut timer) format_phase)
@@ -137,7 +142,9 @@
 				(then (return (call report_file (&shared path) 64u32 0i32 0i32
 					(&shared unreadable_file) human))))
 			(let allocated (array:try-alloc u8 stamp/length))
-			(if allocated.is-null (then (return (call report_file (&shared path) 64u32 0i32 0i32
+			(if
+				(:doc "An unavailable byte owner preserves the file and its existing read diagnostic.")
+				allocated.is-null (then (return (call report_file (&shared path) 64u32 0i32 0i32
 				(&shared unreadable_file) human))))
 			(let-mut source (move allocated.unwrap))
 			(if
@@ -145,7 +152,44 @@
 				(bool:not (call read_source_file (&shared target) stamp (&mut source)))
 				(then (return (call report_file (&shared path) 64u32 0i32 0i32
 					(&shared unreadable_file) human))))
-			(return (call format_source (&shared path) (&shared target) info (&shared source) human (&mut timer)))))
+			(let staged callers/callers/result)
+			(if
+				(:doc "Only a complete, unchanged checked graph can contribute metadata edits to this raw source.")
+				staged/skipped.not
+				(then
+					(let files (&shared callers/snapshot/files))
+					(let arena (&shared (callers/snapshot/workspace.get arena)))
+					(let disk (&shared (callers/snapshot/workspace.get disk)))
+					(let file (call format_snapshot_file (&shared target) (&shared arena) (&shared files)))
+					(if
+						(:doc "A path or identity changed after project preflight cannot receive stale metadata.")
+						(bool:and file.not-ltz (call same_file_stamp stamp disk[file]/stamp))
+						(then
+							(let input files[file])
+							(if
+								(:doc "Compare the current whole source before applying original-coordinate edits.")
+								(call same_bytes (&shared arena) input/source_start input/source_end (&shared source) 0i32 source.len)
+								(then
+									(let edited (call edited_format_source (&shared source) file (&shared (callers/callers.get edits))
+										staged/count (&shared (callers/callers.get output))))
+									(if edited.len.eqz (then (return (call report_file (&shared path) 16u32 0i32 0i32 (&shared render_failure) human))))
+									(return (call format_source (&shared path) (&shared target) info
+										(&shared edited) (&shared source) human (&mut timer)))))))))
+			(return (call format_source (&shared path) (&shared target) info (&shared source) (&shared source) human (&mut timer)))))
+
+	(fn format_snapshot_file
+		(:doc "Match the selected file to the canonical path retained by the project graph.")
+		(params (path (shared (array u8))) (arena (shared (array u8))) (files (shared (array SuppliedFile)))) (returns i32)
+		(body
+			(for
+				(:doc "Bundled sources cannot be selected for in-place project publication.")
+				(let index file) (&shared files)
+				(body
+					(if
+						(:doc "Canonical spelling identifies an authored snapshot independently of the selected alias.")
+						(bool:and file/bundled.not (call same_bytes (&shared arena) file/path_start file/path_end (&shared path) 0i32 path.len))
+						(then (return index)))))
+			(return -1i32)))
 
 	(fn run_format_command
 		(:doc "Apply profile diagnostics and exclusions before formatting explicit or recursively discovered files.")
@@ -160,13 +204,20 @@
 			(if selected/status.gtz (then (return selected/status)))
 			(let paths (&shared selected/paths))
 			(let order (&shared selected/order))
+			(let callers (call prepare_format_callers (&shared bytes) (&shared config) invocation
+				(&shared arguments) (&shared nodes) (&shared settings) (&shared paths) (&shared order) selected/count (&mut timer)))
 			(let-mut status 0i32)
 			(let-mut row 0i32)
 			(while
 				(:doc "Format every selected file in order and retain failures without hiding subsequent diagnostics.")
 				(row.lt selected/count)
 				(body
-					(let result (call format_file (&shared paths[order[row]]) human (&mut timer)))
+					(let result (call format_file (&shared paths[order[row]]) (&shared callers) human (&mut timer)))
 					(if (status.lt result) (then (set status result)))
 					(set row row.inc)))
+			(let staged callers/callers/result)
+			(if
+				(:doc "A skipped semantic refresh leaves successful raw formatting visible and preserves its exit status.")
+				(status.eqz.and (selected/count.gtz.and staged/skipped))
+				(then (let notice (call write_stderr_line (&shared skipped_callers)))))
 			(return status))))

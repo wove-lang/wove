@@ -597,6 +597,28 @@ clears inherited and earlier exclusions.
 Use `wovec fmt -- FILE` for a filename that starts with a dash. The command
 validates the whole source tree and preserves inactive forms, unresolved
 import spellings, and raw literal bytes. Formatting needs no Clang.
+With no explicit file operands, the formatter also attempts to refresh
+`:callers` from one checked graph of all discovered roots and their active
+imports. This uses the effective profile's `cc --check` selection: build-mode
+C flags and `cc.defines`, rather than binary build definitions. Calls through
+import aliases identify the defining function. Caller occurrences retain
+source order, stale lists are replaced, and uncalled active functions receive
+`(:callers)`. Inactive declarations and unrelated metadata keep their raw
+contents.
+
+Explicit operands are a partial selection and preserve saved caller lists.
+Refresh also skips if imports or semantic checks fail, a source changes during
+checking, an active imported source falls outside the discovered writable set,
+or Clang cannot establish one frontend target. Ordinary native-header graphs
+are supported. Graphs requiring emitted native operands for named nulls,
+byte macros, or fixed native arguments currently skip refresh. This includes
+compiler graphs using those features; their remaining validator integration
+is separate work. A skipped refresh prints
+`fmt: skipped caller refresh; complete checked project unavailable` after
+successful raw formatting. It preserves the ordinary formatter's exit status
+and per-file publication rules. Navigation refresh performs no program C
+emission, object compilation, or linking.
+
 A present `wovec.jsonc` is validated before source processing. The output
 uses the source renderer's layout and ends in one LF. The existing
 `fmt.lineWidth` setting does not yet affect layout, tracked in
