@@ -52,7 +52,7 @@ before the prefix (`-0x80i8`). Write bytes as typed integers.
 | --- | --- |
 | Wrapping arithmetic | `add`, `sub`, `mul`, and `inc` on `i32`, `u32`, and `u64`. `dec` on `i32` and `u32`. `u8:add` retains the low eight bits. |
 | Division and remainder | `div` and `rem` on `i32` and `u32`. Both trap on a zero divisor. |
-| Comparisons | `eq`, `lt`, `eqz`, `ltz`, and `gtz` and their `not-` forms on `u8`, `i32`, `u32`, and `u64`. `gt` on `u64`. |
+| Comparisons | `eq`, `lt`, `eqz`, `ltz`, and `gtz` and their `not-` forms on `u8`, `i32`, `u32`, and `u64`. `gt` on `u8` and `u64`. |
 | Bitwise operations | `and`, `or`, `xor`, and `not` on `u32` and `u64`. |
 | Shifts and rotation | `shl` and `shr` on `u32` and `u64`, and `u64:rotr`. Counts are `i32` and less than the bit width. |
 | Checked conversions | `(int:convert T value)`, `(T:from-S value)`, and `(S:to-T value)` between the five integer types, with `value.to-T` for typed receivers |

@@ -85,6 +85,7 @@ BINARY_OPS = {
 	"u8:not-eq": (U8, BOOL, "!="),
 	"u8:lt": (U8, BOOL, "<"),
 	"u8:not-lt": (U8, BOOL, ">="),
+	"u8:gt": (U8, BOOL, ">"),
 	"u16:eq": (U16, BOOL, "=="),
 	"i32:eq": (I32, BOOL, "=="),
 	"i32:not-eq": (I32, BOOL, "!="),
