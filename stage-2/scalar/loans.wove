@@ -3,6 +3,9 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc `Check scoped and call loans by binding identity and statically checked field path.`)
 
+	(use wove-file "../diagnostics/context.wove"
+		(only (value named_loan_conflict) (value temporary_loan_conflict) (value iteration_loan_conflict)))
+
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/types.wove" (only is_builtin_scalar))
 	(use wove-file "../source/slice_options.wove" (only (value try_slice_kind)))
@@ -12,10 +15,43 @@
 		is_writable_slice is_native_record record_index record_receiver_type is_typed_slice is_place_reference
 		is_readable_slice is_record_type is_fixed_array is_array_owner is_native_integer encode_place_type place_reference_code
 		array_slot_code slice_element_code typed_slice_type owner_view_type shared_byte_rows_type))
-	(use wove-file "./flow.wove" (only (type ScalarStatement) (value fixed_shared_loan) (value fixed_mut_loan)))
+	(use wove-file "./flow.wove" (only (type ScalarStatement) (value for_statement) (value fixed_shared_loan) (value fixed_mut_loan)))
 	(use wove-file "./syntax.wove" (only (type EntryRead) entry_at entry_form is_direct_call is_reborrow_keyword (value fixed_subarray_place) (value fixed_owner_take) (value fixed_owner_borrow) (value fixed_owner_store) (value array_try_copy_kind) (value native_tail_load_kind) (value native_cstrs_view_kind)))
 	(use wove-file "./native_owner_types.wove" (only is_native_owner))
 	(use wove-file "./owners.wove" (only native_handle_borrow_kind is_native_owner_write_loan owned_field_loan_kind (value native_handle_slot_borrow_kind)))
+
+	(struct LoanConflict
+		(:doc "Retain the conflicting expression and any named binding during the existing loan check.")
+		(fields (present bool) (binding i32) (loan i32) (reason u32)))
+
+	(fn no_loan_conflict
+		(:doc "Report an accepted access without inventing binding or loan evidence.")
+		(params) (returns LoanConflict)
+		(body (return (LoanConflict.new (present (bool false)) (binding -1i32) (loan -1i32) (reason 0u32)))))
+
+	(fn scoped_loan_conflict
+		(:doc "Distinguish a named binding's lexical loan from a borrowing iterator while the declaration is available.")
+		(params (declaration ScalarStatement)) (returns LoanConflict)
+		(body
+			(let-mut reason named_loan_conflict)
+			(let-mut binding declaration/target)
+			(if
+				(:doc "A borrowing loop maintains its loan independently of any named view binding.")
+				(declaration/kind.eq for_statement)
+				(then (set reason iteration_loan_conflict) (set binding -1i32)))
+			(return (LoanConflict.new (present (bool true)) (binding binding)
+				(loan declaration/value) (reason reason)))))
+
+	(fn loan_conflict_at
+		(:doc "Build the rejected access from the conflict already found, without repeating a loan search.")
+		(params (use SourceNode) (conflict LoanConflict)) (returns EntryRead)
+		(body
+			(if
+				(:doc "An accepted access retains the ordinary successful operand result.")
+				conflict/present.not
+				(then (return (call entry_at use -1i32 0u32))))
+			(return (EntryRead.new (operand -1i32) (start use/start) (end use/end)
+				(error 24u32) (related conflict/loan) (reason conflict/reason) (binding conflict/binding)))))
 
 	(struct ScalarExpression
 		(:doc `A checked expression at its source row.
@@ -264,11 +300,12 @@
 				(then (return (call entry_at node -1i32 24u32))))
 			(let target binding/target)
 			(let local_binding (binding/kind.eq 6u32))
+			(let conflict (call find_conflicting_loan (&shared nodes) (&shared expressions) (&shared statements)
+					index statement target local_binding place mutable))
 			(if
 				(:doc "An earlier shared loan also conflicts when the new overlapping loan is exclusive.")
-				(call has_conflicting_loan (&shared nodes) (&shared expressions) (&shared statements)
-					index statement target local_binding place mutable)
-				(then (return (call entry_at node -1i32 24u32))))
+				conflict/present
+				(then (return (call loan_conflict_at node conflict))))
 			(let-mut projection place)
 			(if
 				(:doc "A whole reference local already holds the address of the checked place.")
@@ -300,10 +337,14 @@
 			(if
 				(:doc "The loan must match the field's exact element type. An exclusive loan needs writable storage.")
 				(bool:or (type.not-eq (call owner_view_type owner mutable))
-					(bool:or (mutable.and (bool:not (call writable_place binding)))
-						(call has_conflicting_loan (&shared nodes) (&shared expressions)
-							(&shared statements) index statement target local_binding place mutable)))
+					(mutable.and (bool:not (call writable_place binding))))
 				(then (return (call entry_at node -1i32 24u32))))
+			(let conflict (call find_conflicting_loan (&shared nodes) (&shared expressions)
+					(&shared statements) index statement target local_binding place mutable))
+			(if
+				(:doc "After shape and permission checks, preserve the exact conflicting loan.")
+				conflict/present
+				(then (return (call loan_conflict_at node conflict))))
 			(expressions.set index
 				(ScalarExpression.new (kind (call owned_field_loan_kind)) (type type) (target target)
 					(first -1i32) (start 0i32) (end 0i32) (negative (bool false)) (borrowed_owner local_binding)
@@ -320,10 +361,14 @@
 			(let local_binding (binding/kind.eq 6u32))
 			(if
 				(:doc "The descriptor only grants shared access, and a live exclusive borrow of the place excludes it.")
-				(bool:or (bool:not (bool:or (expected.eq 35u32) (expected.eq 34u32)))
-					(call has_conflicting_loan (&shared nodes) (&shared expressions)
-						(&shared statements) index statement target local_binding place (bool false)))
+				(bool:not (bool:or (expected.eq 35u32) (expected.eq 34u32)))
 				(then (return (call entry_at node -1i32 24u32))))
+			(let conflict (call find_conflicting_loan (&shared nodes) (&shared expressions)
+					(&shared statements) index statement target local_binding place (bool false)))
+			(if
+				(:doc "After shape and permission checks, preserve the exact conflicting loan.")
+				conflict/present
+				(then (return (call loan_conflict_at node conflict))))
 			(expressions.set index
 				(ScalarExpression.new (kind scoped_field_loan) (type 34u32) (target target)
 					(first -1i32) (start 0i32) (end 0i32) (negative (bool false))
@@ -697,14 +742,14 @@
 				(call same_binding target local_binding origin/target origin/borrowed_owner)
 				(call paths_overlap (&shared nodes) (&shared expressions) place
 					origin/projection)))))
-	(fn has_scoped_place_loan
+	(fn find_scoped_place_loan
 		(:doc `Check active lexical loans of a local array, parameter, or parent view.
 
 		A shared loan permits reads of its source. A mutable loan excludes
 		every access through the source for the lifetime of the binding.`)
 		(params (nodes (shared (array SourceNode))) (statements (shared (array ScalarStatement))) (expressions (shared (array ScalarExpression)))
 			(statement i32) (target i32) (local_binding bool) (place i32) (exclusive bool))
-		(returns bool)
+		(returns LoanConflict)
 		(body
 			(let-mut index statements[statement]/previous_loan)
 			(while
@@ -724,7 +769,7 @@
 									argument target local_binding place)
 								(call exclusive_backing_conflicts (&shared nodes) (&shared expressions)
 									scratch target local_binding place)))
-						(then (return (bool true))))
+						(then (return (call scoped_loan_conflict declaration))))
 					(let vector (initializer/kind.eq native_cstrs_view_kind))
 					(if
 						(:doc "A native vector borrows its original storage owner for the binding's scope.")
@@ -752,7 +797,7 @@
 						(native.and
 							(call native_loan_conflicts (&shared nodes) (&shared expressions)
 								origin target local_binding place exclusive))
-						(then (return (bool true))))
+						(then (return (call scoped_loan_conflict declaration))))
 					(if
 						(:doc "A scoped record holds the shared loans of its constructor fields.")
 						(origin/kind.eq 50u32)
@@ -762,7 +807,7 @@
 								(exclusive.and
 									(call scoped_record_source (&shared nodes) (&shared expressions)
 										origin/first -1i32 target local_binding))
-								(then (return (bool true)))))
+								(then (return (call scoped_loan_conflict declaration)))))
 						(else
 							(let kind origin/kind)
 							(let-mut projection -1i32)
@@ -782,19 +827,11 @@
 										(bool:and (exclusive.or (call is_writable_slice origin/type))
 											(call paths_overlap (&shared nodes) (&shared expressions)
 												place projection))))
-								(then (return (bool true))))))
+								(then (return (call scoped_loan_conflict declaration))))))
 					(set index declaration/previous_loan)))
-			(return (bool false))))
+			(return (call no_loan_conflict))))
 
-	(fn has_scoped_array_loan
-		(:doc "Check loans before accessing an entire local array, parameter, or parent view.")
-		(params (nodes (shared (array SourceNode))) (statements (shared (array ScalarStatement))) (expressions (shared (array ScalarExpression)))
-			(statement i32) (target i32) (local_binding bool) (exclusive bool))
-		(returns bool)
-		(body (return (call has_scoped_place_loan (&shared nodes) (&shared statements)
-			(&shared expressions) statement target local_binding -1i32 exclusive))))
-
-	(fn has_conflicting_loan
+	(fn find_conflicting_loan
 		(:doc `Find a conflicting loan in earlier operands of an enclosing operation.
 
 		Call arguments hold their loans until the call returns. A load or
@@ -804,13 +841,15 @@
 		(params (nodes (shared (array SourceNode))) (expressions (shared (array ScalarExpression)))
 			(statements (shared (array ScalarStatement))) (index i32) (statement i32)
 			(target i32) (local_binding bool) (place i32) (exclusive bool))
-		(returns bool)
+		(returns LoanConflict)
 		(body
+			(let scoped
+				(call find_scoped_place_loan (&shared nodes) (&shared statements) (&shared expressions)
+					statement target local_binding place exclusive))
 			(if
-				(:doc "A named view holds its loan independently of other operands.")
-				(call has_scoped_place_loan (&shared nodes) (&shared statements) (&shared expressions)
-					statement target local_binding place exclusive)
-				(then (return (bool true))))
+				(:doc "Return the named loan with the binding that maintains its lexical lifetime.")
+				scoped/present
+				(then (return scoped)))
 			(let-mut child index)
 			(while
 				(:doc "Walk from the current operand up to its statement.")
@@ -828,7 +867,7 @@
 							(bool:and (child.eq first)
 								(call projected_store_conflicts (&shared nodes) (&shared expressions)
 									operation/projection target local_binding place (bool true) exclusive)))
-						(then (return (bool true))))
+						(then (return (LoanConflict.new (present (bool true)) (binding -1i32) (loan parent) (reason temporary_loan_conflict)))))
 					(let growth (call indexed_growth_receiver (&shared expressions) operation))
 					(if
 						(:doc "Later expressions can read a captured row's owner but cannot invalidate the indexed place.")
@@ -842,7 +881,7 @@
 									(bool:and (child.not-eq first)
 										(call projected_store_conflicts (&shared nodes) (&shared expressions)
 											parent target local_binding place (bool false) exclusive)))))
-						(then (return (bool true))))
+						(then (return (LoanConflict.new (present (bool true)) (binding -1i32) (loan parent) (reason temporary_loan_conflict)))))
 					(let owning_slot (bool:or (operation_kind.eq fixed_owner_store)
 						(bool:or (operation_kind.eq fixed_owner_take)
 							(operation_kind.eq fixed_owner_borrow))))
@@ -854,7 +893,7 @@
 								(child.not-eq first))
 							(call projected_store_conflicts (&shared nodes) (&shared expressions)
 								first target local_binding place owning_slot exclusive))
-						(then (return (bool true))))
+						(then (return (LoanConflict.new (present (bool true)) (binding -1i32) (loan parent) (reason temporary_loan_conflict)))))
 					(if
 						(:doc "A load or range captures its receiver before evaluating later operands.")
 						(bool:and (child.not-eq first)
@@ -862,7 +901,7 @@
 									(bool:or (operation_kind.eq 37u32) (operation_kind.eq 44u32)))
 								(call descriptor_receiver_conflicts (&shared nodes) (&shared expressions)
 									first target local_binding place exclusive)))
-						(then (return (bool true))))
+						(then (return (LoanConflict.new (present (bool true)) (binding -1i32) (loan parent) (reason temporary_loan_conflict)))))
 					(if
 						(:doc "A native byte store keeps its record exclusively lent through the index and value.")
 						(bool:and (operation_kind.eq 40u32)
@@ -871,13 +910,13 @@
 									(call descriptor_receiver_conflicts (&shared nodes)
 										(&shared expressions) first target local_binding
 										place exclusive))))
-						(then (return (bool true))))
+						(then (return (LoanConflict.new (present (bool true)) (binding -1i32) (loan parent) (reason temporary_loan_conflict)))))
 					(if
 						(:doc "An initialized record field keeps its shared loan through later constructor operands.")
 						(bool:and (exclusive.and (operation_kind.eq 50u32))
 							(call scoped_record_source (&shared nodes) (&shared expressions)
 								first child target local_binding))
-						(then (return (bool true))))
+						(then (return (LoanConflict.new (present (bool true)) (binding -1i32) (loan parent) (reason temporary_loan_conflict)))))
 					(if
 						(:doc "Calls and eager memory operations keep their earlier loans through later operands.")
 						(bool:or (call is_direct_call operation_kind)
@@ -895,7 +934,7 @@
 										(:doc "Native storage loans retain their original local or projected place.")
 										(call native_loan_conflicts (&shared nodes) (&shared expressions)
 											loan target local_binding place exclusive)
-										(then (return (bool true))))
+										(then (return (LoanConflict.new (present (bool true)) (binding -1i32) (loan earlier) (reason temporary_loan_conflict)))))
 									(if
 										(:doc "Compare defining bindings in the same namespace before comparing paths.")
 										(bool:and (call same_binding target local_binding
@@ -903,7 +942,10 @@
 											(bool:and (call loan_conflicts loan exclusive)
 												(call paths_overlap (&shared nodes) (&shared expressions)
 													place loan/projection)))
-										(then (return (bool true))))
+										(then (return (LoanConflict.new (present (bool true)) (binding -1i32) (loan earlier) (reason temporary_loan_conflict)))))
 									(set earlier nodes[earlier]/next_sibling)))))
 					(set child parent)))
-			(return (bool false)))))
+			(return (call no_loan_conflict))))
+
+
+)
