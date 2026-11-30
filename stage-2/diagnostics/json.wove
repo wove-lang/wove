@@ -8,10 +8,12 @@
 	or a zero-based user argv index. The shared JSON writer handles UTF-8,
 	escaping, and the caller’s output and nesting capacities.`)
 
-	(use wove-file "./record.wove" (only (type Diagnostic)))
+	(use wove-file "./record.wove" (only (type Diagnostic) (type DiagnosticPacket) (type DiagnosticTextRange)))
+	(use wove-file "./description.wove" (only describe_plain_diagnostic))
+	(use wove-file "../text/copy.wove" (only append_bytes))
 	(use wove-file "../json/writer.wove"
 		(only (type JsonWriter) json_writer writer_error json_begin_object json_end_object
-			json_key json_string json_u32 json_i32 json_finish))
+			json_begin_array json_end_array json_key json_string json_u32 json_i32 json_finish))
 
 	(let code_name "code")
 	(let message_name "message")
@@ -23,6 +25,13 @@
 	(let start_name "start")
 	(let end_name "end")
 	(let index_name "index")
+	(let reason_name "reason")
+	(let binding_name "binding")
+	(let name_name "name")
+	(let label_name "label")
+	(let related_name "related")
+	(let help_name "help")
+	(let empty "")
 
 	(fn write_source_location
 		(:doc `Write a complete source location with the original half-open byte span.`)
@@ -71,6 +80,138 @@
 				diagnostic/argv_index))
 			(return (call json_end_object index (&mut output) (&shared stack)))))
 
+	(fn write_text_field
+		(:doc "Serialize a field from the packet's already assembled description.")
+		(params (writer JsonWriter) (key (shared (array u8))) (bytes (shared (array u8))) (text DiagnosticTextRange)
+			(output (mut (array u8))) (stack (mut (array u8)))) (returns JsonWriter)
+		(body
+			(let field (call json_key writer (&mut output) (&mut stack) (&shared key)))
+			(return (call json_string field (&mut output) (&mut stack) (&shared (bytes.range text/start text/end))))))
+
+	(fn write_binding
+		(:doc "Present the binding name, label, and original file location from the shared packet.")
+		(params (writer JsonWriter) (packet (shared DiagnosticPacket))
+			(output (mut (array u8))) (stack (mut (array u8)))) (returns JsonWriter)
+		(body
+			(let context packet/diagnostic/context)
+			(let description packet/description)
+			(let bytes (&shared packet/bytes))
+			(let key (call json_key writer (&mut output) (&mut stack) (&shared binding_name)))
+			(let object (call json_begin_object key (&mut output) (&mut stack)))
+			(let name (call write_text_field object (&shared name_name) (&shared bytes) description/binding_name (&mut output) (&mut stack)))
+			(let label (call write_text_field name (&shared label_name) (&shared bytes) description/binding_label (&mut output) (&mut stack)))
+			(let location (call json_key label (&mut output) (&mut stack) (&shared location_name)))
+			(let file description/binding_file)
+			(let value (call write_source_location location (&shared (bytes.range file/start file/end))
+				context/binding/start context/binding/end (&mut output) (&mut stack)))
+			(return (call json_end_object value (&mut output) (&shared stack)))))
+
+	(fn write_related
+		(:doc "Present labeled cause evidence without changing its file identity or byte coordinates.")
+		(params (writer JsonWriter) (packet (shared DiagnosticPacket))
+			(output (mut (array u8))) (stack (mut (array u8)))) (returns JsonWriter)
+		(body
+			(let context packet/diagnostic/context)
+			(let description packet/description)
+			(let bytes (&shared packet/bytes))
+			(let key (call json_key writer (&mut output) (&mut stack) (&shared related_name)))
+			(let list (call json_begin_array key (&mut output) (&mut stack)))
+			(let object (call json_begin_object list (&mut output) (&mut stack)))
+			(let label (call write_text_field object (&shared label_name) (&shared bytes) description/related_label (&mut output) (&mut stack)))
+			(let location (call json_key label (&mut output) (&mut stack) (&shared location_name)))
+			(let file description/related_file)
+			(let value (call write_source_location location (&shared (bytes.range file/start file/end))
+				context/related/start context/related/end (&mut output) (&mut stack)))
+			(let end (call json_end_object value (&mut output) (&shared stack)))
+			(return (call json_end_array end (&mut output) (&shared stack)))))
+
+	(fn write_packet_json
+		(:doc "Serialize the owned canonical diagnostic packet using only its prepared fields.")
+		(params (packet (shared DiagnosticPacket)) (output (mut (array u8))) (stack (mut (array u8)))) (returns JsonWriter)
+		(body
+			(let diagnostic packet/diagnostic)
+			(let description packet/description)
+			(let bytes (&shared packet/bytes))
+			(let message description/message)
+			(let file description/file)
+			(let writer (call json_writer))
+			(let location diagnostic/location)
+			(if
+				(:doc "Only recognized location tags select an output shape.")
+				(bool:not (bool:or (location.eq 1u32) (location.eq 2u32)))
+				(then (return (call writer_error writer 3u32))))
+			(if
+				(:doc "An unrepresentable description must not become a misleading empty diagnostic.")
+				bytes.len.eqz
+				(then (return (call writer_error writer 1u32))))
+			(let object (call json_begin_object writer (&mut output) (&mut stack)))
+			(let code_key (call json_key object (&mut output) (&mut stack) (&shared code_name)))
+			(let code (call json_u32 code_key (&mut output) (&mut stack) diagnostic/code))
+			(let text (call write_text_field code (&shared message_name) (&shared bytes) message (&mut output) (&mut stack)))
+			(let location_key (call json_key text (&mut output) (&mut stack) (&shared location_name)))
+			(let-mut result (call write_location location_key diagnostic (&shared (bytes.range file/start file/end)) (&mut output) (&mut stack)))
+			(if
+				(:doc "The semantic reason is assembled independently of the legacy numeric code.")
+				(description/reason/start.lt description/reason/end)
+				(then (set result (call write_text_field result (&shared reason_name) (&shared bytes) description/reason (&mut output) (&mut stack)))))
+			(if
+				(:doc "Only a recorded binding contributes binding evidence.")
+				diagnostic/context/binding/file.not-ltz
+				(then (set result (call write_binding result (&shared packet) (&mut output) (&mut stack)))))
+			(if
+				(:doc "Only a recorded cause contributes a related source location.")
+				diagnostic/context/related/file.not-ltz
+				(then (set result (call write_related result (&shared packet) (&mut output) (&mut stack)))))
+			(if
+				(:doc "Absent safe repair guidance stays absent in either format.")
+				(description/help/start.lt description/help/end)
+				(then (set result (call write_text_field result (&shared help_name) (&shared bytes) description/help (&mut output) (&mut stack)))))
+			(return (call json_finish (call json_end_object result (&mut output) (&shared stack))))))
+
+	(fn rendered_text_width
+		(:doc "Measure only serialized text; retained source snapshots do not enter JSON output.")
+		(params (packet (shared DiagnosticPacket))) (returns u64)
+		(body
+			(let text packet/description)
+			(let message (text/message/end.sub text/message/start))
+			(let reason (text/reason/end.sub text/reason/start))
+			(let help (text/help/end.sub text/help/start))
+			(let name (text/binding_name/end.sub text/binding_name/start))
+			(let binding (text/binding_label/end.sub text/binding_label/start))
+			(let related (text/related_label/end.sub text/related_label/start))
+			(let file (text/file/end.sub text/file/start))
+			(let binding_file (text/binding_file/end.sub text/binding_file/start))
+			(let related_file (text/related_file/end.sub text/related_file/start))
+			(return (message.to-u64.add (reason.to-u64.add (help.to-u64.add
+				(name.to-u64.add (binding.to-u64.add (related.to-u64.add
+					(file.to-u64.add (binding_file.to-u64.add related_file.to-u64)))))))))))
+
+	(fn render_packet_json
+		(:doc "Allocate a bounded JSON result for the same owned packet used by human output.")
+		(params (packet (shared DiagnosticPacket))) (returns (array u8))
+		(body
+			(let width (call rendered_text_width (&shared packet)))
+			(let twice (width.add width))
+			(let capacity (u64:add 1024u64 (twice.add (twice.add twice))))
+			(if
+				(:doc "Escaped field text and JSON structure must fit the signed output extent.")
+				(u64:lt 2147483647u64 capacity)
+				(then
+					(let empty (array:alloc u8 0i32))
+					(return (move empty))))
+			(let-mut output (array:alloc u8 capacity.to-i32))
+			(let-mut stack (array:alloc u8 4i32))
+			(let written (call write_packet_json (&shared packet) (&mut output) (&mut stack)))
+			(if
+				(:doc "A failed writer never publishes a partial diagnostic object.")
+				written/error.gtz
+				(then
+					(let empty (array:alloc u8 0i32))
+					(return (move empty))))
+			(let-mut result (array:alloc u8 written/written))
+			(let copied (call append_bytes (&shared (output.range 0i32 written/written)) (&mut result) 0i32))
+			(return (move result))))
+
 	(fn write_diagnostic_json
 		(:doc `Write a standalone JSON object and return the writer status and byte count.
 
@@ -86,25 +227,6 @@
 			(output (mut (array u8))) (stack (mut (array u8))))
 		(returns JsonWriter)
 		(body
-			(let writer (call json_writer))
-			(let location diagnostic/location)
-			(if
-				(:doc "Only recognized location tags select an output shape.")
-				(bool:not (bool:or (location.eq 1u32) (location.eq 2u32)))
-				(then (return (call writer_error writer 3u32))))
-			(let object (call json_begin_object writer (&mut output) (&mut stack)))
-			(let code_key (call json_key object (&mut output) (&mut stack)
-				(&shared code_name)))
-			(let code (call json_u32 code_key (&mut output) (&mut stack)
-				diagnostic/code))
-			(let message_key (call json_key code (&mut output) (&mut stack)
-				(&shared message_name)))
-			(let text (call json_string message_key (&mut output) (&mut stack)
-				(&shared message)))
-			(let location_key (call json_key text (&mut output) (&mut stack)
-				(&shared location_name)))
-			(let location_value (call write_location location_key diagnostic
-				(&shared source_name)
-				(&mut output) (&mut stack)))
-			(return (call json_finish
-				(call json_end_object location_value (&mut output) (&shared stack)))))))
+			(let packet (call describe_plain_diagnostic diagnostic (&shared message) (&shared source_name) (&shared empty) (bool false)))
+			(return (call write_packet_json (&shared packet) (&mut output) (&mut stack)))))
+)
