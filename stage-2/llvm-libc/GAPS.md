@@ -1183,7 +1183,7 @@ temporary storage is returned or retained.
 | Member | Native contract and individual fixture |
 | --- | --- |
 | `wcslen` | `size_t(const wchar_t *)`. The staged result equals the visible Wove element count, including empty and boundary subranges. |
-| `wcscmp` | `int(const wchar_t *, const wchar_t *)`. Native wide-element ordering, equal strings and different prefix lengths; exact results are compared with libc on independent stack strings. |
+| `wcscmp` | `int(const wchar_t *, const wchar_t *)`. Native wide-element ordering, equal strings and different prefix lengths; comparison signs are checked against libc on independent stack strings. The binding preserves the raw native `int`. |
 | `wcscoll` | The same comparison prototype, interpreted under the caller's `LC_COLLATE` setting. Tests use C collation and an installed UTF-8 locale when available, with the real libc oracle under the same locale. |
 | `wcsspn` | `size_t(const wchar_t *, const wchar_t *)`. Initial membership counts cover an empty input/set, duplicate set members and a first nonmember after a matching prefix. |
 | `wcscspn` | The same size-result prototype. Initial nonmembership counts cover an empty input/set, immediate rejection and a later first rejected element. |

@@ -26,7 +26,12 @@ static inline bool fixture_results(const wchar_t *left, size_t left_count, const
 		size_t right_count, size_t length, int comparison, int collation, size_t accept, size_t reject) {
 	wchar_t a[64], b[64];
 	if (!fixture_copy(a, left, left_count) || !fixture_copy(b, right, right_count)) return false;
-	return length == (wcslen)(a) && comparison == (wcscmp)(a, b) && collation == (wcscoll)(a, b)
+	// C guarantees comparison sign; separate storage need not produce the same nonzero magnitude.
+	const int expected_comparison = (wcscmp)(a, b);
+	const int expected_collation = (wcscoll)(a, b);
+	return length == (wcslen)(a)
+		&& (comparison > 0) == (expected_comparison > 0) && (comparison < 0) == (expected_comparison < 0)
+		&& (collation > 0) == (expected_collation > 0) && (collation < 0) == (expected_collation < 0)
 		&& accept == (wcsspn)(a, b) && reject == (wcscspn)(a, b);
 }
 
