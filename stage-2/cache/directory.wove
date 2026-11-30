@@ -1,0 +1,122 @@
+(module cache_directory
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Bind a private versioned cache directory without following pathname symlinks or adopting unmarked stores.")
+
+	(use wove-file "./files.wove" (only cache_owned_directory cache_file_extent read_cache_exact cache_reader_finished))
+	(use wove-file "../io/process.wove" (only valid_program))
+	(use wove-file "../io/write.wove" (only write_all))
+	(use wove-file "../text/equal.wove" (only equal_bytes))
+	(use c-header "<fcntl.h>" (only openat AT_FDCWD O_RDONLY O_WRONLY O_DIRECTORY O_CLOEXEC O_NOFOLLOW O_NONBLOCK O_CREAT O_EXCL (type Mode)))
+	(use c-header "<sys/stat.h>" (only mkdirat (type (as Mode DirectoryMode))))
+	(use c-header "<unistd.h>" (only close))
+
+	(let root_directory "/")
+	(let current_directory ".")
+	(let parent_directory "..")
+	(let cache_directory_name "objects-base62-v1")
+	(let owner_name "owner")
+	(let owner_text "wove native object cache 1\n")
+
+	(fn open_cache_directory_at
+		(:doc "Open only the named directory itself and retain a close-on-exec descriptor for all child operations.")
+		(params (parent i32) (name (shared (array u8)))) (returns i32)
+		(body
+			(let flags (i32:from-u32 (O_RDONLY.to-u32.or
+				(O_DIRECTORY.to-u32.or (O_CLOEXEC.to-u32.or O_NOFOLLOW.to-u32)))))
+			(return (call openat parent (&shared name) flags (int:convert Mode 0i32)))))
+
+	(fn open_cache_parent
+		(:doc "Walk complete directory components from / or cwd, creating missing parents without following a symlink.")
+		(params (path (shared (array u8)))) (returns i32)
+		(body
+			(if (bool:not (call valid_program (&shared path))) (then (return -1i32)))
+			(let-mut descriptor (call open_cache_directory_at AT_FDCWD (&shared current_directory)))
+			(if
+				(:doc "An absolute spelling is anchored at the root descriptor rather than a later pathname lookup.")
+				(u8:eq path[0i32] 47u8)
+				(then
+					(if descriptor.not-ltz (then (let closed (call close descriptor))))
+					(set descriptor (call open_cache_directory_at AT_FDCWD (&shared root_directory)))))
+			(if descriptor.ltz (then (return -1i32)))
+			(let-mut cursor 0i32)
+			(while
+				(:doc "Every component is opened relative to the preceding bound descriptor.")
+				(cursor.lt path.len)
+				(body
+					(let-mut end cursor)
+					(while
+						(:doc "A slash ends one literal directory component.")
+						(bool:and (end.lt path.len) (u8:not-eq path[end] 47u8))
+						(body (set end end.inc)))
+					(let component (&shared (path.range cursor end)))
+					(set cursor end.inc)
+					(if
+						(:doc "Empty and dot components do not change the bound directory.")
+						(component.len.eqz.or (call equal_bytes (&shared component) (&shared current_directory)))
+						(then (continue)))
+					(if
+						(:doc "An optional cache does not traverse parent aliases whose ancestry could change.")
+						(call equal_bytes (&shared component) (&shared parent_directory))
+						(then
+							(let closed (call close descriptor))
+							(return -1i32)))
+					(let-mut child (call open_cache_directory_at descriptor (&shared component)))
+					(if
+						(:doc "Creation never replaces an existing entry, including a symlink or a non-directory.")
+						child.ltz
+						(then
+							(let made (call mkdirat descriptor (&shared component) (int:convert DirectoryMode 448i32)))
+							(set child (call open_cache_directory_at descriptor (&shared component)))))
+					(let closed (call close descriptor))
+					(if child.ltz (then (return -1i32)))
+					(set descriptor child)))
+			(return descriptor)))
+
+	(fn create_cache_owner
+		(:doc "Only the creator of a new private directory may install its exclusive ownership marker.")
+		(params (directory i32)) (returns bool)
+		(body
+			(let flags (i32:from-u32 (O_WRONLY.to-u32.or (O_CREAT.to-u32.or
+				(O_EXCL.to-u32.or (O_CLOEXEC.to-u32.or O_NOFOLLOW.to-u32))))))
+			(let marker (call openat directory (&shared owner_name) flags (int:convert Mode 384i32)))
+			(if marker.ltz (then (return (bool false))))
+			(let written (call write_all marker (&shared owner_text)))
+			(let closed (call close marker))
+			(return (written.and closed.eqz))))
+
+	(fn check_cache_owner
+		(:doc "An existing private directory is usable only with one exact owned regular marker.")
+		(params (directory i32)) (returns bool)
+		(body
+			(let flags (i32:from-u32 (O_RDONLY.to-u32.or
+				(O_NONBLOCK.to-u32.or (O_CLOEXEC.to-u32.or O_NOFOLLOW.to-u32)))))
+			(let marker (call openat directory (&shared owner_name) flags (int:convert Mode 0i32)))
+			(if marker.ltz (then (return (bool false))))
+			(let-mut text (array:alloc u8 owner_text.len))
+			(let valid (bool:and (i32:eq (call cache_file_extent marker) owner_text.len)
+				(bool:and (call read_cache_exact marker (&mut text))
+					(bool:and (call cache_reader_finished marker) (call equal_bytes (&shared text) (&shared owner_text))))))
+			(let closed (call close marker))
+			(return (valid.and closed.eqz))))
+
+	(fn open_cache_store
+		(:doc "Return an owned store descriptor or decline reuse; an existing unmarked or symlinked namespace is never adopted.")
+		(params (parent (shared (array u8)))) (returns i32)
+		(body
+			(let owner (call open_cache_parent (&shared parent)))
+			(if owner.ltz (then (return -1i32)))
+			(let made (call mkdirat owner (&shared cache_directory_name) (int:convert DirectoryMode 448i32)))
+			(let directory (call open_cache_directory_at owner (&shared cache_directory_name)))
+			(let closed (call close owner))
+			(if directory.ltz (then (return -1i32)))
+			(let-mut valid (call cache_owned_directory directory))
+			(if
+				(:doc "A racing creator's incomplete marker is simply a miss for this invocation.")
+				(valid.and made.eqz)
+				(then (set valid (call create_cache_owner directory))))
+			(if valid (then (set valid (call check_cache_owner directory))))
+			(if valid (then (return directory)))
+			(let ignored (call close directory))
+			(return -1i32)))
+)

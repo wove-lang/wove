@@ -1,0 +1,90 @@
+(module cache_store_fixture
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+
+	(use wove-file "../../../stage-2/cache/directory.wove" (only open_cache_store))
+	(use wove-file "../../../stage-2/cache/store.wove" (only store_cache_object restore_cache_object open_cache_file_at))
+	(use wove-file "../../../stage-2/cache/files.wove" (only cache_object_extent cache_stream_digest))
+	(use wove-file "../../../stage-2/cache/key.wove" (only cache_filename))
+	(use wove-file "../../../stage-2/text/equal.wove" (only equal_bytes))
+	(use c-header "<fcntl.h>" (only AT_FDCWD))
+	(use c-header "<sys/stat.h>" (only fstat (type Stat)))
+	(use c-header "<unistd.h>" (only close))
+
+	(let open_operation "open")
+	(let store_operation "store")
+	(let restore_operation "restore")
+	(let yes "yes")
+
+	(fn file_digest (params (path (shared (array u8)))) (returns (array u8))
+		(body
+			(let descriptor (call open_cache_file_at AT_FDCWD (&shared path)))
+			(if descriptor.ltz (then (return (array:alloc u8 0i32))))
+			(let extent (call cache_object_extent descriptor))
+			(let digest (call cache_stream_digest descriptor extent -1i32))
+			(let closed (call close descriptor))
+			(if closed.not-eqz (then (return (array:alloc u8 0i32))))
+			(return (move digest))))
+
+	(fn distinct_object (params (directory i32) (key (shared (array u8))) (path (shared (array u8)))) (returns bool)
+		(body
+			(let name (call cache_filename (&shared key)))
+			(let entry (call open_cache_file_at directory (&shared name)))
+			(let object (call open_cache_file_at AT_FDCWD (&shared path)))
+			(if (entry.ltz.or object.ltz)
+				(then
+					(if entry.not-ltz (then (let closed (call close entry))))
+					(if object.not-ltz (then (let closed (call close object))))
+					(return (bool false))))
+			(let-mut original Stat.new)
+			(let-mut restored Stat.new)
+			(let valid (bool:and (i32:eqz (call fstat entry (&mut original))) (i32:eqz (call fstat object (&mut restored)))))
+			(let one (call close entry))
+			(let two (call close object))
+			(return (bool:and (valid.and (one.eqz.and two.eqz))
+				(bool:or (u64:not-eq (int:convert u64 original/st_dev) (int:convert u64 restored/st_dev))
+					(u64:not-eq (int:convert u64 original/st_ino) (int:convert u64 restored/st_ino)))))))
+
+	(fn check_store (params (args (shared (array (shared (array u8)))))) (returns i32)
+		(body
+			(if (bool:and (args.len.not-eq 7i32) (args.len.not-eq 8i32)) (then (return 90i32)))
+			(let operation (&shared args[1i32]))
+			(let expected (call equal_bytes (&shared args[5i32]) (&shared yes)))
+			(let directory (call open_cache_store (&shared args[2i32])))
+			(if
+				(call equal_bytes (&shared operation) (&shared open_operation))
+				(then
+					(let opened directory.not-ltz)
+					(if opened (then (let closed (call close directory))))
+					(if (bool:or (opened.and expected.not) (opened.not.and expected)) (then (return 1i32)))
+					(return 0i32)))
+			(if directory.ltz (then (return 2i32)))
+			(let-mut result (bool false))
+			(if
+				(call equal_bytes (&shared operation) (&shared store_operation))
+				(then (set result (call store_cache_object directory (&shared args[3i32]) (&shared args[4i32])))))
+			(if
+				(call equal_bytes (&shared operation) (&shared restore_operation))
+				(then
+					(set result (call restore_cache_object directory (&shared args[3i32]) (&shared args[4i32])))
+					(if result
+						(then
+							(let restored (call file_digest (&shared args[4i32])))
+							(let original (call file_digest (&shared args[6i32])))
+							(let-mut same (call equal_bytes (&shared restored) (&shared original)))
+							(if (args.len.eq 8i32)
+								(then
+									(let alternate (call file_digest (&shared args[7i32])))
+									(set same (same.or (call equal_bytes (&shared restored) (&shared alternate))))))
+							(if
+								(bool:not (bool:and (restored.len.eq 43i32) same))
+								(then (return 3i32)))
+							(if (bool:not (call distinct_object directory (&shared args[3i32]) (&shared args[4i32]))) (then (return 4i32)))))))
+			(let closed (call close directory))
+			(if closed.not-eqz (then (return 5i32)))
+			(if (bool:or (result.and expected.not) (result.not.and expected)) (then (return 6i32)))
+			(return 0i32)))
+
+	(fn main (params (args (shared (array (shared (array u8)))))) (returns i32)
+		(body (return (call check_store (&shared args)))))
+)

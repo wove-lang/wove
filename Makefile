@@ -40,6 +40,8 @@ HASHING_NATIVE_PROGRAMS := $(addprefix $(STAGE2)/hashing/native/,fnv1a base62 ba
 BLAKE2B_FIXTURES := $(HASHING_FIXTURES)/blake2b
 BLAKE2B_PROBE := $(STAGE2)/hashing/blake2b
 SEED_BLAKE2B_PROBE := $(STAGE1)/hashing/blake2b
+CACHE_FIXTURES := tests/stage-2/cache
+CACHE_PROGRAMS := $(addprefix $(STAGE2)/cache/,format context store)
 JSON_FIXTURES := tests/stage-2/json
 JSON_CASES := $(JSON_FIXTURES)/cases.tsv
 JSON_PROGRAMS := $(addprefix $(STAGE2)/json/,writer writer_errors reader reader_errors utf8 frame)
@@ -192,7 +194,7 @@ test-stage-2: stage-2 test-stage-2-language test-stage-2-utilities test-stage-2-
 	test-stage-2-interop test-stage-2-runtime test-stage-2-version
 test-stage-2-language: test-stage-2-source $(GRAPH_LANGUAGE_TESTS) $(GRAPH_TRACKED_TESTS)
 test-stage-2-utilities: test-stage-2-hashing test-stage-2-json test-stage-2-cli test-stage-2-config \
-	test-stage-2-diagnostics test-stage-2-blake2b
+	test-stage-2-diagnostics test-stage-2-blake2b test-stage-2-cache
 test-stage-2-interop: test-stage-2-interop-headers test-stage-2-interop-native
 test-stage-2-interop-headers: $(NATIVE_HEADER_TESTS) test-stage-2-header-shards test-native-constant-batches
 test-stage-2-interop-native: $(GRAPH_INTEROP_TESTS) $(NATIVE_INTEROP_CHECKS) test-stage-2-clang test-stage-2-f80
@@ -589,6 +591,17 @@ $(MEMBER_INDEX_CHECK): $(MEMBER_INDEX_CHECK).c $(STAGE1)/runtime.o
 # Check incremental hashes and field framing against independent digest vectors.
 test-stage-2-blake2b: $(BLAKE2B_PROBE)
 	sh "$(BLAKE2B_FIXTURES)/check.sh" "$(BLAKE2B_PROBE)" "$(BLAKE2B_FIXTURES)/cases.tsv"
+
+# Build the standalone cache assertions through the public native compiler and selected Clang.
+.PHONY: test-stage-2-cache
+test-stage-2-cache: $(CACHE_PROGRAMS)
+	"$(STAGE2)/cache/format"
+	"$(STAGE2)/cache/context"
+	$(PYTHON) "$(CACHE_FIXTURES)/check.py" "$(STAGE2)/cache/store" "$(CACHE_FIXTURES)/cases.jsonc"
+
+$(CACHE_PROGRAMS): $(STAGE2)/cache/%: $(CACHE_FIXTURES)/%.wove $(NATIVE_COMPILER)
+	CLANG=$(call shell_quote,$(CLANG)) "$(NATIVE_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		$(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) -o "$@"
 
 # Exercise the seed's programs, diagnostics, and emitted headers independently.
 test-stage-1: stage-1 $(STAGE1)/runtime.cstr_cleanup $(addprefix $(STAGE1)/,$(TEST_PROGRAMS)) test-stage-1-environment test-stage-1-blake2b

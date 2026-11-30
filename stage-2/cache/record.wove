@@ -1,0 +1,65 @@
+(module native_cache_record
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Describe one complete native object entry with a fixed version, lookup key, extent and payload checksum.")
+
+	(use wove-file "./key.wove" (only valid_cache_key))
+	(use wove-file "../text/bytes.wove" (only same_bytes))
+	(use wove-file "../text/copy.wove" (only append_bytes))
+
+	(let record_magic "wove object 1\n")
+	(let cache_header_width 108i32)
+	(let cache_object_limit 268435456i32)
+
+	(struct CacheRecord
+		(:doc "A negative extent marks an unusable record; a valid record owns its exact 43-byte payload checksum.")
+		(fields (extent i32) (digest (array u8))))
+
+	(fn invalid_cache_record
+		(:doc "Malformed or unsupported cache metadata always supplies a miss.")
+		(params) (returns CacheRecord)
+		(body (return (CacheRecord.new (extent -1i32) (digest (array:alloc u8 0i32))))))
+
+	(fn cache_record_header
+		(:doc "Write fixed metadata only after checking both digests and the bounded nonempty object extent.")
+		(params (key (shared (array u8))) (extent i32) (digest (shared (array u8)))) (returns (array u8))
+		(body
+			(if
+				(:doc "Storage is optional, including objects too large for this entry format.")
+				(bool:or (extent.lez.or (extent.gt cache_object_limit))
+					(bool:not (bool:and (call valid_cache_key (&shared key)) (call valid_cache_key (&shared digest)))))
+				(then (return (array:alloc u8 0i32))))
+			(let-mut output (array:alloc u8 cache_header_width))
+			(let first (call append_bytes (&shared record_magic) (&mut output) 0i32))
+			(let second (call append_bytes (&shared key) (&mut output) first))
+			(let size extent.to-u64.to-le-bytes)
+			(let third (call append_bytes (&shared size) (&mut output) second))
+			(let last (call append_bytes (&shared digest) (&mut output) third))
+			(return (move output))))
+
+	(fn read_cache_record
+		(:doc "Require the caller's lookup key and complete fixed metadata before trusting the payload extent.")
+		(params (header (shared (array u8))) (key (shared (array u8)))) (returns CacheRecord)
+		(body
+			(if
+				(:doc "A truncated, extended or unknown-version header cannot describe an object.")
+				(bool:or (header.len.not-eq cache_header_width)
+					(bool:not (call valid_cache_key (&shared key))))
+				(then (return (call invalid_cache_record))))
+			(if
+				(:doc "The record's key is verified independently of its filesystem name.")
+				(bool:not (bool:and
+					(call same_bytes (&shared header) 0i32 14i32 (&shared record_magic) 0i32 record_magic.len)
+					(call same_bytes (&shared header) 14i32 57i32 (&shared key) 0i32 key.len)))
+				(then (return (call invalid_cache_record))))
+			(let size (u64:from-le-bytes (&shared (header.range 57i32 65i32))))
+			(if
+				(:doc "Check the unsigned extent before narrowing or reserving any payload storage.")
+				(size.eqz.or (size.gt cache_object_limit.to-u64))
+				(then (return (call invalid_cache_record))))
+			(let checksum (&shared (header.range 65i32 cache_header_width)))
+			(if (bool:not (call valid_cache_key (&shared checksum))) (then (return (call invalid_cache_record))))
+			(let-mut digest (array:alloc u8 43i32))
+			(let last (call append_bytes (&shared checksum) (&mut digest) 0i32))
+			(return (CacheRecord.new (extent size.to-i32) (digest (move digest))))))
+)
