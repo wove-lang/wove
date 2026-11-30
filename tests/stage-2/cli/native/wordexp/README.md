@@ -37,9 +37,10 @@ it in all four, while glibc exposes it with X/Open/GNU settings. It can be an
 enum, so it uses the ordinary native integer-constant binding. A synthetic
 project-header enum verifies that this path accepts enum values. Hidden
 glibc profiles use the existing native-error field manifest and preserve
-Clang's undeclared-identifier diagnostic. Neither the macro-only
-`c_optional` check nor the shared address-of-declaration probe can admit
-an enum constant; no compiler or runner extension is needed.
+Clang's undeclared-identifier diagnostic. Separate optional-constant fixtures
+use the same bundled/project headers and profiles: visible macros and enums
+match the native oracle, and hidden selections retain E76 and the exact
+selector span. The ordinary provider binding keeps its native-error behavior.
 
 Run `make test-native-wordexp`. The shared matrix covers C11, C17 and C23
 under ISO, POSIX, X/Open and extension profiles. No header-specific runner
