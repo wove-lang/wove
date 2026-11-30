@@ -121,7 +121,8 @@ SEED_GRAPH_C := $(SOURCE_PROBE_C) $(SEED_UTILITY_C) $(NATIVE_FIXTURE_C) $(AST_PR
 
 # Add a "# suite: <group>" comment to schedule a TSV fixture in one of these groups.
 # Read the comments only for goals that schedule graph or native manifests.
-ifneq ($(filter test test-stage-2 test-stage-2-language test-stage-2-interop test-stage-2-native \
+ifneq ($(filter test test-stage-2 test-stage-2-language test-stage-2-interop \
+	test-stage-2-interop-headers test-stage-2-interop-native test-stage-2-native \
 	test-stage-2-native-cli test-stage-2-native-interop test-graph/% test-native/%,$(MAKECMDGOALS)),)
 SUITE_TAG := \# suite:
 SUITE_CASES := $(sort $(shell find tests/stage-2 -type f -name '*.tsv' \
@@ -136,11 +137,15 @@ GRAPH_TRACKED_TESTS := $(call suite_targets,graph-tracked,tests/stage-2,test-gra
 GRAPH_TESTS := $(GRAPH_LANGUAGE_TESTS) $(GRAPH_INTEROP_TESTS) $(GRAPH_TRACKED_TESTS)
 NATIVE_CLI_TESTS := $(call suite_targets,native-cli,$(NATIVE_CLI_FIXTURES),test-native)
 NATIVE_INTEROP_TESTS := $(call suite_targets,native-interop,$(NATIVE_CLI_FIXTURES),test-native)
+# Keep the non-header native checks shared by the focused CI and complete local targets.
+NATIVE_INTEROP_CHECKS := $(NATIVE_INTEROP_TESTS) test-native-numeric test-native-library \
+	test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits
 
 .PHONY: all clean stage-1 stage-2 self-host test test-stage-2 test-stage-2-json test-stage-2-cli test-stage-2-config test-stage-2-clang test-stage-2-diagnostics
 .PHONY: test-stage-2-hashing test-stage-2-blake2b test-stage-2-native test-stage-2-f80 test-stage-2-workers test-stage-2-process test-stage-2-version force-build-info
 .PHONY: test-stage-2-inventory vscode test-stage-1 test-stage-2-source test-stage-2-language test-stage-2-utilities
 .PHONY: test-stage-2-interop test-stage-2-runtime test-stage-2-self-host test-stage-2-array-copy
+.PHONY: test-stage-2-interop-headers test-stage-2-interop-native
 .PHONY: test-stage-2-native-cli test-stage-2-native-interop test-stage-2-self-host-incremental $(GRAPH_TESTS)
 .DELETE_ON_ERROR:
 .SECONDARY:
@@ -187,10 +192,10 @@ test-stage-2: stage-2 test-stage-2-language test-stage-2-utilities test-stage-2-
 test-stage-2-language: test-stage-2-source $(GRAPH_LANGUAGE_TESTS) $(GRAPH_TRACKED_TESTS)
 test-stage-2-utilities: test-stage-2-hashing test-stage-2-json test-stage-2-cli test-stage-2-config \
 	test-stage-2-diagnostics test-stage-2-blake2b
-test-stage-2-interop: $(GRAPH_INTEROP_TESTS) test-stage-2-clang test-stage-2-native-interop test-stage-2-f80
-test-stage-2-interop: test-stage-2-header-shards
-test-stage-2-interop: test-native-constant-batches
-test-stage-2-interop: test-native-byte-snapshot-failures test-native-packed-snapshot-failures
+test-stage-2-interop: test-stage-2-interop-headers test-stage-2-interop-native
+test-stage-2-interop-headers: $(NATIVE_HEADER_TESTS) test-stage-2-header-shards test-native-constant-batches
+test-stage-2-interop-native: $(GRAPH_INTEROP_TESTS) $(NATIVE_INTEROP_CHECKS) test-stage-2-clang test-stage-2-f80
+test-stage-2-interop-native: test-native-byte-snapshot-failures test-native-packed-snapshot-failures
 
 # Keep complete header cases, runtime outcomes and native macro queries identical across shards.
 .PHONY: test-stage-2-header-shards
@@ -264,7 +269,7 @@ test-stage-2-compile-environment: $(STAGE2)/environment-lookup $(SOURCE_SCAN)
 
 $(STAGE2)/environment-lookup: tests/stage-2/environment_lookup.wove $(NATIVE_COMPILER)
 	"$(NATIVE_COMPILER)" bin "$<" -o "$@"
-test-stage-2-native-interop: $(NATIVE_INTEROP_TESTS) test-native-numeric test-native-library test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits $(NATIVE_HEADER_TESTS)
+test-stage-2-native-interop: $(NATIVE_INTEROP_CHECKS) $(NATIVE_HEADER_TESTS)
 
 # Give independent numbered-build cases to Make's existing workers.
 NATIVE_PARALLEL_SHARDS := 0 1 2 3
