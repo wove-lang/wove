@@ -50,6 +50,7 @@ JSON_PROGRAMS := $(addprefix $(STAGE2)/json/,writer writer_errors reader reader_
 DIAGNOSTIC_FIXTURES := tests/stage-2/diagnostics
 DIAGNOSTIC_PROGRAM := $(STAGE2)/diagnostics/json
 DIAGNOSTIC_PACKET := $(STAGE2)/diagnostics/packet
+DIAGNOSTIC_REFERENCE := $(STAGE2)/diagnostics/reference
 CLI_FIXTURES := tests/stage-2/cli
 CLI_CASES := $(CLI_FIXTURES)/cases.tsv
 CLI_PROGRAMS := $(addprefix $(STAGE2)/cli/,aliases argv argv_errors host_entry jobs options options_errors)
@@ -103,7 +104,7 @@ SOURCE_SCAN := $(STAGE2)/source_scan
 SOURCE_PROBE_ROOT := tests/stage-2/source_scan.wove
 SOURCE_PROBE_C := $(dir $(SOURCE_SCAN))source_scan.c
 SOURCE_PROBE_EMITTER := tests/stage-2/emit_source_probe.py
-SEED_UTILITY_PROGRAMS := $(HASHING_PROGRAMS) $(JSON_PROGRAMS) $(CLI_PROGRAMS) $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(SCALAR_KIND_CHECK) $(BORROWED_TYPE_CHECK) $(INTEGER_CARRIER_CHECK) $(DESCRIPTOR_PROVENANCE_CHECK) $(DESCRIPTOR_FORMAL_CHECK)
+SEED_UTILITY_PROGRAMS := $(HASHING_PROGRAMS) $(JSON_PROGRAMS) $(CLI_PROGRAMS) $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTIC_REFERENCE) $(SCALAR_KIND_CHECK) $(BORROWED_TYPE_CHECK) $(INTEGER_CARRIER_CHECK) $(DESCRIPTOR_PROVENANCE_CHECK) $(DESCRIPTOR_FORMAL_CHECK)
 SEED_UTILITY_C := $(addsuffix .c,$(SEED_UTILITY_PROGRAMS) $(CONFIG_PROGRAM) $(COMMAND_PROGRAM))
 NATIVE_FIXTURE_C := $(addsuffix .c,$(TEST_RUNNER) $(AST_LIVE) $(HASHING_NATIVE_PROGRAMS) $(BLAKE2B_PROBE))
 SEED_TARGET := stage-1/target.py
@@ -259,7 +260,7 @@ test-stage-2-json: $(JSON_PROGRAMS)
 	sh tests/stage-1/check.sh "$(PYTHON)" "$(STAGE2)/json" "$(JSON_CASES)"
 
 # Check the standalone diagnostic serializer and JSON reader together.
-test-stage-2-diagnostics: $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET)
+test-stage-2-diagnostics: $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTIC_REFERENCE)
 	sh tests/stage-1/check.sh "$(PYTHON)" "$(STAGE2)/diagnostics" "$(DIAGNOSTIC_FIXTURES)/cases.tsv"
 
 # Run the standalone typed argv fixtures with the seed manifest runner.
