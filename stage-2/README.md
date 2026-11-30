@@ -958,7 +958,7 @@ The `body` row uses the declaration file column for the planned unit
 number. A `unit` row uses its use columns for the unit number, total
 body count, and full-context count.
 
-## Structured JSON diagnostics
+## Structured diagnostics
 
 Use [the diagnostic record](diagnostics/record.wove) to retain an error's
 numeric `u32` code and original location. Construct a source location with
@@ -979,3 +979,35 @@ when `error` is zero. The serializer emits one compact object per call.
 Errors 1 and 2 indicate output and nesting capacity. Error 3 indicates an
 unknown location tag, and error 4 indicates invalid UTF-8. Discard the
 output on failure.
+
+Checked ownership failures also retain a semantic `reason`, the involved
+`binding` with its declaration location, and labeled `related` source locations.
+When a safe correction follows from the known facts, `help` carries that guidance.
+These fields supplement the existing `code`, `message`, and primary `location`.
+Code 39 can describe a moved value, a consuming native operation, or an owner
+that has not been initialized; the reason distinguishes these cases.
+
+For example, a later borrow of a moved owner identifies the original move:
+
+```jsonl
+{"code":39,"message":"cannot use moved value 'data'","location":{"kind":"source","file":"borrow_after_move.wove","start":407,"end":426},"reason":"ownership.use_after_move","binding":{"name":"data","label":"binding declared here","location":{"kind":"source","file":"borrow_after_move.wove","start":320,"end":324}},"related":[{"label":"ownership transferred here","location":{"kind":"source","file":"borrow_after_move.wove","start":368,"end":379}}]}
+```
+
+A named borrow keeps its loan until its enclosing block ends, including after
+its last read. A conflicting access identifies that binding and the original
+loan. Its guidance describes this lexical lifetime without changing the
+ownership rules or proposing an unsupported block form.
+
+[`DiagnosticContext`](diagnostics/context.wove) carries checked facts with each
+location's original file identity. [`describe_diagnostic`](diagnostics/description.wove)
+resolves the explanation and owns its text and original source snapshots in a
+`DiagnosticPacket`. Both `render_packet_json` and `render_packet_human` consume
+that same packet. Human output presents the reason, labeled excerpts and help;
+it performs no checking or repair reasoning. Imported and specialized function
+evidence keeps its defining file's coordinates and snapshot.
+
+For bounded serialization of a prepared packet, use `write_packet_json` with
+four bytes of nesting storage. The ordinary `write_diagnostic_json` adapter
+continues to support plain source and argv diagnostics with two nesting bytes.
+The incremental [audit inventory](diagnostics/AUDIT.md) records the remaining
+error families and the facts they can preserve.
