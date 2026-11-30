@@ -84,12 +84,18 @@ unwrap failure behavior if absent. Only immutable local bindings are initially
 supported. Even an absent factory result conservatively holds its receiver's
 loan until that binding leaves scope, matching scoped optional views.
 
-Proposed `(optional:none Descriptor)` creates an owner-free absence. It cannot
-create descriptor bits. This small constructor is needed for helpers that
-return absence when native owner creation fails. A bare zero, `int:convert`,
-ordinary scalar `null`, or a record constructor cannot create a Descriptor.
+Proposed `(optional:none T)` is the normal optional absence constructor for
+payload categories the compiler actually supports, including this new borrowed
+payload. It is not a descriptor-specific API and does not admit arbitrary
+optional layouts. `(optional:none Descriptor)` creates an owner-free absence
+without descriptor bits, including when native owner creation fails. A bare
+zero, `int:convert`, ordinary scalar `null`, or a record constructor cannot
+create a Descriptor.
 An explicitly absent branch may satisfy a result's provenance contract without
 borrowing an owner; every present branch must prove the declared origin.
+Only an explicit absence constructor establishes owner-free absence. Testing
+another value's `.is-none` does not erase that value's existing owner provenance,
+release its loan, or make its copies independent of their original owner.
 
 ```wove
 (let maybe (call fixture_descriptor (&shared owner) (bool true)))
@@ -125,7 +131,29 @@ that origin; omitting or lying about `from` is rejected. A helper creating a
 descriptor from a shared Owner formal instead names that Owner formal in its
 result clause. Returning a descriptor derived from a local owner cannot satisfy
 either contract. Optional descriptor helpers use the same rule for present
-payloads. Branches with different present origins are rejected in this slice.
+payloads. Two present branches are compatible when they prove the same canonical
+instantiated origin, including through supported aliases and helper paths.
+Different present origins are rejected in this slice.
+
+The following proposed negative control declares a valid caller origin but
+returns a descriptor tied to another local owner. Its failure must be at the
+present return's provenance, not at missing metadata, a numeric construction or
+the explicit owner-free absence branch:
+
+```wove
+(fn wrong_origin
+	(:doc "Reject returning a different local owner's descriptor as the caller's loan.")
+	(params (caller (shared Owner)))
+	(returns (optional Descriptor) (from caller))
+	(body
+		(let local (call fixture_owner_new 42i32))
+		(if (owner:is-null local) (then (return (optional:none Descriptor))))
+		(return (call fixture_descriptor (&shared local) (bool true)))))
+```
+
+Supported nested direct calls obey the same origin proof and normal evaluation
+order. Each actual expression and native factory is evaluated once; discovering
+a nested result's origin never calls its factory again.
 
 When a native consumer receives both a descriptor and its owner, the proposed
 formal clause `(descriptor Descriptor (from owner))` requires the exact same
@@ -133,6 +161,10 @@ actual owner binding/path. It does not add a native argument or an extra runtime
 comparison. The same clause is available to ordinary Wove helpers. A descriptor
 parameter without that clause still carries its own live origin; a bridge author
 must write the pairing clause when the native operation requires matching owners.
+Collect all parameters before resolving pairing clauses, so a later owner
+formal works, as in `iswctype_l` below. Compare canonical instantiated owner
+places/paths after alias and helper substitution, not formal names or equal
+native handle bits.
 Requiring one exact owner origin is a conservative first-slice promise; it does
 not claim that every native API requires pointer-identical owners rather than
 compatible resource contents. Proving compatibility between independent owners
@@ -164,6 +196,9 @@ as an origin. No global-locale API is enabled by this contract.
 These are desired outcomes once the proposal is implemented, not claims about
 today's checker. Each negative fixture must isolate its intended rule and check
 the corresponding source span; an earlier type or presence error is insufficient.
+Enforce these boundaries on resolved semantic types and origins, including
+aliases, generic substitution and nesting. Rejecting a few written token heads
+cannot prevent an unsupported route from laundering descriptor provenance.
 
 | Form or operation | First-slice rule |
 | --- | --- |
@@ -191,6 +226,7 @@ Source evidence is pinned to master `5ccbbcd5a88c53e0fa3f2334d8817173eafe5cfe`.
 | Existing path | Reuse and required bounded extension |
 | --- | --- |
 | `source/c_owners.wove`: `read_c_type`, ownership marker validation | Resolve the exact carrier and canonical owner declaration; validate the new mutually exclusive marker in a focused reader module. |
+| `source/c_dependencies.wove`: `find_bridge_type_dependency` and existing selective import resolution | Resolve the canonical Owner transitively when only Descriptor is selected, including aliases, repeated paths and later declarations; do not make an unselected Owner name ambiently visible to user code. |
 | `scalar/c_types.wove`: `remember_native_type`; `scalar/records.wove`: native type identity | Keep defining-file/declaration identity and original C spelling; add an opaque borrowed category instead of treating it as numeric or owning. |
 | `source/functions.wove`: `read_return_origin`; `source/c_headers.wove`: `read_c_function` | Reuse the existing `from` grammar and resolved formal rows for factory/helper results; add the explicit paired-formal relationship. |
 | `scalar/function_rows.wove`: `return_source`; `scalar/loans.wove`: `borrowed_call_row`, `returned_call_argument`, `native_loan_conflicts`, `has_scoped_place_loan` | Attach each factory/copy/call result to its original Owner place and keep it on the existing lexical loan chain. Do not create a parallel lifetime traversal. |
@@ -220,6 +256,19 @@ Source evidence is pinned to master `5ccbbcd5a88c53e0fa3f2334d8817173eafe5cfe`.
    suite additively, and run only valid project/explicit-locale native cases.
    Exercise the same checker paths under sanitizer builds; invalid lifetime use
    stays check-only. Review enforcement before a separate provider activation.
+
+The registered local gh-stack follows `master` with these dependent layers:
+
+| Layer | Review boundary |
+| --- | --- |
+| `codex/opaque-descriptor-lifetimes-1199` | Draft design and current-gap reproducer, PR #1247; Part of #1199. |
+| `codex/descriptor-type-admission-1199` | Marker/type admission and malformed-contract checks; borrowed factories and operations remain unusable. |
+| `codex/descriptor-provenance-1199` | Existing loan paths, direct helper/pairing origins and presence model, still behind the admission boundary until enforcement is complete. |
+| `codex/descriptor-enforcement-1199` | Exact native optional adaptation plus complete rejection coverage and valid native checks; only the completed enforcement tip closes #1199. |
+
+The upper layers start without semantic changes. Publish their focused PRs and
+link the GitHub stack as each layer gains its own reviewable diff; do not create
+empty implementation PRs or expose an ABI-only intermediate state.
 
 The expected implementation touch points include shared source type/function
 readers and scalar loan/call planning. Coordinate those files before the semantic
