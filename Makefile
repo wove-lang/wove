@@ -883,6 +883,12 @@ $(STAGE1)/reborrow.disjoint_fields.tracked: $(OWNERSHIP_TESTS)/reborrow.disjoint
 	$(STAGE1)/reborrow.disjoint_fields.tracked.o $(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
 
+# Verify owning-record appends retain payloads across growth and release every live slot once.
+$(addprefix $(STAGE1)/record_push/,normal.tracked early.tracked empty.tracked): $(STAGE1)/record_push/%.tracked: \
+	$(OWNERSHIP_TESTS)/record_push/%.tracking.c $(STAGE1)/record_push/%.tracked.o \
+	$(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
+
 # Match each whole-record replacement and its later lexical cleanup against the allocation ledger.
 $(addprefix $(STAGE1)/record_reassignment/,control.tracked owners.tracked): $(STAGE1)/record_reassignment/%.tracked: \
 	$(OWNERSHIP_TESTS)/record_reassignment/%.tracking.c $(STAGE1)/record_reassignment/%.tracked.o \
