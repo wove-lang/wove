@@ -637,7 +637,49 @@ build/wovec bin input.wove -o build/input
 build/input
 ```
 
-Pass `--time` before or after `bin`, `cc`, `fmt`, or `test` and before `--`
+Common options have case-sensitive short spellings with the same values,
+defaults, profile inheritance and diagnostics as their long spellings:
+
+| Short | Long | Commands |
+| --- | --- | --- |
+| `-o` | `--output PATH` | cc, bin |
+| `-p` | `--profile NAME` | cc, bin, test, fmt |
+| `-j` | `--jobs N` | bin, test |
+| `-h` | `--help` | Existing leading or immediately-after-command help positions |
+| `-V` | `--version` | Top-level version invocation |
+| `-t` | `--time` | Global timing control |
+| `-d` | `--debug` | cc, bin, test |
+| `-r` | `--release` | cc, bin, test |
+| `-H` | `--human` | cc, bin, test, fmt, help |
+| `-J` | `--no-human` | cc, bin, test, fmt |
+| `-s` | `--cstd c11\|c17\|c23` | cc, bin, test |
+| `-D` | `--define NAME[=VALUE]` | cc, bin, test; repeatable |
+| `-U` | `--clear-defines` | cc, bin, test; reset |
+| `-f` | `--cflag FLAG` | bin, test; repeatable |
+| `-F` | `--clear-cflags` | bin, test; reset |
+| `-W` | `--ldflag FLAG` | bin, test; repeatable |
+| `-l` | `--ldlib LIBRARY` | bin, test; repeatable |
+| `-i` | `--link PATH` | bin, test; repeatable |
+| `-L` | `--lto off\|thin\|full` | bin, test |
+| `-T` | `--list` | test |
+
+Short options take separate operands: `-j 4`, `-p fast`, `-f -O1`.
+Attached values (`-j4`, `-j=4`) and grouped switches (`-dr`) are unsupported.
+Long value options retain both `--option VALUE` and `--option=VALUE`.
+The bare `--` keeps all remaining tokens as source paths. A value owned by
+`-f`/`--cflag` or `-W`/`--ldflag` is forwarded literally, including `-t`
+or `-h`; it does not enable Wove timing or help.
+
+Checker-specific `--check`/`--no-check` and formatter-specific `--skip`/
+`--clear-skip` remain long-only. Shared aliases such as `-p` and `-H` still
+apply to `cc --check` and `fmt`. Formatter line width and other config-only
+settings have no new command-line forms; JSONC keys stay descriptive.
+There are no aliases for retired parallel controls or unsupported options.
+Help accepts its existing positive human switch (`--human`/`-H`), without
+adding `--no-human`/`-J` there. Version and help retain their existing entry
+positions rather than becoming options accepted everywhere.
+
+Pass `--time` or `-t` before or after `bin`, `cc`, `fmt`, or `test` and before `--`
 to report monotonic wall-clock durations on stderr. The compiler prints one
 report after the command, including after recoverable errors. It lists the
 phases that ran and the invocation total in milliseconds. The default report
