@@ -14,8 +14,9 @@ Its rejection cases retain full JSON ownership context and exact source spans.
 `tracked.tsv` uses `tests/support/ownership/check.py`. The runner asks the
 public `cc` command for retained C, compiles the runtime with the existing
 tracked allocator, and links an independent C ledger using
-`tests/support/array_order_tracking.h`. Each case retains commands, raw
-streams, emitted C, objects and its executable under the selected build path.
+`tests/support/array_order_tracking.h`. Each invocation freezes its fixture, runtime and allocator-header inputs.
+Each case retains commands, raw streams, emitted C, objects and its executable
+under a unique run directory inside the selected build path.
 The ledgers cover reverse nested cleanup, early return, partial moves,
 returning a field while retiring its sibling, disjoint sibling loans, and
 RHS-first replacement with exactly one RHS evaluation. No compiler fixture

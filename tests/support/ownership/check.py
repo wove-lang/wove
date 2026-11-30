@@ -6,9 +6,11 @@
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import mkdtemp
 
 
 # Retain commands and raw streams so a failed ownership ledger can be inspected directly.
@@ -27,6 +29,18 @@ def main():
     clang = [os.environ.get("WOVE_TEST_CLANG", "clang")]
     flags = shlex.split(os.environ.get("WOVE_TEST_CFLAGS", "-O1 -Wall -Wextra -Wpedantic -Werror"))
     build.mkdir(parents=True, exist_ok=True)
+    build = Path(mkdtemp(prefix="run-", dir=build))
+    snapshot = build / "inputs"
+    # Freeze all fixture and runtime inputs before any command reads them, retaining failed attempts.
+    shutil.copytree(root / "runtime", snapshot / "runtime")
+    shutil.copytree(manifest.parent, snapshot / manifest.parent.relative_to(root))
+    support = snapshot / "tests/support"
+    support.mkdir(parents=True, exist_ok=True)
+    # Shared allocator headers retain their original relative include paths in copied probes.
+    for header in (root / "tests/support").glob("*.h"):
+        shutil.copy2(header, support / header.name)
+    manifest = snapshot / manifest.relative_to(root)
+    root = snapshot
     runtime = build / "runtime.tracked.o"
     result = execute([*clang, "-std=c11", *flags, "-Dmalloc=tracked_malloc", "-Dcalloc=tracked_calloc",
                       "-Dfree=tracked_free", "-c", str(root / "runtime/wove_runtime.c"), "-o", str(runtime)],
