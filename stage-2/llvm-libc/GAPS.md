@@ -26,9 +26,9 @@ bridge contracts.
   constants, checked signed i32 literals, and a literal null with an
   explicit native pointer type.
 - `(c-type "native spelling")` preserves the header type on an alias, record,
-  or enum. `shared-ref` and `mut-ref` borrow native scalar, record, or
-  resource storage. `shared-array` and `mut-array` represent borrowed spans.
-  An `optional` result containing an `owned-array` preserves null and
+  or enum. `(shared T)` and `(mut T)` borrow native scalar, record, or
+  resource storage. `(shared (array T))` and `(mut (array T))` represent borrowed spans.
+  An `optional` result containing an `(array T)` owner preserves null and
   successful ownership separately. `fn-type` records a callback signature.
 - Native `const`, `let`, and `let-mut` distinguish header constants,
   read-only values, and writable lvalues. A `cfg` directive stays on its
@@ -102,7 +102,7 @@ The archive sketch remains disabled.
 | `math.h` native floating aliases and Darwin half-width family | `float_t`, `double_t`, `long double`, and target-selected `f16` | Preserve the native floating representation in named aliases and out pointees. The Darwin half family still needs its feature and deployment contract. |
 | `dirent.h` raw reads and `fdclosedir`, guarded members in `errno.h`, `fcntl.h`, `math.h`, `signal.h`, `spawn.h`, `stdlib.h`, `sys/stat.h`, and `unistd.h` | `(cfg (all …))`, `any`, `os`, `arch`, `os_min`, feature names | The native driver passes Clang's effective OS, architecture, and macOS deployment through source and scalar bridge selection. Feature selection and additional member shapes remain pending. |
 | `fcntl.h` `fcntl_*` | `(const command i32 F_GETFD)` and `c-name` | Stage 2 supplies checked i32 header constants in the native fixed prefix. The Wove caller supplies only the ordinary operands. |
-| Native pointer parameters across the corpus, including `math.h` `frexp`, `fcntl.h` lock operations, and `time.h` `clock_gettime` | `shared-ref`, `mut-ref`, typed and byte slices | Lower declared native pointees and maintain borrow lifetimes through the call. Allow writable out parameters only through the applicable mutable views. |
+| Native pointer parameters across the corpus, including `math.h` `frexp`, `fcntl.h` lock operations, and `time.h` `clock_gettime` | `(shared T)`, `(mut T)`, typed and byte slices | Lower declared native pointees and maintain borrow lifetimes through the call. Allow writable out parameters only through the applicable mutable views. |
 
 ### Bridge directives
 
@@ -124,7 +124,7 @@ the `WCORE_DUMPED` sketch disabled. Counts below describe the archive.
 | `c_null` · 1 | `stdlib.h` `realpath` | Stage 2 supports the allocating `realpath` slot. It requires literal `null` and passes C `NULL`. |
 | `c_nullable` · 12 | `signal.h` `sigprocmask`, `pthread_sigmask`, `psignal`, `spawn.h` `posix_spawn{,p}`, `stdio.h` `freopen`, `fflush`, `perror`, `sys/stat.h` `futimens`, `utimensat`, `sys/wait.h` `wait`, `waitpid` | Native mutable scalar loans, shared native scalar aliases, shared or mutable complete native records, checked shared C strings, and synchronous C callbacks accept explicit null. Native handle references and nullable array descriptors still need their own contracts. |
 | `c_optional` · 289 | `math.h` optional functions, constants, and globals. The `fromfp`, `ufromfp`, `fromfpx`, and `ufromfpx` families use `__STDC_VERSION_MATH_H__`. The `totalorder` and `totalordermag` families combine optional selection with the exact prototype contract. | Optional function markers probe the selected native name. With `c_prototype`, incompatible declarations also report the import selector. Qualified feature markers still need feature-macro queries. Optional constants and global values need their own availability checks. |
-| `c_owned` · 4 | `dirent.h` `Directory`, `stdio.h` `File`, `spawn.h` `Actions` and `Attributes` | The `c-header` provider supports pointer results as local owners with null preservation and lexical destruction. A `shared-ref` or `mut-ref` parameter can lend a present owned pointer for a call, with exclusive access for the mutable loan. A bare owner parameter consumes an explicit move. Storage owners allocate the exact C representation and track activation separately from the allocation. Nullable storage borrows and integer handles need further lowering. |
+| `c_owned` · 4 | `dirent.h` `Directory`, `stdio.h` `File`, `spawn.h` `Actions` and `Attributes` | The `c-header` provider supports pointer results as local owners with null preservation and lexical destruction. A `(shared T)` or `(mut T)` parameter can lend a present owned pointer for a call, with exclusive access for the mutable loan. A bare owner parameter consumes an explicit move. Storage owners allocate the exact C representation and track activation separately from the allocation. Nullable storage borrows and integer handles need further lowering. |
 | `c_snapshot` · 9 | `dirent.h` `readdir{,64}`, `stdio.h` `fgets`, `stdlib.h` `getenv`, `mkdtemp`, `realpath`, `string.h` `strerror`, `unistd.h` `mkdtemp` and `environ` | Stage 2 copies borrowed and allocating `cstr` function results and `cstrs` globals such as `environ`. Stage 2 also copies fixed inline `char` fields within their declared extent. The bundled `readdir` snapshots the terminated name returned by the native API, including extended entries. The Linux `readdir64` binding snapshots the name using the same field-and-extent contract. |
 | `c_variadic` · 16 | `fcntl.h` `open`, `openat`, and `fcntl_*`, `stdio.h` `fprintf`, `printf`, and `snprintf` | Named and open tails verify the fixed prefix and result against the header and use native default promotions. The fixed-command `fcntl_getfd`, `fcntl_getfl`, and `fcntl_getown` queries use an empty tail. Fixtures cover those queries, typed `fcntl` updates and opening modes, and the three open stdio bindings. |
 

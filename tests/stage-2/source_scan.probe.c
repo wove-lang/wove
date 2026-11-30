@@ -352,10 +352,10 @@ static void write_source_node(wvrt_slice parent, int32_t view_start, uint32_t in
 }
 
 // Build into the caller's buffer and verify that all unused storage retains its sentinel.
-static int dump_tree(wvrt_slice parent, wvrt_slice input, int32_t start, int32_t capacity, bool metadata) {
+static int dump_tree(wvrt_slice parent, wvrt_slice input, int32_t start, int32_t capacity, bool metadata, bool semantic) {
 	const FormCheck checked = check_source_form(input);
 	if (capacity < 0) {
-		capacity = (int32_t)checked.wv_field_0;
+		capacity = semantic ? (int32_t)semantic_tree_rows(checked) : (int32_t)checked.wv_field_0;
 	}
 	const wvrt_location site = {__FILE__, __LINE__, 1};
 	wvrt_array *storage = wvrt_array_new(capacity, sizeof(SourceNode), _Alignof(SourceNode), site);
@@ -363,7 +363,7 @@ static int dump_tree(wvrt_slice parent, wvrt_slice input, int32_t start, int32_t
 	size_t size = (size_t)capacity * sizeof(SourceNode);
 	memset(bytes, 0xa5, size);
 	const wvrt_mut_slice nodes = {bytes, capacity, sizeof(SourceNode)};
-	const FormCheck built = build_source_tree(input, checked, nodes);
+	const FormCheck built = semantic ? build_semantic_tree(input, checked, nodes) : build_source_tree(input, checked, nodes);
 	uint32_t used = built.wv_field_3 == 0 ? built.wv_field_0 : 0;
 	if (used > (uint32_t)capacity) {
 		fputs("source tree returned more rows than fit in storage\n", stderr);
@@ -1306,7 +1306,8 @@ static int source_mode(int argc, char **argv, SelectionContext context) {
 	const bool tokens = strcmp(argv[1], "--tokens") == 0;
 	const bool form = strcmp(argv[1], "--form") == 0;
 	const bool metadata = strcmp(argv[1], "--metadata") == 0;
-	const bool tree = metadata || strcmp(argv[1], "--tree") == 0;
+	const bool semantic = strcmp(argv[1], "--semantic-tree") == 0;
+	const bool tree = metadata || semantic || strcmp(argv[1], "--tree") == 0;
 	const bool render = strcmp(argv[1], "--render") == 0;
 	const bool decode = strcmp(argv[1], "--decode") == 0;
 	const bool module = strcmp(argv[1], "--module") == 0;
@@ -1317,7 +1318,7 @@ static int source_mode(int argc, char **argv, SelectionContext context) {
 	const int bounds = callers ? 4 : 3;
 	if ((argc != bounds && argc != bounds + 2 && !(takes_capacity && argc == bounds + 3)) ||
 			(!tokens && !form && !takes_capacity)) {
-		fputs("usage: source_scan [--tokens | --form | --tree | --metadata | --render | --decode | --module | --emit-c]"
+		fputs("usage: source_scan [--tokens | --form | --tree | --semantic-tree | --metadata | --render | --decode | --module | --emit-c]"
 			" FILE [START END [CAPACITY]]\n"
 			"       source_scan [--callers | --callers-root] FILE NAME [START END [CAPACITY]]\n", stderr);
 		return EXIT_FAILURE;
@@ -1348,7 +1349,7 @@ static int source_mode(int argc, char **argv, SelectionContext context) {
 	const wvrt_slice view = wvrt_slice_range_u8(bytes, length, start, end, site);
 	int status;
 	if (tree) {
-		status = dump_tree(parent, view, start, capacity, metadata);
+		status = dump_tree(parent, view, start, capacity, metadata, semantic);
 	} else if (render) {
 		status = render_view(view, capacity);
 	} else if (decode) {

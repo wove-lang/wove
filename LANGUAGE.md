@@ -23,7 +23,7 @@ Save as `hello.wove`. It prints a line and returns an exit status.
     (use c-header "<stdio.h>" (only puts))
     (let greeting "Hello, wove")
 
-    (fn main (params (argv (shared-array (shared-array u8)))) (returns i32)
+    (fn main (params (argv (shared (array (shared (array u8)))))) (returns i32)
         (:doc "Return 1 if printing fails.")
         (body
             (let status (call puts (&shared greeting)))
@@ -37,7 +37,7 @@ wovec bin hello.wove -o ./hello
 
 ### Program entry
 
-`main` takes one `(shared-array (shared-array u8))` and returns `i32`. `argv.len` counts rows. When present, `argv[0i32]` is the executable name and `argv[1i32]` is the first user argument. Each row holds the original argument bytes without its trailing NUL.
+`main` takes one `(shared (array (shared (array u8))))` and returns `i32`. `argv.len` counts rows. When present, `argv[0i32]` is the executable name and `argv[1i32]` is the first user argument. Each row holds the original argument bytes without its trailing NUL.
 
 ## Forms and metadata
 
@@ -100,7 +100,7 @@ Use exact types on literals (`-3i32`, `0xffu8`, `1_000u64`, `1.5f32`) or a type 
 
 | Write | Value |
 | --- | --- |
-| `(let line "one\ntwo")` at module scope | Static `(shared-array u8)`. Quoted strings accept JSON escapes and `\0`. Pass `(&shared line)` to lend the bytes. |
+| `(let line "one\ntwo")` at module scope | Static `(shared (array u8))`. Quoted strings accept JSON escapes and `\0`. Pass `(&shared line)` to lend the bytes. |
 | `` `raw text` `` | A raw string delimited by single backticks. It can span lines. Double an interior backtick to include it. |
 | `'A'`, `'\n'`, `'\x41'` | An `i32` byte. `(u8 '\n')` gives a `u8`. |
 | `(let asset (embed "./data.bin"))` | Static shared bytes, loaded at compile time relative to the defining file. |
@@ -109,25 +109,27 @@ Use exact types on literals (`-3i32`, `0xffu8`, `1_000u64`, `1.5f32`) or a type 
 
 Indices and range endpoints are `i32`. Ranges are half-open and indexing checks bounds.
 
+`(array T)` owns growable storage; `(array T N)` is an inline fixed layout. Borrow permissions wrap the referred-to type: `(shared (array T))`, `(mut (array T))`, `(shared Header)`, or `(mut i32)`. An exact view keeps its extent inside the array form, such as `(shared (array u8 4))`. The entry argument type is `(shared (array (shared (array u8))))`; its rows are shared byte descriptors, distinct from a view of owning byte arrays `(shared (array (array u8)))`. These forms preserve the same element, lifetime, and mutability checks.
+
 | Use | Write |
 | --- | --- |
-| Heap owner | `(owned-array u8)`. Allocate with `(array:alloc u8 count)`. Copyable slots start zeroed. Owning slots start unfilled. |
+| Heap owner | `(array u8)`. Allocate with `(array:alloc u8 count)`. Copyable slots start zeroed. Owning slots start unfilled. |
 | Fixed layout | `(array u8 2)`. Initialize with `(array:new (array u8 2) 1u8 2u8)` or use `array:repeat` for copyable elements. |
 | Read or select a place | `(array:get data i)` or `data[i]`. Use `data.len` for the element count. |
 | Write a slot | `(array:set data i value)` or `(data.set i value)`. |
 | Grow or shrink | `array:capacity`, `array:reserve`, `array:push`, `array:remove`, `array:truncate`. Reserve changes capacity. Remove transfers the element and shifts the tail. |
 | Recover from failure | `array:try-alloc`, `array:try-reserve`, `array:try-push`, `array:try-extend`, `array:try-copy-from`, `array:try-slice`. |
-| Share a read | `(&shared data)` gives `(shared-array T)`. |
-| Lend a write | `(&mut data)` gives `(mut-array T)` from writable storage. |
+| Share a read | `(&shared data)` gives `(shared (array T))`. |
+| Lend a write | `(&mut data)` gives `(mut (array T))` from writable storage. |
 | Lend a range | `(&shared (array:range data start end))`. |
-| Return a view | `(returns (shared-array u8) (from bytes))` names the parameter that supplies the loan. |
+| Return a view | `(returns (shared (array u8)) (from bytes))` names the parameter that supplies the loan. |
 | Transfer an owner | `(move data)`. The original place loses the value. Owners still held at scope exit are dropped. |
-| Optional owner | `(optional:none (owned-array u8))`, `(optional:some (move data))`, `(owner:is-null result)`, `(move (optional:unwrap result))`. |
+| Optional owner | `(optional:none (array u8))`, `(optional:some (move data))`, `(owner:is-null result)`, `(move (optional:unwrap result))`. |
 | Optional shared view | Bind an `array:try-slice` result with `let`, test `(optional:is-none view)`, then borrow through `(optional:unwrap view)`. |
 
 A writable view of owning elements accepts a fresh result or an explicit move of the exact element type, such as `(rows.set 0i32 (move child))`. Replacing a populated slot drops its previous owner. A conditional store transfers the local only on the path where the store runs.
 
-A borrow in a call lasts through the call. Binding a borrow with `let` holds the loan through the block. Exclusive loans require writable storage and exclude other access to the same place. Views can require an exact length, as in `(shared-array u8 4)`.
+A borrow in a call lasts through the call. Binding a borrow with `let` holds the loan through the block. Exclusive loans require writable storage and exclude other access to the same place. Views can require an exact length, as in `(shared (array u8 4))`.
 
 ## Structs and enums
 
@@ -144,7 +146,7 @@ A borrow in a call lasts through the call. Binding a borrow with `let` holds the
 | --- | --- |
 | Construct a struct | `(struct:new Header (size 0i32))` or `(Header.new (size 0i32))`. Supply each field once. |
 | Read or write a field | `(struct:get header size)` or `header/size`. Use `(set header/size 42i32)` for a writable field. |
-| Lend a struct | Use `&shared` / `&mut` for a `(shared-ref Header)` / `(mut-ref Header)` parameter. |
+| Lend a struct | Use `&shared` / `&mut` for a `(shared Header)` / `(mut Header)` parameter. |
 | Allocate a struct | `Header.alloc` or `(struct:alloc Header)`. Copyable fields start zeroed. An owning struct local starts unfilled. |
 | Construct an enum | `Status:Ok` or `(Status:Failed 7i32)`. Canonical form `(enum:new Status Failed 7i32)`. |
 | Default a copyable enum | `Status.alloc` selects the first variant and zeroes its payload, if present. |
@@ -209,7 +211,7 @@ Worker handlers take and return one owned array or named Wove struct. Move an ex
 | Bind a native scalar typedef | `(type Sample (c-type "sample_t"))`. Clang classifies the underlying integer, `float`, `double`, or `long double` in the selected header and target context. The native spelling and ABI remain intact through Wove parameters, results, locals, and borrows. |
 | Lend a C string | `(:pragma (c_cstr path))` on the bridge function adapts the byte view for `path`. |
 | Own a C handle | `(type File (:pragma (c_owned (drop fclose))) (c-type "FILE *"))`. |
-| Lend a native owner to a helper | An ordinary Wove function can take `(shared-ref File)` or `(mut-ref File)`, then use `&shared` or `&mut` to forward the loan to another helper or native call. The exact defining owner type is preserved, including through import aliases. |
+| Lend a native owner to a helper | An ordinary Wove function can take `(shared File)` or `(mut File)`, then use `&shared` or `&mut` to forward the loan to another helper or native call. The exact defining owner type is preserved, including through import aliases. |
 | Select an optional native declaration | `(:pragma (c_optional))` checks availability against the header and target. With `c_macro`, the definition must be function-like and have the declared fixed arity. With `c_prototype`, Clang must see a compatible fixed C prototype, including pointee qualifiers and result type. A missing or incompatible declaration is diagnosed at the selector. |
 | Export a shared-library function | Add its source to `entry.lib` in `wovec.jsonc` and mark the function `(:pragma (c_export))`. |
 

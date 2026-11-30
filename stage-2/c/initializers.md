@@ -9,7 +9,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 (fn initialize
 	(:doc "Produce a fresh complete or partial object that owns every reported row.")
 	(:pragma (c_init output (statuses 0 NATIVE_PARTIAL)))
-	(params (output (mut-ref Result)))
+	(params (output (mut Result)))
 	(returns i32))
 ```
 
