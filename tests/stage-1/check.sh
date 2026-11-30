@@ -75,6 +75,21 @@ check_trap() {
 	diff -u "$build/expected.stderr" "$build/trap.stderr"
 }
 
+# Check the line span retained by shared runtime byte-decoding helpers.
+check_byte_width_trap() {
+	line=$1
+	program=$2
+	status=0
+	"$program" 2> "$build/trap.stderr" || status=$?
+	# A successful decode cannot satisfy the exact-width contract.
+	if [ "$status" -eq 0 ]; then
+		printf '%s completed, expected a byte-width trap\n' "$program" >&2
+		exit 1
+	fi
+	printf 'file -1 bytes [%s,%s): runtime error: integer byte width mismatch\n' "$line" "$line" > "$build/expected.stderr"
+	diff -u "$build/expected.stderr" "$build/trap.stderr"
+}
+
 # Evaluate the fixture list supplied by Make.
 while read -r mode source expected origin extra <&3 || [ -n "${mode:-}" ]; do
 	# Allow blank lines and comments between cases.
@@ -143,6 +158,10 @@ while read -r mode source expected origin extra <&3 || [ -n "${mode:-}" ]; do
 		# A zero divisor traps before either C operation is evaluated.
 		division-trap)
 			check_trap "$location" "$expected" "$program" "division by zero"
+			;;
+		# Exact integer byte views reject both short and overlong descriptors.
+		byte-width-trap)
+			check_byte_width_trap "$expected" "$program"
 			;;
 		# Reject unknown modes so every listed fixture is exercised.
 		*)

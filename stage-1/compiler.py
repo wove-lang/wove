@@ -134,7 +134,13 @@ ZERO_PREDICATES = {
 	"lez": ("le", False),
 }
 SHIFT_OPS = {"shl": "<<", "shr": ">>"}
-BYTE_DECODER_WIDTHS = {U16: 2, U32: 4}
+BYTE_DECODER_WIDTHS = {
+	"u16:from-le-bytes": 2,
+	"u16:from-be-bytes": 2,
+	"u32:from-le-bytes": 4,
+	"u32:from-be-bytes": 4,
+	"u64:from-le-bytes": 8,
+}
 
 
 @dataclass(frozen=True)
@@ -1698,12 +1704,21 @@ class FunctionEmitter:
 			)
 
 		prefix, _, predicate = expr.tag.partition(":")
+		# Match the native inline byte result and capture its integer before extracting bytes.
+		if expr.tag == "u64:to-le-bytes":
+			operand, = form(expr, arity=1).operands
+			value = self.typed(operand, U64)
+			kind = FixedArrayType(U8, 8)
+			self.fixed_arrays.add(kind)
+			items = (f"(uint8_t)({value.c} >> {shift})" for shift in range(0, 64, 8))
+			return self.temporary(kind, fixed_array_braces(items))
+
 		# Decode the exact number of bytes using the runtime's endian-independent path.
-		if prefix in BYTE_DECODER_WIDTHS and predicate in ("from-le-bytes", "from-be-bytes"):
+		width = BYTE_DECODER_WIDTHS.get(expr.tag)
+		if width is not None:
 			operand, = form(expr, arity=1).operands
 			data = self.borrow(operand, _BYTE_VIEW)
 			endian = "true" if predicate == "from-be-bytes" else "false"
-			width = BYTE_DECODER_WIDTHS[prefix]
 			return self.temporary(prefix, f"({c_type(prefix)})wvrt_int_from_bytes("
 				f"{data.c}, {width}, {endian}, -1, {node.line}, {node.line})")
 

@@ -39,6 +39,7 @@ HASHING_PROGRAMS := $(addprefix $(STAGE2)/hashing/,fnv1a base62 base16)
 HASHING_NATIVE_PROGRAMS := $(addprefix $(STAGE2)/hashing/native/,fnv1a base62 base16)
 BLAKE2B_FIXTURES := $(HASHING_FIXTURES)/blake2b
 BLAKE2B_PROBE := $(STAGE2)/hashing/blake2b
+SEED_BLAKE2B_PROBE := $(STAGE1)/hashing/blake2b
 JSON_FIXTURES := tests/stage-2/json
 JSON_CASES := $(JSON_FIXTURES)/cases.tsv
 JSON_PROGRAMS := $(addprefix $(STAGE2)/json/,writer writer_errors reader reader_errors utf8 frame)
@@ -111,13 +112,13 @@ OWNERSHIP_TESTS := tests/stage-1
 OWNERSHIP_CASES := $(OWNERSHIP_TESTS)/cases.tsv
 
 # Build native programs for executable cases. The runner handles compile-only rejections.
-TEST_PROGRAMS := $(shell awk '$$1 ~ /^(run|run-argv|tracked|bounds-trap|conversion-trap|range-trap|shift-trap|division-trap)$$/ { \
+TEST_PROGRAMS := $(shell awk '$$1 ~ /^(run|run-argv|tracked|bounds-trap|conversion-trap|range-trap|shift-trap|division-trap|byte-width-trap)$$/ { \
 	name = $$2; sub(/\.wove$$/, "", name); print name; \
 	if ($$1 == "tracked") print name ".tracked" \
 	}' "$(OWNERSHIP_CASES)")
 
 STAGE1_FIXTURE_C := $(addprefix $(STAGE1)/,$(addsuffix .c,$(sort $(filter-out %.tracked,$(TEST_PROGRAMS)))))
-SEED_GRAPH_C := $(SOURCE_PROBE_C) $(SEED_UTILITY_C) $(NATIVE_FIXTURE_C) $(AST_PROBE).c $(MEMBER_INDEX_CHECK).c $(PROTOTYPE_ASSERTIONS).c $(STAGE1_FIXTURE_C) $(BYTE_SNAPSHOT_PROBE).c $(PACKED_SNAPSHOT_PROBE).c
+SEED_GRAPH_C := $(SOURCE_PROBE_C) $(SEED_UTILITY_C) $(NATIVE_FIXTURE_C) $(AST_PROBE).c $(MEMBER_INDEX_CHECK).c $(PROTOTYPE_ASSERTIONS).c $(STAGE1_FIXTURE_C) $(BYTE_SNAPSHOT_PROBE).c $(PACKED_SNAPSHOT_PROBE).c $(SEED_BLAKE2B_PROBE).c
 
 # Add a "# suite: <group>" comment to schedule a TSV fixture in one of these groups.
 # Read the comments only for goals that schedule graph or native manifests.
@@ -589,7 +590,7 @@ test-stage-2-blake2b: $(BLAKE2B_PROBE)
 	sh "$(BLAKE2B_FIXTURES)/check.sh" "$(BLAKE2B_PROBE)" "$(BLAKE2B_FIXTURES)/cases.tsv"
 
 # Exercise the seed's programs, diagnostics, and emitted headers independently.
-test-stage-1: stage-1 $(STAGE1)/runtime.cstr_cleanup $(addprefix $(STAGE1)/,$(TEST_PROGRAMS)) test-stage-1-environment
+test-stage-1: stage-1 $(STAGE1)/runtime.cstr_cleanup $(addprefix $(STAGE1)/,$(TEST_PROGRAMS)) test-stage-1-environment test-stage-1-blake2b
 	"$(STAGE1)/runtime.cstr_cleanup"
 	sh "$(OWNERSHIP_TESTS)/check.sh" "$(PYTHON)" "$(STAGE1)" "$(OWNERSHIP_CASES)"
 	$(PYTHON) "$(OWNERSHIP_TESTS)/check_strings.py" "$(OWNERSHIP_TESTS)/strings.tsv"
@@ -692,6 +693,19 @@ $(HASHING_NATIVE_PROGRAMS): %: %.c $(STAGE1)/runtime.o
 
 $(BLAKE2B_PROBE): $(BLAKE2B_FIXTURES)/probe.probe.c $(BLAKE2B_PROBE).c $(STAGE1)/runtime.o
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime -I "$(@D)" "$<" "$(STAGE1)/runtime.o" -o "$@"
+
+# Run the same unchanged hash vectors through direct Python-seed lowering.
+.PHONY: test-stage-1-blake2b
+test-stage-1-blake2b: $(SEED_BLAKE2B_PROBE)
+	sh "$(BLAKE2B_FIXTURES)/check.sh" "$(SEED_BLAKE2B_PROBE)" "$(BLAKE2B_FIXTURES)/cases.tsv"
+
+$(SEED_BLAKE2B_PROBE).c: $(BLAKE2B_FIXTURES)/probe.wove $(SEED)
+	$(call emit_seed_graph,$(SEED_COMPILER))
+
+# Map only the fixture entry names; both lowerers use the same C consumer and manifest.
+$(SEED_BLAKE2B_PROBE): $(BLAKE2B_FIXTURES)/probe.probe.c $(SEED_BLAKE2B_PROBE).c $(STAGE1)/runtime.o
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -Dwgf0_check_raw=wv_seed_fn_0 -Dwgf1_check_fields=wv_seed_fn_1 \
+		-I runtime -I "$(@D)" "$<" "$(STAGE1)/runtime.o" -o "$@"
 
 # Build the project fixture with file input supplied by the probe.
 $(CONFIG_PROGRAM): $(CONFIG_FIXTURES)/project.probe.c $(CONFIG_PROGRAM).c $(STAGE1)/runtime.o
