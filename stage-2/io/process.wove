@@ -17,8 +17,13 @@
 	(use c-header "<unistd.h>" (only read close (type Size)))
 
 	(struct ProcessCapture
-		(:doc `The status is the exit code, 128 plus the terminating signal, or -1 on host failure.`)
-		(fields (status i32) (length i32) (overflow bool)))
+		(:doc `Keep the legacy status, captured prefix and overflow alongside independent host and child outcomes.
+
+		Error is zero on success, one for argument packing, two for descriptor setup,
+		three for launch, four for capture I/O, and five for reaping. Child status is
+		the exit code or 128 plus the signal, and -1 when no outcome was obtained.`)
+		(fields (status i32) (length i32) (overflow bool) (error u8)
+			(child_status i32) (child_status_valid bool)))
 
 	(struct CaptureDrain
 		(:doc "Report bytes saved while draining a child stream and whether any bytes exceeded capacity.")
@@ -27,7 +32,13 @@
 	(fn capture_failure
 		(:doc `Report a failure before a child or captured prefix exists.`)
 		(params) (returns ProcessCapture)
-		(body (return (ProcessCapture.new (status -1i32) (length 0i32) (overflow (bool false))))))
+		(body (return (call capture_host_failure 1u8))))
+
+	(fn capture_host_failure
+		(:doc "Retain the host failure phase when no child outcome or captured prefix exists.")
+		(params (error u8)) (returns ProcessCapture)
+		(body (return (ProcessCapture.new (status -1i32) (length 0i32)
+			(overflow (bool false)) (error error) (child_status -1i32) (child_status_valid (bool false))))))
 
 	(fn valid_program
 		(:doc `Reject empty program names and embedded NUL bytes before calling C.`)
@@ -165,16 +176,21 @@
 				(then
 					(let closed (call close reader))
 					(let status (call reap_capture_child child))
-					(return (call capture_failure))))
+					(return (ProcessCapture.new (status -1i32) (length 0i32)
+						(overflow (bool false)) (error 4u8) (child_status status) (child_status_valid status.not-ltz)))))
 			(let result (call drain_capture reader (&mut output) (&mut scratch)))
 			(let closed (call close reader))
-			(let-mut status (call reap_capture_child child))
+			(let child_status (call reap_capture_child child))
+			(let-mut status child_status)
+			(let-mut error 0u8)
+			(if child_status.ltz (then (set error 5u8)))
 			(if
 				(:doc "A host I/O failure takes precedence over the child's status and keeps the captured prefix.")
 				(bool:not (result/ok.and closed.eqz))
-				(then (set status -1i32)))
+				(then (set status -1i32) (set error 4u8)))
 			(return (ProcessCapture.new (status status)
-				(length result/length) (overflow result/overflow)))))
+				(length result/length) (overflow result/overflow) (error error)
+				(child_status child_status) (child_status_valid child_status.not-ltz)))))
 
 	(fn capture_process
 		(:doc `Capture at most output.len bytes, setting overflow when any further bytes were drained.
@@ -199,7 +215,7 @@
 			(if
 				(:doc "A failed descriptor setup owns neither endpoint and leaves no child.")
 				reader.ltz
-				(then (return (call capture_failure))))
+				(then (return (call capture_host_failure 2u8))))
 			(let child (call spawn_capture_child (&shared program) (&shared vector)
 				ends diagnostics merge_stderr))
 			(let writer_status (call close ends/writer))
@@ -208,7 +224,7 @@
 				child.ltz
 				(then
 					(let closed (call close reader))
-					(return (call capture_failure))))
+					(return (call capture_host_failure 3u8))))
 			(return (call finish_capture child reader
 				writer_status.eqz (&mut output) (&mut scratch)))))
 

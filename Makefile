@@ -81,6 +81,7 @@ PREPARED_ENTRY_FIXTURES := $(NATIVE_CLI_FIXTURES)/prepared-entry
 PROCESS_CASES := $(PROCESS_FIXTURES)/cases.tsv
 PROCESS_DESCRIPTOR_CASES := $(PROCESS_FIXTURES)/descriptors.tsv
 PROCESS_INHERITANCE_CASES := $(PROCESS_FIXTURES)/inheritance.tsv
+PROCESS_OUTCOME_CASES := $(PROCESS_FIXTURES)/outcomes.tsv
 TEST_RUNNER_ROOT := stage-2/test/runner.wove
 TEST_RUNNER := $(STAGE2)/test/runner
 TEST_RUNTIME := $(STAGE2)/test/libwove_test.a
@@ -561,7 +562,7 @@ test-stage-2-process: export WOVE_TEST_CLANG = $(CLANG)
 test-stage-2-process: export WOVE_TEST_CFLAGS = $(CFLAGS)
 test-stage-2-process: export WOVE_TEST_RUNTIME = $(STAGE1)/runtime.o
 test-stage-2-process: $(SOURCE_SCAN)
-	$(PYTHON) tests/stage-2/check_graphs.py "$(SOURCE_SCAN)" "$(PROCESS_CASES)" "$(PROCESS_DESCRIPTOR_CASES)" "$(PROCESS_INHERITANCE_CASES)"
+	$(PYTHON) tests/stage-2/check_graphs.py "$(SOURCE_SCAN)" "$(PROCESS_CASES)" "$(PROCESS_DESCRIPTOR_CASES)" "$(PROCESS_INHERITANCE_CASES)" "$(PROCESS_OUTCOME_CASES)"
 
 # Exercise prepared native jobs without connecting the runner to compiler CLI scheduling.
 .PHONY: test-stage-2-object-jobs
