@@ -22,7 +22,11 @@ The adapter preserves the producer's errno.
 Each status is a signed decimal literal in the i32 domain or a bare C
 identifier. Clang checks native identifiers against the selected header,
 target, feature settings and C mode. They must be integer constants whose
-values fit the native i32 result. Wove does not evaluate C expressions or
+values fit the native i32 result. Each atom is expanded once into a private
+C constant beside its checks, and every call compares against that capture.
+A shared list for several output owners has one capture per authored atom.
+Thus context-sensitive macro expansion cannot change the set across calls.
+Wove does not evaluate C expressions or
 fetch each status through a separate query. Leading zeroes in decimal
 literals do not introduce C octal spelling. Zero is active only when it is
 included in an explicit list.
@@ -48,3 +52,8 @@ consumption. Scope cleanup or consumption destroys them exactly once.
 No separate partial-state protocol, append/reuse transition, flag policy or
 header-specific check is implied. Zeroed backing alone does not establish
 that a native destructor is legal.
+
+The earlier narrow numbered replay certificate does not model these finite
+captures, so it retains their original context. The complete-context
+experiment keeps the captures with the native unit and can isolate
+independent Wove helpers under its existing preprocessing and ABI checks.

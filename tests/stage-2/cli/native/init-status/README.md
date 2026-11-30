@@ -29,5 +29,8 @@ Recorder cases compare 24 ordinary initializers with their unchanged
 zero-only counterparts in C11, C17 and C23, for both commands. Finite
 status validation contributes one shared syntax-only Clang observation,
 independent of declaration count. The zero-only baseline contributes none.
+Context-sensitive status macros are captured once beside their type/value
+checks; separate call sites reuse the same finite set. Multiple output
+owners share one capture for their common authored list.
 
 Run `make test-native/init-status/cases.tsv`.
