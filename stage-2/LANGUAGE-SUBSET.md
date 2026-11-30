@@ -58,6 +58,11 @@ before the prefix (`-0x80i8`). Write bytes as typed integers.
 | Checked conversions | `(int:convert T value)`, `(T:from-S value)`, and `(S:to-T value)` between the five integer types, with `value.to-T` for typed receivers |
 | Boolean logic | `bool:and`, `bool:or`, and `bool:not` |
 
+Decode exact byte views with `u16:from-le-bytes`, `u16:from-be-bytes`,
+`u32:from-le-bytes`, `u32:from-be-bytes`, or `u64:from-le-bytes`.
+`u64:to-le-bytes` returns an inline `(array u8 8)` in little-endian order.
+The codec operand evaluates once; decoding requires the exact byte count.
+
 An immutable module `let` takes a scalar literal, a quoted byte string,
 an `embed`, or a fixed scalar array of literals. Read it by its bare
 name, as in `(return count)`. A local or parameter shadows a module binding
