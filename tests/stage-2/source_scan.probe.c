@@ -1399,6 +1399,7 @@ static bool probe_target(char **words, SelectionContext *context) {
 // Read the mode and optional supplied target before dispatching one probe command.
 static int probe_command(int argc, char **argv) {
 	SelectionContext context = default_selection(MODE_BOOTSTRAP);
+	bool supplied_target = false;
 	// Either prefix can precede the other without resetting the selected context.
 	while (argc > 1) {
 		// A mode prefix needs a recognized value and a command.
@@ -1423,6 +1424,7 @@ static int probe_command(int argc, char **argv) {
 				fputs("usage: source_scan --target OS ARCH DEPLOYMENT COMMAND ...\n", stderr);
 				return EXIT_FAILURE;
 			}
+			supplied_target = true;
 			argc -= 4;
 			argv += 4;
 			continue;
@@ -1447,6 +1449,12 @@ static int probe_command(int argc, char **argv) {
 		strcmp(argv[1], "--graph-caller-project") == 0 ||
 		strcmp(argv[1], "--graph-receiver-edits") == 0 || strcmp(argv[1], "--graph-tests") == 0 ||
 		strcmp(argv[1], "--graph-expect") == 0 || strcmp(argv[1], "--graph-expect-link") == 0;
+	// Native graph callers establish one actual tool target; explicit unknown facts remain intentional.
+	if (graph && context.wv_field_0 == MODE_NATIVE && !supplied_target) {
+		const uint32_t mode = context.wv_field_0;
+		context = checked_selection((wvrt_slice){0});
+		context.wv_field_0 = mode;
+	}
 	return graph ? graph_mode(argc, argv, context) : source_mode(argc, argv, context);
 }
 
