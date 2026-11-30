@@ -104,7 +104,7 @@ same layout rules as `array:alloc`.
 
 Records can own byte arrays, `i32` arrays, and arrays of owned byte rows.
 Initialize an owning field with a fresh or moved value. Use a field
-projection such as `(borrow-shared (struct:get job arguments))` to lend
+projection such as `(&shared (struct:get job arguments))` to lend
 its storage. Move the containing record to transfer its fields. Scope
 cleanup drops each remaining owned field. Standalone allocation of a
 supported owning record begins with an unfilled local that can be used
@@ -146,14 +146,14 @@ an item once and fill the array with it. Fixed scalar arrays support
 the same length, load, and store operations and can also be passed by value.
 
 Pass `(shared-array T)` and `(mut-array T)` parameters using
-`borrow-shared` and `borrow-mut` on an owner, received view, or fixed array. For a
+`&shared` and `&mut` on an owner, received view, or fixed array. For a
 checked byte subrange, borrow `(array:range name start end)`.
 The `i32` endpoints evaluate once in source order, and equal endpoints
 are valid. Call loans remain active through later arguments and the call.
 Shared reborrows permit reads through the parent. Exclusive reborrows
 suspend access through the parent until the call returns.
 
-Use `(let view (borrow-shared (array:range source start end)))` to keep a
+Use `(let view (&shared (array:range source start end)))` to keep a
 shared range of an owner or received view for the enclosing block. The
 bound view keeps the original element type. Its loan permits reads and
 shared reborrows and prevents writes or moves through the source until

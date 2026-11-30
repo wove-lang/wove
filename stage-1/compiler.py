@@ -972,7 +972,7 @@ class FunctionEmitter:
 	# Register a loan for a call argument or infer the type of a local shared view.
 	def borrow(self, node: Node, kind: BufferType | None) -> Value:
 		exclusive = kind is not None and kind.access == MUT
-		tag = "borrow-mut" if exclusive else "borrow-shared"
+		tag = "&mut" if exclusive else "&shared"
 		target, = checked_form(node, tag, 1).operands
 		target = self.access_form(target)
 		# A byte row can be borrowed directly from either kind of outer view.
@@ -1063,7 +1063,7 @@ class FunctionEmitter:
 
 	# Borrow a stable record place for the remaining arguments and the call.
 	def borrow_record(self, node: Node, kind: SharedRef) -> Value:
-		target, = checked_form(node, "borrow-shared", 1).operands
+		target, = checked_form(node, "&shared", 1).operands
 		target = self.access_form(target)
 		# An array element loan leaves the containing array as the owner.
 		if isinstance(target, Form) and target.tag == "array:get":
@@ -1098,7 +1098,7 @@ class FunctionEmitter:
 
 	# Lend a checked non-null pointer without transferring its native destructor.
 	def borrow_native_handle(self, node: Node, kind: NativeRef) -> Value:
-		tag = "borrow-mut" if kind.writable else "borrow-shared"
+		tag = "&mut" if kind.writable else "&shared"
 		target, = checked_form(node, tag, 1).operands
 		binding, value = self.project(target, named=True)
 		# Only an owner of this exact handle type can supply its borrowed representation.
@@ -1114,7 +1114,7 @@ class FunctionEmitter:
 
 	# Lend the original scalar or record place using the declared native pointer type.
 	def borrow_native_place(self, node: Node, kind: NativePlaceRef, *, initializing: bool = False) -> Value:
-		tag = "borrow-mut" if kind.writable else "borrow-shared"
+		tag = "&mut" if kind.writable else "&shared"
 		target, = checked_form(node, tag, 1).operands
 		binding, value = self.project(target, named=True)
 		# Only a live place of the exact type can satisfy this pointer argument.
@@ -1975,7 +1975,7 @@ class FunctionEmitter:
 			view = None
 		# A shared source stays borrowed until every iteration completes.
 		else:
-			target, = checked_form(source, "borrow-shared", 1).operands
+			target, = checked_form(source, "&shared", 1).operands
 			_, value = self.project(target, named=True)
 			# Indexed iteration introduces a separate name for the current row.
 			if not isinstance(value.kind, (BufferType, FixedArrayType)) or len(set(names)) != len(names):
@@ -2157,7 +2157,7 @@ class FunctionEmitter:
 		if symbol in scope:
 			raise SourceError(name.line)
 		# A bound shared view keeps its loan until this binding's block exits.
-		if statement.tag == "let" and isinstance(initializer, Form) and initializer.tag == "borrow-shared":
+		if statement.tag == "let" and isinstance(initializer, Form) and initializer.tag == "&shared":
 			value = self.borrow(initializer, None)
 		else:
 			value = self.expression(initializer)
