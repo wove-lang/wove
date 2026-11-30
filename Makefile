@@ -304,15 +304,32 @@ $(NATIVE_PARALLEL_TARGETS): test-native-parallel-%:
 test-native-dependency-plan: $(NATIVE_COMPILER)
 	$(PYTHON) tests/stage-2/native_plan/check.py "$(NATIVE_COMPILER)"
 
-# Check the internal Wove-only interface writer separately from production split admission.
-.PHONY: test-native-context-interface
-test-native-context-interface: $(NATIVE_COMPILER) $(STAGE2)/context-journal $(STAGE2)/prepared-entry
+# Give independent context checks to Make's workers while retaining the aggregate entry point.
+.PHONY: test-native-context-interface test-native-context-journal test-native-context-core \
+	test-native-context-capture test-native-context-certificates test-native-context-dependencies \
+	test-native-context-builds test-native-context-production
+test-native-context-interface: test-native-context-journal test-native-context-core test-native-context-capture \
+	test-native-context-certificates test-native-context-dependencies test-native-context-builds test-native-context-production
+
+test-native-context-journal: $(STAGE2)/context-journal
 	"$(STAGE2)/context-journal"
+
+test-native-context-core: $(NATIVE_COMPILER)
 	$(PYTHON) tests/stage-2/native_context/core/check.py "$(NATIVE_COMPILER)"
+
+test-native-context-capture: $(NATIVE_COMPILER)
 	$(PYTHON) tests/stage-2/native_context/capture/check.py "$(NATIVE_COMPILER)"
+
+test-native-context-certificates:
 	$(PYTHON) tests/stage-2/native_context/check_certificate.py
+
+test-native-context-dependencies:
 	$(PYTHON) tests/stage-2/native_context/check_dependencies.py
+
+test-native-context-builds: $(NATIVE_COMPILER)
 	$(PYTHON) tests/stage-2/native_context/check.py "$(NATIVE_COMPILER)"
+
+test-native-context-production: $(NATIVE_COMPILER) $(STAGE2)/prepared-entry
 	$(PYTHON) tests/stage-2/native_context/production/check.py "$(NATIVE_COMPILER)" $(call shell_quote,$(CLANG)) tests/stage-2/native_context/production/cases.jsonc "$(STAGE2)/prepared-entry"
 
 # Exercise bounded witness decoding and full signed/unsigned native identity fields.
