@@ -95,11 +95,13 @@ AST_PROBE := $(STAGE2)/ast/probe
 MEMBER_INDEX_CHECK := $(STAGE2)/ast/member-index
 PROTOTYPE_ASSERTIONS := $(STAGE2)/ast/prototype-assertions
 SCALAR_KIND_CHECK := $(STAGE2)/clang/scalars
+BORROWED_TYPE_CHECK := $(STAGE2)/source/c_borrowed
+INTEGER_CARRIER_CHECK := $(STAGE2)/clang/integer
 SOURCE_SCAN := $(STAGE2)/source_scan
 SOURCE_PROBE_ROOT := tests/stage-2/source_scan.wove
 SOURCE_PROBE_C := $(dir $(SOURCE_SCAN))source_scan.c
 SOURCE_PROBE_EMITTER := tests/stage-2/emit_source_probe.py
-SEED_UTILITY_PROGRAMS := $(HASHING_PROGRAMS) $(JSON_PROGRAMS) $(CLI_PROGRAMS) $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(SCALAR_KIND_CHECK)
+SEED_UTILITY_PROGRAMS := $(HASHING_PROGRAMS) $(JSON_PROGRAMS) $(CLI_PROGRAMS) $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(SCALAR_KIND_CHECK) $(BORROWED_TYPE_CHECK) $(INTEGER_CARRIER_CHECK)
 SEED_UTILITY_C := $(addsuffix .c,$(SEED_UTILITY_PROGRAMS) $(CONFIG_PROGRAM) $(COMMAND_PROGRAM))
 NATIVE_FIXTURE_C := $(addsuffix .c,$(TEST_RUNNER) $(AST_LIVE) $(HASHING_NATIVE_PROGRAMS) $(BLAKE2B_PROBE))
 SEED_TARGET := stage-1/target.py
@@ -146,7 +148,7 @@ NATIVE_CLI_TESTS := $(call suite_targets,native-cli,$(NATIVE_CLI_FIXTURES),test-
 NATIVE_INTEROP_TESTS := $(call suite_targets,native-interop,$(NATIVE_CLI_FIXTURES),test-native)
 # Keep the non-header native checks shared by the focused CI and complete local targets.
 NATIVE_INTEROP_CHECKS := $(NATIVE_INTEROP_TESTS) test-native-numeric test-native-library \
-	test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits
+	test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits test-stage-2-borrowed
 
 .PHONY: all clean stage-1 stage-2 self-host test test-stage-2 test-stage-2-json test-stage-2-cli test-stage-2-config test-stage-2-clang test-stage-2-diagnostics
 .PHONY: test-stage-2-hashing test-stage-2-blake2b test-stage-2-native test-stage-2-f80 test-stage-2-workers test-stage-2-process test-stage-2-version force-build-info
@@ -602,6 +604,12 @@ test-stage-2-clang: $(AST_PROBE) $(AST_LIVE) $(MEMBER_INDEX_CHECK) $(PROTOTYPE_A
 	"$(SCALAR_KIND_CHECK)"
 	sh "$(AST_FIXTURES)/check.sh" "$(AST_PROBE)" "$(CLANG_TEMPLATE)" "$(CLANG_FIXTURES)/cases.tsv" $(call shell_quote,$(CLANG))
 	sh "$(CLANG_FIXTURES)/check-live.sh" "$(AST_LIVE)" "$(CLANG_FIXTURES)/live.tsv" $(call shell_quote,$(CLANG))
+
+# Check borrowed descriptor admission and canonical owner identity without constructing a descriptor value.
+.PHONY: test-stage-2-borrowed
+test-stage-2-borrowed: $(BORROWED_TYPE_CHECK) $(INTEGER_CARRIER_CHECK)
+	"$(BORROWED_TYPE_CHECK)"
+	"$(INTEGER_CARRIER_CHECK)"
 
 # Exercise complete, malformed, and colliding optional-prototype assertion evidence.
 $(PROTOTYPE_ASSERTIONS).c: tests/stage-2/clang/prototype_assertions.wove $(SEED)

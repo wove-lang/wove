@@ -19,10 +19,10 @@
 	(use wove-file "../c/scalars.wove" (only write_scalar_probe_name))
 	(use wove-file "../emit/text.wove" (only c_literal_text))
 	(use c-header "<unistd.h>" (only rmdir))
-	(use wove-file "../clang/scalars.wove" (only read_scalar_kinds))
+	(use wove-file "../clang/scalars.wove" (only read_scalar_kinds_at))
 	(use wove-file "../emit/c_scalar_types.wove" (only write_native_scalar_probe))
 	(use wove-file "../emit/headers.wove" (only include_capacity prepare_includes append_includes (type CInclude)))
-	(use wove-file "../scalar/records.wove" (only pending_native_scalar record_with_scalar_category (type ScalarRecord)))
+	(use wove-file "../scalar/records.wove" (only pending_native_scalar is_borrowed_descriptor_layout record_with_scalar_category (type ScalarRecord)))
 	(use wove-file "../source/graph.wove" (only (type GraphBinding)))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
@@ -133,6 +133,10 @@
 						(then
 							(let category kinds[row])
 							(if (bool:or category.eqz (u8:lt 4u8 category)) (then (return (bool false))))
+							(if
+								(:doc "The descriptor category survives observation, and only a proved integer carrier is admissible.")
+								(bool:and (call is_borrowed_descriptor_layout record) (category.not-eq 1u8))
+								(then (return (bool false))))
 							(records.set row (call record_with_scalar_category record kinds[row]))))))
 			(return (bool true))))
 
@@ -221,14 +225,18 @@
 			(let-mut first -1i32)
 			(let-mut requested (array:alloc u8 count))
 			(for
-				(:doc "Only ordinary scalar aliases require a new frontend fact.")
+				(:doc "Ordinary scalar aliases and borrowed carriers share the existing filtered observation.")
 				(let row) (range 0i32 count)
 				(body
 					(if
 						(:doc "The first pending row supplies the fallback diagnostic site.")
 						(call pending_native_scalar records[row])
 						(then
-							(requested.set row 1u8)
+							(let request (if
+								(:doc "Borrowed rows require the integer witness and its resolved non-enum cast type, not the ordinary default category.")
+								(call is_borrowed_descriptor_layout records[row])
+								(then 2u8) (else 1u8)))
+							(requested.set row request)
 							(if first.ltz (then (set first row)))))))
 			(if first.ltz (then (return (Availability.new (error 0u32) (file -1i32) (start 0i32) (end 0i32)))))
 			(if cache.len.eqz (then (return (call scalar_type_failure (&shared records)
@@ -265,13 +273,21 @@
 					(&shared canonical) (&shared options) (&shared path)
 					(&shared observed) (&mut timer)))))
 			(let-mut kinds (array:alloc u8 count))
-			(let error (call read_scalar_kinds (&shared (struct:get observed output)) (&shared nonce)
+			(let facts (call read_scalar_kinds_at (&shared (struct:get observed output)) (&shared nonce)
 				(&shared requested) (&mut kinds)))
+			(let error facts/error)
 			(if
 				(:doc "A malformed or mismatched witness is never substituted with an assumed integer fact.")
 				error.gtz
-				(then (return (call scalar_type_failure (&shared records) (&shared nodes)
-					(&shared bindings) first 73u32))))
+				(then
+					(let code (if
+						(:doc "A proved enum violates the descriptor pragma; malformed or incomplete evidence remains a frontend fact error.")
+						(error.eq 4u32) (then 23u32) (else 73u32)))
+					(let row (if
+						(:doc "A member-level failure belongs to its own canonical type; envelope errors retain the existing first-request fallback.")
+						facts/row.not-ltz (then facts/row) (else first)))
+					(return (call scalar_type_failure (&shared records) (&shared nodes)
+						(&shared bindings) row code))))
 			(let applied (call apply_scalar_kinds (&mut records) count (&shared kinds)))
 			(if
 				(:doc "The successful reader supplied exactly the pending native row set.")

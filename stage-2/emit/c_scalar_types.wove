@@ -3,10 +3,10 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Ask C to classify each reachable unowned native scalar without evaluating a value.")
 
-	(use wove-file "../c/scalars.wove" (only write_scalar_member_name write_scalar_probe_name))
-	(use wove-file "../scalar/records.wove" (only pending_native_scalar (type ScalarRecord)))
+	(use wove-file "../c/scalars.wove" (only write_scalar_member_name write_scalar_probe_name write_scalar_carrier_name))
+	(use wove-file "../scalar/records.wove" (only pending_native_scalar is_borrowed_descriptor_layout (type ScalarRecord)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
-	(use wove-file "./owners.wove" (only write_native_type))
+	(use wove-file "./owners.wove" (only write_native_type write_c_pointer_owner_contract))
 	(use wove-file "./text.wove" (only c_literal_text c_span))
 
 	(let enum_open "enum ")
@@ -14,14 +14,49 @@
 	(let selection_open "=_Generic((")
 	(let selection_close "*)0,float*:2,const float*:2,volatile float*:2,const volatile float*:2,double*:3,const double*:3,volatile double*:3,const volatile double*:3,long double*:4,const long double*:4,volatile long double*:4,const volatile long double*:4,default:1),\n")
 	(let enum_close "};\n")
+	(let integer_open "=sizeof(*((")
+	(let integer_middle "*)0) | *((")
+	(let integer_close "*)0))?1:0,\n")
+	(let typedef_open "typedef ")
+	(let typedef_close ";\n")
+	(let body_space " ")
+
+	(fn write_integer_carrier_probe
+		(:doc "Require an integer-only unevaluated C operation on the exact private typedef whose semantic type tree is observed beside the enum.")
+		(params (name (shared (array u8))) (output (mut (array u8))) (offset u32) (writing bool))
+		(returns u32)
+		(body
+			(let start (call c_literal_text (&shared integer_open) (&mut output) offset writing))
+			(let left (call c_span (&shared name) 0i32 name.len (&mut output) start writing))
+			(let middle (call c_literal_text (&shared integer_middle) (&mut output) left writing))
+			(let right (call c_span (&shared name) 0i32 name.len (&mut output) middle writing))
+			(return (call c_literal_text (&shared integer_close) (&mut output) right writing))))
 
 	(fn write_native_scalar_probe
-		(:doc "Retain native C spellings and map only the three supported floating categories away from integers.")
+		(:doc "Preserve ordinary scalar classification and add exact semantic carrier witnesses for borrowed native types.")
 		(params (source (shared (array u8))) (nodes (shared (array SourceNode))) (records (shared (array ScalarRecord)))
 			(count i32) (nonce (shared (array u8))) (output (mut (array u8))) (offset u32) (writing bool)) (returns u32)
 		(body
 			(let-mut name (array:alloc u8 64i32))
-			(let-mut cursor (call c_literal_text (&shared enum_open) (&mut output) offset writing))
+			(let-mut cursor offset)
+			(for
+				(:doc "Selecting a descriptor alone still requires Clang to check its canonical owner's actual pointer and exact destructor signature.")
+				(let row) (range 0i32 count)
+				(body
+					(let record records[row])
+					(if
+						(:doc "Reuse the ordinary generic owner contract without adding an ambient Owner binding or another frontend process.")
+						(call is_borrowed_descriptor_layout record)
+						(then
+							(set cursor (call write_c_pointer_owner_contract (&shared source) (&shared nodes)
+								record/first (&mut output) cursor writing))
+							(set cursor (call c_literal_text (&shared typedef_open) (&mut output) cursor writing))
+							(set cursor (call write_native_type (&shared source) nodes[record/native] (&mut output) cursor writing))
+							(set cursor (call c_literal_text (&shared body_space) (&mut output) cursor writing))
+							(let end (call write_scalar_carrier_name (&shared nonce) row (&mut name)))
+							(set cursor (call c_span (&shared name) 0i32 end (&mut output) cursor writing))
+							(set cursor (call c_literal_text (&shared typedef_close) (&mut output) cursor writing))))))
+			(set cursor (call c_literal_text (&shared enum_open) (&mut output) cursor writing))
 			(let tag (call write_scalar_probe_name (&shared nonce) (&mut name)))
 			(set cursor (call c_span (&shared name) 0i32 tag (&mut output) cursor writing))
 			(set cursor (call c_literal_text (&shared body_open) (&mut output) cursor writing))
@@ -36,8 +71,16 @@
 						(then
 							(let end (call write_scalar_member_name (&shared nonce) row (&mut name)))
 							(set cursor (call c_span (&shared name) 0i32 end (&mut output) cursor writing))
-							(set cursor (call c_literal_text (&shared selection_open) (&mut output) cursor writing))
-							(set cursor (call write_native_type (&shared source) nodes[record/native]
-								(&mut output) cursor writing))
-							(set cursor (call c_literal_text (&shared selection_close) (&mut output) cursor writing))))))
+							(if
+								(:doc "Only borrowed descriptors need a stronger integer witness; ordinary aliases keep byte-identical probes.")
+								(call is_borrowed_descriptor_layout record)
+								(then
+									(let alias (call write_scalar_carrier_name (&shared nonce) row (&mut name)))
+									(set cursor (call write_integer_carrier_probe (&shared (name.range 0i32 alias))
+										(&mut output) cursor writing)))
+								(else
+									(set cursor (call c_literal_text (&shared selection_open) (&mut output) cursor writing))
+									(set cursor (call write_native_type (&shared source) nodes[record/native]
+										(&mut output) cursor writing))
+									(set cursor (call c_literal_text (&shared selection_close) (&mut output) cursor writing))))))))
 			(return (call c_literal_text (&shared enum_close) (&mut output) cursor writing)))))
