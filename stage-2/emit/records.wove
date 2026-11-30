@@ -6,6 +6,7 @@
 	Definitions and member accesses share the native field ordinal.
 	Type names keep the defining declaration identity across source layouts.`)
 
+	(use wove-file "../scalar/descriptor/types.wove" (only descriptor_payload))
 	(use wove-file "../scalar/descriptor/kinds.wove" (only (value optional_descriptor_name)))
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../scalar/syntax.wove" (only (value native_cstrs_type) (value buffered_cstrs_type)))
@@ -26,7 +27,7 @@
 	(use wove-file "./owners.wove" (only write_bridge_result_type write_native_type write_c_pointer_owner_checks))
 	(use wove-file "./members.wove" (only write_member ordinal_member named_member projected_member (type CMember)))
 	(use wove-file "./runtime.wove" (only open_array_layout_query write_c_number write_site_number))
-	(use wove-file "./names.wove" (only (value fixed_slot_role)))
+	(use wove-file "./names.wove" (only (value fixed_slot_role) (value borrowed_unwrap_role)))
 	(use wove-file "./text.wove" (only c_byte c_span c_literal_text c_type_text get_name (type CNameRole) (type CNameSpelling) record_name_role parameter_name_role fixed_array_name_role write_local_place write_local_name))
 
 	(let c_worker_receipt "wvrt_worker_receipt*")
@@ -96,6 +97,13 @@
 			(type u32) (output (mut (array u8))) (offset u32) (name_prefix i32) (writing bool))
 		(returns u32)
 		(body
+			(let payload (call descriptor_payload (&shared records) type))
+			(if
+				(:doc "A borrowed descriptor and its logical optional retain the same exact native integer typedef, width, qualifiers, and calling convention.")
+				payload.gtz
+				(then
+					(let row records[(call record_index payload)])
+					(return (call write_native_type (&shared source) nodes[row/native] (&mut output) offset writing))))
 			(if
 				(:doc "Function values use their canonical, fully prototyped C pointer type.")
 				(call is_callable_type type)
@@ -734,12 +742,36 @@
 			(return (call c_literal_text (&shared c_long_double_check_close)
 				(&mut output) type writing))))
 
+	(let descriptor_helper_open "static inline __attribute__((unused)) ")
+	(let descriptor_helper_value " wvrt_value,int32_t wvrt_file,int32_t wvrt_start,int32_t wvrt_end){wvrt_optional_require_present_at_span(wvrt_value!=(")
+	(let descriptor_helper_close ")0,wvrt_file,wvrt_start,wvrt_end);return wvrt_value;}\n")
+
+	(fn write_descriptor_unwrap_helper
+		(:doc "Generate one typed unwrap that checks presence and returns the original carrier unchanged, with one evaluated payload argument and no fixed-width surrogate.")
+		(params (source (shared (array u8))) (nodes (shared (array SourceNode))) (layout ScalarRecord)
+			(output (mut (array u8))) (offset u32) (name_prefix i32) (writing bool)) (returns u32)
+		(body
+			(let-mut cursor (call c_literal_text (&shared descriptor_helper_open) (&mut output) offset writing))
+			(set cursor (call write_native_type (&shared source) nodes[layout/native] (&mut output) cursor writing))
+			(set cursor (call c_byte (&mut output) cursor 32u8 writing))
+			(set cursor (call write_layout_role_name (&shared source) (&shared nodes) layout borrowed_unwrap_role
+				(&mut output) cursor name_prefix writing))
+			(set cursor (call c_byte (&mut output) cursor 40u8 writing))
+			(set cursor (call write_native_type (&shared source) nodes[layout/native] (&mut output) cursor writing))
+			(set cursor (call c_literal_text (&shared descriptor_helper_value) (&mut output) cursor writing))
+			(set cursor (call write_native_type (&shared source) nodes[layout/native] (&mut output) cursor writing))
+			(return (call c_literal_text (&shared descriptor_helper_close) (&mut output) cursor writing))))
+
 	(fn write_value_layout
 		(:doc `Emit one complete Wove value layout or native ABI assertion.`)
 		(params (source (shared (array u8))) (nodes (shared (array SourceNode))) (records (shared (array ScalarRecord))) (bindings (mut (array GraphBinding)))
 			(layout ScalarRecord) (used (shared (array u8))) (output (mut (array u8))) (offset u32) (name_prefix i32) (writing bool))
 		(returns u32)
 		(body
+			(if
+				(:doc "A logical descriptor option uses its payload's exact native scalar representation and declares no ordinary record fields.")
+				(layout/name.eq optional_descriptor_name)
+				(then (return offset)))
 			(if
 				(:doc "A checked callable layout emits a function-pointer typedef.")
 				(call is_callable_layout layout)
@@ -794,9 +826,10 @@
 							layout/first (&mut output) offset writing))))
 					(return offset)))
 			(if
-				(:doc "Admission has already checked the descriptor's native carrier; no value ABI is emitted while provenance support remains closed.")
-				(bool:or (call is_borrowed_descriptor_layout layout) (layout/name.eq optional_descriptor_name))
-				(then (return offset)))
+				(:doc "The native carrier was already proved by admission; the typed presence helper preserves its full representation.")
+				(call is_borrowed_descriptor_layout layout)
+				(then (return (call write_descriptor_unwrap_helper (&shared source) (&shared nodes) layout
+					(&mut output) offset name_prefix writing))))
 			(let exact (call native_exact_scalar_layout layout))
 			(if
 				(:doc "Clang checks the header's exact named scalar type and supplies its native layout.")

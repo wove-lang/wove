@@ -1,0 +1,75 @@
+(module emit_descriptor_options
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Emit exact-carrier optional operations without converting the descriptor payload to a pointer or a fixed-width integer.")
+
+	(use wove-file "../scalar/descriptor/types.wove" (only descriptor_payload))
+	(use wove-file "../scalar/records.wove" (only record_index (type ScalarRecord)))
+	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../source/owned.wove" (only (value optional_none)))
+	(use wove-file "../source/slice_options.wove" (only (value optional_view_absent)))
+	(use wove-file "./records.wove" (only write_layout_role_name write_value_type))
+	(use wove-file "./owners.wove" (only write_native_type))
+	(use wove-file "./names.wove" (only (value borrowed_unwrap_role)))
+	(use wove-file "./text.wove" (only c_literal_text c_byte write_temporary_name))
+	(use wove-file "./runtime.wove" (only close_runtime_call))
+
+	(let exact_zero_open "((")
+	(let exact_zero_close ")0)")
+	(let absent_open "!(")
+	(let absent_compare "!=(")
+	(let absent_close ")0)")
+	(let transport_open "__typeof__(((void)0,(")
+	(let transport_close ")0))")
+
+	(fn write_descriptor_transport_type
+		(:doc "A conditional needs an assignable result slot. C comma value conversion removes top-level carrier qualification without arithmetic promotion, width changes, or an evaluated payload; all other types keep their ordinary writer.")
+		(params (source (shared (array u8))) (nodes (shared (array SourceNode))) (records (shared (array ScalarRecord)))
+			(type u32) (output (mut (array u8))) (offset u32) (name_prefix i32) (writing bool)) (returns u32)
+		(body
+			(let payload (call descriptor_payload (&shared records) type))
+			(if
+				(:doc "Only a proved descriptor carrier uses the scalar value conversion; ordinary aggregates and callables preserve their existing representation.")
+				payload.eqz
+				(then (return (call write_value_type (&shared source) (&shared nodes) (&shared records) type
+					(&mut output) offset name_prefix writing))))
+			(let open (call c_literal_text (&shared transport_open) (&mut output) offset writing))
+			(let native (call write_native_type (&shared source) nodes[records[(call record_index payload)]/native]
+				(&mut output) open writing))
+			(return (call c_literal_text (&shared transport_close) (&mut output) native writing))))
+
+	(fn write_descriptor_option
+		(:doc "Use the captured exact native payload once for presence or unwrap; explicit absence contains only the native zero sentinel.")
+		(params (source (shared (array u8))) (nodes (shared (array SourceNode))) (records (shared (array ScalarRecord)))
+			(expressions (shared (array ScalarExpression))) (row ScalarExpression)
+			(output (mut (array u8))) (offset u32) (name_prefix i32) (writing bool)) (returns u32)
+		(body
+			(let-mut payload (call descriptor_payload (&shared records) row/type))
+			(if
+				(:doc "Presence produces bool, so its explicitly checked source child carries the exact optional payload identity.")
+				(row/kind.eq optional_view_absent)
+				(then (set payload (call descriptor_payload (&shared records) expressions[row/first]/type))))
+			(let layout records[(call record_index payload)])
+			(if
+				(:doc "An explicit none evaluates no owner, native function, or payload expression.")
+				(row/kind.eq optional_none)
+				(then
+					(let open (call c_literal_text (&shared exact_zero_open) (&mut output) offset writing))
+					(let type (call write_native_type (&shared source) nodes[layout/native] (&mut output) open writing))
+					(return (call c_literal_text (&shared exact_zero_close) (&mut output) type writing))))
+			(if
+				(:doc "A native comparison with exact (T)0 observes presence without releasing the source's compile-time loan.")
+				(row/kind.eq optional_view_absent)
+				(then
+					(let open (call c_literal_text (&shared absent_open) (&mut output) offset writing))
+					(let value (call write_temporary_name (&shared nodes) row/first (&mut output) open name_prefix writing))
+					(let compare (call c_literal_text (&shared absent_compare) (&mut output) value writing))
+					(let type (call write_native_type (&shared source) nodes[layout/native] (&mut output) compare writing))
+					(return (call c_literal_text (&shared absent_close) (&mut output) type writing))))
+			(let name (call write_layout_role_name (&shared source) (&shared nodes) layout borrowed_unwrap_role
+				(&mut output) offset name_prefix writing))
+			(let open (call c_byte (&mut output) name 40u8 writing))
+			(let value (call write_temporary_name (&shared nodes) row/first (&mut output) open name_prefix writing))
+			(return (call close_runtime_call (&mut output) value row/target row/start row/end writing))))
+)

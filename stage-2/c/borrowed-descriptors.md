@@ -6,9 +6,10 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 # Explicit-owner integer descriptors
 
 Design checkpoint for [#1199](https://github.com/wove-lang/wove/issues/1199).
-The spellings below are proposed compiler contracts, not implemented features.
-The checked-in baseline uses today's ordinary native aliases to reproduce the
-gap. Bundled descriptor providers remain disabled until enforcement is reviewed.
+The accepted contracts below are implemented by the
+[enforcement layer](borrowed-enforcement.md). The checked-in baseline preserves
+the original ordinary-alias reproducer. Bundled descriptor providers remain
+disabled until their separate activation review.
 
 An integer C carrier can encode a reference into another resource. Copying that
 integer does not extend the resource's lifetime. The existing #1196/#1197 audit

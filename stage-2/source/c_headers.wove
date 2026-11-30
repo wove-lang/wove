@@ -307,8 +307,8 @@
 					(bool:or (type.eq 5u32) (type.eq i64_type)))
 					(bool:and (u32:lt 9u32 type) (type.lt 13u32)))))))
 
-	(fn read_c_named_type
-		(:doc `Resolve an exact native type in the defining bridge's namespace.`)
+	(fn find_c_named_type
+		(:doc "Resolve a checked canonical native declaration before a particular value-position admission rule is applied.")
 		(params (source (shared (array u8))) (nodes (shared (array SourceNode))) (node SourceNode) (bridge i32) (context SelectionContext) (flags (shared (array u8))))
 		(returns CMemberRead)
 		(body
@@ -319,7 +319,7 @@
 			(if
 				(:doc "A native definition or diagnostic from this bridge takes precedence.")
 				(resource/error.gtz.or resource/declaration.not-ltz)
-				(then (return (call usable_c_value_type (&shared source) (&shared nodes) resource node))))
+				(then (return resource)))
 			(let dependency (call find_bridge_type_dependency (&shared source) (&shared nodes)
 				bridge start end))
 			(if
@@ -331,12 +331,32 @@
 				(:doc "An unavailable native type is diagnosed at the original type name.")
 				declaration.ltz
 				(then (return (call c_member_error start end 23u32))))
+			(return (call read_c_type_declaration (&shared source) (&shared nodes)
+				declaration context (&shared flags)))))
+
+	(fn read_c_named_type
+		(:doc "Resolve native types in ordinary value positions while keeping borrowed descriptors out of fields, globals, arrays, and reference fallbacks.")
+		(params (source (shared (array u8))) (nodes (shared (array SourceNode))) (node SourceNode) (bridge i32) (context SelectionContext) (flags (shared (array u8))))
+		(returns CMemberRead)
+		(body
 			(return (call usable_c_value_type (&shared source) (&shared nodes)
-				(call read_c_type_declaration (&shared source) (&shared nodes)
-					declaration context (&shared flags)) node))))
+				(call find_c_named_type (&shared source) (&shared nodes) node bridge context (&shared flags)) node))))
+
+	(fn read_c_descriptor_type
+		(:doc "Resolve only a checked bare borrowed descriptor at a direct native formal or optional factory-result boundary.")
+		(params (source (shared (array u8))) (nodes (shared (array SourceNode))) (node SourceNode) (bridge i32) (context SelectionContext) (flags (shared (array u8))))
+		(returns CMemberRead)
+		(body
+			(if (node/kind.not-eq 1u32) (then (return (call c_member_error node/start node/end 23u32))))
+			(let type (call find_c_named_type (&shared source) (&shared nodes) node bridge context (&shared flags)))
+			(if (type/error.gtz.or type/declaration.ltz) (then (return type)))
+			(let marker (call read_c_borrowed (&shared source) (&shared nodes)
+				(call form_parts (&shared source) (&shared nodes) nodes[type/declaration])))
+			(if marker/present (then (return type)))
+			(return (call c_member_error node/start node/end 23u32))))
 
 	(fn usable_c_value_type
-		(:doc "Keep admitted descriptor declarations out of every native value position until origin checking and adaptation are complete.")
+		(:doc "Keep descriptors out of ordinary native fields, globals, arrays and reference fallbacks; supported direct positions use their dedicated checked reader.")
 		(params (source (shared (array u8))) (nodes (shared (array SourceNode))) (type CMemberRead) (site SourceNode))
 		(returns CMemberRead)
 		(body
@@ -499,8 +519,11 @@
 			(if
 				(:doc "Integer aliases and consuming owners appear as bare names.")
 				(node/kind.eq 1u32)
-				(then (return (call read_c_bare_value (&shared source) (&shared nodes)
-					node bridge context (bool true) (&shared flags)))))
+				(then
+					(let descriptor (call read_c_descriptor_type (&shared source) (&shared nodes) node bridge context (&shared flags)))
+					(if descriptor/error.eqz (then (return descriptor)))
+					(return (call read_c_bare_value (&shared source) (&shared nodes)
+						node bridge context (bool true) (&shared flags)))))
 			(if
 				(:doc "Callback conversion is checked by the function's argument contract.")
 				(call is_c_callback_type (&shared source) (&shared nodes) node)
@@ -552,6 +575,13 @@
 				(then
 					(if snapshot
 						(then (return (call c_member_error node/start node/end 23u32))))
+					(let payload (call optional_type_operand (&shared source) (&shared nodes) node))
+					(if
+						(:doc "An integer-carried borrowed factory has an exact optional payload and an explicit source; ordinary pointer borrows keep their existing reader.")
+						payload.not-ltz
+						(then
+							(let descriptor (call read_c_descriptor_type (&shared source) (&shared nodes) nodes[payload] bridge context (&shared flags)))
+							(if descriptor/error.eqz (then (return descriptor)))))
 					(return (call read_c_nullable_record (&shared source) (&shared nodes)
 						node bridge context (&shared flags)))))
 			(if
@@ -708,10 +738,17 @@
 					(let-mut name parts/head)
 					(if
 						(:doc "A missing or extra operand is diagnosed at the parameter form.")
-						(fixed.not.and
-							(type.ltz.or
-								(i32:not-ltz nodes[type]/next_sibling)))
+						(fixed.not.and type.ltz)
 						(then (return (call c_member_error item/start item/end 23u32))))
+					(if
+						(:doc "Only a canonical borrowed descriptor may attach a paired Owner source; typed resolution waits until every formal exists.")
+						(bool:and fixed.not (i32:not-ltz nodes[type]/next_sibling))
+						(then
+							(let descriptor (call read_c_descriptor_type (&shared source) (&shared nodes) nodes[type] bridge context (&shared flags)))
+							(if descriptor/error.gtz (then (return (call c_member_error item/start item/end 23u32))))
+							(let clause nodes[type]/next_sibling)
+							(let origin (call read_return_origin (&shared source) (&shared nodes) nodes[clause] item))
+							(if origin/error.gtz (then (return (call c_member_error origin/start origin/end origin/error))))))
 					(let choice (call validate_form_metadata (&shared source) (&shared nodes) item parts))
 					(if
 						(:doc "A parameter cannot apply declaration selection.")
