@@ -1,0 +1,106 @@
+(module emit_c_init
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Validate selected native status atoms and use the saved result to activate the existing storage owner.")
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../source/c_init.wove" (only init_status_literal))
+	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
+	(use wove-file "../c/arguments.wove" (only is_c_storage_init_mode))
+	(use wove-file "./text.wove" (only c_byte c_span c_literal_text write_temporary_name))
+	(let check_open "WVRT_CHECK_C_INIT_STATUS(")
+	(let check_close ");\n")
+	(let inactive_open "!(")
+	(let same_status "==(")
+	(let next_status "||")
+
+	(fn write_init_status
+		(:doc "Emit a native identifier unchanged or normalize a signed decimal without accidentally producing C octal.")
+		(params (source (shared-array u8)) (node SourceNode) (output (mut-array u8)) (offset u32) (writing bool)) (returns u32)
+		(body
+			(if
+				(:doc "Native identifiers retain the selected header's definition and exact type.")
+				(bool:not (call init_status_literal (borrow-shared source) node))
+				(then (return (call c_span (borrow-shared source) node/start node/end (borrow-mut output) offset writing))))
+			(let-mut first node/start)
+			(let-mut cursor offset)
+			(if
+				(:doc "Keep the sign outside the canonical decimal magnitude.")
+				(u8:eq source[first] 45u8)
+				(then (set cursor (call c_byte (borrow-mut output) cursor 45u8 writing)) (set first first.inc)))
+			(while
+				(:doc "Leave one zero for a zero magnitude and remove only redundant leading zero digits.")
+				(first.lt (node/end.dec))
+				(body
+					(if (u8:not-eq source[first] 48u8) (then (break)))
+					(set first first.inc)))
+			(return (call c_span (borrow-shared source) first node/end (borrow-mut output) cursor writing))))
+
+	(fn write_init_status_check
+		(:doc "Check one native atom's integer type, compile-time value and i32 range in the ordinary native C context.")
+		(params (source (shared-array u8)) (node SourceNode) (output (mut-array u8)) (offset u32) (writing bool)) (returns u32)
+		(body
+			(let open (call c_literal_text (borrow-shared check_open) (borrow-mut output) offset writing))
+			(let atom (call write_init_status (borrow-shared source) node (borrow-mut output) open writing))
+			(return (call c_literal_text (borrow-shared check_close) (borrow-mut output) atom writing))))
+
+	(fn init_status_count
+		(:doc "Count status claims only on checked selected storage-initializer parameters.")
+		(params (nodes (shared-array SourceNode)) (parameters (shared-array ScalarParameter)) (function ScalarFunction)) (returns i32)
+		(body
+			(let-mut count 0i32)
+			(for
+				(:doc "The explicit status field is meaningful only for the existing fresh-storage initialization mode.")
+				(let index) (range function/params (function/params.add function/arity))
+				(body
+					(let parameter parameters[index])
+					(if (bool:not (call is_c_storage_init_mode parameter/c_mode)) (then (continue)))
+					(let-mut row parameter/c_init_statuses)
+					(while
+						(:doc "Every authored status has its own source claim in the shared validation observation.")
+						row.not-ltz
+						(body (set count count.inc) (set row nodes[row]/next_sibling)))))
+			(return count)))
+
+	(fn write_init_status_checks
+		(:doc "Emit selected status assertions once per checked native initializer declaration.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (parameters (shared-array ScalarParameter))
+			(function ScalarFunction) (output (mut-array u8)) (offset u32) (writing bool)) (returns u32)
+		(body
+			(let-mut cursor offset)
+			(for
+				(:doc "Other argument modes cannot reinterpret the named activation-status field.")
+				(let index) (range function/params (function/params.add function/arity))
+				(body
+					(let parameter parameters[index])
+					(if (bool:not (call is_c_storage_init_mode parameter/c_mode)) (then (continue)))
+					(let-mut row parameter/c_init_statuses)
+					(while
+						(:doc "Use native atoms directly, without fetching individual values or evaluating them in Wove.")
+						row.not-ltz
+						(body
+							(set cursor (call write_init_status_check (borrow-shared source) nodes[row] (borrow-mut output) cursor writing))
+							(set row nodes[row]/next_sibling)))))
+			(return cursor)))
+
+	(fn write_init_inactive
+		(:doc "Pass zero to existing activation when any declared status matches, retaining the original saved result and errno.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (first i32) (result i32)
+			(output (mut-array u8)) (offset u32) (name_prefix i32) (writing bool)) (returns u32)
+		(body
+			(let-mut cursor (call c_literal_text (borrow-shared inactive_open) (borrow-mut output) offset writing))
+			(let-mut row first)
+			(while
+				(:doc "Each comparison reads the original result temporary and a validated constant; native arguments are not reevaluated.")
+				row.not-ltz
+				(body
+					(if
+						(:doc "The finite disjunction has no implicit success status beyond the authored set.")
+						(row.not-eq first)
+						(then (set cursor (call c_literal_text (borrow-shared next_status) (borrow-mut output) cursor writing))))
+					(set cursor (call write_temporary_name (borrow-shared nodes) result (borrow-mut output) cursor name_prefix writing))
+					(set cursor (call c_literal_text (borrow-shared same_status) (borrow-mut output) cursor writing))
+					(set cursor (call write_init_status (borrow-shared source) nodes[row] (borrow-mut output) cursor writing))
+					(set cursor (call c_byte (borrow-mut output) cursor 41u8 writing))
+					(set row nodes[row]/next_sibling)))
+			(return (call c_byte (borrow-mut output) cursor 41u8 writing))))
+)
