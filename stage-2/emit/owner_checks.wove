@@ -3,6 +3,7 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Check the inline owner slots in an aggregate before transferring it to a Wove call.")
 
+	(use wove-file "../scalar/optional/types.wove" (only optional_record_payload is_optional_record_layout))
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/graph.wove" (only (type GraphBinding)))
@@ -27,12 +28,19 @@
 		(params (source (shared (array u8))) (nodes (shared (array SourceNode))) (records (shared (array ScalarRecord)))
 			(bindings (mut (array GraphBinding))) (type u32) (used (mut (array u8)))) (returns void)
 		(body
-			(if (bool:not (call is_owning_array_element (&shared records) type)) (then (return)))
+			(if (bool:not (bool:or (call is_owning_array_element (&shared records) type)
+				(u32:gtz (call optional_record_payload (&shared records) type)))) (then (return)))
 			(let index (call record_index type))
 			(let flags used[index])
 			(if (call has_owner_check flags) (then (return)))
 			(used.set index (u8:from-u32 (flags.to-u32.or owner_check_flag)))
 			(let layout records[index])
+			(if
+				(:doc "An option has one typed dependency and no source member chain.")
+				(call is_optional_record_layout layout)
+				(then
+					(call mark_owner_check (&shared source) (&shared nodes) (&shared records) (&mut bindings) layout/first.to-u32 (&mut used))
+					(return)))
 			(if
 				(:doc "The exact fixed element has one common validator regardless of extent.")
 				(call is_fixed_array layout)
@@ -159,6 +167,21 @@
 					(set field member/next_sibling)))
 			(return cursor)))
 
+	(let optional_check_open "if(wvrt_value->wvrt_present){")
+	(let optional_check_payload "wvrt_value->wvrt_value")
+
+	(fn write_optional_check_body
+		(:doc "An absent option has no inline occupancy obligation; a present option uses its exact payload's existing completeness check.")
+		(params (source (shared (array u8))) (nodes (shared (array SourceNode))) (records (shared (array ScalarRecord)))
+			(layout ScalarRecord) (output (mut (array u8))) (offset u32) (name_prefix i32) (writing bool)) (returns u32)
+		(body
+			(let test (call c_literal_text (&shared optional_check_open) (&mut output) offset writing))
+			(let check (call write_check_address (&shared source) (&shared nodes) records[(call record_index layout/first.to-u32)]
+				(&mut output) test name_prefix writing))
+			(let value (call c_literal_text (&shared optional_check_payload) (&mut output) check writing))
+			(let close (call c_literal_text (&shared forwarded_site) (&mut output) value writing))
+			(return (call c_byte (&mut output) close 125u8 writing))))
+
 	(fn write_owner_check
 		(:doc "Emit one completeness helper after its owning inline dependencies have been defined.")
 		(params (source (shared (array u8))) (nodes (shared (array SourceNode))) (records (shared (array ScalarRecord)))
@@ -172,6 +195,13 @@
 				(&mut output) param name_prefix writing))
 			(let body (call c_literal_text (&shared require_body) (&mut output) type writing))
 			(let-mut cursor body)
+			(if
+				(:doc "Record options preserve absence independently of a payload's inline slot occupancy.")
+				(call is_optional_record_layout layout)
+				(then
+					(let checked (call write_optional_check_body (&shared source) (&shared nodes) (&shared records)
+						layout (&mut output) body name_prefix writing))
+					(return (call c_literal_text (&shared close_definition) (&mut output) checked writing))))
 			(if
 				(:doc "Fixed arrays check occupancy and named records visit their inline fields.")
 				(call is_fixed_array layout)
