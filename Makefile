@@ -318,9 +318,12 @@ test-native-dependency-plan: $(NATIVE_COMPILER)
 # Give independent context checks to Make's workers while retaining the aggregate entry point.
 .PHONY: test-native-context-interface test-native-context-journal test-native-context-core \
 	test-native-context-capture test-native-context-certificates test-native-context-dependencies \
-	test-native-context-builds test-native-context-production
+	test-native-context-builds test-native-context-production test-native-context-prepared
 test-native-context-interface: test-native-context-journal test-native-context-core test-native-context-capture \
-	test-native-context-certificates test-native-context-dependencies test-native-context-builds test-native-context-production
+	test-native-context-certificates test-native-context-dependencies test-native-context-builds test-native-context-production test-native-context-prepared
+
+test-native-context-prepared: $(NATIVE_COMPILER)
+	$(PYTHON) tests/stage-2/native_context/prepared/check.py "$(NATIVE_COMPILER)"
 
 test-native-context-journal: $(STAGE2)/context-journal
 	"$(STAGE2)/context-journal"

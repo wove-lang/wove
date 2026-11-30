@@ -1,0 +1,85 @@
+(module prepared_body_rows
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Pack original checked body rows once while preserving each unit's declaration order.")
+
+	(use wove-file "../../scalar/function_rows.wove" (only checked_function_count (type ScalarFunction)))
+
+	(let max_prepared_rows
+		(:doc "Four-byte row entries stay within the compiler's signed byte-arena bound.")
+		536870911i32)
+
+	(struct PreparedBodyRows
+		(:doc "Offsets delimit native unit zero and each positive body unit; original retains the canonical body order without renumbering checked functions.")
+		(fields (offsets (array i32)) (rows (array i32)) (original (array i32))
+			(function_count i32) (units i32) (complete bool)))
+
+	(fn empty_body_rows
+		(:doc "An invalid or unallocatable internal table exposes no partially prepared membership.")
+		(params) (returns PreparedBodyRows)
+		(body
+			(return (PreparedBodyRows.new (offsets (array:alloc i32 0i32)) (rows (array:alloc i32 0i32))
+				(original (array:alloc i32 0i32)) (function_count 0i32) (units 0i32) (complete (bool false))))))
+
+	(fn prepare_body_rows
+		(:doc "Validate the complete original assignment table before allocating packed membership or permitting generation.")
+		(:expect (tests "stage-2/native_context/prepared/rows.wove" "stage-2/native_context/prepared/parts.wove")
+			(issues "gh:wove-lang/wove:206"))
+		(params (functions (shared (array ScalarFunction))) (assignments (shared (array i32))) (units i32))
+		(returns PreparedBodyRows)
+		(body
+			(let count (call checked_function_count (&shared functions)))
+			(if
+				(:doc "Every initialized row needs an assignment, and all i32 table byte extents must fit before allocation or addition.")
+				(bool:or (assignments.len.not-eq count)
+					(bool:or (units.ltz.or (units.gt (max_prepared_rows.sub 2i32))) (count.gt max_prepared_rows)))
+				(then (return (call empty_body_rows))))
+			(let-mut bodies 0i32)
+			(for
+				(:doc "Reject malformed units before exposing any output; foreign prototypes keep their checked rows but consume no body slot.")
+				(let row unit) (&shared assignments)
+				(body
+					(if (unit.ltz.or (unit.gt units)) (then (return (call empty_body_rows))))
+					(let function functions[row])
+					(if function/body.not-ltz (then (set bodies bodies.inc)))))
+			(let offset_allocation (array:try-alloc i32 (units.add 2i32)))
+			(if offset_allocation.is-null (then (return (call empty_body_rows))))
+			(let-mut offsets (move offset_allocation.unwrap))
+			(let row_allocation (array:try-alloc i32 bodies))
+			(if row_allocation.is-null (then (return (call empty_body_rows))))
+			(let-mut rows (move row_allocation.unwrap))
+			(let original_allocation (array:try-alloc i32 bodies))
+			(if original_allocation.is-null (then (return (call empty_body_rows))))
+			(let-mut original (move original_allocation.unwrap))
+			(let cursor_allocation (array:try-alloc i32 units.inc))
+			(if cursor_allocation.is-null (then (return (call empty_body_rows))))
+			(let-mut cursors (move cursor_allocation.unwrap))
+			(let-mut ordinal 0i32)
+			(for
+				(:doc "Count each owned body once and retain the original row sequence for the independent serial rendering.")
+				(let row unit) (&shared assignments)
+				(body
+					(let function functions[row])
+					(if function/body.ltz (then (continue)))
+					(let next (i32:inc offsets[unit.inc]))
+					(offsets.set unit.inc next)
+					(original.set ordinal row)
+					(set ordinal ordinal.inc)))
+			(for
+				(:doc "Each prefix is bounded by the validated original body count; an empty unit receives equal boundaries.")
+				(let unit) (range 0i32 units.inc)
+				(body
+					(let end (i32:add offsets[unit] offsets[unit.inc]))
+					(offsets.set unit.inc end)
+					(cursors.set unit offsets[unit])))
+			(for
+				(:doc "Appending in original row order preserves specialization and pinned-body identities inside every packed unit.")
+				(let row) (&shared original)
+				(body
+					(let unit assignments[row])
+					(let cursor cursors[unit])
+					(rows.set cursor row)
+					(cursors.set unit cursor.inc)))
+			(return (PreparedBodyRows.new (offsets (move offsets)) (rows (move rows)) (original (move original))
+				(function_count count) (units units) (complete (bool true))))))
+)

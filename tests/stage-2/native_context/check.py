@@ -94,7 +94,17 @@ def check_case(case, compiler, fixtures, project, baseline=None):
 	assert subprocess.run([program], cwd=project, timeout=30).returncode == case["exit"]
 	for names in case.get("parts", []):
 		parts = [project / "main.c", *(project / name for name in names)]
+		# Compare every emitted part and proof sidecar at the identical logical paths before candidate repetition.
+		if baseline:
+			control_rows = invoke(baseline, project, ["cc", case["entry"], "-o", "planned"], header, len(names))
+			compared = [header, *parts, *(project / name for name in
+				("context-serial.c", "context-witness.h", "context-callbacks.bin", "context-options.bin"))]
+			control_parts = {path: path.read_bytes() for path in compared}
 		report = invoke(compiler, project, ["cc", case["entry"], "-o", "planned"], header, len(names))
+		# Original row membership and writer preparation must preserve the complete externally inspectable layout.
+		if baseline:
+			assert report == control_rows, (report, control_rows)
+			assert all(path.read_bytes() == data for path, data in control_parts.items()), case["name"]
 		assert not any(row.kind == "closure-incomplete" for row in report), report
 		assert ordinary.read_bytes() == planned.read_bytes()
 		before = [path.read_bytes() for path in [header, *parts]]
