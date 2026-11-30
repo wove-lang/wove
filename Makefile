@@ -309,7 +309,7 @@ NATIVE_PARALLEL_SHARDS := 0 1 2 3
 NATIVE_PARALLEL_TARGETS := $(addprefix test-native-parallel-,$(NATIVE_PARALLEL_SHARDS))
 
 NATIVE_TESTS := $(NATIVE_CLI_TESTS) $(NATIVE_INTEROP_TESTS) $(NATIVE_PARALLEL_TARGETS) $(NATIVE_HEADER_TARGETS) \
-	test-native-discovery test-native-debug test-native-parallel test-native-fmt test-native-numeric test-native-library \
+	test-native-target-scope test-native-discovery test-native-debug test-native-parallel test-native-fmt test-native-numeric test-native-library \
 	test-native-library-cases test-native-library-units test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits $(NATIVE_HEADER_TESTS) test-native-stdlib-termination test-native-constant-batches test-native-entries
 .PHONY: $(NATIVE_TESTS)
 
@@ -380,6 +380,14 @@ test-native-context-production: $(NATIVE_COMPILER) $(STAGE2)/prepared-entry
 # Exercise bounded witness decoding and full signed/unsigned native identity fields.
 $(STAGE2)/context-journal: tests/stage-2/native_context/production/journal.wove $(NATIVE_COMPILER)
 	"$(NATIVE_COMPILER)" bin "$<" -o "$@"
+
+# Check command-scoped target queries through public roots and independent mutation fixtures.
+test-native-target-scope: $(STAGE2)/target-scope-controls
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(STAGE2)/target-scope-controls)" tests/stage-2/target_scope/controls.jsonc
+
+# Build the target-scope API fixture with ordinary installed-compiler settings.
+$(STAGE2)/target-scope-controls: tests/stage-2/target_scope/main.wove $(NATIVE_COMPILER) $(COMPILER_BUILD_INPUTS)
+	"$(NATIVE_COMPILER)" bin "$<" --jobs 1 -o "$@"
 
 test-native-discovery:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/discovery/check.py" "$(BOOTSTRAP_COMPILER)" "$(NATIVE_COMPILER)"
