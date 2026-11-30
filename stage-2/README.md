@@ -607,8 +607,9 @@ source order, stale lists are replaced, and uncalled active functions receive
 contents.
 
 Explicit operands are a partial selection and preserve saved caller lists.
-Refresh also skips if imports or semantic checks fail, a source changes during
-checking, an active imported source falls outside the discovered writable set,
+Refresh also skips if imports or semantic checks fail, a source, discovered
+root inventory, or resolved project configuration changes during checking,
+an active imported source falls outside the discovered writable set,
 or Clang cannot establish one frontend target. Ordinary native-header graphs
 are supported. Graphs requiring emitted native operands for named nulls,
 byte macros, or fixed native arguments currently skip refresh. Optional

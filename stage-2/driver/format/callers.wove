@@ -8,7 +8,9 @@
 	(use wove-file "../project/callers.wove" (only check_project_callers skipped_project_callers (type ProjectCallerEdits)))
 	(use wove-file "../arguments.wove" (only frontend_capacity write_probe_options write_probe_libraries))
 	(use wove-file "../target.wove" (only checked_selection))
-	(use wove-file "../files.wove" (only canonical_path))
+	(use wove-file "../files.wove" (only canonical_path file_stamp file_is_absent read_source_file))
+	(use wove-file "../sources/select.wove" (only select_source_paths))
+	(use wove-file "../../text/bytes.wove" (only same_bytes))
 	(use wove-file "../environment.wove" (only capture_environment))
 	(use wove-file "../timing.wove" (only (type CommandTiming)))
 	(use wove-file "../../source/target.wove" (only default_selection))
@@ -23,6 +25,7 @@
 		(fields (snapshot ProjectSnapshot) (callers ProjectCallerEdits)))
 
 	(let project_directory ".")
+	(let project_config "wovec.jsonc")
 
 	(fn skip_format_callers
 		(:doc "A partial selection or unavailable native selection leaves raw formatting fully available.")
@@ -55,7 +58,48 @@
 
 			(let callers (call check_format_snapshot (&shared snapshot) (&shared flags)
 				(&shared (options.range 0i32 frontend/probe_end)) (&shared (libraries.range 0i32 library_end)) (&mut timer)))
+			(let staged callers/result)
+			(if
+				(:doc "New roots or changed effective configuration invalidate the staged project before publication.")
+				(staged/skipped.not.and (bool:not (call format_inventory_current (&shared bytes) (&shared config)
+					invocation (&shared arguments) (&shared nodes) (&shared settings) (&shared paths) (&shared order) count)))
+				(then (return (FormatCallers.new (snapshot (move snapshot)) (callers (call skipped_project_callers 27u32))))))
 			(return (FormatCallers.new (snapshot (move snapshot)) (callers (move callers))))))
+
+	(fn format_config_current
+		(:doc "Keep the resolved profile and exclusion source unchanged, including an originally absent project file.")
+		(params (config (shared (array u8)))) (returns bool)
+		(body
+			(let stamp (call file_stamp (&shared project_config)))
+			(if config.len.eqz (then (return (call file_is_absent stamp))))
+			(if (stamp/length.not-eq config.len) (then (return (bool false))))
+			(let-mut current (array:alloc u8 config.len))
+			(return (bool:and (call read_source_file (&shared project_config) stamp (&mut current))
+				(call same_bytes (&shared config) 0i32 config.len (&shared current) 0i32 current.len)))))
+
+	(fn format_inventory_current
+		(:doc "Rediscover the same effective writable boundary after checking so a changed root set cannot publish partial callers.")
+		(params (bytes (shared (array u8))) (config (shared (array u8))) (invocation CommandInvocation)
+			(arguments (shared (array CommandArgument))) (nodes (shared (array JsonNode))) (settings (shared (array ProjectSetting)))
+			(paths (shared (array (array u8)))) (order (shared (array i32))) (count i32)) (returns bool)
+		(body
+			(if (bool:not (call format_config_current (&shared config))) (then (return (bool false))))
+			(let current (call select_source_paths (&shared bytes) (&shared config) invocation
+				(&shared arguments) (&shared nodes) (&shared settings) (bool false)))
+			(if (current/status.gtz.or (current/count.not-eq count)) (then (return (bool false))))
+			(let selected (&shared current/paths))
+			(let indices (&shared current/order))
+			(for
+				(:doc "Count equality alone cannot detect a removed root replaced by another path.")
+				(let index) (range 0i32 count)
+				(body
+					(let before (&shared paths[order[index]]))
+					(let after (&shared selected[indices[index]]))
+					(if
+						(:doc "The same selector sorts path spellings deterministically under the original exclusions.")
+						(bool:not (call same_bytes (&shared before) 0i32 before.len (&shared after) 0i32 after.len))
+						(then (return (bool false))))))
+			(return (call format_config_current (&shared config)))))
 
 	(fn check_format_snapshot
 		(:doc "Borrow the source owner only while checking, then return independent edit owners before it moves.")

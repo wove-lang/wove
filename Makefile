@@ -352,7 +352,7 @@ test-native-debug:
 # Check source formatting and filesystem replacement through a relocated compiler.
 test-native-fmt:
 	sh "$(NATIVE_CLI_FIXTURES)/fmt/check.sh" "$(PYTHON)" "$(abspath $(NATIVE_COMPILER))"
-	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/fmt/callers.py" "$(abspath $(NATIVE_COMPILER))"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(NATIVE_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/callers/cases.jsonc"
 
 test-native-numeric:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/half/check.py" "$(NATIVE_COMPILER)"
