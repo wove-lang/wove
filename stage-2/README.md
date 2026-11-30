@@ -611,8 +611,9 @@ Refresh also skips if imports or semantic checks fail, a source changes during
 checking, an active imported source falls outside the discovered writable set,
 or Clang cannot establish one frontend target. Ordinary native-header graphs
 are supported. Graphs requiring emitted native operands for named nulls,
-byte macros, or fixed native arguments currently skip refresh. This includes
-compiler graphs using those features; their remaining validator integration
+byte macros, or fixed native arguments currently skip refresh. Optional
+256-bit integer uses also skip because their capability check compiles and
+links a probe. This includes the current whole Stage 2 project; their remaining validator integration
 is separate work. A skipped refresh prints
 `fmt: skipped caller refresh; complete checked project unavailable` after
 successful raw formatting. It preserves the ordinary formatter's exit status

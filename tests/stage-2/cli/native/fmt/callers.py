@@ -254,6 +254,24 @@ def native(compiler, root, fixtures):
         clean(project)
 
 
+# C23 wide integers must skip before the existing compile/link capability probe can launch.
+def capability_link(compiler, root):
+    project = root / 'wide-integers'
+    path = project / 'main.wove'
+    source(path, f'(fn wide {SAVED} (params (x i256)) (returns i256) (body (return x))) '
+                 '(fn ordinary (params) (returns i32) (body (return 42i32)))')
+    (project / 'wovec.jsonc').write_text('// Copyright (c) 2026 wove contributors\n'
+        '// SPDX-License-Identifier: MIT OR Apache-2.0\n'
+        '{"profiles":[{"name":"default","cc":{"cstd":"c23"}}]}')
+    tool, journal, _ = clang_recorder(root, project)
+    fmt(compiler, project, skipped=True, environment=dict(os.environ, CLANG=str(tool)))
+    observed = [json.loads(line) for line in journal.read_text().splitlines()]
+    assert len(observed) == 1 and '-###' in observed[0], observed
+    assert '-std=c23' in observed[0], observed
+    assert SAVED in compact(path)
+    clean(project)
+
+
 # Exercise an ambiguous frontend job through the ordinary single-executable CLANG interface.
 def ambiguous(compiler, root):
     project = root / 'ambiguous'
@@ -280,6 +298,7 @@ def main():
         skipped(installed, root)
         native(installed, root, fixtures)
         ambiguous(installed, root)
+        capability_link(installed, root)
         publication(installed, root)
         freshness(installed, root)
     print('installed fmt checked project callers passed')
