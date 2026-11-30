@@ -646,9 +646,10 @@ probes used by both native commands and for the final Clang invocation in
 The driver applies the resolved standard after forwarded options at both
 the Clang driver and frontend levels.
 
-The native build commands are `cc` and `bin`. Native `bin` is serial by
-default. Use `--parallel` or set `parallel: true` in a project profile to
-compile eligible Wove graphs as numbered C units. `--parallel-jobs N`
+Native `bin` and `test` builds request parallel jobs by default. Eligible
+Wove graphs compile as numbered C units. Use `--no-parallel` or set
+`parallel: false` in a project profile to select serial builds. `--parallel`
+overrides a profile that disables parallel builds. `--parallel-jobs N`
 (or the profile's `parallelJobs`) limits both the number of units and
 active compiler jobs. Zero uses twice the online logical CPU count, and
 `--no-parallel` or an effective budget of one uses the serial build.
@@ -657,7 +658,7 @@ headers, and Clang options that cannot safely be repeated per unit.
 The retained `main.c` is the complete serial C translation unit in
 either mode.
 
-An opted-in executable graph that needs the original native context can
+An eligible executable graph that needs the original native context can
 also split after a complete native certificate. The driver keeps one
 `main.c` with the original C includes, storage and callbacks, and emits
 numbered Wove body units with `-ffreestanding`. All units keep the selected
