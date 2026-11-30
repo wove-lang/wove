@@ -138,14 +138,23 @@ def main():
 			if owners[standard, tuple(flags)] != shard:
 				continue
 			origin, header, *variant = case
+			# A provider can have a different defining public header on each platform.
+			if header.startswith("{"):
+				header = json.loads(header).get(sys.platform)
+				# Missing map entries exclude that origin on this platform.
+				if header is None:
+					continue
 			project = stage / f"{origin}-{standard}-{profile}"
 			# A separate fixture can provide C flags for an exact native control.
 			if variant:
 				source, extra_flags = variant
-				check_case(installed, clang, runtime, fixtures, project, header, standard,
-					[*flags, *json.loads(extra_flags)], source=source, execute=execute)
-				continue
-			check_case(installed, clang, runtime, fixtures, project, header, standard, flags, execute=execute)
+				# Explicit profile-only groups omit the base probe, retaining their outcomes below.
+				if source != "-":
+					check_case(installed, clang, runtime, fixtures, project, header, standard,
+						[*flags, *json.loads(extra_flags)], source=source, execute=execute)
+					continue
+			else:
+				check_case(installed, clang, runtime, fixtures, project, header, standard, flags, execute=execute)
 			# Project and bundled views exercise the same explicit platform and feature profiles.
 			for platform, selected_profile, source, diagnostic in field_cases:
 				# A field case can require an SDK family and a specific feature profile.

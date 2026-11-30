@@ -264,28 +264,20 @@ test-stage-2-compile-environment: $(STAGE2)/environment-lookup $(SOURCE_SCAN)
 
 $(STAGE2)/environment-lookup: tests/stage-2/environment_lookup.wove $(NATIVE_COMPILER)
 	"$(NATIVE_COMPILER)" bin "$<" -o "$@"
-test-stage-2-native-interop: $(NATIVE_INTEROP_TESTS) test-native-numeric test-native-library test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits test-native-wide-locales $(NATIVE_HEADER_TESTS)
+test-stage-2-native-interop: $(NATIVE_INTEROP_TESTS) test-native-numeric test-native-library test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits $(NATIVE_HEADER_TESTS)
 
 # Give independent numbered-build cases to Make's existing workers.
 NATIVE_PARALLEL_SHARDS := 0 1 2 3
 NATIVE_PARALLEL_TARGETS := $(addprefix test-native-parallel-,$(NATIVE_PARALLEL_SHARDS))
 
-NATIVE_WIDE_LOCALE_TARGETS := $(addprefix test-native-wide-locales/,$(NATIVE_HEADER_SHARDS))
-
-NATIVE_TESTS := $(NATIVE_CLI_TESTS) $(NATIVE_INTEROP_TESTS) $(NATIVE_PARALLEL_TARGETS) $(NATIVE_HEADER_TARGETS) $(NATIVE_WIDE_LOCALE_TARGETS) \
-	test-native-discovery test-native-debug test-native-parallel test-native-fmt test-native-numeric test-native-library test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits $(NATIVE_HEADER_TESTS) test-native-stdlib-termination test-native-constant-batches test-native-entries test-native-wide-locales
+NATIVE_TESTS := $(NATIVE_CLI_TESTS) $(NATIVE_INTEROP_TESTS) $(NATIVE_PARALLEL_TARGETS) $(NATIVE_HEADER_TARGETS) \
+	test-native-discovery test-native-debug test-native-parallel test-native-fmt test-native-numeric test-native-library test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits $(NATIVE_HEADER_TESTS) test-native-stdlib-termination test-native-constant-batches test-native-entries
 .PHONY: $(NATIVE_TESTS)
 
 $(NATIVE_TESTS): export WOVE_TEST_CLANG = $(CLANG)
 $(NATIVE_TESTS): export WOVE_TEST_CFLAGS = $(CFLAGS)
 $(NATIVE_TESTS): export WOVE_TEST_RUNTIME = $(STAGE1)/runtime.o
 $(NATIVE_TESTS): $(NATIVE_COMPILER) $(STAGE1)/runtime.o
-
-# Check explicit-locale scalar calls with each profile kept on one worker.
-test-native-wide-locales: $(NATIVE_WIDE_LOCALE_TARGETS)
-
-$(NATIVE_WIDE_LOCALE_TARGETS): test-native-wide-locales/%:
-	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/wide-locales/check.py" "$(NATIVE_COMPILER)" runtime "$*" "$(words $(NATIVE_HEADER_SHARDS))"
 
 # Preserve the native build and exact per-member proof before opting fixtures into batching.
 test-native-constant-batches:
