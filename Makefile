@@ -863,6 +863,12 @@ $(addprefix $(STAGE1)/reserve/,normal early): $(STAGE1)/reserve/%: \
 	$(OWNERSHIP_TESTS)/reserve/probe.h $(OWNERSHIP_TESTS)/reserve/faults.h tests/support/array_order_tracking.h
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
 
+# Keep local mutable field views out of the byte and nested-key ownership ledgers.
+$(addprefix $(STAGE1)/local_mut/,bytes.tracked keys.tracked): $(STAGE1)/local_mut/%.tracked: \
+	$(OWNERSHIP_TESTS)/local_mut/%.tracking.c $(STAGE1)/local_mut/%.tracked.o \
+	$(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
+
 # Check the nested workspace's three simultaneously live owners and their exact cleanup order.
 $(STAGE1)/reborrow.disjoint_fields.tracked: $(OWNERSHIP_TESTS)/reborrow.disjoint_fields.tracking.c \
 	$(STAGE1)/reborrow.disjoint_fields.tracked.o $(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h

@@ -996,14 +996,14 @@ class FunctionEmitter:
 	def site(self, line: int) -> str:
 		return f"(wvrt_location){{{self.source}, {line}, 1}}"
 
-	# Register a loan for a call argument or infer the type of a local shared view.
+	# Register a call loan or infer a local array view without taking ownership.
 	def borrow(self, node: Node, kind: BufferType | None) -> Value:
-		exclusive = kind is not None and kind.access == MUT
+		exclusive = kind.access == MUT if kind is not None else isinstance(node, Form) and node.tag == "&mut"
 		tag = "&mut" if exclusive else "&shared"
 		target, = checked_form(node, tag, 1).operands
 		target = self.access_form(target)
 		# A byte row can be borrowed directly from either kind of outer view.
-		if kind in (None, _BYTE_VIEW) and isinstance(target, Form) and target.tag == "array:get":
+		if not exclusive and kind in (None, _BYTE_VIEW) and isinstance(target, Form) and target.tag == "array:get":
 			receiver, subscript = checked_form(target, "array:get", 2).operands
 			binding, rows, fields = self.array_access(receiver, target.line)
 			# Only the supported row descriptors have a lowered borrowed representation.
@@ -1032,7 +1032,10 @@ class FunctionEmitter:
 			# Infer the local view only from a typed array descriptor.
 			if not isinstance(origin_kind, BufferType):
 				raise SourceError(node.line)
-			kind = BufferType(SHARED, origin_kind.element)
+			kind = BufferType(MUT if exclusive else SHARED, origin_kind.element)
+			# Mutable ranges retain the existing byte-only helper contract.
+			if exclusive and range_bounds is not None and kind.element != U8:
+				raise SourceError(node.line)
 		# The loan and its source must agree on the exact element type.
 		if not isinstance(origin_kind, (BufferType, FixedArrayType)) or origin_kind.element != kind.element:
 			raise SourceError(node.line)
@@ -2186,8 +2189,8 @@ class FunctionEmitter:
 		# Each name can be declared once in the current lexical scope.
 		if symbol in scope:
 			raise SourceError(name.line)
-		# A bound shared view refers to the original owner's storage.
-		if statement.tag == "let" and isinstance(initializer, Form) and initializer.tag == "&shared":
+		# A local view keeps the original descriptor's permission and storage without owning it.
+		if statement.tag == "let" and isinstance(initializer, Form) and initializer.tag in ("&shared", "&mut"):
 			value = self.borrow(initializer, None)
 		else:
 			value = self.expression(initializer)
