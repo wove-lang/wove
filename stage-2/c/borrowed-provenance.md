@@ -3,15 +3,15 @@ Copyright (c) 2026 wove contributors
 SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 
-# Closed descriptor provenance checkpoint
+# Descriptor provenance checkpoint
 
 This is the provenance layer of [#1199](https://github.com/wove-lang/wove/issues/1199),
 following the [design](borrowed-descriptors.md) and reviewed
 [type admission](borrowed-admission.md). It adds checked origin facts and connects
-them to the existing return and loan checks. Public descriptor factories, value
-admission, native optional-result adaptation, and bundled provider activation
-remain closed. The following facts are internal checker support, not a claim
-that the proposed descriptor source examples can already compile and execute.
+them to the existing return and loan checks. The original checkpoint kept public descriptor value routes closed. The
+[enforcement layer](borrowed-enforcement.md) now opens supported direct
+signatures, factories, immutable locals and optional operations using these
+same facts. Bundled provider activation remains separate.
 
 ## Exact types and origins
 

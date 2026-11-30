@@ -15,6 +15,7 @@
 	(use wove-file "../diagnostics/context.wove"
 		(only (type DiagnosticContext) (type SourceLocation) no_source_location no_diagnostic_context))
 
+	(use wove-file "./descriptor/read.wove" (only read_descriptor_type))
 	(use wove-file "./descriptor/types.wove" (only descriptor_payload descriptor_owner_type))
 	(use wove-file "./descriptor/origin.wove" (only descriptor_origin descriptor_parameter_origin))
 	(use wove-file "./descriptor/formals.wove" (only resolve_descriptor_formals descriptor_pair_mismatch shared_owner_formal))
@@ -71,7 +72,7 @@
 	(use wove-file "./records.wove"
 		(only scope_at enum_operand_type checked_enum_value is_generic_template is_callable_type callable_index callable_layout_shape (value callable_alias_kind) declaration_kind register_module_records register_module_record_arrays register_owned_rows order_record_layouts validate_record_array_fields value_type copyable_type owned_array_leaf_type is_owning_array_element has_inline_owner_slots is_owning_record is_scoped_record read_parameter_type read_optional_native_parameter optional_record_borrow_type read_view_parameter_extent find_record pointer_owner_definition record_type record_index is_record_type
 			find_member member_value_type native_field_type read_member_operand register_static_array find_fixed_array_type is_fixed_array is_enum_layout is_payload_enum is_typed_slice is_fixed_scalar_slice typed_slice_type encode_place_type slice_element_code slice_element_type is_readable_slice is_writable_slice shared_byte_rows_type
-			is_array_owner owning_array_type array_owner_element array_slot_code owner_view_type read_owned_array_type byte_rows_owner_type is_native_integer native_value_type find_native_node (type ScalarRecord)
+			is_array_owner owning_array_type array_owner_element array_slot_code owner_view_type read_owned_array_type byte_rows_owner_type is_native_integer is_borrowed_descriptor_layout native_value_type find_native_node (type ScalarRecord)
 			is_native_record native_exact_scalar_type is_optional_record_borrow is_optional_buffered_record is_buffered_record buffered_record_layout is_place_reference is_mutable_place_reference place_reference_type place_reference_target mutable_scalar_target record_receiver_type))
 	(use wove-file "./callable_types.wove" (only callable_parameter_type))
 	(use wove-file "./function_rows.wove" (only checked_function_count resolve_call_target find_function_instance find_parameter find_function_parameter
@@ -168,6 +169,11 @@
 							(&shared records) (&mut bindings)
 							scope/file scope/source_base type_node))))
 					(if
+						(:doc "Only a direct function result can select a borrowed descriptor and its exact optional payload; storage and generic readers remain closed.")
+						result.eqz
+						(then (set result (call read_descriptor_type (&shared source) (&shared nodes) (&shared records)
+							(&mut bindings) scope/file scope/source_base type_node (bool true)))))
+					(if
 						(:doc "An owned descriptor identifies the result by its element type.")
 						result.eqz
 						(then (set result (call owned_result_type (&shared source) (&shared nodes)
@@ -203,11 +209,12 @@
 							(call is_scoped_record (&shared records) result))
 						(then (set result 0u32)))
 					(if
-						(:doc "A source contract applies to a view or a scoped record without owned storage.")
+						(:doc "A source contract applies to an exact descriptor, a view, or a scoped record without owned storage.")
 						(borrowed.and
-							(bool:not (bool:or (call is_readable_slice result)
-								(bool:and (call is_scoped_record (&shared records) result)
-									(bool:not (call is_owning_record (&shared records) result))))))
+							(bool:not (bool:or (u32:gtz (call descriptor_payload (&shared records) result))
+								(bool:or (call is_readable_slice result)
+									(bool:and (call is_scoped_record (&shared records) result)
+										(bool:not (call is_owning_record (&shared records) result)))))))
 						(then (set result 0u32)))
 					(if
 						(:doc "The C entry requires i32 in every compilation mode.")
@@ -280,6 +287,11 @@
 						native
 						(then (set token_mode (call c_macro_token_mode (&shared source) type_node))))
 					(let-mut declared_type 0u32)
+					(if
+						(:doc "Wove direct formals carry exact borrowed types through their provenance checks rather than the ordinary copyable-layout reader.")
+						(native.not.and checked/error.gtz)
+						(then (set declared_type (call read_descriptor_type (&shared source) (&shared nodes) (&shared records)
+							(&mut bindings) scope/file scope/source_base operand (bool true)))))
 					(if
 						(:doc "A checked token formal occupies a syntax slot with no runtime value type.")
 						token_mode.gtz
@@ -389,7 +401,11 @@
 												(:doc "Each checked unowned declaration must have a registered type row.")
 												row.ltz
 												(then (return (call entry_at type_node -1i32 23u32))))
-											(set target (call native_value_type (&shared records) row))))))
+											(if
+												(:doc "Only this checked bare native formal may use the opaque descriptor value ABI; structural references and storage paths remain closed.")
+												(bool:and (type_node/kind.eq 1u32) (call is_borrowed_descriptor_layout records[row]))
+												(then (set target (call record_type row)))
+												(else (set target (call native_value_type (&shared records) row))))))))
 							(set type target)
 							(if
 								(:doc "A by-value pointer owner consumes. A shared pointer owner keeps its existing ABI.")
@@ -3294,7 +3310,7 @@
 				(tag.eq (call optional_unwrap_kind))
 				(then (return (call plan_view_option (&shared source) (&shared nodes)
 					reference index expected tag caller statement view_start
-					(&shared parameters) (&shared statements) (&mut expressions)))))
+					(&shared parameters) (&shared statements) (&mut expressions) (&shared records)))))
 			(if
 				(:doc "A resource formal can lend a projected owner slot or a named handle.")
 				(call is_native_owner expected)
@@ -3369,7 +3385,7 @@
 				(bool:and (tag.eq (call optional_unwrap_kind)) (keyword.eq 35u32))
 				(then (return (call plan_view_option (&shared source) (&shared nodes)
 					reference index infer_shared_array tag caller statement view_start
-					(&shared parameters) (&shared statements) (&mut expressions)))))
+					(&shared parameters) (&shared statements) (&mut expressions) (&shared records)))))
 			(let-mut inferred infer_shared_array)
 			(if (keyword.eq 39u32) (then (set inferred infer_mut_array)))
 			(if
@@ -4767,7 +4783,7 @@
 				(bool:or (tag.eq optional_view_absent) (tag.eq (call optional_unwrap_kind)))
 				(then (return (call plan_view_option (&shared source) (&shared nodes)
 					node index expected tag caller statement view_start
-					(&shared parameters) (&shared statements) (&mut expressions)))))
+					(&shared parameters) (&shared statements) (&mut expressions) (&shared records)))))
 			(if
 				(:doc "A function reference yields the checked defining function's address.")
 				(tag.eq fn_ref_kind)
@@ -6453,6 +6469,29 @@
 					(set parameter parameter.inc)))
 			(return owner)))
 
+	(fn seed_descriptor_parameters
+		(:doc "Keep incoming descriptor and optional origins live for the complete function call using the existing lexical loan chain.")
+		(params (caller ScalarFunction) (parameters (shared (array ScalarParameter))) (records (shared (array ScalarRecord)))
+			(statements (mut (array ScalarStatement))) (expressions (mut (array ScalarExpression)))) (returns i32)
+		(body
+			(let-mut previous -1i32)
+			(for
+				(:doc "Only this caller's checked formal interval contributes incoming loans; no process-global or other-function state participates.")
+				(let formal) (range caller/params (caller/params.add caller/arity))
+				(body
+					(let parameter parameters[formal])
+					(if
+						(:doc "An incoming nonowning value cannot become independent merely because no local copy was declared.")
+						(u32:gtz (call descriptor_payload (&shared records) parameter/type))
+						(then
+							(let name parameter/name)
+							(expressions.set name (call expression_row 2u32 parameter/type formal -1i32 0i32 0i32 (bool false)))
+							(statements.set name (ScalarStatement.new (kind 15u32) (target name) (value name) (type parameter/type)
+								(first -1i32) (previous_owner -1i32) (falls_through (bool true)) (move_site -1i32)
+								(paths 0u32) (previous_loan previous)))
+							(set previous name)))))
+			(return previous)))
+
 	(fn plan_function_body
 		(:doc `Check one function in source order and merge return paths at block boundaries.
 
@@ -6473,7 +6512,8 @@
 			(let-mut falls_through (bool true))
 			(let-mut previous_owner (call seed_owned_parameters caller (&shared parameters)
 				(&shared records) (&mut statements)))
-			(let-mut previous_loan -1i32)
+			(let-mut previous_loan (call seed_descriptor_parameters caller (&shared parameters) (&shared records)
+				(&mut statements) (&mut expressions)))
 			(while
 				(:doc "Visit remaining statements or leave nested blocks until the function body is complete.")
 				(index.not-ltz.or (block.not-eq outer))

@@ -1231,6 +1231,12 @@ wvrt_array *wvrt_snapshot_cstrs_at_span(char *const *wvrttable, int32_t wvrtfile
 	return wvrt_rows;
 }
 
+// Check an already-computed presence bit using the shared optional failure policy.
+void wvrt_optional_require_present_at_span(bool present, int32_t file, int32_t start, int32_t end) {
+	// An absent payload reports its original unwrap span before any value is returned.
+	if (!present) { wvrt_trap_at_span(file, start, end, "optional value is absent"); }
+}
+
 // Extract the same Wove allocation after checking a snapshot's presence.
 wvrt_array *wvrt_require_array_at_span(wvrt_array *wvrtvalue, int32_t wvrtfile,
 	int32_t wvrtstart, int32_t wvrtend) {

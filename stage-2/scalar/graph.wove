@@ -8,6 +8,8 @@
 	and tree base for binding, call-site identity, and diagnostics. Use the
 	canonical virtual path and declared module name to namespace C identities.`)
 
+	(use wove-file "./descriptor/formals.wove" (only shared_owner_formal descriptor_parameter_interval))
+	(use wove-file "./descriptor/types.wove" (only intern_optional_descriptor optional_descriptor_type descriptor_payload descriptor_owner_type))
 	(use wove-file "../source/scan.wove" (only check_source_form semantic_tree_rows build_semantic_tree (type FormCheck) (type SourceNode)))
 	(use wove-file "../source/module.wove" (only form_parts read_module_for_target (type ModuleRead) (type SelectedDeclaration)))
 	(use wove-file "../source/types.wove" (only is_builtin_integer source_builtin_type void_type))
@@ -40,7 +42,7 @@
 	(use wove-file "./generics/functions.wove" (only expand_graph_functions (type FunctionInstance)))
 	(use wove-file "./generics/selector_uses.wove" (only defer_uninstantiated_selectors))
 	(use wove-file "./specializations.wove" (only register_module_specializations validate_record_template_constants))
-	(use wove-file "./records.wove" (only scope_at read_checked_template_parameters register_module_records register_module_record_arrays register_owned_rows order_record_layouts validate_record_array_fields declaration_kind find_native_node find_native_definition native_value_type is_native_integer native_exact_scalar_type is_native_record is_record_type record_type record_index buffered_record_type optional_record_borrow_type is_place_reference is_mutable_place_reference place_reference_target byte_rows_owner_type slice_element_type is_callable_type check_array_extent intern_fixed_array find_fixed_array_type (type ScalarRecord)))
+	(use wove-file "./records.wove" (only scope_at read_checked_template_parameters register_module_records register_module_record_arrays register_owned_rows order_record_layouts validate_record_array_fields declaration_kind find_native_node find_native_definition native_value_type is_borrowed_descriptor_layout is_native_integer native_exact_scalar_type is_native_record is_record_type record_type record_index buffered_record_type optional_record_borrow_type is_place_reference is_mutable_place_reference place_reference_target byte_rows_owner_type slice_element_type is_callable_type check_array_extent intern_fixed_array find_fixed_array_type (type ScalarRecord)))
 	(use wove-file "./owners.wove" (only optional_byte_owner_type optional_owner_type))
 	(use wove-file "./c_packed.wove" (only invalid_packed_dimension))
 	(use wove-file "./native_owner_types.wove" (only native_owner_type native_owner_row_limit is_native_owner))
@@ -482,6 +484,16 @@
 				(index.lt next)
 				(body
 					(let row records[index])
+					(if
+						(:doc "Every admitted borrowed payload has one canonical optional identity before any function signature is resolved.")
+						(call is_borrowed_descriptor_layout row)
+						(then
+							(let appended (call intern_optional_descriptor (&mut records) next (call record_type index)))
+							(if
+								(:doc "An exhausted type table fails at the defining descriptor before a partial signature can escape.")
+								appended.ltz
+								(then (return (call signatures_result 0i32 0i32 next -1i32 row/file 0i32 0i32 16u32))))
+							(set next appended)))
 					(set next (call register_borrowed_owner (&shared arena) (&shared nodes)
 						row (&shared files) (&shared trees) context (&mut records) next (&shared flags)))
 					(if
@@ -911,22 +923,38 @@
 					(if row.ltz (then (return (call entry_at result_node -1i32 23u32))))
 					(let layout (call record_type row))
 					(if
-						(:doc "Both caller places remain exclusively lent until the optional result leaves scope.")
-						caller_backed
+						(:doc "A descriptor factory keeps its exact integer carrier while its optional result borrows one explicitly shared canonical Owner formal.")
+						(call is_borrowed_descriptor_layout records[row])
 						(then
-							(let buffer (call checked_record_out_scratch (&shared arena) (&shared nodes)
-								(&shared records) (&shared parameters) out return_source layout next_param limit))
-							(if buffer/error.gtz (then (return buffer)))
-							(set return_scratch buffer/operand)
-							(set result_type (call buffered_record_type layout (bool true))))
-						(else
-							(let param parameters[return_source])
+							(let type (call optional_descriptor_type (&shared records) layout))
 							(if
-								(:doc "A direct native pointer result borrows its original handle exclusively.")
-								(bool:not (bool:and (call is_native_owner param/type)
-									(param/c_mode.eq (call c_handle_mut_mode))))
+								(:doc "Optional identity and a fixed native call are required before the source contract can become a callable signature.")
+								(bool:or type.eqz (caller_backed.or (snapshot/active.or (contracts/macro.or contracts/variadic.not-eqz))))
+								(then (return (call entry_at result_node -1i32 23u32))))
+							(let owner (call descriptor_owner_type (&shared records) layout))
+							(if
+								(:doc "A native forwarding factory cannot infer a loan from descriptor bits or a mutable, consuming, nullable, or unrelated formal.")
+								(bool:not (call shared_owner_formal (&shared arena) (&shared nodes) (&shared parameters) return_source owner))
 								(then (return (call entry_at name -1i32 23u32))))
-							(set result_type (call optional_record_borrow_type layout))))))
+							(set result_type type))
+						(else
+							(if
+								(:doc "Both caller places remain exclusively lent until the optional result leaves scope.")
+								caller_backed
+								(then
+									(let buffer (call checked_record_out_scratch (&shared arena) (&shared nodes)
+										(&shared records) (&shared parameters) out return_source layout next_param limit))
+									(if buffer/error.gtz (then (return buffer)))
+									(set return_scratch buffer/operand)
+									(set result_type (call buffered_record_type layout (bool true))))
+								(else
+									(let param parameters[return_source])
+									(if
+										(:doc "A direct native pointer result borrows its original handle exclusively.")
+										(bool:not (bool:and (call is_native_owner param/type)
+											(param/c_mode.eq (call c_handle_mut_mode))))
+										(then (return (call entry_at name -1i32 23u32))))
+									(set result_type (call optional_record_borrow_type layout))))))))
 			(if
 				(:doc "Use the defining native type for each selected result.")
 				(resource.gtz.and (from.ltz.and snapshot/array.not))
@@ -962,6 +990,12 @@
 				input/error.gtz
 				(then (return (EntryRead.new (operand -1i32) (start input/start)
 					(end input/end) (error input/error) (related -1i32) (reason 0u32) (binding -1i32)))))
+			(let descriptor_signature (bool:or (u32:gtz (call descriptor_payload (&shared records) result_type))
+				(call descriptor_parameter_interval (&shared records) (&shared parameters) next_param limit)))
+			(if
+				(:doc "Opaque borrowed values use fixed synchronous native calls; macro, variadic, and snapshot adapters have no descriptor origin substitution contract.")
+				(bool:and descriptor_signature (contracts/macro.or (contracts/variadic.not-eqz.or snapshot/active)))
+				(then (return (call entry_at node -1i32 23u32))))
 			(functions.set index
 				(ScalarFunction.new (c_name_ordinal 0i32) (declaration declaration) (origin declaration) (name name)
 					(params next_param) (arity arity)
@@ -973,7 +1007,7 @@
 					(c_snapshot snapshot/active) (c_snapshot_drop drop)
 					(c_snapshot_field snapshot_field) (c_snapshot_extent snapshot/extent)
 					(c_snapshot_source projection) (c_snapshot_record snapshot_schema) (c_snapshot_array snapshot/array) (c_snapshot_bytes snapshot/bytes) (c_snapshot_packed snapshot/packed) (c_formals first)
-					(c_prototype (contracts/prototype.or snapshot/array))
+					(c_prototype (descriptor_signature.or (contracts/prototype.or snapshot/array)))
 					(c_input_record input/record) (c_input_data input/data)
 					(c_input_count input/count) (c_input_pointer_name input/pointer_name)
 					(c_input_count_name input/count_name)

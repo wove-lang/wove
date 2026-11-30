@@ -8,7 +8,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 This is the first implementation checkpoint of
 [#1199](https://github.com/wove-lang/wove/issues/1199), following
 [the descriptor design](borrowed-descriptors.md). It validates declarations and
-native carrier facts. Descriptor values and factories remain unavailable.
+native carrier facts. Its original checkpoint kept value routes closed;
+[enforcement](borrowed-enforcement.md) now admits the supported direct routes.
 The bundled descriptor providers remain disabled.
 
 ```wove
