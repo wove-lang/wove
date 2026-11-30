@@ -1018,7 +1018,8 @@ and writable outputs. Remaining math work is confined to these contracts:
 The initial `<wctype.h>` slice exposes twelve classifiers (`iswalnum`,
 `iswalpha`, `iswblank`, `iswcntrl`, `iswdigit`, `iswgraph`, `iswlower`,
 `iswprint`, `iswpunct`, `iswspace`, `iswupper` and `iswxdigit`) and
-`towlower`/`towupper`. The `<wchar.h>` slice exposes only `btowc`/`wctob`.
+`towlower`/`towupper`. The `<wchar.h>` slice exposes `btowc`/`wctob` and
+the eight scalar stream operations listed below.
 Both use the canonical `Wint` native `wint_t` alias and typed `WEOF` from
 `<wctype.h>`. Classifiers preserve the native C `int`, including nonzero
 values other than one. No wide string representation is implied.
@@ -1039,6 +1040,47 @@ always four bytes. The native typedef preserves this difference. The
 remaining descriptor, wide-string, state and varargs interfaces
 are deliberately outside this slice; their concrete contracts remain
 listed below and in each provider. Neither header has full coverage.
+
+### Wide stream scalar operations
+
+The reverse LLVM header inventory found these eight declarations ready for
+the existing scalar and borrowed-stream ABI. They reuse `File` from
+`<stdio.h>`, `WChar` (`wchar_t`) from `<stddef.h>` and `Wint` (`wint_t`)
+from `<wctype.h>`. No new bridge pragma or bundled-header special case is
+involved. In particular, `fputwc`, `putwc` and `putwchar` take `WChar`,
+not `Wint`: the audited glibc ABI distinguishes their signedness even
+though Darwin uses signed `int` for both.
+
+| Member | Native contract and individual fixture evidence |
+| --- | --- |
+| `fwide` | `int(FILE *, int)`. A fresh stream reports zero; positive mode establishes wide orientation, negative mode cannot reverse it, and `rewind` preserves it. A stream oriented by byte output remains byte-oriented. Only the result's sign is meaningful. |
+| `fgetwc` | `wint_t(FILE *)`. Reads the expected character, an embedded NUL, a pushed character and the exact `WEOF` at end of file. |
+| `getwc` | `wint_t(FILE *)`. Reads the next character in source order and preserves pushback, `WEOF` and EOF-indicator behavior. |
+| `getwchar` | `wint_t(void)`. An isolated process reads its manifest-supplied stdin byte, then `WEOF`, then a character pushed back on stdin. |
+| `fputwc` | `wint_t(wchar_t, FILE *)`. Writes characters and NUL to a temporary stream; direct C checks every character. Read-only output returns `WEOF` and sets the stream error indicator. |
+| `putwc` | `wint_t(wchar_t, FILE *)`. Writes a second character to the same stream, checked by direct C; read-only output also preserves `WEOF` and the error indicator. |
+| `putwchar` | `wint_t(wchar_t)`. The isolated process writes one character to stdout; the manifest compares the exact output byte and the Wove test checks its native result. |
+| `ungetwc` | `wint_t(wint_t, FILE *)`. One-character pushback preserves the following data and clears EOF. Passing `WEOF` fails without clearing the EOF indicator. |
+
+These are C95 interfaces and require no OS or C-mode guard in the audited
+matrix. Exact prototypes were checked with Apple Clang 21 and LLVM Clang 22,
+macOS SDK 27.2 and glibc 2.41 on arm64 and x86-64, in C11/C17/C23 and the
+four shared feature profiles (96 configurations). The installed compiler
+and equivalent project provider run the same per-member fixture outside
+the checkout. The tests also observe descriptor reuse after lexical
+cleanup and explicit `fclose`, reject a moved stream and a `Wint` supplied
+where `WChar` is required, and retain the missing-handle trap.
+
+The caller must obey C's stream orientation, locale and update-stream
+sequencing rules; the bridge does not retain a stream loan or character
+storage. Counted wide-buffer operations such as `wmemcmp` remain a separate
+provider and extent-test slice. Terminated wide strings (`fgetws`, `fputws`,
+`wcs*`) need checked wide-string storage and termination, and the
+pointer-returning `wmem*` calls need returned-alias validation. Stateful
+conversion (`mbr*`, `mbs*`, `wcr*`, `wcsrtombs`) needs `mbstate_t` plus exact
+nullable buffer/state rules. Wide formatted I/O needs wide formats,
+format-directed outputs and `va_list`; none is implied by scalar stream
+support. These omissions remain beside the provider's disabled inventory.
 
 The explicit-locale scalar slice adds the twelve `isw*_l` classifiers and
 `towlower_l`/`towupper_l` in glibc `<wctype.h>` and Darwin `<xlocale.h>`, plus
