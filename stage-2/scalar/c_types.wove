@@ -17,12 +17,13 @@
 	(use wove-file "../source/c_names.wove" (only c_function_opening))
 	(use wove-file "../source/c_formals.wove" (only next_c_value_formal))
 	(use wove-file "../source/c_arguments.wove" (only read_c_view_type is_c_callback_type))
-	(use wove-file "../source/c_headers.wove" (only read_c_native_parameter read_c_named_field_type))
+	(use wove-file "../source/c_headers.wove" (only read_c_native_parameter read_c_named_field_type find_c_borrowed_owner))
+	(use wove-file "../source/c_borrowed.wove" (only read_c_borrowed))
 	(use wove-file "../source/c_records.wove" (only is_c_record read_c_record read_c_inline_field c_pointer_field_kind))
 	(use wove-file "../source/c_owners.wove" (only read_c_type c_owner_uses_typedef c_type_exact (value c_exact_long_double) (value c_exact_nullptr)))
 	(use wove-file "../emit/names.wove" (only source_identity hash_spelling child_identity (value record_role)))
 	(use wove-file "./callable_types.wove" (only read_callable_type))
-	(use wove-file "./records.wove" (only intern_callable_layout find_native_definition (value native_pointer_owner_tag) (value native_storage_owner_tag) (value native_long_double_count) (value native_nullptr_count) (type ScalarRecord)))
+	(use wove-file "./records.wove" (only intern_callable_layout find_native_definition is_borrowed_descriptor_layout (value native_pointer_owner_tag) (value native_storage_owner_tag) (value native_long_double_count) (value native_nullptr_count) (value native_borrowed_descriptor_count) (type ScalarRecord)))
 	(use wove-file "./syntax.wove" (only scalar_type entry_at (type EntryRead)))
 
 	(fn bridge_member_identity
@@ -40,7 +41,8 @@
 	(fn remember_native_type
 		(:doc `Register a checked native value or owner type by its canonical defining row.`)
 		(params (arena (shared (array u8))) (nodes (shared (array SourceNode))) (file i32) (base i32)
-			(input SuppliedFile) (declaration i32) (records (mut (array ScalarRecord))) (next i32))
+			(input SuppliedFile) (declaration i32) (records (mut (array ScalarRecord))) (next i32)
+			(context SelectionContext) (flags (shared (array u8))))
 		(returns i32)
 		(body
 			(let relative (declaration.sub base))
@@ -49,7 +51,8 @@
 				(i32:lt -1i32 (call find_native_definition (&shared records) file relative))
 				(then (return next)))
 			(let node nodes[declaration])
-			(let name (struct:get (call form_parts (&shared arena) (&shared nodes) node) name))
+			(let parts (call form_parts (&shared arena) (&shared nodes) node))
+			(let name parts/name)
 			(let-mut literal 0i32)
 			(let-mut first -1i32)
 			(let-mut count -1i32)
@@ -84,10 +87,19 @@
 								(:doc "C23 null values bind to the distinct native null type.")
 								(exact.eq c_exact_nullptr)
 								(then (set count native_nullptr_count)))))))
+			(let borrowed (call read_c_borrowed (&shared arena) (&shared nodes) parts))
+			(if
+				(:doc "The source graph has checked this marker; retain the original C spelling and canonical flattened owner independently.")
+				borrowed/present
+				(then
+					(let owner (call find_c_borrowed_owner (&shared arena) (&shared nodes)
+						declaration context (&shared flags)))
+					(set first owner/declaration)
+					(set count native_borrowed_descriptor_count)))
 			(let-mut identity 0u32)
 			(if
-				(:doc "An integer alias can be the leaf of an owning element in a fixed array.")
-				(bool:and (count.eq -1i32) literal.gtz)
+				(:doc "Ordinary integers and borrowed descriptors retain distinct logical identities even when their native C spellings agree.")
+				(bool:and (bool:or (count.eq -1i32) (count.eq native_borrowed_descriptor_count)) literal.gtz)
 				(then (set identity (call bridge_member_identity (&shared arena) (&shared nodes)
 					input node nodes[name] record_role))))
 			(records.set next
@@ -96,6 +108,18 @@
 					(source_base input/source_start) (emit_row 0i32) (owns_arrays (bool false)) (borrows_bytes (bool false))
 					(generic -1i32) (specialization -1i32) (argument_file -1i32) (argument_base 0i32) (alias_of -1i32)))
 			(return next.inc)))
+
+	(fn register_borrowed_owner
+		(:doc "Register the canonical lending handle privately so selecting only a descriptor still checks its original owner contract.")
+		(params (arena (shared (array u8))) (nodes (shared (array SourceNode))) (row ScalarRecord)
+			(files (shared (array SuppliedFile))) (trees (shared (array ScalarTree))) (context SelectionContext)
+			(records (mut (array ScalarRecord))) (next i32) (flags (shared (array u8)))) (returns i32)
+		(body
+			(if (bool:not (call is_borrowed_descriptor_layout row)) (then (return next)))
+			(let owner row/first)
+			(let file (call tree_owner (&shared trees) owner))
+			(return (call remember_native_type (&shared arena) (&shared nodes)
+				file trees[file]/base files[file] owner (&mut records) next context (&shared flags)))))
 
 	(fn register_parameter_native_types
 		(:doc `Register unowned native types required by a C signature, including unselected record names.`)
@@ -158,7 +182,7 @@
 											(let base trees[file]/base)
 											(set next (call remember_native_type (&shared arena) (&shared nodes)
 												file base files[file]
-												type_row (&mut records) next))))))))
+												type_row (&mut records) next context (&shared flags)))))))))
 					(set cursor (call next_c_value_formal (&shared arena) (&shared nodes)
 						item/next_sibling))))
 			(return next)))
@@ -201,6 +225,6 @@
 							(let owner_base trees[file]/base)
 							(set next (call remember_native_type (&shared arena) (&shared nodes)
 								file owner_base files[file]
-								type_row (&mut records) next))))
+								type_row (&mut records) next context (&shared flags)))))
 					(set field node/next_sibling)))
 			(return (call entry_at nodes[declaration] next 0u32)))))

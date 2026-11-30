@@ -1,0 +1,128 @@
+(module source_c_borrowed
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Read an explicit borrowed native descriptor contract without assigning value semantics.")
+
+	(use wove-file "./scan.wove" (only (type SourceNode)))
+	(use wove-file "./module.wove" (only form_parts next_form_metadata source_keyword (type FormParts)))
+	(use wove-file "./c_markers.wove" (only matches_pragma))
+
+	(struct CBorrowedRead
+		(:doc "Keep marker and clause rows in the input tree; owner_name is an unresolved name row, never a canonical owner declaration.")
+		(fields (present bool) (directive i32) (owner_name i32) (invalid i32)
+			(start i32) (end i32) (error u32)))
+
+	(let borrowed_marker "c_borrowed")
+	(let owner_clause "owner")
+	(let invalid_clause "invalid")
+	(let type_head "type")
+	(let zero_literal "0")
+
+	(fn borrowed_error
+		(:doc "Preserve the first malformed marker or clause at its original half-open span.")
+		(params (node SourceNode)) (returns CBorrowedRead)
+		(body
+			(return (CBorrowedRead.new (present (bool false)) (directive -1i32)
+				(owner_name -1i32) (invalid -1i32) (start node/start) (end node/end) (error 23u32)))))
+
+	(fn borrowed_absent
+		(:doc "Distinguish an ordinary unmarked declaration from a malformed borrowed contract.")
+		(params) (returns CBorrowedRead)
+		(body
+			(return (CBorrowedRead.new (present (bool false)) (directive -1i32)
+				(owner_name -1i32) (invalid -1i32) (start 0i32) (end 0i32) (error 0u32)))))
+
+	(fn borrowed_directive
+		(:doc "Require one owner name and the explicit zero sentinel without resolving native declarations.")
+		(params (source (shared (array u8))) (nodes (shared (array SourceNode))) (directive i32))
+		(returns CBorrowedRead)
+		(body
+			(let node nodes[directive])
+			(let parts (call form_parts (&shared source) (&shared nodes) node))
+			(let-mut owner -1i32)
+			(let-mut invalid -1i32)
+			(let-mut child parts/operands)
+			(while
+				(:doc "Each clause has exactly one bare operand; a repeated or unknown clause cannot overwrite earlier evidence.")
+				child.not-ltz
+				(body
+					(let clause nodes[child])
+					(let form (call form_parts (&shared source) (&shared nodes) clause))
+					(let head form/head)
+					(let operand form/operands)
+					(if
+						(:doc "Only a complete clause list with one bare operand can supply a contract field.")
+						(bool:or (clause/kind.not-eq 40u32)
+								(bool:or head.ltz (operand.ltz.or (i32:lt -1i32 nodes[operand]/next_sibling))))
+						(then (return (call borrowed_error clause))))
+					(let value nodes[operand])
+					(if (value/kind.not-eq 1u32) (then (return (call borrowed_error value))))
+					(if
+						(:doc "An owner is a logical Wove type name whose canonical declaration is resolved by the selected graph.")
+						(call matches_pragma (&shared source) nodes[head] (&shared owner_clause))
+						(then
+							(if owner.not-ltz (then (return (call borrowed_error clause))))
+							(set owner operand))
+						(else
+							(if
+								(:doc "The first contract slice admits only the explicit untyped zero sentinel.")
+								(call matches_pragma (&shared source) nodes[head] (&shared invalid_clause))
+								(then
+									(if invalid.not-ltz (then (return (call borrowed_error clause))))
+									(if
+										(:doc "Another literal or expression cannot silently change the invalid native value.")
+										(bool:not (call matches_pragma (&shared source) value (&shared zero_literal)))
+										(then (return (call borrowed_error value))))
+									(set invalid operand))
+								(else (return (call borrowed_error clause))))))
+					(set child clause/next_sibling)))
+			(if
+				(:doc "Both clauses are mandatory even though their order is independent.")
+				(owner.ltz.or invalid.ltz)
+				(then (return (call borrowed_error node))))
+			(return (CBorrowedRead.new (present (bool true)) (directive directive)
+				(owner_name owner) (invalid invalid) (start node/start) (end node/end) (error 0u32)))))
+
+	(fn read_c_borrowed
+		(:doc "Find one type-only borrowed descriptor marker in all attached pragma entries.")
+		(params (source (shared (array u8))) (nodes (shared (array SourceNode))) (declaration FormParts))
+		(returns CBorrowedRead)
+		(body
+			(let-mut result (call borrowed_absent))
+			(let-mut index declaration/metadata)
+			(while
+				(:doc "Attached metadata can be interleaved with ordinary fields without changing its declaration owner.")
+				index.not-ltz
+				(body
+					(let entry nodes[index])
+					(let entry_parts (call form_parts (&shared source) (&shared nodes) entry))
+					(if
+						(:doc "Only pragma entries can introduce the native borrowing contract.")
+						(u32:eq (call source_keyword (&shared source) nodes[entry_parts/head]) 3u32)
+						(then
+							(let-mut directive entry_parts/operands)
+							(while
+								(:doc "Match the whole directive spelling and leave unrelated pragmas to their existing readers.")
+								directive.not-ltz
+								(body
+									(let item nodes[directive])
+									(let form (call form_parts (&shared source) (&shared nodes) item))
+									(let-mut head form/head)
+									(if head.ltz (then (set head directive)))
+									(if
+										(:doc "A borrowed marker cannot be repeated, placed on another declaration kind, or written as a bare atom.")
+										(call matches_pragma (&shared source) nodes[head] (&shared borrowed_marker))
+										(then
+											(if
+												(:doc "Reject placement before any value category could be inferred from the native carrier.")
+												(bool:or result/present
+													(bool:or (item/kind.not-eq 40u32)
+														(bool:not (call matches_pragma (&shared source)
+															nodes[declaration/head] (&shared type_head)))))
+												(then (return (call borrowed_error item))))
+											(set result (call borrowed_directive (&shared source) (&shared nodes) directive))
+											(if result/error.gtz (then (return result)))))
+									(set directive item/next_sibling)))))
+					(set index (call next_form_metadata (&shared source) (&shared nodes) declaration entry))))
+			(return result)))
+)

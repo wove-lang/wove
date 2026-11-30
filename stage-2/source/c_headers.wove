@@ -28,6 +28,7 @@
 	(use wove-file "../c/arguments.wove" (only (value c_macro_type_mode) (value c_macro_member_mode)))
 	(use wove-file "./c_names.wove" (only c_function_opening native_symbol_start native_symbol_end))
 	(use wove-file "./c_owners.wove" (only is_native_name check_c_type read_c_type is_c_storage_type c_type_exact))
+	(use wove-file "./c_borrowed.wove" (only read_c_borrowed))
 	(use wove-file "./c_records.wove" (only is_c_record read_c_record))
 	(use wove-file "./c_snapshots.wove" (only read_c_snapshot read_c_value_snapshot array_snapshot_element))
 	(use wove-file "../c/arguments.wove" (only c_value_mode c_storage_init_mode c_handle_init_mode (value c_shared_handle_slot_mode)))
@@ -318,7 +319,7 @@
 			(if
 				(:doc "A native definition or diagnostic from this bridge takes precedence.")
 				(resource/error.gtz.or resource/declaration.not-ltz)
-				(then (return resource)))
+				(then (return (call usable_c_value_type (&shared source) (&shared nodes) resource node))))
 			(let dependency (call find_bridge_type_dependency (&shared source) (&shared nodes)
 				bridge start end))
 			(if
@@ -330,8 +331,23 @@
 				(:doc "An unavailable native type is diagnosed at the original type name.")
 				declaration.ltz
 				(then (return (call c_member_error start end 23u32))))
-			(return (call read_c_type_declaration (&shared source) (&shared nodes)
-				declaration))))
+			(return (call usable_c_value_type (&shared source) (&shared nodes)
+				(call read_c_type_declaration (&shared source) (&shared nodes)
+					declaration context (&shared flags)) node))))
+
+	(fn usable_c_value_type
+		(:doc "Keep admitted descriptor declarations out of every native value position until origin checking and adaptation are complete.")
+		(params (source (shared (array u8))) (nodes (shared (array SourceNode))) (type CMemberRead) (site SourceNode))
+		(returns CMemberRead)
+		(body
+			(if (type/error.gtz.or type/declaration.ltz) (then (return type)))
+			(let parts (call form_parts (&shared source) (&shared nodes) nodes[type/declaration]))
+			(let borrowed (call read_c_borrowed (&shared source) (&shared nodes) parts))
+			(if
+				(:doc "The canonical definition, including a renamed private dependency, decides this admission boundary.")
+				borrowed/present
+				(then (return (call c_member_error site/start site/end 23u32))))
+			(return type)))
 
 	(fn read_c_named_field_type
 		(:doc `Resolve a native record field that names another view or a scalar alias in this bridge.`)
@@ -591,6 +607,11 @@
 			(declaration i32) (form SourceNode) (parts FormParts) (bridge i32) (context SelectionContext) (flags (shared (array u8))))
 		(returns CMemberRead)
 		(body
+			(let borrowed (call read_c_borrowed (&shared source) (&shared nodes) parts))
+			(if
+				(:doc "A type-only borrowing marker cannot annotate a native function.")
+				borrowed/error.gtz
+				(then (return (call c_member_error borrowed/start borrowed/end borrowed/error))))
 			(let start form/start)
 			(let end form/end)
 			(let opening (call c_function_opening (&shared source) (&shared nodes) parts))
@@ -973,6 +994,11 @@
 			(tag u32) (form SourceNode) (parts FormParts) (bridge i32) (context SelectionContext) (flags (shared (array u8))))
 		(returns CMemberRead)
 		(body
+			(let borrowed (call read_c_borrowed (&shared source) (&shared nodes) parts))
+			(if
+				(:doc "A native global or constant cannot supply a borrowing type contract.")
+				borrowed/error.gtz
+				(then (return (call c_member_error borrowed/start borrowed/end borrowed/error))))
 			(let name nodes[parts/name])
 			(if
 				(:doc "The bridge spelling is emitted as a C identifier.")
@@ -1195,6 +1221,75 @@
 			(return (call find_bridge_member (&shared source) (&shared nodes)
 				bundled tag (&shared spelling) start end context (&shared flags)))))
 
+	(fn find_c_borrowed_owner
+		(:doc "Resolve a descriptor's explicit owner to its canonical pointer-handle declaration without recursing through borrowed contracts.")
+		(params (source (shared (array u8))) (nodes (shared (array SourceNode))) (declaration i32)
+			(context SelectionContext) (flags (shared (array u8)))) (returns CMemberLookup)
+		(body
+			(let node nodes[declaration])
+			(let parts (call form_parts (&shared source) (&shared nodes) node))
+			(let borrowed (call read_c_borrowed (&shared source) (&shared nodes) parts))
+			(if
+				(:doc "An absent marker has no owner dependency, while malformed syntax retains its original span.")
+				(borrowed/error.gtz.or borrowed/present.not)
+				(then (return (CMemberLookup.new (declaration -1i32)
+					(start borrowed/start) (end borrowed/end) (error borrowed/error)))))
+			(let checked (call check_c_type (&shared source) (&shared nodes) node))
+			(if
+				(:doc "Malformed native representation or ownership syntax is diagnosed before resolving an owner dependency.")
+				checked/error.gtz
+				(then (return (CMemberLookup.new (declaration -1i32)
+					(start checked/start) (end checked/end) (error checked/error)))))
+			(if
+				(:doc "A borrowed integer descriptor cannot also own storage or assert an unrelated exact scalar category.")
+				(bool:or (checked/storage.or checked/drop.not-ltz)
+					(checked/tail.not-ltz.or checked/exact_typedef.gtz))
+				(then (return (CMemberLookup.new (declaration -1i32)
+					(start borrowed/start) (end borrowed/end) (error 23u32)))))
+			(let name nodes[borrowed/owner_name])
+			(let bridge (call declaring_c_bridge (&shared source) (&shared nodes) node))
+			(let found (call find_c_member (&shared source) (&shared nodes)
+				bridge 6u32 (&shared source) name/start name/end context (&shared flags)))
+			(if found/error.gtz (then (return found)))
+			(let-mut owner found/declaration)
+			(if
+				(:doc "A bridge-local rename retains the linked original declaration and never creates a public Owner binding.")
+				owner.ltz
+				(then
+					(let dependency (call find_bridge_type_dependency (&shared source) (&shared nodes)
+						bridge name/start name/end))
+					(if
+						(:doc "Different canonical imports cannot silently share the requested local Owner name.")
+						dependency/duplicate.not-ltz
+						(then (return (CMemberLookup.new (declaration -1i32)
+							(start name/start) (end name/end) (error 30u32)))))
+					(set owner dependency/declaration)))
+			(if
+				(:doc "A missing owner and a self-reference cannot establish a native ownership contract.")
+				(owner.ltz.or (owner.eq declaration))
+				(then (return (CMemberLookup.new (declaration -1i32)
+					(start name/start) (end name/end) (error 23u32)))))
+			(let owner_parts (call form_parts (&shared source) (&shared nodes) nodes[owner]))
+			(let owner_borrowed (call read_c_borrowed (&shared source) (&shared nodes) owner_parts))
+			(if
+				(:doc "Malformed dependency metadata keeps the canonical owner's original directive span.")
+				owner_borrowed/error.gtz
+				(then (return (CMemberLookup.new (declaration -1i32)
+					(start owner_borrowed/start) (end owner_borrowed/end) (error owner_borrowed/error)))))
+			(let resource (call check_c_type (&shared source) (&shared nodes) nodes[owner]))
+			(if
+				(:doc "A malformed native owner representation is diagnosed where the dependency was declared, not at the borrowing name.")
+				resource/error.gtz
+				(then (return (CMemberLookup.new (declaration -1i32)
+					(start resource/start) (end resource/end) (error resource/error)))))
+			(if
+				(:doc "Only an existing pointer-handle c_owned contract can lend the first descriptor slice; storage and borrowed owners stay closed.")
+				(owner_borrowed/present.or (resource/storage.or resource/drop.ltz))
+				(then (return (CMemberLookup.new (declaration -1i32)
+					(start name/start) (end name/end) (error 23u32)))))
+			(return (CMemberLookup.new (declaration owner)
+				(start name/start) (end name/end) (error 0u32)))))
+
 	(fn find_c_type
 		(:doc `Resolve a selected native alias, pointer owner, or record with its original representation.`)
 		(params (source (shared (array u8))) (nodes (shared (array SourceNode))) (bridge i32)
@@ -1210,14 +1305,21 @@
 				(then (return (call c_member_error found/start found/end
 					found/error))))
 			(return (call read_c_type_declaration (&shared source) (&shared nodes)
-				declaration))))
+				declaration context (&shared flags)))))
 
 	(fn read_c_type_declaration
 		(:doc "Check the native contract at the canonical definition selected by the graph.")
-		(params (source (shared (array u8))) (nodes (shared (array SourceNode))) (declaration i32))
+		(params (source (shared (array u8))) (nodes (shared (array SourceNode))) (declaration i32)
+			(context SelectionContext) (flags (shared (array u8))))
 		(returns CMemberRead)
 		(body
 			(let node nodes[declaration])
+			(let borrowing (call find_c_borrowed_owner (&shared source) (&shared nodes)
+				declaration context (&shared flags)))
+			(if
+				(:doc "Validate the borrowing contract before choosing any existing native representation.")
+				borrowing/error.gtz
+				(then (return (call c_member_error borrowing/start borrowing/end borrowing/error))))
 			(if
 				(:doc "Record views contribute a C value type without a destructor.")
 				(call is_c_record (&shared source) (&shared nodes) node)
