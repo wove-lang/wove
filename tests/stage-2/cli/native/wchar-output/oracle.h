@@ -55,11 +55,16 @@ static inline bool fixture_write_error(const wchar_t *input, size_t count,
 	return valid;
 }
 
-// A surrogate is not a UTF-8 character; compare native encoding failure without assuming its error-indicator policy.
+// Force conversion during fputws, then compare surrogate failure without assuming its error-indicator policy.
 static inline bool fixture_encoding_error(int actual, int saved_errno, int error) {
 	const wchar_t invalid[] = { (wchar_t)0xd800, L'\0' };
 	FILE *reference = tmpfile();
 	if (!reference) return false;
+	// Buffered wide output can defer encoding failure until a later flush.
+	if (setvbuf(reference, NULL, _IONBF, 0) != 0) {
+		fclose(reference);
+		return false;
+	}
 	errno = 0;
 	int native = fputws(invalid, reference);
 	int native_errno = errno;
