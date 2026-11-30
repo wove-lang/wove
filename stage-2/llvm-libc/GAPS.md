@@ -1073,8 +1073,10 @@ where `WChar` is required, and retain the missing-handle trap.
 
 The caller must obey C's stream orientation, locale and update-stream
 sequencing rules; the bridge does not retain a stream loan or character
-storage. Wide strings and buffers (`fgetws`, `fputws`, `wcs*`, `wmem*`) still
-need wide-element, termination and returned-alias contracts. Stateful
+storage. Counted wide-buffer operations such as `wmemcmp` remain a separate
+provider and extent-test slice. Terminated wide strings (`fgetws`, `fputws`,
+`wcs*`) need checked wide-string storage and termination, and the
+pointer-returning `wmem*` calls need returned-alias validation. Stateful
 conversion (`mbr*`, `mbs*`, `wcr*`, `wcsrtombs`) needs `mbstate_t` plus exact
 nullable buffer/state rules. Wide formatted I/O needs wide formats,
 format-directed outputs and `va_list`; none is implied by scalar stream
