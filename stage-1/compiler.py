@@ -786,7 +786,6 @@ class FunctionEmitter:
 		}]
 		self.next_value = len(function.params)
 		self.moved: set[Binding] = set()
-		self.loans: list[tuple[Binding, str]] = []
 		self.loops: list[LoopScope] = []
 		self.receiver_values: dict[int, Value] | None = None
 
@@ -906,7 +905,6 @@ class FunctionEmitter:
 		probe.lines = []
 		probe.scopes = [scope.copy() for scope in self.scopes]
 		probe.moved = self.moved.copy()
-		probe.loans = self.loans.copy()
 		probe.loops = self.loops.copy()
 		probe.fixed_arrays = set()
 		probe.owned_slots = set()
@@ -921,15 +919,6 @@ class FunctionEmitter:
 		if value.kind != kind:
 			raise SourceError(node.line)
 		return value
-
-	# Check an access against loans held during operand evaluation.
-	def check_access(self, binding: Binding, exclusive: bool, line: int) -> None:
-		# Shared access can coexist with other shared access to the same place.
-		for parent, loan in self.loans:
-			# Any exclusive access conflicts with an outstanding loan of that place.
-			if parent is binding and (exclusive or loan == MUT):
-				raise SourceError(line)
-
 	# Resolve the binding and descriptor for a permitted array access.
 	def array_access(self, node: Node, line: int, writable: bool = False) -> tuple[Binding, BufferType, str]:
 		node = self.access_form(node)
@@ -950,7 +939,6 @@ class FunctionEmitter:
 		# Writes require the owner's mutable binding or an exclusive parameter.
 		if writable and not (binding.writable if owned else kind.access == MUT):
 			raise SourceError(line)
-		self.check_access(binding, writable, line)
 		return binding, kind, value.c + ("->" if owned else ".")
 
 	# Form a checked view of a named inline array's storage.
@@ -960,7 +948,6 @@ class FunctionEmitter:
 		# Only a mutable local permits exclusive access to its inline storage.
 		if exclusive and not binding.writable:
 			raise SourceError(line)
-		self.check_access(binding, exclusive, line)
 		access = MUT if exclusive else SHARED
 		view = BufferType(access, kind.element)
 		return self.temporary(view,
@@ -989,10 +976,9 @@ class FunctionEmitter:
 		if kind in (None, _BYTE_VIEW) and isinstance(target, Form) and target.tag == "array:get":
 			receiver, subscript = checked_form(target, "array:get", 2).operands
 			binding, rows, fields = self.array_access(receiver, target.line)
-			# Reserve the containing array before the subscript evaluates.
+			# Only the supported row descriptors have a lowered borrowed representation.
 			if rows.element not in (_BYTE_VIEW, _OWNED_BYTE_ROW):
 				raise SourceError(target.line)
-			self.loans.append((binding, SHARED))
 			index = self.typed(subscript, I32)
 			# The host already provides a descriptor per argument.
 			if rows.element == _BYTE_VIEW:
@@ -1025,7 +1011,6 @@ class FunctionEmitter:
 			view = self.fixed_view(binding, exclusive, node.line)
 			# Whole-place borrows can use the descriptor directly.
 			if range_bounds is None:
-				self.loans.append((binding, kind.access))
 				return view
 			fields = view.c + "."
 		# Owners and received views already carry a descriptor.
@@ -1035,19 +1020,12 @@ class FunctionEmitter:
 			# Exclusive access comes from a writable owner or a mutable slice type.
 			if exclusive and not writable:
 				raise SourceError(node.line)
-			self.check_access(binding, exclusive, node.line)
 			fields = origin.c + ("->" if owned else ".")
 
-		# Keep the backing storage live while evaluating the two endpoints.
+		# Evaluate both endpoints in source order before selecting the checked runtime helper.
 		if range_bounds is not None:
-			checkpoint = len(self.loans)
-			self.loans.append((binding, SHARED))
-			# End the reservation before registering the result's access mode.
-			try:
-				start = self.typed(range_bounds[0], I32)
-				end = self.typed(range_bounds[1], I32)
-			finally:
-				del self.loans[checkpoint:]
+			start = self.typed(range_bounds[0], I32)
+			end = self.typed(range_bounds[1], I32)
 			# The byte helper keeps the seed's path-and-line runtime diagnostic.
 			if kind.element == U8:
 				helper = "wvrt_mut_slice_range_u8" if exclusive else "wvrt_slice_range_u8"
@@ -1065,7 +1043,6 @@ class FunctionEmitter:
 				f"({C_TYPE[kind.access]}){{{fields}wvrt_items, "
 				f"{fields}wvrt_length, {fields}wvrt_element_size}}"
 			)
-		self.loans.append((binding, kind.access))
 		value = self.temporary(kind, expression)
 		# A whole shared loan of an immutable constant preserves its static payload facts.
 		constant = origin.constant_bytes if range_bounds is None and not exclusive and not binding.writable else None
@@ -1082,7 +1059,6 @@ class FunctionEmitter:
 			# The exact record identity determines the element layout.
 			if rows.element is not kind.record:
 				raise SourceError(target.line)
-			self.loans.append((binding, SHARED))
 			index = self.typed(subscript, I32)
 			# An owning record occupies a slot that may still be uninitialized.
 			if owns(kind.record):
@@ -1102,8 +1078,6 @@ class FunctionEmitter:
 			expression = value.c
 		else:
 			raise SourceError(target.line)
-		self.check_access(binding, False, target.line)
-		self.loans.append((binding, SHARED))
 		return self.temporary(kind, expression)
 
 	# Lend a checked non-null pointer without transferring its native destructor.
@@ -1114,8 +1088,6 @@ class FunctionEmitter:
 		# Only an owner of this exact handle type can supply its borrowed representation.
 		if value.kind != NativePointerOwner(kind.owner) or (kind.writable and not binding.writable):
 			raise SourceError(target.line)
-		self.check_access(binding, kind.writable, target.line)
-		self.loans.append((binding, MUT if kind.writable else SHARED))
 		return self.require_native_handle(kind, value.c, target.line)
 
 	# Reject absence before passing a live handle to a C consumer.
@@ -1130,8 +1102,6 @@ class FunctionEmitter:
 		# Only a live place of the exact type can satisfy this pointer argument.
 		if value.kind != kind.kind or (kind.writable and not binding.writable):
 			raise SourceError(target.line)
-		self.check_access(binding, kind.writable, target.line)
-		self.loans.append((binding, MUT if kind.writable else SHARED))
 		# A storage loan keeps the owner available for its checked address and possible activation.
 		if isinstance(kind.kind, NativeStorage):
 			mode = "true" if initializing else "false"
@@ -1139,7 +1109,7 @@ class FunctionEmitter:
 			return Value(kind, value.c)
 		return self.temporary(kind, f"&({value.c})")
 
-	# Evaluate arguments left to right and end only this call's loans.
+	# Evaluate trusted native-checked arguments left to right before adapting the call.
 	def call(self, node: Form) -> Value:
 		# A call needs a named callee before its arguments.
 		if not node.operands:
@@ -1159,11 +1129,10 @@ class FunctionEmitter:
 		# Hidden header constants occupy a C formal without consuming a Wove operand.
 		if len(args) != len(parameters) - len(constants):
 			raise SourceError(node.line)
-		checkpoint = len(self.loans)
 		values = []
 		sites = []
 		arguments = iter(args)
-		# Each argument may acquire a loan that constrains later arguments.
+		# Preserve the original source argument evaluation order.
 		for index, kind in enumerate(parameters):
 			# Let Clang type-check header constants using the original declaration.
 			if index in constants:
@@ -1202,7 +1171,6 @@ class FunctionEmitter:
 			result = self.native_call(native, parameters, sites, values, node.line)
 		else:
 			result = self.call_result(callee.result, f"{callee.c_name}({', '.join(values)})")
-		del self.loans[checkpoint:]
 		return result
 
 	# Materialize a call result before emitting its cleanup or following statement.
@@ -1411,7 +1379,7 @@ class FunctionEmitter:
 		values = ", ".join(initializers.values()) or "0"
 		return self.temporary(record, f"({record.c_name}){{{values}}}")
 
-	# Project a field without copying the owner and retain its root binding for loans.
+	# Project a field without copying its owner and retain the backing place for lowering.
 	def project(self, node: Node, *, named: bool = False) -> tuple[Binding | None, Value]:
 		node = self.access_form(node)
 		# Field paths keep the same root even through nested records.
@@ -1440,13 +1408,10 @@ class FunctionEmitter:
 
 	# Read a non-owning member by value without transferring any containing record.
 	def record_field(self, node: Form) -> Value:
-		binding, value = self.project(node)
+		_, value = self.project(node)
 		# An owning field stays in its record unless the record itself is transferred.
 		if owns(value.kind):
 			raise SourceError(node.line)
-		# A read of a place obeys loans held on its root binding.
-		if binding is not None:
-			self.check_access(binding, False, node.line)
 		return self.temporary(value.kind, value.c)
 
 	# Lower scalar fixed arrays with inline storage and ordered element evaluation.
@@ -1519,13 +1484,11 @@ class FunctionEmitter:
 				return self.temporary(kind, f"wvrt_snapshot_cstrs_at_span({symbol}, -1, {node.line}, {node.line})")
 			# Capture header values before another argument or call can change their native storage.
 			if binding.native or isinstance(kind, NativeRef):
-				self.check_access(binding, False, node.line)
 				self.check_native_value(binding.value)
 				return self.temporary(kind, binding.value.c)
 			# Array and slice places need an explicit operation.
 			if not copyable(kind):
 				raise SourceError(node.line)
-			self.check_access(binding, False, node.line)
 			# Capture the value now even if a later statement writes to its slot.
 			if binding.writable:
 				return self.temporary(binding.value.kind, binding.value.c)
@@ -1688,7 +1651,6 @@ class FunctionEmitter:
 			# Optional arrays and native pointer owners can represent absence.
 			if not isinstance(binding.value.kind, (OptionalOwner, NativePointerOwner)):
 				raise SourceError(operand.line)
-			self.check_access(binding, False, node.line)
 			return self.temporary(BOOL, f"{binding.value.c} == NULL")
 
 		# Move a whole owner or explicitly unwrap and move its present payload.
@@ -1722,9 +1684,7 @@ class FunctionEmitter:
 		# Decode the exact number of bytes using the runtime's endian-independent path.
 		if prefix in BYTE_DECODER_WIDTHS and predicate in ("from-le-bytes", "from-be-bytes"):
 			operand, = form(expr, arity=1).operands
-			checkpoint = len(self.loans)
 			data = self.borrow(operand, _BYTE_VIEW)
-			del self.loans[checkpoint:]
 			endian = "true" if predicate == "from-be-bytes" else "false"
 			width = BYTE_DECODER_WIDTHS[prefix]
 			return self.temporary(prefix, f"({c_type(prefix)})wvrt_int_from_bytes("
@@ -1824,7 +1784,7 @@ class FunctionEmitter:
 				U64, f"wvrt_u64_rotr_at_span({word.c}, {count.c}, -1, {node.line}, {node.line})"
 			)
 
-		# Call lowering manages the lifetime of its argument loans.
+		# Lower the already checked call and its native argument adaptations.
 		if expr.tag == "call":
 			return self.call(expr)
 
@@ -1843,7 +1803,6 @@ class FunctionEmitter:
 		# Only an owning value can be transferred.
 		if not owns(kind):
 			raise SourceError(node.line)
-		self.check_access(binding, True, node.line)
 		storage = binding.value.c
 		expression = storage
 		# Check presence before clearing the original slot.
@@ -1897,12 +1856,11 @@ class FunctionEmitter:
 	# Enter a scope for an ordinary conditional arm.
 	def block(self, node: Form) -> bool:
 		self.scopes.append({})
-		return self.scoped_statements(node, len(self.loans))
+		return self.scoped_statements(node)
 
-	# Release the current scope's loans and owners on normal fallthrough.
-	def scoped_statements(self, node: Form, loan_checkpoint: int) -> bool:
+	# Release the current scope's owners on normal fallthrough.
+	def scoped_statements(self, node: Form) -> bool:
 		continues = self.statements(node.operands)
-		del self.loans[loan_checkpoint:]
 		# A terminating statement has already dropped the locals in this block.
 		if continues:
 			self.cleanup(self.scopes[-1:])
@@ -1943,7 +1901,6 @@ class FunctionEmitter:
 	def loop(self, node: Form) -> bool:
 		test, body_node = form(node, arity=2).operands
 		body = checked_form(body_node, "body")
-		checkpoint = len(self.loans)
 		loop = LoopScope(len(self.scopes), self.moved.copy())
 		self.loops.append(loop)
 		self.emit_line("while (true) {")
@@ -1953,7 +1910,7 @@ class FunctionEmitter:
 		# A literal true loop reaches its successor only by an explicit break.
 		if condition.c != "true":
 			self.emit_line(f"if (!{condition.c}) {{ break; }}")
-		continues = self.scoped_statements(body, checkpoint)
+		continues = self.scoped_statements(body)
 		self.finish_loop(node, continues, exit_moved)
 		return condition.c != "true" or loop.found_break
 
@@ -1973,7 +1930,6 @@ class FunctionEmitter:
 		names = tuple(identifier(name) for name in pattern.names)
 		body = checked_form(body_node, "body")
 		source = checked_form(iterator)
-		checkpoint = len(self.loans)
 		# The range endpoints evaluate once, before the loop's binding exists.
 		if source.tag == "range":
 			start_node, end_node = form(source, arity=2).operands
@@ -2017,7 +1973,7 @@ class FunctionEmitter:
 				raise SourceError(source.line)
 			self.emit_line(f"(void){item.c};")
 			scope[names[-1]] = Binding(item)
-		continues = self.scoped_statements(body, checkpoint)
+		continues = self.scoped_statements(body)
 		self.finish_loop(node, continues, loop.incoming)
 
 	# Drop all iteration locals before a break or continue crosses their scopes.
@@ -2073,7 +2029,6 @@ class FunctionEmitter:
 			# Views and other owning shapes cannot be rebound by the seed.
 			if not binding.writable or not (copy_value or replace_owner):
 				raise SourceError(node.line)
-			self.check_access(binding, True, node.line)
 			value = self.typed(operand, kind)
 			# A native lvalue must retain its exact type on writes as well as reads.
 			if binding.native:
@@ -2097,14 +2052,8 @@ class FunctionEmitter:
 			# The bootstrap driver grows only named arrays of owned byte rows.
 			if not binding.writable or binding.value.kind != BufferType(OWNED, _OWNED_BYTE_ROW):
 				raise SourceError(target.line)
-			self.check_access(binding, True, target.line)
-			checkpoint = len(self.loans)
-			self.loans.append((binding, MUT))
-			# Keep the destination reserved until its replacement row is captured.
-			try:
-				row = self.typed(operand, _OWNED_BYTE_ROW)
-			finally:
-				del self.loans[checkpoint:]
+			# Capture the replacement row before emitting the destination update.
+			row = self.typed(operand, _OWNED_BYTE_ROW)
 			self.emit_line(f"wvrt_array_push_at_span({binding.value.c}, &{row.c}, -1, {node.line}, {node.line});")
 			return True
 
@@ -2114,16 +2063,9 @@ class FunctionEmitter:
 			binding, kind, fields = self.array_access(target, node.line, writable=True)
 			element = kind.element
 			owning_record = isinstance(element, Record) and owns(element)
-			checkpoint = len(self.loans)
-			# An owning slot remains reserved through both operands.
-			if kind.access == OWNED or owning_record or isinstance(binding.value.kind, FixedArrayType):
-				self.loans.append((binding, MUT))
-			# Restore the enclosing loan prefix if either operand fails checking.
-			try:
-				index = self.typed(subscript, I32)
-				value = self.typed(operand, element)
-			finally:
-				del self.loans[checkpoint:]
+			# Capture the index before the incoming value, preserving source evaluation order.
+			index = self.typed(subscript, I32)
+			value = self.typed(operand, element)
 			# Storing an owning record transfers its fields and retires the previous slot.
 			if owning_record:
 				self.owned_slots.add(element)
@@ -2166,7 +2108,7 @@ class FunctionEmitter:
 		# Each name can be declared once in the current lexical scope.
 		if symbol in scope:
 			raise SourceError(name.line)
-		# A bound shared view keeps its loan until this binding's block exits.
+		# A bound shared view refers to the original owner's storage.
 		if statement.tag == "let" and isinstance(initializer, Form) and initializer.tag == "&shared":
 			value = self.borrow(initializer, None)
 		else:
