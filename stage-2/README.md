@@ -263,6 +263,15 @@ profile. The driver accepts builtin numeric, bit-precise integer, and
 enumeration types. Optional native record views and caller-owned record
 storage require a complete record from the selected header.
 
+An ordinary `(const Name (:pragma (c_optional)) i32)` accepts an object-like
+integer macro or a visible enum constant from the selected header and its
+transitive includes. Zero, implicit, and negative enumerators retain their
+native values; Clang still checks the actual C type and value. File- and
+record-scope enums count, while function/parameter-local names and unrelated
+earlier includes do not. Failed or incomplete AST evidence remains a probe
+error. Expression, lossless, null, and call-macro contracts still require
+their corresponding macro definitions.
+
 | Code | Meaning |
 | --- | --- |
 | 71 | Optional C function unavailable |
@@ -270,7 +279,7 @@ storage require a complete record from the selected header.
 | 73 | C header probe output malformed |
 | 74 | C header probe workspace exhausted |
 | 75 | C header probe setup failed |
-| 76 | Optional C integer macro unavailable |
+| 76 | Optional C integer constant unavailable |
 | 77 | Optional C expression macro unavailable |
 | 91 | Optional C record unavailable or incomplete |
 | 92 | Optional C scalar typedef unavailable |

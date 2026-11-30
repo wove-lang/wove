@@ -212,7 +212,7 @@ Worker handlers take and return one owned array or named Wove struct. Move an ex
 | Lend a C string | `(:pragma (c_cstr path))` on the bridge function adapts the byte view for `path`. |
 | Own a C handle | `(type File (:pragma (c_owned (drop fclose))) (c-type "FILE *"))`. |
 | Lend a native owner to a helper | An ordinary Wove function can take `(shared File)` or `(mut File)`, then use `&shared` or `&mut` to forward the loan to another helper or native call. The exact defining owner type is preserved, including through import aliases. |
-| Select an optional native declaration | `(:pragma (c_optional))` checks availability against the header and target. With `c_macro`, the definition must be function-like and have the declared fixed arity. With `c_prototype`, Clang must see a compatible fixed C prototype, including pointee qualifiers and result type. A missing or incompatible declaration is diagnosed at the selector. |
+| Select an optional native declaration | `(:pragma (c_optional))` checks availability against the header and target. Ordinary integer constants accept object-like macros or visible enums. With `c_macro`, the definition must be function-like and have the declared fixed arity. With `c_prototype`, Clang must see a compatible fixed C prototype, including pointee qualifiers and result type. A missing or incompatible declaration is diagnosed at the selector. |
 | Export a shared-library function | Add its source to `entry.lib` in `wovec.jsonc` and mark the function `(:pragma (c_export))`. |
 
 Native owner parameters borrow the caller's resource for the call. Shared loans

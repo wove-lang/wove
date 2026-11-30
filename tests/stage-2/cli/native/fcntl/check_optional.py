@@ -41,7 +41,7 @@ def check_member(compiler, stage, template, name, expected, available):
 		cwd=project, capture_output=True, timeout=30)
 	assert result.returncode == 1, (name, result)
 	start = source.index(name.encode())
-	expected_error = {"code": 76, "message": "optional C integer macro is unavailable",
+	expected_error = {"code": 76, "message": "optional C integer constant is unavailable",
 		"location": {"kind": "source", "file": "main.wove", "start": start, "end": start + len(name)}}
 	assert [json.loads(line) for line in result.stderr.splitlines()] == [expected_error], (name, result.stderr)
 

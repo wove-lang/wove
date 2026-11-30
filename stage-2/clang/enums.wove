@@ -1,0 +1,157 @@
+(module clang_enum_constants
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Index visible enum names once from a complete parsed C translation unit.")
+
+	(use wove-file "./fields.wove" (only clang_field clang_inner field_equals
+		(value clang_kind_key) (value clang_name_key)))
+	(use wove-file "../json/reader.wove" (only (type JsonNode) (type JsonParseResult) json_decode_string))
+
+	(struct EnumConstant
+		(:doc "Retain an enumerator's declaration node and decoded native name without interpreting its value.")
+		(fields (node i32) (name_start i32) (name_end i32)))
+	(struct EnumConstants
+		(:doc "Own the complete enum name table or an explicit observation error.")
+		(fields (entries (array EnumConstant)) (names (array u8)) (error u32)))
+	(struct EnumCapacity
+		(:doc "Bound declaration rows and decoded names before allocating the enum table.")
+		(fields (entries i32) (names i32)))
+	(let enum_kind "\"EnumDecl\"")
+	(let constant_kind "\"EnumConstantDecl\"")
+	(let record_kind "\"RecordDecl\"")
+
+	(fn empty_enum_constants
+		(:doc "A failed or non-AST observation cannot publish partial enum names.")
+		(params (error u32)) (returns EnumConstants)
+		(body (return (EnumConstants.new (entries (array:alloc EnumConstant 0i32))
+			(names (array:alloc u8 0i32)) (error error)))))
+
+	(fn enum_kind_field
+		(:doc "Find the direct AST kind using one bounded scratch buffer.")
+		(params (ast (shared (array u8))) (nodes (shared (array JsonNode)))
+			(node i32) (scratch (mut (array u8)))) (returns i32)
+		(body (return (call clang_field (&shared ast) 0i32 (&shared nodes)
+			node (&shared clang_kind_key) (&mut scratch)))))
+
+	(fn enum_walk_next
+		(:doc "Descend only into file and record enum scopes, never function, parameter, or expression bodies.")
+		(params (ast (shared (array u8))) (nodes (shared (array JsonNode)))
+			(node i32) (scratch (mut (array u8)))) (returns i32)
+		(body
+			(let kind (call enum_kind_field (&shared ast) (&shared nodes) node (&mut scratch)))
+			(if
+				(:doc "C record members and enumerator lists are the only nested declaration scopes admitted here.")
+				(bool:or (call field_equals (&shared ast) (&shared nodes) kind (&shared enum_kind))
+					(call field_equals (&shared ast) (&shared nodes) kind (&shared record_kind)))
+				(then
+					(let child (call clang_inner (&shared ast) 0i32 (&shared nodes) node (&mut scratch)))
+					(if child.not-ltz (then (return child)))))
+			(let-mut current node)
+			(while
+				(:doc "An exhausted inner array resumes at the containing declaration's next sibling.")
+				current.gtz
+				(body
+					(let next nodes[current]/next_sibling)
+					(if next.not-ltz (then (return next)))
+					(let container nodes[current]/parent)
+					(if container.ltz (then (return -1i32)))
+					(set current nodes[container]/parent)))
+			(return -1i32)))
+
+	(fn enum_constant_name
+		(:doc "Require an enumerator directly owned by an admitted EnumDecl before returning its name field.")
+		(params (ast (shared (array u8))) (nodes (shared (array JsonNode)))
+			(node i32) (scratch (mut (array u8)))) (returns i32)
+		(body
+			(let kind (call enum_kind_field (&shared ast) (&shared nodes) node (&mut scratch)))
+			(if
+				(:doc "Other declaration kinds and marker objects cannot provide an integer constant name.")
+				(bool:not (call field_equals (&shared ast) (&shared nodes) kind (&shared constant_kind)))
+				(then (return -1i32)))
+			(let container nodes[node]/parent)
+			(if container.ltz (then (return -1i32)))
+			(let owner nodes[container]/parent)
+			(if owner.ltz (then (return -1i32)))
+			(let parent_kind (call enum_kind_field (&shared ast) (&shared nodes) owner (&mut scratch)))
+			(if
+				(:doc "A same-kind decoy outside an enum's member list has no declaration scope.")
+				(bool:not (call field_equals (&shared ast) (&shared nodes) parent_kind (&shared enum_kind)))
+				(then (return -1i32)))
+			(let name (call clang_field (&shared ast) 0i32 (&shared nodes)
+				node (&shared clang_name_key) (&mut scratch)))
+			(if name.ltz (then (return -1i32)))
+			(if (u32:not-eq nodes[name]/kind 3u32) (then (return -1i32)))
+			(return name)))
+
+	(fn enum_capacity
+		(:doc "Count visible enumerators and bound decoded names by their distinct JSON string spans.")
+		(params (ast (shared (array u8))) (nodes (shared (array JsonNode)))) (returns EnumCapacity)
+		(body
+			(let-mut scratch (array:alloc u8 5i32))
+			(let-mut node (call clang_inner (&shared ast) 0i32 (&shared nodes) 0i32 (&mut scratch)))
+			(let-mut count 0i32)
+			(let-mut names 0i32)
+			(while
+				(:doc "A scope-limited traversal never visits local enum definitions inside native functions.")
+				node.not-ltz
+				(body
+					(let name (call enum_constant_name (&shared ast) (&shared nodes) node (&mut scratch)))
+					(if
+						(:doc "Each retained name has a raw width that bounds its UTF-8 decoding.")
+						name.not-ltz
+						(then
+							(let width (i32:sub nodes[name]/end nodes[name]/start))
+							(if
+								(:doc "Overlapping or saturated input evidence cannot produce a partial name table.")
+								(i32:lt (ast.len.sub names) width)
+								(then (return (EnumCapacity.new (entries -1i32) (names 0i32)))))
+							(set count count.inc)
+							(set names (names.add width))))
+					(set node (call enum_walk_next (&shared ast) (&shared nodes) node (&mut scratch)))))
+			(return (EnumCapacity.new (entries count) (names names)))))
+
+	(fn index_enum_constants
+		(:doc "Build the complete private enum table from the cached parsed AST without changing ClangIndex.")
+		(params (ast (shared (array u8))) (nodes (shared (array JsonNode))) (parsed JsonParseResult)) (returns EnumConstants)
+		(body
+			(if
+				(:doc "A truncated or capacity-limited tree cannot prove the absence of any enumerator.")
+				parsed/error.gtz
+				(then (return (call empty_enum_constants
+					(if (parsed/error.eq 11u32) (then 7u32) (else 6u32))))))
+			(let capacity (call enum_capacity (&shared ast) (&shared nodes)))
+			(if capacity/entries.ltz (then (return (call empty_enum_constants 7u32))))
+			(let allocation (array:try-alloc EnumConstant capacity/entries))
+			(let key_allocation (array:try-alloc u8 capacity/names))
+			(if
+				(:doc "Workspace exhaustion remains a probe error rather than evidence that every name is absent.")
+				(allocation.is-null.or key_allocation.is-null)
+				(then (return (call empty_enum_constants 7u32))))
+			(let-mut entries (move allocation.unwrap))
+			(let-mut names (move key_allocation.unwrap))
+			(let names_limit names.len)
+			(let-mut scratch (array:alloc u8 5i32))
+			(let-mut node (call clang_inner (&shared ast) 0i32 (&shared nodes) 0i32 (&mut scratch)))
+			(let-mut count 0i32)
+			(let-mut cursor 0i32)
+			(while
+				(:doc "Only names are indexed; Clang remains responsible for zero, implicit, signed, and typed values.")
+				node.not-ltz
+				(body
+					(let name (call enum_constant_name (&shared ast) (&shared nodes) node (&mut scratch)))
+					(if
+						(:doc "Every enumerator is decoded once into the owned context table.")
+						name.not-ltz
+						(then
+							(if (count.eq entries.len) (then (return (call empty_enum_constants 7u32))))
+							(let decoded (call json_decode_string (&shared ast)
+								nodes[name]/start nodes[name]/end (&mut (names.range cursor names_limit))))
+							(if decoded/error.gtz (then (return (call empty_enum_constants 6u32))))
+							(let end (cursor.add decoded/written))
+							(entries.set count (EnumConstant.new (node node) (name_start cursor) (name_end end)))
+							(set cursor end)
+							(set count count.inc)))
+					(set node (call enum_walk_next (&shared ast) (&shared nodes) node (&mut scratch)))))
+			(if (count.not-eq entries.len) (then (return (call empty_enum_constants 7u32))))
+			(return (EnumConstants.new (entries (move entries)) (names (move names)) (error 0u32)))))
+)
