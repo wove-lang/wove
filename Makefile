@@ -271,7 +271,8 @@ NATIVE_PARALLEL_SHARDS := 0 1 2 3
 NATIVE_PARALLEL_TARGETS := $(addprefix test-native-parallel-,$(NATIVE_PARALLEL_SHARDS))
 
 NATIVE_TESTS := $(NATIVE_CLI_TESTS) $(NATIVE_INTEROP_TESTS) $(NATIVE_PARALLEL_TARGETS) $(NATIVE_HEADER_TARGETS) \
-	test-native-discovery test-native-debug test-native-parallel test-native-fmt test-native-numeric test-native-library test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits $(NATIVE_HEADER_TESTS) test-native-stdlib-termination test-native-constant-batches test-native-entries
+	test-native-discovery test-native-debug test-native-parallel test-native-fmt test-native-numeric test-native-library \
+	test-native-library-cases test-native-library-units test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits $(NATIVE_HEADER_TESTS) test-native-stdlib-termination test-native-constant-batches test-native-entries
 .PHONY: $(NATIVE_TESTS)
 
 $(NATIVE_TESTS): export WOVE_TEST_CLANG = $(CLANG)
@@ -357,8 +358,13 @@ test-native-entries:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/library/check.py" "$(NATIVE_COMPILER)" "$(NATIVE_CLI_FIXTURES)/entries/cases.jsonc"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/library/check.py" "$(NATIVE_COMPILER)" "$(NATIVE_CLI_FIXTURES)/entries/environment.jsonc"
 
-test-native-library: $(SOURCE_SCAN)
+# Schedule installed-library cases independently from the numbered checks that need the source scanner.
+test-native-library: test-native-library-cases test-native-library-units
+
+test-native-library-cases:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/library/check.py" "$(NATIVE_COMPILER)" "$(NATIVE_CLI_FIXTURES)/library/cases.jsonc"
+
+test-native-library-units: $(SOURCE_SCAN)
 	$(PYTHON) tests/stage-2/check_library_units.py "$(SOURCE_SCAN)" "$(NATIVE_COMPILER)" tests/stage-2/numbered_units/library.jsonc
 
 test-native-emission:
