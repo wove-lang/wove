@@ -411,6 +411,12 @@ $(NATIVE_HEADER_TARGETS): test-native-header/%:
 # Check the nullable timestamp allowance without depending on wall-clock scheduling.
 .PHONY: test-native-utime-oracle
 test-native-utime: test-native-utime-oracle
+
+# Preserve actual SDK deployment diagnostics for the ordinary spawn extension spellings.
+.PHONY: test-native-spawn-deployment
+test-native-spawn: test-native-spawn-deployment
+test-native-spawn-deployment: $(NATIVE_COMPILER)
+	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) "$(NATIVE_CLI_FIXTURES)/spawn/deployment.py" "$(NATIVE_COMPILER)" runtime "$(NATIVE_CLI_FIXTURES)/spawn"
 test-native-utime-oracle: $(STAGE2)/utime/oracle
 	"$<" "$<.target"
 

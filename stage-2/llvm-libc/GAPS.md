@@ -73,12 +73,14 @@ reaps a child for each call, compares the exit status and projected
 usage with C, and verifies that a subsequent wait reports `ECHILD`.
 Both calls are native extensions on Darwin. On glibc, both appear with
 miscellaneous extensions and the older X/Open 500 profile also exposes
-`wait3`. The bundled bindings still require a live usage loan: only the
-status slot opts into `c_nullable`. The mutable native-record contract
-from [closed #686](https://github.com/wove-lang/wove/issues/686) already
-supports null usage in an equivalent project provider. Adding that opt-in
-and its provider fixtures is an activation task, not a missing compiler
-feature. See the [bounded reconciliation](#bounded-merged-compiler-reconciliation).
+`wait3`. Both status and usage slots now opt into `c_nullable` through
+the existing mutable native-record contract from
+[closed #686](https://github.com/wove-lang/wove/issues/686).
+[The activation batch #1239](https://github.com/wove-lang/wove/issues/1239)
+adds bundled/project null-usage and both-null runs, preserves present usage
+and unavailable-profile cases, and retains rejection when a project provider
+omits the opt-in. See the [bounded reconciliation](#bounded-merged-compiler-reconciliation)
+for the earlier readiness evidence.
 
 The audited Darwin and glibc extension profiles expose `WCOREDUMP`.
 Wove returns the original integer mask, verified as 0 or 128 with
@@ -592,7 +594,7 @@ tracks the wider header surface.
 | `SIG_DFL`, `SIG_IGN`, `SIG_ERR`, `SIG_HOLD`, `signal` and callback-bearing `sigaction` members | Follow-up for native disposition sentinels and callback lifetime at signal delivery. |
 | `sigaltstack`, `stack_t`, `SS_*`, `SIGSTKSZ`, and `MINSIGSTKSZ` | The stack address may remain live until disabled or thread exit. Some native stack-size expressions depend on the selected libc configuration. |
 | `sigqueue`, `sigwaitinfo`, `sigtimedwait`, `sigevent`, `sigval`, `SIGEV_*`, `SIGRTMIN`, `SIGRTMAX`, and `pthread_kill` | Retain the union, runtime-valued macro, notification, and thread-handle requirements recorded in the provider. |
-| `SIGIO`, `SIGIOT`, `SIGSYS`, and Darwin `CLD_NOOP` | Audited but not exposed. These integer macros fit the existing optional-constant contract; no callback or retained-storage feature is needed. The retained SDK inventory finds all three `SIG*` aliases on glibc; Darwin gates `SIGIO`, `SIGIOT`, and `CLD_NOOP` by feature profile. Per-member activation and available/hidden profile fixtures remain. See the [bounded reconciliation](#bounded-merged-compiler-reconciliation). |
+| `SIGIO`, `SIGIOT`, `SIGSYS`, and Darwin `CLD_NOOP` | Optional scalar declarations added by [#1239](https://github.com/wove-lang/wove/issues/1239), with per-member bundled/project native-value and hidden-profile fixtures. Glibc supplies the three `SIG*` aliases, while Darwin gates `SIGIO`, `SIGIOT`, and `CLD_NOOP` by feature profile. No callback or retained-storage feature is involved. |
 
 Clang verifies the five set prototypes in C11, C17, and C23. The audited
 macOS 27.2 SDK exposes them in the default, POSIX, X/Open, and Darwin
@@ -1201,6 +1203,26 @@ refer to native descriptors when the child is spawned; the probe kept
 them valid for that interval. These observations do not establish contracts
 for retained exception-port configurations or native output arrays.
 
+The subsequent [activation batch #1239](https://github.com/wove-lang/wove/issues/1239)
+uses these existing contracts. The provider is now `spawn.h.wove`, with its
+embedded, disk-loaded, and graph-fixture paths updated together. It exposes
+the exact optional `addchdir`, `addfchdir`, `addchdir_np`, `addfchdir_np`,
+`addclosefrom_np`, and `addinherit_np` native names. The unsuffixed Darwin
+directory actions require macOS 26; the older `_np` directory aliases are
+deprecated there. Explicit deprecated-alias tests select Clang's ordinary
+warning control. The selected header still decides feature visibility, and
+Clang retains deployment diagnostics for actual calls.
+
+Installed bundled/project fixtures compare child behavior with and without
+each action, mutate the original chdir path after registration, retain parent
+descriptors through spawn, and reject reuse after explicit Actions destruction.
+The descriptor cases cover invalid action arguments and closing an fchdir or
+inherit descriptor before spawning. The closefrom argument is a numeric lower
+bound, not an owned descriptor. Failed child-directory lookup still permits
+normal Actions destruction, and checked strings retain their embedded-NUL guard.
+The same fixtures supply bounded native Linux runtime controls for its
+extension actions; cross-target header checks are not runtime proof.
+
 ## Remaining contracts from this screening
 
 | Header | Native contract that needs more work |
@@ -1233,14 +1255,14 @@ interfaces and design constraints.
 | `signal.h` `SS_ONSTACK`, `SS_DISABLE`, `Stack`, `sigaltstack`, `MINSIGSTKSZ`, and `SIGSTKSZ` | Track stack storage retained by the thread until disabled or exited. Read runtime-sized header values where required. |
 | `signal.h` `Value`, `Event`, `sigqueue`, `sigwaitinfo`, `sigtimedwait`, and the `SIGEV_*` and `SIGRT*` values | Model union payloads, richer siginfo views, queued or retained callback notifications, and runtime signal bounds. |
 | `signal.h` `pthread_kill` and the deprecated XSI/BSD group | Use an explicit native pthread handle contract and select supported legacy declarations and callback records by target. |
-| `spawn.h` extensions in the disabled note | Ordinary chdir/fchdir, closefrom and inherited-descriptor actions fit existing contracts but remain unactivated, with the profile/deployment and descriptor-validity requirements in the bounded audit. Screen scheduling separately. Darwin architecture/port APIs still need their native types, output arrays and retained exception-port contracts; those requirements do not apply to every file action. |
+| `spawn.h` extensions in the disabled note | The ordinary directory, closefrom and inherited-descriptor actions are exposed by #1239 using existing contracts and actual header availability. Screen scheduling separately. Darwin architecture/port APIs still need their native types, output arrays and retained exception-port contracts; those requirements do not apply to ordinary file actions. |
 | `stdio.h` `NULL` | Bind a pointer-valued header constant with an explicit nullable native pointer contract. |
 | `stdio.h` `tmpnam` | Check caller storage against the actual header's `L_tmpnam` extent and track any result alias. |
 | `stdio.h` `setbuf`, `setvbuf` | Track buffer storage retained until the stream closes. |
 | `stdio.h` `sprintf`, `fscanf`, `scanf`, and `sscanf` | Bound the unbounded output of `sprintf` and model format-directed writable tail arguments for the scanning functions. |
 | `stdio.h` `vfprintf`, `vprintf`, `vsprintf`, `vsnprintf`, `vfscanf`, `vscanf`, and `vsscanf` | Represent native `va_list` storage and `va_copy` or `va_end` lifetime rules alongside the format contracts. |
 | `sys/stat.h` timestamp aliases and host extensions | Represent overlapping timestamp aliases and add separate availability, ownership, and record contracts for host extensions. |
-| `sys/wait.h` `WCORE_DUMPED` | Absent from the audited headers. Nullable `wait3` / `wait4` usage is a pending provider activation using closed #686, not a remaining compiler contract. |
+| `sys/wait.h` `WCORE_DUMPED` | Absent from the audited headers. Nullable `wait3` / `wait4` usage is activated by #1239 using closed #686; it is not a remaining compiler contract. |
 | `unistd.h` `execl`, `execle`, and `execlp` | Marshal each variable-length text operand to a call-scoped C string and supply a typed terminating null. `execle` also needs the environment vector after that null. The open scalar tail supplies neither pointer contract. |
 | `unistd.h` text and returned-alias families, `optarg`, and `getopt` | Check native character storage, termination and returned aliases. Track the retained or reordered argv vector and the lifetime of its borrowed text. Wove `(returns T (from parameter))` applies to ordinary Wove functions. Native returned aliases also need a bridge lifetime contract. |
 | `unistd.h` selector catalogs, `vfork`, and deprecated or removed APIs listed in the final note | Select host and header feature catalogs. Model the shared-address-space control flow of `vfork` before enabling it or any separately supported extension. |
