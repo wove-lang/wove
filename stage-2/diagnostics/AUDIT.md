@@ -73,3 +73,27 @@ later write, and a named loan whose enclosing block has ended. Check JSON
 semantic fields, exact primary/related byte spans, and the corresponding human
 labels. Include Unicode and physical line-ending positioning. Recovery after a
 failed function and alternative named-borrow lifetime rules are separate work.
+
+## Expectation consumers
+
+Changes to a prepared explanation must audit every consumer below. A suite
+marker is a scheduling hint, not a complete inventory. Search every TSV JSON
+column and recursively inspect JSON/JSONC records; a same-line search misses
+multiline records. Classify the rejecting check and retain its code, status and
+primary location. Unrelated type and shape failures keep their existing text.
+
+| Consumer | Inputs and runner | Required checks |
+| --- | --- | --- |
+| Ordinary native CLI | `tests/stage-2/cli/native/**/*.tsv`, `check.py` | Exact JSON, phase stderr, publication protection and any conditional platform selection. |
+| Workers | `workers/cases.tsv`, `test-stage-2-workers` | The manifest is active without a suite marker; check the tail after the first failing move or receipt case. |
+| Native header profiles | `*/profile-cases.tsv`, `check_native_header.py` | Preserve origin/header substitution, source template, selected declaration, feature profile, C standard and platform. Include extra profiles and exact related-source coordinates. |
+| Macro-gated CLI | `macro-modes.tsv`, `check_macro_modes.py` | Four prefix columns select the native row by the real header's macro inventory. An inactive host case is not evidence that another platform passes. |
+| Parallel CLI | `parallel/cases.jsonc`, `parallel/check.py` | Message regexes and explicitly retained semantic fields must agree at serial and parallel widths, with tool traces and publication contracts intact. |
+| Other structured runners | For example `library/cases.jsonc` | Inspect nested and multiline diagnostic objects even when ordinary CLI manifests have no matching case. |
+| Graph and source inspection | Graph manifests, `source_scan.probe.c` | Keep numeric codes and original spans stable, including deliberately unknown target controls; check optional semantic-evidence rows separately. |
+| Standalone packet utilities | `diagnostics/json.wove`, `diagnostics/packet.wove` | Preserve caller-supplied plain records and both owned JSON/human snapshots after original source buffers change. |
+
+When a platform cannot be executed locally, distinguish recorded CI evidence
+and exact source-contract correspondence from native execution. Keep that
+validation boundary explicit in the review handoff. Carry this inventory into
+the arity (#1277) and immutable-local (#1279) explanation work.

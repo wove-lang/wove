@@ -152,6 +152,9 @@ def check_phase(phase, compiler, clang, root, manifest, values, groups):
 		assert record["code"] == diagnostic["code"], record
 		assert re.fullmatch(diagnostic["message"], record["message"]), record
 		assert record["location"] == diagnostic["location"], record
+		# Preserve explicitly expected semantic evidence alongside the original status, message and primary span.
+		for key in diagnostic.keys() - {"code", "message", "location"}:
+			assert record.get(key) == diagnostic[key], record
 		stderr = prefix + "\n" if prefix else ""
 	assert stderr == phase.get("stderr", ""), result
 	check_calls(log, phase, values, groups)
