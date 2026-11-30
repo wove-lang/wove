@@ -1032,9 +1032,30 @@ The preparatory ABI audit found all sixteen prototypes and the typed
 glibc 2.41, arm64/x86-64, C11/C17/C23 and the four header feature profiles.
 `wint_t` is signed `int` on Darwin and unsigned `int` on both glibc targets,
 always four bytes. The native typedef preserves this difference. The
-remaining descriptor, locale, wide-string, state and varargs interfaces
+remaining descriptor, wide-string, state and varargs interfaces
 are deliberately outside this slice; their concrete contracts remain
 listed below and in each provider. Neither header has full coverage.
+
+The explicit-locale scalar slice adds the twelve `isw*_l` classifiers and
+`towlower_l`/`towupper_l` in glibc `<wctype.h>` and Darwin `<xlocale.h>`, plus
+Darwin-only `btowc_l`/`wctob_l`. They reuse canonical `Wint`, typed `WEOF` and
+the managed `Locale` from `<locale.h>`. A present shared locale loan lasts
+through the native call; scalar results keep no loan. Keep the locale live
+and unmutated and supply inputs valid for its `LC_CTYPE` category or `WEOF`.
+Byte conversions retain the initial-shift-state and EOF rules above. No
+null/current-locale or `LC_GLOBAL_LOCALE` owner extension is exposed.
+
+The public Darwin dependencies are `<wctype.h>`, `<wchar.h>` and
+`<xlocale.h>`; no private SDK control macro is needed. The audited glibc
+2.41 headers expose the fourteen calls under POSIX.1-2008, X/Open 700, GNU
+and default-source profiles, and hide them under strict ISO, POSIX.1-2001
+and X/Open 600. Those glibc headers supply neither `btowc_l` nor `wctob_l`.
+Optional selection follows Clang under the effective feature settings.
+See [Apple locale classifiers](https://github.com/apple-oss-distributions/Libc/blob/main/locale/iswalnum_l.3),
+[Apple byte conversion](https://github.com/apple-oss-distributions/Libc/blob/main/locale/FreeBSD/btowc.3),
+[public xlocale](https://github.com/apple-oss-distributions/Libc/blob/main/locale/xlocale.3)
+and [glibc implementations](https://github.com/bminor/glibc/blob/glibc-2.41/wctype/wcfuncs_l.c).
+Descriptor variants and the other wide-header families remain open.
 
 ### Remaining contracts from this screening
 
