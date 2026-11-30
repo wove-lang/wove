@@ -1,0 +1,69 @@
+(module source_c_init
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Read finite native result statuses for the existing fresh-storage initializer contract.")
+	(use wove-file "./scan.wove" (only (type SourceNode)))
+	(use wove-file "./module.wove" (only form_parts))
+	(use wove-file "../c/identifiers.wove" (only is_c_identifier))
+	(use wove-file "../text/decimal.wove" (only read_decimal_digits))
+	(use wove-file "../text/bytes.wove" (only same_bytes))
+
+	(struct CInitStatuses
+		(:doc "Retain the first native atom or the original malformed status span without evaluating C expressions.")
+		(fields (first i32) (start i32) (end i32) (error u32)))
+	(let statuses_keyword "statuses")
+
+	(fn init_status_literal
+		(:doc "Accept signed decimal literals in the native i32 result domain, including its minimum value.")
+		(params (source (shared-array u8)) (node SourceNode)) (returns bool)
+		(body
+			(if (node/kind.not-eq 1u32) (then (return (bool false))))
+			(let-mut begin node/start)
+			(let-mut last 7u32)
+			(if
+				(:doc "The optional leading minus changes the inclusive magnitude limit; a plus is not part of this literal syntax.")
+				(bool:and (begin.lt node/end) (u8:eq source[begin] 45u8))
+				(then (set begin begin.inc) (set last 8u32)))
+			(let parsed (call read_decimal_digits (borrow-shared source) begin node/end 214748364u32 last))
+			(return parsed/digits.not-ltz)))
+
+	(fn init_status_atom
+		(:doc "Allow only a decimal literal or a complete native C identifier whose type and value Clang will validate.")
+		(params (source (shared-array u8)) (node SourceNode)) (returns bool)
+		(body (return (bool:and (node/kind.eq 1u32)
+			(bool:or (call init_status_literal (borrow-shared source) node)
+				(call is_c_identifier (borrow-shared source) node/start node/end))))))
+
+	(fn init_status_error
+		(:doc "Preserve the exact status atom or group rejected by source contract validation.")
+		(params (node SourceNode)) (returns CInitStatuses)
+		(body (return (CInitStatuses.new (first -1i32) (start node/start) (end node/end) (error 23u32)))))
+
+	(fn read_init_statuses
+		(:doc "Read one nonempty metadata-free statuses group without adding a native expression evaluator.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (node SourceNode)) (returns CInitStatuses)
+		(body
+			(let parts (call form_parts (borrow-shared source) (borrow-shared nodes) node))
+			(if
+				(:doc "A status list has a checked head, at least one atom, and no metadata.")
+				(parts/head.ltz.or (parts/operands.ltz.or parts/metadata.not-ltz))
+				(then (return (call init_status_error node))))
+			(if
+				(:doc "Only the existing initializer's trailing statuses field has this interpretation.")
+				(bool:not (bool:and (u32:eq nodes[parts/head]/kind 1u32)
+					(call same_bytes (borrow-shared source) nodes[parts/head]/start nodes[parts/head]/end
+						(borrow-shared statuses_keyword) 0i32 statuses_keyword.len)))
+				(then (return (call init_status_error nodes[parts/head]))))
+			(let-mut row parts/operands)
+			(while
+				(:doc "Each entry is a native identifier or a bounded signed decimal literal; selected C values stay unevaluated here.")
+				row.not-ltz
+				(body
+					(let atom nodes[row])
+					(if
+						(:doc "Reject nested expressions and malformed native names at the original atom.")
+						(bool:not (call init_status_atom (borrow-shared source) atom))
+						(then (return (call init_status_error atom))))
+					(set row atom/next_sibling)))
+			(return (CInitStatuses.new (first parts/operands) (start node/start) (end node/end) (error 0u32)))))
+)

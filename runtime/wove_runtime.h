@@ -207,6 +207,14 @@ void wvrt_copy_c_array_snapshot_at_span(void *wvrt_destination, const void *wvrt
 // Test the sign without converting unsigned values into a signed domain.
 #define WVRT_INTEGER_NEGATIVE(value) ((value) <= 0 && (value) != 0)
 
+// Expand a native status once, validate its original type/value, and retain one fixed private constant.
+#define WVRT_CHECK_C_INIT_STATUS(name, value) \
+	_Static_assert(__builtin_classify_type(value) == 1, "Wove C initializer status must have integer type"); \
+	_Static_assert(__builtin_constant_p(value), "Wove C initializer status must be constant"); \
+	_Static_assert(WVRT_INTEGER_NEGATIVE(value) ? (value) >= INT32_MIN : (value) <= INT32_MAX, \
+		"Wove C initializer status must fit i32"); \
+	enum { name = (value) }
+
 // Reduce a native product to the slice's i32 domain while retaining failure priority.
 #define wvrt_check_c_bytes_native(view, size, count, file, start, end) \
 	__extension__ ({ \

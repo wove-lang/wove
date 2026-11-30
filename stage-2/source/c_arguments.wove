@@ -14,6 +14,7 @@
 	(use wove-file "./c_owners.wove" (only is_native_name is_c_pointer_spelling read_c_type_form))
 	(use wove-file "./c_markers.wove" (only matches_pragma read_c_prototype (value macro_directive)))
 	(use wove-file "./c_formals.wove" (only next_c_value_formal))
+	(use wove-file "./c_init.wove" (only read_init_statuses))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 	(use wove-file "../text/decimal.wove" (only read_decimal_digits))
 	(use wove-file "../text/match.wove" (only (as is_byte_at is_head_byte) is_three_bytes))
@@ -25,8 +26,8 @@
 			(value c_marked_handle_out_mode) (value c_owner_marker_flag_mode) (value c_string_offset_mode) (value c_terminated_array_mode) (value c_terminated_array_offset_mode) (value c_nullable_string_mode) (value c_static_string_mode) (value c_sync_callback_mode) (value c_nullable_sync_callback_mode) is_c_sync_callback_mode (value c_retained_callback_mode)))
 
 	(struct CArgument
-		(:doc "Describe how one authored C argument is passed, including native extent and ownership constraints.")
-		(fields (mode u8) (size i32) (count i32) (integer bool) (scalar_ref u32) (record_reference bool) (nullable_reference bool) (owner_mode u8) (nullable bool)))
+		(:doc "Describe one native argument. init_statuses is the first finite activation-status atom or -1; other contract payloads stay unchanged.")
+		(fields (mode u8) (size i32) (count i32) (init_statuses i32) (integer bool) (scalar_ref u32) (record_reference bool) (nullable_reference bool) (owner_mode u8) (nullable bool)))
 	(struct CArguments
 		(:doc "Summarize the function signature features that the native verifier and call lowering must check.")
 		(fields (strings i32) (vectors bool) (extents i32) (nulls i32) (initializers i32) (handle_out bool) (void_pointer bool) (macro bool) (variadic i32) (prototype bool) (start i32) (end i32) (error u32)))
@@ -227,7 +228,7 @@
 		(returns void)
 		(body
 			(contracts.set index
-				(CArgument.new (mode (call c_value_mode)) (size 0i32) (count 0i32)
+				(CArgument.new (mode (call c_value_mode)) (size 0i32) (count 0i32) (init_statuses -1i32)
 					(integer integer) (scalar_ref scalar_ref) (record_reference record_reference)
 					(nullable_reference nullable_reference)
 					(owner_mode owner_mode) (nullable (bool false))))))
@@ -394,7 +395,7 @@
 						(bool:or (resolved_mode.not-eq c_void_bytes_mode) (prior_mode.eq c_void_bytes_mode))
 						(then (return (call c_argument_error formal/start formal/end))))))
 			(contracts.set index
-				(CArgument.new (mode resolved_mode) (size resolved_size) (count resolved_count)
+				(CArgument.new (mode resolved_mode) (size resolved_size) (count resolved_count) (init_statuses prior/init_statuses)
 					(integer prior/integer) (scalar_ref prior/scalar_ref)
 					(record_reference prior/record_reference)
 					(nullable_reference prior/nullable_reference)
@@ -528,6 +529,10 @@
 						(then (return (call c_argument_error formal/start formal/end))))
 					(let position formal/position)
 					(let slot contracts[position])
+					(if
+						(:doc "A bare initializer cannot silently replace a declared status predicate on the same owner.")
+						(bool:and (call is_c_storage_init_mode mode) slot/init_statuses.not-ltz)
+						(then (return (call c_argument_error_at name))))
 					(let owner_mode slot/owner_mode)
 					(let-mut bound_mode mode)
 					(if
@@ -562,7 +567,7 @@
 								(then (return (call c_argument_error_at name))))
 							(contracts.set position
 								(CArgument.new (mode slot/mode)
-									(size slot/size) (count slot/count)
+									(size slot/size) (count slot/count) (init_statuses slot/init_statuses)
 									(integer slot/integer) (scalar_ref slot/scalar_ref)
 									(record_reference slot/record_reference)
 									(nullable_reference slot/nullable_reference)
@@ -584,6 +589,62 @@
 				(call accepts_c_null mode)
 				(then (return (call checked_c_arguments 0i32 0i32 count (bool false) 0i32))))
 			(return (call checked_c_arguments count 0i32 0i32 (bool false) 0i32))))
+
+	(fn read_c_initializers
+		(:doc "Extend the existing initializer with one trailing finite status list while preserving legacy pointer initialization.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (first i32)
+			(directive SourceNode) (begin i32) (contracts (mut-array CArgument))) (returns CArguments)
+		(body
+			(if begin.ltz (then (return (call c_argument_error_at directive))))
+			(let-mut row begin)
+			(let-mut group -1i32)
+			(while
+				(:doc "Only a final structured field can introduce status selection; legacy bare formal lists keep their meaning.")
+				row.not-ltz
+				(body
+					(let node nodes[row])
+					(if
+						(:doc "A status group follows at least one formal and is the final initializer operand.")
+						(node/kind.eq 40u32)
+						(then
+							(if
+								(:doc "A group cannot replace the target formal or precede another operand.")
+								(bool:or (row.eq begin) node/next_sibling.not-ltz)
+								(then (return (call c_argument_error_at node))))
+							(set group row)
+							(break)))
+					(set row node/next_sibling)))
+			(if
+				(:doc "Unextended c_init retains its existing storage and opaque-pointer behavior.")
+				group.ltz
+				(then (return (call read_c_pointer_list (borrow-shared source) (borrow-shared nodes)
+					first begin (call c_storage_init_mode) (borrow-mut contracts)))))
+			(let statuses (call read_init_statuses (borrow-shared source) (borrow-shared nodes) nodes[group]))
+			(if statuses/error.gtz (then (return (call c_argument_error statuses/start statuses/end))))
+			(set row begin)
+			(while
+				(:doc "Every named object is fresh caller-owned storage and shares the original native result predicate.")
+				(row.not-eq group)
+				(body
+					(let name nodes[row])
+					(let formal (call find_c_formal (borrow-shared source) (borrow-shared nodes)
+						first name c_storage_init_always_mode (borrow-shared contracts)))
+					(if formal/position.ltz (then (return (call c_argument_error formal/start formal/end))))
+					(if
+						(:doc "One fresh owner has one initialization rule; a second directive cannot merge distinct lifetime promises.")
+						(bool:not (call is_c_value_mode contracts[formal/position]/mode))
+						(then (return (call c_argument_error_at name))))
+					(let bound (call reserve_c_argument (borrow-mut contracts) formal
+						(call c_storage_init_mode) -1i32 -1i32))
+					(if bound/error.gtz (then (return bound)))
+					(let slot contracts[formal/position])
+					(contracts.set formal/position
+						(CArgument.new (mode slot/mode) (size slot/size) (count slot/count)
+							(init_statuses statuses/first) (integer slot/integer) (scalar_ref slot/scalar_ref)
+							(record_reference slot/record_reference) (nullable_reference slot/nullable_reference)
+							(owner_mode slot/owner_mode) (nullable slot/nullable)))
+					(set row name/next_sibling)))
+			(return (call checked_c_arguments 0i32 0i32 0i32 (bool false) 0i32))))
 
 	(fn read_c_variadic
 		(:doc `Use a named formal as the boundary, or mark the complete native list as fixed.`)
@@ -822,6 +883,11 @@
 				(call matches_pragma (borrow-shared source) name (borrow-shared record_storage_directive))
 				(then (return (call read_c_record_storage (borrow-shared source) (borrow-shared nodes)
 					first node begin (borrow-mut contracts)))))
+			(if
+				(:doc "Finite result statuses extend the original fresh-initializer path without introducing another owner lifecycle.")
+				(call matches_pragma (borrow-shared source) name (borrow-shared init_directive))
+				(then (return (call read_c_initializers (borrow-shared source) (borrow-shared nodes)
+					first node begin (borrow-mut contracts)))))
 			(let mode (call c_argument_directive (borrow-shared source) name))
 			(if
 				(:doc "Other directives leave these argument contracts untouched.")
@@ -956,6 +1022,10 @@
 					(let-mut mode slot/mode)
 					(let count slot/count)
 					(if
+						(:doc "A result-status initializer needs the exact declared native result and pointer ABI before activation is meaningful.")
+						(slot/init_statuses.not-ltz.and arguments/macro.not)
+						(then (set exact_prototype (bool true))))
+					(if
 						(:doc "Resolve the offset's source after all pragmas have bound, regardless of their order.")
 						(bool:or (mode.eq c_string_offset_mode) (mode.eq c_terminated_array_offset_mode))
 						(then
@@ -1005,7 +1075,7 @@
 								(:doc "Keep the original formal and conversion operands.")
 								(mode.not-eq slot/mode)
 								(then (contracts.set index
-									(CArgument.new (mode mode) (size slot/size) (count slot/count)
+									(CArgument.new (mode mode) (size slot/size) (count slot/count) (init_statuses slot/init_statuses)
 										(integer slot/integer) (scalar_ref slot/scalar_ref)
 										(record_reference slot/record_reference)
 										(nullable_reference slot/nullable_reference)
