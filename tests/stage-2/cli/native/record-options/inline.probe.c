@@ -3,6 +3,6 @@
 
 #include <stddef.h>
 
-// Assert exact allocation identity and destruction order independently of the emitted program.
-static const size_t wove_track_drop_order[] = {0, 1, 2, 3};
+// The present inline payload remains the sole allocation and is dropped exactly once.
+static const size_t wove_track_drop_order[] = {0};
 #include "../../../../support/array_order_tracking.h"

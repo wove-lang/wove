@@ -22,10 +22,15 @@ The coherent slice covers none/some, local values, direct Wove arguments and
 results, presence, unwrap, replacement and normal/early cleanup for ordinary
 and owning records, including supported nested/imported nominal payloads.
 Native borrowed and scoped records retain their existing restrictions.
-Field, array, generic, indirect-call, callback, worker and export boundaries
-must each admit this category deliberately or reject it explicitly; a
-synthetic value layout must never fall through an ordinary declaration walk.
-The final supported combinations are documented in LANGUAGE.md and fixtures.
+Fields, array elements, generic type arguments and generic optional wrappers,
+references, indirect-call and callback signatures, worker endpoints and library
+exports remain explicitly closed. Ordinary record payloads may themselves
+contain supported nested or imported records, array owners and fixed owner
+slots; a present option preserves their existing completeness checks. Synthetic
+option rows are appended after layout dependency ordering and never enter a
+source member walk. LANGUAGE.md and the public record-options manifest describe
+the supported combinations. The allocation ledgers reuse the shared ownership
+transport and tracked allocator rather than a record-specific runtime.
 
 The shared compiler continues to use its existing layouts. Stage 1 support is
 needed only if shared compiler source later adopts an optional record field
