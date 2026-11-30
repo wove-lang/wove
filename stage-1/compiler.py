@@ -2397,7 +2397,7 @@ def prepare_functions(module: Module, *, entry: bool) -> None:
 				# Built-in scalar fields already carry their resolved type.
 				if member.kind in SCALAR_TYPES:
 					continue
-				# An owned-array field uses the same descriptor as a local owner.
+				# An array owner field uses the same descriptor as a local owner.
 				if isinstance(member.kind, Form):
 					element, = checked_form(member.kind, "array", 1).operands
 					kind = BufferType(OWNED, read_owned_element(element, module.type_bindings))

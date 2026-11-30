@@ -198,7 +198,7 @@ def check_renderings(executable, directory, manifest):
 		header, delimiter, prefix = output.partition(b"\n")
 		assert delimiter, (label, output)
 		assert tuple(map(int, header.split(b"\t"))) == (expected_count, expected_error), (label, header)
-		expected_prefix = b"" if expected == "-" else bytes.fromhex(expected)
+		expected_prefix = b"" if expected == "-" else fixture_bytes(expected)
 		assert len(prefix) == expected_count and prefix == expected_prefix, (label, prefix)
 		assert status == int(expected_error != 0), label
 		# Reparse the written bytes and compare both raw tokens and metadata-aware tree links.

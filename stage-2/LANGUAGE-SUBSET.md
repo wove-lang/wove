@@ -62,10 +62,10 @@ An immutable module `let` takes a scalar literal, a quoted byte string,
 an `embed`, or a fixed scalar array of literals. Read it by its bare
 name, as in `(return count)`. A local or parameter shadows a module binding
 with the same name. A string or raw backtick string gives a static
-`(shared-array u8)`.
+`(shared (array u8))`.
 
 Use `(embed "./data.bin")` at module or function scope to read a file at
-compile time as a static `(shared-array u8)`. Relative paths start at the
+compile time as a static `(shared (array u8))`. Relative paths start at the
 module containing the embed. An immutable binding with known byte-string
 contents can also supply the path, including an imported name or local alias.
 The embed operation's module remains its path base.
@@ -132,9 +132,9 @@ as nested `struct:get` in the seed.
 A writable receiver is required for stores. Transfer or return an owned
 array with `(move name)`.
 
-A function can return `(optional (owned-array T))` for a supported array
+A function can return `(optional (array T))` for a supported array
 element type. Use `(array:try-alloc T length)` for fallible allocation of
-copyable elements, `(optional:none (owned-array T))` for absence, or
+copyable elements, `(optional:none (array T))` for absence, or
 `(optional:some value)` to wrap a fresh or moved array. Check a named
 optional with `owner:is-null`. Use `(move (optional:unwrap name))` to
 check presence and transfer the exact payload type. An optional that still
@@ -145,7 +145,7 @@ with exactly `N` items, or `(array:repeat (array T N) item)` to evaluate
 an item once and fill the array with it. Fixed scalar arrays support
 the same length, load, and store operations and can also be passed by value.
 
-Pass `(shared-array T)` and `(mut-array T)` parameters using
+Pass `(shared (array T))` and `(mut (array T))` parameters using
 `&shared` and `&mut` on an owner, received view, or fixed array. For a
 checked byte subrange, borrow `(array:range name start end)`.
 The `i32` endpoints evaluate once in source order, and equal endpoints
@@ -159,7 +159,7 @@ bound view keeps the original element type. Its loan permits reads and
 shared reborrows and prevents writes or moves through the source until
 the binding's block exits.
 
-A `(shared-ref Record)` parameter accepts a shared borrow of an existing
+A `(shared Record)` parameter accepts a shared borrow of an existing
 record or array element. Its fields can be read or borrowed from the
 original storage. An array of owning records starts with empty slots.
 A store initializes or replaces a slot, dropping its previous value.
