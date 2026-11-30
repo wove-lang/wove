@@ -845,6 +845,12 @@ $(STAGE1)/%.tracked.o: $(STAGE1)/%.c $(RUNTIME_HEADER)
 $(STAGE1)/%.tracked: $(OWNERSHIP_TESTS)/allocations.c $(STAGE1)/%.tracked.o $(STAGE1)/runtime.tracked.o tests/support/array_tracking.h
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
 
+# Inject reserve failure through the existing tracked allocator, preserving normal and early cleanup.
+$(addprefix $(STAGE1)/reserve/,normal early): $(STAGE1)/reserve/%: \
+	$(OWNERSHIP_TESTS)/reserve/%.probe.c $(STAGE1)/reserve/%.tracked.o $(STAGE1)/runtime.tracked.o \
+	$(OWNERSHIP_TESTS)/reserve/probe.h $(OWNERSHIP_TESTS)/reserve/faults.h tests/support/array_order_tracking.h
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
+
 # Check the nested workspace's three simultaneously live owners and their exact cleanup order.
 $(STAGE1)/reborrow.disjoint_fields.tracked: $(OWNERSHIP_TESTS)/reborrow.disjoint_fields.tracking.c \
 	$(STAGE1)/reborrow.disjoint_fields.tracked.o $(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h

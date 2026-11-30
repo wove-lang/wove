@@ -145,6 +145,13 @@ optional with `owner:is-null`. Use `(move (optional:unwrap name))` to
 check presence and transfer the exact payload type. An optional that still
 owns a payload drops it at scope exit.
 
+Use `(array:try-reserve owner capacity)` to grow a mutable owned array's
+capacity without changing its logical length. The existing runtime moves
+the live element storage, including owning-record slots. A failed allocation
+returns false and retains the original owner and payloads; a request already
+covered by its capacity succeeds without allocation. Local owners and mutable
+owned-array fields use the same operation.
+
 Use `(array:new (array T N) item ...)` to initialize a fixed array
 with exactly `N` items, or `(array:repeat (array T N) item)` to evaluate
 an item once and fill the array with it. Fixed scalar arrays support

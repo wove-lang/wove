@@ -1655,6 +1655,17 @@ class FunctionEmitter:
 				kind, f"wvrt_array_new({size.c}, sizeof({native}), _Alignof({native}), {site})"
 			)
 
+		# Grow the existing descriptor only after the runtime can retain every live element.
+		if expr.tag == "array:try-reserve":
+			target, capacity = form(expr, arity=2).operands
+			binding, owner = self.project(target, named=True)
+			kind = owner.kind
+			# Views cannot replace backing storage; the existing owner must be writable.
+			if not binding.writable or not isinstance(kind, BufferType) or kind.access != OWNED:
+				raise SourceError(target.line)
+			requested = self.typed(capacity, I32)
+			return self.temporary(BOOL, f"wvrt_array_try_reserve({owner.c}, {requested.c})")
+
 		# A fallible allocation uses the native layout of a copyable element.
 		if expr.tag == "array:try-alloc":
 			element_node, length = form(expr, arity=2).operands
