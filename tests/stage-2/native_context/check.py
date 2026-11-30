@@ -35,7 +35,7 @@ def invoke(compiler, project, arguments, header=None, units=None, overrides=None
 
 
 # Check complete closure membership and strict standalone syntax from the same checked graph.
-def check_case(case, compiler, fixtures, project):
+def check_case(case, compiler, fixtures, project, baseline=None):
 	for name in case["files"]:
 		source = fixtures / name
 		shutil.copyfile(source, project / source.name)
@@ -57,7 +57,15 @@ def check_case(case, compiler, fixtures, project):
 	ordinary = project / ".wovec-cache/default/ordinary/bin/main.c"
 	planned = project / ".wovec-cache/default/planned/bin/main.c"
 	invoke(compiler, project, ["cc", case["entry"], "-o", "ordinary"])
+	if baseline:
+		control_rows = invoke(baseline, project, ["cc", case["entry"], "-o", "planned"], header)
+		control_header = header.read_bytes()
+		control_c = planned.read_bytes()
 	rows = invoke(compiler, project, ["cc", case["entry"], "-o", "planned"], header)
+	if baseline:
+		assert rows == control_rows, (rows, control_rows)
+		assert header.read_bytes() == control_header
+		assert planned.read_bytes() == control_c
 	assert ordinary.read_bytes() == planned.read_bytes()
 	assert not any(row.kind == "closure-incomplete" for row in rows), rows
 	bodies = [row for row in rows if row.kind == "closure"]
@@ -224,11 +232,12 @@ def check_native_failure(case, compiler, project, options, header, program):
 def main():
 	compiler = Path(sys.argv[1]).resolve()
 	fixtures = Path(__file__).resolve().parent
+	baseline = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else None
 	manifest = (fixtures / "cases.jsonc").read_text()
 	cases = json.loads("\n".join(line for line in manifest.splitlines() if not line.startswith("//")))
 	for case in cases:
 		with TemporaryDirectory(prefix="native-context-") as directory:
-			check_case(case, compiler, fixtures, Path(directory))
+			check_case(case, compiler, fixtures, Path(directory), baseline)
 		print(case["name"])
 
 
