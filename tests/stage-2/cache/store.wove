@@ -4,16 +4,19 @@
 
 	(use wove-file "../../../stage-2/cache/directory.wove" (only open_cache_store))
 	(use wove-file "../../../stage-2/cache/store.wove" (only store_cache_object restore_cache_object open_cache_file_at))
-	(use wove-file "../../../stage-2/cache/files.wove" (only cache_object_extent cache_stream_digest))
+	(use wove-file "../../../stage-2/cache/files.wove" (only cache_file_extent cache_object_extent cache_stream_digest read_cache_exact))
 	(use wove-file "../../../stage-2/cache/key.wove" (only cache_filename))
 	(use wove-file "../../../stage-2/text/equal.wove" (only equal_bytes))
 	(use c-header "<fcntl.h>" (only AT_FDCWD))
-	(use c-header "<sys/stat.h>" (only fstat (type Stat)))
+	(use c-header "<sys/stat.h>" (only fstat lstat (type Stat)))
+	(use c-header "<errno.h>" (only errno ENOENT))
 	(use c-header "<unistd.h>" (only close))
 
 	(let open_operation "open")
 	(let store_operation "store")
 	(let restore_operation "restore")
+	(let race_restore_operation "race-restore")
+	(let replaced_operation "replaced-open")
 	(let yes "yes")
 
 	(fn file_digest (params (path (shared (array u8)))) (returns (array u8))
@@ -45,6 +48,31 @@
 				(bool:or (u64:not-eq (int:convert u64 original/st_dev) (int:convert u64 restored/st_dev))
 					(u64:not-eq (int:convert u64 original/st_ino) (int:convert u64 restored/st_ino)))))))
 
+	(fn absent_object (params (path (shared (array u8)))) (returns bool)
+		(body
+			(let-mut info Stat.new)
+			(let status (call lstat (&shared path) (&mut info)))
+			(let failure errno)
+			(return (bool:and (status.eq -1i32) (i32:eq failure ENOENT)))))
+
+	(fn replaced_extent (params (directory i32) (key (shared (array u8))) (source (shared (array u8)))) (returns i32)
+		(body
+			(let name (call cache_filename (&shared key)))
+			(let original (call open_cache_file_at directory (&shared name)))
+			(if original.ltz (then (return -2i32)))
+			(let written (call store_cache_object directory (&shared key) (&shared source)))
+			(let-mut info Stat.new)
+			(let status (call fstat original (&mut info)))
+			(let extent (call cache_file_extent original))
+			(let-mut byte (array:alloc u8 1i32))
+			(let readable (call read_cache_exact original (&mut byte)))
+			(let closed (call close original))
+			(if
+				(bool:not (bool:and written (bool:and status.eqz
+					(bool:and (u64:eq (int:convert u64 info/st_nlink) 0u64) (readable.and closed.eqz)))))
+				(then (return -2i32)))
+			(return extent)))
+
 	(fn check_store (params (args (shared (array (shared (array u8)))))) (returns i32)
 		(body
 			(if (bool:and (args.len.not-eq 7i32) (args.len.not-eq 8i32)) (then (return 90i32)))
@@ -59,12 +87,22 @@
 					(if (bool:or (opened.and expected.not) (opened.not.and expected)) (then (return 1i32)))
 					(return 0i32)))
 			(if directory.ltz (then (return 2i32)))
+			(let racing (call equal_bytes (&shared operation) (&shared race_restore_operation)))
 			(let-mut result (bool false))
+			(if
+				(call equal_bytes (&shared operation) (&shared replaced_operation))
+				(then
+					(let extent (call replaced_extent directory (&shared args[3i32]) (&shared args[6i32])))
+					(if (extent.eq -2i32)
+						(then
+							(let closed (call close directory))
+							(return 7i32)))
+					(set result extent.not-ltz)))
 			(if
 				(call equal_bytes (&shared operation) (&shared store_operation))
 				(then (set result (call store_cache_object directory (&shared args[3i32]) (&shared args[4i32])))))
 			(if
-				(call equal_bytes (&shared operation) (&shared restore_operation))
+				(bool:or racing (call equal_bytes (&shared operation) (&shared restore_operation)))
 				(then
 					(set result (call restore_cache_object directory (&shared args[3i32]) (&shared args[4i32])))
 					(if result
@@ -80,9 +118,15 @@
 								(bool:not (bool:and (restored.len.eq 43i32) same))
 								(then (return 3i32)))
 							(if (bool:not (call distinct_object directory (&shared args[3i32]) (&shared args[4i32]))) (then (return 4i32)))))))
+			(if (racing.and result.not)
+				(then
+					(if (bool:not (call absent_object (&shared args[4i32])))
+						(then
+							(let closed (call close directory))
+							(return 8i32)))))
 			(let closed (call close directory))
 			(if closed.not-eqz (then (return 5i32)))
-			(if (bool:or (result.and expected.not) (result.not.and expected)) (then (return 6i32)))
+			(if (racing.not.and (bool:or (result.and expected.not) (result.not.and expected))) (then (return 6i32)))
 			(return 0i32)))
 
 	(fn main (params (args (shared (array (shared (array u8)))))) (returns i32)
