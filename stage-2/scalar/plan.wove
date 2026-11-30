@@ -76,6 +76,7 @@
 	(use wove-file "../source/owned.wove" (only (value optional_none) (value optional_some) (value pending_optional_some)))
 	(use wove-file "./recoverable_growth.wove" (only read_push_outcome))
 	(use wove-file "./optional.wove" (only read_optional_result plan_optional_constructor finish_optional_some))
+	(use wove-file "./parameter_types.wove" (only parameter_type_diagnostic))
 	(use wove-file "./owners.wove" (only is_lexical_owner is_owned_parameter is_replaceable_owner is_worker_owner is_nullable_worker_owner owned_array_take_kind owned_aggregate_take_kind native_handle_borrow_kind owner_is_null_kind native_handle_consume_kind (value native_handle_slot_borrow_kind) (value checked_foreign_handle_kind)
 			native_storage_init_borrow_kind native_storage_mut_borrow_kind native_handle_init_borrow_kind
 			is_optional_owner optional_byte_owner_type optional_owner_type optional_owner_payload optional_unwrap_kind (value worker_receipt_move_kind) (value worker_permit_move_kind)))
@@ -340,19 +341,19 @@
 							(if
 								(:doc "Only ordinary parameters take their type from the view or scalar reader.")
 								declared_type.eqz
-								(then (set type checked/operand.to-u32))))
+								(then (set type checked/type))))
 						(else
 							(if
 								(:doc "Only native signatures can access unimported types in the defining bridge.")
 								bridge.ltz
-								(then (return checked)))
+								(then (return (call parameter_type_diagnostic checked))))
 							(let type_form (call form_parts (borrow-shared source) (borrow-shared nodes) type_node))
 							(let reference (call reference_mode (borrow-shared source) (borrow-shared nodes) type_form/head))
 							(if
 								(:doc "Keep ordinary parameter diagnostics unless the form names a native value, view, or reference.")
 								(bool:not (native_view.or (bool:or (type_node/kind.eq 1u32)
 									reference.gtz)))
-								(then (return checked)))
+								(then (return (call parameter_type_diagnostic checked))))
 							(let handle (call read_c_native_parameter (borrow-shared source) (borrow-shared nodes)
 								type_node bridge context (borrow-shared flags)))
 							(if
@@ -412,6 +413,20 @@
 								native_view
 								(then (set type (call typed_slice_type target
 									(view/access.eq 38u32)))))))
+
+					(if
+						(:doc "An ordinary owner reference retains its access mode while borrowing the existing handle or storage wrapper ABI.")
+						(native.not.and (checked/owner_access.gtz.and (call is_native_owner type)))
+						(then
+							(if
+								(:doc "Storage formals borrow an already active wrapper, never an initializing or consuming slot.")
+								(call is_c_storage_type (borrow-shared source) (borrow-shared nodes) (call native_owner_declaration type))
+								(then (set mode (call storage_argument_mode checked/owner_access)))
+								(else
+									(if
+										(:doc "An exclusive pointer borrow mutates the pointed-to resource without transferring its owning slot.")
+										(checked/owner_access.eq 2u32)
+										(then (set mode (call c_handle_mut_mode))))))))
 
 					(let name_node nodes[name])
 					(let existing (call find_parameter (borrow-shared source) (borrow-shared nodes)
@@ -1355,11 +1370,21 @@
 					(return (call entry_at node module_binding 0u32))))
 			(let actual parameters[target]/type)
 			(if
+				(:doc "An incoming native owner loan can only be reborrowed; it never becomes a copyable value or a new lexical owner.")
+				(bool:and (call is_native_owner actual) (expected.not-eq c_handle_reference))
+				(then (return (call entry_at node -1i32 24u32))))
+			(if
 				(:doc "A reference used as a whole checks the binding before the read.")
 				(bool:and (bool:and (expected.not-eq 53u32) (call is_place_reference actual))
 					(call has_conflicting_loan (borrow-shared nodes) (borrow-shared expressions) (borrow-shared statements)
 						index statement target (bool false) -1i32 (bool false)))
 				(then (return (call entry_at node -1i32 24u32))))
+			(if
+				(:doc "An incoming exclusive owner loan can be reborrowed with its original parameter identity and write permission.")
+				(bool:and (call is_native_owner actual) (call is_c_exclusive_owner_mode parameters[target]/c_mode))
+				(then
+					(expressions.set index (call mutable_parameter_place actual target))
+					(return (call entry_at node index 0u32))))
 			(let pointee (call mutable_scalar_target actual))
 			(if
 				(:doc "A scalar read uses the pointee's type, while its binding still identifies the original argument.")
@@ -2893,20 +2918,25 @@
 				(then (return (call entry_at node -1i32 24u32))))
 			(let exclusive (call is_c_exclusive_owner_mode mode))
 			(let local_owner (resolved/kind.eq 6u32))
+			(let owner_parameter (resolved/kind.eq 2u32))
 			(if
 				(:doc "A read-only slot loan requires an explicit original owner place.")
 				(bool:and (mode.eq c_shared_handle_slot_mode)
 					(implicit.or local_owner.not))
 				(then (return (call entry_at node -1i32 24u32))))
 			(if
-				(:doc "Initialized and ordinary mutable loans both require original writable ownership.")
-				(exclusive.and (bool:not (local_owner.and resolved/mutable_place)))
+				(:doc "Initialization requires the original owning slot; an ordinary borrowed formal cannot acquire or replace ownership.")
+				(bool:and (bool:or (call is_c_storage_init_mode mode) (call is_c_handle_init_mode mode)) local_owner.not)
+				(then (return (call entry_at node -1i32 24u32))))
+			(if
+				(:doc "A mutable native call needs a writable local owner or an incoming exclusive owner loan.")
+				(exclusive.and (bool:not (bool:and (local_owner.or owner_parameter) resolved/mutable_place)))
 				(then (return (call entry_at node -1i32 24u32))))
 			(if
 				(:doc "Do not borrow an owner whose storage overlaps an earlier exclusive access.")
-				(local_owner.and
+				(bool:and (local_owner.or owner_parameter)
 					(call has_conflicting_loan (borrow-shared nodes) (borrow-shared expressions) (borrow-shared statements)
-						index statement resolved/target (bool true) -1i32 exclusive))
+						index statement resolved/target local_owner -1i32 exclusive))
 				(then (return (call entry_at node -1i32 24u32))))
 			(if
 				(:doc "A bare foreign name captures its header value and checks presence in the same expression row.")

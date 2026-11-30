@@ -22,6 +22,7 @@
 	(use wove-file "../source/imports.wove" (only import_keyword))
 	(use wove-file "../source/graph.wove" (only find_binding_use (type GraphBinding)))
 	(use wove-file "../source/types.wove" (only is_reserved_type_name reference_mode is_builtin_integer is_builtin_scalar (value i256_type)))
+	(use wove-file "./parameter_types.wove" (only parameter_type_at parameter_owner_at parameter_type_from_entry (type ParameterTypeRead)))
 	(use wove-file "./native_owner_types.wove" (only (value buffered_record_base) (value optional_buffered_record_base) (value optional_reference_base) (value optional_array_base) native_owner_type is_native_owner))
 	(use wove-file "../source/owned.wove" (only owned_element_node is_byte_owner_descriptor optional_type_operand))
 	(use wove-file "../text/decimal.wove" (only read_decimal_digits))
@@ -932,7 +933,7 @@
 					(if row/name.eqz (then (return -1i32)))
 					(if
 						(:doc "Names and ABI spelling can coincide without sharing Wove identity.")
-						(bool:and (row/native.gtz.or (call is_native_pointer_owner_layout row))
+						(bool:and (row/native.gtz.or (call is_native_owner_layout row))
 							(bool:and (row/file.eq file)
 								(row/declaration.eq declaration)))
 						(then (return index)))
@@ -959,6 +960,14 @@
 			(return -1i32)))
 
 	(let native_pointer_owner_tag -5i32)
+
+	(let native_storage_owner_tag -6i32)
+
+	(fn is_native_owner_layout
+		(:doc "Recognize canonical pointer and storage owner identities without treating either as a copyable value layout.")
+		(params (row ScalarRecord)) (returns bool)
+		(body (return (bool:or (row/native.eq native_pointer_owner_tag)
+			(row/native.eq native_storage_owner_tag)))))
 
 	(fn is_native_pointer_owner_layout
 		(:doc "Distinguish a native pointer owner from the C integer and record layout rows.")
@@ -1464,26 +1473,39 @@
 			(if
 				(:doc "An opaque owner cannot be interpreted as a copyable value layout.")
 				(found.not-ltz.and
-					(call is_native_pointer_owner_layout records[found]))
+					(call is_native_owner_layout records[found]))
 				(then (return -1i32)))
 			(return found)))
 
-	(fn pointer_owner_definition
-		(:doc "Look up the exact defining native handle row under the module's local type spelling.")
+	(fn find_native_owner_layout
+		(:doc "Resolve a bare local type spelling to its canonical native ownership contract row.")
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (records (shared-array ScalarRecord))
 			(bindings (mut-array GraphBinding)) (file i32) (source_base i32) (name SourceNode))
 		(returns i32)
 		(body
 			(if
-				(:doc "Only a bare type spelling can select a pointer owner.")
+				(:doc "Only an explicitly bound bare type can supply an owner identity.")
 				(bool:or (name/kind.not-eq 1u32) name/generic_kind.not-eqz)
 				(then (return -1i32)))
 			(let found (call find_named_layout (borrow-shared source) (borrow-shared nodes) (borrow-shared records)
 				(borrow-mut bindings) file source_base name))
 			(if
-				(:doc "Ordinary records and aliases cannot supply a native owner identity.")
-				(found.ltz.or
-					(bool:not (call is_native_pointer_owner_layout records[found])))
+				(:doc "Copyable layouts and absent imports cannot create a native owner reference.")
+				(found.ltz.or (bool:not (call is_native_owner_layout records[found])))
+				(then (return -1i32)))
+			(return found)))
+
+	(fn pointer_owner_definition
+		(:doc "Keep by-value owner results and fields limited to the existing pointer-handle contract.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (records (shared-array ScalarRecord))
+			(bindings (mut-array GraphBinding)) (file i32) (source_base i32) (name SourceNode))
+		(returns i32)
+		(body
+			(let found (call find_native_owner_layout (borrow-shared source) (borrow-shared nodes) (borrow-shared records)
+				(borrow-mut bindings) file source_base name))
+			(if
+				(:doc "Storage references do not add storage transfer through an ordinary value position.")
+				(found.ltz.or (bool:not (call is_native_pointer_owner_layout records[found])))
 				(then (return -1i32)))
 			(return records[found]/first)))
 
@@ -2096,37 +2118,44 @@
 				(error 0u32) (related -1i32)))))
 
 	(fn read_wove_reference
-		(:doc `Read a call-scoped reference to a record or writable built-in scalar.`)
+		(:doc `Read a call-scoped reference to an exact native owner, record, or writable built-in scalar.`)
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode))
 			(records (shared-array ScalarRecord)) (bindings (mut-array GraphBinding))
 			(file i32) (source_base i32) (node SourceNode) (element i32) (mode u32))
-		(returns EntryRead)
+		(returns ParameterTypeRead)
 		(body
 			(if
 				(:doc "A reference needs exactly one defining type operand.")
 				(element.ltz.or
 					(i32:not-ltz nodes[element]/next_sibling))
-				(then (return (call entry_at node -1i32 23u32))))
+				(then (return (call parameter_type_at node 0u32 23u32))))
+			(let owner (call find_native_owner_layout (borrow-shared source) (borrow-shared nodes)
+				(borrow-shared records) (borrow-mut bindings) file source_base nodes[element]))
+			(if
+				(:doc "Managed pointer and storage formals keep their full native identity and declared loan access.")
+				owner.not-ltz
+				(then (return (call parameter_owner_at node
+					(call native_owner_type records[owner]/first) mode))))
 			(let type (call value_type (borrow-shared source) (borrow-shared nodes)
 				(borrow-shared records) (borrow-mut bindings) file source_base element))
 			(let mutable (mode.eq 2u32))
 			(if
 				(:doc "An exclusive scalar parameter keeps its exact primitive type behind the reference.")
 				(mutable.and (call is_builtin_scalar type))
-				(then (return (call entry_at node
-					(i32:from-u32 (call place_reference_type type mutable)) 0u32))))
+				(then (return (call parameter_type_at node
+					(call place_reference_type type mutable) 0u32))))
 			(if
 				(:doc "Other Wove references require a registered record layout.")
 				(bool:not (call is_record_type type))
-				(then (return (call entry_at nodes[element] -1i32 23u32))))
+				(then (return (call parameter_type_at nodes[element] 0u32 23u32))))
 			(let layout records[(call record_index type)])
 			(if
 				(:doc "C records admit shared loans. Arrays and enums have separate reference shapes.")
 				(bool:or (call is_fixed_array layout)
 					(bool:or (mutable.and (call is_native_record layout)) (call is_enum_layout layout)))
-				(then (return (call entry_at nodes[element] -1i32 23u32))))
-			(return (call entry_at node
-				(i32:from-u32 (call place_reference_type type mutable)) 0u32))))
+				(then (return (call parameter_type_at nodes[element] 0u32 23u32))))
+			(return (call parameter_type_at node
+				(call place_reference_type type mutable) 0u32))))
 
 	(fn read_shared_byte_rows
 		(:doc "Read exactly one unbounded shared byte view inside an unbounded shared row view.")
@@ -2185,10 +2214,10 @@
 			(return (call entry_at node record.to-i32 0u32))))
 
 	(fn read_parameter_type
-		(:doc `Read a value, slice, or Wove place reference, retaining the original type diagnostic.`)
+		(:doc `Read a value, slice, or Wove reference with its full type identity, owner access and original diagnostic.`)
 		(params (source (shared-array u8)) (nodes (shared-array SourceNode))
 			(records (shared-array ScalarRecord)) (bindings (mut-array GraphBinding)) (file i32) (source_base i32) (index i32) (wove bool))
-		(returns EntryRead)
+		(returns ParameterTypeRead)
 		(body
 			(let node nodes[index])
 			(let value (call copyable_type (borrow-shared source) (borrow-shared nodes)
@@ -2196,7 +2225,7 @@
 			(if
 				(:doc "A value parameter keeps its exact scalar or record type.")
 				value.gtz
-				(then (return (call entry_at node value.to-i32 0u32))))
+				(then (return (call parameter_type_at node value 0u32))))
 			(if
 				(:doc "Only an unsubstituted Wove name can resolve through the module's callable type bindings.")
 				(wove.and (bool:and (node/kind.eq 1u32)
@@ -2204,7 +2233,7 @@
 				(then
 					(let type (call find_callable_alias (borrow-shared source) node (call scope_at file source_base)
 						(borrow-shared records) (borrow-mut bindings)))
-					(if type.gtz (then (return (call entry_at node type.to-i32 0u32))))))
+					(if type.gtz (then (return (call parameter_type_at node type 0u32))))))
 			(let parts (call form_parts (borrow-shared source) (borrow-shared nodes) node))
 			(if
 				(:doc "A callable signature uses the interned function-value type.")
@@ -2215,12 +2244,12 @@
 					(if
 						(:doc "A malformed signature retains the specific type or field span.")
 						shape/error.gtz
-						(then (return (EntryRead.new (operand -1i32) (start shape/start)
+						(then (return (ParameterTypeRead.new (type 0u32) (owner_access 0u32) (start shape/start)
 							(end shape/end) (error shape/error) (related -1i32)))))
 					(let type (call find_callable_type (borrow-shared source) (borrow-shared nodes)
 						(borrow-shared records) shape))
-					(if type.eqz (then (return (call entry_at node -1i32 16u32))))
-					(return (call entry_at node type.to-i32 0u32))))
+					(if type.eqz (then (return (call parameter_type_at node 0u32 16u32))))
+					(return (call parameter_type_at node type 0u32))))
 			(let mode (call reference_mode (borrow-shared source) (borrow-shared nodes) parts/head))
 			(if
 				(:doc "Wove function parameters resolve named reference targets in their own file.")
@@ -2231,7 +2260,7 @@
 					(if
 						(:doc "Keep invalid selection metadata on the original type form.")
 						selection/error.gtz
-						(then (return (EntryRead.new (operand -1i32) (start selection/start)
+						(then (return (ParameterTypeRead.new (type 0u32) (owner_access 0u32) (start selection/start)
 							(end selection/end) (error selection/error) (related -1i32)))))
 					(return (call read_wove_reference (borrow-shared source) (borrow-shared nodes)
 						(borrow-shared records) (borrow-mut bindings) file source_base
@@ -2241,18 +2270,18 @@
 			(if
 				(:doc "Both access modes have distinct parameter type codes.")
 				(bool:not (call is_byte_view_type type))
-				(then (return (call entry_at node -1i32 23u32))))
+				(then (return (call parameter_type_at node 0u32 23u32))))
 			(let view (call entry_form (borrow-shared source) (borrow-shared nodes)
 				node type 23u32))
 			(if
 				(:doc "Forward a malformed view or invalid metadata at its original span.")
 				view/error.gtz
-				(then (return view)))
+				(then (return (call parameter_type_from_entry view))))
 			(let element view/operand)
 			(if
 				(:doc "A borrowed array type starts with an element type.")
 				element.ltz
-				(then (return (call entry_at node -1i32 23u32))))
+				(then (return (call parameter_type_at node 0u32 23u32))))
 			(let element_node nodes[element])
 			(let size element_node/next_sibling)
 			(if
@@ -2264,15 +2293,15 @@
 						(:doc "Recognize the nested shared view before checking ordinary element types.")
 						(u32:eq (call entry_keyword (borrow-shared source) (borrow-shared nodes)
 							inner/head) 34u32)
-						(then (return (call read_shared_byte_rows (borrow-shared source) (borrow-shared nodes)
-							element_node size))))))
+						(then (return (call parameter_type_from_entry (call read_shared_byte_rows (borrow-shared source) (borrow-shared nodes)
+							element_node size)))))))
 			(if
 				(:doc "An exact native view must name u8 and end with one extent operand.")
 				(bool:and (i32:lt -1i32 size)
 					(bool:or (i32:ltz (call array_extent_operand (borrow-shared nodes) element))
 						(wove.not.and
 							(u32:not-eq (call scalar_type (borrow-shared source) (borrow-shared nodes) element) 10u32))))
-				(then (return (call entry_at node -1i32 23u32))))
+				(then (return (call parameter_type_at node 0u32 23u32))))
 			(let row (call read_owned_array_type (borrow-shared source) (borrow-shared nodes)
 				nodes[element] (borrow-shared records) (borrow-mut bindings)
 				(call scope_at file source_base)))
@@ -2281,28 +2310,28 @@
 				(row.gtz.and (wove.or (row.eq 41u32)))
 				(then
 					(let code (call owned_row_code (borrow-shared records) row))
-					(return (call entry_at node
-						(i32:from-u32 (call typed_slice_type code (type.eq 38u32))) 0u32))))
+					(return (call parameter_type_at node
+						(call typed_slice_type code (type.eq 38u32)) 0u32))))
 			(let element_type (call owned_array_leaf_type (borrow-shared source) (borrow-shared nodes)
 				(borrow-shared records) (borrow-mut bindings) file source_base element))
 			(if
 				(:doc "Only Wove descriptors expose wrapped owning slots.")
 				(wove.not.and
 					(call is_owning_array_element (borrow-shared records) element_type))
-				(then (return (call entry_at nodes[element] -1i32 23u32))))
+				(then (return (call parameter_type_at nodes[element] 0u32 23u32))))
 			(if
 				(:doc "Both access modes accept the original byte descriptor codes.")
 				(element_type.eq 10u32)
-				(then (return (call entry_at node type.to-i32 0u32))))
+				(then (return (call parameter_type_at node type 0u32))))
 			(if
 				(:doc "Wove scalar views and supported native and record views retain their exact element type.")
 				(bool:or (bool:or (call is_builtin_integer element_type) (call is_native_integer element_type))
 					(bool:or (wove.and (call is_builtin_scalar element_type))
 						(bool:and (call is_record_type element_type)
 							(bool:not (call is_native_record records[(call record_index element_type)])))))
-				(then (return (call entry_at node
-					(i32:from-u32 (call typed_slice_type element_type (type.eq 38u32))) 0u32))))
-			(return (call entry_at nodes[element] -1i32 23u32))))
+				(then (return (call parameter_type_at node
+					(call typed_slice_type element_type (type.eq 38u32)) 0u32))))
+			(return (call parameter_type_at nodes[element] 0u32 23u32))))
 
 
 	(fn read_view_parameter_extent
