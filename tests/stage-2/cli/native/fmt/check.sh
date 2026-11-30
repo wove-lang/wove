@@ -57,10 +57,16 @@ run_fmt() {
 	PATH="$work/no-tools" CLANG="$work/no-clang" "$installed" fmt "$@" \
 		>"$work/stdout" 2>"$work/stderr" || status=$?
 	test ! -s "$work/stdout"
-	# Success is silent, and each rejected invocation has exactly one diagnostic.
-	if [ "$expected" = success ]; then
+	# Successful raw formatting reports a skipped caller refresh; rejected invocations keep their diagnostic.
+	if [ "$expected" = success ] || [ "$expected" = empty ]; then
 		test "$status" -eq 0
-		test ! -s "$work/stderr"
+		# No selected source needs no semantic refresh or notice.
+		if [ "$expected" = empty ]; then
+			test ! -s "$work/stderr"
+		else
+			printf '%s\n' 'fmt: skipped caller refresh; complete checked project unavailable' > "$work/expected"
+			cmp "$work/expected" "$work/stderr"
+		fi
 	else
 		test "$status" -eq 1
 		awk -F '\t' -v label="$expected" '$1 == label { print $2; found = 1 } END { exit !found }' \
@@ -183,7 +189,7 @@ long_name=$(awk -v width="$(getconf NAME_MAX .)" 'BEGIN { printf "-"; for (i = 1
 stage_source "$data/source.wove" "./$long_name" 641
 before=$(metadata "./$long_name")
 mkdir empty-project
-(cd empty-project && run_fmt success)
+(cd empty-project && run_fmt empty)
 run_fmt empty-operand ''
 run_fmt unsupported-option --check
 run_fmt non-utf8-path "$(printf '\377.wove')"
