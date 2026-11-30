@@ -5,9 +5,12 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # C standard library bridge corpus
 
-The fourteen Wove files mirror the archived directory at `8ac13c06`. They are
-standalone source for the bridge design. Each uses the current `c-header`
-provider. Native fixtures select bundled members from `assert.h.wove`, `stdio.wove`, `math.h.wove`, and the Linux and macOS `Stat` views. [Archived directory](https://github.com/wove-lang/.0.wove/tree/8ac13c06c422a2e2e9c66f59ec1a54f1fe106e52/stage-2/c-stdlib)
+The original fourteen-file corpus mirrors the archived directory at `8ac13c06`.
+The current provider collection has grown beyond that starting inventory;
+archive counts below describe the historical corpus, not current header or
+member completeness. Providers use the ordinary `c-header` bridge and are
+tested through installed bundled selections and equivalent project providers.
+[Archived directory](https://github.com/wove-lang/.0.wove/tree/8ac13c06c422a2e2e9c66f59ec1a54f1fe106e52/stage-2/c-stdlib)
 
 The bundled `sys/file.h.wove` provider exposes `flock` and `LOCK_EX` for
 serializing shared-library publication. The `c_export` pragma applies to
@@ -1078,13 +1081,48 @@ The caller must obey C's stream orientation, locale and update-stream
 sequencing rules; the bridge does not retain a stream loan or character
 storage. The bounded scalar-result slice below uses the original typed
 buffer views, and the terminated-input queries stage their own typed zeros.
+The fputws binding below uses the same adaptation for stream output.
 Remaining wide search/writer interfaces need returned-alias or writable
-extent/termination checks; `fputws` needs a separate wide-stream protocol
-audit. The pointer-returning `wmem*` calls need returned-alias validation. Stateful
+extent/termination checks. The pointer-returning wmem* calls need
+returned-alias validation. Stateful
 conversion (`mbr*`, `mbs*`, `wcr*`, `wcsrtombs`) needs `mbstate_t` plus exact
 nullable buffer/state rules. Wide formatted I/O needs wide formats,
 format-directed outputs and `va_list`; none is implied by scalar stream
 support. These omissions remain beside the provider's disabled inventory.
+
+### Terminated wide-string output
+
+`fputws` uses canonical `WChar` and `File` with the existing
+`c_terminated_array` input adaptation. The shared view excludes its C
+terminator and rejects every zero element, including a caller-supplied
+terminal zero. The bridge copies the initialized elements, appends one typed
+terminator, keeps that copy and the File loan live through the native call,
+and releases the copy after capturing the unmodified C `int` result.
+It writes neither the terminator nor an implicit newline. Success is
+nonnegative; write or encoding failure returns `EOF`.
+
+The caller supplies an unoriented or wide-oriented stream and obeys native
+update-mode sequencing. The fixture checks fresh and explicitly wide
+temporary streams, empty owners and fixed arrays, every subrange of a
+bookended fixed input, scoped views, and source reuse after the call. Its
+independent stack-terminated C oracle compares raw results and every output
+character through EOF. It deliberately positions between input and output,
+and separately exercises the input-EOF exception. No byte I/O is applied to
+the wide streams. A read-only stream gives deterministic write failure;
+an installed UTF-8 locale additionally covers non-ASCII output and an
+encoding error. Error returns, `errno`, and stream indicators match libc.
+Lexical and explicit File cleanup and normal/early-return scratch cleanup
+are checked independently. Isolated unbuffered stdout remains empty for
+rejected initial, middle and terminal zeros; exact-type, live-loan, moved
+File and missing-handle diagnostics remain checked at the original operands.
+
+This C95 declaration needs no additional target or C-mode guard in the
+audited Darwin and glibc headers. The bundled and project providers use the
+same declaration and contracts. This activation does not enable `fgetws`,
+returned aliases, writable wide outputs or retained conversion state.
+[C23 stream and fputws rules, §§7.23.2, 7.23.5.3 and 7.31.3.4](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n3096.pdf)
+
+### Explicit-locale scalar operations
 
 The explicit-locale scalar slice adds the twelve `isw*_l` classifiers and
 `towlower_l`/`towupper_l` in glibc `<wctype.h>` and Darwin `<xlocale.h>`, plus
