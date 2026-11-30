@@ -209,8 +209,17 @@ Worker handlers take and return one owned array or named Wove struct. Move an ex
 | Bind a native scalar typedef | `(type Sample (c-type "sample_t"))`. Clang classifies the underlying integer, `float`, `double`, or `long double` in the selected header and target context. The native spelling and ABI remain intact through Wove parameters, results, locals, and borrows. |
 | Lend a C string | `(:pragma (c_cstr path))` on the bridge function adapts the byte view for `path`. |
 | Own a C handle | `(type File (:pragma (c_owned (drop fclose))) (c-type "FILE *"))`. |
+| Lend a native owner to a helper | An ordinary Wove function can take `(shared-ref File)` or `(mut-ref File)`, then use `borrow-shared` or `borrow-mut` to forward the loan to another helper or native call. The exact defining owner type is preserved, including through import aliases. |
 | Select an optional native declaration | `(:pragma (c_optional))` checks availability against the header and target. With `c_macro`, the definition must be function-like and have the declared fixed arity. With `c_prototype`, Clang must see a compatible fixed C prototype, including pointee qualifiers and result type. A missing or incompatible declaration is diagnosed at the selector. |
 | Export a shared-library function | Add its source to `entry.lib` in `wovec.jsonc` and mark the function `(:pragma (c_export))`. |
+
+Native owner parameters borrow the caller's resource for the call. Shared loans
+permit reads; mutable loans require writable ownership and exclude overlapping
+loans. The same rules apply to managed native storage: helpers borrow the active
+object at its original address. Missing handles and inactive storage are checked
+before entering the helper. A borrowed parameter cannot copy, consume, destroy,
+initialize or replace ownership, or return an escaping reference. The caller
+retains responsibility for the owner's lifetime and exactly one destruction.
 
 Before `bin` publishes a shared library, the selected Clang toolchain validates the
 complete generated public header in the build's C standard and in C++20. The C
