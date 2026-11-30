@@ -139,7 +139,7 @@ BYTE_DECODER_WIDTHS = {U16: 2, U32: 4}
 
 @dataclass(frozen=True)
 class RecordField:
-	kind: str | NativeType | Record | BufferType | Form
+	kind: str | NativeType | Record | BufferType | FixedArrayType | Form
 	c_name: str
 	line: int = 0
 
@@ -715,10 +715,14 @@ def read_function(
 			raise SourceError(param.line)
 		params[field.tag] = parameter_type(field.operands[0], records)
 	result_node, = checked_form(returns_node, "returns", 1).operands
-	# An owning result transfers the allocation before local owners are released.
+	# Array results retain their exact inline value or transferred owner representation.
 	if isinstance(result_node, Form) and result_node.tag == "array":
-		element_node, = checked_form(result_node, "array", 1).operands
-		result = BufferType(OWNED, read_owned_element(element_node, records))
+		# An exact extent keeps the result inline with the existing fixed value ABI.
+		if len(result_node.operands) == 2:
+			result = read_fixed_array_type(result_node)
+		else:
+			element_node, = checked_form(result_node, "array", 1).operands
+			result = BufferType(OWNED, read_owned_element(element_node, records))
 	# Optional array owners return a pointer that may be null.
 	elif isinstance(result_node, Form) and result_node.tag == "optional":
 		payload, = checked_form(result_node, "optional", 1).operands
@@ -930,7 +934,7 @@ class FunctionEmitter:
 		kind = value.kind
 		# Inline arrays can be accessed through a temporary view of their storage.
 		if isinstance(kind, FixedArrayType):
-			view = self.fixed_view(binding, writable, line)
+			view = self.fixed_view(binding, value, writable, line)
 			return binding, view.kind, view.c + "."
 		# Only array owners and views carry an element descriptor.
 		if not isinstance(kind, BufferType):
@@ -941,9 +945,8 @@ class FunctionEmitter:
 			raise SourceError(line)
 		return binding, kind, value.c + ("->" if owned else ".")
 
-	# Form a checked view of a named inline array's storage.
-	def fixed_view(self, binding: Binding, exclusive: bool, line: int) -> Value:
-		value = binding.value
+	# Form a view of the projected inline storage while retaining its root mutability.
+	def fixed_view(self, binding: Binding, value: Value, exclusive: bool, line: int) -> Value:
 		kind = value.kind
 		# Only a mutable local permits exclusive access to its inline storage.
 		if exclusive and not binding.writable:
@@ -1008,7 +1011,7 @@ class FunctionEmitter:
 			raise SourceError(node.line)
 		# Inline storage requires a descriptor before it can be projected.
 		if isinstance(origin_kind, FixedArrayType):
-			view = self.fixed_view(binding, exclusive, node.line)
+			view = self.fixed_view(binding, origin, exclusive, node.line)
 			# Whole-place borrows can use the descriptor directly.
 			if range_bounds is None:
 				return view
@@ -2339,10 +2342,14 @@ def prepare_functions(module: Module, *, entry: bool) -> None:
 				# Built-in scalar fields already carry their resolved type.
 				if member.kind in SCALAR_TYPES:
 					continue
-				# An array owner field uses the same descriptor as a local owner.
+				# An array field keeps its exact inline or owning representation.
 				if isinstance(member.kind, Form):
-					element, = checked_form(member.kind, "array", 1).operands
-					kind = BufferType(OWNED, read_owned_element(element, module.type_bindings))
+					# Exact scalar fields use the same inline layout as local fixed values.
+					if len(member.kind.operands) == 2:
+						kind = read_fixed_array_type(member.kind)
+					else:
+						element, = checked_form(member.kind, "array", 1).operands
+						kind = BufferType(OWNED, read_owned_element(element, module.type_bindings))
 				# Other named fields must refer to declared records.
 				else:
 					kind = module.type_bindings.get(member.kind)
@@ -3045,6 +3052,10 @@ def emit_graph(modules: list[Module], headers: list[str], *, imports: dict[str, 
 	)
 	fixed_arrays = {kind for function in functions for _, kind in function.params
 		if isinstance(kind, FixedArrayType)}
+	fixed_arrays.update(function.result for function in functions
+		if isinstance(function.result, FixedArrayType))
+	fixed_arrays.update(field.kind for record in records for field in record.fields.values()
+		if isinstance(field.kind, FixedArrayType))
 	fixed_arrays.update(value.binding.value.kind for value in values
 		if isinstance(value.binding.value.kind, FixedArrayType))
 

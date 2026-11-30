@@ -144,6 +144,9 @@ Use `(array:new (array T N) item ...)` to initialize a fixed scalar array
 with exactly `N` items, or `(array:repeat (array T N) item)` to evaluate
 an item once and fill the array with it. Fixed scalar arrays support
 the same length, load, and store operations and can also be passed by value.
+They can be fields of named records, including nested records, and exact
+function results. Field borrows refer to the inline field's original storage;
+copying a fixed value or its containing record keeps independent storage.
 
 Pass `(shared (array T))` and `(mut (array T))` parameters using
 `&shared` and `&mut` on an owner, received view, or fixed array. For a
