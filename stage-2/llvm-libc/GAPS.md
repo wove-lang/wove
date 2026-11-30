@@ -1021,7 +1021,8 @@ The initial `<wctype.h>` slice exposes twelve classifiers (`iswalnum`,
 `iswalpha`, `iswblank`, `iswcntrl`, `iswdigit`, `iswgraph`, `iswlower`,
 `iswprint`, `iswpunct`, `iswspace`, `iswupper` and `iswxdigit`) and
 `towlower`/`towupper`. The `<wchar.h>` slice exposes `btowc`/`wctob`,
-the eight scalar stream operations and four bounded queries listed below.
+the eight scalar stream operations, four bounded queries and five
+terminated-input scalar queries listed below.
 Both use the canonical `Wint` native `wint_t` alias and typed `WEOF` from
 `<wctype.h>`. Classifiers preserve the native C `int`, including nonzero
 values other than one. No wide string representation is implied.
@@ -1076,9 +1077,10 @@ where `WChar` is required, and retain the missing-handle trap.
 The caller must obey C's stream orientation, locale and update-stream
 sequencing rules; the bridge does not retain a stream loan or character
 storage. The bounded scalar-result slice below uses the original typed
-buffer views. The remaining terminated wide strings (`fgetws`, `fputws`,
-`wcs*`) need individual storage, termination and result checks, and the
-pointer-returning `wmem*` calls need returned-alias validation. Stateful
+buffer views, and the terminated-input queries stage their own typed zeros.
+Remaining wide search/writer interfaces need returned-alias or writable
+extent/termination checks; `fputws` needs a separate wide-stream protocol
+audit. The pointer-returning `wmem*` calls need returned-alias validation. Stateful
 conversion (`mbr*`, `mbs*`, `wcr*`, `wcsrtombs`) needs `mbstate_t` plus exact
 nullable buffer/state rules. Wide formatted I/O needs wide formats,
 format-directed outputs and `va_list`; none is implied by scalar stream
@@ -1164,6 +1166,56 @@ temporary backing, conversion state and locale-bound descriptors remain
 separate. [LLVM wchar checklist](https://libc.llvm.org/headers/wchar.html) ·
 [GNU length contract](https://sourceware.org/glibc/manual/latest/html_node/String-Length.html) ·
 [C23 wide-string contract, §7.31.4](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n3096.pdf)
+
+### Terminated wide-input scalar operations
+
+`wcslen`, `wcscmp`, `wcscoll`, `wcsspn` and `wcscspn` use the existing
+`c_terminated_array` argument contract and the same canonical `WChar` and
+`Size` identities. A Wove input view excludes its native terminator.
+Every element must be nonzero: an embedded zero, including an explicit
+terminal zero supplied by the caller, traps at that input's original span.
+The generic bridge validates the view, copies its elements into aligned
+call-scoped storage, appends one typed zero and releases the copy after
+capturing the scalar result. Two-input calls prepare and release two
+independent copies; shared source views may overlap. No pointer into this
+temporary storage is returned or retained.
+
+| Member | Native contract and individual fixture |
+| --- | --- |
+| `wcslen` | `size_t(const wchar_t *)`. The staged result equals the visible Wove element count, including empty and boundary subranges. |
+| `wcscmp` | `int(const wchar_t *, const wchar_t *)`. Native wide-element ordering, equal strings and different prefix lengths; exact results are compared with libc on independent stack strings. |
+| `wcscoll` | The same comparison prototype, interpreted under the caller's `LC_COLLATE` setting. Tests use C collation and an installed UTF-8 locale when available, with the real libc oracle under the same locale. |
+| `wcsspn` | `size_t(const wchar_t *, const wchar_t *)`. Initial membership counts cover an empty input/set, duplicate set members and a first nonmember after a matching prefix. |
+| `wcscspn` | The same size-result prototype. Initial nonmembership counts cover an empty input/set, immediate rejection and a later first rejected element. |
+
+The installed bundled and project-provider fixtures lend original views to
+a separate bounded C oracle which makes its own stack terminators. The
+Wove calls use unterminated fixed/owned storage, scoped views and overlapping
+subranges; equal nonempty inputs require the native comparison to reach
+both staged terminators. Every operation checks once-only source-order
+evaluation and source reuse after returning. First/second embedded-zero
+failures include explicit caller terminators, while exact-element and
+later-write loan errors are rejected before C. The ownership ledger covers
+normal and early return, including both scratch allocations in two-input
+calls. Fatal input rejection follows the runtime's existing trap policy.
+
+These are ordinary ISO wide-string declarations and need no feature-profile
+selection pragma. Apple Clang 21 and LLVM Clang 22 checked all five exact
+prototypes on macOS SDK 27.2 and glibc 2.41, arm64/x86-64, C11/C17/C23 and
+the four shared feature profiles: all 480 member/configuration checks were
+available. The checked-in per-member SDK witness and native fixtures use
+the selected target and C mode. The primitive is already used by the
+`inttypes.h` wide conversions; this batch adds no compiler string type,
+copy-back behavior or lifecycle exception.
+
+Search functions (`wcschr`, `wcsrchr`, `wcspbrk`, `wcsstr`) return nullable
+interior aliases and cannot return pointers into call-scoped scratch.
+Wide-string writers need writable extent/termination and result checks;
+`fgetws` additionally returns a nullable destination alias. `fputws` can
+reuse the existing input adaptation but still needs its separate
+wide-stream orientation and write-failure fixture audit. Conversion state,
+formatted I/O and locale-bound descriptors remain separate contracts.
+[C23 wide-string functions, §7.31.4](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n3096.pdf).
 
 ## Audited fresh `<wordexp.h>` slice
 
