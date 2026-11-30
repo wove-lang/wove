@@ -1258,8 +1258,8 @@
 							(set worker_result
 								expressions[declaration/value]/asset_end)))
 					(if
-						(:doc "Native pointer owners need a checked borrow or transfer before they can be read.")
-						(bool:and (call is_native_owner actual)
+						(:doc "Native handles and optional arrays need an explicit owner operation instead of an implicit value copy.")
+						(bool:and (bool:or (call is_native_owner actual) (call is_optional_owner actual))
 							(bool:not (bool:or (expected.eq 57u32)
 								(expected.eq c_handle_reference))))
 						(then (return (call entry_at node -1i32 24u32))))
@@ -2882,7 +2882,7 @@
 			(return (call entry_at loan index 0u32))))
 
 	(fn plan_owner_operation
-		(:doc `Check a null test or an explicit consuming call transfer of a native owner.`)
+		(:doc `Check a presence read or an explicit consuming native call while retaining the original owner place.`)
 		(params (source (shared (array u8))) (nodes (shared (array SourceNode))) (node SourceNode)
 			(index i32) (caller ScalarFunction) (statement i32) (expected u32) (view_start i32)
 			(functions (shared (array ScalarFunction))) (parameters (shared (array ScalarParameter))) (bindings (mut (array GraphBinding)))
@@ -3064,7 +3064,7 @@
 			(return (call entry_at node index 0u32))))
 
 	(fn check_projected_handle
-		(:doc "Resolve the exact native field and check its original path against moves and earlier loans.")
+		(:doc "Resolve a native or nullable array field and check its original path against moves and earlier loans.")
 		(params (source (shared (array u8))) (nodes (shared (array SourceNode))) (node SourceNode)
 			(index i32) (place i32) (caller ScalarFunction) (statement i32) (expected u32) (exclusive bool) (view_start i32)
 			(functions (shared (array ScalarFunction))) (parameters (shared (array ScalarParameter))) (bindings (mut (array GraphBinding)))
@@ -3082,8 +3082,9 @@
 			(let field expressions[place])
 			(let projection field/projection)
 			(if
-				(:doc "Only a native pointer field rooted in a checked place supports handle operations.")
-				(projection.ltz.or (bool:not (call is_native_owner field/type)))
+				(:doc "Presence reads accept native and optional-array slots; exclusive bridge operations still require a native handle.")
+				(projection.ltz.or (bool:not (bool:or (call is_native_owner field/type)
+					(exclusive.not.and (call is_optional_owner field/type)))))
 				(then (return (call entry_at node -1i32 24u32))))
 			(let binding expressions[projection])
 			(let conflict (call find_conflicting_loan (&shared nodes) (&shared expressions) (&shared statements)
@@ -3987,8 +3988,8 @@
 					(if
 						(:doc "An explicit move into an owning field uses the existing evaluating transfer planner.")
 						(bool:or (call is_native_owner member_type)
-							(bool:or (call is_array_owner member_type)
-								(call is_owning_record (&shared records) member_type)))
+							(bool:or (call is_optional_owner member_type)
+								(bool:or (call is_array_owner member_type) (call is_owning_record (&shared records) member_type))))
 						(then
 							(let value_form (call form_parts (&shared source) (&shared nodes)
 								nodes[value]))
@@ -4118,7 +4119,8 @@
 					(call is_fixed_array records[(call record_index field_type)]))))
 			(if
 				(:doc "An owning field supplies its value only through an explicit move.")
-				(bool:or (bool:or (call is_native_owner field_type) (call is_array_owner field_type))
+				(bool:or (bool:or (call is_native_owner field_type)
+					(bool:or (call is_array_owner field_type) (call is_optional_owner field_type)))
 					(fixed_access.not.and (call is_owning_record (&shared records) field_type)))
 				(then (return (call entry_at site -1i32 24u32))))
 			(let kind binding/kind)
@@ -5207,7 +5209,7 @@
 			(if
 				(:doc "An inferred destination takes the exact field owner. A typed destination must agree.")
 				(bool:not (bool:and (bool:or (call is_native_owner type)
-					(bool:or (call is_array_owner type) aggregate))
+					(bool:or (call is_optional_owner type) (bool:or (call is_array_owner type) aggregate)))
 					(bool:or (expected.eq 42u32) (expected.eq type))))
 				(then (return (call body_error caller node/start node/end 24u32))))
 			(let binding expressions[field/projection])
@@ -5301,7 +5303,7 @@
 			(let-mut reference_index operand)
 			(let-mut capture root)
 			(if
-				(:doc "An optional unwrap must be the sole move operand and name one original local.")
+				(:doc "An optional unwrap must be the sole move operand and name one original local or field.")
 				unwrap
 				(then
 					(let checked (call entry_form (&shared source) (&shared nodes)
@@ -5312,12 +5314,34 @@
 						(then (return (call expression_error caller (&shared nodes) checked))))
 					(set reference_index checked/operand)
 					(if
-						(:doc "An unwrap cannot omit or repeat the source local.")
+						(:doc "A consuming unwrap requires exactly one original source.")
 						(reference_index.ltz.or
 							(i32:lt -1i32 nodes[reference_index]/next_sibling))
 						(then (return (call body_error caller candidate/start
 							candidate/end 24u32))))
-					(set capture operand)))
+					(set capture operand)
+					(let payload nodes[reference_index])
+					(let payload_form (call form_parts (&shared source) (&shared nodes) payload))
+					(let payload_operation (call resolve_receiver_operation (&shared source) (&shared nodes)
+						payload (call entry_keyword (&shared source) (&shared nodes) payload_form/head) caller statement
+						(&shared functions) (&shared parameters) (&mut bindings) (&shared records)
+						(&shared statements) (&mut expressions) view_start))
+					(if payload_operation/error.gtz (then (return (call expression_error caller (&shared nodes) payload_operation))))
+					(if
+						(:doc "A field unwrap first takes and clears the checked original optional slot exactly once.")
+						(payload_operation/operand.eq 52i32)
+						(then
+							(let taken (call plan_field_move (&shared source) (&shared nodes) caller move capture reference_index statement 42u32
+								(&shared functions) (&shared parameters) (&mut bindings) (&shared records)
+								(&shared statements) (&mut expressions) site_count view_start))
+							(if taken/error.gtz (then (return taken)))
+							(let result (call optional_owner_payload expressions[capture]/type))
+							(if
+								(:doc "The consumed field must have the exact optional array payload required by the destination.")
+								(bool:or result.eqz (bool:not (bool:or (expected.eq 42u32) (expected.eq result))))
+								(then (return (call body_error caller candidate/start candidate/end 24u32))))
+							(expressions.set root (call runtime_expression (call optional_unwrap_kind) result candidate capture caller view_start))
+							(return (call body_success site_count))))))
 			(let reference nodes[reference_index])
 			(let local_form (call check_binding_name (&shared source) reference))
 			(if

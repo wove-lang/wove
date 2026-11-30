@@ -159,6 +159,17 @@ optional with `owner:is-null`. Use `(move (optional:unwrap name))` to
 check presence and transfer the exact payload type. An optional that still
 owns a payload drops it at scope exit.
 
+Ordinary Wove structs can store `(optional (array T))` fields. Their
+containing structs own those fields and release live payloads in reverse
+field order. Supply every `.new` field explicitly, including `optional:none`
+for an absent value; an unfilled owning `.alloc` is not a readable absent
+value. Inspect a field with `owner:is-null`, transfer it with an explicit
+`move`, or consume its payload with `(move (optional:unwrap holder/field))`.
+A field replacement evaluates its RHS before retiring the previous value.
+Moves leave that field unavailable until replacement; disjoint sibling
+fields remain usable. Optional plain records and direct loans of an owned
+optional payload remain separate language slices.
+
 Use `(array:try-reserve owner capacity)` to grow a mutable owned array's
 capacity without changing its logical length. The existing runtime moves
 the live element storage, including owning-record slots. A failed allocation
