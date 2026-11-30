@@ -54,9 +54,9 @@ SCALAR_LIMITS = {
 	U64: (0, 2**64 - 1),
 }
 SCALAR_TYPES = (*SCALAR_LIMITS, BOOL)
-OWNED = "owned-array"
-SHARED = "shared-array"
-MUT = "mut-array"
+OWNED = "array owner"
+SHARED = "shared view"
+MUT = "mutable view"
 OWNER_NULL_OPERATION = "owner:is-null"
 C_TYPE = {
 	I8: "int8_t",
@@ -555,7 +555,7 @@ def read_record(node: Form, index: int) -> tuple[str, Record]:
 		field = checked_form(field_node, arity=1)
 		kind_node, = field.operands
 		# An owned array field retains its element type form until imports bind.
-		kind = kind_node if isinstance(kind_node, Form) and kind_node.tag == OWNED else identifier(kind_node)
+		kind = kind_node if isinstance(kind_node, Form) and kind_node.tag == "array" else identifier(kind_node)
 		# A field name is an ordinary identifier and selects exactly one member.
 		if not IDENTIFIER.fullmatch(field.tag) or field.tag in fields:
 			raise SourceError(field.line)
@@ -619,8 +619,8 @@ def read_owned_element(node: Node, records: dict[str, NamedType]) -> str | Recor
 	if isinstance(node, ReceiverAtom):
 		raise SourceError(node.line)
 	# The runtime has a recursive owner for one layer of byte rows.
-	if isinstance(node, Form) and node.tag == OWNED:
-		child, = checked_form(node, OWNED, 1).operands
+	if isinstance(node, Form) and node.tag == "array":
+		child, = checked_form(node, "array", 1).operands
 		# The row runtime stores pointers to byte array owners.
 		if identifier(child) == U8:
 			return _OWNED_BYTE_ROW
@@ -635,8 +635,21 @@ def read_owned_element(node: Node, records: dict[str, NamedType]) -> str | Recor
 
 # Preserve the declared element type when an owned array may be absent.
 def read_optional_owner(payload: Node, records: dict[str, NamedType]) -> OptionalOwner:
-	element, = checked_form(payload, OWNED, 1).operands
+	element, = checked_form(payload, "array", 1).operands
 	return OptionalOwner(BufferType(OWNED, read_owned_element(element, records)))
+
+
+# Read one array target under a permission without interning its owner shape.
+def array_view_operand(node: Node) -> tuple[str, Node] | None:
+	# Permission wrappers have one array target; named references use their own path.
+	if not isinstance(node, Form) or node.tag not in ("shared", "mut"):
+		return None
+	target, = checked_form(node, arity=1).operands
+	# This seed slice retains its existing unbounded array descriptor subset.
+	if not isinstance(target, Form) or target.tag != "array":
+		return None
+	element, = checked_form(target, "array", 1).operands
+	return (SHARED if node.tag == "shared" else MUT), element
 
 
 # Read a value input or a shared or mutable view of a supported element.
@@ -647,36 +660,33 @@ def parameter_type(node: Node, records: dict[str, NamedType]) -> Type:
 		# Records keep their identity and transfer if they carry ownership.
 		if isinstance(kind, Record) or copyable(kind):
 			return kind
-	# An exact inline array shape gives the parameter its own value storage.
+	# Fixed-array value parameters keep the existing exact two-operand subset.
 	if isinstance(node, Form) and node.tag == "array":
 		return read_fixed_array_type(node)
-	view = checked_form(node, arity=1)
-	element_node, = view.operands
+	view = array_view_operand(node)
 	# A shared record parameter borrows the original Wove record.
-	if view.tag == "shared-ref":
+	if view is None:
+		element_node, = checked_form(node, "shared", 1).operands
 		record = records.get(identifier(element_node))
-		# This reference uses a Wove value layout rather than a bridge ABI.
+		# Ordinary shared scalar and mutable reference formals remain outside the seed subset.
 		if not isinstance(record, Record) or record.native:
 			raise SourceError(element_node.line)
 		return SharedRef(record)
-	# Slice parameters specify a read or write loan.
-	if view.tag not in (SHARED, MUT):
-		raise SourceError(node.line)
-	# Permit exactly one layer of shared byte rows through the host entry and its helpers.
-	if view.tag == SHARED and isinstance(element_node, Form) and element_node.tag == SHARED:
-		row, = checked_form(element_node, SHARED, 1).operands
-		# Keep the nested form limited to shared byte descriptors.
-		if identifier(row) == U8:
+	access, element_node = view
+	# Permit exactly one layer of shared byte descriptors through the host entry.
+	row = array_view_operand(element_node)
+	if access == SHARED and row is not None and row[0] == SHARED:
+		if identifier(row[1]) == U8:
 			return _HOST_ARGV
 		raise SourceError(element_node.line)
-	# The row owner uses a slice with the same pointer slots as its backing array.
-	if isinstance(element_node, Form) and element_node.tag == OWNED:
-		return BufferType(view.tag, read_owned_element(element_node, records))
+	# The row owner uses the same pointer slots as its backing array.
+	if isinstance(element_node, Form) and element_node.tag == "array":
+		return BufferType(access, read_owned_element(element_node, records))
 	element = identifier(element_node)
 	# Keep the declared element type as part of the slice type.
 	if element not in SCALAR_TYPES and element not in records:
 		raise SourceError(node.line)
-	return BufferType(view.tag, records.get(element, element))
+	return BufferType(access, records.get(element, element))
 
 
 # Read the signature before lowering calls, including forward calls.
@@ -706,8 +716,8 @@ def read_function(
 		params[field.tag] = parameter_type(field.operands[0], records)
 	result_node, = checked_form(returns_node, "returns", 1).operands
 	# An owning result transfers the allocation before local owners are released.
-	if isinstance(result_node, Form) and result_node.tag == OWNED:
-		element_node, = checked_form(result_node, OWNED, 1).operands
+	if isinstance(result_node, Form) and result_node.tag == "array":
+		element_node, = checked_form(result_node, "array", 1).operands
 		result = BufferType(OWNED, read_owned_element(element_node, records))
 	# Optional array owners return a pointer that may be null.
 	elif isinstance(result_node, Form) and result_node.tag == "optional":
@@ -2389,7 +2399,7 @@ def prepare_functions(module: Module, *, entry: bool) -> None:
 					continue
 				# An owned-array field uses the same descriptor as a local owner.
 				if isinstance(member.kind, Form):
-					element, = checked_form(member.kind, OWNED, 1).operands
+					element, = checked_form(member.kind, "array", 1).operands
 					kind = BufferType(OWNED, read_owned_element(element, module.type_bindings))
 				# Other named fields must refer to declared records.
 				else:
@@ -2560,7 +2570,7 @@ class NativeDeclarations:
 	def reference(self, key: str, node: Form) -> NativeRef | NativePlaceRef:
 		operand, = checked_form(node, arity=1).operands
 		name = identifier(operand)
-		writable = node.tag == "mut-ref"
+		writable = node.tag == "mut"
 		# Built-in scalar references use an ordinary typed pointer.
 		if name in SCALAR_TYPES:
 			return NativePlaceRef(name, writable)
@@ -2606,23 +2616,24 @@ class NativeDeclarations:
 		parameters = {}
 		# Keep named formal order and distinguish borrowed handles from byte descriptors.
 		for name, operand in operands.items():
-			# A C handle borrow passes the native value directly.
-			if isinstance(operand, Form) and operand.tag in ("shared-ref", "mut-ref"):
+			view = array_view_operand(operand)
+			# A named native borrow retains its handle or caller-place representation.
+			if isinstance(operand, Form) and operand.tag in ("shared", "mut") and view is None:
 				kind = self.reference(key, operand)
 			# Byte descriptors need a checked extent or C-string adaptation.
-			elif isinstance(operand, Form) and operand.tag in (SHARED, MUT):
-				element, = checked_form(operand, operand.tag, 1).operands
+			elif view is not None:
+				access, element = view
 				# Only the declared detached vector shape accepts an owned byte row.
-				if operand.tag == SHARED and isinstance(element, Form):
+				if access == SHARED and isinstance(element, Form):
 					if read_owned_element(element, {}) != _OWNED_BYTE_ROW:
 						raise SourceError(element.line)
 					kind = _C_STRING_ROWS
 				else:
 					element_kind = identifier(element)
-					# Native byte and descriptor views keep their original element types.
+					# Native byte views keep their original element types.
 					if element_kind not in (U8, I32):
 						raise SourceError(element.line)
-					kind = BufferType(operand.tag, element_kind)
+					kind = BufferType(access, element_kind)
 			else:
 				kind = self.call_value_type(key, operand)
 			parameters[name] = kind
@@ -2804,14 +2815,14 @@ class NativeDeclarations:
 			if len(adaptations) != 1 or node.tag != "let":
 				raise SourceError(node.line)
 			mode, = form(adaptations[0], "c_snapshot", 1).operands
-			element, = checked_form(operand, OWNED, 1).operands
+			element, = checked_form(operand, "array", 1).operands
 			# A borrowed table is not writable through its snapshot binding.
 			if identifier(mode) != "cstrs" or read_owned_element(element, {}) != _OWNED_BYTE_ROW:
 				raise SourceError(node.line)
 			return Binding(Value(_OWNED_STRING_ROWS, identifier(node.names[0])), native=True, snapshot_vector=True)
 		writable = node.tag == "let-mut"
 		# An immutable handle can be copied without taking ownership of its pointee.
-		if isinstance(operand, Form) and operand.tag == "shared-ref":
+		if isinstance(operand, Form) and operand.tag == "shared":
 			kind = self.reference(key, operand)
 			# Caller-owned reference globals and writable handle slots have separate contracts.
 			if node.tag != "let" or not isinstance(kind, NativeRef):
