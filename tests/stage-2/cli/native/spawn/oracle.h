@@ -79,7 +79,7 @@ static inline bool fixture_missing(int result)
 	return result == -ENOENT;
 }
 
-// Native file-action APIs reject invalid descriptor arguments without consuming the action owner.
+// Recognize EBADF when a native file-action implementation rejects registration.
 static inline bool fixture_bad_descriptor(int result)
 {
 	return result == EBADF;
