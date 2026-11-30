@@ -15,6 +15,10 @@
 	(use wove-file "../diagnostics/context.wove"
 		(only (type DiagnosticContext) (type SourceLocation) no_source_location no_diagnostic_context))
 
+	(use wove-file "./descriptor/types.wove" (only descriptor_payload descriptor_owner_type))
+	(use wove-file "./descriptor/origin.wove" (only descriptor_origin descriptor_parameter_origin))
+	(use wove-file "./descriptor/formals.wove" (only resolve_descriptor_formals descriptor_pair_mismatch shared_owner_formal))
+	(use wove-file "./expression_rows.wove" (only binding_initializer (type ScalarExpression) borrowed_call_row expression_row receiver_fact))
 	(use wove-file "../source/type_forms.wove" (only reference_mode))
 	(use wove-file "./module_bindings.wove" (only find_module_name module_binding_definition find_module_binding))
 	(use wove-file "../source/flags.wove" (only (value no_cfg_flags)))
@@ -75,7 +79,7 @@
 	(use wove-file "./function_refs.wove" (only plan_function_reference plan_adapted_callback))
 	(use wove-file "./callback_types.wove" (only read_callback_shape is_adapted_callback))
 	(use wove-file "./value_types.wove" (only value_matches_type is_array_read_expectation (value postfix_receiver_value) (value static_number)))
-	(use wove-file "./borrowed_results.wove" (only borrowed_result_view is_provenance_return invalid_return_origin binding_initializer))
+	(use wove-file "./borrowed_results.wove" (only borrowed_result_view is_provenance_return invalid_return_origin))
 	(use wove-file "./signatures.wove" (only read_signature_head complete_signature (type ScalarSignature)))
 	(use wove-file "../source/owned.wove" (only (value optional_none) (value optional_some) (value pending_optional_some)))
 	(use wove-file "./recoverable_growth.wove" (only read_push_outcome))
@@ -86,11 +90,11 @@
 			is_optional_owner optional_byte_owner_type optional_owner_type optional_owner_payload optional_unwrap_kind (value worker_receipt_move_kind) (value worker_permit_move_kind)))
 	(use wove-file "./native_owner_types.wove" (only is_native_owner native_owner_type native_owner_declaration))
 	(use wove-file "./fields.wove" (only read_field_projection resolve_field_member plan_field_read check_owned_record_path))
-	(use wove-file "./loans.wove" (only (value inline_owner_argument_guard) is_c_inline_projection is_buffered_field_projection buffered_field_projection find_conflicting_loan find_scoped_place_loan loan_conflict_at indexed_owner_base expression_row receiver_fact borrowed_call_row
+	(use wove-file "./loans.wove" (only (value inline_owner_argument_guard) is_c_inline_projection is_buffered_field_projection buffered_field_projection find_conflicting_loan find_scoped_place_loan loan_conflict_at indexed_owner_base
 		runtime_expression writable_place check_writable_field mutable_parameter_place call_loan_keyword inferred_array_loan
 		store_place_loan plan_owned_field_loan plan_scoped_field_loan read_borrow_source finish_indexed_array_loan
 		is_local_slice_view (value scoped_array_initializer) (value infer_shared_array) (value infer_mut_array) (value indirect_local_place) (value local_slice_view)
-		(value local_slice_projection) (type ScalarExpression)))
+		(value local_slice_projection)))
 	(use wove-file "./constants.wove" (only constant_operation register_standalone_constants fold_i32 constant_check))
 	(use wove-file "./fixed.wove" (only plan_fixed_slice_loan plan_fixed_initializer seed_fixed_initializer finish_heap_fixed_access finish_owned_fixed_access finish_fixed_access))
 	(use wove-file "./flow.wove" (only block_statement pending_statement statement_exit_state moved_owner after_block is_loop is_loop_exit is_c_value_binding is_iteration_binding is_writable_local (type ScalarStatement)
@@ -251,8 +255,7 @@
 					(let operand parts/operands)
 					(if
 						(:doc "A named parameter is a form with exactly one ordinary type operand.")
-						(bool:or (name.ltz.or operand.ltz)
-							(i32:not-ltz nodes[operand]/next_sibling))
+						(name.ltz.or operand.ltz)
 						(then (return (call entry_at node -1i32 23u32))))
 					(let spelling nodes[name])
 					(if
@@ -432,6 +435,12 @@
 										(checked/owner_access.eq 2u32)
 										(then (set mode (call c_handle_mut_mode))))))))
 
+					(if
+						(:doc "Ordinary formals retain their original one-type arity; only a bare borrowed descriptor can carry a later-resolved pairing clause.")
+						(bool:and (i32:not-ltz nodes[operand]/next_sibling)
+							(bool:or (u32:eqz (call descriptor_payload (&shared records) type))
+								(u32:not-eq (call descriptor_payload (&shared records) type) type)))
+						(then (return (call entry_at node -1i32 23u32))))
 					(let name_node nodes[name])
 					(let existing (call find_parameter (&shared source) (&shared nodes)
 						name_node (&shared parameters) start written))
@@ -451,7 +460,7 @@
 					(let ordinal (u32:from-i32 (written.sub start)))
 					(parameters.set written
 						(ScalarParameter.new (name name) (type type)
-							(identity ordinal) (c_mode mode) (c_size -1i32) (c_count -1i32) (c_init_statuses -1i32) (extent extent)))
+							(identity ordinal) (c_mode mode) (c_size -1i32) (c_count -1i32) (c_init_statuses -1i32) (extent extent) (borrowed_from -1i32)))
 					(set written written.inc)
 					(set index node/next_sibling)
 					(if
@@ -459,6 +468,12 @@
 						native
 						(then (set index (call next_c_value_formal (&shared source)
 							(&shared nodes) index))))))
+			(let pairing (call resolve_descriptor_formals (&shared source) (&shared nodes)
+				(&shared records) (&mut parameters) start written))
+			(if
+				(:doc "Resolve pairing only after all formal identities exist, preserving the rejected declaration or clause span.")
+				pairing.not-ltz
+				(then (return (call entry_at nodes[pairing] -1i32 23u32))))
 			(return (EntryRead.new (operand written) (start 0i32) (end 0i32) (error 0u32) (related -1i32) (reason 0u32) (binding -1i32)))))
 
 	(fn register_function
@@ -550,11 +565,28 @@
 					(if return_source.ltz (then (return (call entry_at name -1i32 23u32))))
 					(let type parameters[return_source]/type)
 					(if
-						(:doc "The source must supply a view and an exclusive result requires exclusive access.")
-						(bool:or (bool:not (call is_readable_slice type))
-							(bool:and (call is_writable_slice signature/result)
-								(bool:not (call is_writable_slice type))))
-						(then (return (call entry_at name -1i32 23u32))))))
+						(:doc "A descriptor result borrows its exact shared Owner or a matching descriptor formal; ordinary slice contracts keep their existing checks.")
+						(u32:gtz (call descriptor_payload (&shared records) signature/result))
+						(then
+							(let expected (call descriptor_parameter_origin (&shared records) (&shared parameters) signature/result return_source))
+							(if expected/status.eqz (then (return (call entry_at name -1i32 23u32))))
+							(if
+								(:doc "A factory-style shared Owner source retains its explicit nonnullable source shape.")
+								(u32:eq type (call descriptor_owner_type (&shared records) signature/result))
+								(then
+									(if (bool:not (call shared_owner_formal (&shared source) (&shared nodes) (&shared parameters) return_source type))
+										(then (return (call entry_at name -1i32 23u32)))))))
+						(else
+							(if
+								(:doc "The source must supply a view and an exclusive result requires exclusive access.")
+								(bool:or (bool:not (call is_readable_slice type))
+									(bool:and (call is_writable_slice signature/result)
+										(bool:not (call is_writable_slice type))))
+								(then (return (call entry_at name -1i32 23u32))))))))
+			(if
+				(:doc "No descriptor-bearing result can omit a source contract, including a function whose only current branch is explicit absence.")
+				(bool:and (u32:gtz (call descriptor_payload (&shared records) signature/result)) return_source.ltz)
+				(then (return (call entry_at node -1i32 23u32))))
 			(if
 				(:doc "Diagnose a parameterless application entry at the declaration.")
 				(entry.and arity.eqz)
@@ -1246,7 +1278,7 @@
 									(call is_builtin_scalar actual))))
 						(then
 							(let conflict (call find_conflicting_loan (&shared nodes) (&shared expressions) (&shared statements)
-									index statement target (bool true) -1i32 (expected.eq 56u32)))
+									index statement target (bool true) -1i32 (expected.eq 56u32) (&shared records) (&shared parameters)))
 							(if
 								(:doc "Retain the binding and loan found by this access check.")
 								conflict/present
@@ -1387,7 +1419,7 @@
 				(bool:and (expected.not-eq 53u32) (call is_place_reference actual))
 				(then
 					(let conflict (call find_conflicting_loan (&shared nodes) (&shared expressions) (&shared statements)
-							index statement target (bool false) -1i32 (bool false)))
+							index statement target (bool false) -1i32 (bool false) (&shared records) (&shared parameters)))
 					(if
 						(:doc "Retain the binding and loan found by this access check.")
 						conflict/present
@@ -2189,6 +2221,11 @@
 			(let owning_initializer (bool:and (expected.eq 42u32)
 				(submitted.or (bool:or (call is_array_owner actual) (call is_optional_owner actual)))))
 			(let provenance callee/return_source)
+			(let descriptor_result (u32:gtz (call descriptor_payload (&shared records) actual)))
+			(if
+				(:doc "A borrowed descriptor result cannot enter any call path without a validated source contract.")
+				(descriptor_result.and provenance.ltz)
+				(then (return (call entry_at node -1i32 24u32))))
 			(let-mut loan_initializer (bool false))
 			(if
 				(:doc "A returned loan needs a scoped binding, or a forwarding return with its own source contract.")
@@ -2199,7 +2236,8 @@
 					(if
 						(:doc "Array views and nullable native borrows require immutable bindings. A cursor can still update its ordinary fields.")
 						(loan_initializer.and
-						(bool:or (call is_readable_slice actual) (bool:or (call is_optional_record_borrow actual) (call is_optional_buffered_record actual))))
+						(bool:or descriptor_result (bool:or (call is_readable_slice actual)
+							(bool:or (call is_optional_record_borrow actual) (call is_optional_buffered_record actual)))))
 						(then
 							(let binding (call form_parts (&shared source) (&shared nodes)
 								nodes[statement]))
@@ -2207,11 +2245,11 @@
 								(call entry_keyword (&shared source) (&shared nodes)
 									binding/head) 15u32))))
 					(if
-						(:doc "A nested borrowed result has no binding to hold its argument loan.")
-						(bool:not (loan_initializer.or
+						(:doc "A supported nested descriptor result keeps its source through the existing earlier-operand loan checks; other borrowed result categories still require a lexical binding or forwarding return.")
+						(bool:not (bool:or (descriptor_result.and (expected.eq actual)) (loan_initializer.or
 							(bool:and (bool:not (call is_optional_buffered_record actual))
 								(call is_provenance_return (&shared source) (&shared nodes)
-									node caller statement))))
+									node caller statement)))))
 						(then (return (call entry_at node -1i32 24u32))))
 					(if
 						(:doc "Forward the exact descriptor type so that access mode and the C result layout agree.")
@@ -2670,7 +2708,7 @@
 					(bool:and (resolved/kind.eq 6u32) (call is_record_type actual)))
 				(then (return (call plan_fixed_slice_loan (&shared nodes) reference index statement
 					expected actual resolved resolved/projection
-					(&shared records) (&shared statements) (&mut expressions)))))
+					(&shared records) (&shared statements) (&mut expressions) (&shared parameters)))))
 			(let owner (call is_array_owner actual))
 			(let scoped (bool:and (resolved/kind.eq 6u32) (call is_readable_slice actual)))
 			(let-mut kind 2u32)
@@ -2734,7 +2772,7 @@
 				(local_source.or (call is_writable_slice actual))
 				(then
 					(let conflict (call find_conflicting_loan (&shared nodes) (&shared expressions) (&shared statements)
-							index statement target local_source -1i32 (call is_writable_slice type)))
+							index statement target local_source -1i32 (call is_writable_slice type) (&shared records) (&shared parameters)))
 					(if
 						(:doc "Retain the binding and loan found by this access check.")
 						conflict/present
@@ -2897,7 +2935,7 @@
 				(expected.not-eq actual)
 				(then (return (call entry_at node -1i32 24u32))))
 			(let conflict (call find_conflicting_loan (&shared nodes) (&shared expressions) (&shared statements)
-					index statement target (bool true) -1i32 (bool true)))
+					index statement target (bool true) -1i32 (bool true) (&shared records) (&shared parameters)))
 			(if
 				(:doc "After shape and permission checks, preserve the exact conflicting loan.")
 				conflict/present
@@ -2958,7 +2996,7 @@
 				(local_owner.or owner_parameter)
 				(then
 					(let conflict (call find_conflicting_loan (&shared nodes) (&shared expressions) (&shared statements)
-							index statement resolved/target local_owner -1i32 exclusive))
+							index statement resolved/target local_owner -1i32 exclusive (&shared records) (&shared parameters)))
 					(if
 						(:doc "Retain the binding and loan found by this access check.")
 						conflict/present
@@ -3018,7 +3056,7 @@
 			(let binding expressions[projection])
 			(let conflict (call find_conflicting_loan (&shared nodes) (&shared expressions) (&shared statements)
 					index statement binding/target
-					(binding/kind.eq 6u32) place exclusive))
+					(binding/kind.eq 6u32) place exclusive (&shared records) (&shared parameters)))
 			(if
 				(:doc "An earlier loan of this field or an enclosing place stays active through the call.")
 				conflict/present
@@ -3114,7 +3152,7 @@
 					(return (call entry_at node index 0u32))))
 			(return (call store_place_loan (&shared nodes) node index
 				statement expected (call record_receiver_type value/type)
-				value value/projection (&shared statements) (&mut expressions)))))
+				value value/projection (&shared statements) (&mut expressions) (&shared records) (&shared parameters)))))
 
 	(fn plan_projected_loan
 		(:doc `Check a static field path and lend its original storage.`)
@@ -3157,7 +3195,7 @@
 				(call is_place_reference expected)
 				(then (return (call store_place_loan (&shared nodes) node index
 					statement request actual binding place
-					(&shared statements) (&mut expressions)))))
+					(&shared statements) (&mut expressions) (&shared records) (&shared parameters)))))
 			(if
 				(:doc "An owning field lends its array descriptor through the original record place.")
 				(call is_array_owner actual)
@@ -3168,13 +3206,13 @@
 						(then (set request (call owner_view_type actual infer_mut))))
 					(return (call plan_owned_field_loan (&shared nodes) node index
 						place statement request actual binding
-						(&shared statements) (&mut expressions)))))
+						(&shared statements) (&mut expressions) (&shared records) (&shared parameters)))))
 			(if
 				(:doc "A scoped byte field already holds a shared descriptor.")
 				(actual.eq 34u32)
 				(then (return (call plan_scoped_field_loan (&shared nodes) node index
 					place statement request binding
-					(&shared statements) (&mut expressions)))))
+					(&shared statements) (&mut expressions) (&shared records) (&shared parameters)))))
 			(if
 				(:doc "Infer a fixed field loan from the field's original numeric element type.")
 				inferred
@@ -3183,7 +3221,7 @@
 					(if request.eqz (then (return (call entry_at node -1i32 24u32))))))
 			(return (call plan_fixed_slice_loan (&shared nodes) node index
 				statement request actual binding place
-				(&shared records) (&shared statements) (&mut expressions)))))
+				(&shared records) (&shared statements) (&mut expressions) (&shared parameters)))))
 
 	(fn plan_indexed_array_loan
 		(:doc "Check an indexed borrow of an owned row or an initialized record slot.")
@@ -3533,7 +3571,7 @@
 						(then (return (call finish_owned_fixed_access (&shared source) (&shared nodes)
 							node reference caller receiver stored index
 							kind expected writable statement view_start fixed
-							(&shared records) (&shared statements) (&mut expressions)))))))
+							(&shared records) (&shared statements) (&mut expressions) (&shared parameters)))))))
 			(if
 				(:doc "An inline layout supplies its own element type, extent, and original place.")
 				(record_loan.not.and (call is_record_type (call record_receiver_type view)))
@@ -4065,7 +4103,7 @@
 						(then (set place index)))
 					(let conflict (call find_conflicting_loan (&shared nodes) (&shared expressions) (&shared statements)
 							index statement binding/target
-							(kind.eq 6u32) place (inline.and (expected.eq 56u32))))
+							(kind.eq 6u32) place (inline.and (expected.eq 56u32)) (&shared records) (&shared parameters)))
 					(if
 						(:doc "Keep the receiver span when a read or a native byte store overlaps an active loan.")
 						conflict/present
@@ -4298,7 +4336,7 @@
 				(then (return (call entry_at site -1i32 24u32))))
 			(let conflict (call find_conflicting_loan (&shared nodes) (&shared expressions)
 					(&shared statements) receiver statement binding/target
-					(binding_kind.eq 6u32) path writable))
+					(binding_kind.eq 6u32) path writable (&shared records) (&shared parameters)))
 			(if
 				(:doc "After shape and permission checks, preserve the exact conflicting loan.")
 				conflict/present
@@ -4492,7 +4530,7 @@
 				(else
 					(let conflict (call find_conflicting_loan (&shared nodes) (&shared expressions)
 							(&shared statements) operand statement
-							place/target (bool true) -1i32 (bool false)))
+							place/target (bool true) -1i32 (bool false) (&shared records) (&shared parameters)))
 					(if
 						(:doc "A count read can use inactive storage, but a previous exclusive loan still excludes it.")
 						conflict/present
@@ -5137,7 +5175,7 @@
 				(binding/kind.not-eq 6u32)
 				(then (return (call body_error caller node/start node/end 24u32))))
 			(let conflict (call find_conflicting_loan (&shared nodes) (&shared expressions)
-					(&shared statements) root statement target (bool true) place (bool true)))
+					(&shared statements) root statement target (bool true) place (bool true) (&shared records) (&shared parameters)))
 			(if
 				(:doc "After shape and permission checks, preserve the exact conflicting loan.")
 				conflict/present
@@ -5270,7 +5308,7 @@
 				(then (return (call expression_error caller (&shared nodes) ready))))
 			(let conflict (call find_conflicting_loan (&shared nodes) (&shared expressions)
 					(&shared statements) root statement binding/target
-					(bool true) -1i32 (bool true)))
+					(bool true) -1i32 (bool true) (&shared records) (&shared parameters)))
 			(if
 				(:doc "A live view keeps its array owner available in the original binding.")
 				conflict/present
@@ -5695,7 +5733,7 @@
 					(let arguments (call check_call_arguments (&shared source) (&shared nodes)
 						root index caller view_start (&shared functions)
 						(&shared parameters) (&shared records) (&mut bindings)
-						(&mut expressions)))
+						(&mut expressions) (&shared statements)))
 					(if arguments/error.gtz (then (return arguments)))))
 			(return (call body_success site_count))))
 
@@ -5829,7 +5867,7 @@
 		(params (source (shared (array u8))) (nodes (shared (array SourceNode))) (first i32) (limit i32)
 			(caller ScalarFunction) (view_start i32) (functions (shared (array ScalarFunction)))
 			(parameters (shared (array ScalarParameter))) (records (shared (array ScalarRecord))) (bindings (mut (array GraphBinding)))
-			(expressions (mut (array ScalarExpression)))) (returns BodyPlan)
+			(expressions (mut (array ScalarExpression))) (statements (shared (array ScalarStatement)))) (returns BodyPlan)
 		(body
 			(let-mut call_index first)
 			(while
@@ -5856,6 +5894,12 @@
 								(:doc "The pooled permit occupies no formal slot in the handler.")
 								(invocation/kind.eq worker_spawn_on_kind)
 								(then (set argument nodes[argument]/next_sibling)))
+							(let pair (call descriptor_pair_mismatch (&shared nodes) (&shared statements) (&shared expressions)
+								(&shared records) (&shared parameters) callee argument))
+							(if
+								(:doc "Native and Wove direct calls must satisfy descriptor pairing even when no extent or macro guard is required.")
+								pair.not-ltz
+								(then (return (call body_error caller nodes[pair]/start nodes[pair]/end 24u32))))
 							(let guards (callee/body.not-ltz.or callee/c_void_pointer))
 							(let macro callee/c_macro)
 							(while
@@ -5968,7 +6012,7 @@
 			(let conflict
 				(call find_conflicting_loan (&shared nodes) (&shared expressions)
 					(&shared statements) place statement root/target
-					(root/kind.eq 6u32) place replacing))
+					(root/kind.eq 6u32) place replacing (&shared records) (&shared parameters)))
 			(if
 				(:doc "An owner replacement cannot release storage that is still lent.")
 				conflict/present
@@ -6242,7 +6286,7 @@
 							(let declaration statements[target])
 							(let conflict
 								(call find_scoped_place_loan (&shared nodes) (&shared statements) (&shared expressions)
-									index declaration/target (bool true) -1i32 (bool true)))
+									index declaration/target (bool true) -1i32 (bool true) (&shared records) (&shared parameters)))
 							(if
 								(:doc "Replacing a fixed local conflicts with every live view of its inline storage.")
 								conflict/present
@@ -6330,11 +6374,22 @@
 				checked/error.gtz
 				(then (return checked)))
 			(if
+				(:doc "Only an immutable supported local may retain a descriptor origin, and its complete initializer must already prove that origin.")
+				(bool:and value.not-ltz (u32:gtz (call descriptor_payload (&shared records) expressions[value]/type)))
+				(then
+					(if
+						(:doc "Mutable declarations and assignments cannot store borrowed descriptor bits or their options.")
+						(bool:or (kind.eq 16u32) (kind.eq 17u32))
+						(then (return (call body_error caller nodes[value]/start nodes[value]/end 24u32))))
+					(let origin (call descriptor_origin (&shared nodes) (&shared statements) (&shared expressions)
+						(&shared records) (&shared parameters) value))
+					(if origin/status.eqz (then (return (call body_error caller nodes[value]/start nodes[value]/end 24u32))))))
+			(if
 				(:doc "Check actual return provenance after all constructor fields and call operands have been planned.")
 				(bool:and (kind.eq 7u32) caller/return_source.not-ltz)
 				(then
 					(let invalid (call invalid_return_origin (&shared nodes) (&shared statements)
-						(&shared expressions) value caller/return_source))
+						(&shared expressions) value caller/return_source (&shared records) (&shared parameters)))
 					(if
 						(:doc "A false source claim diagnoses the view or constructor field in the defining function.")
 						invalid.not-ltz
@@ -6515,7 +6570,8 @@
 								(then (set previous_owner index)))
 							(if
 								(:doc "A view or scoped record holds its loans after checking the complete initializer.")
-								(bool:or (bool:and (kind.eq 15u32)
+								(bool:or (bool:and (kind.eq 15u32) (u32:gtz (call descriptor_payload (&shared records) statement/type)))
+									(bool:or (bool:and (kind.eq 15u32)
 									(bool:or (bool:or (call is_readable_slice statement/type)
 											(statement/type.eq native_cstrs_type))
 										(bool:or (statement/type.eq optional_view_type)
@@ -6523,6 +6579,7 @@
 												(call is_optional_buffered_record statement/type)))))
 									(bool:and (bool:or (kind.eq 15u32) (kind.eq 16u32))
 										(call is_scoped_record (&shared records) statement/type)))
+								)
 								(then (set previous_loan index)))
 							(set falls_through statement/falls_through)
 							(let first statement/first)

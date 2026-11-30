@@ -1,0 +1,101 @@
+(module scalar_descriptor_formals
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Resolve paired formal source names only after all typed formals exist, then check completed direct-call actuals by canonical origin.")
+
+	(use wove-file "./types.wove" (only descriptor_payload descriptor_owner_type))
+	(use wove-file "./origin.wove" (only descriptor_origin owner_loan_origin same_origin))
+	(use wove-file "../records.wove" (only (type ScalarRecord)))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../flow.wove" (only (type ScalarStatement)))
+	(use wove-file "../function_rows.wove" (only find_parameter parameter_with_borrowed_from (type ScalarParameter) (type ScalarFunction)))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../source/module.wove" (only form_parts))
+	(use wove-file "../../source/functions.wove" (only read_return_origin))
+	(use wove-file "../../source/type_forms.wove" (only reference_mode))
+
+	(fn shared_owner_formal
+		(:doc "Require the explicit nonnullable shared Owner source shape as well as its resolved canonical type and existing access mode.")
+		(params (source (shared (array u8))) (nodes (shared (array SourceNode)))
+			(parameters (shared (array ScalarParameter))) (formal i32) (owner u32)) (returns bool)
+		(body
+			(let parameter parameters[formal])
+			(if (bool:or (parameter/type.not-eq owner) parameter/c_mode.not-eqz) (then (return (bool false))))
+			(let declaration nodes[parameter/name]/parent)
+			(let parts (call form_parts (&shared source) (&shared nodes) nodes[declaration]))
+			(let type parts/operands)
+			(if type.ltz (then (return (bool false))))
+			(let shape (call form_parts (&shared source) (&shared nodes) nodes[type]))
+			(return (u32:eq (call reference_mode (&shared source) (&shared nodes) shape/head) 1u32))))
+
+	(fn resolve_descriptor_formals
+		(:doc "Resolve supported pairing clauses against the complete formal interval; return the original rejected source row, or -1.")
+		(params (source (shared (array u8))) (nodes (shared (array SourceNode)))
+			(records (shared (array ScalarRecord))) (parameters (mut (array ScalarParameter))) (first i32) (limit i32)) (returns i32)
+		(body
+			(for
+				(:doc "A later Owner formal is already available before any pairing name is resolved.")
+				(let formal) (range first limit)
+				(body
+					(let parameter parameters[formal])
+					(let declaration nodes[parameter/name]/parent)
+					(let parts (call form_parts (&shared source) (&shared nodes) nodes[declaration]))
+					(let type parts/operands)
+					(let clause nodes[type]/next_sibling)
+					(if
+						(:doc "Only a bare descriptor formal may add a pairing clause; ordinary formals retain their existing one-type arity.")
+						clause.not-ltz
+						(then
+							(let payload (call descriptor_payload (&shared records) parameter/type))
+							(if (bool:or payload.eqz (payload.not-eq parameter/type)) (then (return declaration)))
+							(let origin (call read_return_origin (&shared source) (&shared nodes) nodes[clause] nodes[declaration]))
+							(if origin/error.gtz (then (return clause)))
+							(let source_formal (call find_parameter (&shared source) (&shared nodes) nodes[origin/operand]
+								(&shared parameters) first limit))
+							(if source_formal.ltz (then (return origin/operand)))
+							(let owner (call descriptor_owner_type (&shared records) payload))
+							(if
+								(:doc "A pairing source is a shared formal of this exact Owner type, never another descriptor, mutable owner, or consumed slot.")
+								(bool:not (call shared_owner_formal (&shared source) (&shared nodes) (&shared parameters) source_formal owner))
+								(then (return origin/operand)))
+							(parameters.set formal (call parameter_with_borrowed_from parameter source_formal))))))
+			(return -1i32)))
+
+	(fn descriptor_pair_mismatch
+		(:doc "Check every paired actual independently of native macro/extent guards after all operands have checked types; return the descriptor actual to diagnose, or -1.")
+		(params (nodes (shared (array SourceNode))) (statements (shared (array ScalarStatement)))
+			(expressions (shared (array ScalarExpression))) (records (shared (array ScalarRecord)))
+			(parameters (shared (array ScalarParameter))) (callee ScalarFunction) (first i32)) (returns i32)
+		(body
+			(let-mut actual first)
+			(let limit (callee/params.add callee/arity))
+			(for
+				(:doc "The checked call maps the value formals to their original actual sibling order.")
+				(let formal) (range callee/params limit)
+				(body
+					(if actual.ltz (then (return first)))
+					(let parameter parameters[formal])
+					(let source parameter/borrowed_from)
+					(if
+						(:doc "A pairing source may occur later, so locate its actual without depending on evaluation or validation order.")
+						source.not-ltz
+						(then
+							(if (bool:or (source.lt callee/params) (source.not-lt limit)) (then (return actual)))
+							(let-mut owner_actual first)
+							(for
+								(:doc "Look up the paired actual in the same complete call interval.")
+								(let index) (range callee/params source)
+								(body
+									(if owner_actual.ltz (then (return actual)))
+									(set owner_actual nodes[owner_actual]/next_sibling)))
+							(if owner_actual.ltz (then (return actual)))
+							(if (u32:not-eq expressions[actual]/type parameter/type) (then (return actual)))
+							(let owner (call descriptor_owner_type (&shared records) parameter/type))
+							(if owner.eqz (then (return actual)))
+							(let borrowed (call descriptor_origin (&shared nodes) (&shared statements) (&shared expressions)
+								(&shared records) (&shared parameters) actual))
+							(let supplied (call owner_loan_origin (&shared expressions) owner_actual owner))
+							(if (bool:not (call same_origin (&shared nodes) (&shared expressions) borrowed supplied)) (then (return actual)))))
+					(set actual nodes[actual]/next_sibling)))
+			(return -1i32)))
+)

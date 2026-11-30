@@ -97,11 +97,13 @@ PROTOTYPE_ASSERTIONS := $(STAGE2)/ast/prototype-assertions
 SCALAR_KIND_CHECK := $(STAGE2)/clang/scalars
 BORROWED_TYPE_CHECK := $(STAGE2)/source/c_borrowed
 INTEGER_CARRIER_CHECK := $(STAGE2)/clang/integer
+DESCRIPTOR_PROVENANCE_CHECK := $(STAGE2)/scalar/descriptor
+DESCRIPTOR_FORMAL_CHECK := $(STAGE2)/scalar/descriptor_formals
 SOURCE_SCAN := $(STAGE2)/source_scan
 SOURCE_PROBE_ROOT := tests/stage-2/source_scan.wove
 SOURCE_PROBE_C := $(dir $(SOURCE_SCAN))source_scan.c
 SOURCE_PROBE_EMITTER := tests/stage-2/emit_source_probe.py
-SEED_UTILITY_PROGRAMS := $(HASHING_PROGRAMS) $(JSON_PROGRAMS) $(CLI_PROGRAMS) $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(SCALAR_KIND_CHECK) $(BORROWED_TYPE_CHECK) $(INTEGER_CARRIER_CHECK)
+SEED_UTILITY_PROGRAMS := $(HASHING_PROGRAMS) $(JSON_PROGRAMS) $(CLI_PROGRAMS) $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(SCALAR_KIND_CHECK) $(BORROWED_TYPE_CHECK) $(INTEGER_CARRIER_CHECK) $(DESCRIPTOR_PROVENANCE_CHECK) $(DESCRIPTOR_FORMAL_CHECK)
 SEED_UTILITY_C := $(addsuffix .c,$(SEED_UTILITY_PROGRAMS) $(CONFIG_PROGRAM) $(COMMAND_PROGRAM))
 NATIVE_FIXTURE_C := $(addsuffix .c,$(TEST_RUNNER) $(AST_LIVE) $(HASHING_NATIVE_PROGRAMS) $(BLAKE2B_PROBE))
 SEED_TARGET := stage-1/target.py
@@ -607,9 +609,11 @@ test-stage-2-clang: $(AST_PROBE) $(AST_LIVE) $(MEMBER_INDEX_CHECK) $(PROTOTYPE_A
 
 # Check borrowed descriptor admission and canonical owner identity without constructing a descriptor value.
 .PHONY: test-stage-2-borrowed
-test-stage-2-borrowed: $(BORROWED_TYPE_CHECK) $(INTEGER_CARRIER_CHECK)
+test-stage-2-borrowed: $(BORROWED_TYPE_CHECK) $(INTEGER_CARRIER_CHECK) $(DESCRIPTOR_PROVENANCE_CHECK) $(DESCRIPTOR_FORMAL_CHECK)
 	"$(BORROWED_TYPE_CHECK)"
 	"$(INTEGER_CARRIER_CHECK)"
+	"$(DESCRIPTOR_PROVENANCE_CHECK)"
+	"$(DESCRIPTOR_FORMAL_CHECK)"
 
 # Exercise complete, malformed, and colliding optional-prototype assertion evidence.
 $(PROTOTYPE_ASSERTIONS).c: tests/stage-2/clang/prototype_assertions.wove $(SEED)
