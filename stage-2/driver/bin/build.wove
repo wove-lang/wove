@@ -15,7 +15,7 @@
 	(use c-header "<stdio.h>" (only rename))
 	(use c-header "<sys/stat.h>" (only lstat S_ISREG (type Stat)))
 	(use wove-file "../clang.wove" (only clang_program))
-	(use wove-file "../arguments.wove" (only frontend_capacity write_probe_options write_probe_libraries write_clang_arguments))
+	(use wove-file "../arguments.wove" (only frontend_capacity write_probe_options write_probe_libraries write_clang_arguments (type FrontendOptions)))
 	(use wove-file "../../c/arguments.wove" (only (value c_retained_callback_argument)))
 	(use wove-file "./image.wove" (only linked_image executable_image_requirement linked_executable_image))
 	(use wove-file "./library.wove" (only lock_library_directory install_library (value library_stage_header) (value library_stage_exports)))
@@ -37,7 +37,8 @@
 	(use wove-file "../files.wove" (only canonical_path path_identity same_path_identity))
 	(use wove-file "../paths.wove" (only directory_width join_file_path))
 	(use wove-file "../source.wove" (only compile_input))
-	(use wove-file "../target.wove" (only effective_selection))
+	(use wove-file "../target.wove" (only observe_selection))
+	(use wove-file "../target_report.wove" (only complete_selection))
 	(use wove-file "../../cli/command/resolve.wove" (only (type CommandInvocation)))
 	(use wove-file "../../cli/command/args.wove" (only (type CommandArgument)))
 	(use wove-file "../../cli/command/schema.wove" (only (value test_command)))
@@ -279,7 +280,7 @@
 	(fn preparation_failure
 		(:doc "Preserve a reported preparation error before any native publication can occur.")
 		(params (status i32)) (returns NativePreparation)
-		(body (return (NativePreparation.new (status status) (work (call failed_native_work -1i32 -1i32 GenerationPlan.alloc (&shared no_canonical_source))) (receipt (call empty_native_receipt)) (debug_build (bool false)) (executable_requirement 0u32)))))
+		(body (return (NativePreparation.new (status status) (work (call failed_native_work -1i32 -1i32 GenerationPlan.alloc (&shared no_canonical_source))) (receipt (call empty_native_receipt)) (debug_build (bool false)) (executable_requirement 0u32) (unresolved_selection (bool false))))))
 
 	(fn prepare_in_directory
 		(:doc `Keep the runtime and executable private until the generated source has compiled successfully.`)
@@ -332,14 +333,41 @@
 			(let libraries_end (call write_probe_libraries (&shared bytes) (&shared config)
 				invocation (&shared arguments) (&shared nodes)
 				(&shared settings) (&mut options) probe_end))
-			(let-mut context library_context)
 			(if
-				(:doc "The ordinary binary still resolves its own target from the staged frontend options.")
-				library.not
-				(then
-					(call time_phase (&mut timer) probe_phase)
-					(set context (call effective_selection (&shared (options.range 0i32 probe_end))))
-					(call time_phase (&mut timer) no_phase)))
+				(:doc "Library path selection already established its required target before any private preparation.")
+				library
+				(then (return (call prepare_selected_directory (&shared path) (&shared retained) protection target_index library_context library_os
+					(&shared debug) (&shared unit) (&shared binary) (&shared trace) (&shared jobs)
+					(&shared exports) (&shared name) (&mut options) frontend libraries_end
+					(&shared bytes) (&shared config) invocation (&shared arguments) (&shared nodes)
+					(&shared settings) human (&mut timer) (&shared environment)))))
+			(call time_phase (&mut timer) probe_phase)
+			(let observation (call observe_selection (&shared (options.range 0i32 probe_end))))
+			(call time_phase (&mut timer) no_phase)
+			(let-mut prepared (call prepare_selected_directory (&shared path) (&shared retained) protection target_index observation/context library_os
+				(&shared debug) (&shared unit) (&shared binary) (&shared trace) (&shared jobs)
+				(&shared exports) (&shared name) (&mut options) frontend libraries_end
+				(&shared bytes) (&shared config) invocation (&shared arguments) (&shared nodes)
+				(&shared settings) human (&mut timer) (&shared environment)))
+			(set prepared/status (call complete_selection (&shared observation)
+				prepared/unresolved_selection prepared/status human))
+			(return (move prepared))))
+
+	(fn prepare_selected_directory
+		(:doc "Prepare and execute the existing owning native work once with its selected target, retaining unresolved required facts separately.")
+		(params (path (shared (array u8))) (retained (shared (array u8)))
+			(protection BuildProtection) (target_index i32) (selected SelectionContext) (library_os u8)
+			(debug (shared (array u8))) (unit (shared (array u8))) (binary (shared (array u8)))
+			(trace (shared (array u8))) (jobs (shared (array u8))) (exports (shared (array u8))) (name (shared (array u8)))
+			(options (mut (array u8))) (frontend FrontendOptions) (libraries_end i32)
+			(bytes (shared (array u8))) (config (shared (array u8))) (invocation CommandInvocation)
+			(arguments (shared (array CommandArgument))) (nodes (shared (array JsonNode))) (settings (shared (array ProjectSetting))) (human bool)
+			(timer (mut (array CommandTiming))) (environment (shared (array u8)))) (returns NativePreparation)
+		(body
+			(let-mut context selected)
+			(let test (invocation/command.eq test_command))
+			(let library library_os.not-eqz)
+			(let probe_end frontend/probe_end)
 			(if
 				(:doc "Use test-mode selection across the entire graph with the resolved native target.")
 				test
@@ -369,7 +397,7 @@
 				emitted.gtz
 				(then (return (NativePreparation.new (status emitted)
 					(work (call failed_native_work emitted -1i32 layout (&shared unit))) (receipt (call empty_native_receipt))
-					(debug_build (bool false)) (executable_requirement 0u32)))))
+					(debug_build (bool false)) (executable_requirement 0u32) (unresolved_selection emission/unresolved_selection)))))
 			(let executable_requirement (call executable_image_requirement (&shared unit)))
 			(let program (call clang_program))
 			(let-mut work (call failed_native_work -1i32 -1i32 layout (&shared unit)))
@@ -403,7 +431,7 @@
 						(&shared unit) (&shared binary) (&shared trace) (&shared jobs) layout))))
 			(let receipt (call execute_native_work (&shared work) policy/workers protection target_index human (&mut timer)))
 			(return (NativePreparation.new (status receipt/checked) (work (move work)) (receipt (move receipt))
-				(debug_build debug_build) (executable_requirement executable_requirement)))))
+				(debug_build debug_build) (executable_requirement executable_requirement) (unresolved_selection (bool false))))))
 
 	(fn publish_clang_result
 		(:doc "Publish the common native receipt through the existing executable, test, debug and library authorities.")

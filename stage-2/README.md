@@ -843,6 +843,16 @@ semantic checks. The command exits successfully only if every entry
 passes. Without explicit or configured entries, checking recursively discovers
 project sources using the formatter exclusions and diagnoses an empty
 selection. A check ignores any supplied `-o`.
+
+Target-dependent source selection uses the frontend target observed from the
+selected Clang and effective profile options. Failed, incomplete, ambiguous,
+or overflowed observations leave target facts unresolved. A required fact
+reports diagnostic 100 with its source span and the tool's executable,
+arguments, output, and process outcome; it never substitutes the compiler's
+host target. Negation preserves unresolved facts. A decisive known operand
+of `all` or `any` can make another target fact unnecessary. Checks of genuinely
+target-independent Wove code remain available when Clang is unavailable.
+
 The `cc` command and ordinary `bin` builds write
 `main.c` below `<target-parent>/.wovec-cache/<profile>/<target-name>/bin/`.
 To compile retained C manually when it uses runtime operations, use

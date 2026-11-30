@@ -31,6 +31,10 @@ def main():
 		run_frontend(arguments)
 	# Target selection still uses the requested target; only the portable consumer probe uses the host SDK.
 	if "-###" in arguments:
+		# A target-observation fixture can return exact malformed, failed, or bounded-output evidence.
+		if "WOVE_CLANG_TARGET_STATUS" in os.environ or "WOVE_CLANG_TARGET_OUTPUT" in os.environ:
+			sys.stdout.write(os.environ.get("WOVE_CLANG_TARGET_OUTPUT", "") * int(os.environ.get("WOVE_CLANG_TARGET_REPEAT", "1")))
+			return int(os.environ.get("WOVE_CLANG_TARGET_STATUS", "0"))
 		if "c++" in arguments and os.environ.get("WOVE_CLANG_HOST_AST") == "1":
 			from frontend_probe import record_frontend
 			return record_frontend([arg for arg in arguments if not arg.startswith("--target=")],
