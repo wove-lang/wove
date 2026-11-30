@@ -7,8 +7,10 @@
 		(only (type Diagnostic) (type DiagnosticDescription) (type DiagnosticPacket) diagnostic_text_range))
 	(use wove-file "./context.wove"
 		(only (value use_after_move) (value named_loan_conflict) (value temporary_loan_conflict)
-			(value uninitialized_owner) (value consumed_owner) (value iteration_loan_conflict) (value possible_loan_conflict)))
+			(value uninitialized_owner) (value consumed_owner) (value iteration_loan_conflict) (value possible_loan_conflict)
+			(type ArgumentCounts) (value fixed_call_arity)))
 	(use wove-file "../text/copy.wove" (only append_bytes))
+	(use wove-file "../text/decimal_write.wove" (only write_decimal_i32))
 
 	(let empty "")
 	(let name_open " '")
@@ -42,6 +44,14 @@
 	(let iteration_help "If this access is needed, arrange it outside the borrowing loop.")
 	(let uninitialized_help "Initialize this owner with a complete value before using it.")
 	(let possible_help "Make the loan's source explicit in the function contract before combining these accesses.")
+	(let function_message "function")
+	(let expects_label " expects ")
+	(let argument_label " argument")
+	(let plural_label "s")
+	(let supplied_label " but this call supplies ")
+	(let arity_reason "call.arity_mismatch")
+	(let called_label "function called here")
+	(let signature_label "function declared here")
 
 	(fn write_subject
 		(:doc "Append a known binding name to a shared primary message without inventing a replacement owner.")
@@ -56,10 +66,26 @@
 			(let value (call append_bytes (&shared name) (&mut output) open))
 			(return (call append_bytes (&shared name_close) (&mut output) value))))
 
+	(fn write_arity_message
+		(:doc "Explain the retained fixed signature and actual count without guessing which argument should change.")
+		(params (name (shared (array u8))) (counts ArgumentCounts) (output (mut (array u8)))) (returns i32)
+		(body
+			(let subject (call write_subject (&shared function_message) (&shared name) (&mut output)))
+			(let expects (call append_bytes (&shared expects_label) (&mut output) subject))
+			(let count (call write_decimal_i32 (&mut output) expects counts/expected))
+			(let-mut arguments (call append_bytes (&shared argument_label) (&mut output) count))
+			(if
+				(:doc "Zero and all other counts except one use the plural noun.")
+				(counts/expected.not-eq 1i32)
+				(then (set arguments (call append_bytes (&shared plural_label) (&mut output) arguments))))
+			(let supplied (call append_bytes (&shared supplied_label) (&mut output) arguments))
+			(return (call write_decimal_i32 (&mut output) supplied counts/supplied))))
+
 	(fn write_message
 		(:doc "Choose the primary explanation from the checker's explicit semantic reason.")
-		(params (reason u32) (name (shared (array u8))) (fallback (shared (array u8))) (output (mut (array u8)))) (returns i32)
+		(params (reason u32) (counts ArgumentCounts) (name (shared (array u8))) (fallback (shared (array u8))) (output (mut (array u8)))) (returns i32)
 		(body
+			(if (reason.eq fixed_call_arity) (then (return (call write_arity_message (&shared name) counts (&mut output)))))
 			(if (reason.eq use_after_move) (then (return (call write_subject (&shared moved_message) (&shared name) (&mut output)))))
 			(if (reason.eq uninitialized_owner) (then (return (call write_subject (&shared uninitialized_message) (&shared name) (&mut output)))))
 			(if (reason.eq consumed_owner) (then (return (call write_subject (&shared consumed_message) (&shared name) (&mut output)))))
@@ -88,6 +114,7 @@
 			(if (reason.eq consumed_owner) (then (return (call append_bytes (&shared consumed_reason) (&mut output) offset))))
 			(if (reason.eq iteration_loan_conflict) (then (return (call append_bytes (&shared iteration_reason) (&mut output) offset))))
 			(if (reason.eq possible_loan_conflict) (then (return (call append_bytes (&shared possible_reason) (&mut output) offset))))
+			(if (reason.eq fixed_call_arity) (then (return (call append_bytes (&shared arity_reason) (&mut output) offset))))
 			(return offset)))
 
 	(fn write_related_label
@@ -101,6 +128,7 @@
 			(if (reason.eq consumed_owner) (then (return (call append_bytes (&shared consumed_label) (&mut output) offset))))
 			(if (reason.eq iteration_loan_conflict) (then (return (call append_bytes (&shared iteration_label) (&mut output) offset))))
 			(if (reason.eq possible_loan_conflict) (then (return (call append_bytes (&shared possible_label) (&mut output) offset))))
+			(if (reason.eq fixed_call_arity) (then (return (call append_bytes (&shared signature_label) (&mut output) offset))))
 			(return offset)))
 
 	(fn write_help
@@ -156,20 +184,25 @@
 				(:doc "Every descriptor is published only with the owned bytes it indexes.")
 				fits
 				(then
-					(set message_end (call write_message context/reason (&shared name) (&shared fallback) (&mut bytes)))
+					(set message_end (call write_message context/reason context/arguments (&shared name) (&shared fallback) (&mut bytes)))
 					(set reason_end (call write_reason context/reason (&mut bytes) message_end))
 					(set help_end (call write_help context/reason (&mut bytes) reason_end))
 					(set name_end (call append_bytes (&shared name) (&mut bytes) help_end))
 					(set binding_label_end name_end)
 					(if
-						(:doc "A keeper label explains which declaration extends the loan; other bindings are declarations of the value.")
+						(:doc "Label the recorded subject according to its checked role as a value, keeper, or called function.")
 						binding/file.not-ltz
 						(then
 							(if
 								(:doc "A named borrow's declaration maintains the loan rather than owning the borrowed value.")
 								(bool:or (context/reason.eq named_loan_conflict) (context/reason.eq possible_loan_conflict))
 								(then (set binding_label_end (call append_bytes (&shared keeper_label) (&mut bytes) name_end)))
-								(else (set binding_label_end (call append_bytes (&shared binding_label) (&mut bytes) name_end))))))
+								(else
+									(if
+										(:doc "A resolved call's subject is the written callee, whose definition is separate related evidence.")
+										(context/reason.eq fixed_call_arity)
+										(then (set binding_label_end (call append_bytes (&shared called_label) (&mut bytes) name_end)))
+										(else (set binding_label_end (call append_bytes (&shared binding_label) (&mut bytes) name_end))))))))
 					(set related_label_end (call write_related_label context/reason (&mut bytes) binding_label_end))
 					(set file_end (call append_bytes (&shared file) (&mut bytes) related_label_end))
 					(set source_end (call append_bytes (&shared source) (&mut bytes) file_end))

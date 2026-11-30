@@ -987,6 +987,15 @@ These fields supplement the existing `code`, `message`, and primary `location`.
 Code 39 can describe a moved value, a consuming native operation, or an owner
 that has not been initialized; the reason distinguishes these cases.
 
+Resolved ordinary fixed-arity Wove calls retain `reason: "call.arity_mismatch"`
+with numeric `expected_arguments` and `supplied_arguments`. Zero is a valid
+count; other reasons omit these fields. The message names the spelling used
+at the call, including an imported alias or selected generic. Its `binding`
+labels that spelling as `function called here`, and its `related` location
+labels the defining name as `function declared here` in its original file.
+Code 35 and the primary whole-call span stay unchanged. Native variadic,
+indirect and worker call contracts use their existing diagnostics.
+
 For example, a later borrow of a moved owner identifies the original move:
 
 ```jsonl
