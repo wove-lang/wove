@@ -20,12 +20,12 @@ def main(arguments):
 		return int(os.environ["WOVE_PREPARED_TOOL_STATUS"])
 	program = json.loads(os.environ["WOVE_REAL_CLANG"])
 	result = subprocess.run([*program, *arguments])
-	# A successful tool can remove the private journal to exercise its failed final read.
+	# Each successful object or link can ensure the private journal is absent for its failed final read.
 	if output is not None and result.returncode == 0 and os.environ.get("WOVE_PREPARED_REMOVE_JOURNAL"):
 		root = Path(os.environ["TMPDIR"])
 		for directory in root.iterdir():
 			if directory.is_dir() and directory.name.startswith("wove-inputs."):
-				(directory / "inputs").unlink()
+				(directory / "inputs").unlink(missing_ok=True)
 	return result.returncode
 
 
