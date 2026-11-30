@@ -1110,7 +1110,8 @@ character through EOF. It deliberately positions between input and output,
 and separately exercises the input-EOF exception. No byte I/O is applied to
 the wide streams. A read-only stream gives deterministic write failure;
 an installed UTF-8 locale additionally covers non-ASCII output and an
-encoding error. Error returns, `errno`, and stream indicators match libc.
+the native handling of a surrogate, including replacement or an encoding
+error. Raw returns, output, `errno`, and stream indicators match libc.
 Lexical and explicit File cleanup and normal/early-return scratch cleanup
 are checked independently. Isolated unbuffered stdout remains empty for
 rejected initial, middle and terminal zeros; exact-type, live-loan, moved
@@ -1503,3 +1504,47 @@ authorize reading a public result past its first terminator or assuming
 100 readable entries. Complete GNU getters remain disabled. The generic
 counted/bounded packed adapter in #1109 is for interfaces with a sufficient
 explicit count, readability and stable-copy contract.
+
+## Scalar terminal controls
+
+`termios.h.wove` exposes five scalar descriptor operations and seven native
+selectors. The descriptors remain caller-owned integers; these functions
+retain no Wove storage. `tcgetsid` reuses `Pid` from `<unistd.h>` and is
+optional under the ordinary selected-header availability check.
+
+| Members | Contract and observed header visibility |
+| --- | --- |
+| `tcdrain`, `tcflow`, `tcflush`, `tcsendbreak` | Native `int` parameters/results in every audited Darwin and glibc C-mode/profile context. Drain can block until output is transmitted. Break duration and physical signalling are device-specific. |
+| `tcgetsid` | Native `pid_t(int)`. Present in all audited Darwin profiles. glibc exposes it in the POSIX 2008, X/Open 700 and GNU profiles, and omits it in strict ISO mode. An unavailable selection retains the original Wove import span. |
+| `TCOOFF`, `TCOON`, `TCIOFF`, `TCION` | Native `int` selectors: the audited Darwin values are 1, 2, 3, 4; glibc uses 0, 1, 2, 3. Wove reads the header expressions rather than substituting a common number table. |
+| `TCIFLUSH`, `TCOFLUSH`, `TCIOFLUSH` | Native `int` selectors: Darwin uses 1, 2, 3; glibc uses 0, 1, 2. |
+
+The focused signature inventory covers Apple Clang and LLVM 22, Darwin
+27.2 and retained glibc 2.41 headers, both inspected architectures,
+C11/C17/C23 and the four ordinary feature profiles. Syntax and header
+availability evidence remain distinct from native runtime execution.
+
+The runtime fixtures use only private PTYs and a forked private session.
+They compare each Wove call with a native reference, preserve raw status
+and errno without assuming zero errno on success, and check left-to-right
+single evaluation. The terminal setup explicitly enables `IXOFF` and sets
+the STOP/START characters before observing them. Stop/resume, queued input
+flush, output flush where a nonblocking PTY admits a queued byte, and a
+peer-drained output queue have bounded behavioral checks. The break check
+compares status without measuring a waveform or asserting elapsed time.
+Invalid and non-terminal descriptors, invalid selectors, partial setup,
+normal scope exit and early return retain resource-cleanup checks. Native
+error numbers remain those of the selected descriptor and implementation.
+
+This is five of the thirteen functions in the inspected header interface.
+`tcgetattr`, `tcsetattr`, `cfgetispeed`, `cfgetospeed`, `cfsetispeed`,
+`cfsetospeed`, `cfsetspeed` and `cfmakeraw` need their own initialized-state,
+mutation and lifetime tests before activation. Their native record and
+scalar-alias ABI shapes already exist. Symbolic `NCCS` field extents,
+escaping character-field views, arbitrary ioctl type-token macros and the
+opt-in `ttydefchars` definition/linkage rules are separate concerns. Other
+termios constants, flags and records are not claimed as covered here.
+
+[Darwin terminal control implementation](https://github.com/apple-oss-distributions/Libc/blob/71bbe350ab79eef58113991d817ccc6165061a64/gen/FreeBSD/termios.c),
+[Darwin tty flow modes](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/tty.c),
+[GNU terminal interface](https://sourceware.org/glibc/manual/latest/html_node/Terminal-Modes.html).
