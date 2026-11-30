@@ -70,6 +70,14 @@ def check_rows(expect, rows, files, bodies):
 	if "units" in expect:
 		assert {row.body if row.kind.startswith("unit-") else bodies[row.body].origin
 			for row in selected} == set(expect["units"]), selected
+	# Require one dependency per owning unit even when named bodies share or split a unit.
+	if "units_for_bodies" in expect:
+		names = set(expect["units_for_bodies"])
+		owners = [body for body in bodies.values() if body.spelling in names]
+		assert {body.spelling for body in owners} == names, (names, owners)
+		units = {body.origin for body in owners}
+		assert units <= {row.body for row in rows if row.kind == "unit"}, (units, rows)
+		assert {row.body for row in selected} == units and len(selected) == len(units), selected
 	if expect.get("one_definition"):
 		assert len({(row.origin, row.first, row.last) for row in selected}) == 1, selected
 	for row in selected:
