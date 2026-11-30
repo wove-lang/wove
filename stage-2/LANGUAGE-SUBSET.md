@@ -145,11 +145,14 @@ optional with `owner:is-null`. Use `(move (optional:unwrap name))` to
 check presence and transfer the exact payload type. An optional that still
 owns a payload drops it at scope exit.
 
-Use `(array:new (array T N) item ...)` to initialize a fixed scalar array
+Use `(array:new (array T N) item ...)` to initialize a fixed array
 with exactly `N` items, or `(array:repeat (array T N) item)` to evaluate
 an item once and fill the array with it. Fixed scalar arrays support
 the same length, load, and store operations and can also be passed by value.
-They can be fields of named records, including nested records, and exact
+Elements can be scalars or copyable Wove structs with nested scalar/record
+fields. Record-array initializers are function-local. The seed reads literal
+decimal extents and lowers exact-extent shared/mutable parameters through the
+existing typed slice ABI. They can be fields of named records and exact
 function results. Field borrows refer to the inline field's original storage;
 copying a fixed value or its containing record keeps independent storage.
 
