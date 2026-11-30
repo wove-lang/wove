@@ -38,6 +38,9 @@ def sequence(entries, values, groups, inventories):
 			result.append(arguments(entry, values, groups, inventories))
 		elif "unordered" in entry:
 			result.append({"unordered": sequence(entry["unordered"], values, groups, inventories)})
+		elif "calls" in entry:
+			bound = {name: text(value, values) for name, value in entry["values"].items()}
+			result.extend(sequence(entry["calls"], {**values, **bound}, groups, inventories))
 		else:
 			for item in inventories[entry["each"]]:
 				result.append(arguments(entry["argv"], {**values, **item}, groups, inventories))
@@ -57,6 +60,9 @@ def load_calls(reference, fixtures, root, calls):
 		match = re.fullmatch(text(capture["pattern"], values), actual)
 		assert match, (actual, capture)
 		values[name] = re.escape(match[1])
+	# Separate prepared entries must not alias each other's captured staging directory.
+	for names in case.get("distinct", []):
+		assert len({values[name] for name in names}) == len(names), names
 	groups = {**document["groups"], **case.get("groups", {})}
 	# Platform-specific groups still expand to complete, exact argv operands.
 	groups = {name: group.get(sys.platform, group["default"]) if isinstance(group, dict) else group
