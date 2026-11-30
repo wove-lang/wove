@@ -1,0 +1,73 @@
+(module source_c_packed
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Read exact entry counts, optional readable-byte bounds and stable-copy guarantees for packed native strings.")
+	(use wove-file "./scan.wove" (only (type SourceNode)))
+	(use wove-file "./module.wove" (only form_parts))
+	(use wove-file "./c_dimensions.wove" (only snapshot_contract_atom))
+
+	(struct CPackedSnapshot
+		(:doc "Keep authored dimension nodes for ordinary formal resolution without introducing an expression evaluator.")
+		(fields (count i32) (bound i32) (start i32) (end i32) (error u32)))
+	(let count_keyword "count")
+	(let bound_keyword "bound")
+	(let lifetime_keyword "lifetime")
+	(let stable_keyword "stable")
+
+	(fn packed_snapshot_error
+		(:doc "Preserve the exact malformed clause or dimension atom.")
+		(params (node SourceNode)) (returns CPackedSnapshot)
+		(body (return (CPackedSnapshot.new (count -1i32) (bound -1i32)
+			(start node/start) (end node/end) (error 23u32)))))
+
+	(fn read_packed_snapshot
+		(:doc "Require one explicit count and stability promise; a bound includes every row terminator.")
+		(params (source (shared-array u8)) (nodes (shared-array SourceNode)) (directive SourceNode) (first i32))
+		(returns CPackedSnapshot)
+		(body
+			(let-mut count -1i32)
+			(let-mut bound -1i32)
+			(let-mut stable (bool false))
+			(let-mut row first)
+			(while
+				(:doc "Each guarantee occurs once and has one bare operand; clause order has no semantic effect.")
+				row.not-ltz
+				(body
+					(let node nodes[row])
+					(let parts (call form_parts (borrow-shared source) (borrow-shared nodes) node))
+					(if
+						(:doc "A clause cannot contain metadata, extra operands or an expression-valued dimension.")
+						(parts/head.ltz.or (parts/operands.ltz.or parts/metadata.not-ltz))
+						(then (return (call packed_snapshot_error node))))
+					(let operand nodes[parts/operands])
+					(if
+						(:doc "A dimension or lifetime operand is one bare atom, never a nested expression.")
+						(bool:or (operand/kind.not-eq 1u32) operand/next_sibling.not-ltz)
+						(then (return (call packed_snapshot_error operand))))
+					(let head nodes[parts/head])
+					(if
+						(:doc "Literal and ordinary integer-formal dimensions are resolved by the signature checker.")
+						(call snapshot_contract_atom (borrow-shared source) head (borrow-shared count_keyword))
+						(then
+							(if count.not-ltz (then (return (call packed_snapshot_error node))))
+							(set count parts/operands))
+						(else
+							(if
+								(:doc "A supplied zero bound remains distinct from the count-only readability contract.")
+								(call snapshot_contract_atom (borrow-shared source) head (borrow-shared bound_keyword))
+								(then
+									(if bound.not-ltz (then (return (call packed_snapshot_error node))))
+									(set bound parts/operands))
+								(else
+									(if
+										(:doc "Stability covers all scans, allocations and copies, with caller-provided synchronization.")
+										(bool:or stable (bool:not (bool:and
+											(call snapshot_contract_atom (borrow-shared source) head (borrow-shared lifetime_keyword))
+											(call snapshot_contract_atom (borrow-shared source) operand (borrow-shared stable_keyword)))))
+										(then (return (call packed_snapshot_error node))))
+									(set stable (bool true))))))
+					(set row node/next_sibling)))
+			(if (count.ltz.or stable.not) (then (return (call packed_snapshot_error directive))))
+			(return (CPackedSnapshot.new (count count) (bound bound)
+				(start directive/start) (end directive/end) (error 0u32)))))
+)

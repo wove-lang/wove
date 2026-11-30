@@ -1064,6 +1064,70 @@ wvrt_array *wvrt_snapshot_bytes_at_span(const char *wvrt_source, const uint8_t *
 	return wvrt_result;
 }
 
+// A named dimension keeps its original integer width until the shared checked conversion.
+int32_t wvrt_snapshot_extent_at_span(int64_t extent, int32_t file, int32_t start, int32_t end) {
+	// Conversion failures cannot become valid dimensions through narrowing.
+	if (extent < 0 || extent > INT32_MAX) {
+		wvrt_trap_at_span(file, start, end, "invalid packed C string snapshot dimension");
+	}
+	return (int32_t)extent;
+}
+
+// Read one complete row without touching a byte at or beyond the readable aggregate limit.
+static size_t wvrt_packed_row_end(const char *source, size_t offset, size_t limit,
+	int32_t file, int32_t start, int32_t end) {
+	// The limit includes a possible NUL and is checked before every byte access.
+	for (;;) {
+		// Exhaustion is diagnosed before dereferencing the next byte.
+		if (offset >= limit) {
+			wvrt_trap_at_span(file, start, end, "unterminated packed C string snapshot within limit");
+		}
+		if (((const unsigned char *)source)[offset++] == 0) { return offset; }
+	}
+}
+
+// Copy exactly the promised rows, preserving empty entries and independent byte ownership.
+wvrt_array *wvrt_snapshot_packed_cstrs_at_span(const char *source, int32_t count, int32_t bound,
+	bool bounded, int32_t file, int32_t start, int32_t end) {
+	// Emitted callers check before C; defend the runtime API against invalid direct use as well.
+	if (count < 0 || (bounded && bound < 0)) {
+		wvrt_trap_at_span(file, start, end, "invalid packed C string snapshot dimension");
+	}
+	if (source == NULL) { return NULL; }
+	const int saved_errno = errno;
+	const size_t limit = bounded ? (size_t)bound : (size_t)INT32_MAX;
+	size_t length = 0;
+	// Validate all terminators and aggregate source addressing before allocating an owned prefix.
+	for (int32_t index = 0; index < count; ++index) {
+		length = wvrt_packed_row_end(source, length, limit, file, start, end);
+	}
+	// Descriptor length and table addressing are separate from source-byte extent.
+	if ((size_t)count > SIZE_MAX / sizeof(wvrt_array *)) {
+		wvrt_trap_at_span(file, start, end, "packed C string snapshot table is too large");
+	}
+	wvrt_array *rows = wvrt_prepare_rows(wvrt_array_try_new(count, sizeof(wvrt_array *), _Alignof(wvrt_array *)));
+	// No prefix exists if either table allocation failed.
+	if (rows == NULL) {
+		wvrt_trap_at_span(file, start, end, "could not snapshot packed C string table");
+	}
+	wvrt_array **items = rows->wvrt_items;
+	size_t offset = 0;
+	// Backing remains stable through this complete second pass and all allocations/copies.
+	for (int32_t index = 0; index < count; ++index) {
+		const size_t next = wvrt_packed_row_end(source, offset, length, file, start, end);
+		wvrt_array *row = wvrt_try_copy_bytes(source + offset, next - offset - 1);
+		// Every unfilled slot is a typed null; recursive dropping releases the complete owned prefix.
+		if (row == NULL) {
+			wvrt_array_drop(rows);
+			wvrt_trap_at_span(file, start, end, "could not snapshot packed C string row");
+		}
+		items[index] = row;
+		offset = next;
+	}
+	errno = saved_errno;
+	return rows;
+}
+
 // Copy a native record string or give an absent field empty owned backing.
 wvrt_array *wvrt_snapshot_record_cstr_at_span(const char *wvrttext, bool wvrtrequired,
 	int32_t wvrtfile, int32_t wvrtstart, int32_t wvrtend) {
