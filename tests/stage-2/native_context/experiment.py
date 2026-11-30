@@ -117,7 +117,7 @@ def measure(compiler, source, directory, names, spec, clang):
 		'build_seconds': emission + proof['seconds'] + native, 'smoke': result.returncode}
 
 
-# Only this opt-in development runner builds compiler experiments; ordinary --parallel admission is untouched.
+# Only this opt-in development runner builds compiler experiments; ordinary native jobs admission is untouched.
 def main():
 	compiler, source, destination = (Path(value).resolve() for value in sys.argv[1:4])
 	fixtures = Path(__file__).resolve().parent

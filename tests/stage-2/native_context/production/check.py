@@ -81,7 +81,7 @@ def main(compiler, clang, manifest, prepared=None):
 			(root / "control.json").write_text(json.dumps(control))
 			environment = {**os.environ, "CLANG": str(root / "clang"),
 				"WOVE_PRODUCTION_CONTROL": str(root / "control.json"), "PYTHONDONTWRITEBYTECODE": "1"}
-			baseline = build(root / "wovec", root, environment, ["--no-parallel", *case.get("configuration", [])])
+			baseline = build(root / "wovec", root, environment, [*case.get("configuration", []), "--jobs", "1"])
 			assert baseline.returncode == 0 and not baseline.stdout and not baseline.stderr, baseline
 			retained = root / case.get("retained", data["retained"])
 			previous = {path: snapshot(path) for path in (root / "out", retained)}
