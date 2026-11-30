@@ -80,6 +80,7 @@ WRAPPING_OPS = {
 }
 STEP_OPS = {"inc": "add", "dec": "sub"}
 BINARY_OPS = {
+	"u8:add": (U8, U8, "+"),
 	"u8:eq": (U8, BOOL, "=="),
 	"u8:not-eq": (U8, BOOL, "!="),
 	"u8:lt": (U8, BOOL, "<"),
@@ -1767,6 +1768,9 @@ class FunctionEmitter:
 			left, right = form(expr, arity=2).operands
 			first = self.typed(left, kind)
 			second = self.typed(right, kind)
+			# Promoted u8 addition fits int; explicitly retain its modulo-256 result.
+			if expr.tag == "u8:add":
+				return self.temporary(U8, f"(uint8_t)({first.c} + {second.c})")
 			# Keep the full unsigned product before reducing it to the low word.
 			if expr.tag == "u32:mul":
 				return self.temporary(U32, f"(uint32_t)((uint64_t){first.c} * {second.c})")
