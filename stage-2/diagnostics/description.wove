@@ -8,7 +8,7 @@
 	(use wove-file "./context.wove"
 		(only (value use_after_move) (value named_loan_conflict) (value temporary_loan_conflict)
 			(value uninitialized_owner) (value consumed_owner) (value iteration_loan_conflict) (value possible_loan_conflict)
-			(type ArgumentCounts) (value fixed_call_arity) (value immutable_local_assignment)))
+			(type ArgumentCounts) (value fixed_call_arity) (value immutable_local_assignment) (value unresolved_value)))
 	(use wove-file "../text/copy.wove" (only append_bytes))
 	(use wove-file "../text/decimal_write.wove" (only write_decimal_i32))
 
@@ -55,9 +55,13 @@
 	(let immutable_message "cannot assign to immutable local")
 	(let immutable_reason "binding.immutable_local_assignment")
 	(let immutable_label "this let binding is immutable")
+	(let unresolved_message "cannot resolve value")
+	(let scope_suffix " in this scope")
+	(let unresolved_reason "name.unresolved_value")
+	(let value_namespace "value")
 
 	(fn write_subject
-		(:doc "Append a known binding name to a shared primary message without inventing a replacement owner.")
+		(:doc "Append a known subject spelling to a shared primary message without inventing a replacement name.")
 		(params (prefix (shared (array u8))) (name (shared (array u8))) (output (mut (array u8)))) (returns i32)
 		(body
 			(let start (call append_bytes (&shared prefix) (&mut output) 0i32))
@@ -84,11 +88,19 @@
 			(let supplied (call append_bytes (&shared supplied_label) (&mut output) arguments))
 			(return (call write_decimal_i32 (&mut output) supplied counts/supplied))))
 
+	(fn write_reference_message
+		(:doc "Explain only the checked value-namespace miss using the authored reference spelling.")
+		(params (name (shared (array u8))) (output (mut (array u8)))) (returns i32)
+		(body
+			(let subject (call write_subject (&shared unresolved_message) (&shared name) (&mut output)))
+			(return (call append_bytes (&shared scope_suffix) (&mut output) subject))))
+
 	(fn write_message
 		(:doc "Choose the primary explanation from the checker's explicit semantic reason.")
-		(params (reason u32) (counts ArgumentCounts) (name (shared (array u8))) (fallback (shared (array u8))) (output (mut (array u8)))) (returns i32)
+		(params (reason u32) (counts ArgumentCounts) (name (shared (array u8))) (reference (shared (array u8))) (fallback (shared (array u8))) (output (mut (array u8)))) (returns i32)
 		(body
 			(if (reason.eq fixed_call_arity) (then (return (call write_arity_message (&shared name) counts (&mut output)))))
+			(if (reason.eq unresolved_value) (then (return (call write_reference_message (&shared reference) (&mut output)))))
 			(if (reason.eq use_after_move) (then (return (call write_subject (&shared moved_message) (&shared name) (&mut output)))))
 			(if (reason.eq uninitialized_owner) (then (return (call write_subject (&shared uninitialized_message) (&shared name) (&mut output)))))
 			(if (reason.eq consumed_owner) (then (return (call write_subject (&shared consumed_message) (&shared name) (&mut output)))))
@@ -120,6 +132,7 @@
 			(if (reason.eq possible_loan_conflict) (then (return (call append_bytes (&shared possible_reason) (&mut output) offset))))
 			(if (reason.eq fixed_call_arity) (then (return (call append_bytes (&shared arity_reason) (&mut output) offset))))
 			(if (reason.eq immutable_local_assignment) (then (return (call append_bytes (&shared immutable_reason) (&mut output) offset))))
+			(if (reason.eq unresolved_value) (then (return (call append_bytes (&shared unresolved_reason) (&mut output) offset))))
 			(return offset)))
 
 	(fn write_related_label
@@ -166,9 +179,21 @@
 					(binding/start.not-ltz.and (bool:and (binding/end.not-lt binding/start) (binding_source.len.not-lt binding/end)))))
 				(then (set first binding/start) (set last binding/end)))
 			(let name (&shared (binding_source.range first last)))
+			(let-mut reference_first 0i32)
+			(let-mut reference_last 0i32)
+			(if
+				(:doc "The checked unresolved-value reason makes the original primary token a reference, never a binding declaration.")
+				(bool:and (context/reason.eq unresolved_value)
+					(bool:and available
+						(bool:and (diagnostic/location.eq 1u32)
+							(bool:and diagnostic/start.not-ltz
+								(bool:and (diagnostic/end.gt diagnostic/start) (source.len.not-lt diagnostic/end))))))
+				(then (set reference_first diagnostic/start) (set reference_last diagnostic/end)))
+			(let reference (&shared (source.range reference_first reference_last)))
 			(let names (file.len.to-u64.add (binding_file.len.to-u64.add related_file.len.to-u64)))
 			(let sources (source.len.to-u64.add (binding_source.len.to-u64.add related_source.len.to-u64)))
-			(let name_bytes (name.len.to-u64.add name.len.to-u64))
+			(let reference_bytes (reference.len.to-u64.add reference.len.to-u64))
+			(let name_bytes (reference_bytes.add (name.len.to-u64.add name.len.to-u64)))
 			(let required (u64:add 2048u64 (names.add (sources.add (fallback.len.to-u64.add name_bytes)))))
 			(let fits (bool:not (u64:lt 2147483647u64 required)))
 			(let-mut capacity 0i32)
@@ -186,11 +211,13 @@
 			(let-mut binding_source_end 0i32)
 			(let-mut related_file_end 0i32)
 			(let-mut related_source_end 0i32)
+			(let-mut reference_name_end 0i32)
+			(let-mut reference_namespace_end 0i32)
 			(if
 				(:doc "Every descriptor is published only with the owned bytes it indexes.")
 				fits
 				(then
-					(set message_end (call write_message context/reason context/arguments (&shared name) (&shared fallback) (&mut bytes)))
+					(set message_end (call write_message context/reason context/arguments (&shared name) (&shared reference) (&shared fallback) (&mut bytes)))
 					(set reason_end (call write_reason context/reason (&mut bytes) message_end))
 					(set help_end (call write_help context/reason (&mut bytes) reason_end))
 					(set name_end (call append_bytes (&shared name) (&mut bytes) help_end))
@@ -215,7 +242,13 @@
 					(set binding_file_end (call append_bytes (&shared binding_file) (&mut bytes) source_end))
 					(set binding_source_end (call append_bytes (&shared binding_source) (&mut bytes) binding_file_end))
 					(set related_file_end (call append_bytes (&shared related_file) (&mut bytes) binding_source_end))
-					(set related_source_end (call append_bytes (&shared related_source) (&mut bytes) related_file_end))))
+					(set related_source_end (call append_bytes (&shared related_source) (&mut bytes) related_file_end))
+					(set reference_name_end (call append_bytes (&shared reference) (&mut bytes) related_source_end))
+					(set reference_namespace_end reference_name_end)
+					(if
+						(:doc "Only an available checked reference publishes its namespace alongside the exact name.")
+						reference.len.gtz
+						(then (set reference_namespace_end (call append_bytes (&shared value_namespace) (&mut bytes) reference_name_end))))))
 			(let description (DiagnosticDescription.new
 				(message (call diagnostic_text_range 0i32 message_end))
 				(reason (call diagnostic_text_range message_end reason_end))
@@ -228,7 +261,9 @@
 				(binding_file (call diagnostic_text_range source_end binding_file_end))
 				(binding_source (call diagnostic_text_range binding_file_end binding_source_end)) (binding_available binding_available)
 				(related_file (call diagnostic_text_range binding_source_end related_file_end))
-				(related_source (call diagnostic_text_range related_file_end related_source_end)) (related_available related_available)))
+				(related_source (call diagnostic_text_range related_file_end related_source_end)) (related_available related_available)
+				(reference_name (call diagnostic_text_range related_source_end reference_name_end))
+				(reference_namespace (call diagnostic_text_range reference_name_end reference_namespace_end))))
 			(return (DiagnosticPacket.new (diagnostic diagnostic) (description description) (bytes (move bytes))))))
 
 	(fn describe_plain_diagnostic

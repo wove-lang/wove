@@ -141,3 +141,29 @@ native inline-field writes in `inline-fields/cases.tsv`. Their rejecting field
 access check is outside the lexical-local explanation and stays generic. Audit
 all TSV JSON columns and recursive JSONC records alongside numeric graph/source
 expectations; the latter continue to assert the original codes and spans.
+
+## Unresolved ordinary values
+
+[#1308](https://github.com/wove-lang/wove/issues/1308) records
+`name.unresolved_value` only at the completed ordinary expression lookup in
+`scalar/plan.wove`. The checked name has exhausted visible lexical, parameter,
+generic and selected module values. Callable lookup remains a speculative
+fallback; storage, worker, assignment, type, field and variant contracts keep
+their existing checks. A bare function name can be absent from the value
+namespace even when calling that function succeeds.
+
+The diagnostic's original primary token is the reference evidence. Its
+normalized defining file/span reaches one owned packet, which prepares the
+exact reference name and `value` namespace separately from binding evidence.
+JSON and human text use the same explanation. No declaration, related span,
+missing-import claim, spelling correction or repair follows from this miss.
+Only this explicit reason bypasses the existing no-related-span context
+fallback; other previously discarded reasons remain discarded.
+
+At master `b0e34d9b`, all four code-34 JSON consumers are separate contracts:
+an invalid borrow-head binder, an unknown `fn-ref` target, an unknown named
+initializer field and an unsupported native-owner constructor type. They stay
+generic. All 23 existing numeric graph consumers keep their codes and spans;
+the new semantic fixtures assert the ordinary-read reason and absent
+declaration/cause evidence independently. The standalone reference packet
+checks both presentations after overwriting the original source and filename.

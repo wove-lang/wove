@@ -14,7 +14,7 @@
 
 	(use wove-file "./calls/arity.wove" (only call_arity_error))
 	(use wove-file "../diagnostics/context.wove"
-		(only (type DiagnosticContext) (type SourceLocation) (value fixed_call_arity) (value immutable_local_assignment)
+		(only (type DiagnosticContext) (type SourceLocation) (value fixed_call_arity) (value immutable_local_assignment) (value unresolved_value)
 			no_source_location no_diagnostic_context no_argument_counts no_call_arity))
 
 	(use wove-file "./descriptor/read.wove" (only read_descriptor_type))
@@ -29,7 +29,8 @@
 		(value pending_match_value) (value match_case_gate)))
 	(use wove-file "./slice_options.wove" (only plan_try_slice plan_view_option))
 	(use wove-file "../source/slice_options.wove" (only (value try_slice_kind) (value optional_view_type) (value optional_view_absent) (value optional_view_unwrap)))
-	(use wove-file "./locals.wove" (only find_local check_binding_name))
+	(use wove-file "./locals.wove" (only find_local check_binding_name unresolved_value_at
+		(value storage_value_lookup) (value ordinary_value_lookup) (value callable_value_lookup)))
 	(use wove-file "../source/field_paths.wove" (only (value field_path_get_head)))
 	(use wove-file "../source/receiver_words.wove" (only checked_receiver_separator (value receiver_call_head) (value receiver_chain_head) (value postfix_operation_head) (value type_new_head)))
 	(use wove-file "./receivers.wove" (only resolve_value_operation))
@@ -1178,13 +1179,14 @@
 			(return (call entry_at nodes[base] next 0u32))))
 
 	(fn plan_local
-		(:doc `Resolve a read to a checked binding and retain its defining name or parameter row.`)
-		(params (for_call bool) (source (shared (array u8))) (nodes (shared (array SourceNode))) (node SourceNode)
+		(:doc `Resolve a read to a checked binding and retain its defining name or parameter row. Distinguish ordinary values from callable fallback and named storage contracts.`)
+		(params (lookup u32) (source (shared (array u8))) (nodes (shared (array SourceNode))) (node SourceNode)
 			(expected u32) (index i32) (caller ScalarFunction) (statement i32)
 			(parameters (shared (array ScalarParameter))) (records (shared (array ScalarRecord))) (statements (shared (array ScalarStatement)))
 			(expressions (mut (array ScalarExpression))))
 		(returns EntryRead)
 		(body
+			(let for_call (lookup.eq callable_value_lookup))
 			(let named (call check_binding_name (&shared source) node))
 			(if
 				(:doc "Preserve shape and name diagnostics before lookup.")
@@ -1368,7 +1370,12 @@
 					(if
 						(:doc "A module value must be declared or explicitly selected here.")
 						module_binding.ltz
-						(then (return (call entry_at name -1i32 34u32))))
+						(then
+							(if
+								(:doc "Only an ordinary expression read has exhausted its namespace; callable fallback and storage contracts remain separate.")
+								(lookup.eq ordinary_value_lookup)
+								(then (return (call unresolved_value_at name))))
+							(return (call entry_at name -1i32 34u32))))
 					(let declaration statements[module_binding])
 					(if
 						(:doc "A native null constant can only enter a call through a nullable formal.")
@@ -1617,7 +1624,7 @@
 		(body
 			(let form (call check_binding_name (&shared source) reference))
 			(if form/error.gtz (then (return form)))
-			(return (call plan_local (bool false) (&shared source) (&shared nodes)
+			(return (call plan_local storage_value_lookup (&shared source) (&shared nodes)
 				reference 57u32 index caller statement
 				(&shared parameters) (&shared records) (&shared statements) (&mut expressions)))))
 
@@ -2188,7 +2195,7 @@
 				(:doc "An ordinary bare target checks value bindings, including lexical shadows of generic operations.")
 				(bare.and (bool:not (worker.or specialization)))
 				(then
-					(let resolved (call plan_local (bool true) (&shared source) (&shared nodes)
+					(let resolved (call plan_local callable_value_lookup (&shared source) (&shared nodes)
 						name 42u32 operand caller statement
 						(&shared parameters) (&shared records)
 						(&shared statements) (&mut expressions)))
@@ -2686,7 +2693,7 @@
 				(then
 					(set lookup 55u32)
 					(if infer_mut (then (set lookup 56u32)))))
-			(let checked (call plan_local (bool false) (&shared source) (&shared nodes)
+			(let checked (call plan_local storage_value_lookup (&shared source) (&shared nodes)
 				reference lookup index caller statement
 				(&shared parameters) (&shared records) (&shared statements) (&mut expressions)))
 			(if
@@ -2939,7 +2946,7 @@
 			(if named/error.gtz (then (return named)))
 			(let-mut access 57u32)
 			(if consume (then (set access c_handle_reference)))
-			(let checked (call plan_local (bool false) (&shared source) (&shared nodes) reference access reference_index caller statement
+			(let checked (call plan_local storage_value_lookup (&shared source) (&shared nodes) reference access reference_index caller statement
 				(&shared parameters) (&shared records) (&shared statements) (&mut expressions)))
 			(if
 				(:doc "Report the complete use span and preserve the prior transfer as related context.")
@@ -2994,7 +3001,7 @@
 				(:doc "A handle loan needs a named owner or library-owned pointer.")
 				named/error.gtz
 				(then (return named)))
-			(let checked (call plan_local (bool false) (&shared source) (&shared nodes) reference c_handle_reference reference_index caller statement
+			(let checked (call plan_local storage_value_lookup (&shared source) (&shared nodes) reference c_handle_reference reference_index caller statement
 				(&shared parameters) (&shared records) (&shared statements) (&mut expressions)))
 			(if
 				(:doc "A transfer remains related context for a borrow of a moved owner.")
@@ -3153,7 +3160,7 @@
 				(:doc "A record name can also resolve through an existing reference parameter.")
 				(call is_record_type lookup)
 				(then (set lookup 53u32)))
-			(let checked (call plan_local (bool false) (&shared source) (&shared nodes) reference lookup
+			(let checked (call plan_local storage_value_lookup (&shared source) (&shared nodes) reference lookup
 				reference_index caller statement
 				(&shared parameters) (&shared records) (&shared statements) (&mut expressions)))
 			(if
@@ -4298,7 +4305,7 @@
 				(then
 					(let form (call check_binding_name (&shared source) site))
 					(if form/error.gtz (then (return form)))
-					(return (call plan_local (bool false) (&shared source) (&shared nodes)
+					(return (call plan_local storage_value_lookup (&shared source) (&shared nodes)
 						site 57u32 receiver caller statement
 						(&shared parameters) (&shared records)
 						(&shared statements) (&mut expressions)))))
@@ -4532,7 +4539,7 @@
 			(let reference nodes[owner])
 			(let local_form (call check_binding_name (&shared source) reference))
 			(if local_form/error.gtz (then (return local_form)))
-			(let resolved (call plan_local (bool false) (&shared source) (&shared nodes) reference c_handle_reference owner
+			(let resolved (call plan_local storage_value_lookup (&shared source) (&shared nodes) reference c_handle_reference owner
 				caller statement (&shared parameters) (&shared records)
 				(&shared statements) (&mut expressions)))
 			(if resolved/error.gtz (then (return (call at_owner_use resolved borrow))))
@@ -4596,7 +4603,7 @@
 			(if shared/error.gtz (then (return shared)))
 			(let owner shared/operand)
 			(let reference nodes[owner])
-			(let resolved (call plan_local (bool false) (&shared source) (&shared nodes)
+			(let resolved (call plan_local storage_value_lookup (&shared source) (&shared nodes)
 				reference c_handle_reference owner caller statement (&shared parameters)
 				(&shared records) (&shared statements) (&mut expressions)))
 			(if resolved/error.gtz (then (return (call at_owner_use resolved borrow))))
@@ -4648,7 +4655,7 @@
 				(binding.not-ltz.and
 					(u32:eq statements[binding]/type buffered_cstrs_type))
 				(then (set vector_type buffered_cstrs_type)))
-			(let checked (call plan_local (bool false) (&shared source) (&shared nodes)
+			(let checked (call plan_local storage_value_lookup (&shared source) (&shared nodes)
 				reference vector_type operand caller statement (&shared parameters)
 				(&shared records) (&shared statements) (&mut expressions)))
 			(if checked/error.gtz (then (return checked)))
@@ -4754,7 +4761,7 @@
 				(:doc "A local reference resolves among the caller's bindings visible at this statement.")
 				(call is_scalar_name (&shared source) node)
 				(then
-					(let checked (call plan_local (bool false) (&shared source) (&shared nodes)
+					(let checked (call plan_local ordinary_value_lookup (&shared source) (&shared nodes)
 						node expected index caller statement
 						(&shared parameters) (&shared records) (&shared statements) (&mut expressions)))
 					(let row expressions[index])
@@ -5055,7 +5062,7 @@
 						(:doc "Named local operands use ordinary lexical, type and ownership checking before constant-value resolution.")
 						(u32:eq nodes[operand]/kind 1u32)
 						(then
-							(let path (call plan_local (bool false) (&shared source) (&shared nodes)
+							(let path (call plan_local storage_value_lookup (&shared source) (&shared nodes)
 								nodes[operand] 34u32 operand caller statement (&shared parameters)
 								(&shared records) (&shared statements) (&mut expressions)))
 							(if path/error.gtz (then (return path)))))
@@ -5139,6 +5146,15 @@
 			(let end problem/end)
 			(let related problem/related)
 			(let error problem/error)
+			(if
+				(:doc "The checked ordinary-reference reason survives without inventing a declaration or cause; other reason-only failures keep their existing fallback.")
+				(problem/reason.eq unresolved_value)
+				(then
+					(let base caller/source_base)
+					(let context (DiagnosticContext.new (reason unresolved_value)
+						(binding (call no_source_location)) (related (call no_source_location)) (arguments (call no_argument_counts))))
+					(return (BodyPlan.new (count 0i32) (file caller/file)
+						(start (start.sub base)) (end (end.sub base)) (error error) (context context)))))
 			(if
 				(:doc "Resolved call facts already retain both original files; do not reinterpret a foreign signature through the caller's source base.")
 				(problem/reason.eq fixed_call_arity)
@@ -5349,7 +5365,7 @@
 				local_form/error.gtz
 				(then (return (call body_error caller local_form/start local_form/end
 					local_form/error))))
-			(let checked (call plan_local (bool false) (&shared source) (&shared nodes)
+			(let checked (call plan_local storage_value_lookup (&shared source) (&shared nodes)
 				reference 57u32 capture caller statement
 				(&shared parameters) (&shared records) (&shared statements) (&mut expressions)))
 			(if

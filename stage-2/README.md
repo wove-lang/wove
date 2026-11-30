@@ -1017,6 +1017,13 @@ its last read. A conflicting access identifies that binding and the original
 loan. Its guidance describes this lexical lifetime without changing the
 ownership rules or proposing an unsupported block form.
 
+An ordinary value read that exhausts its visible scopes retains
+`name.unresolved_value` and a separate `reference` subject. For example,
+`cannot resolve value 'missing' in this scope` identifies the authored token
+with `reference: {"name":"missing","namespace":"value"}`. It supplies no
+binding declaration, related location or repair advice. Callable fallback,
+named storage operations and other namespaces keep their own diagnostics.
+
 [`DiagnosticContext`](diagnostics/context.wove) carries checked facts with each
 location's original file identity. [`describe_diagnostic`](diagnostics/description.wove)
 resolves the explanation and owns its text and original source snapshots in a
