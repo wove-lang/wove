@@ -1020,8 +1020,8 @@ and writable outputs. Remaining math work is confined to these contracts:
 The initial `<wctype.h>` slice exposes twelve classifiers (`iswalnum`,
 `iswalpha`, `iswblank`, `iswcntrl`, `iswdigit`, `iswgraph`, `iswlower`,
 `iswprint`, `iswpunct`, `iswspace`, `iswupper` and `iswxdigit`) and
-`towlower`/`towupper`. The `<wchar.h>` slice exposes `btowc`/`wctob` and
-the eight scalar stream operations listed below.
+`towlower`/`towupper`. The `<wchar.h>` slice exposes `btowc`/`wctob`,
+the eight scalar stream operations and four bounded queries listed below.
 Both use the canonical `Wint` native `wint_t` alias and typed `WEOF` from
 `<wctype.h>`. Classifiers preserve the native C `int`, including nonzero
 values other than one. No wide string representation is implied.
@@ -1075,9 +1075,9 @@ where `WChar` is required, and retain the missing-handle trap.
 
 The caller must obey C's stream orientation, locale and update-stream
 sequencing rules; the bridge does not retain a stream loan or character
-storage. Counted wide-buffer operations such as `wmemcmp` remain a separate
-provider and extent-test slice. Terminated wide strings (`fgetws`, `fputws`,
-`wcs*`) need checked wide-string storage and termination, and the
+storage. The bounded scalar-result slice below uses the original typed
+buffer views. The remaining terminated wide strings (`fgetws`, `fputws`,
+`wcs*`) need individual storage, termination and result checks, and the
 pointer-returning `wmem*` calls need returned-alias validation. Stateful
 conversion (`mbr*`, `mbs*`, `wcr*`, `wcsrtombs`) needs `mbstate_t` plus exact
 nullable buffer/state rules. Wide formatted I/O needs wide formats,
@@ -1117,6 +1117,53 @@ invalidate an ordinary `wctype` descriptor. A locale loan during the
 producer call alone does not retain that association in the returned
 integer. These descriptor bindings remain unexposed pending a generic
 result-provenance/lifetime design and corresponding fixtures.
+
+### Bounded wide-buffer scalar operations
+
+Four additional `<wchar.h>` calls use the existing `c_array` contract with
+canonical `WChar` and `Size` from `<stddef.h>`. Counts are `size_t` element
+counts, not byte counts. The bridge checks the full requested prefix of
+every argument before calling C, even when an earlier NUL would let the
+native function stop reading sooner. Native counts above the Wove view
+limit are rejected before narrowing. Shared prefixes may overlap.
+
+| Member | Native contract and individual evidence |
+| --- | --- |
+| `wmemcmp` | `int(const wchar_t *, const wchar_t *, size_t)`. Compares all requested elements, including NUL and values that are not characters. Tests compare exact libc results and numeric wide-element ordering, signed extrema, overlapping/shared ranges, whole fixed arrays and owner-backed views. |
+| `wcsncmp` | The same pointer/count/result types. Stops at NUL or the first difference within the requested prefix. Tests distinguish it from `wmemcmp` with a difference after NUL and preserve exact libc comparison results. |
+| `wcsnlen` | `size_t(const wchar_t *, size_t)`. Returns the first NUL index or the count for a nonterminated prefix. Tests cover every prefix of terminated and nonterminated data, high character values and boundary/empty ranges. |
+| `wcsncasecmp` | The comparison signature above, using the native `LC_CTYPE` policy. Tests cover mixed-case ASCII, a difference after the first wide element, NUL stopping and the exact libc result. |
+
+Apple Clang 21 and LLVM Clang 22 checked each prototype on macOS SDK 27.2
+and glibc 2.41, arm64 and x86-64, in C11/C17/C23 and all four shared feature
+profiles (384 member/configuration checks). `wmemcmp` and `wcsncmp` are
+visible in all 96 contexts. The audited Darwin headers expose `wcsnlen`
+and `wcsncasecmp` in every profile; glibc exposes them under POSIX.1-2008,
+X/Open 700 and GNU settings and hides them in strict ISO profiles. Both use
+ordinary `c_optional`, preserving unavailable-selector diagnostics under
+the actual selected Clang settings.
+
+The installed bundled and project-provider fixtures use the same native
+oracle. All four calls cover once-only source-order evaluation and owner
+reuse after a call. Bounds failures preserve the original argument span,
+including a short second input, an oversized native count and an early NUL
+inside an otherwise insufficient view. Exact-element and later-argument
+write-loan violations are rejected before C. Empty fixed/owned `WChar`
+views and their terminal subranges retain aligned non-null typed backing;
+the tests check this requirement before any zero-count native call.
+
+These bindings neither allocate a terminated copy nor acquire a native
+owner. Ordinary Wove owners still follow lexical and early-return cleanup.
+`wmemchr` instead returns a nullable interior pointer; `wmemcpy`, `wmemmove`
+and `wmemset` return aliases of a writable destination. Argument `c_array`
+checks alone do not describe those result extents or retained parameter
+provenance, so those declarations stay disabled pending that generic
+bridge contract. Existing `c_terminated_array` already stages shared native
+integer inputs for `wcstoimax`/`wcstoumax`; mutable outputs, aliases into
+temporary backing, conversion state and locale-bound descriptors remain
+separate. [LLVM wchar checklist](https://libc.llvm.org/headers/wchar.html) ·
+[GNU length contract](https://sourceware.org/glibc/manual/latest/html_node/String-Length.html) ·
+[C23 wide-string contract, §7.31.4](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n3096.pdf)
 
 ## Audited fresh `<wordexp.h>` slice
 
