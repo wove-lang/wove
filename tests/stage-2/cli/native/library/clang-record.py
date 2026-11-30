@@ -28,10 +28,13 @@ def main():
 		if language == "c" and os.environ.get("WOVE_TEST_INCLUDE_PUBLIC") == "1":
 			arguments = ["-include", str(Path(arguments[-1]).with_name("library.h")), *arguments]
 	else:
-		# The production input must be the unchanged prefix of the C verification input.
+		# The canonical product remains the C verification prefix at every runner width; retain the actual numbered owner separately.
 		for argument in arguments:
 			if argument.endswith("/main.c"):
-				Path("compiled-c.c").write_bytes(Path(argument).read_bytes())
+				Path("canonical-c.c").write_bytes(Path(argument).read_bytes())
+			elif argument.endswith("/unit-0000000.c"):
+				Path("compiled-unit-0000000.c").write_bytes(Path(argument).read_bytes())
+				Path("canonical-c.c").write_bytes(Path(argument).with_name("main.c").read_bytes())
 	if arguments[:1] == ["-cc1"]:
 		run_frontend(arguments)
 	# Keep the actual filtered dump available for the large-data workspace regression.

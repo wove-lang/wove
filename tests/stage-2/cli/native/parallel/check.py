@@ -40,8 +40,49 @@ def copy_fixture(source, destination, replacements, repetitions):
 	destination.write_bytes(content * repetitions)
 
 
+# Expand a declared source-body oracle under the automatic host policy, independently of observed calls and requested jobs.
+def automatic_phase(phase):
+	context = "automatic_context_bodies" in phase
+	if "automatic_bodies" not in phase and not context:
+		return phase
+	bound = min(2147483647, 2 * max(1, os.sysconf("SC_NPROCESSORS_ONLN")))
+	units = min(phase["automatic_context_bodies"], bound - 1) + 1 if context else min(phase["automatic_bodies"], bound)
+	assert units >= 2
+	old = phase["calls"]
+	pattern = old["object-1.o"] if context else old["object-0.o"]
+	# Stable original IDs replace only the literal numbered input/output names in the exact argv template.
+	def unit_word(word, index, source=None):
+		return re.sub(r"(object(?:\\+)?-)[0-9]+", lambda match: match[1] + str(index),
+			word.replace("0000000", f"{index if source is None else source:07d}"))
+	calls = {f"object-{index}.o": [unit_word(word, index, index - 1 if context else index) for word in pattern]
+		for index in range(1 if context else 0, units)}
+	if context:
+		calls = {"object-0.o": old["object-0.o"], **calls}
+	link = []
+	inserted = False
+	# Keep every link option in its original position while expanding the complete original object order.
+	for word in old["program"]:
+		if "/object" in word:
+			if not inserted:
+				link.extend(unit_word(word, index) for index in range(units))
+				inserted = True
+		else:
+			link.append(word)
+	calls["program"] = link
+	# The original and native contexts remain distinct, followed by one complete preprocessing observation per SDK-free body unit.
+	if context:
+		probes = list(phase["preflight"])
+		body = probes[-1]
+		assert "context-preprocess" in body and "0000000" in body[-1]
+		probes.extend([unit_word(word, index, index) for word in body] for index in range(1, units - 1))
+		return phase | {"calls": calls, "preflight": probes, "preflight_count": len(probes)}
+	return phase | {"calls": calls, "preflight_count": phase["preflight_count"]
+		+ phase["automatic_observations_per_unit"] * (units - 2)}
+
+
 # Require the expected preflight, compile actions, and single ordered link.
 def check_calls(log, phase, values, groups):
+	phase = automatic_phase(phase)
 	calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 	# Public-header consumers have their own exact action sequence, separate from numbered admission.
 	header_log = log.with_name("public-header.jsonl")
@@ -101,7 +142,7 @@ def check_phase(phase, compiler, clang, root, manifest, values, groups):
 	result = subprocess.run([compiler, *words(phase["argv"], values, groups)], cwd=root, env=env,
 		capture_output=True, timeout=30)
 	assert result.returncode == phase.get("exit", 0), result
-	assert result.stdout == phase.get("stdout", "").encode(), result
+	assert result.stdout == phase.get("stdout", "").replace("{root}", values["root"]).encode(), result
 	# Parallel tool stderr is relayed in unit order before the ordinary diagnostic record.
 	stderr = result.stderr.decode()
 	if "diagnostic" in phase:
