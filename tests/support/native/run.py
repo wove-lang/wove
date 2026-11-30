@@ -116,7 +116,7 @@ def main():
 	host = spec["hosts"][sys.platform]
 	keep = Path(sys.argv[3]).resolve() if len(sys.argv) > 3 else None
 	with TemporaryDirectory(prefix="wove-native-observations-") as temporary:
-		work = keep if keep else Path(temporary)
+		work = (keep if keep else Path(temporary)).resolve()
 		work.mkdir(parents=True, exist_ok=True)
 		values = {"compiler": str(compiler), "clang": str(Path(clang).resolve()), "fixtures": str(manifest.parent),
 			"work": str(work), "root": str(work), "harness_pid": str(os.getpid()), **host.get("values", {}), **spec.get("values", {})}
