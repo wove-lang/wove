@@ -632,7 +632,9 @@ static int dump_c(wvrt_slice parent, wvrt_slice input, int32_t start, int32_t ca
 		const int32_t count = result.wv_field_0;
 		if (output_intact(bytes, capacity, count)) {
 			write_span(parent, start, (uint32_t)count, result.wv_field_1, result.wv_field_2, result.wv_field_3);
-			write_related_span(parent, start, 0, result.wv_field_4, result.wv_field_5);
+			write_related_span(parent, start, result.wv_field_4.wv_field_2.wv_field_0,
+				result.wv_field_3 == 39 ? result.wv_field_4.wv_field_2.wv_field_1 : -1,
+				result.wv_field_4.wv_field_2.wv_field_2);
 			const size_t emitted = fwrite(bytes + 1, 1, (size_t)count, stdout);
 			status = result.wv_field_3 == 0 && emitted == (size_t)count ? EXIT_SUCCESS : EXIT_FAILURE;
 		}
@@ -720,7 +722,9 @@ static int dump_callers(wvrt_slice parent, wvrt_slice input, int32_t start, cons
 			fputs("caller inspection modified unused output rows\n", stderr);
 		} else {
 			write_span(parent, start, (uint32_t)count, result.wv_field_2, result.wv_field_3, result.wv_field_4);
-			write_related_span(parent, start, result.wv_field_5, result.wv_field_6, result.wv_field_7);
+			write_related_span(parent, start, result.wv_field_6.wv_field_2.wv_field_0,
+				result.wv_field_4 == 39 ? result.wv_field_6.wv_field_2.wv_field_1 : -1,
+				result.wv_field_6.wv_field_2.wv_field_2);
 			if (result.wv_field_4 == 0) {
 				write_callers((CallerSources){input, source.nodes, NULL}, result.wv_field_5,
 					result.wv_field_0, count, storage->wvrt_items);
@@ -892,7 +896,7 @@ static void write_graph(const uint8_t *arena, const SuppliedFile *files, int32_t
 
 // Report a graph diagnostic in the original file's own byte and coordinate space.
 static void write_graph_error(wvrt_slice arena, const SuppliedFile *files, uint32_t error,
-		int32_t file, int32_t start, int32_t end, int32_t related_start, int32_t related_end) {
+		int32_t file, int32_t start, int32_t end, DiagnosticContext context) {
 	// Path row failures can occur before there is a source file for the diagnostic.
 	if (file < 0) {
 		printf("error %" PRIu32 " -1 0 0 0 0\n", error);
@@ -904,7 +908,24 @@ static void write_graph_error(wvrt_slice arena, const SuppliedFile *files, uint3
 	const SourcePosition position = source_position(source, 0, start);
 	printf("error %" PRIu32 " %" PRId32 " %" PRId32 " %" PRId32 " %" PRIu32 " %" PRIu32 "\n",
 		error, file, start, end, position.wv_field_0, position.wv_field_1);
-	write_related_span(source, 0, file, related_start, related_end);
+	// Legacy inspection rows project move evidence from its own original source.
+	if (error == 39 && context.wv_field_2.wv_field_0 >= 0) {
+		const SuppliedFile related_file = files[context.wv_field_2.wv_field_0];
+		const wvrt_slice related_source = wvrt_slice_range_u8(arena.wvrt_items, arena.wvrt_length,
+			related_file.wv_field_3, related_file.wv_field_4, site);
+		write_related_span(related_source, 0, context.wv_field_2.wv_field_0,
+			context.wv_field_2.wv_field_1, context.wv_field_2.wv_field_2);
+	}
+}
+
+// Expose exact semantic evidence only when a dedicated fixture requests it.
+static void write_diagnostic_context(DiagnosticContext context) {
+	if (getenv("WOVE_TEST_DIAGNOSTIC_CONTEXT") == NULL) { return; }
+	printf("context %" PRIu32 "\n", context.wv_field_0);
+	printf("binding %" PRId32 " %" PRId32 " %" PRId32 "\n",
+		context.wv_field_1.wv_field_0, context.wv_field_1.wv_field_1, context.wv_field_1.wv_field_2);
+	printf("evidence %" PRId32 " %" PRId32 " %" PRId32 "\n",
+		context.wv_field_2.wv_field_0, context.wv_field_2.wv_field_1, context.wv_field_2.wv_field_2);
 }
 
 // Check the strictly increasing byte boundaries and any unused rows in the probe's sink.
@@ -998,7 +1019,8 @@ static int finish_graph(wvrt_slice arena, wvrt_slice files, wvrt_slice assets, w
 				reasons[-3 - result.wv_field_1], result.wv_field_2, result.wv_field_3, result.wv_field_4);
 		} else if (result.wv_field_5 != 0) {
 			write_graph_error(arena, files.wvrt_items, result.wv_field_5, result.wv_field_2,
-				result.wv_field_3, result.wv_field_4, result.wv_field_6, result.wv_field_7);
+				result.wv_field_3, result.wv_field_4, result.wv_field_6);
+			write_diagnostic_context(result.wv_field_6);
 		} else {
 			printf("ok %" PRId32 " %" PRId32 " %" PRId32 " %" PRId32 "\n",
 				written, result.wv_field_2, result.wv_field_3, result.wv_field_4);
@@ -1090,7 +1112,8 @@ static int finish_source_edits(wvrt_slice arena, wvrt_slice files, wvrt_slice as
 			fputs("source rewrite modified unused edit rows\n", stderr);
 		} else if (result.wv_field_5 != 0) {
 			write_graph_error(arena, files.wvrt_items, result.wv_field_5, result.wv_field_2,
-				result.wv_field_3, result.wv_field_4, result.wv_field_6, result.wv_field_7);
+				result.wv_field_3, result.wv_field_4, result.wv_field_6);
+			write_diagnostic_context(result.wv_field_6);
 		} else {
 			printf("%s %" PRId32 "\n", result.wv_field_1 < 0 ? "skipped" : "ok", count);
 			if (write_edited_files(arena, files, storage->wvrt_items, count, bytes + 1, written)) {
@@ -1115,7 +1138,7 @@ static int finish_tests(wvrt_slice arena, wvrt_slice supplied, wvrt_slice module
 	int status = EXIT_FAILURE;
 	// Keep malformed signatures and capacity failures in their original file coordinates.
 	if (result.wv_field_4 != 0) {
-		write_graph_error(arena, files, result.wv_field_4, result.wv_field_1, result.wv_field_2, result.wv_field_3, -1, -1);
+		write_graph_error(arena, files, result.wv_field_4, result.wv_field_1, result.wv_field_2, result.wv_field_3, (DiagnosticContext){0});
 	} else {
 		printf("ok %" PRId32 "\n", result.wv_field_0);
 		const DiscoveredTest *rows = storage->wvrt_items;
@@ -1148,7 +1171,7 @@ static int finish_expectations(wvrt_slice arena, wvrt_slice supplied, wvrt_slice
 	int fixture_status = EXIT_FAILURE;
 	// Print diagnostics in the defining file's original coordinate space.
 	if (result.wv_field_4 != 0) {
-		write_graph_error(arena, files, result.wv_field_4, result.wv_field_1, result.wv_field_2, result.wv_field_3, -1, -1);
+		write_graph_error(arena, files, result.wv_field_4, result.wv_field_1, result.wv_field_2, result.wv_field_3, (DiagnosticContext){0});
 	} else {
 		printf("ok %" PRId32 "\n", result.wv_field_0);
 		const ExpectationLink *links = storage->wvrt_items;
@@ -1284,7 +1307,7 @@ static int graph_mode(int argc, char **argv, SelectionContext context) {
 	int status = EXIT_FAILURE;
 	// Every consumer requires successful import selection and canonical binding resolution.
 	if (result.wv_field_5 != 0) {
-		write_graph_error(arena, files, result.wv_field_5, result.wv_field_2, result.wv_field_3, result.wv_field_4, -1, -1);
+		write_graph_error(arena, files, result.wv_field_5, result.wv_field_2, result.wv_field_3, result.wv_field_4, (DiagnosticContext){0});
 	} else if (tests) {
 		status = finish_tests(arena, supplied,
 			(wvrt_slice){modules->wvrt_items, module_capacity, sizeof(GraphModule)}, result, output);

@@ -1,0 +1,75 @@
+<!--
+Copyright (c) 2026 wove contributors
+SPDX-License-Identifier: MIT OR Apache-2.0
+-->
+
+# Diagnostic audit
+
+Tracked by [#826](https://github.com/wove-lang/wove/issues/826). This first
+inventory describes `938c5059`, before the evidence-preservation work in
+[#1260](https://github.com/wove-lang/wove/issues/1260). Codes belong to their
+originating subsystem: for example, source code 1 and argv code 1 mean different
+things. A code alone cannot always identify a semantic reason.
+
+JSON and human output must present one diagnostic with the same reason,
+locations, labeled evidence, and help. Preserve the existing primary code and
+byte span when adding evidence. Compute reasons where the facts are checked;
+renderers must not inspect compiler graphs or infer reasons from message text.
+
+## Existing error families
+
+The table groups checks with the same information loss. "Available" means the
+originating check has the fact; it does not mean that today's public diagnostic
+already carries it. Improvements below are work items, not implemented behavior.
+
+| Family and current code | Meaning and current public text | Available facts | Information lost | Concrete improvement |
+| --- | --- | --- | --- | --- |
+| Source 1–5 | Unexpected delimiter, unterminated literal, bad escape, raw control byte, or invalid UTF-8; `invalid Wove source` | Scanner failure code and exact offending token/byte span | Specific lexical reason | Report the scanner reason; identify the required delimiter or escape syntax only when known. |
+| Source 6–10 | Missing root/tag, unmatched closer/opener, extra root input; `invalid Wove source` | Structural failure and original offending token or innermost opener | Expected form and delimiter role | Explain the structural requirement at that token, retaining the opener for an unclosed form. |
+| Source 12–14 | Invalid head, misplaced metadata, or retired metadata wrapper; `invalid Wove source` | Head spelling, form position, metadata check | Which syntax rule failed | Name the invalid head or metadata position; explain that metadata attaches to a form. |
+| Source 18–20, 22 | Module root/name, declaration, function name, or other unsupported declaration; `invalid Wove source` | Original form, name slot, declaration kind | Distinction between a missing name and unsupported declaration | Preserve a reason tag at the failing check and describe the required form/name. |
+| Source 21 | Invalid cfg selection directive; `invalid Wove source` | Predicate kind, operand, effective selection context | Predicate/operand requirement | State the predicate's accepted operand and the malformed operand's span. |
+| Source 26 | Malformed use, selector, declaration name, or C header operand; `invalid Wove source` | Provider kind, selected namespace, original operand | Which part of the import is malformed | Identify the required provider/path/selector shape at the existing span. |
+| Source 27 | Missing active provider; `invalid Wove source` | Importing use, requested provider path, supplied-file lookup | Requested provider identity | Name the path that could not be resolved; do not claim an I/O cause the lookup did not observe. |
+| Source 28 | Active import cycle; `invalid Wove source` | Closing use and active import walk | Earlier participating uses | Label the cycle-closing import and retain the active chain as related evidence. |
+| Source 29 | Unavailable selected Wove function or type | Requested export, provider path, selector namespace; `selector_reports.wove` already formats missing exports | Semantic fields are flattened into message text | Preserve export and provider identity as fields; keep the existing useful wording. See #824. |
+| Source 30, 33 | Conflicting import/bridge binding or duplicate declaration; `invalid Wove source` | New name, namespace, matching earlier definition | Earlier definition and collision category | Name the duplicate and label the original declaration. |
+| Source 31 | Entry module excluded by selection; `invalid Wove source` | Entry module and cfg/target context | Why the entry is inactive | Explain that the selected entry is excluded; report the effective selection facts. Coordinate #1256. |
+| Source 34 | Unavailable local/function/record/field; `invalid Wove source` | Requested name, lexical namespace and lookup category | Name and lookup category | Say which name cannot be resolved in which namespace; avoid suggesting a similarly spelled name without checking visibility. |
+| Source 23 | Invalid signature, type, generic argument, record field, or C contract; `invalid Wove source` | Expected type/parameter kind, actual operand, defining declaration | Expected versus actual and specific reason | Preserve the failing contract and exact type identities, including defining module for nominal types. |
+| Source 24 | Invalid expression/body form, incompatible type, unreachable form, or borrow conflict; `invalid Wove source` | Operation kind, expected/actual type, flow state, conflicting loan | Almost every semantic distinction | Add reasons at individual checks, beginning with named-loan evidence in #1260. Do not interpret every code 24 as a borrow conflict. |
+| Source 25 | Invalid scalar or character literal; `invalid Wove source` | Required scalar type, literal bytes, parse/range failure | Literal category and representable range | Distinguish malformed spelling from a value outside the exact type's range. |
+| Source 35 | Wrong call arity; `invalid Wove source` | Callee identity, formal count, actual argument count | Expected/actual counts | Report both counts and label the declaration where useful. |
+| Source 37 | Assignment to immutable storage; `invalid Wove source` | Target name, original binding, mutability | Binding identity and declaration | Identify the immutable target and label its declaration; suggest `let-mut` only where changing mutability is sufficient and supported. |
+| Source 39 | Unavailable owner after a move, consuming operation, or unfilled allocation; `invalid Wove source` | `ScalarStatement.move_site`, `EntryRead.related`, checked origin kind, body and graph related spans | Driver `EntryEmission` drops the origin; code alone does not distinguish a move from unfilled storage | Carry the original cause and binding identity to both renderers. Preserve the invalid-use primary span. #1260. |
+| Source 24, named loans | Access conflicts with a lexical loan; `invalid Wove source` | `previous_loan` chain, exact declaration and initializer, access mode, overlapping place | Loan check returns only `bool` | Return the conflicting binding evidence from the check and explain that its loan lasts until block exit. #1260; lifetime changes belong to #1261. |
+| Invariants | Bound/UTF-8 failure, invalid bound declaration | Field write, invariant declaration, checked bounds or UTF-8 result | Most texts omit the failed value/bound and declaration | Retain the proven value and violated requirement; label the field's invariant. Preserve existing specific declaration texts. |
+| Compile-time constants | Cyclic binding or invalid integer operation | Binding dependency and checked arithmetic operands | Cycle path or arithmetic failure detail | Distinguish overflow, zero divisor and cycle; retain relevant binding/operand spans. |
+| C selection 71, 76, 77, 91–93 | Optional function/constant/macro/record/typedef or required lossless macro unavailable | Selected member, header, declaration kind, native observation | Symbol/header identity and failed contract | Report the selected native declaration and header; distinguish absence from an incompatible prototype when observed. |
+| C probe 72–75 | Native tool failure, malformed output, exhausted workspace, or setup failure | Probe stage, captured process output, capture state | Some process outcomes are flattened into status and public text | Preserve typed launch/capture/child-status facts. Coordinate #1256; never infer tool failure from unsupported-target status. |
+| Numeric target | Unsupported f16/f80/f128/i128/i256 or failed capability probe | Required representation and target observation | Effective target and observation evidence | Keep unsupported capability separate from inability to observe it; name the relevant target/capability. Coordinate #1256. |
+| Argv 1–8 | Unknown option, missing/invalid value, unexpected positional, duplicate option, malformed internal spec/span, short output; `invalid command arguments` | `ArgParseResult` retains argv and spec indices; specs include value kinds | Spec identity and expected operand kind | Name the option and required kind; label an earlier duplicate when the parser retains it. Treat malformed internal specs separately from user mistakes. |
+| Command 11–12 | Unknown command or missing explicit command operand | Command spelling, required operand, original argv index | Unknown spelling sometimes absent from text | Keep existing command-specific missing-source messages; show the unrecognized command and help command. |
+| Config 13–17 and JSON parse errors | Wrong object/schema key/value/profile; `invalid project configuration` | JSON node kind, key/value span, schema rule, selected profile | Expected schema type/key/profile and actual JSON kind | Describe the failed schema rule using the original config span; distinguish malformed JSON from invalid configuration structure. |
+| File/input 64, publication 65 | Unreadable source/asset or failed retained-C publication | Source/path and observed host operation | Path sometimes absent from text, host failure often flattened | Identify the failed operation/path and retain an observed host error if available; do not guess permission or missing-file causes. |
+| Native build 68 | `clang failed with status N` | Tool/phase, actual child status, forwarded stderr, sometimes unit identity | Process facts are not semantic JSON fields | Include tool, phase and real child status in the diagnostic while preserving original native output. |
+| Native publication 69–70 | Binary/library staging, changed inputs, argument packing or link-input resolution | Selected target, phase, protection result, argument/link plan | Distinct reasons share generic text and argv location | Retain the specific failing operation and known target; preserve previous outputs and report only an observed safe correction. |
+
+## First evidence path
+
+Move facts currently travel through `scalar/syntax.wove` (`EntryRead.related`),
+`scalar/plan.wove` (`BodyPlan`), and `emit/graph.wove` (`GraphPlan` and
+`GraphOutput`). They disappear at `driver/graph_emit.wove` (`EntryEmission`).
+The driver then calls `report_graph_source` with only code and primary span.
+
+For named loans, `scalar/loans.wove` (`has_scoped_place_loan`) already visits the
+binding that keeps an overlapping loan alive. Returning only `bool` discards
+that binding before the checker can build an explanation. Preserve that fact
+during the existing check; do not run another graph search in a renderer.
+
+Required controls include same-file and imported-helper move failures, named
+shared/mutable loan failures, a temporary call loan that has ended before a
+later write, and a named loan whose enclosing block has ended. Check JSON
+semantic fields, exact primary/related byte spans, and the corresponding human
+labels. Include Unicode and physical line-ending positioning. Recovery after a
+failed function and alternative named-borrow lifetime rules are separate work.
