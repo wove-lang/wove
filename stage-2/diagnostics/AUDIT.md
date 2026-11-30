@@ -119,3 +119,25 @@ Linux bundled/project origins. These keep their generic explanations. Check
 the active host's header assertions in each scheduled C standard with their
 original feature flags; an unexecuted platform remains a source-contract
 control. Existing numeric graph/source consumers retain their codes and spans.
+
+## Immutable lexical locals
+
+[#1279](https://github.com/wove-lang/wove/issues/1279) retains the resolved
+declaration name and original `let` form when `set` rejects an ordinary
+immutable lexical local. The checker records
+`binding.immutable_local_assignment` at that rejection, before checking the
+right-hand side. Both presentations use the shared owned packet for its name,
+declaration label and original source snapshots. Code 37 and its primary
+target-name span remain unchanged, including under shadowing and in imported
+generic bodies.
+
+This explanation does not classify every code 37. Parameters, iteration and
+pattern bindings, generic constants, module/native bindings and field places
+keep their existing checks and diagnostics. No `let-mut` repair is offered
+without retained proof that an ordinary mutable binding is supported.
+
+At master `01b892d2`, the two existing code-37 JSON assertions are immutable
+native inline-field writes in `inline-fields/cases.tsv`. Their rejecting field
+access check is outside the lexical-local explanation and stays generic. Audit
+all TSV JSON columns and recursive JSONC records alongside numeric graph/source
+expectations; the latter continue to assert the original codes and spans.
