@@ -135,9 +135,11 @@ def check_case(probe, settings, case, root):
 			output.symlink_to(actual)
 	if case.get('otherKey'):
 		key = settings['otherKey']
-	run(probe, 'restore', parent, key, output, case['expect'], source)
+	run(probe, case.get('operation', 'restore'), parent, key, output, case['expect'], source)
 	if 'destination' in case:
 		assert output.read_bytes() == preserved
+	elif case.get('absent'):
+		assert not os.path.lexists(output)
 	elif not case['expect']:
 		assert not output.exists()
 	if mutation == 'entry-symlink':
@@ -158,15 +160,17 @@ def check_race(probe, settings, root):
 		for _ in range(settings['race']['writes']):
 			run(probe, 'store', parent, key, source, True, source)
 
-	# A fresh destination per lookup prevents one read from borrowing another read's output inode.
+	# Each fresh lookup proves either a complete private hit or a clean miss during replacement.
 	def reader():
 		for index in range(settings['race']['reads']):
-			run(probe, 'restore', parent, key, root / ('restored-' + str(index)), True, sources[0], sources[1])
+			run(probe, 'race-restore', parent, key, root / ('restored-' + str(index)), True, sources[0], sources[1])
 
 	with ThreadPoolExecutor(max_workers=len(sources) + 1) as pool:
 		jobs = [pool.submit(writer, source) for source in sources] + [pool.submit(reader)]
 		for job in jobs:
 			job.result()
+	# Once all publishers finish, the stable complete entry must restore successfully.
+	run(probe, 'restore', parent, key, root / 'restored-final', True, sources[0], sources[1])
 	assert not list((parent / 'objects-base62-v1').glob('*.tmp'))
 
 
