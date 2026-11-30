@@ -1057,11 +1057,50 @@ See [Apple locale classifiers](https://github.com/apple-oss-distributions/Libc/b
 and [glibc implementations](https://github.com/bminor/glibc/blob/glibc-2.41/wctype/wcfuncs_l.c).
 Descriptor variants and the other wide-header families remain open.
 
-### Remaining contracts from this screening
+## Audited fresh `<wordexp.h>` slice
+
+The audit checks both callable prototypes, the three public field types,
+record size/alignment/offsets and native flags/statuses across 96 actual SDK
+configurations: Apple Clang and LLVM 22, Darwin/glibc on arm64 and x86-64,
+C11/C17/C23 and the four shared feature profiles. The audited record occupies
+24 bytes with alignment 8 and field offsets 0/8/16. Native values differ:
+Darwin has `WRDE_DOOFFS=2` and `WRDE_NOSPACE=4`; glibc has 1 for each.
+The provider retains native names instead of encoding those values.
+
+`WordExpansion` owns the native `wordexp_t` storage. Its counted string-vector
+view uses `we_wordv`, `we_wordc` and `we_offs`; returned strings retain their
+owner loan. The fresh `wordexp` binding fixes its native flags operand to
+`WRDE_DOOFFS`. The caller supplies the input and inactive owner, with the
+reserved offset initialized by `native:alloc`. This guarantees the documented
+offset interpretation without accepting append/reuse flags. Native shell
+expansion behavior still applies. The six flag constants and five standard
+error statuses retain their header values. The additional `WRDE_NOSYS` is
+optional: glibc exposes it under X/Open feature settings, while the audited
+Darwin SDK exposes it in all four profiles.
+
+Exactly status zero and `WRDE_NOSPACE` activate the existing owner under
+the generic initializer contract from #1170. Both complete and partial
+results support ordinary scope cleanup or an explicit consuming `wordfree`.
+Other fresh failures remain inactive. An active destination is rejected
+before libc entry. The provider adds no runtime or header-specific checks.
+The tests use real libc alongside a deterministic test-only partial-result
+mirror; mirror coverage does not claim to force libc allocation failure.
+
+The unrestricted flags signature, append/reuse transitions and additional
+fresh combinations remain in documentation-only `disabled` groups. They
+need a contract for active allocation replacement/extension, original
+offset preservation and outstanding word loans. This is a scoped provider,
+not complete header coverage. See #1186, the [GNU calling and cleanup
+contract](https://sourceware.org/glibc/manual/2.25/html_node/Calling-Wordexp.html),
+[GNU flag contract](https://sourceware.org/glibc/manual/2.27/html_node/Flags-for-Wordexp.html),
+[Apple public contract](https://github.com/apple-oss-distributions/Libc/blob/main/gen/FreeBSD/wordexp.3)
+and the [licensed POSIX text](https://man7.org/linux/man-pages/man3/wordexp.3p.html).
+
+## Remaining contracts from this screening
 
 | Header | Native contract that needs more work |
 | --- | --- |
-| `<wordexp.h>` | `wordexp` can produce an owned string vector on success or a partially initialized vector on `WRDE_NOSPACE`. Both need `wordfree`. Append and reuse also need to preserve the original vector's ownership. |
+| `<wordexp.h>` | The fresh fixed-`WRDE_DOOFFS` binding manages complete and `WRDE_NOSPACE` partial results. Arbitrary flags, append/reuse and additional combinations remain disabled pending their offset and ownership-transition contracts. |
 | `<wctype.h>`, `<wchar.h>` and `<uchar.h>` | glibc's `wctrans_t` is a borrowed pointer descriptor. Wide text and stateful conversion need wide string representation and exact nullable buffer and state contracts. Wide formatted I/O also uses `va_list`. |
 | `<utmpx.h>` and `<libgen.h>` | The libc-returned records or strings have storage lifetimes tied to iteration, locale, or subsequent calls. `basename` and `dirname` can also return aliases into the caller's mutable path. |
 | `<threads.h>` and `<sys/uio.h>` | `thrd_create` and `tss_create` retain C callbacks. `readv` needs a native record vector containing nested mutable buffer loans. |
