@@ -31,6 +31,8 @@ status validation contributes one shared syntax-only Clang observation,
 independent of declaration count. The zero-only baseline contributes none.
 Context-sensitive status macros are captured once beside their type/value
 checks; separate call sites reuse the same finite set. Multiple output
-owners share one capture for their common authored list.
+owners share one capture for their common authored list. The counter regression
+explicitly allows the C2y extension warning for its deliberate `__COUNTER__`
+use when compiled as C11, C17 or C23; other strict warnings remain enabled.
 
 Run `make test-native/init-status/cases.tsv`.
