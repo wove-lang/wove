@@ -97,3 +97,25 @@ When a platform cannot be executed locally, distinguish recorded CI evidence
 and exact source-contract correspondence from native execution. Keep that
 validation boundary explicit in the review handoff. Carry this inventory into
 the arity (#1277) and immutable-local (#1279) explanation work.
+
+## Resolved fixed-call arity
+
+[#1277](https://github.com/wove-lang/wove/issues/1277) retains named expected and
+supplied argument counts at the final rejecting check for resolved ordinary
+fixed-arity Wove calls. The reason `call.arity_mismatch` marks those counts as
+available, including zero. The called spelling and defining name retain their
+own original file identities and spans through the shared packet. JSON exposes
+both counts; human output uses the same prepared explanation and declaration
+label. Neither renderer resolves the call again or proposes an argument edit.
+
+Unknown targets, earlier type failures, native variadic, indirect and worker
+contracts keep their existing diagnostics. This completes only the resolved
+ordinary-call portion of the baseline Source 35 row above.
+
+At master `01b892d2`, the consumer inventory above contains eight existing
+code-35 JSON assertions: four indirect-call cases in `function_values/cases.tsv`
+and four native-header cases in `wordexp/profile-cases.tsv` across Darwin and
+Linux bundled/project origins. These keep their generic explanations. Check
+the active host's header assertions in each scheduled C standard with their
+original feature flags; an unexecuted platform remains a source-contract
+control. Existing numeric graph/source consumers retain their codes and spans.

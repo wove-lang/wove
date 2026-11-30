@@ -926,6 +926,11 @@ static void write_diagnostic_context(DiagnosticContext context) {
 		context.wv_field_1.wv_field_0, context.wv_field_1.wv_field_1, context.wv_field_1.wv_field_2);
 	printf("evidence %" PRId32 " %" PRId32 " %" PRId32 "\n",
 		context.wv_field_2.wv_field_0, context.wv_field_2.wv_field_1, context.wv_field_2.wv_field_2);
+	// The fixed-call reason makes zero-valued counts meaningful evidence.
+	if (context.wv_field_0 == 7) {
+		printf("arguments %" PRId32 " %" PRId32 "\n",
+			context.wv_field_3.wv_field_0, context.wv_field_3.wv_field_1);
+	}
 }
 
 // Check the strictly increasing byte boundaries and any unused rows in the probe's sink.
