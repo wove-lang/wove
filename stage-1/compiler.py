@@ -156,8 +156,9 @@ NamedType = Record | NativeType
 
 
 @dataclass(frozen=True)
-class SharedRef:
+class RecordRef:
 	record: Record
+	writable: bool = False
 
 
 @dataclass(frozen=True)
@@ -199,7 +200,7 @@ class FixedArrayType:
 	count: int
 
 
-Type = (str | NamedType | SharedRef | NativeRef | NativePointerOwner | NativeStorage | NativePlaceRef |
+Type = (str | NamedType | RecordRef | NativeRef | NativePointerOwner | NativeStorage | NativePlaceRef |
 	BufferType | OptionalOwner | FixedArrayType)
 
 
@@ -308,9 +309,10 @@ def c_type(kind: Type) -> str:
 	# The descriptor depends on the access mode and carries a typed element count.
 	if isinstance(kind, BufferType):
 		return C_TYPE[kind.access]
-	# A shared record reference carries the address of the original value.
-	if isinstance(kind, SharedRef):
-		return f"const {c_type(kind.record)} *"
+	# A record reference carries the qualified address of the original value.
+	if isinstance(kind, RecordRef):
+		qualifier = "" if kind.writable else "const "
+		return f"{qualifier}{c_type(kind.record)} *"
 	# Owned and borrowed handles share the exact pointer representation from their definition.
 	if isinstance(kind, (NativePointerOwner, NativeRef)):
 		return kind.owner.c_name
@@ -664,14 +666,18 @@ def parameter_type(node: Node, records: dict[str, NamedType]) -> Type:
 	if isinstance(node, Form) and node.tag == "array":
 		return read_fixed_array_type(node)
 	view = array_view_operand(node)
-	# A shared record parameter borrows the original Wove record.
+	# Ordinary record permissions preserve the original Wove storage through a pointer.
 	if view is None:
-		element_node, = checked_form(node, "shared", 1).operands
+		reference = checked_form(node, arity=1)
+		# Only record permission forms have this pointer representation.
+		if reference.tag not in ("shared", "mut"):
+			raise SourceError(node.line)
+		element_node, = reference.operands
 		record = records.get(identifier(element_node))
-		# Ordinary shared scalar and mutable reference formals remain outside the seed subset.
+		# Ordinary scalar references remain outside the seed subset.
 		if not isinstance(record, Record) or record.native:
 			raise SourceError(element_node.line)
-		return SharedRef(record)
+		return RecordRef(record, reference.tag == "mut")
 	access, element_node = view
 	# Permit exactly one layer of shared byte descriptors through the host entry.
 	row = array_view_operand(element_node)
@@ -785,7 +791,8 @@ class FunctionEmitter:
 		self.imports = imports
 		self.lines = []
 		self.scopes = [{
-			name: Binding(Value(kind, f"wv_value_{index}"))
+			name: Binding(Value(kind, f"wv_value_{index}"),
+				writable=isinstance(kind, RecordRef) and kind.writable)
 			for index, (name, kind) in enumerate(function.params)
 		}]
 		self.next_value = len(function.params)
@@ -891,7 +898,7 @@ class FunctionEmitter:
 		# Once the family is known, the canonical handler checks the operation and its operands.
 		if isinstance(kind, (BufferType, FixedArrayType)):
 			family = "array"
-		elif isinstance(kind, (Record, SharedRef)):
+		elif isinstance(kind, (Record, RecordRef)):
 			family = "struct"
 		elif isinstance(kind, (OptionalOwner, NativePointerOwner)) and f"owner:{operation}" == OWNER_NULL_OPERATION:
 			family = "owner"
@@ -1052,13 +1059,14 @@ class FunctionEmitter:
 		return Value(value.kind, value.c, constant)
 
 	# Borrow a stable record place for the remaining arguments and the call.
-	def borrow_record(self, node: Node, kind: SharedRef) -> Value:
-		target, = checked_form(node, "&shared", 1).operands
+	def borrow_record(self, node: Node, kind: RecordRef) -> Value:
+		tag = "&mut" if kind.writable else "&shared"
+		target, = checked_form(node, tag, 1).operands
 		target = self.access_form(target)
 		# An array element loan leaves the containing array as the owner.
 		if isinstance(target, Form) and target.tag == "array:get":
 			receiver, subscript = checked_form(target, "array:get", 2).operands
-			binding, rows, fields = self.array_access(receiver, target.line)
+			binding, rows, fields = self.array_access(receiver, target.line, writable=kind.writable)
 			# The exact record identity determines the element layout.
 			if rows.element is not kind.record:
 				raise SourceError(target.line)
@@ -1067,17 +1075,23 @@ class FunctionEmitter:
 			if owns(kind.record):
 				self.owned_slots.add(kind.record)
 				slot = f"{kind.record.c_name}_slot"
-				view = array_view(fields, SHARED)
+				access = MUT if kind.writable else SHARED
+				view = array_view(fields, access)
+				helper = "wvrt_owned_array_borrow_mut" if kind.writable else "wvrt_owned_array_borrow"
 				return self.temporary(kind,
-					f"wvrt_owned_array_borrow({slot}, {view}, {index.c}, -1, {target.line}, {target.line})")
-			element = self.typed_element(fields, kind.record, index, target.line)
+					f"{helper}({slot}, {view}, {index.c}, -1, {target.line}, {target.line})")
+			element = self.typed_element(fields, kind.record, index, target.line, writable=kind.writable)
 			return self.temporary(kind, f"&({element})")
 
 		binding, value = self.project(target, named=True)
+		# Mutable references retain the original place's write permission.
+		if kind.writable and not binding.writable:
+			raise SourceError(target.line)
 		# Taking the address of a record and reborrowing its existing address use the same loan.
 		if value.kind is kind.record:
 			expression = f"&({value.c})"
-		elif value.kind == kind:
+		elif (isinstance(value.kind, RecordRef) and value.kind.record is kind.record
+			and (not kind.writable or value.kind.writable)):
 			expression = value.c
 		else:
 			raise SourceError(target.line)
@@ -1157,7 +1171,7 @@ class FunctionEmitter:
 			# A borrow preserves the original array or record storage.
 			if isinstance(kind, BufferType):
 				value = self.borrow(argument, kind)
-			elif isinstance(kind, SharedRef):
+			elif isinstance(kind, RecordRef):
 				value = self.borrow_record(argument, kind)
 			elif isinstance(kind, NativePlaceRef):
 				value = self.borrow_native_place(argument, kind, initializing=index in native.initializers)
@@ -1391,8 +1405,8 @@ class FunctionEmitter:
 			binding, value = self.project(target, named=named)
 			record = value.kind
 			selection = "."
-			# A shared reference projects fields from the original record.
-			if isinstance(record, SharedRef):
+			# A record reference projects fields from the original record.
+			if isinstance(record, RecordRef):
 				record = record.record
 				selection = "->"
 			# A computed owning temporary must be placed in a binding before projection.
@@ -2022,11 +2036,18 @@ class FunctionEmitter:
 		# Assignment replaces the value in the named mutable slot.
 		if statement.tag == "set":
 			target, operand = form(statement, arity=2).operands
-			binding = self.find_binding(identifier(target))
-			# A moved owner still has a slot that an assignment can refill.
-			if binding is None:
-				raise SourceError(target.line)
-			kind = binding.value.kind
+			target = self.access_form(target)
+			projected = isinstance(target, Form)
+			# Project before evaluating the replacement, retaining the actual field storage.
+			if projected:
+				binding, destination = self.project(target, named=True)
+			else:
+				binding = self.find_binding(identifier(target))
+				# A moved owner still has a slot that an assignment can refill.
+				if binding is None:
+					raise SourceError(target.line)
+				destination = binding.value
+			kind = destination.kind
 			replace_owner = isinstance(kind, BufferType) and kind.access == OWNED
 			copy_value = kind in SCALAR_TYPES or isinstance(kind, Record) and copyable(kind) or binding.native
 			# Views and other owning shapes cannot be rebound by the seed.
@@ -2035,12 +2056,14 @@ class FunctionEmitter:
 			value = self.typed(operand, kind)
 			# A native lvalue must retain its exact type on writes as well as reads.
 			if binding.native:
-				self.check_native_value(binding.value)
+				self.check_native_value(destination)
 			# The replacement can read or move the old owner before the slot is retired.
 			if replace_owner:
-				self.emit_line(f"wvrt_array_drop({binding.value.c});")
-				self.moved.discard(binding)
-			self.emit_line(f"{binding.value.c} = {value.c};")
+				self.emit_line(f"wvrt_array_drop({destination.c});")
+				# Only a whole-slot replacement restores a moved root binding.
+				if not projected:
+					self.moved.discard(binding)
+			self.emit_line(f"{destination.c} = {value.c};")
 			return True
 
 		# A return exits the function and every enclosing block.
