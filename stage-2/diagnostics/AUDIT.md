@@ -167,3 +167,32 @@ generic. All 23 existing numeric graph consumers keep their codes and spans;
 the new semantic fixtures assert the ordinary-read reason and absent
 declaration/cause evidence independently. The standalone reference packet
 checks both presentations after overwriting the original source and filename.
+
+## Unresolved ordinary call targets
+
+[#1325](https://github.com/wove-lang/wove/issues/1325) records
+`name.unresolved_call` after ordinary bare-name callable-value fallback and
+the final concrete function lookup fail. This describes an unavailable
+concrete call target, including an unapplied generic declaration; it does
+not assert that a function or name is absent. The present ABI entry, worker,
+annotated operation/specialization, indirect signature, non-callable shadow,
+function-reference, type, member, constructor and invalid-name checks retain
+their existing failures. Target rejection still precedes argument checking.
+
+The original target token supplies the owned reference name and `call`
+lookup context. JSON and human use the same prepared explanation, without
+declaration, related location, count, help or import evidence. Imported and
+specialized bodies retain their authored defining file and source base.
+Only the explicit checked reference reasons survive without related evidence;
+plain code-34 records and other previously discarded contexts stay generic.
+
+At merged master `4f927108`, 33 TSV JSON code-34 assertions contain two
+ordinary-call consumers: `arity-diagnostics.tsv`'s unknown target and
+`unresolved-diagnostics.tsv`'s unknown callee, with one human partner. Only
+these semantic expectations and the requested unknown-callee graph reason
+change. Four of 43 raw code-34 graph consumers have absent ordinary targets
+(two caller-edit failures, the unknown-callee context and the conditional
+platform target); a fifth calls an unapplied generic. Their numeric codes
+and authored primary spans stay unchanged. The other 38 raw contracts,
+the other 31 JSON assertions and the plain-record packet control retain
+their established behavior.
