@@ -34,7 +34,12 @@ must have a known origin independently of pairing and native extent guards.
 Paired actuals require the same canonical Owner binding and exact checked path;
 exclusive accesses use path overlap. Unpaired abstract incoming origins remain
 conservative: they conflict with an exclusive Owner access whose independence
-cannot be proved. The checker uses lexical scope rather than last-use analysis.
+cannot be proved. These supported abstract origins use
+`ownership.possible_loan_conflict` with their known parameter/binding and loan
+spans, without naming an unproved Owner source. Proved origins keep named or
+operand conflict reasons. Unknown normalization remains rejected, rather than
+being treated as a supported abstract origin. The checker uses lexical scope
+rather than last-use analysis.
 
 Ordinary value and copyability readers stay closed. Mutable descriptor locals,
 reassignment, aggregates, arrays, module storage, generic substitutions, indirect

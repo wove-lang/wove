@@ -31,3 +31,10 @@ Other unsupported paths cover malformed source contracts, mutable/consumed
 origins, logical type mismatches, native optional arguments, storage, generic
 substitutions, indirect function values, workers, exports, construction and
 numeric or byte operations.
+
+Supported unpaired incoming descriptor and optional parameters use
+`ownership.possible_loan_conflict`: the checker knows their loan is live but
+cannot identify an exact Owner relationship. Imported-helper JSON and human
+cases retain the actual parameter and loan spans without claiming a particular
+source was borrowed. Proved origins retain ordinary named or operand reasons;
+unknown normalization is still rejected at the existing provenance obligation.
