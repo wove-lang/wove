@@ -3,7 +3,8 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Render a structured diagnostic and its original source line for stderr.")
 
-	(use wove-file "./record.wove" (only (type Diagnostic)))
+	(use wove-file "./record.wove" (only (type Diagnostic) (type DiagnosticPacket) diagnostic_source))
+	(use wove-file "./description.wove" (only describe_plain_diagnostic))
 	(use wove-file "../source/scan.wove" (only source_position is_line_ending))
 	(use wove-file "../text/utf8.wove" (only valid_utf8_width))
 	(use wove-file "../text/display_width.wove" (only utf8_cells))
@@ -190,36 +191,89 @@
 			(let colon (call write_byte (&mut output) line 58u8))
 			(return (call write_decimal_u32 (&mut output) colon excerpt/column))))
 
-	(fn render_diagnostic_human
-		(:doc "Return a complete human diagnostic without the final stderr line terminator.")
-		(params (diagnostic Diagnostic) (message (shared (array u8))) (file (shared (array u8)))
-			(source (shared (array u8))) (available bool))
-		(returns (array u8))
+	(let note_label ": note: ")
+	(let help_label "\nhelp: ")
+
+	(fn write_evidence
+		(:doc "Display an already labeled source location and its retained excerpt.")
+		(params (location Diagnostic) (file (shared (array u8))) (source (shared (array u8)))
+			(available bool) (label (shared (array u8))) (output (mut (array u8))) (offset i32)) (returns i32)
 		(body
-			(let excerpt (call source_excerpt diagnostic (&shared source) available))
-			(let width (u64:from-i32 (excerpt/last.sub excerpt/first)))
-			(let names (file.len.to-u64.add message.len.to-u64))
-			(let capacity (u64:add 128u64 (names.add (width.add width))))
+			(let newline (call write_byte (&mut output) offset 10u8))
+			(let excerpt (call source_excerpt location (&shared source) available))
+			(let position (call write_human_location location (&shared file) excerpt (&mut (output.range newline output.len))))
+			(let note (call append_bytes (&shared note_label) (&mut output) (newline.add position)))
+			(let-mut end (call write_visible (&shared label) 0i32 label.len (bool false) (&mut output) note))
 			(if
-				(:doc "The header, one line, and its marker must fit the signed output extent.")
-				(u64:lt 2147483647u64 capacity)
+				(:doc "Unavailable source bytes retain the path and note without fabricating a line or excerpt.")
+				excerpt/available
+				(then (set end (call write_excerpt (&shared source) excerpt (&mut output) end))))
+			(return end)))
+
+	(fn render_packet_human
+		(:doc "Present the owned diagnostic packet without deciding its meaning or repair guidance.")
+		(params (packet (shared DiagnosticPacket))) (returns (array u8))
+		(body
+			(let diagnostic packet/diagnostic)
+			(let description packet/description)
+			(let bytes (&shared packet/bytes))
+			(let source (&shared (bytes.range description/source/start description/source/end)))
+			(let excerpt (call source_excerpt diagnostic (&shared source) description/available))
+			(let capacity (u64:add 1024u64 (bytes.len.to-u64.add bytes.len.to-u64)))
+			(if
+				(:doc "The complete packet, excerpts and markers must fit the renderer's signed output extent.")
+				(bool:or bytes.len.eqz (u64:lt 2147483647u64 capacity))
 				(then
 					(let empty (array:alloc u8 0i32))
 					(return (move empty))))
 			(let-mut output (array:alloc u8 capacity.to-i32))
-			(let location (call write_human_location diagnostic (&shared file) excerpt
-				(&mut output)))
+			(let file (&shared (bytes.range description/file/start description/file/end)))
+			(let location (call write_human_location diagnostic (&shared file) excerpt (&mut output)))
 			(let error (call append_bytes (&shared error_label) (&mut output) location))
-			(let code (call write_decimal_u32 (&mut output) error diagnostic/code))
-			(let label (call append_bytes (&shared message_label) (&mut output) code))
-			(let-mut end (call write_visible (&shared message) 0i32 message.len
-				(bool false) (&mut output) label))
+			(let-mut code (call write_decimal_u32 (&mut output) error diagnostic/code))
 			(if
-				(:doc "Only source diagnostics with available bytes have an excerpt.")
+				(:doc "Show the same prepared reason identifier that the structured output carries.")
+				(description/reason/start.lt description/reason/end)
+				(then
+					(set code (call write_byte (&mut output) code 32u8))
+					(set code (call write_visible (&shared bytes) description/reason/start description/reason/end (bool false) (&mut output) code))))
+			(let label (call append_bytes (&shared message_label) (&mut output) code))
+			(let-mut end (call write_visible (&shared bytes) description/message/start description/message/end (bool false) (&mut output) label))
+			(if
+				(:doc "Only a retained primary source snapshot supplies the primary excerpt.")
 				excerpt/available
-				(then (set end (call write_excerpt (&shared source) excerpt
-					(&mut output) end))))
+				(then (set end (call write_excerpt (&shared source) excerpt (&mut output) end))))
+			(let related diagnostic/context/related)
+			(if
+				(:doc "Each cause uses its own prepared file and snapshot, including imported definitions.")
+				related/file.not-ltz
+				(then (set end (call write_evidence (call diagnostic_source diagnostic/code related/start related/end)
+					(&shared (bytes.range description/related_file/start description/related_file/end))
+					(&shared (bytes.range description/related_source/start description/related_source/end)) description/related_available
+					(&shared (bytes.range description/related_label/start description/related_label/end)) (&mut output) end))))
+			(let binding diagnostic/context/binding)
+			(if
+				(:doc "The binding note displays the same declaration and label used by the JSON binding field.")
+				binding/file.not-ltz
+				(then (set end (call write_evidence (call diagnostic_source diagnostic/code binding/start binding/end)
+					(&shared (bytes.range description/binding_file/start description/binding_file/end))
+					(&shared (bytes.range description/binding_source/start description/binding_source/end)) description/binding_available
+					(&shared (bytes.range description/binding_label/start description/binding_label/end)) (&mut output) end))))
+			(if
+				(:doc "Repair guidance is prepared once and only laid out here.")
+				(description/help/start.lt description/help/end)
+				(then
+					(set end (call append_bytes (&shared help_label) (&mut output) end))
+					(set end (call write_visible (&shared bytes) description/help/start description/help/end (bool false) (&mut output) end))))
 			(let-mut result (array:alloc u8 end))
 			(let copied (call append_bytes (&shared (output.range 0i32 end)) (&mut result) 0i32))
 			(return (move result))))
+
+	(fn render_diagnostic_human
+		(:doc "Adapt plain diagnostics to the same owned packet and presentation implementation.")
+		(params (diagnostic Diagnostic) (message (shared (array u8))) (file (shared (array u8)))
+			(source (shared (array u8))) (available bool)) (returns (array u8))
+		(body
+			(let packet (call describe_plain_diagnostic diagnostic (&shared message) (&shared file) (&shared source) available))
+			(return (call render_packet_human (&shared packet)))))
 )
