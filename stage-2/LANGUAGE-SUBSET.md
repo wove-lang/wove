@@ -115,6 +115,13 @@ cleanup drops each remaining owned field. Standalone allocation of a
 supported owning record begins with an unfilled local that can be used
 after its first whole-value assignment.
 
+Bind an existing array field loan with `(let rows (&mut owner/rows))` to
+write through the original mutable storage. The view retains the source
+element type and length, can be forwarded with `&mut`, and has no owned
+cleanup. The immutable `let` binding keeps its original view while mutable
+array operations update the owner's elements. Existing shared-view bindings
+retain their read-only access.
+
 ## Control flow and ownership
 
 Use `let` for a binding, `let-mut` for a writable scalar or array owner,
