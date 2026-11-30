@@ -112,14 +112,18 @@ def check_ir(expect, project, runtime):
 
 
 # Check a diagnostic plan and any optional compilation or execution controls.
-def check_case(case, compiler, fixtures, project):
+def check_case(case, compiler, fixtures, project, baseline=None):
 	for name in case["files"]:
 		source = fixtures / name
 		shutil.copyfile(source, project / source.name)
+	control_rows = invoke(baseline, project, case["build"], plan=True) if baseline else None
 	rows = invoke(compiler, project, case["build"], plan=True)
 	repeated = invoke(compiler, project, case["build"], plan=True)
 	assert [row for row in rows if row.kind != "original-context"] == [
 		row for row in repeated if row.kind != "original-context"], (rows, repeated)
+	if control_rows is not None:
+		assert [row for row in rows if row.kind != "original-context"] == [
+			row for row in control_rows if row.kind != "original-context"], (rows, control_rows)
 	context = [row for row in rows if row.kind in {"original-context", "pending-context"}]
 	assert len(context) == 1, context
 	assert bool(context[0].spelling) == (context[0].kind == "original-context"), context
@@ -147,10 +151,11 @@ def check_case(case, compiler, fixtures, project):
 def main():
 	compiler = Path(sys.argv[1]).resolve()
 	fixtures = Path(__file__).resolve().parent
+	baseline = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else None
 	lines = (fixtures / "cases.jsonc").read_text().splitlines()
 	for case in json.loads("\n".join(line for line in lines if not line.startswith("//"))):
 		with TemporaryDirectory(prefix="native-plan-") as directory:
-			check_case(case, compiler, fixtures, Path(directory))
+			check_case(case, compiler, fixtures, Path(directory), baseline)
 		print(case["name"])
 
 
