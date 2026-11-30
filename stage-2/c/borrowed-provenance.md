@@ -32,6 +32,13 @@ the same C typedef retain different optional types. No new fields are added to
 | Owner place | Canonical Owner type plus local/formal binding identity and a checked field path. |
 | Incoming descriptor formal | An abstract source supplied by an unpaired descriptor or descriptor-option formal. |
 
+Supported abstract incoming origins carry a possible-alias conflict reason
+(`ownership.possible_loan_conflict`, tag 9). The shared description retains the
+known parameter/binding and loan spans without claiming a particular borrowed
+Owner source. Proved origins retain the ordinary named or operand conflict
+reason. Unknown normalization remains rejected by the existing provenance
+obligations and is never reclassified as a supported abstract origin.
+
 The local and formal namespaces remain distinct even when their row numbers
 match. Pairing compares equal canonical paths; mutation and consumption compare
 overlap. Different Owner handles do not become the same origin when their bits
