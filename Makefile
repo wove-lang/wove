@@ -42,6 +42,8 @@ BLAKE2B_PROBE := $(STAGE2)/hashing/blake2b
 SEED_BLAKE2B_PROBE := $(STAGE1)/hashing/blake2b
 CACHE_FIXTURES := tests/stage-2/cache
 CACHE_PROGRAMS := $(addprefix $(STAGE2)/cache/,format context store)
+CACHE_SNAPSHOT_FIXTURES := $(CACHE_FIXTURES)/snapshot
+CACHE_SNAPSHOT_PROGRAMS := $(addprefix $(STAGE2)/cache/snapshot/,args path text job read live)
 JSON_FIXTURES := tests/stage-2/json
 JSON_CASES := $(JSON_FIXTURES)/cases.tsv
 JSON_PROGRAMS := $(addprefix $(STAGE2)/json/,writer writer_errors reader reader_errors utf8 frame)
@@ -594,12 +596,25 @@ test-stage-2-blake2b: $(BLAKE2B_PROBE)
 
 # Build the standalone cache assertions through the public native compiler and selected Clang.
 .PHONY: test-stage-2-cache
-test-stage-2-cache: $(CACHE_PROGRAMS)
+test-stage-2-cache: $(CACHE_PROGRAMS) test-stage-2-cache-snapshot
 	"$(STAGE2)/cache/format"
 	"$(STAGE2)/cache/context"
 	$(PYTHON) "$(CACHE_FIXTURES)/check.py" "$(STAGE2)/cache/store" "$(CACHE_FIXTURES)/cases.jsonc"
 
 $(CACHE_PROGRAMS): $(STAGE2)/cache/%: $(CACHE_FIXTURES)/%.wove $(NATIVE_COMPILER)
+	CLANG=$(call shell_quote,$(CLANG)) "$(NATIVE_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		$(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) -o "$@"
+
+# Check exact command derivation, metadata-only normalization, real captures and immutable compilation.
+.PHONY: test-stage-2-cache-snapshot
+test-stage-2-cache-snapshot: $(CACHE_SNAPSHOT_PROGRAMS)
+	"$(STAGE2)/cache/snapshot/args"
+	"$(STAGE2)/cache/snapshot/path"
+	$(PYTHON) "$(CACHE_SNAPSHOT_FIXTURES)/check.py" "$(STAGE2)/cache/snapshot/text" "$(CACHE_SNAPSHOT_FIXTURES)/cases.jsonc"
+	$(PYTHON) "$(CACHE_SNAPSHOT_FIXTURES)/observed.py" "$(STAGE2)/cache/snapshot/job" "$(STAGE2)/cache/snapshot/read" "$(CACHE_SNAPSHOT_FIXTURES)/observed.jsonc"
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) "$(CACHE_SNAPSHOT_FIXTURES)/live.py" "$(STAGE2)/cache/snapshot/live" "$(CACHE_SNAPSHOT_FIXTURES)/live.jsonc"
+
+$(CACHE_SNAPSHOT_PROGRAMS): $(STAGE2)/cache/snapshot/%: $(CACHE_SNAPSHOT_FIXTURES)/%.wove $(NATIVE_COMPILER) $(COMPILER_BUILD_INPUTS)
 	CLANG=$(call shell_quote,$(CLANG)) "$(NATIVE_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
 		$(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) -o "$@"
 
