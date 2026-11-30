@@ -996,6 +996,16 @@ labels the defining name as `function declared here` in its original file.
 Code 35 and the primary whole-call span stay unchanged. Native variadic,
 indirect and worker call contracts use their existing diagnostics.
 
+An assignment to an ordinary immutable lexical `let` uses
+`reason: "binding.immutable_local_assignment"`. It names the resolved local,
+identifies its declaration name in `binding`, and labels the original `let`
+form in `related`. Code 37 and the primary assignment-target span stay unchanged;
+the target is still checked before the right-hand side. The explanation does
+not suggest `let-mut`, since some immutable locals, including borrowed views,
+cannot use mutable bindings. Parameters, iteration and pattern bindings,
+generic constants, module/native values and field-place writes retain their
+existing diagnostics.
+
 For example, a later borrow of a moved owner identifies the original move:
 
 ```jsonl
