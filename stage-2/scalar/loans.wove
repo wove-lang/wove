@@ -4,13 +4,17 @@
 	(:doc `Check scoped and call loans by binding identity and statically checked field path.`)
 
 	(use wove-file "../diagnostics/context.wove"
-		(only (value named_loan_conflict) (value temporary_loan_conflict) (value iteration_loan_conflict)))
+		(only (value named_loan_conflict) (value temporary_loan_conflict) (value iteration_loan_conflict) (value possible_loan_conflict)))
 
+	(use wove-file "./places.wove" (only field_place_root paths_overlap same_binding))
+	(use wove-file "./descriptor/types.wove" (only descriptor_payload))
+	(use wove-file "./descriptor/origin.wove" (only descriptor_origin origin_conflicts))
+	(use wove-file "./expression_rows.wove" (only (type ScalarExpression) expression_row returned_call_argument returned_call_scratch))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/types.wove" (only is_builtin_scalar))
 	(use wove-file "../source/slice_options.wove" (only (value try_slice_kind)))
 	(use wove-file "../source/array_growth.wove" (only (value array_try_extend_kind) (value array_try_push_kind) is_array_growth (value indexed_row_owner)))
-	(use wove-file "./function_rows.wove" (only (type ScalarFunction)))
+	(use wove-file "./function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "./records.wove" (only (type ScalarRecord) place_borrow_kind is_mutable_place_reference
 		is_writable_slice is_native_record record_index record_receiver_type is_typed_slice is_place_reference
 		is_readable_slice is_record_type is_fixed_array is_array_owner is_native_integer encode_place_type place_reference_code
@@ -53,46 +57,13 @@
 			(return (EntryRead.new (operand -1i32) (start use/start) (end use/end)
 				(error 24u32) (related conflict/loan) (reason conflict/reason) (binding conflict/binding)))))
 
-	(struct ScalarExpression
-		(:doc `A checked expression at its source row.
-
-		Literals carry significant digit offsets in the arena. Conversions
-		and checked runtime operations carry the original file identity
-		in target and the half-open byte span in start and end. First
-		points at the initial operand to evaluate. A reborrow's target
-		is its defining parameter row or its source local's name row.
-		A range reborrow links to the evaluated slice in its child.
-		The borrowed_owner flag uses the local namespace for a loan's target,
-		including when the source is a named view.
-		A place read links to its root binding expression in projection.
-		A projected loan links to the borrowed field expression there. A direct
-		Wove call with a borrowed result links to its selected actual argument.
-		A caller-backed C record also links to its scratch loan in extent_check.
-		An array growth operation links to its checked owner place there.
-		The indirect-local marker distinguishes a for item's backing pointer
-		from an ordinary local. Other negative projections have no field path. An integer literal
-		uses target for its radix marker or its decoded character byte.
-		An embed carries its path token span until asset resolution replaces it
-		with the byte range to emit. A module binding reference (62) names its
-		defining name node. The same row at a declaration marks its storage used.
-		A native inline field projection carries its exact byte extent in asset_end.
-		A caller-backed pointer field marks that slot negative and keeps its diagnostic file in asset_start.
-		A checked local or scalar reference read records whether its place permits writes. An
-		exact call loan with unknown length carries extent_check and the
-		call argument's original runtime span. An inline owner argument uses a
-		negative guard code in the same slot. Worker operations record the caller file in
-		asset_start and their operation span in start and end. Worker owner
-		initializers and reads carry the exact owned result type in asset_end.
-		A fallible launch records its queue's defining binding in projection
-		and uses negative for a rejection variant declared before success.
-		An exact slice constructor and its unwrap carry the extent there.
-		Named view reborrows preserve that extent, or -1 when it is unknown.
-		A synthetic single receiver head is still unvisited as an expression.
-		Its target and start hold the resolved operation and namespace family.
-		Its first and negative slots keep the unsigned receiver type for source
-		edits, including when lowering consumes the receiver place.`)
-		(fields (kind u32) (type u32) (target i32) (first i32) (start i32) (end i32) (negative bool) (borrowed_owner bool)
-			(mutable_place bool) (projection i32) (asset_start i32) (asset_end i32) (extent_check i32)))
+	(fn descriptor_loan_conflict
+		(:doc "Only a supported abstract incoming origin needs possible-alias wording. Preserve the known binding and loan, never fabricate an Owner source; unknown normalization still fails its existing provenance obligation.")
+		(params (status u32) (conflict LoanConflict)) (returns LoanConflict)
+		(body
+			(if (status.not-eq 3u32) (then (return conflict)))
+			(return (LoanConflict.new (present conflict/present) (binding conflict/binding)
+				(loan conflict/loan) (reason possible_loan_conflict)))))
 
 	(let inline_owner_argument_guard -2i32)
 	(let indirect_local_place -2i32)
@@ -103,54 +74,6 @@
 	(let scoped_array_initializer 48u32)
 	(let infer_shared_array 49u32)
 	(let infer_mut_array 50u32)
-
-	(fn expression_row
-		(:doc `Build a checked expression row, or an unvisited row with an expected scalar type.`)
-		(params (kind u32) (type u32) (target i32) (first i32) (start i32) (end i32) (negative bool))
-		(returns ScalarExpression)
-		(body
-			(return (ScalarExpression.new (kind kind) (type type) (target target)
-				(first first) (start start) (end end) (negative negative)
-				(borrowed_owner (bool false)) (mutable_place (bool false)) (projection -1i32) (asset_start 0i32) (asset_end 0i32) (extent_check -1i32)))))
-
-	(fn receiver_fact
-		(:doc "Record the resolved receiver type without marking the head as a value expression.")
-		(params (operation u32) (family u32) (type u32)) (returns ScalarExpression)
-		(body
-			(let low (type.and 2147483647u32))
-			(return (call expression_row 0u32 0u32 operation.to-i32 low.to-i32 family.to-i32 0i32
-				(type.gt 2147483647u32)))))
-
-	(fn receiver_fact_type
-		(:doc "Restore the entire checked type, including the high bit of a packed owner descriptor.")
-		(params (fact ScalarExpression)) (returns u32)
-		(body
-			(let low fact/first.to-u32)
-			(if fact/negative (then (return (low.or 2147483648u32))))
-			(return low)))
-
-	(fn borrowed_call_row
-		(:doc "Retain the evaluated argument that lends storage to a call's result.")
-		(params (type u32) (callee i32) (first i32) (source i32) (scratch i32))
-		(returns ScalarExpression)
-		(body
-			(return (ScalarExpression.new (kind 3u32) (type type) (target callee)
-				(first first) (start 0i32) (end 0i32) (negative (bool false)) (borrowed_owner (bool false))
-				(mutable_place (bool false)) (projection source) (asset_start 0i32) (asset_end 0i32) (extent_check scratch)))))
-
-	(fn returned_call_argument
-		(:doc "Read provenance only from checked direct calls that carry an argument row.")
-		(params (value ScalarExpression)) (returns i32)
-		(body
-			(if (value/kind.eq 3u32) (then (return value/projection)))
-			(return -1i32)))
-
-	(fn returned_call_scratch
-		(:doc "Read the second backing place only from a checked direct caller-backed record call.")
-		(params (value ScalarExpression)) (returns i32)
-		(body
-			(if (value/kind.eq 3u32) (then (return value/extent_check)))
-			(return -1i32)))
 
 	(fn runtime_expression
 		(:doc `Keep the operation's span in its original file, before graph packing or subrange selection.`)
@@ -289,7 +212,7 @@
 		(:doc `Check the identity and access mode of a whole or projected place loan.`)
 		(params (nodes (shared (array SourceNode))) (node SourceNode) (index i32)
 			(statement i32) (expected u32) (actual u32) (binding ScalarExpression) (place i32)
-			(statements (shared (array ScalarStatement))) (expressions (mut (array ScalarExpression))))
+			(statements (shared (array ScalarStatement))) (expressions (mut (array ScalarExpression))) (records (shared (array ScalarRecord))) (parameters (shared (array ScalarParameter))))
 		(returns EntryRead)
 		(body
 			(let mutable (call is_mutable_place_reference expected))
@@ -301,7 +224,7 @@
 			(let target binding/target)
 			(let local_binding (binding/kind.eq 6u32))
 			(let conflict (call find_conflicting_loan (&shared nodes) (&shared expressions) (&shared statements)
-					index statement target local_binding place mutable))
+					index statement target local_binding place mutable (&shared records) (&shared parameters)))
 			(if
 				(:doc "An earlier shared loan also conflicts when the new overlapping loan is exclusive.")
 				conflict/present
@@ -323,7 +246,7 @@
 		(:doc "Lend the original array descriptor through a checked field path.")
 		(params (nodes (shared (array SourceNode))) (node SourceNode) (index i32) (place i32) (statement i32)
 			(expected u32) (owner u32) (binding ScalarExpression) (statements (shared (array ScalarStatement)))
-			(expressions (mut (array ScalarExpression))))
+			(expressions (mut (array ScalarExpression))) (records (shared (array ScalarRecord))) (parameters (shared (array ScalarParameter))))
 		(returns EntryRead)
 		(body
 			(let-mut type expected)
@@ -340,7 +263,7 @@
 					(mutable.and (bool:not (call writable_place binding))))
 				(then (return (call entry_at node -1i32 24u32))))
 			(let conflict (call find_conflicting_loan (&shared nodes) (&shared expressions)
-					(&shared statements) index statement target local_binding place mutable))
+					(&shared statements) index statement target local_binding place mutable (&shared records) (&shared parameters)))
 			(if
 				(:doc "After shape and permission checks, preserve the exact conflicting loan.")
 				conflict/present
@@ -354,7 +277,7 @@
 	(fn plan_scoped_field_loan
 		(:doc "Lend an existing shared byte descriptor from its original record place.")
 		(params (nodes (shared (array SourceNode))) (node SourceNode) (index i32) (place i32) (statement i32)
-			(expected u32) (binding ScalarExpression) (statements (shared (array ScalarStatement))) (expressions (mut (array ScalarExpression))))
+			(expected u32) (binding ScalarExpression) (statements (shared (array ScalarStatement))) (expressions (mut (array ScalarExpression))) (records (shared (array ScalarRecord))) (parameters (shared (array ScalarParameter))))
 		(returns EntryRead)
 		(body
 			(let target binding/target)
@@ -364,7 +287,7 @@
 				(bool:not (bool:or (expected.eq 35u32) (expected.eq 34u32)))
 				(then (return (call entry_at node -1i32 24u32))))
 			(let conflict (call find_conflicting_loan (&shared nodes) (&shared expressions)
-					(&shared statements) index statement target local_binding place (bool false)))
+					(&shared statements) index statement target local_binding place (bool false) (&shared records) (&shared parameters)))
 			(if
 				(:doc "After shape and permission checks, preserve the exact conflicting loan.")
 				conflict/present
@@ -456,81 +379,6 @@
 		(returns bool)
 		(body (return (bool:or (kind.eq local_slice_view)
 			(kind.eq local_slice_projection)))))
-
-	(fn field_place_root
-		(:doc `Follow checked field projections toward the original binding or value expression.`)
-		(params (expressions (shared (array ScalarExpression))) (place i32))
-		(returns i32)
-		(body
-			(let-mut root place)
-			(while
-				(:doc "Each checked field points at its immediate receiver.")
-				(u32:eq expressions[root]/kind 52u32)
-				(body (set root expressions[root]/first)))
-			(return root)))
-
-	(fn field_path_relation
-		(:doc `Compare paths from one binding. Return disjoint, equal, left ancestor, or right ancestor.`)
-		(params (nodes (shared (array SourceNode))) (expressions (shared (array ScalarExpression)))
-			(left i32) (right i32))
-		(returns u32)
-		(body
-			(if
-				(:doc "A whole binding covers every field below it.")
-				left.ltz
-				(then
-					(if right.ltz (then (return 1u32)))
-					(return 2u32)))
-			(if right.ltz (then (return 3u32)))
-			(let-mut a expressions[left]/projection)
-			(let-mut b expressions[right]/projection)
-			(while
-				(:doc "Walk out from each root through the matched field ordinals.")
-				(bool:not (bool:or (a.eq left) (b.eq right)))
-				(body
-					(set a nodes[a]/parent)
-					(set b nodes[b]/parent)
-					(if
-						(:doc "Different fields of the same enclosing record have independent storage.")
-						(i32:not-eq expressions[a]/target
-							expressions[b]/target)
-						(then (return 0u32)))))
-			(if
-				(:doc "The left path ended at or before the right path.")
-				(a.eq left)
-				(then
-					(if (b.eq right) (then (return 1u32)))
-					(return 2u32)))
-			(return 3u32)))
-
-	(fn paths_overlap
-		(:doc "A path overlaps itself and any enclosing or enclosed place.")
-		(params (nodes (shared (array SourceNode))) (expressions (shared (array ScalarExpression)))
-			(left i32) (right i32))
-		(returns bool)
-		(body
-			(return (u32:not-eqz (call field_path_relation (&shared nodes)
-				(&shared expressions) left right)))))
-
-	(fn path_covers
-		(:doc "Test whether the left place contains the right one, optionally requiring a proper ancestor.")
-		(params (nodes (shared (array SourceNode))) (expressions (shared (array ScalarExpression)))
-			(left i32) (right i32) (strict bool))
-		(returns bool)
-		(body
-			(let relation (call field_path_relation (&shared nodes)
-				(&shared expressions) left right))
-			(return (bool:or (relation.eq 2u32)
-				(strict.not.and (relation.eq 1u32))))))
-
-	(fn same_binding
-		(:doc `Compare binding rows within their local or parameter namespace.`)
-		(params (target i32) (local_binding bool) (other i32) (other_local bool))
-		(returns bool)
-		(body
-			(return (bool:and (target.eq other)
-				(bool:or (local_binding.and other_local)
-					(bool:not (local_binding.or other_local)))))))
 
 	(fn indexed_owner_base
 		(:doc "Recover the original local or field under a checked indexed row place.")
@@ -748,7 +596,7 @@
 		A shared loan permits reads of its source. A mutable loan excludes
 		every access through the source for the lifetime of the binding.`)
 		(params (nodes (shared (array SourceNode))) (statements (shared (array ScalarStatement))) (expressions (shared (array ScalarExpression)))
-			(statement i32) (target i32) (local_binding bool) (place i32) (exclusive bool))
+			(statement i32) (target i32) (local_binding bool) (place i32) (exclusive bool) (records (shared (array ScalarRecord))) (parameters (shared (array ScalarParameter))))
 		(returns LoanConflict)
 		(body
 			(let-mut index statements[statement]/previous_loan)
@@ -759,6 +607,20 @@
 					(let declaration statements[index])
 					(let-mut value declaration/value)
 					(let initializer expressions[value])
+					(if
+						(:doc "Each immutable descriptor binding keeps its transitive shared Owner loan on this existing lexical chain, including runtime-absent factory results.")
+						(u32:gtz (call descriptor_payload (&shared records) initializer/type))
+						(then
+							(if
+								(:doc "Shared reads coexist; exclusive access compares canonical origins and unknown facts fail closed.")
+								exclusive
+								(then
+									(let origin (call descriptor_origin (&shared nodes) (&shared statements) (&shared expressions)
+										(&shared records) (&shared parameters) value))
+									(if (call origin_conflicts (&shared nodes) (&shared expressions) origin target local_binding place)
+										(then (return (call descriptor_loan_conflict origin/status (call scoped_loan_conflict declaration)))))))
+							(set index declaration/previous_loan)
+							(continue)))
 					(let-mut argument (call returned_call_argument initializer))
 					(let scratch (call returned_call_scratch initializer))
 					(let pair scratch.not-ltz)
@@ -840,12 +702,12 @@
 		and value. Loans made by nested calls in completed operands have ended.`)
 		(params (nodes (shared (array SourceNode))) (expressions (shared (array ScalarExpression)))
 			(statements (shared (array ScalarStatement))) (index i32) (statement i32)
-			(target i32) (local_binding bool) (place i32) (exclusive bool))
+			(target i32) (local_binding bool) (place i32) (exclusive bool) (records (shared (array ScalarRecord))) (parameters (shared (array ScalarParameter))))
 		(returns LoanConflict)
 		(body
 			(let scoped
 				(call find_scoped_place_loan (&shared nodes) (&shared statements) (&shared expressions)
-					statement target local_binding place exclusive))
+					statement target local_binding place exclusive (&shared records) (&shared parameters)))
 			(if
 				(:doc "Return the named loan with the binding that maintains its lexical lifetime.")
 				scoped/present
@@ -930,6 +792,15 @@
 								(earlier.not-eq child)
 								(body
 									(let loan expressions[earlier])
+									(if
+										(:doc "A completed earlier descriptor result retains its Owner while later operands are being checked, before the call's final guard pass.")
+										(bool:and exclusive (u32:gtz (call descriptor_payload (&shared records) loan/type)))
+										(then
+											(let origin (call descriptor_origin (&shared nodes) (&shared statements) (&shared expressions)
+												(&shared records) (&shared parameters) earlier))
+											(if (call origin_conflicts (&shared nodes) (&shared expressions) origin target local_binding place)
+												(then (return (call descriptor_loan_conflict origin/status
+													(LoanConflict.new (present (bool true)) (binding -1i32) (loan earlier) (reason temporary_loan_conflict))))))))
 									(if
 										(:doc "Native storage loans retain their original local or projected place.")
 										(call native_loan_conflicts (&shared nodes) (&shared expressions)
