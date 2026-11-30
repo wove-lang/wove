@@ -26,7 +26,7 @@ Save as `hello.wove`. It prints a line and returns an exit status.
     (fn main (params (argv (shared-array (shared-array u8)))) (returns i32)
         (:doc "Return 1 if printing fails.")
         (body
-            (let status (call puts (borrow-shared greeting)))
+            (let status (call puts (&shared greeting)))
             (return (if status.ltz (then 1i32) (else 0i32))))))
 ```
 
@@ -87,7 +87,7 @@ Use exact types on literals (`-3i32`, `0xffu8`, `1_000u64`, `1.5f32`) or a type 
 | Use | Words or examples |
 | --- | --- |
 | Integer arithmetic | `add`, `sub`, `mul`, `inc`, `dec` wrap. `add-checked`, `sub-checked`, `mul-checked` trap on overflow. `div`, `rem` trap on zero divisors. |
-| Recoverable arithmetic | `(u32:try_add a b (borrow-mut out))` returns `bool`. Also `try_sub`, `try_mul`, `try_div`, `try_rem`. Failure preserves `out`. |
+| Recoverable arithmetic | `(u32:try_add a b (&mut out))` returns `bool`. Also `try_sub`, `try_mul`, `try_div`, `try_rem`. Failure preserves `out`. |
 | Compare integers | `eq`, `lt`, `le`, `gt`, `ge`. Zero forms `eqz`, `ltz`, `lez`, `gtz`, `gez`. Prefix `not-` to negate. |
 | Integer bits | `and`, `or`, `xor`, `not`. Shifts and rotates `shl`, `shr`, `rotl`, `rotr` take an `i32` count. `clz`, `ctz`, `popcnt` return `i32`. |
 | Convert integers | `(int:convert u8 value)`, `(u8:from-u32 value)`, `value.to-u8`. An out-of-range value traps. `(u8:fits value)` tests the range. |
@@ -100,7 +100,7 @@ Use exact types on literals (`-3i32`, `0xffu8`, `1_000u64`, `1.5f32`) or a type 
 
 | Write | Value |
 | --- | --- |
-| `(let line "one\ntwo")` at module scope | Static `(shared-array u8)`. Quoted strings accept JSON escapes and `\0`. Pass `(borrow-shared line)` to lend the bytes. |
+| `(let line "one\ntwo")` at module scope | Static `(shared-array u8)`. Quoted strings accept JSON escapes and `\0`. Pass `(&shared line)` to lend the bytes. |
 | `` `raw text` `` | A raw string delimited by single backticks. It can span lines. Double an interior backtick to include it. |
 | `'A'`, `'\n'`, `'\x41'` | An `i32` byte. `(u8 '\n')` gives a `u8`. |
 | `(let asset (embed "./data.bin"))` | Static shared bytes, loaded at compile time relative to the defining file. |
@@ -117,9 +117,9 @@ Indices and range endpoints are `i32`. Ranges are half-open and indexing checks 
 | Write a slot | `(array:set data i value)` or `(data.set i value)`. |
 | Grow or shrink | `array:capacity`, `array:reserve`, `array:push`, `array:remove`, `array:truncate`. Reserve changes capacity. Remove transfers the element and shifts the tail. |
 | Recover from failure | `array:try-alloc`, `array:try-reserve`, `array:try-push`, `array:try-extend`, `array:try-copy-from`, `array:try-slice`. |
-| Share a read | `(borrow-shared data)` gives `(shared-array T)`. |
-| Lend a write | `(borrow-mut data)` gives `(mut-array T)` from writable storage. |
-| Lend a range | `(borrow-shared (array:range data start end))`. |
+| Share a read | `(&shared data)` gives `(shared-array T)`. |
+| Lend a write | `(&mut data)` gives `(mut-array T)` from writable storage. |
+| Lend a range | `(&shared (array:range data start end))`. |
 | Return a view | `(returns (shared-array u8) (from bytes))` names the parameter that supplies the loan. |
 | Transfer an owner | `(move data)`. The original place loses the value. Owners still held at scope exit are dropped. |
 | Optional owner | `(optional:none (owned-array u8))`, `(optional:some (move data))`, `(owner:is-null result)`, `(move (optional:unwrap result))`. |
@@ -144,7 +144,7 @@ A borrow in a call lasts through the call. Binding a borrow with `let` holds the
 | --- | --- |
 | Construct a struct | `(struct:new Header (size 0i32))` or `(Header.new (size 0i32))`. Supply each field once. |
 | Read or write a field | `(struct:get header size)` or `header/size`. Use `(set header/size 42i32)` for a writable field. |
-| Lend a struct | Use `borrow-shared` / `borrow-mut` for a `(shared-ref Header)` / `(mut-ref Header)` parameter. |
+| Lend a struct | Use `&shared` / `&mut` for a `(shared-ref Header)` / `(mut-ref Header)` parameter. |
 | Allocate a struct | `Header.alloc` or `(struct:alloc Header)`. Copyable fields start zeroed. An owning struct local starts unfilled. |
 | Construct an enum | `Status:Ok` or `(Status:Failed 7i32)`. Canonical form `(enum:new Status Failed 7i32)`. |
 | Default a copyable enum | `Status.alloc` selects the first variant and zeroes its payload, if present. |
@@ -159,7 +159,7 @@ A borrow in a call lasts through the call. Binding a borrow with `let` holds the
 | Branch as a value | `(if ready (then 1i32) (else 0i32))`. The arms have the same exact type. |
 | Loop while true | `(while condition (body ...))`. |
 | Loop over a range | `(for (let i) (range start end) (body ...))`. Bounds are half-open and both `i32` or both `u64`. |
-| Loop over an array | `(for (let i item) (borrow-shared data) (body ...))`. Omit `i` for values only. Use `borrow-mut` for writable elements or `move` to consume an owner. |
+| Loop over an array | `(for (let i item) (&shared data) (body ...))`. Omit `i` for values only. Use `&mut` for writable elements or `move` to consume an owner. |
 | Leave or repeat a loop | `(break)` or `(continue)`. |
 | Match an enum | `(match status (case Ok ...) (case Failed (let code) ...))`. Cover every variant or finish with `(case _ ...)`. |
 | Match an integer | `(match n (case 0 ...) (case _ ...))`. Integer matches require a final wildcard. Value matches take one same-typed copyable expression per arm. |
@@ -209,7 +209,7 @@ Worker handlers take and return one owned array or named Wove struct. Move an ex
 | Bind a native scalar typedef | `(type Sample (c-type "sample_t"))`. Clang classifies the underlying integer, `float`, `double`, or `long double` in the selected header and target context. The native spelling and ABI remain intact through Wove parameters, results, locals, and borrows. |
 | Lend a C string | `(:pragma (c_cstr path))` on the bridge function adapts the byte view for `path`. |
 | Own a C handle | `(type File (:pragma (c_owned (drop fclose))) (c-type "FILE *"))`. |
-| Lend a native owner to a helper | An ordinary Wove function can take `(shared-ref File)` or `(mut-ref File)`, then use `borrow-shared` or `borrow-mut` to forward the loan to another helper or native call. The exact defining owner type is preserved, including through import aliases. |
+| Lend a native owner to a helper | An ordinary Wove function can take `(shared-ref File)` or `(mut-ref File)`, then use `&shared` or `&mut` to forward the loan to another helper or native call. The exact defining owner type is preserved, including through import aliases. |
 | Select an optional native declaration | `(:pragma (c_optional))` checks availability against the header and target. With `c_macro`, the definition must be function-like and have the declared fixed arity. With `c_prototype`, Clang must see a compatible fixed C prototype, including pointee qualifiers and result type. A missing or incompatible declaration is diagnosed at the selector. |
 | Export a shared-library function | Add its source to `entry.lib` in `wovec.jsonc` and mark the function `(:pragma (c_export))`. |
 
