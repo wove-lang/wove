@@ -1,0 +1,140 @@
+(module cache_snapshot_arguments
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Derive preprocessing and immutable object commands from the exact prepared driver argv.")
+
+	(use wove-file "../../driver/arguments.wove" (only write_plain_argument))
+	(use wove-file "../../io/process.wove" (only valid_program copy_argument))
+	(use wove-file "../../text/packed.wove" (only argument_end starts_with))
+	(use wove-file "../../text/equal.wove" (only equal_bytes))
+	(use wove-file "../../text/copy.wove" (only append_bytes))
+
+	(let compile_action "-c")
+	(let preprocess_action "-E")
+	(let output_option "-o")
+	(let language_option "-x")
+	(let c_language "c")
+	(let snapshot_language "cpp-output")
+	(let response_prefix "@")
+	(let overlay_flags "-Xclang\0-ivfsoverlay\0-Xclang\0")
+
+	(fn rewrite_cache_arguments
+		(:doc "Replace only one proved compile action, output operand and effective C language value; preserve all other words and their order.")
+		(params (original (shared (array u8))) (source (shared (array u8))) (object (shared (array u8)))
+			(output (shared (array u8))) (preprocess bool)) (returns (array u8))
+		(body
+			(if
+				(:doc "All path operands must retain their full native C-string identity.")
+				(bool:not (bool:and (call valid_program (&shared source))
+					(bool:and (call valid_program (&shared object)) (call valid_program (&shared output)))))
+				(then (return (array:alloc u8 0i32))))
+			(if
+				(:doc "Input, immutable capture and object roles cannot alias one another in the prepared command.")
+				(bool:or (call equal_bytes (&shared source) (&shared object))
+					(bool:or (call equal_bytes (&shared source) (&shared output))
+						(preprocess.and (call equal_bytes (&shared object) (&shared output)))))
+				(then (return (array:alloc u8 0i32))))
+			(let width (original.len.to-u64.add (output.len.to-u64.add 32u64)))
+			(if (width.gt 2147483647u64) (then (return (array:alloc u8 0i32))))
+			(let allocated (array:try-alloc u8 width.to-i32))
+			(if allocated.is-null (then (return (array:alloc u8 0i32))))
+			(let-mut packed (move allocated.unwrap))
+			(let-mut cursor 0i32)
+			(let-mut written 0i32)
+			(let-mut action_count 0i32)
+			(let-mut source_count 0i32)
+			(let-mut output_count 0i32)
+			(let-mut language_count 0i32)
+			(while
+				(:doc "Ambiguous, unterminated and response-file commands keep the ordinary compile path.")
+				(cursor.lt original.len)
+				(body
+					(let end (call argument_end (&shared original) cursor))
+					(if (end.eq original.len) (then (return (array:alloc u8 0i32))))
+					(let word (&shared (original.range cursor end)))
+					(if (call starts_with (&shared word) (&shared response_prefix)) (then (return (array:alloc u8 0i32))))
+					(set cursor end.inc)
+					(if
+						(:doc "An already-preprocessing command cannot be treated as an object producer.")
+						(call equal_bytes (&shared word) (&shared preprocess_action))
+						(then (return (array:alloc u8 0i32))))
+					(if
+						(:doc "The original compile action becomes -E only for the fresh preprocessing job.")
+						(call equal_bytes (&shared word) (&shared compile_action))
+						(then
+							(set action_count action_count.inc)
+							(if
+								(:doc "Immutable compilation retains the original object action.")
+								preprocess
+								(then (set written (call write_plain_argument (&shared preprocess_action) (&mut packed) written)))
+								(else (set written (call write_plain_argument (&shared word) (&mut packed) written))))
+							(continue)))
+					(set written (call write_plain_argument (&shared word) (&mut packed) written))
+					(if
+						(:doc "The complete original source operand stays visible to configured Clang wrappers.")
+						(call equal_bytes (&shared word) (&shared source))
+						(then (set source_count source_count.inc)))
+					(let is_output (call equal_bytes (&shared word) (&shared output_option)))
+					(let is_language (call equal_bytes (&shared word) (&shared language_option)))
+					(if
+						(:doc "Known option operands are consumed before they could be mistaken for a new action or source.")
+						(is_output.or is_language)
+						(then
+							(let last (call argument_end (&shared original) cursor))
+							(if (last.eq original.len) (then (return (array:alloc u8 0i32))))
+							(let operand (&shared (original.range cursor last)))
+							(if
+								(:doc "A different or duplicate output cannot authorize writing the caller's snapshot path.")
+								is_output
+								(then
+									(if (bool:not (call equal_bytes (&shared operand) (&shared object))) (then (return (array:alloc u8 0i32))))
+									(set output_count output_count.inc)
+									(set written (call write_plain_argument (&shared output) (&mut packed) written)))
+								(else
+									(if (bool:not (call equal_bytes (&shared operand) (&shared c_language))) (then (return (array:alloc u8 0i32))))
+									(set language_count language_count.inc)
+									(if
+										(:doc "Replace the existing language at its original slot so no later -x c can undo cpp-output.")
+										preprocess
+										(then (set written (call write_plain_argument (&shared c_language) (&mut packed) written)))
+										(else (set written (call write_plain_argument (&shared snapshot_language) (&mut packed) written))))))
+							(set cursor last.inc)))))
+			(if
+				(:doc "Only one complete source/action/output/language tuple identifies the prepared object job.")
+				(bool:not (bool:and (action_count.eq 1i32) (bool:and (source_count.eq 1i32)
+					(bool:and (output_count.eq 1i32) (language_count.eq 1i32)))))
+				(then (return (array:alloc u8 0i32))))
+			(if written.ltz (then (return (array:alloc u8 0i32))))
+			(return (call copy_argument (&shared (packed.range 0i32 written))))))
+
+	(fn cache_preprocess_arguments
+		(:doc "Fresh preprocessing preserves every compile option except the action and output path; no -P or diagnostic suppression is added.")
+		(params (original (shared (array u8))) (source (shared (array u8))) (object (shared (array u8)))
+			(snapshot (shared (array u8)))) (returns (array u8))
+		(body (return (call rewrite_cache_arguments (&shared original) (&shared source)
+			(&shared object) (&shared snapshot) (bool true)))))
+
+	(fn cache_snapshot_arguments
+		(:doc "Compile immutable preprocessed bytes through one file-only overlay while retaining the original source operand and output.")
+		(params (original (shared (array u8))) (source (shared (array u8))) (object (shared (array u8)))
+			(overlay (shared (array u8)))) (returns (array u8))
+		(body
+			(if (bool:not (call valid_program (&shared overlay))) (then (return (array:alloc u8 0i32))))
+			(if
+				(:doc "The file-only overlay itself must remain separate from both the source and object paths.")
+				(bool:or (call equal_bytes (&shared overlay) (&shared source))
+					(call equal_bytes (&shared overlay) (&shared object)))
+				(then (return (array:alloc u8 0i32))))
+			(let rewritten (call rewrite_cache_arguments (&shared original) (&shared source)
+				(&shared object) (&shared object) (bool false)))
+			(if rewritten.len.eqz (then (return (array:alloc u8 0i32))))
+			(let width (rewritten.len.to-u64.add (overlay_flags.len.to-u64.add overlay.len.to-u64.inc)))
+			(if (width.gt 2147483647u64) (then (return (array:alloc u8 0i32))))
+			(let allocated (array:try-alloc u8 width.to-i32))
+			(if allocated.is-null (then (return (array:alloc u8 0i32))))
+			(let-mut packed (move allocated.unwrap))
+			(let start (call append_bytes (&shared overlay_flags) (&mut packed) 0i32))
+			(let next (call write_plain_argument (&shared overlay) (&mut packed) start))
+			(let end (call append_bytes (&shared rewritten) (&mut packed) next))
+			(return (move packed))))
+)
