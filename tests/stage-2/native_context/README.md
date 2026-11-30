@@ -7,7 +7,10 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 This is the internal prototype for [#1099](https://github.com/wove-lang/wove/issues/1099)
 and native certificate port [#1132](https://github.com/wove-lang/wove/issues/1132).
-Production `--parallel` admission and its build path are unchanged.
+The explicit experiment remains available. Production `--parallel` can now
+use the same complete certificate for ordinary executable graphs, with a
+private exact-input witness retained through object compilation, linking
+and publication. Default, disabled-parallel and one-job builds avoid it.
 
 The Wove planner starts with the native dependency catalogue and closes each
 candidate over its exact checked signatures, layout fields/elements, ownership
@@ -37,7 +40,7 @@ facts. Clang's two printed spellings of the built-in Boolean type are normalized
 The exact selected frontend option bytes are retained with the experiment.
 
 `closure-interface` reports a completed Wove interface and, when requested, a
-matching ABI batch. It is not production build admission. Adding
+matching ABI batch. This report alone is not build admission. Adding
 `WOVE_CONTEXT_CERTIFICATE=1` requires those same three ABI batches and runs the
 complete Stage 2 Wove certificate. Its `closure-certificate` row records the
 transport status and failed proof rule separately from declaration/definition
@@ -119,10 +122,27 @@ this experiment adds no process scheduler or cache. The output directory must be
 new. Results from a cross-link are not evidence that the compiler ran on that
 target.
 
-Remaining production work includes moving the complete use/context gate into the
-native build coordinator, binding it to normal private build staging/publication,
-and supporting currently declined worker adapters and source-context effects.
-No native bridge member is enabled by this internal partitioning experiment.
+Production uses this complete gate in the existing bounded object runner, with
+the original native context first and body units afterward. A private witness
+retains the explicit selected launch pathname and resolved executable identity/edit
+times, exact option/context bytes,
+and every certified input's native identity/edit times and complete bytes.
+Every certificate and staged job uses that bound pathname while retaining the
+configured program in argv[0]. Bare PATH, relative components and explicit paths
+use the same transport. An unlaunchable first candidate declines before admission
+instead of certifying a different PATH fallback executable.
+Checks before objects, after draining them, after linking, and at deferred
+publication detect observed changes without repeating AST or preprocessing
+observations. Real object dependency graphs must remain within that admitted
+physical input inventory, including when a new include wins search order.
+The jobs read live includes: before/after observations are not a
+continuous filesystem snapshot guarantee. A changed input fails preparation;
+an unchanged ordinary tool failure retains canonical checked C for inspection,
+as the serial path does. Neither path publishes native-only C as retained C.
+The `production/` manifest covers public opt-in, profile/one-job/disabled gates,
+ordered objects/linking, mutations and failure cleanup. Worker adapters and
+unproved source-context effects remain conservative serial fallbacks. This
+partitioning work enables no additional native bridge declaration.
 
 The pure native certificate reader lives in `stage-2/clang/context/`. It retains
 byte spans in contiguous token/declaration tables, indexes complete keys with

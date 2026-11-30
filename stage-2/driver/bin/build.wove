@@ -8,7 +8,7 @@
 	Ordinary builds keep checked C after a tool failure. Debug builds
 	commit each executable against its own retained source and symbols.`)
 
-	(use wove-file "../timing.wove" (only (type CommandTiming) time_phase (value probe_phase) (value native_phase) (value no_phase)))
+	(use wove-file "../timing.wove" (only (type CommandTiming) time_phase (value probe_phase) (value native_phase) (value no_phase) (value write_phase)))
 	(use (:pragma (cfg (os "linux"))) c-header "<stdlib.h>" (only mkdtemp))
 	(use (:pragma (cfg (os "macos"))) c-header "<unistd.h>" (only mkdtemp))
 	(use c-header "<unistd.h>" (only access X_OK unlink rmdir close))
@@ -25,12 +25,13 @@
 	(use wove-file "./test_runtime.wove" (only create_test_stage stage_test_runtime))
 	(use wove-file "./dependencies.wove" (only check_resolved_headers))
 	(use wove-file "./jobs.wove" (only clang_trace_environment read_job_sysroot))
+	(use wove-file "../native_context/production.wove" (only restore_context_serial production_context_unchanged))
 	(use wove-file "./parallel_options.wove" (only parallel_partition))
 	(use wove-file "./parallel.wove" (only run_parallel_clang (type NativeTool)))
 	(use wove-file "../prepared/state.wove" (only (type NativePreparation)))
 	(use wove-file "../../emit/units.wove" (only write_unit_name (value max_unit_name_length)))
 	(use wove-file "../output.wove" (only retain_checked_unit (value native_runtime_header) (value native_runtime_source)))
-	(use wove-file "../diagnostics.wove" (only report_argv report_native_argument_failure (value project_file)))
+	(use wove-file "../diagnostics.wove" (only report_argv report_native_argument_failure (value project_file) (value publish_failure)))
 	(use wove-file "../protection.wove" (only no_destination_protection (type BuildProtection)))
 	(use wove-file "../publication.wove" (only ensure_parents stage_file))
 	(use wove-file "../files.wove" (only canonical_path path_identity same_path_identity))
@@ -61,6 +62,8 @@
 	(let publish_binary_failure "could not publish executable")
 	(let retained_image_failure "retained C strings require an executable image")
 	(let retained_callback_image_failure "retained C callbacks require an executable image")
+	(let context_changed_message "native inputs changed after certification")
+	(let native_context_name "main.c")
 	(let clang_failure "clang failed with status ")
 	(let compile_unit " while compiling ")
 	(let test_stage_failure "could not prepare private test build")
@@ -127,7 +130,7 @@
 
 	(fn report_clang_status
 		(:doc `Make the native status visible in the diagnostic and propagate child exit or signal status.`)
-		(params (status i32) (failed_unit i32) (human bool)) (returns i32)
+		(params (status i32) (failed_unit i32) (native_context bool) (human bool)) (returns i32)
 		(body
 			(let capacity (i32:add (clang_failure.len.add 11i32)
 				(compile_unit.len.add max_unit_name_length)))
@@ -139,8 +142,14 @@
 				failed_unit.not-ltz
 				(then
 					(let at (call append_bytes (borrow-shared compile_unit) (borrow-mut message) end))
-					(let width (call write_unit_name failed_unit (borrow-mut (message.range at capacity))))
-					(set end (at.add width))))
+					(if
+						(:doc "The original context retains main.c; body ordinal zero follows it in the certified job list.")
+						(native_context.and failed_unit.eqz)
+					(then (set end (call append_bytes (borrow-shared native_context_name) (borrow-mut message) at)))
+						(else
+							(let index (if native_context (then failed_unit.dec) (else failed_unit)))
+							(let width (call write_unit_name index (borrow-mut (message.range at capacity))))
+							(set end (at.add width))))))
 			(let diagnostic (call report_argv 68u32 0i32 (borrow-shared (message.range 0i32 end)) human))
 			(if status.gtz (then (return status)))
 			(return diagnostic)))
@@ -285,15 +294,15 @@
 			(let result (call publish_clang_result (borrow-shared path) (borrow-shared target)
 				(borrow-shared retained) (borrow-shared unit) (borrow-shared binary) (borrow-shared public_header)
 				(borrow-shared directory) (borrow-shared debug) (borrow-shared trace) (borrow-shared jobs)
-				library_context/os prepared/debug_build (invocation/command.eq test_command)
-				prepared/executable_requirement prepared/tool target_index human))
+				library_context/os prepared/native_context prepared/debug_build (invocation/command.eq test_command)
+				prepared/executable_requirement prepared/tool target_index human (borrow-mut timer)))
 			(return (NativeBuild.new (status result/status) (retained result/retained) (numbered prepared/numbered)))))
 
 	(fn preparation_failure
 		(:doc "Preserve a reported preparation error before any native publication can occur.")
 		(params (status i32)) (returns NativePreparation)
 		(body (return (NativePreparation.new (status status) (tool NativeTool.alloc)
-			(numbered (bool false)) (debug_build (bool false)) (executable_requirement 0u32)))))
+			(numbered (bool false)) (native_context (bool false)) (debug_build (bool false)) (executable_requirement 0u32)))))
 
 	(fn prepare_in_directory
 		(:doc `Keep the runtime and executable private until the generated source has compiled successfully.`)
@@ -367,13 +376,18 @@
 				(:doc "The null operand probe and the native compiler use the same logical C filename.")
 				debug_build
 				(then (set debug_source (call append_path (borrow-shared debug) (borrow-shared main_suffix)))))
-			(let emitted (call compile_input (borrow-shared path) (borrow-shared retained)
+			(let emission (call compile_input (borrow-shared path) (borrow-shared retained)
 				(borrow-shared unit) (borrow-shared debug_source) (borrow-shared (options.range 0i32 probe_end))
 				(borrow-shared (options.range probe_end libraries_end))
 				context protection target_index (bool false) partition human
 				(borrow-shared (options.range frontend/defines_start frontend/defines_end)) (borrow-mut timer) (borrow-shared environment)))
+			(let emitted emission/status)
 			(call time_phase (borrow-mut timer) no_phase)
-			(if emitted.gtz (then (return (call preparation_failure emitted))))
+			(if
+				(:doc "A partial native-context stage is removed as a whole even when preparation fails before object launch.")
+				emitted.gtz
+				(then (return (NativePreparation.new (status emitted) (tool NativeTool.alloc) (numbered emission/native_context) (native_context emission/native_context)
+					(debug_build (bool false)) (executable_requirement 0u32)))))
 			(let executable_requirement (call executable_image_requirement (borrow-shared unit)))
 			(if
 				(:doc "A negative emission result is the complete private numbered stage's unit count.")
@@ -381,11 +395,22 @@
 				(then
 					(let program (call clang_program))
 					(let tool (call run_parallel_clang (borrow-shared program) (borrow-shared unit) (borrow-shared binary)
-						(i32:sub 0i32 emitted) partition context/os library
+						(i32:sub 0i32 emitted) partition emission/native_context context/os library
 						(borrow-shared exports) (borrow-shared name) (borrow-shared bytes) (borrow-shared config)
 						invocation (borrow-shared arguments) (borrow-shared nodes) (borrow-shared settings)
 						protection target_index human (borrow-mut timer)))
-					(return (NativePreparation.new (status tool/checked) (tool tool) (numbered (bool true))
+					(if
+						(:doc "The runner has reaped all objects and the link on success or failure before canonical C is restored.")
+						(bool:and emission/native_context (bool:or tool/status.not-eqz tool/checked.gtz))
+						(then
+							(call time_phase (borrow-mut timer) write_phase)
+							(if
+								(:doc "A failed restoration never publishes the image or a native-only source as retained canonical C.")
+								(bool:not (call restore_context_serial (borrow-shared unit)))
+								(then (return (NativePreparation.new
+									(status (call report_argv 65u32 target_index (borrow-shared publish_failure) human))
+									(tool tool) (numbered (bool true)) (native_context emission/native_context) (debug_build (bool false)) (executable_requirement executable_requirement)))))))
+					(return (NativePreparation.new (status tool/checked) (tool tool) (numbered (bool true)) (native_context emission/native_context)
 						(debug_build (bool false)) (executable_requirement executable_requirement)))))
 			(if
 				(:doc "Add the final source location while the exact translation unit is still private.")
@@ -411,16 +436,32 @@
 				(borrow-shared (options.range 0i32 end)) (borrow-shared trace)
 				(borrow-shared jobs) protection target_index human))
 			(call time_phase (borrow-mut timer) no_phase)
-			(return (NativePreparation.new (status tool/checked) (tool tool) (numbered (bool false))
+			(return (NativePreparation.new (status tool/checked) (tool tool) (numbered (bool false)) (native_context (bool false))
 				(debug_build debug_build) (executable_requirement executable_requirement)))))
 
 	(fn publish_clang_result
 		(:doc "Use the same executable and library publication policy for both native compile paths.")
 		(params (path (shared-array u8)) (target (shared-array u8)) (retained (shared-array u8)) (unit (shared-array u8))
 			(binary (shared-array u8)) (public_header (shared-array u8)) (directory (shared-array u8)) (debug (shared-array u8))
-			(trace (shared-array u8)) (jobs (shared-array u8)) (library_os u8) (debug_build bool) (test bool) (executable_requirement u32)
-			(tool NativeTool) (target_index i32) (human bool)) (returns NativeBuild)
+			(trace (shared-array u8)) (jobs (shared-array u8)) (library_os u8) (native_context bool) (debug_build bool) (test bool) (executable_requirement u32)
+			(tool NativeTool) (target_index i32) (human bool) (timer (mut-array CommandTiming))) (returns NativeBuild)
 		(body
+			(if
+				(:doc "A successful admitted build rechecks its live-input witness at the publication boundary, after any cross-entry delay.")
+				(bool:and native_context (tool/status.eqz.and tool/checked.eqz))
+				(then
+					(call time_phase (borrow-mut timer) probe_phase)
+					(if
+						(:doc "A changed input after admission is a failure that preserves every previous public artifact.")
+						(bool:not (call production_context_unchanged (borrow-shared unit)))
+						(then (return (call native_build_result
+							(call report_argv 69u32 target_index (borrow-shared context_changed_message) human) (bool false)))))
+					(call time_phase (borrow-mut timer) write_phase)
+					(if
+						(:doc "Only this trusted post-drain transition replaces the compiled original context with its captured canonical serial C.")
+						(bool:not (call restore_context_serial (borrow-shared unit)))
+						(then (return (call native_build_result
+							(call report_argv 65u32 target_index (borrow-shared publish_failure) human) (bool false)))))))
 			(let library library_os.gtz)
 			(let status tool/status)
 			(let checked tool/checked)
@@ -443,7 +484,7 @@
 					(if
 						(:doc "Report the failed tool before looking for a runnable test image.")
 						status.not-eqz
-						(then (return (call native_build_result (call report_clang_status status tool/failed_unit human) (bool false)))))
+						(then (return (call native_build_result (call report_clang_status status tool/failed_unit native_context human) (bool false)))))
 					(if
 						(:doc "Verify that the private output is an executable before dispatching the inventory.")
 						(bool:not (call linked_executable_image (borrow-shared binary)))
@@ -454,8 +495,8 @@
 				(:doc "A failed shared link leaves the last library, header, and retained source intact.")
 				library
 				(then
-					(if status.not-eqz
-						(then (return (call native_build_result (call report_clang_status status tool/failed_unit human) (bool false)))))
+					(if (:doc "Failed links cannot publish a partial shared-library artifact set.") status.not-eqz
+						(then (return (call native_build_result (call report_clang_status status tool/failed_unit native_context human) (bool false)))))
 					(return (call publish_library (borrow-shared path) (borrow-shared target)
 						(borrow-shared retained) (borrow-shared unit) (borrow-shared binary)
 						(borrow-shared public_header) library_os target_index human))))
@@ -463,8 +504,8 @@
 				(:doc `Only a successful debug invocation can publish its own source and symbol directory.`)
 				debug_build
 				(then
-					(if status.not-eqz
-						(then (return (call native_build_result (call report_clang_status status tool/failed_unit human) (bool false)))))
+					(if (:doc "A failed debug build cannot publish its source or symbols.") status.not-eqz
+						(then (return (call native_build_result (call report_clang_status status tool/failed_unit native_context human) (bool false)))))
 					(return (call native_build_result (call publish_debug (borrow-shared path)
 						(borrow-shared target) (borrow-shared directory) (borrow-shared debug)
 						(borrow-shared trace) (borrow-shared jobs) target_index human) (bool false)))))
@@ -474,7 +515,7 @@
 			(if
 				(:doc `An ordinary tool failure still leaves the checked C available for inspection.`)
 				status.not-eqz
-				(then (return (call native_build_result (call report_clang_status status tool/failed_unit human) (bool true)))))
+				(then (return (call native_build_result (call report_clang_status status tool/failed_unit native_context human) (bool true)))))
 			(return (call native_build_result (call install_binary (borrow-shared path) (borrow-shared target)
 				(borrow-shared binary) target_index human) (bool true)))))
 
