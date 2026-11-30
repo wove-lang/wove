@@ -821,3 +821,9 @@ $(STAGE1)/%.tracked: $(OWNERSHIP_TESTS)/allocations.c $(STAGE1)/%.tracked.o $(ST
 $(STAGE1)/reborrow.disjoint_fields.tracked: $(OWNERSHIP_TESTS)/reborrow.disjoint_fields.tracking.c \
 	$(STAGE1)/reborrow.disjoint_fields.tracked.o $(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
+
+# Match each whole-record replacement and its later lexical cleanup against the allocation ledger.
+$(addprefix $(STAGE1)/record_reassignment/,control.tracked owners.tracked): $(STAGE1)/record_reassignment/%.tracked: \
+	$(OWNERSHIP_TESTS)/record_reassignment/%.tracking.c $(STAGE1)/record_reassignment/%.tracked.o \
+	$(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"

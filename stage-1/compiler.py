@@ -2067,9 +2067,10 @@ class FunctionEmitter:
 					raise SourceError(target.line)
 				destination = binding.value
 			kind = destination.kind
-			replace_owner = isinstance(kind, BufferType) and kind.access == OWNED
+			replace_owner = (isinstance(kind, BufferType) and kind.access == OWNED
+				or not projected and isinstance(kind, Record) and owns(kind))
 			copy_value = kind in SCALAR_TYPES or isinstance(kind, Record) and copyable(kind) or binding.native
-			# Views and other owning shapes cannot be rebound by the seed.
+			# Whole owning records reuse their existing slot and recursive cleanup.
 			if not binding.writable or not (copy_value or replace_owner):
 				raise SourceError(node.line)
 			value = self.typed(operand, kind)
@@ -2078,7 +2079,9 @@ class FunctionEmitter:
 				self.check_native_value(destination)
 			# The replacement can read or move the old owner before the slot is retired.
 			if replace_owner:
-				self.emit_line(f"wvrt_array_drop({destination.c});")
+				# Nested fields share the same reverse-order destruction as lexical cleanup.
+				for statement in drop_statements(kind, destination.c):
+					self.emit_line(statement)
 				# Only a whole-slot replacement restores a moved root binding.
 				if not projected:
 					self.moved.discard(binding)
