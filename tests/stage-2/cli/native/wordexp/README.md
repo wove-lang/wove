@@ -34,9 +34,12 @@ sanitizers because process exit does not unwind Wove resource scopes.
 
 `WRDE_NOSYS` expectations follow the audited native profiles: Darwin exposes
 it in all four, while glibc exposes it with X/Open/GNU settings. It can be an
-enum, so these cases use the existing profile manifest rather than the
-shared address-of-declaration availability probe. The provider itself uses
-ordinary `c_optional`, preserving native diagnostics when unavailable.
+enum, so it uses the ordinary native integer-constant binding. A synthetic
+project-header enum verifies that this path accepts enum values. Hidden
+glibc profiles use the existing native-error field manifest and preserve
+Clang's undeclared-identifier diagnostic. Neither the macro-only
+`c_optional` check nor the shared address-of-declaration probe can admit
+an enum constant; no compiler or runner extension is needed.
 
 Run `make test-native-wordexp`. The shared matrix covers C11, C17 and C23
 under ISO, POSIX, X/Open and extension profiles. No header-specific runner

@@ -1075,8 +1075,13 @@ reserved offset initialized by `native:alloc`. This guarantees the documented
 offset interpretation without accepting append/reuse flags. Native shell
 expansion behavior still applies. The six flag constants and five standard
 error statuses retain their header values. The additional `WRDE_NOSYS` is
-optional: glibc exposes it under X/Open feature settings, while the audited
-Darwin SDK exposes it in all four profiles.
+feature-dependent: glibc exposes its enum under X/Open settings, while the
+audited Darwin SDK exposes a macro in all four profiles. It uses an ordinary
+native integer constant binding, which accepts either spelling. Selecting it
+where the header hides it preserves Clang's original diagnostic. The existing
+`c_optional` integer contract checks macro definitions and is unsuitable for
+this enum; this slice adds no availability checker. The generic optional-enum
+follow-up is tracked separately in #1191.
 
 Exactly status zero and `WRDE_NOSPACE` activate the existing owner under
 the generic initializer contract from #1170. Both complete and partial
