@@ -1367,8 +1367,14 @@ class FunctionEmitter:
 		self.emit_line(f"if ({condition.c}) {{")
 		self.scopes.append({})
 		first = self.expression(then_operand)
-		# The driver also selects between exact optional owned array results.
-		if not (copyable(first.kind) or isinstance(first.kind, OptionalOwner)):
+		# Fresh owning Wove record calls transfer through the same join slot as a direct call result.
+		owning_calls = (
+			isinstance(first.kind, Record) and not first.kind.native and owns(first.kind)
+			and isinstance(then_operand, Form) and then_operand.tag == "call"
+			and isinstance(else_operand, Form) and else_operand.tag == "call"
+		)
+		# Keep scalar/copyable and optional-owner branches unchanged outside this call-return slice.
+		if not (copyable(first.kind) or isinstance(first.kind, OptionalOwner) or owning_calls):
 			raise SourceError(then_operand.line)
 		result = self.value_slot(first.kind)
 		self.emit_line(f"{result.c} = {first.c};")

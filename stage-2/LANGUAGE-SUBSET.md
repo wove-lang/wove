@@ -124,6 +124,13 @@ drops its remaining owners when it exits. After an `if`, an owner must
 be available along every continuing path before it can be used. Each
 path back to a `while` condition must preserve owners live on entry.
 
+An `if` value selects one expression from its `then` and `else` arms after
+evaluating its Boolean condition once. Matching call results may return an
+owning Wove record into a local binding or the surrounding return. Only the
+selected call executes; its fields transfer through the existing move and
+scope-cleanup rules. Scalar/copyable and optional-array values keep their
+existing conditional behavior.
+
 Use `(array:alloc T count)` for a local owned array with `u8`, `i32`,
 owned byte rows, or a Wove record as its element type. Use `array:len`,
 `array:get`, and `array:set` with exact element types and `i32` indices. Use

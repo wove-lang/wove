@@ -873,3 +873,9 @@ $(addprefix $(STAGE1)/record_reassignment/,control.tracked owners.tracked): $(ST
 	$(OWNERSHIP_TESTS)/record_reassignment/%.tracking.c $(STAGE1)/record_reassignment/%.tracked.o \
 	$(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
+
+# Check selected owning-record results and recursive cleanup through the existing allocator ledger.
+$(addprefix $(STAGE1)/owned_if/,control.tracked cleanup.tracked): $(STAGE1)/owned_if/%.tracked: \
+	$(OWNERSHIP_TESTS)/owned_if/%.tracking.c $(STAGE1)/owned_if/%.tracked.o \
+	$(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
