@@ -162,9 +162,12 @@ bound view keeps the original element type. Its loan permits reads and
 shared reborrows and prevents writes or moves through the source until
 the binding's block exits.
 
-A `(shared Record)` parameter accepts a shared borrow of an existing
-record or array element. Its fields can be read or borrowed from the
-original storage. An array of owning records starts with empty slots.
+A `(shared Record)` or `(mut Record)` parameter accepts the matching borrow
+of an existing record or array element. Its fields refer to the original
+storage; mutable references also support projected field assignment and
+mutable array-field borrows. A mutable record reference can be forwarded or
+reborrowed as shared. Copying a record value keeps independent inline fields.
+An array of owning records starts with empty slots.
 A store initializes or replaces a slot, dropping its previous value.
 Borrowing an empty slot traps.
 
