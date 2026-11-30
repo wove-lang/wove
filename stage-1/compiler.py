@@ -203,7 +203,7 @@ class OptionalOwner:
 
 @dataclass(frozen=True)
 class FixedArrayType:
-	element: str
+	element: str | Record
 	count: int
 
 
@@ -339,7 +339,8 @@ def c_type(kind: Type) -> str:
 		return c_type(kind.payload)
 	# Inline arrays are passed by value through their generated C type.
 	if isinstance(kind, FixedArrayType):
-		return f"wv_seed_fixed_{kind.element}_{kind.count}"
+		element = kind.element.c_name if isinstance(kind.element, Record) else kind.element
+		return f"wv_seed_fixed_{element}_{kind.count}"
 	return kind.c_name if isinstance(kind, (Record, NativeType)) else C_TYPE[kind]
 
 
@@ -381,12 +382,15 @@ def read_integer_literal(node: Form) -> Value:
 	return Value(node.tag, spelling)
 
 
-# Read an inline integer array shape with an exact nonnegative extent.
-def read_fixed_array_type(node: Node) -> FixedArrayType:
+# Read an inline scalar or copyable Wove record array with an exact nonnegative extent.
+def read_fixed_array_type(node: Node, records: dict[str, NamedType] | None = None) -> FixedArrayType:
 	element_node, count_node = checked_form(node, "array", 2).operands
-	element = identifier(element_node)
-	# Only supported scalar elements can be copied by the seed's inline array representation.
-	if element not in SCALAR_TYPES:
+	name = identifier(element_node)
+	element = (records or {}).get(name, name)
+	# Native layouts and ownership-bearing elements stay outside this bootstrap slice.
+	if element not in SCALAR_TYPES and not (
+		isinstance(element, Record) and not element.native and copyable(element)
+	):
 		raise SourceError(element_node.line)
 	# The extent is a decimal atom in the fixed array type form.
 	if not isinstance(count_node, Atom) or count_node.quoted or not re.fullmatch(r"[0-9]+", count_node.text):
@@ -415,11 +419,13 @@ def read_scalar_literal(node: Form) -> Value:
 
 
 # Resolve a fixed initializer's shape and element operands before lowering it.
-def fixed_array_initializer(node: Form) -> tuple[FixedArrayType, tuple[Node, ...]]:
+def fixed_array_initializer(
+	node: Form, records: dict[str, NamedType] | None = None
+) -> tuple[FixedArrayType, tuple[Node, ...]]:
 	# The first operand supplies the element type and extent.
 	if not node.operands:
 		raise SourceError(node.line)
-	kind = read_fixed_array_type(node.operands[0])
+	kind = read_fixed_array_type(node.operands[0], records)
 	elements = node.operands[1:]
 	expected = kind.count if node.tag == "array:new" else 1
 	# A repetition takes one value, whereas an explicit initializer lists every element.
@@ -671,7 +677,14 @@ def parameter_type(node: Node, records: dict[str, NamedType]) -> Type:
 			return kind
 	# Fixed-array value parameters keep the existing exact two-operand subset.
 	if isinstance(node, Form) and node.tag == "array":
-		return read_fixed_array_type(node)
+		return read_fixed_array_type(node, records)
+	# Exact inline loans use the existing typed slice ABI and retain the caller's actual extent.
+	if isinstance(node, Form) and node.tag in ("shared", "mut"):
+		target, = checked_form(node, arity=1).operands
+		# Only the fixed-array form needs this path; ordinary views and record loans keep theirs.
+		if isinstance(target, Form) and target.tag == "array" and len(target.operands) == 2:
+			fixed = read_fixed_array_type(target, records)
+			return BufferType(SHARED if node.tag == "shared" else MUT, fixed.element)
 	view = array_view_operand(node)
 	# Ordinary record permissions preserve the original Wove storage through a pointer.
 	if view is None:
@@ -732,7 +745,7 @@ def read_function(
 	if isinstance(result_node, Form) and result_node.tag == "array":
 		# An exact extent keeps the result inline with the existing fixed value ABI.
 		if len(result_node.operands) == 2:
-			result = read_fixed_array_type(result_node)
+			result = read_fixed_array_type(result_node, records)
 		else:
 			element_node, = checked_form(result_node, "array", 1).operands
 			result = BufferType(OWNED, read_owned_element(element_node, records))
@@ -1438,9 +1451,9 @@ class FunctionEmitter:
 			raise SourceError(node.line)
 		return self.temporary(value.kind, value.c)
 
-	# Lower scalar fixed arrays with inline storage and ordered element evaluation.
+	# Lower copyable fixed arrays with inline storage and ordered element evaluation.
 	def initialize_fixed_array(self, node: Form) -> Value:
-		kind, elements = fixed_array_initializer(node)
+		kind, elements = fixed_array_initializer(node, self.records)
 		self.fixed_arrays.add(kind)
 		# A repeat evaluates its operand once, even when the result is empty.
 		if node.tag == "array:repeat":
@@ -2389,9 +2402,9 @@ def prepare_functions(module: Module, *, entry: bool) -> None:
 					continue
 				# An array field keeps its exact inline or owning representation.
 				if isinstance(member.kind, Form):
-					# Exact scalar fields use the same inline layout as local fixed values.
+					# Exact copyable fields use the same inline layout as local fixed values.
 					if len(member.kind.operands) == 2:
-						kind = read_fixed_array_type(member.kind)
+						kind = read_fixed_array_type(member.kind, module.type_bindings)
 					else:
 						element, = checked_form(member.kind, "array", 1).operands
 						kind = BufferType(OWNED, read_owned_element(element, module.type_bindings))
@@ -3052,12 +3065,15 @@ def ordered_records(modules: list[Module]) -> Iterator[Record]:
 	active = set()
 	emitted = set()
 
-	# Follow only named record fields. Scalar members are already defined.
+	# Follow named records directly and through fixed fields; scalar members are already defined.
 	def visit(record: Record) -> Iterator[Record]:
 		active.add(record)
 		# A C field by value needs the complete type before the containing definition.
 		for member in record.fields.values():
 			dependency = member.kind
+			# An inline array requires its complete record element before the containing layout.
+			if isinstance(dependency, FixedArrayType):
+				dependency = dependency.element
 			# Only Wove definitions in the source graph participate in layout ordering.
 			if not isinstance(dependency, Record) or dependency not in sources or dependency in emitted:
 				continue
@@ -3065,6 +3081,11 @@ def ordered_records(modules: list[Module]) -> Iterator[Record]:
 			if dependency in active:
 				raise SourceError(member.line, sources[record])
 			yield from visit(dependency)
+		# Forward record declarations are fully resolved now; reject newly exposed owning elements.
+		for member in record.fields.values():
+			# An earlier unresolved field cannot smuggle an owning payload into inline copied storage.
+			if isinstance(member.kind, FixedArrayType) and not copyable(member.kind.element):
+				raise SourceError(member.line, sources[record])
 		active.remove(record)
 		emitted.add(record)
 		yield record
@@ -3121,8 +3142,12 @@ def emit_graph(modules: list[Module], headers: list[str], *, imports: dict[str, 
 
 	lines = [f"#include {operand}" for operand in headers]
 	lines.append("")
-	# Give every exact inline shape one ordinary C type before signatures reference it.
-	for kind in sorted(fixed_arrays, key=lambda shape: (shape.element, shape.count)):
+	shapes = sorted(fixed_arrays, key=lambda shape: (c_type(shape.element), shape.count))
+	# Scalar inline shapes have no record dependency and keep their original preamble position.
+	for kind in shapes:
+		# Record shapes wait until their complete element definition has been emitted.
+		if isinstance(kind.element, Record):
+			continue
 		lines.append(f"typedef struct {{ {c_type(kind.element)} items[{max(1, kind.count)}]; }} {c_type(kind)};")
 	# Separate any generated array types from the record declarations.
 	if fixed_arrays:
@@ -3130,6 +3155,11 @@ def emit_graph(modules: list[Module], headers: list[str], *, imports: dict[str, 
 	# Define nested layouts before emitting any functions that use them by value.
 	for record in records:
 		lines.extend(record_definition(record))
+		# Emit each record-array layout immediately after its element and before dependent records.
+		for kind in shapes:
+			# Nominal record identity also distinguishes structurally equal imported element types.
+			if kind.element is record:
+				lines.append(f"typedef struct {{ {c_type(record)} items[{max(1, kind.count)}]; }} {c_type(kind)};")
 		# An owning slot layout uses the complete record definition.
 		if record in owned_slots:
 			lines.extend(record_slot_definition(record))
