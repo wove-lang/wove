@@ -145,7 +145,7 @@ def prepare_tool(root, clang, options, target):
 
 
 # Check header queries and the optional compiler launch in their original order.
-def check_tool_calls(root, options):
+def check_tool_calls(root, options, fixtures):
 	log = root / "clang.jsonl"
 	calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 	# Lifecycle fixtures can count every launch without duplicating the complete argv matrix.
@@ -166,8 +166,12 @@ def check_tool_calls(root, options):
 	# Binary cases also verify their final build invocation and platform link flags.
 	if "arguments" in options:
 		builds = options.get(sys.platform, options["arguments"])
+		# External call groups bind complete commands to a finite host-bounded unit inventory.
+		if isinstance(builds, dict):
+			from tool_calls import load_calls
+			expected.extend(load_calls(builds, fixtures, root, calls))
 		# Multi-entry cases assert each native compilation before publication.
-		if builds and isinstance(builds[0], list):
+		elif builds and isinstance(builds[0], list):
 			expected.extend(builds)
 		else:
 			expected.append(builds)
@@ -183,13 +187,8 @@ def check_tool_calls(root, options):
 	scalar = [argv for argv in calls if any(arg.startswith("-ast-dump-filter=wvpr_native_scalar_types_") for arg in argv)]
 	assert len(scalar) <= 1, scalar
 	calls = [argv for argv in calls if argv not in scalar]
-	assert len(calls) == len(expected), calls
-	# Fixture expressions account for the private paths chosen by the driver.
-	for arguments, patterns in zip(calls, expected, strict=True):
-		assert len(arguments) == len(patterns), arguments
-		# Compare every argument without pinning the temporary directory names.
-		for actual, pattern in zip(arguments, patterns, strict=True):
-			assert re.fullmatch(pattern, actual), (actual, pattern)
+	from tool_calls import check_calls
+	check_calls(calls, expected)
 
 
 # Count the retained C patterns using common or host-specific expectations.
@@ -338,7 +337,7 @@ def check_case(compiler, clang, runtime, fixtures, row):
 		assert all(path.read_bytes() == original for path, original in preserved.items()), label
 		# Check optional probes before inspecting published artifacts.
 		if tool:
-			check_tool_calls(root, tool)
+			check_tool_calls(root, tool, fixtures)
 		# Check-only runs and rejected publication preserve the existing entries and their contents.
 		if preserve:
 			after = publication_snapshot(root)

@@ -68,8 +68,8 @@ def main():
 			# Only an explicit fixture option makes the simulated output usable.
 			if os.environ.get("WOVE_CLANG_EXECUTABLE") == "1":
 				output.chmod(0o700)
-		# Only a fixture-supplied dependency is reported by a simulated frontend.
-		if "WOVE_CLANG_DEPENDENCY" in os.environ:
+		# Only an explicitly requested frontend graph reports the fixture dependency; links keep ordinary stdout.
+		if "WOVE_CLANG_DEPENDENCY" in os.environ and "-dependency-dot" in arguments:
 			dependency = json.dumps(str(output.with_name(os.environ["WOVE_CLANG_DEPENDENCY"])))
 			sys.stdout.write(f'digraph "dependencies" {{\n  header_0 [ shape="box", label={dependency}];\n}}\n')
 		return int(os.environ["WOVE_CLANG_STATUS"])
