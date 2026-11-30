@@ -279,7 +279,7 @@ test-stage-2-native-cli: test-stage-2-prepared-entry test-stage-2-compile-enviro
 # Check complete prepared command transport and real-child receipts at independent widths.
 .PHONY: test-native-generation-execution
 test-native-generation-execution: $(NATIVE_COMPILER)
-	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/stage-2/generation/execution/check.py "$(NATIVE_COMPILER)"
+	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(NATIVE_COMPILER)" tests/stage-2/generation/execution/cases.jsonc
 
 # Check that native environment capture owns stable bytes across later libc changes.
 .PHONY: test-stage-2-compile-environment
