@@ -656,10 +656,38 @@ The serial path also handles debug builds, graphs with unverified native
 headers, and Clang options that cannot safely be repeated per unit.
 The retained `main.c` is the complete serial C translation unit in
 either mode.
+
+An opted-in executable graph that needs the original native context can
+also split after a complete native certificate. The driver keeps one
+`main.c` with the original C includes, storage and callbacks, and emits
+numbered Wove body units with `-ffreestanding`. All units keep the selected
+compiler, target, C standard, optimization and LTO settings. The existing
+bounded object runner drains every started child before one ordered final
+link. Libraries, test roots, debug builds and unsupported contexts retain
+their existing paths.
+
+Admission checks three batched ABI observations and complete preprocessed
+definitions, native state, callbacks and helper identity for the actual
+units. Bounded captures, dependencies and exact input bytes must be complete.
+A private witness binds the configured tool/options, frontend resource/SDK
+selection, resolved tool identity and edit times, and each input's identity,
+edit times and full bytes. The driver rechecks it before objects, after
+objects, after linking and immediately before publication; it does not repeat
+the AST observations. Each real object's captured dependency graph must also
+name only admitted physical inputs, so a newly preferred include cannot bypass
+the witness. These are before/after filesystem observations. Object
+compilations still read live includes, so they do not provide a continuous
+filesystem snapshot guarantee. An observed change after admission fails the
+build and preserves the previous executable and retained C. Unsupported
+evidence can decline before admission. The `check`, `probe`, `emit-c`,
+`compile-objects`, `link` and `write` timings include this work. Parallel
+compilation remains off by default.
+
 For eligible ordinary C bridges, the include audit uses the object
 compile's Clang settings. A successful split into N units adds N + 3
 Clang invocations for the audit. A graph with no selected C headers adds
-zero, and an unsuccessful audit stops at its first failed check.
+zero, and an unsuccessful audit stops at its first failed check. A declined
+narrow audit can then attempt the complete native-context certificate above.
 Ordinary `cc` and `bin` builds use explicit UTF-8 source paths or, when
 none are supplied, the effective profile's `entry.bin` and `entry.lib`
 source-to-destination maps. For example:
