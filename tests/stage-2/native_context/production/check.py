@@ -63,6 +63,11 @@ def main(compiler, clang, manifest, prepared=None):
 	manifest = Path(manifest).resolve()
 	data = read_manifest(manifest)
 	for case in data["cases"]:
+		# Count the fixture's eight declared eligible bodies under the host policy independently of compiler logs and requested jobs.
+		if case.get("objects") == "automatic":
+			online = os.sysconf("SC_NPROCESSORS_ONLN")
+			bound = min(2147483647, 2 * max(1, online))
+			case = case | {"objects": min(bound - 1, data["eligible_bodies"]) + 1}
 		with TemporaryDirectory(prefix="wove-production-context-") as temporary:
 			root = Path(temporary)
 			for destination, source in (data["files"] | case.get("files", {})).items():

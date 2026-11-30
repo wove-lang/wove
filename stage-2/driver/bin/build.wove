@@ -1,7 +1,7 @@
 (module native_bin_build
 	(:copyright "Copyright (c) 2026 wove contributors")
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(:doc `Compile one native C unit and publish the staged executable or shared library.
+	(:doc `Prepare a checked generation plan and publish the staged executable or shared library.
 
 	The private directory holds an immutable copy of the generated C and
 	the embedded runtime. Clang never receives the final executable path.
@@ -26,7 +26,8 @@
 	(use wove-file "./dependencies.wove" (only check_resolved_headers))
 	(use wove-file "./jobs.wove" (only clang_trace_environment read_job_sysroot))
 	(use wove-file "../native_context/production.wove" (only restore_context_serial production_context_unchanged))
-	(use wove-file "./parallel_options.wove" (only parallel_partition))
+	(use wove-file "./parallel_options.wove" (only native_build_policy))
+	(use wove-file "../generation/plan.wove" (only select_generation_plan (value native_context_layout) (value numbered_layout)))
 	(use wove-file "./parallel.wove" (only run_parallel_clang (type NativeTool)))
 	(use wove-file "../prepared/state.wove" (only (type NativePreparation)))
 	(use wove-file "../../emit/units.wove" (only write_unit_name (value max_unit_name_length)))
@@ -368,8 +369,10 @@
 				test
 				(then (set context (SelectionContext.new (mode test_mode) (os context/os)
 					(arch context/arch) (deployment context/deployment)))))
-			(let partition (call parallel_partition invocation (&shared arguments)
+			(let policy (call native_build_policy invocation (&shared arguments)
 				(&shared nodes) (&shared settings) (&shared (options.range 0i32 probe_end))))
+			(let generation policy/generation)
+			(let partition generation/unit_bound)
 			(let debug_build (bool:and (library.not.and test.not) (invocation/mode.eq 1u32)))
 			(let-mut debug_source (array:alloc u8 0i32))
 			(if
@@ -382,26 +385,28 @@
 				context protection target_index (bool false) partition human
 				(&shared (options.range frontend/defines_start frontend/defines_end)) (&mut timer) (&shared environment)))
 			(let emitted emission/status)
+			(let layout (call select_generation_plan generation emission/plan))
+			(let native_context (layout/layout.eq native_context_layout))
 			(call time_phase (&mut timer) no_phase)
 			(if
 				(:doc "A partial native-context stage is removed as a whole even when preparation fails before object launch.")
 				emitted.gtz
-				(then (return (NativePreparation.new (status emitted) (tool NativeTool.alloc) (numbered emission/native_context) (native_context emission/native_context)
+				(then (return (NativePreparation.new (status emitted) (tool NativeTool.alloc) (numbered native_context) (native_context native_context)
 					(debug_build (bool false)) (executable_requirement 0u32)))))
 			(let executable_requirement (call executable_image_requirement (&shared unit)))
 			(if
-				(:doc "A negative emission result is the complete private numbered stage's unit count.")
-				emitted.ltz
+				(:doc "The admitted generation plan carries original unit IDs independently of the process status.")
+				(bool:or (layout/layout.eq numbered_layout) native_context)
 				(then
 					(let program (call clang_program))
 					(let tool (call run_parallel_clang (&shared program) (&shared unit) (&shared binary)
-						(i32:sub 0i32 emitted) partition emission/native_context context/os library
+						layout policy/workers context/os library
 						(&shared exports) (&shared name) (&shared bytes) (&shared config)
 						invocation (&shared arguments) (&shared nodes) (&shared settings)
 						protection target_index human (&mut timer)))
 					(if
 						(:doc "The runner has reaped all objects and the link on success or failure before canonical C is restored.")
-						(bool:and emission/native_context (bool:or tool/status.not-eqz tool/checked.gtz))
+						(bool:and native_context (bool:or tool/status.not-eqz tool/checked.gtz))
 						(then
 							(call time_phase (&mut timer) write_phase)
 							(if
@@ -409,8 +414,8 @@
 								(bool:not (call restore_context_serial (&shared unit)))
 								(then (return (NativePreparation.new
 									(status (call report_argv 65u32 target_index (&shared publish_failure) human))
-									(tool tool) (numbered (bool true)) (native_context emission/native_context) (debug_build (bool false)) (executable_requirement executable_requirement)))))))
-					(return (NativePreparation.new (status tool/checked) (tool tool) (numbered (bool true)) (native_context emission/native_context)
+									(tool tool) (numbered (bool true)) (native_context native_context) (debug_build (bool false)) (executable_requirement executable_requirement)))))))
+					(return (NativePreparation.new (status tool/checked) (tool tool) (numbered (bool true)) (native_context native_context)
 						(debug_build (bool false)) (executable_requirement executable_requirement)))))
 			(if
 				(:doc "Add the final source location while the exact translation unit is still private.")
