@@ -646,25 +646,25 @@ probes used by both native commands and for the final Clang invocation in
 The driver applies the resolved standard after forwarded options at both
 the Clang driver and frontend levels.
 
-The native build commands are `cc` and `bin`. Native `bin` is serial by
-default. Use `--parallel` or set `parallel: true` in a project profile to
-compile eligible Wove graphs as numbered C units. `--parallel-jobs N`
-(or the profile's `parallelJobs`) limits both the number of units and
-active compiler jobs. Zero uses twice the online logical CPU count, and
-`--no-parallel` or an effective budget of one uses the serial build.
+Native `bin` and `test` builds use one `--jobs N` option (or profile
+`jobs`) to select their native job budget. Omitted or zero uses twice the
+online logical CPU count. One selects serial processing; larger values
+bound both the number of numbered C units and active compiler jobs.
+Explicit `--jobs 0` resets an inherited serial or fixed count to automatic,
+and `--jobs 1` overrides a profile's automatic or fixed budget.
 The serial path also handles debug builds, graphs with unverified native
 headers, and Clang options that cannot safely be repeated per unit.
 The retained `main.c` is the complete serial C translation unit in
 either mode.
 
-An opted-in executable graph that needs the original native context can
+An eligible executable graph that needs the original native context can
 also split after a complete native certificate. The driver keeps one
 `main.c` with the original C includes, storage and callbacks, and emits
 numbered Wove body units with `-ffreestanding`. All units keep the selected
 compiler, target, C standard, optimization and LTO settings. The existing
 bounded object runner drains every started child before one ordered final
-link. Libraries, test roots, debug builds and unsupported contexts retain
-their existing paths.
+link. Graphs outside the admitted contexts retain their existing serial
+paths.
 
 Admission checks three batched ABI observations and complete preprocessed
 definitions, native state, callbacks and helper identity for the actual
@@ -840,7 +840,7 @@ certificate work.
 ### Checked native dependency inventory
 
 Set `WOVE_NATIVE_PLAN=1` to inspect a checked source graph. For example,
-`WOVE_NATIVE_PLAN=1 wovec bin main.wove --parallel --parallel-jobs=4 -o app`
+`WOVE_NATIVE_PLAN=1 wovec bin main.wove --jobs 4 -o app`
 prints an inventory on standard error. The build still follows its usual
 eligibility checks and emits its usual artifacts.
 

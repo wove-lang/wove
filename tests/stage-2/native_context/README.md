@@ -7,7 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 This is the internal prototype for [#1099](https://github.com/wove-lang/wove/issues/1099)
 and native certificate port [#1132](https://github.com/wove-lang/wove/issues/1132).
-The explicit experiment remains available. Production `--parallel` can now
+The explicit experiment remains available. Production `--jobs N` with N greater than one can now
 use the same complete certificate for ordinary executable graphs, with a
 private exact-input witness retained through object compilation, linking
 and publication. Default, disabled-parallel and one-job builds avoid it.

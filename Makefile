@@ -553,7 +553,7 @@ test-stage-2-prepared-entry: $(STAGE2)/prepared-entry
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" "$<" "$(PREPARED_ENTRY_FIXTURES)/cases.tsv"
 
 $(STAGE2)/prepared-entry: $(PREPARED_ENTRY_FIXTURES)/main.wove stage-2/driver/prepared/entry.wove $(NATIVE_COMPILER)
-	"$(NATIVE_COMPILER)" bin "$<" --no-parallel -o "$@"
+	"$(NATIVE_COMPILER)" bin "$<" --jobs 1 -o "$@"
 
 # Check generated C, archived JSON, and live tool invocation.
 test-stage-2-clang: $(AST_PROBE) $(AST_LIVE) $(MEMBER_INDEX_CHECK) $(PROTOTYPE_ASSERTIONS) $(SCALAR_KIND_CHECK) $(CLANG_TEMPLATE)
