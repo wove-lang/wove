@@ -416,7 +416,7 @@ test-native-emission:
 
 # Verify optional field cleanup through public C emission and independent allocation ledgers.
 .PHONY: test-native-optional-array-fields-ledgers
-test-native-optional-array-fields-ledgers:
+test-native-optional-array-fields-ledgers: $(NATIVE_COMPILER)
 	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS)) \
 		$(PYTHON) tests/support/ownership/check.py "$(NATIVE_COMPILER)" \
 		"$(NATIVE_CLI_FIXTURES)/optional-array-fields/tracked.tsv" "$(STAGE2)/optional-fields-ledgers"
