@@ -3,12 +3,14 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Compile ordered staged C units with the bounded runner and link their private objects once.")
 
-	(use wove-file "../timing.wove" (only (type CommandTiming) time_phase (value objects_phase) (value link_phase) (value no_phase)))
+	(use wove-file "../timing.wove" (only (type CommandTiming) time_phase (value objects_phase) (value link_phase) (value probe_phase) (value no_phase)))
 	(use wove-file "../arguments.wove" (only frontend_capacity write_probe_options write_plain_argument
 		write_library_compile_options write_library_link_options write_link_inputs write_clang_standard write_native_output write_include_trace
 		write_frontend_search (value quiet_unused_probe_inputs)))
+	(use wove-file "../native_context/journal.wove" (only read_context_journal context_journal_unchanged context_journal_options_match))
+	(use wove-file "../native_context/freshness.wove" (only context_object_inputs_match))
 	(use wove-file "../paths.wove" (only directory_width join_file_path))
-	(use wove-file "./jobs.wove" (only clang_trace_environment))
+	(use wove-file "./jobs.wove" (only clang_trace_environment read_job_sysroot))
 	(use wove-file "./object_jobs.wove" (only run_object_jobs (type ObjectJob)))
 	(use wove-file "../../io/process.wove" (only copy_argument valid_program))
 	(use wove-file "../../io/process_file.wove" (only start_process_files))
@@ -43,6 +45,9 @@
 	(let c_language "c")
 	(let detect_language "none")
 	(let quiet_unused "-Qunused-arguments")
+
+	(let empty "")
+	(let freestanding_flag "-ffreestanding")
 
 	(fn staged_result
 		(:doc "Keep the attempted unit prefix and the original child status for diagnostic replay.")
@@ -147,7 +152,7 @@
 
 	(fn pack_object_arguments
 		(:doc "Carry effective driver options to the C compile, including target and SDK options supplied in ldflags.")
-		(params (prefix (shared-array u8)) (unit (shared-array u8)) (object (shared-array u8)) (library bool) (traced bool))
+		(params (prefix (shared-array u8)) (unit (shared-array u8)) (object (shared-array u8)) (library bool) (traced bool) (freestanding bool))
 		(returns (owned-array u8))
 		(body
 			(let width (u64:add 128u64 (prefix.len.to-u64.add
@@ -159,7 +164,12 @@
 			(let-mut packed (array:alloc u8 width.to-i32))
 			(let start (call append_bytes (borrow-shared prefix) (borrow-mut packed) 0i32))
 			(let dialect (call write_object_frontend library (borrow-mut packed) start))
-			(let input (call write_plain_argument (borrow-shared unit) (borrow-mut packed) dialect))
+			(let-mut phase dialect)
+			(if
+				(:doc "Only SDK-free Wove bodies receive their required freestanding mode; the original native context retains its flags.")
+				freestanding
+				(then (set phase (call write_plain_argument (borrow-shared freestanding_flag) (borrow-mut packed) phase))))
+			(let input (call write_plain_argument (borrow-shared unit) (borrow-mut packed) phase))
 			(let-mut end (call write_native_output (borrow-shared object) (borrow-mut packed) input))
 			(if
 				(:doc "Each frontend writes its private include graph alongside that unit's stdout.")
@@ -211,7 +221,64 @@
 				(then (set status -3i32)))
 			(return (call staged_result status -1i32 attempted (bool true)))))
 
+	(fn object_context_options_match
+		(:doc "Borrow one prepared job through its exact shared record interface before comparing its owned argument bytes.")
+		(params (snapshot (shared-array u8)) (program (shared-array u8)) (unit (shared-array u8)) (job (shared-ref ObjectJob)))
+		(returns bool)
+		(body (return (call context_journal_options_match (borrow-shared snapshot) (borrow-shared program)
+			(borrow-shared job/arguments) (borrow-shared unit)))))
+
+	(fn object_context_inputs_match
+		(:doc "Bind every attempted object's existing physical dependency trace to the admitted inventory after all children are reaped.")
+		(params (snapshot (shared-array u8)) (binary (shared-array u8)) (units (shared-array (owned-array u8)))
+			(statuses (shared-array i32)) (attempted i32)) (returns bool)
+		(body
+			(for
+				(:doc "No new Clang query is needed: the object process already recorded its graph and selected sysroot.")
+				(let index) (range 0i32 attempted)
+				(body
+					(let trace (call indexed_object_path (borrow-shared binary) index (borrow-shared stdout_suffix)))
+					(let jobs (call indexed_object_path (borrow-shared binary) index (borrow-shared jobs_suffix)))
+					(let root (call read_job_sysroot (borrow-shared jobs)))
+					(if (bool:not (call context_object_inputs_match (borrow-shared snapshot) (borrow-shared trace)
+						(borrow-shared units[index]) (borrow-shared root) statuses[index]))
+						(then (return (bool false))))))
+			(return (bool true))))
+
 	(fn build_staged_units
+		(:doc "Preserve the ordinary numbered-object API without allocating or reading a certificate journal.")
+		(params (program (shared-array u8)) (units (shared-array (owned-array u8))) (binary (shared-array u8))
+			(budget u32) (os u8) (library bool) (exports (shared-array u8)) (name (shared-array u8))
+			(bytes (shared-array u8)) (config (shared-array u8)) (invocation CommandInvocation)
+			(arguments (shared-array CommandArgument)) (nodes (shared-array JsonNode)) (settings (shared-array ProjectSetting))
+			(trace_statuses (mut-array i32))
+			(timer (mut-array CommandTiming)))
+		(returns StagedBuild)
+		(body
+			(return (call build_staged_units_observed (borrow-shared program) (borrow-shared units) (borrow-shared binary)
+				budget (bool false) (borrow-shared empty) os library (borrow-shared exports) (borrow-shared name)
+				(borrow-shared bytes) (borrow-shared config) invocation (borrow-shared arguments)
+				(borrow-shared nodes) (borrow-shared settings) (borrow-mut trace_statuses) (borrow-mut timer)))))
+
+	(fn build_certified_units
+		(:doc "Own the admitted exact-byte journal until the existing object runner has drained and the single final link has completed.")
+		(params (program (shared-array u8)) (units (shared-array (owned-array u8))) (binary (shared-array u8))
+			(budget u32) (os u8) (library bool) (exports (shared-array u8)) (name (shared-array u8))
+			(bytes (shared-array u8)) (config (shared-array u8)) (invocation CommandInvocation)
+			(arguments (shared-array CommandArgument)) (nodes (shared-array JsonNode)) (settings (shared-array ProjectSetting))
+			(trace_statuses (mut-array i32))
+			(timer (mut-array CommandTiming)))
+		(returns StagedBuild)
+		(body
+			(let snapshot (call read_context_journal (borrow-shared binary)))
+			(if snapshot.is-null (then (return (call staged_result -4i32 -1i32 0i32 (bool false)))))
+			(let journal (move snapshot.unwrap))
+			(return (call build_staged_units_observed (borrow-shared program) (borrow-shared units) (borrow-shared binary)
+				budget (bool true) (borrow-shared journal) os library (borrow-shared exports) (borrow-shared name)
+				(borrow-shared bytes) (borrow-shared config) invocation (borrow-shared arguments)
+				(borrow-shared nodes) (borrow-shared settings) (borrow-mut trace_statuses) (borrow-mut timer)))))
+
+	(fn build_staged_units_observed
 		(:doc `Give each staged C unit a private object and run a single link after all compiles succeed.
 
 		The caller supplies ordered C paths and an unused image path in an
@@ -225,7 +292,7 @@
 		tool output. failed_unit is -1 outside an identified compile.`)
 		(:expect (tests "stage-2/cli/native/staged_build/cases.jsonc") (issues "gh:wove-lang/wove:218"))
 		(params (program (shared-array u8)) (units (shared-array (owned-array u8))) (binary (shared-array u8))
-			(budget u32) (os u8) (library bool) (exports (shared-array u8)) (name (shared-array u8))
+			(budget u32) (isolated bool) (snapshot (shared-array u8)) (os u8) (library bool) (exports (shared-array u8)) (name (shared-array u8))
 			(bytes (shared-array u8)) (config (shared-array u8)) (invocation CommandInvocation)
 			(arguments (shared-array CommandArgument)) (nodes (shared-array JsonNode)) (settings (shared-array ProjectSetting))
 			(trace_statuses (mut-array i32))
@@ -276,7 +343,7 @@
 						(then (return (call staged_result -1i32 index 0i32 (bool false)))))
 					(let packed (call pack_object_arguments
 						(borrow-shared (options.range 0i32 frontend/probe_end))
-						(borrow-shared unit) (borrow-shared object) library traced))
+						(borrow-shared unit) (borrow-shared object) library traced (isolated.and index.gtz)))
 					(if packed.len.eqz (then (return (call staged_result -1i32 index 0i32 (bool false)))))
 					(let-mut environment environ)
 					(if
@@ -290,6 +357,11 @@
 						(stderr_path (call indexed_object_path (borrow-shared binary) index (borrow-shared stderr_suffix)))
 						(environment (move environment))))
 					(objects.set index (move object))))
+			(if
+				(:doc "The exact native job prefix must match the certified program/options before admitting any object.")
+				(bool:and isolated (bool:not (call object_context_options_match (borrow-shared snapshot)
+					(borrow-shared program) (borrow-shared units[0i32]) (borrow-shared jobs[0i32]))))
+				(then (return (call staged_result -4i32 -1i32 0i32 (bool false)))))
 			(let inputs (call write_objects (borrow-shared objects) (borrow-mut options) common))
 			(let-mut links (call write_link_inputs (borrow-shared bytes) (borrow-shared config)
 				invocation (borrow-shared arguments) (borrow-shared nodes) (borrow-shared settings) os (borrow-mut options) inputs))
@@ -301,6 +373,14 @@
 			(let standard (call write_clang_standard frontend/standard (borrow-mut options) links))
 			(let end (call write_native_output (borrow-shared binary) (borrow-mut options) standard))
 			(if end.ltz (then (return (call staged_result -1i32 -1i32 0i32 (bool false)))))
+			(if
+				(:doc "After admission a changed input fails preparation, rather than retrying with serial C.")
+				isolated
+				(then
+					(call time_phase (borrow-mut timer) probe_phase)
+					(let stable (call context_journal_unchanged (borrow-shared snapshot)))
+					(call time_phase (borrow-mut timer) no_phase)
+					(if stable.not (then (return (call staged_result -4i32 -1i32 0i32 (bool false)))))))
 			(call time_phase (borrow-mut timer) objects_phase)
 			(let compiled (call run_object_jobs (borrow-shared program) (borrow-shared jobs) budget))
 			(call time_phase (borrow-mut timer) no_phase)
@@ -315,7 +395,17 @@
 						(let index) (range 0i32 attempted)
 						(body (trace_statuses.set index statuses[index])))))
 			(if
-				(:doc "The runner returns after reaping every started compiler. A failed compile prevents linking.")
+				(:doc "After admission a changed input fails preparation, rather than retrying with serial C.")
+				isolated
+				(then
+					(call time_phase (borrow-mut timer) probe_phase)
+					(let stable (bool:and (call context_journal_unchanged (borrow-shared snapshot))
+						(call object_context_inputs_match (borrow-shared snapshot) (borrow-shared binary)
+							(borrow-shared units) (borrow-shared compiled/statuses) attempted)))
+					(call time_phase (borrow-mut timer) no_phase)
+					(if stable.not (then (return (call staged_result -4i32 -1i32 attempted (bool false)))))))
+			(if
+				(:doc "Only an unchanged admitted input set can keep an ordinary tool failure and its diagnostic-C publication policy.")
 				compiled/status.not-eqz
 				(then (return (call staged_result compiled/status
 					compiled/failed_job attempted (bool false)))))
@@ -333,5 +423,13 @@
 			(let linked (call link_staged_objects (borrow-shared program)
 				(borrow-shared (options.range 0i32 end)) (borrow-shared binary) attempted traced))
 			(call time_phase (borrow-mut timer) no_phase)
+			(if
+				(:doc "Observe live-input identity and bytes after every reaped link, including a failed link, before any public artifact is changed.")
+				isolated
+				(then
+					(call time_phase (borrow-mut timer) probe_phase)
+					(let stable (call context_journal_unchanged (borrow-shared snapshot)))
+					(call time_phase (borrow-mut timer) no_phase)
+					(if stable.not (then (return (call staged_result -4i32 -1i32 attempted (bool true)))))))
 			(return linked)))
 )
