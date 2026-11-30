@@ -16,11 +16,11 @@
 	(use wove-file "./check_reports.wove" (only report_capacity copy_graph_reports remember_graph_report))
 	(use wove-file "./graph_storage.wove" (only copy_disk_edges copy_graph_modules copy_graph_imports))
 	(use wove-file "./check_graph.wove" (only check_resolved_disk_graph))
-	(use wove-file "./graph_emit.wove" (only (type EntryEmission) entry_status))
+	(use wove-file "./graph_emit.wove" (only (type EntryEmission) entry_status entry_selection_status))
 	(use wove-file "./graph.wove" (only report_graph_source compile_resolved_graph))
 	(use wove-file "./graph_locations.wove" (only report_graph_location))
 	(use wove-file "./selector_reports.wove" (only report_missing_export))
-	(use wove-file "../source/target.wove" (only (type SelectionContext)))
+	(use wove-file "../source/target.wove" (only (type SelectionContext) (value unresolved_target)))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../source/graph.wove" (only resolve_disk_graph graph_recoverable (type GraphModule) (type GraphUse)
 		(type GraphSelector) (type GraphBinding) (type GraphResult) (type DiskEdge) (type GraphProgress)))
@@ -73,7 +73,7 @@
 			(protection BuildProtection) (target_index i32) (check_only bool) (partition i32) (arena (shared (array u8))) (staged (shared (array DiskFile))) (edges (shared (array DiskEdge)))
 			(used DiskSpace) (needed DiskSpace) (progress (mut (array GraphProgress))) (modules (shared (array GraphModule)))
 			(bindings (mut (array GraphBinding))) (uses (mut (array GraphUse))) (selectors (mut (array GraphSelector)))
-			(reported (shared (array GraphResult))) (report_count i32) (human bool) (flags (shared (array u8)))
+			(reported (shared (array GraphResult))) (report_count i32) (unresolved bool) (human bool) (flags (shared (array u8)))
 			(timer (mut (array CommandTiming))) (environment (shared (array u8)))) (returns EntryEmission)
 		(body
 			(let-mut bytes (array:alloc u8 (call grow_capacity arena.len needed/bytes)))
@@ -97,7 +97,7 @@
 				(call disk_space copied used/files used/edges)
 				(&mut progress)
 				(&mut next_modules) (&mut bindings) (&mut uses)
-				(&mut selectors) (&mut next_reports) report_count human (&shared flags) (&mut timer) (&shared environment)))))
+				(&mut selectors) (&mut next_reports) report_count unresolved human (&shared flags) (&mut timer) (&shared environment)))))
 
 	(fn grow_tables
 		(:doc "Double the import tables while retaining the pending graph operation and disk snapshots.")
@@ -107,7 +107,7 @@
 			(arena (mut (array u8))) (staged (mut (array DiskFile))) (edges (mut (array DiskEdge))) (used DiskSpace)
 			(progress (mut (array GraphProgress))) (modules (mut (array GraphModule)))
 			(bindings (shared (array GraphBinding))) (uses (shared (array GraphUse))) (selectors (shared (array GraphSelector)))
-			(reported (shared (array GraphResult))) (report_count i32) (human bool) (flags (shared (array u8)))
+			(reported (shared (array GraphResult))) (report_count i32) (unresolved bool) (human bool) (flags (shared (array u8)))
 			(timer (mut (array CommandTiming))) (environment (shared (array u8)))) (returns EntryEmission)
 		(body
 			(let capacity bindings.len)
@@ -128,7 +128,7 @@
 				(&mut arena) (&mut staged)
 				(&mut edges) used (&mut progress) (&mut modules)
 				(&mut next_bindings) (&mut next_uses) (&mut next_selectors)
-				(&mut next_reports) report_count human (&shared flags) (&mut timer) (&shared environment)))))
+				(&mut next_reports) report_count unresolved human (&shared flags) (&mut timer) (&shared environment)))))
 
 	(fn resolve_loaded_edges
 		(:doc `Reborrow the arena as shared before exposing its initialized byte prefix to the resolver.`)
@@ -208,7 +208,7 @@
 			(arena (mut (array u8))) (staged (mut (array DiskFile))) (edges (mut (array DiskEdge))) (initial DiskSpace)
 			(progress (mut (array GraphProgress))) (modules (mut (array GraphModule)))
 			(bindings (mut (array GraphBinding))) (uses (mut (array GraphUse))) (selectors (mut (array GraphSelector)))
-			(reported (mut (array GraphResult))) (initial_reports i32) (human bool) (flags (shared (array u8)))
+			(reported (mut (array GraphResult))) (initial_reports i32) (selection_unresolved bool) (human bool) (flags (shared (array u8)))
 			(timer (mut (array CommandTiming))) (environment (shared (array u8))))
 		(returns EntryEmission)
 		(body
@@ -216,6 +216,7 @@
 			(let-mut file_count initial/files)
 			(let-mut edge_count initial/edges)
 			(let-mut report_count initial_reports)
+			(let-mut unresolved selection_unresolved)
 			(while
 				(:doc "Each pass completes, grows capacity, or publishes one more active edge.")
 				(bool true)
@@ -236,10 +237,10 @@
 							(if
 								(:doc "Check independent files before releasing the source graph's failure state and loaded edges.")
 								check_only
-								(then (return (call entry_status (call check_resolved_disk_graph (&shared path) (&shared canonical)
+								(then (return (call entry_selection_status (call check_resolved_disk_graph (&shared path) (&shared canonical)
 									(&shared probe_options) protection target_index resolved
 									(&shared (arena.range 0i32 length)) (&shared files)
-									(&shared targets) (&mut modules) (&shared bindings) human (&shared flags) (&mut timer) (&shared environment))))))
+									(&shared targets) (&mut modules) (&shared bindings) human (&shared flags) (&mut timer) (&shared environment)) unresolved))))
 							(return (call compile_resolved_graph (&shared path) (&shared canonical)
 								(&shared destination) (&shared private_c) (&shared debug_source) (&shared probe_options)
 								(&shared probe_libraries)
@@ -251,6 +252,7 @@
 						(:doc "Stream each primary diagnostic from the final header-aware pass and resume its checkpoint.")
 						(call graph_recoverable resolved)
 						(then
+							(if (error.eq unresolved_target) (then (set unresolved (bool true))))
 							(if
 								(:doc "Discovery records the same failures for the final pass without reporting them twice.")
 								progress[0i32]/binding
@@ -272,7 +274,7 @@
 							(let read (call load_disk_edge used resolved protection (&mut arena)
 								(&mut staged) (&mut edges) human))
 							(let status read/exit_status)
-							(if status.gtz (then (return (call entry_status status))))
+							(if status.gtz (then (return (call entry_selection_status status unresolved))))
 							(let next read/space)
 							(if
 								(:doc "Report the original importing span and avoid publishing a partial unit.")
@@ -291,8 +293,8 @@
 													(path_end resolved/path_end) (error_start start) (error_end end) (error read_error)))
 											(set edge_count edge_count.inc)
 											(continue)))
-									(return (call entry_status (call report_disk_diagnostic (&shared path) (&shared arena)
-										(&shared files) file read_error start end human)))))
+									(return (call entry_selection_status (call report_disk_diagnostic (&shared path) (&shared arena)
+										(&shared files) file read_error start end human) unresolved))))
 							(if
 								(:doc "Reserve storage before opening the same read request again.")
 								read/grow
@@ -303,7 +305,7 @@
 									(&shared staged) (&shared edges) used next
 									(&mut progress) (&shared modules) (&mut bindings)
 									(&mut uses) (&mut selectors)
-									(&shared reported) report_count human (&shared flags) (&mut timer) (&shared environment)))))
+									(&shared reported) report_count unresolved human (&shared flags) (&mut timer) (&shared environment)))))
 							(set length next/bytes)
 							(set file_count next/files)
 							(set edge_count next/edges))
@@ -319,10 +321,10 @@
 									(&mut edges) (call disk_space length file_count edge_count)
 									(&mut progress) (&mut modules) (&shared bindings)
 									(&shared uses) (&shared selectors)
-									(&shared reported) report_count human (&shared flags) (&mut timer) (&shared environment))))
-								(else (return (call entry_status (call report_graph_failure (&shared path)
+									(&shared reported) report_count unresolved human (&shared flags) (&mut timer) (&shared environment))))
+								(else (return (call entry_selection_status (call report_graph_failure (&shared path)
 									(&shared arena) (&shared files) (&shared targets)
-									(&shared uses) resolved human)))))))))))
+									(&shared uses) resolved human) (unresolved.or (error.eq unresolved_target))))))))))))
 
 	(fn seed_disk_rows
 		(:doc `Store the entry's real identity and mark bundled rows as independent of the filesystem.`)
@@ -377,5 +379,5 @@
 				(call disk_space written count 0i32)
 				(&mut progress) (&mut modules) (&mut bindings)
 				(&mut uses) (&mut selectors)
-				(&mut reported) 0i32 human (&shared flags) (&mut timer) (&shared environment)))))
+				(&mut reported) 0i32 (bool false) human (&shared flags) (&mut timer) (&shared environment)))))
 )

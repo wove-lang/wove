@@ -14,7 +14,8 @@
 	(use wove-file "./scan.wove"
 		(only is_wove_name is_metadata_form is_disabled_form form_name_mode second_form_name first_ordinary_child read_c_bridge_opening (type SourceNode) (type FormCheck)))
 
-	(use wove-file "./target.wove" (only default_selection cfg_target_name cfg_deployment_limit (type SelectionContext)))
+	(use wove-file "./target.wove" (only default_selection cfg_target_name cfg_deployment_limit
+		(value unresolved_target) (type SelectionContext)))
 
 	(struct FormParts
 		(:doc "Expose a form's original head, metadata, and operand rows with absent slots represented by -1.")
@@ -271,12 +272,20 @@
 					(if code.ltz (then (return (call selection_at value (bool false) 21u32 (bool false)))))
 					(let-mut target context/os)
 					(if architecture (then (set target context/arch)))
+					(if
+						(:doc "An unavailable target fact cannot exclude a declaration or become true under negation.")
+						target.eqz
+						(then (return (call selection_at value (bool false) unresolved_target (bool false)))))
 					(return (call selection_at value
 						(target.gtz.and (code.eq target.to-i32))
 						0u32 (bool false)))))
 			(let limit (call cfg_deployment_limit (&shared source) value))
 			(if limit.ltz (then (return (call selection_at value (bool false) 21u32 (bool false)))))
 			(let version context/deployment)
+			(if
+				(:doc "Unavailable deployment metadata is meaningful only after the target OS has been established.")
+				context/os.eqz
+				(then (return (call selection_at value (bool false) unresolved_target (bool false)))))
 			(if
 				(:doc "Without deployment metadata neither bound can match.")
 				version.ltz
@@ -321,6 +330,7 @@
 				(conjunction.or (operator.eq 9u32))
 				(then
 					(let-mut active conjunction)
+					(let-mut unresolved (call selection_at node (bool false) 0u32 (bool false)))
 					(let-mut child argument)
 					(while
 						(:doc "Validate later operands even after the combined result is known.")
@@ -328,13 +338,24 @@
 						(body
 							(let result (call cfg_selection (&shared source) (&shared nodes)
 								child context next_depth (&shared flags)))
-							(if result/error.gtz (then (return result)))
+							(if
+								(:doc "Validate every operand, retaining unknown facts until a known operand decides the Boolean result.")
+								result/error.gtz
+								(then
+									(if (result/error.not-eq unresolved_target) (then (return result)))
+									(if unresolved/error.eqz (then (set unresolved result)))
+									(set child nodes[child]/next_sibling)
+									(continue)))
 							(if
 								(:doc "Combine the checked child using the parent's Boolean operator.")
 								conjunction
 								(then (set active (active.and result/active)))
 								(else (set active (active.or result/active))))
 							(set child nodes[child]/next_sibling)))
+					(if
+						(:doc "False decides all and true decides any even when another operand needs an unavailable fact.")
+						(unresolved/error.gtz.and (bool:or (active.and conjunction) (active.not.and conjunction.not)))
+						(then (return unresolved)))
 					(return (call selection_at node active 0u32 (bool false)))))
 			(let negation (operator.eq 6u32))
 			(if
@@ -406,7 +427,7 @@
 			(let choice (call cfg_selection (&shared source) (&shared nodes) operand context 0i32 (&shared flags)))
 			(if
 				(:doc "A valid cfg is still invalid where declaration selection is unavailable.")
-				(selectable.not.and choice/error.eqz)
+				(selectable.not.and (choice/error.eqz.or (choice/error.eq unresolved_target)))
 				(then (return (call selection_at node (bool false) 21u32 (bool false)))))
 			(return choice)))
 
@@ -446,6 +467,7 @@
 					(start environment/start) (end environment/end)))))
 			(let-mut active (bool true))
 			(let-mut test (bool false))
+			(let-mut unresolved (call selection_at node (bool false) 0u32 (bool false)))
 			(let-mut index parts/metadata)
 			(while
 				(:doc "Only attached metadata entries may select this form.")
@@ -467,14 +489,20 @@
 									(let result (call select_directive (&shared source)
 										(&shared nodes) item selectable context (&shared flags)))
 									(if
-										(:doc "Return the first malformed directive's original span.")
+										(:doc "Malformed directives remain errors even after another directive excludes the form.")
 										result/error.gtz
-										(then (return result)))
-									(set active (active.and result/active))
+										(then
+											(if (result/error.not-eq unresolved_target) (then (return result)))
+											(if unresolved/error.eqz (then (set unresolved result))))
+											(else (set active (active.and result/active))))
 									(set test (test.or result/test))
 									(set directive item/next_sibling)))))
 					(set index (call next_form_metadata (&shared source) (&shared nodes)
 						parts entry))))
+			(if
+				(:doc "An excluded form does not require facts from its other otherwise valid selection directives.")
+				(active.and unresolved/error.gtz)
+				(then (return unresolved)))
 			(return (call selection_at node active 0u32 test))))
 
 	(fn validate_form_metadata

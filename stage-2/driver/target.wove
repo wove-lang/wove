@@ -4,8 +4,7 @@
 	(:doc "Read target selection facts from the Clang frontend job selected by native options.")
 
 	(use wove-file "./clang.wove" (only clang_program))
-	(use wove-file "./platform.wove" (only native_selection))
-	(use wove-file "../io/process.wove" (only run_process_capture_merged))
+	(use wove-file "../io/process.wove" (only run_process_capture_merged capture_failure (type ProcessCapture)))
 	(use wove-file "../source/target.wove" (only target_arch target_os default_selection (type SelectionContext)))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 	(use wove-file "../text/copy.wove" (only append_bytes))
@@ -39,6 +38,11 @@
 	(struct TargetArgument
 		(:doc "Locate one target option in the packed native tool arguments.")
 		(fields (start i32) (end i32)))
+
+	(struct TargetObservation
+		(:doc "Own the effective frontend observation and its evidence without substituting facts from the compiler's host.")
+		(fields (context SelectionContext) (program (array u8)) (arguments (array u8))
+			(output (array u8)) (capture ProcessCapture) (error u8)))
 
 	(fn scan_separator
 		(:doc "Find a delimiter or return the end of the bounded view.")
@@ -117,8 +121,13 @@
 				(bool:and (macos_end.le os_end)
 					(call same_bytes (&shared triple) os_start macos_end
 						(&shared macos_spelling) 0i32 width))
-				(then (return (SelectionContext.new (mode 0u32) (os 2u8) (arch arch)
-					(deployment (call deployment_number (&shared (triple.range macos_end os_end))))))))
+				(then
+					(let deployment (call deployment_number (&shared (triple.range macos_end os_end))))
+					(if
+						(:doc "A malformed version-bearing triple supplies no reliable target observation.")
+						(deployment.ltz.and (macos_end.not-eq os_end))
+						(then (return (call default_selection 0u32))))
+					(return (SelectionContext.new (mode 0u32) (os 2u8) (arch arch) (deployment deployment)))))
 			(let os (call target_os (&shared (triple.range os_start os_end))))
 			(return (SelectionContext.new (mode 0u32) (os os) (arch arch) (deployment -1i32)))))
 
@@ -181,10 +190,10 @@
 						(:doc "Reject a malformed argument boundary without interpreting its bytes.")
 						(bool:or (u8:not-eq line[cursor] 32u8)
 							(u8:not-eq line[cursor.inc] 34u8))
-						(then (return target)))
+						(then (return (TargetArgument.new (start -1i32) (end -1i32)))))
 					(let start (cursor.add 2i32))
 					(let end (call quoted_argument_end (&shared line) start))
-					(if (end.eq length) (then (return target)))
+					(if (end.eq length) (then (return (TargetArgument.new (start -1i32) (end -1i32)))))
 					(if
 						(:doc "The operand of a triple option replaces the earlier target. Other words can start a new option.")
 						wants_triple
@@ -195,6 +204,10 @@
 							(set wants_triple (call same_bytes (&shared line) start end
 								(&shared triple_option) 0i32 width))))
 					(set cursor end.inc)))
+			(if
+				(:doc "A dangling option or trailing bytes invalidate the entire observed frontend job.")
+				(wants_triple.or (cursor.not-eq length))
+				(then (return (TargetArgument.new (start -1i32) (end -1i32)))))
 			(return target)))
 
 	(fn read_frontend_target_or
@@ -209,6 +222,10 @@
 				(cursor.lt output.len)
 				(body
 					(let end (call scan_separator (&shared output) cursor 10u8))
+					(if
+						(:doc "A truncated final line cannot establish a complete frontend observation.")
+						(end.eq output.len)
+						(then (return (call default_selection 0u32))))
 					(let line (&shared (output.range cursor end)))
 					(let arguments (call frontend_arguments (&shared line)))
 					(if
@@ -218,20 +235,18 @@
 							(let triple (call last_frontend_triple (&shared line) arguments))
 							(let start triple/start)
 							(if
-								(:doc "Count only frontend jobs that supplied an actual triple.")
-								start.not-ltz
-								(then
-									(if found (then (return (call default_selection 0u32))))
-									(set selection (call parse_frontend_target
-										(&shared (line.range start triple/end))))
-									(set found (bool true))))))
+								(:doc "Every frontend job must be complete, and more than one cannot establish a single target.")
+								(start.ltz.or found)
+								(then (return (call default_selection 0u32))))
+							(set selection (call parse_frontend_target (&shared (line.range start triple/end))))
+							(set found (bool true))))
 					(set cursor end.inc)))
 			(return selection)))
 
 	(fn read_frontend_target
-		(:doc "Preserve the compiler's host fallback when a dry-run contains no frontend target.")
+		(:doc "Return unknown target facts when a dry-run supplies no complete single frontend target.")
 		(params (output (shared (array u8)))) (returns SelectionContext)
-		(body (return (call read_frontend_target_or (&shared output) (call native_selection)))))
+		(body (return (call read_frontend_target_or (&shared output) (call default_selection 0u32)))))
 
 	(fn inline_job_word
 		(:doc "Match one full word in a list of frontend spellings.")
@@ -340,38 +355,60 @@
 					(set cursor end.inc)))
 			(return found)))
 
-	(fn effective_selection_or
-		(:doc "Ask the chosen Clang to construct its C frontend job without compiling or reading the input.")
+	(fn observe_selection
+		(:doc "Retain the selected tool's complete target observation, distinguishing packing, transport, child, overflow and unusable facts.")
 		(:expect (tests "stage-2/cli/native/deployment.tsv") (issues "gh:wove-lang/wove:535"))
-		(params (options (shared (array u8))) (fallback SelectionContext)) (returns SelectionContext)
+		(params (options (shared (array u8)))) (returns TargetObservation)
 		(body
 			(let amount options.len)
 			(let extra dry_run.len)
+			(let program (call clang_program))
 			(if
-				(:doc "Reject incomplete packed options and preserve unknown deployment if the probe cannot run.")
+				(:doc "Reject incomplete packed options without inventing a native child status or target.")
 				(bool:or (i32:lt (i32:sub 2147483647i32 extra) amount)
 					(amount.gtz.and (u8:not-eq options[amount.dec] 0u8)))
-				(then (return fallback)))
+				(then (return (TargetObservation.new (context (call default_selection 0u32))
+					(program (move program)) (arguments (array:alloc u8 0i32)) (output (array:alloc u8 0i32))
+					(capture (call capture_failure)) (error 1u8)))))
 			(let-mut arguments (array:alloc u8 (amount.add extra)))
 			(let first (call append_bytes (&shared options) (&mut arguments) 0i32))
 			(let end (call append_bytes (&shared dry_run) (&mut arguments) first))
-			(let program (call clang_program))
 			(let-mut output (array:alloc u8 262144i32))
 			(let capture (call run_process_capture_merged (&shared program) (&shared arguments)
 				(&mut output)))
+			(let-mut error 0u8)
+			(let-mut context (call default_selection 0u32))
 			(if
-				(:doc "Partial or unsuccessful output cannot establish frontend facts.")
-				(capture/status.not-eqz.or capture/overflow)
-				(then (return fallback)))
-			(return (call read_frontend_target_or (&shared (output.range 0i32 capture/length)) fallback))))
+				(:doc "Transport and native child failures remain separate from successful but unusable observations.")
+				capture/error.not-eqz
+				(then (set error 2u8))
+				(else
+					(if
+						(:doc "A failing native child cannot authorize facts even if its output looks complete.")
+						capture/status.not-eqz
+						(then (set error 3u8))
+						(else (if
+							(:doc "Drained overflow is retained evidence but never a complete observation.")
+							capture/overflow
+							(then (set error 4u8))
+							(else
+								(set context (call read_frontend_target (&shared (output.range 0i32 capture/length))))
+								(if
+									(:doc "Incomplete or unsupported target facts do not authorize partial selection.")
+									(context/os.eqz.or context/arch.eqz)
+									(then (set context (call default_selection 0u32)) (set error 5u8)))))))))
+			(return (TargetObservation.new (context context) (program (move program)) (arguments (move arguments))
+				(output (move output)) (capture capture) (error error)))))
 
 	(fn effective_selection
-		(:doc "Keep the existing build selection fallback when Clang cannot establish its frontend target.")
+		(:doc "Use established selected-tool facts, retaining unknown target facts when observation fails.")
 		(params (options (shared (array u8)))) (returns SelectionContext)
-		(body (return (call effective_selection_or (&shared options) (call native_selection)))))
+		(body
+			(let observation (call observe_selection (&shared options)))
+			(return observation/context)))
 
 	(fn checked_selection
 		(:doc "Return unknown target facts when navigation cannot establish the effective frontend selection.")
 		(params (options (shared (array u8)))) (returns SelectionContext)
-		(body (return (call effective_selection_or (&shared options) (call default_selection 0u32)))))
+		(body (return (call effective_selection (&shared options)))))
 )

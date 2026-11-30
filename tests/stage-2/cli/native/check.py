@@ -121,7 +121,7 @@ def prepare_tool(root, clang, options, target):
 	env.pop("WOVE_CLANG_STDOUT", None)
 	env.pop("WOVE_CLANG_EXECUTABLE", None)
 	# Keep fixture-controlled header probe outcomes local to this invocation.
-	for key in ("ast_status", "ast_output", "macro_status", "macro_output"):
+	for key in ("ast_status", "ast_output", "macro_status", "macro_output", "target_status", "target_output", "target_repeat"):
 		name = "WOVE_CLANG_" + key.upper()
 		env.pop(name, None)
 		# Forward supplied outputs verbatim, including an empty capture.
@@ -265,6 +265,9 @@ def check_case(compiler, clang, runtime, fixtures, row):
 	tool = json.loads(options[2]) if len(options) > 2 else None
 	preserve = len(options) > 3 and options[3] == "preserve"
 	phases = json.loads(options[4]) if len(options) > 4 else {}
+	# Host-adaptive cases keep platform choices and expectations in their external manifest.
+	if "platforms" in phases and sys.platform not in phases["platforms"]:
+		return
 	arguments = supplied_arguments(json.loads(argv))
 	bin_command = bool(arguments) and arguments[0] in ("bin", b"bin")
 	compile_options = phases.get("compile", {})
