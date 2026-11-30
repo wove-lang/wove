@@ -670,8 +670,13 @@ Admission checks three batched ABI observations and complete preprocessed
 definitions, native state, callbacks and helper identity for the actual
 units. Bounded captures, dependencies and exact input bytes must be complete.
 A private witness binds the configured tool/options, frontend resource/SDK
-selection, resolved tool identity and edit times, and each input's identity,
-edit times and full bytes. The driver rechecks it before objects, after
+selection, the selected launch pathname and resolved tool identity/edit times, and each input's identity,
+edit times and full bytes. Certificate observations and object/link children use
+that exact executable pathname with the configured program spelling as `argv[0]`.
+This includes default PATH selection, relative paths and empty PATH components.
+If the first regular executable candidate cannot launch, certification declines
+before objects and the existing serial PATH fallback remains available.
+The driver rechecks the witness before objects, after
 objects, after linking and immediately before publication; it does not repeat
 the AST observations. Each real object's captured dependency graph must also
 name only admitted physical inputs, so a newly preferred include cannot bypass

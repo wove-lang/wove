@@ -65,12 +65,18 @@ def main(compiler, clang, manifest, prepared=None):
 	for case in data["cases"]:
 		with TemporaryDirectory(prefix="wove-production-context-") as temporary:
 			root = Path(temporary)
-			for destination, source in data["files"].items():
+			for destination, source in (data["files"] | case.get("files", {})).items():
 				(root / destination).parent.mkdir(parents=True, exist_ok=True)
 				shutil.copyfile(manifest.parent / source, root / destination)
+			# Compile only manifest-supplied test sources before any compiler invocation is observed.
+			for destination, source in case.get("native_tools", {}).items():
+				(root / destination).parent.mkdir(parents=True, exist_ok=True)
+				subprocess.run([clang, *data["native_tool_flags"], str(manifest.parent / source),
+					"-o", str(root / destination)], check=True, capture_output=True)
 			shutil.copyfile(prepared if case.get("prepared") else compiler, root / "wovec")
 			(root / "wovec").chmod(0o700)
-			(root / "clang").chmod(0o700)
+			for executable in ["clang", *case.get("executables", [])]:
+				(root / executable).chmod(0o700)
 			control = {"program": clang, "log": str(root / "events.jsonl"), "serial": str(root / "serial.c")}
 			(root / "control.json").write_text(json.dumps(control))
 			environment = {**os.environ, "CLANG": str(root / "clang"),
@@ -82,7 +88,13 @@ def main(compiler, clang, manifest, prepared=None):
 			(root / "events.jsonl").unlink()
 			control["actions"] = case.get("actions", [])
 			(root / "control.json").write_text(json.dumps(control))
-			result = build(root / "wovec", root, environment | case.get("environment", {}), [*case["arguments"], *case.get("configuration", [])])
+			# Environment substitutions and removals are fixture data, including the unset default CLANG case.
+			for key, value in case.get("environment", {}).items():
+				if value is None:
+					environment.pop(key, None)
+				else:
+					environment[key] = value.format(root=root, path=os.environ.get("PATH", ""))
+			result = build(root / "wovec", root, environment, [*case["arguments"], *case.get("configuration", [])])
 			assert result.returncode == case.get("exit", 0), (case["name"], result)
 			assert not result.stdout, result
 			stderr = check_timing(case["name"], result.stderr, {"phases": case["timing"]}) if "timing" in case else result.stderr
@@ -95,6 +107,11 @@ def main(compiler, clang, manifest, prepared=None):
 				assert not stderr, (case["name"], stderr)
 			events = [json.loads(line) for line in (root / "events.jsonl").read_text().splitlines()]
 			check_calls(events, case)
+			# A native shim observes argv[0] before a script interpreter can replace it.
+			if "argv0" in case:
+				programs = (root / "argv0.log").read_text().splitlines()
+				starts = [event for event in events if event["event"] == "start"]
+				assert programs == [case["argv0"]] * len(starts), (case["name"], programs, starts)
 			if result.returncode:
 				for path, value in previous.items():
 					current = snapshot(path)

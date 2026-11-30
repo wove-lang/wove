@@ -124,8 +124,13 @@ target.
 
 Production uses this complete gate in the existing bounded object runner, with
 the original native context first and body units afterward. A private witness
-retains the selected executable identity/edit times, exact option/context bytes,
+retains the explicit selected launch pathname and resolved executable identity/edit
+times, exact option/context bytes,
 and every certified input's native identity/edit times and complete bytes.
+Every certificate and staged job uses that bound pathname while retaining the
+configured program in argv[0]. Bare PATH, relative components and explicit paths
+use the same transport. An unlaunchable first candidate declines before admission
+instead of certifying a different PATH fallback executable.
 Checks before objects, after draining them, after linking, and at deferred
 publication detect observed changes without repeating AST or preprocessing
 observations. Real object dependency graphs must remain within that admitted
