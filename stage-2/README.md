@@ -664,8 +664,8 @@ also split after a complete native certificate. The driver keeps one
 numbered Wove body units with `-ffreestanding`. All units keep the selected
 compiler, target, C standard, optimization and LTO settings. The existing
 bounded object runner drains every started child before one ordered final
-link. Libraries, test roots, debug builds and unsupported contexts retain
-their existing paths.
+link. Graphs outside the admitted contexts retain their existing serial
+paths.
 
 Admission checks three batched ABI observations and complete preprocessed
 definitions, native state, callbacks and helper identity for the actual
