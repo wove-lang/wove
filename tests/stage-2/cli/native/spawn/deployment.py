@@ -1,6 +1,7 @@
 # Copyright (c) 2026 wove contributors
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -22,11 +23,9 @@ def main(compiler, runtime, fixtures):
 		root = Path(temporary)
 		installed = root / 'wovec'
 		shutil.copy2(compiler, installed)
-		for origin, deployment, member, source, expected in manifest_rows(fixtures / 'deployment.tsv'):
+		for origin, deployment, member, source, expected, supplied_flags in manifest_rows(fixtures / 'deployment.tsv'):
 			header = '<spawn.h>' if origin == 'bundled' else './user.h'
-			flags = ['-D_DARWIN_C_SOURCE=1', '-DFIXTURE_KIND=0', '-mmacosx-version-min=' + deployment]
-			if member.endswith('_np'):
-				flags.append('-Wno-deprecated-declarations')
+			flags = json.loads(supplied_flags)
 			label = origin + '-' + deployment + '-' + member
 			# The bridge admits the SDK declaration; an actual unsupported call retains Clang's availability error.
 			check_case(installed, clang, runtime, fixtures, root / (label + '-check'), header, 'c17', flags,
