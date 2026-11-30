@@ -267,7 +267,7 @@ test-stage-2-native-cli: test-native-parallel $(NATIVE_CLI_TESTS) test-native-di
 
 # Keep the pure generation policy's host and original-role oracles independent of actual runner scheduling.
 .PHONY: test-native-generation-plan
-test-native-generation-plan: test-native-generation-failures $(NATIVE_COMPILER)
+test-native-generation-plan: test-native-generation-failures test-native-generation-execution $(NATIVE_COMPILER)
 	$(PYTHON) tests/stage-2/generation/check.py "$(NATIVE_COMPILER)"
 
 # A private staging failure must stay terminal at every live-runner width.
@@ -275,6 +275,16 @@ test-native-generation-plan: test-native-generation-failures $(NATIVE_COMPILER)
 test-native-generation-failures: $(NATIVE_COMPILER)
 	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(NATIVE_COMPILER)" tests/stage-2/generation/faults/cases.jsonc
 test-stage-2-native-cli: test-stage-2-prepared-entry test-stage-2-compile-environment test-native-entries
+
+# Check complete prepared command transport and real-child receipts at independent widths.
+.PHONY: test-native-generation-execution
+test-native-generation-execution: test-native-generation-preparation $(NATIVE_COMPILER)
+	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(NATIVE_COMPILER)" tests/stage-2/generation/execution/cases.jsonc
+
+# An admitted preparation failure keeps its original diagnostic and canonical retained C without starting native work.
+.PHONY: test-native-generation-preparation
+test-native-generation-preparation: $(NATIVE_COMPILER)
+	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(NATIVE_COMPILER)" tests/stage-2/generation/preparation/cases.jsonc
 
 # Check that native environment capture owns stable bytes across later libc changes.
 .PHONY: test-stage-2-compile-environment

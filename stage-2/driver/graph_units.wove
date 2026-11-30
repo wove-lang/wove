@@ -6,7 +6,7 @@
 	(use wove-file "./timing.wove" (only (type CommandTiming) time_phase (value probe_phase) (value emit_phase)))
 	(use wove-file "../c/arguments.wove" (only is_c_storage_mode))
 	(use wove-file "./prototype_probes.wove" (only checked_replay_prototype write_prototype_probes write_pointer_owner_probes (value pointer_owner_witness)))
-	(use wove-file "./bin/staged.wove" (only numbered_probe_arguments))
+	(use wove-file "./native/options.wove" (only numbered_probe_arguments))
 	(use wove-file "./bin/units.wove" (only staged_unit_path (value program_header)))
 	(use wove-file "./clang.wove" (only clang_program))
 	(use wove-file "../clang/native_replay.wove" (only (value lvalue_witness_prefix)
@@ -426,15 +426,19 @@
 			(if width.eqz (then (return width)))
 			(return (call c_literal_text (&shared names_end) (&mut output) width writing))))
 
+	(struct StagedUnits
+		(:doc "Keep a terminal staging status separate from the positive admitted unit count; zero units means capability declined.")
+		(fields (status i32) (units i32)))
+
 	(fn stage_checked_units
-		(:doc "Return a negative unit count on success, zero when unavailable, or a terminal positive staging error. Both installed writer passes use foreign=false: appended foreign units belong only to the separate supplied-graph inspection probe.")
+		(:doc "Return a named admission with a positive unit count, a declined capability, or a terminal staging error. Both installed writer passes use foreign=false: appended foreign units belong only to the separate supplied-graph inspection probe.")
 		(params (staged (shared (array u8))) (probe_options (shared (array u8))) (serial (shared (array u8))) (partition i32) (target_index i32) (human bool)
 			(arena (shared (array u8))) (files (shared (array SuppliedFile))) (bindings (mut (array GraphBinding)))
 			(trees (shared (array ScalarTree))) (nodes (shared (array SourceNode))) (functions (shared (array ScalarFunction)))
 			(parameters (shared (array ScalarParameter))) (records (shared (array ScalarRecord))) (statements (shared (array ScalarStatement)))
 			(expressions (shared (array ScalarExpression))) (tests (shared (array DiscoveredTest))) (plan GraphPlan)
 			(timer (mut (array CommandTiming))))
-		(returns i32)
+		(returns StagedUnits)
 		(body
 			(let-mut assignments (array:alloc UnitIndex (call checked_function_count (&shared functions))))
 			(let count (call plan_unit_assignments (&shared functions) files.len
@@ -442,26 +446,26 @@
 			(if
 				(:doc "One body needs no distinct object plan, and every multiunit plan needs one extra header boundary.")
 				(bool:or (count.le 1i32) (count.eq 2147483647i32))
-				(then (return 0i32)))
+				(then (return StagedUnits.alloc)))
 			(let mode (call numbered_program_preamble (&shared arena) (&shared nodes)
 				(&shared bindings) (&shared functions)
 				(&shared parameters) (&shared records) (&shared trees) (&shared statements)))
 			(if
 				(:doc "Broader native ABIs keep using serial C without starting an include audit.")
 				mode.eqz
-				(then (return 0i32)))
+				(then (return StagedUnits.alloc)))
 			(let limit bindings.len)
 			(let capacity (call include_capacity (&shared bindings) 0i32 limit))
-			(if capacity/bytes.ltz (then (return 0i32)))
+			(if capacity/bytes.ltz (then (return StagedUnits.alloc)))
 			(let-mut paths (array:alloc u8 capacity/bytes))
 			(let-mut includes (array:alloc CInclude capacity/rows))
 			(let header_plan (call prepare_includes (&shared arena) (&shared files)
 				(&shared bindings) 0i32 limit (&mut paths) (&mut includes)))
-			(if header_plan/error.gtz (then (return 0i32)))
+			(if header_plan/error.gtz (then (return StagedUnits.alloc)))
 			(let-mut empty (array:alloc u8 0i32))
 			(let width (call write_includes (&shared paths) (&shared includes)
 				header_plan/count (&mut empty) (bool false)))
-			(if (width.gt 2147483647u32) (then (return 0i32)))
+			(if (width.gt 2147483647u32) (then (return StagedUnits.alloc)))
 			(let-mut prefix (array:alloc u8 width.to-i32))
 			(let-mut declaration (array:alloc u8 object_size_query_index.inc))
 			(let-mut deferred (array:alloc u8 dependency_names_capacity))
@@ -471,7 +475,7 @@
 				(then
 					(let written (call write_includes (&shared paths) (&shared includes)
 						header_plan/count (&mut prefix) (bool true)))
-					(if (width.not-eq written) (then (return 0i32)))
+					(if (width.not-eq written) (then (return StagedUnits.alloc)))
 					(let-mut guard_width 0u32)
 					(let-mut names_width 0u32)
 					(let-mut implicit 0u8)
@@ -510,7 +514,7 @@
 								(:doc "Both measured fragments must fit, and a borrowed value must have a witness.")
 								(bool:or (names_width.gt 2147483647u32)
 									(bool:or (guard_width.gt 2147483647u32) (borrowed.and names_width.eqz)))
-								(then (return 0i32)))))
+								(then (return StagedUnits.alloc)))))
 					(if
 						(:doc "A borrowed proof places the compiler's implicit runtime header at both actual depths.")
 						borrowed
@@ -520,7 +524,7 @@
 								(header_plan/runtime.or
 									(bool:not (call uses_runtime (&shared expressions)
 										(&shared parameters) (&shared records))))
-								(then (return 0i32)))
+								(then (return StagedUnits.alloc)))
 							(set implicit implicit_runtime)))
 					(if
 						(:doc "Check the preamble header that supplies the native views and Wove signatures.")
@@ -544,7 +548,7 @@
 					(if
 						(:doc "The combined typed witness fragment must fit its measured buffer.")
 						(typed_width.gt 2147483647u32)
-						(then (return 0i32)))
+						(then (return StagedUnits.alloc)))
 					(let-mut typed (array:alloc u8 typed_width.to-i32))
 					(if
 						(:doc "These observations use the actual capture types in scope after the implicit header.")
@@ -553,7 +557,7 @@
 							(let written (call write_typed_call_witnesses (&shared arena) (&shared nodes)
 								(&shared functions) (&shared parameters) (&shared records)
 								variadic_count typed_calls (&shared (marked.range 0i32 pointer_length)) (&mut typed) (bool true)))
-							(if (written.not-eq typed_width) (then (return 0i32)))))
+							(if (written.not-eq typed_width) (then (return StagedUnits.alloc)))))
 					(if
 						(:doc "Materialize the measured prelude without changing the emitted include prefix.")
 						(guard_width.gtz.or names_width.gtz)
@@ -568,7 +572,7 @@
 							(if
 								(:doc "Both private probe fragments must match their measured sizes.")
 								(bool:or (size.not-eq guard_width) (witnesses.not-eq names_width))
-								(then (return 0i32)))))
+								(then (return StagedUnits.alloc)))))
 					(let program (call clang_program))
 					(call time_phase (&mut timer) probe_phase)
 					(let options (call numbered_probe_arguments (&shared probe_options) (&shared staged)
@@ -582,7 +586,7 @@
 								(&shared typed) (&mut declaration) (&mut deferred)
 								implicit borrowed writable (writable.or (owners/any.or native_calls))
 								(owners/pointer.or call_witnesses/fixed) variadic_count)))
-						(then (return 0i32)))))
+						(then (return StagedUnits.alloc)))))
 			(let pending (u8:gtz deferred[0i32]))
 			(let object_sizes (u8:not-eqz declaration[object_size_query_index]))
 			(let pending_width (if pending (then deferred.len) (else 0i32)))
@@ -600,8 +604,8 @@
 					(if
 						(:doc "A failed private write or removal prevents further staging.")
 						checked.ltz
-						(then (return (call report_argv 65u32 target_index (&shared publish_failure) human))))
-					(if checked.eqz (then (return 0i32)))
+						(then (return (StagedUnits.new (status (call report_argv 65u32 target_index (&shared publish_failure) human)) (units 0i32)))))
+					(if checked.eqz (then (return StagedUnits.alloc)))
 					(set object_width checked.dec)))
 			(call time_phase (&mut timer) emit_phase)
 			(let-mut ends (array:alloc UnitIndex count.inc))
@@ -613,7 +617,7 @@
 			(if
 				(:doc "Unverified C headers and an unrepresentable split leave the complete serial stage available.")
 				(bool:or (measured/declaration.eq -2i32) measured/error.gtz)
-				(then (return 0i32)))
+				(then (return StagedUnits.alloc)))
 			(let-mut output (array:alloc u8 measured/count))
 			(let written (call write_partitioned_graph (&shared arena) (&shared files) (&mut bindings)
 				(&shared trees) (&shared nodes) (&shared functions) (&shared parameters)
@@ -625,7 +629,7 @@
 				(written/error.gtz.or
 					(bool:not (call stage_unit_segments (&shared staged) (&shared output)
 						(&shared ends) count)))
-				(then (return (call report_argv 65u32 target_index (&shared publish_failure) human))))
+				(then (return (StagedUnits.new (status (call report_argv 65u32 target_index (&shared publish_failure) human)) (units 0i32)))))
 			(let replay declaration[0i32])
 			(let deployment (replay.not-lt availability_declaration))
 			(if
@@ -647,8 +651,8 @@
 							(if
 								(:doc "An incomplete private cleanup is an ordinary staging failure.")
 								(bool:not (call discard_numbered_sources (&shared staged) count))
-								(then (return (call report_argv 65u32 target_index (&shared publish_failure) human))))
-							(return 0i32)))))
+								(then (return (StagedUnits.new (status (call report_argv 65u32 target_index (&shared publish_failure) human)) (units 0i32)))))
+							(return StagedUnits.alloc)))))
 
-			(return (i32:sub 0i32 count))))
+			(return (StagedUnits.new (status 0i32) (units count)))))
 )

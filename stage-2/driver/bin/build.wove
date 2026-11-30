@@ -8,7 +8,7 @@
 	Ordinary builds keep checked C after a tool failure. Debug builds
 	commit each executable against its own retained source and symbols.`)
 
-	(use wove-file "../timing.wove" (only (type CommandTiming) time_phase (value probe_phase) (value native_phase) (value no_phase) (value write_phase)))
+	(use wove-file "../timing.wove" (only (type CommandTiming) time_phase (value probe_phase) (value no_phase) (value write_phase)))
 	(use (:pragma (cfg (os "linux"))) c-header "<stdlib.h>" (only mkdtemp))
 	(use (:pragma (cfg (os "macos"))) c-header "<unistd.h>" (only mkdtemp))
 	(use c-header "<unistd.h>" (only access X_OK unlink rmdir close))
@@ -23,14 +23,13 @@
 	(use wove-file "./debug.wove" (only debug_directory name_debug_unit stage_debug_source))
 	(use wove-file "./cleanup.wove" (only discard_private_stage (value temporary_name)))
 	(use wove-file "./test_runtime.wove" (only create_test_stage stage_test_runtime))
-	(use wove-file "./dependencies.wove" (only check_resolved_headers))
-	(use wove-file "./jobs.wove" (only clang_trace_environment read_job_sysroot))
-	(use wove-file "../native_context/production.wove" (only restore_context_serial production_context_unchanged))
+	(use wove-file "../native_context/production.wove" (only restore_context_serial))
 	(use wove-file "./parallel_options.wove" (only native_build_policy))
-	(use wove-file "../generation/plan.wove" (only select_generation_plan (value native_context_layout) (value numbered_layout)))
-	(use wove-file "./parallel.wove" (only run_parallel_clang (type NativeTool)))
+	(use wove-file "../generation/plan.wove" (only select_generation_plan (type GenerationPlan) (value native_context_layout) (value numbered_layout)))
+	(use wove-file "../native/prepare.wove" (only generation_sources prepare_object_work prepare_combined_work))
+	(use wove-file "../native/execute.wove" (only execute_native_work))
+	(use wove-file "../native/work.wove" (only (value no_canonical_source) native_publication_status empty_native_receipt native_failure_name native_work_unchanged failed_native_work (type NativeWork)))
 	(use wove-file "../prepared/state.wove" (only (type NativePreparation)))
-	(use wove-file "../../emit/units.wove" (only write_unit_name (value max_unit_name_length)))
 	(use wove-file "../output.wove" (only retain_checked_unit (value native_runtime_header) (value native_runtime_source)))
 	(use wove-file "../diagnostics.wove" (only report_argv report_native_argument_failure (value project_file) (value publish_failure)))
 	(use wove-file "../protection.wove" (only no_destination_protection (type BuildProtection)))
@@ -44,14 +43,13 @@
 	(use wove-file "../../cli/command/schema.wove" (only (value test_command)))
 	(use wove-file "../../config/project.wove" (only (type ProjectSetting)))
 	(use wove-file "../../json/reader.wove" (only (type JsonNode)))
-	(use wove-file "../../io/process_file.wove" (only run_process_stdout_file))
 	(use wove-file "../../text/copy.wove" (only append_bytes))
 	(use wove-file "../../text/decimal_write.wove" (only write_decimal_i32))
 	(use wove-file "../../test/runner.wove" (only run_inventory))
 
 	(struct NativeBuild
-		(:doc "Record the native build's process status and whether it retained C output or used numbered units.")
-		(fields (status i32) (retained bool) (numbered bool)))
+		(:doc "Record the native build's process status and whether it retained C output, with the admitted plan for cleanup.")
+		(fields (status i32) (retained bool) (plan GenerationPlan)))
 
 	(let main_suffix "/main.c")
 	(let binary_suffix "/program")
@@ -64,7 +62,6 @@
 	(let retained_image_failure "retained C strings require an executable image")
 	(let retained_callback_image_failure "retained C callbacks require an executable image")
 	(let context_changed_message "native inputs changed after certification")
-	(let native_context_name "main.c")
 	(let clang_failure "clang failed with status ")
 	(let compile_unit " while compiling ")
 	(let test_stage_failure "could not prepare private test build")
@@ -131,10 +128,10 @@
 
 	(fn report_clang_status
 		(:doc `Make the native status visible in the diagnostic and propagate child exit or signal status.`)
-		(params (status i32) (failed_unit i32) (native_context bool) (human bool)) (returns i32)
+		(params (status i32) (failed_unit i32) (work (shared NativeWork)) (human bool)) (returns i32)
 		(body
-			(let capacity (i32:add (clang_failure.len.add 11i32)
-				(compile_unit.len.add max_unit_name_length)))
+			(let name (call native_failure_name (&shared work) failed_unit))
+			(let capacity (i32:add (clang_failure.len.add 11i32) (compile_unit.len.add name.len)))
 			(let-mut message (array:alloc u8 capacity))
 			(let start (call append_bytes (&shared clang_failure) (&mut message) 0i32))
 			(let-mut end (call write_decimal_i32 (&mut message) start status))
@@ -143,14 +140,8 @@
 				failed_unit.not-ltz
 				(then
 					(let at (call append_bytes (&shared compile_unit) (&mut message) end))
-					(if
-						(:doc "The original context retains main.c; body ordinal zero follows it in the certified job list.")
-						(native_context.and failed_unit.eqz)
-					(then (set end (call append_bytes (&shared native_context_name) (&mut message) at)))
-						(else
-							(let index (if native_context (then failed_unit.dec) (else failed_unit)))
-							(let width (call write_unit_name index (&mut (message.range at capacity))))
-							(set end (at.add width))))))
+					(set end (call append_bytes (&shared name) (&mut message) at))))
+
 			(let diagnostic (call report_argv 68u32 0i32 (&shared (message.range 0i32 end)) human))
 			(if status.gtz (then (return status)))
 			(return diagnostic)))
@@ -180,23 +171,10 @@
 				(then (return 0i32)))
 			(return (call report_argv 69u32 target_index (&shared publish_binary_failure) human))))
 
-	(fn run_clang_with_trace
-		(:doc `Observe the tool’s complete stdout and effective job settings before publishing its results.`)
-		(params (program (shared (array u8))) (packed (shared (array u8))) (trace (shared (array u8)))
-			(jobs (shared (array u8))) (protection BuildProtection) (target_index i32) (human bool)) (returns NativeTool)
-		(body
-			(let environment (call clang_trace_environment (&shared jobs)))
-			(let status (call run_process_stdout_file (&shared program) (&shared packed)
-				(&shared trace) (&shared environment)))
-			(let root (call read_job_sysroot (&shared jobs)))
-			(let checked (call check_resolved_headers (&shared trace) (&shared root)
-				protection status target_index human))
-			(return (NativeTool.new (status status) (checked checked) (failed_unit -1i32)))))
-
 	(fn native_build_result
 		(:doc `Keep the public status with whether optional side outputs may enter the retained tree.`)
 		(params (status i32) (retained bool)) (returns NativeBuild)
-		(body (return (NativeBuild.new (status status) (retained retained) (numbered (bool false))))))
+		(body (return (NativeBuild.new (status status) (retained retained) (plan GenerationPlan.alloc)))))
 
 	(fn publish_debug
 		(:doc `Make the complete debug directory available before installing the executable that names it.`)
@@ -291,19 +269,17 @@
 			(if
 				(:doc "Preparation failures keep numbered cleanup and have already reported their original diagnostic.")
 				prepared/status.gtz
-				(then (return (NativeBuild.new (status prepared/status) (retained (bool false)) (numbered prepared/numbered)))))
+				(then (return (NativeBuild.new (status prepared/status) (retained (bool false)) (plan prepared/work/plan)))))
 			(let result (call publish_clang_result (&shared path) (&shared target)
-				(&shared retained) (&shared unit) (&shared binary) (&shared public_header)
+				(&shared retained) (&shared binary) (&shared public_header)
 				(&shared directory) (&shared debug) (&shared trace) (&shared jobs)
-				library_context/os prepared/native_context prepared/debug_build (invocation/command.eq test_command)
-				prepared/executable_requirement prepared/tool target_index human (&mut timer)))
-			(return (NativeBuild.new (status result/status) (retained result/retained) (numbered prepared/numbered)))))
+				library_context/os (&shared prepared) (invocation/command.eq test_command) target_index human (&mut timer)))
+			(return (NativeBuild.new (status result/status) (retained result/retained) (plan prepared/work/plan)))))
 
 	(fn preparation_failure
 		(:doc "Preserve a reported preparation error before any native publication can occur.")
 		(params (status i32)) (returns NativePreparation)
-		(body (return (NativePreparation.new (status status) (tool NativeTool.alloc)
-			(numbered (bool false)) (native_context (bool false)) (debug_build (bool false)) (executable_requirement 0u32)))))
+		(body (return (NativePreparation.new (status status) (work (call failed_native_work -1i32 -1i32 GenerationPlan.alloc (&shared no_canonical_source))) (receipt (call empty_native_receipt)) (debug_build (bool false)) (executable_requirement 0u32)))))
 
 	(fn prepare_in_directory
 		(:doc `Keep the runtime and executable private until the generated source has compiled successfully.`)
@@ -389,76 +365,64 @@
 			(let native_context (layout/layout.eq native_context_layout))
 			(call time_phase (&mut timer) no_phase)
 			(if
-				(:doc "A partial native-context stage is removed as a whole even when preparation fails before object launch.")
+				(:doc "A partial stage retains its admitted cleanup shape and original diagnostic without preparing native commands.")
 				emitted.gtz
-				(then (return (NativePreparation.new (status emitted) (tool NativeTool.alloc) (numbered native_context) (native_context native_context)
+				(then (return (NativePreparation.new (status emitted)
+					(work (call failed_native_work emitted -1i32 layout (&shared unit))) (receipt (call empty_native_receipt))
 					(debug_build (bool false)) (executable_requirement 0u32)))))
 			(let executable_requirement (call executable_image_requirement (&shared unit)))
+			(let program (call clang_program))
+			(let-mut work (call failed_native_work -1i32 -1i32 layout (&shared unit)))
 			(if
-				(:doc "The admitted generation plan carries original unit IDs independently of the process status.")
+				(:doc "The admitted plan chooses only command preparation; every prepared capability uses one executor below.")
 				(bool:or (layout/layout.eq numbered_layout) native_context)
 				(then
-					(let program (call clang_program))
-					(let tool (call run_parallel_clang (&shared program) (&shared unit) (&shared binary)
-						layout policy/workers context/os library
-						(&shared exports) (&shared name) (&shared bytes) (&shared config)
-						invocation (&shared arguments) (&shared nodes) (&shared settings)
-						protection target_index human (&mut timer)))
+					(let sources (call generation_sources (&shared unit) layout))
+					(set work (call prepare_object_work (&shared program) (&shared sources) (&shared binary) (&shared unit)
+						layout (bool true) context/os library (&shared exports) (&shared name)
+						(&shared bytes) (&shared config) invocation (&shared arguments) (&shared nodes) (&shared settings))))
+				(else
 					(if
-						(:doc "The runner has reaped all objects and the link on success or failure before canonical C is restored.")
-						(bool:and native_context (bool:or tool/status.not-eqz tool/checked.gtz))
+						(:doc "Add the final source location while the exact debug translation unit is still private.")
+						debug_build
 						(then
-							(call time_phase (&mut timer) write_phase)
 							(if
-								(:doc "A failed restoration never publishes the image or a native-only source as retained canonical C.")
-								(bool:not (call restore_context_serial (&shared unit)))
-								(then (return (NativePreparation.new
-									(status (call report_argv 65u32 target_index (&shared publish_failure) human))
-									(tool tool) (numbered (bool true)) (native_context native_context) (debug_build (bool false)) (executable_requirement executable_requirement)))))))
-					(return (NativePreparation.new (status tool/checked) (tool tool) (numbered (bool true)) (native_context native_context)
-						(debug_build (bool false)) (executable_requirement executable_requirement)))))
-			(if
-				(:doc "Add the final source location while the exact translation unit is still private.")
-				debug_build
-				(then
+								(:doc "Do not prepare a command with an incomplete debug source.")
+								(bool:not (call name_debug_unit (&shared unit) (&shared debug_source)))
+								(then (return (call preparation_failure
+									(call report_argv 69u32 target_index (&shared publish_binary_failure) human)))))))
+					(let end (call write_clang_arguments (&shared bytes) (&shared config) invocation
+						(&shared arguments) (&shared nodes) (&shared settings)
+						(&shared unit) (&shared binary) library_os
+						(&shared exports) (&shared name) (&mut options) frontend))
 					(if
-						(:doc `Do not invoke Clang with an incomplete debug source.`)
-						(bool:not (call name_debug_unit (&shared unit) (&shared debug_source)))
-						(then (return (call preparation_failure
-							(call report_argv 69u32 target_index (&shared publish_binary_failure) human)))))))
-			(let end (call write_clang_arguments (&shared bytes) (&shared config) invocation
-				(&shared arguments) (&shared nodes) (&shared settings)
-				(&shared unit) (&shared binary) library_os
-				(&shared exports) (&shared name) (&mut options) frontend))
-			(if
-				(:doc `Reject invalid compiler or linker arguments before starting the native tool.`)
-				end.ltz
-				(then (return (call preparation_failure
-					(call report_native_argument_failure human)))))
-			(let program (call clang_program))
-			(call time_phase (&mut timer) native_phase)
-			(let tool (call run_clang_with_trace (&shared program)
-				(&shared (options.range 0i32 end)) (&shared trace)
-				(&shared jobs) protection target_index human))
-			(call time_phase (&mut timer) no_phase)
-			(return (NativePreparation.new (status tool/checked) (tool tool) (numbered (bool false)) (native_context (bool false))
+						(:doc "Reject invalid compiler or linker arguments before preparing native work.")
+						end.ltz
+						(then (return (call preparation_failure (call report_native_argument_failure human)))))
+					(set work (call prepare_combined_work (&shared program) (&shared (options.range 0i32 end))
+						(&shared unit) (&shared binary) (&shared trace) (&shared jobs) layout))))
+			(let receipt (call execute_native_work (&shared work) policy/workers protection target_index human (&mut timer)))
+			(return (NativePreparation.new (status receipt/checked) (work (move work)) (receipt (move receipt))
 				(debug_build debug_build) (executable_requirement executable_requirement)))))
 
 	(fn publish_clang_result
-		(:doc "Use the same executable and library publication policy for both native compile paths.")
-		(params (path (shared (array u8))) (target (shared (array u8))) (retained (shared (array u8))) (unit (shared (array u8)))
+		(:doc "Publish the common native receipt through the existing executable, test, debug and library authorities.")
+		(params (path (shared (array u8))) (target (shared (array u8))) (retained (shared (array u8)))
 			(binary (shared (array u8))) (public_header (shared (array u8))) (directory (shared (array u8))) (debug (shared (array u8)))
-			(trace (shared (array u8))) (jobs (shared (array u8))) (library_os u8) (native_context bool) (debug_build bool) (test bool) (executable_requirement u32)
-			(tool NativeTool) (target_index i32) (human bool) (timer (mut (array CommandTiming)))) (returns NativeBuild)
+			(trace (shared (array u8))) (jobs (shared (array u8))) (library_os u8) (native (shared NativePreparation)) (test bool) (target_index i32) (human bool) (timer (mut (array CommandTiming)))) (returns NativeBuild)
 		(body
+			(let unit (&shared native/work/canonical))
+			(let native_context (native/work/plan/layout.eq native_context_layout))
+			(let debug_build native/debug_build)
+			(let executable_requirement native/executable_requirement)
 			(if
-				(:doc "A successful admitted build rechecks its live-input witness at the publication boundary, after any cross-entry delay.")
-				(bool:and native_context (tool/status.eqz.and tool/checked.eqz))
+				(:doc "Every admitted build rechecks its owned live-input witness at the publication boundary, after any cross-entry delay.")
+				(native_context.and native/receipt/checked.eqz)
 				(then
 					(call time_phase (&mut timer) probe_phase)
 					(if
 						(:doc "A changed input after admission is a failure that preserves every previous public artifact.")
-						(bool:not (call production_context_unchanged (&shared unit)))
+						(bool:not (call native_work_unchanged (&shared native/work)))
 						(then (return (call native_build_result
 							(call report_argv 69u32 target_index (&shared context_changed_message) human) (bool false)))))
 					(call time_phase (&mut timer) write_phase)
@@ -468,8 +432,8 @@
 						(then (return (call native_build_result
 							(call report_argv 65u32 target_index (&shared publish_failure) human) (bool false)))))))
 			(let library library_os.gtz)
-			(let status tool/status)
-			(let checked tool/checked)
+			(let status (call native_publication_status (&shared native/work) (&shared native/receipt)))
+			(let checked native/receipt/checked)
 			(if checked.gtz (then (return (call native_build_result checked (bool false)))))
 			(if
 				(:doc "An overridden link must not publish unloadable storage or code for a retained argument.")
@@ -489,7 +453,7 @@
 					(if
 						(:doc "Report the failed tool before looking for a runnable test image.")
 						status.not-eqz
-						(then (return (call native_build_result (call report_clang_status status tool/failed_unit native_context human) (bool false)))))
+						(then (return (call native_build_result (call report_clang_status status native/receipt/failed_unit (&shared native/work) human) (bool false)))))
 					(if
 						(:doc "Verify that the private output is an executable before dispatching the inventory.")
 						(bool:not (call linked_executable_image (&shared binary)))
@@ -501,7 +465,7 @@
 				library
 				(then
 					(if (:doc "Failed links cannot publish a partial shared-library artifact set.") status.not-eqz
-						(then (return (call native_build_result (call report_clang_status status tool/failed_unit native_context human) (bool false)))))
+						(then (return (call native_build_result (call report_clang_status status native/receipt/failed_unit (&shared native/work) human) (bool false)))))
 					(return (call publish_library (&shared path) (&shared target)
 						(&shared retained) (&shared unit) (&shared binary)
 						(&shared public_header) library_os target_index human))))
@@ -510,7 +474,7 @@
 				debug_build
 				(then
 					(if (:doc "A failed debug build cannot publish its source or symbols.") status.not-eqz
-						(then (return (call native_build_result (call report_clang_status status tool/failed_unit native_context human) (bool false)))))
+						(then (return (call native_build_result (call report_clang_status status native/receipt/failed_unit (&shared native/work) human) (bool false)))))
 					(return (call native_build_result (call publish_debug (&shared path)
 						(&shared target) (&shared directory) (&shared debug)
 						(&shared trace) (&shared jobs) target_index human) (bool false)))))
@@ -520,7 +484,7 @@
 			(if
 				(:doc `An ordinary tool failure still leaves the checked C available for inspection.`)
 				status.not-eqz
-				(then (return (call native_build_result (call report_clang_status status tool/failed_unit native_context human) (bool true)))))
+				(then (return (call native_build_result (call report_clang_status status native/receipt/failed_unit (&shared native/work) human) (bool true)))))
 			(return (call native_build_result (call install_binary (&shared path) (&shared target)
 				(&shared binary) target_index human) (bool true)))))
 
@@ -590,7 +554,7 @@
 		(body
 			(if
 				(:doc "Numbered units, objects, and traces remain private. The canonical serial C is retained separately.")
-				result/numbered
+				(bool:or (result/plan/layout.eq numbered_layout) (result/plan/layout.eq native_context_layout))
 				(then
 					(call discard_private_stage (&shared directory))
 					(return)))

@@ -69,7 +69,7 @@ def check_case(case, manifest, defaults, groups, probe, clang, target):
 			assert not (root / path).exists(), path
 		for phase in case.get("verify", []):
 			run(expand(phase["argv"], values, groups), root, phase, environment)
-	print(case["name"])
+	print(case["name"], case["budget"])
 
 
 # Expand the manifest for the current host, applying an optional selected case filter.
@@ -81,9 +81,11 @@ def main(probe, clang, manifest_path, *selected):
 	# Controlled cases may target a platform independently of the host.
 	for case in data["cases"]:
 		if (not selected or case["name"] in selected) and case.get("host", host) == host:
-			check_case(case, manifest, data["defaults"], data["arguments"], Path(probe).resolve(),
-				Path(shutil.which(clang) or clang).resolve(),
-				case.get("os", host))
+			# Every command shape uses the same prepared executor at one, multiple and full-u32 width.
+			for budget in (1, 2, 4294967295):
+				check_case({**case, "budget": budget}, manifest, data["defaults"], data["arguments"], Path(probe).resolve(),
+					Path(shutil.which(clang) or clang).resolve(),
+					case.get("os", host))
 
 
 if __name__ == "__main__":

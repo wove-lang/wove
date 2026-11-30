@@ -721,16 +721,19 @@ probes used by both native commands and for the final Clang invocation in
 The driver applies the resolved standard after forwarded options at both
 the Clang driver and frontend levels.
 
-Native `bin` and `test` builds use one `--jobs N` option (or profile
-`jobs`) to select their native job budget. Omitted or zero uses twice the
-online logical CPU count. One selects serial processing; larger values
-bound both the number of numbered C units and active compiler jobs.
-Explicit `--jobs 0` resets an inherited serial or fixed count to automatic,
-and `--jobs 1` overrides a profile's automatic or fixed budget.
-The serial path also handles debug builds, graphs with unverified native
-headers, and Clang options that cannot safely be repeated per unit.
-The retained `main.c` is the complete serial C translation unit in
-either mode.
+Native `bin` and `test` builds use `--jobs N` (or profile `jobs`) to
+bound active native compiler children. Omitted or zero uses twice the
+online logical CPU count; one runs one child at a time. Explicit
+`--jobs 0` resets an inherited fixed count to automatic, and `--jobs 1`
+overrides a profile's automatic or fixed budget. This execution width
+does not change generation layout or admission: the checked graph uses
+its automatic CPU-derived unit bound at every width.
+
+Debug builds, additional native inputs, nonrepeatable Clang options and
+contexts without a complete split certificate keep one complete Clang
+command. It uses the same prepared job engine as object compilation and
+the ordered final link. The retained `main.c` is the complete canonical C
+translation unit for every layout.
 
 An eligible executable graph that needs the original native context can
 also split after a complete native certificate. The driver keeps one
@@ -738,8 +741,8 @@ also split after a complete native certificate. The driver keeps one
 numbered Wove body units with `-ffreestanding`. All units keep the selected
 compiler, target, C standard, optimization and LTO settings. The existing
 bounded object runner drains every started child before one ordered final
-link. Graphs outside the admitted contexts retain their existing serial
-paths.
+link. Graphs outside the admitted contexts retain one complete original-context
+command.
 
 Admission checks three batched ABI observations and complete preprocessed
 definitions, native state, callbacks and helper identity for the actual
@@ -761,7 +764,7 @@ filesystem snapshot guarantee. An observed change after admission fails the
 build and preserves the previous executable and retained C. Unsupported
 evidence can decline before admission. The `check`, `probe`, `emit-c`,
 `compile-objects`, `link` and `write` timings include this work. Parallel
-compilation remains off by default.
+compilation uses the selected independent job budget.
 
 For eligible ordinary C bridges, the include audit uses the object
 compile's Clang settings. A successful split into N units adds N + 3

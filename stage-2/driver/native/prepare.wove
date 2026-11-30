@@ -1,0 +1,231 @@
+(module native_work_preparation
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Prepare owning native work for the admitted graph, with exact per-original-unit commands and one ordered link or one genuine combined command.")
+
+	(use wove-file "./work.wove" (only failed_native_work (type NativeWork) (type NativeUnit) (value current_directory)))
+	(use wove-file "./options.wove" (only indexed_object_path vacant_image vacant_output pack_object_arguments write_objects
+		(value object_suffix) (value stdout_suffix) (value stderr_suffix) (value jobs_suffix) (value linker_stdout) (value linker_stderr) (value linker_jobs)))
+	(use wove-file "../generation/plan.wove" (only generation_unit_roles (type GenerationPlan) (value native_context_layout) (value body_role) (value native_role)))
+	(use wove-file "../bin/units.wove" (only staged_unit_path))
+	(use wove-file "../bin/object_jobs.wove" (only (type ObjectJob)))
+	(use wove-file "../bin/jobs.wove" (only clang_trace_environment))
+	(use wove-file "../native_context/journal.wove" (only read_context_journal context_journal_options_match context_journal_tool))
+	(use wove-file "../arguments.wove" (only frontend_capacity write_probe_options write_link_inputs write_library_link_options write_clang_standard write_native_output))
+	(use wove-file "../files.wove" (only canonical_path))
+	(use wove-file "../paths.wove" (only directory_width join_file_path))
+	(use wove-file "../../io/process.wove" (only copy_argument valid_program))
+	(use wove-file "../../cli/command/schema.wove" (only builds_executable))
+	(use wove-file "../../cli/command/resolve.wove" (only (type CommandInvocation)))
+	(use wove-file "../../cli/command/args.wove" (only (type CommandArgument)))
+	(use wove-file "../../config/project.wove" (only (type ProjectSetting)))
+	(use wove-file "../../json/reader.wove" (only (type JsonNode)))
+	(use c-header "<unistd.h>" (only environ))
+
+	(fn generation_sources
+		(:doc "Resolve source paths once from the admitted layout. Original native context stays main.c and original body ordinals keep their staged names.")
+		(params (anchor (shared (array u8))) (plan GenerationPlan)) (returns (array (array u8)))
+		(body
+			(let-mut sources (array:alloc (array u8) plan/units))
+			(for
+				(:doc "Original generation IDs, rather than live queue slots, determine path spelling.")
+				(let original) (range 0i32 plan/units)
+				(body
+					(if
+						(:doc "The native owner retains its original pathname; subsequent body filenames exclude that owner.")
+						(plan/layout.eq native_context_layout)
+						(then
+							(if
+								(:doc "The original native owner is first; each body retains its existing emitted ordinal.")
+								original.eqz (then (sources.set original (call copy_argument (&shared anchor))))
+								(else (sources.set original (call staged_unit_path (&shared anchor) original.dec)))))
+						(else (sources.set original (call staged_unit_path (&shared anchor) original))))))
+			(return (move sources))))
+
+	(fn prepare_combined_work
+		(:doc "Own the unchanged complete Clang argv and checked jobs environment, capture stdout, and inherit stderr exactly as the combined command requires.")
+		(params (program (shared (array u8))) (packed (shared (array u8))) (unit (shared (array u8))) (binary (shared (array u8)))
+			(trace (shared (array u8))) (jobs_path (shared (array u8))) (plan GenerationPlan)) (returns NativeWork)
+		(body
+			(let-mut units (array:alloc NativeUnit 1i32))
+			(units.set 0i32 (NativeUnit.new (original_id 0i32) (roles (call generation_unit_roles plan 0i32))
+				(source (call copy_argument (&shared unit))) (object (array:alloc u8 0i32)) (jobs_path (call copy_argument (&shared jobs_path)))))
+			(let-mut jobs (array:alloc ObjectJob 1i32))
+			(jobs.set 0i32 (ObjectJob.new (arguments (call copy_argument (&shared packed)))
+				(stdout_path (call copy_argument (&shared trace))) (stderr_path (array:alloc u8 0i32))
+				(environment (call clang_trace_environment (&shared jobs_path)))))
+			(return (NativeWork.new (status 0i32) (failed_unit -1i32) (plan plan)
+				(executable (call copy_argument (&shared program))) (program (call copy_argument (&shared program)))
+				(working_directory (call canonical_path (&shared current_directory)))
+				(units (move units)) (jobs (move jobs)) (link_jobs (array:alloc ObjectJob 0i32))
+				(binary (call copy_argument (&shared binary))) (canonical (call copy_argument (&shared unit))) (journal (array:alloc u8 0i32))))))
+
+	(fn native_command_matches
+		(:doc "Bind the native owner's exact original-source options through shared prepared unit and command records.")
+		(params (snapshot (shared (array u8))) (program (shared (array u8))) (unit (shared NativeUnit)) (job (shared ObjectJob))) (returns bool)
+		(body
+			(if
+				(:doc "Only an explicit native owner carries an original frontend certificate.")
+				(u32:eqz (u32:and unit/roles native_role))
+				(then (return (bool true))))
+			(return (call context_journal_options_match (&shared snapshot) (&shared program)
+				(&shared job/arguments) (&shared unit/source)))))
+
+	(fn failed_object_work
+		(:doc "Preserve the captured preparation context and any already-admitted journal through an ordinary prelaunch failure. Original source owners remain available for diagnostics and canonical-C publication, without inventing commands, child receipts, or a replacement certificate.")
+		(params (status i32) (failed_unit i32) (plan GenerationPlan)
+			(program (shared (array u8))) (executable (shared (array u8))) (working_directory (shared (array u8)))
+			(sources (shared (array (array u8)))) (binary (shared (array u8))) (canonical (shared (array u8))) (journal (shared (array u8))))
+		(returns NativeWork)
+		(body
+			(let-mut units (array:alloc NativeUnit sources.len))
+			(for
+				(:doc "Unattempted original units still own their diagnostic identity even when a private output cannot be reserved.")
+				(let index) (range 0i32 sources.len)
+				(body
+					(units.set index (NativeUnit.new (original_id index) (roles (call generation_unit_roles plan index))
+						(source (call copy_argument (&shared sources[index])))
+						(object (call indexed_object_path (&shared binary) index (&shared object_suffix))) (jobs_path (array:alloc u8 0i32))))))
+			(return (NativeWork.new (status status) (failed_unit failed_unit) (plan plan)
+				(executable (call copy_argument (&shared executable))) (program (call copy_argument (&shared program)))
+				(working_directory (call copy_argument (&shared working_directory)))
+				(units (move units)) (jobs (array:alloc ObjectJob 0i32)) (link_jobs (array:alloc ObjectJob 0i32))
+				(binary (call copy_argument (&shared binary))) (canonical (call copy_argument (&shared canonical)))
+				(journal (call copy_argument (&shared journal)))))))
+
+	(fn prepare_object_work
+		(:doc "Prepare all original object commands and the complete ordered link before starting any child. Trace paths are present only when dependency observation is requested. Actual unit count bounds storage independently of the full-u32 execution width.")
+		(params (program (shared (array u8))) (sources (shared (array (array u8)))) (binary (shared (array u8))) (canonical (shared (array u8)))
+			(plan GenerationPlan) (traced bool) (os u8) (library bool) (exports (shared (array u8))) (name (shared (array u8)))
+			(bytes (shared (array u8))) (config (shared (array u8))) (invocation CommandInvocation)
+			(arguments (shared (array CommandArgument))) (nodes (shared (array JsonNode))) (settings (shared (array ProjectSetting))))
+		(returns NativeWork)
+		(body
+			(let-mut snapshot (array:alloc u8 0i32))
+			(let-mut executable (call copy_argument (&shared program)))
+			(let working_directory (call canonical_path (&shared current_directory)))
+			(if
+				(:doc "The admitted native layout binds the exact certified launcher and owns its original journal until publication completes.")
+				(plan/layout.eq native_context_layout)
+				(then
+					(let journal (call read_context_journal (&shared binary)))
+					(if journal.is-null (then (return (call failed_native_work -4i32 -1i32 plan (&shared canonical)))))
+					(set snapshot (move journal.unwrap))
+					(set executable (call context_journal_tool (&shared snapshot)))))
+
+			(let count sources.len)
+			(let directory (call directory_width (&shared binary)))
+			(if
+				(:doc "Require a nonempty executable build and an unused private image path.")
+				(bool:or (bool:or count.eqz
+						(count.not-eq plan/units))
+					(bool:or (bool:not (call builds_executable invocation/command))
+						(bool:not (call vacant_image (&shared binary) directory))))
+				(then (return (call failed_object_work -1i32 -1i32 plan (&shared program) (&shared executable)
+						(&shared working_directory) (&shared sources) (&shared binary) (&shared canonical) (&shared snapshot)))))
+			(if
+				(:doc "A shared image requires the resolved platform, export list, and final basename.")
+				(library.and
+					(bool:or (bool:not (bool:or (os.eq 1u8) (os.eq 2u8)))
+						(exports.len.eqz.or name.len.eqz)))
+				(then (return (call failed_object_work -1i32 -1i32 plan (&shared program) (&shared executable)
+						(&shared working_directory) (&shared sources) (&shared binary) (&shared canonical) (&shared snapshot)))))
+			(let object_paths (count.to-u64.mul (directory.to-u64.add 20u64)))
+			(let paths (u64:add (object_paths.add directory.to-u64)
+				(binary.len.to-u64.add
+					(exports.len.to-u64.add name.len.to-u64))))
+			(let capacity (call frontend_capacity bytes.len config.len
+				invocation/rows paths))
+			(let-mut options (array:alloc u8 capacity))
+			(let frontend (call write_probe_options (&shared bytes) (&shared config)
+				invocation (&shared arguments) (&shared nodes) (&shared settings)
+				(&shared (binary.range 0i32 directory)) (bool false) (&mut options)))
+			(let common frontend/common_end)
+			(if
+				(:doc "An option preparation failure retains the original admission for its ordinary failure publication.")
+				common.ltz
+				(then (return (call failed_object_work -1i32 -1i32 plan (&shared program) (&shared executable)
+					(&shared working_directory) (&shared sources) (&shared binary) (&shared canonical) (&shared snapshot)))))
+			(let-mut jobs (array:alloc ObjectJob count))
+			(let-mut units (array:alloc NativeUnit count))
+			(let-mut objects (array:alloc (array u8) count))
+			(for
+				(:doc "Prepare all jobs and validate argument packing before starting any child.")
+				(let index) (range 0i32 count)
+				(body
+					(let unit (&shared sources[index]))
+					(let roles (call generation_unit_roles plan index))
+					(let object (call indexed_object_path (&shared binary) index (&shared object_suffix)))
+					(if
+						(:doc "An input or reserved private object path cannot be silently interpreted as another option or overwritten.")
+						(bool:or (bool:not (call valid_program (&shared unit)))
+							(bool:or (u8:not-eq unit[0i32] 47u8)
+								(bool:not (call vacant_output (&shared object)))))
+						(then (return (call failed_object_work -1i32 index plan (&shared program) (&shared executable)
+							(&shared working_directory) (&shared sources) (&shared binary) (&shared canonical) (&shared snapshot)))))
+					(let packed (call pack_object_arguments
+						(&shared (options.range 0i32 frontend/probe_end))
+						(&shared unit) (&shared object) library traced (bool:and (plan/layout.eq native_context_layout) (roles.eq body_role))))
+					(if
+						(:doc "Unrepresentable argv keeps the original unit identity and already-admitted evidence without launching partial work.")
+						packed.len.eqz
+						(then (return (call failed_object_work -1i32 index plan (&shared program) (&shared executable)
+							(&shared working_directory) (&shared sources) (&shared binary) (&shared canonical) (&shared snapshot)))))
+					(let-mut environment environ)
+					(let-mut jobs_path (array:alloc u8 0i32))
+					(if
+						(:doc "Only the compile jobs have frontend sysroots to capture.")
+						traced
+						(then
+							(let log (call indexed_object_path (&shared binary) index (&shared jobs_suffix)))
+							(set jobs_path (move log))
+							(set environment (call clang_trace_environment (&shared jobs_path)))))
+					(jobs.set index (ObjectJob.new (arguments (move packed))
+						(stdout_path (call indexed_object_path (&shared binary) index (&shared stdout_suffix)))
+						(stderr_path (call indexed_object_path (&shared binary) index (&shared stderr_suffix)))
+						(environment (move environment))))
+					(units.set index (NativeUnit.new (original_id index) (roles roles)
+						(source (call copy_argument (&shared unit))) (object (call copy_argument (&shared object))) (jobs_path (move jobs_path))))
+					(objects.set index (move object))))
+			(for
+				(:doc "Validate original native identity and options before any command is launched.")
+				(let index) (range 0i32 count)
+				(body
+					(if
+						(:doc "A changed admitted command is fatal rather than an unsupported-layout fallback.")
+						(bool:not (call native_command_matches (&shared snapshot) (&shared program) (&shared units[index]) (&shared jobs[index])))
+						(then (return (call failed_object_work -4i32 index plan (&shared program) (&shared executable)
+							(&shared working_directory) (&shared sources) (&shared binary) (&shared canonical) (&shared snapshot)))))))
+
+			(let inputs (call write_objects (&shared objects) (&mut options) common))
+			(let-mut links (call write_link_inputs (&shared bytes) (&shared config)
+				invocation (&shared arguments) (&shared nodes) (&shared settings) os (&mut options) inputs))
+			(if
+				(:doc "A shared image uses only the platform's link options in this phase.")
+				library
+				(then (set links (call write_library_link_options os (&shared exports) (&shared name)
+					(&mut options) links))))
+			(let standard (call write_clang_standard frontend/standard (&mut options) links))
+			(let end (call write_native_output (&shared binary) (&mut options) standard))
+			(if
+				(:doc "A link-argument preparation failure owns no child and retains the same admitted publication context.")
+				end.ltz
+				(then (return (call failed_object_work -1i32 -1i32 plan (&shared program) (&shared executable)
+					(&shared working_directory) (&shared sources) (&shared binary) (&shared canonical) (&shared snapshot)))))
+			(let-mut environment environ)
+			(if
+				(:doc "The ordered link has its own checked option-log destination.")
+				traced
+				(then
+					(let path (call join_file_path (&shared binary) (&shared linker_jobs)))
+					(set environment (call clang_trace_environment (&shared path)))))
+			(let-mut link_jobs (array:alloc ObjectJob 1i32))
+			(link_jobs.set 0i32 (ObjectJob.new (arguments (call copy_argument (&shared (options.range 0i32 end))))
+				(stdout_path (call join_file_path (&shared binary) (&shared linker_stdout)))
+				(stderr_path (call join_file_path (&shared binary) (&shared linker_stderr))) (environment (move environment))))
+			(return (NativeWork.new (status 0i32) (failed_unit -1i32) (plan plan)
+				(executable (move executable)) (program (call copy_argument (&shared program)))
+				(working_directory (move working_directory))
+				(units (move units)) (jobs (move jobs)) (link_jobs (move link_jobs))
+				(binary (call copy_argument (&shared binary))) (canonical (call copy_argument (&shared canonical))) (journal (move snapshot))))))
+)
