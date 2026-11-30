@@ -1,32 +1,48 @@
 (module scalar_constant_arithmetic
 	(:copyright "Copyright (c) 2026 wove contributors")
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(:doc "Evaluate exact signed and unsigned 32-bit arithmetic with the integer primitives available to the seed.")
+	(:doc "Evaluate exact 8-, 16-, and 32-bit arithmetic with shared width-aware integer primitives available to the seed.")
 
 	(use wove-file "../source/integer_ops.wove" (only integer_operator is_checked_integer_operator is_integer_division is_integer_remainder))
+	(use wove-file "../source/types.wove" (only is_16bit_integer is_signed_builtin_integer))
 
 	(struct FoldedWord
 		(:doc "Pair a folded machine word with the validity check for its constant arithmetic operation.")
 		(fields (bits u32) (valid bool)))
-	(let sign_bit 2147483648u32)
-	(let max_positive 2147483647u32)
+
+	(fn constant_word_mask
+		(:doc "Limit field arithmetic proofs to the exact integer widths held in one seed word.")
+		(params (type u32)) (returns u32)
+		(body
+			(if (bool:or (type.eq 10u32) (type.eq 61u32)) (then (return 255u32)))
+			(if (call is_16bit_integer type) (then (return 65535u32)))
+			(if (bool:or (type.eq 5u32) (type.eq 11u32)) (then (return 4294967295u32)))
+			(return 0u32)))
+
+	(fn constant_word_sign
+		(:doc "Return a signed type's high bit, or zero for unsigned and unsupported types.")
+		(params (type u32)) (returns u32)
+		(body
+			(if (bool:not (call is_signed_builtin_integer type)) (then (return 0u32)))
+			(let mask (call constant_word_mask type))
+			(return (u32:xor mask (mask.shr 1i32)))))
 
 	(fn signed_magnitude
-		(:doc "Take the unsigned magnitude, including a representable magnitude for INT32_MIN.")
-		(params (bits u32)) (returns u32)
+		(:doc "Take an exact-width unsigned magnitude, including the signed minimum's magnitude.")
+		(params (bits u32) (sign_bit u32) (mask u32)) (returns u32)
 		(body
 			(if (bits.lt sign_bit) (then (return bits)))
-			(return (u32:sub 0u32 bits))))
+			(return (u32:and (u32:sub 0u32 bits) mask))))
 
-	(fn apply_i32_constant_operation
+	(fn apply_signed_constant_operation
 		(:doc "Match runtime wrapping, checked overflow, and signed division semantics for one decoded opcode.")
-		(params (kind u32) (left u32) (right u32)) (returns FoldedWord)
+		(params (kind u32) (left u32) (right u32) (sign_bit u32) (mask u32)) (returns FoldedWord)
 		(body
 			(let negative_left (left.not-lt sign_bit))
 			(let different_sign (u32:not-eqz (u32:and (left.xor right) sign_bit)))
 			(let invalid FoldedWord.alloc)
 			(if
-				(:doc "Only division overflows on INT32_MIN with a divisor of -1. The remainder is zero.")
+				(:doc "Only division overflows on the exact signed minimum with a divisor of -1. The remainder is zero.")
 				(call is_integer_division kind)
 				(then
 					(let remainder (call is_integer_remainder kind))
@@ -34,10 +50,10 @@
 						(:doc "Reject the two invalid division inputs before computing any quotient.")
 						(right.eqz.or
 							(remainder.not.and
-								(bool:and (left.eq sign_bit) (right.eq 4294967295u32))))
+								(bool:and (left.eq sign_bit) (right.eq mask))))
 						(then (return invalid)))
-					(let numerator (call signed_magnitude left))
-					(let denominator (call signed_magnitude right))
+					(let numerator (call signed_magnitude left sign_bit mask))
+					(let denominator (call signed_magnitude right sign_bit mask))
 					(let-mut bits 0u32)
 					(let-mut negative different_sign)
 					(if
@@ -48,7 +64,7 @@
 							(set negative negative_left))
 						(else (set bits (numerator.div denominator))))
 					(if negative (then (set bits (u32:sub 0u32 bits))))
-					(return (FoldedWord.new (bits bits) (valid (bool true))))))
+					(return (FoldedWord.new (bits (bits.and mask)) (valid (bool true))))))
 			(let symbol (struct:get (call integer_operator kind) symbol))
 			(let checked (call is_checked_integer_operator kind))
 			(if
@@ -59,17 +75,18 @@
 						(:doc "Only a nonzero checked operand requires a quotient limit.")
 						(checked.and right.not-eqz)
 						(then
-							(let-mut limit max_positive)
+							(let-mut limit sign_bit.dec)
 							(if different_sign (then (set limit sign_bit)))
-							(let bound (limit.div (call signed_magnitude right)))
+							(let bound (limit.div (call signed_magnitude right sign_bit mask)))
 							(if
 								(:doc "Unsigned magnitudes compare before the product is formed.")
-								(bound.lt (call signed_magnitude left))
+								(bound.lt (call signed_magnitude left sign_bit mask))
 								(then (return invalid)))))
-					(return (FoldedWord.new (bits (left.mul right)) (valid (bool true))))))
+					(return (FoldedWord.new (bits (u32:and (left.mul right) mask)) (valid (bool true))))))
 			(let addition (symbol.eq 43u8))
 			(let-mut bits (left.sub right))
 			(if addition (then (set bits (left.add right))))
+			(set bits (bits.and mask))
 			(let flipped (u32:not-eqz (u32:and (left.xor bits) sign_bit)))
 			(if
 				(:doc "A flipped result sign detects overflow for equal-sign sums and opposite-sign differences.")
@@ -79,9 +96,9 @@
 				(then (return invalid)))
 			(return (FoldedWord.new (bits bits) (valid (bool true))))))
 
-	(fn apply_u32_constant_operation
+	(fn apply_unsigned_constant_operation
 		(:doc "Use unsigned word arithmetic with modulo wrapping and exact checked overflow predicates.")
-		(params (kind u32) (left u32) (right u32)) (returns FoldedWord)
+		(params (kind u32) (left u32) (right u32) (mask u32)) (returns FoldedWord)
 		(body
 			(let invalid FoldedWord.alloc)
 			(if
@@ -104,22 +121,41 @@
 						(:doc "Multiplication by zero is representable; every other checked product has a finite limit.")
 						(checked.and right.not-eqz)
 						(then
-							(let bound (u32:div 4294967295u32 right))
+							(let bound (mask.div right))
 							(if
 								(:doc "The mathematical product must fit before the wrapping multiplication is used.")
 								(bound.lt left)
 								(then (return invalid)))))
-					(return (FoldedWord.new (bits (left.mul right)) (valid (bool true))))))
+					(return (FoldedWord.new (bits (u32:and (left.mul right) mask)) (valid (bool true))))))
 			(if
-				(:doc "Addition wraps modulo 2^32 after any requested representability check.")
+				(:doc "Addition wraps at the exact width after any requested representability check.")
 				(symbol.eq 43u8)
 				(then
-					(let bound (u32:sub 4294967295u32 right))
+					(let bound (mask.sub right))
 					(if (checked.and (bound.lt left)) (then (return invalid)))
-					(return (FoldedWord.new (bits (left.add right)) (valid (bool true))))))
+					(return (FoldedWord.new (bits (u32:and (left.add right) mask)) (valid (bool true))))))
 			(if
 				(:doc "A checked unsigned difference cannot cross below zero.")
 				(checked.and (left.lt right))
 				(then (return invalid)))
-			(return (FoldedWord.new (bits (left.sub right)) (valid (bool true))))))
+			(return (FoldedWord.new (bits (u32:and (left.sub right) mask)) (valid (bool true))))))
+
+	(fn apply_word_constant_operation
+		(:doc "Normalize each operand and operation result to its resolved width before an enclosing operation uses it.")
+		(params (kind u32) (type u32) (left u32) (right u32)) (returns FoldedWord)
+		(body
+			(let mask (call constant_word_mask type))
+			(if mask.eqz (then (return FoldedWord.alloc)))
+			(let sign_bit (call constant_word_sign type))
+			(if
+				(:doc "All signed widths share the same sign and magnitude overflow and division rules.")
+				sign_bit.not-eqz
+				(then (return (call apply_signed_constant_operation kind
+					(left.and mask) (right.and mask) sign_bit mask))))
+			(return (call apply_unsigned_constant_operation kind (left.and mask) (right.and mask) mask))))
+
+	(fn apply_i32_constant_operation
+		(:doc "Retain the established signed constant evaluator entry point with the shared typed implementation.")
+		(params (kind u32) (left u32) (right u32)) (returns FoldedWord)
+		(body (return (call apply_word_constant_operation kind 5u32 left right))))
 )
