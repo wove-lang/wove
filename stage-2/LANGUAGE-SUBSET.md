@@ -151,6 +151,12 @@ as nested `struct:get` in the seed.
 A writable receiver is required for stores. Transfer or return an owned
 array with `(move name)`.
 
+Use `(array:push owner value)` or `(owner.push value)` to append an owned
+byte row or an owning Wove record. A record append evaluates a fresh result
+or explicit named move once, stores it in one live slot, and keeps existing
+payloads through capacity growth. Array cleanup drops every live record's
+owned fields once.
+
 A function can return `(optional (array T))` for a supported array
 element type. Use `(array:try-alloc T length)` for fallible allocation of
 copyable elements, `(optional:none (array T))` for absence, or

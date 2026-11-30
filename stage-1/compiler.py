@@ -2126,16 +2126,26 @@ class FunctionEmitter:
 			self.emit_return(statement)
 			return False
 
-		# Append a captured byte owner to the mutable array of rows.
+		# Append one captured owner through the array's existing element representation.
 		if statement.tag == "array:push":
 			target, operand = form(statement, arity=2).operands
 			binding = self.binding(target)
-			# The bootstrap driver grows only named arrays of owned byte rows.
-			if not binding.writable or binding.value.kind != BufferType(OWNED, _OWNED_BYTE_ROW):
+			kind = binding.value.kind
+			element = kind.element if isinstance(kind, BufferType) and kind.access == OWNED else None
+			owning_record = isinstance(element, Record) and not element.native and owns(element)
+			# The seed grows named owners of byte rows or the existing owning Wove record slots.
+			if not binding.writable or not (element == _OWNED_BYTE_ROW or owning_record):
 				raise SourceError(target.line)
-			# Capture the replacement row before emitting the destination update.
-			row = self.typed(operand, _OWNED_BYTE_ROW)
-			self.emit_line(f"wvrt_array_push_at_span({binding.value.c}, &{row.c}, -1, {node.line}, {node.line});")
+			# Evaluate the incoming value once before growth can replace the backing storage.
+			value = self.typed(operand, element)
+			# The owning slot helper transfers the record and retires it if growth traps.
+			if owning_record:
+				self.owned_slots.add(element)
+				slot = f"{element.c_name}_slot"
+				self.emit_line(f"wvrt_owned_array_push({slot}, {binding.value.c}, {value.c}, -1, {node.line}, {node.line});")
+			# Byte rows retain their original pointer-valued append ABI.
+			else:
+				self.emit_line(f"wvrt_array_push_at_span({binding.value.c}, &{value.c}, -1, {node.line}, {node.line});")
 			return True
 
 		# Store directly into the backing storage of a mutable owner or view.
