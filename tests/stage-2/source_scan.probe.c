@@ -1179,7 +1179,8 @@ static int graph_mode(int argc, char **argv, SelectionContext context) {
 	const bool emit = grouped || private_helpers || input_requests || strcmp(argv[1], "--emit-graph") == 0;
 	const bool grow_scratch = emit && !grouped && argc > 3 && strncmp(argv[3], "auto:", 5) == 0;
 	const bool inspect = strcmp(argv[1], "--graph-callers") == 0;
-	const bool caller_edit = strcmp(argv[1], "--graph-caller-edits") == 0;
+	const bool project_edit = strcmp(argv[1], "--graph-caller-project") == 0;
+	const bool caller_edit = project_edit || strcmp(argv[1], "--graph-caller-edits") == 0;
 	const bool receiver_edit = strcmp(argv[1], "--graph-receiver-edits") == 0;
 	const bool rewrite = caller_edit || receiver_edit;
 	const bool tests = strcmp(argv[1], "--graph-tests") == 0;
@@ -1215,6 +1216,7 @@ static int graph_mode(int argc, char **argv, SelectionContext context) {
 			"       source_scan --emit-private-graph ENTRY SCRATCH|auto:SCRATCH CAPACITY (IDENTITY PATH FILE)... [--asset PATH FILE]...\n"
 			"       source_scan --graph-callers ENTRY SCRATCH FILE NAME CAPACITY (IDENTITY PATH FILE)...\n"
 			"       source_scan --graph-caller-edits ENTRY SCRATCH PROJECT {complete|partial} BYTES EDITS (IDENTITY PATH FILE)...\n"
+			"       source_scan --graph-caller-project ENTRY SCRATCH PROJECT {complete|partial} BYTES EDITS (IDENTITY PATH FILE)...\n"
 			"       source_scan --graph-receiver-edits ENTRY SCRATCH BYTES EDITS (IDENTITY PATH FILE)...\n"
 			"       source_scan --graph-tests ENTRY SCRATCH CAPACITY (IDENTITY PATH FILE)...\n"
 			"       source_scan --graph-expect ENTRY SCRATCH FILE NAME CAPACITY (IDENTITY PATH FILE)...\n"
@@ -1254,11 +1256,25 @@ static int graph_mode(int argc, char **argv, SelectionContext context) {
 		bindings = wvrt_array_new(capacity, sizeof(GraphBinding), _Alignof(GraphBinding), site);
 		wvrt_array *uses = wvrt_array_new(capacity, sizeof(GraphUse), _Alignof(GraphUse), site);
 		wvrt_array *selectors = wvrt_array_new(capacity, sizeof(GraphSelector), _Alignof(GraphSelector), site);
-		result = resolve_graph_for_target(arena, supplied, entry, context,
-			(wvrt_mut_slice){modules->wvrt_items, module_capacity, sizeof(GraphModule)},
-			(wvrt_mut_slice){bindings->wvrt_items, capacity, sizeof(GraphBinding)},
-			(wvrt_mut_slice){uses->wvrt_items, capacity, sizeof(GraphUse)},
-			(wvrt_mut_slice){selectors->wvrt_items, capacity, sizeof(GraphSelector)}, (wvrt_slice){0});
+		// The project probe supplies every source root, including duplicate alias spellings.
+		if (project_edit) {
+			wvrt_array *roots = wvrt_array_new(count, sizeof(int32_t), _Alignof(int32_t), site);
+			int32_t *indices = roots->wvrt_items;
+			// The Wove resolver owns traversal, canonical identity reuse and shared binding prefixes.
+			for (int32_t index = 0; index < count; ++index) { indices[index] = index; }
+			result = resolve_roots_for_target(arena, supplied, (wvrt_slice){indices, count, sizeof(int32_t)}, context,
+				(wvrt_mut_slice){modules->wvrt_items, module_capacity, sizeof(GraphModule)},
+				(wvrt_mut_slice){bindings->wvrt_items, capacity, sizeof(GraphBinding)},
+				(wvrt_mut_slice){uses->wvrt_items, capacity, sizeof(GraphUse)},
+				(wvrt_mut_slice){selectors->wvrt_items, capacity, sizeof(GraphSelector)}, (wvrt_slice){0});
+			wvrt_array_drop(roots);
+		} else {
+			result = resolve_graph_for_target(arena, supplied, entry, context,
+				(wvrt_mut_slice){modules->wvrt_items, module_capacity, sizeof(GraphModule)},
+				(wvrt_mut_slice){bindings->wvrt_items, capacity, sizeof(GraphBinding)},
+				(wvrt_mut_slice){uses->wvrt_items, capacity, sizeof(GraphUse)},
+				(wvrt_mut_slice){selectors->wvrt_items, capacity, sizeof(GraphSelector)}, (wvrt_slice){0});
+		}
 		wvrt_array_drop(selectors);
 		wvrt_array_drop(uses);
 		if (!grow_scratch || result.wv_field_5 != 16 || capacity > INT32_MAX / 2) { break; }
@@ -1281,7 +1297,8 @@ static int graph_mode(int argc, char **argv, SelectionContext context) {
 	} else if (rewrite) {
 		status = finish_source_edits(arena, supplied, (wvrt_slice){asset_storage->wvrt_items, asset_count, sizeof(SuppliedFile)},
 			(wvrt_slice){modules->wvrt_items, count, sizeof(GraphModule)},
-			(wvrt_slice){bindings->wvrt_items, result.wv_field_1, sizeof(GraphBinding)}, result, files[entry].wv_field_0,
+			(wvrt_slice){bindings->wvrt_items, result.wv_field_1, sizeof(GraphBinding)}, result,
+			project_edit ? -1 : files[entry].wv_field_0,
 			caller_edit ? argv[4] : "", caller_edit && strcmp(argv[5], "complete") == 0,
 			receiver_edit, output, edit_capacity);
 	} else if (emit || inspect) {
@@ -1427,6 +1444,7 @@ static int probe_command(int argc, char **argv) {
 		strcmp(argv[1], "--emit-private-graph") == 0 || strcmp(argv[1], "--emit-graph-units") == 0 ||
 		strcmp(argv[1], "--emit-graph-foreign") == 0 ||
 		strcmp(argv[1], "--graph-callers") == 0 || strcmp(argv[1], "--graph-caller-edits") == 0 ||
+		strcmp(argv[1], "--graph-caller-project") == 0 ||
 		strcmp(argv[1], "--graph-receiver-edits") == 0 || strcmp(argv[1], "--graph-tests") == 0 ||
 		strcmp(argv[1], "--graph-expect") == 0 || strcmp(argv[1], "--graph-expect-link") == 0;
 	return graph ? graph_mode(argc, argv, context) : source_mode(argc, argv, context);
