@@ -50,7 +50,7 @@ before the prefix (`-0x80i8`). Write bytes as typed integers.
 
 | Family | Available forms |
 | --- | --- |
-| Wrapping arithmetic | `add`, `sub`, `mul`, and `inc` on `i32`, `u32`, and `u64`. `dec` on `i32` and `u32`. |
+| Wrapping arithmetic | `add`, `sub`, `mul`, and `inc` on `i32`, `u32`, and `u64`. `dec` on `i32` and `u32`. `u8:add` retains the low eight bits. |
 | Division and remainder | `div` and `rem` on `i32` and `u32`. Both trap on a zero divisor. |
 | Comparisons | `eq`, `lt`, `eqz`, `ltz`, and `gtz` and their `not-` forms on `u8`, `i32`, `u32`, and `u64`. `gt` on `u64`. |
 | Bitwise operations | `and`, `or`, `xor`, and `not` on `u32` and `u64`. |
