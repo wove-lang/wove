@@ -12,7 +12,7 @@
 	(use wove-file "../source/array_growth.wove" (only (value array_try_alloc_kind)))
 	(use wove-file "../source/integer_ops.wove" (only integer_operator is_integer_step))
 	(use wove-file "./constants.wove" (only fold_i32))
-	(use wove-file "./constant_arithmetic.wove" (only apply_i32_constant_operation apply_u32_constant_operation))
+	(use wove-file "./constant_arithmetic.wove" (only apply_word_constant_operation constant_word_mask constant_word_sign))
 	(use wove-file "./generics/workspace.wove" (only subtree_limit))
 	(use wove-file "./trees.wove" (only source_span_owner))
 	(use wove-file "./plan.wove" (only known_loan_extent))
@@ -29,7 +29,7 @@
 		(:doc "Pair a checked allocation type with whether its extent is known to the invariant checker.")
 		(fields (type u32) (known_extent bool)))
 	(struct InvariantWordFrame
-		(:doc "Resume a signed or unsigned 32-bit invariant expression after evaluating its deferred operand.")
+		(:doc "Resume an exact-width invariant expression after evaluating its deferred operand.")
 		(fields (kind u32) (right i32) (left u32)))
 
 	(fn small_integer
@@ -47,12 +47,18 @@
 				(magnitude (IntegerMagnitude.new (highest 0u32) (upper 0u32) (high 0u32) (low magnitude)))))))
 
 	(fn invariant_word
-		(:doc "Preserve a proved unsigned high bit while retaining the established signed word interpretation.")
+		(:doc "Interpret a proved word at its exact width without losing unsigned high bits or narrow signed minima.")
 		(params (bits u32) (type u32)) (returns InvariantInteger)
 		(body
-			(if (type.eq 5u32) (then (return (call small_integer (call generic_i32_value bits) (bool true)))))
-			(return (InvariantInteger.new (known (bool true)) (negative (bool false))
-				(magnitude (IntegerMagnitude.new (highest 0u32) (upper 0u32) (high 0u32) (low bits)))))))
+			(let sign_bit (call constant_word_sign type))
+			(let negative (bool:and sign_bit.not-eqz (bits.not-lt sign_bit)))
+			(let-mut magnitude bits)
+			(if
+				(:doc "A negative word's exact-width complement supplies its unsigned magnitude.")
+				negative
+				(then (set magnitude (u32:and (u32:sub 0u32 bits) (call constant_word_mask type)))))
+			(return (InvariantInteger.new (known (bool true)) (negative negative)
+				(magnitude (IntegerMagnitude.new (highest 0u32) (upper 0u32) (high 0u32) (low magnitude)))))))
 
 	(fn literal_integer
 		(:doc "Read an already validated magnitude using the source literal reader.")
@@ -159,7 +165,7 @@
 			(return unknown)))
 
 	(fn fold_field_word
-		(:doc "Evaluate checked i32 or u32 field arithmetic with the exact rules for its resolved operand type.")
+		(:doc "Evaluate checked 8-, 16-, or 32-bit field arithmetic with the exact rules for its resolved operand type.")
 		(params (source (shared (array u8))) (nodes (shared (array SourceNode)))
 			(statements (shared (array ScalarStatement))) (expressions (shared (array ScalarExpression))) (root i32) (type u32))
 		(returns InvariantInteger)
@@ -228,11 +234,7 @@
 									(let step (call is_integer_step kind))
 									(let left (if step (then result) (else frame/left)))
 									(let right (if step (then 1u32) (else result)))
-									(let folded (if
-										(:doc "Keep the signed rules unchanged and use unsigned rules only for an exact u32 field.")
-										(type.eq 5u32)
-										(then (call apply_i32_constant_operation kind left right))
-										(else (call apply_u32_constant_operation kind left right))))
+									(let folded (call apply_word_constant_operation kind type left right))
 									(if folded/valid.not (then (return unknown)))
 									(set result folded/bits)
 									(set depth top)))))))))
@@ -247,7 +249,7 @@
 			(let type row/type)
 			(if
 				(:doc "Only field writes request arithmetic proofs from checked operands.")
-				(bool:and (bool:or (type.eq 5u32) (type.eq 11u32))
+				(bool:and (u32:not-eqz (call constant_word_mask type))
 					(u32:eq (struct:get (call integer_operator row/kind) operand) type))
 				(then (return (call fold_field_word (&shared source) (&shared nodes)
 					(&shared statements) (&shared expressions) value type))))
