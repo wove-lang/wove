@@ -17,7 +17,7 @@ import re
 from bridge_types import (
 	C_READONLY_BYTES, C_WRITABLE_BYTES, NativeType, c_bridges, declarations, native_pragmas, read_native_function, read_native_type,
 )
-from syntax import IDENTIFIER, QUALIFIED_PART, WORD, Atom, Form, Node, SourceError, form, identifier, parse
+from syntax import IDENTIFIER, QUALIFIED_PART, WORD, Atom, Form, IndexedReceiver, Node, SourceError, form, identifier, parse
 from target import compiler_target
 from environment import CompileTimeEnvironment, environment_name
 
@@ -859,6 +859,21 @@ class FunctionEmitter:
 
 	# Normalize field paths and type-directed receivers to their canonical forms.
 	def access_form(self, node: Node) -> Node:
+		# Index reads reuse canonical typed evaluation; the isolated probe publishes no runtime work.
+		if isinstance(node, IndexedReceiver):
+			receiver = node.receiver
+			assert receiver is not None
+			probe = self.receiver_probe()
+			kind = probe.expression(receiver).kind
+			# Chained unary prefixes retain the existing receiver probe and once-only lowering.
+			for operation in node.operations[:-1]:
+				receiver = Form(self.receiver_tag(kind, operation, node.tag_line), (receiver,), node.line,
+					tag_line=node.tag_line)
+				value = probe.expression(receiver)
+				probe.receiver_values[id(receiver)] = value
+				kind = value.kind
+			return Form(self.receiver_tag(kind, node.operations[-1], node.tag_line), (receiver, *node.operands),
+				node.line, node.metadata, node.names, node.tag_line)
 		is_atom = isinstance(node, Atom)
 		# Quoted text keeps its spelling even when it looks like a path or operation.
 		if is_atom and node.quoted:
