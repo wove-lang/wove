@@ -3,13 +3,14 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Resolve the sign, radix, and significant digits of checked integer atoms.")
 
+	(use wove-file "../text/integer_limits.wove" (only (value decimal_bounds) bound_start))
 	(use wove-file "./numeric_ops.wove" (only integer_byte_width))
 	(use wove-file "./types.wove" (only is_signed_integer_value))
 	(use wove-file "../text/decimal.wove" (only read_bounded_decimal_spelling))
 	(use wove-file "../text/hex.wove" (only hex_digit_value))
 
 	(struct IntegerSpelling
-		(:doc "Locate the first digits of an integer spelling and separate its sign and base.")
+		(:doc "Locate normalized digits and sign/base, with -1 for malformed spelling and -2 for a well-formed value outside the exact type range.")
 		(fields (digits i32) (negative bool) (radix i32)))
 	(struct IntegerAtom
 		(:doc "Identify the digit range and radix of an integer before validating any typed suffix.")
@@ -79,26 +80,7 @@
 					(set cursor cursor.inc)))
 			(return (IntegerAtom.new (digits digits) (end cursor) (radix radix)))))
 
-	(let decimal_bounds `0
-127
-128
-255
-32767
-32768
-65535
-2147483647
-2147483648
-4294967295
-9223372036854775807
-9223372036854775808
-18446744073709551615
-170141183460469231731687303715884105727
-170141183460469231731687303715884105728
-340282366920938463463374607431768211455
-57896044618658097711785492504343953926634992332820282019728792003956564819967
-57896044618658097711785492504343953926634992332820282019728792003956564819968
-115792089237316195423570985008687907853269984665640564039457584007913129639935
-`)
+
 	(let hexadecimal_bounds `0
 7f
 80
@@ -162,25 +144,9 @@ ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
 				(then (return slot.inc)))
 			(return slot)))
 
-	(fn bound_start
-		(:doc "Find the selected bound in the short newline-delimited table.")
-		(params (bounds (& ([] u8))) (slot i32)) (returns i32)
-		(body
-			(let-mut cursor 0i32)
-			(let-mut remaining slot)
-			(while
-				(:doc "Each newline advances to the next bound of this radix.")
-				remaining.gtz
-				(body
-					(if
-						(:doc "The cursor following the selected newline begins the desired bound.")
-						(u8:eq bounds[cursor] 10u8)
-						(then (set remaining remaining.dec)))
-					(set cursor cursor.inc)))
-			(return cursor)))
 
 	(fn bounded_integer_digits
-		(:doc `Check each separator and compare significant digits against the selected radix bound.
+		(:doc `Check every separator/digit before distinguishing malformed spelling (-1) from a complete out-of-range magnitude (-2).
 
 		A shorter magnitude fits regardless of lexical order. Retain the
 		last digit of an all-zero value and the first nonzero digit otherwise.`)
@@ -201,6 +167,7 @@ ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
 						(& (bounds.range bound limit))))
 					(if (i32:lt -1i32 plain) (then (return plain)))))
 			(let-mut comparison 0i32)
+			(let-mut too_wide (bool false))
 			(let-mut previous_digit (bool false))
 			(let-mut first -1i32)
 			(let-mut cursor start)
@@ -232,18 +199,21 @@ ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
 								(i32:lt -1i32 first)
 								(then
 									(let limit bounds[bound])
-									(if (limit.eq 10u8) (then (return -1i32)))
+									(if (limit.eq 10u8) (then (set too_wide (bool true))))
 									(if
 										(:doc "The first differing digit determines the lexical order.")
-										comparison.eqz
+										(comparison.eqz.and too_wide.not)
 										(then (set comparison (digit.sub (call hex_digit_value limit)))))
-									(set bound bound.inc)))))
+									(if too_wide.not (then (set bound bound.inc)))))))
 					(set cursor cursor.inc)))
 			(if
-				(:doc "Reject an empty span, trailing separator, or equal-width magnitude above the bound.")
-				(previous_digit.not.or
-					(comparison.gtz.and (u8:eq bounds[bound] 10u8)))
+				(:doc "An empty span or trailing separator is malformed even after a magnitude exceeded its bound.")
+				previous_digit.not
 				(then (return -1i32)))
+			(if
+				(:doc "Only a complete valid spelling can be classified as exceeding its exact bound.")
+				(too_wide.or (comparison.gtz.and (u8:eq bounds[bound] 10u8)))
+				(then (return -2i32)))
 			(return first)))
 
 	(fn integer_scalar
@@ -277,7 +247,7 @@ ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
 							first end radix (& binary_bounds) slot)))
 						(else (set digits (call bounded_integer_digits (& source)
 							first end radix (& hexadecimal_bounds) slot))))))
-			(if digits.ltz (then (return invalid)))
+			(if digits.ltz (then (return (IntegerSpelling.new (digits digits) (negative (bool false)) (radix radix)))))
 			(return (IntegerSpelling.new (digits digits) (radix radix)
 				(negative (negative.and (u8:not-eq source[digits] 48u8)))))))
 
