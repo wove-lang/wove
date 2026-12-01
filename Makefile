@@ -56,6 +56,7 @@ DIAGNOSTIC_ARGUMENT_TYPES := $(STAGE2)/diagnostics/argument_types
 DIAGNOSTIC_LEXICAL := $(STAGE2)/diagnostics/lexical
 DIAGNOSTIC_INTEGERS := $(STAGE2)/diagnostics/integer_literals
 DIAGNOSTIC_DECLARATIONS := $(STAGE2)/diagnostics/duplicate_declarations
+DIAGNOSTIC_RETURNS := $(STAGE2)/diagnostics/return_values
 CLI_FIXTURES := tests/stage-2/cli
 CLI_CASES := $(CLI_FIXTURES)/cases.tsv
 CLI_PROGRAMS := $(addprefix $(STAGE2)/cli/,aliases argv argv_errors host_entry jobs options options_errors)
@@ -273,8 +274,13 @@ test-stage-2-json: $(JSON_PROGRAMS)
 	sh tests/stage-1/check.sh "$(PYTHON)" "$(STAGE2)/json" "$(JSON_CASES)"
 
 # Check the standalone diagnostic serializer and JSON reader together.
-test-stage-2-diagnostics: $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTIC_REFERENCE) $(DIAGNOSTIC_CALL_REFERENCE) $(DIAGNOSTIC_ARGUMENT_TYPES) $(DIAGNOSTIC_LEXICAL) $(DIAGNOSTIC_INTEGERS) $(DIAGNOSTIC_DECLARATIONS)
+test-stage-2-diagnostics: $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTIC_REFERENCE) $(DIAGNOSTIC_CALL_REFERENCE) $(DIAGNOSTIC_ARGUMENT_TYPES) $(DIAGNOSTIC_LEXICAL) $(DIAGNOSTIC_INTEGERS) $(DIAGNOSTIC_DECLARATIONS) $(DIAGNOSTIC_RETURNS)
 	sh tests/stage-1/check.sh "$(PYTHON)" "$(STAGE2)/diagnostics" "$(DIAGNOSTIC_FIXTURES)/cases.tsv"
+
+# Build owned return-packet assertions through the public final release compiler.
+$(DIAGNOSTIC_RETURNS): $(DIAGNOSTIC_FIXTURES)/return_values.wove $(FINAL_COMPILER) $(COMPILER_BUILD_INPUTS)
+	CLANG=$(call shell_quote,$(CLANG)) "$(FINAL_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		$(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) -o "$@"
 
 # Run the standalone typed argv fixtures with the seed manifest runner.
 test-stage-2-cli: $(CLI_PROGRAMS) $(COMMAND_PROGRAM)
