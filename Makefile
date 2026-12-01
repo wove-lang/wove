@@ -50,7 +50,7 @@ JSON_FIXTURES := tests/stage-2/json
 JSON_CASES := $(JSON_FIXTURES)/cases.tsv
 JSON_PROGRAMS := $(addprefix $(STAGE2)/json/,writer writer_errors reader reader_errors utf8 frame)
 BYTE_SPAN_FIXTURES := tests/stage-2/byte_spans
-BYTE_SPAN_PROGRAMS := $(addprefix $(STAGE2)/byte_spans/,writer c_writer capacity diagnostic)
+BYTE_SPAN_PROGRAMS := $(addprefix $(STAGE2)/byte_spans/,writer c_writer capacity diagnostic tree)
 BYTE_SPAN_RUNTIME := $(STAGE2)/byte_spans/runtime
 DIAGNOSTIC_FIXTURES := tests/stage-2/diagnostics
 DIAGNOSTIC_PROGRAM := $(STAGE2)/diagnostics/json
@@ -288,7 +288,7 @@ test-stage-2-byte-spans: $(BYTE_SPAN_PROGRAMS) $(BYTE_SPAN_RUNTIME)
 # Call the production runtime directly so its source-span ABI is the test subject.
 $(BYTE_SPAN_RUNTIME): $(BYTE_SPAN_FIXTURES)/runtime.c runtime/wove_runtime.c runtime/wove_runtime.h Makefile
 	@mkdir -p "$(@D)"
-	$(CLANG) -std=c11 $(CFLAGS) -pthread -I runtime "$<" runtime/wove_runtime.c -lm -o "$@"
+	$(CLANG) -std=c11 $(CFLAGS) -D_XOPEN_SOURCE=700 -D_DARWIN_C_SOURCE -D_GNU_SOURCE -pthread -I runtime "$<" runtime/wove_runtime.c -lm -o "$@"
 
 # Check the standalone diagnostic serializer and JSON reader together.
 test-stage-2-diagnostics: $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTIC_REFERENCE) $(DIAGNOSTIC_CALL_REFERENCE) $(DIAGNOSTIC_ARGUMENT_TYPES) $(DIAGNOSTIC_LEXICAL) $(DIAGNOSTIC_INTEGERS) $(DIAGNOSTIC_DECLARATIONS) $(DIAGNOSTIC_RETURNS) $(DIAGNOSTIC_FIELD_REFERENCE)
