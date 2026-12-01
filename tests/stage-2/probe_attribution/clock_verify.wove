@@ -1,0 +1,70 @@
+(module probe_clock_assertions
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(use wove-file "./bridges.wove" (only))
+	(use wove-file "../../../stage-2/driver/probe/model.wove" (only (type ProbeKey) (type ProbeWork)))
+	(use wove-file "../../../stage-2/driver/probe/account.wove" (only begin_probe_attribution))
+	(use wove-file "../../../stage-2/driver/probe/clock.wove" (only probe_timeval_microseconds))
+	(use wove-file "../../../stage-2/driver/probe/measure.wove" (only
+		start_probe_scope end_probe_scope enter_probe_window leave_probe_window finish_probe_attribution))
+	(use wove-file "../../../stage-2/json/reader.wove" (only (type JsonNode) json_parse))
+	(use wove-file "../../support/native/observe.wove" (only read_observation signed_observation))
+	(use wove-file "./data.wove" (only (as member field) number))
+
+	(let key_cases "cases")
+	(let key_seconds "seconds")
+	(let key_micros "micros")
+	(let key_expected "expected")
+
+	(fn native_integer (params (source (shared (array u8))) (nodes (shared (array JsonNode))) (row i32)) (returns i64)
+		(body
+			(let node nodes[row])
+			(if (source[node/start].eq 45u8)
+				(then (return (i64:from-i32 (call signed_observation (&shared (source.range node/start node/end)))))))
+			(let value (call number (&shared source) (&shared nodes) row))
+			(return (int:convert i64 value/value))))
+
+	(fn disabled_wrappers (params) (returns bool)
+		(body
+			(let-mut collector (call begin_probe_attribution (bool false)))
+			(call enter_probe_window (&mut collector))
+			(let span (call start_probe_scope (&mut collector) ProbeKey.alloc))
+			(call end_probe_scope (&mut collector) span ProbeWork.alloc)
+			(call leave_probe_window (&mut collector))
+			(call finish_probe_attribution (&mut collector))
+			(if collector/state/have_reading (then (return (bool false))))
+			(if collector/state/finished (then (return (bool false))))
+			(if collector/state/ready (then (return (bool false))))
+			(if collector/state/active.not-eqz (then (return (bool false))))
+			(if collector/state/windows.not-eqz (then (return (bool false))))
+			(return (span/slot.eq -1i32))))
+
+	(fn main (params (argv (shared (array (shared (array u8)))))) (returns i32)
+		(body
+			(if (argv.len.not-eq 2i32) (then (return 64i32)))
+			(if (bool:not (call disabled_wrappers)) (then (return 63i32)))
+			(let source (call read_observation (&shared argv[1i32])))
+			(let-mut nodes (array:alloc JsonNode source.len))
+			(let parsed (call json_parse (&shared source) (&mut nodes)))
+			(if parsed/error.not-eqz (then (return 65i32)))
+			(let cases (call field (&shared source) (&shared nodes) 0i32 (&shared key_cases)))
+			(let-mut row nodes[cases]/first_child)
+			(let-mut index 0i32)
+			(while row.not-ltz
+				(body
+					(set index index.inc)
+					(let seconds (call native_integer (&shared source) (&shared nodes)
+						(call field (&shared source) (&shared nodes) row (&shared key_seconds))))
+					(let micros (call native_integer (&shared source) (&shared nodes)
+						(call field (&shared source) (&shared nodes) row (&shared key_micros))))
+					(let expected (call number (&shared source) (&shared nodes)
+						(call field (&shared source) (&shared nodes) row (&shared key_expected))))
+					(let actual (call probe_timeval_microseconds seconds micros))
+					(if actual/valid
+						(then
+							(if expected/valid.not (then (return index)))
+							(if (actual/value.not-eq expected/value) (then (return index))))
+						(else (if expected/valid (then (return index)))))
+					(set row nodes[row]/next_sibling)))
+			(return 0i32)))
+)

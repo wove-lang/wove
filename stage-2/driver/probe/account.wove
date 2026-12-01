@@ -1,0 +1,352 @@
+(module probe_attribution_accounting
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Account injected clock events without native calls, retaining inclusive operations and interval unions separately.")
+
+	(use wove-file "./model.wove" (only
+		(type ProbeKey) (type ProbeReading) (type ProbeDuration) (type ProbeWork) (type ProbeTotals)
+		(type ProbeSpan) (type ProbeActive) (type ProbeState) (type ProbeAttribution) (type ProbeCoverage)
+		(value probe_row_count) (value probe_scope_limit) (value probe_maximum)
+		probe_zero_duration probe_unknown_duration probe_sum probe_difference probe_add_duration
+		probe_unassigned probe_key_index))
+	(use wove-file "./work.wove" (only add_probe_work))
+
+	(fn probe_empty_totals
+		(:doc "Unused metric rows contain known empty sums and no sampled work.")
+		(params) (returns ProbeTotals)
+		(body
+			(let-mut totals ProbeTotals.alloc)
+			(set totals/inside (call probe_zero_duration))
+			(set totals/outside (call probe_zero_duration))
+			(set totals/work/valid (bool true))
+			(set totals/counts_valid (bool true))
+			(set totals/complete (bool true))
+			(return totals)))
+
+	(fn initialize_probe_attribution
+		(:doc "Prepare scalar state in a zeroed lexical owner without touching its table; keep explicit opt-in intent until timing becomes effective.")
+		(params (collector (mut ProbeAttribution)) (enabled bool)) (returns void)
+		(body
+			(if
+				(:doc "An armed, finalized or already opted-in collector is never reset by later configuration.")
+				(collector/state/enabled.or (collector/state/ready.or collector/state/finished))
+				(then (return)))
+			(let-mut state ProbeState.alloc)
+			(set state/enabled enabled)
+			(set state/complete (bool true))
+			(set state/coverage_complete (bool true))
+			(set state/windows_valid (bool true))
+			(set state/probe (call probe_zero_duration))
+			(set state/covered (call probe_zero_duration))
+			(set state/outside (call probe_zero_duration))
+			(set state/overlap (call probe_zero_duration))
+			(set state/outside_overlap (call probe_zero_duration))
+			(set collector/state state)))
+
+	(fn arm_probe_attribution
+		(:doc "Initialize the fixed rows exactly once after both explicit intent and effective command timing permit collection.")
+		(params (collector (mut ProbeAttribution))) (returns void)
+		(body
+			(if
+				(:doc "Disabled, already armed and finalized paths precede every table access and take no clocks.")
+				(collector/state/enabled.not.or (collector/state/ready.or collector/state/finished))
+				(then (return)))
+			(for
+				(:doc "Initialize the bounded table's availability without recording a sample.")
+				(let row) (range 0i32 probe_row_count)
+				(body (call store_probe_totals (&mut collector) row (call probe_empty_totals))))
+			(set collector/state/ready (bool true))))
+
+	(fn begin_probe_attribution
+		(:doc "Preserve the standalone factory API through the same in-place preparation and arming used by the invocation owner.")
+		(params (enabled bool)) (returns ProbeAttribution)
+		(body
+			(let-mut collector ProbeAttribution.alloc)
+			(call initialize_probe_attribution (&mut collector) enabled)
+			(call arm_probe_attribution (&mut collector))
+			(return collector)))
+
+	(fn probe_scope_value
+		(:doc "An exact fixed-array view reads only one scope record instead of copying the inline array.")
+		(params (scopes (shared (array ProbeActive 8))) (slot i32)) (returns ProbeActive)
+		(body (return scopes[slot])))
+
+	(fn probe_row_value
+		(:doc "An exact fixed-array view reads only one metric row instead of copying all 384 rows.")
+		(params (rows (shared (array ProbeTotals 384))) (row i32)) (returns ProbeTotals)
+		(body (return rows[row])))
+
+	(fn probe_active_at
+		(:doc "Borrow the inline scope storage at its declared extent and copy only the selected scalar record.")
+		(params (collector (shared ProbeAttribution)) (slot i32)) (returns ProbeActive)
+		(body (return (call probe_scope_value (&shared (struct:get collector scopes)) slot))))
+
+	(fn probe_totals_at
+		(:doc "Borrow the inline table at its declared extent and copy only the selected fixed-size metric row.")
+		(params (collector (shared ProbeAttribution)) (row i32)) (returns ProbeTotals)
+		(body (return (call probe_row_value (&shared (struct:get collector rows)) row))))
+
+	(fn store_probe_active
+		(:doc "Update one scope slot through a short exclusive field loan.")
+		(params (collector (mut ProbeAttribution)) (slot i32) (scope ProbeActive)) (returns void)
+		(body
+			(array:set (struct:get collector scopes) slot scope)))
+
+	(fn store_probe_totals
+		(:doc "Update one fixed metric row without retaining an alias across later collector mutations.")
+		(params (collector (mut ProbeAttribution)) (row i32) (totals ProbeTotals)) (returns void)
+		(body
+			(array:set (struct:get collector rows) row totals)))
+
+	(fn advance_probe_at
+		(:doc "Charge the interval since the last event to active operation rows and to unions in its original public-window region.")
+		(params (collector (mut ProbeAttribution)) (reading ProbeReading)) (returns void)
+		(body
+			(let-mut state collector/state)
+			(if (state/ready.not.or state/finished) (then (return)))
+			(if
+				(:doc "The first event establishes an origin and contributes no invented interval.")
+				state/have_reading.not
+				(then
+					(set state/last reading)
+					(set state/have_reading (bool true))
+					(if (reading/wall_valid.not.or reading/cpu_valid.not) (then (set state/complete (bool false))))
+					(set collector/state state)
+					(return)))
+			(let part (call probe_difference state/last reading))
+			(if (part/wall_valid.not.or part/cpu_valid.not) (then (set state/complete (bool false))))
+			(if
+				(:doc "All intervals inside public probe windows contribute exactly once to the denominator.")
+				state/in_probe
+				(then (set state/probe (call probe_add_duration state/probe part))))
+			(if
+				(:doc "A nonempty active set contributes one union interval regardless of nesting or crossing order.")
+				state/active.gtz
+				(then
+					(if
+						(:doc "The current region determines which union receives this interval.")
+						state/in_probe
+						(then (set state/covered (call probe_add_duration state/covered part)))
+						(else (set state/outside (call probe_add_duration state/outside part))))
+					(for
+						(:doc "Excess overlap counts multiplicity beyond the first scope; at most seven extra copies are added.")
+						(let extra) (range 1i32 state/active)
+						(body
+							(if
+								(:doc "Overlap multiplicity stays in the same region as its covered interval.")
+								state/in_probe
+								(then (set state/overlap (call probe_add_duration state/overlap part)))
+								(else (set state/outside_overlap (call probe_add_duration state/outside_overlap part))))))
+					(for
+						(:doc "Event boundaries touch at most eight active records, never input bytes or unbounded event history.")
+						(let slot) (range 0i32 probe_scope_limit)
+						(body
+							(let scope (call probe_active_at (&shared collector) slot))
+							(if
+								(:doc "Inactive slots do not contribute operation time or completeness changes.")
+								scope/active
+								(then
+									(let-mut totals (call probe_totals_at (&shared collector) scope/row))
+									(if
+										(:doc "A scope crossing a public window boundary retains separately inclusive region totals.")
+										state/in_probe
+										(then
+											(set totals/inside (call probe_add_duration totals/inside part))
+											(set totals/inside_seen (bool true)))
+										(else
+											(set totals/outside (call probe_add_duration totals/outside part))
+											(set totals/outside_seen (bool true))))
+									(if
+										(:doc "A clock failure or overflow invalidates only the affected time dimensions, while marking the row incomplete.")
+										(totals/inside/wall_valid.not.or (totals/inside/cpu_valid.not.or
+											(totals/outside/wall_valid.not.or totals/outside/cpu_valid.not)))
+										(then (set totals/complete (bool false)) (set state/complete (bool false))))
+									(call store_probe_totals (&mut collector) scope/row totals)))))))
+			(if
+				(:doc "Union and denominator overflow must not be reported as a precise complete measurement.")
+				(state/probe/wall_valid.not.or (state/probe/cpu_valid.not.or
+					(state/covered/wall_valid.not.or (state/covered/cpu_valid.not.or
+						(state/outside/wall_valid.not.or (state/outside/cpu_valid.not.or
+							(state/overlap/wall_valid.not.or (state/overlap/cpu_valid.not.or
+								(state/outside_overlap/wall_valid.not.or state/outside_overlap/cpu_valid.not)))))))))
+				(then (set state/complete (bool false))))
+			(set state/last reading)
+			(set collector/state state)))
+
+	(fn start_probe_scope_at
+		(:doc "Open one generation-tagged slot after advancing all earlier active scopes to this injected reading.")
+		(params (collector (mut ProbeAttribution)) (key ProbeKey) (reading ProbeReading)) (returns ProbeSpan)
+		(body
+			(let inactive (ProbeSpan.new (slot -1i32) (ticket 0u64)))
+			(if (collector/state/ready.not.or collector/state/finished) (then (return inactive)))
+			(call advance_probe_at (&mut collector) reading)
+			(let-mut state collector/state)
+			(let row (call probe_key_index key))
+			(if
+				(:doc "An unrepresentable semantic key supplies no scope or trustworthy coverage claim.")
+				row.ltz
+				(then
+					(set state/complete (bool false))
+					(set state/coverage_complete (bool false))
+					(set collector/state state)
+					(return inactive)))
+			(let-mut totals (call probe_totals_at (&shared collector) row))
+			(let started (call probe_sum totals/started 1u64))
+			(set totals/started started/value)
+			(set totals/counts_valid (totals/counts_valid.and started/valid))
+			(let-mut selected -1i32)
+			(for
+				(:doc "Slots can finish out of order, so a freed slot can serve a later sibling scope.")
+				(let slot) (range 0i32 probe_scope_limit)
+				(body
+					(let candidate (call probe_active_at (&shared collector) slot))
+					(if candidate/active.not (then (set selected slot) (break)))))
+			(if
+				(:doc "Exhausted slots or ticket space never grow storage or authorize partial coverage.")
+				(selected.ltz.or (state/next_ticket.eq probe_maximum))
+				(then
+					(set totals/complete (bool false))
+					(set totals/inside (call probe_unknown_duration))
+					(set totals/outside (call probe_unknown_duration))
+					(set state/complete (bool false))
+					(set state/coverage_complete (bool false))
+					(call store_probe_totals (&mut collector) row totals)
+					(set collector/state state)
+					(return inactive)))
+			(if totals/counts_valid.not (then (set totals/complete (bool false)) (set state/complete (bool false))))
+			(set state/next_ticket state/next_ticket.inc)
+			(set state/active state/active.inc)
+			(call store_probe_active (&mut collector) selected (ProbeActive.new (row row) (ticket state/next_ticket) (active (bool true))))
+			(call store_probe_totals (&mut collector) row totals)
+			(set collector/state state)
+			(return (ProbeSpan.new (slot selected) (ticket state/next_ticket)))))
+
+	(fn end_probe_scope_at
+		(:doc "Close exactly the tagged active scope and commit whole-operation work without imposing LIFO order.")
+		(params (collector (mut ProbeAttribution)) (span ProbeSpan) (reading ProbeReading) (work ProbeWork)) (returns void)
+		(body
+			(if (collector/state/ready.not.or collector/state/finished) (then (return)))
+			(call advance_probe_at (&mut collector) reading)
+			(let-mut state collector/state)
+			(if
+				(:doc "Unknown tokens cannot close another operation or claim complete coverage.")
+				(span/slot.ltz.or (span/slot.not-lt probe_scope_limit))
+				(then
+					(set state/complete (bool false))
+					(set state/coverage_complete (bool false))
+					(set collector/state state)
+					(return)))
+			(let scope (call probe_active_at (&shared collector) span/slot))
+			(if
+				(:doc "A duplicate close or a stale token cannot consume a subsequently reused slot.")
+				(scope/active.not.or (scope/ticket.not-eq span/ticket))
+				(then
+					(set state/complete (bool false))
+					(set state/coverage_complete (bool false))
+					(set collector/state state)
+					(return)))
+			(let-mut totals (call probe_totals_at (&shared collector) scope/row))
+			(let completed (call probe_sum totals/completed 1u64))
+			(set totals/completed completed/value)
+			(set totals/counts_valid (totals/counts_valid.and completed/valid))
+			(set totals/work (call add_probe_work totals/work work))
+			(if
+				(:doc "A counter overflow invalidates work/count values independently of known clock durations.")
+				(totals/counts_valid.not.or totals/work/valid.not)
+				(then (set totals/complete (bool false)) (set state/complete (bool false))))
+			(call store_probe_totals (&mut collector) scope/row totals)
+			(call store_probe_active (&mut collector) span/slot (ProbeActive.new (row scope/row) (ticket scope/ticket) (active (bool false))))
+			(set state/active state/active.dec)
+			(set collector/state state)))
+
+	(fn enter_probe_window_at
+		(:doc "Begin a public probe-phase interval after charging the preceding interval to its original region.")
+		(params (collector (mut ProbeAttribution)) (reading ProbeReading)) (returns void)
+		(body
+			(if (collector/state/ready.not.or collector/state/finished) (then (return)))
+			(call advance_probe_at (&mut collector) reading)
+			(let-mut state collector/state)
+			(if
+				(:doc "A duplicate window entry makes the public denominator and coverage unavailable.")
+				state/in_probe
+				(then
+					(set state/complete (bool false))
+					(set state/coverage_complete (bool false))
+					(set state/probe (call probe_unknown_duration))
+					(set collector/state state)
+					(return)))
+			(let windows (call probe_sum state/windows 1u64))
+			(set state/windows windows/value)
+			(set state/windows_valid (state/windows_valid.and windows/valid))
+			(if windows/valid.not (then (set state/complete (bool false)) (set state/coverage_complete (bool false))))
+			(set state/in_probe (bool true))
+			(set collector/state state)))
+
+	(fn leave_probe_window_at
+		(:doc "Close a public probe interval; outside work thereafter cannot reduce its unassigned remainder.")
+		(params (collector (mut ProbeAttribution)) (reading ProbeReading)) (returns void)
+		(body
+			(if (collector/state/ready.not.or collector/state/finished) (then (return)))
+			(call advance_probe_at (&mut collector) reading)
+			(let-mut state collector/state)
+			(if
+				(:doc "A missing entry cannot be repaired by assigning zero time to the unmatched window.")
+				state/in_probe.not
+				(then
+					(set state/complete (bool false))
+					(set state/coverage_complete (bool false))
+					(set state/probe (call probe_unknown_duration))))
+			(set state/in_probe (bool false))
+			(set collector/state state)))
+
+	(fn finish_probe_attribution_at
+		(:doc "Finalize once; unmatched scopes or windows retain counts but cannot claim complete timed coverage.")
+		(params (collector (mut ProbeAttribution)) (reading ProbeReading)) (returns void)
+		(body
+			(if (collector/state/ready.not.or collector/state/finished) (then (return)))
+			(call advance_probe_at (&mut collector) reading)
+			(let-mut state collector/state)
+			(if
+				(:doc "An open public window has no complete denominator at finalization.")
+				state/in_probe
+				(then (set state/probe (call probe_unknown_duration))))
+			(if
+				(:doc "A partial pair invalidates coverage independently of whether the last available clocks were valid.")
+				(state/in_probe.or state/active.gtz)
+				(then
+					(set state/complete (bool false))
+					(set state/coverage_complete (bool false))
+					(for
+						(:doc "Only unfinished rows lose their operation-time claims.")
+						(let slot) (range 0i32 probe_scope_limit)
+						(body
+							(let scope (call probe_active_at (&shared collector) slot))
+							(if
+								(:doc "Inactive slots do not contribute operation time or completeness changes.")
+								scope/active
+								(then
+									(let-mut totals (call probe_totals_at (&shared collector) scope/row))
+									(set totals/complete (bool false))
+									(set totals/inside (call probe_unknown_duration))
+									(set totals/outside (call probe_unknown_duration))
+									(call store_probe_totals (&mut collector) scope/row totals)))))))
+			(set state/finished (bool true))
+			(set collector/state state)))
+
+	(fn probe_coverage
+		(:doc "Report union-based remainders with independent clock validity and no subtraction of outside operation work.")
+		(params (collector (shared ProbeAttribution))) (returns ProbeCoverage)
+		(body
+			(let state collector/state)
+			(let covered (if (:doc "Incomplete pairing or exhausted storage invalidates the affected union.") state/coverage_complete
+				(then state/covered) (else (call probe_unknown_duration))))
+			(let outside (if (:doc "Outside coverage is reported separately, including when a scope crosses a phase boundary.") state/coverage_complete
+				(then state/outside) (else (call probe_unknown_duration))))
+			(let overlap (if (:doc "Excess overlap is not an additional disjoint phase duration.") state/coverage_complete
+				(then state/overlap) (else (call probe_unknown_duration))))
+			(let outside_overlap (if (:doc "Untracked overlapping scopes also invalidate outside multiplicity claims.") state/coverage_complete
+				(then state/outside_overlap) (else (call probe_unknown_duration))))
+			(return (ProbeCoverage.new (probe state/probe) (covered covered)
+				(unassigned (call probe_unassigned state/probe covered))
+				(overlap overlap) (outside outside) (outside_overlap outside_overlap)))))
+)
