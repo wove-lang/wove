@@ -41,7 +41,7 @@ payloads stay opaque to the seed.
 ## Values and operators
 
 Spell qualified operations as `family:operation`, for example `i32:add`
-and `array:len`. Metadata tags begin with a colon.
+and `[]:len`. Metadata tags begin with a colon.
 
 Use `bool`, `i8`, `u8`, `i32`, `u32`, and `u64`. Integer literals take decimal or
 hexadecimal digits, with either a suffix (`0xc2u8`) or a type head
@@ -60,17 +60,17 @@ before the prefix (`-0x80i8`). Write bytes as typed integers.
 
 Decode exact byte views with `u16:from-le-bytes`, `u16:from-be-bytes`,
 `u32:from-le-bytes`, `u32:from-be-bytes`, or `u64:from-le-bytes`.
-`u64:to-le-bytes` returns an inline `(array u8 8)` in little-endian order.
+`u64:to-le-bytes` returns an inline `([] u8 8)` in little-endian order.
 The codec operand evaluates once; decoding requires the exact byte count.
 
 An immutable module `let` takes a scalar literal, a quoted byte string,
 an `embed`, or a fixed scalar array of literals. Read it by its bare
 name, as in `(return count)`. A local or parameter shadows a module binding
 with the same name. A string or raw backtick string gives a static
-`(shared (array u8))`.
+`(shared ([] u8))`.
 
 Use `(embed "./data.bin")` at module or function scope to read a file at
-compile time as a static `(shared (array u8))`. Relative paths start at the
+compile time as a static `(shared ([] u8))`. Relative paths start at the
 module containing the embed. An immutable binding with known byte-string
 contents can also supply the path, including an imported name or local alias.
 The embed operation's module remains its path base.
@@ -105,7 +105,7 @@ records selected through imports. Use `struct:new` to supply every field
 exactly once and `struct:get` to read fields. Copyable records keep their
 defining identity, including through import aliases. Default allocation
 through `struct:alloc` or `Type.alloc` zeroes copyable fields using the
-same layout rules as `array:alloc`.
+same layout rules as `[]:alloc`.
 
 Records can own byte arrays, `i32` arrays, and arrays of owned byte rows.
 Initialize an owning field with a fresh or moved value. Use a field
@@ -138,9 +138,9 @@ selected call executes; its fields transfer through the existing move and
 scope-cleanup rules. Scalar/copyable and optional-array values keep their
 existing conditional behavior.
 
-Use `(array:alloc T count)` for a local owned array with `u8`, `i32`,
-owned byte rows, or a Wove record as its element type. Use `array:len`,
-`array:get`, and `array:set` with exact element types and `i32` indices. Use
+Use `([]:alloc T count)` for a local owned array with `u8`, `i32`,
+owned byte rows, or a Wove record as its element type. Use `[]:len`,
+`[]:get`, and `[]:set` with exact element types and `i32` indices. Use
 `(receiver.operation args...)` to pass a bare binding as the first operand
 of an operation in its type's namespace. The seed supports that spelling
 for the same receiver-first operations as its canonical array, record,
@@ -151,21 +151,21 @@ as nested `struct:get` in the seed.
 A writable receiver is required for stores. Transfer or return an owned
 array with `(move name)`.
 
-Use `(array:push owner value)` or `(owner.push value)` to append an owned
+Use `([]:push owner value)` or `(owner.push value)` to append an owned
 byte row or an owning Wove record. A record append evaluates a fresh result
 or explicit named move once, stores it in one live slot, and keeps existing
 payloads through capacity growth. Array cleanup drops every live record's
 owned fields once.
 
-A function can return `(optional (array T))` for a supported array
-element type. Use `(array:try-alloc T length)` for fallible allocation of
-copyable elements, `(optional:none (array T))` for absence, or
+A function can return `(optional ([] T))` for a supported array
+element type. Use `([]:try-alloc T length)` for fallible allocation of
+copyable elements, `(optional:none ([] T))` for absence, or
 `(optional:some value)` to wrap a fresh or moved array. Check a named
 optional with `owner:is-null`. Use `(move (optional:unwrap name))` to
 check presence and transfer the exact payload type. An optional that still
 owns a payload drops it at scope exit.
 
-Ordinary Wove structs can store `(optional (array T))` fields. Their
+Ordinary Wove structs can store `(optional ([] T))` fields. Their
 containing structs own those fields and release live payloads in reverse
 field order. Supply every `.new` field explicitly, including `optional:none`
 for an absent value; an unfilled owning `.alloc` is not a readable absent
@@ -176,15 +176,15 @@ Moves leave that field unavailable until replacement; disjoint sibling
 fields remain usable. Optional plain records and direct loans of an owned
 optional payload remain separate language slices.
 
-Use `(array:try-reserve owner capacity)` to grow a mutable owned array's
+Use `([]:try-reserve owner capacity)` to grow a mutable owned array's
 capacity without changing its logical length. The existing runtime moves
 the live element storage, including owning-record slots. A failed allocation
 returns false and retains the original owner and payloads; a request already
 covered by its capacity succeeds without allocation. Local owners and mutable
 owned-array fields use the same operation.
 
-Use `(array:new (array T N) item ...)` to initialize a fixed array
-with exactly `N` items, or `(array:repeat (array T N) item)` to evaluate
+Use `([]:new ([] T N) item ...)` to initialize a fixed array
+with exactly `N` items, or `([]:repeat ([] T N) item)` to evaluate
 an item once and fill the array with it. Fixed scalar arrays support
 the same length, load, and store operations and can also be passed by value.
 Elements can be scalars or copyable Wove structs with nested scalar/record
@@ -194,15 +194,15 @@ existing typed slice ABI. They can be fields of named records and exact
 function results. Field borrows refer to the inline field's original storage;
 copying a fixed value or its containing record keeps independent storage.
 
-Pass `(shared (array T))` and `(mut (array T))` parameters using
+Pass `(shared ([] T))` and `(mut ([] T))` parameters using
 `&shared` and `&mut` on an owner, received view, or fixed array. For a
-checked byte subrange, borrow `(array:range name start end)`.
+checked byte subrange, borrow `([]:range name start end)`.
 The `i32` endpoints evaluate once in source order, and equal endpoints
 are valid. Call loans remain active through later arguments and the call.
 Shared reborrows permit reads through the parent. Exclusive reborrows
 suspend access through the parent until the call returns.
 
-Use `(let view (&shared (array:range source start end)))` to keep a
+Use `(let view (&shared ([]:range source start end)))` to keep a
 shared range of an owner or received view for the enclosing block. The
 bound view keeps the original element type. Its loan permits reads and
 shared reborrows and prevents writes or moves through the source until

@@ -10,7 +10,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 	(:doc "Copy the native rows while their backing remains stable.")
 	(:pragma (c_snapshot packed-cstrs (count count) (bound bytes) (lifetime stable)))
 	(params (count i32) (bytes i32))
-	(returns (optional (array (array u8)))))
+	(returns (optional ([] ([] u8)))))
 ```
 
 The native result is `char *` or `const char *` pointing to adjacent
