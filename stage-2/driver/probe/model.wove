@@ -1,0 +1,159 @@
+(module probe_attribution_model
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Bound opt-in probe accounting by fixed semantic keys and eight simultaneous scopes.")
+
+	(let probe_capture_transport 0i32)
+	(let probe_capture_files 1i32)
+	(let probe_stage_write 2i32)
+	(let probe_stage_cleanup 3i32)
+	(let probe_abi_decode 4i32)
+	(let probe_token_workspace 5i32)
+	(let probe_token_read 6i32)
+	(let probe_token_index 7i32)
+	(let probe_token_compare 8i32)
+	(let probe_witness_realpath 9i32)
+	(let probe_witness_stat 10i32)
+	(let probe_witness_membership 11i32)
+	(let probe_witness_metadata 12i32)
+	(let probe_witness_read 13i32)
+	(let probe_witness_compare 14i32)
+	(let probe_journal_decode 15i32)
+	(let probe_operation_count 16i32)
+	(let probe_original 0i32)
+	(let probe_native 1i32)
+	(let probe_body 2i32)
+	(let probe_shared 3i32)
+	(let probe_role_count 4i32)
+	(let probe_admission 0i32)
+	(let probe_entry_setup 1i32)
+	(let probe_prelaunch 2i32)
+	(let probe_post_drain 3i32)
+	(let probe_post_link 4i32)
+	(let probe_publication 5i32)
+	(let probe_stage_count 6i32)
+	(let probe_row_count 384i32)
+	(let probe_scope_limit 8i32)
+	(let probe_maximum 18446744073709551615u64)
+
+	(struct ProbeKey
+		(:doc "Semantic operation, original role and temporal boundary never depend on queue slots or filenames.")
+		(fields (operation i32) (role i32) (stage i32)))
+
+	(struct ProbeReading
+		(:doc "Absolute monotonic wall and calling-process CPU readings have independent validity; zero is a valid reading.")
+		(fields (wall_us u64) (cpu_us u64) (wall_valid bool) (cpu_valid bool)))
+
+	(struct ProbeDuration
+		(:doc "Known durations start at zero. An unavailable or overflowing dimension remains unavailable after later valid samples.")
+		(fields (wall_us u64) (cpu_us u64) (wall_valid bool) (cpu_valid bool)))
+
+	(struct ProbeValue
+		(:doc "Saturating telemetry arithmetic carries validity instead of wrapping a counter.")
+		(fields (value u64) (valid bool)))
+
+	(struct ProbeWork
+		(:doc "Whole-operation work counts retain byte and token/row-slot units; slot requests are not allocation bytes.")
+		(fields (items u64) (read_bytes u64) (written_bytes u64)
+			(token_requested u64) (token_used u64) (row_requested u64) (row_used u64)))
+
+	(struct ProbeWorkTotal
+		(:doc "Aggregate whole-scope work and maximum individual workspace requests, with sticky overflow validity.")
+		(fields (work ProbeWork) (token_peak u64) (row_peak u64) (valid bool)))
+
+	(struct ProbeTotals
+		(:doc "Operation times are inclusive and split at public probe-window boundaries; work counts cover each whole operation.")
+		(fields (inside ProbeDuration) (outside ProbeDuration) (work ProbeWorkTotal)
+			(started u64) (completed u64) (counts_valid bool) (complete bool)
+			(inside_seen bool) (outside_seen bool)))
+
+	(struct ProbeSpan
+		(:doc "A generation-tagged slot can close only its own active scope, including non-LIFO overlaps.")
+		(fields (slot i32) (ticket u64)))
+
+	(struct ProbeActive
+		(:doc "At most eight active records retain semantic row identities without storing events or source bytes.")
+		(fields (row i32) (ticket u64) (active bool)))
+
+	(struct ProbeState
+		(:doc "Probe-window totals, covered unions and excess-overlap durations remain distinct from inclusive operation totals and outside work.")
+		(fields (last ProbeReading) (probe ProbeDuration) (covered ProbeDuration)
+			(outside ProbeDuration) (overlap ProbeDuration) (outside_overlap ProbeDuration)
+			(next_ticket u64) (active i32) (windows u64) (enabled bool) (ready bool) (have_reading bool)
+			(in_probe bool) (finished bool) (complete bool) (coverage_complete bool) (windows_valid bool)))
+
+	(struct ProbeAttribution
+		(:doc "One lexical invocation owner contains the fixed table and scope slots without heap allocation.")
+		(fields (state ProbeState) (rows (array ProbeTotals 384)) (scopes (array ProbeActive 8))))
+
+	(struct ProbeCoverage
+		(:doc "Public probe duration, covered union, excess overlap and outside unions are independent report quantities.")
+		(fields (probe ProbeDuration) (covered ProbeDuration) (unassigned ProbeDuration)
+			(overlap ProbeDuration) (outside ProbeDuration) (outside_overlap ProbeDuration)))
+
+	(fn probe_zero_duration
+		(:doc "The empty sum is known independently in both clock dimensions.")
+		(params) (returns ProbeDuration)
+		(body (return (ProbeDuration.new (wall_us 0u64) (cpu_us 0u64)
+			(wall_valid (bool true)) (cpu_valid (bool true))))))
+
+	(fn probe_sum
+		(:doc "Saturate telemetry addition without changing the compiler's error or exit behavior.")
+		(params (left u64) (right u64)) (returns ProbeValue)
+		(body
+			(if
+				(:doc "Check before addition so an exhausted counter never wraps into a plausible smaller total.")
+				(right.gt (probe_maximum.sub left))
+				(then (return (ProbeValue.new (value probe_maximum) (valid (bool false))))))
+			(return (ProbeValue.new (value (left.add right)) (valid (bool true))))))
+
+	(fn probe_difference
+		(:doc "A backwards or unavailable clock affects only its own duration dimension.")
+		(params (first ProbeReading) (last ProbeReading)) (returns ProbeDuration)
+		(body
+			(let wall (first/wall_valid.and (last/wall_valid.and (last/wall_us.not-lt first/wall_us))))
+			(let cpu (first/cpu_valid.and (last/cpu_valid.and (last/cpu_us.not-lt first/cpu_us))))
+			(return (ProbeDuration.new
+				(wall_us (if (:doc "Unavailable differences have no reportable numeric value.") wall (then (last/wall_us.sub first/wall_us)) (else 0u64)))
+				(cpu_us (if (:doc "Parent CPU availability is independent of wall-clock availability.") cpu (then (last/cpu_us.sub first/cpu_us)) (else 0u64)))
+				(wall_valid wall) (cpu_valid cpu)))))
+
+	(fn probe_add_duration
+		(:doc "Keep unavailable or overflowing accumulated dimensions sticky while retaining the other clock's evidence.")
+		(params (total ProbeDuration) (part ProbeDuration)) (returns ProbeDuration)
+		(body
+			(let wall (call probe_sum total/wall_us part/wall_us))
+			(let cpu (call probe_sum total/cpu_us part/cpu_us))
+			(return (ProbeDuration.new (wall_us wall/value) (cpu_us cpu/value)
+				(wall_valid (total/wall_valid.and (part/wall_valid.and wall/valid)))
+				(cpu_valid (total/cpu_valid.and (part/cpu_valid.and cpu/valid)))))))
+
+	(fn probe_unknown_duration
+		(:doc "An incomplete interval has no numeric claim in either dimension.")
+		(params) (returns ProbeDuration)
+		(body (return ProbeDuration.alloc)))
+
+	(fn probe_unassigned
+		(:doc "Subtract only covered probe-window time, never operation totals or work outside the windows.")
+		(params (whole ProbeDuration) (covered ProbeDuration)) (returns ProbeDuration)
+		(body
+			(return (call probe_difference
+				(ProbeReading.new (wall_us covered/wall_us) (cpu_us covered/cpu_us)
+					(wall_valid covered/wall_valid) (cpu_valid covered/cpu_valid))
+				(ProbeReading.new (wall_us whole/wall_us) (cpu_us whole/cpu_us)
+					(wall_valid whole/wall_valid) (cpu_valid whole/cpu_valid))))))
+
+	(fn probe_key_index
+		(:doc "Reject unknown keys before computing a bounded table index.")
+		(params (key ProbeKey)) (returns i32)
+		(body
+			(if
+				(:doc "Every axis has a closed semantic vocabulary.")
+				(key/operation.ltz.or (key/operation.not-lt probe_operation_count))
+				(then (return -1i32)))
+			(if (key/role.ltz.or (key/role.not-lt probe_role_count)) (then (return -1i32)))
+			(if (key/stage.ltz.or (key/stage.not-lt probe_stage_count)) (then (return -1i32)))
+			(let operation (key/operation.mul probe_role_count))
+			(let role (operation.add key/role))
+			(return (i32:add (role.mul probe_stage_count) key/stage))))
+)

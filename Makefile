@@ -215,7 +215,8 @@ test-stage-2-interop-native: test-native-byte-snapshot-failures test-native-pack
 .PHONY: test-stage-2-header-shards
 test-stage-2-header-shards:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/headers/check.py" "$(NATIVE_CLI_FIXTURES)"
-test-stage-2-runtime: test-stage-2-foreign-units test-stage-2-array-copy test-stage-2-process test-stage-2-workers test-stage-2-inventory test-stage-2-object-jobs test-stage-2-staged-build
+test-stage-2-runtime: test-stage-2-foreign-units test-stage-2-array-copy test-stage-2-process test-stage-2-workers test-stage-2-inventory test-stage-2-object-jobs test-stage-2-staged-build \
+	test-stage-2-probe-attribution
 test-stage-2-self-host: self-host test-stage-2-version
 
 # Exercise real incremental builds in a disposable source archive.
@@ -294,6 +295,12 @@ test-native-generation-execution: test-native-generation-preparation $(NATIVE_CO
 .PHONY: test-native-generation-preparation
 test-native-generation-preparation: $(NATIVE_COMPILER)
 	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(NATIVE_COMPILER)" tests/stage-2/generation/preparation/cases.jsonc
+
+# Check injected accounting, terminal snapshots and owner cleanup in the normal Runtime suite.
+.PHONY: test-stage-2-probe-attribution
+test-stage-2-probe-attribution: $(NATIVE_COMPILER)
+	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(NATIVE_COMPILER)" tests/stage-2/probe_attribution/cases.jsonc
+	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(NATIVE_COMPILER)" tests/stage-2/probe_attribution/core-cases.jsonc
 
 # Check that native environment capture owns stable bytes across later libc changes.
 .PHONY: test-stage-2-compile-environment
