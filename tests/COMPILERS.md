@@ -34,6 +34,12 @@ not exposed by Wove; it remains part of the explicit seed ABI representation tes
 That fixture retains the ten original C type assertions and raw storage canaries,
 without retaining any general source or graph assertions on the seed.
 
+Scanner tables are declared as owned storage under the existing
+[fixed record-view boundary](https://github.com/wove-lang/wove/issues/1400).
+Binary scalar literals are declared locally under the existing
+[module-place boundary](https://github.com/wove-lang/wove/issues/1453);
+ordinary static string views remain static. These fixtures add no type or loan support.
+
 Bridge-validation and foreign-source inspection fixtures retired under
 issue #1433 were removed by their owning change rather than ported to a new
 compiler. Surviving Wove-source, structured Clang-fact, runtime and own-export
