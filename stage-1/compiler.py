@@ -347,11 +347,11 @@ def c_type(kind: Type) -> str:
 	return kind.c_name if isinstance(kind, (Record, NativeType)) else C_TYPE[kind]
 
 
-# Route bracket spellings through the existing seed array tags at semantic consumers.
+# Temporarily read obsolete public heads while repository fixtures move to canonical dispatch.
 def array_form(node: Node) -> Node:
-	# Preserve names, metadata and source lines while sharing every existing array handler.
-	if isinstance(node, Form) and (node.tag == "[]" or node.tag.startswith("[]:")):
-		return replace(node, tag="array" + node.tag[2:])
+	# Interpret only semantic array operands; declared names and user receivers retain their spelling.
+	if isinstance(node, Form) and (node.tag == "array" or node.tag.startswith("array:")):
+		return replace(node, tag="[]" + node.tag[5:])
 	return node
 
 
@@ -397,7 +397,7 @@ def read_integer_literal(node: Form) -> Value:
 # Read an inline scalar or copyable Wove record array with an exact nonnegative extent.
 def read_fixed_array_type(node: Node, records: dict[str, NamedType] | None = None) -> FixedArrayType:
 	node = array_form(node)
-	element_node, count_node = checked_form(node, "array", 2).operands
+	element_node, count_node = checked_form(node, "[]", 2).operands
 	name = identifier(element_node)
 	element = (records or {}).get(name, name)
 	# Native layouts and ownership-bearing elements stay outside this bootstrap slice.
@@ -441,7 +441,7 @@ def fixed_array_initializer(
 		raise SourceError(node.line)
 	kind = read_fixed_array_type(node.operands[0], records)
 	elements = node.operands[1:]
-	expected = kind.count if node.tag == "array:new" else 1
+	expected = kind.count if node.tag == "[]:new" else 1
 	# A repetition takes one value, whereas an explicit initializer lists every element.
 	if len(elements) != expected:
 		raise SourceError(node.line)
@@ -531,7 +531,7 @@ def read_module_value(
 		data = read_embed(literal, filename, imports, constant)
 		return name, ModuleValue(Binding(Value(_BYTE_VIEW, c_name, data)), data)
 	# Static inline arrays carry their own element storage.
-	if literal.tag in ("array:new", "array:repeat"):
+	if literal.tag in ("[]:new", "[]:repeat"):
 		kind, elements = fixed_array_initializer(literal)
 		values = []
 		# Check each literal against the element type before constructing the C initializer.
@@ -541,7 +541,7 @@ def read_module_value(
 			if value.kind != kind.element:
 				raise SourceError(element.line)
 			values.append(value.c)
-		items = iter(values) if literal.tag == "array:new" else repeat(values[0], kind.count)
+		items = iter(values) if literal.tag == "[]:new" else repeat(values[0], kind.count)
 		return name, ModuleValue(Binding(Value(kind, c_name)), fixed_array_braces(items))
 	value = read_scalar_literal(literal)
 	return name, ModuleValue(Binding(Value(value.kind, c_name)), value.c)
@@ -585,7 +585,7 @@ def read_record(node: Form, index: int) -> tuple[str, Record]:
 		kind_node, = field.operands
 		kind_node = array_form(kind_node)
 		# An owned array field retains its element type form until imports bind.
-		kind = kind_node if isinstance(kind_node, Form) and kind_node.tag == "array" else identifier(kind_node)
+		kind = kind_node if isinstance(kind_node, Form) and kind_node.tag == "[]" else identifier(kind_node)
 		# A field name is an ordinary identifier and selects exactly one member.
 		if not IDENTIFIER.fullmatch(field.tag) or field.tag in fields:
 			raise SourceError(field.line)
@@ -650,8 +650,8 @@ def read_owned_element(node: Node, records: dict[str, NamedType]) -> str | Recor
 	if isinstance(node, ReceiverAtom):
 		raise SourceError(node.line)
 	# The runtime has a recursive owner for one layer of byte rows.
-	if isinstance(node, Form) and node.tag == "array":
-		child, = checked_form(node, "array", 1).operands
+	if isinstance(node, Form) and node.tag == "[]":
+		child, = checked_form(node, "[]", 1).operands
 		# The row runtime stores pointers to byte array owners.
 		if identifier(child) == U8:
 			return _OWNED_BYTE_ROW
@@ -667,7 +667,7 @@ def read_owned_element(node: Node, records: dict[str, NamedType]) -> str | Recor
 # Preserve the declared element type when an owned array may be absent.
 def read_optional_owner(payload: Node, records: dict[str, NamedType]) -> OptionalOwner:
 	payload = array_form(payload)
-	element, = checked_form(payload, "array", 1).operands
+	element, = checked_form(payload, "[]", 1).operands
 	return OptionalOwner(BufferType(OWNED, read_owned_element(element, records)))
 
 
@@ -679,9 +679,9 @@ def array_view_operand(node: Node) -> tuple[str, Node] | None:
 	target, = checked_form(node, arity=1).operands
 	target = array_form(target)
 	# This seed slice retains its existing unbounded array descriptor subset.
-	if not isinstance(target, Form) or target.tag != "array":
+	if not isinstance(target, Form) or target.tag != "[]":
 		return None
-	element, = checked_form(target, "array", 1).operands
+	element, = checked_form(target, "[]", 1).operands
 	return (SHARED if node.tag == "shared" else MUT), element
 
 
@@ -695,14 +695,14 @@ def parameter_type(node: Node, records: dict[str, NamedType]) -> Type:
 		if isinstance(kind, Record) or copyable(kind):
 			return kind
 	# Fixed-array value parameters keep the existing exact two-operand subset.
-	if isinstance(node, Form) and node.tag == "array":
+	if isinstance(node, Form) and node.tag == "[]":
 		return read_fixed_array_type(node, records)
 	# Exact inline loans use the existing typed slice ABI and retain the caller's actual extent.
 	if isinstance(node, Form) and node.tag in ("shared", "mut"):
 		target, = checked_form(node, arity=1).operands
 		target = array_form(target)
 		# Only the fixed-array form needs this path; ordinary views and record loans keep theirs.
-		if isinstance(target, Form) and target.tag == "array" and len(target.operands) == 2:
+		if isinstance(target, Form) and target.tag == "[]" and len(target.operands) == 2:
 			fixed = read_fixed_array_type(target, records)
 			return BufferType(SHARED if node.tag == "shared" else MUT, fixed.element)
 	view = array_view_operand(node)
@@ -727,7 +727,7 @@ def parameter_type(node: Node, records: dict[str, NamedType]) -> Type:
 			return _HOST_ARGV
 		raise SourceError(element_node.line)
 	# The row owner uses the same pointer slots as its backing array.
-	if isinstance(element_node, Form) and element_node.tag == "array":
+	if isinstance(element_node, Form) and element_node.tag == "[]":
 		return BufferType(access, read_owned_element(element_node, records))
 	element = identifier(element_node)
 	# Keep the declared element type as part of the slice type.
@@ -764,12 +764,12 @@ def read_function(
 	result_node, = checked_form(returns_node, "returns", 1).operands
 	result_node = array_form(result_node)
 	# Array results retain their exact inline value or transferred owner representation.
-	if isinstance(result_node, Form) and result_node.tag == "array":
+	if isinstance(result_node, Form) and result_node.tag == "[]":
 		# An exact extent keeps the result inline with the existing fixed value ABI.
 		if len(result_node.operands) == 2:
 			result = read_fixed_array_type(result_node, records)
 		else:
-			element_node, = checked_form(result_node, "array", 1).operands
+			element_node, = checked_form(result_node, "[]", 1).operands
 			result = BufferType(OWNED, read_owned_element(element_node, records))
 	# Optional array owners return a pointer that may be null.
 	elif isinstance(result_node, Form) and result_node.tag == "optional":
@@ -955,7 +955,7 @@ class FunctionEmitter:
 	def receiver_tag(self, kind: Type, operation: str, line: int) -> str:
 		# Once the family is known, the canonical handler checks the operation and its operands.
 		if isinstance(kind, (BufferType, FixedArrayType)):
-			family = "array"
+			family = "[]"
 		elif isinstance(kind, (Record, RecordRef)):
 			family = "struct"
 		elif isinstance(kind, (OptionalOwner, NativePointerOwner)) and f"owner:{operation}" == OWNER_NULL_OPERATION:
@@ -992,7 +992,7 @@ class FunctionEmitter:
 	def array_access(self, node: Node, line: int, writable: bool = False) -> tuple[Binding, BufferType, str]:
 		node = self.access_form(node)
 		# A selected byte row can serve directly as a read-only array receiver.
-		if isinstance(node, Form) and node.tag == "array:get" and not writable:
+		if isinstance(node, Form) and node.tag == "[]:get" and not writable:
 			value = self.typed(node, _BYTE_VIEW)
 			return Binding(value), _BYTE_VIEW, value.c + "."
 		binding, value = self.project(node, named=True)
@@ -1041,8 +1041,8 @@ class FunctionEmitter:
 		target, = checked_form(node, tag, 1).operands
 		target = self.access_form(target)
 		# A byte row can be borrowed directly from either kind of outer view.
-		if not exclusive and kind in (None, _BYTE_VIEW) and isinstance(target, Form) and target.tag == "array:get":
-			receiver, subscript = checked_form(target, "array:get", 2).operands
+		if not exclusive and kind in (None, _BYTE_VIEW) and isinstance(target, Form) and target.tag == "[]:get":
+			receiver, subscript = checked_form(target, "[]:get", 2).operands
 			binding, rows, fields = self.array_access(receiver, target.line)
 			# Only the supported row descriptors have a lowered borrowed representation.
 			if rows.element not in (_BYTE_VIEW, _OWNED_BYTE_ROW):
@@ -1057,7 +1057,7 @@ class FunctionEmitter:
 		source = target
 		range_bounds = None
 		# A range projects a half-open part of the named source.
-		if isinstance(target, Form) and target.tag == "array:range":
+		if isinstance(target, Form) and target.tag == "[]:range":
 			# Direct call ranges use the seed's byte-slice ABI.
 			if kind is not None and kind.element != U8:
 				raise SourceError(node.line)
@@ -1125,8 +1125,8 @@ class FunctionEmitter:
 		target, = checked_form(node, tag, 1).operands
 		target = self.access_form(target)
 		# An array element loan leaves the containing array as the owner.
-		if isinstance(target, Form) and target.tag == "array:get":
-			receiver, subscript = checked_form(target, "array:get", 2).operands
+		if isinstance(target, Form) and target.tag == "[]:get":
+			receiver, subscript = checked_form(target, "[]:get", 2).operands
 			binding, rows, fields = self.array_access(receiver, target.line, writable=kind.writable)
 			# The exact record identity determines the element layout.
 			if rows.element is not kind.record:
@@ -1503,7 +1503,7 @@ class FunctionEmitter:
 		kind, elements = fixed_array_initializer(node, self.records)
 		self.fixed_arrays.add(kind)
 		# A repeat evaluates its operand once, even when the result is empty.
-		if node.tag == "array:repeat":
+		if node.tag == "[]:repeat":
 			element = self.typed(elements[0], kind.element)
 			value = self.temporary(kind, "{0}")
 			index = self.value_slot(I32)
@@ -1613,7 +1613,7 @@ class FunctionEmitter:
 			return Value(value.kind, value.c, data)
 
 		# Fixed-size constructors do not allocate a runtime-owned array.
-		if expr.tag in ("array:new", "array:repeat"):
+		if expr.tag in ("[]:new", "[]:repeat"):
 			return self.initialize_fixed_array(expr)
 
 		# Binary boolean expressions guard every operation in the right operand.
@@ -1682,7 +1682,7 @@ class FunctionEmitter:
 		if expr.tag == "struct:get":
 			return self.record_field(expr)
 		# Allocate one runtime array with the source location for traps.
-		if expr.tag == "array:alloc":
+		if expr.tag == "[]:alloc":
 			element_node, length = form(expr, arity=2).operands
 			element = read_owned_element(element_node, self.records)
 			size = self.typed(length, I32)
@@ -1703,7 +1703,7 @@ class FunctionEmitter:
 			)
 
 		# Grow the existing descriptor only after the runtime can retain every live element.
-		if expr.tag == "array:try-reserve":
+		if expr.tag == "[]:try-reserve":
 			target, capacity = form(expr, arity=2).operands
 			binding, owner = self.project(target, named=True)
 			kind = owner.kind
@@ -1714,7 +1714,7 @@ class FunctionEmitter:
 			return self.temporary(BOOL, f"wvrt_array_try_reserve({owner.c}, {requested.c})")
 
 		# A fallible allocation uses the native layout of a copyable element.
-		if expr.tag == "array:try-alloc":
+		if expr.tag == "[]:try-alloc":
 			element_node, length = form(expr, arity=2).operands
 			element = read_owned_element(element_node, self.records)
 			# Owning elements require an initialized-slot allocator.
@@ -1753,13 +1753,13 @@ class FunctionEmitter:
 			return self.move_owner(expr)
 
 		# Read the element count of the live owner or received view.
-		if expr.tag == "array:len":
+		if expr.tag == "[]:len":
 			target, = form(expr, arity=1).operands
 			_, _, fields = self.array_access(target, node.line)
 			return self.temporary(I32, f"{fields}wvrt_length")
 
 		# Copy an element through either descriptor after checking its index.
-		if expr.tag == "array:get":
+		if expr.tag == "[]:get":
 			target, subscript = form(expr, arity=2).operands
 			_, kind, fields = self.array_access(target, node.line)
 			element = kind.element
@@ -2222,7 +2222,7 @@ class FunctionEmitter:
 			return False
 
 		# Append one captured owner through the array's existing element representation.
-		if statement.tag == "array:push":
+		if statement.tag == "[]:push":
 			target, operand = form(statement, arity=2).operands
 			binding = self.binding(target)
 			kind = binding.value.kind
@@ -2244,7 +2244,7 @@ class FunctionEmitter:
 			return True
 
 		# Store directly into the backing storage of a mutable owner or view.
-		if statement.tag == "array:set":
+		if statement.tag == "[]:set":
 			target, subscript, operand = form(statement, arity=3).operands
 			binding, kind, fields = self.array_access(target, node.line, writable=True)
 			element = kind.element
@@ -2531,7 +2531,7 @@ def prepare_functions(module: Module, *, entry: bool) -> None:
 					if len(member.kind.operands) == 2:
 						kind = read_fixed_array_type(member.kind, module.type_bindings)
 					else:
-						element, = checked_form(member.kind, "array", 1).operands
+						element, = checked_form(member.kind, "[]", 1).operands
 						kind = BufferType(OWNED, read_owned_element(element, module.type_bindings))
 				# Other named fields must refer to declared records.
 				else:
@@ -2994,7 +2994,7 @@ class NativeDeclarations:
 			if len(adaptations) != 1 or node.tag != "let":
 				raise SourceError(node.line)
 			mode, = form(adaptations[0], "c_snapshot", 1).operands
-			element, = checked_form(operand, "array", 1).operands
+			element, = checked_form(operand, "[]", 1).operands
 			# A borrowed table is not writable through its snapshot binding.
 			if identifier(mode) != "cstrs" or read_owned_element(element, {}) != _OWNED_BYTE_ROW:
 				raise SourceError(node.line)
