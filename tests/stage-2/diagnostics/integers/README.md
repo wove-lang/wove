@@ -34,9 +34,11 @@ retain identified literal failures through the existing constant/preparation
 results; arithmetic error 88 and shape error 23 remain separate. Earlier
 move/type/lexical checks, unknown suffixes, character/float payloads, and
 unrelated C macro/extent checks retain their contracts. Generic argument
-transport through `SpecializationKey` is explicitly deferred to
-[#1387](https://github.com/wove-lang/wove/issues/1387); its unchanged generic
-code-25 control remains here. Some empty or unknown suffixed atoms reject
+transport through `SpecializationKey` is covered by the
+[generic contracts](../generic-integers/README.md) from
+[#1387](https://github.com/wove-lang/wove/issues/1387); this suite's existing
+generic case now asserts its exact i32 facts and formal declaration. Some
+empty or unknown suffixed atoms reject
 before an exact integer type is selected and remain generic.
 
 The public manifest contains 376 cases built from 176 independently frozen
@@ -49,7 +51,8 @@ capability controls do not claim unavailable target execution.
 
 Twelve graph cases assert original file/byte/line coordinates and the captured
 canonical type, including a provider with Unicode and physical CRLF. Two
-controls keep arithmetic/generic failures without integer facts. The packet
+cases cover arithmetic without integer facts and a generic specialization with
+its defining declaration. The packet
 utility overwrites and releases its source/path buffers before both renderers;
 it covers all twelve integer types, malformed/missing type facts, exact/short
 JSON capacity, and fifteen parser controls. Its 256-bit packet cases serialize
