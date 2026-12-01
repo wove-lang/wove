@@ -235,3 +235,67 @@ retain their prior explanations. Earlier move and loan failures retain their
 precedence. Parameter names are omitted when their checked snapshot is absent
 or invalid. An annotation with a known path and valid span can retain its
 note without fabricating an unavailable excerpt. No cast or repair is guessed.
+
+## Lexical and delimiter failures
+
+[#1372](https://github.com/wove-lang/wove/issues/1372) retains central reasons
+13–27 at the existing scanner/form-reader failures. A numeric source code is
+insufficient: code 2 covers three literal delimiters, code 3 covers two escape
+contracts, and codes 7/10 also occur in postfix/index shape checks. Ordinary
+configuration and argv errors use overlapping numbers and keep their own text.
+
+| Checked failure | Reason suffix under `source.` | Existing code | Prepared expectation |
+| --- | --- | --- | --- |
+| Unquoted semicolon | `unexpected_delimiter` | 1 | — |
+| Unclosed double quote | `unterminated_string` | 2 | `"` |
+| Unclosed backtick | `unterminated_raw_string` | 2 | Backtick |
+| Unclosed apostrophe | `unterminated_character` | 2 | `'` |
+| Rejected double-quoted escape | `invalid_string_escape` | 3 | — |
+| Rejected character escape | `invalid_character_escape` | 3 | — |
+| Literal control byte in a double-quoted string | `unescaped_control_byte` | 4 | — |
+| Failed whole-view UTF-8 admission | `invalid_utf8` | 5 | — |
+| No document root at EOF | `missing_root_form` | 6 | `(` |
+| Non-form document root | `expected_root_form` | 6 | `(` |
+| Non-bare token immediately after an opener | `expected_form_tag` | 7 | Unquoted form tag |
+| Unmatched closer, including a bracket beyond an index | `unmatched_closer` | 7 or 8 | — |
+| Unclosed parenthesized form | `unclosed_form` | 9 | `)` |
+| Additional document root input | `extra_root_input` | 10 | — |
+| Unclosed attached index | `unclosed_index` | 9 | `]` |
+
+Token failures retain their branch reason; form failures add an optional
+source-relative opener. The graph preserves those facts across both fatal and
+recoverable provider reads. Entry, test and formatting commands prepare the
+same owned description. The closed reason supplies JSON's optional `expected`
+field, and the human message states the same expectation. Renderers do not
+read compiler graphs, tokenize again or classify a public code. Missing tags
+can label the immediately preceding opener in its own file. For unclosed forms
+and literals the original primary already retains the opening delimiter; no
+duplicate note or guessed insertion is added.
+
+UTF-8 admission still precedes every token/structure check, and encountered
+lexical failures still precede tag/extra-root checks. Character payload errors
+remain code 25 with no lexical explanation. The later `source/strings.wove`
+unpaired-surrogate contract maps the text decoder's error 4 to **source 17**,
+with its six-byte escape span. It stays generic; it is not the scanner's
+source-3 escape check. Empty/multiple index expressions and other postfix
+shape failures also retain their existing explanations. A standalone plain
+code-3 record does not acquire a reason.
+
+The metadata costs apply to successful reads too: Token grows by four logical
+bytes; FormCheck, FileRead and GraphResult each grow by eight. IndexRegion
+includes the larger FormCheck. The form reader retains one tag-opener cursor
+while scanning. DiagnosticDescription gains one text range; DiagnosticContext
+is unchanged. There is no additional parser pass or success-path allocation,
+and no zero-overhead claim. A failure without opener evidence needs only the
+primary owned source snapshot.
+
+The consumer inventory on master `1bd107ee` has 35 Source 1–10 JSON assertions
+across nine TSV manifests plus two human-only source snapshots. Thirteen rows
+with 14 assertions need the new explanations; 23 configuration JSON assertions
+stay unchanged. The installed formatter's two-column diagnostic table has its
+own runner. Recursive inspection of 227 JSON/JSONC files finds eight further
+configuration records, all unchanged; five malformed input fixtures are not
+consumer manifests. Source/graph probes keep their ordinary numeric rows and
+optionally expose retained source context. Packet utilities cover all reasons,
+owned buffers, malformed UTF-8, unavailable/invalid opener evidence, plain
+records, the actual late decoder contract and exact/short writer capacities.

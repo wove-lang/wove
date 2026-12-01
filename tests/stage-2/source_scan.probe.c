@@ -1312,7 +1312,10 @@ static int graph_mode(int argc, char **argv, SelectionContext context) {
 	int status = EXIT_FAILURE;
 	// Every consumer requires successful import selection and canonical binding resolution.
 	if (result.wv_field_5 != 0) {
-		write_graph_error(arena, files, result.wv_field_5, result.wv_field_2, result.wv_field_3, result.wv_field_4, (DiagnosticContext){0});
+		const DiagnosticContext syntax = source_failure_context(result.wv_field_2, result.wv_field_13);
+		write_graph_error(arena, files, result.wv_field_5, result.wv_field_2, result.wv_field_3, result.wv_field_4, syntax);
+		// The optional projection exposes retained branch facts; ordinary numeric rows keep their existing shape.
+		if (syntax.wv_field_0 != 0) { write_diagnostic_context(syntax); }
 	} else if (tests) {
 		status = finish_tests(arena, supplied,
 			(wvrt_slice){modules->wvrt_items, module_capacity, sizeof(GraphModule)}, result, output);
