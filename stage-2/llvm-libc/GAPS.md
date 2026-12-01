@@ -1014,7 +1014,41 @@ in C11, C17, and C23.
 | `atoi`, `atol`, `atoll`, and `atof` | Checked C-string input and exact native `int`, `long`, `long long`, and `double` results. The converted value must fit its native result type. These functions return the value alone, without a conversion position or separate error status. The active C header supplies the native calls and any inline redirection. Both provider origins compare whole and prefix inputs with direct C. |
 | `strtol`, `strtoll`, `strtoul`, `strtoull` | The bridge declares the exact native `long`, `long long`, `unsigned long`, and `unsigned long long` result types. The position forms use `c-ext-cstr-offset`. The `_value` selectors pass a fixed native `char **` null. Bases are 0 or 2 through 36 under the native contract. Both provider origins compare results, positions, and `errno` with C. Glibc selects its own `__isoc23_*` redirects and binary-prefix behavior from the active header profile. |
 | `strtof` and `strtod` | The `f32` and `f64` bindings retain the exact C `float` and `double` results. Each has a checked byte-position form and a `_value` selector that supplies a fixed native `char **` null. Bundled and project fixtures compare the results, positions, and `errno` with C, including precision boundaries and a range error limited to `float`. |
-| `strtold` | The result uses the exact `LongDouble` identity shared with `<math.h>`. The `strtold` selector reports a checked byte position within the original view, including its end, through `c-ext-cstr-offset`. The `strtold_value` selector supplies a fixed native `char **` null. Both use the original C function, validate the declared prototype with Clang, and preserve the native result and `errno`. Installed bundled and project fixtures compare complete and partial conversion, no conversion, and range errors with C. |
+| `strtold` | The result uses the exact `LongDouble` identity shared with `<math.h>`. The `strtold` selector reports a checked byte position within the original view, including its end, through `c-ext-cstr-offset`. The `strtold_value` selector supplies a fixed native `char **` null. Both use the original C function and preserve its native result and `errno`. Wove trusts the authored bridge; Clang reports native call incompatibilities while compiling the emitted C. Installed bundled and project fixtures compare complete and partial conversion, no conversion, and range errors with C. |
+| `strtof32_value` and `strtof64_value` | GNU/Linux value-only selectors call `strtof32` and `strtof64` with checked C-string input and a fixed native `char **` null. Their results use the canonical `Float32` and `Float64` identities selected privately from `<math.h>`, allowing direct forwarding into the corresponding neighbor operations without exporting more types or converting builtin floats. |
+
+### Native Float32 and Float64 value parsing
+
+The two GNU/Linux value-only parsers (#1483) reuse `c-ext-cstr` and the
+canonical math types. Callers import `Float32`/`Float64` from `<math.h>`;
+the stdlib provider selects those types within its bridge. Ordinary Wove
+helpers can return a parsed native value and pass it to `nextupf32`,
+`nextdownf32`, `nextupf64` or `nextdownf64`. Builtin floats and separately
+declared native aliases remain distinct. These selectors always supply a
+null end pointer and report no end position. Other parsing forms and
+native floating families remain outside this slice.
+
+The grouped stdlib controls use 31 inputs covering empty, whitespace,
+invalid, ordinary and trailing input, signed zeros, hexadecimal precision
+boundaries, subnormal and finite limits, infinities, signed NaNs with
+payloads, and both signs of overflow/underflow. Each full run compares 496
+actual/reference pairs across both widths, four native rounding modes and
+clear/pre-seeded sticky flags. Independent volatile call targets invoke the
+same native parser with a null end pointer; result bytes, errno, exception
+flags and rounding are observed without a builtin-float conversion or an
+end-position assertion. A private thread-locale/environment owner checks
+restoration after forced setup failure, normal completion and early return.
+Separate controls retain embedded-NUL rejection and exact nominal result
+types, and observe parsed values forwarded into both neighbor directions.
+
+The selected arm64/amd64 glibc 2.41 SDK headers expose both parsers in the
+GNU extensions profile in C11/C17/C23. The other existing feature profiles
+hide these native declarations: trusted Wove checks succeed, and Clang owns
+the original missing-name diagnostics at native compilation. Darwin
+selectors retain Wove source diagnostics. SDK compilation and native Linux
+numeric/fenv runtime evidence are recorded separately.
+
+[GNU native floating parsing](https://snapshots.sourceware.org/glibc/trunk/latest/manual/html_node/Parsing-of-Floats.html).
 
 ## Bundled math coverage
 
