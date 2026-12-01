@@ -30,9 +30,9 @@ identity, mode, timestamp, open-descriptor, mutation-witness and artifact checks
 | excluded imported file | excluded-1 | Original CLI exclusion; saved callers; excluded source unchanged |
 | external imported file | external-1 | Saved callers; external source unchanged |
 | ordinary native headers | native-1 | Pid/getpid refresh; target dry-run and syntax-only observations; no compilation or linking |
-| named-null native requirement | late-null-value-1 | Exact raw output and skip notice |
-| byte-macro native requirement | late-byte-snapshot-1 | Exact raw output and skip notice |
-| fixed native operands | late-fixed-operands-1 | Exact raw output and skip notice |
+| trusted named-null bridge | late-null-value-1 | Exact refreshed callers; source, mode and inode contracts |
+| trusted byte-macro bridge | late-byte-snapshot-1 | Exact refreshed callers and native bridge formatting |
+| trusted fixed native operands | late-fixed-operands-1 | Exact refreshed callers and preserved inactive metadata |
 | ambiguous target | ambiguous-1 | Two frontend jobs supplied as external response data; one dry-run, saved callers |
 | capability link exclusion | wide-integers-1 | C23 profile, optional i256 source; exactly one target dry-run, saved callers |
 | publication: raw preparation | publication-1 | Explicit raw formatting preserves saved metadata |

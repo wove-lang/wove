@@ -16,7 +16,7 @@ C Interop Headers and Native CLI failed. This was not a green master run.
 The audit keeps the initial failed observations and runs every Language and
 Interop graph case independently, including its original host-selected native
 execution even when an earlier text expectation differs. The immediate-parent
-producer at `7529aeb400bce3e52a734fc6ae7f500f654cf2a2` reproduces all 556
+producer at `7529aeb400bce3e52a734fc6ae7f500f654cf2a2` reproduces all 561
 original oracles in the affected manifests against the same immutable input
 files. Paired output observations distinguish the intended emission changes
 from runtime behavior. The accompanying [table](removal.tsv) records changed
@@ -33,7 +33,7 @@ The changes have separate causes:
   explicit function-call spelling, and generated name prefixes no longer come
   from inspecting words inside native type strings. Exact snapshots account
   for those spelling changes while retaining their runtime assertions.
-- Four headers used sentinel macros to demand the retired macro-bypass policy.
+- Fixture headers used sentinel macros to demand the retired macro-bypass policy.
   Forwarding macros now exercise callability and preserve the original fixed
   arguments, ownership transfers, cleanup counters and runtime traps.
 - Native-rejection cases distinguish real Clang diagnostics from C-legal
@@ -91,3 +91,27 @@ and dependency order declared by their Wove bridges, including the float bridge'
 `LongDouble` import, instead of requiring native-driven header pruning. Unused
 hidden Darwin library-validation declarations likewise succeed; actual native calls and
 instantiated layouts remain Clang's responsibility.
+
+The broader CLI audit retains each original per-case failure rather than stopping
+at a manifest's first stale oracle. Removed null/type/field/constant proof
+fragments are now explicitly absent, while ordinary evaluation expressions,
+offsets, runtime comparisons and Clang failure cases remain checked. C-legal
+native enumerators retain the Wove range-conversion trap at its original span.
+Unused malformed or hidden native type spellings remain opaque at check-only
+selection; Wove ownership and pragma-shape errors keep their exact diagnostics.
+
+Formatter caller fixtures now require the exact refreshed metadata when an
+obsolete native admission requirement was the only reason refresh was skipped.
+All remaining byte, mode, inode, outside-file and publication checks are retained.
+Timing recipes require the ordered canonical compile-link phase and preserve
+source errors, argument positions, discovery/testing phases and normal streams.
+The incremental build sentinel uses the existing standalone FNV fixture after
+the retired numbered-header target was removed.
+
+Header contracts distinguish a successful unused declaration from a real Clang
+failure while classifying a native alias needed for lowering. Those failures
+require native error text and the exact trailing Wove tool diagnostic/span.
+Optional header cases use all declared prerequisite names in their isolated
+fixture path, preventing two multi-prerequisite cases from overwriting one
+another. The stddef macro-presence query uses the explicit identifier
+`unreachable`; the Wove fixture still invokes the function-like macro normally.
