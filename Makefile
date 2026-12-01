@@ -835,6 +835,10 @@ $(STAGE1)/bridge_types/use.c: $(OWNERSHIP_TESTS)/bridge_types/local.h
 $(STAGE1)/bridge_types/snapshot.c: $(OWNERSHIP_TESTS)/bridge_types/snapshot.h
 $(STAGE1)/bridge_types/storage.c: $(OWNERSHIP_TESTS)/bridge_types/storage.h
 $(STAGE1)/bridge_types/vectors.c: $(OWNERSHIP_TESTS)/bridge_types/vectors.h
+
+# Native layout fixture changes must rebuild the generated unit and its header checks.
+$(STAGE1)/native_imports/selected.c: $(addprefix $(OWNERSHIP_TESTS)/native_imports/,point.h envelope.h route.h other.h)
+$(STAGE1)/native_imports/same_header.c: $(addprefix $(OWNERSHIP_TESTS)/native_imports/,point.h envelope.h)
 C_HEADER_PROJECT_HEADERS := $(addprefix $(OWNERSHIP_TESTS)/imports/c_headers/,project.h link lookup.h tree/lookup.h tree/leaf/value.h)
 $(STAGE1)/imports.c_headers.c: $(C_HEADER_PROJECT_HEADERS)
 
