@@ -902,17 +902,17 @@ and the number with full-context reasons. A `type` or `field` row records a
 native type or declared field witness, including dependencies reached through
 record fields and function signatures. Owner types also record their
 potential emitted destructor. The inventory conservatively includes
-declared fields that a future layout certificate may be able to omit.
+declared fields reached through the checked Wove graph.
 
-The `foreign-call`, `foreign-macro`, and `foreign-value` rows identify
-candidates for a shared context. `retain-*` rows give the reason an operation
+The `foreign-call`, `foreign-macro`, and `foreign-value` rows record
+operations declared by Wove bridges. `retain-*` rows give the reason an operation
 still needs the original native context, such as variadic arguments, a
 checked adapter, or a generated release. Each `header-context` row
-associates the original header spelling with an operation that needs a
-frontend witness. The inventory retains the resolved Wove declaration and
-its selected C spelling. Clang will still need to establish the actual
-linkage identity, macro state, and native layout in the effective tool
-context, including when a header depends on the translation-unit filename.
+associates the original header spelling with an operation in the graph.
+The inventory retains the resolved Wove declaration and its selected C
+spelling. It does not validate bridge declarations. Clang processes the
+actual calls and native layout in the complete emitted translation unit,
+including headers that depend on the translation-unit filename.
 
 Rows start with `native-plan`, the row kind and the body index, followed by
 the use and declaration locations. A location is a file index and two
