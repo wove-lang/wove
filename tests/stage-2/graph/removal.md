@@ -111,9 +111,9 @@ the retired numbered-header target was removed.
 Header contracts distinguish a successful unused declaration from a real Clang
 failure while classifying a native alias needed for lowering. Those failures
 require native error text and the exact trailing Wove tool diagnostic/span.
-Optional header cases use all declared prerequisite names in their isolated
-fixture path, preventing two multi-prerequisite cases from overwriting one
-another. The stddef macro-presence query uses the explicit identifier
+Optional header cases use a bounded manifest-row identity and fixture stem in
+their isolated path. This prevents duplicate fixture names and long prerequisite
+lists from colliding or exceeding native filename limits. The stddef macro-presence query uses the explicit identifier
 `unreachable`; the Wove fixture still invokes the function-like macro normally.
 
 The four snapshot/initializer/fixed-operand families retain all 436 original

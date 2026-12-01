@@ -152,7 +152,7 @@ def main():
 					selection=None if selection == "-" else selection,
 					runs=json.loads(runs[0]) if runs else None, check_only=runs[1:2] == ["check"])
 			# Test optional declarations according to the configured compiler's header.
-			for case_origin, native, macro, source, diagnostic, *mode in optional_cases:
+			for optional_index, (case_origin, native, macro, source, diagnostic, *mode) in enumerate(optional_cases):
 				if case_origin != origin:
 					continue
 				required_macros = macro.split()
@@ -171,7 +171,8 @@ def main():
 					continue
 				run_fixture = mode[:1] == ["run"]
 				selection = mode[2] if len(mode) > 2 else None
-				label = "-".join(name.removeprefix("&") for name in required_macros)
+				# A bounded row identity also distinguishes cases with the same fixture or prerequisite.
+				label = f"optional-{optional_index}-{Path(source).stem}"
 				check_case(installed, clang, runtime, fixtures, project.with_name(f"{project.name}-{label}"),
 					header, standard, [*flags, *extra_flags], source=source,
 					unavailable=None if present else diagnostic, execute=run_fixture,
