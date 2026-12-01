@@ -251,3 +251,8 @@ by value, initialized as a C aggregate, and read through scalar fields or
 native named fields from the same bridge. `int:convert` uses Clang's native type to check the
 range of a conversion involving a C integer typedef. C bridge functions,
 values, and other foreign providers stay opaque to the Python seed.
+
+The seed lowers signed `i64:not-lt` and its existing zero aliases, plus
+`i64:div`, through the same ordered scalar operands as native Wove. Signed
+division reuses the runtime guard for zero and the unrepresentable minimum
+value divided by minus one; it does not execute undefined C division.

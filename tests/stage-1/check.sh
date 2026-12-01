@@ -75,10 +75,11 @@ check_trap() {
 	diff -u "$build/expected.stderr" "$build/trap.stderr"
 }
 
-# Check the line span retained by shared runtime byte-decoding helpers.
-check_byte_width_trap() {
+# Check the line span retained by the seed's shared runtime arithmetic and decoding helpers.
+check_span_trap() {
 	line=$1
 	program=$2
+	diagnostic=$3
 	status=0
 	"$program" 2> "$build/trap.stderr" || status=$?
 	# A successful decode cannot satisfy the exact-width contract.
@@ -86,7 +87,7 @@ check_byte_width_trap() {
 		printf '%s completed, expected a byte-width trap\n' "$program" >&2
 		exit 1
 	fi
-	printf 'file -1 bytes [%s,%s): runtime error: integer byte width mismatch\n' "$line" "$line" > "$build/expected.stderr"
+	printf 'file -1 bytes [%s,%s): runtime error: %s\n' "$line" "$line" "$diagnostic" > "$build/expected.stderr"
 	diff -u "$build/expected.stderr" "$build/trap.stderr"
 }
 
@@ -159,9 +160,17 @@ while read -r mode source expected origin extra <&3 || [ -n "${mode:-}" ]; do
 		division-trap)
 			check_trap "$location" "$expected" "$program" "division by zero"
 			;;
+		# Signed minimum divided by minus one has no representable quotient.
+		arithmetic-trap)
+			check_span_trap "$expected" "$program" "integer arithmetic overflow"
+			;;
+		# Generic signed division preserves the seed's existing span convention.
+		division-span-trap)
+			check_span_trap "$expected" "$program" "division by zero"
+			;;
 		# Exact integer byte views reject both short and overlong descriptors.
 		byte-width-trap)
-			check_byte_width_trap "$expected" "$program"
+			check_span_trap "$expected" "$program" "integer byte width mismatch"
 			;;
 		# Reject unknown modes so every listed fixture is exercised.
 		*)
