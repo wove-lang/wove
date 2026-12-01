@@ -137,7 +137,7 @@ TEST_PROGRAMS := $(shell awk '$$1 ~ /^(run|run-argv|tracked|bounds-trap|conversi
 	}' "$(OWNERSHIP_CASES)")
 
 STAGE1_FIXTURE_C := $(addprefix $(STAGE1)/,$(addsuffix .c,$(sort $(filter-out %.tracked,$(TEST_PROGRAMS)))))
-SEED_GRAPH_C := $(SOURCE_PROBE_C) $(NATIVE_FIXTURE_C) $(STAGE1_FIXTURE_C) $(BYTE_SNAPSHOT_PROBE).c $(PACKED_SNAPSHOT_PROBE).c $(SEED_BLAKE2B_PROBE).c $(SEED_CLI_ENTRY).c
+SEED_GRAPH_C := $(SOURCE_PROBE_C) $(NATIVE_FIXTURE_C) $(STAGE1_FIXTURE_C) $(SEED_BLAKE2B_PROBE).c $(SEED_CLI_ENTRY).c
 
 # Add a "# suite: <group>" comment to schedule a TSV fixture in one of these groups.
 # Read the comments only for goals that schedule graph or native manifests.
@@ -552,9 +552,11 @@ $(SNAPSHOT_PROBE_RUNTIME): $(RUNTIME) $(RUNTIME_HEADER)
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -Dmalloc=fixture_snapshot_malloc \
 		-Dcalloc=fixture_snapshot_calloc -Dfree=fixture_snapshot_free -c "$<" -o "$@"
 
-# Keep the intercepted runtime link while the supplied-graph transport is migrated.
-$(BYTE_SNAPSHOT_PROBE).c: $(BYTE_SNAPSHOT_FIXTURES)/failure.wove $(NATIVE_FIXTURE_TOOLS)
-	$(call emit_seed_graph,$(EMIT_NATIVE_FIXTURE))
+# Emit through the final compiler while preserving the separately intercepted runtime link.
+$(BYTE_SNAPSHOT_PROBE).c: $(BYTE_SNAPSHOT_FIXTURES)/failure.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" cc "$<" --cstd c11 --clear-cflags \
+		$(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) -o "$(BYTE_SNAPSHOT_PROBE)"
+	cp "$(dir $@).wovec-cache/default/$(notdir $(BYTE_SNAPSHOT_PROBE))/bin/main.c" "$@"
 
 $(BYTE_SNAPSHOT_PROBE): $(BYTE_SNAPSHOT_PROBE).c $(SNAPSHOT_PROBE_RUNTIME) $(BYTE_SNAPSHOT_FIXTURES)/failure.c $(BYTE_SNAPSHOT_FIXTURES)/failure.h $(SNAPSHOT_PROBE_SUPPORT)/allocation.c $(SNAPSHOT_PROBE_SUPPORT)/allocation.h
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime -I "$(BYTE_SNAPSHOT_FIXTURES)" -I "$(SNAPSHOT_PROBE_SUPPORT)" $(filter-out %.h,$^) -o "$@"
@@ -563,9 +565,11 @@ $(BYTE_SNAPSHOT_PROBE): $(BYTE_SNAPSHOT_PROBE).c $(SNAPSHOT_PROBE_RUNTIME) $(BYT
 test-native-packed-snapshot-failures: $(PACKED_SNAPSHOT_PROBE)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(PACKED_SNAPSHOT_PROBE)" "$(PACKED_SNAPSHOT_FIXTURES)/failure.tsv"
 
-# Preserve packed adapter interception through the supplied-graph transport.
-$(PACKED_SNAPSHOT_PROBE).c: $(PACKED_SNAPSHOT_FIXTURES)/failure.wove $(NATIVE_FIXTURE_TOOLS)
-	$(call emit_seed_graph,$(EMIT_NATIVE_FIXTURE))
+# Retain the public C artifact and link it with the original packed allocation oracle.
+$(PACKED_SNAPSHOT_PROBE).c: $(PACKED_SNAPSHOT_FIXTURES)/failure.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" cc "$<" --cstd c11 --clear-cflags \
+		$(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) -o "$(PACKED_SNAPSHOT_PROBE)"
+	cp "$(dir $@).wovec-cache/default/$(notdir $(PACKED_SNAPSHOT_PROBE))/bin/main.c" "$@"
 
 # Share the allocation interceptor with byte snapshots while keeping the packed outcomes in their own fixture.
 $(PACKED_SNAPSHOT_PROBE): $(PACKED_SNAPSHOT_PROBE).c $(SNAPSHOT_PROBE_RUNTIME) $(PACKED_SNAPSHOT_FIXTURES)/failure.c $(PACKED_SNAPSHOT_FIXTURES)/failure.h $(SNAPSHOT_PROBE_SUPPORT)/allocation.c $(SNAPSHOT_PROBE_SUPPORT)/allocation.h

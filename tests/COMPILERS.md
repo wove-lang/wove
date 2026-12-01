@@ -15,6 +15,7 @@ test subjects without changing the compiler bootstrap dependencies.
 | Native CLI, language, runtime, ownership, bridge and bundled-provider tests | Shared final release default. Keep each tested program's flags and profiles. |
 | Standalone hashing, JSON, argv, diagnostics and scalar/borrow/descriptor utilities | Public final `bin`, with the original C11 mode and target flags. |
 | Project validation and command resolution | Ordinary Wove entries built by the final compiler; existing assertion functions and manifests are retained. |
+| Byte and packed snapshot allocation failures | Public final `cc` with the original flags, then the existing native link with an intercepted runtime. |
 | Python seed lowering and diagnostics in `test-stage-1` | Explicit Python seed subject. |
 | `test-stage-1-blake2b` and `test-seed-cli-host-entry` | Explicit seed lowering; the latter retains the bootstrap-only status 17 separately from the native entry's status 0. |
 | `test-native-discovery` and `test-native-emission` | Explicit bootstrap/intermediate comparisons. |
@@ -30,8 +31,6 @@ general-test adapters still need their own atomic conversion; their existing
 generation paths are outstanding migration work, not stage-specific exceptions:
 
 - The supplied source/graph protocol and standalone test-runner archive.
-- Byte and packed snapshot allocation-interposer tests, which need the public
-  `cc` flag-admission prerequisite while retaining their C/runtime assertions.
 
 Bridge-validation and foreign-source inspection fixtures being retired under
 issue #1433 are removed by their owning change rather than ported to a new
