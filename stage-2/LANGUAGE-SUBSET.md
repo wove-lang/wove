@@ -67,10 +67,10 @@ An immutable module `let` takes a scalar literal, a quoted byte string,
 an `embed`, or a fixed scalar array of literals. Read it by its bare
 name, as in `(return count)`. A local or parameter shadows a module binding
 with the same name. A string or raw backtick string gives a static
-`(shared ([] u8))`.
+`(& ([] u8))`.
 
 Use `(embed "./data.bin")` at module or function scope to read a file at
-compile time as a static `(shared ([] u8))`. Relative paths start at the
+compile time as a static `(& ([] u8))`. Relative paths start at the
 module containing the embed. An immutable binding with known byte-string
 contents can also supply the path, including an imported name or local alias.
 The embed operation's module remains its path base.
@@ -109,7 +109,7 @@ same layout rules as `[]:alloc`.
 
 Records can own byte arrays, `i32` arrays, and arrays of owned byte rows.
 Initialize an owning field with a fresh or moved value. Use a field
-projection such as `(&shared (struct:get job arguments))` to lend
+projection such as `(& (struct:get job arguments))` to lend
 its storage. Move the containing record to transfer its fields. Scope
 cleanup drops each remaining owned field. Standalone allocation of a
 supported owning record begins with an unfilled local that can be used
@@ -194,21 +194,21 @@ existing typed slice ABI. They can be fields of named records and exact
 function results. Field borrows refer to the inline field's original storage;
 copying a fixed value or its containing record keeps independent storage.
 
-Pass `(shared ([] T))` and `(mut ([] T))` parameters using
-`&shared` and `&mut` on an owner, received view, or fixed array. For a
+Pass `(& ([] T))` and `(mut ([] T))` parameters using
+`&` and `&mut` on an owner, received view, or fixed array. For a
 checked byte subrange, borrow `([]:range name start end)`.
 The `i32` endpoints evaluate once in source order, and equal endpoints
 are valid. Call loans remain active through later arguments and the call.
 Shared reborrows permit reads through the parent. Exclusive reborrows
 suspend access through the parent until the call returns.
 
-Use `(let view (&shared ([]:range source start end)))` to keep a
+Use `(let view (& ([]:range source start end)))` to keep a
 shared range of an owner or received view for the enclosing block. The
 bound view keeps the original element type. Its loan permits reads and
 shared reborrows and prevents writes or moves through the source until
 the binding's block exits.
 
-A `(shared Record)` or `(mut Record)` parameter accepts the matching borrow
+A `(& Record)` or `(mut Record)` parameter accepts the matching borrow
 of an existing record or array element. Its fields refer to the original
 storage; mutable references also support projected field assignment and
 mutable array-field borrows. A mutable record reference can be forwarded or
