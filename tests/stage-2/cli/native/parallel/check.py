@@ -45,7 +45,7 @@ def automatic_phase(phase):
 	context = "automatic_context_bodies" in phase
 	if "automatic_bodies" not in phase and not context:
 		return phase
-	bound = min(2147483647, 2 * max(1, os.sysconf("SC_NPROCESSORS_ONLN")))
+	bound = min(2147483647, max(1, os.sysconf("SC_NPROCESSORS_ONLN")))
 	units = min(phase["automatic_context_bodies"], bound - 1) + 1 if context else min(phase["automatic_bodies"], bound)
 	assert units >= 2
 	old = phase["calls"]
