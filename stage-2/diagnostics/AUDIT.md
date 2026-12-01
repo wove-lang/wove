@@ -411,3 +411,33 @@ rendering. Both renderers use that prepared meaning and the same original
 source snapshot, including imported and recovered files. Guidance describes
 one value matching the declared result or a value-less void return; it does
 not invent a conversion or offer an edit that could discard effects.
+
+## Unknown Wove struct fields
+
+[#1447](https://github.com/wove-lang/wove/issues/1447) reserves central reason
+32, `unresolved_struct_field`, with public identifier `name.unresolved_field`.
+The ordinary field selector and named-initializer lookup capture this reason
+only after a resolved authored Wove struct has no matching field. The source
+code remains 34 and the requested field-token primary span is unchanged.
+Malformed names, unresolved receivers/types, native bridge views, enum
+variants, synthetic layouts, duplicate initializers and earlier type or
+ownership failures retain their existing checks and precedence.
+
+The selected `ScalarRecord` already identifies the declaration's original
+file, source base and arena-wide name node. Its parent identifies the
+original struct form; the nominal declaration key is file-local. Capture
+that location at the failed lookup
+and carry it through the existing transient declaration-location slot and
+`DiagnosticContext.related`. The former `literal_declaration` field is named
+`declaration_location` for both integer requirements and struct lookups;
+its position, type and integer semantics are unchanged. No transient or owned
+record grows, including the specialization-key record using the same name.
+
+The existing owned reference name/namespace fields identify the requested
+`field`; related evidence is labeled `struct declared here`. The shared
+message and help are prepared once for JSON and human rendering. Optional
+unavailable declaration evidence is omitted or shown without an excerpt;
+renderers never look up fields or search the compiler graph. Help asks the
+caller to inspect the selected struct's declarations without proposing a
+spelling, deletion or rename. A plain numeric Source 34 never acquires the
+new reason.
