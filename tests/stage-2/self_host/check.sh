@@ -28,6 +28,9 @@ for entry in tests/stage-2/hashing/fnv1a.wove tests/stage-2/json/utf8.wove tests
 	cp "$entry" "$project/$entry"
 done
 
+# Stage the complete general-fixture closure before recording unchanged-build timestamps.
+cp -R "$source_root/tests/." "$project/tests/"
+
 output=custom-output
 fixture="$output/stage-2/hashing/fnv1a"
 native_import=stage-2/clang/values.wove
@@ -71,9 +74,6 @@ check_unchanged() {
 cd "$project"
 build all "$fixture"
 test ! -e "$output/stage-2/source_scan"
-# Supply the test-only probe and its local helper for later scanner and native fixture checks.
-cp "$source_root/tests/stage-2/source_scan.wove" "$source_root/tests/stage-2/source_scan.probe.c" \
-	"$source_root/tests/stage-2/binding_blocks.wove" "$source_root/tests/stage-2/emit_source_probe.py" tests/stage-2/
 check_live_build
 # Custom builds must select their own version file while leaving the ordinary default absent.
 test ! -e build/version.txt
@@ -159,171 +159,5 @@ cp -p "$output/stage-1/wovec.c" "$work/inventory-before.c"
 build "$output/stage-1/wovec.c"
 test -n "$(find "$output/stage-1/wovec.c" -newer "$work/inventory-before.c")"
 
-# The native fixture tracks its transitive source and its template independently.
-live=stage-2/ast/live
-live_import=stage-2/clang/query.wove
-products="$live $live.c $live.c.d"
-build "$output/$live"
-save_products
-# The sidecar can be written after the C output without making the fixture stale.
-build -W "$output/$live.c.d" "$output/$live"
-check_unchanged
-sleep 1
-printf '\n' >> "$live_import"
-build "$output/$live"
-test -n "$(find "$output/$live.c" -newer "$work/before/$live.c")"
-
-# Add an embed in a new directory and require it to appear in the discovered inputs.
-new_asset=stage-2/clang/incremental/nested/probe_header.tmpl.h
-mkdir -p "$(dirname "$new_asset")"
-cp "$asset" "$new_asset"
-sleep 1
-sed 's|/clang/templates/|/clang/incremental/nested/|g' stage-2/c/probe.wove > "$work/probe"
-cp "$work/probe" stage-2/c/probe.wove
-build "$output/$live"
-grep -Fq "$new_asset" "$output/$live.c.d"
-
-save_products
-sleep 1
-printf '\n' >> "$new_asset"
-build "$output/$live"
-! cmp -s "$output/$live.c" "$work/before/$live.c"
-
-# Missing inputs must retain the previous executable and generated pair.
-save_products
-mv "$live_import" "$work/live-import"
-if build "$output/$live" > "$work/live-failure" 2>&1; then
-	printf 'live Clang fixture accepted a missing import\n' >&2
-	exit 1
-fi
-grep -q '^tests/support/ast/live.wove error ' "$work/live-failure"
-check_unchanged
-mv "$work/live-import" "$live_import"
-
-mv "$new_asset" "$work/live-template"
-if build "$output/$live" > "$work/live-failure" 2>&1; then
-	printf 'live Clang fixture accepted a missing embed\n' >&2
-	exit 1
-fi
-grep -q '^stage-2/c/probe.wove error ' "$work/live-failure"
-check_unchanged
-mv "$work/live-template" "$new_asset"
-
-# Add a dependency to an existing import without changing Make's source inventory.
-scanner="$output/stage-2/source_scan"
-scanner_unit="$scanner.c"
-scanner_deps="$scanner_unit.d"
-scanner_provider='tests/stage-2/new/nested/scanner provider.wove'
-scanner_importer=stage-2/source/expectations.wove
-absolute=$(pwd -P)
-
-# Insert one import into the scanner's already reachable module in the disposable tree.
-add_scanner_import() {
-	sed "/(use wove-file \".\\/scan.wove\"/i\\
-	(use wove-file \"../../$1\" (only))
-" "$scanner_importer" > "$work/scanner-importer"
-	cp "$work/scanner-importer" "$scanner_importer"
-}
-
-# A missing active path must reach the seed and leave both previous products intact.
-check_missing_scanner_import() {
-	# The same sidecar must work with an absolute BUILD_DIR.
-	if build "BUILD_DIR=$absolute/$output" "$absolute/$scanner_unit" > "$work/scanner-failure" 2>&1; then
-		printf 'scanner accepted a missing transitive import\n' >&2
-		exit 1
-	fi
-	grep -q "^$scanner_importer:[0-9]" "$work/scanner-failure"
-	cmp "$scanner_unit" "$work/scanner-before"
-	cmp "$scanner_deps" "$work/scanner-deps-before"
-	test -z "$(find "$scanner_unit" -newer "$work/scanner-before")"
-	test -z "$(find "$scanner_deps" -newer "$work/scanner-deps-before")"
-}
-
-# A build made before dependency files existed can recreate the sidecar.
-mv "$scanner_deps" "$work/old-scanner-deps"
-build "$scanner_unit"
-cmp "$scanner_deps" "$work/old-scanner-deps"
-
-mkdir -p "$(dirname "$scanner_provider")"
-cp stage-2/c/identifiers.wove "$scanner_provider"
-sleep 1
-# The inserted declarations must shift a probe call's C name without breaking the executable.
-old_scanner_alias=$(grep '^#define run_scalar_graph ' "$scanner_unit")
-add_scanner_import "$scanner_provider"
-build "$scanner"
-"$scanner"
-new_scanner_alias=$(grep '^#define run_scalar_graph ' "$scanner_unit")
-test "$old_scanner_alias" != "$new_scanner_alias"
-grep -Fq 'tests/stage-2/new/nested/scanner\ provider.wove' "$scanner_deps"
-
-# Editing the discovered provider must regenerate C through the saved dependency.
-cp -p "$scanner_unit" "$work/scanner-before"
-sleep 1
-cp stage-2/text/boolean.wove "$scanner_provider"
-build "$scanner_unit"
-test -n "$(find "$scanner_unit" -newer "$work/scanner-before")"
-! cmp -s "$scanner_unit" "$work/scanner-before"
-
-# An unchanged scan keeps both products, and a missing import preserves them on failure.
-cp -p "$scanner_unit" "$work/scanner-before"
-cp -p "$scanner_deps" "$work/scanner-deps-before"
-build "$scanner_unit"
-mv "$scanner_provider" "$work/scanner-provider"
-check_missing_scanner_import
-
-# Deduplicating the linked provider in C must still track both active import paths.
-scanner_alias=tests/stage-2/new/nested/alias.wove
-mv "$work/scanner-provider" "$scanner_provider"
-ln "$scanner_provider" "$scanner_alias"
-sleep 1
-add_scanner_import "$scanner_alias"
-build "$scanner_unit"
-grep -Fq "$scanner_alias" "$scanner_deps"
-cp -p "$scanner_unit" "$work/scanner-before"
-cp -p "$scanner_deps" "$work/scanner-deps-before"
-mv "$scanner_alias" "$work/scanner-hardlink"
-check_missing_scanner_import
-
-# Generate two utility dependency files and verify an unchanged parallel rebuild.
-hash=stage-2/hashing/fnv1a
-json=stage-2/json/utf8
-hash_products="$hash $hash.c $hash.c.d"
-json_products="$json $json.c $json.c.d"
-products="$hash_products $json_products"
-build "$output/$hash" "$output/$json"
-save_products
-build "$output/$hash" "$output/$json"
-check_unchanged
-
-# Add a transitive hashing import below a directory that Make has never seen.
-utility_importer=stage-2/hashing/fnv1a.wove
-utility_provider=stage-2/hashing/incremental/nested/provider.wove
-mkdir -p "$(dirname "$utility_provider")"
-cp stage-2/text/boolean.wove "$utility_provider"
-sleep 1
-sed '/(let fnv1a_seed/i\
-	(use wove-file "./incremental/nested/provider.wove" (only))
-' "$utility_importer" > "$work/utility-importer"
-cp "$work/utility-importer" "$utility_importer"
-build "$output/$hash" "$output/$json"
-grep -Fq "$utility_provider" "$output/$hash.c.d"
-
-# Only the hashing products should change when its newly discovered provider changes.
-cp -p "$output/$hash.c" "$work/hash-before.c"
-sleep 1
-cp stage-2/c/identifiers.wove "$utility_provider"
-build "$output/$hash" "$output/$json"
-! cmp -s "$output/$hash.c" "$work/hash-before.c"
-products="$json_products"
-check_unchanged
-
-# A missing utility provider must fail before replacing C, dependencies, or the executable.
-products="$hash_products $json_products"
-save_products
-mv "$utility_provider" "$work/utility-provider"
-if build "$output/$hash" > "$work/utility-failure" 2>&1; then
-	printf 'hashing fixture accepted a missing transitive import\n' >&2
-	exit 1
-fi
-grep -q "^$utility_importer:[0-9]" "$work/utility-failure"
-check_unchanged
+# Exercise the changed general-fixture recipes against their actual public outputs.
+. "$source_root/tests/stage-2/self_host/fixtures.sh"

@@ -156,7 +156,7 @@ def run_graph(probe, arguments, assets, environment):
 		return result
 
 
-# Run each supplied graph through the seed-built executable.
+# Run each supplied graph through the final-built ordinary Wove transport.
 def check_manifest(probe, manifest):
 	# The fixture owns the graph, consumer mode, expected output, and optional native result.
 	for label, arguments, expected, prefix, native, assets, environment in read_cases(Path(manifest)):

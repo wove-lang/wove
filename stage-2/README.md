@@ -334,23 +334,22 @@ That compiler runs its native `bin` command on the same entry to build
 `build/stage-2/wovec`, which repeats the process for the final compiler.
 Each generation compiles and links one C translation unit with Clang.
 
-All three generations read the same copy of the source tree and runtime
-under `BUILD_DIR/self-host-source`. Its local `build/version.txt` supplies
-the same bytes to each compiler, including with a custom
-`BUILD_DIR` or version override. `make self-host` compares their retained
+All three generations read the same live source tree and runtime.
+The selected `BUILD_DIR/version.txt` supplies the same version bytes to each
+compiler, including with a custom `BUILD_DIR` or version override.
+`make self-host` compares their retained
 C with C re-emitted by the final compiler and builds and runs a smoke
 program using that compiler.
 
-The seed translates a separate [Wove fixture root](../tests/stage-2/source_scan.wove)
-for the [C source probe](../tests/stage-2/source_scan.probe.c). The probe
-uses C aliases generated from the fixture's selected imports and the seed's
-resolved graph. Run `make test-stage-2` to exercise the bootstrap entry and
-compare scanner streams with the Stage 1 lexer. The
+The final release compiler builds the ordinary
+[Wove source transport](../tests/support/source_probe/main.wove) for general
+scanner, source, supplied-graph and standalone test-runner checks. Run
+`make test-stage-2` to compare scanner streams with the Stage 1 lexer. The
 [layout fixtures](../tests/stage-2/lexer_layouts.tsv) supply indentation, line
 endings, and parent view bytes. The parity check compares token kinds and raw
 spellings. `make test` includes these checks.
 
-The seed-built fixture executable accepts `--tokens FILE [START END]` to
+The fixture executable accepts `--tokens FILE [START END]` to
 print numeric rows with kind, start, end, error, line, and column. The span
 is relative to the selected view and the coordinates use the whole file.
 
@@ -360,8 +359,11 @@ view-relative spans and file coordinates apply.
 
 Use `--tree FILE [START END [TREE_CAPACITY]]` to build a tree. It emits the
 form check result followed by the populated nodes. When supplied, the
-capacity is an element count. The fixture verifies that spare storage
-retains its original bytes.
+capacity is an element count. The fixture verifies every spare typed field
+against its original sentinel. `make test-seed-source-abi` separately checks
+the seed's function and record ABI, including raw unused-row storage, through
+the [C ABI fixture](../tests/stage-2/source_scan.probe.c). Only that seed test
+uses aliases obtained from the seed's own declaration identities.
 
 Use `--metadata FILE [START END [TREE_CAPACITY]]` to validate the built
 tree. On success it emits the same rows as `--tree`.
@@ -647,8 +649,8 @@ C-output destination.
 General test targets use the final release compiler through
 `TEST_COMPILER`, whose default is `build/wovec` (or its `BUILD_DIR`
 equivalent). Make builds that product once through the normal chain.
-An intentional stage check can select, for example,
-`make TEST_COMPILER=build/stage-2/wovec test-native-constant-batches`.
+Another final release candidate can be selected explicitly, for example,
+`make TEST_COMPILER=out/wovec test-native-constant-batches`.
 Seed/bootstrap/intermediate and self-host stage comparisons keep their
 explicit subjects. The compiler selection does not change fixture C flags,
 sanitizers, profiles, diagnostics, runtime assertions, or native proofs.

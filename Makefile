@@ -110,9 +110,10 @@ BORROWED_TYPE_CHECK := $(STAGE2)/source/c_borrowed
 DESCRIPTOR_PROVENANCE_CHECK := $(STAGE2)/scalar/descriptor
 DESCRIPTOR_FORMAL_CHECK := $(STAGE2)/scalar/descriptor_formals
 SOURCE_SCAN := $(STAGE2)/source_scan
-SOURCE_PROBE_ROOT := tests/stage-2/source_scan.wove
-SOURCE_PROBE_C := $(dir $(SOURCE_SCAN))source_scan.c
-SOURCE_PROBE_EMITTER := tests/stage-2/emit_source_probe.py
+SOURCE_PROBE_ROOT := tests/support/source_probe/main.wove
+SEED_SOURCE_ABI := $(STAGE1)/source-abi
+SEED_SOURCE_ABI_ROOT := tests/stage-2/source_scan.wove
+SEED_SOURCE_ABI_EMITTER := tests/stage-2/emit_source_probe.py
 UNIT_PROGRAMS := $(HASHING_PROGRAMS) $(JSON_PROGRAMS) $(CLI_PROGRAMS) $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTIC_REFERENCE) $(DIAGNOSTIC_CALL_REFERENCE) $(DIAGNOSTIC_ARGUMENT_TYPES) $(DIAGNOSTIC_LEXICAL) $(DIAGNOSTIC_INTEGERS) $(DIAGNOSTIC_DECLARATIONS) $(DIAGNOSTIC_RETURNS) $(DIAGNOSTIC_FIELD_REFERENCE) $(SCALAR_KIND_CHECK) $(BORROWED_TYPE_CHECK) $(DESCRIPTOR_PROVENANCE_CHECK) $(DESCRIPTOR_FORMAL_CHECK)
 NATIVE_FIXTURE_C := $(addsuffix .c,$(TEST_RUNNER))
 SEED_TARGET := stage-1/target.py
@@ -137,7 +138,7 @@ TEST_PROGRAMS := $(shell awk '$$1 ~ /^(run|run-argv|tracked|bounds-trap|conversi
 	}' "$(OWNERSHIP_CASES)")
 
 STAGE1_FIXTURE_C := $(addprefix $(STAGE1)/,$(addsuffix .c,$(sort $(filter-out %.tracked,$(TEST_PROGRAMS)))))
-SEED_GRAPH_C := $(SOURCE_PROBE_C) $(NATIVE_FIXTURE_C) $(STAGE1_FIXTURE_C) $(SEED_BLAKE2B_PROBE).c $(SEED_CLI_ENTRY).c
+SEED_GRAPH_C := $(SEED_SOURCE_ABI).c $(NATIVE_FIXTURE_C) $(STAGE1_FIXTURE_C) $(SEED_BLAKE2B_PROBE).c $(SEED_CLI_ENTRY).c
 
 # Add a "# suite: <group>" comment to schedule a TSV fixture in one of these groups.
 # Read the comments only for goals that schedule graph or native manifests.
@@ -238,10 +239,11 @@ test-stage-2-source: export WOVE_TEST_CLANG = $(CLANG)
 test-stage-2-source: export WOVE_TEST_CFLAGS = $(CFLAGS)
 test-stage-2-source: export WOVE_TEST_RUNTIME = $(STAGE1)/runtime.o
 test-stage-2-source: export WOVE_TEST_TRACKED_RUNTIME = $(STAGE1)/runtime.tracked.o
-test-stage-2-source: $(SOURCE_SCAN) $(STAGE1)/runtime.tracked.o $(ARRAY_SYNTAX_HEADS) $(ARRAY_SYNTAX_KEYWORDS)
+test-stage-2-source: $(SOURCE_SCAN) test-seed-source-abi $(STAGE1)/runtime.tracked.o $(ARRAY_SYNTAX_HEADS) $(ARRAY_SYNTAX_KEYWORDS)
 	"$(SOURCE_SCAN)"
 	"$(ARRAY_SYNTAX_HEADS)"
 	"$(ARRAY_SYNTAX_KEYWORDS)"
+	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/support/source_probe/transport.jsonc
 	$(PYTHON) tests/stage-2/check_units.py "$(SOURCE_SCAN)" tests/stage-2/numbered_units/cases.jsonc
 	$(PYTHON) tests/stage-2/check_streams.py "$(SOURCE_SCAN)" \
 		tests/stage-2/lexer_layouts.tsv tests/stage-2/lexer_errors.tsv tests/stage-2/source_forms.tsv \
@@ -728,8 +730,9 @@ mv "$$deps" "$@.d"; \
 mv "$$c_output" "$@"
 endef
 
-$(SOURCE_PROBE_C): $(SOURCE_PROBE_ROOT) $(SOURCE_PROBE_EMITTER) $(SEED)
-	$(call emit_seed_graph,$(SEED_FRONTEND) $(PYTHON) "$(SOURCE_PROBE_EMITTER)")
+# Keep seed-owned declaration identities confined to the actual Python-seed ABI subject.
+$(SEED_SOURCE_ABI).c: $(SEED_SOURCE_ABI_ROOT) $(SEED_SOURCE_ABI_EMITTER) $(SEED)
+	$(call emit_seed_graph,$(SEED_FRONTEND) $(PYTHON) "$(SEED_SOURCE_ABI_EMITTER)")
 
 
 
@@ -748,9 +751,17 @@ $(BOOTSTRAP_COMPILER): $(STAGE1)/wovec.c $(RUNTIME) $(RUNTIME_HEADER) $(BUILD_CO
 	@$(PYTHON) "$(BUILD_COMMAND)" $(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -D_XOPEN_SOURCE=700 -D_DARWIN_C_SOURCE -D_GNU_SOURCE -I runtime \
 		-include "$(RUNTIME)" "$<" -o "$@"
 
-# Compile the C harness with its generated fixture and the shared runtime.
-$(SOURCE_SCAN): tests/stage-2/source_scan.probe.c $(SOURCE_PROBE_C) $(STAGE1)/runtime.o
+# General source and supplied-graph protocols use the final compiler with the original feature context.
+$(SOURCE_SCAN): $(SOURCE_PROBE_ROOT) $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
+	$(call build_unit_program,--cflag=-D_GNU_SOURCE --cflag=-D_DARWIN_C_SOURCE)
+
+# The C consumer checks only seed ABI types and raw record storage, including padding.
+$(SEED_SOURCE_ABI): tests/stage-2/source_scan.probe.c $(SEED_SOURCE_ABI).c $(STAGE1)/runtime.o Makefile
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime -I "$(@D)" "$<" "$(STAGE1)/runtime.o" -o "$@"
+
+.PHONY: test-seed-source-abi
+test-seed-source-abi: $(SEED_SOURCE_ABI) tests/stage-2/source_abi_input.wove
+	"$(SEED_SOURCE_ABI)" tests/stage-2/source_abi_input.wove
 
 # Exercise bracket heads, source trees and existing operation IDs through the public compiler.
 $(ARRAY_SYNTAX_HEADS) $(ARRAY_SYNTAX_KEYWORDS): $(STAGE2)/source/array-%: tests/stage-2/array_syntax/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS)
@@ -847,7 +858,7 @@ C_HEADER_PROJECT_HEADERS := $(addprefix $(OWNERSHIP_TESTS)/imports/c_headers/,pr
 $(STAGE1)/imports.c_headers.c: $(C_HEADER_PROJECT_HEADERS)
 
 # Force the compiler to report missing inputs that Make can skip under .SECONDARY.
-REQUIRED_BUILD_SOURCES := $(COMPILER_ROOT) $(SOURCE_PROBE_ROOT) \
+REQUIRED_BUILD_SOURCES := $(COMPILER_ROOT) $(SOURCE_PROBE_ROOT) $(SEED_SOURCE_ABI_ROOT) \
 	$(TEST_RUNNER_ROOT) $(AST_FIXTURES)/live.wove $(AST_FIXTURES)/probe.wove $(BLAKE2B_FIXTURES)/probe.wove \
 	$(patsubst $(STAGE2)/hashing/native/%,$(HASHING_FIXTURES)/%.wove,$(HASHING_NATIVE_PROGRAMS)) \
 	$(patsubst $(STAGE2)/%,tests/stage-2/%.wove,$(UNIT_PROGRAMS)) \

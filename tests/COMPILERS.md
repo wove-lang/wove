@@ -16,23 +16,31 @@ test subjects without changing the compiler bootstrap dependencies.
 | Standalone hashing, JSON, argv, diagnostics and scalar/borrow/descriptor utilities | Public final `bin`, with the original C11 mode and target flags. |
 | Project validation and command resolution | Ordinary Wove entries built by the final compiler; existing assertion functions and manifests are retained. |
 | Byte and packed snapshot allocation failures | Public final `cc` with the original flags, then the existing native link with an intercepted runtime. |
+| Source, supplied graphs, test inventories and standalone test-runner archive | Ordinary final-built source transport, preserving original protocols, native oracles and archive objects. |
 | Python seed lowering and diagnostics in `test-stage-1` | Explicit Python seed subject. |
 | `test-stage-1-blake2b` and `test-seed-cli-host-entry` | Explicit seed lowering; the latter retains the bootstrap-only status 17 separately from the native entry's status 0. |
+| `test-seed-source-abi` | Python-seed function/record types and untyped record-storage canaries. Seed-owned declaration identities remain confined to this ABI subject. |
 | `test-native-discovery` and `test-native-emission` | Explicit bootstrap/intermediate comparisons. |
 | Version and self-host checks | Their explicitly named bootstrap, intermediate, self-hosted and release products. |
 | Bootstrap C/runtime and embedded test-runtime assets required to build the compiler | Existing bootstrap recipes; these are build inputs, not general test subjects. |
 | C-only and Python-only assertions | Their existing tools; no Wove compiler is selected. |
 
-## Remaining transport conversions
+## Source transport and seed ABI
 
-The shared default and ordinary utility entries are the first part of
-[issue #1423](https://github.com/wove-lang/wove/issues/1423). The following
-general-test adapters still need their own atomic conversion; their existing
-generation paths are outstanding migration work, not stage-specific exceptions:
+The general adapters under [issue #1423](https://github.com/wove-lang/wove/issues/1423)
+use the final release compiler. Source record tables preserve every typed field,
+logical sink bound and byte-output canary in ordinary Wove. Raw object padding is
+not exposed by Wove; it remains part of the explicit seed ABI representation test.
+That fixture retains the ten original C type assertions and raw storage canaries,
+without retaining any general source or graph assertions on the seed.
 
-- The supplied source/graph protocol and standalone test-runner archive.
+Scanner tables are declared as owned storage under the existing
+[fixed record-view boundary](https://github.com/wove-lang/wove/issues/1400).
+Binary scalar literals are declared locally under the existing
+[module-place boundary](https://github.com/wove-lang/wove/issues/1453);
+ordinary static string views remain static. These fixtures add no type or loan support.
 
-Bridge-validation and foreign-source inspection fixtures being retired under
-issue #1433 are removed by their owning change rather than ported to a new
+Bridge-validation and foreign-source inspection fixtures retired under
+issue #1433 were removed by their owning change rather than ported to a new
 compiler. Surviving Wove-source, structured Clang-fact, runtime and own-export
 ABI assertions keep their coverage.

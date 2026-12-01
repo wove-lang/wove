@@ -1,7 +1,7 @@
 # Copyright (c) 2026 wove contributors
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Compare whole streams from the seed-built Stage 2 probe."""
+"""Compare whole streams from the final-built ordinary Wove transport."""
 
 from itertools import zip_longest
 import os

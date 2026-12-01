@@ -1,7 +1,7 @@
 # Copyright (c) 2026 wove contributors
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Emit the source probe's seed translation and aliases from one resolved graph."""
+"""Emit the explicit seed ABI fixture and identities from the seed's own graph facts."""
 
 from argparse import ArgumentParser
 from pathlib import Path
@@ -15,7 +15,7 @@ from make_deps import write_make_deps
 from syntax import SourceError
 
 
-# Append aliases after the generated C so they are visible only to the surrounding harness.
+# Expose the seed representation only to its C ABI consumer; general tests do not use these aliases.
 def probe_aliases(root: Module) -> str:
 	aliases = [
 		f"#define {name} {function.c_name}"
