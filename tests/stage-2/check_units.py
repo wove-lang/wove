@@ -69,9 +69,10 @@ def read_parts(output):
 	return parts
 
 
-# Inspect public object symbols using the same names on Mach-O and ELF.
-def symbols(path):
-	result = subprocess.run(["nm", "-g", str(path)], check=True, capture_output=True, text=True, timeout=30)
+# Inspect native object symbol records, optionally retaining local definitions as well as globals.
+def symbols(path, include_local=False):
+	result = subprocess.run(["nm", *([] if include_local else ["-g"]), str(path)],
+		check=True, capture_output=True, text=True, timeout=30)
 	symbols = {}
 	# Mach-O decorates C symbols with one leading underscore.
 	for line in result.stdout.splitlines():

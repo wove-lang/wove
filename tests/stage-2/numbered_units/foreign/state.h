@@ -25,7 +25,9 @@ static inline int fixture_step(int value) {
 #define FIXTURE_LINK_NAME "fixture_linked_alias"
 #endif
 
-#if defined(WOVE_BAD_FOREIGN)
+#if defined(WOVE_ARITY_FOREIGN)
+int fixture_alias(int first) __asm__(FIXTURE_LINK_NAME);
+#elif defined(WOVE_BAD_FOREIGN)
 int fixture_alias(long first, int second) __asm__(FIXTURE_LINK_NAME);
 #elif defined(WOVE_KNR_FOREIGN)
 int fixture_alias() __asm__(FIXTURE_LINK_NAME);

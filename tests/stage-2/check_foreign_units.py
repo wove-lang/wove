@@ -4,7 +4,6 @@
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -36,7 +35,7 @@ def build(runner, compiler, root, fixture, case, parts, flags=()):
 	target = root / "app"
 	run = subprocess.run([runner, compiler, root / "image", target, sys.platform,
 		"", "", "4", str(len(units)), *units, "bin", "unused.wove", "-o", target,
-		"--cstd=c11", "--cflag=-O0", "--cflag=-I.", *(f"--cflag={flag}" for flag in flags)],
+		"--cstd=c11", "--cflag=-O0", "--cflag=-fno-builtin", "--cflag=-I.", *(f"--cflag={flag}" for flag in flags)],
 		cwd=root, text=True, capture_output=True, check=True, timeout=60)
 	return tuple(map(int, run.stdout.split())), run.stderr, units
 
@@ -53,9 +52,6 @@ def check_split(probe, runner, compiler, fixture, case, root):
 	assert list(parts) == ["program.h", "unit-0000000.c", "unit-0000001.c", "foreign.c"], parts.keys()
 	for name, data in parts.items():
 		assert data.startswith(case["include"].encode()) == (name == "foreign.c"), name
-		for symbol in case["native"]:
-			present = re.search(rb"\b" + symbol.encode() + rb"\b", data)
-			assert bool(present) == (name == "foreign.c"), (name, symbol)
 
 	for directory, units in (("serial", {"main.c": source}), ("numbered", parts)):
 		stage = root / directory
@@ -64,15 +60,30 @@ def check_split(probe, runner, compiler, fixture, case, root):
 		run = subprocess.run([stage / "app"], capture_output=True, timeout=30)
 		assert (run.returncode, run.stdout, run.stderr) == (case["exit"], b"", b""), run
 
-	foreign = symbols(root / "numbered/object-2.o")
-	body_symbols = [symbols(root / f"numbered/object-{index}.o") for index in range(2)]
+	foreign = symbols(root / "numbered/object-2.o", include_local=True)
+	body_symbols = [symbols(root / f"numbered/object-{index}.o", include_local=True) for index in range(2)]
 	wrappers = {name for name, kind in foreign.items() if kind == "T" and generated_symbol(name, "n")}
 	assert len(wrappers) == case["bindings"], foreign
 	used = [{name for name, kind in table.items() if kind == "U" and generated_symbol(name, "n")}
 		for table in body_symbols]
 	assert used[0] | used[1] == wrappers and len(used[0] & used[1]) == case["shared_calls"], used
-	if "symbol" in case:
-		assert foreign.get(case["symbol"]) == "U", foreign
+	# Native callees and assembly aliases belong to the foreign object, independently of C spelling.
+	for name, kind in case["native_symbols"].items():
+		assert foreign.get(name) == kind and all(name not in table for table in body_symbols), (name, foreign, body_symbols)
+	# C-legal conversions, legacy prototypes and macros keep serial and split behavior equivalent.
+	for variant in case.get("variants", []):
+		# Each variant uses the same native flags and input sources in both output shapes.
+		for directory, units in (("serial", {"main.c": source}), ("numbered", parts)):
+			stage = root / (variant["name"] + "-" + directory)
+			result, stderr, paths = build(runner, compiler, stage, fixture, case, units, variant["flags"])
+			assert result == (0, -1, len(paths), 1), (variant, result, stderr)
+			# Clang's declared legacy-prototype warning remains observable on the accepted C call.
+			if "warning" in variant:
+				assert variant["warning"] in stderr and "error:" not in stderr, (variant, stderr)
+			else:
+				assert not stderr, (variant, stderr)
+			run = subprocess.run([stage / "app"], capture_output=True, timeout=30)
+			assert (run.returncode, run.stdout, run.stderr) == (variant["exit"], b"", b""), (variant, run)
 	for failure in case.get("bad", []):
 		stage = root / failure["name"]
 		result, stderr, _ = build(runner, compiler, stage, fixture, case, parts, failure["flags"])
