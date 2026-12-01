@@ -13,7 +13,7 @@ tested through installed bundled selections and equivalent project providers.
 [Archived directory](https://github.com/wove-lang/.0.wove/tree/8ac13c06c422a2e2e9c66f59ec1a54f1fe106e52/stage-2/c-stdlib)
 
 The bundled `sys/file.h.wove` provider exposes `flock` and `LOCK_EX` for
-serializing shared-library publication. The `c_export` pragma applies to
+serializing shared-library publication. The `c-ext-export` pragma applies to
 Wove definitions with bodies. Checked pointer/count export adapters lend
 caller storage to those definitions. Bundled C imports use their own
 bridge contracts.
@@ -147,7 +147,7 @@ reaps a child for each call, compares the exit status and projected
 usage with C, and verifies that a subsequent wait reports `ECHILD`.
 Both calls are native extensions on Darwin. On glibc, both appear with
 miscellaneous extensions and the older X/Open 500 profile also exposes
-`wait3`. Both status and usage slots now opt into `c_nullable` through
+`wait3`. Both status and usage slots now opt into `c-ext-nullable` through
 the existing mutable native-record contract from
 [closed #686](https://github.com/wove-lang/wove/issues/686).
 [The activation batch #1239](https://github.com/wove-lang/wove/issues/1239)
@@ -158,7 +158,7 @@ for the earlier readiness evidence.
 
 The audited Darwin and glibc extension profiles expose `WCOREDUMP`.
 Wove returns the original integer mask, verified as 0 or 128 with
-synthetic statuses. The bridge uses ordinary `c_macro`. Clang reports
+synthetic statuses. The bridge uses ordinary `c-ext-macro`. Clang reports
 the missing expansion if the C profile hides it. The audited SDKs
 omit the POSIX.1-2024 spelling `WCORE_DUMPED` in every tested profile.
 The archive sketch remains disabled.
@@ -183,26 +183,26 @@ The archive sketch remains disabled.
 ### Bridge directives
 
 The corpus carries 537 active `c_*` directives and 24 `cfg` directives.
-The archive supplied two commented `#[c_macro]` lines for the wait
+The archive supplied two commented `#[c-ext-macro]` lines for the wait
 provider. The current `sys/wait.h.wove` activates `WCOREDUMP` and keeps
 the `WCORE_DUMPED` sketch disabled. Counts below describe the archive.
 
 | Directive and count | Header and affected declarations | Compiler behavior needed |
 | --- | --- | --- |
-| `c_array` · 8 | `dirent.h` `getdirentries{,64}`, `stdio.h` `fgets`, `sys/stat.h` `futimens` and `utimensat`, `unistd.h` `getgroups`, `pipe`, and `pipe2` | The scalar bridge checks literal and named element counts for shared and mutable slices of built-in and native integers. The native fixture exercises `pipe`. Complete native record slices are verified by the poll fixture. Nullable array arguments still need their own lowering. |
-| `c_bytes` · 8 | `dirent.h` `getdents64`, `stdio.h` `fread`, `fwrite`, and `snprintf`, `unistd.h` `read`, `write`, `pread`, and `pwrite` | The scalar bridge checks byte counts and products for shared and mutable slices, including native integer factors. The native fixtures exercise `fread`, `fwrite`, and bounded `snprintf`, including zero capacity and an oversized count. Guarded declarations also need target selection. |
-| `c_callback` · 2 | `stdlib.h` `atexit` and `at_quick_exit` | Stage 2 passes a direct scalar function reference with executable lifetime and checks the native registration prototype with Clang. The registered function remains valid through the corresponding process exit. |
-| `c_cstr` · 54 | Text inputs in `dirent.h`, `fcntl.h`, `math.h`, `signal.h`, `spawn.h`, `stdio.h`, `stdlib.h`, `sys/stat.h`, and `unistd.h` | Shared and mutable byte slices have checked, call-scoped conversion. Mutable views get full-length copy-back, and borrowed results are copied while that storage is live. |
-| `c_cstr_raw` · 3 | `stdio.h` `fprintf`, `printf`, and `snprintf` | Fixed format arguments use raw, call-scoped conversion that preserves embedded NUL bytes. |
-| `c_cstrs` · 6 | `spawn.h` `posix_spawn` and `posix_spawnp`, `unistd.h` `execv`, `execve`, `execvp`, and `fexecve` | The scalar bridge copies shared owned-byte rows to a terminated native table. The bundled `posix_spawnp` fixture verifies argument boundaries, empty rows, and environment transfer. |
-| `c_init` · 2 | `spawn.h` `posix_spawn_file_actions_init` and `posix_spawnattr_init` | A mutable loan of inactive caller-owned storage activates destruction on a zero i32 status. The bundled spawn file-action fixture exercises initialization, use, and cleanup. |
-| `c_macro` · 124 | `assert.h` `assert`, `math.h` macro functions and read-only macro values, `sys/stat.h` `S_IS*` and `S_TYPEIS*`, `sys/wait.h` wait status macros | Stage 2 captures arguments once in source order before expanding value macros such as `S_ISREG` and `S_TYPEISMQ` or statement macros such as `assert`. Additional object-like macro types still need lowering. |
-| `c_null` · 1 | `stdlib.h` `realpath` | Stage 2 supports the allocating `realpath` slot. It requires literal `null` and passes C `NULL`. |
-| `c_nullable` · 12 | `signal.h` `sigprocmask`, `pthread_sigmask`, `psignal`, `spawn.h` `posix_spawn{,p}`, `stdio.h` `freopen`, `fflush`, `perror`, `sys/stat.h` `futimens`, `utimensat`, `sys/wait.h` `wait`, `waitpid` | Native mutable scalar loans, shared native scalar aliases, shared or mutable complete native records, checked shared C strings, and synchronous C callbacks accept explicit null. Native handle references and nullable array descriptors still need their own contracts. |
-| `c_optional` · 289 | `math.h` optional functions, constants, and globals. The `fromfp`, `ufromfp`, `fromfpx`, and `ufromfpx` families use `__STDC_VERSION_MATH_H__`. The `totalorder` and `totalordermag` families combine optional selection with the exact prototype contract. | Optional function markers probe the selected native name. With `c_prototype`, incompatible declarations also report the import selector. Qualified feature markers still need feature-macro queries. Optional constants and global values need their own availability checks. |
-| `c_owned` · 4 | `dirent.h` `Directory`, `stdio.h` `File`, `spawn.h` `Actions` and `Attributes` | The `c-header` provider supports pointer results as local owners with null preservation and lexical destruction. A `(shared T)` or `(mut T)` parameter can lend a present owned pointer for a call, with exclusive access for the mutable loan. A bare owner parameter consumes an explicit move. Storage owners allocate the exact C representation and track activation separately from the allocation. Nullable storage borrows and integer handles need further lowering. |
-| `c_snapshot` · 9 | `dirent.h` `readdir{,64}`, `stdio.h` `fgets`, `stdlib.h` `getenv`, `mkdtemp`, `realpath`, `string.h` `strerror`, `unistd.h` `mkdtemp` and `environ` | Stage 2 copies borrowed and allocating `cstr` function results and `cstrs` globals such as `environ`. Stage 2 also copies fixed inline `char` fields within their declared extent. The bundled `readdir` snapshots the terminated name returned by the native API, including extended entries. The Linux `readdir64` binding snapshots the name using the same field-and-extent contract. |
-| `c_variadic` · 16 | `fcntl.h` `open`, `openat`, and `fcntl_*`, `stdio.h` `fprintf`, `printf`, and `snprintf` | Named and open tails verify the fixed prefix and result against the header and use native default promotions. The fixed-command `fcntl_getfd`, `fcntl_getfl`, and `fcntl_getown` queries use an empty tail. Fixtures cover those queries, typed `fcntl` updates and opening modes, and the three open stdio bindings. |
+| `c-ext-array` · 8 | `dirent.h` `getdirentries{,64}`, `stdio.h` `fgets`, `sys/stat.h` `futimens` and `utimensat`, `unistd.h` `getgroups`, `pipe`, and `pipe2` | The scalar bridge checks literal and named element counts for shared and mutable slices of built-in and native integers. The native fixture exercises `pipe`. Complete native record slices are verified by the poll fixture. Nullable array arguments still need their own lowering. |
+| `c-ext-bytes` · 8 | `dirent.h` `getdents64`, `stdio.h` `fread`, `fwrite`, and `snprintf`, `unistd.h` `read`, `write`, `pread`, and `pwrite` | The scalar bridge checks byte counts and products for shared and mutable slices, including native integer factors. The native fixtures exercise `fread`, `fwrite`, and bounded `snprintf`, including zero capacity and an oversized count. Guarded declarations also need target selection. |
+| `c-ext-callback` · 2 | `stdlib.h` `atexit` and `at_quick_exit` | Stage 2 passes a direct scalar function reference with executable lifetime and checks the native registration prototype with Clang. The registered function remains valid through the corresponding process exit. |
+| `c-ext-cstr` · 54 | Text inputs in `dirent.h`, `fcntl.h`, `math.h`, `signal.h`, `spawn.h`, `stdio.h`, `stdlib.h`, `sys/stat.h`, and `unistd.h` | Shared and mutable byte slices have checked, call-scoped conversion. Mutable views get full-length copy-back, and borrowed results are copied while that storage is live. |
+| `c-ext-cstr-raw` · 3 | `stdio.h` `fprintf`, `printf`, and `snprintf` | Fixed format arguments use raw, call-scoped conversion that preserves embedded NUL bytes. |
+| `c-ext-cstrs` · 6 | `spawn.h` `posix_spawn` and `posix_spawnp`, `unistd.h` `execv`, `execve`, `execvp`, and `fexecve` | The scalar bridge copies shared owned-byte rows to a terminated native table. The bundled `posix_spawnp` fixture verifies argument boundaries, empty rows, and environment transfer. |
+| `c-ext-init` · 2 | `spawn.h` `posix_spawn_file_actions_init` and `posix_spawnattr_init` | A mutable loan of inactive caller-owned storage activates destruction on a zero i32 status. The bundled spawn file-action fixture exercises initialization, use, and cleanup. |
+| `c-ext-macro` · 124 | `assert.h` `assert`, `math.h` macro functions and read-only macro values, `sys/stat.h` `S_IS*` and `S_TYPEIS*`, `sys/wait.h` wait status macros | Stage 2 captures arguments once in source order before expanding value macros such as `S_ISREG` and `S_TYPEISMQ` or statement macros such as `assert`. Additional object-like macro types still need lowering. |
+| `c-ext-null` · 1 | `stdlib.h` `realpath` | Stage 2 supports the allocating `realpath` slot. It requires literal `null` and passes C `NULL`. |
+| `c-ext-nullable` · 12 | `signal.h` `sigprocmask`, `pthread_sigmask`, `psignal`, `spawn.h` `posix_spawn{,p}`, `stdio.h` `freopen`, `fflush`, `perror`, `sys/stat.h` `futimens`, `utimensat`, `sys/wait.h` `wait`, `waitpid` | Native mutable scalar loans, shared native scalar aliases, shared or mutable complete native records, checked shared C strings, and synchronous C callbacks accept explicit null. Native handle references and nullable array descriptors still need their own contracts. |
+| `c-ext-optional` · 289 | `math.h` optional functions, constants, and globals. The `fromfp`, `ufromfp`, `fromfpx`, and `ufromfpx` families use `__STDC_VERSION_MATH_H__`. The `totalorder` and `totalordermag` families combine optional selection with the exact prototype contract. | Optional function markers probe the selected native name. With `c-ext-prototype`, incompatible declarations also report the import selector. Qualified feature markers still need feature-macro queries. Optional constants and global values need their own availability checks. |
+| `c-ext-owned` · 4 | `dirent.h` `Directory`, `stdio.h` `File`, `spawn.h` `Actions` and `Attributes` | The `c-header` provider supports pointer results as local owners with null preservation and lexical destruction. A `(shared T)` or `(mut T)` parameter can lend a present owned pointer for a call, with exclusive access for the mutable loan. A bare owner parameter consumes an explicit move. Storage owners allocate the exact C representation and track activation separately from the allocation. Nullable storage borrows and integer handles need further lowering. |
+| `c-ext-snapshot` · 9 | `dirent.h` `readdir{,64}`, `stdio.h` `fgets`, `stdlib.h` `getenv`, `mkdtemp`, `realpath`, `string.h` `strerror`, `unistd.h` `mkdtemp` and `environ` | Stage 2 copies borrowed and allocating `cstr` function results and `cstrs` globals such as `environ`. Stage 2 also copies fixed inline `char` fields within their declared extent. The bundled `readdir` snapshots the terminated name returned by the native API, including extended entries. The Linux `readdir64` binding snapshots the name using the same field-and-extent contract. |
+| `c-ext-variadic` · 16 | `fcntl.h` `open`, `openat`, and `fcntl_*`, `stdio.h` `fprintf`, `printf`, and `snprintf` | Named and open tails verify the fixed prefix and result against the header and use native default promotions. The fixed-command `fcntl_getfd`, `fcntl_getfl`, and `fcntl_getown` queries use an empty tail. Fixtures cover those queries, typed `fcntl` updates and opening modes, and the three open stdio bindings. |
 
 ## Native owner composition
 
@@ -300,7 +300,7 @@ in C11, C17, and C23 for each target.
 | `locale_t`, `newlocale`, `LC_CTYPE_MASK` | The acquisition bridge exposes the same opaque pointer typedef on both targets. It passes a fixed null base to the native `newlocale` function and releases present handles with `freelocale`. The macOS destructor returns `int` and glibc declares `void`. [Pointer typedefs](https://github.com/wove-lang/wove/pull/518) |
 | `isalnum_l`, `isalpha_l`, `isblank_l`, `iscntrl_l`, `isdigit_l`, `isgraph_l`, `islower_l`, `isprint_l`, `ispunct_l`, `isspace_l`, `isupper_l`, `isxdigit_l`, `tolower_l`, `toupper_l` | glibc declares them in `<ctype.h>`. macOS declares them in `<xlocale.h>` with `<ctype.h>` visible. Both use the same defining locale owner from `<locale.h>`. The two fixtures exercise all fourteen borrowed calls. [Cross-header type dependencies](https://github.com/wove-lang/wove/pull/520) |
 | `digittoint_l`, `ishexnumber_l`, `isideogram_l`, `isnumber_l`, `isphonogram_l`, `isrune_l`, `isspecial_l` | Darwin publishes these additional `int(int, locale_t)` declarations in `<xlocale.h>`. The Darwin fixture exercises all seven. |
-| `isascii_l`, `toascii_l` | GNU macros in glibc `<ctype.h>` under `_GNU_SOURCE`. The shared locale operand is checked and captured before the expansion. Its `c_macro_discard` marker gives the native comma operand a `void` cast and preserves strict warnings. The fixture verifies ASCII range and low-seven-bit results, including non-ASCII inputs. [Compiler prerequisite #522](https://github.com/wove-lang/wove/issues/522) |
+| `isascii_l`, `toascii_l` | GNU macros in glibc `<ctype.h>` under `_GNU_SOURCE`. The shared locale operand is checked and captured before the expansion. Its `c-ext-macro-discard` marker gives the native comma operand a `void` cast and preserves strict warnings. The fixture verifies ASCII range and low-seven-bit results, including non-ASCII inputs. [Compiler prerequisite #522](https://github.com/wove-lang/wove/issues/522) |
 
 The macOS scanner also saw `size_t`, `wchar_t`, and `wint_t` through system
 includes. Their bridge aliases belong with the headers that define their
@@ -321,7 +321,7 @@ while the stream is borrowed. It compares native and large-file records
 on glibc and checks Darwin's seek offset and name length.
 
 Returned and borrowed name snapshots declare `d_name` and the native
-record byte extent `d_reclen` through `c_snapshot`. The shared bridge
+record byte extent `d_reclen` through `c-ext-snapshot`. The shared bridge
 contract uses the actual C field offset and copies through the first
 terminator inside the reported extent. The borrowed projections use
 `(from entry)` to retain the original stream loan through the copy.
@@ -544,7 +544,7 @@ through `wovec bin`.
 | --- | --- |
 | `CHAR_BIT`, `CHAR_MIN`, `CHAR_MAX`, `MB_LEN_MAX`, and signed and unsigned integer bounds | Nineteen standard limits are available in every tested profile. `CHAR_MIN` and `CHAR_MAX` follow the frontend's plain-char mode. `UINT_MAX` is `u32`, `LONG_MIN` and `LLONG_MIN` are `i64`, and `ULONG_MAX` and `ULLONG_MAX` are `u64`. |
 | C23 widths, POSIX and X/Open limits, and SDK extensions | Explicit optional declarations follow the preprocessed header in the effective C mode. The manifest records the native name and Wove integer type of each binding. |
-| `PTHREAD_STACK_MIN` | Darwin declares an `i32` constant. On glibc, it is a C `int` constant in strict POSIX and a C `long` runtime expression with dynamic stack sizes. The Linux binding uses `c_macro_lossless` to read both expansions as `i64`. The native fixture compares the live value with C and checks the expansion type under both profiles. [Generic integer expression contract #677](https://github.com/wove-lang/wove/issues/677) |
+| `PTHREAD_STACK_MIN` | Darwin declares an `i32` constant. On glibc, it is a C `int` constant in strict POSIX and a C `long` runtime expression with dynamic stack sizes. The Linux binding uses `c-ext-macro-lossless` to read both expansions as `i64`. The native fixture compares the live value with C and checks the expansion type under both profiles. [Generic integer expression contract #677](https://github.com/wove-lang/wove/issues/677) |
 | `_XOPEN_IOV_MAX` | In audited glibc X/Open profiles the header can publish the macro while leaving `_POSIX_UIO_MAXIOV` undefined. The ordinary Clang error from that expansion reaches users. The same binding works where the native expansion is usable. |
 | `UCHAR_MIN`, `UINT_MIN`, `ULLONG_MIN`, `ULONG_MIN`, `USHRT_MIN`, and `__STDC_VERSION_LIMITS_H__` | Absent from the audited headers. |
 | `_POSIX_C_SOURCE`, `_POSIX_SOURCE`, `_XOPEN_SOURCE`, `_XOPEN_SOURCE_EXTENDED`, and `_XOPEN_LIM_H` | Feature selectors and an include guard observed during preprocessing. |
@@ -576,7 +576,7 @@ macOS SDK 27.2 and Debian glibc 2.41 configurations on arm64 and x86-64.
 The 24 common names were present in C11, C17, and C23 in all ten audited
 feature profiles. Darwin also exposes `TSVTX` in every profile. Glibc hides
 it in the audited POSIX.1-2001, POSIX.1-2008, and default-source profiles.
-The binding uses `c_optional` to follow the selected header. The installed
+The binding uses `c-ext-optional` to follow the selected header. The installed
 and project bridge fixtures check the native value when present and the
 original selector span when hidden. [LLVM libc header index](https://libc.llvm.org/headers/index.html)
 
@@ -616,7 +616,7 @@ checks across both origins.
 | Native member | Coverage or outstanding contract |
 | --- | --- |
 | `SYS_NMLN` | Glibc exposes the `i32` width constant (65) in the tested default-source and GNU profiles. A public optional declaration follows native availability, including the original selector diagnostic on Darwin and in strict glibc profiles. |
-| `domainname` | The public 65-byte glibc field uses `c_optional`. GNU builds can read the full field. When a strict build selects it, Clang diagnoses the hidden name. The common fields continue to use the complete native object, which includes that slot under the internal name `__domainname`. [Field contract #691](https://github.com/wove-lang/wove/issues/691) |
+| `domainname` | The public 65-byte glibc field uses `c-ext-optional`. GNU builds can read the full field. When a strict build selects it, Clang diagnoses the hidden name. The common fields continue to use the complete native object, which includes that slot under the internal name `__domainname`. [Field contract #691](https://github.com/wove-lang/wove/issues/691) |
 | `_SYS_NAMELEN` and glibc `_UTSNAME_*` | SDK layout macros used to declare the native extents. The bridge exposes the checked field widths directly. |
 
 ## Bundled `<poll.h>` readiness
@@ -629,7 +629,7 @@ and 6. `nfds_t` is `unsigned int` on Darwin and `unsigned long` on glibc.
 [LLVM libc poll.h checklist](https://libc.llvm.org/headers/poll.html)
 
 The declared `poll` takes a mutable native record slice, its native count,
-and a timeout in milliseconds. The `c_array` contract checks the requested
+and a timeout in milliseconds. The `c-ext-array` contract checks the requested
 prefix before calling C and preserves the count's original width. The
 host fixture exercises a pipe timeout, readiness, and native updates to
 both result fields. It checks a shorter prefix and an empty view. The
@@ -709,7 +709,7 @@ entire C allocation so a later wait bridge can lend the same record.
 | `getrusage`, `struct rusage`, `struct timeval`, `ru_utime`, `ru_stime`, `tv_sec`, `tv_usec` | The caller lends the entire native record for one call and receives C's original status. The fixture compares valid and invalid statuses against direct C calls, checks each time projection with distinct seeded values, and compares the live values with direct C field reads. The glibc binding uses the header's `__rusage_who_t` to match its GNU enum and standard-profile `int` prototypes. Darwin uses `int`. |
 | Darwin `RUSAGE_INFO_V0` through `RUSAGE_INFO_V6`, `RUSAGE_INFO_CURRENT`, `RU_PROC_RUNS_RESLIDE`, and the native versioned records | The matching `proc_pid_rusage_v0` through `proc_pid_rusage_v6` bridges in `<libproc.h>` pass the fixed native flavor with an exclusive loan of its complete record. `proc_pid_rusage_current` follows the SDK’s `rusage_info_current` typedef and flavor macro. The native header controls availability. Every version exposes `ri_uuid` as an exact `uint8_t[16]` field. V6 fields that appeared in later SDKs are checked when used. Each call preserves the original status and `errno`. |
 | `RUSAGE_SELF`, `RUSAGE_CHILDREN`, `RUSAGE_THREAD`, and `RUSAGE_LWP` | The first two are available everywhere in the audited matrix. The thread selector and its alias are available with GNU glibc features, and both use ordinary optional constants. |
-| `ru_maxrss`, `ru_ixrss`, `ru_idrss`, `ru_isrss`, `ru_minflt`, `ru_majflt`, `ru_nswap`, `ru_inblock`, `ru_oublock`, `ru_msgsnd`, `ru_msgrcv`, `ru_nsignals`, `ru_nvcsw`, `ru_nivcsw` | All fourteen fields use the signed C `long` type through `ResourceCount` and the shared `c_optional` field contract. Glibc exposes them across the audited profiles. Darwin exposes them in its full feature profile and Clang diagnoses selection in restricted profiles. [Field contract #691](https://github.com/wove-lang/wove/issues/691) |
+| `ru_maxrss`, `ru_ixrss`, `ru_idrss`, `ru_isrss`, `ru_minflt`, `ru_majflt`, `ru_nswap`, `ru_inblock`, `ru_oublock`, `ru_msgsnd`, `ru_msgrcv`, `ru_nsignals`, `ru_nvcsw`, `ru_nivcsw` | All fourteen fields use the signed C `long` type through `ResourceCount` and the shared `c-ext-optional` field contract. Glibc exposes them across the audited profiles. Darwin exposes them in its full feature profile and Clang diagnoses selection in restricted profiles. [Field contract #691](https://github.com/wove-lang/wove/issues/691) |
 | Darwin `ru_opaque`, `ru_first`, and `ru_last` | The restricted record's implementation-defined `ru_opaque[14]` storage remains part of the complete allocation. The SDK uses `ru_first` and `ru_last` as internal range markers. |
 | `getpriority`, `setpriority`, `id_t`, `PRIO_PROCESS`, `PRIO_PGRP`, and `PRIO_USER` | Both calls use native unsigned 32-bit `id_t`. Darwin takes an `int` selector. glibc's `__priority_which_t` selects its GNU enum or standard-profile `int`. The bridge preserves the native result and `errno`. Clear `errno` before reading priority to distinguish a valid `-1` from failure. [Darwin priority reference](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/setpriority.2.html) · [glibc declarations](https://codebrowser.dev/glibc/glibc/resource/sys/resource.h.html) |
 | `PRIO_MIN`, `PRIO_MAX`, `PRIO_DARWIN_THREAD`, `PRIO_DARWIN_PROCESS`, `PRIO_DARWIN_BG`, and `PRIO_DARWIN_NONUI` | glibc exposes the two bounds in all audited profiles. Darwin's full profile exposes both bounds and the four Darwin values, including the deprecated `PRIO_DARWIN_NONUI` constant. The shared optional constant contract checks the effective header. |
@@ -742,7 +742,7 @@ declaration through ordinary bridge imports.
 | Native members | Coverage or outstanding contract |
 | --- | --- |
 | `gettimeofday`, `struct timeval`, `time_t`, and `suseconds_t` | The caller supplies a mutable `Timeval` loan. The binding supplies a fixed typed `void *` null and preserves the C status. The project and bundled fixtures check a seeded full-width value, live field writes, and the raw status against C. |
-| `struct timezone` and the nonnull timezone operand | Darwin extension and glibc miscellaneous profiles expose the legacy record. The native formal remains `void *` in every tested profile. The bundled `gettimeofday_timezone` binding lends a complete mutable `Timezone` in place through `c_void_ptr`. A native oracle checks the C prototype, status, and both output records on Darwin and glibc. [Compiler support #694](https://github.com/wove-lang/wove/issues/694) |
+| `struct timezone` and the nonnull timezone operand | Darwin extension and glibc miscellaneous profiles expose the legacy record. The native formal remains `void *` in every tested profile. The bundled `gettimeofday_timezone` binding lends a complete mutable `Timezone` in place through `c-ext-void-ptr`. A native oracle checks the C prototype, status, and both output records on Darwin and glibc. [Compiler support #694](https://github.com/wove-lang/wove/issues/694) |
 | `struct itimerval`, `ITIMER_REAL`, `ITIMER_VIRTUAL`, `ITIMER_PROF`, `getitimer`, and `setitimer` | The selector uses the native `int` on Darwin and glibc's `__itimer_which_t` across GNU and standard profiles. Both records contain canonical `Timeval` members. The fixture reads all three timers and verifies a process-local update, the saved previous setting, and restoration before expiration. Passing a null previous-setting pointer needs the nullable record contract. [Compiler prerequisite #686](https://github.com/wove-lang/wove/issues/686) |
 | `select`, `fd_set`, and `FD_*` | The general descriptor-set slice needs all four nullable native record arguments and fixtures for the actual platform macros. Glibc re-exposes the descriptor-set interfaces from `<sys/select.h>`. Darwin exposes `FD_COPY` in extension profiles. [Compiler prerequisite #686](https://github.com/wove-lang/wove/issues/686) |
 | `adjtime` and `settimeofday` | Darwin extension and glibc miscellaneous profiles expose these clock-setting interfaces. Their native shared and mutable record pointer positions can be nullable. [Compiler prerequisite #686](https://github.com/wove-lang/wove/issues/686) |
@@ -863,7 +863,7 @@ forms use the transitive `FILE` type in the profiles that expose them.
 ## Bundled `<string.h>` checked strings
 
 The first installed slice uses the native `size_t` and the ordinary
-`c_cstr` contract for length and comparison calls. It retains the
+`c-ext-cstr` contract for length and comparison calls. It retains the
 already-written `strerror` owned snapshot. The five prototypes agree across
 the audited Darwin and glibc C11, C17, and C23 SDK profiles. The
 [LLVM libc string index](https://libc.llvm.org/headers/string.html) tracks
@@ -903,9 +903,9 @@ lists the wider header surface.
 | `PTRDIFF_MIN`, `PTRDIFF_MAX`, `SIZE_MAX`, `SIG_ATOMIC_MIN`, and `SIG_ATOMIC_MAX` | The differences use native `long`, the size limit uses `unsigned long`, and the signal atomic limits use `int`. The C header exposes the expressions without a separate header dependency. |
 | `WCHAR_MIN` and `WCHAR_MAX` | The expressions are `unsigned int` on arm64 glibc and `int` on x86-64 glibc and both Darwin targets. The fixture checks the zero or negative minimum and the matching maximum. |
 | `WINT_MIN` and `WINT_MAX` | Both glibc targets expose `unsigned int`. Both Darwin targets expose `int`. The fixture verifies the exact native type and the full range. |
-| C23 width macros | All 33 use native `int` and `c_optional`, so Clang resolves availability under the effective C flags. On the audited glibc SDK, C23 exposes all widths. C11 and C17 expose them with GNU extensions or `_ISOC23_SOURCE`, `_ISOC2X_SOURCE`, or `__STDC_WANT_IEC_60559_BFP_EXT__`. Both glibc targets report 64 for signed and unsigned fast-16 and fast-32. The audited Darwin SDK exposes none of the widths. |
+| C23 width macros | All 33 use native `int` and `c-ext-optional`, so Clang resolves availability under the effective C flags. On the audited glibc SDK, C23 exposes all widths. C11 and C17 expose them with GNU extensions or `_ISOC23_SOURCE`, `_ISOC2X_SOURCE`, or `__STDC_WANT_IEC_60559_BFP_EXT__`. Both glibc targets report 64 for signed and unsigned fast-16 and fast-32. The audited Darwin SDK exposes none of the widths. |
 | `__STDC_VERSION_STDINT_H__` | Absent from the audited Darwin and glibc SDKs, including their C23 profiles. |
-| `INTN_C`, `UINTN_C`, `INTMAX_C`, and `UINTMAX_C` | Each constructor uses a `c_macro_integer_literal` formal to check the input range and pass a single unsuffixed C integer token. Clang checks the expansion against `int` for the signed and unsigned 8- and 16-bit results and `INT32_C`, `unsigned int` for `UINT32_C`, and the corresponding native typedef for the 64-bit and maximum-width results. |
+| `INTN_C`, `UINTN_C`, `INTMAX_C`, and `UINTMAX_C` | Each constructor uses a `c-ext-macro-integer-literal` formal to check the input range and pass a single unsuffixed C integer token. Clang checks the expansion against `int` for the signed and unsigned 8- and 16-bit results and `INT32_C`, `unsigned int` for `UINT32_C`, and the corresponding native typedef for the 64-bit and maximum-width results. |
 
 The installed fixture uses both the bundled and project-authored declarations.
 It passes every boundary value through a parameter of the corresponding
@@ -927,7 +927,7 @@ arithmetic prototypes and the exact native result layout in 264 profiles.
 | `imaxabs` | The argument and result reuse the exact `intmax_t` identity from `<stdint.h>`. The installed fixture checks zero, both signs, and both largest representable magnitudes. The native contract requires a representable magnitude. |
 | `imaxdiv_t` | Wove exposes `quot` and `rem` as the defining `IntMax` type. Both C fields have native `intmax_t` type. The record is naturally aligned and the two fields have offsets zero and `sizeof(intmax_t)`. The fixture reads both fields and passes the record to C to compare it with a native result. |
 | `imaxdiv` | Uses the exact `imaxdiv_t` by-value result and `intmax_t` operands. Both bridge origins check all operand signs, zero numerator, and representable 64-bit limits. The denominator must be nonzero and the quotient must be representable. [Generic native result support](https://github.com/wove-lang/wove/pull/733) |
-| `strtoimax`, `strtoumax` | The bridge uses checked `c_cstr` input and `c_cstr_offset` to report the byte position before releasing the input. Results reuse the defining `IntMax` and `UIntMax` types from `<stdint.h>`. Both provider origins check no conversion, partial and full consumption, and `ERANGE`. A direct C call checks the binary-prefix behavior selected by each profile. Clang checks the prototypes and selects the glibc `__isoc23_*` redirects in the C23 and earlier GNU profiles. [Generic end-offset support](https://github.com/wove-lang/wove/pull/744) |
+| `strtoimax`, `strtoumax` | The bridge uses checked `c-ext-cstr` input and `c-ext-cstr-offset` to report the byte position before releasing the input. Results reuse the defining `IntMax` and `UIntMax` types from `<stdint.h>`. Both provider origins check no conversion, partial and full consumption, and `ERANGE`. A direct C call checks the binary-prefix behavior selected by each profile. Clang checks the prototypes and selects the glibc `__isoc23_*` redirects in the C23 and earlier GNU profiles. [Generic end-offset support](https://github.com/wove-lang/wove/pull/744) |
 | `wcstoimax`, `wcstoumax` | Both calls reuse `WChar` from `<stddef.h>` and `IntMax` or `UIntMax` from `<stdint.h>`. The shared terminated-array contract passes `const wchar_t *` and an optional `wchar_t **`, returning the position in elements before releasing the input. Both provider origins compare no, partial, and full conversions, range errors, null destinations, `errno`, and C23 binary prefixes against the native header. Clang selects the active glibc redirect. [Generic terminated-array support](https://github.com/wove-lang/wove/pull/766) |
 | `PRId`, `PRIi`, `PRIo`, `PRIu`, `PRIx`, `PRIX` | All 84 traditional printing macros use the existing C string constant contract. One native literal expansion backs each immutable byte view. The installed fixtures compare the bytes and length of every exact, least, fast, pointer, and maximum-width selector with the active C header. |
 | `SCNd`, `SCNi`, `SCNo`, `SCNu`, `SCNx` | All 70 traditional scanning macros use the same immutable byte views as the printing formats. The native literal oracle verifies bytes and lengths for every exact, least, fast, pointer, and maximum-width selector. |
@@ -945,10 +945,10 @@ x86_64. Both bridge origins use the same native typedef and macro forms.
 | `size_t`, `ptrdiff_t`, and `wchar_t` | `Size`, `PtrDiff`, and `WChar` preserve exact C typedefs. The fixtures round-trip the native unsigned maxima and the signed pointer-difference minimum. `wchar_t` is `unsigned int` on glibc arm64 and `int` on the other audited targets. |
 | `rsize_t` | The optional `RSize` uses the exact native typedef. The audited Clang headers expose it when `__STDC_WANT_LIB_EXT1__=1`. The fixtures check the largest representable value with the opt-in flag and the selector span without it. |
 | glibc `max_align_t` | `MaxAlign` uses an optional complete native record view with an empty field list. The C typedef supplies its size and alignment. The installed fixture checks the size of the Wove allocation's emitted type and its address alignment against the C typedef. |
-| Darwin `max_align_t` | The same public `MaxAlign` name uses `c_long_double` to retain the native typedef spelling and exact ABI. The installed fixture passes a value that needs the full target precision through a C return and parameter for both provider origins. [Compiler prerequisite #783](https://github.com/wove-lang/wove/issues/783) |
+| Darwin `max_align_t` | The same public `MaxAlign` name uses `c-ext-long-double` to retain the native typedef spelling and exact ABI. The installed fixture passes a value that needs the full target precision through a C return and parameter for both provider origins. [Compiler prerequisite #783](https://github.com/wove-lang/wove/issues/783) |
 | `unreachable()` | The zero-argument void macro is emitted directly. The fixture calls it on a path unreachable for the test executable. The audited C23 headers define it. Clang diagnoses a call in earlier modes without the macro. |
-| `NULL` | The bridge uses `c_null_value` to pass the header's original macro in fixed `c_nullable` slots. The audited C11, C17, and C23 headers expand it to `((void*)0)`. [Compiler support #801](https://github.com/wove-lang/wove/issues/801) |
-| `nullptr_t` | `Nullptr` uses `c_nullptr_t` and `c_optional`. The selected C23 header supplies the exact type of `nullptr`. Earlier audited modes report that the typedef is unavailable. [Compiler support #784](https://github.com/wove-lang/wove/issues/784) |
+| `NULL` | The bridge uses `c-ext-null-value` to pass the header's original macro in fixed `c-ext-nullable` slots. The audited C11, C17, and C23 headers expand it to `((void*)0)`. [Compiler support #801](https://github.com/wove-lang/wove/issues/801) |
+| `nullptr_t` | `Nullptr` uses `c-ext-nullptr-t` and `c-ext-optional`. The selected C23 header supplies the exact type of `nullptr`. Earlier audited modes report that the typedef is unavailable. [Compiler support #784](https://github.com/wove-lang/wove/issues/784) |
 | `offsetof` | The macro accepts a native record type and one directly declared field. Clang validates the native designator and exact `size_t` result. Nested fields and array element designators need a general checked member path operand. [Compiler support #785](https://github.com/wove-lang/wove/issues/785) |
 | `__STDC_VERSION_STDDEF_H__` | Absent in the audited profiles. |
 
@@ -960,10 +960,10 @@ in C11, C17, and C23.
 
 | Native members | Coverage or outstanding contract |
 | --- | --- |
-| `NULL` | The shared `c_null_value` contract passes the original macro to a fixed nullable slot. The fixture imports `NULL` from both `<stdlib.h>` and `<stddef.h>` under separate aliases and calls the native `mblen` reset with each. The allocating `realpath` bridge retains its existing literal-only `c_null` contract. |
-| `MB_CUR_MAX` | Each read evaluates the exact native expression through `c_macro`. The audited glibc headers return `size_t`, using the defining `Size` alias from `<stddef.h>`. Darwin expands to an `int` lvalue or an `int`-returning call, so its binding uses `i32`. The fixture compares with C in the startup locale, after setting a multibyte locale, and after restoring the `C` locale in the same isolated process. |
+| `NULL` | The shared `c-ext-null-value` contract passes the original macro to a fixed nullable slot. The fixture imports `NULL` from both `<stdlib.h>` and `<stddef.h>` under separate aliases and calls the native `mblen` reset with each. The allocating `realpath` bridge retains its existing literal-only `c-ext-null` contract. |
+| `MB_CUR_MAX` | Each read evaluates the exact native expression through `c-ext-macro`. The audited glibc headers return `size_t`, using the defining `Size` alias from `<stddef.h>`. Darwin expands to an `int` lvalue or an `int`-returning call, so its binding uses `i32`. The fixture compares with C in the startup locale, after setting a multibyte locale, and after restoring the `C` locale in the same isolated process. |
 | `abort`, `_Exit`, `quick_exit`, and `at_quick_exit` | All four declarations are available in the audited Darwin and glibc C11, C17, and C23 profiles. Darwin hides `_Exit` when `_ANSI_SOURCE` is set. The optional bridge selection follows the active header. Clang checks exact prototypes. The installed fixtures compare the subprocess signal or exit status with native C and check which callbacks run and in what order. `atexit` and `at_quick_exit` use the shared retained callback contract. |
-| `labs` and `llabs` | Operands and results use the defining stdlib `Long` and `LongLong` types. As with `abs`, the magnitude must be representable in the native result type. Both provider origins compare zero, both signs, values outside the `int` range and the largest representable magnitude with C. Clang rejects exchanged native types through the shared `c_prototype` check. |
+| `labs` and `llabs` | Operands and results use the defining stdlib `Long` and `LongLong` types. As with `abs`, the magnitude must be representable in the native result type. Both provider origins compare zero, both signs, values outside the `int` range and the largest representable magnitude with C. Clang rejects exchanged native types through the shared `c-ext-prototype` check. |
 | `div`, `ldiv`, `lldiv` | C returns the complete `div_t`, `ldiv_t`, or `lldiv_t` result by value. The `quot` and `rem` fields use native `int`, `long`, or `long long`, reusing the integer parser types for the wider forms. The denominator must be nonzero and the quotient must fit the result field. The quotient truncates toward zero and the remainder has the numerator’s sign when nonzero. Both origins verify the signatures, field types, complete layouts and direct C results, including values outside the `int` range. |
 | `rand`, `srand`, `rand_r`, and `RAND_MAX` | `rand` and `srand` share the process-wide native generator. Glibc synchronizes individual calls. Portable callers coordinate the shared state across threads and serialize dependent sequences. `rand_r` updates one initialized caller-owned `unsigned int` through an exclusive call loan. Strict ISO glibc and Darwin `_ANSI_SOURCE` hide `rand_r`. Both installed providers compare native results, seed updates, independent seeds, and the shared stream with direct C. [Glibc manual](https://sourceware.org/glibc/manual/latest/html_node/ISO-Random.html) · [Darwin libc](https://github.com/apple-oss-distributions/Libc/blob/main/stdlib/FreeBSD/rand.c) |
 | `random`, `srandom`, and `srandomdev` | The native result is `long` in 0 through 2147483647. `srandom` takes an `unsigned int` and `srandomdev` uses system entropy to reseed the same active generator. Glibc shares state with `rand` and `srand`. Darwin keeps the two generators separate. Coordinate access to shared state when a sequence must be repeatable. The audited glibc ISO and POSIX profiles and Darwin `_ANSI_SOURCE` hide `random` and `srandom`. The audited Darwin ISO and extension profiles expose `srandomdev`. Both installed providers compare seeded and interleaved calls with direct C. [Glibc manual](https://sourceware.org/glibc/manual/latest/html_node/BSD-Random.html) · [Darwin BSD generator](https://github.com/apple-oss-distributions/Libc/blob/main/stdlib/FreeBSD/random.c) · [Darwin ISO generator](https://github.com/apple-oss-distributions/Libc/blob/main/stdlib/FreeBSD/rand.c) |
@@ -977,9 +977,9 @@ in C11, C17, and C23.
 | `erand48_r`, `nrand48_r`, and `jrand48_r` | Each call exclusively lends three initialized native `unsigned short` words, the caller-owned opaque generator, and a separate result slot. The call updates all three words using the generator's parameters. On success it writes a C `double` or native `long` and returns the original `int` status. Both installed providers compare interleaved states, all updated words, and each result with direct C. [Glibc manual](https://sourceware.org/glibc/manual/latest/html_node/SVID-Random.html) |
 | `seed48_r` and `lcong48_r` | Both return the original `int` status and lend the caller-owned opaque generator exclusively. `seed48_r` reads the first three initialized words and restores the default multiplier and addend. `lcong48_r` reads seven initialized words for the new state, multiplier, and addend. Multiword integers are least significant word first. The active glibc header exposes all five reentrant array functions with its default or GNU feature definitions. Installed fixtures check guards, short views, custom parameters, and independent reseeding. [Glibc manual](https://sourceware.org/glibc/manual/latest/html_node/SVID-Random.html) |
 | `atoi`, `atol`, `atoll`, and `atof` | Checked C-string input and exact native `int`, `long`, `long long`, and `double` results. The converted value must fit its native result type. These functions return the value alone, without a conversion position or separate error status. The active C header supplies the native calls and any inline redirection. Both provider origins compare whole and prefix inputs with direct C. |
-| `strtol`, `strtoll`, `strtoul`, `strtoull` | The bridge declares the exact native `long`, `long long`, `unsigned long`, and `unsigned long long` result types. The position forms use `c_cstr_offset`. The `_value` selectors pass a fixed native `char **` null. Bases are 0 or 2 through 36 under the native contract. Both provider origins compare results, positions, and `errno` with C. Glibc selects its own `__isoc23_*` redirects and binary-prefix behavior from the active header profile. |
+| `strtol`, `strtoll`, `strtoul`, `strtoull` | The bridge declares the exact native `long`, `long long`, `unsigned long`, and `unsigned long long` result types. The position forms use `c-ext-cstr-offset`. The `_value` selectors pass a fixed native `char **` null. Bases are 0 or 2 through 36 under the native contract. Both provider origins compare results, positions, and `errno` with C. Glibc selects its own `__isoc23_*` redirects and binary-prefix behavior from the active header profile. |
 | `strtof` and `strtod` | The `f32` and `f64` bindings retain the exact C `float` and `double` results. Each has a checked byte-position form and a `_value` selector that supplies a fixed native `char **` null. Bundled and project fixtures compare the results, positions, and `errno` with C, including precision boundaries and a range error limited to `float`. |
-| `strtold` | The result uses the exact `LongDouble` identity shared with `<math.h>`. The `strtold` selector reports a checked byte position within the original view, including its end, through `c_cstr_offset`. The `strtold_value` selector supplies a fixed native `char **` null. Both use the original C function, validate the declared prototype with Clang, and preserve the native result and `errno`. Installed bundled and project fixtures compare complete and partial conversion, no conversion, and range errors with C. |
+| `strtold` | The result uses the exact `LongDouble` identity shared with `<math.h>`. The `strtold` selector reports a checked byte position within the original view, including its end, through `c-ext-cstr-offset`. The `strtold_value` selector supplies a fixed native `char **` null. Both use the original C function, validate the declared prototype with Clang, and preserve the native result and `errno`. Installed bundled and project fixtures compare complete and partial conversion, no conversion, and range errors with C. |
 
 ## Bundled math coverage
 
@@ -1004,14 +1004,14 @@ The audited ISO, POSIX, X/Open, and `_DEFAULT_SOURCE` profiles hide all
 nine declarations. The macOS 27.2 SDK hides them in all audited profiles.
 
 Glibc changed the ordering families from by-value arguments to const pointers
-in version 2.31. The ordinary `c_optional` and `c_prototype` contracts select
+in version 2.31. The ordinary `c-ext-optional` and `c-ext-prototype` contracts select
 the compatible declaration before emission, including in `cc --check`.
 Representative legacy headers are rejected in both `cc --check` and `bin`.
 [Glibc 2.31 release notes](https://sourceware.org/legacy-ml/libc-announce/2020/msg00001.html)
 
 A macOS header audit built and linked wrappers for 151 existing function
 declarations. The four Darwin `__sincos`, `__sincosf`, `__sincospi`, and
-`__sincospif` declarations use ordinary `c_optional` and `c_prototype` checks
+`__sincospif` declarations use ordinary `c-ext-optional` and `c-ext-prototype` checks
 for a native `void` result and two exclusive writable outputs. Installed
 bundled and project fixtures compare both outputs with direct SDK calls,
 including signed zeros, finite fractions, infinities, and quiet NaNs.
@@ -1049,8 +1049,8 @@ checked independently of generated code.
 
 All writable outputs require mutable loans. Fixtures reject shared output
 loans, overlapping `sincosl` outputs, and a canonicalization input that
-aliases its mutable output. Optional functions use the same `c_optional`
-and `c_prototype` contracts as the equivalent project declarations.
+aliases its mutable output. Optional functions use the same `c-ext-optional`
+and `c-ext-prototype` contracts as the equivalent project declarations.
 
 The header audit spans seven profiles in each C mode on the macOS 27.2 SDK
 and glibc 2.41. Darwin arm64 has an 8-byte, 53-bit-mantissa `long double`.
@@ -1164,7 +1164,7 @@ support. These omissions remain beside the provider's disabled inventory.
 ### Terminated wide-string output
 
 `fputws` uses canonical `WChar` and `File` with the existing
-`c_terminated_array` input adaptation. The shared view excludes its C
+`c-ext-terminated-array` input adaptation. The shared view excludes its C
 terminator and rejects every zero element, including a caller-supplied
 terminal zero. The bridge copies the initialized elements, appends one typed
 terminator, keeps that copy and the File loan live through the native call,
@@ -1232,7 +1232,7 @@ result-provenance/lifetime design and corresponding fixtures.
 
 ### Bounded wide-buffer scalar operations
 
-Four additional `<wchar.h>` calls use the existing `c_array` contract with
+Four additional `<wchar.h>` calls use the existing `c-ext-array` contract with
 canonical `WChar` and `Size` from `<stddef.h>`. Counts are `size_t` element
 counts, not byte counts. The bridge checks the full requested prefix of
 every argument before calling C, even when an earlier NUL would let the
@@ -1252,7 +1252,7 @@ profiles (384 member/configuration checks). `wmemcmp` and `wcsncmp` are
 visible in all 96 contexts. The audited Darwin headers expose `wcsnlen`
 and `wcsncasecmp` in every profile; glibc exposes them under POSIX.1-2008,
 X/Open 700 and GNU settings and hides them in strict ISO profiles. Both use
-ordinary `c_optional`, preserving unavailable-selector diagnostics under
+ordinary `c-ext-optional`, preserving unavailable-selector diagnostics under
 the actual selected Clang settings.
 
 The installed bundled and project-provider fixtures use the same native
@@ -1267,10 +1267,10 @@ the tests check this requirement before any zero-count native call.
 These bindings neither allocate a terminated copy nor acquire a native
 owner. Ordinary Wove owners still follow lexical and early-return cleanup.
 `wmemchr` instead returns a nullable interior pointer; `wmemcpy`, `wmemmove`
-and `wmemset` return aliases of a writable destination. Argument `c_array`
+and `wmemset` return aliases of a writable destination. Argument `c-ext-array`
 checks alone do not describe those result extents or retained parameter
 provenance, so those declarations stay disabled pending that generic
-bridge contract. Existing `c_terminated_array` already stages shared native
+bridge contract. Existing `c-ext-terminated-array` already stages shared native
 integer inputs for `wcstoimax`/`wcstoumax`; mutable outputs, aliases into
 temporary backing, conversion state and locale-bound descriptors remain
 separate. [LLVM wchar checklist](https://libc.llvm.org/headers/wchar.html) ·
@@ -1280,7 +1280,7 @@ separate. [LLVM wchar checklist](https://libc.llvm.org/headers/wchar.html) ·
 ### Terminated wide-input scalar operations
 
 `wcslen`, `wcscmp`, `wcscoll`, `wcsspn` and `wcscspn` use the existing
-`c_terminated_array` argument contract and the same canonical `WChar` and
+`c-ext-terminated-array` argument contract and the same canonical `WChar` and
 `Size` identities. A Wove input view excludes its native terminator.
 Every element must be nonzero: an embedded zero, including an explicit
 terminal zero supplied by the caller, traps at that input's original span.
@@ -1349,7 +1349,7 @@ feature-dependent: glibc exposes its enum under X/Open settings, while the
 audited Darwin SDK exposes a macro in all four profiles. It uses an ordinary
 native integer constant binding, which accepts either spelling. Selecting it
 where the header hides it preserves Clang's original diagnostic. The existing
-`c_optional` integer contract checks macro definitions and is unsuitable for
+`c-ext-optional` integer contract checks macro definitions and is unsuitable for
 this enum; this slice adds no availability checker. The generic optional-enum
 follow-up is tracked separately in #1191.
 
@@ -1390,8 +1390,8 @@ the glibc checks compiled headers and did not execute Linux code.
 
 | Family | Current exposure and bounded evidence | Next step |
 | --- | --- | --- |
-| Nullable `wait3` / `wait4` usage | Both functions are bundled, but their usage slots require a live `ResourceUsage`. A project provider adding `c_nullable usage` reaped real children with null usage, null status, both null, and a present usage loan. Removing the opt-in retained E24 for null usage. | Ready for the opt-in and focused provider fixtures with existing contracts. Keep feature-profile availability checks. |
-| Signal scalar aliases | The four aliases above remain unexposed. A project provider selected all four through `c_optional` and compared their values with native C on Darwin. Retained glibc evidence supplies `SIGIO`, `SIGIOT`, and `SIGSYS`, but not `CLD_NOOP`. | Ready for optional scalar declarations and per-member profile/value fixtures. This does not enable signal callbacks, stacks, or union payloads. |
+| Nullable `wait3` / `wait4` usage | Both functions are bundled, but their usage slots require a live `ResourceUsage`. A project provider adding `c-ext-nullable usage` reaped real children with null usage, null status, both null, and a present usage loan. Removing the opt-in retained E24 for null usage. | Ready for the opt-in and focused provider fixtures with existing contracts. Keep feature-profile availability checks. |
+| Signal scalar aliases | The four aliases above remain unexposed. A project provider selected all four through `c-ext-optional` and compared their values with native C on Darwin. Retained glibc evidence supplies `SIGIO`, `SIGIOT`, and `SIGSYS`, but not `CLD_NOOP`. | Ready for optional scalar declarations and per-member profile/value fixtures. This does not enable signal callbacks, stacks, or union payloads. |
 | Ordinary spawn file actions | The extension names remain unexposed. A project provider initialized owned action storage, added Darwin `addchdir`, changed its source byte buffer, and spawned a child in the original directory. Separate `addfchdir` / `addinherit_np` actions worked with the descriptor kept open through spawning. Explicit destruction succeeded; later use retained E39. The C17 header checks accepted glibc `addchdir_np`, `addfchdir_np`, and `addclosefrom_np` in GNU mode and rejected them in the POSIX-only profile. Darwin's unsuffixed chdir calls require deployment 26; the `_np` spellings are deprecated aliases there. | Ready for individual activation and controlled child/cleanup/error fixtures using owned `Actions`, exclusive loans, and checked call-scoped strings. Preserve native descriptor validity through the later spawn and select the actual SDK spelling/deployment. Scheduling and Darwin architecture/port extensions need separate screening. |
 | Integer `wctype_t` descriptors | None of `wctype`, `iswctype`, or their descriptor `_l` variants is exposed. Native typedef/prototype checks and a project-provider run confirmed scalar ABI passage, an unknown-name zero result, and valid classification with an unchanged live locale. A check-only project could also return a `wctype_l` descriptor after its local `Locale` owner dropped; this case was not executed. | ABI support exists, but the integer result does not carry a locale loan. Establish generic descriptor provenance, locale association and invalidation rules before activation. Do not treat this positive call test as lifecycle proof. |
 | `wctrans_t` descriptors | Still unexposed. The focused headers use C `int` on Darwin and `const int32_t *` on glibc; a scalar integer alias cannot preserve that cross-target pointer contract. | Keep borrowed-pointer representation and locale lifetime work distinct from integer `wctype_t`, and from wide buffers/stateful conversion. |
@@ -1489,8 +1489,8 @@ function-like Item constructor. No unrestricted Item-to-C-string binding
 is exposed.
 
 Fixed `nl_langinfo_NAME` and `nl_langinfo_NAME_l` aliases cover 77 text
-selectors plus Darwin ERA/ALT_DIGITS with `c_snapshot cstr`, including present empty strings, and 14
-GNU one-char selectors with `c_snapshot array` and `([] NativeChar 1)`.
+selectors plus Darwin ERA/ALT_DIGITS with `c-ext-snapshot cstr`, including present empty strings, and 14
+GNU one-char selectors with `c-ext-snapshot array` and `([] NativeChar 1)`.
 Their fixed operand uses the exact native spelling `(c-type "nl_item")`.
 Current-locale queries belong to `<langinfo.h>`. Explicit-locale queries
 belong there on glibc and to `<xlocale.h>` on Darwin. Both use the same
@@ -1556,7 +1556,7 @@ used to grant readability beyond a public terminal marker.
 ## Darwin ERA and ALT_DIGITS text
 
 Darwin's `nl_langinfo_era` and `nl_langinfo_alt_digits`, and the corresponding
-`_l` aliases in `<xlocale.h>`, use the existing `c_snapshot cstr` contract.
+`_l` aliases in `<xlocale.h>`, use the existing `c-ext-snapshot cstr` contract.
 The [public Darwin manual](https://github.com/apple-oss-distributions/Libc/blob/0432a948ba54a0d62e6d3dd0b96a0f1e7dfd5fac/locale/FreeBSD/nl_langinfo.3)
 describes a string result, and the [audited implementation](https://github.com/apple-oss-distributions/Libc/blob/0432a948ba54a0d62e6d3dd0b96a0f1e7dfd5fac/locale/FreeBSD/nl_langinfo.c)
 returns an ordinary empty string for each selector. Preserve that present

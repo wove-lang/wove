@@ -257,13 +257,13 @@ compilation. The probe uses preceding C includes in emission order and
 checks for declarations introduced by the selected header. Dependency and compilation database output options apply to the final
 build. Availability errors use the importing source span.
 
-For `(type Name (:pragma (c_optional)) (c-type "name_t"))`, the selected
+For `(type Name (:pragma (c-ext-optional)) (c-type "name_t"))`, the selected
 header must supply the exact scalar typedef in the active feature
 profile. The driver accepts builtin numeric, bit-precise integer, and
 enumeration types. Optional native record views and caller-owned record
 storage require a complete record from the selected header.
 
-An ordinary `(const Name (:pragma (c_optional)) i32)` accepts an object-like
+An ordinary `(const Name (:pragma (c-ext-optional)) i32)` accepts an object-like
 integer macro or a visible enum constant from the selected header and its
 transitive includes. Zero, implicit, and negative enumerators retain their
 native values; Clang still checks the actual C type and value. File- and

@@ -14,13 +14,13 @@ The bundled descriptor providers remain disabled.
 
 ```wove
 (type Descriptor
-    (:pragma (c_borrowed (owner Owner) (invalid 0)))
+    (:pragma (c-ext-borrowed (owner Owner) (invalid 0)))
     (c-type "native_descriptor_t"))
 ```
 
 The marker requires exactly one owner and the untyped literal `0`, in either
 clause order. Its owner resolves to the canonical declaration of an existing
-pointer-handle `c_owned` type. Later declarations and private renamed bridge
+pointer-handle `c-ext-owned` type. Later declarations and private renamed bridge
 dependencies use that same identity. Storage owners, borrowed owners, missing
 owners and conflicting ownership or exact-scalar markers are rejected. An
 internal owner dependency does not publish an Owner name to the importing module.

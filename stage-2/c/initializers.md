@@ -8,12 +8,12 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 ```wove
 (fn initialize
 	(:doc "Produce a fresh complete or partial object that owns every reported row.")
-	(:pragma (c_init output (statuses 0 NATIVE_PARTIAL)))
+	(:pragma (c-ext-init output (statuses 0 NATIVE_PARTIAL)))
 	(params (output (mut Result)))
 	(returns i32))
 ```
 
-The existing `c_init` contract activates caller-owned native storage on
+The existing `c-ext-init` contract activates caller-owned native storage on
 status zero. Its optional trailing `(statuses ...)` field supplies the
 complete finite set of activation statuses instead. A nonzero partial
 status remains the function's original result; it does not become success.
@@ -34,7 +34,7 @@ included in an explicit list.
 A trailing list follows one or more ordinary storage-owner formals and
 applies the same result predicate to each. Each owner has one initialization
 contract. Status selection does not extend opaque pointer-out initialization.
-The original bare `c_init` and unconditional `c_init_always` retain their
+The original bare `c-ext-init` and unconditional `c-ext-init-always` retain their
 existing behavior. Status selection does not add support for macro
 initializers or relax the existing variadic pointer-contract checks.
 

@@ -32,24 +32,24 @@ heap-owned resource. Its invalid lifetime uses are likewise never executed.
 ```wove
 (type Descriptor
 	(:doc "An opaque integer descriptor borrowing an Owner.")
-	(:pragma (c_borrowed (owner Owner) (invalid 0)))
+	(:pragma (c-ext-borrowed (owner Owner) (invalid 0)))
 	(c-type "fixture_descriptor_t"))
 (fn fixture_descriptor
 	(:doc "Borrow a descriptor from this explicit owner.")
-	(:pragma (c_prototype))
+	(:pragma (c-ext-prototype))
 	(params (owner (shared Owner)) (available bool))
 	(returns (optional Descriptor) (from owner)))
 (fn fixture_descriptor_read
 	(:doc "Read synchronously while the descriptor's original owner is live.")
-	(:pragma (c_prototype))
+	(:pragma (c-ext-prototype))
 	(params (descriptor Descriptor))
 	(returns i32))
 ```
 
-`c_borrowed` is a type marker, mutually exclusive with `c_owned`. Its `owner`
+`c-ext-borrowed` is a type marker, mutually exclusive with `c-ext-owned`. Its `owner`
 operand resolves the canonical defining native-owner type, rather than a name
 spelling. The first slice accepts a pointer-handle owner already supported by
-`c_owned`; complete storage owners require a separate admission test before
+`c-ext-owned`; complete storage owners require a separate admission test before
 being added. `invalid` is required and initially accepts the literal integer
 zero only. Clang must confirm an integer carrier and a representable zero;
 floating, pointer, record, enum and owned carriers are rejected. A second
@@ -172,18 +172,18 @@ compatible resource contents. Proving compatibility between independent owners
 is outside this contract.
 
 For the real explicit-locale example, `Class` uses the unchanged C `wctype_t`
-carrier and `(:pragma (c_borrowed (owner Locale) (invalid 0)))`. Its proposed
+carrier and `(:pragma (c-ext-borrowed (owner Locale) (invalid 0)))`. Its proposed
 bindings are:
 
 ```wove
 (fn wctype_l
 	(:doc "Borrow the requested classification descriptor from the explicit Locale.")
-	(:pragma (c_cstr property) (c_prototype))
+	(:pragma (c-ext-cstr property) (c-ext-prototype))
 	(params (property (shared ([] u8))) (locale (shared Locale)))
 	(returns (optional Class) (from locale)))
 (fn iswctype_l
 	(:doc "Classify using the same live Locale that supplied this descriptor.")
-	(:pragma (c_prototype))
+	(:pragma (c-ext-prototype))
 	(params (input Wint) (descriptor Class (from locale)) (locale (shared Locale)))
 	(returns i32))
 ```

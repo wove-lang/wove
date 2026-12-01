@@ -7,7 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 ```wove
 (fn read_bytes
-	(:pragma (c_snapshot bytes (until 0 CHAR_MAX) (lifetime stable)))
+	(:pragma (c-ext-snapshot bytes (until 0 CHAR_MAX) (lifetime stable)))
 	(params)
 	(returns (optional ([] u8))))
 ```
@@ -50,7 +50,7 @@ is released.
 
 Only selected declarations are checked. Native result validation reuses
 the complete preamble batch used for fixed operands in `cc --check` and
-`bin`; it adds no per-getter frontend. A `c_macro` result is captured once
+`bin`; it adds no per-getter frontend. A `c-ext-macro` result is captured once
 and asserted beside its actual expansion, so typed, literal, type-token
 and member-token operands retain their original meaning. If byte macros
 are selected, the same batch checks the ordinary serial C unit containing

@@ -8,7 +8,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 ```wove
 (fn read
 	(:doc "Copy the native rows while their backing remains stable.")
-	(:pragma (c_snapshot packed-cstrs (count count) (bound bytes) (lifetime stable)))
+	(:pragma (c-ext-snapshot packed-cstrs (count count) (bound bytes) (lifetime stable)))
 	(params (count i32) (bytes i32))
 	(returns (optional ([] ([] u8)))))
 ```
@@ -17,7 +17,7 @@ The native result is `char *` or `const char *` pointing to adjacent
 NUL-terminated strings. Copy exactly `count` rows, excluding each row's
 terminator. Preserve empty rows, raw non-UTF-8 bytes and order. Adjacent
 NULs are entries, not an end-of-list marker. This representation differs
-from the pointer table used by `c_snapshot cstrs`.
+from the pointer table used by `c-ext-snapshot cstrs`.
 
 `count` is required. `bound` is optional and limits total readable bytes,
 including all row terminators. Stop at the Nth terminator without reading
