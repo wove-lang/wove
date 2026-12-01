@@ -1039,21 +1039,56 @@ The audited ISO, POSIX, X/Open, and `_DEFAULT_SOURCE` profiles hide all
 nine declarations. The macOS 27.2 SDK hides them in all audited profiles.
 
 Glibc changed the ordering families from by-value arguments to const pointers
-in version 2.31. The ordinary `c-ext-optional` and `c-ext-prototype` contracts select
-the compatible declaration before emission, including in `cc --check`.
-Representative legacy headers are rejected in both `cc --check` and `bin`.
+in version 2.31. The provider authors the current pointer signatures. Wove
+checks calls, types and borrows against those trusted declarations; it does
+not audit the C prototypes in `cc --check`. Clang owns incompatibilities
+when the emitted native calls are compiled. Optional/prototype annotations
+do not replace that native compilation boundary.
 [Glibc 2.31 release notes](https://sourceware.org/legacy-ml/libc-announce/2020/msg00001.html)
 
 A macOS header audit built and linked wrappers for 151 existing function
 declarations. The four Darwin `__sincos`, `__sincosf`, `__sincospi`, and
-`__sincospif` declarations use ordinary `c-ext-optional` and `c-ext-prototype` checks
-for a native `void` result and two exclusive writable outputs. Installed
-bundled and project fixtures compare both outputs with direct SDK calls,
-including signed zeros, finite fractions, infinities, and quiet NaNs.
-The fixtures reject overlapping mutable outputs and shared output loans.
-Matched x86-64 SDK deployment cases admit `__sincos` and `__sincosf` at
-macOS 10.8, reject the pi forms there, and admit the pi forms at 10.9.
-Clang observes the selected SDK and deployment settings for each check.
+`__sincospif` declarations state a native `void` result and two exclusive
+writable outputs. Installed bundled and project fixtures compare both
+outputs with direct SDK calls, including signed zeros, finite fractions,
+infinities and quiet NaNs. Wove rejects overlapping mutable outputs and
+shared output loans against the authored signatures. The retained x86-64
+SDK deployment observations distinguish the ordinary and pi forms at
+macOS 10.8/10.9; actual native compilation owns the selected SDK's
+availability and prototype diagnostics.
+
+### Native Float32 and Float64 neighbors
+
+The GNU/Linux provider exposes canonical `Float32`/`_Float32` and
+`Float64`/`_Float64` with `nextupf32`, `nextdownf32`, `nextupf64` and
+`nextdownf64` (#1478). These are native-value interfaces, following the
+existing `LongDouble` pattern: values produced by native bridges or records
+retain their identities through locals, selectively renamed imports, Wove
+helper parameters/results and native calls. Builtin `f32`/`f64` values and
+separately declared aliases are distinct; this slice supplies no implicit
+conversion or constructor.
+
+The grouped math controls seed 30 native bit patterns per width: both zeros,
+subnormals, normal-boundary and finite-limit neighbors, ordinary values,
+infinities, and signed quiet/signaling NaNs. They capture result bits, errno,
+exception flags and rounding immediately, then compare with independent
+volatile native call targets for the same operation. Four native rounding
+modes and clear/pre-seeded sticky flags are covered without substituting
+`nextafter` error behavior. A private environment owner checks exact-once
+restoration and original errno after forced setup failure, normal completion
+and early return. The optimized cases retain strict floating-environment
+semantics with builtins disabled and address/undefined sanitizers.
+
+The selected glibc 2.41 headers expose the four functions in the existing
+GNU extensions profile in C11/C17/C23 on arm64 and amd64. The six other math
+profiles hide those function declarations: Wove checks the authored calls,
+and Clang reports the original missing names at native compilation. Darwin
+selections retain Wove source diagnostics. SDK compilation and actual native
+runtime evidence remain separate. The remaining decimal and `_FloatN`/
+`_FloatNx` families are outside this bounded four-operation slice.
+
+[GNU floating bit operations](https://snapshots.sourceware.org/glibc/trunk/latest/manual/html_node/FP-Bit-Twiddling.html),
+[GNU native floating families](https://sourceware.org/glibc/manual/latest/html_node/Mathematics.html).
 
 ### Native long-double members
 
@@ -1494,7 +1529,7 @@ source and the coverage sections above identify the contracts already enabled.
 | `assert.h` `static_assert` | See [Bundled assert coverage](#bundled-assert-coverage). |
 | `dirent.h` `readdir_r`, `readdir64_r`, scan and comparator families, Darwin Blocks variants and Darwin `getdirentries` | Represent runtime-sized native storage and nullable aliases, owned result vectors, native-record callbacks and indirect borrows, and C Blocks. Gate the raw Darwin interface on its inode ABI. |
 | `fcntl.h` optional flags and native records/commands | The shared and target-specific flag catalogs, selected optional flags, scalar and record commands, and Linux seal operations are enabled under their existing contracts. Remaining notes concern private/retired or absent commands, retained range arrays/pages, and signature records whose pointer field can encode an image offset. Reserved flags are not usable additions. See [Bundled fcntl coverage](#bundled-fcntl-coverage). |
-| `math.h` `FP_CONTRACT`, `FENV_ROUND`, decimal and `_FloatN` or `_FloatNx` families, Darwin compatibility names and `struct exception` | Translation directives are not scalar declarations. Existing native evaluation/long-double aliases and the glibc compatibility functions are enabled; Darwin compatibility names remain deprecated. Unprovided decimal and `_FloatN`/`_FloatNx` families need their exact selected type identities, valid native-value usage and behavior coverage assessed individually, rather than a blanket compiler prerequisite. `struct exception` contains a raw character pointer, and `complex.h` has its own ABI. |
+| `math.h` `FP_CONTRACT`, `FENV_ROUND`, decimal and `_FloatN` or `_FloatNx` families, Darwin compatibility names and `struct exception` | Translation directives are not scalar declarations. Existing native evaluation/long-double aliases, the four native Float32/Float64 nextup/down operations (#1478), and the glibc compatibility functions are enabled; Darwin compatibility names remain deprecated. Unprovided decimal and `_FloatN`/`_FloatNx` families need their exact selected type identities, valid native-value usage and behavior coverage assessed individually, rather than a blanket compiler prerequisite. `struct exception` contains a raw character pointer, and `complex.h` has its own ABI. |
 | `signal.h` `SIG_DFL`, `SIG_IGN`, `SIG_ERR`, `signal`, `bsd_signal`, and `sigset` | Represent native function pointer values and sentinel constants with the correct C calling convention and lifetime. |
 | `signal.h` `Action`, `sigaction`, and its `SA_*` flags | Bind the native callback-bearing union and platform-typed flag members. |
 | `signal.h` `SS_ONSTACK`, `SS_DISABLE`, `Stack`, `sigaltstack`, `MINSIGSTKSZ`, and `SIGSTKSZ` | Track stack storage retained by the thread until disabled or exited. Read runtime-sized header values where required. |
