@@ -889,16 +889,16 @@
 					(c_ordinal node/c_ordinal)))))
 
 	(fn append_source_child
-		(:doc `Append a child in source order using the open parent's end field to track its last child.`)
-		(params (nodes (mut ([] SourceNode))) (parent i32) (index i32) (child SourceNode))
+		(:doc `Append a child in source order using temporary row tails, independently of byte spans.`)
+		(params (nodes (mut ([] SourceNode))) (tails (mut ([] i32))) (parent i32) (index i32) (child SourceNode))
 		(returns void)
 		(body
 			(let container nodes[parent.to-u32])
-			(let tail container/end)
+			(let tail tails[parent.to-u32])
 			(let-mut first container/first_child)
 			(if
 				(:doc "A first child sets the container entry point; later children extend the sibling chain.")
-				tail.ltz
+				first.ltz
 				(then (set first index))
 				(else
 					(let sibling nodes[tail.to-u32])
@@ -908,8 +908,9 @@
 							sibling/first_child
 							index))))
 			(nodes.set parent.to-u32
-				(call revise_source_node container index first
+				(call revise_source_node container container/end first
 					container/next_sibling))
+			(tails.set parent.to-u32 index)
 			(nodes.set index.to-u32 child)))
 
 	(fn seal_source_node
@@ -1882,19 +1883,19 @@
 
 	(fn append_bare_receiver
 		(:doc "Attach a synthetic operation and its complete receiver at the original token.")
-		(params (source (& ([] u8))) (nodes (mut ([] SourceNode))) (parent i32)
+		(params (source (& ([] u8))) (nodes (mut ([] SourceNode))) (tails (mut ([] i32))) (parent i32)
 			(index i32) (start i32) (end i32) (word ReceiverWord))
 		(returns i32)
 		(body
-			(call append_source_child (&mut nodes) parent index
-				(call new_source_node 40u32 start -1i32 parent))
-			(call append_source_child (&mut nodes) index index.inc
+			(call append_source_child (&mut nodes) (&mut tails) parent index
+				(call new_source_node 40u32 start start.inc parent))
+			(call append_source_child (&mut nodes) (&mut tails) index index.inc
 				(call new_source_node (call dotted_head_kind (& source) end word) start end index))
 			(let receiver (index.add 2i32))
 			(let next (call write_receiver_operand (& source) (&mut nodes)
 				index receiver start word))
 			(let value nodes[receiver.to-u32])
-			(call append_source_child (&mut nodes) index receiver value)
+			(call append_source_child (&mut nodes) (&mut tails) index receiver value)
 			(let form nodes[index.to-u32])
 			(call seal_source_node (&mut nodes) index form end)
 			(return next)))
@@ -1912,7 +1913,7 @@
 
 	(fn write_postfix_chain
 		(:doc "Reserve wrapper headers in preorder and add their original operands from left to right.")
-		(params (source (& ([] u8))) (offsets (& ([] i32))) (regions (mut ([] IndexRegion))) (nodes (mut ([] SourceNode)))
+		(params (source (& ([] u8))) (offsets (& ([] i32))) (regions (mut ([] IndexRegion))) (nodes (mut ([] SourceNode))) (tails (mut ([] i32)))
 			(parent i32) (index i32) (start i32) (chain FormCheck) (head bool))
 		(returns i32)
 		(body
@@ -1941,22 +1942,22 @@
 					(if
 						(:doc "A parenthesized head uses its existing outer form.")
 						(bool:not grouped)
-						(then (nodes.set form.to-u32 (call new_source_node 40u32 start -1i32 -1i32))))
+						(then (nodes.set form.to-u32 (call new_source_node 40u32 start start.inc -1i32))))
 					(let-mut tag_start step/start)
 					(if field (then (set tag_start tag_start.inc)))
-					(call append_source_child (&mut nodes) form tag_row
+					(call append_source_child (&mut nodes) (&mut tails) form tag_row
 						(call new_source_node kind tag_start step/end form))
 					(let receiver (call source_node_at_parent nodes[previous.to-u32] form))
 					(if
 						(:doc "The ordinary closer inserts a method receiver after any metadata prefix.")
 						(grouped.and (kind.eq postfix_operation_head))
 						(then (nodes.set previous.to-u32 receiver))
-						(else (call append_source_child (&mut nodes) form previous receiver)))
+						(else (call append_source_child (&mut nodes) (&mut tails) form previous receiver)))
 					(if
 						(:doc "The field operand carries only its identifier span.")
 						field
 						(then
-							(call append_source_child (&mut nodes) form next
+							(call append_source_child (&mut nodes) (&mut tails) form next
 								(call new_source_node 1u32 step/start.inc step/end form))
 							(set next next.inc)))
 					(if
@@ -1965,7 +1966,7 @@
 						(then
 							(let key offsets[step/start.to-u32])
 							(let region regions[key.to-u32])
-							(call append_source_child (&mut nodes) form next
+							(call append_source_child (&mut nodes) (&mut tails) form next
 								(call new_source_node 0u32 step/start.inc step/end.dec form))
 							(regions.set key.to-u32 (IndexRegion.new (start region/start) (end region/end)
 								(checked region/checked) (parent form) (first next)))
@@ -1985,12 +1986,12 @@
 				(bool:not head)
 				(then
 					(let completed (call source_node_at_parent nodes[previous.to-u32] parent))
-					(call append_source_child (&mut nodes) parent previous completed)))
+					(call append_source_child (&mut nodes) (&mut tails) parent previous completed)))
 			(return next)))
 
 	(fn build_source_region
 		(:doc "Materialize a source document or an index expression within the original byte view.")
-		(params (source (& ([] u8))) (offsets (& ([] i32))) (regions (mut ([] IndexRegion))) (nodes (mut ([] SourceNode)))
+		(params (source (& ([] u8))) (offsets (& ([] i32))) (regions (mut ([] IndexRegion))) (nodes (mut ([] SourceNode))) (tails (mut ([] i32)))
 			(container i32) (first i32) (begin i32) (length i32) (normalize bool) (expression bool))
 		(returns i32)
 		(body
@@ -2063,7 +2064,7 @@
 																normalize
 																(then
 																	(set index (call write_postfix_chain (& source) (& offsets) (&mut regions)
-																		(&mut nodes) parent index start chain head))
+																		(&mut nodes) (&mut tails) parent index start chain head))
 																	(continue))))
 														(else
 															(if
@@ -2079,25 +2080,24 @@
 											(let next (call write_field_path (& source) (&mut nodes)
 												parent index start end segments))
 											(let projection nodes[index.to-u32])
-											(call append_source_child (&mut nodes) parent index projection)
+											(call append_source_child (&mut nodes) (&mut tails) parent index projection)
 											(set index next)
 											(continue)))
 									(if
 										(:doc "A bare operation supplies a form, head, and receiver at its original location.")
 										(head.not.and separator.not-ltz)
 										(then
-											(set index (call append_bare_receiver (& source) (&mut nodes)
+											(set index (call append_bare_receiver (& source) (&mut nodes) (&mut tails)
 												parent index start end word)))
 										(else
 											(let opened (kind.eq 40u32))
 											(let-mut node_end end)
 											(let-mut node_kind kind)
-											(if opened (then (set node_end -1i32)))
 											(if
 												(:doc "A method head keeps its original span and reserves a detached receiver subtree.")
 												separator.not-ltz
 												(then (set node_kind (call dotted_head_kind (& source) end word))))
-											(call append_source_child (&mut nodes) parent index
+											(call append_source_child (&mut nodes) (&mut tails) parent index
 												(call new_source_node node_kind start node_end parent))
 											(if opened (then (set parent index)))
 											(set index index.inc)
@@ -2111,7 +2111,7 @@
 	(fn build_index_regions
 		(:doc "Fill reserved index rows in opening order so enclosing forms never require recursive construction.")
 		(params (source (& ([] u8))) (offsets (& ([] i32)))
-			(regions (mut ([] IndexRegion))) (nodes (mut ([] SourceNode))) (count i32))
+			(regions (mut ([] IndexRegion))) (nodes (mut ([] SourceNode))) (tails (mut ([] i32))) (count i32))
 		(returns void)
 		(body
 			(let-mut cursor 1i32)
@@ -2129,11 +2129,12 @@
 							(let form nodes[parent.to-u32])
 							(let receiver nodes[form/first_child.to-u32]/next_sibling)
 							(let reserved nodes[first.to-u32])
-							(nodes.set parent.to-u32 (call revise_source_node form receiver form/first_child form/next_sibling))
+							(let tail tails[parent.to-u32])
+							(tails.set parent.to-u32 receiver)
 							(let ignored (call build_source_region (& source) (& offsets)
-								(&mut regions) (&mut nodes) parent first
+								(&mut regions) (&mut nodes) (&mut tails) parent first
 								region/start.inc region/end.dec (bool true) (bool true)))
-							(nodes.set parent.to-u32 form)
+							(tails.set parent.to-u32 tail)
 							(let operand nodes[first.to-u32])
 							(nodes.set first.to-u32 (call revise_source_node operand operand/end operand/first_child
 								reserved/next_sibling))))
@@ -2158,7 +2159,10 @@
 				(nodes.len.lt needed)
 				(then (return (call form_failure 11u32 checked/start checked/end))))
 			(let length source.len)
-			(nodes.set 0u32 (call new_source_node 0u32 0i32 -1i32 -1i32))
+			(let-mut tails
+				(:doc "Temporary last-child identities keep every source end a byte position; no tail survives construction.")
+				([]:alloc i32 needed))
+			(nodes.set 0u32 (call new_source_node 0u32 0i32 0i32 -1i32))
 			(let-mut count 0i32)
 			(let capacity (call source_bracket_count (& source)))
 			(if
@@ -2174,17 +2178,17 @@
 						(then (call check_index_regions (& source) (& offsets)
 							(&mut regions) linked)))
 					(set count (call build_source_region (& source) (& offsets)
-						(&mut regions) (&mut nodes) 0i32 1i32 0i32 length.to-i32 normalize (bool false)))
+						(&mut regions) (&mut nodes) (&mut tails) 0i32 1i32 0i32 length.to-i32 normalize (bool false)))
 					(if
 						(:doc "Fill deferred index operands after the main stream has reserved their slots.")
 						normalize
 						(then (call build_index_regions (& source) (& offsets)
-							(&mut regions) (&mut nodes) linked))))
+							(&mut regions) (&mut nodes) (&mut tails) linked))))
 				(else
 					(let empty ([]:new ([] i32 1) 0i32))
 					(let-mut unused ([]:alloc IndexRegion 0u32))
 					(set count (call build_source_region (& source) (& empty)
-						(&mut unused) (&mut nodes) 0i32 1i32 0i32 length.to-i32 normalize (bool false)))))
+						(&mut unused) (&mut nodes) (&mut tails) 0i32 1i32 0i32 length.to-i32 normalize (bool false)))))
 			(let root nodes[0u32])
 			(call seal_source_node (&mut nodes) 0i32 root length.to-i32)
 			(if normalize.not (then (return checked)))
