@@ -18,9 +18,10 @@ insufficient capacity. Truncated destination bytes are never read. A sentinel
 outside the native destination count checks that the call respects that count.
 Three extra invocations share each executable: an excessive buffer count, an
 embedded NUL even at zero capacity, and a native `SIZE_MAX` buffer count. Move
-and conflicting locale-loan fixtures retain exact source diagnostics. Linux
-ISO cases select each genuinely unavailable declaration without adding a
-synthetic native declaration.
+and conflicting locale-loan fixtures retain exact Wove source diagnostics.
+Bridge declarations are trusted; Clang diagnoses native mismatches when it
+compiles the emitted calls. Native Linux calls use the profiles that expose
+the real locale declarations.
 
 The collation cases use ASan/UBSan and strict warnings across the existing
 C11/C17/C23 and ISO/POSIX/XOpen/extensions contexts. Darwin explicitly includes

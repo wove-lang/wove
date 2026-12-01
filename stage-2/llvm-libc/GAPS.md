@@ -86,8 +86,8 @@ fixtures retain Clang's resulting error rather than inventing a usable value.
 Explicit-locale `strcoll_l` and `strxfrm_l` borrow the existing `Locale` owner,
 with `LC_COLLATE_MASK` available for an independent C locale. Their declaring
 provider is `string.h` on Linux and `xlocale.h` on Darwin; the existing locale
-fixture group retains both header contexts. Real missing declarations remain
-optional-selection diagnostics from the selected profile.
+fixture group retains both header contexts. These authored declarations are
+trusted; Clang diagnoses native mismatches when compiling the emitted calls.
 
 Each header has a grouped fixture under `tests/stage-2/cli/native/`, registered
 in `headers/targets.tsv`; `strings-locales` is the additional shared locale
