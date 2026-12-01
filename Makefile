@@ -92,6 +92,7 @@ CLANG_FIXTURES := tests/stage-2/clang
 CLANG_TEMPLATE := stage-2/clang/templates/probe_header.tmpl.h
 AST_LIVE := $(STAGE2)/ast/live
 NUMBERED_HEADERS := $(STAGE2)/numbered-headers
+ARRAY_SYNTAX_HEADS := $(STAGE2)/source/array-heads
 AST_FIXTURES := tests/support/ast
 AST_PROBE := $(STAGE2)/ast/probe
 MEMBER_INDEX_CHECK := $(STAGE2)/ast/member-index
@@ -228,8 +229,9 @@ test-stage-2-source: export WOVE_TEST_CLANG = $(CLANG)
 test-stage-2-source: export WOVE_TEST_CFLAGS = $(CFLAGS)
 test-stage-2-source: export WOVE_TEST_RUNTIME = $(STAGE1)/runtime.o
 test-stage-2-source: export WOVE_TEST_TRACKED_RUNTIME = $(STAGE1)/runtime.tracked.o
-test-stage-2-source: $(SOURCE_SCAN) $(STAGE1)/runtime.tracked.o $(NUMBERED_HEADERS)
+test-stage-2-source: $(SOURCE_SCAN) $(STAGE1)/runtime.tracked.o $(NUMBERED_HEADERS) $(ARRAY_SYNTAX_HEADS)
 	"$(SOURCE_SCAN)"
+	"$(ARRAY_SYNTAX_HEADS)"
 	$(PYTHON) tests/stage-2/check_units.py "$(SOURCE_SCAN)" tests/stage-2/numbered_units/cases.jsonc "$(NUMBERED_HEADERS)"
 	$(PYTHON) tests/stage-2/check_streams.py "$(SOURCE_SCAN)" \
 		tests/stage-2/lexer_layouts.tsv tests/stage-2/lexer_errors.tsv tests/stage-2/source_forms.tsv \
@@ -702,6 +704,7 @@ test-stage-1: stage-1 $(STAGE1)/runtime.cstr_cleanup $(addprefix $(STAGE1)/,$(TE
 	"$(STAGE1)/runtime.cstr_cleanup"
 	sh "$(OWNERSHIP_TESTS)/check.sh" "$(PYTHON)" "$(STAGE1)" "$(OWNERSHIP_CASES)"
 	$(PYTHON) "$(OWNERSHIP_TESTS)/check_strings.py" "$(OWNERSHIP_TESTS)/strings.tsv"
+	$(PYTHON) "$(OWNERSHIP_TESTS)/check_strings.py" "$(OWNERSHIP_TESTS)/array_syntax/strings.tsv"
 	sh "$(OWNERSHIP_TESTS)/check_includes.sh" "$(STAGE1)/imports.c_headers.c" "$(OWNERSHIP_TESTS)/imports/c_headers/includes.txt"
 
 # Check compile-time environment values and selected static asset paths with standalone seed projects.
@@ -755,6 +758,11 @@ $(SOURCE_SCAN): tests/stage-2/source_scan.probe.c $(SOURCE_PROBE_C) $(STAGE1)/ru
 # All of this fixture's imports are in the tree already tracked by the native compiler.
 $(NUMBERED_HEADERS): tests/stage-2/numbered_units/bridges/check.wove $(NATIVE_COMPILER)
 	"$(NATIVE_COMPILER)" bin "$<" -o "$@"
+
+# Exercise whole bracket heads, raw trees and indexed expressions through the public compiler.
+$(ARRAY_SYNTAX_HEADS): tests/stage-2/array_syntax/heads.wove $(NATIVE_COMPILER) $(COMPILER_BUILD_INPUTS)
+	CLANG=$(call shell_quote,$(CLANG)) "$(NATIVE_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		$(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) -o "$@"
 
 # Check the current Git commit or explicit override on each native build.
 force-build-info:

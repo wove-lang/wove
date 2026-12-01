@@ -52,7 +52,7 @@ TOKEN = re.compile(
 )
 # The seed only interprets brackets in executable operands.
 BODY_TOKEN = re.compile(TOKEN.pattern.replace(
-	r'(?P<atom>[^\s();"`]+)', r'(?P<index_open>\[)|(?P<index_close>\])|(?P<atom>[^\s();"`\[\]]+)'
+	r'(?P<atom>[^\s();"`]+)', r'(?P<atom>\[\][^\s();"`\[\]]*|[^\s();"`\[\]]+)|(?P<index_open>\[)|(?P<index_close>\])'
 ))
 INDEX_BASE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:/[A-Za-z_][A-Za-z0-9_]*)*")
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -60,7 +60,8 @@ WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*")
 QUALIFIED_PART = r"[A-Za-z_][A-Za-z0-9_-]*"
 INDEX_SUFFIX = re.compile(rf"(?P<fields>(?:/{IDENTIFIER.pattern})*)(?P<operations>(?:\.{QUALIFIED_PART})*)")
 PATH_RECEIVER_HEAD = re.compile(rf"{IDENTIFIER.pattern}(?:/{IDENTIFIER.pattern})+(?:\.{QUALIFIED_PART})+")
-TAG = re.compile(":?" + WORD.pattern + "|" + QUALIFIED_PART + ":" + QUALIFIED_PART + r"|&(?:shared|mut)")
+TAG = re.compile(":?" + WORD.pattern + "|" + QUALIFIED_PART + ":" + QUALIFIED_PART
+	+ r"|\[\](?::" + QUALIFIED_PART + r")?|&(?:shared|mut)")
 NUL_OR_ESCAPED_BACKSLASH = re.compile(r"\\\\|\\0")
 
 
@@ -267,6 +268,9 @@ def parse(source: str) -> Form:
 		if kind == "space":
 			line += token.count("\n")
 			continue
+		# Empty brackets belong to a whole array head, never an adjacent empty index.
+		if kind == "atom" and token.startswith("[]") and prior in ("atom", "index_close", "index_fields", "index_receiver"):
+			raise SourceError(line)
 		# Attach a bracket to one immediately preceding seed binding or indexed row.
 		if kind == "index_open":
 			children = stack[-1][1]
