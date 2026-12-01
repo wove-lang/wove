@@ -52,6 +52,7 @@ JSON_PROGRAMS := $(addprefix $(STAGE2)/json/,writer writer_errors reader reader_
 BYTE_SPAN_FIXTURES := tests/stage-2/byte_spans
 BYTE_SPAN_PROGRAMS := $(addprefix $(STAGE2)/byte_spans/,writer c_writer capacity diagnostic tree)
 BYTE_SPAN_RUNTIME := $(STAGE2)/byte_spans/runtime
+BYTE_SPAN_MACROS := $(STAGE2)/byte_spans/runtime_macros.o
 DIAGNOSTIC_FIXTURES := tests/stage-2/diagnostics
 DIAGNOSTIC_PROGRAM := $(STAGE2)/diagnostics/json
 DIAGNOSTIC_PACKET := $(STAGE2)/diagnostics/packet
@@ -281,7 +282,7 @@ test-stage-2-json: $(JSON_PROGRAMS)
 
 # Exercise full-width byte cursors and native fault coordinates without large allocations.
 .PHONY: test-stage-2-byte-spans
-test-stage-2-byte-spans: $(BYTE_SPAN_PROGRAMS) $(BYTE_SPAN_RUNTIME)
+test-stage-2-byte-spans: $(BYTE_SPAN_PROGRAMS) $(BYTE_SPAN_RUNTIME) $(BYTE_SPAN_MACROS)
 	sh tests/stage-1/check.sh "$(PYTHON)" "$(STAGE2)/byte_spans" "$(BYTE_SPAN_FIXTURES)/cases.tsv"
 	$(PYTHON) "$(BYTE_SPAN_FIXTURES)/check.py" "$(BYTE_SPAN_RUNTIME)"
 
@@ -289,6 +290,11 @@ test-stage-2-byte-spans: $(BYTE_SPAN_PROGRAMS) $(BYTE_SPAN_RUNTIME)
 $(BYTE_SPAN_RUNTIME): $(BYTE_SPAN_FIXTURES)/runtime.c runtime/wove_runtime.c runtime/wove_runtime.h Makefile
 	@mkdir -p "$(@D)"
 	$(CLANG) -std=c11 $(CFLAGS) -D_XOPEN_SOURCE=700 -D_DARWIN_C_SOURCE -D_GNU_SOURCE -pthread -I runtime "$<" runtime/wove_runtime.c -lm -o "$@"
+
+# Compile native vector macros and runtime definitions in one unit to retain their span ABI.
+$(BYTE_SPAN_MACROS): $(BYTE_SPAN_FIXTURES)/runtime_macros.c runtime/wove_runtime.c runtime/wove_runtime.h Makefile
+	@mkdir -p "$(@D)"
+	$(CLANG) -std=c11 $(CFLAGS) -D_XOPEN_SOURCE=700 -D_DARWIN_C_SOURCE -D_GNU_SOURCE -pthread -I runtime -c "$<" -o "$@"
 
 # Check the standalone diagnostic serializer and JSON reader together.
 test-stage-2-diagnostics: $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTIC_REFERENCE) $(DIAGNOSTIC_CALL_REFERENCE) $(DIAGNOSTIC_ARGUMENT_TYPES) $(DIAGNOSTIC_LEXICAL) $(DIAGNOSTIC_INTEGERS) $(DIAGNOSTIC_DECLARATIONS) $(DIAGNOSTIC_RETURNS) $(DIAGNOSTIC_FIELD_REFERENCE)

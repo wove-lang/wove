@@ -340,7 +340,7 @@ wvrt_slice wvrt_c_buffered_string_load(wvrt_c_buffered_strings wvrt_strings, uin
 // Use the selected C layout to initialize only the native reserved prefix.
 #define WVRT_CSTR_VECTOR_ALLOC(type, offset, reserved, file, start, end) \
 	__extension__ ({ \
-		extern size_t wvrt_c_string_vector_offset(int64_t, int32_t, int32_t, int32_t); \
+		extern size_t wvrt_c_string_vector_offset(int64_t, int32_t, uint32_t, uint32_t); \
 		size_t wvrt_reserved = wvrt_c_string_vector_offset((reserved), (file), (start), (end)); \
 		wvrt_c_storage *wvrt_owner = wvrt_c_storage_new(sizeof(type), _Alignof(type), (file), (start), (end)); \
 		((type *)wvrt_c_storage_data(wvrt_owner))->offset = wvrt_reserved; \
@@ -350,7 +350,7 @@ wvrt_slice wvrt_c_buffered_string_load(wvrt_c_buffered_strings wvrt_strings, uin
 // Lend the declared native array of pointers while retaining its owner.
 #define WVRT_CSTR_VECTOR_VIEW(type, paths, count, offset, owner, file, start, end) \
 	__extension__ ({ \
-		extern wvrt_slice wvrt_c_string_vector(char *const *, size_t, size_t, int32_t, int32_t, int32_t); \
+		extern wvrt_slice wvrt_c_string_vector(char *const *, size_t, size_t, int32_t, uint32_t, uint32_t); \
 		const type *wvrt_result = wvrt_c_storage_data((owner)); \
 		wvrt_c_string_vector(wvrt_result->paths, wvrt_result->count, wvrt_result->offset, \
 			(file), (start), (end)); \
@@ -359,7 +359,7 @@ wvrt_slice wvrt_c_buffered_string_load(wvrt_c_buffered_strings wvrt_strings, uin
 // Keep the row accessor's declaration in units that actually use it.
 #define WVRT_CSTR_VECTOR_LOAD(paths, index, file, start, end) \
 	__extension__ ({ \
-		extern wvrt_slice wvrt_c_string_vector_load(wvrt_slice, uint32_t, int32_t, int32_t, int32_t); \
+		extern wvrt_slice wvrt_c_string_vector_load(wvrt_slice, uint32_t, int32_t, uint32_t, uint32_t); \
 		wvrt_c_string_vector_load((paths), (index), (file), (start), (end)); \
 	})
 
