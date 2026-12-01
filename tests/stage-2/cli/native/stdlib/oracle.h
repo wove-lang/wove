@@ -622,3 +622,228 @@ static inline bool fixture_rand48ra_signed_matches(int index, int status, long r
 		&& fixture_rand48ra_words_match(words, native_words, 3);
 }
 #endif
+
+#if defined(__linux__) && defined(WOVE_TEST_NATIVE_PARSE)
+#include <fenv.h>
+#include <stdio.h>
+#include <string.h>
+
+static const char *const fixture_parse_cases[] = {
+	"", " ", " -?", "42", "+17.5", "-0", "0", "  -12.75tail",
+	"0x1.000002p0", "0x1.0000000000001p0", "1.000000059604644775390625",
+	"1.00000000000000011102230246251565404236316680908203125",
+	"0x1p-149", "-0x1p-149", "0x1.fffffep-127", "0x1p-126",
+	"0x1p-1074", "-0x1p-1074", "0x1p-1022", "0x1.fffffep127",
+	"0x1.fffffffffffffp1023", "1e99999", "-1e99999", "1e-99999", "-1e-99999",
+	"inf", "-INFINITY", "nan", "nan(0x1234)", "-nan(0x42)", "3.25trailing"
+};
+enum { fixture_parse_count = sizeof(fixture_parse_cases) / sizeof(fixture_parse_cases[0]) };
+static const int fixture_parse_modes[] = { FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO };
+static _Float32 (* volatile fixture_parse32_native)(const char *, char **) = strtof32;
+static _Float64 (* volatile fixture_parse64_native)(const char *, char **) = strtof64;
+
+typedef struct fixture_parse_context {
+	fenv_t original_env, quiet_env;
+	locale_t original_locale, private_locale;
+	int original_errno, original_round, original_flags, original_traps;
+	int mode, seeded;
+	bool env_saved, locale_active;
+	bool seen[2][4][2][fixture_parse_count];
+} fixture_parse_context;
+static int fixture_parse_live, fixture_parse_drops, fixture_parse_restores;
+
+// Restore the caller's thread locale, errno and full floating-point environment on every owner exit.
+static inline void parse_drop(fixture_parse_context *context)
+{
+	bool restored = true;
+	// Restore the original locale before releasing the privately allocated one.
+	if (context->locale_active) {
+		restored = uselocale(context->original_locale) != (locale_t)0
+			&& uselocale((locale_t)0) == context->original_locale;
+	}
+	// A partial setup can own a locale even if activating it failed.
+	if (context->private_locale != (locale_t)0) {
+		freelocale(context->private_locale);
+	}
+	// Only a successfully captured environment may be restored.
+	if (context->env_saved) {
+		restored = fesetenv(&context->original_env) == 0 && restored;
+		restored = restored && fegetround() == context->original_round
+			&& fetestexcept(FE_ALL_EXCEPT) == context->original_flags
+			&& fegetexcept() == context->original_traps;
+	}
+	int saved_errno = context->original_errno;
+	fixture_parse_drops++;
+	fixture_parse_restores += restored;
+	fixture_parse_live--;
+	free(context);
+	errno = saved_errno;
+}
+
+// Hold exceptions and use a private C locale while retaining the caller state for cleanup.
+static inline fixture_parse_context *parse_new(int fail)
+{
+	int saved_errno = errno;
+	fixture_parse_context *context = calloc(1, sizeof(*context));
+	// Allocation failure must preserve the same errno ownership contract.
+	if (context == NULL) {
+		errno = saved_errno;
+		return NULL;
+	}
+	fixture_parse_live++;
+	context->original_errno = saved_errno;
+	context->original_round = fegetround();
+	context->original_flags = fetestexcept(FE_ALL_EXCEPT);
+	context->original_traps = fegetexcept();
+	context->original_locale = uselocale((locale_t)0);
+	// Capture the original environment before any temporary exception state is established.
+	if (feholdexcept(&context->original_env) != 0) {
+		parse_drop(context);
+		return NULL;
+	}
+	context->env_saved = true;
+	context->private_locale = newlocale(LC_NUMERIC_MASK | LC_CTYPE_MASK, "C", (locale_t)0);
+	// Native locale failure follows the same partial-owner cleanup path.
+	if (context->private_locale == (locale_t)0 || uselocale(context->private_locale) == (locale_t)0) {
+		parse_drop(context);
+		return NULL;
+	}
+	context->locale_active = true;
+	// Force failure only after both temporary environments are owned.
+	if (fegetenv(&context->quiet_env) != 0 || fail != 0) {
+		parse_drop(context);
+		return NULL;
+	}
+	errno = saved_errno;
+	return context;
+}
+
+// Establish identical rounding, sticky flags and sentinel errno for actual and reference calls.
+static inline bool parse_prepare(fixture_parse_context *context, int mode, int seeded)
+{
+	context->mode = mode;
+	context->seeded = seeded;
+	// Mode and seed indices come from the bounded Wove test loops.
+	if (mode < 0 || mode >= 4 || seeded < 0 || seeded >= 2
+		|| fesetenv(&context->quiet_env) != 0 || fesetround(fixture_parse_modes[mode]) != 0) {
+		return false;
+	}
+	// Existing sticky flags must survive both ordinary parsing and range errors.
+	if (seeded != 0 && feraiseexcept(FE_DIVBYZERO | FE_INEXACT) != 0) {
+		return false;
+	}
+	errno = E2BIG;
+	return true;
+}
+
+// Capture the actual call's exception flags before preparing the independent reference state.
+static inline int parse_flags(void) { return fetestexcept(FE_ALL_EXCEPT); }
+
+// Capture the actual call's rounding mode before the reference resets it.
+static inline int parse_round(void) { return fegetround(); }
+
+// Print the complete native representation without converting or numerically comparing NaNs.
+static inline void parse_dump(const void *value, size_t size)
+{
+	const unsigned char *bytes = value;
+	// Preserve every native result byte in failure diagnostics.
+	for (size_t i = 0; i < size; i++) {
+		fprintf(stderr, "%02x", bytes[i]);
+	}
+}
+
+// Compare observed status and native result bytes, with diagnostics that retain the actual values.
+static inline bool parse_equal(const void *actual, const void *expected, size_t size,
+	int actual_errno, int expected_errno, int flags, int expected_flags, int rounding, int expected_rounding)
+{
+	bool equal = memcmp(actual, expected, size) == 0 && actual_errno == expected_errno
+		&& flags == expected_flags && rounding == expected_rounding;
+	// A mismatch reports native bytes and status instead of relying on floating-point formatting.
+	if (!equal) {
+		fprintf(stderr, "native parse actual="); parse_dump(actual, size);
+		fprintf(stderr, " expected="); parse_dump(expected, size);
+		fprintf(stderr, " errno=%d/%d flags=%x/%x round=%x/%x\n",
+			actual_errno, expected_errno, flags, expected_flags, rounding, expected_rounding);
+	}
+	return equal;
+}
+
+// Compare a real strtof32 no-end call with the original Float32 result and immediately captured status.
+static inline bool parse_observe32(fixture_parse_context *context, int index, const char *text,
+	_Float32 actual, int actual_errno, int flags, int rounding)
+{
+	// Check complete input transport and require each tuple exactly once.
+	if (index < 0 || index >= fixture_parse_count || strcmp(text, fixture_parse_cases[index]) != 0
+		|| context->seen[0][context->mode][context->seeded][index]
+		|| !parse_prepare(context, context->mode, context->seeded)) {
+		return false;
+	}
+	_Float32 expected = fixture_parse32_native(text, NULL);
+	int expected_errno = errno;
+	int expected_flags = fetestexcept(FE_ALL_EXCEPT);
+	int expected_rounding = fegetround();
+	context->seen[0][context->mode][context->seeded][index] = true;
+	return parse_equal(&actual, &expected, sizeof(actual), actual_errno, expected_errno,
+		flags, expected_flags, rounding, expected_rounding);
+}
+
+// Compare a real strtof64 no-end call with the original Float64 result and immediately captured status.
+static inline bool parse_observe64(fixture_parse_context *context, int index, const char *text,
+	_Float64 actual, int actual_errno, int flags, int rounding)
+{
+	// Check complete input transport and require each tuple exactly once.
+	if (index < 0 || index >= fixture_parse_count || strcmp(text, fixture_parse_cases[index]) != 0
+		|| context->seen[1][context->mode][context->seeded][index]
+		|| !parse_prepare(context, context->mode, context->seeded)) {
+		return false;
+	}
+	_Float64 expected = fixture_parse64_native(text, NULL);
+	int expected_errno = errno;
+	int expected_flags = fetestexcept(FE_ALL_EXCEPT);
+	int expected_rounding = fegetround();
+	context->seen[1][context->mode][context->seeded][index] = true;
+	return parse_equal(&actual, &expected, sizeof(actual), actual_errno, expected_errno,
+		flags, expected_flags, rounding, expected_rounding);
+}
+
+// Observe ordinary Wove forwarding of parsed Float32 values into both canonical neighbor operations.
+static inline bool parse_forward32(const char *text, _Float32 upper, _Float32 lower)
+{
+	_Float32 value = fixture_parse32_native(text, NULL);
+	_Float32 expected_up = nextupf32(value), expected_down = nextdownf32(value);
+	return memcmp(&upper, &expected_up, sizeof(upper)) == 0
+		&& memcmp(&lower, &expected_down, sizeof(lower)) == 0;
+}
+
+// Observe ordinary Wove forwarding of parsed Float64 values into both canonical neighbor operations.
+static inline bool parse_forward64(const char *text, _Float64 upper, _Float64 lower)
+{
+	_Float64 value = fixture_parse64_native(text, NULL);
+	_Float64 expected_up = nextupf64(value), expected_down = nextdownf64(value);
+	return memcmp(&upper, &expected_up, sizeof(upper)) == 0
+		&& memcmp(&lower, &expected_down, sizeof(lower)) == 0;
+}
+
+// Require every width/mode/seed/input tuple for normal execution or precisely the first pair for early exit.
+static inline bool parse_complete(const fixture_parse_context *context, bool early)
+{
+	// Exhaustively check visited tuples, including absence of work after an early return.
+	for (int width = 0; width < 2; width++) {
+		for (int mode = 0; mode < 4; mode++) {
+			for (int seeded = 0; seeded < 2; seeded++) {
+				for (int index = 0; index < fixture_parse_count; index++) {
+					bool expected = !early || (mode == 0 && seeded == 0 && index == 0);
+					if (context->seen[width][mode][seeded][index] != expected) { return false; }
+				}
+			}
+		}
+	}
+	return true;
+}
+
+// Confirm partial setup and normal or early owner destruction each restored all captured caller state.
+static inline bool parse_clean(int drops)
+{
+	return fixture_parse_live == 0 && fixture_parse_drops == drops && fixture_parse_restores == drops;
+}
+#endif
