@@ -16,13 +16,15 @@
 	(use wove-file "../source/module.wove" (only form_parts))
 	(use wove-file "../source/c_records.wove" (only read_c_inline_field c_pointer_field_kind is_optional_native_field (value cstrs_field_kind) (type CInlineField)))
 	(use wove-file "../source/graph.wove" (only (type GraphBinding)))
-	(use wove-file "../source/types.wove" (only is_builtin_scalar (value worker_receipt_type) (value worker_queue_type) (value worker_pool_type) (value worker_permit_type)))
+	(use wove-file "../source/types.wove" (only source_builtin_type is_builtin_scalar (value worker_receipt_type) (value worker_queue_type) (value worker_pool_type) (value worker_permit_type)))
 	(use wove-file "../scalar/array/types.wove" (only is_optional_owner is_array_owner))
 	(use wove-file "../scalar/native_owner_types.wove" (only is_native_owner))
 	(use wove-file "../scalar/records.wove" (only is_callable_type callable_index is_callable_layout is_callable_alias record_index member_value_type is_generic_template is_specialization_alias is_owned_row_layout is_record_type is_enum_layout is_payload_enum is_native_integer native_integer_index is_typed_slice is_writable_slice
-		is_fixed_array is_optional_buffered_record is_buffered_record is_optional_record_borrow optional_record_borrow_reference is_native_owner_layout is_native_pointer_owner_layout is_native_record is_borrowed_descriptor_layout native_exact_scalar_layout (value native_long_double_count) (value native_float_count) (value native_double_count) (value native_eval_long_double_count) native_field_type is_place_reference is_mutable_place_reference place_reference_target (type ScalarRecord)))
+		is_fixed_array is_optional_buffered_record is_buffered_record is_optional_record_borrow optional_record_borrow_reference is_native_owner_layout is_native_pointer_owner_layout is_native_record is_borrowed_descriptor_layout native_exact_scalar_layout (value native_long_double_count) (value native_float_count) (value native_double_count) (value native_eval_long_double_count) native_field_type find_native_node native_value_type is_place_reference is_mutable_place_reference place_reference_target (type ScalarRecord)))
 	(use wove-file "../scalar/loans.wove" (only (value indirect_local_place)))
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarParameter)))
+	(use wove-file "./inline_extents.wove" (only write_c_inline_extent write_c_extent_check))
+	(use wove-file "./c_constant_text.wove" (only write_constant_begin write_constant_middle write_constant_end))
 	(use wove-file "./callable_types.wove" (only write_callable_name write_callable_layout))
 	(use wove-file "../source/c_owners.wove" (only is_c_long_double))
 	(use wove-file "./owners.wove" (only write_bridge_result_type write_native_type write_c_pointer_owner_checks))
@@ -466,6 +468,32 @@
 	(let c_inline_span_open " bytes [")
 	(let c_inline_check_end ")\");\n")
 
+	(fn write_native_extent_contract
+		(:doc "Check the extent's canonical native constant against its declared integer type, including privately required aliases.")
+		(params (source (shared (array u8))) (nodes (shared (array SourceNode))) (records (shared (array ScalarRecord)))
+			(symbol i32) (layout ScalarRecord) (output (mut (array u8))) (offset u32) (name_prefix i32) (writing bool))
+		(returns u32)
+		(body
+			(let checked (call write_c_extent_check (&shared source) (&shared nodes) symbol layout/file
+				layout/source_base (&mut output) offset writing))
+			(let node nodes[symbol])
+			(let parts (call form_parts (&shared source) (&shared nodes) nodes[node/bridge_project]))
+			(let name nodes[parts/name])
+			(let-mut type (call source_builtin_type (&shared source) nodes[parts/operands]))
+			(if
+				(:doc "The linked native integer alias was registered and observed with the record's ordinary dependencies.")
+				node/bridge_default.gtz
+				(then
+					(let alias (call form_parts (&shared source) (&shared nodes) nodes[node/bridge_default]))
+					(set type (call native_value_type (&shared records) (call find_native_node (&shared records) alias/name)))))
+			(let open (call write_constant_begin (&shared source) name (bool false) (&mut output) checked writing))
+			(let first (call write_value_type (&shared source) (&shared nodes) (&shared records)
+				type (&mut output) open name_prefix writing))
+			(let middle (call write_constant_middle (&shared source) name (bool false) (&mut output) first writing))
+			(let second (call write_value_type (&shared source) (&shared nodes) (&shared records)
+				type (&mut output) middle name_prefix writing))
+			(return (call write_constant_end (&shared source) name (&mut output) second writing))))
+
 	(fn write_native_inline_check
 		(:doc "Check the native array's exact element type and extent at the declaring Wove operand.")
 		(params (source (shared (array u8))) (nodes (shared (array SourceNode))) (records (shared (array ScalarRecord)))
@@ -473,8 +501,14 @@
 			(output (mut (array u8))) (offset u32) (name_prefix i32) (writing bool))
 		(returns u32)
 		(body
+			(let-mut cursor offset)
+			(if
+				(:doc "Symbolic extents use the ordinary native constant contract in this same selected validation unit.")
+				inline/extent_node.not-ltz
+				(then (set cursor (call write_native_extent_contract (&shared source) (&shared nodes) (&shared records)
+					inline/extent_node layout (&mut output) cursor name_prefix writing))))
 			(let open (call c_literal_text (&shared c_inline_check_open) (&mut output)
-				offset writing))
+				cursor writing))
 			(let type (call write_native_type (&shared source) repr
 				(&mut output) open writing))
 			(let access (call c_literal_text (&shared c_member_check_access)
@@ -502,8 +536,8 @@
 							(&mut output) member writing)))
 						(else (set array_type (call c_literal_text (&shared c_inline_char_open)
 							(&mut output) member writing))))))
-			(let extent (call write_c_number (&mut output) array_type
-				inline/extent writing))
+			(let extent (call write_c_inline_extent (&shared source) (&shared nodes) inline/extent inline/extent_node
+				(&mut output) array_type writing))
 			(let-mut message extent)
 			(if
 				(:doc "Only legacy byte views require the separate unsigned-char carrier check.")
@@ -580,7 +614,7 @@
 								nodes[parts/operands]))
 							(if
 								(:doc "Addressing the whole inline field preserves its C array extent for the ABI assertion.")
-								inline/extent.gtz
+								inline/extent.not-eqz
 								(then (set cursor (call write_native_inline_check (&shared source) (&shared nodes) (&shared records)
 									repr name inline layout field_row (&mut output)
 									cursor name_prefix writing)))

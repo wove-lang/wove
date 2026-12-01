@@ -224,12 +224,19 @@ Worker handlers take and return one owned array or named Wove struct. Move an ex
 | Select a native function | `(use c-header "<stdio.h>" (only puts printf))`. Choose types and values with `type` and `value` just as for Wove files. |
 | Declare a bridge | `(bridge c-header "<header.h>" ...)` or use a relative project header such as `"./project.h"`. A bridge function declares a signature without a body. |
 | Bind a native scalar typedef | `(type Sample (c-type "sample_t"))`. Clang classifies the underlying integer, `float`, `double`, or `long double` in the selected header and target context. The native spelling and ABI remain intact through Wove parameters, results, locals, and borrows. |
-| Describe a native inline scalar field | `(struct Record (c-type "NativeRecord") (fields (words (array Sample 4))))`. The literal extent and exact native element type are checked against the selected C declaration. Existing `char` and `u8` fields keep their byte access behavior. |
+| Describe a native inline scalar field | `(struct Record (c-type "NativeRecord") (fields (words (array Sample 4))))`. A positive literal or a native integer constant declared in the same provider supplies the extent; its exact value and native element type are checked by the selected C frontend. Existing `char` and `u8` fields keep their byte access behavior. |
 | Lend a C string | `(:pragma (c_cstr path))` on the bridge function adapts the byte view for `path`. |
 | Own a C handle | `(type File (:pragma (c_owned (drop fclose))) (c-type "FILE *"))`. |
 | Lend a native owner to a helper | An ordinary Wove function can take `(shared File)` or `(mut File)`, then use `&shared` or `&mut` to forward the loan to another helper or native call. The exact defining owner type is preserved, including through import aliases. |
 | Select an optional native declaration | `(:pragma (c_optional))` checks availability against the header and target. Ordinary integer constants accept object-like macros or visible enums. With `c_macro`, the definition must be function-like and have the declared fixed arity. With `c_prototype`, Clang must see a compatible fixed C prototype, including pointee qualifiers and result type. A missing or incompatible declaration is diagnosed at the selector. |
 | Export a shared-library function | Add its source to `entry.lib` in `wovec.jsonc` and mark the function `(:pragma (c_export))`. |
+
+Native inline extents may also name a native `(const COUNT i32)` or an admitted
+native integer constant alias in the field's defining provider, as in
+`(bytes (array u8 COUNT))`. The selected header, target, flags and profile supply
+the C integer constant expression; it must be positive and no greater than
+`INT32_MAX`. Entry-module import renames retain the original C spelling.
+Bridge-local value imports are tracked separately in #1340.
 
 Native inline fields support immediate `len`, `get`, and `set` operations on
 the original record storage. Scalar typedef elements retain their nominal
