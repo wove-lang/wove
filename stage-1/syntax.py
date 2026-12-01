@@ -282,7 +282,7 @@ def parse(source: str) -> Form:
 			if isinstance(receiver, Atom) and not INDEX_BASE.fullmatch(receiver.text):
 				raise SourceError(receiver.line)
 			indexes.add(len(stack))
-			stack.append((line, [Atom("array:get", line), children.pop()]))
+			stack.append((line, [Atom("[]:get", line), children.pop()]))
 			continue
 		# Complete an index with precisely one parsed expression.
 		if kind == "index_close":
@@ -292,7 +292,7 @@ def parse(source: str) -> Form:
 				raise SourceError(line)
 			start, children = stack.pop()
 			indexes.remove(depth)
-			stack[-1][1].append(Form("array:get", tuple(children[1:]), start, tag_line=start))
+			stack[-1][1].append(Form("[]:get", tuple(children[1:]), start, tag_line=start))
 			continue
 		# An adjacent suffix projects fields or applies existing receiver operations to the checked element.
 		if prior == "index_close" and kind in ("atom", "string"):
