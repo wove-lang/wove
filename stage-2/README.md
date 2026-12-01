@@ -647,8 +647,8 @@ C-output destination.
 General test targets use the final release compiler through
 `TEST_COMPILER`, whose default is `build/wovec` (or its `BUILD_DIR`
 equivalent). Make builds that product once through the normal chain.
-An intentional stage check can select, for example,
-`make TEST_COMPILER=build/stage-2/wovec test-native-constant-batches`.
+Another final release candidate can be selected explicitly, for example,
+`make TEST_COMPILER=out/wovec test-native-constant-batches`.
 Seed/bootstrap/intermediate and self-host stage comparisons keep their
 explicit subjects. The compiler selection does not change fixture C flags,
 sanitizers, profiles, diagnostics, runtime assertions, or native proofs.

@@ -25,7 +25,7 @@ test subjects without changing the compiler bootstrap dependencies.
 | Bootstrap C/runtime and embedded test-runtime assets required to build the compiler | Existing bootstrap recipes; these are build inputs, not general test subjects. |
 | C-only and Python-only assertions | Their existing tools; no Wove compiler is selected. |
 
-## Remaining transport conversions
+## Source transport and seed ABI
 
 The general adapters under [issue #1423](https://github.com/wove-lang/wove/issues/1423)
 use the final release compiler. Source record tables preserve every typed field,
@@ -34,7 +34,7 @@ not exposed by Wove; it remains part of the explicit seed ABI representation tes
 That fixture retains the ten original C type assertions and raw storage canaries,
 without retaining any general source or graph assertions on the seed.
 
-Bridge-validation and foreign-source inspection fixtures being retired under
-issue #1433 are removed by their owning change rather than ported to a new
+Bridge-validation and foreign-source inspection fixtures retired under
+issue #1433 were removed by their owning change rather than ported to a new
 compiler. Surviving Wove-source, structured Clang-fact, runtime and own-export
 ABI assertions keep their coverage.
