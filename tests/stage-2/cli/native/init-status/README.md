@@ -18,19 +18,23 @@ proves that a second initialization of an active complete or partial owner
 does not enter the producer. Opaque pointer-out, macro and variadic
 initialization retain their existing scope.
 
-Source diagnostics cover malformed fields and literals. Native diagnostics
-cover absent, floating, pointer, nonconstant and oversized statuses and an
-incompatible producer result. The manifest checks selected C modes and
+Source diagnostics cover malformed fields and literals. Clang diagnostics
+cover absent, floating, pointer, nonconstant and oversized statuses when the
+emitted enum requires native integer constant expressions. Check-only mode
+trusts their native declarations. A C-legal integer producer-result conversion
+now compiles and executes the original status assertions. The manifest checks selected C modes and
 feature settings, later-declaration source spans, inactive and unused
-declarations, and preservation of existing products after native rejection.
+declarations, and preservation of the prior executable after native rejection.
+Ordinary native failures retain diagnostic C, while Wove failures preserve
+the complete prior output tree.
 Selected positive cases run under ASan/UBSan.
 
 Recorder cases compare 24 ordinary initializers with their unchanged
-zero-only counterparts in C11, C17 and C23, for both commands. Finite
-status validation contributes one shared syntax-only Clang observation,
-independent of declaration count. The zero-only baseline contributes none.
-Context-sensitive status macros are captured once beside their type/value
-checks; separate call sites reuse the same finite set. Multiple output
+zero-only counterparts in C11, C17 and C23, for both commands. The shared
+external call contract checks the exact target command and one complete
+native C invocation for bin, without a separate status-verification launch.
+Context-sensitive status macros are captured once in the emitted enum;
+separate call sites reuse the same finite set, as the runtime assertions verify. Multiple output
 owners share one capture for their common authored list. The counter regression
 explicitly allows the C2y extension warning for its deliberate `__COUNTER__`
 use when compiled as C11, C17 or C23; other strict warnings remain enabled.
