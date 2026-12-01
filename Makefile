@@ -93,6 +93,7 @@ CLANG_TEMPLATE := stage-2/clang/templates/probe_header.tmpl.h
 AST_LIVE := $(STAGE2)/ast/live
 NUMBERED_HEADERS := $(STAGE2)/numbered-headers
 ARRAY_SYNTAX_HEADS := $(STAGE2)/source/array-heads
+ARRAY_SYNTAX_KEYWORDS := $(STAGE2)/source/array-keywords
 AST_FIXTURES := tests/support/ast
 AST_PROBE := $(STAGE2)/ast/probe
 MEMBER_INDEX_CHECK := $(STAGE2)/ast/member-index
@@ -154,7 +155,7 @@ NATIVE_INTEROP_TESTS := $(call suite_targets,native-interop,$(NATIVE_CLI_FIXTURE
 # Keep the non-header native checks shared by the focused CI and complete local targets.
 NATIVE_INTEROP_CHECKS := $(NATIVE_INTEROP_TESTS) test-native-numeric test-native-library \
 	test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits test-stage-2-borrowed \
-	test-native-optional-array-fields-ledgers test-native-record-options-ledgers
+	test-native-optional-array-fields-ledgers test-native-record-options-ledgers test-native-array-syntax-ledgers
 
 .PHONY: all clean stage-1 stage-2 self-host test test-stage-2 test-stage-2-json test-stage-2-cli test-stage-2-config test-stage-2-clang test-stage-2-diagnostics
 .PHONY: test-stage-2-hashing test-stage-2-blake2b test-stage-2-native test-stage-2-f80 test-stage-2-workers test-stage-2-process test-stage-2-version force-build-info
@@ -229,9 +230,10 @@ test-stage-2-source: export WOVE_TEST_CLANG = $(CLANG)
 test-stage-2-source: export WOVE_TEST_CFLAGS = $(CFLAGS)
 test-stage-2-source: export WOVE_TEST_RUNTIME = $(STAGE1)/runtime.o
 test-stage-2-source: export WOVE_TEST_TRACKED_RUNTIME = $(STAGE1)/runtime.tracked.o
-test-stage-2-source: $(SOURCE_SCAN) $(STAGE1)/runtime.tracked.o $(NUMBERED_HEADERS) $(ARRAY_SYNTAX_HEADS)
+test-stage-2-source: $(SOURCE_SCAN) $(STAGE1)/runtime.tracked.o $(NUMBERED_HEADERS) $(ARRAY_SYNTAX_HEADS) $(ARRAY_SYNTAX_KEYWORDS)
 	"$(SOURCE_SCAN)"
 	"$(ARRAY_SYNTAX_HEADS)"
+	"$(ARRAY_SYNTAX_KEYWORDS)"
 	$(PYTHON) tests/stage-2/check_units.py "$(SOURCE_SCAN)" tests/stage-2/numbered_units/cases.jsonc "$(NUMBERED_HEADERS)"
 	$(PYTHON) tests/stage-2/check_streams.py "$(SOURCE_SCAN)" \
 		tests/stage-2/lexer_layouts.tsv tests/stage-2/lexer_errors.tsv tests/stage-2/source_forms.tsv \
@@ -447,6 +449,13 @@ test-native-record-options-ledgers: $(NATIVE_COMPILER)
 	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS)) \
 		$(PYTHON) tests/support/ownership/check.py "$(NATIVE_COMPILER)" \
 		"$(NATIVE_CLI_FIXTURES)/record-options/tracked.tsv" "$(STAGE2)/record-option-ledgers"
+
+# Verify bracket spellings preserve nested owner transfer and reverse cleanup order.
+.PHONY: test-native-array-syntax-ledgers
+test-native-array-syntax-ledgers: $(NATIVE_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS)) \
+		$(PYTHON) tests/support/ownership/check.py "$(NATIVE_COMPILER)" \
+		"$(NATIVE_CLI_FIXTURES)/array-syntax/tracked.tsv" "$(STAGE2)/array-syntax-ledgers"
 
 test-native-macro-modes:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check_macro_modes.py" "$(NATIVE_COMPILER)" "$(NATIVE_CLI_FIXTURES)/macro-modes.tsv"
@@ -759,8 +768,8 @@ $(SOURCE_SCAN): tests/stage-2/source_scan.probe.c $(SOURCE_PROBE_C) $(STAGE1)/ru
 $(NUMBERED_HEADERS): tests/stage-2/numbered_units/bridges/check.wove $(NATIVE_COMPILER)
 	"$(NATIVE_COMPILER)" bin "$<" -o "$@"
 
-# Exercise whole bracket heads, raw trees and indexed expressions through the public compiler.
-$(ARRAY_SYNTAX_HEADS): tests/stage-2/array_syntax/heads.wove $(NATIVE_COMPILER) $(COMPILER_BUILD_INPUTS)
+# Exercise bracket heads, source trees and existing operation IDs through the public compiler.
+$(ARRAY_SYNTAX_HEADS) $(ARRAY_SYNTAX_KEYWORDS): $(STAGE2)/source/array-%: tests/stage-2/array_syntax/%.wove $(NATIVE_COMPILER) $(COMPILER_BUILD_INPUTS)
 	CLANG=$(call shell_quote,$(CLANG)) "$(NATIVE_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
 		$(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) -o "$@"
 
