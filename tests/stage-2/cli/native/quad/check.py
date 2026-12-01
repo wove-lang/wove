@@ -7,6 +7,9 @@ import subprocess
 import sys
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from check_macro_modes import numeric_facts
+
 # Run rejection cases everywhere and execute bridge cases on a native binary128 target.
 def main():
 	directory = Path(__file__).resolve().parent
@@ -15,17 +18,17 @@ def main():
 	clang = [os.environ.get("WOVE_TEST_CLANG", "clang")]
 	env = {**os.environ, "CLANG": clang[0]}
 	subprocess.run([*check, directory / "unavailable.tsv"], env=env, check=True)
-	macros = subprocess.check_output([*clang, "-dM", "-E", "-x", "c", "-"], input=b"").splitlines()
-	long_double_quad = b"#define __LDBL_MANT_DIG__ 113" in macros
-	extension_quad = any(line.startswith(b"#define __SIZEOF_FLOAT128__ ") for line in macros)
+	facts = numeric_facts(clang)
+	long_double_quad = facts["__LDBL_MANT_DIG__"] == 113
+	extension_quad = facts["__SIZEOF_FLOAT128__"] > 0
 	# Either prototype spelling can provide the target ABI.
 	if not (long_double_quad or extension_quad):
 		return
 	subprocess.run([*check, directory / "supported.tsv"], env=env, check=True)
 	# Run the narrower format combinations when the target supports each ABI.
-	if b"#define __LDBL_MANT_DIG__ 64" in macros:
+	if facts["__LDBL_MANT_DIG__"] == 64:
 		subprocess.run([*check, directory / "extended.tsv"], env=env, check=True)
-	if b"#define __FLT16_MANT_DIG__ 11" in macros:
+	if facts["__FLT16_MANT_DIG__"] == 11:
 		subprocess.run([*check, directory / "half.tsv"], env=env, check=True)
 
 

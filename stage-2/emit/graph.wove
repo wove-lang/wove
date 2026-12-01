@@ -15,12 +15,11 @@
 	(use wove-file "./inputs.wove" (only write_compile_inputs))
 	(use wove-file "../source/flags.wove" (only (value no_cfg_flags)))
 	(use wove-file "../scalar/generics/workspace.wove" (only graph_function_workspace can_grow_function_workspace (value function_workspace_full)))
-	(use wove-file "../source/scan.wove" (only (type SourceNode) (type Token)))
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/graph.wove" (only copy_graph_bindings graph_selection (type GraphModule) (type GraphBinding) (type GraphResult)))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../source/module.wove" (only (type SelectedDeclaration) (type ModuleRead)))
-	(use wove-file "../c/identifiers.wove" (only is_c_identifier_byte))
-	(use wove-file "../source/strings.wove" (only decode_string))
+
 	(use wove-file "../source/callers.wove" (only inspect_graph_name))
 	(use wove-file "../source/caller_edits.wove" (only write_caller_edits))
 	(use wove-file "../source/edits.wove" (only (type SourceEdit)))
@@ -43,7 +42,7 @@
 	(use wove-file "./embeds.wove" (only bind_graph_embeds bind_module_embeds))
 	(use wove-file "./text.wove" (only native_name_prefix_slot))
 	(use wove-file "../source/c_formals.wove" (only find_c_fixed_formal c_fixed_formal_at))
-	(use wove-file "./headers.wove" (only include_capacity prepare_includes write_includes matches_verified_includes (type CInclude) (type IncludeCapacity) (type Includes)))
+	(use wove-file "./headers.wove" (only include_capacity prepare_includes write_includes (type CInclude) (type IncludeCapacity) (type Includes)))
 	(use wove-file "../source/assets.wove" (only (type EmbedAsset) (type EmbedCheck) embed_check))
 
 	(struct GraphOutput
@@ -77,45 +76,6 @@
 				(:doc "A higher slot cannot affect the first available choice.")
 				(slot.not-ltz.and (slot.lt occupied.len))
 				(then (occupied.set slot 1u8)))))
-
-	(fn reserve_type_words
-		(:doc `Reserve identifiers ending at separators in a checked C type spelling.`)
-		(params (text (& ([] u8))) (occupied (mut ([] u8))))
-		(returns void)
-		(body
-			(let length text.len)
-			(let-mut word 0i32)
-			(let-mut index 0i32)
-			(while
-				(:doc "Every type word ends at horizontal space or a pointer star.")
-				(index.lt length)
-				(body
-					(let next index.inc)
-					(if
-						(:doc "Include complete type words in the prefix check.")
-						(bool:not (call is_c_identifier_byte text[index]))
-						(then
-							(call reserve_native_prefix (& text) word index
-								(&mut occupied))
-							(set word next)))
-					(set index next)))
-			(call reserve_native_prefix (& text) word length
-				(&mut occupied))))
-
-	(fn reserve_type_prefixes
-		(:doc `Reserve every identifier in the decoded native type spelling.
-
-		A C typedef shares the identifier namespace with ordinary locals
-		and functions. A native type spelling can also be a header macro.`)
-		(params (arena (& ([] u8))) (start i32) (end i32) (occupied (mut ([] u8))))
-		(returns void)
-		(body
-			(let-mut decoded ([]:alloc u8 (end.sub start)))
-			(let value (call decode_string (& arena)
-				(Token.new (kind 2u32) (start start) (end end) (error 0u32) (reason 0u32))
-				(&mut decoded)))
-			(call reserve_type_words (& (decoded.range 0i32
-				value/written)) (&mut occupied))))
 
 	(fn native_prefix_capacity
 		(:doc `Bound reserved prefixes by selected symbols and the native types and fields they need.
@@ -188,8 +148,6 @@
 						row/native.gtz
 						(then
 							(let literal nodes[row/native])
-							(call reserve_type_prefixes (& arena)
-								literal/start literal/end (&mut occupied))
 							(if
 								(:doc "A header field spelling can expand as a macro. Keep generated names out of its prefix.")
 								(call is_native_record row)
@@ -243,8 +201,7 @@
 										native.not-ltz
 										(then
 											(let node nodes[native])
-											(call reserve_type_prefixes (& arena) node/start
-												node/end (&mut occupied))))
+										))
 									(set row (call find_c_fixed_formal (& arena) (& nodes)
 										nodes[row]/next_sibling))))))
 					(set index index.inc)))))
@@ -252,7 +209,7 @@
 	(fn choose_name_prefix
 		(:doc `Pick the shortest generated prefix distinct from identifiers in selected C bindings.
 
-		Reserve function symbols, fixed constants, pointer type words, and implicit destructors.`)
+		Reserve function symbols, fixed constants, and implicit destructors.`)
 		(params (arena (& ([] u8))) (files (& ([] SuppliedFile))) (bindings (& ([] GraphBinding)))
 			(nodes (& ([] SourceNode))) (records (& ([] ScalarRecord)))
 			(functions (& ([] ScalarFunction))) (occupied (mut ([] u8))))
@@ -288,11 +245,19 @@
 											(type_base.add binding/drop_start)
 											(type_base.add binding/drop_end)
 											(&mut occupied))))
-									(call reserve_type_prefixes (& arena)
-										(type_base.add binding/type_start)
-										(type_base.add binding/type_end)
-										(&mut occupied))))))
+								))))
 					(set index index.inc)))
+			(for
+				(:doc "The authored release symbol can occupy the generated callback's prefix just like another native function.")
+				(let index) (range 0i32 (call checked_function_count (& functions)))
+				(body
+					(let function functions[index])
+					(if
+						(:doc "Only an allocating snapshot names a release symbol.")
+						function/c_snapshot_drop.not-ltz
+						(then
+							(let drop nodes[function/c_snapshot_drop])
+							(call reserve_native_prefix (& arena) drop/start drop/end (&mut occupied))))))
 			(call reserve_native_types (& arena) (& nodes)
 				(& records) (&mut occupied))
 			(call reserve_fixed_formal_names (& arena) (& nodes)
@@ -520,7 +485,7 @@
 			(trees (& ([] ScalarTree))) (nodes (& ([] SourceNode))) (functions (& ([] ScalarFunction)))
 			(parameters (& ([] ScalarParameter))) (statements (& ([] ScalarStatement)))
 			(records (& ([] ScalarRecord))) (expressions (& ([] ScalarExpression)))
-			(root i32) (plan GraphPlan) (tests (& ([] DiscoveredTest))) (assignments (& ([] UnitIndex))) (count i32) (verified_includes (& ([] u8))) (foreign bool)
+			(root i32) (plan GraphPlan) (tests (& ([] DiscoveredTest))) (assignments (& ([] UnitIndex))) (count i32) (foreign bool)
 			(output (mut ([] u8))) (unit_ends (mut ([] UnitIndex))) (sizing bool)) (returns GraphOutput)
 		(body
 			(let tree trees[root])
@@ -549,9 +514,8 @@
 				(then (return (call graph_output 0i32 -1i32 headers/file
 					headers/start headers/end headers/error))))
 			(if
-				(:doc "The installed split still requires its audit. The private foreign probe renders the separate context for inspection.")
-				(foreign.not.and (bool:not (call matches_verified_includes (& paths) (& includes)
-					headers/count (& verified_includes))))
+				(:doc "Only header-free Wove graphs use the private partition fixture; production emits one complete C unit.")
+				(foreign.not.and headers/count.gtz)
 				(then (return (call graph_output 0i32 -2i32 root
 					tree/start tree/end 0u32))))
 			(let-mut occupied ([]:alloc u8 (call native_prefix_capacity (& bindings) (& records))))
@@ -604,7 +568,7 @@
 			(let-mut edits ([]:alloc SourceEdit 0i32))
 			(return (call run_graph_operation (& arena) (& files) (& modules)
 				(& bindings) resolved root -1i32 (& no_graph_text) (& assets)
-				(bool false) (& no_graph_text) (&mut output) (&mut callers) (&mut ends)
+					(bool false) (&mut output) (&mut callers) (&mut ends)
 				compile_input_probe (bool true) (& no_graph_text) (&mut edits) (& environment)))))
 
 	(fn run_scalar_graph
@@ -614,14 +578,14 @@
 			(issues "gh:wove-lang/wove:71" "gh:wove-lang/wove:129" "gh:wove-lang/wove:140" "gh:wove-lang/wove:142" "gh:wove-lang/wove:144" "gh:wove-lang/wove:146" "gh:wove-lang/wove:154" "gh:wove-lang/wove:186" "gh:wove-lang/wove:194" "gh:wove-lang/wove:223" "gh:wove-lang/wove:222"))
 		(params (arena (& ([] u8))) (files (& ([] SuppliedFile))) (modules (& ([] GraphModule)))
 			(bindings (& ([] GraphBinding))) (resolved GraphResult) (root i32) (query_path i32) (name (& ([] u8)))
-			(assets (& ([] SuppliedFile))) (private_helpers bool) (verified_includes (& ([] u8))) (foreign bool)
+			(assets (& ([] SuppliedFile))) (private_helpers bool) (foreign bool)
 			(output (mut ([] u8))) (callers (mut ([] CallSite))) (unit_ends (mut ([] UnitIndex))) (environment (& ([] u8)))) (returns GraphOutput)
 		(body
 			(let operation (if foreign (then foreign_probe) (else 0u32)))
 			(let-mut edits ([]:alloc SourceEdit 0i32))
 			(return (call run_graph_operation (& arena) (& files) (& modules)
 				(& bindings) resolved root query_path (& name) (& assets)
-				private_helpers (& verified_includes) (&mut output) (&mut callers)
+					private_helpers (&mut output) (&mut callers)
 				(&mut unit_ends) operation (bool true) (& no_graph_text) (&mut edits) (& environment)))))
 
 	(fn run_graph_caller_edits
@@ -635,7 +599,7 @@
 			(let-mut unit_ends ([]:alloc UnitIndex 0i32))
 			(return (call run_graph_operation (& arena) (& files) (& modules)
 				(& bindings) resolved root -1i32 (& no_graph_text) (& assets)
-				(bool false) (& no_graph_text) (&mut output) (&mut callers) (&mut unit_ends)
+					(bool false) (&mut output) (&mut callers) (&mut unit_ends)
 				caller_rewrite complete (& project) (&mut edits) (& environment)))))
 
 	(fn run_graph_receiver_edits
@@ -649,7 +613,7 @@
 			(let-mut unit_ends ([]:alloc UnitIndex 0i32))
 			(return (call run_graph_operation (& arena) (& files) (& modules)
 				(& bindings) resolved root -1i32 (& no_graph_text) (& assets)
-				(bool false) (& no_graph_text) (&mut output) (&mut callers) (&mut unit_ends)
+					(bool false) (&mut output) (&mut callers) (&mut unit_ends)
 				receiver_rewrite (bool true) (& no_graph_text) (&mut edits) (& environment)))))
 
 	(fn run_graph_operation
@@ -666,18 +630,16 @@
 		indicates a graph outside the supported numbered subset.
 		An empty boundary table selects the serial path.
 
-		For a split with selected native headers, the caller certifies the
-		exact include prefix under the eventual C compilation context. Native
-		drivers use certify_numbered_includes in driver/numbered_headers.wove
-		for the checked external declarations and ordered header identities.
-		An empty audit accepts only graphs without selected native headers.
+		The private partition fixture accepts header-free Wove graphs only.
+		Production always emits the complete translation unit through write_graph_c.
+		No external C-prefix certification or override is accepted.
 
 		A rewrite returns replacement bytes in count and edit rows in declaration.
 		Caller metadata needs an absolute project directory prefix with a final
 		slash. A negative declaration on success signals a partial caller graph.`)
 		(params (arena (& ([] u8))) (files (& ([] SuppliedFile))) (modules (& ([] GraphModule)))
 			(bindings (& ([] GraphBinding))) (resolved GraphResult) (root i32) (query_path i32) (name (& ([] u8)))
-			(assets (& ([] SuppliedFile))) (private_helpers bool) (verified_includes (& ([] u8)))
+			(assets (& ([] SuppliedFile))) (private_helpers bool)
 			(output (mut ([] u8))) (callers (mut ([] CallSite))) (unit_ends (mut ([] UnitIndex)))
 			(rewrite u32) (complete bool) (project (& ([] u8))) (edits (mut ([] SourceEdit))) (environment (& ([] u8))))
 		(returns GraphOutput)
@@ -716,7 +678,7 @@
 				(body
 					(let result (call run_scalar_graph_workspace (& arena) (& files)
 						(& modules) (& bindings) resolved root
-						query_path (& name) (& assets) private_helpers (& verified_includes)
+							query_path (& name) (& assets) private_helpers
 						(&mut trees) rows capacity (&mut output) (&mut callers)
 						(&mut unit_ends) rewrite (& project) (&mut edits) (& environment)))
 					(if
@@ -736,7 +698,7 @@
 		(:doc "Check, inspect, or emit a supplied graph using one private allocation attempt.")
 		(params (arena (& ([] u8))) (files (& ([] SuppliedFile))) (modules (& ([] GraphModule)))
 			(resolved_bindings (& ([] GraphBinding))) (resolved GraphResult) (root i32) (query_path i32) (name (& ([] u8)))
-			(assets (& ([] SuppliedFile))) (private_helpers bool) (verified_includes (& ([] u8))) (trees (mut ([] ScalarTree))) (rows i32)
+			(assets (& ([] SuppliedFile))) (private_helpers bool) (trees (mut ([] ScalarTree))) (rows i32)
 			(signatures_capacity i32) (output (mut ([] u8))) (callers (mut ([] CallSite))) (unit_ends (mut ([] UnitIndex)))
 			(rewrite u32) (project (& ([] u8))) (edits (mut ([] SourceEdit))) (environment (& ([] u8)))) (returns GraphOutput)
 		(body
@@ -854,7 +816,7 @@
 							(&mut bindings) (& trees) (& nodes)
 							(& functions) (& parameters) (& statements)
 							(& records) (& expressions) root plan (& tests)
-							(& assignments) count (& verified_includes) foreign
+									(& assignments) count foreign
 							(&mut output) (&mut unit_ends) (bool false)))))))
 			(let prepared (call prepare_graph_c (& value_arena) (& files)
 				(& bindings) (& trees) (& nodes) (& functions)

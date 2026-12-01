@@ -109,14 +109,18 @@ def check_unit_sets(rows, bodies):
 		assert len(widths) == 1 and int(widths[0].spelling) > 0, widths
 
 
-# Let Clang resolve the actual linkage of the compiler's retained C.
-def check_ir(expect, project, runtime):
+# Inspect the object tool's symbol records, leaving C and inline assembly interpretation to Clang.
+def check_linkage(expect, project, runtime):
 	clang = os.environ.get("CLANG", "clang")
 	retained = project / ".wovec-cache/default" / expect["output"] / "bin/main.c"
-	probe = subprocess.run([clang, "-std=c11", "-I", str(project), "-I", str(runtime),
-		"-S", "-emit-llvm", retained, "-o", "-"], cwd=project,
-		text=True, capture_output=True, timeout=30, check=True)
-	assert len(re.findall(expect["pattern"], probe.stdout)) == expect["count"], probe.stdout
+	object_file = project / "linkage.o"
+	subprocess.run([clang, "-std=c11", "-I", str(project), "-I", str(runtime),
+		"-c", retained, "-o", object_file], cwd=project, capture_output=True, timeout=30, check=True)
+	capture = subprocess.run(["nm", "-u", object_file], cwd=project, text=True,
+		capture_output=True, timeout=30, check=True)
+	names = {line.split()[-1].removeprefix("_") for line in capture.stdout.splitlines() if line.split()}
+	assert expect["symbol"] in names, names
+	assert names.isdisjoint(expect["absent"]), names
 
 
 # Check a diagnostic plan and any optional compilation or execution controls.
@@ -147,12 +151,12 @@ def check_case(case, compiler, fixtures, project, baseline=None):
 	bodies = {row.body: row for row in rows if row.kind == "body"}
 	if "retained" in case:
 		assert {bodies[row.body].spelling for row in rows if row.kind == "full-context"} == set(case["retained"])
+	if "linkage" in case:
+		check_linkage(case["linkage"], project, fixtures.parents[2] / "runtime")
 	check_unit_sets(rows, bodies)
 	files = source_paths(rows, project)
 	for expect in case["rows"]:
 		check_rows(expect, rows, files, bodies)
-	if "ir" in case:
-		check_ir(case["ir"], project, fixtures.parents[2] / "runtime")
 
 
 # Run each fixture with its own project configuration and file identities.

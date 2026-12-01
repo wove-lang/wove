@@ -7,6 +7,9 @@ import subprocess
 import sys
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from check_macro_modes import numeric_facts
+
 # Run rejection cases everywhere and execute supported conversions on the configured native target.
 def main():
 	directory = Path(__file__).resolve().parent
@@ -15,13 +18,13 @@ def main():
 	clang = [os.environ.get("WOVE_TEST_CLANG", "clang")]
 	env = {**os.environ, "CLANG": clang[0]}
 	subprocess.run([*check, directory / "unavailable.tsv"], env=env, check=True)
-	macros = subprocess.check_output([*clang, "-dM", "-E", "-x", "c", "-"], input=b"").splitlines()
+	facts = numeric_facts(clang)
 	# The native fixture needs the same long-double mantissa the compiler probes.
-	if b"#define __LDBL_MANT_DIG__ 64" not in macros:
+	if facts["__LDBL_MANT_DIG__"] != 64:
 		return
 	subprocess.run([*check, directory / "supported.tsv"], env=env, check=True)
 	# Cross-format cases also require the independently probed binary16 ABI.
-	if b"#define __FLT16_MANT_DIG__ 11" in macros:
+	if facts["__FLT16_MANT_DIG__"] == 11:
 		subprocess.run([*check, directory / "half.tsv"], env=env, check=True)
 
 

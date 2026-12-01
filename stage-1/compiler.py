@@ -15,7 +15,7 @@ from pathlib import Path
 import re
 
 from bridge_types import (
-	C_READONLY_BYTES, C_WRITABLE_BYTES, NativeType, c_bridges, declarations, native_pragmas, read_native_function, read_native_type,
+	NativeType, c_bridges, declarations, native_pragmas, read_native_function, read_native_type,
 )
 from syntax import IDENTIFIER, QUALIFIED_PART, WORD, Atom, Form, IndexedReceiver, Node, SourceError, form, identifier, parse
 from target import compiler_target
@@ -601,14 +601,14 @@ def drop_statements(kind: Type, expression: str) -> Iterator[str]:
 	# An absent or already moved pointer has no native destructor to call.
 	elif isinstance(kind, NativePointerOwner):
 		yield f"if ({expression} != NULL) {{"
-		yield f"    (void){kind.owner.pointer_drop}({expression});"
+		yield f"    (void)({kind.owner.pointer_drop})({expression});"
 		yield "}"
 	# Destroy only an initialized native object, then release its backing storage.
 	elif isinstance(kind, NativeStorage):
 		native = kind.owner.c_name
 		drop = kind.owner.storage_drop
 		yield f"if (wvrt_c_storage_active({expression})) {{"
-		yield f"    (void){drop}(({native} *)wvrt_c_storage_data({expression}));"
+		yield f"    (void)({drop})(({native} *)wvrt_c_storage_data({expression}));"
 		yield "}"
 		yield f"wvrt_c_storage_free({expression});"
 	# Moved or absent array owners carry a null descriptor.
@@ -1195,7 +1195,6 @@ class FunctionEmitter:
 			# Let Clang type-check header constants using the original declaration.
 			if index in constants:
 				value = Value(kind, constants[index])
-				self.check_native_value(value)
 				values.append(value.c)
 				sites.append(node.line)
 				continue
@@ -1249,11 +1248,10 @@ class FunctionEmitter:
 			return self.call_result(callee.result, f"{callee.c_name}({', '.join(values)})")
 		site = f"-1, {line}, {line}"
 		actuals = values.copy()
-		abi = [c_type(kind) for kind in parameters]
 		# Convert checked storage loans to their original C object addresses.
 		for index, kind in enumerate(parameters):
 			if isinstance(kind, NativePlaceRef) and isinstance(kind.kind, NativeStorage) and values[index] != "NULL":
-				actuals[index] = f"({abi[index]})wvrt_c_storage_data({values[index]})"
+				actuals[index] = f"({c_type(kind)})wvrt_c_storage_data({values[index]})"
 		# Verify every byte view against its captured operands before entering C.
 		for buffer, size, count in callee.byte_extents:
 			mutable = parameters[buffer] == _MUT_BYTE_VIEW
@@ -1261,7 +1259,6 @@ class FunctionEmitter:
 			width = "1" if size is None else values[size]
 			self.emit_line(f"wvrt_check_c_bytes_native({view}, {width}, {values[count]}, {site});")
 			actuals[buffer] = f"{values[buffer]}.wvrt_items"
-			abi[buffer] = C_WRITABLE_BYTES if mutable else C_READONLY_BYTES
 		# A native array uses the element type declared by its checked view.
 		for buffer, count in callee.array_extents:
 			kind = parameters[buffer]
@@ -1271,27 +1268,14 @@ class FunctionEmitter:
 			element = c_type(kind.element)
 			self.emit_line(f"wvrt_check_c_array_native({view}, sizeof({element}), {length}, {site});")
 			actuals[buffer] = f"{values[buffer]}.wvrt_items"
-			abi[buffer] = f"{element} *" if mutable else f"const {element} *"
 		converted = []
 		# Every converted string uses a byte view and its own source location.
 		for index in callee.c_strings:
 			mutable = parameters[index] == _MUT_BYTE_VIEW
-			abi[index] = "char *" if mutable else "const char *"
 			# A null-only string formal needs no descriptor or temporary backing storage.
 			if index not in callee.null_only:
 				view = f"wvrt_share_mut_slice({values[index]})" if mutable else values[index]
 				converted.append((index, mutable, view, sites[index]))
-		# Detached row tables use the same C vector type as the original prototype.
-		for index in callee.vectors:
-			abi[index] = "char *const *"
-		# Clang checks the fixed prefix and applies its native variadic promotions to the actual tail.
-		if callee.variadic_start is not None:
-			abi[callee.variadic_start:] = ["..."]
-		formals = ", ".join(abi) or "void"
-		# Verify every newly acquired native owner against its declared C destructor.
-		if isinstance(callee.result, NativePointerOwner):
-			owner = callee.result.owner
-			self.emit_line(f"WVRT_CHECK_C_POINTER_OWNER({owner.c_name}, {owner.pointer_drop});")
 		# A single allocation keeps every checked input live until the C result is captured.
 		if converted:
 			scratch = self.value_slot(_BYTE_VIEW).c
@@ -1313,18 +1297,7 @@ class FunctionEmitter:
 			self.emit_line(f"char *const *{name} = wvrt_cstrs_prepare({values[index]}, -1, {arg_line}, {arg_line});")
 			actuals[index] = name
 		expression = f"{callee.c_name}({', '.join(actuals)})"
-		result_types = (c_type(callee.result),)
 		snapshot = callee.snapshot
-		# Snapshot return types depend on whether the header returns text or a record pointer.
-		if snapshot is not None:
-			# The C declaration owns the actual layout of the inspected record.
-			if snapshot.field is not None:
-				result_types = (f"__typeof__({expression})",)
-			else:
-				result_types = ("char *", "const char *") if snapshot.release is None else ("char *",)
-		prototypes = ", ".join(f"{kind} (*)({formals}): 1" for kind in result_types)
-		self.emit_line(f'_Static_assert(_Generic(&({callee.c_name}), {prototypes}, '
-			f'default: 0), "Wove C prototype does not match {callee.c_name}");')
 		# Snapshot before dropping scratch because borrowed results can alias an argument.
 		if snapshot is not None:
 			expression = self.native_snapshot(snapshot, expression, site)
@@ -1354,11 +1327,10 @@ class FunctionEmitter:
 		if snapshot.field is not None:
 			return f"WVRT_SNAPSHOT_CSTR_FIELD_AT_SPAN({expression}, {snapshot.field}, {site})"
 		release = snapshot.release
-		# Match the declared C release function without a cast or a hard-coded symbol.
+		# Invoke the authored release through its erased callback, without native signature classification.
 		if release is None:
 			return f"wvrt_snapshot_borrowed_cstr_at_span({expression}, {site})"
-		return (f"_Generic(&({release}), void (*)(void *): wvrt_snapshot_cstr_at_span, "
-			f"void (*)(char *): wvrt_snapshot_chars_at_span)({expression}, {release}, {site})")
+		return f"wvrt_snapshot_cstr_at_span({expression}, wv_seed_snapshot_release_{release}, {site})"
 
 	# Keep right-hand evaluation inside its branch while checking it unconditionally.
 	def short_circuit(self, node: Form) -> Value:
@@ -1517,17 +1489,6 @@ class FunctionEmitter:
 			operand = f"({value.c} > UINT64_C({high}) ? INT64_C({high + 1}) : (int64_t){value.c})"
 		return self.temporary(kind, f"({C_TYPE[kind]})wvrt_int_convert({operand}, {low}, {high}, {site})")
 
-	# Ask Clang to check the original C object or macro's declared value type.
-	def check_native_value(self, value: Value) -> None:
-		kind = value.kind
-		# A shared native handle must use the pointer type declared by its header.
-		if isinstance(kind, NativeRef):
-			self.emit_line(f"WVRT_CHECK_C_POINTER_TYPEDEF({c_type(kind)});")
-			message = "Wove C borrowed value does not match its declared handle type"
-		else:
-			message = "Wove C value does not match its declared type"
-		self.emit_line(f'_Static_assert(_Generic(({value.c}), {c_type(kind)}: 1, default: 0), "{message}");')
-
 	# Translate one operation, preserving ownership of every array value.
 	def expression(self, node: Node) -> Value:
 		# A type-only probe reuses a checked unary prefix without lowering it again.
@@ -1548,7 +1509,6 @@ class FunctionEmitter:
 				return self.temporary(kind, f"wvrt_snapshot_cstrs_at_span({symbol}, -1, {node.line}, {node.line})")
 			# Capture header values before another argument or call can change their native storage.
 			if binding.native or isinstance(kind, NativeRef):
-				self.check_native_value(binding.value)
 				return self.temporary(kind, binding.value.c)
 			# Array and slice places need an explicit operation.
 			if not copyable(kind):
@@ -1571,8 +1531,6 @@ class FunctionEmitter:
 			if not isinstance(owner, NativeType) or owner.storage_drop is None:
 				raise SourceError(operand.line)
 			native, drop = owner.c_name, owner.storage_drop
-			self.emit_line(f'_Static_assert(_Generic(&({drop}), __typeof__(({drop})(({native} *)0)) '
-				f'(*)({native} *): 1, default: 0), "Wove C storage destructor does not match {native}");')
 			return self.temporary(NativeStorage(owner),
 				f"wvrt_c_storage_new(sizeof({native}), _Alignof({native}), -1, {expr.line}, {expr.line})")
 
@@ -2182,9 +2140,6 @@ class FunctionEmitter:
 			if not binding.writable or not (copy_value or replace_owner):
 				raise SourceError(node.line)
 			value = self.typed(operand, kind)
-			# A native lvalue must retain its exact type on writes as well as reads.
-			if binding.native:
-				self.check_native_value(destination)
 			# The replacement can read or move the old owner before the slot is retired.
 			if replace_owner:
 				# Nested fields share the same reverse-order destruction as lexical cleanup.
@@ -2737,7 +2692,7 @@ class NativeDeclarations:
 		if isinstance(kind, NativeType) and kind.storage_drop is not None:
 			return NativePlaceRef(NativeStorage(kind), writable)
 		# A borrowed pointer handle already carries the pointer ABI in its declared type.
-		if isinstance(kind, NativeType) and (kind.pointer_drop is not None or kind.c_name.endswith("*")):
+		if isinstance(kind, NativeType) and (kind.pointer_drop is not None):
 			return NativeRef(kind, writable)
 		# Native layouts and integer typedefs lend the address of the actual object.
 		if isinstance(kind, (Record, NativeType)):
@@ -2752,7 +2707,7 @@ class NativeDeclarations:
 			return name
 		kind = self.local_type(key, name)
 		# Owning and pointer values require a separate bridge contract.
-		if isinstance(kind, NativeType) and not kind.owned and not kind.c_name.endswith("*"):
+		if isinstance(kind, NativeType) and not kind.owned:
 			return kind
 		raise SourceError(node.line)
 
@@ -3293,6 +3248,13 @@ def emit_graph(modules: list[Module], headers: list[str], *, imports: dict[str, 
 
 	lines = [f"#include {operand}" for operand in headers]
 	lines.append("")
+	# Erase the runtime callback ABI through an actual native call, without classifying the destructor signature.
+	releases = sorted({binding.snapshot.release for module in modules for binding in module.bindings.values()
+		if isinstance(binding, NativeFunction) and binding.snapshot is not None and binding.snapshot.release is not None})
+	# Emit one thunk per authored destructor name before any body can use it.
+	for release in releases:
+		lines.append(f"static inline __attribute__((unused)) void wv_seed_snapshot_release_{release}(void *value) {{ (void)({release})((char *)value); }}")
+
 	shapes = sorted(fixed_arrays, key=lambda shape: (c_type(shape.element), shape.count))
 	# Scalar inline shapes have no record dependency and keep their original preamble position.
 	for kind in shapes:

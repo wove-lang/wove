@@ -24,10 +24,9 @@
 	(use wove-file "./text.wove" (only c_span c_byte c_literal_text c_text_fragment write_callback_adapter_name get_name write_temporary_name write_static_bytes (type CNameRole) (type CNameSpelling)))
 	(use wove-file "./records.wove" (only write_value_type))
 	(use wove-file "./owners.wove" (only write_native_type))
-	(use wove-file "./c_null.wove" (only call_has_named_null open_null_call finish_null_call write_null_parameter))
 	(use wove-file "./integers.wove" (only write_c_macro_integer_token))
 	(use wove-file "./runtime.wove" (only write_runtime_site write_c_number write_site_number write_slice_items))
-	(use wove-file "./c_formals.wove" (only native_nullable_needs_prototype fixed_c_needs_prototype native_owner_needs_prototype native_exact_scalar_prototype native_record_result_needs_prototype native_static_strings native_sync_callbacks native_c_string_offsets native_terminated_arrays write_fixed_c_argument))
+	(use wove-file "./c_formals.wove" (only native_c_string_offsets native_terminated_arrays write_fixed_c_argument))
 	(use wove-file "./c_record_out.wove" (only open_record_out close_record_out))
 	(use wove-file "./c_record_in.wove" (only open_record_input close_record_input))
 	(use wove-file "./c_snapshots.wove" (only open_c_snapshot close_c_snapshot open_array_snapshot close_array_snapshot))
@@ -393,9 +392,11 @@
 		(returns u32)
 		(body
 			(if
-				(:doc "Use the wrapper parameter so the original macro expansion is shared.")
+				(:doc "Emit the declared native null symbol and let Clang interpret it.")
 				native.not-ltz
-				(then (return (call write_null_parameter operand (&mut output) offset writing))))
+				(then
+					(let name nodes[native])
+					(return (call c_symbol_text (& source) name (&mut output) offset writing))))
 			(let mode parameter/c_mode)
 			(let storage (mode.eq c_nullable_storage_shared_mode))
 			(if
@@ -424,27 +425,6 @@
 	(let record_out_address "&wvrt_record_out")
 	(let discarded_macro_operand "(void)(")
 
-	(let inferred_macro_result "__extension__ __auto_type ")
-	(let macro_result_check_open "_Static_assert(_Generic((")
-	(let macro_result_check_close ":1,default:0),\"Wove C macro result type mismatch\");")
-
-	(fn assert_c_macro_result
-		(:doc "Ask Clang to compare the already captured native result with the exact bridge type.")
-		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (records (& ([] ScalarRecord)))
-			(result u32) (index i32) (output (mut ([] u8))) (offset u32) (name_prefix i32) (writing bool))
-		(returns u32)
-		(body
-			(let open (call c_literal_text (& macro_result_check_open)
-				(&mut output) offset writing))
-			(let name (call write_temporary_name (& nodes) index
-				(&mut output) open name_prefix writing))
-			(let close (call c_byte (&mut output) name 41u8 writing))
-			(let comma (call c_byte (&mut output) close 44u8 writing))
-			(let type (call write_value_type (& source) (& nodes)
-				(& records) result (&mut output) comma name_prefix writing))
-			(return (call c_literal_text (& macro_result_check_close)
-				(&mut output) type writing))))
-
 	(fn write_c_native_invocation
 		(:doc `Invoke the defining C function or macro with previously evaluated operands.`)
 		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (parameters (& ([] ScalarParameter)))
@@ -467,24 +447,6 @@
 			(let open (tail.eq c_open_variadic_tail))
 			(let record_out callee/return_scratch.not-ltz)
 			(let record_input (call is_record_input callee))
-			(let typed_nullable (call native_nullable_needs_prototype (& parameters) callee))
-			(let checked (bool:or (bool:or (bool:or (bool:or callee/c_prototype (record_out.or record_input))
-						(typed_nullable.or callee/c_void_pointer))
-					(bool:or (callee/c_handle_out.or tail.gtz)
-						(bool:or (call native_static_strings (& parameters) callee)
-							(call native_sync_callbacks (& parameters) callee))))
-				(bool:or (callee/c_fixed.and
-					(call fixed_c_needs_prototype (& source) (& nodes)
-						callee/c_formals))
-					(bool:or (call native_owner_needs_prototype (& source) (& nodes)
-							(& parameters) callee)
-						(bool:or (bool:or (call native_c_string_offsets (& parameters) callee)
-								(call native_terminated_arrays (& parameters) callee))
-							(i32:ltz (call native_exact_scalar_prototype (& records)
-								(& parameters) callee)))))))
-			(let parenthesized (open.not.and
-				(bool:or (checked.or record_snapshot)
-					(call native_record_result_needs_prototype (& records) callee))))
 			(let first expression/first)
 			(let-mut cursor offset)
 			(let-mut token_macro (bool false))
@@ -511,22 +473,13 @@
 										(&mut output) cursor name_prefix writing))
 									(set cursor (call c_byte (&mut output) cursor 59u8 writing))))
 							(set argument nodes[argument]/next_sibling)))))
-			(let exact_result (bool:and (token_macro.and macro_value)
-				(bool:not (snapshot.or record_snapshot))))
 			(if
 				(:doc "Only an invocation that produces a Wove value initializes a result temporary.")
 				saves_result
 				(then
-					(if
-						(:doc "Infer the type of the actual expansion before any assignment conversion.")
-						exact_result
-						(then (set cursor (call c_literal_text (& inferred_macro_result)
-							(&mut output) cursor writing)))
-						(else
 							(set cursor (call write_value_type (& source) (& nodes)
-								(& records) result
-								(&mut output) cursor name_prefix writing))
-							(set cursor (call c_byte (&mut output) cursor 32u8 writing))))
+							(& records) result (&mut output) cursor name_prefix writing))
+					(set cursor (call c_byte (&mut output) cursor 32u8 writing))
 					(set cursor (call write_temporary_name (& nodes) index
 						(&mut output) cursor name_prefix writing))
 					(set cursor (call c_byte (&mut output) cursor 61u8 writing))))
@@ -570,25 +523,17 @@
 						(&mut output) cursor name_prefix writing))
 					(let end (call close_c_snapshot (& source) (& nodes) drop field extent callee/c_snapshot_bytes macro
 						caller/file (site/start.sub base)
-						(site/end.sub base) (&mut output) pointer writing))
+							(site/end.sub base) (&mut output) pointer name_prefix writing))
 					(return (call c_byte (&mut output) end 59u8 writing))))
-			(let named_null (call call_has_named_null (& nodes) (& expressions) first))
-			(if
-				(:doc "Only calls with a selected null macro need a conversion witness.")
-				named_null
-				(then (set cursor (call open_null_call (& source) (& nodes)
-					(& expressions) first index (&mut output) cursor writing))))
+
 			(if
 				(:doc "Enclose a value macro expansion or the checked callee's function name.")
-				(macro_value.or parenthesized)
+				macro_value
 				(then (set cursor (call c_byte (&mut output) cursor 40u8 writing))))
 			(let symbol nodes[callee/name])
 			(set cursor (call write_c_invocation_target (& source) symbol open
 				(&mut output) cursor writing))
-			(if
-				(:doc "Use the verified C function when a header also defines a function-like macro of that name.")
-				parenthesized
-				(then (set cursor (call c_byte (&mut output) cursor 41u8 writing))))
+
 			(set cursor (call c_byte (&mut output) cursor 40u8 writing))
 			(let-mut argument first)
 			(let-mut native_row callee/c_formals)
@@ -750,11 +695,7 @@
 					(set cursor (call write_temporary_name (& nodes) argument
 						(&mut output) cursor name_prefix writing))
 					(set argument nodes[argument]/next_sibling)))
-			(if
-				(:doc "Close the wrapper definition and expand each original macro at this call site.")
-				named_null
-				(then (set cursor (call finish_null_call (& source) (& nodes)
-					(& expressions) first index (&mut output) cursor writing))))
+
 			(if
 				(:doc "Close the extra parentheses around a value macro expansion.")
 				macro_value
@@ -800,14 +741,10 @@
 					(set cursor (call close_c_snapshot (& source) (& nodes) drop field extent callee/c_snapshot_bytes macro
 						caller/file (site/start.sub base)
 						(site/end.sub base)
-						(&mut output) cursor writing))
+							(&mut output) cursor name_prefix writing))
 					(return (call c_byte (&mut output) cursor 59u8 writing))))
 			(set cursor (call c_string_text (&mut output) cursor 7u32 writing))
-			(if
-				(:doc "Verify the saved value type without expanding the native macro again.")
-				exact_result
-				(then (return (call assert_c_macro_result (& source) (& nodes)
-					(& records) result index (&mut output) cursor name_prefix writing))))
+
 			(return cursor)))
 
 	(fn write_c_string_setup

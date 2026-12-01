@@ -12,8 +12,6 @@ from tempfile import TemporaryDirectory
 
 from check import check_phase, manifest_rows, run_program
 from check_macro_modes import declaration_available, macro_inventory
-from constant_result import folded_i32_result, folded_i32_results
-from headers import batch
 from headers.shards import STANDARDS, context_owners, parse_shard
 
 
@@ -51,6 +49,9 @@ def check_case(compiler, clang, runtime, fixtures, project, header, standard, fl
 	stage_project(fixtures, project, header, source, standard, flags, macro, selection)
 	env = {**os.environ, "CLANG": clang}
 	# Check header admission independently of the runtime's deployment requirements.
+	if unavailable == "[]" or unavailable == []:
+		unavailable = None
+		check_only = True
 	if unavailable is not None or check_only:
 		result = subprocess.run([compiler, "cc", "--check", "main.wove"],
 			cwd=project, env=env, capture_output=True, timeout=30)
@@ -72,38 +73,8 @@ def check_case(compiler, clang, runtime, fixtures, project, header, standard, fl
 		for expected in expected_runs:
 			run_program(project, project / "out", project.name, fixtures, expected)
 		return
-	# Give the optimizer the existing borrow guards for these constant views.
-	status = folded_i32_result(clang, runtime, project, standard,
-		[*flags, "-include", str(runtime / "wove_runtime.c")])
-	assert status == 42, (project.name, status)
-
-
-# Admit the native executable before proving every comparison in the full runtime context.
-def check_batch(compiler, clang, runtime, fixtures, cases, definition):
-	first = cases[0]
-	project = first.project.with_name(first.project.name + "-batch")
-	flags = [*first.flags, "-I.", "-Wall", "-Wextra", "-Wpedantic", "-Werror"]
-	members = [case.macro for case in cases]
-	try:
-		stage_project(fixtures, project, first.header, definition.template, first.standard, flags)
-		main = project / "main.wove"
-		main.write_text(batch.source_text(main.read_text(), members, definition))
-		oracle = project / "oracle.h"
-		oracle.write_text(batch.oracle_text(oracle.read_text(), members, definition))
-		result = subprocess.run([compiler, "bin", "main.wove", "-o", "out"], cwd=project,
-			env={**os.environ, "CLANG": clang}, capture_output=True, timeout=30)
-		assert result.returncode == 0, (project.name, result.stderr)
-		functions = [f"constant_case_{index}" for index in range(len(cases))]
-		values = folded_i32_results(clang, runtime, project, first.standard,
-			[*flags, "-include", str(runtime / "wove_runtime.c")], [*functions, "main"])
-		assert all(values[name] == 42 for name in [*functions, "main"]), (project.name, values)
-	except (AssertionError, subprocess.TimeoutExpired):
-		# A failed batch is never evidence of success: restore every original check and diagnostic.
-		for case in cases:
-			check_case(compiler, clang, runtime, fixtures, case.project, case.header,
-				case.standard, list(case.flags), **case.options())
-		return False
-	return True
+	# Host fixtures compare through their real executable, without inspecting generated C or LLVM IR.
+	run_program(project, project / "out", project.name, fixtures, {"exit": 42})
 
 
 # Run both fixture origins under all selected standard and feature profiles.
@@ -115,7 +86,6 @@ def main():
 	cases = list(manifest_rows(fixtures / "cases.tsv"))
 	optional = fixtures / "optional.tsv"
 	optional_cases = list(manifest_rows(optional)) if optional.is_file() else []
-	batch_definitions = batch.definitions(fixtures)
 	field_manifest = fixtures / "field-cases.tsv"
 	field_cases = list(manifest_rows(field_manifest)) if field_manifest.is_file() else []
 	profile_manifest = fixtures / "profile-cases.tsv"
@@ -174,7 +144,6 @@ def main():
 					unavailable=None if diagnostic == "-" else diagnostic,
 					selection=None if selection == "-" else selection,
 					runs=json.loads(runs[0]) if runs else None, check_only=runs[1:2] == ["check"])
-			optional_checks = []
 			# Test optional declarations according to the configured compiler's header.
 			for case_origin, native, macro, source, diagnostic, *mode in optional_cases:
 				if case_origin != origin:
@@ -186,7 +155,9 @@ def main():
 				if macro.startswith("&"):
 					present = declaration_available(clang, standard, native, macro[1:], effective_flags)
 				else:
-					inventory = macro_inventory(clang, standard, native, effective_flags)
+					inventory = macro_inventory(clang, standard, native, effective_flags,
+						names=tuple(sorted({name for row in optional_cases if row[1] == native
+							for name in row[2].split() if not name.startswith("&")})))
 					present = all(name.encode() in inventory for name in required_macros)
 				# A positive-only fixture runs when its native requirement is present.
 				if not present and diagnostic == "-":
@@ -194,17 +165,11 @@ def main():
 				run_fixture = mode[:1] == ["run"]
 				selection = mode[2] if len(mode) > 2 else None
 				label = macro.removeprefix("&") if len(required_macros) == 1 else Path(source).stem
-				optional_checks.append(batch.Case(project.with_name(f"{project.name}-{label}"),
-					header, standard, tuple([*flags, *extra_flags]), source, None if present else diagnostic,
-					run_fixture, None if run_fixture else required_macros[0], selection))
-			# Only consecutive positives with one declared comparison template can share a native build.
-			for group in batch.groups(optional_checks, batch_definitions):
-				if len(group) > 1:
-					check_batch(installed, clang, runtime, fixtures, group, batch_definitions[group[0].source])
-				else:
-					case = group[0]
-					check_case(installed, clang, runtime, fixtures, case.project, case.header,
-						case.standard, list(case.flags), **case.options())
+				check_case(installed, clang, runtime, fixtures, project.with_name(f"{project.name}-{label}"),
+					header, standard, [*flags, *extra_flags], source=source,
+					unavailable=None if present else diagnostic, execute=run_fixture,
+					macro=None if run_fixture else required_macros[0], selection=selection)
+
 	# Preserve standalone output while making each scheduled shard's coverage explicit.
 	if shard_count == 1:
 		print(f"{fixtures.name}.h: bundled and project values checked in {len(STANDARDS) * len(profiles)} host profiles")

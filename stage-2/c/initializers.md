@@ -5,6 +5,11 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Fresh native storage initialization
 
+Native bridge declarations are trusted. These contracts describe Wove data
+binding, bounds, ownership, and lifetimes; they do not validate declarations
+against native prototypes or layouts. Clang handles actual emitted calls.
+Historical prototype-check references below are superseded by this boundary.
+
 ```wove
 (fn initialize
 	(:doc "Produce a fresh complete or partial object that owns every reported row.")
@@ -53,7 +58,6 @@ No separate partial-state protocol, append/reuse transition, flag policy or
 header-specific check is implied. Zeroed backing alone does not establish
 that a native destructor is legal.
 
-The earlier narrow numbered replay certificate does not model these finite
-captures, so it retains their original context. The complete-context
-experiment keeps the captures with the native unit and can isolate
-independent Wove helpers under its existing preprocessing and ABI checks.
+Initializer captures remain in the compiler's complete emitted C translation
+unit. Their native values and calls are processed by Clang; Wove does not
+certify the bridge declarations or reconstruct a separate include context.

@@ -56,7 +56,6 @@ def check_split(probe, runner, compiler, fixture, case, root):
 		for symbol in case["native"]:
 			present = re.search(rb"\b" + symbol.encode() + rb"\b", data)
 			assert bool(present) == (name == "foreign.c"), (name, symbol)
-		assert (b"Wove C fixed prototype" in data) == (name == "foreign.c"), name
 
 	for directory, units in (("serial", {"main.c": source}), ("numbered", parts)):
 		stage = root / directory

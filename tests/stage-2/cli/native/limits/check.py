@@ -11,7 +11,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from constant_result import folded_i32_result
+from check_macro_modes import macro_inventory
 
 
 C_TYPES = {"i32": "int32_t", "u32": "uint32_t", "i64": "int64_t", "u64": "uint64_t"}
@@ -23,15 +23,6 @@ PROFILES = {
 	"posix": ("-D_POSIX_C_SOURCE=200809L",),
 	"extensions": ("-D_GNU_SOURCE=1", "-D_DARWIN_C_SOURCE=1"),
 }
-
-
-# Read native macro presence under the same mode and feature flags as wovec.
-def macro_names(clang, standard, flags):
-	capture = subprocess.check_output(
-		[clang, f"-std={standard}", *flags, "-E", "-dM", "-include", "limits.h", "-x", "c", "-"],
-		input=b"", timeout=30)
-	return {fields[1].decode("ascii") for line in capture.splitlines()
-		if len(fields := line.split(None, 2)) == 3 and fields[0] == b"#define"}
 
 
 # Repeat each templated line once per native declaration in manifest order.
@@ -72,9 +63,9 @@ def check_unavailable(compiler, project, env, native_names, cases):
 			project.name, path.name, result.stderr)
 
 
-# Report the manifest member if Clang folds the test to a mismatch.
+# Report the manifest member if the real executable reports a comparison mismatch.
 def assert_constant_result(clang, runtime, project, standard, flags, selected):
-	status = folded_i32_result(clang, runtime, project, standard, flags)
+	status = subprocess.run([project / "out"], cwd=project, capture_output=True, timeout=30).returncode
 	# A constant failure stores the manifest position in the return value.
 	if 64 <= status < 64 + len(selected):
 		raise AssertionError((project.name, selected[status - 64][0], "value mismatch"))
@@ -84,7 +75,8 @@ def assert_constant_result(clang, runtime, project, standard, flags, selected):
 # Verify live bindings and the applicable missing-declaration fixtures.
 def check_profile(compiler, clang, runtime, project, templates, members, cases, standard, flags):
 	project.mkdir()
-	native_names = macro_names(clang, standard, flags)
+	native_names = {name.decode() for name in macro_inventory(clang, standard, "limits.h", tuple(flags),
+		names=tuple(name for name, _, _ in members))}
 	required = {name for name, _, availability in members if availability == "required"}
 	assert required <= native_names, (project.name, required - native_names)
 	selected = [(name, kind) for name, kind, _ in members if name in native_names]
@@ -97,7 +89,7 @@ def check_profile(compiler, clang, runtime, project, templates, members, cases, 
 	built = subprocess.run([compiler, "bin", "main.wove", "-o", "out"],
 		cwd=project, env=env, capture_output=True, timeout=30)
 	assert built.returncode == 0, (project.name, built.stderr)
-	# Every typed comparison against the C oracle must fold to success.
+	# Every typed comparison against the C oracle must execute successfully.
 	assert_constant_result(clang, runtime, project, standard, flags, selected)
 	check_unavailable(compiler, project, env, native_names, cases)
 	return {name for name, _ in selected}

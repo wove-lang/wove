@@ -4,15 +4,15 @@
 	(:doc `Read the C representation and ownership contract from selected bridge types.
 
 	Retain each representation literal and optional destructor as original tree
-	rows. Check its decoded spelling before accepting the contract.`)
+	rows. Decode the Wove string and retain native spelling opaquely.`)
 
 	(use wove-file "../text/match.wove" (only (as is_byte_at is_head_byte) is_three_bytes))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
-	(use wove-file "./scan.wove" (only skip_whitespace (type SourceNode) (type Token)))
+	(use wove-file "./scan.wove" (only (type SourceNode) (type Token)))
 	(use wove-file "./module.wove" (only form_parts next_form_metadata next_form_operand source_keyword validate_form_metadata (type FormParts)))
 	(use wove-file "./strings.wove" (only decode_string))
 	(use wove-file "./c_markers.wove" (only read_c_long_double read_c_nullptr_type (type CMarker)))
-	(use wove-file "../c/identifiers.wove" (only is_c_identifier_start is_c_identifier_byte is_c_identifier))
+	(use wove-file "../c/identifiers.wove" (only is_c_identifier))
 
 	(struct COwnerRead
 		(:doc "Describe the native owner's destructor and the storage, count, and layout evidence its contract requires.")
@@ -47,64 +47,6 @@
 		(returns bool)
 		(body (return (bool:and (name/kind.eq 1u32)
 			(call is_c_identifier (& source) name/start name/end)))))
-
-	(fn is_c_pointer_spelling
-		(:doc `Accept C type words followed by one or more pointer stars.
-
-		Restrict the text to type words, horizontal space, and pointer stars.
-		The C compiler resolves the type words against the selected header.`)
-		(params (source (& ([] u8))))
-		(returns bool)
-		(body
-			(let-mut cursor 0i32)
-			(let-mut word (bool false))
-			(let-mut in_word (bool false))
-			(let-mut pointer (bool false))
-			(while
-				(:doc "Once the first pointer star appears, only stars and space can follow.")
-				(cursor.lt source.len)
-				(body
-					(let byte source[cursor])
-					(if
-						(:doc "Horizontal space separates words and may surround each star.")
-						(bool:or (byte.eq 32u8) (byte.eq 9u8))
-						(then (set in_word (bool false)))
-						(else
-							(if
-								(:doc "The pointer suffix follows a native type spelling.")
-								(byte.eq 42u8)
-								(then
-									(if word.not (then (return (bool false))))
-									(set pointer (bool true)))
-								(else
-									(if
-										(:doc "Each type word is an ASCII C identifier.")
-										(pointer.or (bool:not (bool:or (call is_c_identifier_start byte)
-											(in_word.and (call is_c_identifier_byte byte)))))
-										(then (return (bool false))))
-									(set word (bool true))
-									(set in_word (bool true))))))
-					(set cursor cursor.inc)))
-			(return pointer)))
-
-	(fn is_c_pointer_candidate
-		(:doc "Allow explicit pointers and a single identifier that C can verify as a pointer typedef.")
-		(params (text (& ([] u8)))) (returns bool)
-		(body (return (bool:or (call is_c_pointer_spelling (& text))
-			(call is_c_identifier (& text) 0i32 text.len)))))
-
-	(fn c_type_uses_typedef
-		(:doc "Distinguish a checked pointer typedef candidate from a spelling with explicit stars.")
-		(params (source (& ([] u8))) (literal SourceNode)) (returns bool)
-		(body
-			(let start literal/start)
-			(let end literal/end)
-			(let-mut text ([]:alloc u8 (end.sub start)))
-			(let decoded (call decode_string (& source)
-				(Token.new (kind 2u32) (start start) (end end) (error 0u32) (reason 0u32))
-				(&mut text)))
-			(return (decoded/error.eqz.and
-				(call is_c_identifier (& text) 0i32 decoded/written)))))
 
 	(fn owner_read
 		(:doc `Package an owner contract or its original failing span.`)
@@ -449,88 +391,8 @@
 				(then (return (call owner_read -1i32 -1i32 (bool false) node 23u32))))
 			(return read)))
 
-	(fn c_owner_uses_typedef
-		(:doc "Identify a pointer owner whose indirection must be verified against the C header.")
-		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (owner COwnerRead))
-		(returns bool)
-		(body
-			(return (owner/drop.not-ltz.and
-				(owner/storage.not.and
-					(call c_type_uses_typedef (& source)
-						nodes[owner/native]))))))
-
-	(fn is_c_type_words
-		(:doc `Accept C type words separated by horizontal whitespace.`)
-		(params (text (& ([] u8))))
-		(returns bool)
-		(body
-			(let-mut cursor 0i32)
-			(let-mut word (bool false))
-			(let-mut in_word (bool false))
-			(while
-				(:doc "Only horizontal space may separate C identifiers in a scalar type spelling.")
-				(cursor.lt text.len)
-				(body
-					(let byte text[cursor])
-					(if
-						(:doc "Each word starts with a valid C identifier start byte.")
-						(bool:or (byte.eq 32u8) (byte.eq 9u8))
-						(then (set in_word (bool false)))
-						(else
-							(if
-								(:doc "Reject operators, pointer stars, and preprocessor punctuation.")
-								(bool:not (bool:or (call is_c_identifier_start byte)
-									(in_word.and (call is_c_identifier_byte byte))))
-								(then (return (bool false))))
-							(set word (bool true))
-							(set in_word (bool true))))
-					(set cursor cursor.inc)))
-			(return word)))
-
-	(fn c_type_word_end
-		(:doc "Stop a decoded C type word at whitespace or the end of the spelling.")
-		(params (text (& ([] u8))) (start i32)) (returns i32)
-		(body
-			(let-mut cursor start)
-			(while
-				(:doc "A word ends before the first byte outside the C identifier grammar.")
-				(bool:and (cursor.lt text.len)
-					(call is_c_identifier_byte text[cursor]))
-				(body (set cursor cursor.inc)))
-			(return cursor)))
-
-	(fn is_long_double_spelling
-		(:doc "Match two C specifiers in either order after decoding their literal.")
-		(params (text (& ([] u8)))) (returns bool)
-		(body
-			(let length text.len)
-			(let first (call skip_whitespace (& text) 0i32))
-			(let first_end (call c_type_word_end (& text) first))
-			(let second (call skip_whitespace (& text) first_end))
-			(let second_end (call c_type_word_end (& text) second))
-			(if
-				(:doc "Only two complete words can contribute to the built-in type.")
-				(i32:not-eq (call skip_whitespace (& text) second_end) length)
-				(then (return (bool false))))
-			(return (bool:or
-				(bool:and (call same_bytes (& text) first first_end (& long_word) 0i32 4i32)
-					(call same_bytes (& text) second second_end (& double_word) 0i32 6i32))
-				(bool:and (call same_bytes (& text) first first_end (& double_word) 0i32 6i32)
-					(call same_bytes (& text) second second_end (& long_word) 0i32 4i32))))))
-
-	(fn is_c_long_double
-		(:doc "Recognize the specifiers of an unqualified native long double type.")
-		(params (source (& ([] u8))) (start i32) (end i32)) (returns bool)
-		(body
-			(let-mut decoded ([]:alloc u8 (end.sub start)))
-			(let value (call decode_string (& source)
-				(Token.new (kind 2u32) (start start) (end end) (error 0u32) (reason 0u32))
-				(&mut decoded)))
-			(return (value/error.eqz.and
-				(call is_long_double_spelling (& (decoded.range 0i32 value/written)))))))
-
 	(fn c_type_exact
-		(:doc "Classify declared exact typedefs and the intrinsic long double spelling.")
+		(:doc "Return only exact scalar roles explicitly declared in Wove.")
 		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (read COwnerRead))
 		(returns u32)
 		(body
@@ -539,24 +401,10 @@
 				(:doc "An explicit exact-type contract supplies the category.")
 				exact.gtz
 				(then (return exact)))
-			(let literal nodes[read/native])
-			(if
-				(:doc "The intrinsic floating spelling already identifies its exact type.")
-				(call is_c_long_double (& source) literal/start literal/end)
-				(then (return c_exact_long_double)))
 			(return 0u32)))
 
-	(fn is_typedef_identifier
-		(:doc "Allow one ordinary C identifier with surrounding horizontal whitespace.")
-		(params (text (& ([] u8)))) (returns bool)
-		(body
-			(let first (call skip_whitespace (& text) 0i32))
-			(let end (call c_type_word_end (& text) first))
-			(return (bool:and (i32:eq (call skip_whitespace (& text) end) text.len)
-				(call is_c_identifier (& text) first end)))))
-
 	(fn check_c_type_spelling
-		(:doc `Check the spelling of a value or pointer representation before emitting it.`)
+		(:doc `Decode the Wove representation string without interpreting its native syntax.`)
 		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (read COwnerRead))
 		(returns COwnerRead)
 		(body
@@ -572,27 +420,14 @@
 				(:doc "Attribute a failed decode to the native type operand.")
 				value/error.gtz
 				(then (return (call owner_read -1i32 -1i32 (bool false) literal 23u32))))
-			(let length value/written)
-			(let owned (i32:lt -1i32 read/drop))
 			(if
-				(:doc "An exact typedef represents an unowned value named by one C identifier.")
-				(read/exact_typedef.gtz.and
-					(bool:or (owned.or read/storage)
-						(bool:not (call is_typedef_identifier (& (decoded.range 0i32 length))))))
-				(then (return (call owner_read -1i32 -1i32 (bool false) literal 23u32))))
-			(let valid (bool:or
-				(bool:and (owned.not.or read/storage)
-					(call is_c_type_words (& (decoded.range 0i32 length))))
-				(owned.and
-					(call is_c_pointer_candidate (& (decoded.range 0i32 length))))))
-			(if
-				(:doc "Keep a bad representation at the original quoted operand.")
-				valid.not
+				(:doc "Exact scalar roles cannot simultaneously declare owning storage or a destructor.")
+				(read/exact_typedef.gtz.and (read/storage.or read/drop.not-ltz))
 				(then (return (call owner_read -1i32 -1i32 (bool false) literal 23u32))))
 			(return read)))
 
 	(fn check_c_type
-		(:doc `Read a native alias and check its C representation against the ownership contract.`)
+		(:doc `Read a native alias and its declared Wove ownership contract.`)
 		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (node SourceNode))
 		(returns COwnerRead)
 		(body

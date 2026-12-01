@@ -7,25 +7,8 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
-import re
 
 from syntax import IDENTIFIER, Atom, Form, Node, SourceError, form, identifier
-
-
-C_TYPE_SPELLING = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?: +[A-Za-z_][A-Za-z0-9_]*)*(?: *\*)*")
-# Match the byte pointer qualifications accepted by native C bridge arguments.
-_C_READONLY_MEMBERS = (
-	"const void *p0; const char *p1; const signed char *p2; const unsigned char *p3; "
-	"const volatile void *p4; const volatile char *p5; "
-	"const volatile signed char *p6; const volatile unsigned char *p7;"
-)
-_C_WRITABLE_MEMBERS = (
-	"void *p8; char *p9; signed char *p10; unsigned char *p11; "
-	"volatile void *p12; volatile char *p13; volatile signed char *p14; volatile unsigned char *p15;"
-)
-_C_BYTE_UNION = "union __attribute__((__transparent_union__))"
-C_READONLY_BYTES = f"{_C_BYTE_UNION} {{{_C_READONLY_MEMBERS}}}"
-C_WRITABLE_BYTES = f"{_C_BYTE_UNION} {{{_C_WRITABLE_MEMBERS}{_C_READONLY_MEMBERS}}}"
 
 
 @dataclass(eq=False, frozen=True)
@@ -78,8 +61,8 @@ def read_native_type(node: Form) -> tuple[str, dict[str, Node] | None]:
 	if spelling is None:
 		raise SourceError(node.line)
 	operand, = form(spelling, arity=1).operands
-	# Keep the printed spelling inside ordinary C type tokens.
-	if not isinstance(operand, Atom) or not operand.quoted or not C_TYPE_SPELLING.fullmatch(operand.text):
+	# Keep the Wove string operand; Clang interprets its native spelling.
+	if not isinstance(operand, Atom) or not operand.quoted:
 		raise SourceError(operand.line)
 	# Opaque typedefs do not describe C record fields.
 	if node.tag == "type":

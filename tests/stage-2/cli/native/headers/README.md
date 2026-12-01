@@ -35,37 +35,13 @@ A header fixture may supply `ldlibs.tsv` with one native linker library per
 row. The runner puts those libraries in the project build options without
 passing them to header probes or compilation-only checks.
 
-Optional macro markers accept bare function-like names and legacy spellings
-with parameter lists. A marker `&NAME` probes the native declaration itself
-under the same C mode and flags, for functions without a macro contract.
+Fixture requirements name a finite set of macros. Clang evaluates their
+presence and numeric target facts in generated enum probes, and the runner
+decodes the resulting JSON. A marker `&NAME` asks Clang about the native
+declaration under the same standard and feature flags. These observations
+select portable test inputs; they do not audit a Wove bridge declaration.
 
-A fixture can opt consecutive positive scalar comparisons into shared native
-builds using `constant-batches.tsv`: original source, batch template, selected
-C oracle function, and a JSON list of all member-specific C oracle functions.
-Templates expand lines containing `BATCH_MEMBER`, `BATCH_ORACLE` or
-`BATCH_FUNCTION` once per member. The shared C oracle retains its common
-declarations and assertions; each explicit `#ifdef TEST_MEMBER` block is copied
-with distinct function names for every member. Keep typed comparison families
-in separate templates and preserve the original comparison in each function.
-
-Groups stay within one provider, header, standard, exact flag tuple and source.
-Diagnostic, runtime and selection cases end a group and run individually.
-Each batch must build and link successfully, then the original full-runtime
-`-O2 -S -emit-llvm` invocation must prove an exact `ret i32 42` for every member
-function and the aggregate entry. Build failures, missing functions,
-nonconstant bodies or wrong results fall back to the original individual
-checks, including their diagnostic spans. No producer object is reused.
-
-`make test-native-constant-batches` covers native build/link rejection,
-nonconstant and wrong members, aggregate-only false positives, runtime macro
-context and optimization-sensitive constant predicates. The inventory check
-also compares batched and individual logical cases, order and cached queries.
-
-Control inputs live under `constant-controls/`: `members.tsv` declares native
-members, `native.tsv` supplies flags and admission/fallback expectations,
-`planning.tsv` describes grouping boundaries, and `proofs.tsv` names the C
-fixtures, requested functions and LLVM results. Proof flags expand `{runtime}`
-to the selected runtime directory. The proof matcher uses the compiler's
-function-role/Base62-ordinal/name separator, so an unrelated source-name suffix
-cannot satisfy a missing member. The manifest includes a collision rejection
-and valid Base62/extended-prefix cases.
+Each host comparison builds and runs its original typed Wove fixture against
+the native oracle. The runner does not parse C conditional blocks, preprocessor
+macro listings, or LLVM IR function bodies. The old constant batching and
+LLVM-based proof controls were retired with that inspection path.

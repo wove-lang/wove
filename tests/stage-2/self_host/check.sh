@@ -35,7 +35,7 @@ done
 
 output=custom-output
 numbered="$output/stage-2/numbered-headers"
-native_import=stage-2/clang/replay.wove
+native_import=stage-2/clang/values.wove
 seed_import=stage-2/source/scan.wove
 asset=stage-2/clang/templates/probe_header.tmpl.h
 native_unit=stage-2/.wovec-cache/default/wovec/bin/main.c
