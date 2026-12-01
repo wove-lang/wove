@@ -2677,7 +2677,7 @@ class NativeDeclarations:
 			spelling, fields = read_native_type(node)
 			# A typedef takes its representation and pointer-owner marker from the bridge.
 			if fields is None:
-				owner = next((pragma for pragma in native_pragmas(node) if pragma.tag == "c_owned"), None)
+				owner = next((pragma for pragma in native_pragmas(node) if pragma.tag == "c-ext-owned"), None)
 				storage_drop = None
 				pointer_drop = None
 				# The simple owner forms name the native destructor, with an explicit marker for storage.
@@ -2816,12 +2816,12 @@ class NativeDeclarations:
 			if pragma.tag == "cfg":
 				continue
 			# A macro uses its declared scalar inputs but contributes no addressable prototype.
-			if pragma.tag == "c_macro":
+			if pragma.tag == "c-ext-macro":
 				form(pragma, arity=0)
 				macro = True
 				continue
 			# A named variadic tail keeps fixed arity and names its first promoted argument.
-			if pragma.tag == "c_variadic":
+			if pragma.tag == "c-ext-variadic":
 				first, = form(pragma, arity=1).operands
 				position = positions.get(identifier(first))
 				# C requires a fixed prefix, and this slice admits scalar tail operands.
@@ -2833,7 +2833,7 @@ class NativeDeclarations:
 				variadic_start = position
 				continue
 			# A nullable native reference accepts either its ordinary loan or literal null.
-			if pragma.tag == "c_nullable":
+			if pragma.tag == "c-ext-nullable":
 				names = tuple(map(identifier, pragma.operands))
 				# Only reference formals use this nullable representation in the seed.
 				if not names or any(not isinstance(parameters.get(name), (NativeRef, NativePlaceRef)) for name in names):
@@ -2841,7 +2841,7 @@ class NativeDeclarations:
 				nullable.update(names)
 				continue
 			# An initializer can borrow inactive storage and make it active on success.
-			if pragma.tag == "c_init":
+			if pragma.tag == "c-ext-init":
 				operand, = form(pragma, arity=1).operands
 				name = identifier(operand)
 				kind = parameters.get(name)
@@ -2851,15 +2851,15 @@ class NativeDeclarations:
 				initializers.add(name)
 				continue
 			# Resolve string and null contracts before lowering any arguments.
-			if pragma.tag in ("c_cstr", "c_null"):
+			if pragma.tag in ("c-ext-cstr", "c-ext-null"):
 				names = tuple(map(identifier, pragma.operands))
 				# Both contracts describe byte parameters in this subset.
 				if not names or any(parameters.get(name) not in (_BYTE_VIEW, _MUT_BYTE_VIEW) for name in names):
 					raise SourceError(pragma.line)
-				(strings if pragma.tag == "c_cstr" else null_only).update(names)
+				(strings if pragma.tag == "c-ext-cstr" else null_only).update(names)
 				continue
 			# Vector operands detach call-scoped C strings from a shared row view.
-			if pragma.tag == "c_cstrs":
+			if pragma.tag == "c-ext-cstrs":
 				names = tuple(map(identifier, pragma.operands))
 				# The original array owns one byte buffer for each row.
 				if not names or any(parameters.get(name) != _C_STRING_ROWS for name in names):
@@ -2867,7 +2867,7 @@ class NativeDeclarations:
 				vectors.update(names)
 				continue
 			# A text snapshot returns a nullable byte owner, optionally releasing the native text.
-			if pragma.tag == "c_snapshot":
+			if pragma.tag == "c-ext-snapshot":
 				# One C result carries one snapshot contract.
 				if snapshot is not None or not pragma.operands:
 					raise SourceError(pragma.line)
@@ -2889,7 +2889,7 @@ class NativeDeclarations:
 				snapshot = NativeStringResult(fields.get("drop"), fields.get("field"), fields.get("extent"))
 				continue
 			# Element extents use a captured integer or a checked literal count.
-			if pragma.tag == "c_array":
+			if pragma.tag == "c-ext-array":
 				buffer, count = form(pragma, arity=2).operands
 				name = identifier(buffer)
 				# A typed array contract needs a unique non-vector view.
@@ -2911,7 +2911,7 @@ class NativeDeclarations:
 				arrays[name] = (positions[name], length)
 				continue
 			# Byte extents use either one count or a size and count product.
-			if pragma.tag != "c_bytes" or len(pragma.operands) not in (2, 3):
+			if pragma.tag != "c-ext-bytes" or len(pragma.operands) not in (2, 3):
 				raise SourceError(pragma.line)
 			buffer, *factors, count = map(identifier, pragma.operands)
 			# The guarded view and all factors retain their exact captured types.
@@ -2972,7 +2972,7 @@ class NativeDeclarations:
 		if adaptations:
 			if len(adaptations) != 1 or node.tag != "let":
 				raise SourceError(node.line)
-			mode, = form(adaptations[0], "c_snapshot", 1).operands
+			mode, = form(adaptations[0], "c-ext-snapshot", 1).operands
 			element, = checked_form(operand, "[]", 1).operands
 			# A borrowed table is not writable through its snapshot binding.
 			if identifier(mode) != "cstrs" or read_owned_element(element, {}) != _OWNED_BYTE_ROW:
