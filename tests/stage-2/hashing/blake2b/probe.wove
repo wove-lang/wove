@@ -5,6 +5,14 @@
 	(use wove-file "../../../../stage-2/hashing/blake2b.wove" (only (type Blake2b) blake2b
 		blake2b_update blake2b_number blake2b_field blake2b_words blake2b_finish))
 	(use wove-file "../../../../stage-2/text/bytes.wove" (only same_bytes))
+	(use wove-file "../../../../stage-2/cli/values.wove" (only argv_decimal argv_signed))
+	(use wove-file "../../../../stage-2/llvm-libc/stdio.wove" (only))
+	(use c-header "<stdio.h>" (only fputs (value stderr)))
+
+	(let raw_mode "raw")
+	(let fields_mode "fields")
+	(let invalid_mode "Expected a raw or fields fixture\n")
+	(let invalid_split "Invalid fixture input split\n")
 
 	(fn check_raw
 		(params (input (& ([] u8))) (split i32)
@@ -84,4 +92,76 @@
 			(return (call same_bytes (& text) (i32 0) ([]:len text)
 				(& expected_text) (i32 0) ([]:len expected_text)))))
 
-	(fn main (params (entry_spans (& ([] (& ([] u8)))))) (returns i32) (body (return (i32 0)))))
+	(fn hex_digit
+		(:doc "Decode only the lowercase hexadecimal alphabet accepted by the original C driver.")
+		(params (byte u8)) (returns i32)
+		(body
+			(if (bool:and (u8:not-lt byte 48u8) (u8:not-lt 57u8 byte))
+				(then (return (i32:sub byte.to-i32 48i32))))
+			(if (bool:and (u8:not-lt byte 97u8) (u8:not-lt 102u8 byte))
+				(then (return (i32:add (i32:sub byte.to-i32 97i32) 10i32))))
+			(return -1i32)))
+
+	(fn hex_bytes
+		(:doc "Fill an owned byte buffer from an exact hex spelling, using a lone dash only for empty input.")
+		(params (hex (& ([] u8))) (bytes (mut ([] u8)))) (returns bool)
+		(body
+			(if bytes.len.eqz
+				(then (return (bool:and (hex.len.eq 1i32) (u8:eq hex[0i32] 45u8)))))
+			(if (hex.len.not-eq (bytes.len.mul 2i32)) (then (return (bool false))))
+			(for (let index) (range 0i32 bytes.len)
+				(body
+					(let offset (index.mul 2i32))
+					(let high (call hex_digit hex[offset]))
+					(let low (call hex_digit hex[offset.inc]))
+					(if (high.ltz.or low.ltz) (then (return (bool false))))
+					(let value (i32:add (high.mul 16i32) low))
+					(bytes.set index value.to-u8)))
+			(return (bool true))))
+
+	(fn input_split
+		(:doc "Retain strtol's leading C whitespace, optional sign and complete decimal spelling within the input bound.")
+		(params (text (& ([] u8))) (length i32)) (returns i32)
+		(body
+			(let-mut cursor 0i32)
+			(while (cursor.lt text.len)
+				(body
+					(let byte text[cursor])
+					(if (bool:not (bool:or (byte.eq 32u8) (bool:and (byte.not-lt 9u8) (u8:not-lt 13u8 byte))))
+						(then (break)))
+					(set cursor cursor.inc)))
+			(let decoded (call argv_decimal (& text) cursor text.len (bool true)))
+			(if decoded/valid.not (then (return -1i32)))
+			(let split (call argv_signed decoded))
+			(if (split.ltz.or (split.gt length)) (then (return -1i32)))
+			(return split)))
+
+	(fn main
+		(:doc "Own decoded fixture buffers and forward the original argv protocol to unchanged digest assertions.")
+		(params (entry_spans (& ([] (& ([] u8)))))) (returns i32)
+		(body
+			(let raw (bool:and (entry_spans.len.eq 8i32)
+				(call same_bytes (& entry_spans[1i32]) 0i32 ([]:len entry_spans[1i32]) (& raw_mode) 0i32 raw_mode.len)))
+			(let fields (bool:and (entry_spans.len.eq 6i32)
+				(call same_bytes (& entry_spans[1i32]) 0i32 ([]:len entry_spans[1i32]) (& fields_mode) 0i32 fields_mode.len)))
+			(if (bool:not (raw.or fields))
+				(then
+					(let written (call fputs (& invalid_mode) stderr))
+					(return 1i32)))
+			(let input_hex (& entry_spans[2i32]))
+			(let length (input_hex.len.div 2i32))
+			(let split (call input_split (& entry_spans[3i32]) length))
+			(if split.ltz
+				(then
+					(let written (call fputs (& invalid_split) stderr))
+					(return 1i32)))
+			(let-mut input ([]:alloc u8 length))
+			(let-mut early ([]:alloc u8 32i32))
+			(if (bool:not (bool:and (call hex_bytes (& input_hex) (&mut input))
+				(call hex_bytes (& entry_spans[4i32]) (&mut early)))) (then (return 1i32)))
+			(if fields
+				(then (return (call check_fields (& input) split (& early) (& entry_spans[5i32])))))
+			(let-mut final ([]:alloc u8 32i32))
+			(if (bool:not (call hex_bytes (& entry_spans[6i32]) (&mut final))) (then (return 1i32)))
+			(return (call check_raw (& input) split (& early) (& entry_spans[5i32])
+				(& final) (& entry_spans[7i32]))))))
