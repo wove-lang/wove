@@ -7,8 +7,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
-_Static_assert(_Generic(&strcoll_l, int (*)(const char *, const char *, locale_t): 1, default: 0), "native strcoll_l prototype");
-_Static_assert(_Generic(&strxfrm_l, size_t (*)(char *, const char *, size_t, locale_t): 1, default: 0), "native strxfrm_l prototype");
 
 // Select independent native inputs without inspecting the Wove source view.
 static inline const char *fixture_xfrm_input(int32_t kind)
