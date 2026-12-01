@@ -111,6 +111,8 @@ Indices and range endpoints are `i32`. Ranges are half-open and indexing checks 
 
 `([] T)` owns growable storage; `([] T N)` is an inline fixed layout. Borrow permissions wrap the referred-to type: `(shared ([] T))`, `(mut ([] T))`, `(shared Header)`, or `(mut i32)`. An exact view keeps its extent inside the array form, such as `(shared ([] u8 4))`. The entry argument type is `(shared ([] (shared ([] u8))))`; its rows are shared byte descriptors, distinct from a view of owning byte arrays `(shared ([] ([] u8)))`. These forms preserve the same element, lifetime, and mutability checks.
 
+`[]` is the public array type head and operation namespace. The obsolete builtins `(array T)` and `array:alloc` are rejected. `array` remains an ordinary user identifier, including in type names and receiver expressions.
+
 | Use | Write |
 | --- | --- |
 | Heap owner | `([] u8)`. Allocate with `([]:alloc u8 count)`. Copyable slots start zeroed. Owning slots start unfilled. |
