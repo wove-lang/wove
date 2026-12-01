@@ -33,7 +33,8 @@ already carries it. Improvements below are work items, not implemented behavior.
 | Source 27 | Missing active provider; `invalid Wove source` | Importing use, requested provider path, supplied-file lookup | Requested provider identity | Name the path that could not be resolved; do not claim an I/O cause the lookup did not observe. |
 | Source 28 | Active import cycle; `invalid Wove source` | Closing use and active import walk | Earlier participating uses | Label the cycle-closing import and retain the active chain as related evidence. |
 | Source 29 | Unavailable selected Wove function or type | Requested export, provider path, selector namespace; `selector_reports.wove` already formats missing exports | Semantic fields are flattened into message text | Preserve export and provider identity as fields; keep the existing useful wording. See #824. |
-| Source 30, 33 | Conflicting import/bridge binding or duplicate declaration; `invalid Wove source` | New name, namespace, matching earlier definition | Earlier definition and collision category | Name the duplicate and label the original declaration. |
+| Source 30, ordinary Wove definitions | Repeated top-level function/type/value name | Checked namespace, repeated name, original declaration | Owned name/kind and original definition are retained by #1412 | Preserve the existing graph rejection and namespace rules. |
+| Other Source 30, 33 | Import/bridge conflict, parameter/field/local duplicate, export collision; `invalid Wove source` | Contract-specific name and earlier declaration, where known | Earlier definition and collision category | Keep these distinct contracts outside the ordinary declaration explanation. |
 | Source 31 | Entry module excluded by selection; `invalid Wove source` | Entry module and cfg/target context | Why the entry is inactive | Explain that the selected entry is excluded; report the effective selection facts. Coordinate #1256. |
 | Source 34 | Unavailable local/function/record/field; `invalid Wove source` | Requested name, lexical namespace and lookup category | Name and lookup category | Say which name cannot be resolved in which namespace; avoid suggesting a similarly spelled name without checking visibility. |
 | Source 23 | Invalid signature, type, generic argument, record field, or C contract; `invalid Wove source` | Expected type/parameter kind, actual operand, defining declaration | Expected versus actual and specific reason | Preserve the failing contract and exact type identities, including defining module for nominal types. |
@@ -351,3 +352,39 @@ two u32 facts and that location, or 20 logical bytes. Their containing records
 inherit the cost. No source token, constant cache, layout row or diagnostic
 context grows. The packet uses its existing related snapshot and bounded
 text allowance.
+
+## Ordinary declaration conflicts
+
+[#1412](https://github.com/wove-lang/wove/issues/1412) verifies that ordinary
+top-level duplicates reject in `source/graph.wove:collect_definition` with
+Source 30, before the scalar Source 33 checks. Its existing lookup has already
+matched the file, namespace and exact name. Only an earlier ordinary Wove
+definition in that file produces reason 30, `duplicate_wove_declaration`;
+public numeric codes alone never select this explanation.
+
+The captured kind is the checked namespace: function, type, or value. The
+type namespace includes structs, enums and callable aliases, so a struct/enum
+conflict is accurately described as a duplicate type declaration. The
+existing primary name span stays unchanged. A compact `DeclarationConflict`
+retains the earlier name's original file and byte interval through graph
+collection, recovery, and native or standalone reporting. The packet owns
+the repeated name, kind and original source snapshots before either renderer
+runs. JSON exposes `name`, `declaration_kind`, and related evidence labeled
+`original declaration is here`; human output uses the same prepared meaning.
+No renderer resolves names, parses source, or guesses a deletion or rename.
+
+Import/bridge collisions, duplicate parameters/fields/locals, malformed
+signatures and public C export/private-symbol conflicts keep their existing
+contracts. Selection, shadowing, separate namespaces, generic declarations,
+and bundled/user bridge rules are unchanged. Invalid or missing checked kind
+facts retain the standalone generic fallback. Optional original evidence is
+omitted when invalid; a known path remains useful without a source snapshot.
+
+The [declaration contracts](../../tests/stage-2/diagnostics/declarations/README.md)
+record the frozen baseline, precise consumer adoption, recovery and owned
+packet tests. `GraphRead`, `FileRead`, and `GraphResult` each append 16 logical
+bytes of conflict facts. `DiagnosticContext` appends one u32 kind, preserving
+integer type at field 5; `DiagnosticDescription` appends two text ranges.
+Containing records inherit these costs. Scanner tokens, `SourceFailure`,
+`GraphBinding` and lookup caches do not grow. Only the rejecting branch
+captures a conflict, and no successful resolver walk is added.
