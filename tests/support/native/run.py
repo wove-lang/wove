@@ -136,7 +136,9 @@ def main():
 				shutil.copy2(manifest.parent / source, root / target)
 			for name in spec["defaults"].get("executable", []):
 				(root / name).chmod(0o700)
-			observed = steps(spec["defaults"]["steps"], root, case_values, groups, case_environment)
+			# Case-local argument groups override manifest and host groups without changing build setup.
+			case_groups = {**groups, **case.get("groups", {})}
+			observed = steps(spec["defaults"]["steps"], root, case_values, case_groups, case_environment)
 			record = {"name": case["name"], "values": case.get("values", {}), "observations": observed}
 			(root / "receipt.json").write_text(json.dumps(record, indent=2) + "\n")
 			results.append(record)
