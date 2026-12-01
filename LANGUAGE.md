@@ -256,7 +256,7 @@ Native inline extents may also name a native `(const COUNT i32)` or an admitted
 native integer constant alias in the field's defining provider, as in
 `(bytes ([] u8 COUNT))`. The selected header, target, flags and profile supply
 the C integer constant expression; it must be positive and no greater than
-`INT32_MAX`. Entry-module import renames retain the original C spelling.
+`UINT32_MAX`. Entry-module import renames retain the original C spelling.
 Bridge-local value imports are tracked separately in #1340.
 
 Native inline fields support immediate `len`, `get`, and `set` operations on
