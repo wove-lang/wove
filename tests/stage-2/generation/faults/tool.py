@@ -9,18 +9,15 @@ import subprocess
 import sys
 
 
-# Forward actual Clang probes and jobs, declining only the deliberate post-staging cleanup check.
+# Forward and record actual Clang target and compilation jobs without scenario-specific tool behavior.
 def main():
 	arguments = sys.argv[1:]
 	log = Path(os.environ["WOVE_STAGE_TOOL_LOG"])
 	fault_log = Path(os.environ["WOVE_STAGE_FAULT_LOG"])
 	observed = fault_log.read_text() if fault_log.exists() else ""
+	# Keep every actual target or build command, including an unexpected command after a fault.
 	with log.open("a") as output:
 		output.write(json.dumps({"arguments": arguments, "after_fault": "fault\t" in observed}) + "\n")
-	ready = "ready\tunits\t" in observed
-	if (os.environ.get("WOVE_STAGE_FAULT") == "unit-discard" and ready
-		and "-ast-dump=json" in arguments and arguments[-1].endswith("/unit-0000000.c")):
-		return 7
 	return subprocess.run([os.environ["WOVE_STAGE_REAL_CLANG"], *arguments]).returncode
 
 

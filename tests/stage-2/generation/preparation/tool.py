@@ -17,14 +17,19 @@ def main():
 	arguments = sys.argv[1:]
 	result = subprocess.run([os.environ["WOVE_NATIVE_REAL_TOOL"], *arguments])
 	created = []
-	# Rules select actual regular input paths; the controlled side output never replaces an admitted input.
-	for word in arguments:
-		path = Path(word)
-		if (path.suffix == rules["suffix"] and path.is_file() and path.parent.match(rules["parent"])
-			and path.resolve().is_relative_to(root)):
-			output = path.parent / rules["output"]
-			output.write_bytes(rules["bytes"].encode())
+	# The target query names the compiler-owned stage through its explicit quote-include directory.
+	for index, word in enumerate(arguments[:-1]):
+		# Only the explicit stage include operand can select this controlled private output.
+		if word != "-I":
+			continue
+		path = Path(arguments[index + 1])
+		# An occupied canonical directory blocks publication before any native compilation can start.
+		if path.is_dir() and path.match(rules["parent"]) and path.resolve().parent == root:
+			output = path / rules["output"]
+			output.mkdir()
+			(output / rules["marker"]).write_bytes(rules["bytes"].encode())
 			created.append(str(output))
+	# Record the complete real argv, native status and the one controlled conflict directory.
 	with (root / rules["log"]).open("a") as output:
 		output.write(json.dumps({"arguments": arguments, "status": result.returncode, "created": created}) + "\n")
 	return result.returncode
