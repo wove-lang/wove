@@ -30,8 +30,8 @@
 	(use wove-file "../source/target.wove" (only (value library_mode) (type SelectionContext)))
 	(use wove-file "./source.wove" (only compile_input))
 	(use wove-file "./arguments.wove" (only frontend_capacity write_probe_options))
-	(use wove-file "./target.wove" (only observe_selection))
-	(use wove-file "./target_report.wove" (only complete_selection))
+	(use wove-file "./target_scope/scope.wove"
+		(only (type TargetScope) create_target_scope select_target target_context complete_target_selection))
 	(use wove-file "../text/copy.wove" (only append_bytes))
 	(use wove-file "../io/stdio.wove" (only write_stderr_line))
 	(use wove-file "./bin/build.wove" (only compile_binary compile_tests))
@@ -79,7 +79,7 @@
 		(params (first i32) (retained (shared (array u8))) (protection BuildProtection) (target_index i32)
 			(check_only bool) (bytes (shared (array u8))) (config (shared (array u8))) (invocation CommandInvocation)
 			(arguments (shared (array CommandArgument))) (nodes (shared (array JsonNode))) (settings (shared (array ProjectSetting))) (human bool)
-			(timer (mut (array CommandTiming))) (environment (shared (array u8))))
+			(timer (mut (array CommandTiming))) (environment (shared (array u8))) (targets (mut TargetScope)))
 		(returns i32)
 		(body
 			(let no_stage (array:alloc u8 0i32))
@@ -95,8 +95,8 @@
 			(let end frontend/probe_end)
 			(let flags (&shared (options.range frontend/defines_start frontend/defines_end)))
 			(call time_phase (&mut timer) probe_phase)
-			(let observation (call observe_selection (&shared (options.range 0i32 end))))
-			(let selected observation/context)
+			(let selection (call select_target (&mut targets) (&shared (options.range 0i32 end))))
+			(let selected (call target_context (&shared targets) selection))
 			(let input arguments[first])
 			(let library (call library_command_input input (&shared (bytes.range input/start input/end))
 				(&shared config) invocation (&shared arguments) (&shared nodes) (&shared settings)))
@@ -108,14 +108,14 @@
 				(&shared retained) (&shared no_stage) (&shared no_stage)
 				(&shared (options.range 0i32 end)) (&shared no_stage) context
 				protection target_index check_only 0i32 human (&shared flags) (&mut timer) (&shared environment)))
-			(return (call complete_selection (&shared observation) emission/unresolved_selection emission/status human))))
+			(return (call complete_target_selection (&shared targets) selection emission/unresolved_selection emission/status human))))
 
 	(fn execute_entry
 		(:doc `Pass the resolved source and profile to checking or compilation.`)
 		(params (first i32) (bytes (shared (array u8))) (config (shared (array u8)))
 			(invocation CommandInvocation) (arguments (shared (array CommandArgument)))
 			(nodes (shared (array JsonNode))) (settings (shared (array ProjectSetting))) (human bool)
-			(timer (mut (array CommandTiming))) (environment (shared (array u8))))
+			(timer (mut (array CommandTiming))) (environment (shared (array u8))) (targets (mut TargetScope)))
 		(returns i32)
 		(body
 			(let command invocation/command)
@@ -141,7 +141,7 @@
 					(return (call execute_cc first (&shared no_output)
 						(call no_destination_protection) -1i32 (bool true)
 						(&shared bytes) (&shared config) invocation
-						(&shared arguments) (&shared nodes) (&shared settings) human (&mut timer) (&shared environment)))))
+						(&shared arguments) (&shared nodes) (&shared settings) human (&mut timer) (&shared environment) (&mut targets)))))
 			(if
 				(:doc "Each emitting command requires an effective source file.")
 				operands.eqz
@@ -161,7 +161,7 @@
 						(&shared bytes) (&shared config) invocation
 						(&shared arguments) (&shared nodes) (&shared settings) human (&mut timer) (&shared environment)))))
 			(let paths (call resolve_build_paths input (&shared path) (&shared bytes) (&shared config)
-				invocation (&shared arguments) (&shared nodes) (&shared settings) human (&mut timer)))
+				invocation (&shared arguments) (&shared nodes) (&shared settings) human (&mut timer) (&mut targets)))
 			(if paths/status.gtz (then (return paths/status)))
 			(let target (&shared paths/target))
 			(let retained (&shared paths/retained))
@@ -189,7 +189,7 @@
 			(return (call execute_cc first
 				(&shared retained) protection target_index (bool false)
 				(&shared bytes) (&shared config) invocation
-				(&shared arguments) (&shared nodes) (&shared settings) human (&mut timer) (&shared environment)))))
+				(&shared arguments) (&shared nodes) (&shared settings) human (&mut timer) (&shared environment) (&mut targets)))))
 
 	(fn check_discovered_sources
 		(:doc "Check discovered roots through the same single-entry driver without publishing artifacts.")
@@ -206,6 +206,7 @@
 				(:doc "An empty discovered check selection is diagnosed only after resolving the complete effective project.")
 				selected/count.eqz
 				(then (return (call report_argv 12u32 0i32 (&shared explicit_check_source) human))))
+			(let-mut targets (call create_target_scope selected/count))
 			(let paths (&shared selected/paths))
 			(let order (&shared selected/order))
 			(let-mut status 0i32)
@@ -230,7 +231,7 @@
 						(start start) (end end) (scalar 0u32)))
 					(let command (call command_with_inputs invocation index.inc 1i32))
 					(let result (call execute_entry index (&shared arena) (&shared config)
-						command (&shared effective) (&shared nodes) (&shared settings) human (&mut timer) (&shared environment)))
+						command (&shared effective) (&shared nodes) (&shared settings) human (&mut timer) (&shared environment) (&mut targets)))
 					(if (status.lt result) (then (set status result)))
 					(set row row.inc)))
 			(return status)))
@@ -241,6 +242,7 @@
 			(arguments (shared (array CommandArgument))) (nodes (shared (array JsonNode)))
 			(settings (shared (array ProjectSetting))) (human bool) (timer (mut (array CommandTiming))) (environment (shared (array u8)))) (returns i32)
 		(body
+			(let-mut targets (call create_target_scope invocation/operands))
 			(let rows invocation/rows)
 			(let first (call first_command_argument (&shared arguments) 0i32 rows -1i32))
 			(let checked (call first_command_argument (&shared arguments) 0i32 rows -5i32))
@@ -267,12 +269,12 @@
 				(:doc "Missing input and test diagnostics are handled once by the single-entry driver.")
 				(bool:or first.ltz (invocation/command.eq test_command))
 				(then (return (call execute_entry first (&shared bytes) (&shared config)
-					invocation (&shared arguments) (&shared nodes) (&shared settings) human (&mut timer) (&shared environment)))))
+					invocation (&shared arguments) (&shared nodes) (&shared settings) human (&mut timer) (&shared environment) (&mut targets)))))
 			(if
 				(:doc "Multiple emitting entries share deferred preparation so every input survives every output.")
 				(check_only.not.and (invocation/operands.gt 1i32))
 				(then (return (call execute_build_group (&shared bytes) (&shared config) invocation
-					(&shared arguments) (&shared nodes) (&shared settings) human (&mut timer) (&shared environment)))))
+					(&shared arguments) (&shared nodes) (&shared settings) human (&mut timer) (&shared environment) (&mut targets)))))
 			(let-mut row first)
 			(let-mut status 0i32)
 			(while
@@ -280,7 +282,7 @@
 				row.not-ltz
 				(body
 					(let result (call execute_entry row (&shared bytes) (&shared config)
-						invocation (&shared arguments) (&shared nodes) (&shared settings) human (&mut timer) (&shared environment)))
+						invocation (&shared arguments) (&shared nodes) (&shared settings) human (&mut timer) (&shared environment) (&mut targets)))
 					(if (status.lt result) (then (set status result)))
 					(set row (call first_command_argument (&shared arguments) row.inc rows -1i32))))
 			(return status)))

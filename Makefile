@@ -383,6 +383,7 @@ $(STAGE2)/context-journal: tests/stage-2/native_context/production/journal.wove 
 
 # Check command-scoped target queries through public roots and independent mutation fixtures.
 test-native-target-scope: $(STAGE2)/target-scope-controls
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(NATIVE_COMPILER))" tests/stage-2/target_scope/public.jsonc
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(STAGE2)/target-scope-controls)" tests/stage-2/target_scope/controls.jsonc
 
 # Build the target-scope API fixture with ordinary installed-compiler settings.
