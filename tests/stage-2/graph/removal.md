@@ -49,7 +49,12 @@ The changes have separate causes:
   errors. Wove selection remains checked, as do the separate Wove misuse cases.
   The bin driver recipes require one exact compile/link command per entry,
   preserving flags, argument boundaries, separate staging directories, output
-  preservation and real target observations.
+  preservation and real target observations. Prepared-entry cases also retain
+  exact target and compile/link operands for each publication; separate stages
+  remain distinct, and input-journal/publication failures stay checked. The
+  string-macro constant has one evaluation occurrence after four compatibility
+  proof occurrences are removed (paired C sizes 2625 → 2460, source control
+  1205 unchanged).
 
 Grouped and foreign-unit framing remains Wove graph/emitter/native-link
 coverage. It keeps byte framing, serial-versus-split execution, wrapper
