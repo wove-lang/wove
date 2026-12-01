@@ -5,7 +5,7 @@
 # This fragment shares the disposable project and artifact helpers from check.sh.
 # Read structured Wove diagnostics without examining generated native source.
 check_missing_location() {
-	"$python" - "$1" "$2" <<'PYTHON'
+	"$python" - "$1" "$2" "${3:-27}" <<'PYTHON'
 import json
 from pathlib import Path
 import sys
@@ -17,7 +17,7 @@ for line in Path(sys.argv[1]).read_text().splitlines():
         packets.append(json.loads(line))
     except json.JSONDecodeError:
         pass
-assert any(packet.get("code") == 27 and
+assert any(packet.get("code") == int(sys.argv[3]) and
     packet.get("location", {}).get("file") == sys.argv[2] for packet in packets), packets
 PYTHON
 }
@@ -74,7 +74,7 @@ if build_fixture "$output/$live" > "$work/live-failure" 2>&1; then
 	printf 'live Clang fixture accepted a missing embed\n' >&2
 	exit 1
 fi
-check_missing_location "$work/live-failure" stage-2/c/probe.wove
+check_missing_location "$work/live-failure" stage-2/c/probe.wove 67
 check_unchanged
 mv "$work/live-template" "$new_asset"
 
