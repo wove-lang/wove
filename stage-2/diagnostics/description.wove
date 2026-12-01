@@ -16,13 +16,19 @@
 	(use wove-file "./context.wove"
 		(only (value use_after_move) (value named_loan_conflict) (value temporary_loan_conflict)
 			(value uninitialized_owner) (value consumed_owner) (value iteration_loan_conflict) (value possible_loan_conflict)
-			(type ArgumentCounts) (value fixed_call_arity) (value immutable_local_assignment) (value unresolved_value) (value unresolved_call) (value scalar_argument_type_mismatch)
+			(type ArgumentCounts) (value fixed_call_arity) (value immutable_local_assignment) (value unresolved_value) (value unresolved_call) (value unresolved_struct_field) (value scalar_argument_type_mismatch)
 			has_return_value_facts (value return_value_count) has_duplicate_declaration_facts (value duplicate_wove_declaration) has_integer_literal_facts (value invalid_integer_spelling) (value integer_literal_out_of_range) no_diagnostic_context no_source_location has_argument_type_facts argument_type_source_file))
 	(use wove-file "./scalars.wove" (only scalar_name_width write_scalar_name))
 	(use wove-file "./argument_types.wove" (only write_argument_type_message))
 	(use wove-file "../text/copy.wove" (only append_bytes))
 	(use wove-file "../text/decimal_write.wove" (only write_decimal_i32))
 
+	(let field_message "cannot resolve field")
+	(let field_suffix " in this struct")
+	(let field_reason "name.unresolved_field")
+	(let field_namespace "field")
+	(let struct_label "struct declared here")
+	(let field_help "Inspect the fields declared by this struct.")
 	(let empty "")
 	(let name_open " '")
 	(let name_close "'")
@@ -107,6 +113,13 @@
 			(let supplied (call append_bytes (& supplied_label) (&mut output) arguments))
 			(return (call write_decimal_i32 (&mut output) supplied counts/supplied))))
 
+	(fn write_field_reference_message
+		(:doc "Present the requested field spelling without resolving the receiver or guessing a repair.")
+		(params (name (& ([] u8))) (output (mut ([] u8)))) (returns i32)
+		(body
+			(let subject (call write_subject (& field_message) (& name) (&mut output)))
+			(return (call append_bytes (& field_suffix) (&mut output) subject))))
+
 	(fn write_reference_message
 		(:doc "Explain the checked reference resolution failure using its prepared prefix and authored spelling.")
 		(params (prefix (& ([] u8))) (name (& ([] u8))) (output (mut ([] u8)))) (returns i32)
@@ -122,6 +135,7 @@
 			(if (reason.eq return_value_count) (then (return (call write_return_value_message counts (&mut output)))))
 			(if (reason.eq fixed_call_arity) (then (return (call write_arity_message (& name) counts (&mut output)))))
 			(if (reason.eq unresolved_value) (then (return (call write_reference_message (& unresolved_message) (& reference) (&mut output)))))
+			(if (reason.eq unresolved_struct_field) (then (return (call write_field_reference_message (& reference) (&mut output)))))
 			(if (reason.eq unresolved_call) (then (return (call write_reference_message (& unresolved_call_message) (& reference) (&mut output)))))
 			(if (reason.eq use_after_move) (then (return (call write_subject (& moved_message) (& name) (&mut output)))))
 			(if (reason.eq uninitialized_owner) (then (return (call write_subject (& uninitialized_message) (& name) (&mut output)))))
@@ -158,6 +172,7 @@
 			(if (reason.eq unresolved_value) (then (return (call append_bytes (& unresolved_reason) (&mut output) offset))))
 			(if (reason.eq unresolved_call) (then (return (call append_bytes (& unresolved_call_reason) (&mut output) offset))))
 			(if (reason.eq scalar_argument_type_mismatch) (then (return (call append_bytes (& argument_type_reason) (&mut output) offset))))
+			(if (reason.eq unresolved_struct_field) (then (return (call append_bytes (& field_reason) (&mut output) offset))))
 			(if (reason.eq return_value_count) (then (return (call write_return_value_reason (&mut output) offset))))
 			(if (reason.eq duplicate_wove_declaration) (then (return (call write_duplicate_declaration_reason (&mut output) offset))))
 			(return offset)))
@@ -167,6 +182,7 @@
 		(params (reason u32) (output (mut ([] u8))) (offset i32)) (returns i32)
 		(body
 			(if (call is_source_reason reason) (then (return (call append_bytes (& opener_label) (&mut output) offset))))
+			(if (reason.eq unresolved_struct_field) (then (return (call append_bytes (& struct_label) (&mut output) offset))))
 			(if (reason.eq duplicate_wove_declaration) (then (return (call append_bytes (& declaration_label) (&mut output) offset))))
 			(if (reason.eq scalar_argument_type_mismatch) (then (return (call append_bytes (& argument_type_label) (&mut output) offset))))
 			(if
@@ -188,6 +204,7 @@
 		(:doc "Describe only supported forms selected by the checker's retained reason and facts.")
 		(params (reason u32) (counts ArgumentCounts) (output (mut ([] u8))) (offset i32)) (returns i32)
 		(body
+			(if (reason.eq unresolved_struct_field) (then (return (call append_bytes (& field_help) (&mut output) offset))))
 			(if (reason.eq return_value_count) (then (return (call write_return_value_help counts (&mut output) offset))))
 			(if (reason.eq named_loan_conflict) (then (return (call append_bytes (& named_help) (&mut output) offset))))
 			(if (reason.eq temporary_loan_conflict) (then (return (call append_bytes (& temporary_help) (&mut output) offset))))
@@ -224,6 +241,10 @@
 				(bool:and (context/reason.eq return_value_count)
 					(bool:or (bool:not (call has_return_value_facts context)) (diagnostic/location.not-eq 1u32)))
 				(then (set context (call no_diagnostic_context))))
+			(if
+				(:doc "A completed field lookup has a source-field primary; unrelated argv diagnostics retain their generic fallback.")
+				(bool:and (context/reason.eq unresolved_struct_field) (diagnostic/location.not-eq 1u32))
+				(then (set context (call no_diagnostic_context))))
 			(let duplicate (call has_duplicate_declaration_facts context))
 			(let integer_literal (call has_integer_literal_facts context))
 
@@ -252,7 +273,7 @@
 			(let parameter (& (related_source.range parameter_first parameter_last)))
 			(if
 				(:doc "Unavailable optional names and paths never publish empty binding or foreign-file evidence.")
-				(duplicate.or (integer_literal.or (typed.or source_reason)))
+				(bool:or (context/reason.eq unresolved_struct_field) (duplicate.or (integer_literal.or (typed.or source_reason))))
 				(then
 					(if (name.len.eqz.or binding_file.len.eqz) (then (set context/binding (call no_source_location))))
 					(let related context/related)
@@ -267,8 +288,8 @@
 			(let-mut reference_first 0i32)
 			(let-mut reference_last 0i32)
 			(if
-				(:doc "A checked unresolved value or call reason makes the original primary token a reference, never a binding declaration.")
-				(bool:and (bool:or (context/reason.eq unresolved_value) (context/reason.eq unresolved_call))
+				(:doc "A checked unresolved value, call, or struct field uses the original primary token as a reference, never a binding declaration.")
+				(bool:and (bool:or (context/reason.eq unresolved_struct_field) (bool:or (context/reason.eq unresolved_value) (context/reason.eq unresolved_call)))
 					(bool:and available
 						(bool:and (diagnostic/location.eq 1u32)
 							(bool:and diagnostic/start.not-ltz
@@ -375,7 +396,12 @@
 								(:doc "A call reference describes the combined target lookup rather than asserting a missing function namespace binding.")
 								(context/reason.eq unresolved_call)
 								(then (set reference_namespace_end (call append_bytes (& call_namespace) (&mut bytes) reference_name_end)))
-								(else (set reference_namespace_end (call append_bytes (& value_namespace) (&mut bytes) reference_name_end))))))))
+								(else
+									(if
+										(:doc "The completed struct lookup contributes a field namespace without claiming an absent value or call target.")
+										(context/reason.eq unresolved_struct_field)
+										(then (set reference_namespace_end (call append_bytes (& field_namespace) (&mut bytes) reference_name_end)))
+										(else (set reference_namespace_end (call append_bytes (& value_namespace) (&mut bytes) reference_name_end))))))))))
 			(set expected_type_end reference_namespace_end)
 			(set actual_type_end reference_namespace_end)
 			(if
