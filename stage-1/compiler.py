@@ -660,14 +660,14 @@ def read_optional_owner(payload: Node, records: dict[str, NamedType]) -> Optiona
 # Read one array target under a permission without interning its owner shape.
 def array_view_operand(node: Node) -> tuple[str, Node] | None:
 	# Permission wrappers have one array target; named references use their own path.
-	if not isinstance(node, Form) or node.tag not in ("shared", "mut"):
+	if not isinstance(node, Form) or node.tag not in ("&", "shared", "mut"):
 		return None
 	target, = checked_form(node, arity=1).operands
 	# This seed slice retains its existing unbounded array descriptor subset.
 	if not isinstance(target, Form) or target.tag != "[]":
 		return None
 	element, = checked_form(target, "[]", 1).operands
-	return (SHARED if node.tag == "shared" else MUT), element
+	return (SHARED if node.tag != "mut" else MUT), element
 
 
 # Read a value input or a shared or mutable view of a supported element.
@@ -682,18 +682,18 @@ def parameter_type(node: Node, records: dict[str, NamedType]) -> Type:
 	if isinstance(node, Form) and node.tag == "[]":
 		return read_fixed_array_type(node, records)
 	# Exact inline loans use the existing typed slice ABI and retain the caller's actual extent.
-	if isinstance(node, Form) and node.tag in ("shared", "mut"):
+	if isinstance(node, Form) and node.tag in ("&", "shared", "mut"):
 		target, = checked_form(node, arity=1).operands
 		# Only the fixed-array form needs this path; ordinary views and record loans keep theirs.
 		if isinstance(target, Form) and target.tag == "[]" and len(target.operands) == 2:
 			fixed = read_fixed_array_type(target, records)
-			return BufferType(SHARED if node.tag == "shared" else MUT, fixed.element)
+			return BufferType(SHARED if node.tag != "mut" else MUT, fixed.element)
 	view = array_view_operand(node)
 	# Ordinary record permissions preserve the original Wove storage through a pointer.
 	if view is None:
 		reference = checked_form(node, arity=1)
 		# Only record permission forms have this pointer representation.
-		if reference.tag not in ("shared", "mut"):
+		if reference.tag not in ("&", "shared", "mut"):
 			raise SourceError(node.line)
 		element_node, = reference.operands
 		record = records.get(identifier(element_node))
@@ -1017,7 +1017,7 @@ class FunctionEmitter:
 	# Register a call loan or infer a local array view without taking ownership.
 	def borrow(self, node: Node, kind: BufferType | None) -> Value:
 		exclusive = kind.access == MUT if kind is not None else isinstance(node, Form) and node.tag == "&mut"
-		tag = "&mut" if exclusive else "&shared"
+		tag = "&mut" if exclusive else ("&" if isinstance(node, Form) and node.tag == "&" else "&shared")
 		target, = checked_form(node, tag, 1).operands
 		target = self.access_form(target)
 		# A byte row can be borrowed directly from either kind of outer view.
@@ -1101,7 +1101,7 @@ class FunctionEmitter:
 
 	# Borrow a stable record place for the remaining arguments and the call.
 	def borrow_record(self, node: Node, kind: RecordRef) -> Value:
-		tag = "&mut" if kind.writable else "&shared"
+		tag = "&mut" if kind.writable else ("&" if isinstance(node, Form) and node.tag == "&" else "&shared")
 		target, = checked_form(node, tag, 1).operands
 		target = self.access_form(target)
 		# An array element loan leaves the containing array as the owner.
@@ -1140,7 +1140,7 @@ class FunctionEmitter:
 
 	# Lend a checked non-null pointer without transferring its native destructor.
 	def borrow_native_handle(self, node: Node, kind: NativeRef) -> Value:
-		tag = "&mut" if kind.writable else "&shared"
+		tag = "&mut" if kind.writable else ("&" if isinstance(node, Form) and node.tag == "&" else "&shared")
 		target, = checked_form(node, tag, 1).operands
 		binding, value = self.project(target, named=True)
 		# Only an owner of this exact handle type can supply its borrowed representation.
@@ -1154,7 +1154,7 @@ class FunctionEmitter:
 
 	# Lend the original scalar or record place using the declared native pointer type.
 	def borrow_native_place(self, node: Node, kind: NativePlaceRef, *, initializing: bool = False) -> Value:
-		tag = "&mut" if kind.writable else "&shared"
+		tag = "&mut" if kind.writable else ("&" if isinstance(node, Form) and node.tag == "&" else "&shared")
 		target, = checked_form(node, tag, 1).operands
 		binding, value = self.project(target, named=True)
 		# Only a live place of the exact type can satisfy this pointer argument.
@@ -2081,7 +2081,7 @@ class FunctionEmitter:
 			view = None
 		# A shared source stays borrowed until every iteration completes.
 		else:
-			target, = checked_form(source, "&shared", 1).operands
+			target, = checked_form(source, "&" if source.tag == "&" else "&shared", 1).operands
 			_, value = self.project(target, named=True)
 			# Indexed iteration introduces a separate name for the current row.
 			if not isinstance(value.kind, (BufferType, FixedArrayType)) or len(set(names)) != len(names):
@@ -2275,7 +2275,7 @@ class FunctionEmitter:
 		if symbol in scope:
 			raise SourceError(name.line)
 		# A local view keeps the original descriptor's permission and storage without owning it.
-		if statement.tag == "let" and isinstance(initializer, Form) and initializer.tag in ("&shared", "&mut"):
+		if statement.tag == "let" and isinstance(initializer, Form) and initializer.tag in ("&", "&shared", "&mut"):
 			value = self.borrow(initializer, None)
 		else:
 			value = self.expression(initializer)
@@ -2776,7 +2776,7 @@ class NativeDeclarations:
 		for name, operand in operands.items():
 			view = array_view_operand(operand)
 			# A named native borrow retains its handle or caller-place representation.
-			if isinstance(operand, Form) and operand.tag in ("shared", "mut") and view is None:
+			if isinstance(operand, Form) and operand.tag in ("&", "shared", "mut") and view is None:
 				kind = self.reference(key, operand)
 			# Byte descriptors need a checked extent or C-string adaptation.
 			elif view is not None:
@@ -2980,7 +2980,7 @@ class NativeDeclarations:
 			return Binding(Value(_OWNED_STRING_ROWS, identifier(node.names[0])), native=True, snapshot_vector=True)
 		writable = node.tag == "let-mut"
 		# An immutable handle can be copied without taking ownership of its pointee.
-		if isinstance(operand, Form) and operand.tag == "shared":
+		if isinstance(operand, Form) and operand.tag in ("&", "shared"):
 			kind = self.reference(key, operand)
 			# Caller-owned reference globals and writable handle slots have separate contracts.
 			if node.tag != "let" or not isinstance(kind, NativeRef):
