@@ -874,10 +874,18 @@ the rest of the native surface.
 | `strlen` and `size_t` | The result is the byte count before the NUL. Installed fixtures cover empty, ASCII, and multibyte input with the same ABI in bundled and project bridges. |
 | `strcmp`, `strncmp`, `strcoll` | The two source views use the normal checked C-string conversion. `strncmp` uses native `size_t` and tests zero and a shared prefix. Both origins verify comparison signs. The `strcoll` fixture selects the C locale. |
 | `strerror` | Copy the borrowed native message into an optional owner. The fixture checks a retained error string against an independent C copy after a different `strerror` call. |
-| `memcmp`, `memcpy`, `memmove`, `memset`, and other raw memory operations | A separate binary-buffer slice covers exact extents, overlap, and writes. |
+| `memcmp` | Shared binary byte views use the existing `c-ext-bytes` contract for both native `size_t` extents. Embedded NUL and high-bit bytes retain unsigned-byte comparison semantics; callers receive the native signed result, with only its sign specified. Bounds are checked against both views before the native call. |
+| `strnlen` | The selected header/profile must expose the optional declaration. The normal `c-ext-cstr` adapter rejects embedded NUL, copies the supplied NUL-free bytes, and appends a terminator. Bounds may be shorter than, equal to, or longer than the logical input, including the native maximum, without exposing unterminated caller storage. Counts and results keep the native `size_t` identity. |
+| `memcpy`, `memmove`, `memset`, and other writing memory operations | A separate binary-buffer slice covers destination extents, overlap, and writes. |
 | `strchr`, `strrchr`, `strstr`, `strpbrk`, and tokenizers | An interior result can refer into call-scoped C-string scratch. Tokenizer state can also keep access to mutable input across calls. |
 | `strerror_r` | Darwin exposes the XSI `int (int, char *, size_t)` form in its available profiles. Glibc exposes that form or the GNU `char *(int, char *, size_t)` form under different flags. The GNU pointer may refer to the supplied buffer or to library storage. The two ABI and lifetime contracts remain separate follow-up work. |
 | Other scalar queries, locale-explicit comparisons, allocation, and destination-writing calls | Require per-member coverage in subsequent string slices. |
+
+The binary comparisons share the existing string fixture's native build for
+each provider origin and C/profile context. That executable also checks both
+out-of-bounds operands with source spans. The bounded length fixture queries
+the real declaration in the same context and retains its unavailable-selector
+diagnostic. These use the existing grouped header target and shard ownership.
 
 ## Bundled `<stdint.h>` integer families
 

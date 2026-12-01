@@ -11,8 +11,45 @@ _Static_assert(_Generic(&strcmp, int (*)(const char *, const char *): 1, default
 _Static_assert(_Generic(&strncmp, int (*)(const char *, const char *, size_t): 1, default: 0), "native strncmp prototype");
 _Static_assert(_Generic(&strcoll, int (*)(const char *, const char *): 1, default: 0), "native strcoll prototype");
 _Static_assert(_Generic(&strerror, char *(*)(int): 1, default: 0), "native strerror prototype");
+_Static_assert(_Generic(&memcmp, int (*)(const void *, const void *, size_t): 1, default: 0), "native memcmp prototype");
+// Only the optional bounded fixture requests this non-ISO declaration's prototype.
+#ifdef WOVE_TEST_STRNLEN
+_Static_assert(_Generic(&strnlen, size_t (*)(const char *, size_t): 1, default: 0), "native strnlen prototype");
+#endif
 
 static char saved[512];
+
+// Compute comparison controls independently, retaining unsigned-byte and prefix semantics.
+static inline int32_t fixture_binary_expected(int32_t which)
+{
+	const unsigned char left[] = {0, 128, 255, 7};
+	const unsigned char right[] = {0, 128, 254, 9};
+	const unsigned char high[] = {128};
+	const unsigned char low[] = {127};
+	// Nonzero comparison magnitudes may differ when the native compiler folds a call.
+	switch (which) {
+	case 0: return memcmp(left, left, sizeof(left));
+	case 1: return memcmp(left, right, 2);
+	case 2: return memcmp(left, right, sizeof(left));
+	case 3: return memcmp(right, left, sizeof(left));
+	case 4: return memcmp(high, low, sizeof(high));
+	case 5: return memcmp(low, high, sizeof(low));
+	default: return memcmp(left, right, 0);
+	}
+}
+
+// Use the header's real size_t and independent strlen result for each bounded expectation.
+static inline size_t fixture_bounded_expected(size_t maximum)
+{
+	const size_t length = strlen("abc");
+	return length < maximum ? length : maximum;
+}
+
+// Supply the actual native maximum without choosing a Wove scalar width.
+static inline size_t fixture_maximum_count(void)
+{
+	return SIZE_MAX;
+}
 
 // Fix the fixture's collation locale before comparing ordering signs.
 static inline bool fixture_c_collation(void)
