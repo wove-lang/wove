@@ -125,6 +125,7 @@ Indices and range endpoints are `i32`. Ranges are half-open and indexing checks 
 | Return a view | `(returns (shared (array u8)) (from bytes))` names the parameter that supplies the loan. |
 | Transfer an owner | `(move data)`. The original place loses the value. Owners still held at scope exit are dropped. |
 | Optional owner | `(optional:none (array u8))`, `(optional:some (move data))`, `(owner:is-null result)`, `(move (optional:unwrap result))`. |
+| Optional record value | `(optional Item)` in a direct Wove parameter or result. Construct `(optional:none Item)` or `(optional:some value)`, then test `value.is-none` and unwrap `value.unwrap`. |
 | Optional shared view | Bind an `array:try-slice` result with `let`, test `(optional:is-none view)`, then borrow through `(optional:unwrap view)`. |
 
 A writable view of owning elements accepts a fresh result or an explicit move of the exact element type, such as `(rows.set 0i32 (move child))`. Replacing a populated slot drops its previous owner. A conditional store transfers the local only on the path where the store runs.
@@ -152,6 +153,20 @@ A borrow in a call lasts through the call. Binding a borrow with `let` holds the
 | Default a copyable enum | `Status.alloc` selects the first variant and zeroes its payload, if present. |
 | Chain reads | `rows[i]/header/size.gtz` indexes, projects fields, then tests the resulting integer. |
 | Declare a checked field bound | `(size (:invariant (min-val 0i32)) i32)`. `cc --check` reports violations it can prove. |
+
+An ordinary Wove record option stores explicit presence beside its exact by-value
+payload. A zero-valued or empty record can be present. Copyable payloads give
+copyable options; an owning payload requires an explicit move both into `some`
+and out of `unwrap` when it is already named. Fresh owning constructors and
+results can enter `some` directly. Replacing an owning option evaluates the new
+value before dropping the previous present payload, and scope exit drops a
+payload only when present. A failed unwrap reports its written source span.
+
+Record options currently support locals and direct Wove parameters and results,
+including nested and imported record payloads. Optional record fields, array
+elements, generic type arguments, references, indirect calls, callbacks, worker
+endpoints and shared-library signatures remain unsupported. Native and scoped
+record values retain their existing restrictions and option forms.
 
 ## Control flow
 
