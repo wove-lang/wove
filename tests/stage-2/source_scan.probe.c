@@ -930,6 +930,10 @@ static void write_diagnostic_context(DiagnosticContext context) {
 	if (context.wv_field_0 == 28 || context.wv_field_0 == 29) {
 		printf("integer_type %" PRIu32 "\n", context.wv_field_5);
 	}
+	// Captured ordinary declaration facts retain their namespace; unrelated code30/33 outcomes remain generic.
+	if (context.wv_field_0 == 30) {
+		printf("declaration_kind %" PRIu32 "\n", context.wv_field_6);
+	}
 	// The fixed-call reason makes zero-valued counts meaningful evidence.
 	if (context.wv_field_0 == 7) {
 		printf("arguments %" PRId32 " %" PRId32 "\n",
@@ -1316,7 +1320,7 @@ static int graph_mode(int argc, char **argv, SelectionContext context) {
 	int status = EXIT_FAILURE;
 	// Every consumer requires successful import selection and canonical binding resolution.
 	if (result.wv_field_5 != 0) {
-		const DiagnosticContext syntax = source_failure_context(result.wv_field_2, result.wv_field_13);
+		const DiagnosticContext syntax = graph_diagnostic_context(result);
 		write_graph_error(arena, files, result.wv_field_5, result.wv_field_2, result.wv_field_3, result.wv_field_4, syntax);
 		// The optional projection exposes retained branch facts; ordinary numeric rows keep their existing shape.
 		if (syntax.wv_field_0 != 0) { write_diagnostic_context(syntax); }
