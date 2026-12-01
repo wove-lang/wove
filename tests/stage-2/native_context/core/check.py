@@ -33,6 +33,8 @@ def main():
 				assert result.returncode == item["exit"] and not result.stdout and not result.stderr, (item, result)
 		for checker, name in (("check_lex.py", "lex"), ("check_declarations.py", "declarations")):
 			subprocess.run([sys.executable, fixtures / checker, programs[name]], check=True, timeout=180)
+		subprocess.run([sys.executable, fixtures / "check_punctuation.py", programs["punctuation"], programs["lex"]],
+			check=True, timeout=180)
 		for manifest in spec["comparison_manifests"]:
 			check(programs["compare"], (fixtures / manifest).resolve())
 		# The shared compiler source must also retain its intentionally small Python-seed compatibility.
