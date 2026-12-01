@@ -23,8 +23,8 @@ int main(int argc, char **argv) {
 	if (alphabet.wvrt_items != alphabet_bytes) { return 18; }
 	if (memcmp(alphabet_bytes, expected, sizeof alphabet_bytes) != 0) { return 19; }
 	// Read every nibble through the usual Wove slice operation.
-	for (int32_t index = 0; index < alphabet.wvrt_length; ++index) {
-		if (digit(index) != (uint8_t)expected[index]) { return 20; }
+	for (uint32_t index = 0; index < alphabet.wvrt_length; ++index) {
+		if (digit((int32_t)index) != (uint8_t)expected[index]) { return 20; }
 	}
 	return wove_fixture_main(argc, argv);
 }
