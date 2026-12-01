@@ -115,3 +115,18 @@ Optional header cases use all declared prerequisite names in their isolated
 fixture path, preventing two multi-prerequisite cases from overwriting one
 another. The stddef macro-presence query uses the explicit identifier
 `unreachable`; the Wove fixture still invokes the function-like macro normally.
+
+The four snapshot/initializer/fixed-operand families retain all 436 original
+cases and add three native bin controls. Their 439 final cases preserve all
+131 explicit and 18 legacy runtime expectations, exercise 13 additional
+C-legal conversions, and retain 58 real Clang failures. Their finite external
+call contracts require one complete native invocation and the original flags.
+
+Null-value fixtures keep Wove misuse diagnostics and real pointer-conversion,
+missing-name and link failures. Nested null casts and a function-macro token
+with a native enumerator use their ordinary C meaning. Context-dependent
+native promises compile without a Wove header audit; cases that intentionally
+supply an invalid pointer are not executed. The existing physical-line positive
+control follows line 3 after proof rows disappear and still returns 42. A debug
+success declares exactly one retained main C file and one runtime C file using
+bounded filesystem patterns; duplicate or unrelated C artifacts still fail.

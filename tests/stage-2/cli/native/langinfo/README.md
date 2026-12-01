@@ -23,9 +23,10 @@ owner is dropped.
 checks each diagnostic individually with the native error limit disabled.
 A second group checks hidden legacy/Darwin operands under strict POSIX.
 Across both origins and all three standards this is twelve contexts, each
-checked in both check-only and bin modes. Both commands forward the native
-diagnostics and preserve existing C and executable artifacts. Fixed-operand
-validation is batched by the shared compiler path introduced in #1111.
+checked in both check-only and bin modes. Check-only mode trusts the authored
+native operands and preserves the complete output tree. Bin forwards each real
+Clang diagnostic, preserves the existing executable, and retains the newly
+emitted C for diagnostics. No native operand or signature verification runs.
 
 Across C11/C17/C23 and ISO, POSIX, X/Open, GNU, default and ANSI profiles,
 the runner groups each origin's applicable public-member assertions by
