@@ -243,6 +243,7 @@ test-stage-2-source: $(SOURCE_SCAN) test-seed-source-abi $(STAGE1)/runtime.track
 	"$(SOURCE_SCAN)"
 	"$(ARRAY_SYNTAX_HEADS)"
 	"$(ARRAY_SYNTAX_KEYWORDS)"
+	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/support/source_probe/transport.jsonc
 	$(PYTHON) tests/stage-2/check_units.py "$(SOURCE_SCAN)" tests/stage-2/numbered_units/cases.jsonc
 	$(PYTHON) tests/stage-2/check_streams.py "$(SOURCE_SCAN)" \
 		tests/stage-2/lexer_layouts.tsv tests/stage-2/lexer_errors.tsv tests/stage-2/source_forms.tsv \
