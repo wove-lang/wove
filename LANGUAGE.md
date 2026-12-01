@@ -233,7 +233,7 @@ Worker handlers take and return one owned array or named Wove struct. Move an ex
 | --- | --- |
 | Select a native function | `(use c-header "<stdio.h>" (only puts printf))`. Choose types and values with `type` and `value` just as for Wove files. |
 | Declare a bridge | `(bridge c-header "<header.h>" ...)` or use a relative project header such as `"./project.h"`. A bridge function declares a signature without a body. |
-| Bind a native scalar typedef | `(type Sample (c-type "sample_t"))`. Clang classifies the underlying integer, `float`, `double`, or `long double` in the selected header and target context. The native spelling and ABI remain intact through Wove parameters, results, locals, and borrows. |
+| Bind a native scalar typedef | `(type Sample (c-type "sample_t"))`. Clang classifies the underlying integer, `float`, `double`, or `long double` in the selected header and target context. The native spelling and ABI remain intact through Wove parameters, results, locals, and borrows. Native integer aliases also retain their exact identity in Wove struct fields, including records nested inside other value layouts. |
 | Describe a native inline scalar field | `(struct Record (c-type "NativeRecord") (fields (words ([] Sample 4))))`. A positive literal or a native integer constant declared in the same provider supplies the extent; its exact value and native element type are checked by the selected C frontend. Existing `char` and `u8` fields keep their byte access behavior. |
 | Lend a C string | `(:pragma (c-ext-cstr path))` on the bridge function adapts the byte view for `path`. |
 | Own a C handle | `(type File (:pragma (c-ext-owned (drop fclose))) (c-type "FILE *"))`. |
