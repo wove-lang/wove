@@ -41,7 +41,7 @@ def write_graph(root):
 			f"{uses}\n\t(fn {name} (params) (returns i32) (body (return {value})))")
 	entry = root / "main.wove"
 	write_module(entry, "discovery_entry", '''	(use wove-file "./chain/hop_0.wove" (only hop_0))
-	(fn main (params (argv (shared ([] (shared ([] u8))))))
+	(fn main (params (argv (& ([] (& ([] u8))))))
 		(returns i32) (body (return (call hop_0))))''')
 	return entry
 

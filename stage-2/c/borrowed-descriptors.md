@@ -37,7 +37,7 @@ heap-owned resource. Its invalid lifetime uses are likewise never executed.
 (fn fixture_descriptor
 	(:doc "Borrow a descriptor from this explicit owner.")
 	(:pragma (c-ext-prototype))
-	(params (owner (shared Owner)) (available bool))
+	(params (owner (& Owner)) (available bool))
 	(returns (optional Descriptor) (from owner)))
 (fn fixture_descriptor_read
 	(:doc "Read synchronously while the descriptor's original owner is live.")
@@ -56,7 +56,7 @@ floating, pointer, record, enum and owned carriers are rejected. A second
 logical declaration remains distinct even when its C typedef is identical.
 
 Native descriptor factories must return `(optional Descriptor) (from owner)`.
-`owner` must name a nonnullable `(shared Owner)` formal of the declared owner
+`owner` must name a nonnullable `(& Owner)` formal of the declared owner
 type. Missing, duplicate, unrelated, mutable or consuming origins are errors.
 This is a declaration contract supplied by a bridge author, just like existing
 ownership and call-scoped string contracts. The compiler does not infer it
@@ -99,7 +99,7 @@ another value's `.is-none` does not erase that value's existing owner provenance
 release its loan, or make its copies independent of their original owner.
 
 ```wove
-(let maybe (call fixture_descriptor (&shared owner) (bool true)))
+(let maybe (call fixture_descriptor (& owner) (bool true)))
 (if maybe.is-none (then (return 1i32)))
 (let descriptor maybe.unwrap)
 (let copied descriptor)
@@ -144,12 +144,12 @@ the explicit owner-free absence branch:
 ```wove
 (fn wrong_origin
 	(:doc "Reject returning a different local owner's descriptor as the caller's loan.")
-	(params (caller (shared Owner)))
+	(params (caller (& Owner)))
 	(returns (optional Descriptor) (from caller))
 	(body
 		(let local (call fixture_owner_new 42i32))
 		(if (owner:is-null local) (then (return (optional:none Descriptor))))
-		(return (call fixture_descriptor (&shared local) (bool true)))))
+		(return (call fixture_descriptor (& local) (bool true)))))
 ```
 
 Supported nested direct calls obey the same origin proof and normal evaluation
@@ -179,12 +179,12 @@ bindings are:
 (fn wctype_l
 	(:doc "Borrow the requested classification descriptor from the explicit Locale.")
 	(:pragma (c-ext-cstr property) (c-ext-prototype))
-	(params (property (shared ([] u8))) (locale (shared Locale)))
+	(params (property (& ([] u8))) (locale (& Locale)))
 	(returns (optional Class) (from locale)))
 (fn iswctype_l
 	(:doc "Classify using the same live Locale that supplied this descriptor.")
 	(:pragma (c-ext-prototype))
-	(params (input Wint) (descriptor Class (from locale)) (locale (shared Locale)))
+	(params (input Wint) (descriptor Class (from locale)) (locale (& Locale)))
 	(returns i32))
 ```
 

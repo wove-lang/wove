@@ -23,10 +23,10 @@ Save as `hello.wove`. It prints a line and returns an exit status.
     (use c-header "<stdio.h>" (only puts))
     (let greeting "Hello, wove")
 
-    (fn main (params (argv (shared ([] (shared ([] u8)))))) (returns i32)
+    (fn main (params (argv (& ([] (& ([] u8)))))) (returns i32)
         (:doc "Return 1 if printing fails.")
         (body
-            (let status (call puts (&shared greeting)))
+            (let status (call puts (& greeting)))
             (return (if status.ltz (then 1i32) (else 0i32))))))
 ```
 
@@ -37,7 +37,7 @@ wovec bin hello.wove -o ./hello
 
 ### Program entry
 
-`main` takes one `(shared ([] (shared ([] u8))))` and returns `i32`. `argv.len` counts rows. When present, `argv[0i32]` is the executable name and `argv[1i32]` is the first user argument. Each row holds the original argument bytes without its trailing NUL.
+`main` takes one `(& ([] (& ([] u8))))` and returns `i32`. `argv.len` counts rows. When present, `argv[0i32]` is the executable name and `argv[1i32]` is the first user argument. Each row holds the original argument bytes without its trailing NUL.
 
 ## Forms and metadata
 
@@ -100,7 +100,7 @@ Use exact types on literals (`-3i32`, `0xffu8`, `1_000u64`, `1.5f32`) or a type 
 
 | Write | Value |
 | --- | --- |
-| `(let line "one\ntwo")` at module scope | Static `(shared ([] u8))`. Quoted strings accept JSON escapes and `\0`. Pass `(&shared line)` to lend the bytes. |
+| `(let line "one\ntwo")` at module scope | Static `(& ([] u8))`. Quoted strings accept JSON escapes and `\0`. Pass `(& line)` to lend the bytes. |
 | `` `raw text` `` | A raw string delimited by single backticks. It can span lines. Double an interior backtick to include it. |
 | `'A'`, `'\n'`, `'\x41'` | An `i32` byte. `(u8 '\n')` gives a `u8`. |
 | `(let asset (embed "./data.bin"))` | Static shared bytes, loaded at compile time relative to the defining file. |
@@ -109,9 +109,11 @@ Use exact types on literals (`-3i32`, `0xffu8`, `1_000u64`, `1.5f32`) or a type 
 
 Indices and range endpoints are `i32`. Ranges are half-open and indexing checks bounds.
 
-`([] T)` owns growable storage; `([] T N)` is an inline fixed layout. Borrow permissions wrap the referred-to type: `(shared ([] T))`, `(mut ([] T))`, `(shared Header)`, or `(mut i32)`. An exact view keeps its extent inside the array form, such as `(shared ([] u8 4))`. The entry argument type is `(shared ([] (shared ([] u8))))`; its rows are shared byte descriptors, distinct from a view of owning byte arrays `(shared ([] ([] u8)))`. These forms preserve the same element, lifetime, and mutability checks.
+`([] T)` owns growable storage; `([] T N)` is an inline fixed layout. Borrow permissions wrap the referred-to type: `(& ([] T))`, `(mut ([] T))`, `(& Header)`, or `(mut i32)`. An exact view keeps its extent inside the array form, such as `(& ([] u8 4))`. The entry argument type is `(& ([] (& ([] u8))))`; its rows are shared byte descriptors, distinct from a view of owning byte arrays `(& ([] ([] u8)))`. These forms preserve the same element, lifetime, and mutability checks.
 
 `[]` is the public array type head and operation namespace. The obsolete builtins `(array T)` and `array:alloc` are rejected. `array` remains an ordinary user identifier, including in type names and receiver expressions.
+
+The `&` head denotes a shared type in type position and a shared loan in expression position. `shared` remains an ordinary user identifier.
 
 | Use | Write |
 | --- | --- |
@@ -121,10 +123,10 @@ Indices and range endpoints are `i32`. Ranges are half-open and indexing checks 
 | Write a slot | `([]:set data i value)` or `(data.set i value)`. |
 | Grow or shrink | `[]:capacity`, `[]:reserve`, `[]:push`, `[]:remove`, `[]:truncate`. Reserve changes capacity. Remove transfers the element and shifts the tail. |
 | Recover from failure | `[]:try-alloc`, `[]:try-reserve`, `[]:try-push`, `[]:try-extend`, `[]:try-copy-from`, `[]:try-slice`. |
-| Share a read | `(&shared data)` gives `(shared ([] T))`. |
+| Share a read | `(& data)` gives `(& ([] T))`. |
 | Lend a write | `(&mut data)` gives `(mut ([] T))` from writable storage. |
-| Lend a range | `(&shared ([]:range data start end))`. |
-| Return a view | `(returns (shared ([] u8)) (from bytes))` names the parameter that supplies the loan. |
+| Lend a range | `(& ([]:range data start end))`. |
+| Return a view | `(returns (& ([] u8)) (from bytes))` names the parameter that supplies the loan. |
 | Transfer an owner | `(move data)`. The original place loses the value. Owners still held at scope exit are dropped. |
 | Optional owner | `(optional:none ([] u8))`, `(optional:some (move data))`, `(owner:is-null result)`, `(move (optional:unwrap result))`. |
 | Optional record value | `(optional Item)` in a direct Wove parameter or result. Construct `(optional:none Item)` or `(optional:some value)`, then test `value.is-none` and unwrap `value.unwrap`. |
@@ -132,7 +134,7 @@ Indices and range endpoints are `i32`. Ranges are half-open and indexing checks 
 
 A writable view of owning elements accepts a fresh result or an explicit move of the exact element type, such as `(rows.set 0i32 (move child))`. Replacing a populated slot drops its previous owner. A conditional store transfers the local only on the path where the store runs.
 
-A borrow in a call lasts through the call. Binding a borrow with `let` holds the loan through the block. Exclusive loans require writable storage and exclude other access to the same place. Views can require an exact length, as in `(shared ([] u8 4))`.
+A borrow in a call lasts through the call. Binding a borrow with `let` holds the loan through the block. Exclusive loans require writable storage and exclude other access to the same place. Views can require an exact length, as in `(& ([] u8 4))`.
 
 ## Structs and enums
 
@@ -149,7 +151,7 @@ A borrow in a call lasts through the call. Binding a borrow with `let` holds the
 | --- | --- |
 | Construct a struct | `(struct:new Header (size 0i32))` or `(Header.new (size 0i32))`. Supply each field once. |
 | Read or write a field | `(struct:get header size)` or `header/size`. Use `(set header/size 42i32)` for a writable field. |
-| Lend a struct | Use `&shared` / `&mut` for a `(shared Header)` / `(mut Header)` parameter. |
+| Lend a struct | Use `&` / `&mut` for a `(& Header)` / `(mut Header)` parameter. |
 | Allocate a struct | `Header.alloc` or `(struct:alloc Header)`. Copyable fields start zeroed. An owning struct local starts unfilled. |
 | Construct an enum | `Status:Ok` or `(Status:Failed 7i32)`. Canonical form `(enum:new Status Failed 7i32)`. |
 | Default a copyable enum | `Status.alloc` selects the first variant and zeroes its payload, if present. |
@@ -178,7 +180,7 @@ record values retain their existing restrictions and option forms.
 | Branch as a value | `(if ready (then 1i32) (else 0i32))`. The arms have the same exact type. |
 | Loop while true | `(while condition (body ...))`. |
 | Loop over a range | `(for (let i) (range start end) (body ...))`. Bounds are half-open and both `i32` or both `u64`. |
-| Loop over an array | `(for (let i item) (&shared data) (body ...))`. Omit `i` for values only. Use `&mut` for writable elements or `move` to consume an owner. |
+| Loop over an array | `(for (let i item) (& data) (body ...))`. Omit `i` for values only. Use `&mut` for writable elements or `move` to consume an owner. |
 | Leave or repeat a loop | `(break)` or `(continue)`. |
 | Match an enum | `(match status (case Ok ...) (case Failed (let code) ...))`. Cover every variant or finish with `(case _ ...)`. |
 | Match an integer | `(match n (case 0 ...) (case _ ...))`. Integer matches require a final wildcard. Value matches take one same-typed copyable expression per arm. |
@@ -229,7 +231,7 @@ Worker handlers take and return one owned array or named Wove struct. Move an ex
 | Describe a native inline scalar field | `(struct Record (c-type "NativeRecord") (fields (words ([] Sample 4))))`. A positive literal or a native integer constant declared in the same provider supplies the extent; its exact value and native element type are checked by the selected C frontend. Existing `char` and `u8` fields keep their byte access behavior. |
 | Lend a C string | `(:pragma (c-ext-cstr path))` on the bridge function adapts the byte view for `path`. |
 | Own a C handle | `(type File (:pragma (c-ext-owned (drop fclose))) (c-type "FILE *"))`. |
-| Lend a native owner to a helper | An ordinary Wove function can take `(shared File)` or `(mut File)`, then use `&shared` or `&mut` to forward the loan to another helper or native call. The exact defining owner type is preserved, including through import aliases. |
+| Lend a native owner to a helper | An ordinary Wove function can take `(& File)` or `(mut File)`, then use `&` or `&mut` to forward the loan to another helper or native call. The exact defining owner type is preserved, including through import aliases. |
 | Select an optional native declaration | `(:pragma (c-ext-optional))` checks availability against the header and target. Ordinary integer constants accept object-like macros or visible enums. With `c-ext-macro`, the definition must be function-like and have the declared fixed arity. With `c-ext-prototype`, Clang must see a compatible fixed C prototype, including pointee qualifiers and result type. A missing or incompatible declaration is diagnosed at the selector. |
 | Export a shared-library function | Add its source to `entry.lib` in `wovec.jsonc` and mark the function `(:pragma (c-ext-export))`. |
 

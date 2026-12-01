@@ -14,7 +14,7 @@ Bundled providers remain disabled for their separate activation work.
 ## Supported source boundaries
 
 A native factory returns exactly `(optional T) (from owner)`, where `T` is an
-admitted descriptor and `owner` is its canonical nonnullable `(shared Owner)`
+admitted descriptor and `owner` is its canonical nonnullable `(& Owner)`
 formal. Native consumers take bare `T`, optionally paired with a shared Owner
 formal by `(value T (from owner))`. The source formal may occur later.
 Native optional arguments, descriptor macros, variadic descriptor signatures,
