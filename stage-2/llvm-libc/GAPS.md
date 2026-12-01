@@ -59,6 +59,11 @@ smaller than the supplied capacity. The fixtures do not read indeterminate
 truncated contents or pass a terminated key back through the checked C-string
 input contract.
 
+`strspn` and `strcspn` expose native byte-prefix lengths for accepted and
+rejected byte sets through two checked C-string inputs. They preserve native
+`size_t` results and count bytes independently of multibyte character boundaries
+and locale. Set order and repeated bytes preserve the same membership tests.
+
 Locale case comparisons use the existing shared `Locale` contract. Their
 defining bundled header is `strings.h` on Linux and `xlocale.h` on Darwin.
 Darwin's `xlocale.h` supplies these declarations after `string.h` has been
