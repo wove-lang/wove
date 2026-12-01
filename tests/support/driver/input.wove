@@ -6,32 +6,53 @@
 	(use c-header "<stdio.h>"
 		(only fopen fclose fseek ftell fread SEEK_SET SEEK_END (type Long) (type Size)))
 	(use wove-file "../../../stage-2/cli/values.wove" (only argv_decimal argv_signed))
+	(use c-header "<errno.h>" (only (value errno)))
 
 	(let read_mode "rb")
 
-	(fn read_file
-		(:doc "Retain exact input bytes and check both the read and explicit stream close.")
-		(params (path (& ([] u8)))) (returns (optional ([] u8)))
+	(struct FileRead
+		(:doc "Own successful input or retain its failed phase: 1 open/initial seek, 2 size/rewind, 3 read/close. Capture native errno before cleanup.")
+		(fields (error u32) (native_errno i32) (data (optional ([] u8)))))
+
+	(fn read_failure
+		(:doc "Retain failure context without allocating an input buffer.")
+		(params (error u32) (native_errno i32)) (returns FileRead)
+		(body (return (FileRead.new (error error) (native_errno native_errno)
+			(data (optional:none ([] u8)))))))
+
+	(fn read_file_detailed
+		(:doc "Read exact bytes once, retaining the original failure phase and errno before stream cleanup.")
+		(params (path (& ([] u8)))) (returns FileRead)
 		(body
 			(let file (call fopen (& path) (& read_mode)))
-			(if file.is-null (then (return (optional:none ([] u8)))))
+			(if file.is-null (then (return (call read_failure 1u32 errno))))
 			(if (i32:not-eqz (call fseek (& file) (int:convert Long 0i32) SEEK_END))
-				(then (return (optional:none ([] u8)))))
+				(then (return (call read_failure 1u32 errno))))
 			(let size (int:convert i64 (call ftell (& file))))
-			(if (bool:or size.ltz (size.gt 2147483647i64))
-				(then (return (optional:none ([] u8)))))
+			(if size.ltz (then (return (call read_failure 2u32 errno))))
+			(if (size.gt 2147483647i64) (then (return (call read_failure 2u32 0i32))))
 			(if (i32:not-eqz (call fseek (& file) (int:convert Long 0i32) SEEK_SET))
-				(then (return (optional:none ([] u8)))))
+				(then (return (call read_failure 2u32 errno))))
 			(let width (int:convert i32 size))
 			(let capacity (if width.eqz (then 1i32) (else width)))
 			(let-mut bytes ([]:alloc u8 capacity))
 			(let read (call fread (&mut bytes) (int:convert Size 1i32)
 				(int:convert Size width) (& file)))
+			(let read_errno errno)
 			(let closed (call fclose (move file)))
-			(if (bool:or (u64:not-eq (int:convert u64 read) (int:convert u64 width)) closed.not-eqz)
-				(then (return (optional:none ([] u8)))))
+			(if (u64:not-eq (int:convert u64 read) (int:convert u64 width))
+				(then (return (call read_failure 3u32 read_errno))))
+			(if closed.not-eqz (then (return (call read_failure 3u32 errno))))
 			([]:truncate bytes width)
-			(return (optional:some (move bytes)))))
+			(return (FileRead.new (error 0u32) (native_errno 0i32)
+				(data (optional:some (move bytes)))))))
+
+	(fn read_file
+		(:doc "Preserve the existing optional input API while sharing the detailed reader's I/O and cleanup.")
+		(params (path (& ([] u8)))) (returns (optional ([] u8)))
+		(body
+			(let result (call read_file_detailed (& path)))
+			(return (move result/data))))
 
 	(fn number_at
 		(:doc "Decode a signed manifest operand, using the minimum value for malformed input.")

@@ -137,7 +137,7 @@ TEST_PROGRAMS := $(shell awk '$$1 ~ /^(run|run-argv|tracked|bounds-trap|conversi
 	}' "$(OWNERSHIP_CASES)")
 
 STAGE1_FIXTURE_C := $(addprefix $(STAGE1)/,$(addsuffix .c,$(sort $(filter-out %.tracked,$(TEST_PROGRAMS)))))
-SEED_GRAPH_C := $(SOURCE_PROBE_C) $(NATIVE_FIXTURE_C) $(AST_PROBE).c $(STAGE1_FIXTURE_C) $(BYTE_SNAPSHOT_PROBE).c $(PACKED_SNAPSHOT_PROBE).c $(SEED_BLAKE2B_PROBE).c $(SEED_CLI_ENTRY).c
+SEED_GRAPH_C := $(SOURCE_PROBE_C) $(NATIVE_FIXTURE_C) $(STAGE1_FIXTURE_C) $(BYTE_SNAPSHOT_PROBE).c $(PACKED_SNAPSHOT_PROBE).c $(SEED_BLAKE2B_PROBE).c $(SEED_CLI_ENTRY).c
 
 # Add a "# suite: <group>" comment to schedule a TSV fixture in one of these groups.
 # Read the comments only for goals that schedule graph or native manifests.
@@ -650,11 +650,16 @@ $(STAGE2)/prepared-entry: $(PREPARED_ENTRY_FIXTURES)/main.wove stage-2/driver/pr
 	"$(TEST_COMPILER)" bin "$<" --jobs 1 -o "$@"
 
 # Check generated C, archived JSON, and live tool invocation.
-test-stage-2-clang: $(AST_PROBE) $(AST_LIVE) $(MEMBER_INDEX_CHECK) $(SCALAR_KIND_CHECK) $(CLANG_TEMPLATE)
+test-stage-2-clang: test-stage-2-ast $(AST_LIVE) $(MEMBER_INDEX_CHECK) $(SCALAR_KIND_CHECK)
 	"$(MEMBER_INDEX_CHECK)"
 	"$(SCALAR_KIND_CHECK)"
-	sh "$(AST_FIXTURES)/check.sh" "$(AST_PROBE)" "$(CLANG_TEMPLATE)" "$(CLANG_FIXTURES)/cases.tsv" $(call shell_quote,$(CLANG))
 	sh "$(CLANG_FIXTURES)/check-live.sh" "$(AST_LIVE)" "$(CLANG_FIXTURES)/live.tsv" $(call shell_quote,$(CLANG))
+
+# Keep structured Clang facts and template encoding separate from retired bridge audits.
+.PHONY: test-stage-2-ast
+test-stage-2-ast: $(AST_PROBE) $(CLANG_TEMPLATE) $(TEST_COMPILER)
+	sh "$(AST_FIXTURES)/check.sh" "$(AST_PROBE)" "$(CLANG_TEMPLATE)" "$(CLANG_FIXTURES)/cases.tsv" $(call shell_quote,$(CLANG))
+	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" "$(AST_FIXTURES)/transport.jsonc"
 
 # Check borrowed descriptor admission and canonical owner identity without constructing a descriptor value.
 .PHONY: test-stage-2-borrowed
@@ -813,12 +818,9 @@ $(CONFIG_PROGRAM): $(CONFIG_FIXTURES)/project.wove $(TEST_COMPILER) $(COMPILER_B
 $(COMMAND_PROGRAM): $(CLI_FIXTURES)/command.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
 	$(call build_unit_program)
 
-# Discover the standalone probe's imports with the Python seed.
-$(AST_PROBE).c: $(AST_FIXTURES)/probe.wove $(SEED)
-	$(call emit_seed_graph,$(SEED_COMPILER))
-
-$(AST_PROBE): $(AST_FIXTURES)/probe.probe.c $(AST_PROBE).c $(STAGE1)/runtime.o
-	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime -I "$(@D)" "$<" "$(STAGE1)/runtime.o" -o "$@"
+# Build the ordinary entry through the shared final compiler with the original C11 flags.
+$(AST_PROBE): $(AST_FIXTURES)/probe.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
+	$(call build_unit_program)
 
 # Manifest-driven Stage 1 fixtures use the same successful-build sidecar rule.
 $(STAGE1_FIXTURE_C): $(STAGE1)/%.c: $(OWNERSHIP_TESTS)/%.wove $(SEED)
