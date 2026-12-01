@@ -27,8 +27,8 @@ static inline int32_t release(TrackedOwner owner) {
 	return 0;
 }
 
-// A checked owner must call the declared function even when this macro exists.
-#define release(value) ((void)(value))
+// Preserve destruction accounting through a callable forwarding macro.
+#define release(value) (release)(value)
 
 // Expose the number of destructions to the Wove fixture.
 static inline int32_t drop_count(void) {

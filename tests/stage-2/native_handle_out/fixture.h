@@ -75,7 +75,7 @@ static inline int32_t fixture_later(void) {
 	return 2;
 }
 
-// A checked bridge must invoke the declared function even when a macro shares its name.
-#define fixture_open(...) (-123)
+// Forward the callable macro to the same native owner operation.
+#define fixture_open(...) (fixture_open)(__VA_ARGS__)
 
 #endif

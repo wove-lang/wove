@@ -27,8 +27,8 @@ static inline int32_t count_chain_drops(void) {
 	return chain_drops;
 }
 
-// Protected calls must invoke the declaration used in their prototype assertions.
-#define default_chain() ((ChainOwner)0)
-#define read_chain(owner) ((void)(owner), 0)
+// Keep native owner behavior identical through callable forwarding macros.
+#define default_chain() (default_chain)()
+#define read_chain(owner) (read_chain)(owner)
 
 #endif

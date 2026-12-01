@@ -56,6 +56,9 @@ def read_cases(manifest):
 		elif kind in {"native", "native-on"} and label is not None:
 			host, status, *flags = ["", *fields] if kind == "native" else fields
 			native = host, flags, [(int(status), [], None, b"", b"")], None, []
+		# C-legal bridge declarations can be compiled without executing an intentionally mismatched native contract.
+		elif kind == "native-compile" and label is not None:
+			native = "", fields, [], None, []
 		# Runtime traps use the same native recipe with exact stderr.
 		elif kind == "native-trap" and label is not None:
 			diagnostic, *flags = fields
