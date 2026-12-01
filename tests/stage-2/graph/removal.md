@@ -16,7 +16,7 @@ C Interop Headers and Native CLI failed. This was not a green master run.
 The audit keeps the initial failed observations and runs every Language and
 Interop graph case independently, including its original host-selected native
 execution even when an earlier text expectation differs. The immediate-parent
-producer at `7529aeb400bce3e52a734fc6ae7f500f654cf2a2` reproduces all 545
+producer at `7529aeb400bce3e52a734fc6ae7f500f654cf2a2` reproduces all 556
 original oracles in the affected manifests against the same immutable input
 files. Paired output observations distinguish the intended emission changes
 from runtime behavior. The accompanying [table](removal.tsv) records changed
@@ -65,3 +65,29 @@ no C identifier search infers which unit owns a call. Both native builds use
 The private foreign emitter's remaining macro rejection is removed. C-legal
 wide formals, legacy prototypes and macro calls have matched behavior checks;
 an invalid native arity still fails in Clang before linking.
+
+Numbered-unit capacity controls retain one-unit equality and native execution at
+both the old successful buffer (1333) and the old failing buffer (1332), plus the
+new exact-size buffer (781). The unchanged parent emits 1333 bytes; the actual
+post-removal producer emits 781. A 780-byte buffer still returns the exact
+exhaustion error and original span. All other capacity-bearing rejections remain
+unchanged.
+
+The numbered harness compiles every framed C source even when it has no expected
+exported generated symbols. Framed headers are materialized separately. Symbol,
+data, worker and import expectations must name an emitted C source; every object
+still receives exact ownership checks and participates in the link. This fixes
+two owning-worker cases that previously linked only their ledger source when
+`symbols` was empty; their emission bytes are unchanged across the removal.
+The manifests now name the exact nine and twelve exported Wove functions in
+those objects.
+
+Dependency-recovery fixtures keep the original moved-value, loan, sibling-error
+and valid-provider cases. Selecting an unused trusted native declaration now
+succeeds without querying its header availability. New missing-Wove-selector
+cases require both the selector error and the independent sibling type error,
+including exact human and JSON spans. Float macro fixtures retain the math header
+and dependency order declared by their Wove bridges, including the float bridge's
+`LongDouble` import, instead of requiring native-driven header pruning. Unused
+hidden Darwin library-validation declarations likewise succeed; actual native calls and
+instantiated layouts remain Clang's responsibility.
