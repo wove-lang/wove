@@ -67,9 +67,13 @@ def check_case(compiler, clang, runtime, fixtures, project, header, standard, fl
 		return
 	result = subprocess.run([compiler, "bin", "main.wove", "-o", "out"],
 		cwd=project, env=env, capture_output=True, timeout=30)
-	# A hidden native field must preserve Clang's diagnostic and leave no executable.
+	# Native failures preserve Clang's stream contract and leave no executable.
 	if native_error is not None:
-		assert result.returncode == 1 and native_error.encode() in result.stderr, (project.name, result.stderr)
+		# Structured expectations use the same exit/stream checks as other native phases.
+		if native_error.startswith("{"):
+			check_phase(project.name, "compile", result, json.loads(native_error), fixtures)
+		else:
+			assert result.returncode == 1 and native_error.encode() in result.stderr, (project.name, result.stderr)
 		assert not (project / "out").exists(), project
 		return
 	assert result.returncode == 0, (project.name, result.stderr)
