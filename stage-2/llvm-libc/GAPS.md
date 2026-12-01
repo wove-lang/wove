@@ -53,6 +53,12 @@ remains open.
 | `mqueue.h` | Native descriptor/attribute types and close/unlink/getattr | Queue creation, data buffers, and retained notifications |
 | `arpa/inet.h` | Checked IPv4 parse and native-width byte-order conversions | Static formatting results and address buffer contracts |
 
+`strxfrm` writes a bounded mutable byte view and preserves its native `size_t`
+required length. A complete, terminated key exists only when that result is
+smaller than the supplied capacity. The fixtures do not read indeterminate
+truncated contents or pass a terminated key back through the checked C-string
+input contract.
+
 Locale case comparisons use the existing shared `Locale` contract. Their
 defining bundled header is `strings.h` on Linux and `xlocale.h` on Darwin.
 Darwin's `xlocale.h` supplies these declarations after `string.h` has been

@@ -81,3 +81,35 @@ static inline bool fixture_matches_error(const char *text, int32_t error)
 	const char *message = strerror(error);
 	return message != NULL && strcmp(text, message) == 0;
 }
+
+#ifdef WOVE_TEST_TRANSFORM
+_Static_assert(_Generic(&strxfrm, size_t (*)(char *, const char *, size_t): 1, default: 0), "native strxfrm prototype");
+
+// Select independent native inputs without inspecting the Wove source view.
+static inline const char *fixture_xfrm_input(int32_t kind)
+{
+	return kind == 0 ? "" : kind == 1 ? "abc" : "abd";
+}
+
+// Preserve the native required length even when the local destination is truncated.
+static inline size_t fixture_xfrm_required(int32_t kind, size_t capacity)
+{
+	char output[5];
+	return strxfrm(output, fixture_xfrm_input(kind), capacity);
+}
+
+// Read only a complete native reference key, including its terminating NUL.
+static inline unsigned char fixture_xfrm_byte(int32_t kind, int32_t index)
+{
+	char output[5];
+	(void)strxfrm(output, fixture_xfrm_input(kind), sizeof output);
+	return (unsigned char)output[index];
+}
+
+// Exercise the real native count width before any destination access.
+static inline size_t fixture_xfrm_maximum(void)
+{
+	return SIZE_MAX;
+}
+
+#endif
