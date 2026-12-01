@@ -155,6 +155,7 @@ NATIVE_CLI_TESTS := $(call suite_targets,native-cli,$(NATIVE_CLI_FIXTURES),test-
 NATIVE_INTEROP_TESTS := $(call suite_targets,native-interop,$(NATIVE_CLI_FIXTURES),test-native)
 # Keep the non-header native checks shared by the focused CI and complete local targets.
 NATIVE_INTEROP_CHECKS := $(NATIVE_INTEROP_TESTS) test-native-numeric test-native-library \
+	test-native-c-ext-library \
 	test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits test-stage-2-borrowed \
 	test-native-optional-array-fields-ledgers test-native-record-options-ledgers test-native-array-syntax-ledgers
 
@@ -338,6 +339,11 @@ test-native-constant-batches:
 # Each manifest stages the compiler and its inputs in its own temporary directory.
 $(NATIVE_CLI_TESTS) $(NATIVE_INTEROP_TESTS): test-native/%: $(NATIVE_CLI_FIXTURES)/%
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" "$(NATIVE_COMPILER)" "$(NATIVE_CLI_FIXTURES)/$*"
+
+# Exercise canonical export admission through its real generated header and C consumer.
+.PHONY: test-native-c-ext-library
+test-native-c-ext-library:
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/library/check.py" "$(NATIVE_COMPILER)" tests/stage-2/c_ext_vocabulary/library-cases.jsonc
 
 # Check phase labels and fresh-process isolation alongside the existing phase fixtures.
 .PHONY: test-native-phase-controls

@@ -57,6 +57,17 @@ already carries it. Improvements below are work items, not implemented behavior.
 
 ## First evidence path
 
+Source error **101** is reserved for retired C interop contract vocabulary
+under [#1272](https://github.com/wove-lang/wove/issues/1272). It applies only
+to an exact known old contract head on an active admitted pragma. Disabled
+and cfg-unselected forms remain inert for this check; existing cfg/test
+errors retain their precedence and unknown extension payloads stay opaque.
+The original directive span reaches the ordinary owned diagnostic packet.
+When its source is available, the driver prepares the specific old/new
+spelling before either renderer runs; otherwise it supplies the truthful
+generic `c-ext-*` migration rule. This allocation adds no diagnostic-context
+reason or schema field. Numeric opcode 101 is a separate namespace.
+
 Move facts currently travel through `scalar/syntax.wove` (`EntryRead.related`),
 `scalar/plan.wove` (`BodyPlan`), and `emit/graph.wove` (`GraphPlan` and
 `GraphOutput`). They disappear at `driver/graph_emit.wove` (`EntryEmission`).
