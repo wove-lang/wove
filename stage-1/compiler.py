@@ -1296,7 +1296,7 @@ class FunctionEmitter:
 			arg_line = sites[index]
 			self.emit_line(f"char *const *{name} = wvrt_cstrs_prepare({values[index]}, -1, {arg_line}, {arg_line});")
 			actuals[index] = name
-		expression = f"({callee.c_name})({', '.join(actuals)})"
+		expression = f"{callee.c_name}({', '.join(actuals)})"
 		snapshot = callee.snapshot
 		# Snapshot before dropping scratch because borrowed results can alias an argument.
 		if snapshot is not None:
@@ -1327,11 +1327,10 @@ class FunctionEmitter:
 		if snapshot.field is not None:
 			return f"WVRT_SNAPSHOT_CSTR_FIELD_AT_SPAN({expression}, {snapshot.field}, {site})"
 		release = snapshot.release
-		# Match the declared C release function without a cast or a hard-coded symbol.
+		# Invoke the authored release through its erased callback, without native signature classification.
 		if release is None:
 			return f"wvrt_snapshot_borrowed_cstr_at_span({expression}, {site})"
-		return (f"_Generic(&({release}), void (*)(void *): wvrt_snapshot_cstr_at_span, "
-			f"void (*)(char *): wvrt_snapshot_chars_at_span)({expression}, {release}, {site})")
+		return f"wvrt_snapshot_cstr_at_span({expression}, wv_seed_snapshot_release_{release}, {site})"
 
 	# Keep right-hand evaluation inside its branch while checking it unconditionally.
 	def short_circuit(self, node: Form) -> Value:
@@ -3249,6 +3248,13 @@ def emit_graph(modules: list[Module], headers: list[str], *, imports: dict[str, 
 
 	lines = [f"#include {operand}" for operand in headers]
 	lines.append("")
+	# Erase the runtime callback ABI through an actual native call, without classifying the destructor signature.
+	releases = sorted({binding.snapshot.release for module in modules for binding in module.bindings.values()
+		if isinstance(binding, NativeFunction) and binding.snapshot is not None and binding.snapshot.release is not None})
+	# Emit one thunk per authored destructor name before any body can use it.
+	for release in releases:
+		lines.append(f"static inline __attribute__((unused)) void wv_seed_snapshot_release_{release}(void *value) {{ (void)({release})((char *)value); }}")
+
 	shapes = sorted(fixed_arrays, key=lambda shape: (c_type(shape.element), shape.count))
 	# Scalar inline shapes have no record dependency and keep their original preamble position.
 	for kind in shapes:

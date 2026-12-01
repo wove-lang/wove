@@ -12,7 +12,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 ## Implementation notes
 
 Wove parses Wove. Clang parses C. Consume Clang's structured JSON and native
-toolchain facts for foreign declarations, availability, ABI and compilation.
+toolchain facts required for target selection, representation and compilation.
 Do not add handwritten parsers, lexers, inspectors or interpreters for C or
 other foreign programming-language source, headers or preprocessor text. This
 boundary also applies to bootstrap, build tools and tests; no dormant copies,
@@ -53,13 +53,13 @@ notes immediately after the opening names.
 Start a C bridge with `(bridge c-header "<header.h>"`. Place its metadata
 prefix after the quoted header and before its members.
 
-Trust user and bundled bridge declarations completely. Wove checks Wove calls,
+Trust user and bundled bridge declarations 100%. Wove checks Wove calls,
 types, arity, ownership, borrowing and lifetimes against the declared Wove
 bridge. Do not compare that declaration with C headers through handwritten
 inspection, JSON compatibility proofs, macro-shape audits or other bespoke
 validation. Clang owns native semantics and reports mismatches while compiling
 the emitted C. Structured native facts may supply information required for
-lowering or explicitly declared availability; they must not revalidate the
+lowering; they must not revalidate the
 bridge specification. Every pragma and Wove check applies equally to bundled
 and equivalent user bridges.
 

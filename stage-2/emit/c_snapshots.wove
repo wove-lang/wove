@@ -10,7 +10,6 @@
 	(use wove-file "./runtime.wove" (only close_runtime_call))
 	(use wove-file "../scalar/records.wove" (only is_buffered_record record_index (type ScalarRecord)))
 
-	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction)))
 	(use wove-file "./records.wove" (only write_value_type))
 
 	(let array_snapshot_open "__extension__ ({__auto_type wvrt_snapshot=")
@@ -50,11 +49,53 @@
 					(set cursor (call c_byte (&mut output) cursor 59u8 writing))))
 			(return (call c_literal_text (& array_snapshot_close) (&mut output) cursor writing))))
 
+	(use wove-file "../scalar/function_rows.wove" (only checked_function_count (type ScalarFunction)))
+	(use wove-file "./names.wove" (only (value snapshot_release_role)))
+	(use wove-file "./text.wove" (only get_name (type CNameRole) (type CNameSpelling)))
+	(let owned_snapshot "wvrt_snapshot_cstr_at_span(")
+	(let no_snapshot_name "")
+	(let release_open "static inline __attribute__((unused)) void ")
+	(let release_body "(void *wvrt_value){(void)(")
+	(let release_end ")((char *)wvrt_value); }\n")
+
+	(fn write_snapshot_release_name
+		(:doc "Assign the authored drop node its own global erased-callback role without reading native types.")
+		(params (drop i32) (output (mut ([] u8))) (offset u32) (name_prefix i32) (writing bool)) (returns u32)
+		(body
+			(return (call get_name drop.to-u32 (CNameRole.new (tag snapshot_release_role))
+					CNameSpelling.alloc (& no_snapshot_name) (&mut output) offset name_prefix writing))))
+
+	(fn write_snapshot_release_adapters
+		(:doc "Erase the runtime callback slot while letting Clang compile the actual authored release call.")
+		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (functions (& ([] ScalarFunction)))
+			(output (mut ([] u8))) (offset u32) (name_prefix i32) (writing bool)) (returns u32)
+		(body
+			(let count (call checked_function_count (& functions)))
+			(let-mut cursor offset)
+			(for
+				(:doc "Only allocating string snapshots need an erased release callback.")
+				(let index) (range 0i32 count)
+				(body
+					(let function functions[index])
+					(let drop function/c_snapshot_drop)
+					(if (drop.ltz.or function/c_snapshot_field.not-ltz) (then (continue)))
+					(let-mut duplicate (bool false))
+					(for
+						(:doc "Aliases of one declaration share its exact source-node identity and one callback.")
+						(let prior) (range 0i32 index)
+						(body
+							(if (functions[prior]/c_snapshot_drop.eq drop) (then (set duplicate (bool true))))))
+					(if duplicate (then (continue)))
+					(set cursor (call c_literal_text (& release_open) (&mut output) cursor writing))
+					(set cursor (call write_snapshot_release_name drop (&mut output) cursor name_prefix writing))
+					(set cursor (call c_literal_text (& release_body) (&mut output) cursor writing))
+					(set cursor (call write_snapshot_symbol (& source) nodes[drop] (&mut output) cursor writing))
+					(set cursor (call c_literal_text (& release_end) (&mut output) cursor writing))))
+			(return cursor)))
+
 	(let field_snapshot "WVRT_SNAPSHOT_CSTR_FIELD_AT_SPAN(")
 	(let extended_field_snapshot "WVRT_SNAPSHOT_EXTENDED_CSTR_FIELD_AT_SPAN(")
 	(let borrowed_snapshot "wvrt_snapshot_borrowed_cstr_at_span(")
-	(let snapshot_select "_Generic(&")
-	(let snapshot_implementations ",void(*)(void*):wvrt_snapshot_cstr_at_span,void(*)(char*):wvrt_snapshot_chars_at_span)(")
 	(let require_array "wvrt_require_array_at_span(")
 	(let require_borrow "wvrt_require_borrow_at_span(")
 
@@ -87,16 +128,12 @@
 				drop.ltz
 				(then (return (call c_literal_text (& borrowed_snapshot)
 					(&mut output) offset writing))))
-			(let open (call c_literal_text (& snapshot_select) (&mut output) offset writing))
-			(let symbol (call write_snapshot_symbol (& source) nodes[drop]
-				(&mut output) open writing))
-			(return (call c_literal_text (& snapshot_implementations)
-				(&mut output) symbol writing))))
+			(return (call c_literal_text (& owned_snapshot) (&mut output) offset writing))))
 
 	(fn close_c_snapshot
 		(:doc `Supply the field or release symbol followed by the original call span.`)
 		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (drop i32) (field i32) (extent i32) (bytes i32) (macro bool) (file i32) (start i32) (end i32)
-			(output (mut ([] u8))) (offset u32) (writing bool))
+			(output (mut ([] u8))) (offset u32) (name_prefix i32) (writing bool))
 		(returns u32)
 		(body
 			(if
@@ -112,8 +149,12 @@
 				(i32:lt -1i32 symbol)
 				(then
 					(let comma (call c_byte (&mut output) cursor 44u8 writing))
-					(set cursor (call write_snapshot_symbol (& source) nodes[symbol]
-						(&mut output) comma writing))))
+					(if
+						(:doc "The runtime invokes the erased callback; field names retain their authored member spelling.")
+						field.ltz
+						(then (set cursor (call write_snapshot_release_name drop (&mut output) comma name_prefix writing)))
+						(else (set cursor (call write_snapshot_symbol (& source) nodes[symbol]
+									(&mut output) comma writing))))))
 			(if
 				(:doc "The native byte extent follows the original field spelling.")
 				extent.not-ltz

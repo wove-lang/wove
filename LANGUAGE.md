@@ -241,7 +241,7 @@ Worker handlers take and return one owned array or named Wove struct. Move an ex
 | Declare a native macro call | `(:pragma (c-ext-macro))` emits the declared macro invocation. Wove checks its declared Wove signature; Clang interprets the actual macro expansion, including variadic macros. |
 | Export a shared-library function | Add its source to `entry.lib` in `wovec.jsonc` and mark the function `(:pragma (c-ext-export))`. |
 
-Bridge declarations are trusted, for bundled and user bridges alike. Wove checks
+Bridge declarations are trusted 100%, for bundled and user bridges alike. Wove checks
 calls, types, arity, ownership, and lifetimes against the declared Wove bridge.
 Native type spellings are opaque. It does not compare bridge declarations with
 C headers, prototypes, macro shapes, or record layouts. Clang diagnoses native
