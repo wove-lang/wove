@@ -54,11 +54,15 @@ static int record_representations(wvrt_slice input) {
 			!guarded(nodes + rows, width - (size_t)rows * sizeof(*nodes))) goto done;
 	memset(nodes, 0xa5, width);
 	built = build_source_tree(input, checked, (wvrt_mut_slice){nodes, (int32_t)rows - 1, sizeof(*nodes)});
-	if (built.wv_field_3 != 16 || !guarded(nodes, width)) goto done;
+	if (built.wv_field_3 != 11 || !guarded(nodes, width)) goto done;
 	memset(nodes, 0xa5, width);
 	built = build_semantic_tree(input, checked, output);
 	if (built.wv_field_3 != 0 || built.wv_field_0 != semantic_rows ||
 			!guarded(nodes + semantic_rows, width - (size_t)semantic_rows * sizeof(*nodes))) goto done;
+	memset(nodes, 0xa5, width);
+	built = build_semantic_tree(input, checked,
+		(wvrt_mut_slice){nodes, (int32_t)semantic_rows - 1, sizeof(*nodes)});
+	if (built.wv_field_3 != 11 || !guarded(nodes, width)) goto done;
 	memset(nodes, 0xa5, width);
 	built = build_source_tree(input, checked, output);
 	if (built.wv_field_3 != 0) goto done;
