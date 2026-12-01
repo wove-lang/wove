@@ -76,24 +76,42 @@
 					(set index nodes[index]/next_sibling)))
 			(return (bool false))))
 
-	(fn target_numeric_field
-		(:doc "Find the first emitted member whose checked type requires the selected numeric ABI.")
+	(fn target_numeric_fields
+		(:doc "Resolve each checked member once while locating the first field for every unresolved numeric capability.")
 		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (bindings (mut ([] GraphBinding)))
-			(records (& ([] ScalarRecord))) (wanted u32)) (returns i32)
+			(records (& ([] ScalarRecord))) (wanted (& ([] u32))) (sites (mut ([] i32)))) (returns void)
 		(body
+			(let-mut remaining 0i32)
+			(let-mut slot 0i32)
+			(while
+				(:doc "Only capabilities without an earlier expression or signature need layout inspection.")
+				(slot.lt wanted.len)
+				(body
+					(if sites[slot].ltz (then (set remaining remaining.inc)))
+					(set slot slot.inc)))
 			(let-mut index 0i32)
 			(while
 				(:doc "Visit checked layouts up to their zero-initialized tail.")
-				(index.lt records.len)
+				(remaining.gtz.and (index.lt records.len))
 				(body
 					(let record records[index])
-					(if record/name.eqz (then (return -1i32)))
-					(if
-						(:doc "The written type of a standalone callable alias can require the native ABI.")
-						(bool:and (call is_callable_alias record)
-							(call callable_uses_numeric_type (& source) (& nodes)
-								(& records) record/alias_of.to-u32 wanted))
-						(then (return record/first)))
+					(if record/name.eqz (then (return)))
+					(set slot 0i32)
+					(while
+						(:doc "Callable aliases retain the first source location independently for each capability.")
+						(slot.lt wanted.len)
+						(body
+							(if
+								(:doc "An earlier signature or alias already owns a resolved capability's diagnostic.")
+								(bool:and sites[slot].ltz
+									(bool:and (call is_callable_alias record)
+										(call callable_uses_numeric_type (& source) (& nodes)
+											(& records) record/alias_of.to-u32 wanted[slot])))
+								(then
+									([]:set sites slot record/first)
+									(set remaining remaining.dec)))
+							(set slot slot.inc)))
+					(if remaining.eqz (then (return)))
 					(let template (bool:and (i32:lt -1i32 record/generic)
 						record/specialization.ltz))
 					(let simple_enum (bool:and (call is_enum_layout record) (bool:not (call is_payload_enum record))))
@@ -105,7 +123,7 @@
 							(let-mut ordinal 0i32)
 							(while
 								(:doc "Use the same checked member types as the C record emitter.")
-								(bool:and (ordinal.lt record/count) (i32:lt -1i32 field))
+								(remaining.gtz.and (bool:and (ordinal.lt record/count) (i32:lt -1i32 field)))
 								(body
 									(let node nodes[field])
 									(let-mut type 0u32)
@@ -116,18 +134,25 @@
 											(& records) record field)))
 										(else (set type (call member_value_type (& source) (& nodes)
 											(& records) (&mut bindings) record node))))
-									(if
-										(:doc "A type operand preserves the source location even in a specialized layout.")
-										(call target_numeric_type (& records) type wanted)
-										(then
-											(let part (call form_parts (& source) (& nodes) node))
-											(let type_node part/operands)
-											(if (i32:lt -1i32 type_node) (then (return type_node)))
-											(return field)))
+									(set slot 0i32)
+									(while
+										(:doc "Share the resolved member type while preserving each capability's first authored field.")
+										(slot.lt wanted.len)
+										(body
+											(if
+												(:doc "Only an unresolved capability can select this member's original type operand.")
+												(sites[slot].ltz.and (call target_numeric_type (& records) type wanted[slot]))
+												(then
+													(let part (call form_parts (& source) (& nodes) node))
+													(let-mut site part/operands)
+													(if site.ltz (then (set site field)))
+													([]:set sites slot site)
+													(set remaining remaining.dec)))
+											(set slot slot.inc)))
 									(set field node/next_sibling)
 									(set ordinal ordinal.inc)))))
 					(set index index.inc)))
-			(return -1i32)))
+			(return)))
 
 	(fn target_result_site
 		(:doc "Recover the written result type even when the checked declaration has generic fields.")
@@ -148,12 +173,16 @@
 					(set index field/next_sibling)))
 			(return function/declaration)))
 
-	(fn target_numeric_site
-		(:doc "Locate the required format in a checked expression, storage declaration, signature, or field.")
+	(struct NumericSite
+		(:doc "Retain a selected expression or signature and the lower-priority fallback after layout inspection.")
+		(fields (site i32) (fallback i32)))
+
+	(fn target_numeric_prefix
+		(:doc "Locate expressions and signatures before shared layout inspection, retaining the final storage or derived fallback.")
 		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (bindings (mut ([] GraphBinding)))
 			(expressions (& ([] ScalarExpression))) (statements (& ([] ScalarStatement)))
 			(functions (& ([] ScalarFunction))) (parameters (& ([] ScalarParameter)))
-			(records (& ([] ScalarRecord))) (wanted u32)) (returns i32)
+			(records (& ([] ScalarRecord))) (wanted u32)) (returns NumericSite)
 		(body
 			(let-mut index 0i32)
 			(let-mut storage -1i32)
@@ -177,7 +206,7 @@
 								(:doc "Prefer an explicit 256-bit literal or range predicate over a call or read that inherits the type.")
 								(bit_integer.not.or (bool:or (expr/kind.eq 1u32)
 									(expr/kind.eq integer_fits)))
-								(then (return index)))
+								(then (return (NumericSite.new (site index) (fallback -1i32)))))
 							(if derived.ltz (then (set derived index)))))
 					(if
 						(:doc "A storage declaration can require the format even with no initializer expression.")
@@ -188,7 +217,7 @@
 			(if
 				(:doc "For 256-bit types, prefer the defining signature or layout over downstream uses.")
 				(bit_integer.not.and storage.not-ltz)
-				(then (return storage)))
+				(then (return (NumericSite.new (site storage) (fallback -1i32)))))
 			(set index 0i32)
 			(while
 				(:doc "An unused function parameter can still require the target ABI.")
@@ -203,8 +232,8 @@
 						(then
 							(let name param/name)
 							(let type nodes[name]/next_sibling)
-							(if (i32:lt -1i32 type) (then (return type)))
-							(return name)))
+							(if (i32:lt -1i32 type) (then (return (NumericSite.new (site type) (fallback -1i32)))))
+							(return (NumericSite.new (site name) (fallback -1i32)))))
 					(set index index.inc)))
 			(set index 0i32)
 			(while
@@ -219,13 +248,52 @@
 							(if
 								(:doc "Keep the result type's own span for the optional C23 ABI.")
 								bit_integer
-								(then (return (call target_result_site (& source)
-									(& nodes) fn_row))))
-							(return fn_row/declaration)))
+								(then (return (NumericSite.new (site (call target_result_site (& source)
+									(& nodes) fn_row)) (fallback -1i32)))))
+							(return (NumericSite.new (site fn_row/declaration) (fallback -1i32)))))
 					(set index index.inc)))
-			(let field (call target_numeric_field (& source) (& nodes)
-				(&mut bindings) (& records) wanted))
-			(if field.not-ltz (then (return field)))
-			(if storage.not-ltz (then (return storage)))
-			(return derived)))
+			(if storage.not-ltz (then (set derived storage)))
+			(return (NumericSite.new (site -1i32) (fallback derived)))))
+
+	(fn target_numeric_sites
+		(:doc "Locate requested numeric capabilities with one traversal of checked record members; output and request lengths agree.")
+		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (bindings (mut ([] GraphBinding)))
+			(expressions (& ([] ScalarExpression))) (statements (& ([] ScalarStatement)))
+			(functions (& ([] ScalarFunction))) (parameters (& ([] ScalarParameter)))
+			(records (& ([] ScalarRecord))) (wanted (& ([] u32))) (sites (mut ([] i32)))) (returns void)
+		(body
+			(let-mut fallback ([]:alloc i32 wanted.len))
+			(let-mut slot 0i32)
+			(while
+				(:doc "Each capability keeps the existing expression, storage, parameter, and result priority.")
+				(slot.lt wanted.len)
+				(body
+					(let found (call target_numeric_prefix (& source) (& nodes) (&mut bindings)
+						(& expressions) (& statements) (& functions) (& parameters) (& records) wanted[slot]))
+					([]:set sites slot found/site)
+					([]:set fallback slot found/fallback)
+					(set slot slot.inc)))
+			(call target_numeric_fields (& source) (& nodes) (&mut bindings) (& records) (& wanted) (&mut sites))
+			(set slot 0i32)
+			(while
+				(:doc "Only 256-bit storage or derived uses can remain after an unsuccessful field search.")
+				(slot.lt wanted.len)
+				(body
+					(if sites[slot].ltz (then ([]:set sites slot fallback[slot])))
+					(set slot slot.inc)))
+			(return)))
+
+	(fn target_numeric_site
+		(:doc "Locate one capability with the same diagnostic priorities as a batched search.")
+		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (bindings (mut ([] GraphBinding)))
+			(expressions (& ([] ScalarExpression))) (statements (& ([] ScalarStatement)))
+			(functions (& ([] ScalarFunction))) (parameters (& ([] ScalarParameter)))
+			(records (& ([] ScalarRecord))) (wanted u32)) (returns i32)
+		(body
+			(let-mut types ([]:alloc u32 1i32))
+			(let-mut sites ([]:alloc i32 1i32))
+			([]:set types 0i32 wanted)
+			(call target_numeric_sites (& source) (& nodes) (&mut bindings)
+				(& expressions) (& statements) (& functions) (& parameters) (& records) (& types) (&mut sites))
+			(return sites[0i32])))
 )
