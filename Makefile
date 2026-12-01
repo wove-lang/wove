@@ -34,8 +34,8 @@ SELF_HOST_FIXTURES := tests/stage-2/self_host
 # Track live files and directories, including newly added or removed inputs. The /. spelling avoids the stage-2 goal.
 COMPILER_INPUTS := stage-2/. $(sort $(filter-out stage-2,$(shell find stage-2 -print)))
 COMPILER_BUILD_INPUTS := $(COMPILER_INPUTS) $(sort $(shell find runtime -print))
-# Unit entries can embed fixture data; include additions and removals without invoking the seed.
-UNIT_INPUTS := tests/. $(sort $(shell find tests -name __pycache__ -prune -o -print))
+# Keep filenames intact through sorting, then escape spaces for prerequisite parsing.
+UNIT_INPUTS := tests/. $(shell find tests -name __pycache__ -prune -o -print | LC_ALL=C sort | sed 's/ /\\ /g')
 BUILD_COMMAND := tools/run-build-command.py
 HASHING_FIXTURES := tests/stage-2/hashing
 HASHING_CASES := $(HASHING_FIXTURES)/cases.tsv
