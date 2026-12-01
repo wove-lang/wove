@@ -275,3 +275,16 @@ keeps each case's bindings and cleanup in its own scope, and joins ownership
 only across continuing paths. Early returns and enclosing-loop exits use the
 existing cleanup rules; cases do not fall through. This fixed source slice
 does not add an exhaustiveness or duplicate-pattern checker.
+
+The bundled `<termios.h>` provider exposes a non-owning `Termios` view and
+the exact native `Speed`, `TcFlag` and `Cc` scalar aliases. `(Termios.new)`
+provides complete writable native storage. Read or modify its settings
+after a successful `tcgetattr`, or copy an already initialized record.
+Shared getters and mutable setters can be forwarded through ordinary Wove
+helpers. `tcsetattr` applies a native action; read back with successful
+`tcgetattr` to observe device normalization. Native status, errno, baud-zero
+behavior and optional `cfsetspeed`/`cfmakeraw` availability are preserved.
+Scalar fields are readable; native scalar-field assignment remains tracked
+in [#1339](https://github.com/wove-lang/wove/issues/1339). The narrow view
+retains hidden control characters during native copies and calls, without
+exposing a `c_cc` array or assuming a universal `NCCS` extent.
