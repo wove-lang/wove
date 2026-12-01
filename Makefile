@@ -118,7 +118,7 @@ SOURCE_PROBE_ROOT := tests/stage-2/source_scan.wove
 SOURCE_PROBE_C := $(dir $(SOURCE_SCAN))source_scan.c
 SOURCE_PROBE_EMITTER := tests/stage-2/emit_source_probe.py
 UNIT_PROGRAMS := $(HASHING_PROGRAMS) $(JSON_PROGRAMS) $(CLI_PROGRAMS) $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTIC_REFERENCE) $(DIAGNOSTIC_CALL_REFERENCE) $(DIAGNOSTIC_ARGUMENT_TYPES) $(DIAGNOSTIC_LEXICAL) $(DIAGNOSTIC_INTEGERS) $(DIAGNOSTIC_DECLARATIONS) $(DIAGNOSTIC_RETURNS) $(SCALAR_KIND_CHECK) $(BORROWED_TYPE_CHECK) $(INTEGER_CARRIER_CHECK) $(DESCRIPTOR_PROVENANCE_CHECK) $(DESCRIPTOR_FORMAL_CHECK)
-NATIVE_FIXTURE_C := $(addsuffix .c,$(TEST_RUNNER) $(BLAKE2B_PROBE))
+NATIVE_FIXTURE_C := $(addsuffix .c,$(TEST_RUNNER))
 SEED_TARGET := stage-1/target.py
 SEED := stage-1/wovec.py stage-1/syntax.py stage-1/compiler.py stage-1/bridge_types.py stage-1/environment.py stage-1/inputs.py stage-1/make_deps.py $(SEED_TARGET)
 # Quote the seed executable and its separate native argument list for the shell.
@@ -721,6 +721,7 @@ $(MEMBER_INDEX_CHECK): tests/stage-2/clang/member_index.wove $(TEST_COMPILER) $(
 # Check incremental hashes and field framing against independent digest vectors.
 test-stage-2-blake2b: $(BLAKE2B_PROBE)
 	sh "$(BLAKE2B_FIXTURES)/check.sh" "$(BLAKE2B_PROBE)" "$(BLAKE2B_FIXTURES)/cases.tsv"
+	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" "$(BLAKE2B_FIXTURES)/driver.jsonc"
 
 # Build the standalone cache assertions through the public native compiler and selected Clang.
 .PHONY: test-stage-2-cache
@@ -849,14 +850,11 @@ endef
 $(UNIT_PROGRAMS): $(STAGE2)/%: tests/stage-2/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
 	$(call build_unit_program)
 
-$(BLAKE2B_PROBE).c: $(BLAKE2B_FIXTURES)/probe.wove $(NATIVE_FIXTURE_TOOLS)
-	$(call emit_seed_graph,$(EMIT_NATIVE_FIXTURE))
-
 $(HASHING_NATIVE_PROGRAMS): $(STAGE2)/hashing/native/%: $(HASHING_FIXTURES)/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
 	$(call build_unit_program)
 
-$(BLAKE2B_PROBE): $(BLAKE2B_FIXTURES)/probe.probe.c $(BLAKE2B_PROBE).c $(STAGE1)/runtime.o
-	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime -I "$(@D)" "$<" "$(STAGE1)/runtime.o" -o "$@"
+$(BLAKE2B_PROBE): $(BLAKE2B_FIXTURES)/probe.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
+	$(call build_unit_program)
 
 # Run the same unchanged hash vectors through direct Python-seed lowering.
 .PHONY: test-stage-1-blake2b
@@ -866,10 +864,9 @@ test-stage-1-blake2b: $(SEED_BLAKE2B_PROBE)
 $(SEED_BLAKE2B_PROBE).c: $(BLAKE2B_FIXTURES)/probe.wove $(SEED)
 	$(call emit_seed_graph,$(SEED_COMPILER))
 
-# Map only the fixture entry names; both lowerers use the same C consumer and manifest.
-$(SEED_BLAKE2B_PROBE): $(BLAKE2B_FIXTURES)/probe.probe.c $(SEED_BLAKE2B_PROBE).c $(STAGE1)/runtime.o
-	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -Dwgf0_check_raw=wv_seed_fn_0 -Dwgf1_check_fields=wv_seed_fn_1 \
-		-I runtime -I "$(@D)" "$<" "$(STAGE1)/runtime.o" -o "$@"
+# Keep the Python seed as the explicit subject while using the same ordinary Wove entry.
+$(SEED_BLAKE2B_PROBE): $(SEED_BLAKE2B_PROBE).c $(STAGE1)/runtime.o
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime "$<" "$(STAGE1)/runtime.o" -o "$@"
 
 # The ordinary Wove entry loads each manifest file and retains the original target flags.
 $(CONFIG_PROGRAM): $(CONFIG_FIXTURES)/project.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
