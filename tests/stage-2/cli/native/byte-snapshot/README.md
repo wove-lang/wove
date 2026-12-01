@@ -8,8 +8,10 @@ through the installed compiler. They check C11/C17/C23 with signed and
 unsigned native `char`, both sentinel forms, first-element termination,
 non-ASCII bytes, explicit decimal sentinels, null/present results, zero
 and maximum bounds, and missing termination. Malformed or overflowing
-contracts retain source diagnostics. Native result-type failures preserve
-the existing executable and retained C in both check and bin modes.
+contracts retain source diagnostics. Check-only mode trusts the authored native result. Actual Clang compilation
+rejects incompatible native pointers and preserves the existing executable.
+Ordinary native failures retain the newly emitted C for diagnostics; Wove
+and debug failures preserve the previous retained C as well.
 
 Protected pages follow native 0/CHAR_MAX results immediately, so reading
 the next byte faults. The zero-bound fixture supplies an unreadable
@@ -24,31 +26,17 @@ changes `errno` during successful allocation. These cases distinguish
 allocation failure from native absence and verify native errno restoration.
 
 Macro fixtures cover scalar and typed-owner operands, literal-sensitive
-results, type/member tokens, one-time evaluation, independent ownership,
-and later-call error spans in both commands. Debug, serial, parallel and
-sanitized builds use the same actual expansion. Mixed contexts with 24
-macro getters and an ordinary function assert one shared validation batch;
-the corresponding text snapshots need no byte-validation batch.
+results, type/member tokens, one-time evaluation and independent ownership.
+Debug, serial, parallel and sanitized builds use the same actual expansion.
+Wove contract failures retain source diagnostics; native pointer failures
+retain Clang's diagnostics from the emitted call.
 
-The 24-getter recorder cases compare byte snapshots with ordinary text
-snapshots and assert one shared byte-validation invocation in every C
-mode. Observed C17 Apple Clang invocation counts, including the target
-query, were:
-
-| Signature | cc text | cc bytes | bin text | bin bytes |
-| --- | ---: | ---: | ---: | ---: |
-| Ordinary, 24 getters | 1 | 2 | 2 | 3 |
-| Optional, 24 getters | 2 | 3 | 3 | 4 |
-
-The increase is one validation frontend/action for the selected context,
-independent of the getter count. Optional availability uses its original
-single declaration AST observation. Bin adds one final native build.
-Selected fixed getters already use the shared preamble batch; their byte
-assertions join that batch rather than launching another frontend.
-An observed GNU four-getter project context against the amd64 glibc SDK
-used five Clang invocations for either adaptation, including one shared
-validation batch. The byte contract added no frontend/action to that
-equivalent fixed-getter context.
+The 24-getter recorder cases compare byte, text, ordinary, optional and macro
+forms in C11/C17/C23. They check the exact canonical target command and one
+complete native C invocation for bin, with no additional declaration,
+prototype or snapshot-verification launches. The external call contract is
+shared with packed snapshots, initializer statuses and fixed operands.
+All runtime, trap, ownership, warning and publication assertions remain.
 
 Run `make test-native/byte-snapshot/cases.tsv test-native-byte-snapshot-failures`.
 The full C Interop target includes both groups. Live bundled/project GNU

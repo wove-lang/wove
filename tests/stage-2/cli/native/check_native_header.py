@@ -55,8 +55,15 @@ def check_case(compiler, clang, runtime, fixtures, project, header, standard, fl
 	if unavailable is not None or check_only:
 		result = subprocess.run([compiler, "cc", "--check", "main.wove"],
 			cwd=project, env=env, capture_output=True, timeout=30)
-		check_phase(project.name, "check", result, {"exit": 1 if unavailable is not None else 0},
-			fixtures, unavailable if unavailable is not None else "-")
+		expected = {"exit": 1 if unavailable is not None else 0}
+		diagnostic = unavailable if unavailable is not None else "-"
+		# Native tool failures keep their explicit stream contract beside ordinary Wove diagnostics.
+		if unavailable is not None:
+			contract = json.loads(unavailable) if isinstance(unavailable, str) else unavailable
+			# A phase expectation can require Clang text and the exact trailing Wove tool diagnostic.
+			if isinstance(contract, dict) and "exit" in contract:
+				expected, diagnostic = contract, "-"
+		check_phase(project.name, "check", result, expected, fixtures, diagnostic)
 		return
 	result = subprocess.run([compiler, "bin", "main.wove", "-o", "out"],
 		cwd=project, env=env, capture_output=True, timeout=30)
@@ -145,7 +152,7 @@ def main():
 					selection=None if selection == "-" else selection,
 					runs=json.loads(runs[0]) if runs else None, check_only=runs[1:2] == ["check"])
 			# Test optional declarations according to the configured compiler's header.
-			for case_origin, native, macro, source, diagnostic, *mode in optional_cases:
+			for optional_index, (case_origin, native, macro, source, diagnostic, *mode) in enumerate(optional_cases):
 				if case_origin != origin:
 					continue
 				required_macros = macro.split()
@@ -164,7 +171,8 @@ def main():
 					continue
 				run_fixture = mode[:1] == ["run"]
 				selection = mode[2] if len(mode) > 2 else None
-				label = macro.removeprefix("&") if len(required_macros) == 1 else Path(source).stem
+				# A bounded row identity also distinguishes cases with the same fixture or prerequisite.
+				label = f"optional-{optional_index}-{Path(source).stem}"
 				check_case(installed, clang, runtime, fixtures, project.with_name(f"{project.name}-{label}"),
 					header, standard, [*flags, *extra_flags], source=source,
 					unavailable=None if present else diagnostic, execute=run_fixture,

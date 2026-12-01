@@ -215,7 +215,8 @@ def check_binary(label, root, options, target, retained, result, patterns, previ
 			assert not re.search(pattern, content), (path, pattern)
 	# Toolchain flags can request side outputs, which belong with retained C.
 	for stage in root.rglob(".wovec-bin.*"):
-		assert stage.parent == (root / retained).parent and not (stage / "program").exists(), stage
+		assert stage.parent == (root / retained).parent or stage == (root / retained).parent, stage
+		assert not (stage / "program").exists(), stage
 	binary = root / target
 	# A failed build with an existing target must preserve its executable bytes.
 	if result.returncode and previous is not None:
@@ -224,11 +225,22 @@ def check_binary(label, root, options, target, retained, result, patterns, previ
 		assert binary.is_file(), target
 
 
+# Resolve one explicitly named artifact, including a unique retained debug stage.
+def artifact_path(root, specification):
+	# Debug staging has a fresh native directory name for each invocation.
+	if isinstance(specification, dict):
+		assert specification.keys() == {"glob"}, specification
+		matches = list(root.glob(specification["glob"]))
+		assert len(matches) == 1 and matches[0].is_file(), (specification, matches)
+		return matches[0].relative_to(root).as_posix()
+	return specification
+
+
 # Confirm that emission changed only the declared retained C paths.
 def check_c_artifacts(root, retained, existing, extra_retained=()):
 	artifacts = {path.relative_to(root).as_posix() for path in root.rglob("*.c") if path.is_file()}
 	expected = set(existing)
-	changed = set(extra_retained)
+	changed = {artifact_path(root, value) for value in extra_retained}
 	if retained != "-":
 		changed.add(retained)
 	expected.update(changed)
@@ -356,6 +368,7 @@ def check_case(compiler, clang, runtime, fixtures, row):
 					if path in before or not path.is_relative_to(scratch)}
 			assert after == before, label
 			return
+		retained = artifact_path(root, compile_options.get("retained_path", retained))
 		# Bin runs the published program only after a successful compilation.
 		if bin_command and (result.returncode == 0 or (tool and "arguments" in tool)):
 			check_binary(label, root, tool or {}, target, retained, result, patterns, previous, existing_c,

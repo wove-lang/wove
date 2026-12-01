@@ -18,6 +18,7 @@ static inline Pair get_pair(int32_t first, int32_t second)
 	return (Pair){first, second};
 }
 
-#define get_pair(first, second) ((Pair){-1, -1})
+// Forward normally while retaining both fields supplied by the Wove caller.
+#define get_pair(first, second) (get_pair)((first), (second))
 
 #endif

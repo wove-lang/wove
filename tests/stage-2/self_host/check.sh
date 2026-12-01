@@ -22,11 +22,6 @@ cp tests/stage-1/cases.tsv "$project/tests/stage-1/"
 header_groups=tests/stage-2/cli/native/headers/targets.tsv
 mkdir -p "$project/$(dirname "$header_groups")"
 cp "$header_groups" "$project/$header_groups"
-# Keep the native fixture entry beside the archived test inputs.
-numbered_entry=tests/stage-2/numbered_units/bridges/check.wove
-mkdir -p "$project/$(dirname "$numbered_entry")"
-cp "$numbered_entry" "$project/$numbered_entry"
-
 # Keep the independent fixture entries used by the incremental checks.
 for entry in tests/stage-2/hashing/fnv1a.wove tests/stage-2/json/utf8.wove tests/support/ast/live.wove; do
 	mkdir -p "$project/$(dirname "$entry")"
@@ -34,12 +29,12 @@ for entry in tests/stage-2/hashing/fnv1a.wove tests/stage-2/json/utf8.wove tests
 done
 
 output=custom-output
-numbered="$output/stage-2/numbered-headers"
+fixture="$output/stage-2/hashing/fnv1a"
 native_import=stage-2/clang/values.wove
 seed_import=stage-2/source/scan.wove
 asset=stage-2/clang/templates/probe_header.tmpl.h
 native_unit=stage-2/.wovec-cache/default/wovec/bin/main.c
-products="stage-1/wovec.c stage-1/wovec $native_unit stage-2/wovec wovec stage-2/numbered-headers"
+products="stage-1/wovec.c stage-1/wovec $native_unit stage-2/wovec wovec stage-2/hashing/fnv1a"
 
 # Keep the version and output paths fixed while changing only source input bytes.
 build() {
@@ -74,7 +69,7 @@ check_unchanged() {
 }
 
 cd "$project"
-build all "$numbered"
+build all "$fixture"
 test ! -e "$output/stage-2/source_scan"
 # Supply the test-only probe and its local helper for later scanner and native fixture checks.
 cp "$source_root/tests/stage-2/source_scan.wove" "$source_root/tests/stage-2/source_scan.probe.c" \
@@ -118,15 +113,15 @@ finally:
 PYTHON
 
 save_products
-build all "$numbered"
+build all "$fixture"
 check_unchanged
 
 # Separate the source edit from the last build even on Make with whole-second times.
 sleep 1
 printf '\n' >> "$native_import"
-build all "$numbered"
+build all "$fixture"
 check_live_build
-# A transitive native edit must rebuild all compiler generations and the numbered fixture.
+# A transitive native edit must rebuild all compiler generations and the standalone fixture.
 for product in $products; do
 	test -n "$(find "$output/$product" -newer "$work/before/$product")"
 done
@@ -135,14 +130,14 @@ save_products
 sleep 1
 printf '\n' >> "$seed_import"
 printf '\n' >> "$asset"
-build all "$numbered"
+build all "$fixture"
 check_live_build
 # Both the seed generation and the native generations should be fresh from the live inputs.
 for product in $products; do
 	test -n "$(find "$output/$product" -newer "$work/before/$product")"
 done
 save_products
-build all "$numbered"
+build all "$fixture"
 check_unchanged
 
 # A new nested module with an old timestamp must reach source checks and invalidate the live compiler inventory.

@@ -15,8 +15,10 @@ after release, moved owners and later consumption of a live loan.
 Guarded pages immediately follow the Nth terminator, including when the
 bound is larger than the readable prefix. Count-zero snapshots use an
 unreadable pointer. Missing terminators inside a bound trap without reading
-the following byte. Selected cases run under ASan/UBSan. Native pointer
-type failures preserve existing outputs in both commands.
+the following byte. Selected cases run under ASan/UBSan. Check-only mode trusts native pointer
+declarations. Actual Clang failures preserve the previous executable and
+unrelated C, while ordinary builds retain their new diagnostic C. Wove
+failures preserve the whole prior output tree.
 
 The allocation probe shares its interceptor with native byte snapshots in
 `tests/support/snapshot/`. It rejects each of eight table/row descriptor or
@@ -28,14 +30,11 @@ Wove and the case manifest; C supplies the allocation fault and cleanup
 observer.
 
 Recorder cases compare 24 packed getters with ordinary text snapshots and
-mix macros with an ordinary function. Each packed context has one shared
-validation invocation, independent of getter count. C17 Apple Clang counts
-observed through the public CLI, including the target query, were:
-
-| Context | cc text | cc packed | bin text | bin packed |
-| --- | ---: | ---: | ---: | ---: |
-| 24 ordinary getters | 1 | 2 | 2 | 3 |
-| 24 macros plus an ordinary getter | 1 | 2 | 2 | 3 |
+mix macros with an ordinary function in C11/C17/C23. The shared external
+call contract checks the exact target command and one complete native C
+invocation for bin. No declaration, prototype or snapshot verifier runs.
+Runtime, allocation, trap, ownership and output-preservation checks remain
+independent of this tool contract.
 
 Run `make test-native/packed-snapshot/cases.tsv test-native-packed-snapshot-failures`.
 The full C Interop target includes both fixture groups and the original

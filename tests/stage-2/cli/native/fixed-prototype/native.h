@@ -21,4 +21,5 @@ static inline long native_zero(void)
 }
 #endif
 
-#define native_wide(first, second) (-700LL)
+// Forward through ordinary preprocessing while preserving both evaluated operands.
+#define native_wide(first, second) (native_wide)((first), (second))

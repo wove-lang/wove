@@ -69,9 +69,10 @@ def read_parts(output):
 	return parts
 
 
-# Inspect public object symbols using the same names on Mach-O and ELF.
-def symbols(path):
-	result = subprocess.run(["nm", "-g", str(path)], check=True, capture_output=True, text=True, timeout=30)
+# Inspect native object symbol records, optionally retaining local definitions as well as globals.
+def symbols(path, include_local=False):
+	result = subprocess.run(["nm", *([] if include_local else ["-g"]), str(path)],
+		check=True, capture_output=True, text=True, timeout=30)
 	symbols = {}
 	# Mach-O decorates C symbols with one leading underscore.
 	for line in result.stdout.splitlines():
@@ -104,8 +105,13 @@ def check_native(probe, case, layout, parts):
 		for name, data in parts.items():
 			(root / ("main.c" if len(parts) == 1 else name)).write_bytes(data)
 		objects = []
-		# Every expected C symbol is defined in its owning object and may be undefined elsewhere.
-		for unit, names in layout["symbols"].items():
+		units = [name for name in parts if name.endswith(".c")]
+		# Every symbol expectation belongs to a framed C source, with headers staged separately.
+		for field in ("symbols", "data", "workers", "imports"):
+			assert set(layout.get(field, {})) <= set(units), (field, layout.get(field), units)
+		# Compile every C source, including units with no exported generated functions.
+		for unit in units:
+			names = layout["symbols"].get(unit, [])
 			object_file = (root / unit).with_suffix(".o")
 			source = root / ("main.c" if len(parts) == 1 else unit)
 			subprocess.run([*native_command(case, root), "-c",

@@ -35,7 +35,8 @@ static inline int32_t probe_peer(void) {
 }
 
 #ifdef WOVE_FUNCTION_MACRO
-#define probe_order(left, right) 11
+// Forward normally while retaining the two ordered values.
+#define probe_order(left, right) (probe_order)((left), (right))
 #endif
 
 #ifdef WOVE_MULTILINE_ATTRIBUTE

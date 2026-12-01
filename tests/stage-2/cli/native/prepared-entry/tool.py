@@ -20,7 +20,7 @@ def main(arguments):
 		return int(os.environ["WOVE_PREPARED_TOOL_STATUS"])
 	program = json.loads(os.environ["WOVE_REAL_CLANG"])
 	result = subprocess.run([*program, *arguments])
-	# Each successful object or link can ensure the private journal is absent for its failed final read.
+	# A successful native build can remove the input journal before its guarded final read.
 	if output is not None and result.returncode == 0 and os.environ.get("WOVE_PREPARED_REMOVE_JOURNAL"):
 		root = Path(os.environ["TMPDIR"])
 		for directory in root.iterdir():
