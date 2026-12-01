@@ -1038,10 +1038,13 @@ class FunctionEmitter:
 		range_bounds = None
 		# A range projects a half-open part of the named source.
 		if isinstance(target, Form) and target.tag == "[]:range":
-			# Shared call ranges use the declared element's existing descriptor stride.
-			# Mutable call ranges retain the seed's existing byte-only lowering.
-			if exclusive and kind is not None and kind.element != U8:
-				raise SourceError(node.line)
+			# Shared plain-record call ranges reuse the existing typed descriptor path.
+			if kind is not None and kind.element != U8:
+				element = kind.element
+				plain_record = isinstance(element, Record) and not element.native and copyable(element)
+				# Other nonbyte call ranges retain their existing bootstrap boundary.
+				if exclusive or not plain_record:
+					raise SourceError(node.line)
 			source, start, end = form(target, arity=3).operands
 			range_bounds = (start, end)
 		binding, origin = self.project(source, named=True)
