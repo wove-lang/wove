@@ -30,7 +30,6 @@ general-test adapters still need their own atomic conversion; their existing
 generation paths are outstanding migration work, not stage-specific exceptions:
 
 - The supplied source/graph protocol and standalone test-runner archive.
-- The Clang JSON/template fixture's C argument/file transport.
 - Byte and packed snapshot allocation-interposer tests, which need the public
   `cc` flag-admission prerequisite while retaining their C/runtime assertions.
 

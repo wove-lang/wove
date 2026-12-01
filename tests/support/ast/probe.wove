@@ -7,6 +7,16 @@
 	(use wove-file "../../../stage-2/clang/values.wove" (only clang_probe_value clang_probe_u32))
 	(use wove-file "../../../stage-2/json/reader.wove" (only (type JsonNode)))
 	(use wove-file "../../../stage-2/text/bytes.wove" (only same_bytes))
+	(use wove-file "../../../stage-2/text/copy.wove" (only append_bytes))
+	(use wove-file "../driver/input.wove" (only read_file_detailed))
+	(use wove-file "../driver/report.wove" (only report_read_failure))
+	(use c-header "<stdlib.h>" (only atoi strtoul_value))
+	(use c-header "<stdio.h>" (only fwrite fputs (type Size) (value stdout) (value stderr)))
+
+	(let source_mode "source")
+	(let index_mode "index")
+	(let empty_marker "-")
+	(let invalid_arguments "Expected source or index fixture arguments\n")
 
 	(struct Inspection (fields (error u32) (start i32) (end i32) (count i32)
 		(match_start i32) (match_end i32) (probe_error u32) (probe_start i32) (probe_end i32) (probe_value u32)))
@@ -147,4 +157,95 @@
 				(& source) extra_start ([]:len source))) (then (return (i32 26))))
 			(return (i32 0))))
 
-	(fn main (params (entry_spans (& ([] (& ([] u8)))))) (returns i32) (body (return (i32 0)))))
+	(fn fixture_text
+		(:doc "Own the original argument bytes, treating the lone dash as an empty fixture operand.")
+		(params (argv (& ([] (& ([] u8))))) (index i32)) (returns ([] u8))
+		(body
+			(let text (& argv[index]))
+			(if (call same_bytes (& text) 0i32 text.len (& empty_marker) 0i32 empty_marker.len)
+				(then (return ([]:alloc u8 0i32))))
+			(let-mut bytes ([]:alloc u8 text.len))
+			(let written (call append_bytes (& text) (&mut bytes) 0i32))
+			(return (move bytes))))
+
+	(fn fixture_word
+		(:doc "Retain the C driver's unsigned-long conversion followed by its low-32-bit cast.")
+		(params (argv (& ([] (& ([] u8))))) (index i32)) (returns u32)
+		(body
+			(let value (int:convert u64 (call strtoul_value (& argv[index]) 10i32)))
+			(return (int:convert u32 (u64:and value 4294967295u64)))))
+
+	(fn run_source
+		(:doc "Read source operands, invoke unchanged rendering assertions and publish only their successful output.")
+		(params (argv (& ([] (& ([] u8)))))) (returns i32)
+		(body
+			(let loaded (call read_file_detailed (& argv[2i32])))
+			(if loaded/error.not-eqz
+				(then (return (call report_read_failure (& argv[2i32]) loaded/error loaded/native_errno))))
+			(let data (move loaded/data))
+			(let input (move data.unwrap))
+			(let header (call fixture_text (& argv) 3i32))
+			(let literal (call fixture_text (& argv) 5i32))
+			(let-mut extra ([]:alloc u8 0i32))
+			(if (bool:not (call same_bytes (& argv[4i32]) 0i32 ([]:len argv[4i32])
+				(& empty_marker) 0i32 empty_marker.len))
+				(then
+					(let file (call read_file_detailed (& argv[4i32])))
+					(if file/error.not-eqz
+						(then (return (call report_read_failure (& argv[4i32]) file/error file/native_errno))))
+					(let bytes (move file/data))
+					(set extra (move bytes.unwrap))))
+			(let expected (SourceCase.new
+				(first (call atoi (& argv[6i32]))) (second (call atoi (& argv[7i32])))
+				(size (call atoi (& argv[8i32]))) (error (call fixture_word (& argv) 9i32))))
+			(let size expected/size)
+			(let capacity (if size.gtz (then size) (else 1i32)))
+			(let-mut output ([]:alloc u8 capacity))
+			(let checked (call check_source (& input) (& header) (& extra) (& literal) expected (&mut output)))
+			(if checked.not-eqz (then (return checked)))
+			(if size.gtz
+				(then
+					(let written (call fwrite (& (output.range 0i32 size))
+						(int:convert Size 1i32) (int:convert Size size) stdout))
+					(if (u64:not-eq (int:convert u64 written) (int:convert u64 size)) (then (return 1i32)))))
+			(return 0i32)))
+
+	(fn run_index
+		(:doc "Own the captured JSON and forward the manifest's exact coordinates and optional value text.")
+		(params (argv (& ([] (& ([] u8)))))) (returns i32)
+		(body
+			(let loaded (call read_file_detailed (& argv[2i32])))
+			(if loaded/error.not-eqz
+				(then (return (call report_read_failure (& argv[2i32]) loaded/error loaded/native_errno))))
+			(let data (move loaded/data))
+			(let input (move data.unwrap))
+			(let kind (call fixture_text (& argv) 4i32))
+			(let name (call fixture_text (& argv) 5i32))
+			(let probe (call fixture_text (& argv) 6i32))
+			(let-mut text ([]:alloc u8 0i32))
+			(if (argv.len.eq 18i32) (then (set text (call fixture_text (& argv) 17i32))))
+			(let expected (Inspection.new
+				(error (call fixture_word (& argv) 7i32))
+				(start (call atoi (& argv[8i32]))) (end (call atoi (& argv[9i32])))
+				(count (call atoi (& argv[10i32])))
+				(match_start (call atoi (& argv[11i32]))) (match_end (call atoi (& argv[12i32])))
+				(probe_error (call fixture_word (& argv) 13i32))
+				(probe_start (call atoi (& argv[14i32]))) (probe_end (call atoi (& argv[15i32])))
+				(probe_value (call fixture_word (& argv) 16i32))))
+			(return (call check_ast (& input) (call atoi (& argv[3i32])) (& kind) (& name) (& probe)
+				expected (& text)))))
+
+	(fn main
+		(:doc "Keep the source/index argument counts and exact transport failure status.")
+		(params (entry_spans (& ([] (& ([] u8)))))) (returns i32)
+		(body
+			(if (bool:and (entry_spans.len.eq 10i32)
+				(call same_bytes (& entry_spans[1i32]) 0i32 ([]:len entry_spans[1i32])
+					(& source_mode) 0i32 source_mode.len))
+				(then (return (call run_source (& entry_spans)))))
+			(if (bool:and (bool:or (entry_spans.len.eq 17i32) (entry_spans.len.eq 18i32))
+				(call same_bytes (& entry_spans[1i32]) 0i32 ([]:len entry_spans[1i32])
+					(& index_mode) 0i32 index_mode.len))
+				(then (return (call run_index (& entry_spans)))))
+			(let reported (call fputs (& invalid_arguments) stderr))
+			(return 1i32))))
