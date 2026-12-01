@@ -256,3 +256,9 @@ The seed lowers signed `i64:not-lt` and its existing zero aliases, plus
 `i64:div`, through the same ordered scalar operands as native Wove. Signed
 division reuses the runtime guard for zero and the unrepresentable minimum
 value divided by minus one; it does not execute undefined C division.
+
+A supported indexed read can also be the receiver of an existing operation,
+such as `(bytes[index].eq expected)`, `values[index].not-eqz` or
+`rows[index]/kind.eqz`. Field projections and unary receiver prefixes keep
+the indexed element's exact type. The index and receiver value are evaluated
+once, before later operands, using the same bounds checks as canonical forms.

@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import re
 
@@ -37,6 +37,13 @@ class Form:
 
 Node = Atom | Form
 
+
+@dataclass(frozen=True)
+class IndexedReceiver(Form):
+	"""Retain an indexed value until its existing receiver operations can be typed."""
+	receiver: Node | None = None
+	operations: tuple[str, ...] = ()
+
 # A raw literal cannot close on the first byte of a doubled backtick.
 TOKEN = re.compile(
 	r'(?P<space>\s+)|(?P<open>\()|(?P<close>\))|'
@@ -48,10 +55,10 @@ BODY_TOKEN = re.compile(TOKEN.pattern.replace(
 	r'(?P<atom>[^\s();"`]+)', r'(?P<index_open>\[)|(?P<index_close>\])|(?P<atom>[^\s();"`\[\]]+)'
 ))
 INDEX_BASE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:/[A-Za-z_][A-Za-z0-9_]*)*")
-INDEX_FIELDS = re.compile(r"(?:/[A-Za-z_][A-Za-z0-9_]*)+")
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*")
 QUALIFIED_PART = r"[A-Za-z_][A-Za-z0-9_-]*"
+INDEX_SUFFIX = re.compile(rf"(?P<fields>(?:/{IDENTIFIER.pattern})*)(?P<operations>(?:\.{QUALIFIED_PART})*)")
 PATH_RECEIVER_HEAD = re.compile(rf"{IDENTIFIER.pattern}(?:/{IDENTIFIER.pattern})+(?:\.{QUALIFIED_PART})+")
 TAG = re.compile(":?" + WORD.pattern + "|" + QUALIFIED_PART + ":" + QUALIFIED_PART + r"|&(?:shared|mut)")
 NUL_OR_ESCAPED_BACKSLASH = re.compile(r"\\\\|\\0")
@@ -166,6 +173,10 @@ def read_form(children: list[Node], line: int, parents: list[tuple[int, list[Nod
 	if not children:
 		raise SourceError(line)
 	head, *children = children
+	indexed = head if isinstance(head, IndexedReceiver) else None
+	# Only a parsed indexed suffix can introduce this internal receiver head.
+	if indexed is not None:
+		head = Atom("index:receiver", indexed.tag_line)
 	# A projected call head is an executable form, never a name or metadata payload.
 	if isinstance(head, Atom) and "/" in head.text and in_function_body(parents):
 		tag = identifier(head, PATH_RECEIVER_HEAD)
@@ -224,7 +235,12 @@ def read_form(children: list[Node], line: int, parents: list[tuple[int, list[Nod
 		else:
 			prefix_open = False
 			operands.append(child)
-	return Form(tag, tuple(operands), line, tuple(metadata), tuple(names), head.line)
+	node = Form(tag, tuple(operands), line, tuple(metadata), tuple(names), head.line)
+	# Preserve the original index expression while ordinary form metadata and operands attach.
+	if indexed is not None:
+		return replace(indexed, operands=node.operands, line=node.line, metadata=node.metadata,
+			names=node.names, tag_line=node.tag_line)
+	return node
 
 
 # Read one IR tree and record each form's opening line.
@@ -274,17 +290,23 @@ def parse(source: str) -> Form:
 			indexes.remove(depth)
 			stack[-1][1].append(Form("array:get", tuple(children[1:]), start, tag_line=start))
 			continue
-		# A slash after an index selects fields of the checked element.
+		# An adjacent suffix projects fields or applies existing receiver operations to the checked element.
 		if prior == "index_close" and kind in ("atom", "string"):
-			if kind != "atom" or not INDEX_FIELDS.fullmatch(token):
+			suffix = INDEX_SUFFIX.fullmatch(token) if kind == "atom" else None
+			# A suffix cannot introduce arbitrary calls, quoted operands or incomplete paths.
+			if suffix is None or not token:
 				raise SourceError(line)
 			children = stack[-1][1]
 			receiver = children.pop()
 			# Each suffix retains the same canonical projection as an explicit field read.
-			for name in token[1:].split("/"):
+			for name in suffix["fields"].split("/")[1:]:
 				receiver = Form("struct:get", (receiver, Atom(name, line)), receiver.line, tag_line=line)
+			# A bare suffix and a parenthesized receiver head share the same typed operation path.
+			if suffix["operations"]:
+				receiver = IndexedReceiver("index:receiver", (), receiver.line, tag_line=line,
+					receiver=receiver, operations=tuple(suffix["operations"].split(".")[1:]))
 			children.append(receiver)
-			previous_kind = "index_fields"
+			previous_kind = "index_receiver" if suffix["operations"] else "index_fields"
 			continue
 		# Start a new operand list at the opening token.
 		if kind == "open":
