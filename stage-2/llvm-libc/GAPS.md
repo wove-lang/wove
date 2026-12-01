@@ -30,8 +30,8 @@ bridge contracts.
   explicit native pointer type.
 - `(c-type "native spelling")` preserves the header type on an alias, record,
   or enum. `(shared T)` and `(mut T)` borrow native scalar, record, or
-  resource storage. `(shared (array T))` and `(mut (array T))` represent borrowed spans.
-  An `optional` result containing an `(array T)` owner preserves null and
+  resource storage. `(shared ([] T))` and `(mut ([] T))` represent borrowed spans.
+  An `optional` result containing an `([] T)` owner preserves null and
   successful ownership separately. `fn-type` records a callback signature.
 - Native `const`, `let`, and `let-mut` distinguish header constants,
   read-only values, and writable lvalues. A `cfg` directive stays on its
@@ -1419,7 +1419,7 @@ is exposed.
 
 Fixed `nl_langinfo_NAME` and `nl_langinfo_NAME_l` aliases cover 77 text
 selectors plus Darwin ERA/ALT_DIGITS with `c_snapshot cstr`, including present empty strings, and 14
-GNU one-char selectors with `c_snapshot array` and `(array NativeChar 1)`.
+GNU one-char selectors with `c_snapshot array` and `([] NativeChar 1)`.
 Their fixed operand uses the exact native spelling `(c-type "nl_item")`.
 Current-locale queries belong to `<langinfo.h>`. Explicit-locale queries
 belong there on glibc and to `<xlocale.h>` on Darwin. Both use the same

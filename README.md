@@ -32,8 +32,8 @@ Save this as `checks.wove`.
         (:pragma (test))
         (params) (returns void)
         (body
-            (let data (array:alloc u8 1i32))
-            (let first (array:get data 0i32)))))
+            (let data ([]:alloc u8 1i32))
+            (let first ([]:get data 0i32)))))
 ```
 
 ```sh

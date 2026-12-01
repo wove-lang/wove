@@ -9,7 +9,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 (fn read_bytes
 	(:pragma (c_snapshot bytes (until 0 CHAR_MAX) (lifetime stable)))
 	(params)
-	(returns (optional (array u8))))
+	(returns (optional ([] u8))))
 ```
 
 This contract adapts a native `char *` or `const char *` result. The bytes

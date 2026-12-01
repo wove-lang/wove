@@ -179,7 +179,7 @@ bindings are:
 (fn wctype_l
 	(:doc "Borrow the requested classification descriptor from the explicit Locale.")
 	(:pragma (c_cstr property) (c_prototype))
-	(params (property (shared (array u8))) (locale (shared Locale)))
+	(params (property (shared ([] u8))) (locale (shared Locale)))
 	(returns (optional Class) (from locale)))
 (fn iswctype_l
 	(:doc "Classify using the same live Locale that supplied this descriptor.")

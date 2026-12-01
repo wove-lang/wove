@@ -95,7 +95,7 @@ admission errors retain their original codes. Structural checks use the followin
 | 10 | Extra input after the root | The first extra significant token |
 
 `build_source_tree` takes the same admitted source view, its successful
-`FormCheck`, and a writable `(mut (array SourceNode))`. It checks capacity
+`FormCheck`, and a writable `(mut ([] SourceNode))`. It checks capacity
 before writing. On success it fills exactly the counted rows in source
 order and returns the original check. Short storage returns code 11
 with the real root's span.
