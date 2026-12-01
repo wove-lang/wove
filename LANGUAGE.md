@@ -134,6 +134,12 @@ The `&` head denotes a shared type in type position and a shared loan in express
 
 A writable view of owning elements accepts a fresh result or an explicit move of the exact element type, such as `(rows.set 0i32 (move child))`. Replacing a populated slot drops its previous owner. A conditional store transfers the local only on the path where the store runs.
 
+Copyable enum values can be fixed array elements, including through imported
+names and generic struct fields. A fixed array copies its elements by value;
+changing a copied array leaves the original unchanged. Nested fixed layouts
+and heap arrays of those layouts preserve the enum's nominal identity. Inline
+layout cycles remain invalid.
+
 A borrow in a call lasts through the call. Binding a borrow with `let` holds the loan through the block. Exclusive loans require writable storage and exclude other access to the same place. Views can require an exact length, as in `(& ([] u8 4))`.
 
 ## Structs and enums
