@@ -196,3 +196,31 @@ platform target); a fifth calls an unapplied generic. Their numeric codes
 and authored primary spans stay unchanged. The other 38 raw contracts,
 the other 31 JSON assertions and the plain-record packet control retain
 their established behavior.
+
+## Exact builtin scalar arguments
+
+[#1350](https://github.com/wove-lang/wove/issues/1350) records semantic reason
+12, `call.argument_type_mismatch`, at an existing code-24 rejection of an
+argument root for an already selected ordinary fixed-signature Wove call.
+The original primary span and rejection order remain intact. Suffixes, typed
+literal forms, lexical scalar reads and scalar parameter reads (including an
+implicit scalar pointee) retain canonical expected/actual builtin names.
+JSON exposes `expected_type`, `actual_type`, one-based `argument_index` and,
+when available, `parameter`. The called spelling and optional formal type
+annotation keep their own caller/defining-file coordinates. Both renderers
+consume the same owned packet; neither inspects the compiler graph.
+
+The checker uses the published call row and one bounded sibling/formal zip
+only after failure. Successful calls do not repeat resolution or walk their
+arguments for diagnostics. `EntryRead` grows by 12 logical bytes and
+`DiagnosticContext` by 24 logical bytes; these by-value costs also apply to
+outcomes without this explanation. Closed diagnostic name keys deliberately
+differ from compiler type tags. No generic type-description service is added.
+
+Unselected targets, arity, C-frontend errors, malformed types, nested call
+results, generic/substituted/specialized/indirect calls, nominal/native
+aliases, permission/ownership/layout checks and unrelated operator children
+retain their prior explanations. Earlier move and loan failures retain their
+precedence. Parameter names are omitted when their checked snapshot is absent
+or invalid. An annotation with a known path and valid span can retain its
+note without fabricating an unavailable excerpt. No cast or repair is guessed.
