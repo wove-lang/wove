@@ -66,7 +66,7 @@ def main(compiler, clang, manifest, prepared=None):
 		# Count the fixture's eight declared eligible bodies under the host policy independently of compiler logs and requested jobs.
 		if case.get("objects") == "automatic":
 			online = os.sysconf("SC_NPROCESSORS_ONLN")
-			bound = min(2147483647, 2 * max(1, online))
+			bound = min(2147483647, max(1, online))
 			case = case | {"objects": min(bound - 1, data["eligible_bodies"]) + 1}
 		with TemporaryDirectory(prefix="wove-production-context-") as temporary:
 			root = Path(temporary)
