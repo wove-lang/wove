@@ -249,48 +249,44 @@ no names or nested imports. The resolver applies one mode across the graph,
 including C header providers and their selected members. The resolved graph
 retains its mode for signature checking and C emission.
 
-The probe uses resolved C flags, definitions, and the selected C dialect.
-For a quoted project header, retained-only `cc` also searches the directory
-of the Wove bridge. A binary build probes from its private build directory
-with the same frontend arguments and staged runtime headers used for
-compilation. The probe uses preceding C includes in emission order and
-checks for declarations introduced by the selected header. Dependency and compilation database output options apply to the final
-build. Availability errors use the importing source span.
+Wove trusts bundled and user bridge declarations equally. It checks Wove calls,
+types, arity, ownership and lifetimes against those declarations, without
+comparing their native names, prototypes, constants or macro shapes with C
+headers. An unused native selection can pass `cc --check` even when its native
+declaration is hidden. Clang owns native semantics when compiling emitted C.
 
-For `(type Name (:pragma (c-ext-optional)) (c-type "name_t"))`, the selected
-header must supply the exact scalar typedef in the active feature
-profile. The driver accepts builtin numeric, bit-precise integer, and
-enumeration types. Optional native record views and caller-owned record
-storage require a complete record from the selected header.
+Native queries supply facts required for lowering: the selected target,
+scalar categories for otherwise unspecified native aliases, and numeric-format
+capabilities. They do not prove bridge compatibility. Native record storage
+uses the emitted C's size, alignment and field-offset operations.
 
-An ordinary `(const Name (:pragma (c-ext-optional)) i32)` accepts an object-like
-integer macro or a visible enum constant from the selected header and its
-transitive includes. Zero, implicit, and negative enumerators retain their
-native values; Clang still checks the actual C type and value. File- and
-record-scope enums count, while function/parameter-local names and unrelated
-earlier includes do not. Failed or incomplete AST evidence remains a probe
-error. Expression, lossless, null, and call-macro contracts still require
-their corresponding macro definitions.
+A required fact query uses resolved C flags, definitions and the selected C
+dialect. For a quoted project header, retained-only `cc` also searches the
+directory of the Wove bridge. A binary build probes from its private build
+directory with the same frontend arguments and staged runtime headers used
+for compilation. The query uses preceding C includes in emission order. A
+missing alias needed for scalar classification can therefore fail in Clang
+during `cc --check`; this is a failed lowering observation, not bridge
+admission. Failures retain the requesting selector or defining source span.
+Dependency and compilation database output options apply to the final build.
 
 | Code | Meaning |
 | --- | --- |
-| 71 | Optional C function unavailable |
 | 72 | C header probe tool failed |
 | 73 | C header probe output malformed |
 | 74 | C header probe workspace exhausted |
 | 75 | C header probe setup failed |
-| 76 | Optional C integer constant unavailable |
-| 77 | Optional C expression macro unavailable |
-| 91 | Optional C record unavailable or incomplete |
-| 92 | Optional C scalar typedef unavailable |
-| 93 | Required lossless C integer macro unavailable |
 
-The native `query_clang_header` API in `clang/query.wove` accepts a Clang
+The native-admission diagnostics 71, 76, 77 and 91–93 are retired. Other
+subsystems can use the same numbers, including output-protection code 71.
+
+The standalone `query_clang_header` API in `clang/query.wove` accepts a Clang
 executable, NUL-terminated target and include arguments, the header spelling,
 and the originating import span. It renders the embedded C probe, captures
 one AST document, and returns an index for exact `clang_declaration` lookup
 with the caller's declaration rows and decoded keys. For quoted project
 headers, pass the importing directory in the include options.
+This standalone observation API is not a bridge-admission gate.
 
 A successful probe distinguishes present and absent headers through the
 probe's enum constant. Tool failures, truncated stdout, malformed probe
