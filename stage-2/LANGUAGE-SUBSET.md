@@ -151,6 +151,17 @@ as nested `struct:get` in the seed.
 A writable receiver is required for stores. Transfer or return an owned
 array with `(move name)`.
 
+An enum variant can hold an owning array with the same supported element
+layout as a declared array owner. Scalar elements, copyable Wove value layouts,
+nested array owners, and owning Wove structs use the shared array type reader.
+Heap descriptors do not introduce inline layout dependencies; their exact
+nested owner identities are checked after layout ordering. An extracted
+payload transfers through the existing explicit-move rules. An unextracted
+payload drops only its active variant, including during early return.
+Scoped element loans and element layouts without the existing array-slot
+move/drop capability remain unsupported; wrapping the array in an enum does
+not change those capabilities.
+
 Use `([]:push owner value)` or `(owner.push value)` to append an owned
 byte row or an owning Wove record. A record append evaluates a fresh result
 or explicit named move once, stores it in one live slot, and keeps existing
