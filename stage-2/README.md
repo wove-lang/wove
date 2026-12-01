@@ -334,6 +334,15 @@ That compiler runs its native `bin` command on the same entry to build
 `build/stage-2/wovec`, which repeats the process for the final compiler.
 Each generation compiles and links one C translation unit with Clang.
 
+Native compiler build commands enable the public `--time` report on stderr,
+including `make stage-2` in CI / Zero. The report separates source loading,
+required probes, checking, C emission and native compile/link wall time.
+Its total also includes work outside the named phases; probe time is frontend
+overhead, separate from compiling the resulting program.
+The visible seed-emission and Clang command markers provide coarser boundaries
+for the preceding bootstrap steps in timestamped CI logs. Those intervals include
+process startup and intervening Make work, and are not child CPU measurements.
+
 All three generations read the same live source tree and runtime.
 The selected `BUILD_DIR/version.txt` supplies the same version bytes to each
 compiler, including with a custom `BUILD_DIR` or version override.

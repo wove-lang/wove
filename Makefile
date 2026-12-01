@@ -784,11 +784,11 @@ define build_versioned
 	fi
 endef
 
-# Let native compiler builds resolve their flags from the selected profile.
+# Report public phase timing while native compiler builds resolve their selected profile.
 define build_with_wovec
 	$(call build_versioned,printf 'Building %s\n' "$@"; \
 		$(PYTHON) "$(BUILD_COMMAND)" \
-		"$<" bin $(1) $(2))
+		"$<" bin --time $(1) $(2))
 endef
 
 $(NATIVE_COMPILER): $(BOOTSTRAP_COMPILER) $(COMPILER_BUILD_INPUTS) $(BUILD_COMMAND) wovec.jsonc $(BUILD_VERSION) force-build-info
