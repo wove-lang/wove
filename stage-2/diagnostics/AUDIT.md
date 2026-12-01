@@ -299,3 +299,28 @@ consumer manifests. Source/graph probes keep their ordinary numeric rows and
 optionally expose retained source context. Packet utilities cover all reasons,
 owned buffers, malformed UTF-8, unavailable/invalid opener evidence, plain
 records, the actual late decoder contract and exact/short writer capacities.
+
+## Exact integer literals
+
+[#1384](https://github.com/wove-lang/wove/issues/1384) separates malformed
+supported spelling from a complete value outside an identified exact integer
+range. Reasons 28/29 and canonical integer-name keys reach the existing owned
+packet from ordinary/match/module literals and identified literal failures in
+computed i32 bindings. JSON's `required_type` and optional string-valued
+`minimum`/`maximum` carry the same facts stated in the human message. The
+validator and packet preparation share exact decimal-bound data; no renderer
+reparses, queries type graphs, narrows a wide value, or invents a parsed value.
+
+The existing Source 25 code and original primary facts stay unchanged. Generic
+specialization transport through `SpecializationKey` is deferred to
+[#1387](https://github.com/wove-lang/wove/issues/1387). Unknown suffixes,
+character/floating payloads, early move/type/lexical failures, arithmetic error
+88, shape error 23 and unrelated extent/macro contracts remain distinct. The
+new checks do not add numeric syntax, seed validation or guessed repairs.
+
+The [integer contracts](../../tests/stage-2/diagnostics/integers/README.md)
+document the 176-program baseline, 376 public cases, twelve graph cases,
+packet lifetime/capacity checks, consumer inventory and representation costs.
+Twenty-one independently audited existing JSON assertions and two paired
+human assertions adopt the new facts; sixteen overlapping Source 25 JSON
+assertions and all structured JSON/JSONC files remain unchanged.
