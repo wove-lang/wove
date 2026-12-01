@@ -4,6 +4,7 @@
 """Run native CLI fixtures against the macro inventory of the configured C header."""
 
 from functools import cache
+import json
 import os
 from pathlib import Path
 import shlex
@@ -15,20 +16,33 @@ from tempfile import TemporaryDirectory
 from check import check_case, manifest_rows
 
 
-# Keep both spellings so old parameter-list markers and bare macro names agree.
-def macro_names(capture):
-	return frozenset(name for line in capture.splitlines()
-		if len(fields := line.split(None, 2)) == 3 and fields[0] == b"#define"
-		for name in (fields[1], fields[1].split(b"(", 1)[0]))
-
-
-# Query the same hosted frontend for each header and C mode used by the manifest.
+# Decode only the named Clang JSON enum generated for explicit fixture requirements.
 @cache
-def macro_inventory(frontend, standard, header, flags=()):
-	capture = subprocess.check_output(
-		[frontend, f"-std={standard}", *flags, "-dM", "-E", "-x", "c", "-include", header, "-"],
-		input=b"", timeout=30)
-	return macro_names(capture)
+def macro_inventory(frontend, standard, header, flags=(), names=()):
+	lines = []
+	# Clang owns conditional preprocessing; the harness never reads macro definitions.
+	for ordinal, name in enumerate(names):
+		lines.extend((f"#if defined({name})", f"enum {{ wove_present_{ordinal} = 1 }};", "#else",
+			f"enum {{ wove_present_{ordinal} = 0 }};", "#endif"))
+	capture = subprocess.check_output([frontend, f"-std={standard}", *flags,
+		"-Xclang", "-ast-dump=json", "-fsyntax-only", "-x", "c", "-include", header, "-"],
+		input=("\n".join(lines) + "\n").encode(), timeout=30)
+	values = {}
+	# AST nodes are structured data supplied by Clang, including folded enumerator values.
+	def visit(node):
+		if node.get("kind") == "EnumConstantDecl" and node.get("name", "").startswith("wove_present_"):
+			stack = list(node.get("inner", ()))
+			while stack:
+				child = stack.pop()
+				if child.get("kind") == "ConstantExpr" and "value" in child:
+					values[node["name"]] = child["value"]
+				stack.extend(child.get("inner", ()))
+		for child in node.get("inner", ()):
+			visit(child)
+	visit(json.loads(capture))
+	assert len(values) == len(names), (header, names, values)
+	return frozenset(name.encode() for ordinal, name in enumerate(names)
+		if values[f"wove_present_{ordinal}"] == "1")
 
 
 # Query the native declaration itself when a fixture needs a function, not a macro.
@@ -52,7 +66,7 @@ def main():
 		installed = Path(install) / compiler.name
 		shutil.copy2(compiler, installed)
 		for standard, header, name, required, *row in manifest_rows(manifest):
-			present = name.encode() in macro_inventory(frontend, standard, header)
+			present = name.encode() in macro_inventory(frontend, standard, header, names=(name,))
 			if present == (required == "present"):
 				check_case(installed, clang, runtime, manifest.parent, row)
 

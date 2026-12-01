@@ -4,12 +4,19 @@
 	(:doc "Require the staged public header itself to declare each advertised identifier after preprocessing.")
 
 	(use wove-file "./fields.wove" (only clang_field field_equals))
-	(use wove-file "../driver/header_origin.wove" (only declaration_file))
+	(use wove-file "../driver/header_origin.wove" (only declaration_file location_field))
 	(use wove-file "../driver/files.wove" (only path_identity same_path_identity (type FileIdentity)))
 	(use wove-file "../json/reader.wove" (only json_decode_string (type JsonNode)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 
+	(use wove-file "../text/decimal.wove" (only read_decimal_digits))
+
+	(let location_key "\"loc\"")
+	(let range_key "\"range\"")
+	(let begin_key "\"begin\"")
+	(let end_key "\"end\"")
+	(let offset_key "\"offset\"")
 	(let kind_key "kind")
 	(let name_key "name")
 	(let translation_unit "\"TranslationUnitDecl\"")
@@ -92,9 +99,37 @@
 			(return (call public_name_index (& (name.range 0i32 decoded/written))
 					(& source) (& names)))))
 
+	(fn public_offset
+		(:doc "Match a bounded JSON offset supplied by Clang against an emitter-recorded byte position.")
+		(params (ast (& ([] u8))) (nodes (& ([] JsonNode))) (owner i32) (expected i32)) (returns bool)
+		(body
+			(let field (call location_field (& ast) 0i32 (& nodes) owner (& offset_key)))
+			(if (field.ltz.or expected.ltz) (then (return (bool false))))
+			(let number nodes[field])
+			(if (number/kind.not-eq 4u32) (then (return (bool false))))
+			(let value (call read_decimal_digits (& ast) number/start number/end 214748364u32 7u32))
+			(return (bool:and value/digits.not-ltz (value/magnitude.eq expected.to-u32)))))
+
+	(fn public_proof_origin
+		(:doc "Require the generated proof's exact physical file, name offset, and definition range.")
+		(params (ast (& ([] u8))) (nodes (& ([] JsonNode))) (path (& ([] u8)))
+			(name_offset i32) (begin i32) (end i32)) (returns bool)
+		(body
+			(let file (call path_identity (& path)))
+			(if (file/present.not.or (bool:not (call public_header_origin (& ast) (& nodes) 0i32 file)))
+				(then (return (bool false))))
+			(let location (call location_field (& ast) 0i32 (& nodes) 0i32 (& location_key)))
+			(let range (call location_field (& ast) 0i32 (& nodes) 0i32 (& range_key)))
+			(let first (call location_field (& ast) 0i32 (& nodes) range (& begin_key)))
+			(let last (call location_field (& ast) 0i32 (& nodes) range (& end_key)))
+			(return (bool:and (call public_offset (& ast) (& nodes) location name_offset)
+					(bool:and (call public_offset (& ast) (& nodes) first begin)
+						(call public_offset (& ast) (& nodes) last end))))))
+
 	(fn public_header_root
 		(:doc "Select exactly the named proof definition, or the whole translation unit for a standalone consumer.")
-		(params (ast (& ([] u8))) (nodes (& ([] JsonNode))) (rows i32) (proof (& ([] u8))))
+		(params (ast (& ([] u8))) (nodes (& ([] JsonNode))) (rows i32) (proof (& ([] u8)))
+			(path (& ([] u8))) (name_offset i32) (begin i32) (end i32))
 		(returns bool)
 		(body
 			(if (bool:or (rows.le 0i32) (nodes.len.lt rows)) (then (return (bool false))))
@@ -109,6 +144,10 @@
 				(:doc "Ignore substring matches that are not a function declaration.")
 				(bool:not (call field_equals (& ast) (& nodes)
 						kind (& function_declaration))) (then (return (bool false))))
+			(if
+				(:doc "An unrelated same-name definition cannot substitute for the emitted proof range.")
+				(bool:not (call public_proof_origin (& ast) (& nodes) (& path) name_offset begin end))
+				(then (return (bool false))))
 			(let field (call clang_field (& ast) 0i32 (& nodes)
 					0i32 (& name_key) (&mut key)))
 			(if field.ltz (then (return (bool false))))

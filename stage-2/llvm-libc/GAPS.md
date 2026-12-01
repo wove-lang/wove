@@ -5,6 +5,15 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # C standard library bridge corpus
 
+Current compiler boundary: bundled and user bridges are trusted declarations.
+Wove checks their Wove types, arity, ownership, and lifetimes. Native spellings
+are opaque and Clang processes emitted actual calls. No bridge-versus-header
+prototype, macro-shape, result, or layout audit runs in the compiler; legacy
+`c-ext-optional` and `c-ext-prototype` annotations do not request one.
+The historical SDK/preparatory audits recorded below describe the evidence at
+the time of each port, rather than a current compiler admission guarantee.
+Required native representation and target facts still come from Clang.
+
 The original fourteen-file corpus mirrors the archived directory at `8ac13c06`.
 The current provider collection has grown beyond that starting inventory;
 archive counts below describe the historical corpus, not current header or
@@ -1533,7 +1542,7 @@ X/Open and ANSI hide them. Glibc GNU exposes 94 object selectors and the
 visibility. Darwin supplies that declaration through explicit
 `<xlocale.h>` inclusion.
 
-Selected fixed operands are validated together by Clang before `cc --check`
+Selected fixed operands retain their declared Wove slots. Clang processes the emitted calls when a native build
 succeeds or `bin` publishes an artifact. Function availability remains a
 separate observation. Native errors retain the original Clang diagnostics
 and the defining operand span. The batch reuses the ordinary serial C

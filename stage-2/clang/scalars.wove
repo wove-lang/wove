@@ -1,19 +1,16 @@
 (module clang_scalar_categories
 	(:copyright "Copyright (c) 2026 wove contributors")
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(:doc "Read filtered native scalar facts and their requested carrier typedefs without indexing unrelated header declarations.")
+	(:doc "Read only native scalar categories that determine available Wove operations.")
 
-	(use wove-file "../c/scalars.wove" (only write_scalar_member_name write_scalar_probe_name write_scalar_carrier_name))
+	(use wove-file "../c/scalars.wove" (only write_scalar_member_name write_scalar_probe_name))
 	(use wove-file "./ast.wove" (only parse_clang_ast))
 	(use wove-file "./fields.wove" (only clang_field clang_inner field_equals (value clang_kind_key) (value clang_name_key)))
 	(use wove-file "./values.wove" (only probe_name_matches folded_probe_value clang_probe_u32))
-	(use wove-file "./integer.wove" (only read_integer_carrier read_integer_type))
-	(use wove-file "../json/frame.wove" (only json_frame))
-	(use wove-file "../json/reader.wove" (only (type JsonNode)))
+
 
 	(let enum_kind "\"EnumDecl\"")
 	(let member_kind "\"EnumConstantDecl\"")
-	(let typedef_kind "\"TypedefDecl\"")
 
 	(struct ScalarKindRead
 		(:doc "Locate a failed native witness at its requested nominal layout without changing scalar record storage.")
@@ -29,100 +26,14 @@
 		(params (source (& ([] u8))) (nonce (& ([] u8))) (requested (& ([] u8))) (kinds (mut ([] u8)))) (returns u32)
 		(body (return (struct:get (call read_scalar_kinds_at (& source) (& nonce) (& requested) (&mut kinds)) error))))
 
-	(fn read_carrier_typedef
-		(:doc "Bind one semantic carrier tree to the exact nonce-qualified typedef requested for a borrowed row.")
-		(params (source (& ([] u8))) (nonce (& ([] u8))) (nodes (& ([] JsonNode)))
-			(requested (& ([] u8)))) (returns ScalarKindRead)
-		(body
-			(let-mut scratch ([]:alloc u8 64i32))
-			(let-mut name ([]:alloc u8 64i32))
-			(let label (call clang_field (& source) 0i32 (& nodes) 0i32 (& clang_name_key) (&mut scratch)))
-			(for
-				(:doc "No other declaration, alias spelling, or ordinary scalar row can supply this carrier fact.")
-				(let row) (range 0i32 requested.len)
-				(body
-					(if
-						(:doc "Borrowed descriptors alone emit private carrier typedef witnesses.")
-						(u8:eq requested[row] 2u8)
-						(then
-							(let end (call write_scalar_carrier_name (& nonce) row (&mut name)))
-							(if
-								(:doc "Match the complete generated identity before inspecting its underlying semantic type.")
-								(call probe_name_matches (& source) 0i32 (& nodes) label (& (name.range 0i32 end)) (&mut scratch))
-								(then
-									(let proof (call read_integer_type (& source) (& nodes) 0i32))
-									(if (proof.eq 2u32) (then (return (call scalar_kind_result 4u32 row))))
-									(if proof.gtz (then (return (call scalar_kind_result 3u32 row))))
-									(return (call scalar_kind_result 0u32 row))))))))
-			(return (call scalar_kind_result 2u32 -1i32))))
-
 	(fn read_scalar_kinds_at
-		(:doc "Match adjacent carrier and enum documents by exact generated identities in either order, preserving the ordinary single-enum reader.")
+		(:doc "Match the uniquely named native scalar enum returned as structured Clang JSON.")
 		(params (source (& ([] u8))) (nonce (& ([] u8))) (requested (& ([] u8))) (kinds (mut ([] u8)))) (returns ScalarKindRead)
 		(body
-			(if (bool:or (requested.len.not-eq kinds.len) (nonce.len.not-eq 6i32)) (then (return (call scalar_kind_result 1u32 -1i32))))
-			(let-mut borrowed (bool false))
-			(for
-				(:doc "Ordinary scalar-only captures keep their existing bytes, parsing path, and error behavior.")
-				(let value) (& requested)
-				(body (if (value.eq 2u8) (then (set borrowed (bool true))))))
-			(if borrowed.not (then (return (call read_scalar_enum (& source) (& nonce) (& requested) (&mut kinds)))))
-			(let-mut seen ([]:alloc u8 requested.len))
-			(let-mut scratch ([]:alloc u8 64i32))
-			(let-mut name ([]:alloc u8 64i32))
-			(let tag (call write_scalar_probe_name (& nonce) (&mut name)))
-			(let-mut enum_start -1i32)
-			(let-mut enum_end -1i32)
-			(let-mut cursor 0i32)
-			(while
-				(:doc "The same filtered process can emit adjacent JSON values; every value must belong to this exact requested witness set.")
-				(cursor.lt source.len)
-				(body
-					(let frame (call json_frame (& source) cursor))
-					(if frame/error.gtz (then (return (call scalar_kind_result 1u32 -1i32))))
-					(set cursor frame/end)
-					(if
-						(:doc "Trailing trivia is an empty EOF frame, not another declaration.")
-						(frame/start.lt frame/end)
-						(then
-							(let document (& (source.range frame/start frame/end)))
-							(let parsed (call parse_clang_ast (& document) document.len))
-							(if (u32:gtz (struct:get (struct:get parsed parsed) error)) (then (return (call scalar_kind_result 1u32 -1i32))))
-							(let nodes (& (struct:get parsed nodes)))
-							(let kind (call clang_field (& document) 0i32 (& nodes) 0i32 (& clang_kind_key) (&mut scratch)))
-							(if
-								(:doc "The one exact enum can precede or follow its carrier typedef documents.")
-								(call field_equals (& document) (& nodes) kind (& enum_kind))
-								(then
-									(let label (call clang_field (& document) 0i32 (& nodes) 0i32 (& clang_name_key) (&mut scratch)))
-									(if
-										(:doc "Duplicate or unrelated enums cannot replace the requested observation.")
-										(enum_start.not-ltz.or (bool:not (call probe_name_matches (& document) 0i32 (& nodes) label
-											(& (name.range 0i32 tag)) (&mut scratch))))
-										(then (return (call scalar_kind_result 2u32 -1i32))))
-									(set enum_start frame/start)
-									(set enum_end frame/end))
-								(else
-									(if
-										(:doc "Only the generated typedef witnesses are allowed beside the scalar enum.")
-										(bool:not (call field_equals (& document) (& nodes) kind (& typedef_kind)))
-										(then (return (call scalar_kind_result 2u32 -1i32))))
-									(let found (call read_carrier_typedef (& document) (& nonce) (& nodes) (& requested)))
-									(if found/error.gtz (then (return found)))
-									(let row found/row)
-									(if (u8:not-eqz seen[row]) (then (return (call scalar_kind_result 2u32 row))))
-									(seen.set row 1u8)))))))
-			(if enum_start.ltz (then (return (call scalar_kind_result 2u32 -1i32))))
-			(for
-				(:doc "Every borrowed row requires exactly one complete semantic type tree before its enum value can be trusted.")
-				(let row) (range 0i32 requested.len)
-				(body
-					(if (u8:lt 2u8 requested[row]) (then (return (call scalar_kind_result 1u32 row))))
-					(if (bool:and (u8:eq requested[row] 2u8) (u8:eqz seen[row])) (then (return (call scalar_kind_result 2u32 row))))))
-			(return (call read_scalar_enum (& (source.range enum_start enum_end)) (& nonce) (& requested) (&mut kinds)))))
+			(return (call read_scalar_enum (& source) (& nonce) (& requested) (&mut kinds)))))
 
 	(fn read_scalar_enum
-		(:doc "Read the ordered scalar enum and require private integer casts for borrowed rows; the stream reader checks their semantic typedef trees.")
+		(:doc "Read the ordered scalar categories required by pending Wove nominal types.")
 		(params (source (& ([] u8))) (nonce (& ([] u8))) (requested (& ([] u8))) (kinds (mut ([] u8)))) (returns ScalarKindRead)
 		(body
 			(if (bool:or (requested.len.not-eq kinds.len) (nonce.len.not-eq 6i32)) (then (return (call scalar_kind_result 1u32 -1i32))))
@@ -151,7 +62,7 @@
 				(body
 					(kinds.set row 0u8)
 					(let wanted requested[row])
-					(if (u8:lt 2u8 wanted) (then (return (call scalar_kind_result 1u32 row))))
+					(if (u8:lt 1u8 wanted) (then (return (call scalar_kind_result 1u32 row))))
 					(if
 						(:doc "Only the native scalar prefix emitted a witness for this row.")
 						wanted.gtz
@@ -175,14 +86,7 @@
 								(:doc "Every fact must be a folded category in the generator's finite range.")
 								(value/error.gtz.or (bool:or value/value.eqz (value/value.gt 4u32)))
 								(then (return (call scalar_kind_result 3u32 row))))
-							(if
-								(:doc "An ordinary _Generic default is not proof that a borrowed carrier is an integer or that it is not an enum.")
-								(wanted.eq 2u8)
-								(then
-									(if (value/value.not-eq 1u32) (then (return (call scalar_kind_result 4u32 row))))
-									(let length (call write_scalar_carrier_name (& nonce) row (&mut name)))
-									(let carrier (call read_integer_carrier (& source) (& nodes) member (& (name.range 0i32 length))))
-									(if carrier.gtz (then (return (call scalar_kind_result 3u32 row))))))
+
 							(kinds.set row value/value.to-u8)
 							(set member nodes[member]/next_sibling)))))
 			(if member.not-ltz (then (return (call scalar_kind_result 2u32 -1i32))))

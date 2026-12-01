@@ -46,8 +46,6 @@ BLAKE2B_PROBE := $(STAGE2)/hashing/blake2b
 SEED_BLAKE2B_PROBE := $(STAGE1)/hashing/blake2b
 CACHE_FIXTURES := tests/stage-2/cache
 CACHE_PROGRAMS := $(addprefix $(STAGE2)/cache/,format context store)
-CACHE_SNAPSHOT_FIXTURES := $(CACHE_FIXTURES)/snapshot
-CACHE_SNAPSHOT_PROGRAMS := $(addprefix $(STAGE2)/cache/snapshot/,args path text job read live)
 JSON_FIXTURES := tests/stage-2/json
 JSON_CASES := $(JSON_FIXTURES)/cases.tsv
 JSON_PROGRAMS := $(addprefix $(STAGE2)/json/,writer writer_errors reader reader_errors utf8 frame)
@@ -101,23 +99,20 @@ TEST_RUNTIME := $(STAGE2)/test/libwove_test.a
 CLANG_FIXTURES := tests/stage-2/clang
 CLANG_TEMPLATE := stage-2/clang/templates/probe_header.tmpl.h
 AST_LIVE := $(STAGE2)/ast/live
-NUMBERED_HEADERS := $(STAGE2)/numbered-headers
 ARRAY_SYNTAX_HEADS := $(STAGE2)/source/array-heads
 ARRAY_SYNTAX_KEYWORDS := $(STAGE2)/source/array-keywords
 AST_FIXTURES := tests/support/ast
 AST_PROBE := $(STAGE2)/ast/probe
 MEMBER_INDEX_CHECK := $(STAGE2)/ast/member-index
-PROTOTYPE_ASSERTIONS := $(STAGE2)/ast/prototype-assertions
 SCALAR_KIND_CHECK := $(STAGE2)/clang/scalars
 BORROWED_TYPE_CHECK := $(STAGE2)/source/c_borrowed
-INTEGER_CARRIER_CHECK := $(STAGE2)/clang/integer
 DESCRIPTOR_PROVENANCE_CHECK := $(STAGE2)/scalar/descriptor
 DESCRIPTOR_FORMAL_CHECK := $(STAGE2)/scalar/descriptor_formals
 SOURCE_SCAN := $(STAGE2)/source_scan
 SOURCE_PROBE_ROOT := tests/stage-2/source_scan.wove
 SOURCE_PROBE_C := $(dir $(SOURCE_SCAN))source_scan.c
 SOURCE_PROBE_EMITTER := tests/stage-2/emit_source_probe.py
-UNIT_PROGRAMS := $(HASHING_PROGRAMS) $(JSON_PROGRAMS) $(CLI_PROGRAMS) $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTIC_REFERENCE) $(DIAGNOSTIC_CALL_REFERENCE) $(DIAGNOSTIC_ARGUMENT_TYPES) $(DIAGNOSTIC_LEXICAL) $(DIAGNOSTIC_INTEGERS) $(DIAGNOSTIC_DECLARATIONS) $(DIAGNOSTIC_RETURNS) $(SCALAR_KIND_CHECK) $(BORROWED_TYPE_CHECK) $(INTEGER_CARRIER_CHECK) $(DESCRIPTOR_PROVENANCE_CHECK) $(DESCRIPTOR_FORMAL_CHECK)
+UNIT_PROGRAMS := $(HASHING_PROGRAMS) $(JSON_PROGRAMS) $(CLI_PROGRAMS) $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTIC_REFERENCE) $(DIAGNOSTIC_CALL_REFERENCE) $(DIAGNOSTIC_ARGUMENT_TYPES) $(DIAGNOSTIC_LEXICAL) $(DIAGNOSTIC_INTEGERS) $(DIAGNOSTIC_DECLARATIONS) $(DIAGNOSTIC_RETURNS) $(SCALAR_KIND_CHECK) $(BORROWED_TYPE_CHECK) $(DESCRIPTOR_PROVENANCE_CHECK) $(DESCRIPTOR_FORMAL_CHECK)
 NATIVE_FIXTURE_C := $(addsuffix .c,$(TEST_RUNNER))
 SEED_TARGET := stage-1/target.py
 SEED := stage-1/wovec.py stage-1/syntax.py stage-1/compiler.py stage-1/bridge_types.py stage-1/environment.py stage-1/inputs.py stage-1/make_deps.py $(SEED_TARGET)
@@ -221,7 +216,7 @@ test-stage-2-language: test-stage-2-source $(GRAPH_LANGUAGE_TESTS) $(GRAPH_TRACK
 test-stage-2-utilities: test-stage-2-hashing test-stage-2-json test-stage-2-cli test-stage-2-config \
 	test-stage-2-diagnostics test-stage-2-blake2b test-stage-2-cache
 test-stage-2-interop: test-stage-2-interop-headers test-stage-2-interop-native
-test-stage-2-interop-headers: $(NATIVE_HEADER_TESTS) test-stage-2-header-shards test-native-constant-batches
+test-stage-2-interop-headers: $(NATIVE_HEADER_TESTS) test-stage-2-header-shards
 test-stage-2-interop-native: $(GRAPH_INTEROP_TESTS) $(NATIVE_INTEROP_CHECKS) test-stage-2-clang test-stage-2-f80
 test-stage-2-interop-native: test-native-byte-snapshot-failures test-native-packed-snapshot-failures
 
@@ -242,11 +237,11 @@ test-stage-2-source: export WOVE_TEST_CLANG = $(CLANG)
 test-stage-2-source: export WOVE_TEST_CFLAGS = $(CFLAGS)
 test-stage-2-source: export WOVE_TEST_RUNTIME = $(STAGE1)/runtime.o
 test-stage-2-source: export WOVE_TEST_TRACKED_RUNTIME = $(STAGE1)/runtime.tracked.o
-test-stage-2-source: $(SOURCE_SCAN) $(STAGE1)/runtime.tracked.o $(NUMBERED_HEADERS) $(ARRAY_SYNTAX_HEADS) $(ARRAY_SYNTAX_KEYWORDS)
+test-stage-2-source: $(SOURCE_SCAN) $(STAGE1)/runtime.tracked.o $(ARRAY_SYNTAX_HEADS) $(ARRAY_SYNTAX_KEYWORDS)
 	"$(SOURCE_SCAN)"
 	"$(ARRAY_SYNTAX_HEADS)"
 	"$(ARRAY_SYNTAX_KEYWORDS)"
-	$(PYTHON) tests/stage-2/check_units.py "$(SOURCE_SCAN)" tests/stage-2/numbered_units/cases.jsonc "$(NUMBERED_HEADERS)"
+	$(PYTHON) tests/stage-2/check_units.py "$(SOURCE_SCAN)" tests/stage-2/numbered_units/cases.jsonc
 	$(PYTHON) tests/stage-2/check_streams.py "$(SOURCE_SCAN)" \
 		tests/stage-2/lexer_layouts.tsv tests/stage-2/lexer_errors.tsv tests/stage-2/source_forms.tsv \
 		tests/stage-2/source_trees.tsv tests/stage-2/source_metadata.tsv tests/stage-2/source_renderings.tsv \
@@ -300,7 +295,7 @@ $(SEED_CLI_ENTRY): $(SEED_CLI_ENTRY).c $(STAGE1)/runtime.o
 # Keep the aggregate entry point for installed-compiler and worker checks.
 test-stage-2-native: test-stage-2-native-cli test-stage-2-native-interop test-stage-2-f80 test-stage-2-workers
 
-test-stage-2-native-cli: test-native-parallel $(NATIVE_CLI_TESTS) test-native-discovery test-native-debug test-native-fmt test-native-dependency-plan test-native-context-interface test-native-generation-plan
+test-stage-2-native-cli: test-native-parallel $(NATIVE_CLI_TESTS) test-native-discovery test-native-debug test-native-fmt test-native-dependency-plan test-native-emission-metadata test-native-generation-plan
 
 # Keep the pure generation policy's host and original-role oracles independent of actual runner scheduling.
 .PHONY: test-native-generation-plan
@@ -347,7 +342,7 @@ STAGE_COMPARISON_TESTS := test-native-discovery test-native-emission
 
 NATIVE_TESTS := $(NATIVE_CLI_TESTS) $(NATIVE_INTEROP_TESTS) $(NATIVE_PARALLEL_TARGETS) $(NATIVE_HEADER_TARGETS) \
 	test-native-target-scope test-native-discovery test-native-debug test-native-parallel test-native-fmt test-native-numeric test-native-library \
-	test-native-c-ext-library test-native-library-cases test-native-library-units test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits $(NATIVE_HEADER_TESTS) test-native-stdlib-termination test-native-constant-batches test-native-entries
+	test-native-c-ext-library test-native-library-cases test-native-library-units test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits $(NATIVE_HEADER_TESTS) test-native-stdlib-termination test-native-entries
 .PHONY: $(NATIVE_TESTS)
 
 $(NATIVE_TESTS): export WOVE_TEST_CLANG = $(CLANG)
@@ -358,9 +353,6 @@ $(filter-out $(STAGE_COMPARISON_TESTS),$(NATIVE_TESTS)): $(TEST_COMPILER)
 # These consumers compare the seed-built and intermediate native driver stages.
 $(STAGE_COMPARISON_TESTS): $(BOOTSTRAP_COMPILER) $(NATIVE_COMPILER)
 
-# Preserve the native build and exact per-member proof before opting fixtures into batching.
-test-native-constant-batches:
-	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/headers/constants.py" "$(TEST_COMPILER)" runtime
 
 # Each manifest stages the compiler and its inputs in its own temporary directory.
 $(NATIVE_CLI_TESTS) $(NATIVE_INTEROP_TESTS): test-native/%: $(NATIVE_CLI_FIXTURES)/%
@@ -388,43 +380,10 @@ $(NATIVE_PARALLEL_TARGETS): test-native-parallel-%:
 test-native-dependency-plan: $(TEST_COMPILER)
 	$(PYTHON) tests/stage-2/native_plan/check.py "$(TEST_COMPILER)"
 
-# Give independent context checks to Make's workers while retaining the aggregate entry point.
-.PHONY: test-native-context-interface test-native-context-journal test-native-context-core \
-	test-native-context-capture test-native-context-certificates test-native-context-dependencies \
-	test-native-context-builds test-native-context-production test-native-context-prepared test-native-context-catalog
-test-native-context-interface: test-native-context-journal test-native-context-core test-native-context-capture \
-	test-native-context-certificates test-native-context-dependencies test-native-context-builds test-native-context-production test-native-context-prepared test-native-context-catalog
-
-test-native-context-catalog: $(TEST_COMPILER)
-	$(PYTHON) tests/stage-2/native_context/catalog/check.py "$(TEST_COMPILER)"
-
-test-native-context-prepared: $(TEST_COMPILER)
-	$(PYTHON) tests/stage-2/native_context/prepared/check.py "$(TEST_COMPILER)"
-
-test-native-context-journal: $(STAGE2)/context-journal
-	"$(STAGE2)/context-journal"
-
-test-native-context-core: $(TEST_COMPILER)
-	$(PYTHON) tests/stage-2/native_context/core/check.py "$(TEST_COMPILER)"
-
-test-native-context-capture: $(TEST_COMPILER)
-	$(PYTHON) tests/stage-2/native_context/capture/check.py "$(TEST_COMPILER)"
-
-test-native-context-certificates:
-	$(PYTHON) tests/stage-2/native_context/check_certificate.py
-
-test-native-context-dependencies:
-	$(PYTHON) tests/stage-2/native_context/check_dependencies.py
-
-test-native-context-builds: $(TEST_COMPILER)
-	$(PYTHON) tests/stage-2/native_context/check.py "$(TEST_COMPILER)"
-
-test-native-context-production: $(TEST_COMPILER) $(STAGE2)/prepared-entry
-	$(PYTHON) tests/stage-2/native_context/production/check.py "$(TEST_COMPILER)" $(call shell_quote,$(CLANG)) tests/stage-2/native_context/production/cases.jsonc "$(STAGE2)/prepared-entry"
-
-# Exercise bounded witness decoding and full signed/unsigned native identity fields.
-$(STAGE2)/context-journal: tests/stage-2/native_context/production/journal.wove $(TEST_COMPILER)
-	"$(TEST_COMPILER)" bin "$<" -o "$@"
+# Check only emitter-owned Wove rows and opaque generated byte ranges.
+.PHONY: test-native-emission-metadata
+test-native-emission-metadata: $(FINAL_COMPILER)
+	$(PYTHON) tests/stage-2/emit/catalog/check.py "$(FINAL_COMPILER)"
 
 # Check command-scoped target queries through public roots and independent mutation fixtures.
 test-native-target-scope: $(STAGE2)/target-scope-controls
@@ -563,10 +522,10 @@ test-stage-2-workers: export WOVE_TEST_CLANG = $(CLANG)
 test-stage-2-workers: export WOVE_TEST_CFLAGS = $(CFLAGS)
 test-stage-2-workers: export WOVE_TEST_RUNTIME = $(STAGE1)/runtime.o
 test-stage-2-workers: export WOVE_TEST_WORKER_RUNTIME = $(WORKER_RUNTIME)
-test-stage-2-workers: $(TEST_COMPILER) $(SOURCE_SCAN) $(WORKER_PROBE) $(WORKER_QUEUE_PROBE) $(WORKER_POOL_PROBE) $(NUMBERED_HEADERS)
+test-stage-2-workers: $(TEST_COMPILER) $(SOURCE_SCAN) $(WORKER_PROBE) $(WORKER_QUEUE_PROBE) $(WORKER_POOL_PROBE)
 	$(PYTHON) tests/stage-2/check_graphs.py "$(SOURCE_SCAN)" tests/stage-2/worker_records/cases.tsv
 	WOVE_TEST_RUNTIME="$(WORKER_RUNTIME)" $(PYTHON) tests/stage-2/check_graphs.py "$(SOURCE_SCAN)" tests/stage-2/worker_records/ledger.tsv
-	$(PYTHON) tests/stage-2/check_units.py "$(SOURCE_SCAN)" tests/stage-2/numbered_units/workers.jsonc "$(NUMBERED_HEADERS)"
+	$(PYTHON) tests/stage-2/check_units.py "$(SOURCE_SCAN)" tests/stage-2/numbered_units/workers.jsonc
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" "$(TEST_COMPILER)" "$(WORKER_FIXTURES)/cases.tsv"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(WORKER_PROBE)" "$(WORKER_FIXTURES)/failure.tsv"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(WORKER_QUEUE_PROBE)" "$(WORKER_FIXTURES)/queue-failure.tsv"
@@ -630,9 +589,9 @@ $(STAGE2)/config/paths: $(CONFIG_FIXTURES)/paths.wove stage-2/config/paths.wove 
 test-stage-2-inventory: export WOVE_TEST_CLANG = $(CLANG)
 test-stage-2-inventory: export WOVE_TEST_CFLAGS = $(CFLAGS)
 test-stage-2-inventory: export WOVE_TEST_RUNTIME = $(TEST_RUNTIME)
-test-stage-2-inventory: $(SOURCE_SCAN) $(TEST_RUNTIME) $(NUMBERED_HEADERS)
+test-stage-2-inventory: $(SOURCE_SCAN) $(TEST_RUNTIME)
 	$(PYTHON) tests/stage-2/check_graphs.py "$(SOURCE_SCAN)" tests/stage-2/test_execution.tsv
-	$(PYTHON) tests/stage-2/check_units.py "$(SOURCE_SCAN)" tests/stage-2/numbered_units/test_dispatch.jsonc "$(NUMBERED_HEADERS)"
+	$(PYTHON) tests/stage-2/check_units.py "$(SOURCE_SCAN)" tests/stage-2/numbered_units/test_dispatch.jsonc
 
 # Keep generated runner helpers local to their translation unit.
 $(TEST_RUNNER).c: $(TEST_RUNNER_ROOT) $(NATIVE_FIXTURE_TOOLS)
@@ -691,24 +650,18 @@ $(STAGE2)/prepared-entry: $(PREPARED_ENTRY_FIXTURES)/main.wove stage-2/driver/pr
 	"$(TEST_COMPILER)" bin "$<" --jobs 1 -o "$@"
 
 # Check generated C, archived JSON, and live tool invocation.
-test-stage-2-clang: $(AST_PROBE) $(AST_LIVE) $(MEMBER_INDEX_CHECK) $(PROTOTYPE_ASSERTIONS) $(SCALAR_KIND_CHECK) $(CLANG_TEMPLATE)
+test-stage-2-clang: $(AST_PROBE) $(AST_LIVE) $(MEMBER_INDEX_CHECK) $(SCALAR_KIND_CHECK) $(CLANG_TEMPLATE)
 	"$(MEMBER_INDEX_CHECK)"
-	"$(PROTOTYPE_ASSERTIONS)"
 	"$(SCALAR_KIND_CHECK)"
 	sh "$(AST_FIXTURES)/check.sh" "$(AST_PROBE)" "$(CLANG_TEMPLATE)" "$(CLANG_FIXTURES)/cases.tsv" $(call shell_quote,$(CLANG))
 	sh "$(CLANG_FIXTURES)/check-live.sh" "$(AST_LIVE)" "$(CLANG_FIXTURES)/live.tsv" $(call shell_quote,$(CLANG))
 
 # Check borrowed descriptor admission and canonical owner identity without constructing a descriptor value.
 .PHONY: test-stage-2-borrowed
-test-stage-2-borrowed: $(BORROWED_TYPE_CHECK) $(INTEGER_CARRIER_CHECK) $(DESCRIPTOR_PROVENANCE_CHECK) $(DESCRIPTOR_FORMAL_CHECK)
+test-stage-2-borrowed: $(BORROWED_TYPE_CHECK) $(DESCRIPTOR_PROVENANCE_CHECK) $(DESCRIPTOR_FORMAL_CHECK)
 	"$(BORROWED_TYPE_CHECK)"
-	"$(INTEGER_CARRIER_CHECK)"
 	"$(DESCRIPTOR_PROVENANCE_CHECK)"
 	"$(DESCRIPTOR_FORMAL_CHECK)"
-
-# Exercise complete, malformed, and colliding optional-prototype assertion evidence.
-$(PROTOTYPE_ASSERTIONS): tests/stage-2/clang/prototype_assertions.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
-	$(call build_unit_program)
 
 # Build the live Clang fixture with its declared probe template embed.
 $(AST_LIVE): $(AST_FIXTURES)/live.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
@@ -725,25 +678,12 @@ test-stage-2-blake2b: $(BLAKE2B_PROBE)
 
 # Build the standalone cache assertions through the public native compiler and selected Clang.
 .PHONY: test-stage-2-cache
-test-stage-2-cache: $(CACHE_PROGRAMS) test-stage-2-cache-snapshot
+test-stage-2-cache: $(CACHE_PROGRAMS)
 	"$(STAGE2)/cache/format"
 	"$(STAGE2)/cache/context"
 	$(PYTHON) "$(CACHE_FIXTURES)/check.py" "$(STAGE2)/cache/store" "$(CACHE_FIXTURES)/cases.jsonc"
 
 $(CACHE_PROGRAMS): $(STAGE2)/cache/%: $(CACHE_FIXTURES)/%.wove $(TEST_COMPILER)
-	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
-		$(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) -o "$@"
-
-# Check exact command derivation, metadata-only normalization, real captures and immutable compilation.
-.PHONY: test-stage-2-cache-snapshot
-test-stage-2-cache-snapshot: $(CACHE_SNAPSHOT_PROGRAMS)
-	"$(STAGE2)/cache/snapshot/args"
-	"$(STAGE2)/cache/snapshot/path"
-	$(PYTHON) "$(CACHE_SNAPSHOT_FIXTURES)/check.py" "$(STAGE2)/cache/snapshot/text" "$(CACHE_SNAPSHOT_FIXTURES)/cases.jsonc"
-	$(PYTHON) "$(CACHE_SNAPSHOT_FIXTURES)/observed.py" "$(STAGE2)/cache/snapshot/job" "$(STAGE2)/cache/snapshot/read" "$(CACHE_SNAPSHOT_FIXTURES)/observed.jsonc"
-	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) "$(CACHE_SNAPSHOT_FIXTURES)/live.py" "$(STAGE2)/cache/snapshot/live" "$(CACHE_SNAPSHOT_FIXTURES)/live.jsonc"
-
-$(CACHE_SNAPSHOT_PROGRAMS): $(STAGE2)/cache/snapshot/%: $(CACHE_SNAPSHOT_FIXTURES)/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS)
 	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
 		$(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) -o "$@"
 
@@ -802,10 +742,6 @@ $(BOOTSTRAP_COMPILER): $(STAGE1)/wovec.c $(RUNTIME) $(RUNTIME_HEADER) $(BUILD_CO
 # Compile the C harness with its generated fixture and the shared runtime.
 $(SOURCE_SCAN): tests/stage-2/source_scan.probe.c $(SOURCE_PROBE_C) $(STAGE1)/runtime.o
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime -I "$(@D)" "$<" "$(STAGE1)/runtime.o" -o "$@"
-
-# All of this fixture's imports are in the tree already tracked by the native compiler.
-$(NUMBERED_HEADERS): tests/stage-2/numbered_units/bridges/check.wove $(TEST_COMPILER)
-	"$(TEST_COMPILER)" bin "$<" -o "$@"
 
 # Exercise bracket heads, source trees and existing operation IDs through the public compiler.
 $(ARRAY_SYNTAX_HEADS) $(ARRAY_SYNTAX_KEYWORDS): $(STAGE2)/source/array-%: tests/stage-2/array_syntax/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS)

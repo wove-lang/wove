@@ -17,20 +17,19 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import check_native_header as runner
 from check import manifest_rows
-from check_macro_modes import macro_names
 from headers.shards import parse_shard
 
 
 # Observe the existing runner with native members present or absent and no execution.
-def inventory(compiler, fixtures, mode, platform, present, selection, batching=True):
+def inventory(compiler, fixtures, mode, platform, present, selection):
 	cases, probes = [], []
 	optional = fixtures / "optional.tsv"
 	macros = frozenset(name.encode() for row in manifest_rows(optional) for name in row[2].split()) if optional.is_file() else frozenset()
 
 	# Model the real cache boundary while recording each underlying frontend query.
 	@cache
-	def macro_inventory(frontend, standard, header, flags=()):
-		probes.append((frontend, standard, header, flags))
+	def macro_inventory(frontend, standard, header, flags=(), names=()):
+		probes.append((frontend, standard, header, flags, names))
 		return macros if present else frozenset()
 
 	# Function availability has its own cached native query and shard owner.
@@ -46,29 +45,21 @@ def inventory(compiler, fixtures, mode, platform, present, selection, batching=T
 			"standard": standard, "flags": flags, "outcomes": options,
 			"libraries": libraries.read_text() if libraries.is_file() else None}, sort_keys=True))
 
-	def check_batch(installed, clang, runtime, fixture, group, definition):
-		for case in group:
-			check_case(installed, clang, runtime, fixture, case.project, case.header,
-				case.standard, list(case.flags), **case.options())
-
-	previous = (runner.check_case, runner.check_batch, runner.macro_inventory,
-		runner.declaration_available, runner.sys, runner.batch.definitions)
+	previous = (runner.check_case, runner.macro_inventory,
+		runner.declaration_available, runner.sys)
 	# The full and each shard represent independent driver processes and caches.
 	try:
 		runner.check_case = check_case
-		runner.check_batch = check_batch
 		runner.macro_inventory = macro_inventory
 		runner.declaration_available = declaration_available
-		if not batching:
-			runner.batch.definitions = lambda fixture: {}
 		runner.sys = SimpleNamespace(platform=platform, argv=["check_native_header.py", str(compiler),
 			str(fixtures.parent), str(fixtures), mode, *map(str, selection)])
 		# Only the equivalence summary belongs in this check's output.
 		with redirect_stdout(io.StringIO()):
 			runner.main()
 	finally:
-		(runner.check_case, runner.check_batch, runner.macro_inventory,
-			runner.declaration_available, runner.sys, runner.batch.definitions) = previous
+		(runner.check_case, runner.macro_inventory,
+			runner.declaration_available, runner.sys) = previous
 	return cases, probes
 
 
@@ -81,8 +72,6 @@ def is_subsequence(selected, complete):
 # Compare the union of all four workers with the full runner, including cached queries.
 def check_fixture(compiler, fixtures, mode, platform, present):
 	complete, probes = inventory(compiler, fixtures, mode, platform, present, ())
-	unbatched, unbatched_probes = inventory(compiler, fixtures, mode, platform, present, (), batching=False)
-	assert complete == unbatched and probes == unbatched_probes, (fixtures, platform, present, "batches")
 	serial, serial_probes = inventory(compiler, fixtures, mode, platform, present, (0, 1))
 	assert complete == serial and probes == serial_probes, (fixtures, platform, present, "serial")
 	sharded, shard_probes = [], []
@@ -100,9 +89,6 @@ def check_fixture(compiler, fixtures, mode, platform, present):
 # Exercise every registered header under both native platform branches and macro outcomes.
 def main():
 	fixtures = Path(sys.argv[1]).resolve()
-	# Captured definition shapes preserve object, zero-argument and multi-argument markers.
-	for label, definition, expected in manifest_rows(fixtures / "headers/macros.tsv"):
-		assert macro_names(definition.encode()) == frozenset(name.encode() for name in json.loads(expected)), label
 	targets = list(manifest_rows(fixtures / "headers/targets.tsv"))
 	assert len({name for name, _ in targets}) == len(targets)
 	assert all(mode in ("ir", "run") for _, mode in targets)

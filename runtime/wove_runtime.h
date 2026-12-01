@@ -207,14 +207,6 @@ void wvrt_copy_c_array_snapshot_at_span(void *wvrt_destination, const void *wvrt
 // Test the sign without converting unsigned values into a signed domain.
 #define WVRT_INTEGER_NEGATIVE(value) ((value) <= 0 && (value) != 0)
 
-// Expand a native status once, validate its original type/value, and retain one fixed private constant.
-#define WVRT_CHECK_C_INIT_STATUS(name, value) \
-	_Static_assert(__builtin_classify_type(value) == 1, "Wove C initializer status must have integer type"); \
-	_Static_assert(__builtin_constant_p(value), "Wove C initializer status must be constant"); \
-	_Static_assert(WVRT_INTEGER_NEGATIVE(value) ? (value) >= INT32_MIN : (value) <= INT32_MAX, \
-		"Wove C initializer status must fit i32"); \
-	enum { name = (value) }
-
 // Reduce a native product to the slice's i32 domain while retaining failure priority.
 #define wvrt_check_c_bytes_native(view, size, count, file, start, end) \
 	__extension__ ({ \
@@ -266,22 +258,6 @@ int32_t wvrt_snapshot_extent_at_span(int64_t extent, int32_t file, int32_t start
 #define wvrt_snapshot_extent(value, file, start, end) \
 	wvrt_snapshot_extent_at_span(WVRT_INTEGER_EXTENT(value), (file), (start), (end))
 
-// Clang classifies pointer expressions as 5, including pointers to incomplete types.
-#define WVRT_CHECK_C_POINTER_TYPEDEF(type) \
-	_Static_assert(__builtin_classify_type((type)0) == 5, "Wove C native pointer typedef required")
-
-// Infer the ignored return type and check the destructor's full parameter list.
-#define WVRT_CHECK_C_POINTER_OWNER(type, drop) \
-	WVRT_CHECK_C_POINTER_TYPEDEF(type); \
-	_Static_assert(_Generic(&(drop), __typeof__((drop)((type)0)) (*)(type): 1, default: 0), \
-		"Wove C pointer typedef destructor does not match its owner type")
-
-// A void-pointer destructor checks the header ABI while the owner keeps its native type.
-#define WVRT_CHECK_C_VOID_POINTER_OWNER(type, drop) \
-	WVRT_CHECK_C_POINTER_TYPEDEF(type); \
-	_Static_assert(_Generic(&(drop), __typeof__((drop)((void *)0)) (*)(void *): 1, default: 0), \
-		"Wove C void pointer destructor does not match its declared signature")
-
 void wvrt_check_c_handle(const volatile void *wvrt_handle, int32_t wvrt_file,
 	int32_t wvrt_start, int32_t wvrt_end);
 void wvrt_check_c_handle_empty(const volatile void *wvrt_handle, int32_t wvrt_file,
@@ -289,13 +265,9 @@ void wvrt_check_c_handle_empty(const volatile void *wvrt_handle, int32_t wvrt_fi
 
 typedef struct wvrt_c_storage wvrt_c_storage;
 
-// Check the native members and use their actual C layout only in byte-tail units.
+// Use the declared byte-tail members and their actual native layout.
 #define WVRT_C_TAIL_ALLOC(type, count, bytes, capacity, file, start, end) \
 	__extension__ ({ \
-		_Static_assert(_Generic(&((type *)0)->count, uint32_t *: 1, default: 0), \
-			"Wove C byte-tail count must be uint32_t"); \
-		_Static_assert(_Generic(&((type *)0)->bytes, unsigned char (*)[0]: 1, default: 0), \
-			"Wove C byte tail must be a zero-length or incomplete unsigned char array"); \
 		extern wvrt_c_storage *wvrt_c_storage_new_tail(size_t, size_t, size_t, size_t, int64_t, \
 			int32_t, int32_t, int32_t); \
 		wvrt_c_storage_new_tail(sizeof(type), _Alignof(type), offsetof(type, bytes), offsetof(type, count), \
@@ -350,19 +322,9 @@ void wvrt_c_buffered_string_table_require_aligned(wvrt_slice wvrt_bytes, char *c
 wvrt_slice wvrt_c_buffered_string_load(wvrt_c_buffered_strings wvrt_strings, int32_t wvrt_index,
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
 
-// Take the field's address so C checks the complete pointer type without array decay.
-#define WVRT_C_FIELD_IS_CSTR(type, field) \
-	_Generic(&((type *)0)->field, char **: 1, const char **: 1, default: 0)
-#define WVRT_C_FIELD_IS_CSTRS(type, field) \
-	_Generic(&((type *)0)->field, char ***: 1, default: 0)
-
-// Stage exact member types from a checked extent for one native call.
+// Stage declared members from a checked Wove extent for one native call.
 #define WVRT_C_RECORD_INPUT_BIND(address, pointer, count, pointer_type, count_type, items, length) \
 	__auto_type wvrt_record_input_address = (address); \
-	_Static_assert(_Generic(&wvrt_record_input_address->pointer, pointer_type *: 1, default: 0), \
-		"Wove C record input pointer field type mismatch"); \
-	_Static_assert(_Generic(&wvrt_record_input_address->count, count_type *: 1, default: 0), \
-		"Wove C record input count field type mismatch"); \
 	__auto_type wvrt_record_input_old_pointer = wvrt_record_input_address->pointer; \
 	__auto_type wvrt_record_input_old_count = wvrt_record_input_address->count; \
 	wvrt_record_input_address->pointer = (pointer_type)(items); \
@@ -376,8 +338,6 @@ wvrt_slice wvrt_c_buffered_string_load(wvrt_c_buffered_strings wvrt_strings, int
 // Use the selected C layout to initialize only the native reserved prefix.
 #define WVRT_CSTR_VECTOR_ALLOC(type, offset, reserved, file, start, end) \
 	__extension__ ({ \
-		_Static_assert(_Generic(&((type *)0)->offset, size_t *: 1, default: 0), \
-			"Wove C string vector offset must be size_t"); \
 		extern size_t wvrt_c_string_vector_offset(int64_t, int32_t, int32_t, int32_t); \
 		size_t wvrt_reserved = wvrt_c_string_vector_offset((reserved), (file), (start), (end)); \
 		wvrt_c_storage *wvrt_owner = wvrt_c_storage_new(sizeof(type), _Alignof(type), (file), (start), (end)); \
@@ -385,15 +345,9 @@ wvrt_slice wvrt_c_buffered_string_load(wvrt_c_buffered_strings wvrt_strings, int
 		wvrt_owner; \
 	})
 
-// Check each native member before lending the original array of pointers.
+// Lend the declared native array of pointers while retaining its owner.
 #define WVRT_CSTR_VECTOR_VIEW(type, paths, count, offset, owner, file, start, end) \
 	__extension__ ({ \
-		_Static_assert(WVRT_C_FIELD_IS_CSTRS(type, paths), \
-			"Wove C string vector field must be char **"); \
-		_Static_assert(_Generic(&((type *)0)->count, size_t *: 1, default: 0), \
-			"Wove C string vector count must be size_t"); \
-		_Static_assert(_Generic(&((type *)0)->offset, size_t *: 1, default: 0), \
-			"Wove C string vector offset must be size_t"); \
 		extern wvrt_slice wvrt_c_string_vector(char *const *, size_t, size_t, int32_t, int32_t, int32_t); \
 		const type *wvrt_result = wvrt_c_storage_data((owner)); \
 		wvrt_c_string_vector(wvrt_result->paths, wvrt_result->count, wvrt_result->offset, \
@@ -527,17 +481,10 @@ wvrt_array *wvrt_snapshot_bounded_cstr_at_span(const char *wvrt_text, size_t wvr
 wvrt_array *wvrt_snapshot_extended_cstr_at_span(const void *record, uintmax_t extent,
 	size_t field_offset, size_t extent_end, int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
 
-// Match a nonempty inline character array without applying array-to-pointer decay.
-#define WVRT_C_SNAPSHOT_INLINE_CHAR(record, field) \
-	(sizeof((record)->field) > 0 && _Generic(&((record)->field), \
-		char (*)[sizeof((record)->field)]: 1, const char (*)[sizeof((record)->field)]: 1, default: 0))
-
 // Capture the record pointer once and use the native header's complete field type and size.
 #define WVRT_SNAPSHOT_CSTR_FIELD_AT_SPAN(result, field, file, start, end) \
 	__extension__ ({ \
 		__auto_type wvrt_record = (result); \
-		_Static_assert(WVRT_C_SNAPSHOT_INLINE_CHAR(wvrt_record, field), \
-			"Wove C snapshot field must be a nonempty inline char array at file " #file " bytes [" #start "," #end ")"); \
 		wvrt_record == NULL ? NULL : wvrt_snapshot_bounded_cstr_at_span( \
 			wvrt_record->field, sizeof(wvrt_record->field), (file), (start), (end)); \
 	})
@@ -546,11 +493,6 @@ wvrt_array *wvrt_snapshot_extended_cstr_at_span(const void *record, uintmax_t ex
 #define WVRT_SNAPSHOT_EXTENDED_CSTR_FIELD_AT_SPAN(result, field, extent, file, start, end) \
 	__extension__ ({ \
 		__auto_type wvrt_record = (result); \
-		_Static_assert(WVRT_C_SNAPSHOT_INLINE_CHAR(wvrt_record, field), \
-			"Wove C snapshot field must be a nonempty inline char array at file " #file " bytes [" #start "," #end ")"); \
-		_Static_assert(_Generic(wvrt_record->extent, unsigned char: 1, unsigned short: 1, \
-			unsigned int: 1, unsigned long: 1, unsigned long long: 1, default: 0), \
-			"Wove C snapshot extent must be an unsigned integer at file " #file " bytes [" #start "," #end ")"); \
 		wvrt_record == NULL ? NULL : wvrt_snapshot_extended_cstr_at_span( \
 			wvrt_record, wvrt_record->extent, offsetof(__typeof__(*wvrt_record), field), \
 			offsetof(__typeof__(*wvrt_record), extent) + sizeof(wvrt_record->extent), \

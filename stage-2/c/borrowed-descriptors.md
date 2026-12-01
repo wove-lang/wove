@@ -5,6 +5,11 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Explicit-owner integer descriptors
 
+Native bridge declarations are trusted. These contracts describe Wove data
+binding, bounds, ownership, and lifetimes; they do not validate declarations
+against native prototypes or layouts. Clang handles actual emitted calls.
+Historical prototype-check references below are superseded by this boundary.
+
 Design checkpoint for [#1199](https://github.com/wove-lang/wove/issues/1199).
 The accepted contracts below are implemented by the
 [enforcement layer](borrowed-enforcement.md). The checked-in baseline preserves
@@ -233,7 +238,7 @@ Source evidence is pinned to master `5ccbbcd5a88c53e0fa3f2334d8817173eafe5cfe`.
 | `scalar/function_rows.wove`: `return_source`; `scalar/loans.wove`: `borrowed_call_row`, `returned_call_argument`, `native_loan_conflicts`, `find_scoped_place_loan` | Attach each factory/copy/call result to its original Owner place and keep it on the existing lexical loan chain. Do not create a parallel lifetime traversal. |
 | `scalar/borrowed_results.wove`: `binding_initializer`, `view_from_parameter`, `invalid_return_origin` | Generalize origin tracing to the borrowed descriptor category and its optional payload; retain exact formal identities and reject local-owner escapes. |
 | `scalar/plan.wove`: local/call/return planning and loan-chain registration | Preserve provenance through supported bindings, copies and direct helper calls; reject unsupported storage/construction/conversion before it can lose the origin. |
-| `emit/c_result.wove` and existing foreign-call/prototype emission | Recover the native result for exact Clang checks before optional adaptation; emit native integer payloads without carrier narrowing. |
+| Existing foreign-call emission | Emit the declared native integer payload without carrier narrowing; Clang processes the actual call. |
 | `source/slice_options.wove` and existing option lowering | Reuse presence/unwrap syntax and checks; add the distinct borrowed payload and explicit absence constructor without assuming the current slice-only category already supports them. |
 
 ## Smallest implementation and test sequence

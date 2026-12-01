@@ -11,6 +11,15 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 ## Implementation notes
 
+Wove parses Wove. Clang parses C. Consume Clang's structured JSON and native
+toolchain facts for foreign declarations, availability, ABI and compilation.
+Do not add handwritten parsers, lexers, inspectors or interpreters for C or
+other foreign programming-language source, headers or preprocessor text. This
+boundary also applies to bootstrap, build tools and tests; no dormant copies,
+opt-in flags or alternate routes may bypass it. Generate native input for the
+toolchain instead. Record missing IR or structured native facts as capability
+gaps rather than reconstructing foreign-language semantics in Wove.
+
 Make's native compiler recipes must use the public CLI, profiles, and normal
 single-executable `CLANG` environment interface used by direct invocations.
 Fix configuration gaps in Wove instead of adding private Make adapters.
@@ -44,11 +53,15 @@ notes immediately after the opening names.
 Start a C bridge with `(bridge c-header "<header.h>"`. Place its metadata
 prefix after the quoted header and before its members.
 
-Treat bundled libc bridges as user-authored code. Every pragma or compiler
-check used by a bundled bridge must behave identically for an equivalent
-user bridge. Use shared pragmas to express and check ownership, borrowing,
-and lifetimes. Surface Clang's diagnostics when native declarations fail
-under the effective build settings.
+Trust user and bundled bridge declarations completely. Wove checks Wove calls,
+types, arity, ownership, borrowing and lifetimes against the declared Wove
+bridge. Do not compare that declaration with C headers through handwritten
+inspection, JSON compatibility proofs, macro-shape audits or other bespoke
+validation. Clang owns native semantics and reports mismatches while compiling
+the emitted C. Structured native facts may supply information required for
+lowering or explicitly declared availability; they must not revalidate the
+bridge specification. Every pragma and Wove check applies equally to bundled
+and equivalent user bridges.
 
 In Wove modules under `stage-2/`, document each function, named type
 declaration (`struct`, `type`, or `enum`), and multiline control-flow form.

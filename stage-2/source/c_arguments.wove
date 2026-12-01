@@ -12,8 +12,8 @@
 	(use wove-file "./module.wove" (only form_parts next_form_metadata source_keyword (type FormParts)))
 	(use wove-file "./types.wove" (only source_builtin_type))
 	(use wove-file "./owned.wove" (only is_byte_owner_descriptor))
-	(use wove-file "./c_owners.wove" (only is_native_name is_c_pointer_spelling read_c_type_form))
-	(use wove-file "./c_markers.wove" (only matches_pragma read_c_prototype (value macro_directive)))
+	(use wove-file "./c_owners.wove" (only is_native_name read_c_type_form))
+	(use wove-file "./c_markers.wove" (only matches_pragma (value macro_directive)))
 	(use wove-file "./c_formals.wove" (only next_c_value_formal))
 	(use wove-file "./c_init.wove" (only read_init_statuses))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
@@ -29,8 +29,8 @@
 		(:doc "Describe one native argument. init_statuses is the first finite activation-status atom or -1; other contract payloads stay unchanged.")
 		(fields (mode u8) (size i32) (count i32) (init_statuses i32) (integer bool) (scalar_ref u32) (record_reference bool) (nullable_reference bool) (owner_mode u8) (nullable bool)))
 	(struct CArguments
-		(:doc "Summarize the function signature features that the native verifier and call lowering must check.")
-		(fields (strings i32) (vectors bool) (extents i32) (nulls i32) (initializers i32) (handle_out bool) (void_pointer bool) (macro bool) (variadic i32) (prototype bool) (start i32) (end i32) (error u32)))
+		(:doc "Summarize the declared function signature and argument adaptations.")
+		(fields (strings i32) (vectors bool) (extents i32) (nulls i32) (initializers i32) (handle_out bool) (void_pointer bool) (macro bool) (variadic i32) (start i32) (end i32) (error u32)))
 	(struct CFormal
 		(:doc "Locate a native formal's authored type and signature position for matching referenced parameters.")
 		(fields (row i32) (position i32) (type_node i32) (start i32) (end i32)))
@@ -183,7 +183,7 @@
 		(:doc `Point an invalid native argument contract at its original source span.`)
 		(params (start i32) (end i32))
 		(returns CArguments)
-		(body (return (CArguments.new (strings 0i32) (vectors (bool false)) (extents 0i32) (nulls 0i32) (initializers 0i32) (handle_out (bool false)) (void_pointer (bool false)) (macro (bool false)) (variadic 0i32) (prototype (bool false))
+		(body (return (CArguments.new (strings 0i32) (vectors (bool false)) (extents 0i32) (nulls 0i32) (initializers 0i32) (handle_out (bool false)) (void_pointer (bool false)) (macro (bool false)) (variadic 0i32)
 			(start start) (end end) (error 23u32)))))
 
 	(fn c_argument_error_at
@@ -196,7 +196,7 @@
 		(:doc `Retain conversion counts, a macro marker, and the first variadic formal's source row.`)
 		(params (strings i32) (extents i32) (nulls i32) (macro bool) (variadic i32))
 		(returns CArguments)
-		(body (return (CArguments.new (strings strings) (vectors (bool false)) (extents extents) (nulls nulls) (initializers 0i32) (handle_out (bool false)) (void_pointer (bool false)) (macro macro) (variadic variadic) (prototype (bool false))
+		(body (return (CArguments.new (strings strings) (vectors (bool false)) (extents extents) (nulls nulls) (initializers 0i32) (handle_out (bool false)) (void_pointer (bool false)) (macro macro) (variadic variadic)
 			(start 0i32) (end 0i32) (error 0u32)))))
 
 	(fn c_formal
@@ -803,9 +803,8 @@
 				(struct:new Token (kind 2u32) (start literal/start) (end literal/end) (error 0u32) (reason 0u32))
 				(&mut text)))
 			(if
-				(:doc "The carrier type spells at least one pointer star after the native type name.")
-				(bool:or (u32:gtz decoded/error)
-					(bool:not (call is_c_pointer_spelling (& (text.range 0i32 decoded/written)))))
+				(:doc "A malformed Wove string retains its original literal span.")
+				(u32:gtz decoded/error)
 				(then (return (call c_argument_error_at literal))))
 			(return (call reserve_c_argument (&mut contracts) formal
 				c_record_storage_mode native/native -1i32))))
@@ -964,7 +963,7 @@
 		Mark integer and scalar reference slots before applying pragmas.
 		Null-only slots suppress string preparation. Nullable shared strings
 		prepare scratch only for present views. Native views need explicit
-		contracts. Ordinary shared scalar loans require an exact fixed prototype.`)
+		contracts. Ordinary shared scalar loans retain their declared argument position.`)
 		(:expect (tests "stage-2/cli/native/nullable-cstr/cases.tsv"
 			"stage-2/cli/native/shared-scalar-references/cases.tsv")
 			(issues "gh:wove-lang/wove:584" "gh:wove-lang/wove:1034"))
@@ -978,19 +977,11 @@
 			(let arguments (call read_c_argument_pragmas (& source) (& nodes)
 				function first (bool false) (&mut contracts)))
 			(if arguments/error.gtz (then (return arguments)))
-			(let prototype (call read_c_prototype (& source) (& nodes) function))
-			(if
-				(:doc "Keep an invalid prototype marker at the original directive.")
-				prototype/error.gtz
-				(then (return (call c_argument_error prototype/start prototype/end))))
-			(if
-				(:doc "A macro or a variadic call shape cannot select a fixed C prototype.")
-				(prototype/present.and (arguments/macro.or arguments/variadic.not-eqz))
-				(then (return (call c_argument_error_at nodes[function/name]))))
+
+
 			(let-mut parameter (call next_c_value_formal (& source) (& nodes) first))
 			(let-mut index 0i32)
 			(let-mut nullable_callbacks 0i32)
-			(let-mut exact_prototype prototype/present)
 			(let-mut initializers 0i32)
 			(let-mut handle_out (bool false))
 			(let-mut vectors (bool false))
@@ -1005,10 +996,7 @@
 					(let slot contracts[index])
 					(let-mut mode slot/mode)
 					(let count slot/count)
-					(if
-						(:doc "A result-status initializer needs the exact declared native result and pointer ABI before activation is meaningful.")
-						(slot/init_statuses.not-ltz.and arguments/macro.not)
-						(then (set exact_prototype (bool true))))
+
 					(if
 						(:doc "Resolve the offset's source after all pragmas have bound, regardless of their order.")
 						(bool:or (mode.eq c_string_offset_mode) (mode.eq c_terminated_array_offset_mode))
@@ -1074,8 +1062,7 @@
 								(bool:or (retained.and slot/nullable)
 									(bool:or (bool:not (retained.or (call is_c_sync_callback_mode mode)))
 										(arguments/macro.or arguments/variadic.not-eqz)))
-								(then (return (call c_argument_error_at type))))
-							(set exact_prototype (exact_prototype.or retained))))
+								(then (return (call c_argument_error_at type))))))
 					(let vector (call is_c_vector_mode mode))
 					(let retained (mode.eq c_static_string_mode))
 					(let typed_nullable (bool:or (mode.eq c_nullable_native_reference_mode)
@@ -1119,8 +1106,7 @@
 									(arguments/macro.or arguments/variadic.not-eqz))
 								(then
 									(let reference (call form_parts (& source) (& nodes) type))
-									(return (call c_argument_error_at nodes[reference/operands]))))
-							(set exact_prototype (bool true))))
+									(return (call c_argument_error_at nodes[reference/operands]))))))
 					(if
 						(:doc "An unannotated view is unavailable in a native signature.")
 						(bool:and (call is_c_value_mode mode)
@@ -1141,4 +1127,4 @@
 				(extents arguments/extents)
 				(nulls (nullable_callbacks.add (nulls/nulls.add arguments/nulls)))
 				(initializers initializers) (handle_out handle_out) (void_pointer void_pointer) (macro arguments/macro)
-				(variadic arguments/variadic) (prototype exact_prototype) (start 0i32) (end 0i32) (error 0u32))))))
+					(variadic arguments/variadic) (start 0i32) (end 0i32) (error 0u32))))))

@@ -611,11 +611,9 @@ Refresh also skips if imports or semantic checks fail, a source, discovered
 root inventory, or resolved project configuration changes during checking,
 an active imported source falls outside the discovered writable set,
 or Clang cannot establish one frontend target. Ordinary native-header graphs
-are supported. Graphs requiring emitted native operands for named nulls,
-byte macros, or fixed native arguments currently skip refresh. Optional
-256-bit integer uses also skip because their capability check compiles and
-links a probe. This includes the current whole Stage 2 project; their remaining validator integration
-is separate work. A skipped refresh prints
+are supported. Named nulls, byte macros, and fixed native operands use their declared Wove
+contracts. Optional 256-bit integer uses still skip because their capability
+check compiles and links a probe. A skipped refresh prints
 `fmt: skipped caller refresh; complete checked project unavailable` after
 successful raw formatting. It preserves the ordinary formatter's exit status
 and per-file publication rules. Navigation refresh performs no program C
@@ -720,66 +718,26 @@ is a JSON object with `kind` set to `timing`. Commands using human diagnostics
 print `time PHASE N ms` lines and a final `time total N ms` line. Stdout and
 the command's exit status retain their normal meanings.
 
-The `probe` phase combines Clang target and feature queries, header checks,
-and numbered-build preflight. It includes capturing and interpreting the
-frontend output. The command total also includes time outside named phases.
+The `probe` phase collects the native target and numeric facts required for
+Wove lowering. Wove parses Wove; Clang parses C. Clang JSON and structured tool
+records are decoded as data. Wove does not tokenize C source, headers, or
+preprocessor output, or revalidate a bridge against its header.
 
-The profile's `cc.cstd` selects C11, C17, or C23 for the capability
-probes used by both native commands and for the final Clang invocation in
-`bin`. The default is C11. The `--cstd` option overrides the profile.
-The driver applies the resolved standard after forwarded options at both
-the Clang driver and frontend levels.
+The profile's `cc.cstd` selects C11, C17, or C23 for capability queries and the
+native compiler invocation. The default is C11; `--cstd` overrides the profile.
+The driver applies the resolved standard after forwarded options at both the
+Clang driver and frontend levels.
 
-Native `bin` and `test` builds use `--jobs N` (or profile `jobs`) to
-bound active native compiler children. Omitted or zero uses the
-online logical CPU count; one runs one child at a time. Explicit
-`--jobs 0` resets an inherited fixed count to automatic, and `--jobs 1`
-overrides a profile's automatic or fixed budget. This execution width
-does not change generation layout or admission: the checked graph uses
-its automatic CPU-derived unit bound at every width.
+Every native `bin` and `test` build emits one complete `main.c` through the
+existing emitter and prepares one combined compile/link command through the
+existing native job engine. The split-context certifier, native source lexer,
+certificate journals, and preprocessor replay path have been removed.
+`--jobs` retains its independent worker budget for the common runner, but this
+single command uses one child at every budget. The driver drains that child
+before publication and preserves previous public artifacts on failure.
+Future partitioning requires Wove IR/emitter information and toolchain-owned
+facts; it cannot reintroduce a C inspection path.
 
-Debug builds, additional native inputs, nonrepeatable Clang options and
-contexts without a complete split certificate keep one complete Clang
-command. It uses the same prepared job engine as object compilation and
-the ordered final link. The retained `main.c` is the complete canonical C
-translation unit for every layout.
-
-An eligible executable graph that needs the original native context can
-also split after a complete native certificate. The driver keeps one
-`main.c` with the original C includes, storage and callbacks, and emits
-numbered Wove body units with `-ffreestanding`. All units keep the selected
-compiler, target, C standard, optimization and LTO settings. The existing
-bounded object runner drains every started child before one ordered final
-link. Graphs outside the admitted contexts retain one complete original-context
-command.
-
-Admission checks three batched ABI observations and complete preprocessed
-definitions, native state, callbacks and helper identity for the actual
-units. Bounded captures, dependencies and exact input bytes must be complete.
-A private witness binds the configured tool/options, frontend resource/SDK
-selection, the selected launch pathname and resolved tool identity/edit times, and each input's identity,
-edit times and full bytes. Certificate observations and object/link children use
-that exact executable pathname with the configured program spelling as `argv[0]`.
-This includes default PATH selection, relative paths and empty PATH components.
-If the first regular executable candidate cannot launch, certification declines
-before objects and the existing serial PATH fallback remains available.
-The driver rechecks the witness before objects, after
-objects, after linking and immediately before publication; it does not repeat
-the AST observations. Each real object's captured dependency graph must also
-name only admitted physical inputs, so a newly preferred include cannot bypass
-the witness. These are before/after filesystem observations. Object
-compilations still read live includes, so they do not provide a continuous
-filesystem snapshot guarantee. An observed change after admission fails the
-build and preserves the previous executable and retained C. Unsupported
-evidence can decline before admission. The `check`, `probe`, `emit-c`,
-`compile-objects`, `link` and `write` timings include this work. Parallel
-compilation uses the selected independent job budget.
-
-For eligible ordinary C bridges, the include audit uses the object
-compile's Clang settings. A successful split into N units adds N + 3
-Clang invocations for the audit. A graph with no selected C headers adds
-zero, and an unsuccessful audit stops at its first failed check. A declined
-narrow audit can then attempt the complete native-context certificate above.
 Ordinary `cc` and `bin` builds use explicit UTF-8 source paths or, when
 none are supplied, the effective profile's `entry.bin` and `entry.lib`
 source-to-destination maps. For example:
@@ -843,7 +801,7 @@ A direct invocation with `BUILD_DIR` unset resolves the destination to
 configured destinations or environment names used only in those destinations.
 
 `cc --check` uses the same entry selection and checks each entry's imports, embeds,
-and C availability without creating output. It checks entries in operand
+and required native lowering facts without creating output. It checks entries in operand
 order and continues after an entry fails. Within a disk import graph,
 it reports primary import failures in traversal order and continues
 checking independent files. A failed shared provider reports once.
@@ -921,25 +879,22 @@ for ordinary executable graphs with fixed, built-in scalar C calls. It
 emits `program.h`, numbered Wove bodies, and `foreign.c`. The common header
 contains one generated prototype per resolved native declaration. Only
 `foreign.c` replays the ordered selected C headers with direct includes.
-It checks the full native prototypes under Clang and calls the selected
-symbols from one fixed-scalar entry per declaration. The normal Wove
+It forwards the declared arguments to the selected native symbols from one
+fixed-scalar entry per declaration. Clang owns native call validation. The normal Wove
 body emitter retains operand evaluation order.
 
 The probe reports the defining span when a variadic call, macro call,
 adapted ABI, C type or value selection, optional binding, or native address
-needs the original context. A macro substituted by the effective native
-header also blocks the fixed wrapper. The supplied-graph test stages the
-emitted units through the normal object runner and compares them with
-serial C. The installed driver retains its existing numbered eligibility
-gate. Header filename and macro-state equivalence remain frontend
-certificate work.
+needs the original context. The supplied-graph test stages the emitted units through the generic object
+runner and compares them with the complete C output. This is an explicit IR
+fixture, outside the installed single-C product path. There is no C-context
+certificate or source-inspection override.
 
 ### Checked native dependency inventory
 
 Set `WOVE_NATIVE_PLAN=1` to inspect a checked source graph. For example,
 `WOVE_NATIVE_PLAN=1 wovec bin main.wove --jobs 4 -o app`
-prints an inventory on standard error. The build still follows its usual
-eligibility checks and emits its usual artifacts.
+prints an inventory on standard error. The build still emits one complete C translation unit and its usual artifacts.
 
 A `body` row gives the checked function row and the unit assigned by the
 existing balance planner. A `unit` row reports the total number of bodies

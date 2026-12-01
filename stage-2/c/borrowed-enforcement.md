@@ -5,6 +5,11 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Borrowed descriptor enforcement
 
+Native bridge declarations are trusted. These contracts describe Wove data
+binding, bounds, ownership, and lifetimes; they do not validate declarations
+against native prototypes or layouts. Clang handles actual emitted calls.
+Historical prototype-check references below are superseded by this boundary.
+
 The direct value paths complete [#1199](https://github.com/wove-lang/wove/issues/1199)
 on top of [type admission](borrowed-admission.md) and
 [origin normalization](borrowed-provenance.md). A bridge author declares its

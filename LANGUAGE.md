@@ -234,12 +234,21 @@ Worker handlers take and return one owned array or named Wove struct. Move an ex
 | Select a native function | `(use c-header "<stdio.h>" (only puts printf))`. Choose types and values with `type` and `value` just as for Wove files. |
 | Declare a bridge | `(bridge c-header "<header.h>" ...)` or use a relative project header such as `"./project.h"`. A bridge function declares a signature without a body. |
 | Bind a native scalar typedef | `(type Sample (c-type "sample_t"))`. Clang classifies the underlying integer, `float`, `double`, or `long double` in the selected header and target context. The native spelling and ABI remain intact through Wove parameters, results, locals, and borrows. Native integer aliases also retain their exact identity in Wove struct fields, including records nested inside other value layouts. |
-| Describe a native inline scalar field | `(struct Record (c-type "NativeRecord") (fields (words ([] Sample 4))))`. A positive literal or a native integer constant declared in the same provider supplies the extent; its exact value and native element type are checked by the selected C frontend. Existing `char` and `u8` fields keep their byte access behavior. |
+| Describe a native inline scalar field | `(struct Record (c-type "NativeRecord") (fields (words ([] Sample 4))))`. A positive literal or a native integer constant declared in the same provider supplies the extent; Clang interprets the native expression and element type in emitted C. Existing `char` and `u8` fields keep their byte access behavior. |
 | Lend a C string | `(:pragma (c-ext-cstr path))` on the bridge function adapts the byte view for `path`. |
 | Own a C handle | `(type File (:pragma (c-ext-owned (drop fclose))) (c-type "FILE *"))`. |
 | Lend a native owner to a helper | An ordinary Wove function can take `(& File)` or `(mut File)`, then use `&` or `&mut` to forward the loan to another helper or native call. The exact defining owner type is preserved, including through import aliases. |
-| Select an optional native declaration | `(:pragma (c-ext-optional))` checks availability against the header and target. Ordinary integer constants accept object-like macros or visible enums. With `c-ext-macro`, the definition must be function-like and have the declared fixed arity. With `c-ext-prototype`, Clang must see a compatible fixed C prototype, including pointee qualifiers and result type. A missing or incompatible declaration is diagnosed at the selector. |
+| Declare a native macro call | `(:pragma (c-ext-macro))` emits the declared macro invocation. Wove checks its declared Wove signature; Clang interprets the actual macro expansion, including variadic macros. |
 | Export a shared-library function | Add its source to `entry.lib` in `wovec.jsonc` and mark the function `(:pragma (c-ext-export))`. |
+
+Bridge declarations are trusted, for bundled and user bridges alike. Wove checks
+calls, types, arity, ownership, and lifetimes against the declared Wove bridge.
+Native type spellings are opaque. It does not compare bridge declarations with
+C headers, prototypes, macro shapes, or record layouts. Clang diagnoses native
+mismatches while compiling the emitted calls; C-legal conversions can succeed.
+The legacy `c-ext-optional` and `c-ext-prototype` annotations perform no native
+availability or compatibility audit. `cc --check` checks the Wove graph and the
+native facts required for lowering, without validating bridge correctness.
 
 Native inline extents may also name a native `(const COUNT i32)` or an admitted
 native integer constant alias in the field's defining provider, as in

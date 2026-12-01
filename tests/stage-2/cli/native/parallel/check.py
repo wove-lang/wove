@@ -40,81 +40,28 @@ def copy_fixture(source, destination, replacements, repetitions):
 	destination.write_bytes(content * repetitions)
 
 
-# Expand a declared source-body oracle under the automatic host policy, independently of observed calls and requested jobs.
-def automatic_phase(phase):
-	context = "automatic_context_bodies" in phase
-	if "automatic_bodies" not in phase and not context:
-		return phase
-	bound = min(2147483647, max(1, os.sysconf("SC_NPROCESSORS_ONLN")))
-	units = min(phase["automatic_context_bodies"], bound - 1) + 1 if context else min(phase["automatic_bodies"], bound)
-	assert units >= 2
-	old = phase["calls"]
-	pattern = old["object-1.o"] if context else old["object-0.o"]
-	# Stable original IDs replace only the literal numbered input/output names in the exact argv template.
-	def unit_word(word, index, source=None):
-		return re.sub(r"(object(?:\\+)?-)[0-9]+", lambda match: match[1] + str(index),
-			word.replace("0000000", f"{index if source is None else source:07d}"))
-	calls = {f"object-{index}.o": [unit_word(word, index, index - 1 if context else index) for word in pattern]
-		for index in range(1 if context else 0, units)}
-	if context:
-		calls = {"object-0.o": old["object-0.o"], **calls}
-	link = []
-	inserted = False
-	# Keep every link option in its original position while expanding the complete original object order.
-	for word in old["program"]:
-		if "/object" in word:
-			if not inserted:
-				link.extend(unit_word(word, index) for index in range(units))
-				inserted = True
-		else:
-			link.append(word)
-	calls["program"] = link
-	# The original and native contexts remain distinct, followed by one complete preprocessing observation per SDK-free body unit.
-	if context:
-		probes = list(phase["preflight"])
-		body = probes[-1]
-		assert "context-preprocess" in body and "0000000" in body[-1]
-		probes.extend([unit_word(word, index, index) for word in body] for index in range(1, units - 1))
-		return phase | {"calls": calls, "preflight": probes, "preflight_count": len(probes)}
-	return phase | {"calls": calls, "preflight_count": phase["preflight_count"]
-		+ phase["automatic_observations_per_unit"] * (units - 2)}
-
-
-# Require the expected preflight, compile actions, and single ordered link.
+# Require one complete native compile/link command and preserve explicit compiler flags.
 def check_calls(log, phase, values, groups):
-	phase = automatic_phase(phase)
 	calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
-	# Public-header consumers have their own exact action sequence, separate from numbered admission.
-	header_log = log.with_name("public-header.jsonl")
-	headers = [json.loads(line) for line in header_log.read_text().splitlines()] if header_log.exists() else []
-	assert [record["action"] for record in headers] == phase.get("header_actions", []), (phase["argv"], headers)
-	# Every classified observation must still occur exactly once in the complete invocation log.
-	for record in headers:
-		indexes = [index for index, arguments in enumerate(calls) if arguments == record["arguments"]]
-		assert len(indexes) == 1, (record, calls)
-		calls.pop(indexes[0])
-	# Target discovery uses /dev/null. Inline semantics are checked on emitted source names.
-	if "inline_mode_units" in phase:
-		units = [Path(argv[-1]).name for argv in calls if "-###" in argv and argv[-1] != "/dev/null"]
-		assert units == phase["inline_mode_units"], (phase["argv"], units)
-	calls = [argv for argv in calls if "-###" not in argv]
-	# The early scalar facts are batched independently of optional declaration preflights.
-	scalar = [argv for argv in calls if any(arg.startswith("-ast-dump-filter=wvpr_native_scalar_types_") for arg in argv)]
-	assert len(scalar) <= 1, scalar
-	calls = [argv for argv in calls if argv not in scalar]
-	preflight = [argv for argv in calls if "-o" not in argv]
-	assert calls[:len(preflight)] == preflight, calls
-	probes = phase.get("preflight", [])
-	assert len(preflight) == phase.get("preflight_count", len(probes)), (phase["argv"], preflight)
-	for actual, expected in zip(preflight, probes):
-		check_arguments(actual, expected, values, groups)
-	calls = calls[len(preflight):]
-	expected = phase["calls"]
-	written = {argv[argv.index("-o") + 1].rsplit("/", 1)[-1]: argv for argv in calls}
-	assert len(calls) == len(written) == len(expected), (calls, expected)
-	for output, pattern in expected.items():
-		check_arguments(written[output], pattern, values, groups)
-	assert all("-c" in argv for argv in calls[:-1]), calls
+	native = [args for args in calls if "-o" in args and "-###" not in args]
+	assert len(native) == 1, (phase["argv"], native)
+	command = native[0]
+	assert "-c" not in command and "-ffreestanding" not in command, command
+	assert any(Path(arg).name == "main.c" for arg in command), command
+	assert Path(command[command.index("-o") + 1]).name == "program", command
+	argv = words(phase["argv"], values, groups)
+	flags = []
+	# Explicit flags remain ordered through the public command parser and native runner.
+	for index, arg in enumerate(argv):
+		if arg.startswith("--cflag="):
+			flags.append(arg.partition("=")[2])
+		elif arg == "--cflag":
+			flags.append(argv[index + 1])
+	cursor = 0
+	for flag in flags:
+		cursor = command.index(flag, cursor) + 1
+	# The retired preprocessor/certifier never runs in this product path.
+	assert all("-E" not in args and "-dependency-dot" not in args for args in calls), calls
 
 
 # Build with a copied compiler from an isolated project and check the staged/public files.
@@ -174,12 +121,6 @@ def check_phase(phase, compiler, clang, root, manifest, values, groups):
 		run_program(root, root / consumer["path"], phase["argv"], manifest, consumer)
 
 
-# Read the declared physical-object contract without attempting to manufacture a grouped host capability.
-def requires_grouped(case):
-	return any("automatic_bodies" in phase or "automatic_context_bodies" in phase
-		or any(output.startswith("object-") for output in phase.get("calls", {})) for phase in case["phases"])
-
-
 # Resolve platform-specific data while keeping scenario selection in the manifest.
 def main(compiler, manifest, shard="0", shards="1"):
 	index, count = int(shard), int(shards)
@@ -195,10 +136,6 @@ def main(compiler, manifest, shard="0", shards="1"):
 		installed = parent / "wovec"
 		shutil.copy2(compiler, installed)
 		for case in data["cases"][index::count]:
-			# One-unit hosts retain all combined cases; physical split scenarios require the actual grouped capability.
-			if os.sysconf("SC_NPROCESSORS_ONLN") <= 1 and requires_grouped(case):
-				print(case["name"] + ": requires grouped native-context capability")
-				continue
 			root = parent / case["name"]
 			root.mkdir()
 			for path, fixture in (data["files"] | case.get("files", {})).items():

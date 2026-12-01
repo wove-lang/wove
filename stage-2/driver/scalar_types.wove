@@ -3,14 +3,13 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Observe native scalar categories before assigning nominal types to signatures and bodies.")
 
-	(use wove-file "./availability.wove" (only check_optional_c_members (type Availability)))
-	(use wove-file "./probe_evidence.wove" (only availability_error equal_input))
+	(use wove-file "./native_facts.wove" (only (type NativeFactResult) native_fact_error))
+	(use wove-file "../text/equal.wove" (only equal_bytes))
 	(use wove-file "./clang.wove" (only clang_program))
 	(use wove-file "./timing.wove" (only time_phase (value probe_phase) (value check_phase) (type CommandTiming)))
-	(use wove-file "./optional_prototypes.wove" (only (type PrototypeClaims)))
 	(use wove-file "./output.wove" (only (value native_runtime_header)))
 	(use wove-file "./probe_context.wove" (only fallback_search_options))
-	(use wove-file "./paths.wove" (only directory_width))
+
 	(use wove-file "../clang/observation.wove" (only failed_observation (type ClangObservation)))
 	(use wove-file "../clang/source_observation.wove" (only observe_source_prefix))
 	(use wove-file "../clang/trace.wove" (only relay_trace_diagnostics))
@@ -22,7 +21,7 @@
 	(use wove-file "../clang/scalars.wove" (only read_scalar_kinds_at))
 	(use wove-file "../emit/c_scalar_types.wove" (only write_native_scalar_probe))
 	(use wove-file "../emit/headers.wove" (only include_capacity prepare_includes append_includes (type CInclude)))
-	(use wove-file "../scalar/records.wove" (only pending_native_scalar is_borrowed_descriptor_layout record_with_scalar_category (type ScalarRecord)))
+	(use wove-file "../scalar/records.wove" (only pending_native_scalar record_with_scalar_category (type ScalarRecord)))
 	(use wove-file "../source/graph.wove" (only (type GraphBinding)))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
@@ -69,11 +68,10 @@
 			(let finish (call append_bytes (& scalar_flags_suffix) (&mut packed) next))
 			(return (move packed))))
 
-
 	(fn scalar_type_failure
 		(:doc "Prefer the requesting selector and otherwise retain the native type's defining span.")
 		(params (records (& ([] ScalarRecord))) (nodes (& ([] SourceNode)))
-			(bindings (& ([] GraphBinding))) (row i32) (error u32)) (returns Availability)
+			(bindings (& ([] GraphBinding))) (row i32) (error u32)) (returns NativeFactResult)
 		(body
 			(let record records[row])
 			(for
@@ -84,10 +82,10 @@
 						(:doc "Keep aliases and inherited types at the caller's original requested name.")
 						(bool:and (binding/native_file.eq record/file)
 							(bool:and (binding/native_type.eq record/declaration) binding/requested_start.not-ltz))
-						(then (return (Availability.new (error error) (file binding/owner)
+						(then (return (NativeFactResult.new (error error) (file binding/owner)
 							(start binding/requested_start) (end binding/requested_end)))))))
 			(let site nodes[record/native])
-			(return (Availability.new (error error) (file record/file)
+			(return (NativeFactResult.new (error error) (file record/file)
 				(start (site/start.sub record/source_base)) (end (site/end.sub record/source_base))))))
 
 	(fn scalar_probe_source
@@ -133,10 +131,7 @@
 						(then
 							(let category kinds[row])
 							(if (bool:or category.eqz (u8:lt 4u8 category)) (then (return (bool false))))
-							(if
-								(:doc "The descriptor category survives observation, and only a proved integer carrier is admissible.")
-								(bool:and (call is_borrowed_descriptor_layout record) (category.not-eq 1u8))
-								(then (return (bool false))))
+
 							(records.set row (call record_with_scalar_category record kinds[row]))))))
 			(return (bool true))))
 
@@ -147,7 +142,7 @@
 		(body
 			(if
 				(:doc "A different native row set or include prefix requires a fresh observation.")
-				(bool:not (call equal_input (& source) (& (struct:get cached source))))
+				(bool:not (call equal_bytes (& source) (& (struct:get cached source))))
 				(then (return (bool false))))
 			(return (call apply_scalar_kinds (&mut records) count (& (struct:get cached kinds))))))
 
@@ -194,33 +189,12 @@
 			(return (call observe_scalar_source (& program) (& context)
 				(& path) (& source) (& nonce)))))
 
-	(fn scalar_observation_failure
-		(:doc "Keep existing optional selection diagnostics ahead of a failed private type witness.")
-		(params (source (& ([] u8))) (files (& ([] SuppliedFile))) (bindings (& ([] GraphBinding)))
-			(nodes (& ([] SourceNode))) (records (& ([] ScalarRecord))) (first i32)
-			(canonical (& ([] u8))) (options (& ([] u8))) (path (& ([] u8)))
-			(observed (& ClangObservation)) (timer (mut ([] CommandTiming)))) (returns Availability)
-		(body
-			(let claims (PrototypeClaims.new (ends ([]:alloc i32 bindings.len))
-				(text ([]:alloc u8 0i32)) (failed -1i32)))
-			(let width (call directory_width (& path)))
-			(let available (call check_optional_c_members (& source) (& files)
-				(& bindings) (& canonical) (& options)
-				(& (path.range 0i32 width)) (&mut timer) (& claims)))
-			(if
-				(:doc "Clang's normal header observation can establish an unavailable optional typedef without exposing a speculative C error.")
-				available/error.gtz
-				(then (return available)))
-			(call relay_trace_diagnostics (& (struct:get observed trace)))
-			(return (call scalar_type_failure (& records) (& nodes) (& bindings)
-				first (call availability_error observed/error)))))
-
 	(fn classify_graph_scalars
 		(:doc "Acquire one filtered Clang observation for pending native scalars and reuse it across graph workspace growth.")
 		(params (source (& ([] u8))) (files (& ([] SuppliedFile))) (bindings (& ([] GraphBinding)))
 			(nodes (& ([] SourceNode))) (records (mut ([] ScalarRecord))) (count i32)
 			(canonical (& ([] u8))) (options (& ([] u8))) (path (& ([] u8))) (cache (mut ([] ScalarTypeFacts)))
-			(timer (mut ([] CommandTiming)))) (returns Availability)
+			(timer (mut ([] CommandTiming)))) (returns NativeFactResult)
 		(body
 			(let-mut first -1i32)
 			(let-mut requested ([]:alloc u8 count))
@@ -232,13 +206,10 @@
 						(:doc "The first pending row supplies the fallback diagnostic site.")
 						(call pending_native_scalar records[row])
 						(then
-							(let request (if
-								(:doc "Borrowed rows require the integer witness and its resolved non-enum cast type, not the ordinary default category.")
-								(call is_borrowed_descriptor_layout records[row])
-								(then 2u8) (else 1u8)))
+							(let request 1u8)
 							(requested.set row request)
 							(if first.ltz (then (set first row)))))))
-			(if first.ltz (then (return (Availability.new (error 0u32) (file -1i32) (start 0i32) (end 0i32)))))
+			(if first.ltz (then (return (NativeFactResult.new (error 0u32) (file -1i32) (start 0i32) (end 0i32)))))
 			(if cache.len.eqz (then (return (call scalar_type_failure (& records)
 				(& nodes) (& bindings) first 75u32))))
 			(let-mut nonce (call scalar_nonce_copy (& ([]:get cache 0i32))))
@@ -259,7 +230,7 @@
 				(:doc "The entry's frontend options and source directory are fixed throughout workspace retries.")
 				(call apply_cached_scalar_kinds (&mut records) count
 					(& ([]:get cache 0i32)) (& probe))
-				(then (return (Availability.new (error 0u32) (file -1i32) (start 0i32) (end 0i32)))))
+				(then (return (NativeFactResult.new (error 0u32) (file -1i32) (start 0i32) (end 0i32)))))
 			(call time_phase (&mut timer) probe_phase)
 			(let program (call clang_program))
 			(let observed (call observe_scalar_context (& program) (& options)
@@ -268,10 +239,10 @@
 			(if
 				(:doc "A failed tool or incomplete capture remains a frontend diagnostic at the requesting type.")
 				observed/error.gtz
-				(then (return (call scalar_observation_failure (& source) (& files)
-					(& bindings) (& nodes) (& records) first
-					(& canonical) (& options) (& path)
-					(& observed) (&mut timer)))))
+				(then
+					(call relay_trace_diagnostics (& observed/trace))
+					(return (call scalar_type_failure (& records) (& nodes) (& bindings)
+							first (call native_fact_error observed/error)))))
 			(let-mut kinds ([]:alloc u8 count))
 			(let facts (call read_scalar_kinds_at (& (struct:get observed output)) (& nonce)
 				(& requested) (&mut kinds)))
@@ -280,9 +251,7 @@
 				(:doc "A malformed or mismatched witness is never substituted with an assumed integer fact.")
 				error.gtz
 				(then
-					(let code (if
-						(:doc "A proved enum violates the descriptor pragma; malformed or incomplete evidence remains a frontend fact error.")
-						(error.eq 4u32) (then 23u32) (else 73u32)))
+					(let code 73u32)
 					(let row (if
 						(:doc "A member-level failure belongs to its own canonical type; envelope errors retain the existing first-request fallback.")
 						facts/row.not-ltz (then facts/row) (else first)))
@@ -295,5 +264,5 @@
 				(then (return (call scalar_type_failure (& records) (& nodes)
 					(& bindings) first 73u32))))
 			(cache.set 0i32 (ScalarTypeFacts.new (nonce (move nonce)) (source (move probe)) (kinds (move kinds))))
-			(return (Availability.new (error 0u32) (file -1i32) (start 0i32) (end 0i32)))))
+			(return (NativeFactResult.new (error 0u32) (file -1i32) (start 0i32) (end 0i32)))))
 )

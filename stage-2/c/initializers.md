@@ -5,6 +5,11 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Fresh native storage initialization
 
+Native bridge declarations are trusted. These contracts describe Wove data
+binding, bounds, ownership, and lifetimes; they do not validate declarations
+against native prototypes or layouts. Clang handles actual emitted calls.
+Historical prototype-check references below are superseded by this boundary.
+
 ```wove
 (fn initialize
 	(:doc "Produce a fresh complete or partial object that owns every reported row.")
