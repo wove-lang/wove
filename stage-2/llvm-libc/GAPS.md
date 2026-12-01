@@ -18,6 +18,77 @@ Wove definitions with bodies. Checked pointer/count export adapters lend
 caller storage to those definitions. Bundled C imports use their own
 bridge contracts.
 
+## Ready member batch
+
+[The member batch #1366](https://github.com/wove-lang/wove/issues/1366) adds
+23 partial header providers. Together with the existing providers, the bundle
+contains 74 provider modules and covers 69 of the 82 header names in the LLVM
+libc index. These are presence counts; they do not measure member completeness.
+[The coverage tracker #318](https://github.com/wove-lang/wove/issues/318)
+remains open.
+
+| Header | Exposed slice | Deliberate omissions |
+| --- | --- | --- |
+| `utmpx.h` | Enumeration reset/close and Darwin history controls | Static returned records, inline character fields, and retained filename selection |
+| `uchar.h` | Native `char16_t`, `char32_t`, and optional `char8_t` aliases | Stateful conversions and their buffer/state lifetimes |
+| `threads.h` | Yield, timed sleep with nullable remainder, and scalar thread/mutex constants | Thread and TSS callbacks, mutex storage, and synchronization protocols |
+| `syslog.h` | Close, mask control, `LOG_MASK`/`LOG_UPTO`, and scalar priority/facility/options | Retained `openlog` identity and formatted variadic logging |
+| `sys/types.h` | Ten native scalar aliases: device, group, inode, mode, link count, offset, process, byte count, signed byte count, and user | Other platform typedefs; no assumption that every typedef is scalar |
+| `sys/socket.h` | Create, listen, shutdown, socket pair, and scalar socket constants | Address/message graphs, ancillary data, and their buffer contracts |
+| `sys/shm.h` | Native key/count aliases, `shmget`, and scalar flags | Mapping ownership and shared-memory control records |
+| `sys/sem.h` | Native operation record/count, `semget`/`semop`, and fixed GETVAL/GETPID/GETNCNT/GETZCNT/IPC_RMID commands | Union variadic commands and unmodeled semaphore controls |
+| `sys/msg.h` | Native key, `msgget`, and scalar flags | Message buffer layouts and control records |
+| `sys/mman.h` | Native-mode shared-memory open/unlink and process lock/unlock controls | Mapping extents, ownership, and failure sentinels |
+| `strings.h` | Native-width first-set-bit calls, checked case comparisons, and bounded byte compare/copy/zero | Returned interior aliases and permission to overlap independent Wove loans |
+| `stdbit.h` | All 70 typed functions and four version/endian constants | The 14 type-generic operations |
+| `semaphore.h` | Checked-name unlink | Named-handle failure sentinels and unnamed semaphore initialization/destruction protocols |
+| `search.h` | Table creation/destruction | Retained entries, search results, and callbacks |
+| `sched.h` | Yield, policy limits, Linux process-policy/CPU queries, and scalar policies | Parameter records, affinity sets, and setters |
+| `pwd.h` | Enumeration controls and caller-backed UID/name lookups with explicit status | Static record getters and nullable string projections; the record exposes only native UID/GID fields |
+| `nl_types.h` | `NL_SETD` and `NL_CAT_LOCALE` | Catalog handles, the native failure sentinel, and borrowed message lifetimes |
+| `netinet/tcp.h` | `TCP_NODELAY` and optional `TCP_MAXSEG` | Other options and protocol records |
+| `netinet/in.h` | Native address/port aliases and selected protocol, address, and text-length constants | Address records and packet layouts |
+| `netdb.h` | Enumeration controls, copied error messages, and scalar error constants | Static database records and linked address-info result ownership |
+| `net/if.h` | Native unsigned interface index lookup | Interface lists, retained names, and name-buffer extents |
+| `mqueue.h` | Native descriptor/attribute types and close/unlink/getattr | Queue creation, data buffers, and retained notifications |
+| `arpa/inet.h` | Checked IPv4 parse and native-width byte-order conversions | Static formatting results and address buffer contracts |
+
+Locale case comparisons use the existing shared `Locale` contract. Their
+defining bundled header is `strings.h` on Linux and `xlocale.h` on Darwin.
+Darwin's `xlocale.h` supplies these declarations after `string.h` has been
+included. The locale-string fixture selects that ordinary C context explicitly.
+Similarly, the selected Darwin strict POSIX `net/if.h` context needs
+`sys/types.h` included first. These are native header requirements, not compiler
+rules or automatic includes. Darwin also defines `PF_UNIX` and `PF_LOCAL` in
+strict POSIX/X/Open contexts where their `AF_LOCAL` expansion is hidden. The
+fixtures retain Clang's resulting error rather than inventing a usable value.
+
+Each header has a grouped fixture under `tests/stage-2/cli/native/`, registered
+in `headers/targets.tsv`; `strings-locales` is the additional shared locale
+group. The existing harness installs the compiler outside the checkout and
+tests bundled and equivalent project providers in C11, C17, and C23 across
+the ISO, POSIX, X/Open, and extension profiles. Positive macro comparisons
+share native compilations through the existing constant-batch protocol.
+Unavailable constants and typedefs retain individual source-span expectations.
+Native fixtures keep behavior assertions in Wove and compare values, records,
+status/errno, and resource cleanup with independent C controls. Caller-owned
+socket and IPC descriptors have explicit cleanup. Copies of native error text
+do not promise that native shared scratch storage is thread-safe; callers must
+serialize invalidating operations where their C library requires it.
+
+The local native evidence is Darwin arm64. `uchar.h`, `threads.h`, `stdbit.h`,
+and `mqueue.h` are absent from the inspected Darwin SDK/resource roots, so their
+runtime fixtures are selected only on Linux. Retained glibc SDK admission and
+generated-C compilation are separate cross-target evidence, without a Linux
+link or runtime claim. The existing Ubuntu C interop header target supplies
+the native Linux execution path after integration.
+
+The five unsettled `sys/select.h`, `pthread.h`, `ndbm.h`, `libgen.h`, and
+`regex.h` slices remain excluded. The central `aio.h`, `complex.h`, `iconv.h`,
+`setjmp.h`, `stdckdint.h`, `stdfix.h`, `sys/uio.h`, and `sys/un.h` interfaces
+also remain outside this batch. The termios control-character work remains
+its own follow-up.
+
 ## Source forms
 
 - Each bridge starts with `bridge c-header` and the quoted original header,

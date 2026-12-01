@@ -13,6 +13,8 @@ static int observed_errno;
 static inline const char *fixture_name(void) { static char name[64]; snprintf(name, sizeof name, "/wove-shm-%ld", (long)getpid()); return name; }
 // Probe invalid lock flags without requesting page locks or changing process policy.
 static inline int fixture_lock(void) { errno = 0; int value = mlockall(0); observed_errno = errno; return value; }
+// Preserve the native unlock status even on hosts that do not implement process unlock.
+static inline int fixture_unlock(void) { errno = 0; int value = munlockall(); observed_errno = errno; return value; }
 // Return the native errno saved by the independent control call.
 static inline int fixture_errno(void) { return observed_errno; }
 
