@@ -5,6 +5,8 @@
 
 	(use wove-file "./interface.wove" (only write_context_interface))
 	(use wove-file "./bodies.wove" (only write_isolated_bodies write_original_context))
+	(use wove-file "./ranges.wove" (only (type BodyRangeSettings) body_range_settings matching_body_catalog catalog_body_width write_catalog_bodies))
+	(use wove-file "../prepared/catalog.wove" (only (type CanonicalCatalog)))
 	(use wove-file "./callbacks.wove" (only write_context_callback_names))
 	(use wove-file "./witness.wove" (only write_context_witness))
 	(use wove-file "../graph.wove" (only prepare_graph_c_headers))
@@ -17,6 +19,8 @@
 	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "../../scalar/flow.wove" (only (type ScalarStatement)))
 	(use wove-file "../../scalar/expression_rows.wove" (only (type ScalarExpression)))
+
+	(let no_canonical_bytes "")
 
 	(struct ContextParts
 		(:doc "Own experimental sources and a separate probe batch before observation or staged-file publication.")
@@ -32,13 +36,44 @@
 					(name_prefix -1i32) (complete (bool false))))))
 
 	(fn render_context_parts
-		(:doc "Use exact sizing and the ordinary checked writers, keeping all native includes and contracts in their original order.")
+		(:doc "Keep the independent ordinary writer available when no retained canonical catalog belongs to this render.")
 		(params (source (& ([] u8))) (files (& ([] SuppliedFile))) (nodes (& ([] SourceNode)))
 			(functions (& ([] ScalarFunction))) (parameters (& ([] ScalarParameter)))
 			(statements (& ([] ScalarStatement))) (expressions (& ([] ScalarExpression)))
 			(records (& ([] ScalarRecord))) (bindings (mut ([] GraphBinding)))
 			(layouts (& ([] u8))) (helpers (& ([] u8))) (signatures (& ([] u8))) (storage (& ([] u8)))
 			(assignments (& ([] i32))) (units i32)) (returns ContextParts)
+		(body
+			(let absent BodyRangeSettings.alloc)
+			(let no_definition_offsets ([]:new ([] i32 0)))
+			(return (call render_context_parts_from_ranges (& source) (& files) (& nodes)
+				(& functions) (& parameters) (& statements) (& expressions)
+				(& records) (&mut bindings) (& layouts) (& helpers) (& signatures) (& storage)
+				(& assignments) units (& no_canonical_bytes) (& no_definition_offsets) absent))))
+
+	(fn render_context_parts_with_catalog
+		(:doc "Lend one canonical owner to the shared renderer for this checked entry only.")
+		(params (source (& ([] u8))) (files (& ([] SuppliedFile))) (nodes (& ([] SourceNode)))
+			(functions (& ([] ScalarFunction))) (parameters (& ([] ScalarParameter)))
+			(statements (& ([] ScalarStatement))) (expressions (& ([] ScalarExpression)))
+			(records (& ([] ScalarRecord))) (bindings (mut ([] GraphBinding)))
+			(layouts (& ([] u8))) (helpers (& ([] u8))) (signatures (& ([] u8))) (storage (& ([] u8)))
+			(assignments (& ([] i32))) (units i32) (catalog (& CanonicalCatalog))) (returns ContextParts)
+		(body
+			(return (call render_context_parts_from_ranges (& source) (& files) (& nodes)
+				(& functions) (& parameters) (& statements) (& expressions)
+				(& records) (&mut bindings) (& layouts) (& helpers) (& signatures) (& storage)
+				(& assignments) units (& catalog/bytes) (& catalog/definition_offsets)
+				(call body_range_settings (& catalog))))))
+
+	(fn render_context_parts_from_ranges
+		(:doc "Use exact sizing and the ordinary checked writers, keeping all native includes and contracts in their original order.")
+		(params (source (& ([] u8))) (files (& ([] SuppliedFile))) (nodes (& ([] SourceNode)))
+			(functions (& ([] ScalarFunction))) (parameters (& ([] ScalarParameter)))
+			(statements (& ([] ScalarStatement))) (expressions (& ([] ScalarExpression)))
+			(records (& ([] ScalarRecord))) (bindings (mut ([] GraphBinding)))
+			(layouts (& ([] u8))) (helpers (& ([] u8))) (signatures (& ([] u8))) (storage (& ([] u8)))
+			(assignments (& ([] i32))) (units i32) (canonical (& ([] u8))) (definition_offsets (& ([] i32))) (settings BodyRangeSettings)) (returns ContextParts)
 		(body
 			(let membership (call prepare_body_rows (& functions) (& assignments) units))
 			(if membership/complete.not (then (return (call empty_context_parts))))
@@ -55,6 +90,7 @@
 			(let headers prepared/headers)
 			(if headers/error.not-eqz (then (return (call empty_context_parts))))
 			(let prefix prepared/name_prefix)
+			(let reuse_bodies (call matching_body_catalog settings prefix membership/function_count))
 			(let-mut empty ([]:alloc u8 0i32))
 			(let header_width (call write_context_interface (& source) (& nodes)
 					(& functions) (& parameters) (& statements) (& expressions)
@@ -97,21 +133,35 @@
 			(if (serial_written.not-eq serial_width) (then (return (call empty_context_parts))))
 			(let-mut bodies ([]:alloc ([] u8) units))
 			(for
-				(:doc "A Wove body appears in one selected unit; no body unit receives the native preamble.")
+				(:doc "The independent serial passes have already visited every original body and its idempotent selector lookups. A selected body appears in one unit without its preamble or adapter owners.")
 				(let index) (range 0i32 units)
 				(body
 					(let unit index.inc)
 					(let body_rows (& (rows.range offsets[unit] offsets[unit.inc])))
-					(let measured (call write_isolated_bodies (& source) (& nodes)
+					(let body_width (if (:doc "A failed canonical range preflight declines without allocating a partial unit.") reuse_bodies
+						(then (call catalog_body_width settings (& canonical) (& definition_offsets) (& body_rows))) (else 0i32)))
+					(if body_width.ltz (then (return (call empty_context_parts))))
+					(let measured (if
+						(:doc "Only exact ordinary executable settings reuse the already emitted definition bytes.")
+						reuse_bodies
+						(then body_width.to-u32)
+						(else (call write_isolated_bodies (& source) (& nodes)
 							(& functions) (& parameters) (& statements) (& expressions)
 							(& records) (&mut bindings) (& body_rows)
-							(&mut empty) prefix (bool false)))
+							(&mut empty) prefix (bool false)))))
 					(if (measured.gt 1073741824u32) (then (return (call empty_context_parts))))
 					(let-mut output ([]:alloc u8 measured.to-i32))
-					(let written (call write_isolated_bodies (& source) (& nodes)
+					(let assembled (if (:doc "Copy only fully preflighted canonical ranges; the other route uses the original writer below.") reuse_bodies
+						(then (call write_catalog_bodies settings (& canonical) (& definition_offsets) (& body_rows) (&mut output))) (else 0i32)))
+					(if assembled.ltz (then (return (call empty_context_parts))))
+					(let written (if
+						(:doc "The unchanged writer remains authoritative for all differing catalog configurations.")
+						reuse_bodies
+						(then assembled.to-u32)
+						(else (call write_isolated_bodies (& source) (& nodes)
 							(& functions) (& parameters) (& statements) (& expressions)
 							(& records) (&mut bindings) (& body_rows)
-							(&mut output) prefix (bool true)))
+							(&mut output) prefix (bool true)))))
 					(if (written.not-eq measured) (then (return (call empty_context_parts))))
 					(bodies.set index (move output))))
 			(let witness_width (call write_context_witness (& source) (& nodes)

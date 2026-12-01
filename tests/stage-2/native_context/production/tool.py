@@ -75,6 +75,12 @@ def main():
 			event[name] = hashlib.sha256((stage / name).read_bytes()).hexdigest()
 		if output.name == "object-0.o":
 			Path(control["serial"]).write_bytes((stage / "context-serial.c").read_bytes())
+			# Optional parity evidence copies only manifest-selected inputs before any real frontend reads them.
+			for name, destination in control.get("snapshots", {}).items():
+				path = stage / name
+				# A bounded body list can contain unused ordinals on a host with fewer available cores.
+				if path.is_file():
+					Path(destination).write_bytes(path.read_bytes())
 	record(control, {**event, "event": "start"})
 	for action in actions:
 		operations(action.get("before", []), stage)
