@@ -227,11 +227,11 @@ Worker handlers take and return one owned array or named Wove struct. Move an ex
 | Declare a bridge | `(bridge c-header "<header.h>" ...)` or use a relative project header such as `"./project.h"`. A bridge function declares a signature without a body. |
 | Bind a native scalar typedef | `(type Sample (c-type "sample_t"))`. Clang classifies the underlying integer, `float`, `double`, or `long double` in the selected header and target context. The native spelling and ABI remain intact through Wove parameters, results, locals, and borrows. |
 | Describe a native inline scalar field | `(struct Record (c-type "NativeRecord") (fields (words ([] Sample 4))))`. A positive literal or a native integer constant declared in the same provider supplies the extent; its exact value and native element type are checked by the selected C frontend. Existing `char` and `u8` fields keep their byte access behavior. |
-| Lend a C string | `(:pragma (c_cstr path))` on the bridge function adapts the byte view for `path`. |
-| Own a C handle | `(type File (:pragma (c_owned (drop fclose))) (c-type "FILE *"))`. |
+| Lend a C string | `(:pragma (c-ext-cstr path))` on the bridge function adapts the byte view for `path`. |
+| Own a C handle | `(type File (:pragma (c-ext-owned (drop fclose))) (c-type "FILE *"))`. |
 | Lend a native owner to a helper | An ordinary Wove function can take `(shared File)` or `(mut File)`, then use `&shared` or `&mut` to forward the loan to another helper or native call. The exact defining owner type is preserved, including through import aliases. |
-| Select an optional native declaration | `(:pragma (c_optional))` checks availability against the header and target. Ordinary integer constants accept object-like macros or visible enums. With `c_macro`, the definition must be function-like and have the declared fixed arity. With `c_prototype`, Clang must see a compatible fixed C prototype, including pointee qualifiers and result type. A missing or incompatible declaration is diagnosed at the selector. |
-| Export a shared-library function | Add its source to `entry.lib` in `wovec.jsonc` and mark the function `(:pragma (c_export))`. |
+| Select an optional native declaration | `(:pragma (c-ext-optional))` checks availability against the header and target. Ordinary integer constants accept object-like macros or visible enums. With `c-ext-macro`, the definition must be function-like and have the declared fixed arity. With `c-ext-prototype`, Clang must see a compatible fixed C prototype, including pointee qualifiers and result type. A missing or incompatible declaration is diagnosed at the selector. |
+| Export a shared-library function | Add its source to `entry.lib` in `wovec.jsonc` and mark the function `(:pragma (c-ext-export))`. |
 
 Native inline extents may also name a native `(const COUNT i32)` or an admitted
 native integer constant alias in the field's defining provider, as in

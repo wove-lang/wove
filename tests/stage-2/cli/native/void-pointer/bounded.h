@@ -30,7 +30,7 @@ static inline int32_t read_bounded(const void *input, size_t count)
 	return bytes[0] + bytes[1];
 }
 
-/* An ordinary c_bytes declaration can retain a typed byte pointer. */
+/* An ordinary c-ext-bytes declaration can retain a typed byte pointer. */
 static inline void write_typed(unsigned char *output, size_t count)
 {
 	if (count != 1) {
