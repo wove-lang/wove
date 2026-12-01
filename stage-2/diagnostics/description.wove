@@ -3,6 +3,9 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Assemble diagnostic meaning once and own its text and source snapshots for both renderers.")
 
+	(use wove-file "./declarations.wove"
+		(only write_declaration_kind write_duplicate_declaration_message write_duplicate_declaration_reason))
+
 	(use wove-file "./integers.wove" (only write_integer_reason write_integer_message write_integer_bound))
 	(use wove-file "./source.wove" (only is_source_reason write_source_message write_source_reason write_source_expected))
 
@@ -12,7 +15,7 @@
 		(only (value use_after_move) (value named_loan_conflict) (value temporary_loan_conflict)
 			(value uninitialized_owner) (value consumed_owner) (value iteration_loan_conflict) (value possible_loan_conflict)
 			(type ArgumentCounts) (value fixed_call_arity) (value immutable_local_assignment) (value unresolved_value) (value unresolved_call) (value scalar_argument_type_mismatch)
-			has_integer_literal_facts (value invalid_integer_spelling) (value integer_literal_out_of_range) no_diagnostic_context no_source_location has_argument_type_facts argument_type_source_file))
+			has_duplicate_declaration_facts (value duplicate_wove_declaration) has_integer_literal_facts (value invalid_integer_spelling) (value integer_literal_out_of_range) no_diagnostic_context no_source_location has_argument_type_facts argument_type_source_file))
 	(use wove-file "./scalars.wove" (only scalar_name_width write_scalar_name))
 	(use wove-file "./argument_types.wove" (only write_argument_type_message))
 	(use wove-file "../text/copy.wove" (only append_bytes))
@@ -72,6 +75,7 @@
 	(let argument_type_label "parameter type declared here")
 	(let integer_type_label "required integer type declared here")
 	(let opener_label "form opened here")
+	(let declaration_label "original declaration is here")
 
 	(fn write_subject
 		(:doc "Append a known subject spelling to a shared primary message without inventing a replacement name.")
@@ -151,6 +155,7 @@
 			(if (reason.eq unresolved_value) (then (return (call append_bytes (& unresolved_reason) (&mut output) offset))))
 			(if (reason.eq unresolved_call) (then (return (call append_bytes (& unresolved_call_reason) (&mut output) offset))))
 			(if (reason.eq scalar_argument_type_mismatch) (then (return (call append_bytes (& argument_type_reason) (&mut output) offset))))
+			(if (reason.eq duplicate_wove_declaration) (then (return (call write_duplicate_declaration_reason (&mut output) offset))))
 			(return offset)))
 
 	(fn write_related_label
@@ -158,6 +163,7 @@
 		(params (reason u32) (output (mut ([] u8))) (offset i32)) (returns i32)
 		(body
 			(if (call is_source_reason reason) (then (return (call append_bytes (& opener_label) (&mut output) offset))))
+			(if (reason.eq duplicate_wove_declaration) (then (return (call append_bytes (& declaration_label) (&mut output) offset))))
 			(if (reason.eq scalar_argument_type_mismatch) (then (return (call append_bytes (& argument_type_label) (&mut output) offset))))
 			(if
 				(:doc "A recorded integer formal explains the required type without claiming any replacement spelling.")
@@ -203,6 +209,12 @@
 				(bool:and (bool:or (context/reason.eq invalid_integer_spelling) (context/reason.eq integer_literal_out_of_range))
 					(bool:not (call has_integer_literal_facts context)))
 				(then (set context (call no_diagnostic_context))))
+			(if
+				(:doc "A duplicate reason needs its checked namespace and a source diagnostic; absent facts preserve the generic standalone behavior.")
+				(bool:and (context/reason.eq duplicate_wove_declaration)
+					(bool:or (bool:not (call has_duplicate_declaration_facts context)) (diagnostic/location.not-eq 1u32)))
+				(then (set context (call no_diagnostic_context))))
+			(let duplicate (call has_duplicate_declaration_facts context))
 			(let integer_literal (call has_integer_literal_facts context))
 
 			(let typed (call has_argument_type_facts context))
@@ -230,7 +242,7 @@
 			(let parameter (& (related_source.range parameter_first parameter_last)))
 			(if
 				(:doc "Unavailable optional names and paths never publish empty binding or foreign-file evidence.")
-				(integer_literal.or (typed.or source_reason))
+				(duplicate.or (integer_literal.or (typed.or source_reason)))
 				(then
 					(if (name.len.eqz.or binding_file.len.eqz) (then (set context/binding (call no_source_location))))
 					(let related context/related)
@@ -253,10 +265,20 @@
 								(bool:and (diagnostic/end.gt diagnostic/start) (source.len.not-lt diagnostic/end))))))
 				(then (set reference_first diagnostic/start) (set reference_last diagnostic/end)))
 			(let reference (& (source.range reference_first reference_last)))
+			(let-mut declaration_first 0i32)
+			(let-mut declaration_last 0i32)
+			(if
+				(:doc "The rejecting declaration check already selected this exact primary name; copy its checked source interval without reparsing.")
+				(bool:and duplicate (bool:and available
+					(bool:and diagnostic/start.not-ltz (bool:and (diagnostic/end.gt diagnostic/start)
+						(source.len.not-lt diagnostic/end)))))
+				(then (set declaration_first diagnostic/start) (set declaration_last diagnostic/end)))
+			(let declaration_name (& (source.range declaration_first declaration_last)))
 			(let names (file.len.to-u64.add (binding_file.len.to-u64.add related_file.len.to-u64)))
 			(let sources (source.len.to-u64.add (binding_source.len.to-u64.add related_source.len.to-u64)))
 			(let reference_bytes (reference.len.to-u64.add reference.len.to-u64))
-			(let name_bytes (reference_bytes.add (name.len.to-u64.add name.len.to-u64)))
+			(let declaration_bytes (declaration_name.len.to-u64.add declaration_name.len.to-u64))
+			(let name_bytes (declaration_bytes.add (reference_bytes.add (name.len.to-u64.add name.len.to-u64))))
 			(let expected_width (call scalar_name_width context/argument_types/expected))
 			(let actual_width (call scalar_name_width context/argument_types/actual))
 			(let scalar_width (expected_width.add actual_width))
@@ -298,7 +320,12 @@
 								(:doc "Identified integer failures share the same exact type and requirement in both presentations.")
 								integer_literal
 								(then (set message_end (call write_integer_message context/reason context/integer_type (&mut bytes))))
-								(else (set message_end (call write_message context/reason context/arguments (& name) (& reference) (& fallback) (&mut bytes)))))))
+								(else
+									(if
+										(:doc "The repeated name and namespace supply the same owned duplicate explanation to both renderers.")
+										duplicate
+										(then (set message_end (call write_duplicate_declaration_message context/declaration_kind (& declaration_name) (&mut bytes))))
+										(else (set message_end (call write_message context/reason context/arguments (& name) (& reference) (& fallback) (&mut bytes)))))))))
 					(if
 						(:doc "Only complete integer facts publish a literal reason; generic numeric-code overlaps remain unchanged.")
 						integer_literal
@@ -374,6 +401,15 @@
 					(set minimum_end (call write_integer_bound context/integer_type (bool true) (&mut bytes) source_expected_end))
 					(set maximum_end (call write_integer_bound context/integer_type (bool false) (&mut bytes) minimum_end))))
 
+			(let-mut declaration_name_end maximum_end)
+			(let-mut declaration_kind_end maximum_end)
+			(if
+				(:doc "Retain the repeated name and closed namespace as their own prepared fields, independent of the shared message text.")
+				(fits.and duplicate)
+				(then
+					(set declaration_name_end (call append_bytes (& declaration_name) (&mut bytes) maximum_end))
+					(set declaration_kind_end (call write_declaration_kind context/declaration_kind (&mut bytes) declaration_name_end))))
+
 			(let description (DiagnosticDescription.new
 				(message (call diagnostic_text_range 0i32 message_end))
 				(reason (call diagnostic_text_range message_end reason_end))
@@ -392,7 +428,9 @@
 				(expected_type (call diagnostic_text_range reference_namespace_end expected_type_end))
 				(actual_type (call diagnostic_text_range expected_type_end actual_type_end))
 				(parameter_name (call diagnostic_text_range parameter_start parameter_end))
-				(source_expected (call diagnostic_text_range actual_type_end source_expected_end)) (integer_minimum (call diagnostic_text_range source_expected_end minimum_end)) (integer_maximum (call diagnostic_text_range minimum_end maximum_end))))
+				(source_expected (call diagnostic_text_range actual_type_end source_expected_end)) (integer_minimum (call diagnostic_text_range source_expected_end minimum_end)) (integer_maximum (call diagnostic_text_range minimum_end maximum_end))
+				(declaration_name (call diagnostic_text_range maximum_end declaration_name_end))
+				(declaration_kind (call diagnostic_text_range declaration_name_end declaration_kind_end))))
 			(return (DiagnosticPacket.new (diagnostic (call diagnostic_with_context diagnostic diagnostic/file context)) (description description) (bytes (move bytes))))))
 
 	(fn describe_plain_diagnostic

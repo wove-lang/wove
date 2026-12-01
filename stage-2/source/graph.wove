@@ -8,7 +8,11 @@
 	The caller supplies file ranges inside an immutable byte arena and separate
 	writable storage for module rows, local bindings, edges, and selectors.`)
 
-	(use wove-file "./failure.wove" (only no_source_failure (type SourceFailure)))
+	(use wove-file "../diagnostics/context.wove"
+		(only (type SourceLocation) (type DeclarationConflict) (type DiagnosticContext)
+			no_declaration_conflict declaration_conflict_context))
+
+	(use wove-file "./failure.wove" (only source_failure_context no_source_failure (type SourceFailure)))
 
 	(use wove-file "./flags.wove" (only (value no_cfg_flags)))
 	(use wove-file "./scan.wove"
@@ -160,7 +164,7 @@
 	(struct GraphResult
 		(:doc "A graph result with view-relative error spans. A missing Wove export retains its importing use row.")
 		(fields (modules i32) (bindings i32) (file i32) (start i32) (end i32) (error u32) (mode u32) (os u8) (arch u8) (deployment i32)
-			(path_start i32) (path_end i32) (provider_use i32) (failure SourceFailure)))
+			(path_start i32) (path_end i32) (provider_use i32) (failure SourceFailure) (conflict DeclarationConflict)))
 	(struct DiskEdge
 		(:doc "A disk edge caches either its provider identity or an original host read diagnostic.") (fields (file i32) (start i32) (target i32) (path_start i32) (path_end i32) (error_start i32) (error_end i32) (error u32)))
 	(struct GraphProgress
@@ -169,10 +173,10 @@
 			(modules i32) (bindings i32) (uses i32) (selectors i32)))
 	(struct FileRead
 		(:doc "Report a file's active binding, use, and selector counts or its original admission diagnostic.")
-		(fields (bindings i32) (uses i32) (selectors i32) (active bool) (start i32) (end i32) (error u32) (failure SourceFailure)))
+		(fields (bindings i32) (uses i32) (selectors i32) (active bool) (start i32) (end i32) (error u32) (failure SourceFailure) (conflict DeclarationConflict)))
 	(struct GraphRead
 		(:doc "Advance graph construction or identify the file and span that prevented resolution.")
-		(fields (next i32) (start i32) (end i32) (error u32) (file i32)))
+		(fields (next i32) (start i32) (end i32) (error u32) (file i32) (conflict DeclarationConflict)))
 
 	(fn file_read
 		(:doc `Package a file read with its absolute table cursors and view-relative diagnostic.`)
@@ -181,7 +185,7 @@
 		(body
 			(return (FileRead.new (bindings bindings) (uses uses)
 				(selectors selectors) (active active)
-				(start start) (end end) (error error) (failure (call no_source_failure))))))
+				(start start) (end end) (error error) (failure (call no_source_failure)) (conflict (call no_declaration_conflict))))))
 
 	(fn graph_read
 		(:doc `Return the next cursor or path row with its originating source span on failure.`)
@@ -189,7 +193,7 @@
 		(returns GraphRead)
 		(body
 			(return (GraphRead.new (next next) (start start)
-				(end end) (error error) (file -1i32)))))
+				(end end) (error error) (file -1i32) (conflict (call no_declaration_conflict))))))
 
 	(fn graph_result
 		(:doc `Return graph counts and a diagnostic in the named file's original source view.`)
@@ -199,12 +203,20 @@
 			(return (GraphResult.new (modules modules) (bindings bindings)
 				(file file) (start start) (end end) (error error) (mode context/mode)
 				(os context/os) (arch context/arch)
-				(deployment context/deployment) (path_start -1i32) (path_end -1i32) (provider_use -1i32) (failure (call no_source_failure))))))
+				(deployment context/deployment) (path_start -1i32) (path_end -1i32) (provider_use -1i32) (failure (call no_source_failure)) (conflict (call no_declaration_conflict))))))
 
 	(fn graph_with_source_failure
-		(:doc "Keep branch-proven lexical facts with the resolver's original recovery state and source identity.")
-		(params (result GraphResult) (failure SourceFailure)) (returns GraphResult)
-		(body (let-mut reported result) (set reported/failure failure) (return reported)))
+		(:doc "Keep captured declaration and lexical facts with the resolver's original recovery state and source identity.")
+		(params (result GraphResult) (failure SourceFailure) (conflict DeclarationConflict)) (returns GraphResult)
+		(body (let-mut reported result) (set reported/failure failure) (set reported/conflict conflict) (return reported)))
+
+	(fn graph_diagnostic_context
+		(:doc "Expose captured declaration or lexical evidence without reading source, resolving names, or reclassifying numeric codes.")
+		(params (result GraphResult)) (returns DiagnosticContext)
+		(body
+			(let conflict (call declaration_conflict_context result/conflict))
+			(if conflict/reason.gtz (then (return conflict)))
+			(return (call source_failure_context result/file result/failure))))
 
 	(fn graph_failure_at_use
 		(:doc "Retain a Wove provider spelling without changing recovery state or the requested export span.")
@@ -213,7 +225,7 @@
 			(return (GraphResult.new (modules result/modules) (bindings result/bindings)
 				(file result/file) (start result/start) (end result/end) (error result/error)
 				(mode result/mode) (os result/os) (arch result/arch) (deployment result/deployment)
-				(path_start result/path_start) (path_end result/path_end) (provider_use provider_use) (failure result/failure)))))
+				(path_start result/path_start) (path_end result/path_end) (provider_use provider_use) (failure result/failure) (conflict result/conflict)))))
 
 	(fn graph_selection
 		(:doc `Recover the mode and target. Graph consumers borrow the definition bytes separately.`)
@@ -351,7 +363,16 @@
 			(if
 				(:doc "Definitions reserve their name regardless of where the use appears.")
 				existing.not-ltz
-				(then (return (call graph_read count start end 30u32))))
+				(then
+					(let-mut rejected (call graph_read count start end 30u32))
+					(let prior bindings[existing])
+					(if
+						(:doc "Only an earlier ordinary definition in this file and the same closed namespace establishes this declaration conflict.")
+						(bool:and (prior/provider.eq 3u32) (bool:and (prior/owner.eq file)
+							(bool:and (prior/file.eq file) (u32:not-lt 2u32 namespace))))
+						(then (set rejected/conflict (DeclarationConflict.new (kind namespace.inc)
+							(original (SourceLocation.new (file prior/file) (start prior/start) (end prior/end)))))))
+					(return rejected)))
 			(if
 				(:doc "Capacity is checked before publishing another row.")
 				(count.not-lt bindings.len)
@@ -542,8 +563,11 @@
 							(if
 								(:doc "Retain the original definition diagnostic.")
 								error.gtz
-								(then (return (call file_read binding_count use_count selector_count
-									(bool true) result/start result/end error))))
+								(then
+									(let-mut rejected (call file_read binding_count use_count selector_count
+										(bool true) result/start result/end error))
+									(set rejected/conflict result/conflict)
+									(return rejected)))
 							(set binding_count result/next)))
 					(if
 						(:doc "Keep the provider, key span, and selector interval for an active use.")
@@ -694,7 +718,7 @@
 								(:doc "A failed disk read is already known. Keep its diagnostic distinct from an unresolved edge.")
 								target/error.gtz
 								(then (return (GraphRead.new (next -1i32) (start target/error_start)
-									(end target/error_end) (error target/error) (file file)))))
+									(end target/error_end) (error target/error) (file file) (conflict (call no_declaration_conflict))))))
 							(return (call graph_read target/target 0i32 0i32 0u32))))
 					(set index index.inc)))
 			(return (call graph_read -1i32 edge/start edge/end 27u32))))
@@ -721,7 +745,7 @@
 				(mode context/mode) (os context/os) (arch context/arch)
 				(deployment context/deployment)
 				(file file) (start edge/start) (end edge/end) (error 27u32)
-				(path_start edge/path_start) (path_end edge/path_end) (provider_use -1i32) (failure (call no_source_failure))))))
+				(path_start edge/path_start) (path_end edge/path_end) (provider_use -1i32) (failure (call no_source_failure)) (conflict (call no_declaration_conflict))))))
 
 	(fn publish_binding
 		(:doc `Reserve a file-local alias after either provider has resolved its defining declaration.`)
@@ -876,7 +900,7 @@
 					(set index index.inc)))
 			(let base files[file]/source_start)
 			(return (GraphRead.new (next count) (start (start.sub base))
-				(end (end.sub base)) (error error) (file file)))))
+				(end (end.sub base)) (error error) (file file) (conflict (call no_declaration_conflict))))))
 
 	(fn bind_c_members
 		(:doc `Bind each selected C member to its original declaration and checked native contract.`)
@@ -985,7 +1009,7 @@
 						(& (decoded.range 0i32 key/written)) context (bool false) (& flags)))
 					(return (GraphRead.new (next offset) (start header/start)
 						(end header/end) (error header/error)
-						(file header/file)))))
+						(file header/file) (conflict (call no_declaration_conflict))))))
 			(let header (call find_c_header (& arena) (& files)
 				(& (decoded.range 0i32 key/written)) context (& flags)))
 			(let provider header/file)
@@ -994,7 +1018,7 @@
 				(:doc "Discovery errors retain their defining file and original span.")
 				error.gtz
 				(then (return (GraphRead.new (next offset) (start header/start)
-					(end header/end) (error error) (file provider)))))
+					(end header/end) (error error) (file provider) (conflict (call no_declaration_conflict))))))
 			(if
 				(:doc "A missing bridge is diagnosed at the original importing use.")
 				provider.ltz
@@ -1086,7 +1110,7 @@
 				(:doc "A private dependency consumes one checked table slot.")
 				(count.not-lt bindings.len)
 				(then (return (GraphRead.new (next count) (start start)
-					(end end) (error 16u32) (file owner)))))
+					(end end) (error 16u32) (file owner) (conflict (call no_declaration_conflict))))))
 			(let-mut header_start start)
 			(let-mut header_end end)
 			(let-mut native_file -1i32)
@@ -1175,7 +1199,7 @@
 				(:doc "Each active include needs a future binding slot, so graph capacity bounds dependency depth.")
 				(depth.not-lt visiting.len)
 				(then (return (GraphRead.new (next offset) (start start)
-					(end end) (error 16u32) (file owner)))))
+					(end end) (error 16u32) (file owner) (conflict (call no_declaration_conflict))))))
 			(let edge (GraphUse.new (start start) (end end) (path_start start) (path_end end)
 				(first 0i32) (limit 0i32) (error 0u32) (provider 8u32)))
 			(let selectors ([]:alloc GraphSelector 0i32))
@@ -1336,7 +1360,7 @@
 								(:doc "A new provider parse error names the provider file.")
 								built/error.gtz
 								(then (return (GraphRead.new (next offset) (start built/start)
-									(end built/end) (error built/error) (file index)))))))
+									(end built/end) (error built/error) (file index) (conflict (call no_declaration_conflict))))))))
 					(set index index.inc)))
 			(set index 0i32)
 			(while
@@ -1395,7 +1419,7 @@
 				(:doc "Keep the original source span if building the checked primary tree fails.")
 				built/error.gtz
 				(then (return (GraphRead.new (next offset) (start built/start)
-					(end built/end) (error built/error) (file header/file)))))
+					(end built/end) (error built/error) (file header/file) (conflict (call no_declaration_conflict))))))
 			(if
 				(:doc "Both original scopes get the same lookup order without changing their member links.")
 				(i32:lt -1i32 fallback)
@@ -1409,7 +1433,7 @@
 						(:doc "Bundled tree errors retain the bundled source location.")
 						inherited/error.gtz
 						(then (return (GraphRead.new (next offset) (start inherited/start)
-							(end inherited/end) (error inherited/error) (file fallback)))))
+							(end inherited/end) (error inherited/error) (file fallback) (conflict (call no_declaration_conflict))))))
 					(call connect_bridge_overlay (&mut flat) header/node
 						(rows.add header/default_node))))
 			(let-mut trees ([]:alloc CScopeTree files.len))
@@ -1436,7 +1460,7 @@
 					(return (GraphRead.new (next offset)
 						(start (plan/start.sub base))
 						(end (plan/end.sub base))
-						(error plan/error) (file file)))))
+						(error plan/error) (file file) (conflict (call no_declaration_conflict))))))
 			(if
 				(:doc "Most C selections have no bridge-local dependency tree.")
 				plan/count.gtz
@@ -1498,7 +1522,7 @@
 		(body (return (GraphResult.new (modules modules) (bindings bindings) (file file)
 			(start start) (end end) (error error) (mode context/mode)
 			(os context/os) (arch context/arch)
-			(deployment context/deployment) (path_start -2i32) (path_end -1i32) (provider_use -1i32) (failure (call no_source_failure))))))
+			(deployment context/deployment) (path_start -2i32) (path_end -1i32) (provider_use -1i32) (failure (call no_source_failure)) (conflict (call no_declaration_conflict))))))
 
 	(fn resolve_graph
 		(:doc `Resolve a source graph for a caller that supplies only the compilation mode.`)
@@ -1687,9 +1711,9 @@
 											(call save_graph_progress (&mut progress) length binding current
 												-1i32 pending_parent reached binding_count use_count selector_count)
 											(return (call graph_with_source_failure (call recovered_graph_error context reached binding_count current
-												loaded/start loaded/end error) loaded/failure))))
+												loaded/start loaded/end error) loaded/failure loaded/conflict))))
 									(return (call graph_with_source_failure (call graph_result context module_count loaded/bindings
-										current loaded/start loaded/end error) loaded/failure))))
+										current loaded/start loaded/end error) loaded/failure loaded/conflict))))
 							(set binding_count loaded/bindings)
 							(let active loaded/active)
 							(if
