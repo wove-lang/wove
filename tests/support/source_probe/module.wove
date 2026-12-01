@@ -1,0 +1,107 @@
+(module source_probe_module
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+
+	(use wove-file "../../../stage-2/source/scan.wove"
+		(only check_source_form build_source_tree check_source_metadata (type FormCheck) (type SourceNode)))
+	(use wove-file "../../../stage-2/source/module.wove"
+		(only form_parts read_module_for_target (type SelectedDeclaration)))
+	(use wove-file "../../../stage-2/source/target.wove" (only (type SelectionContext)))
+	(use wove-file "../../../stage-2/emit/c.wove" (only emit_module))
+	(use wove-file "../../../stage-2/source/assets.wove" (only (type EmbedAsset)))
+	(use wove-file "../../../stage-2/io/stdio.wove" (only write_stdout))
+	(use wove-file "./tree.wove" (only fill_output output_intact))
+	(use wove-file "./report.wove" (only append_i32 write_span write_related))
+	(use wove-file "../../../stage-2/diagnostics/context.wove" (only (type SourceLocation)))
+
+	(let no_flags "")
+
+	(fn build_checked_tree
+		(params (input (& ([] u8))) (checked FormCheck) (nodes (mut ([] SourceNode)))) (returns FormCheck)
+		(body
+			(if checked/error.not-eqz (then (return checked)))
+			(let built (call build_source_tree (& input) checked (&mut nodes)))
+			(return (call check_source_metadata (& input) built (& nodes)))))
+
+	(fn write_parts
+		(params (line (mut ([] u8))) (input (& ([] u8))) (nodes (& ([] SourceNode))) (index i32))
+		(returns bool)
+		(body
+			(let parts (call form_parts (& input) (& nodes) nodes[index]))
+			(let f1 (call append_i32 (&mut line) 0i32 index 9u8))
+			(let f2 (call append_i32 (&mut line) f1 parts/head 9u8))
+			(let f3 (call append_i32 (&mut line) f2 parts/metadata 9u8))
+			(let f4 (call append_i32 (&mut line) f3 parts/operands 9u8))
+			(let count (call append_i32 (&mut line) f4 parts/name 10u8))
+			(return (call write_stdout (& ([]:range line 0i32 count))))))
+
+	(fn dump_module
+		(params (parent (& ([] u8))) (input (& ([] u8))) (start i32) (capacity i32) (context SelectionContext))
+		(returns i32)
+		(body
+			(let checked (call check_source_form (& input)))
+			(let rows (if checked/error.eqz (then (i32:from-u32 checked/rows)) (else 0i32)))
+			(let-mut nodes ([]:alloc SourceNode rows))
+			(let built (call build_checked_tree (& input) checked (&mut nodes)))
+			(let width (if capacity.ltz (then rows) (else capacity)))
+			(let-mut selected ([]:alloc SelectedDeclaration width))
+			(let-mut index 0i32)
+			(while (index.lt width)
+				(body
+					([]:set selected index (SelectedDeclaration.new (node -1515870811i32) (test (bool true))))
+					(set index index.inc)))
+			(let result (call read_module_for_target (& input) (& nodes) built context (&mut selected) (& no_flags)))
+			(if (bool:or result/count.ltz (result/count.gt width)) (then (return 1i32)))
+			(set index result/count)
+			(while (index.lt width)
+				(body
+					(if (bool:or (i32:not-eq selected[index]/node -1515870811i32) (bool:not selected[index]/test))
+						(then (return 1i32)))
+					(set index index.inc)))
+			(let-mut line ([]:alloc u8 160i32))
+			(let span (call write_span (&mut line) (& parent) start (u32:from-i32 result/count) result/start result/end result/error))
+			(let end (call append_i32 (&mut line) 0i32 result/name 9u8))
+			(let count (call append_i32 (&mut line) end (if result/active (then 1i32) (else 0i32)) 10u8))
+			(let header (call write_stdout (& ([]:range line 0i32 count))))
+			(if (bool:or span.not header.not) (then (return 1i32)))
+			(if result/name.gez
+				(then
+					(if (bool:not (call write_parts (&mut line) (& input) (& nodes) nodes[0i32]/first_child))
+						(then (return 1i32)))
+					(set index 0i32)
+					(while (index.lt result/count)
+						(body
+							(if (bool:not (call write_parts (&mut line) (& input) (& nodes) selected[index]/node))
+								(then (return 1i32)))
+							(set index index.inc)))))
+			(if result/error.not-eqz (then (return 1i32)))
+			(return 0i32)))
+
+	(fn dump_c
+		(params (parent (& ([] u8))) (input (& ([] u8))) (start i32) (capacity i32) (context SelectionContext))
+		(returns i32)
+		(body
+			(let checked (call check_source_form (& input)))
+			(let rows (if checked/error.eqz (then (i32:from-u32 checked/rows)) (else 0i32)))
+			(let-mut nodes ([]:alloc SourceNode rows))
+			(let built (call build_checked_tree (& input) checked (&mut nodes)))
+			(let-mut selected ([]:alloc SelectedDeclaration rows))
+			(let module (call read_module_for_target (& input) (& nodes) built context (&mut selected) (& no_flags)))
+			([]:truncate selected module/count)
+			(let width (if capacity.ltz (then 4096i32) (else capacity)))
+			(let-mut storage ([]:alloc u8 (width.add 2i32)))
+			(call fill_output (&mut storage))
+			(let-mut assets ([]:alloc EmbedAsset 0i32))
+			(let result (call emit_module (& input) (&mut nodes) module (& selected)
+				0i32 start (&mut assets) (bool false) (&mut ([]:range storage 1i32 width.inc))))
+			(if (bool:not (call output_intact (& storage) width result/written)) (then (return 1i32)))
+			(let-mut line ([]:alloc u8 160i32))
+			(let span (call write_span (&mut line) (& parent) start (u32:from-i32 result/written) result/start result/end result/error))
+			(let related result/context/related)
+			(let location (SourceLocation.new (file related/file)
+				(start (if (result/error.eq 39u32) (then related/start) (else -1i32))) (end related/end)))
+			(let notes (call write_related (&mut line) (& parent) start location))
+			(let emitted (call write_stdout (& ([]:range storage 1i32 result/written.inc))))
+			(if (bool:or result/error.not-eqz (bool:or span.not (bool:or notes.not emitted.not))) (then (return 1i32)))
+			(return 0i32)))
+)

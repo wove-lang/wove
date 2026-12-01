@@ -1,0 +1,84 @@
+(module source_probe_freshness
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Exercise source extent and identity checks using only private files and normal native Wove contracts.")
+
+	(use wove-file "../../../stage-2/driver/files.wove" (only file_stamp read_source_file invalid_file_stamp (type FileStamp)))
+	(use wove-file "../../../stage-2/io/temporary.wove" (only create_temporary_directory))
+	(use wove-file "../../../stage-2/io/write.wove" (only open_new_output write_all write_new_file))
+	(use wove-file "../../../stage-2/text/copy.wove" (only append_bytes))
+	(use wove-file "../../../stage-2/io/stdio.wove" (only write_stderr_line))
+	(use c-header "<unistd.h>" (only close unlink rmdir))
+	(use c-header "<stdio.h>" (only rename))
+
+	(let temporary_suffix "/wove-source-freshness.XXXXXX")
+	(let original_suffix "/source")
+	(let replacement_suffix "/replacement")
+	(let first_byte "x")
+	(let second_byte "y")
+	(let replacement_bytes "xy")
+	(let failure_message "source snapshot freshness check failed")
+
+	(struct PreparedSource (fields (valid bool) (before FileStamp)))
+
+	(fn append_path
+		(params (root (& ([] u8))) (suffix (& ([] u8)))) (returns ([] u8))
+		(body
+			(let-mut path ([]:alloc u8 (root.len.add suffix.len)))
+			(let end (call append_bytes (& root) (&mut path) 0i32))
+			(let written (call append_bytes (& suffix) (&mut path) end))
+			(return (move path))))
+
+	(fn prepare_source
+		(:doc "Capture the one-byte file while open, then append before closing; every successful open is closed.")
+		(params (path (& ([] u8)))) (returns PreparedSource)
+		(body
+			(let descriptor (call open_new_output (& path)))
+			(if descriptor.ltz
+				(then (return (PreparedSource.new (valid (bool false)) (before (call invalid_file_stamp))))))
+			(let initial (call write_all descriptor (& first_byte)))
+			(let before (call file_stamp (& path)))
+			(let appended (if initial (then (call write_all descriptor (& second_byte))) (else (bool false))))
+			(let closed (call close descriptor))
+			(return (PreparedSource.new (valid (bool:and initial (appended.and closed.eqz))) (before before)))))
+
+	(fn check_paths
+		(:doc "Reject changed size and same-size replacement before accepting the current exact two-byte snapshot.")
+		(params (path (& ([] u8))) (replacement (& ([] u8)))) (returns bool)
+		(body
+			(let prepared (call prepare_source (& path)))
+			(if prepared/valid.not (then (return (bool false))))
+			(let-mut byte ([]:new ([] u8 1) 165u8))
+			(if (call read_source_file (& path) prepared/before (&mut byte)) (then (return (bool false))))
+			(if (u8:not-eq byte[0i32] 165u8) (then (return (bool false))))
+			(let enlarged (call file_stamp (& path)))
+			(if (bool:not (call write_new_file (& replacement) (& replacement_bytes))) (then (return (bool false))))
+			(if (i32:not-eqz (call rename (& replacement) (& path))) (then (return (bool false))))
+			(let-mut bytes ([]:new ([] u8 2) 165u8 165u8))
+			(if (call read_source_file (& path) enlarged (&mut bytes)) (then (return (bool false))))
+			(if (bool:or (u8:not-eq bytes[0i32] 165u8) (u8:not-eq bytes[1i32] 165u8)) (then (return (bool false))))
+			(let current (call file_stamp (& path)))
+			(if (bool:not (call read_source_file (& path) current (&mut bytes))) (then (return (bool false))))
+			(return (bool:and (u8:eq bytes[0i32] 120u8) (u8:eq bytes[1i32] 121u8)))))
+
+	(fn check_freshness
+		(:doc "Always attempt both file removals and directory cleanup, including partial setup and failed assertions.")
+		(params) (returns bool)
+		(body
+			(let directory (call create_temporary_directory (& temporary_suffix)))
+			(if directory.len.eqz (then (return (bool false))))
+			(let path (call append_path (& directory) (& original_suffix)))
+			(let replacement (call append_path (& directory) (& replacement_suffix)))
+			(let valid (call check_paths (& path) (& replacement)))
+			(let removed_source (call unlink (& path)))
+			(let removed_replacement (call unlink (& replacement)))
+			(let removed_directory (call rmdir (& directory)))
+			(return valid)))
+
+	(fn main
+		(params (argv (& ([] (& ([] u8)))))) (returns i32)
+		(body
+			(if (call check_freshness) (then (return 0i32)))
+			(let reported (call write_stderr_line (& failure_message)))
+			(return 1i32)))
+)
