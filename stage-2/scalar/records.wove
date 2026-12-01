@@ -31,7 +31,7 @@
 	(use wove-file "../source/types.wove" (only is_reserved_type_name is_builtin_integer is_builtin_scalar (value i256_type)))
 	(use wove-file "./parameter_types.wove" (only parameter_type_at parameter_owner_at parameter_type_from_entry (type ParameterTypeRead)))
 	(use wove-file "./native_owner_types.wove" (only (value buffered_record_base) (value optional_buffered_record_base) (value optional_reference_base) (value optional_array_base) native_owner_type is_native_owner))
-	(use wove-file "../source/owned.wove" (only owned_element_node is_byte_owner_descriptor optional_type_operand optional_array_operand))
+	(use wove-file "../source/owned.wove" (only owned_element_node optional_type_operand optional_array_operand))
 	(use wove-file "../text/decimal.wove" (only read_decimal_digits))
 	(use wove-file "../emit/names.wove" (only record_identity (value fixed_array_role)))
 	(use wove-file "../hashing/fnv1a.wove" (only fnv1a_byte fnv1a_u32_le (value fnv1a_seed)))
@@ -2109,10 +2109,11 @@
 				(& records) (&mut bindings) scope/file
 				scope/source_base leaf))
 			(if
-				(:doc "A declared owner accepts built-in scalars, exact native integer aliases, and supported Wove layouts.")
+				(:doc "Declared owners retain the same scalar and Wove value layouts as array allocations; the shared leaf reader has already rejected scoped or unsupported owning elements.")
 				(bool:not (bool:or (bool:or (call is_builtin_scalar type) (call is_native_integer type))
 					(bool:and (call is_record_type type)
-						(i32:eqz records[(call record_index type)]/native))))
+						(bool:or (i32:eqz records[(call record_index type)]/native)
+							(call is_enum_layout records[(call record_index type)])))))
 				(then (return 0u32)))
 			(while
 				(:doc "Recover the canonical ownership layer for each written descriptor.")
@@ -2637,6 +2638,7 @@
 
 	(fn member_value_type
 		(:doc `Resolve a Wove field or payload in the type namespace of its defining layout.`)
+		(:expect (tests "stage-2/cli/native/enum-array-payloads/cases.tsv" "stage-2/owning_enums/tracked.tsv") (issues "gh:wove-lang/wove:1259"))
 		(params (source (& ([] u8))) (nodes (& ([] SourceNode)))
 			(records (& ([] ScalarRecord))) (bindings (mut ([] GraphBinding)))
 			(layout ScalarRecord) (member SourceNode))
@@ -2657,24 +2659,19 @@
 						layout/source_base spelling))
 					(if owner.not-ltz (then (return (call native_owner_type owner))))))
 			(if
-				(:doc "A struct field uses the canonical owner identity resolved in its defining module.")
-				(layout/owns_arrays.and payload.not)
+				(:doc "Struct fields and enum payloads use the same canonical array owner identity in their defining module.")
+				layout/owns_arrays
 				(then
 					(let optional (call optional_array_operand (& source) (& nodes) spelling))
 					(if
-						(:doc "An optional field keeps the exact payload identity after all owning row types have been interned.")
-						optional.not-ltz
+						(:doc "Optional struct fields retain their existing contract; a direct enum array payload uses the shared owner reader below.")
+						(payload.not.and optional.not-ltz)
 						(then (return (call optional_owner_type (call read_owned_array_type (& source) (& nodes)
 							nodes[optional] (& records) (&mut bindings) (call scope_at layout/file layout/source_base))))))
 					(let owner (call read_owned_array_type (& source) (& nodes)
 						spelling (& records) (&mut bindings)
 						(call scope_at layout/file layout/source_base)))
 					(if owner.gtz (then (return owner)))))
-			(if
-				(:doc "A direct byte-array enum payload uses its existing descriptor representation.")
-				(payload.and (call is_byte_owner_descriptor (& source)
-					(& nodes) spelling))
-				(then (return (call array_owner_type 10u32))))
 			(if
 				(:doc "A scoped byte field stores the ordinary shared slice descriptor.")
 				(layout/borrows_bytes.and
@@ -2973,9 +2970,8 @@
 						(enumeration.and (i32:lt -1i32 checked/operand))
 						(then (set native -2i32)))
 					(if
-						(:doc "An ordinary record owns storage when a field declares an owned array.")
-						(enumeration.not.and
-							(call is_owned_array_field (& source) (& nodes) member))
+						(:doc "A struct or payload enum owns storage when a member declares an array descriptor, whose exact element is validated after layout ordering.")
+						(call is_owned_array_field (& source) (& nodes) member)
 						(then (set owns_arrays (bool true))))
 					(if
 						(:doc "A direct shared byte field marks the record as scoped.")
@@ -3236,12 +3232,12 @@
 			(records.set position
 				(call layout_state entry row entry/owns_arrays))))
 
-	(fn is_record_array_field
-		(:doc "Identify a struct field stored as a heap array descriptor.")
+	(fn is_array_descriptor_member
+		(:doc "Identify struct fields and enum payloads whose heap descriptor has no by-value layout dependency.")
 		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (layout ScalarRecord) (member SourceNode))
 		(returns bool)
 		(body (return (bool:and
-			(layout/native.eqz.and layout/owns_arrays)
+			(bool:and (layout/native.eqz.or (call is_payload_enum layout)) layout/owns_arrays)
 			(call is_owned_array_field (& source) (& nodes) member)))))
 
 	(fn is_array_field_value
@@ -3257,14 +3253,14 @@
 		(body
 			(let-mut row 0i32)
 			(while
-				(:doc "Array field validation applies to every defining owning struct, even an unused one.")
+				(:doc "Validate descriptor members in every owning struct and payload enum, including unused declarations.")
 				(row.lt count)
 				(body
 					(let layout records[row])
 					(if
-						(:doc "Only ordinary Wove structs have named owning fields to validate.")
+						(:doc "Wove structs and payload enums defer exact array owner resolution until row interning is complete.")
 						(layout/name.gtz.and
-							(layout/native.eqz.and layout/owns_arrays))
+							(bool:and (layout/native.eqz.or (call is_payload_enum layout)) layout/owns_arrays))
 						(then
 							(let-mut field layout/first)
 							(while
@@ -3318,8 +3314,8 @@
 				(body
 					(let member nodes[field])
 					(if
-						(:doc "Struct array descriptors are already marked owning and validated after row interning.")
-						(bool:not (call is_record_array_field (& source) (& nodes)
+						(:doc "Aggregate array descriptors are already marked owning and validated after their exact row identities are interned.")
+						(bool:not (call is_array_descriptor_member (& source) (& nodes)
 							layout member))
 						(then
 							(let type (call member_value_type (& source) (& nodes)
@@ -3400,7 +3396,7 @@
 											(let member nodes[field])
 											(if
 												(:doc "A heap array descriptor has no by-value layout dependency.")
-												(bool:not (call is_record_array_field (& source) (& nodes)
+												(bool:not (call is_array_descriptor_member (& source) (& nodes)
 													layout member))
 												(then
 													(set type (call member_value_type (& source) (& nodes)
