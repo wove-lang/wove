@@ -311,9 +311,7 @@ computed i32 bindings. JSON's `required_type` and optional string-valued
 validator and packet preparation share exact decimal-bound data; no renderer
 reparses, queries type graphs, narrows a wide value, or invents a parsed value.
 
-The existing Source 25 code and original primary facts stay unchanged. Generic
-specialization transport through `SpecializationKey` is deferred to
-[#1387](https://github.com/wove-lang/wove/issues/1387). Unknown suffixes,
+The existing Source 25 code and original primary facts stay unchanged. Unknown suffixes,
 character/floating payloads, early move/type/lexical failures, arithmetic error
 88, shape error 23 and unrelated extent/macro contracts remain distinct. The
 new checks do not add numeric syntax, seed validation or guessed repairs.
@@ -324,3 +322,32 @@ packet lifetime/capacity checks, consumer inventory and representation costs.
 Twenty-one independently audited existing JSON assertions and two paired
 human assertions adopt the new facts; sixteen overlapping Source 25 JSON
 assertions and all structured JSON/JSONC files remain unchanged.
+
+## Generic integer arguments
+
+[#1387](https://github.com/wove-lang/wove/issues/1387) carries the existing
+reasons 28/29 through `SpecializationKey`, record registration and function
+expansion into the owned packet. Only the exact i32 argument validator's
+identified failures receive canonical integer-name key 3. Other generic
+kind, type, arity and arithmetic failures retain their previous contract.
+Normalization, exact key identity, rejection order and primary spans are
+unchanged. No evaluator, success-path resolver walk or renderer parsing is
+added.
+
+At that rejecting check, the formal node and defining scope are already
+available. Its whole parameter declaration is recorded in its own file with
+its source base subtracted once. The existing optional related location owns
+the provider path and source snapshot before workspace release, and both
+presentations label it `required integer type declared here`. Missing or
+invalid optional evidence is omitted; a known path remains useful when the
+source snapshot is unavailable.
+
+The [generic contracts](../../tests/stage-2/diagnostics/generic-integers/README.md)
+cover the frozen parent comparison, public command and graph cases, existing
+consumer adoptions, snapshot lifetime and exact/short writer capacities.
+`EntryRead` and `GraphSignatures` each grow by one 12-byte logical location;
+`SpecializationKey`, `SpecializationRead` and `FunctionExpansion` each grow by
+two u32 facts and that location, or 20 logical bytes. Their containing records
+inherit the cost. No source token, constant cache, layout row or diagnostic
+context grows. The packet uses its existing related snapshot and bounded
+text allowance.
