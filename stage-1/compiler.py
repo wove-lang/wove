@@ -2535,6 +2535,29 @@ def read_header_include(node: Form, directory: Path) -> tuple[str, str]:
 	return f'"{key}"', f'"{spelling}"'
 
 
+# Read the explicit type selections that a C bridge imports into its own namespace.
+def native_type_selections(use: Form) -> Iterator[tuple[Atom, Atom]]:
+	# Other provider and selector forms stay outside this fixed seed slice.
+	if use.tag != "use" or use_provider(use) != "c-header" or len(use.operands) != 3:
+		return
+	only = use.operands[2]
+	# Only the explicit selection list contributes imported type names.
+	if not isinstance(only, Form) or only.tag != "only":
+		return
+	# Each selected type retains its provider spelling independently of a local alias.
+	for item in only.operands:
+		# Other namespaces remain opaque when collecting native type aliases.
+		if not isinstance(item, Form) or item.tag != "type" or len(item.operands) != 1:
+			continue
+		selection, = item.operands
+		# Bare selections keep their spelling; aliases retain both original and local names.
+		if isinstance(selection, Atom):
+			yield selection, selection
+		elif isinstance(selection, Form) and selection.tag == "as" and len(selection.operands) == 2:
+			original, local = selection.operands
+			yield original, local
+
+
 # Index supported native declarations by the same header key used to emit the include.
 def native_declaration_index(modules: Iterator[tuple[str, Form]]):
 	index = {}
@@ -2553,6 +2576,10 @@ def native_declaration_index(modules: Iterator[tuple[str, Form]]):
 			# Keep selection deferred until the seed actually needs this name.
 			for declaration in declarations(bridge.node.operands[2:], scope):
 				node = declaration.node
+				# Selected types resolve through their defining header rather than losing their layout.
+				for _, local in native_type_selections(node):
+					identity = (key, "type-import", identifier(local))
+					index.setdefault(identity, []).append((filename, declaration))
 				namespace = namespaces.get(node.tag)
 				# Other C members cannot provide seed bindings in this subset.
 				if namespace is not None and node.names:
@@ -2563,8 +2590,9 @@ def native_declaration_index(modules: Iterator[tuple[str, Form]]):
 
 class NativeDeclarations:
 	# Share selected type identities across every use of the same bridge.
-	def __init__(self, index):
+	def __init__(self, index, headers):
 		self.index = index
+		self.headers = headers
 		self.types = {}
 
 	# Resolve a selected declaration under its own active module, group, and target cfg.
@@ -2619,11 +2647,29 @@ class NativeDeclarations:
 				if not isinstance(operand, Atom) or operand.quoted:
 					continue
 				field_type = operand.text
-				kind = field_type if field_type in SCALAR_TYPES else self.resolve_type(key, field_type)
+				kind = field_type if field_type in SCALAR_TYPES else self.local_type(key, field_type)
 				# An unsupported member has no seed field access.
 				if kind is not None:
 					record.fields[field] = RecordField(kind, field)
 			return record
+
+	# Resolve private bridge selections without exporting their local aliases from the consuming header.
+	def local_type(self, key: str, name: str) -> NamedType | None:
+		selected = self.select(key, "type-import", name)
+		# A local declaration retains the existing directly exported identity.
+		if selected is None:
+			return self.resolve_type(key, name)
+		filename, node = selected
+		# Interpret the selection relative to the source file that declares the consuming bridge.
+		with source_file(filename):
+			provider, include = read_header_include(node, Path(filename).resolve().parent)
+			self.headers.setdefault(provider, include)
+			# Only this bridge's matching selection supplies the defining header and original name.
+			for original, local in native_type_selections(node):
+				# Reuse the directly exported object instead of manufacturing an alias record.
+				if identifier(local) == name:
+					return self.resolve_type(provider, identifier(original))
+		return None
 
 	# Distinguish direct borrowed handles from addresses of caller-owned places.
 	def reference(self, key: str, node: Form) -> NativeRef | NativePlaceRef:
@@ -2633,7 +2679,7 @@ class NativeDeclarations:
 		# Built-in scalar references use an ordinary typed pointer.
 		if name in SCALAR_TYPES:
 			return NativePlaceRef(name, writable)
-		kind = self.resolve_type(key, name)
+		kind = self.local_type(key, name)
 		# Caller-owned storage lends the address of its backing C object.
 		if isinstance(kind, NativeType) and kind.storage_drop is not None:
 			return NativePlaceRef(NativeStorage(kind), writable)
@@ -2651,7 +2697,7 @@ class NativeDeclarations:
 		# Built-in scalars keep the ordinary seed representation.
 		if name in SCALAR_TYPES:
 			return name
-		kind = self.resolve_type(key, name)
+		kind = self.local_type(key, name)
 		# Owning and pointer values require a separate bridge contract.
 		if isinstance(kind, NativeType) and not kind.owned and not kind.c_name.endswith("*"):
 			return kind
@@ -2663,7 +2709,7 @@ class NativeDeclarations:
 		# Built-in scalar operands do not resolve through the foreign provider index.
 		if name in SCALAR_TYPES:
 			return name
-		kind = self.resolve_type(key, name)
+		kind = self.local_type(key, name)
 		# Ordinary scalar forms continue through the same exact type resolver.
 		if isinstance(kind, NativeType) and kind.pointer_drop is not None:
 			return NativePointerOwner(kind)
@@ -3095,7 +3141,7 @@ def load_modules(
 			if module.syntax is not None:
 				yield module.filename, module.syntax
 
-	native = NativeDeclarations(native_declaration_index(declaration_sources()))
+	native = NativeDeclarations(native_declaration_index(declaration_sources()), headers)
 	# The imports of each Wove provider are ready before any importer binds it.
 	for identity in order:
 		module = modules[identity]

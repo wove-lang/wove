@@ -262,3 +262,9 @@ such as `(bytes[index].eq expected)`, `values[index].not-eqz` or
 `rows[index]/kind.eqz`. Field projections and unary receiver prefixes keep
 the indexed element's exact type. The index and receiver value are evaluated
 once, before later operands, using the same bounds checks as canonical forms.
+
+A C bridge may select an existing native record or scalar type from another
+header and use it in its own declarations. The seed retains the defining
+identity and record fields through aliases and further record nesting,
+and emits the selected header include. Imported names stay private to their
+consuming bridge; its native fields and calls reuse the defining cached type.
