@@ -9,23 +9,24 @@
 /* A wide logical descriptor exercises count comparisons with only a tiny written prefix. */
 static int check_wide_capacity(void) {
 	const size_t capacities[] = {(size_t)INT32_MAX + 1, UINT32_MAX};
-	uint8_t bytes[84];
+	/* The result precedes the forward view, so export overlap checks cannot mask the formatter. */
+	struct { int32_t written; uint8_t bytes[84]; } buffer;
 	/* Both signed and unsigned formatters preserve all unwritten bytes at each large count. */
 	for (size_t capacity = 0; capacity < sizeof(capacities) / sizeof(capacities[0]); ++capacity) {
-		memset(bytes, 0xa5, sizeof(bytes));
-		int32_t written = -2;
-		if (format_unsigned_zero(bytes + 1, capacities[capacity], 0, &written) != WVRT_C_EXPORT_OK ||
-			written != 1 || bytes[1] != '0') { return 1; }
+		memset(buffer.bytes, 0xa5, sizeof(buffer.bytes));
+		buffer.written = -2;
+		if (format_unsigned_zero(buffer.bytes + 1, capacities[capacity], 0, &buffer.written) != WVRT_C_EXPORT_OK ||
+			buffer.written != 1 || buffer.bytes[1] != '0') { return 1; }
 		/* All bytes beyond the one-digit result remain outside the actual write. */
-		for (size_t i = 0; i < sizeof(bytes); ++i) {
-			if (i != 1 && bytes[i] != 0xa5) { return 2; }
+		for (size_t i = 0; i < sizeof(buffer.bytes); ++i) {
+			if (i != 1 && buffer.bytes[i] != 0xa5) { return 2; }
 		}
-		memset(bytes, 0xa5, sizeof(bytes));
-		if (format_signed_negative_one(bytes + 1, capacities[capacity], 0, &written) != WVRT_C_EXPORT_OK ||
-			written != 2 || bytes[1] != '-' || bytes[2] != '1') { return 3; }
+		memset(buffer.bytes, 0xa5, sizeof(buffer.bytes));
+		if (format_signed_negative_one(buffer.bytes + 1, capacities[capacity], 0, &buffer.written) != WVRT_C_EXPORT_OK ||
+			buffer.written != 2 || buffer.bytes[1] != '-' || buffer.bytes[2] != '1') { return 3; }
 		/* Signed formatting also preserves both sentinels and the unwritten suffix. */
-		for (size_t i = 0; i < sizeof(bytes); ++i) {
-			if (i != 1 && i != 2 && bytes[i] != 0xa5) { return 4; }
+		for (size_t i = 0; i < sizeof(buffer.bytes); ++i) {
+			if (i != 1 && i != 2 && buffer.bytes[i] != 0xa5) { return 4; }
 		}
 	}
 	return 0;
@@ -34,20 +35,21 @@ static int check_wide_capacity(void) {
 /* Invalid signed cursors fail before touching the supplied backing storage. */
 static int check_cursor_guards(void) {
 	const int32_t offsets[] = {INT32_MIN, -1, INT32_MAX};
-	uint8_t bytes[4];
-	memset(bytes, 0xa5, sizeof(bytes));
+	/* The result precedes the forward view, so export overlap checks cannot mask the formatter. */
+	struct { int32_t written; uint8_t bytes[4]; } buffer;
+	memset(buffer.bytes, 0xa5, sizeof(buffer.bytes));
 	/* Each rejected cursor preserves the inherited -1 result for both signednesses. */
 	for (size_t i = 0; i < sizeof(offsets) / sizeof(offsets[0]); ++i) {
-		int32_t written = -2;
-		if (format_unsigned_zero(bytes, UINT32_MAX, offsets[i], &written) != WVRT_C_EXPORT_OK || written != -1 ||
-			format_signed_negative_one(bytes, UINT32_MAX, offsets[i], &written) != WVRT_C_EXPORT_OK || written != -1) { return 5; }
+		buffer.written = -2;
+		if (format_unsigned_zero(buffer.bytes, UINT32_MAX, offsets[i], &buffer.written) != WVRT_C_EXPORT_OK || buffer.written != -1 ||
+			format_signed_negative_one(buffer.bytes, UINT32_MAX, offsets[i], &buffer.written) != WVRT_C_EXPORT_OK || buffer.written != -1) { return 5; }
 	}
 	/* No rejected cursor can modify even the first byte. */
-	for (size_t i = 0; i < sizeof(bytes); ++i) {
-		if (bytes[i] != 0xa5) { return 6; }
+	for (size_t i = 0; i < sizeof(buffer.bytes); ++i) {
+		if (buffer.bytes[i] != 0xa5) { return 6; }
 	}
-	int32_t written = -2;
-	if (format_unsigned_zero(NULL, 0, INT32_MAX - 1, &written) != WVRT_C_EXPORT_OK || written != -1) { return 7; }
+	buffer.written = -2;
+	if (format_unsigned_zero(NULL, 0, INT32_MAX - 1, &buffer.written) != WVRT_C_EXPORT_OK || buffer.written != -1) { return 7; }
 	return 0;
 }
 
