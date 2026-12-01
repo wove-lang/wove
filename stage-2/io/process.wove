@@ -10,6 +10,7 @@
 	The caller owns the output view. Only its populated prefix changes.
 	Stderr and stdin are inherited, and the tool is reaped before return.`)
 
+	(use wove-file "../text/position.wove" (only (type BytePosition) byte_position no_byte_position))
 	(use wove-file "./capture/descriptors.wove" (only open_capture_descriptors))
 	(use wove-file "./capture/child.wove" (only spawn_capture_child reap_capture_child))
 	(use wove-file "../text/copy.wove" (only append_bytes))
@@ -22,12 +23,12 @@
 		Error is zero on success, one for argument packing, two for descriptor setup,
 		three for launch, four for capture I/O, and five for reaping. Child status is
 		the exit code or 128 plus the signal, and -1 when no outcome was obtained.`)
-		(fields (status i32) (length i32) (overflow bool) (error u8)
+		(fields (status i32) (length u32) (overflow bool) (error u8)
 			(child_status i32) (child_status_valid bool)))
 
 	(struct CaptureDrain
 		(:doc "Report bytes saved while draining a child stream and whether any bytes exceeded capacity.")
-		(fields (ok bool) (length i32) (overflow bool)))
+		(fields (ok bool) (length u32) (overflow bool)))
 
 	(fn capture_failure
 		(:doc `Report a failure before a child or captured prefix exists.`)
@@ -37,7 +38,7 @@
 	(fn capture_host_failure
 		(:doc "Retain the host failure phase when no child outcome or captured prefix exists.")
 		(params (error u8)) (returns ProcessCapture)
-		(body (return (ProcessCapture.new (status -1i32) (length 0i32)
+		(body (return (ProcessCapture.new (status -1i32) (length 0u32)
 			(overflow (bool false)) (error error) (child_status -1i32) (child_status_valid (bool false))))))
 
 	(fn valid_program
@@ -45,10 +46,10 @@
 		(params (program (& ([] u8)))) (returns bool)
 		(body
 			(let length program.len)
-			(let-mut index 0i32)
+			(let-mut index 0u32)
 			(while
 				(:doc "An embedded NUL would change the executable name seen by C.")
-				(index.lt length.to-i32)
+				(index.lt length)
 				(body
 					(if
 						(:doc "Reject the invalid program with a host failure status instead of a bridge trap.")
@@ -59,56 +60,56 @@
 
 	(fn count_arguments
 		(:doc `Count argv[0] and each terminated user argument, including each empty row.`)
-		(params (packed (& ([] u8)))) (returns i32)
+		(params (packed (& ([] u8)))) (returns BytePosition)
 		(body
 			(let length packed.len)
 			(if
 				(:doc "An empty packed view represents no user arguments.")
 				length.eqz
-				(then (return 1i32)))
+				(then (return (call byte_position 1u32))))
 			(if
 				(:doc "Every nonempty packed view must end with its final argument's terminator.")
 				(u8:not-eqz packed[length.dec])
-				(then (return -1i32)))
-			(let-mut index 0i32)
-			(let-mut count 1i32)
+				(then (return (call no_byte_position))))
+			(let-mut index 0u32)
+			(let-mut count 1u32)
 			(while
 				(:doc "Count separators without changing any embedded UTF-8 or raw argument bytes.")
-				(index.lt length.to-i32)
+				(index.lt length)
 				(body
 					(if
 						(:doc "Each NUL ends a row, including when consecutive NUL bytes occur.")
 						(u8:eqz packed[index.to-u32])
 						(then
 							(if
-								(:doc "The argument owners must fit in a signed-length Wove array.")
-								(count.eq 2147483647i32)
-								(then (return -1i32)))
+								(:doc "The argv owner includes its executable row and must fit the unsigned array domain.")
+								(count.eq 4294967295u32)
+								(then (return (call no_byte_position))))
 							(set count count.inc)))
 					(set index index.inc)))
-			(return count)))
+			(return (call byte_position count))))
 
 	(fn copy_argument
 		(:doc `Give each argument a distinct byte owner, including empty arguments.`)
 		(params (value (& ([] u8)))) (returns ([] u8))
 		(body
 			(let-mut owned ([]:alloc u8 value.len))
-			(let end (call append_bytes (& value) (&mut owned) 0i32))
+			(let end (call append_bytes (& value) (&mut owned) 0u32))
 			(return (move owned))))
 
 	(fn argument_vector
 		(:doc `Split the validated packed view into the owner rows expected by c-ext-cstrs.`)
-		(params (program (& ([] u8))) (packed (& ([] u8))) (count i32))
+		(params (program (& ([] u8))) (packed (& ([] u8))) (count u32))
 		(returns ([] ([] u8)))
 		(body
 			(let-mut rows ([]:alloc ([] u8) count.to-u32))
 			(rows.set 0u32 (call copy_argument (& program)))
-			(let-mut begin 0i32)
-			(let-mut index 0i32)
-			(let-mut row 1i32)
+			(let-mut begin 0u32)
+			(let-mut index 0u32)
+			(let-mut row 1u32)
 			(while
 				(:doc "Preserve argument boundaries as separate owners without copying the delimiters.")
-				(index.lt packed.len.to-i32)
+				(index.lt packed.len)
 				(body
 					(if
 						(:doc "At each terminator the complete row occupies the checked output slot.")
@@ -128,7 +129,7 @@
 		(body
 			(let capacity output.len)
 			(let width (int:convert Size scratch.len))
-			(let-mut written 0i32)
+			(let-mut written 0u32)
 			(let-mut overflow (bool false))
 			(while
 				(:doc "Keep reading after filling the prefix so the child can always finish writing.")
@@ -149,14 +150,15 @@
 								count.eqz
 								(then (return (CaptureDrain.new (ok (bool true)) (length written) (overflow overflow)))))
 							(let room (capacity.sub written.to-u32))
-							(let-mut keep count)
+							(let received count.to-u32)
+							(let-mut keep received)
 							(if
 								(:doc "Discard only the part of this read that exceeds the remaining capacity.")
-								(room.lt count.to-u32)
+								(room.lt received)
 								(then
-									(set keep room.to-i32)
+									(set keep room)
 									(set overflow (bool true))))
-							(let-mut index 0i32)
+							(let-mut index 0u32)
 							(while
 								(:doc "Copy the part of this read that fits, advancing the output cursor once per byte.")
 								(index.lt keep)
@@ -176,7 +178,7 @@
 				(then
 					(let closed (call close reader))
 					(let status (call reap_capture_child child))
-					(return (ProcessCapture.new (status -1i32) (length 0i32)
+					(return (ProcessCapture.new (status -1i32) (length 0u32)
 						(overflow (bool false)) (error 4u8) (child_status status) (child_status_valid status.not-ltz)))))
 			(let result (call drain_capture reader (&mut output) (&mut scratch)))
 			(let closed (call close reader))
@@ -206,9 +208,9 @@
 			(let count (call count_arguments (& arguments)))
 			(if
 				(:doc "Reject a truncated or oversized packed argument list before opening descriptors.")
-				count.ltz
+				count/known.not
 				(then (return (call capture_failure))))
-			(let vector (call argument_vector (& program) (& arguments) count))
+			(let vector (call argument_vector (& program) (& arguments) count/value))
 			(let-mut scratch ([]:alloc u8 4096u32))
 			(let ends (call open_capture_descriptors))
 			(let reader ends/reader)

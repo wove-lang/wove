@@ -7,6 +7,8 @@
 	changing the caller's make dependency options. The driver checks file
 	labels and forwards ordinary tool output outside the graphs.`)
 
+	(use wove-file "../../text/write_result.wove" (only (type WriteResult) written_offset write_failed))
+	(use wove-file "../../text/bytes.wove" (only write_byte))
 	(use wove-file "../diagnostics.wove" (only report_argv))
 	(use wove-file "../files.wove" (only file_stamp file_is_absent path_identity read_source_file))
 	(use wove-file "../protection.wove" (only protected_input report_input_collision (type BuildProtection)))
@@ -30,16 +32,16 @@
 
 	(fn span_starts_with
 		(:doc `Check a fixed DOT marker without reading beyond its current line.`)
-		(params (trace (& ([] u8))) (start i32) (end i32) (marker (& ([] u8)))) (returns bool)
+		(params (trace (& ([] u8))) (start u32) (end u32) (marker (& ([] u8)))) (returns bool)
 		(body
 			(let width marker.len)
-			(return (bool:and (i32:not-lt (end.sub start) width.to-i32)
-				(call same_bytes (& trace) start (start.add width.to-i32)
-					(& marker) 0i32 width.to-i32)))))
+			(return (bool:and (u32:not-lt (end.sub start) width)
+				(call same_bytes (& trace) start (start.add width)
+					(& marker) 0u32 width)))))
 
 	(fn node_id_end
 		(:doc `Find the byte following a DOT node's unsigned decimal identifier.`)
-		(params (trace (& ([] u8))) (start i32) (end i32)) (returns i32)
+		(params (trace (& ([] u8))) (start u32) (end u32)) (returns u32)
 		(body
 			(let-mut at start)
 			(while
@@ -73,10 +75,10 @@
 			(let width (path.len.to-u64.add root.len.to-u64))
 			(if
 				(:doc `Clang removes the sysroot prefix literally, so restore it without path normalization.`)
-				(root.len.gtz.and (u64:not-lt 2147483647u64 width))
+				(root.len.gtz.and (u64:not-lt 4294967295u64 width))
 				(then
-					(let-mut restored ([]:alloc u8 width.to-i32.to-u32))
-					(let prefix (call append_bytes (& root) (&mut restored) 0i32))
+					(let-mut restored ([]:alloc u8 width.to-u32))
+					(let prefix (call append_bytes (& root) (&mut restored) 0u32))
 					(let end (call append_bytes (& path) (&mut restored) prefix))
 					(if
 						(:doc `Check the SDK candidate as well when it names an existing filesystem entry.`)
@@ -87,10 +89,10 @@
 
 	(fn decode_dot_label
 		(:doc `Decode Clang's escaped quoted file bytes without applying JSON's escape grammar.`)
-		(params (source (& ([] u8))) (start i32) (end i32) (output (mut ([] u8)))) (returns i32)
+		(params (source (& ([] u8))) (start u32) (end u32) (output (mut ([] u8)))) (returns WriteResult)
 		(body
 			(let-mut at start)
-			(let-mut written 0i32)
+			(let-mut written (call written_offset 0u32))
 			(while
 				(:doc `Each input byte, or pair for a DOT escape, produces one path byte.`)
 				(at.lt end)
@@ -101,25 +103,24 @@
 						(:doc `Remove quoting escapes for backslashes, quotes, and DOT record punctuation.`)
 						(byte.eq 92u8)
 						(then
-							(if (at.not-lt end) (then (return -1i32)))
+							(if (at.not-lt end) (then (return (call write_failed))))
 							(set byte source[at.to-u32])
 							(set at at.inc)
 							(if (byte.eq 110u8) (then (set byte 10u8)))))
-					(if byte.eqz (then (return -1i32)))
-					(output.set written.to-u32 byte)
-					(set written written.inc)))
+					(if byte.eqz (then (return (call write_failed))))
+					(set written (call write_byte (&mut output) written byte))))
 			(return written)))
 
 	(fn check_graph_row
 		(:doc `Validate a DOT edge or decode and protect a DOT node's quoted file label.`)
-		(params (trace (& ([] u8))) (start i32) (end i32) (root (& ([] u8))) (protection BuildProtection) (target_index i32) (human bool)) (returns i32)
+		(params (trace (& ([] u8))) (start u32) (end u32) (root (& ([] u8))) (protection BuildProtection) (target_index i32) (human bool)) (returns i32)
 		(body
 			(if
 				(:doc `Each interior row declares a header node or an edge between two header nodes.`)
 				(bool:not (call span_starts_with (& trace) start end
 					(& node_prefix)))
 				(then (return (call report_dependency_failure target_index human))))
-			(let first (start.add node_prefix.len.to-i32))
+			(let first (start.add node_prefix.len))
 			(let node_end (call node_id_end (& trace) first end))
 			(if (first.eq node_end) (then (return (call report_dependency_failure target_index human))))
 			(if
@@ -127,13 +128,13 @@
 				(call span_starts_with (& trace) node_end end
 					(& edge_prefix))
 				(then
-					(let other (node_end.add edge_prefix.len.to-i32))
+					(let other (node_end.add edge_prefix.len))
 					(let last end.dec)
 					(if
 						(:doc `Check the entire destination and terminator before ignoring a relationship row.`)
 						(bool:and (other.lt last)
 							(bool:and (u8:eq trace[last.to-u32] 59u8)
-								(i32:eq (call node_id_end (& trace) other last) last)))
+								(u32:eq (call node_id_end (& trace) other last) last)))
 						(then (return 0i32)))
 					(return (call report_dependency_failure target_index human))))
 			(if
@@ -141,8 +142,8 @@
 				(bool:not (call span_starts_with (& trace) node_end end
 					(& label_prefix)))
 				(then (return (call report_dependency_failure target_index human))))
-			(let quote (i32:dec (node_end.add label_prefix.len.to-i32)))
-			(let tail (end.sub label_suffix.len.to-i32))
+			(let quote (u32:dec (node_end.add label_prefix.len)))
+			(let tail (end.sub label_suffix.len))
 			(if
 				(:doc `An empty, truncated, or malformed label cannot stand for a resolved file.`)
 				(bool:or (quote.inc.not-lt tail)
@@ -150,56 +151,56 @@
 						(& label_suffix))))
 				(then (return (call report_dependency_failure target_index human))))
 			(let start_label quote.inc)
-			(let-mut label ([]:alloc u8 (u32:from-i32 (tail.sub start_label))))
+			(let-mut label ([]:alloc u8 (tail.sub start_label)))
 			(let width (call decode_dot_label (& trace) start_label tail (&mut label)))
 			(if
 				(:doc `Use the tool's decoded spelling so characters escaped for DOT still belong to the actual path.`)
-				(width.lt 1i32)
+				(width/complete.not.or width/next.eqz)
 				(then (return (call report_dependency_failure target_index human))))
-			(return (call check_header_path (& (label.range 0u32 width.to-u32))
+			(return (call check_header_path (& (label.range 0u32 width/next))
 				(& root) protection target_index human))))
 
 	(fn next_line
 		(:doc `Find an LF or the end of the captured output.`)
-		(params (trace (& ([] u8))) (start i32)) (returns i32)
+		(params (trace (& ([] u8))) (start u32)) (returns u32)
 		(body
 			(let-mut end start)
 			(while
 				(:doc `The last ordinary stdout line need not have a trailing newline.`)
-				(bool:and (end.lt trace.len.to-i32)
+				(bool:and (end.lt trace.len)
 					(u8:not-eq trace[end.to-u32] 10u8))
 				(body (set end end.inc)))
 			(return end)))
 
 	(fn forward_line
 		(:doc `Preserve the original bounded stdout prefix while excluding the private graph stream.`)
-		(params (trace (& ([] u8))) (start i32) (end i32) (forwarded i32)) (returns i32)
+		(params (trace (& ([] u8))) (start u32) (end u32) (forwarded u32)) (returns u32)
 		(body
-			(let room (i32:sub 65536i32 forwarded))
+			(let room (u32:sub 65536u32 forwarded))
 			(let-mut width (end.sub start))
 			(if (room.lt width) (then (set width room)))
 			(if
 				(:doc `Only forward initialized bytes that fit the public tool output budget.`)
 				width.gtz
 				(then (let written (call write_stdout
-					(& (trace.range start.to-u32 (u32:from-i32 (start.add width))))))))
+					(& (trace.range start.to-u32 (start.add width)))))))
 			(return (forwarded.add width))))
 
 	(fn check_header_graphs
 		(:doc `Consume every complete graph and leave ordinary Clang stdout visible to the caller.`)
 		(params (trace (& ([] u8))) (root (& ([] u8))) (protection BuildProtection) (tool_status i32) (target_index i32) (human bool)) (returns i32)
 		(body
-			(let-mut at 0i32)
-			(let-mut forwarded 0i32)
+			(let-mut at 0u32)
+			(let-mut forwarded 0u32)
 			(let-mut inside (bool false))
 			(let-mut seen (bool false))
 			(while
 				(:doc `Each frontend appends its graph to the same output descriptor.`)
-				(at.lt trace.len.to-i32)
+				(at.lt trace.len)
 				(body
 					(let end (call next_line (& trace) at))
 					(let-mut after end)
-					(if (end.lt trace.len.to-i32) (then (set after end.inc)))
+					(if (end.lt trace.len) (then (set after end.inc)))
 					(if
 						(:doc `Inside a graph, accept its terminator or check a complete dependency row.`)
 						inside
@@ -207,7 +208,7 @@
 							(if
 								(:doc `Do not count a partial frontend trace as complete.`)
 								(call same_bytes (& trace) at end
-									(& graph_close) 0i32 graph_close.len.to-i32)
+									(& graph_close) 0u32 graph_close.len)
 								(then (set inside (bool false)) (set seen (bool true)))
 								(else
 									(let status (call check_graph_row (& trace) at end
@@ -217,7 +218,7 @@
 							(if
 								(:doc `Recognize only the compiler's complete graph-opening line as private output.`)
 								(call same_bytes (& trace) at end
-									(& graph_open) 0i32 graph_open.len.to-i32)
+									(& graph_open) 0u32 graph_open.len)
 								(then (set inside (bool true)))
 								(else (set forwarded (call forward_line (& trace)
 									at after forwarded))))))
@@ -238,7 +239,7 @@
 				(:doc `A launch failure may precede creation of the private stdout file.`)
 				(tool_status.not-eqz.and (call file_is_absent stamp))
 				(then (return 0i32)))
-			(if length.ltz (then (return (call report_dependency_failure target_index human))))
+			(if (stamp/state.not-eq 1u8) (then (return (call report_dependency_failure target_index human))))
 			(let-mut trace ([]:alloc u8 length.to-u32))
 			(if
 				(:doc `Check all complete output before either shared path is touched.`)

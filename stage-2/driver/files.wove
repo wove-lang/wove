@@ -12,11 +12,11 @@
 	(use c-header "<fcntl.h>" (only open O_RDONLY O_NONBLOCK O_CLOEXEC (type Mode)))
 	(use c-header "<unistd.h>" (only read close (type Size)))
 	(use c-header "<errno.h>" (only EINTR ENOENT errno))
-	(use wove-file "../source/scan.wove" (only admit_source))
+	(use wove-file "../source/scan.wove" (only source_invalid))
 
 	(struct FileStamp
 		(:doc "Keep the device, inode, and measured byte length used to check a source snapshot.")
-		(fields (device u64) (inode u64) (length i32)))
+		(fields (device u64) (inode u64) (length u32) (state u8)))
 	(struct FileIdentity
 		(:doc "Compare paths by device and inode when they resolve to an existing file.")
 		(fields (device u64) (inode u64) (present bool)))
@@ -33,26 +33,26 @@
 		(params (path (& ([] u8)))) (returns ([] u8))
 		(body
 			(if path.len.eqz (then (return (call empty_path))))
-			(let-mut cursor 0i32)
+			(let-mut cursor 0u32)
 			(while
 				(:doc "Prevent an embedded NUL from changing which path reaches libc.")
-				(cursor.lt path.len.to-i32)
+				(cursor.lt path.len)
 				(body
-					(if (u8:eqz path[cursor.to-u32]) (then (return (call empty_path))))
+					(if (u8:eqz path[cursor]) (then (return (call empty_path))))
 					(set cursor cursor.inc)))
 			(let resolved (call realpath (& path) null))
 			(if resolved.is-null (then (return (call empty_path))))
 			(let result (move resolved.unwrap))
 			(if
 				(:doc "A canonical source must have a UTF-8 path for the graph and JSON diagnostics.")
-				(i32:lt -1i32 (call admit_source (& result)))
+				(call source_invalid (& result))
 				(then (return (call empty_path))))
 			(return (move result))))
 
 	(fn invalid_file_stamp
-		(:doc `Use a negative byte extent to mark an unavailable regular source.`)
+		(:doc `Mark an unavailable regular source independently of every valid unsigned byte extent.`)
 		(params) (returns FileStamp)
-		(body (return (FileStamp.new (device 0u64) (inode 0u64) (length -1i32)))))
+		(body (return (FileStamp.new (device 0u64) (inode 0u64) (length 0u32) (state 0u8)))))
 
 	(fn device_key
 		(:doc `Linux device numbers retain all bits as unsigned native values.`)
@@ -80,18 +80,20 @@
 				(:doc "Directory and device contents cannot enter the source graph.")
 				(bool:not (call S_ISREG info/st_mode))
 				(then (return (call invalid_file_stamp))))
-			(let size (int:convert u64 info/st_size))
+			(let native_size (int:convert i64 info/st_size))
+			(if native_size.ltz (then (return (call invalid_file_stamp))))
+			(let size native_size.to-u64)
 			(if
-				(:doc "Keep room for the checked source tree's sentinel row.")
-				(u64:lt 2147483646u64 size)
+				(:doc "The source byte extent must fit u32; source row capacity is checked independently.")
+				(u64:lt 4294967295u64 size)
 				(then (return (call invalid_file_stamp))))
 			(return (FileStamp.new (device (call device_key info/st_dev))
-				(inode (int:convert u64 info/st_ino)) (length size.to-i32)))))
+				(inode (int:convert u64 info/st_ino)) (length size.to-u32) (state 1u8)))))
 
 	(fn file_is_absent
 		(:doc "Distinguish a missing optional file from other failures to obtain a regular-file snapshot.")
 		(params (stamp FileStamp)) (returns bool)
-		(body (return (stamp/length.eq -2i32))))
+		(body (return (stamp/state.eq 2u8))))
 
 	(fn file_stamp
 		(:doc "Identify a regular path. Preserve absence separately from a failed or unsuitable lookup.")
@@ -105,7 +107,7 @@
 					(if
 						(:doc "Only ENOENT allows an optional file to be treated as absent.")
 						(errno.eq ENOENT)
-						(then (return (FileStamp.new (device 0u64) (inode 0u64) (length -2i32)))))
+						(then (return (FileStamp.new (device 0u64) (inode 0u64) (length 0u32) (state 2u8)))))
 					(return (call invalid_file_stamp))))
 			(return (call checked_stamp info))))
 
@@ -124,7 +126,7 @@
 		(:doc `Compare valid device and inode keys without relying on path spelling.`)
 		(params (left FileStamp) (right FileStamp)) (returns bool)
 		(body (return (bool:and
-			(bool:and (i32:lt -1i32 left/length) (i32:lt -1i32 right/length))
+			(bool:and (left/state.eq 1u8) (right/state.eq 1u8))
 			(bool:and (left/device.eq right/device)
 				(left/inode.eq right/inode))))))
 
@@ -165,7 +167,7 @@
 
 	(fn read_open_file
 		(:doc `Read exactly the measured extent and verify that there is no trailing byte.`)
-		(params (descriptor i32) (output (mut ([] u8))) (start i32) (end i32)) (returns bool)
+		(params (descriptor i32) (output (mut ([] u8))) (start u32) (end u32)) (returns bool)
 		(body
 			(let allocated ([]:try-alloc u8 1u32))
 			(if allocated.is-null (then (return (bool false))))
@@ -178,20 +180,20 @@
 					(let-mut count (end.sub offset))
 					(if
 						(:doc "Preserve bounded POSIX requests while lending the final destination directly.")
-						(i32:lt 32768i32 count)
-						(then (set count 32768i32)))
+						(u32:lt 32768u32 count)
+						(then (set count 32768u32)))
 					(let amount (call read_chunk descriptor
-						(&mut (output.range offset.to-u32 (u32:from-i32 (offset.add count)))) count))
+						(&mut (output.range offset (offset.add count))) count.to-i32))
 					(if
 						(:doc "A permanent failure or early EOF invalidates the measured snapshot.")
 						(amount.lt 1i32)
 						(then (return (bool false))))
-					(set offset (offset.add amount))))
+					(set offset (offset.add amount.to-u32))))
 			(return (i32:eqz (call read_chunk descriptor (&mut chunk) 1i32)))))
 
 	(fn verify_open_file
 		(:doc `Verify that opening a path yielded the same regular file and measured length.`)
-		(params (descriptor i32) (expected FileStamp) (output (mut ([] u8))) (start i32) (end i32)) (returns bool)
+		(params (descriptor i32) (expected FileStamp) (output (mut ([] u8))) (start u32) (end u32)) (returns bool)
 		(body
 			(let opened (call descriptor_stamp descriptor))
 			(if
@@ -203,12 +205,11 @@
 
 	(fn read_file_range
 		(:doc "Read a verified regular file into an exact range, closing its descriptor once.")
-		(params (path (& ([] u8))) (expected FileStamp) (output (mut ([] u8))) (start i32) (end i32)) (returns bool)
+		(params (path (& ([] u8))) (expected FileStamp) (output (mut ([] u8))) (start u32) (end u32)) (returns bool)
 		(body
 			(if
 				(:doc "Reject invalid output spans before opening or writing any bytes.")
-				(start.ltz.or
-					(bool:or (end.lt start) (output.len.to-i32.lt end)))
+				(bool:or (end.lt start) (output.len.lt end))
 				(then (return (bool false))))
 			(let flags (i32:from-u32 (O_RDONLY.to-u32.or
 				(O_NONBLOCK.to-u32.or O_CLOEXEC.to-u32))))
@@ -224,5 +225,5 @@
 		(body
 			(let length output.len)
 			(return (call read_file_range (& path) expected (&mut output)
-				0i32 length.to-i32))))
+				0u32 length))))
 )

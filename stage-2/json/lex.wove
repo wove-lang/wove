@@ -3,44 +3,46 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Scan JSON values and JSONC trivia while retaining their original byte spans.")
 
+	(use wove-file "../text/position.wove" (only byte_position no_byte_position (type BytePosition)))
+
 	(use wove-file "./keywords.wove" (only (value true_keyword) (value false_keyword) (value null_keyword)))
 	(use wove-file "../text/quoted.wove" (only scan_double_quoted validate_double_quoted_scalars))
 
 	(struct JsonToken
 		(:doc "Locate a JSON lexeme in the original byte stream or mark the range of a lexical error.")
-		(fields (kind u32) (start i32) (end i32) (error u32)))
+		(fields (kind u32) (start u32) (end u32) (error u32)))
 
 	(fn json_peek
 		(:doc "Read a byte or return zero at the end of the view.")
-		(params (source (& ([] u8))) (at i32))
+		(params (source (& ([] u8))) (at u32))
 		(returns u8)
 		(body
 			(if
 				(:doc "The virtual end byte is neither trivia nor valid JSON punctuation.")
-				(at.not-lt source.len.to-i32)
+				(at.not-lt source.len)
 				(then (return 0u8)))
 			(return source[at.to-u32])))
 
 	(fn json_token
 		(:doc "Create a successful token with its original byte span.")
-		(params (kind u32) (start i32) (end i32))
+		(params (kind u32) (start u32) (end u32))
 		(returns JsonToken)
 		(body (return (JsonToken.new (kind kind) (start start) (end end) (error 0u32)))))
 
 	(fn json_lex_error
 		(:doc "Retain the source span that caused a lexical or syntax error.")
-		(params (error u32) (start i32) (end i32))
+		(params (error u32) (start u32) (end u32))
 		(returns JsonToken)
 		(body (return (JsonToken.new (kind 0u32) (start start) (end end) (error error)))))
 
 	(fn json_error_at
 		(:doc "Locate an unexpected byte, or use an empty span at end of input.")
-		(params (source (& ([] u8))) (error u32) (at i32))
+		(params (source (& ([] u8))) (error u32) (at u32))
 		(returns JsonToken)
 		(body
 			(if
 				(:doc "At EOF the span has no byte to cover.")
-				(at.eq source.len.to-i32)
+				(at.eq source.len)
 				(then (return (call json_lex_error error at at))))
 			(return (call json_lex_error error at at.inc))))
 
@@ -55,15 +57,15 @@
 
 	(fn line_comment_end
 		(:doc "Skip a line comment up to a physical line ending or EOF.")
-		(params (source (& ([] u8))) (start i32))
-		(returns i32)
+		(params (source (& ([] u8))) (start u32))
+		(returns u32)
 		(body
 			(let-mut cursor start)
 			(while
 				(:doc "Only actual CR and LF bytes end a line comment.")
-				(cursor.lt source.len.to-i32)
+				(cursor.lt source.len)
 				(body
-					(let byte source[cursor.to-u32])
+					(let byte source[cursor])
 					(if
 						(:doc "Leave the line break for the whitespace check.")
 						(bool:or (byte.eq 10u8) (byte.eq 13u8))
@@ -72,33 +74,33 @@
 			(return cursor)))
 
 	(fn block_comment_end
-		(:doc "Find the byte after the first block-comment closer, or return -1.")
-		(params (source (& ([] u8))) (start i32))
-		(returns i32)
+		(:doc "Find the byte after the first block-comment closer, with absence for an unterminated comment.")
+		(params (source (& ([] u8))) (start u32))
+		(returns BytePosition)
 		(body
 			(let-mut cursor start)
 			(while
 				(:doc "A closer needs room for both bytes.")
-				(cursor.lt source.len.to-i32.dec)
+				(bool:and (cursor.lt source.len) (u32:lt 1u32 (source.len.sub cursor)))
 				(body
 					(if
 						(:doc "The first star followed by slash terminates the comment.")
-						(bool:and (u8:eq source[cursor.to-u32] 42u8)
-							(u8:eq source[cursor.inc.to-u32] 47u8))
-						(then (return (cursor.add 2i32))))
+						(bool:and (u8:eq source[cursor] 42u8)
+							(u8:eq source[cursor.inc] 47u8))
+						(then (return (call byte_position (cursor.add 2u32)))))
 					(set cursor cursor.inc)))
-			(return -1i32)))
+			(return (call no_byte_position))))
 
 	(fn json_skip_trivia
 		(:doc "Advance through JSON whitespace and both JSONC comment forms.")
-		(params (source (& ([] u8))) (start i32))
+		(params (source (& ([] u8))) (start u32))
 		(returns JsonToken)
 		(body
 			(let-mut cursor start)
 			(let length source.len)
 			(while
 				(:doc "Stop at the first significant byte or retain an unterminated comment's span.")
-				(cursor.lt length.to-i32)
+				(cursor.lt length)
 				(body
 					(let byte source[cursor.to-u32])
 					(let next cursor.inc)
@@ -127,14 +129,14 @@
 										next.inc))
 									(if
 										(:doc "An open block comment consumes the remaining view in its diagnostic.")
-										end.ltz
-										(then (return (call json_lex_error 6u32 cursor length.to-i32))))
-									(set cursor end)))))))
+										end/known.not
+										(then (return (call json_lex_error 6u32 cursor length))))
+									(set cursor end/value)))))))
 			(return (call json_token 0u32 start cursor))))
 
 	(fn json_scan_string
 		(:doc "Scan a JSON string and validate its decoded Unicode scalar values.")
-		(params (source (& ([] u8))) (start i32))
+		(params (source (& ([] u8))) (start u32))
 		(returns JsonToken)
 		(body
 			(let span (call scan_double_quoted (& source) start (bool false)))
@@ -159,8 +161,8 @@
 
 	(fn digit_end
 		(:doc "Advance past a run of decimal digits.")
-		(params (source (& ([] u8))) (start i32))
-		(returns i32)
+		(params (source (& ([] u8))) (start u32))
+		(returns u32)
 		(body
 			(let-mut cursor start)
 			(while
@@ -171,7 +173,7 @@
 
 	(fn json_scan_number
 		(:doc "Recognize the JSON number grammar and keep the unconverted lexeme.")
-		(params (source (& ([] u8))) (start i32))
+		(params (source (& ([] u8))) (start u32))
 		(returns JsonToken)
 		(body
 			(let-mut cursor start)
@@ -225,14 +227,14 @@
 
 	(fn json_literal
 		(:doc "Check the selected keyword and report its first missing or invalid suffix byte.")
-		(params (source (& ([] u8))) (start i32) (kind u32) (keyword (& ([] u8))))
+		(params (source (& ([] u8))) (start u32) (kind u32) (keyword (& ([] u8))))
 		(returns JsonToken)
 		(body
 			(let width keyword.len)
-			(let-mut index 1i32)
+			(let-mut index 1u32)
 			(while
 				(:doc "The dispatch matched the first byte. Compare the remaining bytes in source order.")
-				(index.lt width.to-i32)
+				(index.lt width)
 				(body
 					(let cursor (start.add index))
 					(if
@@ -241,11 +243,11 @@
 							keyword[index.to-u32])
 						(then (return (call json_error_at (& source) 5u32 cursor))))
 					(set index index.inc)))
-			(return (call json_token kind start (start.add width.to-i32)))))
+			(return (call json_token kind start (start.add width)))))
 
 	(fn json_scan_value
 		(:doc "Read the next value token at a significant input byte.")
-		(params (source (& ([] u8))) (start i32))
+		(params (source (& ([] u8))) (start u32))
 		(returns JsonToken)
 		(body
 			(let byte (call json_peek (& source) start))

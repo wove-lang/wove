@@ -26,7 +26,7 @@
 	(use wove-file "./entries/group.wove" (only execute_build_group))
 	(use wove-file "./entries/paths.wove" (only resolve_build_paths check_command_inputs))
 	(use wove-file "./protection.wove" (only protect_destinations no_destination_protection (type BuildProtection)))
-	(use wove-file "../source/scan.wove" (only admit_source))
+	(use wove-file "../source/scan.wove" (only source_invalid))
 	(use wove-file "../source/target.wove" (only (value library_mode) (type SelectionContext)))
 	(use wove-file "./source.wove" (only compile_input))
 	(use wove-file "./arguments.wove" (only frontend_capacity write_probe_options))
@@ -70,7 +70,7 @@
 		(body
 			(if
 				(:doc "Point an invalid path at its original operand before a file read.")
-				(i32:lt -1i32 (call admit_source (& path)))
+				(call source_invalid (& path))
 				(then (return (call report_argv 3u32 index (& non_utf8_source) human))))
 			(return 0i32)))
 
@@ -83,14 +83,14 @@
 		(returns i32)
 		(body
 			(let no_stage ([]:alloc u8 0u32))
-			(let capacity (call frontend_capacity bytes.len.to-i32 config.len.to-i32 invocation/rows 0u64))
+			(let capacity (call frontend_capacity bytes.len config.len invocation/rows.to-u32 0u64))
 			(let-mut options ([]:alloc u8 capacity.to-u32))
 			(let frontend (call write_probe_options (& bytes) (& config)
 				invocation (& arguments) (& nodes)
 				(& settings) (& no_stage) (bool false) (&mut options)))
 			(if
 				(:doc "An unrepresentable definition list must fail before cfg selection.")
-				frontend/common_end.ltz
+				frontend/valid.not
 				(then (return (call report_native_argument_failure human))))
 			(let end frontend/probe_end)
 			(let flags (& (options.range frontend/defines_start.to-u32 frontend/defines_end.to-u32)))
@@ -217,9 +217,9 @@
 				(body
 					(let path (& paths[order[row.to-u32].to-u32]))
 					(let width (bytes.len.to-u64.add path.len.to-u64))
-					(if (width.gt 2147483647u64) (then (return (call report_native_argument_failure human))))
+					(if (width.gt 4294967295u64) (then (return (call report_native_argument_failure human))))
 					(let-mut arena ([]:alloc u8 width.to-u32))
-					(let start (call append_bytes (& bytes) (&mut arena) 0i32))
+					(let start (call append_bytes (& bytes) (&mut arena) 0u32))
 					(let end (call append_bytes (& path) (&mut arena) start))
 					(let-mut effective ([]:alloc CommandArgument invocation/rows.inc.to-u32))
 					(let-mut index 0i32)
@@ -228,7 +228,7 @@
 						(index.lt invocation/rows)
 						(body (effective.set index.to-u32 arguments[index.to-u32]) (set index index.inc)))
 					(effective.set index.to-u32 (CommandArgument.new (rule -1i32) (form 0u32) (argv_index 0i32)
-						(start start) (end end) (scalar 0u32)))
+						(start start) (end end) (scalar 0u32) (span_known (bool true))))
 					(let command (call command_with_inputs invocation index.inc 1i32))
 					(let result (call execute_entry index (& arena) (& config)
 						command (& effective) (& nodes) (& settings) human (&mut timer) (& environment) (&mut targets)))
@@ -298,7 +298,7 @@
 				(& no_project_source) (bool false) (&mut nodes) (&mut settings)
 				(&mut arguments)))
 			(call timing_human (&mut timer) invocation/argv_human)
-			(return (call report_file (& project_file) 64u32 0i32 0i32
+			(return (call report_file (& project_file) 64u32 0u32 0u32
 				(& unreadable_file) invocation/argv_human))))
 
 	(fn run_native_build
@@ -311,9 +311,9 @@
 			(let has_config (bool:not (call file_is_absent stamp)))
 			(if
 				(:doc "Only a genuinely absent project falls back to built-in defaults.")
-				(has_config.and size.ltz)
+				(has_config.and (stamp/state.not-eq 1u8))
 				(then (return (call report_project_read (& bytes) (& argv) timing_index (&mut timer)))))
-			(let-mut length 0i32)
+			(let-mut length 0u32)
 			(if
 				(:doc "Size the Wove-owned config view from the optional file.")
 				has_config
@@ -328,15 +328,16 @@
 						(:doc "Read failures belong to the project file.")
 						read.not
 						(then (return (call report_project_read (& bytes) (& argv) timing_index (&mut timer)))))))
-			(let capacity length.inc)
+			(let capacity (if
+				(:doc "Byte length does not limit input admission; this allocation only reserves signed JSON row identities.")
+				(length.not-lt 2147483647u32) (then 2147483647u32) (else length.inc)))
 			(let-mut nodes ([]:alloc JsonNode capacity.to-u32))
 			(let-mut settings ([]:alloc ProjectSetting capacity.to-u32))
 			(let arguments_width (argv.len.to-u64.add config.len.to-u64))
-			(if
-				(:doc "Effective paths must fit the compiler's signed arena and argument views.")
-				(u64:lt 2147483647u64 arguments_width)
-				(then (return (call report_native_argument_failure (bool false)))))
-			(let-mut arguments ([]:alloc CommandArgument arguments_width.to-u32))
+			(let argument_capacity (if
+				(:doc "Clamp a conservative byte-derived allocation bound to the real command-row identity domain, without rejecting source bytes.")
+				(arguments_width.gt 2147483647u64) (then 2147483647u32) (else arguments_width.to-u32)))
+			(let-mut arguments ([]:alloc CommandArgument argument_capacity))
 			(let invocation (call resolve_timed_command (& bytes) (& argv) timing_index
 				(& config) has_config
 				(&mut nodes) (&mut settings) (&mut arguments)))
@@ -376,11 +377,11 @@
 				(then (return (call run_format_command (& bytes) (& config) invocation
 					(& arguments) (& nodes) (& settings) human (&mut timer)))))
 			(let environment (call capture_environment))
-			(let bytes_width (call command_input_capacity bytes.len.to-i32 (& config) (& nodes)
+			(let bytes_width (call command_input_capacity bytes.len (& config) (& nodes)
 				(& settings) invocation (& arguments) (& environment)))
 			(if
 				(:doc "Expanded paths must fit one signed argument arena before materialization copies their selected bytes.")
-				(u64:lt 2147483647u64 bytes_width)
+				(u64:lt 4294967295u64 bytes_width)
 				(then (return (call report_native_argument_failure human))))
 			(let-mut effective_bytes ([]:alloc u8 bytes_width.to-u32))
 			(let inputs (call materialize_command_inputs (& bytes) (& config)
@@ -435,23 +436,23 @@
 							(call is_version_argument (& argument)))
 						(then (return (call print_version))))))
 			(let-mut index first)
-			(let-mut length 0i32)
+			(let-mut length 0u32)
 			(while
 				(:doc "Measure only user arguments before reserving the parser's storage.")
 				(index.lt count.to-i32)
 				(body
 					(let width ([]:len argv[index.to-u32]))
 					(if
-						(:doc "The private parser uses signed byte offsets into the combined arena.")
-						(i32:lt (i32:sub 2147483647i32 length) width.to-i32)
+						(:doc "The combined argument arena must fit the full unsigned byte domain.")
+						(u32:lt (u32:sub 4294967295u32 length) width)
 						(then
 							(let written (call write_stderr_line (& host_arguments_failed)))
 							(return 1i32)))
-					(set length (length.add width.to-i32))
+					(set length (length.add width))
 					(set index index.inc)))
 			(let-mut bytes ([]:alloc u8 length.to-u32))
 			(let-mut spans ([]:alloc ArgSpan (count.sub first.to-u32)))
-			(let-mut offset 0i32)
+			(let-mut offset 0u32)
 			(set index first)
 			(while
 				(:doc "Each original user argument gets one parser span, including empty strings.")

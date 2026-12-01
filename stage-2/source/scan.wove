@@ -7,6 +7,8 @@
 	spans and links for forms, atoms, and metadata. Rendering uses those links to copy
 	the original token spellings into caller-provided storage.`)
 
+	(use wove-file "../text/position.wove" (only (type BytePosition) byte_position no_byte_position))
+
 	(use wove-file "./failure.wove" (only no_source_failure (type SourceFailure) source_failure))
 
 	(use wove-file "../c/identifiers.wove" (only is_c_identifier_start is_c_identifier_byte is_c_identifier))
@@ -16,10 +18,10 @@
 	(use wove-file "../text/quoted.wove" (only scan_double_quoted))
 	(use wove-file "../text/character.wove" (only scan_character_span decode_character))
 
-	(use wove-file "./receiver_words.wove" (only receiver_separator preceding_receiver_separator ordinary_receiver_rows
+	(use wove-file "./receiver_words.wove" (only has_receiver_separator preceding_receiver_separator ordinary_receiver_rows
 		scan_receiver_word invalid_receiver_word has_implicit_operand dotted_head_kind
 		(type ReceiverWord) (value receiver_chain_head) (value postfix_operation_head)))
-	(use wove-file "./postfix.wove" (only source_bracket_count postfix_name_end attached_bracket_root bracket_root (value index_get_head)))
+	(use wove-file "./postfix.wove" (only source_bracket_count postfix_name_end attached_bracket_root has_bracket_root (value index_get_head)))
 	(use wove-file "./array_heads.wove" (only has_array_head_prefix is_array_head))
 	(use wove-file "./field_paths.wove" (only preceding_field_separator (value field_path_get_head)))
 	(use wove-file "./borrows.wove" (only read_borrow_head))
@@ -30,30 +32,30 @@
 
 	(struct Token
 		(:doc "Keep a lexical token's kind and half-open byte range, or the range of a lexical error.")
-		(fields (kind u32) (start i32) (end i32) (error u32) (reason u32)))
+		(fields (kind u32) (start u32) (end u32) (error u32) (reason u32)))
 	(struct SourceDiagnostic
 		(:doc "Report a source admission error at its original half-open byte span.")
-		(fields (error u32) (start i32) (end i32)))
+		(fields (error u32) (start u32) (end u32)))
 	(struct SourcePosition
 		(:doc "Translate a byte location to the one-based line and column used in diagnostics.")
 		(fields (line u32) (column u32)))
 	(struct FormCheck
 		(:doc "Measure the source rows and normalized receiver rows needed to admit one checked form.")
-		(fields (rows u32) (start i32) (end i32) (error u32) (receiver_rows u32) (failure SourceFailure)))
+		(fields (rows u32) (start u32) (end u32) (error u32) (receiver_rows u32) (failure SourceFailure)))
 	(struct IndexRegion
 		(:doc "Keep a bracket's bounds, checked row count, and deferred construction slot.")
-		(fields (start i32) (end i32) (checked FormCheck) (parent i32) (first i32)))
+		(fields (start u32) (end u32) (closed bool) (checked FormCheck) (parent i32) (first i32)))
 	(struct SourceNode
 		(:doc "A source row with checked annotations and its ordinal within the owning function.")
-		(fields (kind u32) (start i32) (end i32) (parent i32) (first_child i32) (next_sibling i32)
+		(fields (kind u32) (start u32) (end u32) (parent i32) (first_child i32) (next_sibling i32)
 			(bridge_project i32) (bridge_default i32) (generic_kind u8) (generic_value u32)
 			(c_ordinal i32)))
 	(struct RenderResult
 		(:doc "Report the populated rendering prefix or an error that prevented a complete result.")
-		(fields (written i32) (error u32)))
+		(fields (written u32) (error u32)))
 	(struct RenderGap
 		(:doc "Describe the line breaks and indentation inserted between two rendered source nodes.")
-		(fields (lines i32) (padding i32)))
+		(fields (lines u32) (padding u32)))
 	(struct BridgeOpening
 		(:doc "Locate the authored header and its diagnostic anchor before checking C bridge members.")
 		(fields (header i32) (site i32) (error u32)))
@@ -90,16 +92,16 @@
 
 	(fn skip_whitespace
 		(:doc `Resume at the supplied cursor and leave the first non-whitespace byte unconsumed.`)
-		(params (source (& ([] u8))) (start i32))
-		(returns i32)
+		(params (source (& ([] u8))) (start u32))
+		(returns u32)
 		(body
 			(let end source.len)
 			(let-mut cursor start)
 			(while
 				(:doc "The end cursor needs no byte load.")
-				(cursor.lt end.to-i32)
+				(cursor.lt end)
 				(body
-					(let byte source[cursor.to-u32])
+					(let byte source[cursor])
 					(let width (call whitespace_width (& source) cursor byte))
 					(if
 						(:doc "Preserve the offset of the first byte that can start a token.")
@@ -111,9 +113,9 @@
 	(fn source_offset
 		(:doc `Find the first significant byte or the end of this view.`)
 		(params (source (& ([] u8))))
-		(returns i32)
+		(returns u32)
 		(body
-			(return (call skip_whitespace (& source) 0i32))))
+			(return (call skip_whitespace (& source) 0u32))))
 
 	(fn source_kind
 		(:doc `Classify the first significant byte for callers that only need its original byte kind.`)
@@ -126,7 +128,7 @@
 			(let offset (call source_offset (& source)))
 			(if
 				(:doc "Return the EOF kind before another load can reach the end of the view.")
-				(offset.eq source.len.to-i32)
+				(offset.eq source.len)
 				(then (return 0u32)))
 			(let byte source[offset.to-u32])
 			(if
@@ -137,15 +139,15 @@
 
 	(fn bare_atom_end
 		(:doc `Find the exclusive end of an atom whose first byte has already been accepted.`)
-		(params (source (& ([] u8))) (next i32) (length i32) (brackets bool))
-		(returns i32)
+		(params (source (& ([] u8))) (next u32) (length u32) (brackets bool))
+		(returns u32)
 		(body
 			(let-mut cursor next)
 			(while
 				(:doc "The view can end immediately after the last atom byte.")
 				(cursor.lt length)
 				(body
-					(let byte source[cursor.to-u32])
+					(let byte source[cursor])
 					(if
 						(:doc "Stop before the first byte of any separator or token delimiter.")
 						(bool:or
@@ -153,7 +155,7 @@
 								(call is_parenthesis byte)
 								(bool:or (call is_semicolon_or_quote byte)
 									(brackets.and (bool:or (byte.eq 91u8) (byte.eq 93u8)))))
-							(i32:gtz (call whitespace_width (& source) cursor byte)))
+							(u32:gtz (call whitespace_width (& source) cursor byte)))
 						(then (return cursor)))
 					(set cursor cursor.inc)))
 			(return cursor)))
@@ -168,7 +170,7 @@
 
 	(fn lexical_error
 		(:doc `Keep the raw extent of a lexical error for the caller.`)
-		(params (code u32) (start i32) (end i32))
+		(params (code u32) (start u32) (end u32))
 		(returns Token)
 		(body
 			(return (Token.new
@@ -176,7 +178,7 @@
 
 	(fn lexical_failure
 		(:doc "Attach the scanner branch's proven reason without changing its token kind, code or byte extent.")
-		(params (code u32) (start i32) (end i32) (reason u32)) (returns Token)
+		(params (code u32) (start u32) (end u32) (reason u32)) (returns Token)
 		(body
 			(let-mut token (call lexical_error code start end))
 			(set token/reason reason)
@@ -184,7 +186,7 @@
 
 	(fn scan_quoted
 		(:doc "Translate a shared double-quoted span into the Wove token and diagnostic kinds.")
-		(params (source (& ([] u8))) (start i32))
+		(params (source (& ([] u8))) (start u32))
 		(returns Token)
 		(body
 			(let span (call scan_double_quoted (& source) start (bool true)))
@@ -203,7 +205,7 @@
 
 	(fn scan_character
 		(:doc "Validate a single byte value and retain the complete character token spelling.")
-		(params (source (& ([] u8))) (start i32)) (returns Token)
+		(params (source (& ([] u8))) (start u32)) (returns Token)
 		(body
 			(let span (call scan_character_span (& source) start))
 			(let end span/end)
@@ -217,7 +219,7 @@
 				(then
 					(if
 						(:doc "Keep unsupported and malformed escapes in the existing error category.")
-						(call is_head_byte (& source) start 1i32 92u8)
+						(call is_head_byte (& source) start 1u32 92u8)
 						(then (return (call lexical_failure 3u32 start end invalid_character_escape))))
 					(return (call lexical_error 25u32 start end))))
 			(return (Token.new (kind character_token) (error 0u32) (start start) (end end) (reason 0u32)))))
@@ -227,16 +229,16 @@
 		(:expect
 			(tests "stage-2/lexer_stream.wove" "stage-2/lexer_errors.tsv")
 			(issues "gh:wove-lang/wove:53"))
-		(params (source (& ([] u8))) (start i32))
+		(params (source (& ([] u8))) (start u32))
 		(returns Token)
 		(body
 			(let length source.len)
 			(let-mut cursor start.inc)
 			(while
 				(:doc "Advance from the opening delimiter without stepping outside the view.")
-				(cursor.lt length.to-i32)
+				(cursor.lt length)
 				(body
-					(let byte source[cursor.to-u32])
+					(let byte source[cursor])
 					(set cursor cursor.inc)
 					(if
 						(:doc "Only a backtick can end the string.")
@@ -244,13 +246,13 @@
 						(then
 							(if
 								(:doc "Consume a doubled backtick only when both bytes are in the view.")
-								(bool:and (cursor.lt length.to-i32)
-									(u8:eq source[cursor.to-u32] 96u8))
+								(bool:and (cursor.lt length)
+									(u8:eq source[cursor] 96u8))
 								(then (set cursor cursor.inc))
 								(else
 									(return (Token.new
 											(kind 2u32) (error 0u32) (start start) (end cursor) (reason 0u32)))))))))
-			(return (call lexical_failure 2u32 start length.to-i32 unterminated_raw_string))))
+			(return (call lexical_failure 2u32 start length unterminated_raw_string))))
 
 	(fn scan_token_range
 		(:doc `Scan one token in a view already checked by ``admit_source``.
@@ -267,7 +269,7 @@
 			(issues
 				"gh:wove-lang/wove:29" "gh:wove-lang/wove:31" "gh:wove-lang/wove:33"
 				"gh:wove-lang/wove:34"))
-		(params (source (& ([] u8))) (cursor i32) (length i32) (brackets bool))
+		(params (source (& ([] u8))) (cursor u32) (length u32) (brackets bool))
 		(returns Token)
 		(body
 			(let start (call skip_whitespace (& source) cursor))
@@ -276,13 +278,13 @@
 				(start.not-lt length)
 				(then
 					(return (Token.new (kind 0u32) (error 0u32) (start length) (end length) (reason 0u32)))))
-			(let byte source[start.to-u32])
+			(let byte source[start])
 			(let next start.inc)
 			(if
 				(:doc "An empty bracket family stays one authored atom rather than opening an index region.")
 				(brackets.and (call has_array_head_prefix (& source) start length))
 				(then
-					(let end (call bare_atom_end (& source) (start.add 2i32) length brackets))
+					(let end (call bare_atom_end (& source) (start.add 2u32) length brackets))
 					(return (Token.new (kind 1u32) (error 0u32) (start start) (end end) (reason 0u32)))))
 			(if
 				(:doc "Parentheses and enabled brackets are one-byte delimiter tokens.")
@@ -314,26 +316,26 @@
 
 	(fn scan_token
 		(:doc "Read the raw token stream used by source inspection and formatting.")
-		(params (source (& ([] u8))) (cursor i32))
+		(params (source (& ([] u8))) (cursor u32))
 		(returns Token)
-		(body (return (call scan_token_range (& source) cursor source.len.to-i32 (bool false)))))
+		(body (return (call scan_token_range (& source) cursor source.len.to-u32 (bool false)))))
 
 	(fn admit_source
 		(:doc `Admit the entire byte view once before tokenization.
 
-		Return -1 for valid UTF-8 or the view-relative byte offset of the first
+		Return an unknown position for valid UTF-8 or the byte offset of the first
 		malformed sequence. The caller keeps the original bytes for scanning and diagnostics.`)
 		(:expect
 			(tests "stage-2/lexer_errors.tsv")
 			(issues "gh:wove-lang/wove:32"))
 		(params (source (& ([] u8))))
-		(returns i32)
+		(returns BytePosition)
 		(body (return (call utf8_invalid_offset (& source)))))
 
 	(fn whitespace_width
 		(:doc `Return the byte width of a seed separator at the cursor, or zero.`)
-		(params (source (& ([] u8))) (cursor i32) (lead u8))
-		(returns i32)
+		(params (source (& ([] u8))) (cursor u32) (lead u8))
+		(returns u32)
 		(body
 			(if
 				(:doc "ASCII uses the seed's two contiguous separator ranges.")
@@ -342,31 +344,31 @@
 					(if
 						(:doc "Return a single-byte width for either ASCII range.")
 						(call is_ascii_whitespace lead)
-						(then (return 1i32)))
-					(return 0i32)))
-			(let remaining (source.len.to-i32.sub cursor))
+						(then (return 1u32)))
+					(return 0u32)))
+			(let remaining (source.len.sub cursor))
 			(if
 				(:doc "U+0085 and U+00A0 are the only two-byte separators.")
 				(lead.eq 194u8)
 				(then
 					(if
 						(:doc "Keep the second-byte load inside this view.")
-						(remaining.lt 2i32)
-						(then (return 0i32)))
-					(let second source[cursor.inc.to-u32])
+						(remaining.lt 2u32)
+						(then (return 0u32)))
+					(let second source[cursor.inc])
 					(if
 						(:doc "The C2 prefix has two accepted suffixes.")
 						(bool:or (second.eq 133u8) (second.eq 160u8))
-						(then (return 2i32)))
-					(return 0i32)))
+						(then (return 2u32)))
+					(return 0u32)))
 			(if
 				(:doc "Three-byte separators start with E1, E2, or E3 and need both suffix bytes.")
 				(bool:or
-					(remaining.lt 3i32)
+					(remaining.lt 3u32)
 					(bool:or (lead.lt 225u8) (u8:lt 227u8 lead)))
-				(then (return 0i32)))
-			(let second source[cursor.inc.to-u32])
-			(let third source[(u32:from-i32 (cursor.add 2i32))])
+				(then (return 0u32)))
+			(let second source[cursor.inc])
+			(let third source[(cursor.add 2u32)])
 			(if
 				(:doc "E1 9A 80 is U+1680.")
 				(lead.eq 225u8)
@@ -374,8 +376,8 @@
 					(if
 						(:doc "U+1680 occupies all three bytes.")
 						(bool:and (second.eq 154u8) (third.eq 128u8))
-						(then (return 3i32)))
-					(return 0i32)))
+						(then (return 3u32)))
+					(return 0u32)))
 			(if
 				(:doc "E3 80 80 is U+3000.")
 				(lead.eq 227u8)
@@ -383,12 +385,12 @@
 					(if
 						(:doc "The E3 prefix has one accepted suffix.")
 						(bool:and (second.eq 128u8) (third.eq 128u8))
-						(then (return 3i32)))
-					(return 0i32)))
+						(then (return 3u32)))
+					(return 0u32)))
 			(if
 				(:doc "E2 81 9F is U+205F.")
 				(bool:and (second.eq 129u8) (third.eq 159u8))
-				(then (return 3i32)))
+				(then (return 3u32)))
 			(if
 				(:doc "E2 80 covers U+2000 through U+200A, U+2028, U+2029, and U+202F.")
 				(bool:and
@@ -398,31 +400,37 @@
 						(bool:or
 							(bool:or (third.eq 168u8) (third.eq 169u8))
 							(third.eq 175u8))))
-				(then (return 3i32)))
-			(return 0i32)))
+				(then (return 3u32)))
+			(return 0u32)))
+
+	(fn source_invalid
+		(:doc "Check source admission when a caller needs only whether malformed UTF-8 is present.")
+		(params (source (& ([] u8)))) (returns bool)
+		(body
+			(let invalid (call admit_source (& source)))
+			(return invalid/known)))
 
 	(fn source_diagnostic
-		(:doc `Expose admission failures in the same diagnostic code space as lexical errors.`)
-		(params (source (& ([] u8))))
-		(returns SourceDiagnostic)
+		(:doc "Expose admission failures in the same diagnostic code space as lexical errors.")
+		(params (source (& ([] u8)))) (returns SourceDiagnostic)
 		(body
-			(let start (call admit_source (& source)))
+			(let invalid (call admit_source (& source)))
 			(if
 				(:doc "Successful admission carries no primary span.")
-				start.ltz
-				(then
-					(return SourceDiagnostic.alloc)))
+				invalid/known.not
+				(then (return SourceDiagnostic.alloc)))
+			(let start invalid/value)
 			(let end
-				(:doc "Anchor malformed UTF-8 at its lead byte, even when the sequence is clipped.") start.inc)
+				(:doc "The invalid lead byte is inside the view, so its exclusive end remains representable.") start.inc)
 			(return (SourceDiagnostic.new (error 5u32) (start start) (end end)))))
 
 	(fn source_position
 		(:doc `Map a view-relative span start to its coordinates in the parent source.`)
-		(params (parent (& ([] u8))) (view_start i32) (span_start i32))
+		(params (parent (& ([] u8))) (view_start u32) (span_start u32))
 		(returns SourcePosition)
 		(body
 			(let target (view_start.add span_start))
-			(let-mut cursor 0i32)
+			(let-mut cursor 0u32)
 			(let-mut line 1u32)
 			(let-mut column 1u32)
 			(let-mut previous_cr (bool false))
@@ -430,7 +438,7 @@
 				(:doc "Only bytes before the requested start can advance its coordinates.")
 				(cursor.lt target)
 				(body
-					(let byte parent[cursor.to-u32])
+					(let byte parent[cursor])
 					(if
 						(:doc "Count each physical line break once, including a CRLF pair.")
 						(call is_line_ending byte)
@@ -446,7 +454,7 @@
 							(if
 								(:doc "Count malformed bytes individually to preserve subsequent line breaks.")
 								width.eqz
-								(then (set width 1i32)))
+								(then (set width 1u32)))
 							(let remaining (target.sub cursor))
 							(if
 								(:doc "An offset inside a scalar still belongs to that scalar's column.")
@@ -460,7 +468,7 @@
 
 	(fn form_failure
 		(:doc `Carry the first failure's original span back through the form check.`)
-		(params (error u32) (start i32) (end i32))
+		(params (error u32) (start u32) (end u32))
 		(returns FormCheck)
 		(body
 			(return (FormCheck.new
@@ -468,7 +476,7 @@
 
 	(fn form_failure_reason
 		(:doc "Preserve one rejected form's original result and the exact branch facts known before tree allocation.")
-		(params (error u32) (start i32) (end i32) (reason u32) (related i32)) (returns FormCheck)
+		(params (error u32) (start u32) (end u32) (reason u32) (related BytePosition)) (returns FormCheck)
 		(body
 			(let-mut checked (call form_failure error start end))
 			(set checked/failure (call source_failure reason related))
@@ -477,20 +485,20 @@
 	(fn form_token_failure
 		(:doc "Forward a failed token's captured lexical reason without inferring meaning from its shared error code.")
 		(params (token Token)) (returns FormCheck)
-		(body (return (call form_failure_reason token/error token/start token/end token/reason -1i32))))
+		(body (return (call form_failure_reason token/error token/start token/end token/reason (call no_byte_position)))))
 
 	(fn unclosed_form_start
 		(:doc `Locate the last opener at the final depth of a stream that reached EOF.`)
 		(params (source (& ([] u8))) (final_depth i32))
-		(returns i32)
+		(returns u32)
 		(body
 			(let length source.len)
-			(let-mut cursor 0i32)
+			(let-mut cursor 0u32)
 			(let-mut depth 0i32)
-			(let-mut opener 0i32)
+			(let-mut opener 0u32)
 			(while
 				(:doc "Rescan only after the first pass proves the tokens reach EOF.")
-				(cursor.lt length.to-i32)
+				(cursor.lt length)
 				(body
 					(let token (call scan_token (& source) cursor))
 					(let kind token/kind)
@@ -528,7 +536,7 @@
 				admission_error.gtz
 				(then
 					(return (call form_failure_reason admission_error
-							admission/start admission/end invalid_source_utf8 -1i32))))
+							admission/start admission/end invalid_source_utf8 (call no_byte_position)))))
 			(let capacity (call source_bracket_count (& source)))
 			(if
 				(:doc "Allocate delimiter links only for source that can contain indexing.")
@@ -539,11 +547,11 @@
 					(let count (call link_brackets (& source) (&mut offsets) (&mut regions)))
 					(call check_index_regions (& source) (& offsets) (&mut regions) count)
 					(return (call check_source_region (& source) (& offsets)
-						(& regions) 0i32 source.len.to-i32 (bool false)))))
+						(& regions) 0u32 source.len (bool false)))))
 			(let empty ([]:new ([] i32 1) 0i32))
 			(let unused ([]:alloc IndexRegion 0u32))
 			(return (call check_source_region (& source) (& empty)
-				(& unused) 0i32 source.len.to-i32 (bool false)))))
+				(& unused) 0u32 source.len (bool false)))))
 
 	(fn link_brackets
 		(:doc "Pair bracket tokens in one pass so nested indexes do not rescan their contents.")
@@ -551,7 +559,7 @@
 		(returns i32)
 		(body
 			(let end source.len)
-			(let-mut cursor 0i32)
+			(let-mut cursor 0u32)
 			(let-mut open 0i32)
 			(let-mut count 0i32)
 			(let-mut depth 0i32)
@@ -559,9 +567,9 @@
 			(let-mut head (bool false))
 			(while
 				(:doc "Keep open delimiter links in source order and reuse them as construction slots.")
-				(cursor.lt end.to-i32)
+				(cursor.lt end)
 				(body
-					(let token (call scan_token_range (& source) cursor end.to-i32 metadata.ltz))
+					(let token (call scan_token_range (& source) cursor end metadata.ltz))
 					(if token/error.gtz (then (return count)))
 					(set cursor token/end)
 					(if
@@ -582,7 +590,7 @@
 						(then
 							(set count count.inc)
 							(offsets.set token/start.to-u32 count)
-							(regions.set count.to-u32 (IndexRegion.new (start token/start) (end -1i32)
+							(regions.set count.to-u32 (IndexRegion.new (start token/start) (end 0u32) (closed (bool false))
 								(checked FormCheck.alloc) (parent open) (first 0i32)))
 							(set open count)))
 					(if
@@ -590,7 +598,7 @@
 						(bool:and (token/kind.eq 93u32) open.gtz)
 						(then
 							(let region regions[open.to-u32])
-							(regions.set open.to-u32 (IndexRegion.new (start region/start) (end cursor)
+							(regions.set open.to-u32 (IndexRegion.new (start region/start) (end cursor) (closed (bool true))
 								(checked FormCheck.alloc) (parent 0i32) (first 0i32)))
 							(set open region/parent)))))
 			(return count)))
@@ -609,23 +617,24 @@
 					(let region regions[cursor.to-u32])
 					(if
 						(:doc "Keep unmatched delimiters for the ordinary lexical error path.")
-						(region/end.gt region/start)
+						region/closed
 						(then
 							(let checked (call check_source_region (& source) (& offsets)
 								(& regions) region/start.inc region/end.dec (bool true)))
-							(regions.set cursor.to-u32 (IndexRegion.new (start region/start) (end region/end)
+							(regions.set cursor.to-u32 (IndexRegion.new (start region/start) (end region/end) (closed region/closed)
 								(checked checked) (parent 0i32) (first 0i32)))))
 					(set cursor cursor.dec)))))
 
 	(fn bracket_step
 		(:doc "Find the matching bracket using the normal literal scanner for opaque text.")
-		(params (source (& ([] u8))) (offsets (& ([] i32))) (regions (& ([] IndexRegion))) (start i32) (limit i32))
+		(params (source (& ([] u8))) (offsets (& ([] i32))) (regions (& ([] IndexRegion))) (start u32) (limit u32))
 		(returns Token)
 		(body
-			(let close regions[offsets[start.to-u32].to-u32]/end)
+			(let region regions[offsets[start.to-u32].to-u32])
+			(let close region/end)
 			(if
 				(:doc "A cached pair inside this source region already proved both token boundaries.")
-				(bool:and (close.gt start) (close.le limit))
+				(region/closed.and (close.le limit))
 				(then (return (Token.new (kind 91u32) (start start) (end close) (error 0u32) (reason 0u32)))))
 			(let-mut cursor start.inc)
 			(let-mut depth 1i32)
@@ -646,7 +655,7 @@
 
 	(fn postfix_step
 		(:doc "Read one attached bracket, field, or operation and retain its complete suffix span.")
-		(params (source (& ([] u8))) (offsets (& ([] i32))) (regions (& ([] IndexRegion))) (start i32) (limit i32))
+		(params (source (& ([] u8))) (offsets (& ([] i32))) (regions (& ([] IndexRegion))) (start u32) (limit u32))
 		(returns Token)
 		(body
 			(if
@@ -669,7 +678,7 @@
 			(if
 				(:doc "Only normal separators can end an attached expression before its containing form.")
 				(bool:not (bool:or (call is_parenthesis byte) (bool:or (call is_semicolon_or_quote byte)
-					(i32:gtz (call whitespace_width (& source) start byte)))))
+					(u32:gtz (call whitespace_width (& source) start byte)))))
 				(then
 					(if
 						(:doc "A closing bracket beyond the consumed index is unmatched; an enclosing region excludes its own closer from this limit.")
@@ -680,7 +689,7 @@
 
 	(fn check_postfix_chain
 		(:doc "Count canonical wrappers and all index expression rows while keeping one raw source token.")
-		(params (source (& ([] u8))) (offsets (& ([] i32))) (regions (& ([] IndexRegion))) (root i32) (limit i32) (head bool) (check bool))
+		(params (source (& ([] u8))) (offsets (& ([] i32))) (regions (& ([] IndexRegion))) (root u32) (limit u32) (head bool) (check bool))
 		(returns FormCheck)
 		(body
 			(let-mut cursor root)
@@ -719,16 +728,17 @@
 
 	(fn check_source_region
 		(:doc "Validate a document root or exactly one ordinary expression in a bracket.")
-		(params (source (& ([] u8))) (offsets (& ([] i32))) (regions (& ([] IndexRegion))) (begin i32) (length i32) (expression bool))
+		(params (source (& ([] u8))) (offsets (& ([] i32))) (regions (& ([] IndexRegion))) (begin u32) (length u32) (expression bool))
 		(returns FormCheck)
 		(body
 			(let-mut cursor begin)
 			(let-mut rows 1u32)
 			(let-mut depth 0i32)
-			(let-mut root_start -1i32)
-			(let-mut root_end 0i32)
+			(let-mut root_start 0u32)
+			(let-mut root_seen (bool false))
+			(let-mut root_end 0u32)
 			(let-mut needs_tag (bool false))
-			(let-mut tag_opener -1i32)
+			(let-mut tag_opener 0u32)
 			(let-mut receiver_rows 0u32)
 			(let-mut metadata_depth -1i32)
 			(let-mut body_depth -1i32)
@@ -754,7 +764,7 @@
 							(if
 								(:doc "A loose closing bracket cannot close an adjacent receiver's already consumed index.")
 								(kind.eq 93u32)
-								(then (return (call form_failure_reason 7u32 start end unmatched_closer -1i32))))
+								(then (return (call form_failure_reason 7u32 start end unmatched_closer (call no_byte_position)))))
 							(return (call form_failure 7u32 start end))))
 					(if
 						(:doc "Each opener, bare atom, and quoted atom occupies a row.")
@@ -767,7 +777,7 @@
 							(if
 								(:doc "The first significant token after an opener must be a bare tag.")
 								(needs_tag.and (kind.not-eq 1u32))
-								(then (return (call form_failure_reason 7u32 start end expected_form_tag tag_opener))))
+								(then (return (call form_failure_reason 7u32 start end expected_form_tag (call byte_position tag_opener)))))
 							(if
 								(:doc "Only unquoted atoms outside metadata can introduce receiver shorthand.")
 								(bool:and (kind.eq 1u32) metadata_depth.ltz)
@@ -784,16 +794,16 @@
 													(if
 														(:doc "Remember the outer executable body through its matching closer.")
 														(needs_tag.and (call same_bytes (& source) start end
-															(& body_head) 0i32 4i32))
+															(& body_head) 0u32 4u32))
 														(then (set body_depth depth))))
 												(else
 													(let bracket (call attached_bracket_root (& source) start end length))
 													(if
 														(:doc "An indexed chain stays one raw operand and supplies a complete semantic subtree.")
-														bracket.not-ltz
+														bracket/known
 														(then
 															(let indexed (call check_postfix_chain (& source)
-																(& offsets) (& regions) bracket length needs_tag (bool true)))
+																(& offsets) (& regions) bracket/value length needs_tag (bool true)))
 															(if indexed/error.gtz (then (return indexed)))
 															(set cursor indexed/end)
 															(set receiver_rows (receiver_rows.add indexed/receiver_rows)))
@@ -809,20 +819,20 @@
 									(if
 										(:doc "A closer at depth zero has no matching opener.")
 										(kind.eq 41u32)
-										(then (return (call form_failure_reason 8u32 start end unmatched_closer -1i32))))
+										(then (return (call form_failure_reason 8u32 start end unmatched_closer (call no_byte_position)))))
 									(if
 										(:doc "A completed root allows only trailing trivia.")
-										root_start.not-ltz
+										root_seen
 										(then
 											(if expression (then (return (call form_failure 10u32 start end))))
-											(return (call form_failure_reason 10u32 start end extra_root_input -1i32))))
+											(return (call form_failure_reason 10u32 start end extra_root_input (call no_byte_position)))))
 									(if
 										(:doc "A whole document has a form root. An index also accepts an atom.")
 										needs_tag.not
 										(then
-											(if (bool:not expression) (then (return (call form_failure_reason 6u32 start end expected_root_form -1i32))))
+											(if (bool:not expression) (then (return (call form_failure_reason 6u32 start end expected_root_form (call no_byte_position)))))
 											(set root_end cursor)))
-									(set root_start start)))
+									(set root_start start) (set root_seen (bool true))))
 							(if
 								(:doc "A closer completes its form and may finish the root span.")
 								(kind.eq 41u32)
@@ -851,19 +861,19 @@
 					(let-mut opener root_start)
 					(if (bool:not expression)
 						(then (set opener (call unclosed_form_start (& source) depth))))
-					(return (call form_failure_reason 9u32 opener opener.inc unclosed_form -1i32))))
+					(return (call form_failure_reason 9u32 opener opener.inc unclosed_form (call no_byte_position)))))
 			(if
 				(:doc "Empty or whitespace-only input anchors the missing root at EOF.")
-				root_start.ltz
+				root_seen.not
 				(then
 					(if expression (then (return (call form_failure 6u32 length length))))
-					(return (call form_failure_reason 6u32 length length missing_root_form -1i32))))
+					(return (call form_failure_reason 6u32 length length missing_root_form (call no_byte_position)))))
 			(return (FormCheck.new
 					(rows rows) (start root_start) (end root_end) (error 0u32) (receiver_rows receiver_rows) (failure (call no_source_failure))))))
 
 	(fn new_source_node
 		(:doc `Initialize a row with its parent and empty child and sibling links.`)
-		(params (kind u32) (start i32) (end i32) (parent i32))
+		(params (kind u32) (start u32) (end u32) (parent i32))
 		(returns SourceNode)
 		(body
 			(return (SourceNode.new
@@ -874,7 +884,7 @@
 
 	(fn revise_source_node
 		(:doc `Replace a row's end and outgoing links while keeping its identity and parent.`)
-		(params (node SourceNode) (end i32) (first_child i32) (next_sibling i32))
+		(params (node SourceNode) (end u32) (first_child i32) (next_sibling i32))
 		(returns SourceNode)
 		(body
 			(return (SourceNode.new
@@ -915,7 +925,7 @@
 
 	(fn seal_source_node
 		(:doc `Finalize the byte span once an open container has received all of its children.`)
-		(params (nodes (mut ([] SourceNode))) (index i32) (node SourceNode) (end i32))
+		(params (nodes (mut ([] SourceNode))) (index i32) (node SourceNode) (end u32))
 		(returns void)
 		(body
 			(nodes.set index.to-u32
@@ -941,7 +951,7 @@
 	(fn is_identifier_head
 		(:doc "Validate a form word or a qualified operation, after any metadata colon.")
 		(:pragma (inline always))
-		(params (source (& ([] u8))) (start i32) (end i32) (allow_qualification bool))
+		(params (source (& ([] u8))) (start u32) (end u32) (allow_qualification bool))
 		(returns bool)
 		(body
 			(if
@@ -992,7 +1002,7 @@
 	(fn is_form_head
 		(:doc "Admit exact borrow heads only for ordinary forms, preserving identifier and metadata-name rules.")
 		(:pragma (inline always))
-		(params (source (& ([] u8))) (start i32) (end i32) (ordinary bool))
+		(params (source (& ([] u8))) (start u32) (end u32) (ordinary bool))
 		(returns bool)
 		(body
 			(return (bool:or
@@ -1004,20 +1014,20 @@
 	(fn is_meta_head
 		(:doc `Match the literal meta head within its raw byte span.`)
 		(:pragma (inline always))
-		(params (source (& ([] u8))) (start i32) (end i32))
+		(params (source (& ([] u8))) (start u32) (end u32))
 		(returns bool)
 		(body
 			(return
 				(:doc "The width comparison protects all four byte reads.")
 				(bool:and
-					(i32:eq (end.sub start) 4i32)
+					(u32:eq (end.sub start) 4u32)
 					(bool:and
 						(bool:and
-							(call is_head_byte (& source) start 0i32 109u8)
-							(call is_head_byte (& source) start 1i32 101u8))
+							(call is_head_byte (& source) start 0u32 109u8)
+							(call is_head_byte (& source) start 1u32 101u8))
 						(bool:and
-							(call is_head_byte (& source) start 2i32 116u8)
-							(call is_head_byte (& source) start 3i32 97u8)))))))
+							(call is_head_byte (& source) start 2u32 116u8)
+							(call is_head_byte (& source) start 3u32 97u8)))))))
 
 	(fn is_with_meta_head
 		(:doc `Match with-meta exactly and reuse the checked meta suffix.`)
@@ -1030,19 +1040,19 @@
 			(return
 				(:doc "Read the prefix and suffix only after checking the full head width.")
 				(bool:and
-					(i32:eq (end.sub start) 9i32)
+					(u32:eq (end.sub start) 9u32)
 					(bool:and
 						(bool:and
-							(call is_head_byte (& source) start 0i32 119u8)
-							(call is_head_byte (& source) start 1i32 105u8))
+							(call is_head_byte (& source) start 0u32 119u8)
+							(call is_head_byte (& source) start 1u32 105u8))
 						(bool:and
 							(bool:and
-								(call is_head_byte (& source) start 2i32 116u8)
-								(call is_head_byte (& source) start 3i32 104u8))
+								(call is_head_byte (& source) start 2u32 116u8)
+								(call is_head_byte (& source) start 3u32 104u8))
 							(bool:and
-								(call is_head_byte (& source) start 4i32 45u8)
+								(call is_head_byte (& source) start 4u32 45u8)
 								(call is_meta_head (& source)
-									(start.add 5i32) end))))))))
+									(start.add 5u32) end))))))))
 
 	(fn is_disabled_head
 		(:doc `Match the complete disabled tag in the checked source view.`)
@@ -1052,18 +1062,18 @@
 		(body
 			(let start head/start)
 			(let width (head/end.sub start))
-			(return (bool:and (width.eq 8i32)
+			(return (bool:and (width.eq 8u32)
 				(bool:and
-					(bool:and (call is_head_byte (& source) start 0i32 100u8)
-						(call is_head_byte (& source) start 1i32 105u8))
+					(bool:and (call is_head_byte (& source) start 0u32 100u8)
+						(call is_head_byte (& source) start 1u32 105u8))
 					(bool:and
-						(bool:and (call is_head_byte (& source) start 2i32 115u8)
-							(call is_head_byte (& source) start 3i32 97u8))
+						(bool:and (call is_head_byte (& source) start 2u32 115u8)
+							(call is_head_byte (& source) start 3u32 97u8))
 						(bool:and
-							(bool:and (call is_head_byte (& source) start 4i32 98u8)
-								(call is_head_byte (& source) start 5i32 108u8))
-							(bool:and (call is_head_byte (& source) start 6i32 101u8)
-								(call is_head_byte (& source) start 7i32 100u8)))))))))
+							(bool:and (call is_head_byte (& source) start 4u32 98u8)
+								(call is_head_byte (& source) start 5u32 108u8))
+							(bool:and (call is_head_byte (& source) start 6u32 101u8)
+								(call is_head_byte (& source) start 7u32 100u8)))))))))
 
 	(fn is_disabled_form
 		(:doc `Identify a disabled sibling by its complete form head.`)
@@ -1099,7 +1109,7 @@
 		(params (source (& ([] u8))) (node SourceNode) (word (& ([] u8)))) (returns bool)
 		(body (return (bool:and (node/kind.eq 1u32)
 			(call same_bytes (& source) node/start node/end
-				(& word) 0i32 word.len.to-i32)))))
+				(& word) 0u32 word.len)))))
 
 	(fn declaration_head
 		(:doc "Classify declaration heads and the containers that establish their name slots.")
@@ -1217,7 +1227,7 @@
 
 	(fn is_c_bridge_member
 		(:doc `Check that a C bridge member follows a complete header-first opening.`)
-		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (head SourceNode) (start i32))
+		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (head SourceNode) (start u32))
 		(returns bool)
 		(body
 			(let opening (call c_bridge_opening (& source) (& nodes) head))
@@ -1347,7 +1357,7 @@
 				(then (return (bool false))))
 			(let first (call first_ordinary_child (& source) (& nodes) nodes[name.to-u32]))
 			(return (first.not-ltz.and
-				(i32:eq nodes[first.to-u32]/start owner/start)))))
+				(u32:eq nodes[first.to-u32]/start owner/start)))))
 
 	(fn local_name_mode
 		(:doc "Distinguish local declarations from for patterns, which can bind a second name.")
@@ -1375,7 +1385,7 @@
 									(if
 										(:doc "Only headers inside a Wove function body introduce binders.")
 										(first.not-ltz.and
-											(bool:and (i32:eq nodes[first.to-u32]/start node/start)
+											(bool:and (u32:eq nodes[first.to-u32]/start node/start)
 												(call inside_function_body (& source) (& nodes) index)))
 										(then (return 6u32)))
 									(return 0u32)))
@@ -1580,8 +1590,8 @@
 										identifier_start end entry.not)
 									(bool:and (bool:or (bool:or (head/kind.eq index_get_head)
 										(head/kind.eq postfix_operation_head))
-										(bool:or (i32:not-ltz (call receiver_separator (& source) start end))
-											(i32:not-ltz (call bracket_root (& source) start end))))
+										(bool:or (call has_receiver_separator (& source) start end)
+											(call has_bracket_root (& source) start end)))
 										(call inside_function_body (& source) (& nodes)
 											child_index))))
 								(then (return (call source_node_failure 12u32 head))))
@@ -1641,16 +1651,16 @@
 
 	(fn render_line_breaks
 		(:doc "Count physical line breaks in the trivia between complete raw tokens.")
-		(params (source (& ([] u8))) (start i32) (end i32)) (returns i32)
+		(params (source (& ([] u8))) (start u32) (end u32)) (returns u32)
 		(body
 			(let-mut cursor start)
-			(let-mut lines 0i32)
+			(let-mut lines 0u32)
 			(let-mut previous_cr (bool false))
 			(while
 				(:doc "A CRLF pair counts as one break, and each lone CR or LF counts as one.")
 				(cursor.lt end)
 				(body
-					(let byte source[cursor.to-u32])
+					(let byte source[cursor])
 					(let cr (byte.eq 13u8))
 					(if (cr.or (bool:and (byte.eq 10u8) previous_cr.not)) (then (set lines lines.inc)))
 					(set previous_cr cr)
@@ -1660,7 +1670,7 @@
 	(fn render_source_gap
 		(:doc "Choose indentation and line breaks between consecutive tokens in the raw tree.")
 		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (node SourceNode)
-			(kind u32) (start i32) (previous u32) (previous_end i32) (depth i32)) (returns RenderGap)
+			(kind u32) (start u32) (previous u32) (previous_end u32) (depth i32)) (returns RenderGap)
 		(body
 			(if
 				(:doc "The first token and the head immediately after each opener stay tight.")
@@ -1672,31 +1682,31 @@
 					(bool:and (call head_matches (& source) nodes[node/first_child.to-u32] (& fn_head))
 						(u32:not-eqz (call declaration_context (& source)
 							(& nodes) node 2u32))))
-				(then (return (RenderGap.new (lines 2i32) (padding depth)))))
+				(then (return (RenderGap.new (lines 2u32) (padding depth.to-u32)))))
 			(let lines (call render_line_breaks (& source) previous_end start))
-			(if lines.gtz (then (return (RenderGap.new (lines lines) (padding depth)))))
+			(if lines.gtz (then (return (RenderGap.new (lines lines) (padding depth.to-u32)))))
 			(if (kind.eq 41u32) (then (return RenderGap.alloc)))
-			(return (RenderGap.new (lines 0i32) (padding 1i32)))))
+			(return (RenderGap.new (lines 0u32) (padding 1u32)))))
 
 	(fn render_source_token
-		(:doc "Append a whole raw token and its layout, or return -1 if both cannot fit.")
+		(:doc "Append a whole raw token and its layout, with a separate capacity error if both cannot fit.")
 		(params (source (& ([] u8))) (output (mut ([] u8)))
-			(start i32) (end i32) (gap RenderGap) (written i32))
-		(returns i32)
+			(start u32) (end u32) (gap RenderGap) (written u32))
+		(returns RenderResult)
 		(body
 			(let width (end.sub start))
-			(let room (i32:sub (output.len.to-i32.sub written) width))
+			(let layout (u64:add width.to-u64 (u64:add gap/lines.to-u64 gap/padding.to-u64)))
 			(if
-				(:doc "Subtract one part of the layout at a time so the total width cannot overflow.")
-				(bool:or (room.lt gap/lines) (i32:lt (room.sub gap/lines) gap/padding))
-				(then (return -1i32)))
+				(:doc "A wide sum measures the complete token and layout before any destination byte changes.")
+				(bool:or (written.gt output.len) (layout.gt (u64:from-u32 (u32:sub output.len written))))
+				(then (return (RenderResult.new (written written) (error 16u32)))))
 			(let-mut cursor written)
 			(let line_end (cursor.add gap/lines))
 			(while
 				(:doc "Normalize line endings only in the gap between the original spans.")
 				(cursor.lt line_end)
 				(body
-					(output.set cursor.to-u32 10u8)
+					(output.set cursor 10u8)
 					(set cursor cursor.inc)))
 			(let-mut padding 9u8)
 			(if gap/lines.eqz (then (set padding 32u8)))
@@ -1705,17 +1715,17 @@
 				(:doc "Indent a new line with tabs, or separate same-line tokens with one space.")
 				(cursor.lt token_start)
 				(body
-					(output.set cursor.to-u32 padding)
+					(output.set cursor padding)
 					(set cursor cursor.inc)))
 			(let-mut offset start)
 			(while
 				(:doc "Copy the original spelling byte for byte, including any escapes.")
 				(offset.lt end)
 				(body
-					(output.set cursor.to-u32 source[offset.to-u32])
+					(output.set cursor source[offset])
 					(set offset offset.inc)
 					(set cursor cursor.inc)))
-			(return cursor)))
+			(return (RenderResult.new (written cursor) (error 0u32)))))
 
 	(fn render_source_tree
 		(:doc `Render the validated tree by visiting its links against the original byte view.
@@ -1733,9 +1743,9 @@
 			(let-mut index root/first_child)
 			(let-mut closing (bool false))
 			(let-mut previous 0u32)
-			(let-mut previous_end 0i32)
+			(let-mut previous_end 0u32)
 			(let-mut depth 0i32)
-			(let-mut written 0i32)
+			(let-mut written 0u32)
 			(while
 				(:doc "Parent links schedule pending closers without recursion or a separate stack.")
 				index.gtz
@@ -1761,9 +1771,9 @@
 					(let next (call render_source_token (& source) (&mut output) start end gap written))
 					(if
 						(:doc "Keep the completed prefix and leave the remaining output bytes alone on capacity failure.")
-						next.ltz
-						(then (return (RenderResult.new (written written) (error 16u32)))))
-					(set written next)
+						next/error.gtz
+						(then (return next)))
+					(set written next/written)
 					(set previous kind)
 					(set previous_end end)
 					(if
@@ -1823,7 +1833,7 @@
 	(fn write_field_path
 		(:doc "Write a detached canonical projection or binding and retain each segment's exact span.")
 		(params (source (& ([] u8))) (nodes (mut ([] SourceNode))) (parent i32)
-			(index i32) (start i32) (end i32) (segments u32))
+			(index i32) (start u32) (end u32) (segments u32))
 		(returns i32)
 		(body
 			(let-mut node index)
@@ -1858,7 +1868,7 @@
 	(fn write_receiver_operand
 		(:doc "Nest intermediate operations in reverse spelling order above the initial projection.")
 		(params (source (& ([] u8))) (nodes (mut ([] SourceNode))) (parent i32)
-			(index i32) (start i32) (word ReceiverWord))
+			(index i32) (start u32) (word ReceiverWord))
 		(returns i32)
 		(body
 			(let first word/first)
@@ -1884,7 +1894,7 @@
 	(fn append_bare_receiver
 		(:doc "Attach a synthetic operation and its complete receiver at the original token.")
 		(params (source (& ([] u8))) (nodes (mut ([] SourceNode))) (tails (mut ([] i32))) (parent i32)
-			(index i32) (start i32) (end i32) (word ReceiverWord))
+			(index i32) (start u32) (end u32) (word ReceiverWord))
 		(returns i32)
 		(body
 			(call append_source_child (&mut nodes) (&mut tails) parent index
@@ -1914,7 +1924,7 @@
 	(fn write_postfix_chain
 		(:doc "Reserve wrapper headers in preorder and add their original operands from left to right.")
 		(params (source (& ([] u8))) (offsets (& ([] i32))) (regions (mut ([] IndexRegion))) (nodes (mut ([] SourceNode))) (tails (mut ([] i32)))
-			(parent i32) (index i32) (start i32) (chain FormCheck) (head bool))
+			(parent i32) (index i32) (start u32) (chain FormCheck) (head bool))
 		(returns i32)
 		(body
 			(let count chain/rows.to-i32)
@@ -1968,7 +1978,7 @@
 							(let region regions[key.to-u32])
 							(call append_source_child (&mut nodes) (&mut tails) form next
 								(call new_source_node 0u32 step/start.inc step/end.dec form))
-							(regions.set key.to-u32 (IndexRegion.new (start region/start) (end region/end)
+							(regions.set key.to-u32 (IndexRegion.new (start region/start) (end region/end) (closed region/closed)
 								(checked region/checked) (parent form) (first next)))
 							(let rows (call semantic_tree_rows region/checked))
 							(set next (next.add rows.dec.to-i32))))
@@ -1992,7 +2002,7 @@
 	(fn build_source_region
 		(:doc "Materialize a source document or an index expression within the original byte view.")
 		(params (source (& ([] u8))) (offsets (& ([] i32))) (regions (mut ([] IndexRegion))) (nodes (mut ([] SourceNode))) (tails (mut ([] i32)))
-			(container i32) (first i32) (begin i32) (length i32) (normalize bool) (expression bool))
+			(container i32) (first i32) (begin u32) (length u32) (normalize bool) (expression bool))
 		(returns i32)
 		(body
 			(let-mut cursor begin)
@@ -2047,16 +2057,16 @@
 															(if
 																(:doc "Keep the outer body row until its matching closer.")
 																(head.and (call same_bytes (& source) start end
-																	(& body_head) 0i32 4i32))
+																	(& body_head) 0u32 4u32))
 																(then (set body parent))))
 														(else
 															(let bracket (call attached_bracket_root (& source) start end length))
 													(if
 														(:doc "Materialize the entire bracket chain or retain its spelling as one raw token.")
-														bracket.not-ltz
+														bracket/known
 														(then
 															(let chain (call check_postfix_chain (& source)
-																(& offsets) (& regions) bracket length head (bool false)))
+																(& offsets) (& regions) bracket/value length head (bool false)))
 															(set end chain/end)
 															(set cursor end)
 															(if
@@ -2162,7 +2172,7 @@
 			(let-mut tails
 				(:doc "Temporary last-child identities keep every source end a byte position; no tail survives construction.")
 				([]:alloc i32 needed))
-			(nodes.set 0u32 (call new_source_node 0u32 0i32 0i32 -1i32))
+			(nodes.set 0u32 (call new_source_node 0u32 0u32 0u32 -1i32))
 			(let-mut count 0i32)
 			(let capacity (call source_bracket_count (& source)))
 			(if
@@ -2178,7 +2188,7 @@
 						(then (call check_index_regions (& source) (& offsets)
 							(&mut regions) linked)))
 					(set count (call build_source_region (& source) (& offsets)
-						(&mut regions) (&mut nodes) (&mut tails) 0i32 1i32 0i32 length.to-i32 normalize (bool false)))
+						(&mut regions) (&mut nodes) (&mut tails) 0i32 1i32 0u32 length normalize (bool false)))
 					(if
 						(:doc "Fill deferred index operands after the main stream has reserved their slots.")
 						normalize
@@ -2188,9 +2198,9 @@
 					(let empty ([]:new ([] i32 1) 0i32))
 					(let-mut unused ([]:alloc IndexRegion 0u32))
 					(set count (call build_source_region (& source) (& empty)
-						(&mut unused) (&mut nodes) (&mut tails) 0i32 1i32 0i32 length.to-i32 normalize (bool false)))))
+						(&mut unused) (&mut nodes) (&mut tails) 0i32 1i32 0u32 length normalize (bool false)))))
 			(let root nodes[0u32])
-			(call seal_source_node (&mut nodes) 0i32 root length.to-i32)
+			(call seal_source_node (&mut nodes) 0i32 root length)
 			(if normalize.not (then (return checked)))
 			(return (FormCheck.new (rows count.to-u32) (start checked/start)
 				(end checked/end) (error 0u32) (receiver_rows 0u32) (failure (call no_source_failure))))))

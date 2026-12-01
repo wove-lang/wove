@@ -3,6 +3,8 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Load all discovered project roots and their active imports into one immutable source graph.")
 
+	(use wove-file "../../text/capacity.wove" (only grow_byte_capacity))
+
 	(use wove-file "../files.wove" (only canonical_path file_stamp read_source_file))
 	(use wove-file "../disk_files.wove" (only find_disk_file load_disk_edge disk_space (type DiskFile) (type DiskSpace)))
 	(use wove-file "../disk.wove" (only grow_capacity copy_disk_rows copy_disk_paths seed_disk_rows))
@@ -27,7 +29,7 @@
 
 	(struct ProjectSnapshot
 		(:doc "Retain one resolved graph's source owners and native identities until metadata publication finishes.")
-		(fields (workspace ProjectWorkspace) (files ([] SuppliedFile)) (length i32) (resolved GraphResult)))
+		(fields (workspace ProjectWorkspace) (files ([] SuppliedFile)) (length u32) (resolved GraphResult)))
 
 	(struct ProjectRootRead
 		(:doc "Return a canonical root identity or the capacity or read error that prevented its admission.")
@@ -46,7 +48,7 @@
 			(let edges (& (workspace.get edges)))
 			(let bindings (& (workspace.get bindings)))
 			(let roots (& (workspace.get roots)))
-			(return (ProjectCapacity.new (space (call disk_space arena.len.to-i32 disk.len.to-i32 edges.len.to-i32))
+			(return (ProjectCapacity.new (space (call disk_space arena.len disk.len.to-i32 edges.len.to-i32))
 				(tables bindings.len.to-i32) (roots roots.len.to-i32)))))
 
 	(fn remember_project_root
@@ -56,8 +58,8 @@
 
 	(fn copy_project_bytes
 		(:doc "Copy only the initialized source prefix when a growing workspace needs a larger arena.")
-		(params (source (& ([] u8))) (length i32) (output (mut ([] u8)))) (returns i32)
-		(body (return (call append_bytes (& (source.range 0u32 length.to-u32)) (&mut output) 0i32))))
+		(params (source (& ([] u8))) (length u32) (output (mut ([] u8)))) (returns u32)
+		(body (return (call append_bytes (& (source.range 0u32 length.to-u32)) (&mut output) 0u32))))
 
 	(fn resolve_project_views
 		(:doc "Reborrow the initialized byte prefix and ordinary table descriptors for the one shared root resolver.")
@@ -94,8 +96,8 @@
 				(modules ([]:alloc GraphModule 0u32)) (bindings ([]:alloc GraphBinding 0u32))
 				(uses ([]:alloc GraphUse 0u32)) (selectors ([]:alloc GraphSelector 0u32))
 				(progress ([]:alloc GraphProgress 0u32)) (root_progress ([]:alloc RootProgress 0u32))))
-			(return (call retain_project_snapshot (move workspace) (call disk_space 0i32 0i32 0i32)
-				(call graph_result context 0i32 0i32 -1i32 0i32 0i32 error)))))
+			(return (call retain_project_snapshot (move workspace) (call disk_space 0u32 0i32 0i32)
+				(call graph_result context 0i32 0i32 -1i32 0u32 0u32 error)))))
 
 	(fn load_project_root
 		(:doc "Admit a discovered root through the same canonical path, inode and exact read contracts as imported sources.")
@@ -105,7 +107,7 @@
 			(let canonical (call canonical_path (& path)))
 			(if canonical.len.eqz (then (return (call root_read_result used -1i32 27u32 (bool false)))))
 			(let stamp (call file_stamp (& canonical)))
-			(if stamp/length.ltz (then (return (call root_read_result used -1i32 27u32 (bool false)))))
+			(if (stamp/state.not-eq 1u8) (then (return (call root_read_result used -1i32 27u32 (bool false)))))
 			(let known (call find_disk_file (& disk) used/files stamp))
 			(if
 				(:doc "An aliased root reuses its first snapshot and cannot silently change the measured extent.")
@@ -119,15 +121,15 @@
 					(return (call root_read_result used known 0u32 (bool false)))))
 			(let start used/bytes)
 			(if
-				(:doc "All source and path offsets must fit the shared signed arena ABI.")
+				(:doc "Byte extents use the unsigned arena; file identities retain their checked signed row bound.")
 				(bool:or (used/files.eq 2147483647i32)
-					(bool:or (canonical.len.to-i32.gt (i32:sub 2147483647i32 start))
-						(stamp/length.gt (i32:sub (i32:sub 2147483647i32 start) canonical.len.to-i32))))
+					(bool:or (canonical.len.gt (u32:sub 4294967295u32 start))
+						(stamp/length.gt (u32:sub (u32:sub 4294967295u32 start) canonical.len))))
 				(then (return (call root_read_result used -1i32 16u32 (bool false)))))
-			(let needed (call disk_space (start.add (canonical.len.to-i32.add stamp/length)) used/files.inc used/edges))
+			(let needed (call disk_space (start.add (canonical.len.add stamp/length)) used/files.inc used/edges))
 			(if
 				(:doc "Reserve the whole root before reading it so capacity retries do not reopen an admitted snapshot.")
-				(bool:or (needed/bytes.gt arena.len.to-i32) (needed/files.gt disk.len.to-i32))
+				(bool:or (needed/bytes.gt arena.len) (needed/files.gt disk.len.to-i32))
 				(then (return (call root_read_result needed -1i32 0u32 (bool true)))))
 			(let-mut source ([]:alloc u8 stamp/length.to-u32))
 			(if
@@ -168,7 +170,7 @@
 								(:doc "A failed root makes the entire navigation graph unusable without affecting raw formatting.")
 								loaded/error.gtz
 								(then (return (call retain_project_snapshot (move work) used
-									(call graph_result context 0i32 0i32 -1i32 0i32 0i32 loaded/error)))))
+									(call graph_result context 0i32 0i32 -1i32 0u32 0u32 loaded/error)))))
 							(call remember_project_root (&mut work/roots) next loaded/file)
 							(set used loaded/space)
 							(set next next.inc)
@@ -186,7 +188,7 @@
 						(then (return (call retain_project_snapshot (move work) used resolved))))
 					(if
 						(:doc "A selected import request uses the ordinary native loader and records its canonical provider edge.")
-						resolved/path_start.not-ltz
+						(resolved/path_state.eq 1u8)
 						(then
 							(let loaded (call load_disk_edge used resolved protection (&mut work/arena) (&mut work/disk) (&mut work/edges) (bool false)))
 							(if loaded/grow (then (set needed loaded/space) (break)))
@@ -207,7 +209,7 @@
 						(then (return (call retain_project_snapshot (move work) used resolved))))
 					(set table_capacity (table_capacity.add table_capacity))
 					(break)))
-			(let-mut next_arena ([]:alloc u8 (u32:from-i32 (call grow_capacity capacity/space/bytes needed/bytes))))
+			(let-mut next_arena ([]:alloc u8 (call grow_byte_capacity capacity/space/bytes needed/bytes)))
 			(let copied (call copy_project_bytes (& work/arena) used/bytes (&mut next_arena)))
 			(let file_capacity (call grow_capacity capacity/space/files needed/files))
 			(let-mut next_disk ([]:alloc DiskFile file_capacity.to-u32))
@@ -254,15 +256,15 @@
 			(let canonical (call canonical_path (& path)))
 			(if canonical.len.eqz (then (return (call empty_project_snapshot context 27u32))))
 			(let stamp (call file_stamp (& canonical)))
-			(if stamp/length.ltz (then (return (call empty_project_snapshot context 27u32))))
+			(if (stamp/state.not-eq 1u8) (then (return (call empty_project_snapshot context 27u32))))
 			(let-mut source ([]:alloc u8 stamp/length.to-u32))
 			(if
 				(:doc "The initial root uses the same verified exact-extent read as every later import.")
 				(bool:not (call read_source_file (& canonical) stamp (&mut source)))
 				(then (return (call empty_project_snapshot context 27u32))))
 			(let size (call measure_bundled_sources (& canonical) (& source)))
-			(if size/width.ltz (then (return (call empty_project_snapshot context 16u32))))
-			(let-mut arena ([]:alloc u8 (u32:from-i32 (call grow_capacity 4096i32 size/width))))
+			(if size/valid.not (then (return (call empty_project_snapshot context 16u32))))
+			(let-mut arena ([]:alloc u8 (call grow_byte_capacity 4096u32 size/width)))
 			(let-mut bundled ([]:alloc SuppliedFile size/count.to-u32))
 			(let written (call write_bundled_sources (& canonical) (& source) (&mut arena) (&mut bundled)))
 			(let capacity (call grow_capacity 8i32 size/count))
@@ -322,6 +324,6 @@
 					(if
 						(:doc "Equal lengths and identities do not prove that source bytes stayed unchanged.")
 						(bool:not (call same_bytes (& arena) file/source_start file/source_end
-						(& bytes) 0i32 bytes.len.to-i32)) (then (return (bool false))))))
+						(& bytes) 0u32 bytes.len)) (then (return (bool false))))))
 			(return (bool true))))
 )

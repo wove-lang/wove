@@ -5,8 +5,9 @@
 
 	(use c-header "<time.h>" (only (type Clock) (type Stamp) (type Time) (type Long) (value CLOCK_MONOTONIC) clock_gettime))
 	(use wove-file "../io/stdio.wove" (only write_stderr_line))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult) written_offset))
 	(use wove-file "../text/bytes.wove" (only write_byte))
-	(use wove-file "../text/copy.wove" (only append_bytes))
+	(use wove-file "../text/copy.wove" (only write_bytes))
 	(use wove-file "../text/decimal_wide.wove" (only write_decimal_u64))
 	(use wove-file "./probe/model.wove" (only (type ProbeAttribution) (type ProbeReading)))
 	(use wove-file "./probe/account.wove" (only initialize_probe_attribution arm_probe_attribution
@@ -177,8 +178,8 @@
 
 	(fn write_timing_phase
 		(:doc "Append one phase in the selected report format, with a separator after the first phase.")
-		(params (name (& ([] u8))) (elapsed u64) (output (mut ([] u8))) (offset i32)
-			(human bool) (first bool)) (returns i32)
+		(params (name (& ([] u8))) (elapsed u64) (output (mut ([] u8))) (offset WriteResult)
+			(human bool) (first bool)) (returns WriteResult)
 		(body
 			(let-mut cursor offset)
 			(if
@@ -190,14 +191,14 @@
 				(:doc "Use the stable phase names in both reports.")
 				human
 				(then
-					(set cursor (call append_bytes (& human_time) (&mut output) cursor))
-					(set cursor (call append_bytes (& name) (&mut output) cursor))
+					(set cursor (call write_bytes (& human_time) (&mut output) cursor))
+					(set cursor (call write_bytes (& name) (&mut output) cursor))
 					(set cursor (call write_byte (&mut output) cursor 32u8))
 					(set cursor (call write_decimal_u64 (&mut output) cursor elapsed))
-					(return (call append_bytes (& milliseconds) (&mut output) cursor))))
-			(set cursor (call append_bytes (& json_phase) (&mut output) cursor))
-			(set cursor (call append_bytes (& name) (&mut output) cursor))
-			(set cursor (call append_bytes (& json_elapsed) (&mut output) cursor))
+					(return (call write_bytes (& milliseconds) (&mut output) cursor))))
+			(set cursor (call write_bytes (& json_phase) (&mut output) cursor))
+			(set cursor (call write_bytes (& name) (&mut output) cursor))
+			(set cursor (call write_bytes (& json_elapsed) (&mut output) cursor))
 			(set cursor (call write_decimal_u64 (&mut output) cursor elapsed))
 			(return (call write_byte (&mut output) cursor 125u8))))
 
@@ -254,18 +255,18 @@
 
 	(fn format_timing_snapshot
 		(:doc "Serialize only retained phase rows and the terminal summary, without sampling clocks or changing phase storage.")
-		(params (timer (& ([] CommandTiming))) (snapshot CommandTimingSnapshot) (output (mut ([] u8)))) (returns i32)
+		(params (timer (& ([] CommandTiming))) (snapshot CommandTimingSnapshot) (output (mut ([] u8)))) (returns WriteResult)
 		(body
-			(if snapshot/valid.not (then (return 0i32)))
+			(if snapshot/valid.not (then (return (call written_offset 0u32))))
 			(let total snapshot/total)
 			(let human snapshot/human)
-			(let-mut cursor 0i32)
+			(let-mut cursor (call written_offset 0u32))
 			(if
 				(:doc "One JSON object contains all phase records and the independent total.")
 				human.not
-				(then (set cursor (call append_bytes (& json_header) (&mut output) cursor))))
+				(then (set cursor (call write_bytes (& json_header) (&mut output) cursor))))
 			(let-mut first (bool true))
-			(let-mut name_start 0i32)
+			(let-mut name_start 0u32)
 			(for
 				(:doc "Walk the packed names in stable phase order and omit phases without work.")
 				(let phase) (range 0i32 phase_count)
@@ -273,7 +274,7 @@
 					(let-mut name_end name_start)
 					(while
 						(:doc "Each fixed phase name ends at its own NUL separator.")
-						(u8:not-eqz phase_names[name_end.to-u32])
+						(u8:not-eqz phase_names[name_end])
 						(body (set name_end name_end.inc)))
 					(let reading timer[phase.inc.to-u32])
 					(if
@@ -281,7 +282,7 @@
 						reading/seen
 						(then
 							(set cursor (call write_timing_phase
-								(& (phase_names.range name_start.to-u32 name_end.to-u32))
+								(& (phase_names.range name_start name_end))
 								reading/elapsed (&mut output) cursor human first))
 							(set first (bool false))))
 					(set name_start name_end.inc)))
@@ -290,11 +291,11 @@
 				human
 				(then
 					(if first.not (then (set cursor (call write_byte (&mut output) cursor 10u8))))
-					(set cursor (call append_bytes (& human_total) (&mut output) cursor))
+					(set cursor (call write_bytes (& human_total) (&mut output) cursor))
 					(set cursor (call write_decimal_u64 (&mut output) cursor total))
-					(set cursor (call append_bytes (& milliseconds) (&mut output) cursor)))
+					(set cursor (call write_bytes (& milliseconds) (&mut output) cursor)))
 				(else
-					(set cursor (call append_bytes (& json_total) (&mut output) cursor))
+					(set cursor (call write_bytes (& json_total) (&mut output) cursor))
 					(set cursor (call write_decimal_u64 (&mut output) cursor total))
 					(set cursor (call write_byte (&mut output) cursor 125u8))))
 			(return cursor)))
@@ -306,7 +307,10 @@
 			(if snapshot/valid.not (then (return)))
 			(let-mut output ([]:alloc u8 1024u32))
 			(let cursor (call format_timing_snapshot (& timer) snapshot (&mut output)))
-			(let written (call write_stderr_line (& (output.range 0u32 cursor.to-u32))))))
+			(if
+				(:doc "Publish only a complete timing record; bounded writer failure leaves no partial report.")
+				cursor/complete
+				(then (let written (call write_stderr_line (& (output.range 0u32 cursor/next))))))))
 
 	(fn report_timing
 		(:doc "Keep existing callers compatible while separating terminal measurement from read-only ordinary reporting.")
