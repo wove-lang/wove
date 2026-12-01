@@ -347,8 +347,17 @@ def c_type(kind: Type) -> str:
 	return kind.c_name if isinstance(kind, (Record, NativeType)) else C_TYPE[kind]
 
 
+# Route bracket spellings through the existing seed array tags at semantic consumers.
+def array_form(node: Node) -> Node:
+	# Preserve names, metadata and source lines while sharing every existing array handler.
+	if isinstance(node, Form) and (node.tag == "[]" or node.tag.startswith("[]:")):
+		return replace(node, tag="array" + node.tag[2:])
+	return node
+
+
 # Normalize a suffixed integer atom to the equivalent typed form.
 def value_form(node: Node) -> Form:
+	node = array_form(node)
 	# Quoted strings and other atoms retain the ordinary form check.
 	if isinstance(node, Atom) and not node.quoted:
 		literal = INTEGER_SUFFIX.fullmatch(node.text)
@@ -387,6 +396,7 @@ def read_integer_literal(node: Form) -> Value:
 
 # Read an inline scalar or copyable Wove record array with an exact nonnegative extent.
 def read_fixed_array_type(node: Node, records: dict[str, NamedType] | None = None) -> FixedArrayType:
+	node = array_form(node)
 	element_node, count_node = checked_form(node, "array", 2).operands
 	name = identifier(element_node)
 	element = (records or {}).get(name, name)
@@ -425,6 +435,7 @@ def read_scalar_literal(node: Form) -> Value:
 def fixed_array_initializer(
 	node: Form, records: dict[str, NamedType] | None = None
 ) -> tuple[FixedArrayType, tuple[Node, ...]]:
+	node = array_form(node)
 	# The first operand supplies the element type and extent.
 	if not node.operands:
 		raise SourceError(node.line)
@@ -572,6 +583,7 @@ def read_record(node: Form, index: int) -> tuple[str, Record]:
 	for field_index, field_node in enumerate(checked_form(fields_node, "fields").operands):
 		field = checked_form(field_node, arity=1)
 		kind_node, = field.operands
+		kind_node = array_form(kind_node)
 		# An owned array field retains its element type form until imports bind.
 		kind = kind_node if isinstance(kind_node, Form) and kind_node.tag == "array" else identifier(kind_node)
 		# A field name is an ordinary identifier and selects exactly one member.
@@ -633,6 +645,7 @@ def array_view(fields: str, access: str) -> str:
 
 # Resolve the owned element layouts needed by the compiler's seed source.
 def read_owned_element(node: Node, records: dict[str, NamedType]) -> str | Record | BufferType:
+	node = array_form(node)
 	# A receiver introduces a value even when its spelling matches a type.
 	if isinstance(node, ReceiverAtom):
 		raise SourceError(node.line)
@@ -653,6 +666,7 @@ def read_owned_element(node: Node, records: dict[str, NamedType]) -> str | Recor
 
 # Preserve the declared element type when an owned array may be absent.
 def read_optional_owner(payload: Node, records: dict[str, NamedType]) -> OptionalOwner:
+	payload = array_form(payload)
 	element, = checked_form(payload, "array", 1).operands
 	return OptionalOwner(BufferType(OWNED, read_owned_element(element, records)))
 
@@ -663,6 +677,7 @@ def array_view_operand(node: Node) -> tuple[str, Node] | None:
 	if not isinstance(node, Form) or node.tag not in ("shared", "mut"):
 		return None
 	target, = checked_form(node, arity=1).operands
+	target = array_form(target)
 	# This seed slice retains its existing unbounded array descriptor subset.
 	if not isinstance(target, Form) or target.tag != "array":
 		return None
@@ -672,6 +687,7 @@ def array_view_operand(node: Node) -> tuple[str, Node] | None:
 
 # Read a value input or a shared or mutable view of a supported element.
 def parameter_type(node: Node, records: dict[str, NamedType]) -> Type:
+	node = array_form(node)
 	# Copyable types are written as bare symbols.
 	if isinstance(node, Atom) and not node.quoted:
 		kind = records.get(node.text, node.text)
@@ -684,6 +700,7 @@ def parameter_type(node: Node, records: dict[str, NamedType]) -> Type:
 	# Exact inline loans use the existing typed slice ABI and retain the caller's actual extent.
 	if isinstance(node, Form) and node.tag in ("shared", "mut"):
 		target, = checked_form(node, arity=1).operands
+		target = array_form(target)
 		# Only the fixed-array form needs this path; ordinary views and record loans keep theirs.
 		if isinstance(target, Form) and target.tag == "array" and len(target.operands) == 2:
 			fixed = read_fixed_array_type(target, records)
@@ -702,6 +719,7 @@ def parameter_type(node: Node, records: dict[str, NamedType]) -> Type:
 			raise SourceError(element_node.line)
 		return RecordRef(record, reference.tag == "mut")
 	access, element_node = view
+	element_node = array_form(element_node)
 	# Permit exactly one layer of shared byte descriptors through the host entry.
 	row = array_view_operand(element_node)
 	if access == SHARED and row is not None and row[0] == SHARED:
@@ -744,6 +762,7 @@ def read_function(
 			raise SourceError(param.line)
 		params[field.tag] = parameter_type(field.operands[0], records)
 	result_node, = checked_form(returns_node, "returns", 1).operands
+	result_node = array_form(result_node)
 	# Array results retain their exact inline value or transferred owner representation.
 	if isinstance(result_node, Form) and result_node.tag == "array":
 		# An exact extent keeps the result inline with the existing fixed value ABI.
@@ -874,6 +893,7 @@ class FunctionEmitter:
 				kind = value.kind
 			return Form(self.receiver_tag(kind, node.operations[-1], node.tag_line), (receiver, *node.operands),
 				node.line, node.metadata, node.names, node.tag_line)
+		node = array_form(node)
 		is_atom = isinstance(node, Atom)
 		# Quoted text keeps its spelling even when it looks like a path or operation.
 		if is_atom and node.quoted:
@@ -2967,6 +2987,7 @@ class NativeDeclarations:
 	# Bind scalar C values and borrowed handles to the actual header expression.
 	def value(self, key: str, node: Form) -> Binding:
 		operand, = form(node, arity=1).operands
+		operand = array_form(operand)
 		adaptations = tuple(pragma for pragma in native_pragmas(node) if pragma.tag != "cfg")
 		# Vector globals are immutable expressions that produce fresh byte-row owners.
 		if adaptations:
