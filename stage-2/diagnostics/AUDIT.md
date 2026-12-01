@@ -388,3 +388,26 @@ integer type at field 5; `DiagnosticDescription` appends two text ranges.
 Containing records inherit these costs. Scanner tokens, `SourceFailure`,
 `GraphBinding` and lookup caches do not grow. Only the rejecting branch
 captures a conflict, and no successful resolver walk is added.
+
+## Return-value presence
+
+[#1443](https://github.com/wove-lang/wove/issues/1443) reserves central reason
+31, `return_value_count`, with the public identifier `return.value_count`.
+The two existing return checks capture expected/supplied counts of 1/0 for a
+missing non-void result and 0/1 for an unwanted void result. Source code 24
+and the original whole-return or supplied-operand primary span are retained.
+The checker normalizes the original file coordinates through the existing
+`BodyPlan.context` transport; no record grows.
+
+`DiagnosticContext.arguments` owns these counts. Only the dedicated reason
+and one of those two closed pairs make return facts available. JSON publishes
+`expected_values` and `supplied_values`; plain code-24, malformed count facts,
+and unrelated failures retain their generic contracts. Wrong-type values,
+extra operands and earlier lexical/signature failures keep their original
+checks and precedence.
+
+The shared description owns the message and supported-form help before
+rendering. Both renderers use that prepared meaning and the same original
+source snapshot, including imported and recovered files. Guidance describes
+one value matching the declared result or a value-less void return; it does
+not invent a conversion or offer an edit that could discard effects.
