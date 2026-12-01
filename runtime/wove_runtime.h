@@ -359,7 +359,7 @@ wvrt_slice wvrt_c_buffered_string_load(wvrt_c_buffered_strings wvrt_strings, uin
 // Keep the row accessor's declaration in units that actually use it.
 #define WVRT_CSTR_VECTOR_LOAD(paths, index, file, start, end) \
 	__extension__ ({ \
-		extern wvrt_slice wvrt_c_string_vector_load(wvrt_slice, int32_t, int32_t, int32_t, int32_t); \
+		extern wvrt_slice wvrt_c_string_vector_load(wvrt_slice, uint32_t, int32_t, int32_t, int32_t); \
 		wvrt_c_string_vector_load((paths), (index), (file), (start), (end)); \
 	})
 
