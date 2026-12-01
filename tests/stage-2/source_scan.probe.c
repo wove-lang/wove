@@ -14,15 +14,15 @@
 #undef main
 
 _Static_assert(_Generic(&wove_fixture_main, int (*)(int, char **): 1, default: 0), "source probe entry type");
-_Static_assert(_Generic(&source_offset, int32_t (*)(wvrt_slice): 1, default: 0), "source offset type");
+_Static_assert(_Generic(&source_offset, uint32_t (*)(wvrt_slice): 1, default: 0), "source offset type");
 _Static_assert(_Generic(&source_kind, uint32_t (*)(wvrt_slice): 1, default: 0), "source kind type");
-_Static_assert(_Generic(&scan_token, Token (*)(wvrt_slice, int32_t): 1, default: 0), "scan token type");
-_Static_assert(_Generic(&admit_source, int32_t (*)(wvrt_slice): 1, default: 0), "source admission type");
+_Static_assert(_Generic(&scan_token, Token (*)(wvrt_slice, uint32_t): 1, default: 0), "scan token type");
+_Static_assert(_Generic(&admit_source, BytePosition (*)(wvrt_slice): 1, default: 0), "source admission type");
 _Static_assert(_Generic(&decode_string, DecodeResult (*)(wvrt_slice, Token, wvrt_mut_slice): 1,
 	default: 0), "source decoder type");
 _Static_assert(_Generic(((Token){0}).wv_field_0, uint32_t: 1, default: 0), "token kind type");
-_Static_assert(_Generic(((Token){0}).wv_field_1, int32_t: 1, default: 0), "token start type");
-_Static_assert(_Generic(((Token){0}).wv_field_2, int32_t: 1, default: 0), "token end type");
+_Static_assert(_Generic(((Token){0}).wv_field_1, uint32_t: 1, default: 0), "token start type");
+_Static_assert(_Generic(((Token){0}).wv_field_2, uint32_t: 1, default: 0), "token end type");
 _Static_assert(_Generic(((Token){0}).wv_field_3, uint32_t: 1, default: 0), "token error code type");
 
 
@@ -93,11 +93,11 @@ done:
 }
 
 // Read the checked-in ABI input rather than embedding a second Wove program in C.
-static unsigned char *read_input(const char *path, int32_t *length) {
+static unsigned char *read_input(const char *path, uint32_t *length) {
 	FILE *file = fopen(path, "rb");
 	if (file == NULL) return NULL;
 	long size = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
-	if (size < 0 || size > INT32_MAX || fseek(file, 0, SEEK_SET) != 0) {
+	if (size < 0 || (uintmax_t)size > UINT32_MAX || fseek(file, 0, SEEK_SET) != 0) {
 		fclose(file);
 		return NULL;
 	}
@@ -107,14 +107,14 @@ static unsigned char *read_input(const char *path, int32_t *length) {
 		bytes = NULL;
 	}
 	fclose(file);
-	*length = (int32_t)size;
+	*length = (uint32_t)size;
 	return bytes;
 }
 
 // Retain the seed entry ABI and raw storage checks as an explicitly named stage test.
 int main(int argc, char **argv) {
 	if (argc != 2 || wove_fixture_main(argc, argv) != 0) return EXIT_FAILURE;
-	int32_t length;
+	uint32_t length;
 	unsigned char *bytes = read_input(argv[1], &length);
 	if (bytes == NULL) return EXIT_FAILURE;
 	const int valid = record_representations((wvrt_slice){bytes, length, sizeof(*bytes)});
