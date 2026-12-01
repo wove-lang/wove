@@ -112,8 +112,8 @@ the native Linux execution path after integration.
 The five unsettled `sys/select.h`, `pthread.h`, `ndbm.h`, `libgen.h`, and
 `regex.h` slices remain excluded. The central `aio.h`, `complex.h`, `iconv.h`,
 `setjmp.h`, `stdckdint.h`, `stdfix.h`, `sys/uio.h`, and `sys/un.h` interfaces
-also remain outside this batch. The termios control-character work remains
-its own follow-up.
+also remain outside this batch. The focused termios control-character follow-up
+exposes immediate indexed storage through the selected native extent.
 
 ## Source forms
 
@@ -1612,7 +1612,7 @@ explicit count, readability and stable-copy contract.
 
 ## Terminal controls and initialized settings
 
-`termios.h.wove` exposes the thirteen inspected functions, twelve selected
+`termios.h.wove` exposes the thirteen inspected functions, thirteen selected
 native constants, and a narrow non-owning settings view. Descriptors remain
 caller-owned integers; calls retain no Wove storage. `tcgetsid` reuses `Pid`
 from `<unistd.h>` and is optional under the ordinary selected-header
@@ -1628,6 +1628,7 @@ availability check.
 | `cfgetispeed`, `cfgetospeed`, `cfsetispeed`, `cfsetospeed` | Exact `Speed`/`speed_t` values and initialized local settings. Input zero, unsupported speeds, local mutation and deferred device validation retain native behavior. |
 | `cfsetspeed`, `cfmakeraw` | Selected optional functions. In the audited Darwin headers they are visible in ISO/extensions profiles and absent under POSIX/X/Open; glibc exposes them only in the extensions profile. The raw transformation follows each implementation's actual flag changes. |
 | `B0`, `B9600`, `TCSANOW`, `TCSADRAIN`, `TCSAFLUSH` | Native constants, with exact `Speed` for baud values and `i32` actions. Darwin's `B9600` is 9600; glibc's is 13. Header expressions supply the values. |
+| `NCCS`, `Termios.c_cc` | Selective `NCCS` and the canonical `Cc`/`cc_t` element alias. `([] Cc NCCS)` retains the selected header expression as the extent, with immediate field `.len`, `.get` and `.set`; no common decimal size or byte alias is substituted. |
 
 The focused signature inventory covers Apple Clang and LLVM 22, Darwin
 27.2 and retained glibc 2.41 headers, both inspected architectures,
@@ -1647,7 +1648,7 @@ normal scope exit and early return retain resource-cleanup checks. Native
 error numbers remain those of the selected descriptor and implementation.
 
 The settings view preserves the complete native `struct termios`, including
-hidden control characters, during copies and calls. Its six exposed scalar
+its control characters, during copies and calls. Its six exposed scalar
 members use exact `TcFlag`/`tcflag_t` and `Speed` aliases. The audited Darwin
 aliases are unsigned long; glibc uses unsigned int. `Cc` is the native
 unsigned-char alias on both targets. A bundled declaration has the same
@@ -1657,7 +1658,7 @@ Scalar field reads are supported; native scalar-field assignment remains
 the separate [#1339](https://github.com/wove-lang/wove/issues/1339) boundary.
 
 The settings fixtures compare raw results, errno, defined native state and
-hidden control characters against a paired native terminal. They acquire
+all control characters against a paired native terminal. They acquire
 settings before reading, preserve a copied snapshot, check save/apply/readback
 and restoration, and keep local speed changes separate from device
 application. Private PTY acquisition includes a forced partial-setup failure,
@@ -1669,13 +1670,27 @@ canonical mode; the fixture keeps full-state comparisons rather than masking
 that flag. Mandatory and optional calls retain exact type, shared/mutable
 place and later-operand loan tests.
 
-This covers the inspected function interface, not every header declaration.
-Additional baud rates and flag constants need individual declarations and
-evidence. Native scalar typedef elements in inline C arrays (#1320) and
-selected native constant extents (#1321) are prerequisites for exposing the
-native `c_cc[NCCS]` field; no universal extent is substituted. Escaping
-character-field views, arbitrary ioctl type-token macros and opt-in
-`ttydefchars` definition/linkage rules remain separate concerns.
+The control-character follow-up (#1347) uses the generic native scalar-element
+and selected constant-extent support from #1344/#1345. Shared initialized
+settings permit indexed reads; mutable settings permit indexed writes with
+exact `Cc` values. Selectively renamed `Cc` and `NCCS` retain their identities.
+The grouped settings fixtures read every native element, change each slot
+through Wove, and compare the complete record with an independent native
+reference after every write. Original settings, flags, speeds and other slots
+remain checked. Normal and early returns verify restoration and exactly-once
+cleanup. Four bounds outcomes use initialized snapshots after terminal cleanup.
+Wrong native aliases/results, raw byte substitutions, immutable/shared writes,
+later-operand loans and escaping views retain exact Wove diagnostic spans.
+Const-qualified native record writes are admitted as declared and rejected by
+Clang under the same strict build flags; no bespoke bridge audit is added.
+These cases share the existing C11/C17/C23, feature-profile and bundled/project
+controls, including optimized address/undefined-sanitizer runs.
+
+This covers the inspected function interface and immediate control-character
+storage, not every header declaration. Additional baud rates and flag constants
+need individual declarations and evidence. Escaping character-field views,
+native scalar-field assignment (#1339), arbitrary ioctl type-token macros and
+opt-in `ttydefchars` definition/linkage rules remain separate concerns.
 
 [Darwin terminal control implementation](https://github.com/apple-oss-distributions/Libc/blob/71bbe350ab79eef58113991d817ccc6165061a64/gen/FreeBSD/termios.c),
 [Darwin tty flow modes](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/tty.c),

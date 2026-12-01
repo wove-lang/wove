@@ -128,6 +128,20 @@ static inline bool fixture_constants(speed_t zero, speed_t baud, int now, int dr
 // Pass a nominal native character value through its real scalar C argument and result.
 static inline cc_t fixture_cc(cc_t value) { return value; }
 
+// Observe the active header's native extent independently of the Wove field declaration.
+static inline int fixture_cc_count(void) { return NCCS; }
+
+// Compare one typed Wove read with the independent initialized native record.
+static inline bool fixture_cc_value(fixture_settings_context *context, int index, cc_t actual) {
+	return context->expected_valid && index >= 0 && index < NCCS && actual == context->expected.c_cc[index];
+}
+
+// Change only the reference record; Wove must perform its own indexed write to match it.
+static inline cc_t fixture_cc_next(fixture_settings_context *context, int index) {
+	context->expected.c_cc[index] ^= (cc_t)1;
+	return context->expected.c_cc[index];
+}
+
 // Supply an exact full-width Speed for native acceptance/rejection comparisons without applying it to a terminal.
 static inline speed_t fixture_bad_speed(void) { return (speed_t)~(speed_t)0; }
 
