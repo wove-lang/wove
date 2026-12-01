@@ -7,6 +7,8 @@
 	spans and links for forms, atoms, and metadata. Rendering uses those links to copy
 	the original token spellings into caller-provided storage.`)
 
+	(use wove-file "./failure.wove" (only no_source_failure (type SourceFailure) source_failure))
+
 	(use wove-file "../c/identifiers.wove" (only is_c_identifier_start is_c_identifier_byte is_c_identifier))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 	(use wove-file "../text/match.wove" (only (as is_byte_at is_head_byte)))
@@ -22,11 +24,13 @@
 	(use wove-file "./field_paths.wove" (only preceding_field_separator (value field_path_get_head)))
 	(use wove-file "./borrows.wove" (only read_borrow_head))
 
+	(use wove-file "../diagnostics/context.wove" (only (value unexpected_delimiter) (value unterminated_string) (value unterminated_raw_string) (value unterminated_character) (value invalid_string_escape) (value invalid_character_escape) (value unescaped_control_byte) (value invalid_source_utf8) (value missing_root_form) (value expected_root_form) (value expected_form_tag) (value unmatched_closer) (value unclosed_form) (value extra_root_input) (value unclosed_index)))
+
 	(let character_token 4u32)
 
 	(struct Token
 		(:doc "Keep a lexical token's kind and half-open byte range, or the range of a lexical error.")
-		(fields (kind u32) (start i32) (end i32) (error u32)))
+		(fields (kind u32) (start i32) (end i32) (error u32) (reason u32)))
 	(struct SourceDiagnostic
 		(:doc "Report a source admission error at its original half-open byte span.")
 		(fields (error u32) (start i32) (end i32)))
@@ -35,7 +39,7 @@
 		(fields (line u32) (column u32)))
 	(struct FormCheck
 		(:doc "Measure the source rows and normalized receiver rows needed to admit one checked form.")
-		(fields (rows u32) (start i32) (end i32) (error u32) (receiver_rows u32)))
+		(fields (rows u32) (start i32) (end i32) (error u32) (receiver_rows u32) (failure SourceFailure)))
 	(struct IndexRegion
 		(:doc "Keep a bracket's bounds, checked row count, and deferred construction slot.")
 		(fields (start i32) (end i32) (checked FormCheck) (parent i32) (first i32)))
@@ -168,7 +172,15 @@
 		(returns Token)
 		(body
 			(return (Token.new
-					(kind 3u32) (error code) (start start) (end end)))))
+					(kind 3u32) (error code) (start start) (end end) (reason 0u32)))))
+
+	(fn lexical_failure
+		(:doc "Attach the scanner branch's proven reason without changing its token kind, code or byte extent.")
+		(params (code u32) (start i32) (end i32) (reason u32)) (returns Token)
+		(body
+			(let-mut token (call lexical_error code start end))
+			(set token/reason reason)
+			(return token)))
 
 	(fn scan_quoted
 		(:doc "Translate a shared double-quoted span into the Wove token and diagnostic kinds.")
@@ -181,8 +193,13 @@
 			(if
 				(:doc "The three quoted scanning errors follow the unexpected-delimiter code.")
 				error.gtz
-				(then (return (call lexical_error error.inc start end))))
-			(return (Token.new (kind 2u32) (error 0u32) (start start) (end end)))))
+				(then
+					(let-mut reason 0u32)
+					(if (error.eq 1u32) (then (set reason unterminated_string)))
+					(if (error.eq 2u32) (then (set reason invalid_string_escape)))
+					(if (error.eq 3u32) (then (set reason unescaped_control_byte)))
+					(return (call lexical_failure error.inc start end reason))))
+			(return (Token.new (kind 2u32) (error 0u32) (start start) (end end) (reason 0u32)))))
 
 	(fn scan_character
 		(:doc "Validate a single byte value and retain the complete character token spelling.")
@@ -193,7 +210,7 @@
 			(if
 				(:doc "Missing closing quotes use the existing unterminated-literal diagnostic.")
 				span/closed.not
-				(then (return (call lexical_error 2u32 start end))))
+				(then (return (call lexical_failure 2u32 start end unterminated_character))))
 			(if
 				(:doc "An invalid payload points to its original quoted token.")
 				(i32:ltz (call decode_character (&shared source) start end))
@@ -201,9 +218,9 @@
 					(if
 						(:doc "Keep unsupported and malformed escapes in the existing error category.")
 						(call is_head_byte (&shared source) start 1i32 92u8)
-						(then (return (call lexical_error 3u32 start end))))
+						(then (return (call lexical_failure 3u32 start end invalid_character_escape))))
 					(return (call lexical_error 25u32 start end))))
-			(return (Token.new (kind character_token) (error 0u32) (start start) (end end)))))
+			(return (Token.new (kind character_token) (error 0u32) (start start) (end end) (reason 0u32)))))
 
 	(fn scan_raw_string
 		(:doc `Find the closing delimiter of a raw string in an admitted byte view.`)
@@ -232,8 +249,8 @@
 								(then (set cursor cursor.inc))
 								(else
 									(return (Token.new
-											(kind 2u32) (error 0u32) (start start) (end cursor)))))))))
-			(return (call lexical_error 2u32 start length))))
+											(kind 2u32) (error 0u32) (start start) (end cursor) (reason 0u32)))))))))
+			(return (call lexical_failure 2u32 start length unterminated_raw_string))))
 
 	(fn scan_token_range
 		(:doc `Scan one token in a view already checked by ``admit_source``.
@@ -258,7 +275,7 @@
 				(:doc "Only the exact end cursor can return EOF without another checked load.")
 				(start.not-lt length)
 				(then
-					(return (Token.new (kind 0u32) (error 0u32) (start length) (end length)))))
+					(return (Token.new (kind 0u32) (error 0u32) (start length) (end length) (reason 0u32)))))
 			(let byte source[start])
 			(let next start.inc)
 			(if
@@ -266,7 +283,7 @@
 				(brackets.and (call has_array_head_prefix (&shared source) start length))
 				(then
 					(let end (call bare_atom_end (&shared source) (start.add 2i32) length brackets))
-					(return (Token.new (kind 1u32) (error 0u32) (start start) (end end)))))
+					(return (Token.new (kind 1u32) (error 0u32) (start start) (end end) (reason 0u32)))))
 			(if
 				(:doc "Parentheses and enabled brackets are one-byte delimiter tokens.")
 				(bool:or (call is_parenthesis byte) (brackets.and (bool:or (byte.eq 91u8) (byte.eq 93u8))))
@@ -275,7 +292,7 @@
 							(kind byte.to-u32)
 							(error 0u32)
 							(start start)
-							(end next)))))
+							(end next) (reason 0u32)))))
 			(if
 				(:doc "The opening quote selects the string scanner before interpreting any content.")
 				(byte.eq 34u8)
@@ -291,9 +308,9 @@
 			(if
 				(:doc "An unquoted semicolon is an unexpected delimiter.")
 				(byte.eq 59u8)
-				(then (return (call lexical_error 1u32 start next))))
+				(then (return (call lexical_failure 1u32 start next unexpected_delimiter))))
 			(let end (call bare_atom_end (&shared source) next length brackets))
-			(return (Token.new (kind 1u32) (error 0u32) (start start) (end end)))))
+			(return (Token.new (kind 1u32) (error 0u32) (start start) (end end) (reason 0u32)))))
 
 	(fn scan_token
 		(:doc "Read the raw token stream used by source inspection and formatting.")
@@ -447,7 +464,20 @@
 		(returns FormCheck)
 		(body
 			(return (FormCheck.new
-					(rows 0u32) (start start) (end end) (error error) (receiver_rows 0u32)))))
+					(rows 0u32) (start start) (end end) (error error) (receiver_rows 0u32) (failure (call no_source_failure))))))
+
+	(fn form_failure_reason
+		(:doc "Preserve one rejected form's original result and the exact branch facts known before tree allocation.")
+		(params (error u32) (start i32) (end i32) (reason u32) (related i32)) (returns FormCheck)
+		(body
+			(let-mut checked (call form_failure error start end))
+			(set checked/failure (call source_failure reason related))
+			(return checked)))
+
+	(fn form_token_failure
+		(:doc "Forward a failed token's captured lexical reason without inferring meaning from its shared error code.")
+		(params (token Token)) (returns FormCheck)
+		(body (return (call form_failure_reason token/error token/start token/end token/reason -1i32))))
 
 	(fn unclosed_form_start
 		(:doc `Locate the last opener at the final depth of a stream that reached EOF.`)
@@ -497,8 +527,8 @@
 				(:doc "Admission failures take precedence over any form structure.")
 				admission_error.gtz
 				(then
-					(return (call form_failure admission_error
-							admission/start admission/end))))
+					(return (call form_failure_reason admission_error
+							admission/start admission/end invalid_source_utf8 -1i32))))
 			(let capacity (call source_bracket_count (&shared source)))
 			(if
 				(:doc "Allocate delimiter links only for source that can contain indexing.")
@@ -596,7 +626,7 @@
 			(if
 				(:doc "A cached pair inside this source region already proved both token boundaries.")
 				(bool:and (close.gt start) (close.le limit))
-				(then (return (Token.new (kind 91u32) (start start) (end close) (error 0u32)))))
+				(then (return (Token.new (kind 91u32) (start start) (end close) (error 0u32) (reason 0u32)))))
 			(let-mut cursor start.inc)
 			(let-mut depth 1i32)
 			(while
@@ -611,8 +641,8 @@
 					(if
 						(:doc "The matching closer terminates this one postfix step.")
 						depth.eqz
-						(then (return (Token.new (kind 91u32) (start start) (end cursor) (error 0u32)))))))
-			(return (call lexical_error 9u32 start start.inc))))
+						(then (return (Token.new (kind 91u32) (start start) (end cursor) (error 0u32) (reason 0u32)))))))
+			(return (call lexical_failure 9u32 start start.inc unclosed_index))))
 
 	(fn postfix_step
 		(:doc "Read one attached bracket, field, or operation and retain its complete suffix span.")
@@ -622,7 +652,7 @@
 			(if
 				(:doc "The expression boundary never needs a following byte.")
 				(start.not-lt limit)
-				(then (return (Token.new (kind 0u32) (start start) (end start) (error 0u32)))))
+				(then (return (Token.new (kind 0u32) (start start) (end start) (error 0u32) (reason 0u32)))))
 			(let byte source[start])
 			(if
 				(:doc "An index may contain a whole ordinary expression.")
@@ -635,13 +665,18 @@
 					(let name start.inc)
 					(let end (call postfix_name_end (&shared source) name limit (byte.eq 46u8)))
 					(if (name.eq end) (then (return (call lexical_error 7u32 start end))))
-					(return (Token.new (kind byte.to-u32) (start start) (end end) (error 0u32)))))
+					(return (Token.new (kind byte.to-u32) (start start) (end end) (error 0u32) (reason 0u32)))))
 			(if
 				(:doc "Only normal separators can end an attached expression before its containing form.")
 				(bool:not (bool:or (call is_parenthesis byte) (bool:or (call is_semicolon_or_quote byte)
 					(i32:gtz (call whitespace_width (&shared source) start byte)))))
-				(then (return (call lexical_error 7u32 start start.inc))))
-			(return (Token.new (kind 0u32) (start start) (end start) (error 0u32)))))
+				(then
+					(if
+						(:doc "A closing bracket beyond the consumed index is unmatched; an enclosing region excludes its own closer from this limit.")
+						(byte.eq 93u8)
+						(then (return (call lexical_failure 7u32 start start.inc unmatched_closer))))
+					(return (call lexical_error 7u32 start start.inc))))
+			(return (Token.new (kind 0u32) (start start) (end start) (error 0u32) (reason 0u32)))))
 
 	(fn check_postfix_chain
 		(:doc "Count canonical wrappers and all index expression rows while keeping one raw source token.")
@@ -656,7 +691,7 @@
 				(bool true)
 				(body
 					(let step (call postfix_step (&shared source) (&shared offsets) (&shared regions) cursor limit))
-					(if step/error.gtz (then (return (call form_failure step/error step/start step/end))))
+					(if step/error.gtz (then (return (call form_token_failure step))))
 					(if step/kind.eqz (then (break)))
 					(set cursor step/end)
 					(set steps steps.inc)
@@ -680,7 +715,7 @@
 							(set extra (extra.add (u32:add value/rows.dec value/receiver_rows)))))))
 			(if head (then (set extra extra.dec)))
 			(return (FormCheck.new (rows steps) (start root) (end cursor) (error 0u32)
-				(receiver_rows extra)))))
+				(receiver_rows extra) (failure (call no_source_failure))))))
 
 	(fn check_source_region
 		(:doc "Validate a document root or exactly one ordinary expression in a bracket.")
@@ -693,6 +728,7 @@
 			(let-mut root_start -1i32)
 			(let-mut root_end 0i32)
 			(let-mut needs_tag (bool false))
+			(let-mut tag_opener -1i32)
 			(let-mut receiver_rows 0u32)
 			(let-mut metadata_depth -1i32)
 			(let-mut body_depth -1i32)
@@ -710,11 +746,16 @@
 					(if
 						(:doc "Keep the lexer's original error code and byte span.")
 						error.gtz
-						(then (return (call form_failure error start end))))
+						(then (return (call form_token_failure token))))
 					(if
 						(:doc "A bracket token is consumed by its adjacent receiver, never as a loose operand.")
 						(bool:or (kind.eq 91u32) (kind.eq 93u32))
-						(then (return (call form_failure 7u32 start end))))
+						(then
+							(if
+								(:doc "A loose closing bracket cannot close an adjacent receiver's already consumed index.")
+								(kind.eq 93u32)
+								(then (return (call form_failure_reason 7u32 start end unmatched_closer -1i32))))
+							(return (call form_failure 7u32 start end))))
 					(if
 						(:doc "Each opener, bare atom, and quoted atom occupies a row.")
 						(bool:not (kind.eqz.or (kind.eq 41u32)))
@@ -726,7 +767,7 @@
 							(if
 								(:doc "The first significant token after an opener must be a bare tag.")
 								(needs_tag.and (kind.not-eq 1u32))
-								(then (return (call form_failure 7u32 start end))))
+								(then (return (call form_failure_reason 7u32 start end expected_form_tag tag_opener))))
 							(if
 								(:doc "Only unquoted atoms outside metadata can introduce receiver shorthand.")
 								(bool:and (kind.eq 1u32) metadata_depth.ltz)
@@ -760,6 +801,7 @@
 															(set receiver_rows (receiver_rows.add
 																(call ordinary_receiver_rows (&shared source) start end needs_tag)))))))))))
 							(set needs_tag (kind.eq 40u32))
+							(if needs_tag (then (set tag_opener start)))
 							(if
 								(:doc "At depth zero, a significant token must start the only root.")
 								depth.eqz
@@ -767,16 +809,18 @@
 									(if
 										(:doc "A closer at depth zero has no matching opener.")
 										(kind.eq 41u32)
-										(then (return (call form_failure 8u32 start end))))
+										(then (return (call form_failure_reason 8u32 start end unmatched_closer -1i32))))
 									(if
 										(:doc "A completed root allows only trailing trivia.")
 										root_start.not-ltz
-										(then (return (call form_failure 10u32 start end))))
+										(then
+											(if expression (then (return (call form_failure 10u32 start end))))
+											(return (call form_failure_reason 10u32 start end extra_root_input -1i32))))
 									(if
 										(:doc "A whole document has a form root. An index also accepts an atom.")
 										needs_tag.not
 										(then
-											(if (bool:not expression) (then (return (call form_failure 6u32 start end))))
+											(if (bool:not expression) (then (return (call form_failure_reason 6u32 start end expected_root_form -1i32))))
 											(set root_end cursor)))
 									(set root_start start)))
 							(if
@@ -807,13 +851,15 @@
 					(let-mut opener root_start)
 					(if (bool:not expression)
 						(then (set opener (call unclosed_form_start (&shared source) depth))))
-					(return (call form_failure 9u32 opener opener.inc))))
+					(return (call form_failure_reason 9u32 opener opener.inc unclosed_form -1i32))))
 			(if
 				(:doc "Empty or whitespace-only input anchors the missing root at EOF.")
 				root_start.ltz
-				(then (return (call form_failure 6u32 length length))))
+				(then
+					(if expression (then (return (call form_failure 6u32 length length))))
+					(return (call form_failure_reason 6u32 length length missing_root_form -1i32))))
 			(return (FormCheck.new
-					(rows rows) (start root_start) (end root_end) (error 0u32) (receiver_rows receiver_rows)))))
+					(rows rows) (start root_start) (end root_end) (error 0u32) (receiver_rows receiver_rows) (failure (call no_source_failure))))))
 
 	(fn new_source_node
 		(:doc `Initialize a row with its parent and empty child and sibling links.`)
@@ -2143,5 +2189,5 @@
 			(call seal_source_node (&mut nodes) 0i32 root length)
 			(if normalize.not (then (return checked)))
 			(return (FormCheck.new (rows count.to-u32) (start checked/start)
-				(end checked/end) (error 0u32) (receiver_rows 0u32)))))
+				(end checked/end) (error 0u32) (receiver_rows 0u32) (failure (call no_source_failure))))))
 )
