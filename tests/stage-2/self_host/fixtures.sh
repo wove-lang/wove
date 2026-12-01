@@ -61,6 +61,8 @@ build_fixture "$output/$live"
 
 # Missing source and asset inputs must preserve the executable and full retained C.
 save_products
+# Directory-inventory prerequisites must also work with Make's whole-second timestamps.
+sleep 1
 mv "$live_import" "$work/live-import"
 if build_fixture "$output/$live" > "$work/live-failure" 2>&1; then
 	printf 'live Clang fixture accepted a missing import\n' >&2
@@ -69,6 +71,7 @@ fi
 check_missing_location "$work/live-failure" tests/support/ast/live.wove
 check_unchanged
 mv "$work/live-import" "$live_import"
+sleep 1
 mv "$new_asset" "$work/live-template"
 if build_fixture "$output/$live" > "$work/live-failure" 2>&1; then
 	printf 'live Clang fixture accepted a missing embed\n' >&2
@@ -120,6 +123,7 @@ test -n "$(find "$scanner_unit" -newer "$work/before/stage-2/.wovec-cache/defaul
 save_products
 build_fixture "$scanner"
 check_unchanged
+sleep 1
 mv "$scanner_provider" "$work/scanner-provider"
 check_missing_scanner_import
 
@@ -131,6 +135,7 @@ sleep 1
 add_scanner_import "$scanner_alias"
 build_fixture "$scanner"
 save_products
+sleep 1
 mv "$scanner_alias" "$work/scanner-hardlink"
 check_missing_scanner_import
 mv "$work/scanner-hardlink" "$scanner_alias"
@@ -183,6 +188,7 @@ for product in $json_products; do
 done
 products="$hash_products $json_products"
 save_products
+sleep 1
 mv "$utility_provider" "$work/utility-provider"
 if build_fixture "$output/$hash" > "$work/utility-failure" 2>&1; then
 	printf 'hashing fixture accepted a missing transitive import\n' >&2
