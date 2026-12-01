@@ -17,17 +17,17 @@ typedef struct {
 
 typedef struct WvrtArray {
 	void *wvrt_items;
-	int32_t wvrt_length;
+	uint32_t wvrt_length;
 	size_t wvrt_element_size;
 	void (*wvrt_drop_element)(void *);
 	// Borrowed bridge stubs initialize only the leading items, length, and size.
-	int32_t wvrt_capacity;
+	uint32_t wvrt_capacity;
 	// Zero means no pending spare window; other values encode its length plus one.
 	uint32_t wvrt_spare;
 	size_t wvrt_element_alignment;
 } wvrt_array;
-typedef struct { const void *wvrt_items; int32_t wvrt_length; size_t wvrt_element_size; } wvrt_slice;
-typedef struct { void *wvrt_items; int32_t wvrt_length; size_t wvrt_element_size; } wvrt_mut_slice;
+typedef struct { const void *wvrt_items; uint32_t wvrt_length; size_t wvrt_element_size; } wvrt_slice;
+typedef struct { void *wvrt_items; uint32_t wvrt_length; size_t wvrt_element_size; } wvrt_mut_slice;
 // Optional views keep presence separate from every valid payload length.
 typedef struct { bool wvrt_present; wvrt_slice wvrt_value; } wvrt_optional_slice;
 
@@ -170,8 +170,8 @@ void *wvrt_c_terminated_array_copy(wvrt_slice wvrt_view, size_t wvrt_element_siz
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
 _Noreturn void wvrt_c_terminated_array_embedded_zero(void *wvrt_copy,
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
-int32_t wvrt_c_terminated_array_offset(const void *wvrt_input, const void *wvrt_end_pointer,
-	int32_t wvrt_length, size_t wvrt_element_size, int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
+uint32_t wvrt_c_terminated_array_offset(const void *wvrt_input, const void *wvrt_end_pointer,
+	uint32_t wvrt_length, size_t wvrt_element_size, int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
 
 // Compare and write zero using the element's native integer type.
 #define WVRT_C_TERMINATED_ARRAY(type, view, file, start, end) \
@@ -180,7 +180,7 @@ int32_t wvrt_c_terminated_array_offset(const void *wvrt_input, const void *wvrt_
 		type *wvrt_array_copy = wvrt_c_terminated_array_copy(wvrt_array_view, sizeof(type), _Alignof(type), \
 			(file), (start), (end)); \
 		/* An embedded zero would silently truncate the native argument. */ \
-		for (int32_t wvrt_i = 0; wvrt_i < wvrt_array_view.wvrt_length; ++wvrt_i) { \
+		for (uint32_t wvrt_i = 0; wvrt_i < wvrt_array_view.wvrt_length; ++wvrt_i) { \
 			/* Reject the entire prepared copy before entering C. */ \
 			if (wvrt_array_copy[wvrt_i] == 0) { \
 				wvrt_c_terminated_array_embedded_zero(wvrt_array_copy, (file), (start), (end)); \
@@ -191,7 +191,7 @@ int32_t wvrt_c_terminated_array_offset(const void *wvrt_input, const void *wvrt_
 	})
 
 char *wvrt_cstr_prepare(wvrt_cstr_argument *wvrt_arguments, size_t wvrt_count);
-int32_t wvrt_cstr_offset(const wvrt_cstr_argument *wvrt_input, const char *wvrt_end);
+uint32_t wvrt_cstr_offset(const wvrt_cstr_argument *wvrt_input, const char *wvrt_end);
 void wvrt_cstr_copy_back(wvrt_mut_slice wvrt_view, const char *wvrt_value);
 void wvrt_cstr_drop(char *wvrt_storage);
 char *const *wvrt_cstrs_prepare(wvrt_slice wvrt_rows, int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
@@ -209,19 +209,19 @@ void wvrt_copy_c_array_snapshot_at_span(void *wvrt_destination, const void *wvrt
 // Test the sign without converting unsigned values into a signed domain.
 #define WVRT_INTEGER_NEGATIVE(value) ((value) <= 0 && (value) != 0)
 
-// Reduce a native product to the slice's i32 domain while retaining failure priority.
+// Reduce a native product to the slice's u32 domain while retaining failure priority.
 #define wvrt_check_c_bytes_native(view, size, count, file, start, end) \
 	__extension__ ({ \
 		__auto_type wvrt_size = (size); \
 		__auto_type wvrt_count = (count); \
-		int32_t wvrt_product; \
+		uint32_t wvrt_product; \
 		int64_t wvrt_extent; \
 		/* A negative factor is invalid even when the product would be zero. */ \
 		if (WVRT_INTEGER_NEGATIVE(wvrt_size) || WVRT_INTEGER_NEGATIVE(wvrt_count)) { \
 			wvrt_extent = -1; \
-		/* A product above INT32_MAX exceeds every valid slice length. */ \
+		/* A product above UINT32_MAX exceeds every valid slice length. */ \
 		} else if (__builtin_mul_overflow(wvrt_size, wvrt_count, &wvrt_product)) { \
-			wvrt_extent = (int64_t)INT32_MAX + 1; \
+			wvrt_extent = (int64_t)UINT32_MAX + 1; \
 		/* Forward a fitting product to the shared slice check. */ \
 		} else { \
 			wvrt_extent = wvrt_product; \
@@ -233,14 +233,14 @@ void wvrt_copy_c_array_snapshot_at_span(void *wvrt_destination, const void *wvrt
 #define WVRT_INTEGER_EXTENT(value) \
 	__extension__ ({ \
 		__auto_type wvrt_dimension = (value); \
-		int32_t wvrt_checked_dimension; \
+		uint32_t wvrt_checked_dimension; \
 		int64_t wvrt_extent_result; \
 		/* Preserve a negative value before reducing to the descriptor domain. */ \
 		if (WVRT_INTEGER_NEGATIVE(wvrt_dimension)) { \
 			wvrt_extent_result = -1; \
 		/* Checked conversion covers native aliases and integers wider than uintmax_t. */ \
 		} else if (__builtin_add_overflow(wvrt_dimension, 0, &wvrt_checked_dimension)) { \
-			wvrt_extent_result = (int64_t)INT32_MAX + 1; \
+			wvrt_extent_result = (int64_t)UINT32_MAX + 1; \
 		/* A fitting nonnegative dimension retains its exact mathematical value. */ \
 		} else { \
 			wvrt_extent_result = wvrt_checked_dimension; \
@@ -256,7 +256,7 @@ void wvrt_copy_c_array_snapshot_at_span(void *wvrt_destination, const void *wvrt
 	})
 
 // Validate snapshot dimensions before invoking the native producer.
-int32_t wvrt_snapshot_extent_at_span(int64_t extent, int32_t file, int32_t start, int32_t end);
+uint32_t wvrt_snapshot_extent_at_span(int64_t extent, int32_t file, int32_t start, int32_t end);
 #define wvrt_snapshot_extent(value, file, start, end) \
 	wvrt_snapshot_extent_at_span(WVRT_INTEGER_EXTENT(value), (file), (start), (end))
 
@@ -270,7 +270,7 @@ typedef struct wvrt_c_storage wvrt_c_storage;
 // Use the declared byte-tail members and their actual native layout.
 #define WVRT_C_TAIL_ALLOC(type, count, bytes, capacity, file, start, end) \
 	__extension__ ({ \
-		extern wvrt_c_storage *wvrt_c_storage_new_tail(size_t, size_t, size_t, size_t, int64_t, \
+		extern wvrt_c_storage *wvrt_c_storage_new_tail(size_t, size_t, size_t, size_t, uint32_t, \
 			int32_t, int32_t, int32_t); \
 		wvrt_c_storage_new_tail(sizeof(type), _Alignof(type), offsetof(type, bytes), offsetof(type, count), \
 			(capacity), (file), (start), (end)); \
@@ -286,7 +286,7 @@ typedef struct wvrt_c_storage wvrt_c_storage;
 // Read one byte through the runtime's allocation and native-length checks.
 #define WVRT_C_TAIL_AT(storage, index, file, start, end) \
 	__extension__ ({ \
-		extern uint8_t wvrt_c_storage_tail_at(wvrt_c_storage *, int64_t, int32_t, int32_t, int32_t); \
+		extern uint8_t wvrt_c_storage_tail_at(wvrt_c_storage *, uint32_t, int32_t, int32_t, int32_t); \
 		wvrt_c_storage_tail_at((storage), (index), (file), (start), (end)); \
 	})
 
@@ -306,7 +306,7 @@ typedef struct {
 
 typedef struct {
 	const unsigned char *wvrt_table;
-	int32_t wvrt_length;
+	uint32_t wvrt_length;
 	wvrt_slice wvrt_bytes;
 } wvrt_c_buffered_strings;
 
@@ -321,7 +321,7 @@ wvrt_c_buffered_strings wvrt_c_buffered_string_table(wvrt_slice wvrt_bytes, char
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
 void wvrt_c_buffered_string_table_require_aligned(wvrt_slice wvrt_bytes, char *const *wvrt_table,
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
-wvrt_slice wvrt_c_buffered_string_load(wvrt_c_buffered_strings wvrt_strings, int32_t wvrt_index,
+wvrt_slice wvrt_c_buffered_string_load(wvrt_c_buffered_strings wvrt_strings, uint32_t wvrt_index,
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
 
 // Stage declared members from a checked Wove extent for one native call.
@@ -385,29 +385,29 @@ static inline wvrt_slice wvrt_share_mut_slice(wvrt_mut_slice wvrtview) {
 	return (wvrt_slice){wvrtview.wvrt_items, wvrtview.wvrt_length, wvrtview.wvrt_element_size};
 }
 
-wvrt_array *wvrt_array_new(int32_t wvrt_length, size_t wvrt_element_size,
+wvrt_array *wvrt_array_new(uint32_t wvrt_length, size_t wvrt_element_size,
 	size_t wvrt_element_alignment, wvrt_location wvrt_site);
-wvrt_array *wvrt_array_try_new(int32_t wvrt_length, size_t wvrt_size, size_t wvrt_alignment);
-wvrt_array *wvrt_array_new_at_span(int32_t wvrt_length, size_t wvrt_element_size, size_t wvrt_element_alignment,
+wvrt_array *wvrt_array_try_new(uint32_t wvrt_length, size_t wvrt_size, size_t wvrt_alignment);
+wvrt_array *wvrt_array_new_at_span(uint32_t wvrt_length, size_t wvrt_element_size, size_t wvrt_element_alignment,
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
-wvrt_array *wvrt_array_new_u8_at_span(int32_t wvrt_length, int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
-wvrt_array *wvrt_array_new_rows_at_span(int32_t wvrt_length, int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
-wvrt_slice wvrt_array_borrow_row_at_span(wvrt_slice wvrt_rows, int32_t wvrt_index,
+wvrt_array *wvrt_array_new_u8_at_span(uint32_t wvrt_length, int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
+wvrt_array *wvrt_array_new_rows_at_span(uint32_t wvrt_length, int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
+wvrt_slice wvrt_array_borrow_row_at_span(wvrt_slice wvrt_rows, uint32_t wvrt_index,
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
-wvrt_array *wvrt_array_row_owner_at_span(wvrt_array *rows, int32_t index,
+wvrt_array *wvrt_array_row_owner_at_span(wvrt_array *rows, uint32_t index,
 	int32_t file, int32_t start, int32_t end);
-void wvrt_array_store_row_at_span(wvrt_mut_slice wvrt_rows, int32_t wvrt_index, wvrt_array *wvrt_row,
+void wvrt_array_store_row_at_span(wvrt_mut_slice wvrt_rows, uint32_t wvrt_index, wvrt_array *wvrt_row,
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
-wvrt_array *wvrt_array_new_owned_at_span(int32_t length, size_t size, size_t alignment,
+wvrt_array *wvrt_array_new_owned_at_span(uint32_t length, size_t size, size_t alignment,
 	void (*drop)(void *), int32_t file, int32_t start, int32_t end);
-const void *wvrt_array_borrow_owned_at_span(wvrt_slice view, int32_t index,
+const void *wvrt_array_borrow_owned_at_span(wvrt_slice view, uint32_t index,
 	int32_t file, int32_t start, int32_t end);
-void *wvrt_array_borrow_mut_owned_at_span(wvrt_mut_slice view, int32_t index,
+void *wvrt_array_borrow_mut_owned_at_span(wvrt_mut_slice view, uint32_t index,
 	int32_t file, int32_t start, int32_t end);
-void wvrt_array_store_owned_at_span(wvrt_mut_slice view, int32_t index, void *slot,
+void wvrt_array_store_owned_at_span(wvrt_mut_slice view, uint32_t index, void *slot,
 	void (*drop)(void *), int32_t file, int32_t start, int32_t end);
 void wvrt_array_push_owned_at_span(wvrt_array *owner, void *slot, int32_t file, int32_t start, int32_t end);
-void wvrt_array_remove_owned_at_span(wvrt_array *owner, int32_t index, void *slot,
+void wvrt_array_remove_owned_at_span(wvrt_array *owner, uint32_t index, void *slot,
 	int32_t file, int32_t start, int32_t end);
 
 // Declare the same owning slot in each unit without giving its callback multiple identities.
@@ -505,7 +505,7 @@ wvrt_array *wvrt_snapshot_cstr_at_span(char *wvrt_text, void (*wvrt_release)(voi
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
 wvrt_array *wvrt_snapshot_chars_at_span(char *wvrt_text, void (*wvrt_release)(char *),
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
-wvrt_array *wvrt_snapshot_packed_cstrs_at_span(const char *source, int32_t count, int32_t bound,
+wvrt_array *wvrt_snapshot_packed_cstrs_at_span(const char *source, uint32_t count, uint32_t bound,
 	bool bounded, int32_t file, int32_t start, int32_t end);
 
 wvrt_array *wvrt_snapshot_cstrs_at_span(char *const *wvrt_table,
@@ -634,21 +634,21 @@ void wvrt_worker_queue_drop(wvrt_array *queue);
 // Transfer a job to a fresh thread, then deliver its owned result on the caller's thread.
 wvrt_array *wvrt_worker_spawn_join_at_span(wvrt_array *(*wvrt_handler)(wvrt_array *), wvrt_array *wvrt_job,
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
-bool wvrt_array_try_reserve(wvrt_array *wvrt_buffer, int32_t wvrt_capacity);
+bool wvrt_array_try_reserve(wvrt_array *wvrt_buffer, uint32_t wvrt_capacity);
 bool wvrt_slice_try_copy(wvrt_mut_slice wvrt_destination, wvrt_slice wvrt_source);
 bool wvrt_array_try_extend(wvrt_array *wvrt_buffer, wvrt_slice wvrt_source);
 bool wvrt_array_try_push(wvrt_array *wvrt_buffer, const void *wvrt_value);
-void wvrt_array_reserve_at_span(wvrt_array *wvrt_buffer, int32_t wvrt_capacity,
+void wvrt_array_reserve_at_span(wvrt_array *wvrt_buffer, uint32_t wvrt_capacity,
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
 void wvrt_array_push_at_span(wvrt_array *wvrt_buffer, const void *wvrt_value,
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
-void wvrt_array_remove_at_span(wvrt_array *wvrt_buffer, int32_t wvrt_index, void *wvrt_result,
+void wvrt_array_remove_at_span(wvrt_array *wvrt_buffer, uint32_t wvrt_index, void *wvrt_result,
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
-wvrt_array *wvrt_array_remove_row_at_span(wvrt_array *wvrt_buffer, int32_t wvrt_index,
+wvrt_array *wvrt_array_remove_row_at_span(wvrt_array *wvrt_buffer, uint32_t wvrt_index,
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
-wvrt_array *wvrt_array_take_row_at_span(wvrt_array *wvrt_buffer, int32_t wvrt_index,
+wvrt_array *wvrt_array_take_row_at_span(wvrt_array *wvrt_buffer, uint32_t wvrt_index,
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
-void wvrt_array_truncate_at_span(wvrt_array *wvrt_buffer, int32_t wvrt_length,
+void wvrt_array_truncate_at_span(wvrt_array *wvrt_buffer, uint32_t wvrt_length,
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
 
 // Return the removed value with its exact element type, including aggregate types.
@@ -658,35 +658,35 @@ void wvrt_array_truncate_at_span(wvrt_array *wvrt_buffer, int32_t wvrt_length,
 		wvrt_array_remove_at_span((owner), (index), &wvrt_removed, (file), (start), (end)); \
 		wvrt_removed; \
 	})
-wvrt_slice wvrt_slice_range_u8(const void *wvrt_items, int32_t wvrt_length,
-	int32_t wvrt_start, int32_t wvrt_end, wvrt_location wvrt_site);
+wvrt_slice wvrt_slice_range_u8(const void *wvrt_items, uint32_t wvrt_length,
+	uint32_t wvrt_start, uint32_t wvrt_end, wvrt_location wvrt_site);
 // Presence distinguishes an absent request from a successfully narrowed empty view.
-wvrt_optional_slice wvrt_slice_try_exact(wvrt_slice view, int32_t offset, int32_t extent);
+wvrt_optional_slice wvrt_slice_try_exact(wvrt_slice view, uint32_t offset, uint32_t extent);
 wvrt_slice wvrt_slice_require_present_at_span(wvrt_optional_slice option, int32_t file, int32_t start, int32_t end);
-wvrt_slice wvrt_slice_range_at_span(wvrt_slice wvrt_view, int32_t wvrt_start, int32_t wvrt_end,
+wvrt_slice wvrt_slice_range_at_span(wvrt_slice wvrt_view, uint32_t wvrt_start, uint32_t wvrt_end,
 	int32_t wvrt_file, int32_t wvrt_span_start, int32_t wvrt_span_end);
-wvrt_slice wvrt_slice_range_u8_at_span(wvrt_slice wvrt_view, int32_t wvrt_start, int32_t wvrt_end,
+wvrt_slice wvrt_slice_range_u8_at_span(wvrt_slice wvrt_view, uint32_t wvrt_start, uint32_t wvrt_end,
 	int32_t wvrt_file, int32_t wvrt_span_start, int32_t wvrt_span_end);
-wvrt_mut_slice wvrt_mut_slice_range_u8(void *wvrt_items, int32_t wvrt_length,
-	int32_t wvrt_start, int32_t wvrt_end, wvrt_location wvrt_site);
-wvrt_mut_slice wvrt_mut_slice_range_at_span(wvrt_mut_slice wvrt_view, int32_t wvrt_start, int32_t wvrt_end,
+wvrt_mut_slice wvrt_mut_slice_range_u8(void *wvrt_items, uint32_t wvrt_length,
+	uint32_t wvrt_start, uint32_t wvrt_end, wvrt_location wvrt_site);
+wvrt_mut_slice wvrt_mut_slice_range_at_span(wvrt_mut_slice wvrt_view, uint32_t wvrt_start, uint32_t wvrt_end,
 	int32_t wvrt_file, int32_t wvrt_span_start, int32_t wvrt_span_end);
-wvrt_mut_slice wvrt_mut_slice_range_u8_at_span(wvrt_mut_slice wvrt_view, int32_t wvrt_start, int32_t wvrt_end,
+wvrt_mut_slice wvrt_mut_slice_range_u8_at_span(wvrt_mut_slice wvrt_view, uint32_t wvrt_start, uint32_t wvrt_end,
 	int32_t wvrt_file, int32_t wvrt_span_start, int32_t wvrt_span_end);
-void wvrt_check_slice_extent_at_span(int32_t wvrt_length, int32_t wvrt_expected,
+void wvrt_check_slice_extent_at_span(uint32_t wvrt_length, uint32_t wvrt_expected,
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
-size_t wvrt_slice_offset(int32_t wvrt_length, int32_t wvrt_index, wvrt_location wvrt_site);
-size_t wvrt_slice_offset_at_span(int32_t wvrt_length, int32_t wvrt_index,
+size_t wvrt_slice_offset(uint32_t wvrt_length, uint32_t wvrt_index, wvrt_location wvrt_site);
+size_t wvrt_slice_offset_at_span(uint32_t wvrt_length, uint32_t wvrt_index,
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
-size_t wvrt_array_index_at_span(int32_t wvrt_length, int32_t wvrt_index,
+size_t wvrt_array_index_at_span(uint32_t wvrt_length, uint32_t wvrt_index,
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
-uint8_t wvrt_slice_load_u8(const void *wvrt_items, int32_t wvrt_length, int32_t wvrt_index,
+uint8_t wvrt_slice_load_u8(const void *wvrt_items, uint32_t wvrt_length, uint32_t wvrt_index,
 	wvrt_location wvrt_site);
-uint8_t wvrt_slice_load_u8_at_span(wvrt_slice wvrt_view, int32_t wvrt_index,
+uint8_t wvrt_slice_load_u8_at_span(wvrt_slice wvrt_view, uint32_t wvrt_index,
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
-void wvrt_slice_store_u8(void *wvrt_items, int32_t wvrt_length, int32_t wvrt_index,
+void wvrt_slice_store_u8(void *wvrt_items, uint32_t wvrt_length, uint32_t wvrt_index,
 	uint8_t wvrt_value, wvrt_location wvrt_site);
-void wvrt_slice_store_u8_at_span(wvrt_mut_slice wvrt_view, int32_t wvrt_index, uint8_t wvrt_value,
+void wvrt_slice_store_u8_at_span(wvrt_mut_slice wvrt_view, uint32_t wvrt_index, uint8_t wvrt_value,
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end);
 int64_t wvrt_int_convert(int64_t wvrt_value, int64_t wvrt_min, int64_t wvrt_max,
 	wvrt_location wvrt_site);
@@ -942,7 +942,8 @@ typedef struct {
 	size_t wvrt_count;
 	size_t wvrt_width;
 	size_t wvrt_alignment;
-	int32_t wvrt_exact_count;
+	uint32_t wvrt_exact_count;
+	bool wvrt_has_exact_count;
 	bool wvrt_writable;
 	size_t wvrt_bytes;
 } wvrt_c_export_view;

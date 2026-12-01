@@ -249,7 +249,7 @@ _Float16 wvrt_f128_to_f16(wvrt_f128 wvrtvalue, int32_t wvrtfile, int32_t wvrtsta
 #endif
 
 // Trap at the argument that failed to meet its callee's required slice length.
-void wvrt_check_slice_extent_at_span(int32_t wvrt_length, int32_t wvrt_expected,
+void wvrt_check_slice_extent_at_span(uint32_t wvrt_length, uint32_t wvrt_expected,
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end) {
 	// The actual descriptor and the declared extent count the same element type.
 	if (wvrt_length != wvrt_expected) {
@@ -265,11 +265,11 @@ wvrt_slice wvrt_borrow_callback_path(const char *wvrt_path, int32_t wvrt_file,
 		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "missing C callback path");
 	}
 	size_t wvrt_length = strlen(wvrt_path);
-	// The borrowed Wove descriptor uses a signed 32-bit element count.
-	if (wvrt_length > INT32_MAX) {
+	// The borrowed Wove descriptor uses an unsigned 32-bit element count.
+	if (wvrt_length > UINT32_MAX) {
 		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "C callback path is too long");
 	}
-	return (wvrt_slice){wvrt_path, (int32_t)wvrt_length, 1};
+	return (wvrt_slice){wvrt_path, (uint32_t)wvrt_length, 1};
 }
 
 // Publish a nullable typed out pointer only when it names the original caller record.
@@ -277,7 +277,7 @@ wvrt_c_buffered_record wvrt_c_buffered_record_out(const void *wvrt_storage, cons
 	wvrt_mut_slice wvrt_scratch, size_t wvrt_extent, int32_t wvrt_status,
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end) {
 	// The C buffer length may cover only a prefix of the mutable input view.
-	if (wvrt_scratch.wvrt_length < 0 || wvrt_scratch.wvrt_element_size != 1 ||
+	if (wvrt_scratch.wvrt_element_size != 1 ||
 		wvrt_extent > (size_t)wvrt_scratch.wvrt_length || (wvrt_extent != 0 && wvrt_scratch.wvrt_items == NULL)) {
 		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "C record byte extent out of bounds");
 	}
@@ -285,7 +285,7 @@ wvrt_c_buffered_record wvrt_c_buffered_record_out(const void *wvrt_storage, cons
 	if (wvrt_result != NULL && (wvrt_result != wvrt_storage || wvrt_status != 0)) {
 		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "invalid caller-backed C record result");
 	}
-	return (wvrt_c_buffered_record){wvrt_result, {wvrt_scratch.wvrt_items, (int32_t)wvrt_extent, 1}};
+	return (wvrt_c_buffered_record){wvrt_result, {wvrt_scratch.wvrt_items, (uint32_t)wvrt_extent, 1}};
 }
 
 // Unwrapping keeps the original range and record address in the same descriptor.
@@ -301,7 +301,7 @@ static wvrt_slice wvrt_buffered_bytes_from(wvrt_slice wvrt_bytes, const void *wv
 	uintptr_t wvrt_base = (uintptr_t)wvrt_bytes.wvrt_items;
 	uintptr_t wvrt_address = (uintptr_t)wvrt_value;
 	// A valid value must leave room for a complete byte or pointer slot at this address.
-	if (wvrt_bytes.wvrt_length < 0 || wvrt_bytes.wvrt_element_size != 1 || wvrt_value == NULL ||
+	if (wvrt_bytes.wvrt_element_size != 1 || wvrt_value == NULL ||
 		wvrt_bytes.wvrt_items == NULL || wvrt_address < wvrt_base ||
 		wvrt_width > (size_t)wvrt_bytes.wvrt_length ||
 		wvrt_address - wvrt_base > (size_t)wvrt_bytes.wvrt_length - wvrt_width) {
@@ -309,7 +309,7 @@ static wvrt_slice wvrt_buffered_bytes_from(wvrt_slice wvrt_bytes, const void *wv
 	}
 	size_t wvrt_offset = (size_t)(wvrt_address - wvrt_base);
 	return (wvrt_slice){(const unsigned char *)wvrt_bytes.wvrt_items + wvrt_offset,
-		wvrt_bytes.wvrt_length - (int32_t)wvrt_offset, 1};
+		wvrt_bytes.wvrt_length - (uint32_t)wvrt_offset, 1};
 }
 
 // Lend the bytes before the first NUL in the original caller-provided range.
@@ -321,7 +321,7 @@ wvrt_slice wvrt_c_buffered_string(wvrt_slice wvrt_bytes, const char *wvrt_value,
 	if (wvrt_terminator == NULL) {
 		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "C record string has no bounded terminator");
 	}
-	wvrt_tail.wvrt_length = (int32_t)(wvrt_terminator - (const unsigned char *)wvrt_tail.wvrt_items);
+	wvrt_tail.wvrt_length = (uint32_t)(wvrt_terminator - (const unsigned char *)wvrt_tail.wvrt_items);
 	return wvrt_tail;
 }
 
@@ -344,7 +344,7 @@ wvrt_c_buffered_strings wvrt_c_buffered_string_table(wvrt_slice wvrt_bytes, char
 		char *wvrt_member = wvrt_buffered_string_pointer(wvrt_slots + wvrt_index * sizeof(char *));
 		// The absent member ends the table and is excluded from the readable count.
 		if (wvrt_member == NULL) {
-			return (wvrt_c_buffered_strings){wvrt_slots, (int32_t)wvrt_index, wvrt_bytes};
+			return (wvrt_c_buffered_strings){wvrt_slots, (uint32_t)wvrt_index, wvrt_bytes};
 		}
 		(void)wvrt_c_buffered_string(wvrt_bytes, wvrt_member, wvrt_file, wvrt_start, wvrt_end);
 	}
@@ -363,10 +363,10 @@ void wvrt_c_buffered_string_table_require_aligned(wvrt_slice wvrt_bytes, char *c
 }
 
 // Lend a selected row after checking both its pointer slot and original string extent.
-wvrt_slice wvrt_c_buffered_string_load(wvrt_c_buffered_strings wvrt_strings, int32_t wvrt_index,
+wvrt_slice wvrt_c_buffered_string_load(wvrt_c_buffered_strings wvrt_strings, uint32_t wvrt_index,
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end) {
 	// The checked count excludes the table's terminating null pointer.
-	if (wvrt_index < 0 || wvrt_index >= wvrt_strings.wvrt_length) {
+	if (wvrt_index >= wvrt_strings.wvrt_length) {
 		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "C record string table index out of bounds");
 	}
 	wvrt_slice wvrt_slots = wvrt_buffered_bytes_from(wvrt_strings.wvrt_bytes, wvrt_strings.wvrt_table,
@@ -395,16 +395,16 @@ wvrt_slice wvrt_c_string_vector(char *const *wvrt_paths, size_t wvrt_count, size
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end) {
 	size_t wvrt_limit = PTRDIFF_MAX / sizeof(char *);
 	// Validate the full counted extent before taking a pointer offset.
-	if (wvrt_count > INT32_MAX || wvrt_reserved >= wvrt_limit ||
+	if (wvrt_count > UINT32_MAX || wvrt_reserved >= wvrt_limit ||
 		wvrt_count >= wvrt_limit - wvrt_reserved || (wvrt_count != 0 && wvrt_paths == NULL)) {
 		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "invalid C string vector extent");
 	}
 	return (wvrt_slice){wvrt_count == 0 ? NULL : wvrt_paths + wvrt_reserved,
-		(int32_t)wvrt_count, sizeof(char *)};
+		(uint32_t)wvrt_count, sizeof(char *)};
 }
 
 // Return one immutable string view without copying the native bytes.
-wvrt_slice wvrt_c_string_vector_load(wvrt_slice wvrt_paths, int32_t wvrt_index,
+wvrt_slice wvrt_c_string_vector_load(wvrt_slice wvrt_paths, uint32_t wvrt_index,
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end) {
 	size_t wvrt_offset = wvrt_slice_offset_at_span(wvrt_paths.wvrt_length, wvrt_index,
 		wvrt_file, wvrt_start, wvrt_end);
@@ -416,10 +416,10 @@ wvrt_slice wvrt_c_string_vector_load(wvrt_slice wvrt_paths, int32_t wvrt_index,
 	}
 	size_t wvrt_length = strlen(wvrt_path);
 	// Reject strings that cannot fit in a Wove byte descriptor.
-	if (wvrt_length > INT32_MAX) {
+	if (wvrt_length > UINT32_MAX) {
 		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "C string vector row is too long");
 	}
-	return (wvrt_slice){wvrt_path, (int32_t)wvrt_length, 1};
+	return (wvrt_slice){wvrt_path, (uint32_t)wvrt_length, 1};
 }
 
 // A borrowed native handle must be present before it is passed to C.
@@ -442,8 +442,8 @@ void wvrt_check_c_bytes(wvrt_slice wvrtview, int64_t wvrtsize, int64_t wvrtcount
 		wvrt_trap_at_span(wvrtfile, wvrtstart, wvrtend, "negative C byte extent");
 	}
 	// A nonempty byte slice has a valid byte stride and a backing address.
-	if (wvrtview.wvrt_length < 0 || (wvrtview.wvrt_length > 0 &&
-		(wvrtview.wvrt_items == NULL || wvrtview.wvrt_element_size != sizeof(uint8_t)))) {
+	if (wvrtview.wvrt_length > 0 &&
+		(wvrtview.wvrt_items == NULL || wvrtview.wvrt_element_size != sizeof(uint8_t))) {
 		wvrt_trap_at_span(wvrtfile, wvrtstart, wvrtend, "invalid C byte slice");
 	}
 	// Compare by division so even a product above INT64_MAX cannot overflow.
@@ -460,8 +460,8 @@ void wvrt_check_c_array(wvrt_slice wvrtview, size_t wvrtelement_size, int64_t wv
 		wvrt_trap_at_span(wvrtfile, wvrtstart, wvrtend, "negative C array extent");
 	}
 	// Empty views need no backing address. Other views must have the declared element width.
-	if (wvrtview.wvrt_length < 0 || (wvrtview.wvrt_length > 0 &&
-		(wvrtview.wvrt_items == NULL || wvrtview.wvrt_element_size != wvrtelement_size))) {
+	if (wvrtview.wvrt_length > 0 &&
+		(wvrtview.wvrt_items == NULL || wvrtview.wvrt_element_size != wvrtelement_size)) {
 		wvrt_trap_at_span(wvrtfile, wvrtstart, wvrtend, "invalid C array slice");
 	}
 	// Compare in elements before C receives the backing address.
@@ -489,8 +489,8 @@ char *wvrt_cstr_prepare(wvrt_cstr_argument *wvrtarguments, size_t wvrtcount) {
 		const wvrt_cstr_argument *wvrt_argument = &wvrtarguments[wvrt_i];
 		const wvrt_slice wvrt_view = wvrt_argument->wvrt_view;
 		// Empty views can use a null address. Nonempty views require byte storage.
-		if (wvrt_view.wvrt_length < 0 || (wvrt_view.wvrt_length > 0 &&
-			(wvrt_view.wvrt_items == NULL || wvrt_view.wvrt_element_size != sizeof(uint8_t)))) {
+		if (wvrt_view.wvrt_length > 0 &&
+			(wvrt_view.wvrt_items == NULL || wvrt_view.wvrt_element_size != sizeof(uint8_t))) {
 			wvrt_trap_at_span(wvrt_argument->wvrt_file, wvrt_argument->wvrt_start, wvrt_argument->wvrt_end,
 				"invalid C string byte slice");
 		}
@@ -527,25 +527,26 @@ char *wvrt_cstr_prepare(wvrt_cstr_argument *wvrtarguments, size_t wvrtcount) {
 }
 
 // Measure an element address without subtracting pointers that may have unrelated provenance.
-static int32_t wvrt_c_end_position(const void *wvrtinput, const void *wvrtend, size_t wvrtelement_size,
-	int32_t wvrtlength) {
+static bool wvrt_c_end_position(const void *wvrtinput, const void *wvrtend, size_t wvrtelement_size,
+	uint32_t wvrtlength, uint32_t *wvrtposition) {
 	const uintptr_t wvrt_start = (uintptr_t)wvrtinput;
 	const uintptr_t wvrt_end = (uintptr_t)wvrtend;
-	if (wvrtend == NULL || wvrt_end < wvrt_start) { return -1; }
+	if (wvrtend == NULL || wvrt_end < wvrt_start || wvrtelement_size == 0) { return false; }
 	const uintptr_t wvrt_distance = wvrt_end - wvrt_start;
 	// Only complete elements through the terminator are valid end positions.
 	if (wvrt_distance % wvrtelement_size != 0 || wvrt_distance / wvrtelement_size > (uintptr_t)wvrtlength) {
-		return -1;
+		return false;
 	}
-	return (int32_t)(wvrt_distance / wvrtelement_size);
+	*wvrtposition = (uint32_t)(wvrt_distance / wvrtelement_size);
+	return true;
 }
 
 // Return the distance into the prepared input, including its terminating byte's position.
-int32_t wvrt_cstr_offset(const wvrt_cstr_argument *wvrtinput, const char *wvrtend) {
-	const int32_t wvrt_position = wvrt_c_end_position(wvrtinput->wvrt_value, wvrtend, 1,
-		wvrtinput->wvrt_view.wvrt_length);
+uint32_t wvrt_cstr_offset(const wvrt_cstr_argument *wvrtinput, const char *wvrtend) {
+	uint32_t wvrt_position;
 	// Retain the original C-string error and location.
-	if (wvrt_position < 0) {
+	if (!wvrt_c_end_position(wvrtinput->wvrt_value, wvrtend, 1,
+		wvrtinput->wvrt_view.wvrt_length, &wvrt_position)) {
 		wvrt_trap_at_span(wvrtinput->wvrt_file, wvrtinput->wvrt_start, wvrtinput->wvrt_end,
 			"C string end pointer outside input");
 	}
@@ -553,11 +554,11 @@ int32_t wvrt_cstr_offset(const wvrt_cstr_argument *wvrtinput, const char *wvrten
 }
 
 // Project a call-scoped pointer into the checked copy without exposing the pointer to Wove.
-int32_t wvrt_c_terminated_array_offset(const void *wvrtinput, const void *wvrtend, int32_t wvrtlength,
+uint32_t wvrt_c_terminated_array_offset(const void *wvrtinput, const void *wvrtend, uint32_t wvrtlength,
 	size_t wvrtelement_size, int32_t wvrtfile, int32_t wvrtstart, int32_t wvrtend_span) {
-	const int32_t wvrt_position = wvrt_c_end_position(wvrtinput, wvrtend, wvrtelement_size, wvrtlength);
+	uint32_t wvrt_position;
 	// Diagnose missing, out-of-range, and non-element addresses at the original input.
-	if (wvrt_position < 0) {
+	if (!wvrt_c_end_position(wvrtinput, wvrtend, wvrtelement_size, wvrtlength, &wvrt_position)) {
 		wvrt_trap_at_span(wvrtfile, wvrtstart, wvrtend_span, "C terminated array end pointer is not an input element");
 	}
 	return wvrt_position;
@@ -581,7 +582,7 @@ void wvrt_cstr_drop(char *wvrtstorage) {
 // Copy byte rows into one call-scoped allocation for the table and terminated payloads.
 char *const *wvrt_cstrs_prepare(wvrt_slice wvrtrows, int32_t wvrtfile, int32_t wvrtstart, int32_t wvrtend) {
 	// Require the exact row descriptor before interpreting its backing storage.
-	if (wvrtrows.wvrt_length < 0 || wvrtrows.wvrt_element_size != sizeof(wvrt_array *) ||
+	if (wvrtrows.wvrt_element_size != sizeof(wvrt_array *) ||
 		(wvrtrows.wvrt_length > 0 && wvrtrows.wvrt_items == NULL)) {
 		wvrt_trap_at_span(wvrtfile, wvrtstart, wvrtend, "invalid C string vector");
 	}
@@ -640,8 +641,8 @@ static int wvrt_host_arguments_error(void) {
 
 // Lend descriptors backed by the original host strings for the duration of the entry.
 int wvrt_run_host_entry(int argc, char **argv, int32_t (*entry)(wvrt_slice)) {
-	// The number of rows must fit a signed Wove slice and the C allocation.
-	if (argc < 0 || (uintmax_t)argc > INT32_MAX || (uintmax_t)argc > SIZE_MAX / sizeof(wvrt_slice)) {
+	// The number of rows must fit an unsigned Wove view and the C allocation.
+	if (argc < 0 || (uintmax_t)argc > UINT32_MAX || (uintmax_t)argc > SIZE_MAX / sizeof(wvrt_slice)) {
 		return wvrt_host_arguments_error();
 	}
 	if (argc == 0) { return entry((wvrt_slice){NULL, 0, sizeof(wvrt_slice)}); }
@@ -655,13 +656,13 @@ int wvrt_run_host_entry(int argc, char **argv, int32_t (*entry)(wvrt_slice)) {
 		const char *argument = argv[index];
 		const size_t length = argument == NULL ? 0 : strlen(argument);
 		// A missing string or an unrepresentable row cannot be exposed as a Wove view.
-		if (argument == NULL || (uintmax_t)length > INT32_MAX) {
+		if (argument == NULL || (uintmax_t)length > UINT32_MAX) {
 			if (rows != &single_row) { free(rows); }
 			return wvrt_host_arguments_error();
 		}
-		rows[index] = (wvrt_slice){argument, (int32_t)length, sizeof(uint8_t)};
+		rows[index] = (wvrt_slice){argument, (uint32_t)length, sizeof(uint8_t)};
 	}
-	const int32_t status = entry((wvrt_slice){rows, (int32_t)argc, sizeof(*rows)});
+	const int32_t status = entry((wvrt_slice){rows, (uint32_t)argc, sizeof(*rows)});
 	if (rows != &single_row) { free(rows); }
 	return status;
 }
@@ -685,6 +686,11 @@ void *wvrt_c_terminated_array_copy(wvrt_slice wvrtview, size_t wvrtelement_size,
 	int32_t wvrtfile, int32_t wvrtstart, int32_t wvrtend) {
 	wvrt_check_c_array(wvrtview, wvrtelement_size, wvrtview.wvrt_length, wvrtfile, wvrtstart, wvrtend);
 	const size_t wvrt_length = (size_t)wvrtview.wvrt_length;
+	// Prove space for the terminator before addition or byte-size multiplication.
+	if (wvrtelement_size == 0 || wvrt_length == SIZE_MAX ||
+		wvrt_length + 1 > SIZE_MAX / wvrtelement_size) {
+		wvrt_trap_at_span(wvrtfile, wvrtstart, wvrtend, "C terminated array size overflow");
+	}
 	const int wvrt_saved_errno = errno;
 	void *wvrt_storage = wvrt_calloc(wvrt_length + 1, wvrtelement_size, wvrtalignment);
 	// Allocation belongs to the original argument's source span.
@@ -736,12 +742,12 @@ wvrt_c_storage *wvrt_c_storage_new(size_t wvrt_size, size_t wvrt_alignment,
 
 // Allocate the full header and the requested byte tail at the native alignment.
 wvrt_c_storage *wvrt_c_storage_new_tail(size_t wvrt_size, size_t wvrt_alignment,
-	size_t wvrt_tail, size_t wvrt_count, int64_t wvrt_capacity,
+	size_t wvrt_tail, size_t wvrt_count, uint32_t wvrt_capacity,
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end) {
 	// The report must lie in the header. Its width also bounds the writable capacity.
 	if (wvrt_tail > wvrt_size || wvrt_count > wvrt_tail ||
-		sizeof(uint32_t) > wvrt_tail - wvrt_count || wvrt_capacity < 0 ||
-		(uint64_t)wvrt_capacity > UINT32_MAX || (uint64_t)wvrt_capacity > SIZE_MAX - wvrt_tail) {
+		sizeof(uint32_t) > wvrt_tail - wvrt_count ||
+		(uintmax_t)wvrt_capacity > SIZE_MAX - wvrt_tail) {
 		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "invalid C byte-tail extent");
 	}
 	size_t wvrt_extent = wvrt_tail + (size_t)wvrt_capacity;
@@ -812,12 +818,12 @@ void wvrt_c_storage_access(wvrt_c_storage *wvrt_storage, _Bool wvrt_initializing
 }
 
 // Load one byte from a successfully initialized, bounded native tail.
-uint8_t wvrt_c_storage_tail_at(wvrt_c_storage *wvrt_storage, int64_t wvrt_index,
+uint8_t wvrt_c_storage_tail_at(wvrt_c_storage *wvrt_storage, uint32_t wvrt_index,
 	int32_t wvrt_file, int32_t wvrt_start, int32_t wvrt_end) {
 	wvrt_c_storage_require_state(wvrt_storage, 0, wvrt_file, wvrt_start, wvrt_end);
 	uint32_t wvrt_count = wvrt_c_storage_checked_tail_count(wvrt_storage, wvrt_file, wvrt_start, wvrt_end);
 	// Only the valid native length, within the original capacity, admits an index.
-	if (wvrt_index < 0 || (uint64_t)wvrt_index >= wvrt_count) {
+	if (wvrt_index >= wvrt_count) {
 		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "C byte-tail index out of bounds");
 	}
 	return ((const unsigned char *)wvrt_storage->wvrt_data)[wvrt_storage->wvrt_tail_offset + (size_t)wvrt_index];
@@ -848,12 +854,11 @@ void wvrt_c_storage_free(wvrt_c_storage *wvrt_storage) {
 }
 
 // Return failure to callers that must release foreign storage before reporting an allocation trap.
-wvrt_array *wvrt_array_try_new(int32_t wvrtlength, size_t wvrtelement_size,
+wvrt_array *wvrt_array_try_new(uint32_t wvrtlength, size_t wvrtelement_size,
 	size_t wvrtelement_alignment) {
-	if (wvrtlength < 0) { return NULL; }
 	/* Keep an aligned, non-null address even for empty arrays and slices. */
 	size_t wvrt_count = wvrtlength == 0 ? 1 : (size_t)wvrtlength;
-	if (wvrt_count > SIZE_MAX / wvrtelement_size) { return NULL; }
+	if (wvrtelement_size == 0 || wvrt_count > SIZE_MAX / wvrtelement_size) { return NULL; }
 	wvrt_array *wvrt_buffer = malloc(sizeof *wvrt_buffer);
 	if (wvrt_buffer == NULL) { return NULL; }
 	wvrt_buffer->wvrt_items = wvrt_calloc(wvrt_count, wvrtelement_size, wvrtelement_alignment);
@@ -863,7 +868,7 @@ wvrt_array *wvrt_array_try_new(int32_t wvrtlength, size_t wvrtelement_size,
 		return NULL;
 	}
 	wvrt_buffer->wvrt_length = wvrtlength;
-	wvrt_buffer->wvrt_capacity = (int32_t)wvrt_count;
+	wvrt_buffer->wvrt_capacity = (uint32_t)wvrt_count;
 	wvrt_buffer->wvrt_spare = 0;
 	wvrt_buffer->wvrt_element_size = wvrtelement_size;
 	wvrt_buffer->wvrt_element_alignment = wvrtelement_alignment;
@@ -872,23 +877,24 @@ wvrt_array *wvrt_array_try_new(int32_t wvrtlength, size_t wvrtelement_size,
 }
 
 // Allocate zero-initialized elements using their actual C size and alignment.
-wvrt_array *wvrt_array_new(int32_t wvrtlength, size_t wvrtelement_size,
+wvrt_array *wvrt_array_new(uint32_t wvrtlength, size_t wvrtelement_size,
 	size_t wvrtelement_alignment, wvrt_location wvrtsite) {
-	if (wvrtlength < 0) { wvrt_trap(wvrtsite, "array length cannot be negative"); }
 	size_t wvrt_count = wvrtlength == 0 ? 1 : (size_t)wvrtlength;
-	if (wvrt_count > SIZE_MAX / wvrtelement_size) { wvrt_trap(wvrtsite, "array allocation size overflow"); }
+	// Reject an unrepresentable backing size before requesting storage.
+	if (wvrtelement_size == 0 || wvrt_count > SIZE_MAX / wvrtelement_size) {
+		wvrt_trap(wvrtsite, "array allocation size overflow");
+	}
 	wvrt_array *wvrt_result = wvrt_array_try_new(wvrtlength, wvrtelement_size, wvrtelement_alignment);
 	if (wvrt_result == NULL) { wvrt_trap(wvrtsite, "could not allocate array"); }
 	return wvrt_result;
 }
 
 // Allocate zero-initialized elements using their native layout and original Wove span.
-wvrt_array *wvrt_array_new_at_span(int32_t wvrtlength, size_t wvrtelement_size, size_t wvrtelement_alignment,
+wvrt_array *wvrt_array_new_at_span(uint32_t wvrtlength, size_t wvrtelement_size, size_t wvrtelement_alignment,
 	int32_t wvrtfile, int32_t wvrtstart, int32_t wvrtend) {
-	if (wvrtlength < 0) { wvrt_trap_at_span(wvrtfile, wvrtstart, wvrtend, "array length cannot be negative"); }
 	size_t wvrt_count = wvrtlength == 0 ? 1 : (size_t)wvrtlength;
 	// Reject an unrepresentable backing size before requesting storage.
-	if (wvrt_count > SIZE_MAX / wvrtelement_size) {
+	if (wvrtelement_size == 0 || wvrt_count > SIZE_MAX / wvrtelement_size) {
 		wvrt_trap_at_span(wvrtfile, wvrtstart, wvrtend, "array allocation size overflow");
 	}
 	wvrt_array *wvrt_result = wvrt_array_try_new(wvrtlength, wvrtelement_size, wvrtelement_alignment);
@@ -897,7 +903,7 @@ wvrt_array *wvrt_array_new_at_span(int32_t wvrtlength, size_t wvrtelement_size, 
 }
 
 // Supply the native byte layout for the existing Stage 2 byte allocation ABI.
-wvrt_array *wvrt_array_new_u8_at_span(int32_t wvrtlength, int32_t wvrtfile, int32_t wvrtstart, int32_t wvrtend) {
+wvrt_array *wvrt_array_new_u8_at_span(uint32_t wvrtlength, int32_t wvrtfile, int32_t wvrtstart, int32_t wvrtend) {
 	return wvrt_array_new_at_span(wvrtlength, sizeof(uint8_t), _Alignof(uint8_t), wvrtfile, wvrtstart, wvrtend);
 }
 
@@ -911,7 +917,7 @@ static wvrt_array *wvrt_prepare_rows(wvrt_array *rows) {
 	if (rows == NULL) { return NULL; }
 	wvrt_array **items = rows->wvrt_items;
 	// Give each slot a typed null pointer before any replacement or cleanup.
-	for (int32_t index = 0; index < rows->wvrt_length; ++index) {
+	for (uint32_t index = 0; index < rows->wvrt_length; ++index) {
 		items[index] = NULL;
 	}
 	rows->wvrt_drop_element = wvrt_drop_row;
@@ -919,7 +925,7 @@ static wvrt_array *wvrt_prepare_rows(wvrt_array *rows) {
 }
 
 // Allocate initialized pointer slots and register their recursive cleanup.
-wvrt_array *wvrt_array_new_rows_at_span(int32_t wvrtlength, int32_t wvrtfile, int32_t wvrtstart, int32_t wvrtend) {
+wvrt_array *wvrt_array_new_rows_at_span(uint32_t wvrtlength, int32_t wvrtfile, int32_t wvrtstart, int32_t wvrtend) {
 	return wvrt_prepare_rows(wvrt_array_new_at_span(wvrtlength, sizeof(wvrt_array *), _Alignof(wvrt_array *),
 		wvrtfile, wvrtstart, wvrtend));
 }
@@ -933,7 +939,7 @@ static wvrt_array *wvrt_array_live_row(wvrt_array *const *wvrtitems, size_t wvrt
 }
 
 // Lend an initialized row without transferring its owner.
-wvrt_slice wvrt_array_borrow_row_at_span(wvrt_slice wvrtrows, int32_t wvrtindex,
+wvrt_slice wvrt_array_borrow_row_at_span(wvrt_slice wvrtrows, uint32_t wvrtindex,
 	int32_t wvrtfile, int32_t wvrtstart, int32_t wvrtend) {
 	size_t wvrt_offset = wvrt_slice_offset_at_span(wvrtrows.wvrt_length, wvrtindex, wvrtfile, wvrtstart, wvrtend);
 	wvrt_array *const *wvrt_items = wvrtrows.wvrt_items;
@@ -941,14 +947,14 @@ wvrt_slice wvrt_array_borrow_row_at_span(wvrt_slice wvrtrows, int32_t wvrtindex,
 }
 
 // Select the backing descriptor owned by a populated slot without transferring it.
-wvrt_array *wvrt_array_row_owner_at_span(wvrt_array *rows, int32_t index,
+wvrt_array *wvrt_array_row_owner_at_span(wvrt_array *rows, uint32_t index,
 	int32_t file, int32_t start, int32_t end) {
 	size_t offset = wvrt_slice_offset_at_span(rows->wvrt_length, index, file, start, end);
 	return wvrt_array_live_row(rows->wvrt_items, offset, file, start, end);
 }
 
 // Transfer one fresh or moved row and retire the owner that previously occupied the slot.
-void wvrt_array_store_row_at_span(wvrt_mut_slice wvrtrows, int32_t wvrtindex, wvrt_array *wvrtrow,
+void wvrt_array_store_row_at_span(wvrt_mut_slice wvrtrows, uint32_t wvrtindex, wvrt_array *wvrtrow,
 	int32_t wvrtfile, int32_t wvrtstart, int32_t wvrtend) {
 	size_t wvrt_offset = wvrt_slice_offset_at_span(wvrtrows.wvrt_length, wvrtindex, wvrtfile, wvrtstart, wvrtend);
 	wvrt_array **wvrt_items = wvrtrows.wvrt_items;
@@ -957,7 +963,7 @@ void wvrt_array_store_row_at_span(wvrt_mut_slice wvrtrows, int32_t wvrtindex, wv
 }
 
 // Allocate inactive record slots and register their exact recursive cleanup.
-wvrt_array *wvrt_array_new_owned_at_span(int32_t length, size_t size, size_t alignment,
+wvrt_array *wvrt_array_new_owned_at_span(uint32_t length, size_t size, size_t alignment,
 	void (*drop)(void *), int32_t file, int32_t start, int32_t end) {
 	wvrt_array *owner = wvrt_array_new_at_span(length, size, alignment, file, start, end);
 	owner->wvrt_drop_element = drop;
@@ -978,22 +984,22 @@ static const void *wvrt_array_live_slot(const void *items, size_t offset, size_t
 }
 
 // Lend a populated record slot through a shared view.
-const void *wvrt_array_borrow_owned_at_span(wvrt_slice view, int32_t index,
+const void *wvrt_array_borrow_owned_at_span(wvrt_slice view, uint32_t index,
 	int32_t file, int32_t start, int32_t end) {
 	size_t offset = wvrt_slice_offset_at_span(view.wvrt_length, index, file, start, end);
 	return wvrt_array_live_slot(view.wvrt_items, offset, view.wvrt_element_size, file, start, end);
 }
 
 // Reuse the presence check and keep the permission carried by the original mutable view.
-void *wvrt_array_borrow_mut_owned_at_span(wvrt_mut_slice view, int32_t index,
+void *wvrt_array_borrow_mut_owned_at_span(wvrt_mut_slice view, uint32_t index,
 	int32_t file, int32_t start, int32_t end) {
 	return (void *)wvrt_array_borrow_owned_at_span(wvrt_share_mut_slice(view), index, file, start, end);
 }
 
 // Retire the previous owner before installing the captured replacement.
-void wvrt_array_store_owned_at_span(wvrt_mut_slice view, int32_t index, void *slot,
+void wvrt_array_store_owned_at_span(wvrt_mut_slice view, uint32_t index, void *slot,
 	void (*drop)(void *), int32_t file, int32_t start, int32_t end) {
-	if (index < 0 || index >= view.wvrt_length) { drop(slot); }
+	if (index >= view.wvrt_length) { drop(slot); }
 	size_t offset = wvrt_slice_offset_at_span(view.wvrt_length, index, file, start, end);
 	unsigned char *destination = (unsigned char *)view.wvrt_items + offset * view.wvrt_element_size;
 	drop(destination);
@@ -1002,8 +1008,8 @@ void wvrt_array_store_owned_at_span(wvrt_mut_slice view, int32_t index, void *sl
 
 // Copy measured native bytes into an independent owner, including an empty payload.
 static wvrt_array *wvrt_try_copy_bytes(const char *wvrttext, size_t wvrtlength) {
-	if (wvrtlength > INT32_MAX) { return NULL; }
-	wvrt_array *wvrt_result = wvrt_array_try_new((int32_t)wvrtlength, sizeof(uint8_t), _Alignof(uint8_t));
+	if (wvrtlength > UINT32_MAX) { return NULL; }
+	wvrt_array *wvrt_result = wvrt_array_try_new((uint32_t)wvrtlength, sizeof(uint8_t), _Alignof(uint8_t));
 	if (wvrt_result != NULL && wvrtlength != 0) { memcpy(wvrt_result->wvrt_items, wvrttext, wvrtlength); }
 	return wvrt_result;
 }
@@ -1043,8 +1049,8 @@ wvrt_array *wvrt_snapshot_bytes_at_span(const char *wvrt_source, const uint8_t *
 		if (wvrt_bounded && wvrt_length >= wvrt_bound) {
 			wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "unterminated C byte snapshot within bound");
 		}
-		// The matched byte is included and the complete result must fit an i32 descriptor.
-		if (wvrt_length >= INT32_MAX) {
+		// The matched byte is included and the complete result must fit a u32 descriptor.
+		if (wvrt_length >= UINT32_MAX) {
 			wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "C byte snapshot is too long");
 		}
 		const uint8_t wvrt_byte = ((const unsigned char *)wvrt_source)[wvrt_length++];
@@ -1065,12 +1071,12 @@ wvrt_array *wvrt_snapshot_bytes_at_span(const char *wvrt_source, const uint8_t *
 }
 
 // A named dimension keeps its original integer width until the shared checked conversion.
-int32_t wvrt_snapshot_extent_at_span(int64_t extent, int32_t file, int32_t start, int32_t end) {
+uint32_t wvrt_snapshot_extent_at_span(int64_t extent, int32_t file, int32_t start, int32_t end) {
 	// Conversion failures cannot become valid dimensions through narrowing.
-	if (extent < 0 || extent > INT32_MAX) {
+	if (extent < 0 || extent > UINT32_MAX) {
 		wvrt_trap_at_span(file, start, end, "invalid packed C string snapshot dimension");
 	}
-	return (int32_t)extent;
+	return (uint32_t)extent;
 }
 
 // Read one complete row without touching a byte at or beyond the readable aggregate limit.
@@ -1087,23 +1093,19 @@ static size_t wvrt_packed_row_end(const char *source, size_t offset, size_t limi
 }
 
 // Copy exactly the promised rows, preserving empty entries and independent byte ownership.
-wvrt_array *wvrt_snapshot_packed_cstrs_at_span(const char *source, int32_t count, int32_t bound,
+wvrt_array *wvrt_snapshot_packed_cstrs_at_span(const char *source, uint32_t count, uint32_t bound,
 	bool bounded, int32_t file, int32_t start, int32_t end) {
-	// Emitted callers check before C; defend the runtime API against invalid direct use as well.
-	if (count < 0 || (bounded && bound < 0)) {
-		wvrt_trap_at_span(file, start, end, "invalid packed C string snapshot dimension");
-	}
 	if (source == NULL) { return NULL; }
 	const int saved_errno = errno;
-	const size_t limit = bounded ? (size_t)bound : (size_t)INT32_MAX;
+	const size_t limit = bounded ? (size_t)bound : (size_t)UINT32_MAX;
 	size_t length = 0;
-	// Validate all terminators and aggregate source addressing before allocating an owned prefix.
-	for (int32_t index = 0; index < count; ++index) {
-		length = wvrt_packed_row_end(source, length, limit, file, start, end);
-	}
-	// Descriptor length and table addressing are separate from source-byte extent.
-	if ((size_t)count > SIZE_MAX / sizeof(wvrt_array *)) {
+	// Descriptor table sizing must fit before inspecting any promised source rows.
+	if ((uintmax_t)count > SIZE_MAX / sizeof(wvrt_array *)) {
 		wvrt_trap_at_span(file, start, end, "packed C string snapshot table is too large");
+	}
+	// Validate all terminators and aggregate source addressing before allocating an owned prefix.
+	for (uint32_t index = 0; index < count; ++index) {
+		length = wvrt_packed_row_end(source, length, limit, file, start, end);
 	}
 	wvrt_array *rows = wvrt_prepare_rows(wvrt_array_try_new(count, sizeof(wvrt_array *), _Alignof(wvrt_array *)));
 	// No prefix exists if either table allocation failed.
@@ -1113,7 +1115,7 @@ wvrt_array *wvrt_snapshot_packed_cstrs_at_span(const char *source, int32_t count
 	wvrt_array **items = rows->wvrt_items;
 	size_t offset = 0;
 	// Backing remains stable through this complete second pass and all allocations/copies.
-	for (int32_t index = 0; index < count; ++index) {
+	for (uint32_t index = 0; index < count; ++index) {
 		const size_t next = wvrt_packed_row_end(source, offset, length, file, start, end);
 		wvrt_array *row = wvrt_try_copy_bytes(source + offset, next - offset - 1);
 		// Every unfilled slot is a typed null; recursive dropping releases the complete owned prefix.
@@ -1201,7 +1203,7 @@ static char *wvrt_cstr_table_item(char *const *wvrttable, size_t wvrtindex) {
 // Build an independent row owner for each element of the borrowed, terminated native table.
 wvrt_array *wvrt_snapshot_cstrs_at_span(char *const *wvrttable, int32_t wvrtfile, int32_t wvrtstart, int32_t wvrtend) {
 	const int wvrt_saved_errno = errno;
-	int32_t wvrt_count = 0;
+	uint32_t wvrt_count = 0;
 	// A missing table represents an empty Wove vector.
 	while (wvrttable != NULL) {
 		// Check byte addressing before reading the next pointer representation.
@@ -1210,7 +1212,7 @@ wvrt_array *wvrt_snapshot_cstrs_at_span(char *const *wvrttable, int32_t wvrtfile
 		}
 		if (wvrt_cstr_table_item(wvrttable, (size_t)wvrt_count) == NULL) { break; }
 		// Keep row counts representable by Wove's array descriptor.
-		if (wvrt_count == INT32_MAX) {
+		if (wvrt_count == UINT32_MAX) {
 			wvrt_trap_at_span(wvrtfile, wvrtstart, wvrtend, "C string snapshot vector is too long");
 		}
 		++wvrt_count;
@@ -1218,7 +1220,7 @@ wvrt_array *wvrt_snapshot_cstrs_at_span(char *const *wvrttable, int32_t wvrtfile
 	wvrt_array *wvrt_rows = wvrt_array_new_rows_at_span(wvrt_count, wvrtfile, wvrtstart, wvrtend);
 	wvrt_array **wvrt_items = wvrt_rows->wvrt_items;
 	// Leave a safely droppable prefix if a row cannot be copied.
-	for (int32_t wvrt_i = 0; wvrt_i < wvrt_count; ++wvrt_i) {
+	for (uint32_t wvrt_i = 0; wvrt_i < wvrt_count; ++wvrt_i) {
 		wvrt_array *wvrt_row = wvrt_try_copy_cstr(wvrt_cstr_table_item(wvrttable, (size_t)wvrt_i));
 		// Only the Wove prefix is owned and must be released on failure.
 		if (wvrt_row == NULL) {
@@ -1252,10 +1254,10 @@ const void *wvrt_require_borrow_at_span(const void *wvrtvalue, int32_t wvrtfile,
 }
 
 // Retire exactly the active owners in an element range.
-static void wvrt_array_drop_range(wvrt_array *wvrtbuffer, int32_t wvrtstart, int32_t wvrtend) {
+static void wvrt_array_drop_range(wvrt_array *wvrtbuffer, uint32_t wvrtstart, uint32_t wvrtend) {
 	if (wvrtbuffer->wvrt_drop_element == NULL) { return; }
 	// Use the array's element stride and destructor for nested or native owners.
-	for (int32_t wvrt_i = wvrtstart; wvrt_i < wvrtend; ++wvrt_i) {
+	for (uint32_t wvrt_i = wvrtstart; wvrt_i < wvrtend; ++wvrt_i) {
 		wvrtbuffer->wvrt_drop_element((unsigned char *)wvrtbuffer->wvrt_items +
 			(size_t)wvrt_i * wvrtbuffer->wvrt_element_size);
 	}
@@ -1912,8 +1914,7 @@ void wvrt_worker_receipt_drop(wvrt_worker_receipt *worker) {
 }
 
 // Publish new capacity only after aligned allocation and copying the live prefix succeed.
-bool wvrt_array_try_reserve(wvrt_array *wvrtbuffer, int32_t wvrtcapacity) {
-	if (wvrtcapacity < 0) { return false; }
+bool wvrt_array_try_reserve(wvrt_array *wvrtbuffer, uint32_t wvrtcapacity) {
 	if (wvrtcapacity <= wvrtbuffer->wvrt_capacity) { return true; }
 	size_t wvrt_size = wvrtbuffer->wvrt_element_size;
 	void *wvrt_storage = wvrt_calloc((size_t)wvrtcapacity, wvrt_size,
@@ -1928,12 +1929,8 @@ bool wvrt_array_try_reserve(wvrt_array *wvrtbuffer, int32_t wvrtcapacity) {
 }
 
 // Trap at the written reserve operation if its requested capacity cannot be provided.
-void wvrt_array_reserve_at_span(wvrt_array *wvrtbuffer, int32_t wvrtcapacity,
+void wvrt_array_reserve_at_span(wvrt_array *wvrtbuffer, uint32_t wvrtcapacity,
 	int32_t wvrtfile, int32_t wvrtstart, int32_t wvrtend) {
-	// Distinguish a negative requested capacity from an allocation failure.
-	if (wvrtcapacity < 0) {
-		wvrt_trap_at_span(wvrtfile, wvrtstart, wvrtend, "array capacity cannot be negative");
-	}
 	// The checked reserve leaves the original descriptor intact on failure.
 	if (!wvrt_array_try_reserve(wvrtbuffer, wvrtcapacity)) {
 		wvrt_trap_at_span(wvrtfile, wvrtstart, wvrtend, "could not grow array");
@@ -1941,10 +1938,10 @@ void wvrt_array_reserve_at_span(wvrt_array *wvrtbuffer, int32_t wvrtcapacity,
 }
 
 // Preserve the current allocation if it already covers the requested live extent.
-static bool wvrt_array_try_grow_to(wvrt_array *buffer, int32_t length) {
+static bool wvrt_array_try_grow_to(wvrt_array *buffer, uint32_t length) {
 	if (length <= buffer->wvrt_capacity) { return true; }
-	int32_t capacity = buffer->wvrt_capacity;
-	int32_t next = capacity > INT32_MAX / 2 ? INT32_MAX : capacity * 2;
+	uint32_t capacity = buffer->wvrt_capacity;
+	uint32_t next = capacity > UINT32_MAX / 2 ? UINT32_MAX : capacity * 2;
 	if (next < length) { next = length; }
 	return wvrt_array_try_reserve(buffer, next);
 }
@@ -1952,14 +1949,14 @@ static bool wvrt_array_try_grow_to(wvrt_array *buffer, int32_t length) {
 // Copy the complete checked view only when there is room for all of it.
 bool wvrt_array_try_extend(wvrt_array *buffer, wvrt_slice source) {
 	if (source.wvrt_length == 0) { return true; }
-	int32_t length = buffer->wvrt_length;
+	uint32_t length = buffer->wvrt_length;
 	size_t size = buffer->wvrt_element_size;
 	// Reject an unrepresentable length or a descriptor with a different element stride.
-	if (source.wvrt_length < 0 || source.wvrt_length > INT32_MAX - length ||
+	if (source.wvrt_length > UINT32_MAX - length ||
 		source.wvrt_element_size != size) {
 		return false;
 	}
-	int32_t next = length + source.wvrt_length;
+	uint32_t next = length + source.wvrt_length;
 	if (!wvrt_array_try_grow_to(buffer, next)) { return false; }
 	memcpy((unsigned char *)buffer->wvrt_items + (size_t)length * size,
 		source.wvrt_items, (size_t)source.wvrt_length * size);
@@ -1978,7 +1975,7 @@ static bool wvrt_byte_ranges_overlap(const void *left, size_t left_bytes, const 
 
 // Check the count before multiplying and make sure every nonempty range has a representable end.
 static bool wvrt_c_export_extent(const void *items, size_t count, size_t width, size_t alignment, size_t *bytes) {
-	if (count > INT32_MAX || width == 0 || alignment == 0 || count > SIZE_MAX / width) { return false; }
+	if (count > UINT32_MAX || width == 0 || alignment == 0 || count > SIZE_MAX / width) { return false; }
 	size_t extent = count * width;
 	uintptr_t address = (uintptr_t)items;
 	// A wrapper supplies aligned local storage for empty views.
@@ -2002,7 +1999,7 @@ int32_t wvrt_c_export_validate(wvrt_c_export_view *views, size_t length,
 	for (size_t i = 0; i < length; ++i) {
 		wvrt_c_export_view *view = &views[i];
 		// The exact extent is an element count, independent of the native byte stride.
-		if ((view->wvrt_exact_count >= 0 && view->wvrt_count != (size_t)view->wvrt_exact_count) ||
+		if ((view->wvrt_has_exact_count && view->wvrt_count != (size_t)view->wvrt_exact_count) ||
 			!wvrt_c_export_extent(view->wvrt_items, view->wvrt_count, view->wvrt_width, view->wvrt_alignment, &view->wvrt_bytes)) {
 			return invalid_argument;
 		}
@@ -2023,7 +2020,7 @@ int32_t wvrt_c_export_validate(wvrt_c_export_view *views, size_t length,
 bool wvrt_slice_try_copy(wvrt_mut_slice destination, wvrt_slice source) {
 	size_t size = destination.wvrt_element_size;
 	// A failed shape or element-stride check leaves both views untouched.
-	if (source.wvrt_length < 0 || source.wvrt_length > destination.wvrt_length ||
+	if (source.wvrt_length > destination.wvrt_length ||
 		size == 0 || source.wvrt_element_size != size ||
 		(size_t)destination.wvrt_length > SIZE_MAX / size) {
 		return false;
@@ -2042,8 +2039,8 @@ bool wvrt_slice_try_copy(wvrt_mut_slice destination, wvrt_slice source) {
 
 // Append a captured value, leaving the live prefix intact if storage cannot grow.
 static const char *wvrt_array_try_append(wvrt_array *buffer, const void *value) {
-	int32_t length = buffer->wvrt_length;
-	if (length == INT32_MAX) { return "array length overflow"; }
+	uint32_t length = buffer->wvrt_length;
+	if (length == UINT32_MAX) { return "array length overflow"; }
 	if (!wvrt_array_try_grow_to(buffer, length + 1)) { return "could not grow array"; }
 	size_t size = buffer->wvrt_element_size;
 	memcpy((unsigned char *)buffer->wvrt_items + (size_t)length * size, value, size);
@@ -2070,8 +2067,8 @@ bool wvrt_worker_try_spawn_at_span(wvrt_array *queue, wvrt_array *(*array)(wvrt_
 	wvrt_record_worker record, void *job, size_t size, size_t alignment, int32_t file, int32_t start, int32_t end) {
 #ifdef WVRT_POSIX_WORKERS
 	if (queue == NULL || job == NULL) { return false; }
-	int32_t length = queue->wvrt_length;
-	if (length == INT32_MAX || !wvrt_array_try_grow_to(queue, length + 1)) { return false; }
+	uint32_t length = queue->wvrt_length;
+	if (length == UINT32_MAX || !wvrt_array_try_grow_to(queue, length + 1)) { return false; }
 	wvrt_array *payload = size == 0 ? job : wvrt_worker_try_pack(job, size, alignment);
 	if (payload == NULL) { return false; }
 	wvrt_worker_receipt *worker = malloc(sizeof *worker);
@@ -2116,7 +2113,7 @@ static const char *wvrt_worker_queue_drain(wvrt_array *queue, WvrtWorkerSite *si
 	if (queue == NULL) { return NULL; }
 	wvrt_worker_receipt **items = queue->wvrt_items;
 	// Collection clears a slot before retiring it, so a partial drain skips completed frames.
-	for (int32_t index = 0; index < queue->wvrt_length; ++index) {
+	for (uint32_t index = 0; index < queue->wvrt_length; ++index) {
 		wvrt_worker_receipt *worker = items[index];
 		if (worker == NULL) { continue; }
 		WvrtWorkerSite origin = worker->origin;
@@ -2201,7 +2198,7 @@ static wvrt_array *wvrt_worker_collect(wvrt_array **slot, WvrtWorkerResultLayout
 	results->wvrt_drop_element = layout.drop;
 	wvrt_worker_receipt **pending = queue->wvrt_items;
 	// Only the initialized prefix belongs to the output while collection is in flight.
-	for (int32_t index = 0; index < queue->wvrt_length; ++index) {
+	for (uint32_t index = 0; index < queue->wvrt_length; ++index) {
 		wvrt_worker_receipt *worker = pending[index];
 		pending[index] = NULL;
 		wvrt_array *result;
@@ -2270,7 +2267,7 @@ static void wvrt_array_erase(wvrt_array *wvrtbuffer, size_t wvrtindex) {
 }
 
 // Copy the removed element into its result before shifting the tail.
-void wvrt_array_remove_at_span(wvrt_array *wvrtbuffer, int32_t wvrtindex, void *wvrtresult,
+void wvrt_array_remove_at_span(wvrt_array *wvrtbuffer, uint32_t wvrtindex, void *wvrtresult,
 	int32_t wvrtfile, int32_t wvrtstart, int32_t wvrtend) {
 	size_t wvrt_index = wvrt_array_index_at_span(wvrtbuffer->wvrt_length, wvrtindex,
 		wvrtfile, wvrtstart, wvrtend);
@@ -2281,7 +2278,7 @@ void wvrt_array_remove_at_span(wvrt_array *wvrtbuffer, int32_t wvrtindex, void *
 }
 
 // Transfer an initialized record and shift the remaining slot ownership with the tail.
-void wvrt_array_remove_owned_at_span(wvrt_array *owner, int32_t index, void *slot,
+void wvrt_array_remove_owned_at_span(wvrt_array *owner, uint32_t index, void *slot,
 	int32_t file, int32_t start, int32_t end) {
 	size_t offset = wvrt_array_index_at_span(owner->wvrt_length, index, file, start, end);
 	const void *source = wvrt_array_live_slot(owner->wvrt_items, offset, owner->wvrt_element_size, file, start, end);
@@ -2290,7 +2287,7 @@ void wvrt_array_remove_owned_at_span(wvrt_array *owner, int32_t index, void *slo
 }
 
 // Transfer a populated row to its new owner. An unfilled slot has no owner to return.
-wvrt_array *wvrt_array_remove_row_at_span(wvrt_array *wvrtbuffer, int32_t wvrtindex,
+wvrt_array *wvrt_array_remove_row_at_span(wvrt_array *wvrtbuffer, uint32_t wvrtindex,
 	int32_t wvrtfile, int32_t wvrtstart, int32_t wvrtend) {
 	size_t wvrt_index = wvrt_array_index_at_span(wvrtbuffer->wvrt_length, wvrtindex,
 		wvrtfile, wvrtstart, wvrtend);
@@ -2300,7 +2297,7 @@ wvrt_array *wvrt_array_remove_row_at_span(wvrt_array *wvrtbuffer, int32_t wvrtin
 }
 
 // Transfer a visited row without shifting later positions or changing the iteration bound.
-wvrt_array *wvrt_array_take_row_at_span(wvrt_array *wvrtbuffer, int32_t wvrtindex,
+wvrt_array *wvrt_array_take_row_at_span(wvrt_array *wvrtbuffer, uint32_t wvrtindex,
 	int32_t wvrtfile, int32_t wvrtstart, int32_t wvrtend) {
 	size_t wvrt_index = wvrt_array_index_at_span(wvrtbuffer->wvrt_length, wvrtindex,
 		wvrtfile, wvrtstart, wvrtend);
@@ -2311,10 +2308,10 @@ wvrt_array *wvrt_array_take_row_at_span(wvrt_array *wvrtbuffer, int32_t wvrtinde
 }
 
 // Retire the live suffix while retaining the original allocation for reuse.
-void wvrt_array_truncate_at_span(wvrt_array *wvrtbuffer, int32_t wvrtlength,
+void wvrt_array_truncate_at_span(wvrt_array *wvrtbuffer, uint32_t wvrtlength,
 	int32_t wvrtfile, int32_t wvrtstart, int32_t wvrtend) {
 	// Only a prefix of the current live extent can remain after truncation.
-	if (wvrtlength < 0 || wvrtlength > wvrtbuffer->wvrt_length) {
+	if (wvrtlength > wvrtbuffer->wvrt_length) {
 		wvrt_trap_at_span(wvrtfile, wvrtstart, wvrtend, "array truncation out of bounds");
 	}
 	wvrt_array_drop_range(wvrtbuffer, wvrtlength, wvrtbuffer->wvrt_length);
@@ -2322,22 +2319,32 @@ void wvrt_array_truncate_at_span(wvrt_array *wvrtbuffer, int32_t wvrtlength,
 	wvrtbuffer->wvrt_spare = 0;
 }
 
-// Check the signed endpoints before deriving either the byte offset or the length.
-static bool wvrt_slice_range_valid(int32_t wvrtlength, int32_t wvrtstart, int32_t wvrtend) {
-	return 0 <= wvrtstart && wvrtstart <= wvrtend && wvrtend <= wvrtlength;
+// Check endpoint order before deriving either the byte offset or the length.
+static bool wvrt_slice_range_valid(uint32_t wvrtlength, uint32_t wvrtstart, uint32_t wvrtend) {
+	return wvrtstart <= wvrtend && wvrtend <= wvrtlength;
 }
 
 // Project checked element bounds onto a shared view's original storage.
-static wvrt_slice wvrt_slice_subrange(wvrt_slice wvrtview, int32_t wvrtstart, int32_t wvrtend) {
+static wvrt_slice wvrt_slice_subrange(wvrt_slice wvrtview, uint32_t wvrtstart, uint32_t wvrtend) {
 	const unsigned char *wvrt_base = wvrtview.wvrt_items;
 	if (wvrtstart != 0) { wvrt_base += (size_t)wvrtstart * wvrtview.wvrt_element_size; }
 	return (wvrt_slice){wvrt_base, wvrtend - wvrtstart, wvrtview.wvrt_element_size};
 }
 
-// Narrow a shared view only after proving the signed offset and extent fit.
-wvrt_optional_slice wvrt_slice_try_exact(wvrt_slice view, int32_t offset, int32_t extent) {
+// Prove byte multiplication and the complete address extent before deriving any view pointer.
+static bool wvrt_view_storage_valid(const void *items, uint32_t length, size_t width) {
+	if (length == 0) { return true; }
+	// Zero-sized inline elements retain their logical count without consuming bytes.
+	if (items == NULL || (width != 0 && (uintmax_t)length > SIZE_MAX / width)) { return false; }
+	const size_t bytes = (size_t)length * width;
+	return bytes <= UINTPTR_MAX - (uintptr_t)items;
+}
+
+// Narrow a shared view only after proving the offset and extent fit.
+wvrt_optional_slice wvrt_slice_try_exact(wvrt_slice view, uint32_t offset, uint32_t extent) {
 	// Subtract first so a large offset or extent cannot overflow or form an invalid pointer.
-	if (offset < 0 || offset > view.wvrt_length || extent < 0 || extent > view.wvrt_length - offset) {
+	if (offset > view.wvrt_length || extent > view.wvrt_length - offset ||
+		!wvrt_view_storage_valid(view.wvrt_items, view.wvrt_length, view.wvrt_element_size)) {
 		return (wvrt_optional_slice){false, {NULL, 0, view.wvrt_element_size}};
 	}
 	return (wvrt_optional_slice){true, wvrt_slice_subrange(view, offset, offset + extent)};
@@ -2353,73 +2360,77 @@ wvrt_slice wvrt_slice_require_present_at_span(wvrt_optional_slice option, int32_
 }
 
 // Form a shared view relative to the first byte and retain the seed's line diagnostic.
-wvrt_slice wvrt_slice_range_u8(const void *wvrtitems, int32_t wvrtlength,
-	int32_t wvrtstart, int32_t wvrtend, wvrt_location wvrtsite) {
+wvrt_slice wvrt_slice_range_u8(const void *wvrtitems, uint32_t wvrtlength,
+	uint32_t wvrtstart, uint32_t wvrtend, wvrt_location wvrtsite) {
 	// Reject an invalid range before any pointer arithmetic.
-	if (!wvrt_slice_range_valid(wvrtlength, wvrtstart, wvrtend)) {
+	if (!wvrt_slice_range_valid(wvrtlength, wvrtstart, wvrtend) ||
+		!wvrt_view_storage_valid(wvrtitems, wvrtlength, sizeof(uint8_t))) {
 		wvrt_trap(wvrtsite, "slice range out of bounds");
 	}
 	return wvrt_slice_subrange((wvrt_slice){wvrtitems, wvrtlength, sizeof(uint8_t)}, wvrtstart, wvrtend);
 }
 
 // Form a shared element range with a diagnostic at the original range expression.
-wvrt_slice wvrt_slice_range_at_span(wvrt_slice wvrtview, int32_t wvrtstart, int32_t wvrtend,
+wvrt_slice wvrt_slice_range_at_span(wvrt_slice wvrtview, uint32_t wvrtstart, uint32_t wvrtend,
 	int32_t wvrtfile, int32_t wvrtspan_start, int32_t wvrtspan_end) {
 	// Keep bounds failures ahead of pointer arithmetic and the callee.
-	if (!wvrt_slice_range_valid(wvrtview.wvrt_length, wvrtstart, wvrtend)) {
+	if (!wvrt_slice_range_valid(wvrtview.wvrt_length, wvrtstart, wvrtend) ||
+		!wvrt_view_storage_valid(wvrtview.wvrt_items, wvrtview.wvrt_length, wvrtview.wvrt_element_size)) {
 		wvrt_trap_at_span(wvrtfile, wvrtspan_start, wvrtspan_end, "slice range out of bounds");
 	}
 	return wvrt_slice_subrange(wvrtview, wvrtstart, wvrtend);
 }
 
 // Preserve the byte-range ABI and its unit element stride.
-wvrt_slice wvrt_slice_range_u8_at_span(wvrt_slice wvrtview, int32_t wvrtstart, int32_t wvrtend,
+wvrt_slice wvrt_slice_range_u8_at_span(wvrt_slice wvrtview, uint32_t wvrtstart, uint32_t wvrtend,
 	int32_t wvrtfile, int32_t wvrtspan_start, int32_t wvrtspan_end) {
 	wvrtview.wvrt_element_size = sizeof(uint8_t);
 	return wvrt_slice_range_at_span(wvrtview, wvrtstart, wvrtend, wvrtfile, wvrtspan_start, wvrtspan_end);
 }
 
 // Project checked element bounds onto a writable view's original storage.
-static wvrt_mut_slice wvrt_mut_slice_subrange(wvrt_mut_slice wvrtview, int32_t wvrtstart, int32_t wvrtend) {
+static wvrt_mut_slice wvrt_mut_slice_subrange(wvrt_mut_slice wvrtview, uint32_t wvrtstart, uint32_t wvrtend) {
 	unsigned char *wvrt_base = wvrtview.wvrt_items;
 	if (wvrtstart != 0) { wvrt_base += (size_t)wvrtstart * wvrtview.wvrt_element_size; }
 	return (wvrt_mut_slice){wvrt_base, wvrtend - wvrtstart, wvrtview.wvrt_element_size};
 }
 
 // Form a seed mutable view with a diagnostic at the range's original line.
-wvrt_mut_slice wvrt_mut_slice_range_u8(void *wvrtitems, int32_t wvrtlength,
-	int32_t wvrtstart, int32_t wvrtend, wvrt_location wvrtsite) {
+wvrt_mut_slice wvrt_mut_slice_range_u8(void *wvrtitems, uint32_t wvrtlength,
+	uint32_t wvrtstart, uint32_t wvrtend, wvrt_location wvrtsite) {
 	// Do not derive an address before both endpoints have passed the bounds check.
-	if (!wvrt_slice_range_valid(wvrtlength, wvrtstart, wvrtend)) {
+	if (!wvrt_slice_range_valid(wvrtlength, wvrtstart, wvrtend) ||
+		!wvrt_view_storage_valid(wvrtitems, wvrtlength, sizeof(uint8_t))) {
 		wvrt_trap(wvrtsite, "slice range out of bounds");
 	}
 	return wvrt_mut_slice_subrange((wvrt_mut_slice){wvrtitems, wvrtlength, sizeof(uint8_t)}, wvrtstart, wvrtend);
 }
 
 // Form a writable element range with the original source span.
-wvrt_mut_slice wvrt_mut_slice_range_at_span(wvrt_mut_slice wvrtview, int32_t wvrtstart, int32_t wvrtend,
+wvrt_mut_slice wvrt_mut_slice_range_at_span(wvrt_mut_slice wvrtview, uint32_t wvrtstart, uint32_t wvrtend,
 	int32_t wvrtfile, int32_t wvrtspan_start, int32_t wvrtspan_end) {
 	// Bounds failures precede pointer arithmetic and entry into the callee.
-	if (!wvrt_slice_range_valid(wvrtview.wvrt_length, wvrtstart, wvrtend)) {
+	if (!wvrt_slice_range_valid(wvrtview.wvrt_length, wvrtstart, wvrtend) ||
+		!wvrt_view_storage_valid(wvrtview.wvrt_items, wvrtview.wvrt_length, wvrtview.wvrt_element_size)) {
 		wvrt_trap_at_span(wvrtfile, wvrtspan_start, wvrtspan_end, "slice range out of bounds");
 	}
 	return wvrt_mut_slice_subrange(wvrtview, wvrtstart, wvrtend);
 }
 
 // Preserve the mutable byte-range ABI and its unit element stride.
-wvrt_mut_slice wvrt_mut_slice_range_u8_at_span(wvrt_mut_slice wvrtview, int32_t wvrtstart, int32_t wvrtend,
+wvrt_mut_slice wvrt_mut_slice_range_u8_at_span(wvrt_mut_slice wvrtview, uint32_t wvrtstart, uint32_t wvrtend,
 	int32_t wvrtfile, int32_t wvrtspan_start, int32_t wvrtspan_end) {
 	wvrtview.wvrt_element_size = sizeof(uint8_t);
 	return wvrt_mut_slice_range_at_span(wvrtview, wvrtstart, wvrtend, wvrtfile, wvrtspan_start, wvrtspan_end);
 }
 
-// Check an element index in the signed slice length domain.
-static bool wvrt_slice_index_valid(int32_t wvrtlength, int32_t wvrtindex) {
-	return 0 <= wvrtindex && wvrtindex < wvrtlength;
+// Check an element index against the exact unsigned slice length.
+static bool wvrt_slice_index_valid(uint32_t wvrtlength, uint32_t wvrtindex) {
+	return wvrtindex < wvrtlength;
 }
 
-// Validate the signed index before converting it to an element offset.
-size_t wvrt_slice_offset(int32_t wvrtlength, int32_t wvrtindex, wvrt_location wvrtsite) {
+// Validate the index before converting it to a native element offset.
+size_t wvrt_slice_offset(uint32_t wvrtlength, uint32_t wvrtindex, wvrt_location wvrtsite) {
 	// Negative indices and the one-past endpoint cannot name a byte.
 	if (!wvrt_slice_index_valid(wvrtlength, wvrtindex)) {
 		wvrt_trap(wvrtsite, "slice index out of bounds");
@@ -2428,14 +2439,14 @@ size_t wvrt_slice_offset(int32_t wvrtlength, int32_t wvrtindex, wvrt_location wv
 }
 
 // Read one byte through a shared or mutable view of the original storage.
-uint8_t wvrt_slice_load_u8(const void *wvrtitems, int32_t wvrtlength, int32_t wvrtindex,
+uint8_t wvrt_slice_load_u8(const void *wvrtitems, uint32_t wvrtlength, uint32_t wvrtindex,
 	wvrt_location wvrtsite) {
 	size_t wvrt_offset = wvrt_slice_offset(wvrtlength, wvrtindex, wvrtsite);
 	return ((const uint8_t *)wvrtitems)[wvrt_offset];
 }
 
 // Check a Stage 2 index before deriving a backing storage address.
-size_t wvrt_slice_offset_at_span(int32_t wvrtlength, int32_t wvrtindex,
+size_t wvrt_slice_offset_at_span(uint32_t wvrtlength, uint32_t wvrtindex,
 	int32_t wvrtfile, int32_t wvrtstart, int32_t wvrtend) {
 	// Preserve the span of the original access in the trap.
 	if (!wvrt_slice_index_valid(wvrtlength, wvrtindex)) {
@@ -2445,7 +2456,7 @@ size_t wvrt_slice_offset_at_span(int32_t wvrtlength, int32_t wvrtindex,
 }
 
 // Check a fixed-array index against its compile-time extent before access.
-size_t wvrt_array_index_at_span(int32_t wvrtlength, int32_t wvrtindex,
+size_t wvrt_array_index_at_span(uint32_t wvrtlength, uint32_t wvrtindex,
 	int32_t wvrtfile, int32_t wvrtstart, int32_t wvrtend) {
 	// The original fixed-array access supplies the diagnostic span.
 	if (!wvrt_slice_index_valid(wvrtlength, wvrtindex)) {
@@ -2455,21 +2466,21 @@ size_t wvrt_array_index_at_span(int32_t wvrtlength, int32_t wvrtindex,
 }
 
 // Read a byte from the original storage through a checked Stage 2 view.
-uint8_t wvrt_slice_load_u8_at_span(wvrt_slice wvrtview, int32_t wvrtindex,
+uint8_t wvrt_slice_load_u8_at_span(wvrt_slice wvrtview, uint32_t wvrtindex,
 	int32_t wvrtfile, int32_t wvrtstart, int32_t wvrtend) {
 	size_t wvrt_offset = wvrt_slice_offset_at_span(wvrtview.wvrt_length, wvrtindex, wvrtfile, wvrtstart, wvrtend);
 	return ((const uint8_t *)wvrtview.wvrt_items)[wvrt_offset];
 }
 
 // Update the original storage after checking the mutable view's byte index.
-void wvrt_slice_store_u8(void *wvrtitems, int32_t wvrtlength, int32_t wvrtindex,
+void wvrt_slice_store_u8(void *wvrtitems, uint32_t wvrtlength, uint32_t wvrtindex,
 	uint8_t wvrtvalue, wvrt_location wvrtsite) {
 	size_t wvrt_offset = wvrt_slice_offset(wvrtlength, wvrtindex, wvrtsite);
 	((uint8_t *)wvrtitems)[wvrt_offset] = wvrtvalue;
 }
 
 // Store through the caller's mutable view only after checking the signed index.
-void wvrt_slice_store_u8_at_span(wvrt_mut_slice wvrtview, int32_t wvrtindex, uint8_t wvrtvalue,
+void wvrt_slice_store_u8_at_span(wvrt_mut_slice wvrtview, uint32_t wvrtindex, uint8_t wvrtvalue,
 	int32_t wvrtfile, int32_t wvrtstart, int32_t wvrtend) {
 	size_t wvrt_offset = wvrt_slice_offset_at_span(wvrtview.wvrt_length, wvrtindex, wvrtfile, wvrtstart, wvrtend);
 	((uint8_t *)wvrtview.wvrt_items)[wvrt_offset] = wvrtvalue;
@@ -2504,7 +2515,7 @@ _Noreturn void wvrt_float_conversion_trap(int32_t wvrtfile, int32_t wvrtstart, i
 const uint8_t *wvrt_integer_bytes(wvrt_slice wvrtview, int32_t wvrtwidth,
 	bool wvrtvalid, int32_t wvrtfile, int32_t wvrtstart, int32_t wvrtend) {
 	// The caller supplies the range admitted by the result type.
-	if (!wvrtvalid || wvrtview.wvrt_length != wvrtwidth ||
+	if (!wvrtvalid || wvrtwidth < 0 || wvrtview.wvrt_length != (uint32_t)wvrtwidth ||
 		wvrtview.wvrt_element_size != sizeof(uint8_t) || wvrtview.wvrt_items == NULL) {
 		wvrt_trap_at_span(wvrtfile, wvrtstart, wvrtend, "integer byte width mismatch");
 	}
