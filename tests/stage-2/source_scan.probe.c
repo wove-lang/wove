@@ -926,6 +926,10 @@ static void write_diagnostic_context(DiagnosticContext context) {
 		context.wv_field_1.wv_field_0, context.wv_field_1.wv_field_1, context.wv_field_1.wv_field_2);
 	printf("evidence %" PRId32 " %" PRId32 " %" PRId32 "\n",
 		context.wv_field_2.wv_field_0, context.wv_field_2.wv_field_1, context.wv_field_2.wv_field_2);
+	// Identified integer failures retain a closed canonical type independently of their Source25 code.
+	if (context.wv_field_0 == 28 || context.wv_field_0 == 29) {
+		printf("integer_type %" PRIu32 "\n", context.wv_field_5);
+	}
 	// The fixed-call reason makes zero-valued counts meaningful evidence.
 	if (context.wv_field_0 == 7) {
 		printf("arguments %" PRId32 " %" PRId32 "\n",
