@@ -33,7 +33,7 @@ def main():
 			"--cflag=-O3", "--cflag=-fsanitize=address,undefined", "--cflag=-fno-omit-frame-pointer"], root)
 		checked([program], root, 42)
 	# Complete staged inputs keep the independent serial and real native linkage oracles.
-	for manifest in ("parity.jsonc", "adapters-parity.jsonc"):
+	for manifest in ("parity.jsonc", "adapters-parity.jsonc", "combined-parity.jsonc"):
 		subprocess.run([sys.executable, fixtures / "parity.py", compiler, compiler, fixtures / manifest],
 			cwd=root, check=True, timeout=180)
 	# Sanitizers can conservatively select the existing serial route; they separately check native callback/worker lifetimes.

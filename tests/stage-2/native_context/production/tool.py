@@ -70,6 +70,9 @@ def main():
 		if matching(action, arguments, output.name if output else None, source.name if source else None)]
 	actual = output is not None and "-###" not in arguments
 	event = {"arguments": arguments, "output": output.name if output else None, "pid": os.getpid()}
+	# Retain the actual complete input for a one-unit compile through the same serial evidence slot.
+	if actual and output.name == "program" and source is not None and source.name == "main.c" and "-c" not in arguments:
+		Path(control["serial"]).write_bytes(source.read_bytes())
 	if actual and (stage / "context-serial.c").exists():
 		for name in ("main.c", "context-serial.c"):
 			event[name] = hashlib.sha256((stage / name).read_bytes()).hexdigest()

@@ -27,6 +27,7 @@ def main(compiler, baseline=None, manifest=None):
 	fixtures = manifest.parent
 	settings = json.loads("\n".join(line for line in manifest.read_text().splitlines()
 		if not line.startswith("//")))
+	split = os.sysconf("SC_NPROCESSORS_ONLN") > 1 and not settings.get("combined", False)
 	clang = shutil.which(os.environ.get("CLANG", "clang"))
 	assert clang is not None
 	with TemporaryDirectory(prefix="wove-canonical-parts-parity-") as temporary:
@@ -52,12 +53,20 @@ def main(compiler, baseline=None, manifest=None):
 			events = [json.loads(line) for line in (captured / "events.jsonl").read_text().splitlines()]
 			objects = [event for event in events if event["event"] == "start"
 				and (event["output"] or "").startswith("object-")]
-			assert len(objects) > 1, (label, events)
 			assert all(event["status"] == 0 for event in events if event["event"] == "end"), events
-			parts = {name: (captured / name).read_bytes() for name in settings["snapshots"] if (captured / name).is_file()}
-			assert all(name in parts for name in settings["complete_parity"]), parts.keys()
-			assert sum(name.startswith(settings["body_pattern"]) for name in parts) == len(objects) - 1
-			assert parts["context-serial.c"] == (root / settings["expected_serial"]).read_bytes() + settings["runtime_suffix"].encode()
+			if split:
+				assert len(objects) > 1, (label, events)
+				parts = {name: (captured / name).read_bytes() for name in settings["snapshots"] if (captured / name).is_file()}
+				assert all(name in parts for name in settings["complete_parity"]), parts.keys()
+				assert sum(name.startswith(settings["body_pattern"]) for name in parts) == len(objects) - 1
+				assert parts["context-serial.c"] == (root / settings["expected_serial"]).read_bytes() + settings["runtime_suffix"].encode()
+			else:
+				# One-unit capabilities compile the complete original input without a context certificate or separate objects.
+				programs = [event for event in events if event["event"] == "start" and event["output"] == "program"]
+				assert not objects and len(programs) == 1 and "-c" not in programs[0]["arguments"], events
+				assert not any("wvrt_context_certificate" in event["arguments"] for event in events), events
+				parts = {"main.c": (captured / "serial.c").read_bytes()}
+				assert parts["main.c"] == (root / settings["expected_serial"]).read_bytes() + settings["runtime_suffix"].encode()
 			compiled = [data for name, data in parts.items() if name == "main.c" or name.startswith(settings["body_pattern"])]
 			assert sum(data.count(b"WVRT_HOST_ENTRY(") for data in compiled) == 1
 			# Byte ownership assertions name only this fixture's adapter definitions, never reconstructed C.

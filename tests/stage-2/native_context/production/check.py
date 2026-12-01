@@ -41,6 +41,9 @@ def check_calls(events, case):
 	assert all(event["pid"] in ends for event in starts), events
 	certificates = [event for event in starts if "wvrt_context_certificate" in event["arguments"]]
 	assert len(certificates) == case.get("certificates", 0), (case["name"], certificates)
+	# A combined compile remains a real source-consuming invocation rather than a separate object-only link.
+	if not objects and links:
+		assert "-c" not in links[0]["arguments"] and any(Path(word).name == "main.c" for word in links[0]["arguments"]), links
 	for event in objects:
 		arguments = event["arguments"]
 		assert "-c" in arguments, arguments
@@ -55,19 +58,31 @@ def check_calls(events, case):
 		assert links[0]["main.c"] == next(event["main.c"] for event in objects if event["output"] == "object-0.o"), links
 
 
-# Exercise normal production opt-in and all controlled failure windows from an isolated installed compiler.
+# Derive physical jobs from the host capability, preserving explicit fault-case prerequisites.
+def expected_case(case, eligible_bodies, online):
+	bound = min(2147483647, max(1, online))
+	if bound == 1 and case.get("requires_context"):
+		return None
+	if case.get("objects") == "automatic":
+		case = case | {"objects": min(bound - 1, eligible_bodies) + 1 if bound > 1 else 0}
+		if bound == 1:
+			case = case | {"certificates": 0}
+	return case
+
+
+# Exercise normal production opt-in and all applicable controlled failure windows from an isolated installed compiler.
 def main(compiler, clang, manifest, prepared=None):
 	compiler = str(Path(compiler).resolve())
 	prepared = str(Path(prepared).resolve()) if prepared else None
 	clang = str(Path(shutil.which(clang) or clang).resolve())
 	manifest = Path(manifest).resolve()
 	data = read_manifest(manifest)
-	for case in data["cases"]:
+	for declared in data["cases"]:
 		# Count the fixture's eight declared eligible bodies under the host policy independently of compiler logs and requested jobs.
-		if case.get("objects") == "automatic":
-			online = os.sysconf("SC_NPROCESSORS_ONLN")
-			bound = min(2147483647, max(1, online))
-			case = case | {"objects": min(bound - 1, data["eligible_bodies"]) + 1}
+		case = expected_case(declared, data["eligible_bodies"], os.sysconf("SC_NPROCESSORS_ONLN"))
+		if case is None:
+			print(declared["name"] + ": requires grouped native-context capability")
+			continue
 		with TemporaryDirectory(prefix="wove-production-context-") as temporary:
 			root = Path(temporary)
 			for destination, source in (data["files"] | case.get("files", {})).items():
