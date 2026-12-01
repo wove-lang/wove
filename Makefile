@@ -160,7 +160,8 @@ NATIVE_INTEROP_CHECKS := $(NATIVE_INTEROP_TESTS) test-native-numeric test-native
 	test-native-c-ext-library \
 	test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits test-stage-2-borrowed \
 	test-native-optional-array-fields-ledgers test-native-record-options-ledgers test-native-array-syntax-ledgers \
-	test-native-enum-array-payloads-ledgers
+	test-native-enum-array-payloads-ledgers \
+	test-native-enum-fixed-ledgers
 
 .PHONY: all clean stage-1 stage-2 self-host test test-stage-2 test-stage-2-json test-stage-2-cli test-stage-2-config test-stage-2-clang test-stage-2-diagnostics
 .PHONY: test-stage-2-hashing test-stage-2-blake2b test-stage-2-native test-stage-2-f80 test-stage-2-workers test-stage-2-process test-stage-2-version force-build-info
@@ -473,6 +474,13 @@ test-native-enum-array-payloads-ledgers: $(NATIVE_COMPILER)
 	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS)) \
 		$(PYTHON) tests/support/ownership/check.py "$(NATIVE_COMPILER)" \
 		"tests/stage-2/owning_enums/tracked.tsv" "$(STAGE2)/enum-array-payload-ledgers"
+
+# Verify copyable enum rows preserve their enclosing owner through removal and return.
+.PHONY: test-native-enum-fixed-ledgers
+test-native-enum-fixed-ledgers: $(NATIVE_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS)) \
+		$(PYTHON) tests/support/ownership/check.py "$(NATIVE_COMPILER)" \
+		"$(NATIVE_CLI_FIXTURES)/enum-fixed/tracked.tsv" "$(STAGE2)/enum-fixed-ledgers"
 
 test-native-macro-modes:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check_macro_modes.py" "$(NATIVE_COMPILER)" "$(NATIVE_CLI_FIXTURES)/macro-modes.tsv"
