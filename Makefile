@@ -886,6 +886,11 @@ $(STAGE1)/%.tracked.o: $(STAGE1)/%.c $(RUNTIME_HEADER)
 $(STAGE1)/%.tracked: $(OWNERSHIP_TESTS)/allocations.c $(STAGE1)/%.tracked.o $(STAGE1)/runtime.tracked.o tests/support/array_tracking.h
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
 
+# Check case-scope owners and early return cleanup against the shared allocation ledger.
+$(STAGE1)/integer_match/cleanup.tracked: $(OWNERSHIP_TESTS)/integer_match/cleanup.tracking.c \
+	$(STAGE1)/integer_match/cleanup.tracked.o $(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
+
 # Inject reserve failure through the existing tracked allocator, preserving normal and early cleanup.
 $(addprefix $(STAGE1)/reserve/,normal early): $(STAGE1)/reserve/%: \
 	$(OWNERSHIP_TESTS)/reserve/%.probe.c $(STAGE1)/reserve/%.tracked.o $(STAGE1)/runtime.tracked.o \

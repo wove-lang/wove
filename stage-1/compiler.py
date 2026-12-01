@@ -1988,6 +1988,55 @@ class FunctionEmitter:
 		self.moved = then_moved | self.moved if else_continues else then_moved
 		return then_continues or else_continues
 
+	# Select one integer case without adding a C switch that could intercept an enclosing loop exit.
+	def integer_match(self, node: Form) -> bool:
+		# A match needs its scrutinee before any case can be lowered.
+		if not node.operands:
+			raise SourceError(node.line)
+		subject_node, *written = node.operands
+		value = self.expression(subject_node)
+		# This fixed slice reuses the seed's existing integer values and literal patterns.
+		if value.kind not in SCALAR_LIMITS:
+			raise SourceError(subject_node.line)
+		subject = self.temporary(value.kind, value.c)
+		arms = []
+		# Resolve the fixed integer patterns before opening any selected case scope.
+		for written_arm in written:
+			arm = checked_form(written_arm, "case")
+			# Every supported case starts with its integer pattern or explicit fallback.
+			if not arm.operands:
+				raise SourceError(arm.line)
+			pattern, *statements = arm.operands
+			fallback = isinstance(pattern, Atom) and not pattern.quoted and pattern.text == "_"
+			choice = None if fallback else self.typed(pattern, value.kind)
+			arms.append((choice, Form("body", tuple(statements), arm.line, tag_line=arm.tag_line)))
+		incoming = self.moved.copy()
+		continuing = []
+		opened = False
+		fallback = False
+		# Every arm begins with the same outer ownership state and has its own local scope.
+		for choice, body in arms:
+			self.moved = incoming.copy()
+			# An explicit fallback is the final selected path of the valid source form.
+			if choice is None:
+				self.emit_line("} else {" if opened else "{")
+				fallback = True
+			else:
+				prefix = "} else if" if opened else "if"
+				self.emit_line(f"{prefix} ({subject.c} == {choice.c}) {{")
+			opened = True
+			# Existing block cleanup handles normal fallthrough, returns and enclosing-loop exits.
+			if self.block(body):
+				continuing.append(self.moved.copy())
+		# Close the single if/else chain after every case has been emitted.
+		if opened:
+			self.emit_line("}")
+		# A statement match without fallback can leave all cases unselected.
+		if not fallback:
+			continuing.append(incoming)
+		self.moved = set().union(*continuing)
+		return bool(continuing)
+
 	# Emit a pre-test loop with one body scope per iteration.
 	def loop(self, node: Form) -> bool:
 		test, body_node = form(node, arity=2).operands
@@ -2092,6 +2141,10 @@ class FunctionEmitter:
 		# Branches emit and join their own lexical scopes.
 		if statement.tag == "if":
 			return self.conditional(statement)
+
+		# Integer cases retain ordinary block scopes and do not fall through to later arms.
+		if statement.tag == "match":
+			return self.integer_match(statement)
 
 		# A pre-test loop can fall through when its condition becomes false or it breaks.
 		if statement.tag == "while":

@@ -268,3 +268,10 @@ header and use it in its own declarations. The seed retains the defining
 identity and record fields through aliases and further record nesting,
 and emits the selected header include. Imported names stay private to their
 consuming bridge; its native fields and calls reuse the defining cached type.
+
+The seed lowers integer `match` statements with literal `case` patterns and
+`_` fallback through an ordered branch chain. It captures the scrutinee once,
+keeps each case's bindings and cleanup in its own scope, and joins ownership
+only across continuing paths. Early returns and enclosing-loop exits use the
+existing cleanup rules; cases do not fall through. This fixed source slice
+does not add an exhaustiveness or duplicate-pattern checker.
