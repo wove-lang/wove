@@ -73,6 +73,11 @@ def stage_tool(workspace, compiler_environment, options, fixtures):
     if 'write' in prepared:
         prepared['write'] = {**prepared['write'], 'hex': (fixtures / prepared['write']['file']).read_bytes().hex()}
         del prepared['write']['file']
+    # Synthetic native responses may name an executable staged in this isolated workspace.
+    if 'response' in prepared:
+        prepared['response'] = {name: value.replace('{workspace}', str(workspace))
+                                if isinstance(value, str) else value
+                                for name, value in prepared['response'].items()}
     (workspace / 'tool.json').write_text(json.dumps({'program': program, **prepared}))
     compiler_environment['CLANG'] = str(proxy)
 
