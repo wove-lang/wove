@@ -9,7 +9,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from copy import copy
 from dataclasses import dataclass, field, replace
-from itertools import repeat
 import os
 from pathlib import Path
 import re
@@ -395,13 +394,21 @@ def read_fixed_array_type(node: Node, records: dict[str, NamedType] | None = Non
 		isinstance(element, Record) and not element.native and copyable(element)
 	):
 		raise SourceError(element_node.line)
-	# The extent is a decimal atom in the fixed array type form.
-	if not isinstance(count_node, Atom) or count_node.quoted or not re.fullmatch(r"[0-9]+", count_node.text):
-		raise SourceError(count_node.line)
-	digits = count_node.text.lstrip("0") or "0"
-	# Keep the extent representable in the runtime's signed length field.
-	if len(digits) > 10 or (count := int(digits)) > SCALAR_LIMITS[I32][1]:
-		raise SourceError(count_node.line)
+	# Bare decimal extents use the array's contextual u32 type.
+	if isinstance(count_node, Atom) and not count_node.quoted and re.fullmatch(r"[0-9]+", count_node.text):
+		digits = count_node.text.lstrip("0") or "0"
+		# Bound the spelling before Python parses an arbitrarily long integer.
+		if len(digits) > 10 or (count := int(digits)) > SCALAR_LIMITS[U32][1]:
+			raise SourceError(count_node.line)
+	# Explicit constants retain their exact declared unsigned type.
+	else:
+		literal = value_form(count_node)
+		# Signed and wider integer extents do not convert implicitly.
+		if literal.tag != U32:
+			raise SourceError(count_node.line)
+		read_integer_literal(literal)
+		magnitude, = form(literal, arity=1).operands
+		count = int(magnitude.text, 16 if magnitude.text.startswith(("0x", "0X")) else 10)
 	return FixedArrayType(element, count)
 
 
@@ -442,6 +449,15 @@ def fixed_array_braces(elements: Iterator[str]) -> str:
 	return "{{" + (", ".join(elements) or "0") + "}}"
 
 
+# Keep a static repeat's C text bounded independently of its full u32 element count.
+def fixed_array_repeat_braces(value: str, count: int) -> str:
+	# Empty inline arrays still initialize their representation's placeholder byte.
+	if count == 0:
+		return "{{0}}"
+	# Clang's range designator matches the native emitter's constant repeat representation.
+	return "{{[0 ... " + str(count - 1) + "]=" + value + "}}"
+
+
 # Track both the spelling used by the source and the resolved file used for reading.
 def track_file(imports: dict[str, None], candidate: Path, target: Path, absolute: bool) -> None:
 	# Use the same checkout-relative spelling as the generated C by default.
@@ -469,8 +485,8 @@ def read_embed(
 		data = target.read_bytes()
 	except (OSError, RuntimeError, ValueError):
 		raise SourceError(operand.line) from None
-	# Shared views use signed i32 lengths.
-	if len(data) > SCALAR_LIMITS[I32][1]:
+	# Shared views use exact u32 lengths.
+	if len(data) > SCALAR_LIMITS[U32][1]:
 		raise SourceError(operand.line)
 	# Track the asset through the same dependency channel as source imports.
 	if imports is not None:
@@ -499,7 +515,7 @@ def read_module_value(
 		except UnicodeEncodeError:
 			raise SourceError(initializer.line) from None
 		# An environment selection cannot conceal an unrepresentable fallback view.
-		if len(data) > SCALAR_LIMITS[I32][1]:
+		if len(data) > SCALAR_LIMITS[U32][1]:
 			raise SourceError(initializer.line)
 		# Check the fallback before selecting another value of the same immutable byte-view type.
 		if env_name is not None:
@@ -507,8 +523,8 @@ def read_module_value(
 			# None denotes absence; zero bytes denote an explicitly empty selection.
 			if selected is not None:
 				data = selected
-		# Slice lengths fit the signed i32 domain.
-		if len(data) > SCALAR_LIMITS[I32][1]:
+		# Slice lengths fit the unsigned u32 domain.
+		if len(data) > SCALAR_LIMITS[U32][1]:
 			raise SourceError(initializer.line)
 		return name, ModuleValue(Binding(Value(_BYTE_VIEW, c_name, data)), data)
 	literal = value_form(initializer)
@@ -530,8 +546,8 @@ def read_module_value(
 			if value.kind != kind.element:
 				raise SourceError(element.line)
 			values.append(value.c)
-		items = iter(values) if literal.tag == "[]:new" else repeat(values[0], kind.count)
-		return name, ModuleValue(Binding(Value(kind, c_name)), fixed_array_braces(items))
+		items = fixed_array_braces(iter(values)) if literal.tag == "[]:new" else fixed_array_repeat_braces(values[0], kind.count)
+		return name, ModuleValue(Binding(Value(kind, c_name)), items)
 	value = read_scalar_literal(literal)
 	return name, ModuleValue(Binding(Value(value.kind, c_name)), value.c)
 
@@ -1027,7 +1043,7 @@ class FunctionEmitter:
 			# Only the supported row descriptors have a lowered borrowed representation.
 			if rows.element not in (_BYTE_VIEW, _OWNED_BYTE_ROW):
 				raise SourceError(target.line)
-			index = self.typed(subscript, I32)
+			index = self.typed(subscript, U32)
 			# The host already provides a descriptor per argument.
 			if rows.element == _BYTE_VIEW:
 				return self.temporary(_BYTE_VIEW, self.typed_element(fields, _BYTE_VIEW, index, target.line))
@@ -1079,8 +1095,8 @@ class FunctionEmitter:
 
 		# Evaluate both endpoints in source order before selecting the checked runtime helper.
 		if range_bounds is not None:
-			start = self.typed(range_bounds[0], I32)
-			end = self.typed(range_bounds[1], I32)
+			start = self.typed(range_bounds[0], U32)
+			end = self.typed(range_bounds[1], U32)
 			# The byte helper keeps the seed's path-and-line runtime diagnostic.
 			if kind.element == U8:
 				helper = "wvrt_mut_slice_range_u8" if exclusive else "wvrt_slice_range_u8"
@@ -1115,7 +1131,7 @@ class FunctionEmitter:
 			# The exact record identity determines the element layout.
 			if rows.element is not kind.record:
 				raise SourceError(target.line)
-			index = self.typed(subscript, I32)
+			index = self.typed(subscript, U32)
 			# An owning record occupies a slot that may still be uninitialized.
 			if owns(kind.record):
 				self.owned_slots.add(kind.record)
@@ -1462,8 +1478,8 @@ class FunctionEmitter:
 		if node.tag == "[]:repeat":
 			element = self.typed(elements[0], kind.element)
 			value = self.temporary(kind, "{0}")
-			index = self.value_slot(I32)
-			self.emit_line(f"for (int32_t {index.c} = 0; {index.c} < {kind.count}; ++{index.c}) {{")
+			index = self.value_slot(U32)
+			self.emit_line(f"for (uint32_t {index.c} = 0; {index.c} < {kind.count}; ++{index.c}) {{")
 			self.emit_line(f"    {value.c}.items[{index.c}] = {element.c};")
 			self.emit_line("}")
 			return value
@@ -1627,7 +1643,7 @@ class FunctionEmitter:
 		if expr.tag == "[]:alloc":
 			element_node, length = form(expr, arity=2).operands
 			element = read_owned_element(element_node, self.records)
-			size = self.typed(length, I32)
+			size = self.typed(length, U32)
 			kind = BufferType(OWNED, element)
 			# Byte rows already have a runtime element destructor.
 			if element == _OWNED_BYTE_ROW:
@@ -1652,7 +1668,7 @@ class FunctionEmitter:
 			# Views cannot replace backing storage; the existing owner must be writable.
 			if not binding.writable or not isinstance(kind, BufferType) or kind.access != OWNED:
 				raise SourceError(target.line)
-			requested = self.typed(capacity, I32)
+			requested = self.typed(capacity, U32)
 			return self.temporary(BOOL, f"wvrt_array_try_reserve({owner.c}, {requested.c})")
 
 		# A fallible allocation uses the native layout of a copyable element.
@@ -1662,7 +1678,7 @@ class FunctionEmitter:
 			# Owning elements require an initialized-slot allocator.
 			if not copyable(element):
 				raise SourceError(element_node.line)
-			size = self.typed(length, I32)
+			size = self.typed(length, U32)
 			native = c_type(element)
 			kind = OptionalOwner(BufferType(OWNED, element))
 			return self.temporary(kind, f"wvrt_array_try_new({size.c}, sizeof({native}), _Alignof({native}))")
@@ -1698,7 +1714,7 @@ class FunctionEmitter:
 		if expr.tag == "[]:len":
 			target, = form(expr, arity=1).operands
 			_, _, fields = self.array_access(target, node.line)
-			return self.temporary(I32, f"{fields}wvrt_length")
+			return self.temporary(U32, f"{fields}wvrt_length")
 
 		# Copy an element through either descriptor after checking its index.
 		if expr.tag == "[]:get":
@@ -1708,7 +1724,7 @@ class FunctionEmitter:
 			# A slot with ownership must be loaned or transferred explicitly.
 			if owns(element):
 				raise SourceError(node.line)
-			index = self.typed(subscript, I32)
+			index = self.typed(subscript, U32)
 			# A typed access copies a record value or a shared row descriptor.
 			if element != U8:
 				return self.temporary(element, self.typed_element(fields, element, index, node.line))
@@ -2037,7 +2053,7 @@ class FunctionEmitter:
 			start_node, end_node = form(source, arity=2).operands
 			start = self.expression(start_node)
 			# Range iteration needs one name and an exact integer width.
-			if len(names) != 1 or start.kind not in (I32, U64):
+			if len(names) != 1 or start.kind not in (I32, U32, U64):
 				raise SourceError(source.line)
 			end = self.typed(end_node, start.kind)
 			view = None
@@ -2049,8 +2065,8 @@ class FunctionEmitter:
 			if not isinstance(value.kind, (BufferType, FixedArrayType)) or len(set(names)) != len(names):
 				raise SourceError(source.line)
 			view = self.borrow(source, BufferType(SHARED, value.kind.element))
-			start = Value(I32, "0")
-			end = Value(I32, f"{view.c}.wvrt_length")
+			start = Value(U32, "0")
+			end = Value(U32, f"{view.c}.wvrt_length")
 		index = self.value_slot(start.kind)
 		self.emit_line(f"for ({c_type(index.kind)} {index.c} = {start.c}; {index.c} < {end.c}; ++{index.c}) {{")
 		loop = LoopScope(len(self.scopes), self.moved.copy())
@@ -2189,7 +2205,7 @@ class FunctionEmitter:
 			element = kind.element
 			owning_record = isinstance(element, Record) and owns(element)
 			# Capture the index before the incoming value, preserving source evaluation order.
-			index = self.typed(subscript, I32)
+			index = self.typed(subscript, U32)
 			value = self.typed(operand, element)
 			# Storing an owning record transfers its fields and retires the previous slot.
 			if owning_record:
@@ -2858,7 +2874,7 @@ class NativeDeclarations:
 				# A small decimal literal can be emitted directly as an element count.
 				if isinstance(count, Atom) and not count.quoted and re.fullmatch(r"[0-9]{1,10}", count.text):
 					width = int(count.text)
-					if width > SCALAR_LIMITS[I32][1]:
+					if width > SCALAR_LIMITS[U32][1]:
 						raise SourceError(count.line)
 					length = str(width)
 				else:

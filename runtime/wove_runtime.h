@@ -22,7 +22,7 @@ typedef struct WvrtArray {
 	void (*wvrt_drop_element)(void *);
 	// Borrowed bridge stubs initialize only the leading items, length, and size.
 	uint32_t wvrt_capacity;
-	// Zero means no pending spare window; other values encode its length plus one.
+	// Reserved spare-window state, initialized and cleared to zero.
 	uint32_t wvrt_spare;
 	size_t wvrt_element_alignment;
 } wvrt_array;

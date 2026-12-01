@@ -13,6 +13,8 @@
 	Array borrow inference uses expectation codes below defining record types.`)
 
 	(use wove-file "./fields/reference.wove" (only unresolved_struct_field_at))
+	(use wove-file "../source/array_extent.wove" (only array_extent no_array_extent (type ArrayExtent)))
+	(use wove-file "./array/extents.wove" (only extent_check))
 
 	(use wove-file "./calls/arity.wove" (only call_arity_error))
 	(use wove-file "./calls/reference.wove" (only unresolved_call_at))
@@ -25,7 +27,7 @@
 	(use wove-file "./descriptor/types.wove" (only descriptor_payload descriptor_owner_type))
 	(use wove-file "./descriptor/origin.wove" (only descriptor_origin descriptor_parameter_origin))
 	(use wove-file "./descriptor/formals.wove" (only resolve_descriptor_formals descriptor_pair_mismatch shared_owner_formal))
-	(use wove-file "./expression_rows.wove" (only binding_initializer (type ScalarExpression) borrowed_call_row expression_row receiver_fact))
+	(use wove-file "./expression_rows.wove" (only binding_initializer (type ScalarExpression) borrowed_call_row expression_row expression_with_payload unsigned_constant_row receiver_fact))
 	(use wove-file "../source/type_forms.wove" (only reference_mode))
 	(use wove-file "./module_bindings.wove" (only find_module_name module_binding_definition find_module_binding))
 	(use wove-file "../source/flags.wove" (only (value no_cfg_flags)))
@@ -75,7 +77,7 @@
 	(use wove-file "../source/float_ops.wove" (only float_literal_shape is_float_conversion (value float_literal)))
 	(use wove-file "./specializations.wove" (only register_module_specializations validate_record_template_constants))
 	(use wove-file "../source/generics.wove" (only has_specialization_head generic_i32_value is_checked_non_type_operand
-		(value normalized_i32_literal) (value checked_i32_operand) (value checked_function_operand) (value checked_operation_operand) (value checked_bool_operand) (value checked_enum_operand)))
+		(value normalized_i32_literal) (value normalized_u32_literal) (value checked_i32_operand) (value checked_u32_operand) (value checked_function_operand) (value checked_operation_operand) (value checked_bool_operand) (value checked_enum_operand)))
 	(use wove-file "./optional/types.wove" (only register_optional_records optional_record_payload))
 	(use wove-file "./array/types.wove" (only is_array_owner array_slot_code optional_byte_owner_type is_optional_owner optional_owner_type optional_owner_payload))
 	(use wove-file "./array/ranges.wove" (only is_range_element))
@@ -480,19 +482,19 @@
 						(:doc "The second occurrence of a name conflicts with its earlier parameter.")
 						existing.not-ltz
 						(then (return (call entry_at name_node -1i32 33u32))))
-					(let-mut extent -1i32)
+					(let-mut extent (call no_array_extent))
 					(if
 						(:doc "Read the optional bound after the slice type and element have checked.")
 						(call is_readable_slice type)
 						(then
 							(let size (call read_view_parameter_extent (& source) (& nodes)
 								type_node (&mut bindings) scope/file scope/source_base))
-							(if size/error.gtz (then (return size)))
-							(set extent size/operand)))
+							(if size/error.gtz (then (return (call extent_check size))))
+							(set extent size/extent)))
 					(let ordinal (u32:from-i32 (written.sub start)))
 					(parameters.set written
 						(ScalarParameter.new (name name) (type type)
-							(identity ordinal) (c_mode mode) (c_size -1i32) (c_count -1i32) (c_init_statuses -1i32) (extent extent) (borrowed_from -1i32)))
+							(identity ordinal) (c_mode mode) (c_size -1i32) (c_count -1i32) (c_init_statuses -1i32) (extent extent) (borrowed_from -1i32) (c_literal_count 0u32)))
 					(set written written.inc)
 					(set index node/next_sibling)
 					(if
@@ -975,20 +977,26 @@
 				(node/kind.eq character_token)
 				(then (return (call plan_character_atom (& source) node
 					index expected (&mut expressions)))))
+			(let constant_type (call published_constant_type (& source) (& nodes)
+				(&mut bindings) node file source_base))
 			(if
-				(:doc "Fold exact i32 expressions into the same numeric rows as substituted constants.")
-				(u32:gtz (call constant_operation (& source) (& nodes) node))
+				(:doc "Fold exact word expressions while preserving their signed or unsigned declared type.")
+				(u32:gtz (call constant_operation (& source) (& nodes) node constant_type))
 				(then
 					(if
-						(:doc "A folded expression keeps i32 even when its value fits another integer type.")
-						(bool:not (call value_matches_type expected 5u32))
+						(:doc "A fitting value still needs the exact type required by its initializer context.")
+						(bool:not (call value_matches_type expected constant_type))
 						(then (return (call entry_at node -1i32 24u32))))
-					(let folded (call fold_i32 (& source) (& nodes) (&mut bindings)
-						index file source_base))
+					(let folded (call fold_word (& source) (& nodes) (&mut bindings)
+						index file source_base constant_type))
 					(if folded/error.gtz (then (return (call constant_check folded))))
-					(expressions.set index
-						(call expression_row 1u32 5u32 normalized_i32_literal -1i32
-							(call generic_i32_value folded/bits) 0i32 (bool false)))
+					(if
+						(:doc "Unsigned constants use their lossless word payload; signed constants retain the existing signed literal row.")
+						(constant_type.eq 11u32)
+						(then (expressions.set index (call unsigned_constant_row folded/bits)))
+						(else (expressions.set index
+							(call expression_row 1u32 5u32 normalized_i32_literal -1i32
+								(call generic_i32_value folded/bits) 0i32 (bool false)))))
 					(return (call entry_at node -1i32 0u32))))
 			(if
 				(:doc "A suffixed numeric literal uses the exact type named by the suffix.")
@@ -1330,7 +1338,7 @@
 						(ScalarExpression.new (kind 6u32) (type actual) (target target)
 							(first -1i32) (start 0i32) (end 0i32) (negative (bool false)) (borrowed_owner (bool false))
 							(mutable_place (call is_writable_local kind))
-							(projection projection) (asset_start 0i32) (asset_end worker_result) (extent_check -1i32)))
+							(projection projection) (asset_start 0i32) (asset_end worker_result) (extent_check -1i32) (word 0u32) (array_extent (ArrayExtent.new (known (bool false)) (value 0u32)))))
 					(return (call entry_at node binding 0u32))))
 			(let target parameter)
 			(if
@@ -1361,6 +1369,17 @@
 							(expressions.set index
 								(call boolean_literal_row (name/generic_value.eq 1u32)))
 							(return (call entry_at node index 0u32))))
+					(if
+						(:doc "An unsigned generic constant remains immutable and retains its exact u32 type.")
+						(name/generic_kind.eq checked_u32_operand)
+						(then
+							(if
+								(:doc "Preserve the exact unsigned type at every use of a substituted constant.")
+								(bool:not (call value_matches_type type 11u32))
+								(then (return (call entry_at node -1i32 24u32))))
+							(expressions.set index (call unsigned_constant_row name/generic_value))
+							(return (call entry_at node index 0u32))))
+
 					(if
 						(:doc "A generic i32 constant is immutable and shadows the defining module's value binding.")
 						(name/generic_kind.eq checked_i32_operand)
@@ -1418,7 +1437,7 @@
 											(start (node/start.sub base))
 											(end (node/end.sub base))
 											(negative (bool false)) (borrowed_owner (bool false)) (mutable_place (bool false))
-											(projection declaration/target) (asset_start 0i32) (asset_end 0i32) (extent_check -1i32)))
+											(projection declaration/target) (asset_start 0i32) (asset_end 0i32) (extent_check -1i32) (word 0u32) (array_extent (ArrayExtent.new (known (bool false)) (value 0u32)))))
 									(return (call entry_at node module_binding 0u32))))
 							(if
 								(:doc "A library-owned handle cannot become a local owner or satisfy a scalar expectation.")
@@ -1617,7 +1636,7 @@
 				(start (view_start.add (node/start.sub base)))
 				(end (view_start.add (node/end.sub base)))
 				(negative (bool false)) (borrowed_owner (bool false)) (mutable_place (bool false)) (projection -1i32)
-				(asset_start caller/file) (asset_end result) (extent_check -1i32)))))
+				(asset_start caller/file) (asset_end result) (extent_check -1i32) (word 0u32) (array_extent (ArrayExtent.new (known (bool false)) (value 0u32)))))))
 
 	(fn local_initializer
 		(:doc "Identify the value directly initializing a new local slot.")
@@ -2032,7 +2051,7 @@
 					(start operation/start) (end operation/end)
 					(negative shape/rejected.eqz) (borrowed_owner (bool false))
 					(mutable_place (bool false)) (projection slot/target)
-					(asset_start operation/asset_start) (asset_end transport) (extent_check -1i32)))
+					(asset_start operation/asset_start) (asset_end transport) (extent_check -1i32) (word 0u32) (array_extent (ArrayExtent.new (known (bool false)) (value 0u32)))))
 			(return (call entry_at node index 0u32))))
 
 	(fn plan_indirect_call
@@ -2634,7 +2653,7 @@
 				(call is_integer_byte_encoder tag)
 				(then
 					(let shape (FixedArrayShape.new (element 10u32)
-						(extent (call integer_byte_width result))))
+						(extent (call array_extent (u32:from-i32 (call integer_byte_width result))))))
 					(set result (call find_fixed_array_type (& records) shape))
 					(if result.eqz (then (return (call entry_at node -1i32 24u32))))))
 			(if
@@ -2805,7 +2824,7 @@
 					(set kind 35u32)
 					(if (call is_writable_slice type) (then (set kind 39u32)))))
 			(let local_source (owner.or scoped))
-			(let-mut extent -1i32)
+			(let-mut extent (call no_array_extent))
 			(if
 				(:doc "A named view already contains a descriptor. A shared reborrow can project it.")
 				scoped
@@ -2824,9 +2843,9 @@
 							(let value expressions[initializer])
 							(let origin_kind value/kind)
 							(if
-								(:doc "Only these checked view rows store a known length in asset_end.")
+								(:doc "These checked view rows retain explicit unsigned size knowledge.")
 								(bool:or (origin_kind.eq optional_view_unwrap) (call is_local_slice_view origin_kind))
-								(then (set extent value/asset_end)))))))
+								(then (set extent value/array_extent)))))))
 			(if
 				(:doc "Earlier operands and scoped declarations can retain a loan of the source.")
 				(local_source.or (call is_writable_slice actual))
@@ -2840,11 +2859,11 @@
 			(expressions.set index
 				(ScalarExpression.new (kind kind) (type type) (target target)
 					(first -1i32) (start 0i32) (end 0i32) (negative (bool false)) (borrowed_owner local_source)
-					(mutable_place (bool false)) (projection -1i32) (asset_start 0i32) (asset_end extent) (extent_check -1i32)))
+					(mutable_place (bool false)) (projection -1i32) (asset_start 0i32) (asset_end 0i32) (extent_check -1i32) (word 0u32) (array_extent extent)))
 			(return checked)))
 
 	(fn plan_range_borrow
-		(:doc `Plan a supported element range loan with an evaluated view and two exact i32 endpoints.
+		(:doc `Plan a supported element range loan with an evaluated view and two exact u32 endpoints.
 
 		The wrapper keeps the original loan identity for later arguments.
 		The child projection checks bounds after its operands have run.`)
@@ -2899,10 +2918,10 @@
 			(expressions.set index
 				(ScalarExpression.new (kind 45u32) (type type) (target target)
 					(first projection) (start 0i32) (end 0i32) (negative (bool false))
-					(borrowed_owner origin/borrowed_owner) (mutable_place (bool false)) (projection -1i32) (asset_start 0i32) (asset_end 0i32) (extent_check -1i32)))
+					(borrowed_owner origin/borrowed_owner) (mutable_place (bool false)) (projection -1i32) (asset_start 0i32) (asset_end 0i32) (extent_check -1i32) (word 0u32) (array_extent (ArrayExtent.new (known (bool false)) (value 0u32)))))
 			(expressions.set projection
 				(call runtime_expression 44u32 type node receiver caller view_start))
-			(let expected (call expression_row 0u32 5u32 -1i32 -1i32 0i32 0i32 (bool false)))
+			(let expected (call expression_row 0u32 11u32 -1i32 -1i32 0i32 0i32 (bool false)))
 			(expressions.set start expected)
 			(expressions.set end expected)
 			(return (call entry_at loan index 0u32))))
@@ -3559,13 +3578,13 @@
 			(let writable (bool:or (projecting.or moving)
 				(store.or (bool:or (call is_mutable_place_reference expected) (expected.eq 39u32)))))
 			(if
-				(:doc "Length returns i32, and a store occupies its own statement.")
-				(bool:or (length.and (bool:not (call value_matches_type expected 5u32)))
+				(:doc "Length returns u32, and a store occupies its own statement.")
+				(bool:or (length.and (bool:not (call value_matches_type expected 11u32)))
 					(store.and (expected.not-eq 40u32)))
 				(then (return (call entry_at node -1i32 24u32))))
 			(let-mut receiver_type 55u32)
 			(if writable (then (set receiver_type 56u32)))
-			(let-mut result 5u32)
+			(let-mut result 11u32)
 			(let-mut stored -1i32)
 			(if
 				(:doc "Length accepts one receiver. Loads and stores also require an index.")
@@ -3597,7 +3616,7 @@
 								stored.not-ltz
 								(then (return (call entry_at node -1i32 24u32))))))
 					(expressions.set subscript
-						(call expression_row 0u32 5u32 -1i32 -1i32 0i32 0i32 (bool false)))))
+						(call expression_row 0u32 11u32 -1i32 -1i32 0i32 0i32 (bool false)))))
 			(let reference nodes[receiver])
 			(let resolved (call resolve_receiver_operation (& source) (& nodes)
 				reference (call place_keyword (& source) (& nodes) reference) caller statement
@@ -3735,7 +3754,7 @@
 			(return (call entry_at node index 0u32))))
 
 	(fn plan_allocation
-		(:doc `Check a local array allocation and seed its exact signed element count.`)
+		(:doc `Check a local array allocation and seed its exact unsigned element count.`)
 		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (node SourceNode)
 			(element i32) (index i32) (kind u32) (expected u32) (caller ScalarFunction) (view_start i32)
 			(records (& ([] ScalarRecord))) (bindings (mut ([] GraphBinding))) (expressions (mut ([] ScalarExpression))))
@@ -3782,7 +3801,7 @@
 				(bool:not (bool:or (expected.eq 42u32) (expected.eq owner)))
 				(then (return (call entry_at node -1i32 24u32))))
 			(expressions.set count
-				(call expression_row 0u32 5u32 -1i32 -1i32 0i32 0i32 (bool false)))
+				(call expression_row 0u32 11u32 -1i32 -1i32 0i32 0i32 (bool false)))
 			(expressions.set index
 				(call runtime_expression kind owner node count caller view_start))
 			(return (call entry_at node index 0u32))))
@@ -4185,7 +4204,7 @@
 			(return (ScalarExpression.new (kind 60u32) (type 34u32)
 				(target file) (first -1i32) (start start) (end end)
 				(negative (bool false)) (borrowed_owner (bool false))
-				(mutable_place (bool false)) (projection -1i32) (asset_start asset_start) (asset_end asset_end) (extent_check -1i32)))))
+				(mutable_place (bool false)) (projection -1i32) (asset_start asset_start) (asset_end asset_end) (extent_check -1i32) (word 0u32) (array_extent (ArrayExtent.new (known (bool false)) (value 0u32)))))))
 
 	(fn plan_embed
 		(:doc `Retain one literal or named path operand for compile-time resolution in its defining module.`)
@@ -4267,7 +4286,7 @@
 						(i32:not-ltz nodes[capacity]/next_sibling)
 						(then (return (call entry_at node -1i32 24u32))))
 					(expressions.set capacity
-						(call expression_row 0u32 18u32 -1i32 -1i32 0i32 0i32 (bool false)))))
+						(call expression_row 0u32 11u32 -1i32 -1i32 0i32 0i32 (bool false)))))
 			(expressions.set index
 				(call runtime_expression kind type node capacity caller view_start))
 			(return (call entry_at node index 0u32))))
@@ -4312,7 +4331,7 @@
 					(let row (call array_owner_element (& records) outer))
 					(if (bool:not (call is_array_owner row)) (then (return (call entry_at site -1i32 24u32))))
 					(expressions.set subscript
-						(call expression_row 0u32 5u32 -1i32 -1i32 0i32 0i32 (bool false)))
+						(call expression_row 0u32 11u32 -1i32 -1i32 0i32 0i32 (bool false)))
 					(expressions.set receiver
 						(call runtime_expression indexed_row_owner row site parent
 							caller view_start))
@@ -4414,8 +4433,8 @@
 			(let push (bool:or (kind.eq array_push_kind) try_push))
 			(let remove (kind.eq array_remove_kind))
 			(let statement_form (call is_array_growth_statement kind))
-			(let-mut result 5u32)
-			(let-mut operand_type 5u32)
+			(let-mut result 11u32)
+			(let-mut operand_type 11u32)
 			(let-mut rejected -1i32)
 			(if
 				(:doc "Only a shared view of the exact copyable element can be copied into the destination.")
@@ -4482,7 +4501,7 @@
 					(target operation/target) (first operand)
 					(start operation/start) (end operation/end) (negative (bool false))
 					(borrowed_owner (bool false)) (mutable_place (bool false)) (projection receiver)
-					(asset_start rejected) (asset_end 0i32) (extent_check -1i32)))
+					(asset_start rejected) (asset_end 0i32) (extent_check -1i32) (word 0u32) (array_extent (ArrayExtent.new (known (bool false)) (value 0u32)))))
 			(return (call entry_at node index 0u32))))
 
 	(fn plan_array_copy
@@ -4550,7 +4569,7 @@
 			(let borrow nodes[operand])
 			(let subscript borrow/next_sibling)
 			(if
-				(:doc "Only a byte load takes one signed index after the shared borrow.")
+				(:doc "Only a byte load takes one unsigned index after the shared borrow.")
 				(bool:or (load.and subscript.ltz)
 					(load.not.and subscript.not-ltz))
 				(then (return (call entry_at node -1i32 24u32))))
@@ -4593,7 +4612,7 @@
 							(& records) (& statements) (&mut expressions)))
 					(if loan/error.gtz (then (return loan)))
 					(expressions.set subscript
-						(call expression_row 0u32 18u32 -1i32 -1i32 0i32 0i32 (bool false))))
+						(call expression_row 0u32 11u32 -1i32 -1i32 0i32 0i32 (bool false))))
 				(else
 					(let conflict (call find_conflicting_loan (& nodes) (& expressions)
 							(& statements) operand statement
@@ -4659,11 +4678,11 @@
 		(body
 			(let load (kind.eq native_cstrs_load_kind))
 			(if
-				(:doc "A loaded row is an immutable local view, and length is an ordinary i32.")
+				(:doc "A loaded row is an immutable local view, and length is an ordinary u32.")
 				(operand.ltz.or
 					(bool:or (load.and (bool:not (call shared_row_value_context
 							(& source) (& nodes) node expected statement)))
-						(load.not.and (bool:not (call value_matches_type expected 5u32)))))
+						(load.not.and (bool:not (call value_matches_type expected 11u32)))))
 				(then (return (call entry_at node -1i32 24u32))))
 			(let reference nodes[operand])
 			(let subscript reference/next_sibling)
@@ -4685,13 +4704,13 @@
 				reference vector_type operand caller statement (& parameters)
 				(& records) (& statements) (&mut expressions)))
 			(if checked/error.gtz (then (return checked)))
-			(let-mut result 5u32)
+			(let-mut result 11u32)
 			(if
 				(:doc "The checked row contains byte data and the index evaluates once.")
 				load
 				(then
 					(set result 34u32)
-					(expressions.set subscript (call expression_row 0u32 5u32
+					(expressions.set subscript (call expression_row 0u32 11u32
 						-1i32 -1i32 0i32 0i32 (bool false)))))
 			(expressions.set index (call runtime_expression kind result node operand caller view_start))
 			(return (call entry_at node index 0u32))))
@@ -5347,7 +5366,7 @@
 		(body
 			(return (ScalarExpression.new (kind kind) (type type) (target target)
 				(first -1i32) (start 0i32) (end 0i32) (negative (bool false)) (borrowed_owner (bool true))
-				(mutable_place (bool false)) (projection place) (asset_start 0i32) (asset_end 0i32) (extent_check -1i32)))))
+				(mutable_place (bool false)) (projection place) (asset_start 0i32) (asset_end 0i32) (extent_check -1i32) (word 0u32) (array_extent (ArrayExtent.new (known (bool false)) (value 0u32)))))))
 
 	(fn plan_move
 		(:doc `Transfer a local owner into a declaration or through a return.
@@ -5924,59 +5943,52 @@
 			(return (call body_success site_count))))
 
 	(fn checked_literal_extent
-		(:doc "Read a nonnegative i32 endpoint from a checked literal row.")
-		(params (source (& ([] u8))) (row ScalarExpression)) (returns i32)
+		(:doc "Read the full count of a checked u32 literal without borrowing signed source offsets for its value.")
+		(params (source (& ([] u8))) (row ScalarExpression)) (returns ArrayExtent)
 		(body
 			(if
-				(:doc "Nonliteral or negative endpoints are left to the ordinary runtime bounds check.")
-				(bool:or (row/kind.not-eq 1u32) row/negative)
-				(then (return -1i32)))
+				(:doc "Other values and negative literals cannot prove an unsigned endpoint.")
+				(bool:or (row/kind.not-eq 1u32) (bool:or (row/type.not-eq 11u32) row/negative))
+				(then (return (call no_array_extent))))
 			(let format row/target)
-			(if
-				(:doc "Substituted constants carry numeric values in the span slots and use the runtime extent check.")
-				(format.eq normalized_i32_literal)
-				(then (return -1i32)))
-			(if (i32:lt -1i32 format) (then (return format)))
-			(return (call normalized_extent (& source) row/start
-				row/end (i32:sub 0i32 format) (bool false)))))
+			(if (format.eq normalized_u32_literal) (then (return (call array_extent row/word))))
+			(if format.not-ltz (then (return (call array_extent format.to-u32))))
+			(return (call normalized_extent (& source) row/start row/end
+				(i32:sub 0i32 format) (bool false)))))
 
 	(fn known_loan_extent
-		(:doc "Recover a statically known size from inline storage, a literal range, or a reborrowed exact formal.")
+		(:doc "Recover an unsigned count from inline storage, ordered literal endpoints, or an exact formal.")
 		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (row ScalarExpression)
-			(parameters (& ([] ScalarParameter))) (expressions (& ([] ScalarExpression)))) (returns i32)
+			(parameters (& ([] ScalarParameter))) (expressions (& ([] ScalarExpression)))) (returns ArrayExtent)
 		(body
 			(let kind row/kind)
 			(if
-				(:doc "A checked unwrap and later reborrows retain the constructor's exact requested size.")
-				(bool:or (kind.eq optional_view_unwrap) (call is_local_slice_view kind))
-				(then (return row/asset_end)))
+				(:doc "Checked local views and fixed loans retain a separate full-width size fact.")
+				(bool:or (bool:or (kind.eq optional_view_unwrap) (call is_local_slice_view kind))
+					(bool:or (kind.eq fixed_shared_loan) (kind.eq fixed_mut_loan)))
+				(then (return row/array_extent)))
 			(if
-				(:doc "Both inline-loan modes carry the layout's element count.")
-				(bool:or (kind.eq fixed_shared_loan) (kind.eq fixed_mut_loan))
-				(then (return row/start)))
-			(if
-				(:doc "A range's evaluated child identifies its two endpoint expressions.")
+				(:doc "A range's evaluated child links to the original two endpoints.")
 				(kind.eq 45u32)
 				(then
 					(let range expressions[row/first])
-					(if (range/kind.not-eq 44u32) (then (return -1i32)))
-					(let receiver range/first)
-					(let first nodes[receiver]/next_sibling)
+					(if (range/kind.not-eq 44u32) (then (return (call no_array_extent))))
+					(let first nodes[range/first]/next_sibling)
 					(let last nodes[first]/next_sibling)
 					(let start (call checked_literal_extent (& source) expressions[first]))
 					(let end (call checked_literal_extent (& source) expressions[last]))
 					(if
-						(:doc "Known nonnegative endpoints determine the length. Backing bounds still use the ordinary range check.")
-						(bool:and (i32:lt -1i32 start) (end.not-lt start))
-						(then (return (end.sub start))))
-					(return -1i32)))
+						(:doc "Check both facts and endpoint order before subtracting unsigned counts.")
+						(bool:and (start/known.and end/known) (end/value.not-lt start/value))
+						(then (return (call array_extent (end/value.sub start/value)))))
+					(return (call no_array_extent))))
 			(let target row/target)
 			(if
-				(:doc "A whole descriptor reborrow can inherit its supplying Wove parameter's contract.")
+				(:doc "A whole descriptor reborrow inherits its exact Wove formal's separate extent contract.")
 				(bool:and (bool:and (call is_reborrow_keyword kind) row/borrowed_owner.not)
-					(bool:and (i32:lt -1i32 target) (target.lt parameters.len)))
+					(bool:and target.not-ltz (target.lt parameters.len)))
 				(then (return parameters[target]/extent)))
-			(return -1i32)))
+			(return (call no_array_extent))))
 
 	(fn guarded_argument
 		(:doc "Attach an argument guard and its original span without changing the planned operation.")
@@ -5990,7 +6002,7 @@
 				(negative argument/negative) (borrowed_owner argument/borrowed_owner)
 				(mutable_place argument/mutable_place) (projection argument/projection)
 				(asset_start argument/asset_start) (asset_end argument/asset_end)
-				(extent_check guard)))))
+				(extent_check guard) (word argument/word) (array_extent argument/array_extent)))))
 
 	(fn check_open_c_tail
 		(:doc "Allow only built-in scalars and native integer aliases after the declared C formals.")
@@ -6116,7 +6128,7 @@
 													caller/source_base view_start))))
 									(if
 										(:doc "Ordinary arguments keep their existing code and evaluation order.")
-										(guards.and (i32:lt -1i32 expected))
+										(guards.and expected/known)
 										(then
 											(let loan expressions[argument])
 											(let actual (call known_loan_extent (& source) (& nodes)
@@ -6125,14 +6137,14 @@
 											(let end site/end)
 											(if
 												(:doc "A mismatch proved from the caller's storage points at the original borrow.")
-												(bool:and (i32:lt -1i32 actual) (actual.not-eq expected))
+												(actual/known.and (actual/value.not-eq expected/value))
 												(then (return (call body_error caller start end 24u32))))
 											(if
 												(:doc "Evaluate a runtime-sized descriptor once and guard its length before the call proceeds.")
-												actual.ltz
+												actual/known.not
 												(then
 													(expressions.set argument
-														(call guarded_argument loan expected start end
+														(call guarded_argument (call expression_with_payload loan loan/word expected) 0i32 start end
 															caller/source_base view_start))))))
 									(set argument site/next_sibling)
 									(set formal formal.inc)))))
@@ -6270,13 +6282,13 @@
 			(let-mut count checked/count)
 			(let-mut element type)
 			(if
-				(:doc "Both range bounds must have the same exact i32 or u64 type.")
+				(:doc "Both range bounds must have the same exact i32, u32, or u64 type.")
 				range
 				(then
 					(let lower nodes[value])
 					(if
 						(:doc "An unsupported integer width points to the lower bound.")
-						(bool:not (bool:or (type.eq 5u32) (type.eq 54u32)))
+						(bool:not (bool:or (type.eq 5u32) (bool:or (type.eq 11u32) (type.eq 54u32))))
 						(then (return (call body_error caller lower/start lower/end 24u32))))
 					(let upper (call plan_value (& source) (& nodes) caller
 						lower/next_sibling type index (& functions)
@@ -6908,6 +6920,7 @@
 				(name/generic_kind.eq checked_bool_operand)
 				(then (return 12u32)))
 			(if (name/generic_kind.eq checked_i32_operand) (then (return 5u32)))
+			(if (name/generic_kind.eq checked_u32_operand) (then (return 11u32)))
 			(if
 				(:doc "Enum constants and operation parameters have no receiver operations.")
 				(bool:or (name/generic_kind.eq checked_enum_operand)

@@ -7,6 +7,9 @@
 	Resolve fields by original spelling and use declaration order for
 	their native ordinals. The record table is a zero-initialized prefix.`)
 
+	(use wove-file "../source/array_extent.wove" (only array_extent no_array_extent (type ArrayExtent)))
+	(use wove-file "./array/extents.wove" (only extent_check (type ArrayExtentRead)))
+
 	(use wove-file "./array/types.wove" (only is_array_owner array_owner_type array_slot_code is_optional_owner optional_owner_type))
 	(use wove-file "./optional/kinds.wove" (only (value optional_record_name)))
 	(use wove-file "./descriptor/kinds.wove" (only (value optional_descriptor_name)))
@@ -15,8 +18,8 @@
 	(use wove-file "../source/type_forms.wove" (only reference_mode read_type_structure read_type_shape array_view_type is_borrowed_array_target))
 	(use wove-file "../source/generics.wove"
 		(only has_generic_head has_specialization_head function_generic_list read_generic_parameter generic_argument_kind
-			read_generic_i32 read_generic_bool constant_at constant_type_operand is_checked_non_type_operand
-			(value checked_type_operand) (value checked_i32_operand) (value checked_bool_operand) (value checked_enum_operand) (value generic_bool_kind) (value generic_enum_kind) (value generic_operation_kind)
+			read_generic_i32 read_generic_u32 read_u32_constant read_generic_bool constant_at constant_type_operand is_checked_non_type_operand
+			(value checked_type_operand) (value checked_i32_operand) (value checked_u32_operand) (value generic_u32_kind) (value checked_bool_operand) (value checked_enum_operand) (value generic_bool_kind) (value generic_enum_kind) (value generic_operation_kind)
 			(value checked_operation_operand)
 			(type GenericConstant)))
 	(use wove-file "../source/enum_forms.wove" (only (value enum_declaration) (value variants_list) (value match_case)))
@@ -36,7 +39,7 @@
 	(use wove-file "../emit/names.wove" (only record_identity (value fixed_array_role)))
 	(use wove-file "../hashing/fnv1a.wove" (only fnv1a_byte fnv1a_u32_le (value fnv1a_seed)))
 	(use wove-file "./callable_types.wove" (only read_callable_type callable_identity order_callable_signatures (type CallableShape)))
-	(use wove-file "./constants.wove" (only fold_i32 constant_check))
+	(use wove-file "./constants.wove" (only fold_i32 fold_u32 constant_check))
 	(use wove-file "./syntax.wove"
 		(only no_builtin_mismatch entry_at entry_form entry_keyword enum_operands is_scalar_name same_name scalar_type is_byte_view_type
 			callable_keyword (value fn_type_kind)
@@ -53,7 +56,7 @@
 		A borrowed integer descriptor uses count -7 and keeps its canonical
 		flattened Owner declaration in first, with its own native C literal.
 		A fixed array has name -1, element type in first, and
-		extent in count. Its identity is a C fingerprint of the shape.
+		extent in fixed_extent, separate from signed field counts and native tags. Its identity is a C fingerprint of the shape.
 		Unit and payload enums have native -1 and -2.
 		They keep their first variant and count in the same positions
 		as a record's fields. A specialization records its original argument
@@ -69,7 +72,7 @@
 		It is appended after dependency ordering and has no source field chain.
 		A callable alias has name -5, the defining type form in first, and
 		the canonical type code in alias_of.`)
-		(fields (name i32) (file i32) (identity u32) (c_name_ordinal i32) (first i32) (count i32)
+		(fields (name i32) (file i32) (identity u32) (c_name_ordinal i32) (first i32) (count i32) (fixed_extent u32)
 			(declaration i32) (native i32) (source_base i32) (emit_row i32) (owns_arrays bool) (borrows_bytes bool)
 			(generic i32) (specialization i32) (argument_file i32) (argument_base i32) (alias_of i32)))
 
@@ -85,7 +88,7 @@
 				(owns_arrays entry/owns_arrays) (borrows_bytes entry/borrows_bytes)
 				(generic entry/generic) (specialization entry/specialization)
 				(argument_file entry/argument_file) (argument_base entry/argument_base)
-				(alias_of entry/alias_of)))))
+				(alias_of entry/alias_of) (fixed_extent entry/fixed_extent)))))
 
 	(fn record_with_scalar_category
 		(:doc "Apply one observed native scalar category without changing its defining identity.")
@@ -103,7 +106,7 @@
 				(owns_arrays entry/owns_arrays) (borrows_bytes entry/borrows_bytes)
 				(generic entry/generic) (specialization entry/specialization)
 				(argument_file entry/argument_file) (argument_base entry/argument_base)
-				(alias_of entry/alias_of)))))
+				(alias_of entry/alias_of) (fixed_extent entry/fixed_extent)))))
 
 	(struct TypeScope
 		(:doc "Interpret a type operand in its defining file and source arena range.")
@@ -221,7 +224,7 @@
 					(first shape/first) (count 0i32)
 					(declaration -1i32) (native -3i32) (source_base 0i32) (emit_row next)
 					(owns_arrays (bool false)) (borrows_bytes (bool false)) (generic -1i32) (specialization -1i32)
-					(argument_file shape/result.to-i32) (argument_base named) (alias_of -1i32)))
+					(argument_file shape/result.to-i32) (argument_base named) (alias_of -1i32) (fixed_extent 0u32)))
 			(return next.inc)))
 
 	(fn find_callable_alias
@@ -416,7 +419,7 @@
 		(returns u32)
 		(body
 			(let element shape/element)
-			(if (element.eqz.or shape/extent.ltz) (then (return 0u32)))
+			(if (element.eqz.or shape/extent/known.not) (then (return 0u32)))
 			(let-mut index 0i32)
 			(while
 				(:doc "Only populated fixed layouts can match a structural type.")
@@ -428,7 +431,7 @@
 						(:doc "Both shape components must agree, including a zero extent.")
 						(bool:and (call is_fixed_array layout)
 							(bool:and (layout/first.eq element.to-i32)
-								(layout/count.eq shape/extent)))
+								(layout/fixed_extent.eq shape/extent/value)))
 						(then (return (call record_type index))))
 					(set index index.inc)))
 			(return 0u32)))
@@ -449,58 +452,53 @@
 			(return index)))
 
 	(fn read_array_extent
-		(:doc "Read a decimal size or resolve an immutable integer in the current file's value namespace.")
-		(params (source (& ([] u8))) (node SourceNode) (bindings (mut ([] GraphBinding)))
-			(file i32) (source_base i32)) (returns i32)
+		(:doc "Read a bare u32 extent, exact typed constant, or visible immutable u32 binding.")
+		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (node SourceNode)
+			(bindings (mut ([] GraphBinding))) (file i32) (source_base i32)) (returns ArrayExtent)
 		(body
 			(if
-				(:doc "A substituted constant carries exact signed i32 bits. Array extents require a clear sign bit.")
-				(node/generic_kind.eq checked_i32_operand)
-				(then
-					(let bits node/generic_value)
-					(if (u32:lt 2147483647u32 bits) (then (return -1i32)))
-					(return bits.to-i32)))
+				(:doc "A substituted u32 argument retains every bit of its checked count.")
+				(node/generic_kind.eq checked_u32_operand)
+				(then (return (call array_extent node/generic_value))))
 			(if
-				(:doc "A non-i32 parameter cannot fall through to an identically spelled module integer.")
+				(:doc "Other substituted types cannot fall through to a module value with the same spelling.")
 				(bool:or (node/generic_kind.eq checked_type_operand)
 					(call is_checked_non_type_operand node/generic_kind))
-				(then (return -1i32)))
-			(let start node/start)
-			(let end node/end)
+				(then (return (call no_array_extent))))
 			(if
-				(:doc "An identifier may be a local value or a selective import of its defining module.")
+				(:doc "A selected immutable value retains the count discovered in its defining file.")
 				(call is_scalar_name (& source) node)
 				(then
 					(let binding (call find_binding_use (& source) (& source)
-						start end (&mut bindings)
-						file source_base 2u32))
-					(if binding.ltz (then (return -1i32)))
+						node/start node/end (&mut bindings) file source_base 2u32))
+					(if binding.ltz (then (return (call no_array_extent))))
 					(return bindings[binding]/extent)))
-			(let parsed (call read_decimal_digits (& source) start end 214748364u32 7u32))
-			(if parsed/digits.ltz (then (return -1i32)))
-			(return parsed/magnitude.to-i32)))
+			(let literal (call read_u32_constant (& source) (& nodes) node (bool true)))
+			(if literal/error.gtz (then (return (call no_array_extent))))
+			(return (call array_extent literal/value))))
 
 	(fn check_array_extent
-		(:doc "Check a literal, a visible immutable size, or an exact i32 computation as an extent.")
+		(:doc "Check one full-width u32 count without storing it in a signed operand identity.")
 		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (bindings (mut ([] GraphBinding)))
-			(index i32) (file i32) (source_base i32)) (returns EntryRead)
+			(index i32) (file i32) (source_base i32)) (returns ArrayExtentRead)
 		(body
 			(let site nodes[index])
-			(let-mut count -1i32)
+			(let-mut extent (call read_array_extent (& source) (& nodes) site
+				(&mut bindings) file source_base))
 			(if
-				(:doc "Preserve the expression diagnostic from inside an inline extent.")
-				(site/kind.eq 40u32)
+				(:doc "An inline exact u32 computation retains its own first failing arithmetic or operand span.")
+				(extent/known.not.and (site/kind.eq 40u32))
 				(then
-					(let folded (call fold_i32 (& source) (& nodes) (&mut bindings)
-						index file source_base))
-					(if folded/error.gtz (then (return (call constant_check folded))))
-					(let bits folded/bits)
-					(if (u32:not-lt 2147483647u32 bits) (then (set count bits.to-i32))))
-				(else
-					(set count (call read_array_extent (& source) site
-						(&mut bindings) file source_base))))
-			(if count.ltz (then (return (call entry_at site -1i32 23u32))))
-			(return (call entry_at site count 0u32))))
+					(let folded (call fold_u32 (& source) (& nodes) (&mut bindings) index file source_base))
+					(if
+						(:doc "Keep the original arithmetic or operand failure before publishing any count fact.")
+						 folded/error.gtz
+						(then (return (ArrayExtentRead.new (extent (call no_array_extent))
+							(start folded/start) (end folded/end) (error folded/error)))))
+					(set extent (call array_extent folded/bits))))
+			(let-mut error 0u32)
+			(if extent/known.not (then (set error 23u32)))
+			(return (ArrayExtentRead.new (extent extent) (start site/start) (end site/end) (error error)))))
 
 	(fn invalid_array_type
 		(:doc "Keep the original extent error when a valid array shape fails at its size operand.")
@@ -521,7 +519,7 @@
 				(then
 					(let checked (call check_array_extent (& source) (& nodes)
 						(&mut bindings) index file source_base))
-					(if checked/error.gtz (then (return checked)))))
+					(if checked/error.gtz (then (return (call extent_check checked))))))
 			(return invalid)))
 
 	(fn named_fixed_element
@@ -568,7 +566,7 @@
 			(file i32) (source_base i32) (resolve_records bool))
 		(returns FixedArrayShape)
 		(body
-			(let invalid (FixedArrayShape.new (element 0u32) (extent -1i32)))
+			(let invalid (FixedArrayShape.new (element 0u32) (extent (call no_array_extent))))
 			(let element_node (call fixed_element_operand (& source) (& nodes) node))
 			(if element_node.ltz (then (return invalid)))
 			(let leaf nodes[element_node])
@@ -595,7 +593,7 @@
 			(let extent_node (call array_extent_operand (& nodes) element_node))
 			(if extent_node.ltz (then (return invalid)))
 			(let extent (struct:get (call check_array_extent (& source) (& nodes)
-				(&mut bindings) extent_node file source_base) operand))
+				(&mut bindings) extent_node file source_base) extent))
 			(return (FixedArrayShape.new (element element) (extent extent)))))
 
 	(fn fixed_array_type
@@ -639,7 +637,7 @@
 		(params (records (& ([] ScalarRecord))) (shape FixedArrayShape)) (returns u32)
 		(body
 			(let-mut hash (call fnv1a_u32_le (call fnv1a_byte fnv1a_seed fixed_array_role)
-				shape/extent.to-u32))
+				shape/extent/value))
 			(let-mut element shape/element)
 			(while
 				(:doc "Separate each owner layer from the terminal element category.")
@@ -670,7 +668,7 @@
 			(let element shape/element)
 			(if
 				(:doc "An invalid shape or an existing type needs no layout row.")
-				(bool:or (element.eqz.or shape/extent.ltz)
+				(bool:or (element.eqz.or shape/extent/known.not)
 					(u32:gtz (call find_fixed_array_type (& records) shape)))
 				(then (return next)))
 			(if (next.eq records.len) (then (return -1i32)))
@@ -678,9 +676,9 @@
 			(records.set next
 				(ScalarRecord.new (c_name_ordinal 0i32) (name -1i32) (file -1i32)
 					(identity identity) (first element.to-i32)
-					(count shape/extent) (declaration -1i32) (native 0i32)
+					(count 0i32) (declaration -1i32) (native 0i32)
 					(source_base 0i32) (emit_row 0i32) (owns_arrays (bool false)) (borrows_bytes (bool false))
-					(generic -1i32) (specialization -1i32) (argument_file -1i32) (argument_base 0i32) (alias_of -1i32)))
+					(generic -1i32) (specialization -1i32) (argument_file -1i32) (argument_base 0i32) (alias_of -1i32) (fixed_extent shape/extent/value)))
 			(return next.inc)))
 
 	(fn is_disabled_statement
@@ -755,7 +753,7 @@
 				(then
 					(if
 						(:doc "An invalid extent name points at the original identifier.")
-						shape/extent.ltz
+						shape/extent/known.not
 						(then
 							(let problem (call invalid_array_type (& source) (& nodes) node
 								(&mut bindings) file source_base))
@@ -776,7 +774,7 @@
 				(:doc "The integer families have exactly these power-of-two representation widths.")
 				(next.not-ltz.and (i32:not-lt 32i32 width))
 				(body
-					(let shape (FixedArrayShape.new (element 10u32) (extent width)))
+					(let shape (FixedArrayShape.new (element 10u32) (extent (call array_extent width.to-u32))))
 					(set next (call intern_fixed_array shape (&mut records) next))
 					(set width (width.mul 2i32))))
 			(return next)))
@@ -845,7 +843,7 @@
 												(call is_integer_byte_encoder op/kind)
 												(then
 													(let shape (FixedArrayShape.new (element 10u32)
-														(extent (call integer_byte_width op/type))))
+														(extent (call array_extent (u32:from-i32 (call integer_byte_width op/type))))))
 													(set next (call intern_fixed_array shape (&mut records) next)))
 												(else
 													(if
@@ -1689,6 +1687,17 @@
 						(operation.and (kind.eq generic_operation_kind))
 						(then (return (call constant_at node node/generic_value 0u32))))
 					(return (call constant_at node 0u32 23u32))))
+
+			(if
+				(:doc "Unsigned constant parameters preserve their exact type and full word value.")
+				(kind.eq generic_u32_kind)
+				(then
+					(if
+						(:doc "Forwarded unsigned constants retain their checked application value.")
+						(node/generic_kind.eq checked_u32_operand)
+						(then (return (call constant_at node node/generic_value 0u32))))
+					(return (call read_generic_u32 (& source) (& nodes) node))))
+
 			(if
 				(:doc "Only explicitly typed i32 literals inhabit the constant parameter kind.")
 				(kind.eq 2u32)
@@ -2025,7 +2034,7 @@
 				(first -1i32) (count 0i32) (declaration -1i32) (native 0i32)
 				(source_base 0i32) (emit_row 0i32) (owns_arrays (bool false)) (borrows_bytes (bool false))
 				(generic -1i32) (specialization site) (argument_file -1i32) (argument_base 0i32)
-				(alias_of definition)))))
+				(alias_of definition) (fixed_extent 0u32)))))
 
 	(fn specialization_type
 		(:doc "Resolve a checked application by its original source row without rechecking nested arguments.")
@@ -2183,7 +2192,7 @@
 										(ScalarRecord.new (c_name_ordinal 0i32) (name -3i32) (file -1i32) (identity 0u32)
 											(first type.to-i32) (count 0i32) (declaration -1i32) (native 0i32)
 											(source_base 0i32) (emit_row count) (owns_arrays (bool false)) (borrows_bytes (bool false))
-											(generic -1i32) (specialization -1i32) (argument_file -1i32) (argument_base 0i32) (alias_of -1i32)))
+											(generic -1i32) (specialization -1i32) (argument_file -1i32) (argument_base 0i32) (alias_of -1i32) (fixed_extent 0u32)))
 									(set count count.inc)))))))
 			(return (EntryRead.new (operand count) (start 0i32) (end 0i32)
 				(error 0u32) (related -1i32) (reason 0u32) (binding -1i32) (arity (call no_call_arity)) (mismatch (call no_builtin_mismatch)) (integer_type 0u32) (declaration_location (call no_source_location))))))
@@ -2407,18 +2416,22 @@
 			(return (call parameter_type_at nodes[element] 0u32 23u32))))
 
 	(fn read_view_parameter_extent
-		(:doc "Return the exact size promised by a checked slice parameter, or -1 for a view of any length.")
+		(:doc "Retain a promised u32 view count or an explicit unknown extent for an unbounded view.")
 		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (node SourceNode)
-			(bindings (mut ([] GraphBinding))) (file i32) (source_base i32)) (returns EntryRead)
+			(bindings (mut ([] GraphBinding))) (file i32) (source_base i32)) (returns ArrayExtentRead)
 		(body
 			(let shape (call read_type_shape (& source) (& nodes) node))
 			(if
-				(:doc "A failed type shape must not become an unchecked view without an extent.")
+				(:doc "Preserve a malformed type's original diagnostic before resolving an optional count.")
 				shape/error.gtz
-				(then (return (EntryRead.new (operand -1i32) (start shape/start) (end shape/end)
-					(error shape/error) (related -1i32) (reason 0u32) (binding -1i32) (arity (call no_call_arity)) (mismatch (call no_builtin_mismatch)) (integer_type 0u32) (declaration_location (call no_source_location))))))
+				(then (return (ArrayExtentRead.new (extent (call no_array_extent))
+					(start shape/start) (end shape/end) (error shape/error)))))
 			(let size shape/extent)
-			(if size.ltz (then (return (call entry_at node -1i32 0u32))))
+			(if
+				(:doc "The signed shape operand is a source row identity, not an array size.")
+				size.ltz
+				(then (return (ArrayExtentRead.new (extent (call no_array_extent))
+					(start node/start) (end node/end) (error 0u32)))))
 			(return (call check_array_extent (& source) (& nodes)
 				(&mut bindings) size file source_base))))
 
@@ -2570,25 +2583,23 @@
 				layout/file layout/source_base index))))
 
 	(fn substituted_extent
-		(:doc "Resolve a nonnegative array extent from the exact i32 argument or the original fixed size.")
+		(:doc "Resolve a fixed count from an exact u32 argument or the defining array extent.")
 		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (bindings (mut ([] GraphBinding)))
-			(layout ScalarRecord) (index i32)) (returns i32)
+			(layout ScalarRecord) (index i32)) (returns ArrayExtent)
 		(body
 			(let node nodes[index])
 			(let argument (call generic_parameter_argument (& source) (& nodes)
-				layout node 2u32))
-			(if (argument.eq -2i32) (then (return -1i32)))
+				layout node generic_u32_kind))
+			(if (argument.eq -2i32) (then (return (call no_array_extent))))
 			(if
-				(:doc "The normalized sign bit must be clear for a fixed extent.")
-				(i32:lt -1i32 argument)
+				(:doc "The checked application carries every bit of its unsigned value.")
+				argument.not-ltz
 				(then
-					(let value (struct:get (call read_generic_i32 (& source) (& nodes)
-						nodes[argument]) value))
-					(if (u32:lt 2147483647u32 value) (then (return -1i32)))
-					(return value.to-i32)))
+					(let value (call read_generic_u32 (& source) (& nodes) nodes[argument]))
+					(if value/error.gtz (then (return (call no_array_extent))))
+					(return (call array_extent value/value))))
 			(return (struct:get (call check_array_extent (& source) (& nodes)
-				(&mut bindings) index layout/file
-				layout/source_base) operand))))
+				(&mut bindings) index layout/file layout/source_base) extent))))
 
 	(fn specialized_field_array
 		(:doc "Read one inline array shape in the template's substituted namespace.")
@@ -2596,7 +2607,7 @@
 			(bindings (mut ([] GraphBinding))) (layout ScalarRecord) (type SourceNode)) (returns FixedArrayShape)
 		(body
 			(let element (call fixed_element_operand (& source) (& nodes) type))
-			(let invalid (FixedArrayShape.new (element 0u32) (extent -1i32)))
+			(let invalid (FixedArrayShape.new (element 0u32) (extent (call no_array_extent))))
 			(if element.ltz (then (return invalid)))
 			(let extent (call array_extent_operand (& nodes) element))
 			(if extent.ltz (then (return invalid)))
@@ -2641,7 +2652,7 @@
 				(& records) (&mut bindings) layout type))
 			(if
 				(:doc "Reject invalid substituted types and extents before publishing a layout.")
-				(shape/element.eqz.or shape/extent.ltz)
+				(shape/element.eqz.or shape/extent/known.not)
 				(then (return (call entry_at type -1i32 23u32))))
 			(set next (call intern_fixed_array shape (&mut records) next))
 			(if next.ltz (then (return (call entry_at type -1i32 16u32))))
@@ -2658,7 +2669,7 @@
 				(source_base template/source_base) (emit_row 0i32)
 				(owns_arrays template/owns_arrays) (borrows_bytes template/borrows_bytes)
 				(generic template/generic) (specialization use)
-				(argument_file scope/file) (argument_base scope/source_base) (alias_of -1i32)))))
+				(argument_file scope/file) (argument_base scope/source_base) (alias_of -1i32) (fixed_extent template/fixed_extent)))))
 
 	(fn member_value_type
 		(:doc `Resolve a Wove field or payload in the type namespace of its defining layout.`)
@@ -3014,7 +3025,7 @@
 				(ScalarRecord.new (c_name_ordinal 0i32) (name name) (file file) (identity identity)
 					(first first) (count count) (declaration (declaration.sub base))
 					(native native) (source_base source_base) (emit_row 0i32) (owns_arrays owns_arrays) (borrows_bytes borrows_bytes)
-					(generic generic) (specialization -1i32) (argument_file -1i32) (argument_base 0i32) (alias_of -1i32)))
+					(generic generic) (specialization -1i32) (argument_file -1i32) (argument_base 0i32) (alias_of -1i32) (fixed_extent 0u32)))
 			(return (call entry_at node index.inc 0u32))))
 
 	(fn register_callable_alias
@@ -3056,7 +3067,7 @@
 				(ScalarRecord.new (c_name_ordinal 0i32) (name callable_alias_name) (file file) (identity 0u32)
 					(first first) (count 0i32) (declaration (declaration.sub base))
 					(native -4i32) (source_base 0i32) (emit_row next) (owns_arrays (bool false)) (borrows_bytes (bool false))
-					(generic -1i32) (specialization -1i32) (argument_file -1i32) (argument_base 0i32) (alias_of type.to-i32)))
+					(generic -1i32) (specialization -1i32) (argument_file -1i32) (argument_base 0i32) (alias_of type.to-i32) (fixed_extent 0u32)))
 			(return (call entry_at node next.inc 0u32))))
 
 	(fn register_module_records
@@ -3244,7 +3255,7 @@
 				(native entry/native) (source_base entry/source_base)
 				(emit_row emitted) (owns_arrays owns) (borrows_bytes entry/borrows_bytes)
 				(generic entry/generic) (specialization entry/specialization)
-				(argument_file entry/argument_file) (argument_base entry/argument_base) (alias_of entry/alias_of)))))
+				(argument_file entry/argument_file) (argument_base entry/argument_base) (alias_of entry/alias_of) (fixed_extent entry/fixed_extent)))))
 
 	(fn publish_layout
 		(:doc "Record which defining layout is emitted at this position while retaining all type identities.")

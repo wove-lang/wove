@@ -27,7 +27,7 @@
 
 	(struct CArgument
 		(:doc "Describe one native argument. init_statuses is the first finite activation-status atom or -1; other contract payloads stay unchanged.")
-		(fields (mode u8) (size i32) (count i32) (init_statuses i32) (integer bool) (scalar_ref u32) (record_reference bool) (nullable_reference bool) (owner_mode u8) (nullable bool)))
+		(fields (mode u8) (size i32) (count i32) (literal_count u32) (init_statuses i32) (integer bool) (scalar_ref u32) (record_reference bool) (nullable_reference bool) (owner_mode u8) (nullable bool)))
 	(struct CArguments
 		(:doc "Summarize the declared function signature and argument adaptations.")
 		(fields (strings i32) (vectors bool) (extents i32) (nulls i32) (initializers i32) (handle_out bool) (void_pointer bool) (macro bool) (variadic i32) (start i32) (end i32) (error u32)))
@@ -215,7 +215,7 @@
 				(CArgument.new (mode (call c_value_mode)) (size 0i32) (count 0i32) (init_statuses -1i32)
 					(integer integer) (scalar_ref scalar_ref) (record_reference record_reference)
 					(nullable_reference nullable_reference)
-					(owner_mode owner_mode) (nullable (bool false))))))
+					(owner_mode owner_mode) (nullable (bool false)) (literal_count 0u32)))))
 
 	(fn accepts_c_formal
 		(:doc `Check a resolved formal against the requested native argument role.`)
@@ -348,7 +348,7 @@
 
 	(fn reserve_c_argument
 		(:doc "Record one checked contract, composing byte bounds with an exact void pointer in either directive order.")
-		(params (contracts (mut ([] CArgument))) (formal CFormal) (mode u8) (size i32) (count i32))
+		(params (contracts (mut ([] CArgument))) (formal CFormal) (mode u8) (size i32) (count i32) (literal_count u32))
 		(returns CArguments)
 		(body
 			(let index formal/position)
@@ -364,6 +364,7 @@
 			(let resolved_mode (if (void_for_bound.or bound_for_void) (then c_void_bytes_mode) (else mode)))
 			(let resolved_size (if void_for_bound (then prior/size) (else size)))
 			(let resolved_count (if void_for_bound (then prior/count) (else count)))
+			(let resolved_literal (if void_for_bound (then prior/literal_count) (else literal_count)))
 			(if
 				(:doc "A repeated contract contributes no extra check. Only complementary byte and pointer modes can change it.")
 				(bool:not (call is_c_value_mode prior_mode))
@@ -372,7 +373,8 @@
 						(:doc "A repeated contract contributes no additional converted formal.")
 						(bool:and (prior_mode.eq resolved_mode)
 							(bool:and (prior/size.eq resolved_size)
-								(prior/count.eq resolved_count)))
+								(bool:and (prior/count.eq resolved_count)
+									(prior/literal_count.eq resolved_literal))))
 						(then (return (call checked_c_arguments 0i32 0i32 0i32 (bool false) 0i32))))
 					(if
 						(:doc "Different bounds or incompatible modes conflict at the later data name.")
@@ -383,7 +385,7 @@
 					(integer prior/integer) (scalar_ref prior/scalar_ref)
 					(record_reference prior/record_reference)
 					(nullable_reference prior/nullable_reference)
-					(owner_mode prior/owner_mode) (nullable prior/nullable)))
+					(owner_mode prior/owner_mode) (nullable prior/nullable) (literal_count resolved_literal)))
 			(if
 				(:doc "Only the first byte bound contributes an extent check, even when the pointer directive comes later.")
 				(call is_c_extent_mode resolved_mode)
@@ -446,7 +448,7 @@
 				count/position.ltz
 				(then (return (call c_argument_error count/start count/end))))
 			(return (call reserve_c_argument (&mut contracts) view
-				(call c_bytes_mode) size count/position))))
+				(call c_bytes_mode) size count/position 0u32))))
 
 	(fn read_c_array_extent
 		(:doc `Bind a view to a literal, a by-value integer formal, or a writable integer loan.`)
@@ -469,12 +471,12 @@
 				(then (return (call c_argument_error view/start view/end))))
 			(let count nodes[count_node])
 			(let literal (call read_decimal_digits (& source)
-				count/start count/end 214748364u32 7u32))
+				count/start count/end 429496729u32 5u32))
 			(if
-				(:doc "A literal must fit the signed slice length domain.")
+				(:doc "A literal retains its full unsigned count independently of formal row identities.")
 				(i32:lt -1i32 literal/digits)
 				(then (return (call reserve_c_argument (&mut contracts) view (call c_array_mode)
-					literal/magnitude.to-i32 -1i32))))
+					0i32 -1i32 literal/magnitude))))
 			(let formal (call find_named_c_formal (& source) (& nodes) first count))
 			(if
 				(:doc "Report an unknown count at its name.")
@@ -490,7 +492,7 @@
 					(reference.eqz.or (bool:and (reference.eq 2u32) writable))))
 				(then (return (call c_argument_error_at nodes[formal/type_node]))))
 			(return (call reserve_c_argument (&mut contracts) view (call c_array_mode)
-				-1i32 formal/position))))
+				-1i32 formal/position 0u32))))
 
 	(fn read_c_pointer_list
 		(:doc `Bind string, null, and initialization contracts to named pointer formals.`)
@@ -555,12 +557,12 @@
 									(integer slot/integer) (scalar_ref slot/scalar_ref)
 									(record_reference slot/record_reference)
 									(nullable_reference slot/nullable_reference)
-									(owner_mode owner_mode) (nullable (bool true))))))
+									(owner_mode owner_mode) (nullable (bool true)) (literal_count slot/literal_count)))))
 					(if
 						(:doc "Other nullable pointer shapes keep their existing lowering until their contracts are implemented.")
 						(bool:or (bool:not (call is_c_nullable_mode bound_mode)) (slot/scalar_ref.eq 2u32))
 						(then
-							(let bound (call reserve_c_argument (&mut contracts) formal bound_mode -1i32 -1i32))
+							(let bound (call reserve_c_argument (&mut contracts) formal bound_mode -1i32 -1i32 0u32))
 							(if
 								(:doc "Stop at a conflicting conversion.")
 								bound/error.gtz
@@ -619,14 +621,14 @@
 						(bool:not (call is_c_value_mode contracts[formal/position]/mode))
 						(then (return (call c_argument_error_at name))))
 					(let bound (call reserve_c_argument (&mut contracts) formal
-						(call c_storage_init_mode) -1i32 -1i32))
+						(call c_storage_init_mode) -1i32 -1i32 0u32))
 					(if bound/error.gtz (then (return bound)))
 					(let slot contracts[formal/position])
 					(contracts.set formal/position
 						(CArgument.new (mode slot/mode) (size slot/size) (count slot/count)
 							(init_statuses statuses/first) (integer slot/integer) (scalar_ref slot/scalar_ref)
 							(record_reference slot/record_reference) (nullable_reference slot/nullable_reference)
-							(owner_mode slot/owner_mode) (nullable slot/nullable)))
+							(owner_mode slot/owner_mode) (nullable slot/nullable) (literal_count slot/literal_count)))
 					(set row name/next_sibling)))
 			(return (call checked_c_arguments 0i32 0i32 0i32 (bool false) 0i32))))
 
@@ -710,10 +712,10 @@
 								nodes[flag_operand]) 12u32))))
 				(then (return (call c_argument_error_at flag_type))))
 			(let checked (call reserve_c_argument (&mut contracts) output
-				c_marked_handle_out_mode marker_index flag_position))
+				c_marked_handle_out_mode marker_index flag_position 0u32))
 			(if checked/error.gtz (then (return checked)))
 			(return (call reserve_c_argument (&mut contracts) flag
-				c_owner_marker_flag_mode -1i32 output_position))))
+				c_owner_marker_flag_mode -1i32 output_position 0u32))))
 
 	(fn read_c_end_offset
 		(:doc "Bind a mutable Wove offset place to the named shared input.")
@@ -739,12 +741,12 @@
 			(let parts (call form_parts (& source) (& nodes) output_type))
 			(let target parts/operands)
 			(if
-				(:doc "The output lends an exclusive, exact i32 place for a Wove slice offset.")
+				(:doc "The output lends an exclusive, exact u32 place for a Wove slice offset.")
 				(bool:or (u32:not-eq (call reference_mode (& source) (& nodes)
 					parts/head) 2u32)
 					(target.ltz.or
 						(u32:not-eq (call source_builtin_type (& source)
-							nodes[target]) 5u32)))
+							nodes[target]) 11u32)))
 				(then (return (call c_argument_error_at output_type))))
 			(let input (call find_named_c_formal (& source) (& nodes)
 				first input_name))
@@ -763,7 +765,7 @@
 				(access.not-eq 34u32)
 				(then (return (call c_argument_error_at input_type))))
 			(return (call reserve_c_argument (&mut contracts) output
-				mode -1i32 input/position))))
+				mode -1i32 input/position 0u32))))
 
 	(fn read_c_record_storage
 		(:doc "Bind an exclusive complete-record formal and its explicit C storage pointer spelling.")
@@ -807,7 +809,7 @@
 				(u32:gtz decoded/error)
 				(then (return (call c_argument_error_at literal))))
 			(return (call reserve_c_argument (&mut contracts) formal
-				c_record_storage_mode native/native -1i32))))
+				c_record_storage_mode native/native -1i32 0u32))))
 
 	(fn read_c_directive
 		(:doc `Dispatch the recognized argument directives in the checked pragma stream.`)
@@ -1051,7 +1053,7 @@
 										(integer slot/integer) (scalar_ref slot/scalar_ref)
 										(record_reference slot/record_reference)
 										(nullable_reference slot/nullable_reference)
-										(owner_mode slot/owner_mode) (nullable (bool true))))))))
+										(owner_mode slot/owner_mode) (nullable (bool true)) (literal_count slot/literal_count)))))))
 					(if
 						(:doc "Every callback requires an explicit lifetime and a fixed C prototype.")
 						(call is_c_callback_type (& source) (& nodes) type)

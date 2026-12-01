@@ -31,10 +31,13 @@
 	(let checked_enum_operand 5u8)
 	(let checked_operation_operand 6u8)
 	(let checked_operation_identity 7u8)
+	(let checked_u32_operand 8u8)
 	(let generic_bool_kind 3u32)
 	(let generic_enum_kind 4u32)
 	(let generic_operation_kind 5u32)
+	(let generic_u32_kind 6u32)
 	(let normalized_i32_literal -3i32)
+	(let normalized_u32_literal -4i32)
 
 	(fn generic_i32_value
 		(:doc "Recover a signed constant from its checked bits without an out-of-range conversion.")
@@ -122,7 +125,8 @@
 		(body (return (bool:or (annotation.eq checked_i32_operand)
 			(bool:or (annotation.eq checked_bool_operand)
 				(bool:or (annotation.eq checked_enum_operand)
-					(annotation.eq checked_operation_operand)))))))
+					(bool:or (annotation.eq checked_operation_operand)
+						(annotation.eq checked_u32_operand))))))))
 
 	(fn constant_parameter_kind
 		(:doc "Classify a built-in constant type or a name to resolve in the defining module.")
@@ -133,6 +137,7 @@
 			(let type (call builtin_type_keyword (& source)
 				start (node/end.sub start)))
 			(if (type.eq 5u32) (then (return 2u32)))
+			(if (type.eq 11u32) (then (return generic_u32_kind)))
 			(if (type.eq 12u32) (then (return generic_bool_kind)))
 			(let end node/end)
 			(if
@@ -222,11 +227,11 @@
 			(return (GenericConstant.new (value bits) (start node/start)
 				(end node/end) (error error) (literal_reason 0u32)))))
 
-	(fn normalize_generic_i32
-		(:doc "Normalize the magnitude and sign to one word after exact i32 bounds validation.")
-		(params (source (& ([] u8))) (node SourceNode) (start i32) (end i32)) (returns GenericConstant)
+	(fn normalize_generic_word
+		(:doc "Normalize one exact i32 or u32 literal after checking its own type bounds.")
+		(params (source (& ([] u8))) (node SourceNode) (start i32) (end i32) (type u32)) (returns GenericConstant)
 		(body
-			(let spelling (call integer_scalar (& source) start end 5u32))
+			(let spelling (call integer_scalar (& source) start end type))
 			(let digits spelling/digits)
 			(if
 				(:doc "The exact i32 validator distinguishes malformed spelling from a complete out-of-range value.")
@@ -242,9 +247,9 @@
 			(if spelling/negative (then (set value (u32:sub 0u32 value))))
 			(return (call constant_at node value 0u32))))
 
-	(fn read_i32_constant
-		(:doc "Read a compile-time i32 literal, admitting a bare number when its type is declared at the site.")
-		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (node SourceNode) (contextual_type bool)) (returns GenericConstant)
+	(fn read_word_constant
+		(:doc "Read an exact word literal, admitting a bare number only when the site supplies its type.")
+		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (node SourceNode) (contextual_type bool) (type u32)) (returns GenericConstant)
 		(body
 			(if
 				(:doc "An explicit literal form contains one bare magnitude and keeps the original argument span.")
@@ -254,10 +259,10 @@
 					(let head nodes[parts/head])
 					(let operand parts/operands)
 					(if
-						(:doc "A form with a different type or operation is not an i32 literal.")
+						(:doc "A form with a different exact type or an operation is not a literal.")
 						(operand.ltz.or
-							(bool:not (call is_i32_spelling (& source)
-								head/start head/end)))
+							(u32:not-eq (call builtin_type_keyword (& source)
+								head/start (head/end.sub head/start)) type))
 						(then (return (call constant_at node 0u32 23u32))))
 					(let selected (call validate_form_metadata (& source) (& nodes) node parts))
 					(if
@@ -272,23 +277,42 @@
 						(bool:or (literal/kind.not-eq 1u32)
 							(i32:lt -1i32 literal/next_sibling))
 						(then (return (call constant_at node 0u32 23u32))))
-					(return (call normalize_generic_i32 (& source) node
-						literal/start literal/end))))
+					(return (call normalize_generic_word (& source) node
+						literal/start literal/end type))))
 			(if (node/kind.not-eq 1u32) (then (return (call constant_at node 0u32 23u32))))
 			(let start node/start)
 			(let end node/end)
 			(let atom (call integer_atom (& source) start end))
 			(let suffix atom/end)
 			(if
-				(:doc "An exact i32 declaration supplies the type of an unsuffixed number.")
+				(:doc "The declared exact word type supplies the type of an unsuffixed number.")
 				(contextual_type.and (suffix.eq end))
-				(then (return (call normalize_generic_i32 (& source) node start end))))
+				(then (return (call normalize_generic_word (& source) node start end type))))
 			(if
-				(:doc "Without a contextual type, the atom must carry the exact i32 suffix.")
+				(:doc "Without a contextual type, the atom must carry the requested exact suffix.")
 				(bool:or (atom/digits.not-lt suffix)
-					(bool:not (call is_i32_spelling (& source) suffix end)))
+					(u32:not-eq (call builtin_type_keyword (& source) suffix (end.sub suffix)) type))
 				(then (return (call constant_at node 0u32 23u32))))
-			(return (call normalize_generic_i32 (& source) node start suffix))))
+			(return (call normalize_generic_word (& source) node start suffix type))))
+
+
+	(fn read_i32_constant
+		(:doc "Read an exact signed constant without changing the existing generic i32 contract.")
+		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (node SourceNode) (contextual_type bool))
+		(returns GenericConstant)
+		(body (return (call read_word_constant (& source) (& nodes) node contextual_type 5u32))))
+
+	(fn read_u32_constant
+		(:doc "Read a full-width unsigned constant or a bare array extent with an explicit contextual type.")
+		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (node SourceNode) (contextual_type bool))
+		(returns GenericConstant)
+		(body (return (call read_word_constant (& source) (& nodes) node contextual_type 11u32))))
+
+	(fn read_generic_u32
+		(:doc "Require the exact u32 type in an unsigned generic constant argument.")
+		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (node SourceNode))
+		(returns GenericConstant)
+		(body (return (call read_u32_constant (& source) (& nodes) node (bool false)))))
 
 	(fn read_generic_i32
 		(:doc "Require the exact i32 type in a generic constant argument.")
