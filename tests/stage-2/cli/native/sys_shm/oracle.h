@@ -12,3 +12,13 @@ static inline _Bool fixture_inspect(int identifier, size_t size) {
 }
 // Remove the fixture object on every path after successful creation.
 static inline int fixture_remove(int identifier) { return shmctl(identifier, IPC_RMID, NULL); }
+
+#ifdef TEST_MEMBER
+// Read one selected native macro for the grouped Wove comparison.
+static inline int fixture_integer(void) { return (int)TEST_MEMBER; }
+#endif
+
+#ifdef TEST_MEMBER
+// Read one selected native macro for the grouped Wove comparison.
+static inline key_t fixture_key(void) { return (key_t)TEST_MEMBER; }
+#endif
