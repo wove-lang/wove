@@ -140,7 +140,7 @@ existing conditional behavior.
 
 Use `([]:alloc T count)` for a local owned array with `u8`, `i32`,
 owned byte rows, or a Wove record as its element type. Use `[]:len`,
-`[]:get`, and `[]:set` with exact element types and `i32` indices. Use
+`[]:get`, and `[]:set` with exact element types and `u32` indices. Array lengths, capacities, allocation and growth counts, range endpoints, and indexed-loop bindings are exactly `u32`. Fixed and exact extents accept bare nonnegative decimals and exact `u32` constants, including `u32` generic counts; signed and wider count expressions require an explicit checked conversion. Use
 `(receiver.operation args...)` to pass a bare binding as the first operand
 of an operation in its type's namespace. The seed supports that spelling
 for the same receiver-first operations as its canonical array, record,

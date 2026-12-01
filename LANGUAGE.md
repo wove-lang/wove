@@ -37,7 +37,7 @@ wovec bin hello.wove -o ./hello
 
 ### Program entry
 
-`main` takes one `(& ([] (& ([] u8))))` and returns `i32`. `argv.len` counts rows. When present, `argv[0i32]` is the executable name and `argv[1i32]` is the first user argument. Each row holds the original argument bytes without its trailing NUL.
+`main` takes one `(& ([] (& ([] u8))))` and returns `i32`. `argv.len` counts rows. When present, `argv[0u32]` is the executable name and `argv[1u32]` is the first user argument. Each row holds the original argument bytes without its trailing NUL.
 
 ## Forms and metadata
 
@@ -107,9 +107,9 @@ Use exact types on literals (`-3i32`, `0xffu8`, `1_000u64`, `1.5f32`) or a type 
 
 ## Arrays and borrows
 
-Indices and range endpoints are `i32`. Ranges are half-open and indexing checks bounds.
+Array lengths, capacities, allocation and growth counts, indices, and array range endpoints are exactly `u32`. Indexed array loops also bind a `u32` index. Ranges are half-open and indexing checks bounds; signed or wider operands require an explicit checked conversion. Every count from zero through `4294967295u32` is valid in the type domain, subject to storage and address-space limits.
 
-`([] T)` owns growable storage; `([] T N)` is an inline fixed layout. Borrow permissions wrap the referred-to type: `(& ([] T))`, `(mut ([] T))`, `(& Header)`, or `(mut i32)`. An exact view keeps its extent inside the array form, such as `(& ([] u8 4))`. The entry argument type is `(& ([] (& ([] u8))))`; its rows are shared byte descriptors, distinct from a view of owning byte arrays `(& ([] ([] u8)))`. These forms preserve the same element, lifetime, and mutability checks.
+`([] T)` owns growable storage; `([] T N)` is an inline fixed layout. Borrow permissions wrap the referred-to type: `(& ([] T))`, `(mut ([] T))`, `(& Header)`, or `(mut i32)`. An exact view keeps its extent inside the array form, such as `(& ([] u8 4))`. A fixed or exact extent can be a bare nonnegative decimal, an exact `u32` constant or expression, or a `u32` generic constant. The entry argument type is `(& ([] (& ([] u8))))`; its rows are shared byte descriptors, distinct from a view of owning byte arrays `(& ([] ([] u8)))`. These forms preserve the same element, lifetime, and mutability checks.
 
 `[]` is the public array type head and operation namespace. The obsolete builtins `(array T)` and `array:alloc` are rejected. `array` remains an ordinary user identifier, including in type names and receiver expressions.
 
@@ -132,7 +132,9 @@ The `&` head denotes a shared type in type position and a shared loan in express
 | Optional record value | `(optional Item)` in a direct Wove parameter or result. Construct `(optional:none Item)` or `(optional:some value)`, then test `value.is-none` and unwrap `value.unwrap`. |
 | Optional shared view | Bind an `[]:try-slice` result with `let`, test `(optional:is-none view)`, then borrow through `(optional:unwrap view)`. |
 
-A writable view of owning elements accepts a fresh result or an explicit move of the exact element type, such as `(rows.set 0i32 (move child))`. Replacing a populated slot drops its previous owner. A conditional store transfers the local only on the path where the store runs.
+`[]:try-slice` takes an exact `u32` offset and length, including a runtime length. Its optional result carries presence separately from the view count, so a present empty view remains distinct from absence and no count is reserved as a failure sentinel. The receiver is borrowed before the offset and length are evaluated.
+
+A writable view of owning elements accepts a fresh result or an explicit move of the exact element type, such as `(rows.set 0u32 (move child))`. Replacing a populated slot drops its previous owner. A conditional store transfers the local only on the path where the store runs.
 
 Copyable enum values can be fixed array elements, including through imported
 names and generic struct fields. A fixed array copies its elements by value;
@@ -185,7 +187,7 @@ record values retain their existing restrictions and option forms.
 | Branch as a statement | `(if ready (then ...) (else ...))`. The `else` arm is optional. |
 | Branch as a value | `(if ready (then 1i32) (else 0i32))`. The arms have the same exact type. |
 | Loop while true | `(while condition (body ...))`. |
-| Loop over a range | `(for (let i) (range start end) (body ...))`. Bounds are half-open and both `i32` or both `u64`. |
+| Loop over a range | `(for (let i) (range start end) (body ...))`. Bounds are half-open and both `i32`, both `u32`, or both `u64`. |
 | Loop over an array | `(for (let i item) (& data) (body ...))`. Omit `i` for values only. Use `&mut` for writable elements or `move` to consume an owner. |
 | Leave or repeat a loop | `(break)` or `(continue)`. |
 | Match an enum | `(match status (case Ok ...) (case Failed (let code) ...))`. Cover every variant or finish with `(case _ ...)`. |
@@ -197,7 +199,7 @@ record values retain their existing restrictions and option forms.
 (use wove-file "./scanner.wove"
     (only scan (as scan_next next) (type Token) (value alphabet)))
 
-(struct Block (generic (type T) (const N i32))
+(struct Block (generic (type T) (const N u32))
     (fields (items ([] T N))))
 ```
 
@@ -205,8 +207,8 @@ record values retain their existing restrictions and option forms.
 | --- | --- |
 | Select a module export | `(only scan (type Token) (value alphabet))`. The path is relative to the importing file. |
 | Rename an import | `(as scan_next next)`. For a type, use `(type (as Token ScanToken))`. |
-| Declare generic parameters | A `(generic ...)` list can contain `(type T)` and `(const N i32)`. Constants can also be `bool` or a fieldless enum. |
-| Instantiate a type | `(specialize Block u8 4i32)` in a type position or as the type operand of `struct:new`. |
+| Declare generic parameters | A `(generic ...)` list can contain `(type T)` and `(const N u32)` for array extents. Other constant parameters can be `i32`, `bool`, or a fieldless enum. |
+| Instantiate a type | `(specialize Block u8 4u32)` in a type position or as the type operand of `struct:new`. |
 | Call a generic function | `(call (specialize identity i32) 42i32)`. A function template can also take a compile-time operation declared as `(fn Before)`. |
 
 ## Workers
