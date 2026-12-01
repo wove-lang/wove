@@ -8,6 +8,8 @@
 	The caller supplies file ranges inside an immutable byte arena and separate
 	writable storage for module rows, local bindings, edges, and selectors.`)
 
+	(use wove-file "./failure.wove" (only no_source_failure (type SourceFailure)))
+
 	(use wove-file "./flags.wove" (only (value no_cfg_flags)))
 	(use wove-file "./scan.wove"
 		(only check_source_form semantic_tree_rows build_semantic_tree check_source_metadata
@@ -158,7 +160,7 @@
 	(struct GraphResult
 		(:doc "A graph result with view-relative error spans. A missing Wove export retains its importing use row.")
 		(fields (modules i32) (bindings i32) (file i32) (start i32) (end i32) (error u32) (mode u32) (os u8) (arch u8) (deployment i32)
-			(path_start i32) (path_end i32) (provider_use i32)))
+			(path_start i32) (path_end i32) (provider_use i32) (failure SourceFailure)))
 	(struct DiskEdge
 		(:doc "A disk edge caches either its provider identity or an original host read diagnostic.") (fields (file i32) (start i32) (target i32) (path_start i32) (path_end i32) (error_start i32) (error_end i32) (error u32)))
 	(struct GraphProgress
@@ -167,7 +169,7 @@
 			(modules i32) (bindings i32) (uses i32) (selectors i32)))
 	(struct FileRead
 		(:doc "Report a file's active binding, use, and selector counts or its original admission diagnostic.")
-		(fields (bindings i32) (uses i32) (selectors i32) (active bool) (start i32) (end i32) (error u32)))
+		(fields (bindings i32) (uses i32) (selectors i32) (active bool) (start i32) (end i32) (error u32) (failure SourceFailure)))
 	(struct GraphRead
 		(:doc "Advance graph construction or identify the file and span that prevented resolution.")
 		(fields (next i32) (start i32) (end i32) (error u32) (file i32)))
@@ -179,7 +181,7 @@
 		(body
 			(return (FileRead.new (bindings bindings) (uses uses)
 				(selectors selectors) (active active)
-				(start start) (end end) (error error)))))
+				(start start) (end end) (error error) (failure (call no_source_failure))))))
 
 	(fn graph_read
 		(:doc `Return the next cursor or path row with its originating source span on failure.`)
@@ -197,7 +199,12 @@
 			(return (GraphResult.new (modules modules) (bindings bindings)
 				(file file) (start start) (end end) (error error) (mode context/mode)
 				(os context/os) (arch context/arch)
-				(deployment context/deployment) (path_start -1i32) (path_end -1i32) (provider_use -1i32)))))
+				(deployment context/deployment) (path_start -1i32) (path_end -1i32) (provider_use -1i32) (failure (call no_source_failure))))))
+
+	(fn graph_with_source_failure
+		(:doc "Keep branch-proven lexical facts with the resolver's original recovery state and source identity.")
+		(params (result GraphResult) (failure SourceFailure)) (returns GraphResult)
+		(body (let-mut reported result) (set reported/failure failure) (return reported)))
 
 	(fn graph_failure_at_use
 		(:doc "Retain a Wove provider spelling without changing recovery state or the requested export span.")
@@ -206,7 +213,7 @@
 			(return (GraphResult.new (modules result/modules) (bindings result/bindings)
 				(file result/file) (start result/start) (end result/end) (error result/error)
 				(mode result/mode) (os result/os) (arch result/arch) (deployment result/deployment)
-				(path_start result/path_start) (path_end result/path_end) (provider_use provider_use)))))
+				(path_start result/path_start) (path_end result/path_end) (provider_use provider_use) (failure result/failure)))))
 
 	(fn graph_selection
 		(:doc `Recover the mode and target. Graph consumers borrow the definition bytes separately.`)
@@ -587,8 +594,11 @@
 			(if
 				(:doc "No allocation is needed when admission or structure fails.")
 				parse_error.gtz
-				(then (return (call file_read binding_offset use_offset selector_offset
-					(bool false) checked/start checked/end parse_error))))
+				(then
+					(let-mut result (call file_read binding_offset use_offset selector_offset
+						(bool false) checked/start checked/end parse_error))
+					(set result/failure checked/failure)
+					(return result)))
 			(let rows (i32:from-u32 (call semantic_tree_rows checked)))
 			(let-mut nodes ([]:alloc SourceNode rows))
 			(let built (call build_semantic_tree (&shared source) checked (&mut nodes)))
@@ -633,7 +643,7 @@
 					edge/end edge_error))))
 			(let start edge/path_start)
 			(let end edge/path_end)
-			(let token (Token.new (kind 2u32) (start start) (end end) (error 0u32)))
+			(let token (Token.new (kind 2u32) (start start) (end end) (error 0u32) (reason 0u32)))
 			(let-mut decoded ([]:alloc u8 (end.sub start)))
 			(let result (call decode_string (&shared source) token (&mut decoded)))
 			(let error result/error)
@@ -711,7 +721,7 @@
 				(mode context/mode) (os context/os) (arch context/arch)
 				(deployment context/deployment)
 				(file file) (start edge/start) (end edge/end) (error 27u32)
-				(path_start edge/path_start) (path_end edge/path_end) (provider_use -1i32)))))
+				(path_start edge/path_start) (path_end edge/path_end) (provider_use -1i32) (failure (call no_source_failure))))))
 
 	(fn publish_binding
 		(:doc `Reserve a file-local alias after either provider has resolved its defining declaration.`)
@@ -960,7 +970,7 @@
 			(let end edge/path_end)
 			(let-mut decoded ([]:alloc u8 (end.sub start)))
 			(let key (call decode_string (&shared source)
-				(Token.new (kind 2u32) (start start) (end end) (error 0u32))
+				(Token.new (kind 2u32) (start start) (end end) (error 0u32) (reason 0u32))
 				(&mut decoded)))
 			(if
 				(:doc "A malformed use key retains its exact escaped input span.")
@@ -1488,7 +1498,7 @@
 		(body (return (GraphResult.new (modules modules) (bindings bindings) (file file)
 			(start start) (end end) (error error) (mode context/mode)
 			(os context/os) (arch context/arch)
-			(deployment context/deployment) (path_start -2i32) (path_end -1i32) (provider_use -1i32)))))
+			(deployment context/deployment) (path_start -2i32) (path_end -1i32) (provider_use -1i32) (failure (call no_source_failure))))))
 
 	(fn resolve_graph
 		(:doc `Resolve a source graph for a caller that supplies only the compilation mode.`)
@@ -1676,10 +1686,10 @@
 											(let reached module_count.inc)
 											(call save_graph_progress (&mut progress) length binding current
 												-1i32 pending_parent reached binding_count use_count selector_count)
-											(return (call recovered_graph_error context reached binding_count current
-												loaded/start loaded/end error))))
-									(return (call graph_result context module_count loaded/bindings
-										current loaded/start loaded/end error))))
+											(return (call graph_with_source_failure (call recovered_graph_error context reached binding_count current
+												loaded/start loaded/end error) loaded/failure))))
+									(return (call graph_with_source_failure (call graph_result context module_count loaded/bindings
+										current loaded/start loaded/end error) loaded/failure))))
 							(set binding_count loaded/bindings)
 							(let active loaded/active)
 							(if
