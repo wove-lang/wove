@@ -2,32 +2,136 @@
 	(:copyright "Copyright (c) 2026 wove contributors")
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 
-	(use wove-file "../../../../stage-2/clang/context/lex.wove" (only punctuation_width))
-	(use wove-file "../../../../stage-2/driver/files.wove" (only file_stamp read_source_file))
-	(use c-header "<stdio.h>" (only printf))
+	(use wove-file "../../../../stage-2/clang/context/lex.wove" (only punctuation_width write_context_tokens))
+	(use wove-file "../../../../stage-2/clang/context/tokens.wove" (only (type ContextToken)))
+	(use wove-file "../../../../stage-2/text/bytes.wove" (only same_bytes))
+	(use wove-file "../../../../stage-2/json/reader.wove" (only (type JsonNode) json_parse))
+	(use wove-file "../../../support/native/observe.wove" (only read_observation json_member json_observed_text))
+	(use wove-file "../../../support/json/table.wove" (only number))
 
-	(let row "%d\t%d\t%d\t%d\n")
+	(let double_key "double_operators")
+	(let triple_key "triple_operators")
+	(let tokens_key "tokens")
+	(let source_key "source")
+	(let expected_key "expected")
 
-	(fn main
-		(params (argv (& ([] (& ([] u8)))))) (returns i32)
+	(fn reference_width
+		(:doc "Match the external closed spelling table linearly, independently of production byte dispatch.")
+		(params (source (& ([] u8))) (start i32) (double (& ([] u8))) (triple (& ([] u8)))) (returns i32)
 		(body
-			(if (argv.len.not-eq 2i32) (then (return 64i32)))
-			(let path (& argv[1i32]))
-			(let stamp (call file_stamp (& path)))
-			(if stamp/length.ltz (then (return 66i32)))
-			(let-mut source ([]:alloc u8 stamp/length))
-			(if (bool:not (call read_source_file (& path) stamp (&mut source))) (then (return 66i32)))
-			(if (i32:not-eq (call punctuation_width (& source) -1i32) 1i32) (then (return 65i32)))
-			(if (i32:not-eq (call punctuation_width (& source) source.len.inc) 1i32) (then (return 65i32)))
+			(let remaining (source.len.sub start))
+			(if (start.ltz.or (remaining.lt 2i32)) (then (return 1i32)))
+			(if (remaining.ge 3i32)
+				(then
+					(for (let index) (range 0i32 (triple.len.div 3i32))
+						(body
+							(let offset (index.mul 3i32))
+							(if (call same_bytes (& source) start (start.add 3i32)
+								(& triple) offset (offset.add 3i32)) (then (return 3i32)))))))
+			(for (let index) (range 0i32 (double.len.div 2i32))
+				(body
+					(let offset (index.mul 2i32))
+					(if (call same_bytes (& source) start (start.add 2i32)
+						(& double) offset (offset.add 2i32)) (then (return 2i32)))))
+			(return 1i32)))
+
+	(fn width_corpus
+		(:doc "Generate all byte pairs and all single-byte mutations of each complete triple spelling.")
+		(params (triple (& ([] u8)))) (returns ([] u8))
+		(body
+			(let-mut bytes ([]:alloc u8 (i32:add 131072i32 (triple.len.mul 768i32))))
+			(let-mut cursor 0i32)
+			(for (let first) (range 0i32 256i32)
+				(body
+					(for (let second) (range 0i32 256i32)
+						(body
+							(bytes.set cursor first.to-u8)
+							(bytes.set cursor.inc second.to-u8)
+							(set cursor (cursor.add 2i32))))))
+			(for (let index) (range 0i32 (triple.len.div 3i32))
+				(body
+					(let offset (index.mul 3i32))
+					(for (let position) (range 0i32 3i32)
+						(body
+							(for (let value) (range 0i32 256i32)
+								(body
+									(for (let byte) (range 0i32 3i32)
+										(body (bytes.set (cursor.add byte) triple[(offset.add byte)])))
+									(bytes.set (cursor.add position) value.to-u8)
+									(set cursor (cursor.add 3i32))))))))
+			(return (move bytes))))
+
+	(fn check_capture
+		(:doc "Compare every full suffix and bounded one-/two-byte tail, including empty and invalid starts.")
+		(params (source (& ([] u8))) (double (& ([] u8))) (triple (& ([] u8)))) (returns bool)
+		(body
+			(if (i32:not-eq (call punctuation_width (& source) -1i32) 1i32) (then (return (bool false))))
+			(if (i32:not-eq (call punctuation_width (& source) source.len.inc) 1i32) (then (return (bool false))))
 			(for (let index) (range 0i32 source.len.inc)
 				(body
 					(let-mut one index.inc)
 					(if (one.gt source.len) (then (set one source.len)))
 					(let-mut two (index.add 2i32))
 					(if (two.gt source.len) (then (set two source.len)))
-					(let single (call punctuation_width (& (source.range index one)) 0i32))
-					(let pair (call punctuation_width (& (source.range index two)) 0i32))
-					(let full (call punctuation_width (& source) index))
-					(let printed (call printf (& row) index single pair full))
-					(if printed.ltz (then (return 74i32)))))
+					(let single (& (source.range index one)))
+					(let pair (& (source.range index two)))
+					(if (i32:not-eq (call punctuation_width (& single) 0i32)
+						(call reference_width (& single) 0i32 (& double) (& triple))) (then (return (bool false))))
+					(if (i32:not-eq (call punctuation_width (& pair) 0i32)
+						(call reference_width (& pair) 0i32 (& double) (& triple))) (then (return (bool false))))
+					(if (i32:not-eq (call punctuation_width (& source) index)
+						(call reference_width (& source) index (& double) (& triple))) (then (return (bool false))))))
+			(return (bool true))))
+
+	(fn check_tokens
+		(:doc "Check exact token counts, kinds and UTF-8 byte spans against external literal expectations.")
+		(params (fixture (& ([] u8))) (nodes (& ([] JsonNode))) (cases i32)) (returns bool)
+		(body
+			(let-mut row nodes[cases]/first_child)
+			(while row.not-ltz
+				(body
+					(let source_row (call json_member (& fixture) (& nodes) row (& source_key)))
+					(let source (call json_observed_text (& fixture) nodes[source_row]))
+					(let expected (call json_member (& fixture) (& nodes) row (& expected_key)))
+					(let-mut tokens ([]:alloc ContextToken source.len))
+					(let scan (call write_context_tokens (& source) (&mut tokens)))
+					(if scan/complete.not (then (return (bool false))))
+					(let-mut index 0i32)
+					(let-mut token_row nodes[expected]/first_child)
+					(while token_row.not-ltz
+						(body
+							(if (index.ge scan/count) (then (return (bool false))))
+							(let token tokens[index])
+							(if (i32:not-eq token/kind (call number (& fixture) (& nodes) token_row 0i32))
+								(then (return (bool false))))
+							(if (i32:not-eq token/start (call number (& fixture) (& nodes) token_row 1i32))
+								(then (return (bool false))))
+							(if (i32:not-eq token/end (call number (& fixture) (& nodes) token_row 2i32))
+								(then (return (bool false))))
+							(set index index.inc)
+							(set token_row nodes[token_row]/next_sibling)))
+					(if (index.not-eq scan/count) (then (return (bool false))))
+					(set row nodes[row]/next_sibling)))
+			(return (bool true))))
+
+	(fn main
+		(:doc "Run the exhaustive width oracle and the saved token cases through the ordinary compiler fixture.")
+		(params (argv (& ([] (& ([] u8)))))) (returns i32)
+		(body
+			(if (argv.len.not-eq 2i32) (then (return 64i32)))
+			(let fixture (call read_observation (& argv[1i32])))
+			(if fixture.len.eqz (then (return 66i32)))
+			(let-mut nodes ([]:alloc JsonNode fixture.len))
+			(let parsed (call json_parse (& fixture) (&mut nodes)))
+			(if parsed/error.not-eqz (then (return 65i32)))
+			(let double_row (call json_member (& fixture) (& nodes) 0i32 (& double_key)))
+			(let triple_row (call json_member (& fixture) (& nodes) 0i32 (& triple_key)))
+			(let double (call json_observed_text (& fixture) nodes[double_row]))
+			(let triple (call json_observed_text (& fixture) nodes[triple_row]))
+			(let source (call width_corpus (& triple)))
+			(let empty ([]:alloc u8 0i32))
+			(if (bool:not (call check_capture (& empty) (& double) (& triple))) (then (return 1i32)))
+			(if (bool:not (call check_capture (& source) (& double) (& triple))) (then (return 2i32)))
+			(let cases (call json_member (& fixture) (& nodes) 0i32 (& tokens_key)))
+			(if (bool:not (call check_tokens (& fixture) (& nodes) cases)) (then (return 3i32)))
 			(return 0i32))))
