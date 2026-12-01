@@ -4,11 +4,14 @@
 	(:doc "Assemble diagnostic meaning once and own its text and source snapshots for both renderers.")
 
 	(use wove-file "./record.wove"
-		(only (type Diagnostic) (type DiagnosticDescription) (type DiagnosticPacket) diagnostic_text_range))
+		(only (type Diagnostic) (type DiagnosticDescription) (type DiagnosticPacket) diagnostic_text_range diagnostic_with_context))
 	(use wove-file "./context.wove"
 		(only (value use_after_move) (value named_loan_conflict) (value temporary_loan_conflict)
 			(value uninitialized_owner) (value consumed_owner) (value iteration_loan_conflict) (value possible_loan_conflict)
-			(type ArgumentCounts) (value fixed_call_arity) (value immutable_local_assignment) (value unresolved_value) (value unresolved_call)))
+			(type ArgumentCounts) (value fixed_call_arity) (value immutable_local_assignment) (value unresolved_value) (value unresolved_call) (value scalar_argument_type_mismatch)
+			no_diagnostic_context no_source_location has_argument_type_facts argument_type_source_file))
+	(use wove-file "./scalars.wove" (only scalar_name_width write_scalar_name))
+	(use wove-file "./argument_types.wove" (only write_argument_type_message))
 	(use wove-file "../text/copy.wove" (only append_bytes))
 	(use wove-file "../text/decimal_write.wove" (only write_decimal_i32))
 
@@ -62,6 +65,8 @@
 	(let unresolved_call_message "cannot resolve call target")
 	(let unresolved_call_reason "name.unresolved_call")
 	(let call_namespace "call")
+	(let argument_type_reason "call.argument_type_mismatch")
+	(let argument_type_label "parameter type declared here")
 
 	(fn write_subject
 		(:doc "Append a known subject spelling to a shared primary message without inventing a replacement name.")
@@ -138,12 +143,14 @@
 			(if (reason.eq immutable_local_assignment) (then (return (call append_bytes (&shared immutable_reason) (&mut output) offset))))
 			(if (reason.eq unresolved_value) (then (return (call append_bytes (&shared unresolved_reason) (&mut output) offset))))
 			(if (reason.eq unresolved_call) (then (return (call append_bytes (&shared unresolved_call_reason) (&mut output) offset))))
+			(if (reason.eq scalar_argument_type_mismatch) (then (return (call append_bytes (&shared argument_type_reason) (&mut output) offset))))
 			(return offset)))
 
 	(fn write_related_label
 		(:doc "Label the recorded cause without interpreting rendered text or searching compiler state.")
 		(params (reason u32) (output (mut ([] u8))) (offset i32)) (returns i32)
 		(body
+			(if (reason.eq scalar_argument_type_mismatch) (then (return (call append_bytes (&shared argument_type_label) (&mut output) offset))))
 			(if (reason.eq use_after_move) (then (return (call append_bytes (&shared moved_label) (&mut output) offset))))
 			(if (reason.eq named_loan_conflict) (then (return (call append_bytes (&shared named_label) (&mut output) offset))))
 			(if (reason.eq temporary_loan_conflict) (then (return (call append_bytes (&shared temporary_label) (&mut output) offset))))
@@ -174,7 +181,12 @@
 			(related_file (shared ([] u8))) (related_source (shared ([] u8))) (related_available bool))
 		(returns DiagnosticPacket)
 		(body
-			(let context diagnostic/context)
+			(let-mut context diagnostic/context)
+			(if
+				(:doc "Malformed required type facts retain the legacy diagnostic rather than inventing scalar names.")
+				(bool:and (context/reason.eq scalar_argument_type_mismatch) (bool:not (call has_argument_type_facts context)))
+				(then (set context (call no_diagnostic_context))))
+			(let typed (call has_argument_type_facts context))
 			(let binding context/binding)
 			(let-mut first 0i32)
 			(let-mut last 0i32)
@@ -184,6 +196,32 @@
 					(binding/start.not-ltz.and (bool:and (binding/end.not-lt binding/start) (binding_source.len.not-lt binding/end)))))
 				(then (set first binding/start) (set last binding/end)))
 			(let name (&shared (binding_source.range first last)))
+			(let formal_file (call argument_type_source_file context))
+			(let parameter_location context/argument_types/parameter_name)
+			(let-mut parameter_first 0i32)
+			(let-mut parameter_last 0i32)
+			(if
+				(:doc "Formal text belongs only to its matching available snapshot and checked byte interval.")
+				(bool:and typed (bool:and related_available
+					(bool:and parameter_location/file.not-ltz (bool:and (parameter_location/file.eq formal_file)
+						(bool:and parameter_location/start.not-ltz (bool:and (parameter_location/end.gt parameter_location/start)
+							(related_source.len.not-lt parameter_location/end)))))))
+				(then (set parameter_first parameter_location/start) (set parameter_last parameter_location/end)))
+			(let parameter (&shared (related_source.range parameter_first parameter_last)))
+			(if
+				(:doc "Unavailable optional names and paths never publish empty binding or foreign-file evidence.")
+				typed
+				(then
+					(if (name.len.eqz.or binding_file.len.eqz) (then (set context/binding (call no_source_location))))
+					(let related context/related)
+					(if
+						(:doc "A known path and checked span remain truthful without an excerpt; invalid evidence is omitted.")
+						(bool:and related/file.not-ltz
+							(bool:or related_file.len.eqz (bool:or related/start.ltz
+								(bool:or (related/start.not-lt related/end)
+									(bool:and related_available (related_source.len.lt related/end))))))
+						(then (set context/related (call no_source_location))))))
+
 			(let-mut reference_first 0i32)
 			(let-mut reference_last 0i32)
 			(if
@@ -199,7 +237,12 @@
 			(let sources (source.len.to-u64.add (binding_source.len.to-u64.add related_source.len.to-u64)))
 			(let reference_bytes (reference.len.to-u64.add reference.len.to-u64))
 			(let name_bytes (reference_bytes.add (name.len.to-u64.add name.len.to-u64)))
-			(let required (u64:add 2048u64 (names.add (sources.add (fallback.len.to-u64.add name_bytes)))))
+			(let expected_width (call scalar_name_width context/argument_types/expected))
+			(let actual_width (call scalar_name_width context/argument_types/actual))
+			(let scalar_width (expected_width.add actual_width))
+			(let extra_types (scalar_width.to-u64.add scalar_width.to-u64))
+			(let extra (extra_types.add (parameter.len.to-u64.add 10u64)))
+			(let required (u64:add 2048u64 (extra.add (names.add (sources.add (fallback.len.to-u64.add name_bytes))))))
 			(let fits (bool:not (u64:lt 2147483647u64 required)))
 			(let-mut capacity 0i32)
 			(if fits (then (set capacity required.to-i32)))
@@ -218,18 +261,26 @@
 			(let-mut related_source_end 0i32)
 			(let-mut reference_name_end 0i32)
 			(let-mut reference_namespace_end 0i32)
+			(let-mut expected_type_end 0i32)
+			(let-mut actual_type_end 0i32)
+			(let-mut parameter_start 0i32)
+			(let-mut parameter_end 0i32)
 			(if
 				(:doc "Every descriptor is published only with the owned bytes it indexes.")
 				fits
 				(then
-					(set message_end (call write_message context/reason context/arguments (&shared name) (&shared reference) (&shared fallback) (&mut bytes)))
+					(if
+						(:doc "The captured scalar facts select one shared explanation for both presentations.")
+						typed
+						(then (set message_end (call write_argument_type_message context/argument_types (&shared name) (&shared parameter) (&mut bytes))))
+						(else (set message_end (call write_message context/reason context/arguments (&shared name) (&shared reference) (&shared fallback) (&mut bytes)))))
 					(set reason_end (call write_reason context/reason (&mut bytes) message_end))
 					(set help_end (call write_help context/reason (&mut bytes) reason_end))
 					(set name_end (call append_bytes (&shared name) (&mut bytes) help_end))
 					(set binding_label_end name_end)
 					(if
 						(:doc "Label the recorded subject according to its checked role as a value, keeper, or called function.")
-						binding/file.not-ltz
+						context/binding/file.not-ltz
 						(then
 							(if
 								(:doc "A named borrow's declaration maintains the loan rather than owning the borrowed value.")
@@ -238,7 +289,7 @@
 								(else
 									(if
 										(:doc "A resolved call's subject is the written callee, whose definition is separate related evidence.")
-										(context/reason.eq fixed_call_arity)
+										(bool:or (context/reason.eq fixed_call_arity) (context/reason.eq scalar_argument_type_mismatch))
 										(then (set binding_label_end (call append_bytes (&shared called_label) (&mut bytes) name_end)))
 										(else (set binding_label_end (call append_bytes (&shared binding_label) (&mut bytes) name_end))))))))
 					(set related_label_end (call write_related_label context/reason (&mut bytes) binding_label_end))
@@ -259,6 +310,19 @@
 								(context/reason.eq unresolved_call)
 								(then (set reference_namespace_end (call append_bytes (&shared call_namespace) (&mut bytes) reference_name_end)))
 								(else (set reference_namespace_end (call append_bytes (&shared value_namespace) (&mut bytes) reference_name_end))))))))
+			(set expected_type_end reference_namespace_end)
+			(set actual_type_end reference_namespace_end)
+			(if
+				(:doc "Additional scalar fields reuse the packet allocation and its copied formal snapshot.")
+				(fits.and typed)
+				(then
+					(set expected_type_end (call write_scalar_name context/argument_types/expected (&mut bytes) reference_namespace_end))
+					(set actual_type_end (call write_scalar_name context/argument_types/actual (&mut bytes) expected_type_end))
+					(if
+						(:doc "The name range points into owned bytes, never back into the released compiler arena.")
+						parameter.len.gtz
+						(then (set parameter_start (related_file_end.add parameter_first))
+							(set parameter_end (related_file_end.add parameter_last))))))
 			(let description (DiagnosticDescription.new
 				(message (call diagnostic_text_range 0i32 message_end))
 				(reason (call diagnostic_text_range message_end reason_end))
@@ -273,8 +337,11 @@
 				(related_file (call diagnostic_text_range binding_source_end related_file_end))
 				(related_source (call diagnostic_text_range related_file_end related_source_end)) (related_available related_available)
 				(reference_name (call diagnostic_text_range related_source_end reference_name_end))
-				(reference_namespace (call diagnostic_text_range reference_name_end reference_namespace_end))))
-			(return (DiagnosticPacket.new (diagnostic diagnostic) (description description) (bytes (move bytes))))))
+				(reference_namespace (call diagnostic_text_range reference_name_end reference_namespace_end))
+				(expected_type (call diagnostic_text_range reference_namespace_end expected_type_end))
+				(actual_type (call diagnostic_text_range expected_type_end actual_type_end))
+				(parameter_name (call diagnostic_text_range parameter_start parameter_end))))
+			(return (DiagnosticPacket.new (diagnostic (call diagnostic_with_context diagnostic diagnostic/file context)) (description description) (bytes (move bytes))))))
 
 	(fn describe_plain_diagnostic
 		(:doc "Use the same owned packet for an ordinary diagnostic without related source evidence.")

@@ -1,0 +1,132 @@
+(module scalar_argument_types
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Capture exact scalar failures and attach only the already checked ordinary argument context.")
+
+	(use wove-file "./type_names.wove" (only builtin_name_key))
+	(use wove-file "../../diagnostics/context.wove"
+		(only (type DiagnosticContext) (type SourceLocation) (type ArgumentTypeFacts)
+			(value scalar_argument_type_mismatch) no_diagnostic_context no_source_location no_argument_counts no_call_arity))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../source/module.wove" (only form_parts))
+	(use wove-file "../syntax.wove" (only entry_at entry_keyword is_scalar_name (type EntryRead) (type BuiltinMismatchRead)))
+	(use wove-file "../function_rows.wove" (only checked_function_count (type ScalarFunction) (type ScalarParameter)))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
+
+	(fn builtin_mismatch_at
+		(:doc "Retain both checked builtin types at the existing rejection without classifying a surrounding expression.")
+		(params (node SourceNode) (index i32) (expected u32) (actual u32)) (returns EntryRead)
+		(body
+			(let wanted (call builtin_name_key expected))
+			(let found (call builtin_name_key actual))
+			(if
+				(:doc "Context markers and nominal or native types retain the ordinary fallback.")
+				(bool:or (wanted.eqz.or found.eqz) (wanted.eq found))
+				(then (return (call entry_at node -1i32 24u32))))
+			(return (EntryRead.new (operand -1i32) (start node/start) (end node/end) (error 24u32)
+				(related -1i32) (reason 0u32) (binding -1i32) (arity (call no_call_arity))
+				(mismatch (BuiltinMismatchRead.new (node index) (expected wanted) (actual found)))))))
+
+	(fn checked_location
+		(:doc "Normalize a known node with its own defining file and source base.")
+		(params (file i32) (base i32) (node SourceNode)) (returns SourceLocation)
+		(body
+			(if
+				(:doc "Missing or invalid optional evidence never borrows another file's coordinates.")
+				(bool:or file.ltz (bool:or (node/start.lt base) (node/end.lt node/start)))
+				(then (return (call no_source_location))))
+			(return (SourceLocation.new (file file) (start (node/start.sub base)) (end (node/end.sub base))))))
+
+	(fn argument_type_context
+		(:doc "Use the checked parent call and one error-only ordinal zip; never repeat callee or value resolution.")
+		(params (source (shared ([] u8))) (nodes (shared ([] SourceNode))) (problem EntryRead) (index i32)
+			(caller ScalarFunction) (functions (shared ([] ScalarFunction))) (parameters (shared ([] ScalarParameter)))
+			(expressions (shared ([] ScalarExpression)))) (returns DiagnosticContext)
+		(body
+			(let proof problem/mismatch)
+			(if
+				(:doc "Only this exact root failure can acquire ordinary argument evidence.")
+				(bool:or (problem/error.not-eq 24u32) (bool:or problem/reason.gtz
+					(bool:or problem/related.not-ltz (bool:or (proof/node.not-eq index)
+						(bool:or index.ltz (index.not-lt nodes.len))))))
+				(then (return (call no_diagnostic_context))))
+			(let node nodes[index])
+			(let parent node/parent)
+			(if
+				(:doc "A nested operator operand or a rewritten postfix span is not the call's argument root.")
+				(bool:or (problem/start.not-eq node/start) (bool:or (problem/end.not-eq node/end)
+					(bool:or parent.ltz (bool:or (parent.not-lt nodes.len) (parent.not-lt expressions.len)))))
+				(then (return (call no_diagnostic_context))))
+			(let invocation expressions[parent])
+			(if
+				(:doc "A checked ordinary direct row is published only after its fixed arity succeeds.")
+				(bool:or (invocation/kind.not-eq 3u32) (bool:or invocation/target.ltz
+					(invocation/target.not-lt (call checked_function_count (&shared functions)))))
+				(then (return (call no_diagnostic_context))))
+			(let callee functions[invocation/target])
+			(if
+				(:doc "Native, entry, open-tail, worker and absent signatures retain their established diagnostics.")
+				(bool:or callee/body.ltz (bool:or callee/entry (bool:or callee/c_variadic.not-eqz
+					(bool:or callee/params.ltz (bool:or (callee/params.gt parameters.len) callee/arity.ltz)))))
+				(then (return (call no_diagnostic_context))))
+			(if
+				(:doc "Keep the checked formal interval inside the available signature table.")
+				(callee/arity.gt (parameters.len.sub callee/params))
+				(then (return (call no_diagnostic_context))))
+			(let parts (call form_parts (&shared source) (&shared nodes) nodes[parent]))
+			(let called parts/operands)
+			(if
+				(:doc "Only the authored ordinary call form can supply its called spelling.")
+				(bool:or (parts/head.ltz.or called.ltz) (bool:or (called.not-lt nodes.len)
+					(u32:not-eq (call entry_keyword (&shared source) (&shared nodes) parts/head) 9u32)))
+				(then (return (call no_diagnostic_context))))
+			(let spelling nodes[called])
+			(if
+				(:doc "Substituted operations, selected specializations and callable target forms stay outside this slice.")
+				(bool:or spelling/generic_kind.gtz (bool:not (call is_scalar_name (&shared source) spelling)))
+				(then (return (call no_diagnostic_context))))
+			(let-mut argument invocation/first)
+			(let-mut position 1i32)
+			(let-mut formal -1i32)
+			(while
+				(:doc "Walk the already paired sibling order once on failure, bounded by the checked arity.")
+				(bool:and (bool:and argument.not-ltz (argument.lt nodes.len)) (callee/arity.not-lt position))
+				(body
+					(if
+						(:doc "This ordinal identifies the original selected formal without another resolver walk.")
+						(argument.eq index)
+						(then (set formal (callee/params.add position.dec)) (break)))
+					(set argument nodes[argument]/next_sibling)
+					(set position position.inc)))
+			(if formal.ltz (then (return (call no_diagnostic_context))))
+			(let parameter parameters[formal])
+			(if
+				(:doc "The formal must confirm the captured concrete expectation; inference and access markers have no name.")
+				(u32:not-eq (call builtin_name_key parameter/type) proof/expected)
+				(then (return (call no_diagnostic_context))))
+			(let-mut parameter_name (call no_source_location))
+			(let-mut annotation (call no_source_location))
+			(if
+				(:doc "Optional formal evidence stays in the defining function's original file.")
+				(bool:and parameter/name.not-ltz (parameter/name.lt nodes.len))
+				(then
+					(let name nodes[parameter/name])
+					(set parameter_name (call checked_location callee/file callee/source_base name))
+					(let form name/parent)
+					(if
+						(:doc "Read the already checked parameter's type operand, independently of attached metadata.")
+						(bool:and form.not-ltz (form.lt nodes.len))
+						(then
+							(let declared (call form_parts (&shared source) (&shared nodes) nodes[form]))
+							(let type declared/operands)
+							(if
+								(:doc "The first slice's direct builtin annotation needs no type or alias lookup.")
+								(bool:and (declared/head.eq parameter/name)
+									(bool:and type.not-ltz (type.lt nodes.len)))
+								(then (set annotation (call checked_location callee/file callee/source_base nodes[type]))))))))
+			(return (DiagnosticContext.new (reason scalar_argument_type_mismatch)
+				(binding (call checked_location caller/file caller/source_base spelling)) (related annotation)
+				(arguments (call no_argument_counts))
+				(argument_types (ArgumentTypeFacts.new (index position) (expected proof/expected)
+					(actual proof/actual) (parameter_name parameter_name)))))))
+)
