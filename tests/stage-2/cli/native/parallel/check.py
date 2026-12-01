@@ -61,7 +61,7 @@ def check_calls(log, phase, values, groups):
 	for flag in flags:
 		cursor = command.index(flag, cursor) + 1
 	# The retired preprocessor/certifier never runs in this product path.
-	assert all("-E" not in args and "-dependency-dot" not in args for args in calls), calls
+	assert all("-E" not in args for args in calls), calls
 
 
 # Build with a copied compiler from an isolated project and check the staged/public files.

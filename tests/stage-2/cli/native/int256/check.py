@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from check import check_manifest, manifest_rows
+from check_macro_modes import numeric_facts
 
 
 # The entry and bundled providers precede the sole local import in these fixtures.
@@ -49,14 +50,12 @@ def main():
 	elif native:
 		check_manifest(compiler, directory, supported_rows(directory / "supported.tsv", bundled))
 		# Only run mixed fixtures for the floating formats exposed by this target.
-		macros = subprocess.check_output([*clang, "-dM", "-E", "-x", "c", "-"], input=b"").splitlines()
-		if b"#define __FLT16_MANT_DIG__ 11" in macros:
+		facts = numeric_facts(clang, "c23")
+		if facts["__FLT16_MANT_DIG__"] == 11:
 			subprocess.run([*check, directory / "float-half.tsv"], check=True)
-		if b"#define __LDBL_MANT_DIG__ 64" in macros:
+		if facts["__LDBL_MANT_DIG__"] == 64:
 			subprocess.run([*check, directory / "float-f80.tsv"], check=True)
-		if b"#define __LDBL_MANT_DIG__ 113" in macros or any(
-			line.startswith(b"#define __SIZEOF_FLOAT128__ ") for line in macros
-		):
+		if facts["__LDBL_MANT_DIG__"] == 113 or (facts["__SIZEOF_FLOAT128__"] > 0):
 			subprocess.run([*check, directory / "float-f128.tsv"], check=True)
 	else:
 		print("C23 _BitInt(256) native execution skipped: selected Clang targets another architecture.")

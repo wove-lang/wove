@@ -10,15 +10,15 @@ import sys
 from tempfile import TemporaryDirectory
 
 
-# Read the platform's macro surface using the native CLI's feature definitions.
-def fcntl_names(clang):
-	prefix = b"#include <unistd.h>\n" if sys.platform == "linux" else b""
-	capture = subprocess.check_output(
-		[*clang, "-std=c11", "-D_GNU_SOURCE", "-D_DARWIN_C_SOURCE", "-dM", "-E", "-x", "c", "-"],
-		input=prefix + b"#include <fcntl.h>\n",
-	)
-	return {line.split(None, 2)[1].decode("ascii", errors="replace") for line in capture.splitlines()
-		if line.startswith(b"#define ")}
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from check_macro_modes import macro_inventory
+
+# Ask Clang about the finite manifest-owned macro names through its JSON enum output.
+def fcntl_names(clang, names):
+	flags = ("-D_GNU_SOURCE", "-D_DARWIN_C_SOURCE")
+	if sys.platform == "linux":
+		flags += ("-include", "unistd.h")
+	return {name.decode() for name in macro_inventory(tuple(clang), "c11", "fcntl.h", flags, tuple(names))}
 
 
 # Exercise the selected C spelling through an aliased value in a relocated compiler.
@@ -36,14 +36,12 @@ def check_member(compiler, stage, template, name, expected, available):
 		probe = subprocess.run([project / "probe"], cwd=project, timeout=30)
 		assert probe.returncode == 42, (name, probe.returncode)
 		return
-	# An older SDK can omit a member. Report at the requesting spelling.
-	result = subprocess.run([compiler, "cc", "--check", "main.wove"],
+	# Wove accepts the trusted declaration; the actual missing native constant belongs to Clang.
+	checked = subprocess.run([compiler, "cc", "--check", "main.wove"], cwd=project, capture_output=True, timeout=30)
+	assert checked.returncode == 0 and not checked.stderr, (name, checked)
+	result = subprocess.run([compiler, "bin", "main.wove", "-o", "probe"],
 		cwd=project, capture_output=True, timeout=30)
-	assert result.returncode == 1, (name, result)
-	start = source.index(name.encode())
-	expected_error = {"code": 76, "message": "optional C integer constant is unavailable",
-		"location": {"kind": "source", "file": "main.wove", "start": start, "end": start + len(name)}}
-	assert [json.loads(line) for line in result.stderr.splitlines()] == [expected_error], (name, result.stderr)
+	assert result.returncode == 1 and b'"code":68' in result.stderr and b'error:' in result.stderr, (name, result)
 
 
 # Check each optional member with the installed compiler and host SDK.
@@ -52,7 +50,8 @@ def main():
 	compiler = Path(sys.argv[1]).resolve()
 	template = (fixtures / "optional.wove").read_bytes()
 	clang = [os.environ.get("WOVE_TEST_CLANG", "clang")]
-	names = fcntl_names(clang)
+	names = fcntl_names(clang, [line.split("\t")[1] for line in (fixtures / "optional.tsv").read_text().splitlines()
+		if line and not line.startswith("#") and line.split("\t")[0] == sys.platform])
 	# Keep the native working directory independent of any source checkout.
 	with TemporaryDirectory(prefix="wove-fcntl-optional-") as directory:
 		stage = Path(directory)

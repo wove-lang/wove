@@ -121,7 +121,7 @@ def prepare_tool(root, clang, options, target):
 	env.pop("WOVE_CLANG_STDOUT", None)
 	env.pop("WOVE_CLANG_EXECUTABLE", None)
 	# Keep fixture-controlled header probe outcomes local to this invocation.
-	for key in ("ast_status", "ast_output", "macro_status", "macro_output", "target_status", "target_output", "target_repeat"):
+	for key in ("ast_status", "ast_output", "target_status", "target_output", "target_repeat"):
 		name = "WOVE_CLANG_" + key.upper()
 		env.pop(name, None)
 		# Forward supplied outputs verbatim, including an empty capture.

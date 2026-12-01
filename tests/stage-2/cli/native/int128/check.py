@@ -7,6 +7,9 @@ import subprocess
 import sys
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from check_macro_modes import numeric_facts
+
 # Check diagnostics on every host and execute values on a native int128 target.
 def main():
 	directory = Path(__file__).resolve().parent
@@ -14,18 +17,16 @@ def main():
 	check = [sys.executable, str(directory.parent / "check.py"), str(compiler)]
 	clang = [os.environ.get("WOVE_TEST_CLANG", "clang")]
 	subprocess.run([*check, directory / "unavailable.tsv"], check=True)
-	macros = subprocess.check_output([*clang, "-dM", "-E", "-x", "c", "-"], input=b"").splitlines()
+	facts = numeric_facts(clang)
 	# A native executable needs the same capability as the Clang probe.
-	if any(line.startswith(b"#define __SIZEOF_INT128__ ") for line in macros):
+	if facts["__SIZEOF_INT128__"] > 0:
 		subprocess.run([*check, directory / "supported.tsv"], check=True)
 		# Mixed optional formats require both target facts before a value fixture can run.
-		if b"#define __FLT16_MANT_DIG__ 11" in macros:
+		if facts["__FLT16_MANT_DIG__"] == 11:
 			subprocess.run([*check, directory / "float-half.tsv"], check=True)
-		if b"#define __LDBL_MANT_DIG__ 64" in macros:
+		if facts["__LDBL_MANT_DIG__"] == 64:
 			subprocess.run([*check, directory / "float-f80.tsv"], check=True)
-		if b"#define __LDBL_MANT_DIG__ 113" in macros or any(
-			line.startswith(b"#define __SIZEOF_FLOAT128__ ") for line in macros
-		):
+		if facts["__LDBL_MANT_DIG__"] == 113 or (facts["__SIZEOF_FLOAT128__"] > 0):
 			subprocess.run([*check, directory / "float-f128.tsv"], check=True)
 
 

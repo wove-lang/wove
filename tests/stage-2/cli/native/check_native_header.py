@@ -49,12 +49,9 @@ def check_case(compiler, clang, runtime, fixtures, project, header, standard, fl
 	stage_project(fixtures, project, header, source, standard, flags, macro, selection)
 	env = {**os.environ, "CLANG": clang}
 	# Check header admission independently of the runtime's deployment requirements.
-	if unavailable is not None:
-		legacy = json.loads(unavailable) if isinstance(unavailable, str) else unavailable
-		records = legacy if isinstance(legacy, list) else [legacy]
-		if all(record.get("code") in (71, 76) for record in records):
-			unavailable = None
-			check_only = True
+	if unavailable == "[]" or unavailable == []:
+		unavailable = None
+		check_only = True
 	if unavailable is not None or check_only:
 		result = subprocess.run([compiler, "cc", "--check", "main.wove"],
 			cwd=project, env=env, capture_output=True, timeout=30)

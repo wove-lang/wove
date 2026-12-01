@@ -44,7 +44,7 @@ def main():
 	if any(arg.startswith("-ast-dump-filter=wvpr_native_scalar_types_") for arg in arguments):
 		run_clang(arguments)
 	# A header query can synthesize a capture or fail before producing one.
-	for flag, kind in (("-ast-dump=json", "AST"), ("-dM", "MACRO")):
+	for flag, kind in (("-ast-dump=json", "AST"),):
 		status = f"WOVE_CLANG_{kind}_STATUS"
 		output = f"WOVE_CLANG_{kind}_OUTPUT"
 		# Only replace the query that the fixture configured.
