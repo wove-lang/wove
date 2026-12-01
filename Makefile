@@ -865,7 +865,7 @@ $(SEED_BLAKE2B_PROBE).c: $(BLAKE2B_FIXTURES)/probe.wove $(SEED)
 	$(call emit_seed_graph,$(SEED_COMPILER))
 
 # Keep the Python seed as the explicit subject while using the same ordinary Wove entry.
-$(SEED_BLAKE2B_PROBE): $(SEED_BLAKE2B_PROBE).c $(STAGE1)/runtime.o
+$(SEED_BLAKE2B_PROBE): $(SEED_BLAKE2B_PROBE).c $(STAGE1)/runtime.o Makefile
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime "$<" "$(STAGE1)/runtime.o" -o "$@"
 
 # The ordinary Wove entry loads each manifest file and retains the original target flags.
