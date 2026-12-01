@@ -18,7 +18,7 @@ standards across workers; each shard retains the original relative case order.
 The standalone runner still checks a complete header without shard arguments:
 
 ```sh
-python3 tests/stage-2/cli/native/check_native_header.py build/stage-2/wovec runtime tests/stage-2/cli/native/stdlib run
+python3 tests/stage-2/cli/native/check_native_header.py build/wovec runtime tests/stage-2/cli/native/stdlib run
 ```
 
 Append `INDEX COUNT` to select one shard. For a matched one-worker-per-header

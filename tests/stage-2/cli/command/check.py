@@ -17,12 +17,15 @@ def main():
 		# Comments group the named cases.
 		if not row or row.startswith("#"):
 			continue
-		name, config, checks, source, error, index, start, end, arguments = row.split("\t")
+		name, config, checks, source, error, index, start, end, arguments, *outcome = row.split("\t")
+		status, stderr = outcome or ["0", '""']
 		path = config if config == "-" else str(manifest.parent / config)
 		command = [str(probe.resolve()), path, checks, source, error, index, start, end, *json.loads(arguments)]
 		# Report the case name together with the Wove fixture's assertion number.
-		if subprocess.run(command).returncode:
-			raise SystemExit(f"Command case failed: {name}")
+		result = subprocess.run(command, capture_output=True)
+		if (result.returncode, result.stdout, result.stderr) != (int(status), b"", json.loads(stderr).encode()):
+			sys.stderr.buffer.write(result.stderr)
+			raise SystemExit(f"Command case failed: {name} (status {result.returncode})")
 
 
 if __name__ == "__main__":

@@ -15,6 +15,13 @@ Make's native compiler recipes must use the public CLI, profiles, and normal
 single-executable `CLANG` environment interface used by direct invocations.
 Fix configuration gaps in Wove instead of adding private Make adapters.
 
+General tests use the final release compiler, `build/wovec`, through Make's
+shared `TEST_COMPILER` default. Keep a different compiler explicit only when
+the test's purpose is to verify the seed, bootstrap, intermediate compiler,
+or a stage comparison. Classify by purpose, including unit and probe
+generation; an existing harness dependency is not a stage-specific exception.
+Keep the tested program's flags, profiles, diagnostics, and native proofs unchanged.
+
 The installed compiler may launch Clang and the native linker for
 toolchain work. Use native bridges for filesystem operations, environment
 queries, cleanup, and other work inside the compiler process.
