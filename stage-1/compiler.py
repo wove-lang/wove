@@ -108,6 +108,8 @@ BINARY_OPS = {
 	"u32:not-eq": (U32, BOOL, "!="),
 	"u32:lt": (U32, BOOL, "<"),
 	"u32:not-lt": (U32, BOOL, ">="),
+	"u32:le": (U32, BOOL, "<="),
+	"u32:ge": (U32, BOOL, ">="),
 	"u32:gt": (U32, BOOL, ">"),
 	"u32:mul": (U32, U32, "*"),
 	"u32:div": (U32, U32, "/"),
