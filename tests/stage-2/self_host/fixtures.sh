@@ -143,6 +143,8 @@ cp -p "$runner_deps" "$work/runner-deps"
 mv "$runner_deps" "$work/missing-runner-deps"
 build_fixture "$runner"
 cmp "$runner_deps" "$work/runner-deps"
+# Bring the object/archive up to date after deliberately regenerating their C input.
+build_fixture "$output/stage-2/test/libwove_test.a"
 products="stage-2/test/runner.c stage-2/test/runner.c.d stage-2/test/runner.o stage-2/test/libwove_test.a"
 save_products
 build_fixture -W "$runner_deps" "$output/stage-2/test/libwove_test.a"
