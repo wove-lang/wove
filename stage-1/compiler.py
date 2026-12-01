@@ -1038,8 +1038,9 @@ class FunctionEmitter:
 		range_bounds = None
 		# A range projects a half-open part of the named source.
 		if isinstance(target, Form) and target.tag == "[]:range":
-			# Direct call ranges use the seed's byte-slice ABI.
-			if kind is not None and kind.element != U8:
+			# Shared call ranges use the declared element's existing descriptor stride.
+			# Mutable call ranges retain the seed's existing byte-only lowering.
+			if exclusive and kind is not None and kind.element != U8:
 				raise SourceError(node.line)
 			source, start, end = form(target, arity=3).operands
 			range_bounds = (start, end)
