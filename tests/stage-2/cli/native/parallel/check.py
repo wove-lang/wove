@@ -45,7 +45,7 @@ def automatic_phase(phase):
 	context = "automatic_context_bodies" in phase
 	if "automatic_bodies" not in phase and not context:
 		return phase
-	bound = min(2147483647, 2 * max(1, os.sysconf("SC_NPROCESSORS_ONLN")))
+	bound = min(2147483647, max(1, os.sysconf("SC_NPROCESSORS_ONLN")))
 	units = min(phase["automatic_context_bodies"], bound - 1) + 1 if context else min(phase["automatic_bodies"], bound)
 	assert units >= 2
 	old = phase["calls"]
@@ -174,6 +174,12 @@ def check_phase(phase, compiler, clang, root, manifest, values, groups):
 		run_program(root, root / consumer["path"], phase["argv"], manifest, consumer)
 
 
+# Read the declared physical-object contract without attempting to manufacture a grouped host capability.
+def requires_grouped(case):
+	return any("automatic_bodies" in phase or "automatic_context_bodies" in phase
+		or any(output.startswith("object-") for output in phase.get("calls", {})) for phase in case["phases"])
+
+
 # Resolve platform-specific data while keeping scenario selection in the manifest.
 def main(compiler, manifest, shard="0", shards="1"):
 	index, count = int(shard), int(shards)
@@ -189,6 +195,10 @@ def main(compiler, manifest, shard="0", shards="1"):
 		installed = parent / "wovec"
 		shutil.copy2(compiler, installed)
 		for case in data["cases"][index::count]:
+			# One-unit hosts retain all combined cases; physical split scenarios require the actual grouped capability.
+			if os.sysconf("SC_NPROCESSORS_ONLN") <= 1 and requires_grouped(case):
+				print(case["name"] + ": requires grouped native-context capability")
+				continue
 			root = parent / case["name"]
 			root.mkdir()
 			for path, fixture in (data["files"] | case.get("files", {})).items():

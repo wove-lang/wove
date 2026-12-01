@@ -722,7 +722,7 @@ The driver applies the resolved standard after forwarded options at both
 the Clang driver and frontend levels.
 
 Native `bin` and `test` builds use `--jobs N` (or profile `jobs`) to
-bound active native compiler children. Omitted or zero uses twice the
+bound active native compiler children. Omitted or zero uses the
 online logical CPU count; one runs one child at a time. Explicit
 `--jobs 0` resets an inherited fixed count to automatic, and `--jobs 1`
 overrides a profile's automatic or fixed budget. This execution width
