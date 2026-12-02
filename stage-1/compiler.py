@@ -1065,7 +1065,7 @@ class FunctionEmitter:
 					raise SourceError(node.line)
 			source, start, end = form(target, arity=3).operands
 			range_bounds = (start, end)
-		binding, origin = self.project(source, named=True)
+		binding, origin = self.project(source, named=True, indexed_shared=not exclusive and range_bounds is None)
 		origin_kind = origin.kind
 		# A local borrow retains the element type of its backing descriptor.
 		if kind is None:
@@ -1121,6 +1121,36 @@ class FunctionEmitter:
 		constant = origin.constant_bytes if range_bounds is None and not exclusive and not binding.writable else None
 		return Value(value.kind, value.c, constant)
 
+	# Capture a checked element address while retaining its original array binding.
+	def indexed_record_place(self, target: Form, kind: RecordRef | None = None) -> tuple[Binding, Value]:
+		receiver, subscript = checked_form(target, "[]:get", 2).operands
+		writable = kind.writable if kind is not None else False
+		binding, rows, fields = self.array_access(receiver, target.line, writable=writable)
+		# Inferred field roots use only the seed's shared Wove record representation.
+		if kind is None:
+			# Foreign records do not acquire a new Wove reference capability here.
+			if not isinstance(rows.element, Record) or rows.element.native:
+				raise SourceError(target.line)
+			kind = RecordRef(rows.element)
+		# The exact record identity determines the element layout.
+		if rows.element is not kind.record:
+			raise SourceError(target.line)
+		index = self.typed(subscript, U32)
+		# An owning record occupies a slot that may still be uninitialized.
+		if owns(kind.record):
+			self.owned_slots.add(kind.record)
+			slot = f"{kind.record.c_name}_slot"
+			access = MUT if writable else SHARED
+			view = array_view(fields, access)
+			helper = "wvrt_owned_array_borrow_mut" if writable else "wvrt_owned_array_borrow"
+			value = self.temporary(kind,
+				f"{helper}({slot}, {view}, {index.c}, -1, {target.line}, {target.line})")
+		# Copyable elements lend their actual slot rather than a copied aggregate.
+		else:
+			element = self.typed_element(fields, kind.record, index, target.line, writable=writable)
+			value = self.temporary(kind, f"&({element})")
+		return binding, value
+
 	# Borrow a stable record place for the remaining arguments and the call.
 	def borrow_record(self, node: Node, kind: RecordRef) -> Value:
 		tag = "&mut" if kind.writable else "&"
@@ -1128,25 +1158,10 @@ class FunctionEmitter:
 		target = self.access_form(target)
 		# An array element loan leaves the containing array as the owner.
 		if isinstance(target, Form) and target.tag == "[]:get":
-			receiver, subscript = checked_form(target, "[]:get", 2).operands
-			binding, rows, fields = self.array_access(receiver, target.line, writable=kind.writable)
-			# The exact record identity determines the element layout.
-			if rows.element is not kind.record:
-				raise SourceError(target.line)
-			index = self.typed(subscript, U32)
-			# An owning record occupies a slot that may still be uninitialized.
-			if owns(kind.record):
-				self.owned_slots.add(kind.record)
-				slot = f"{kind.record.c_name}_slot"
-				access = MUT if kind.writable else SHARED
-				view = array_view(fields, access)
-				helper = "wvrt_owned_array_borrow_mut" if kind.writable else "wvrt_owned_array_borrow"
-				return self.temporary(kind,
-					f"{helper}({slot}, {view}, {index.c}, -1, {target.line}, {target.line})")
-			element = self.typed_element(fields, kind.record, index, target.line, writable=kind.writable)
-			return self.temporary(kind, f"&({element})")
+			_, value = self.indexed_record_place(target, kind)
+			return value
 
-		binding, value = self.project(target, named=True)
+		binding, value = self.project(target, named=True, indexed_shared=not kind.writable)
 		# Mutable references retain the original place's write permission.
 		if kind.writable and not binding.writable:
 			raise SourceError(target.line)
@@ -1438,12 +1453,14 @@ class FunctionEmitter:
 		return self.temporary(record, f"({record.c_name}){{{values}}}")
 
 	# Project a field without copying its owner and retain the backing place for lowering.
-	def project(self, node: Node, *, named: bool = False) -> tuple[Binding | None, Value]:
+	def project(
+		self, node: Node, *, named: bool = False, indexed_shared: bool = False
+	) -> tuple[Binding | None, Value]:
 		node = self.access_form(node)
 		# Field paths keep the same root even through nested records.
 		if isinstance(node, Form) and node.tag == "struct:get":
 			target, name = checked_form(node, "struct:get", 2).operands
-			binding, value = self.project(target, named=named)
+			binding, value = self.project(target, named=named, indexed_shared=indexed_shared)
 			record = value.kind
 			selection = "."
 			# A record reference projects fields from the original record.
@@ -1458,6 +1475,9 @@ class FunctionEmitter:
 			if member is None:
 				raise SourceError(name.line)
 			return binding, Value(member.kind, f"{value.c}{selection}{member.c_name}")
+		# Only explicit shared loans compose a field path with a checked indexed address.
+		if named and indexed_shared and isinstance(node, Form) and node.tag == "[]:get":
+			return self.indexed_record_place(node)
 		# A borrow or store needs a stable place with a live binding.
 		if named or (isinstance(node, Atom) and not node.quoted and IDENTIFIER.fullmatch(node.text)):
 			binding = self.binding(node)
