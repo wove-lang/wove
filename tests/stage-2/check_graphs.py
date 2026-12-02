@@ -89,6 +89,12 @@ def read_cases(manifest):
 		elif kind in {"expect", "expect-prefix"} and label is not None:
 			prefix = prefix or kind == "expect-prefix"
 			expected.append(payload)
+		# Exact emitted widths can reflect a host-selected provider import without changing native assertions.
+		elif kind == "expect-prefix-on" and label is not None:
+			platform, expected_prefix = fields
+			if platform == sys.platform:
+				prefix = True
+				expected.append(expected_prefix)
 		# Source-edit probes report exact file bytes, including physical line endings.
 		elif kind == "expect-file" and label is not None:
 			index, path = fields
