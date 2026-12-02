@@ -2311,10 +2311,13 @@ class FunctionEmitter:
 			element = kind.element if isinstance(kind, BufferType) and kind.access == OWNED else None
 			owning_record = isinstance(element, Record) and not element.native and owns(element)
 			# Named mutable fields and whole bindings retain their actual owned-array storage.
-			if not binding.writable or not (element == _OWNED_BYTE_ROW or owning_record):
+			if not binding.writable or not (element in (U8, _OWNED_BYTE_ROW) or owning_record):
 				raise SourceError(target.line)
 			# Evaluate the incoming value once before growth can replace the backing storage.
 			value = self.typed(operand, element)
+			# The naming builder appends scalar bytes, whose literal or field expression needs an addressable once-only capture.
+			if element == U8:
+				value = self.temporary(U8, value.c)
 			# The owning slot helper transfers the record and retires it if growth traps.
 			if owning_record:
 				self.owned_slots.add(element)
