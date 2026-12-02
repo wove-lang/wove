@@ -63,6 +63,11 @@ lowering; they must not revalidate the
 bridge specification. Every pragma and Wove check applies equally to bundled
 and equivalent user bridges.
 
+Separate top-level groups inside Wove modules with blank lines. Add a blank
+line before each `use` block, named type declaration (`struct`, `type`, or
+`enum`), and function definition, and between constant/data groups and adjacent
+sections.
+
 In Wove modules under `stage-2/`, document each function, named type
 declaration (`struct`, `type`, or `enum`), and multiline control-flow form.
 Put a `(:doc "...")` entry first in the form's metadata. Explain the form's
