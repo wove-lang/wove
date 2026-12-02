@@ -2127,7 +2127,7 @@ class FunctionEmitter:
 		pattern = checked_form(binder, "let", 0)
 		names = tuple(identifier(name) for name in pattern.names)
 		body = checked_form(body_node, "body")
-		source = checked_form(iterator)
+		source = checked_form(shared_borrow_form(iterator))
 		# The range endpoints evaluate once, before the loop's binding exists.
 		if source.tag == "range":
 			start_node, end_node = form(source, arity=2).operands
