@@ -3,14 +3,12 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Defer unused-selector diagnostics for potential uses in uninstantiated templates.")
 
-	(use wove-file "../../c/identifiers.wove" (only is_c_identifier_byte))
-	(use wove-file "../../source/generics.wove" (only function_generic_list))
+	(use wove-file "./candidates.wove" (only new_template_files retain_template_file unchecked_template_file_uses (type TemplateFile)))
 	(use wove-file "../../source/graph.wove" (only defer_selector_use (value unreferenced_selector) (type GraphBinding)))
-	(use wove-file "../../source/module.wove" (only form_parts (type ModuleRead) (type SelectedDeclaration)))
+	(use wove-file "../../source/module.wove" (only (type ModuleRead) (type SelectedDeclaration)))
 	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
-	(use wove-file "../../source/scan.wove" (only is_metadata_form (type SourceNode)))
-	(use wove-file "../../text/bytes.wove" (only same_bytes))
-	(use wove-file "../records.wove" (only is_disabled_statement next_layout_node (type ScalarRecord)))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../records.wove" (only (type ScalarRecord)))
 	(use wove-file "../trees.wove" (only (type ScalarTree)))
 	(use wove-file "./functions.wove" (only (type FunctionInstance)))
 
@@ -41,72 +39,6 @@
 							(instantiated.set (u32:from-i32 (tree/base.add record/declaration)) 1u8)))
 					(set index index.inc)))))
 
-	(fn template_may_mention
-		(:doc "Check identifier boundaries in unchecked syntax, including a qualified type or receiver.")
-		(params (arena &[]u8) (nodes &[]SourceNode) (root i32)
-			(start u32) (end u32)) (returns bool)
-		(body
-			(let parts (call form_parts &arena &nodes nodes[root.to-u32]))
-			(let-mut row parts/operands)
-			(let width (end.sub start))
-			(while
-				(:doc "Visit only source operands. Metadata and disabled blocks do not refer to imports.")
-				row.not-ltz
-				(body
-					(let node nodes[row.to-u32])
-					(if
-						(:doc "An identifier can occur within a qualified name or indexed receiver.")
-						(node/kind.eq 1u32)
-						(then
-							(let-mut first node/start)
-							(while
-								(:doc "Treat each identifier segment in an atom as a possible reference.")
-								(first.lt node/end)
-								(body
-									(let-mut last first)
-									(while
-										(:doc "Never match a proper prefix of a different identifier.")
-										(last.lt node/end)
-										(body
-											(if (bool:not (call is_c_identifier_byte arena[last])) (then (break)))
-											(set last last.inc)))
-									(if
-										(:doc "Defer evidence for the exact visible spelling in this template's file.")
-										(bool:and (u32:eq (last.sub first) width)
-											(call same_bytes &arena first last
-												&arena start end))
-										(then (return (bool true))))
-									(if (last.eq node/end) (then (break)))
-									(set first last.inc)))))
-					(let descend (bool:not (bool:or
-						(call is_metadata_form &arena &nodes node)
-						(call is_disabled_statement &arena &nodes node))))
-					(set row (call next_layout_node &nodes row root descend))))
-			(return (bool false))))
-
-	(fn unchecked_template_uses
-		(:doc "Search only selected generics that have no concrete checked signature or body.")
-		(params (arena &[]u8) (nodes &[]SourceNode)
-			(declarations &[]SelectedDeclaration) (base i32) (limit i32)
-			(instances &[]u8) (start u32) (end u32)) (returns bool)
-		(body
-			(let-mut index base)
-			(while
-				(:doc "The module reader excludes declarations with inactive cfg selections.")
-				(index.lt limit)
-				(body
-					(let row declarations[index.to-u32]/node)
-					(if
-						(:doc "Named function and record templates share the leading generic list syntax.")
-						(bool:and (u8:eq instances[row.to-u32] 0u8)
-							(i32:not-ltz (call function_generic_list &arena &nodes nodes[row.to-u32])))
-						(then
-							(if
-								(:doc "A matching token is potential evidence, since its type and lexical binding are still unknown.")
-								(call template_may_mention &arena &nodes row start end)
-								(then (return (bool true))))))
-					(set index index.inc)))
-			(return (bool false))))
 
 	(fn defer_uninstantiated_selectors
 		(:doc "Keep inconclusive template mentions separate from resolved uses, and retain unused diagnostics for other selectors.")
@@ -118,6 +50,7 @@
 			(bindings (mut []GraphBinding))) (returns void)
 		(body
 			(let-mut instantiated ([]:alloc u8 0u32))
+			(let-mut candidates ([]:alloc TemplateFile 0u32))
 			(let-mut index 0i32)
 			(while
 				(:doc "Only the check-mode view has pending selector facts.")
@@ -133,16 +66,19 @@
 								instantiated.len.eqz
 								(then
 									(set instantiated ([]:alloc u8 nodes.len))
+									(set candidates (call new_template_files files.len))
 									(call mark_instantiated_templates &functions function_count
 										&records record_count &trees (&mut instantiated))))
 							(let owner binding/owner)
 							(let base trees[owner.to-u32]/base)
 							(let count views[owner.to-u32]/count)
+							(call retain_template_file &arena &nodes &selected base (base.add count)
+								(&mut candidates) owner.to-u32)
 							(let source_base files[owner.to-u32]/source_start)
 							(if
 								(:doc "A template can defer only a selector visible in the same file.")
-								(call unchecked_template_uses &arena &nodes
-									&selected base (base.add count) &instantiated
+								(call unchecked_template_file_uses &arena &nodes
+									&candidates owner.to-u32 &instantiated
 									(source_base.add binding/start) (source_base.add binding/end))
 								(then (call defer_selector_use (&mut bindings) index)))))
 					(set index index.inc)))))
