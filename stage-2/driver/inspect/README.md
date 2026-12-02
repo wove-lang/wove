@@ -119,12 +119,39 @@ wovec inspect callers FILE BYTE_OFFSET [ROOT]
 wovec inspect callees FILE BYTE_OFFSET [ROOT]
 ```
 
-These queries run the normal Wove signature and body planners against the same
-captured source graph. Target selection follows the lazy observation policy
-above; these planners do not execute compile-time native work or emit code.
-Native scalar/representation facts can remain unavailable after target selection
-succeeds, and checked responses retain that explicit capability gap. The default
-authored declaration query keeps its existing selection behavior.
+These queries run the normal Wove type, signature and body planners against the
+same captured source graph. Target selection follows the lazy observation policy
+above. Between type and signature preparation, genuinely pending native scalar
+categories use the normal graph-wide filtered Clang batch: integer/default,
+float, double and long double. The authored bridge remains the complete trusted
+contract. This does not observe widths, signedness, layouts or bridge correctness,
+and does not expand numeric, link, asset or compile-time native work. Pure graphs
+retain zero native calls; authored-only queries never classify scalar categories.
+
+`native_scalar_observation` records whether a batch was required, attempted and
+completed, its error/capture/cleanup outcome, actual tool and packed argv, exact
+witness digest and successful category rows. Record indices belong to this
+request's type workspace. Category1 establishes an integer even though its normal
+nominal sentinel remains unchanged. The request keeps the full bounded capture;
+JSON exposes up to 65536 bytes of each escaped stdout/trace with original lengths
+and explicit truncation flags. Native stderr is not mixed into the JSON protocol.
+The ordinary compiler retains its existing diagnostic forwarding behavior.
+
+The exact-source category cache and its establishing capture outlive generic
+workspace growth. A retry reuses only the same witness and invocation context;
+`workspace_reuses` reports those hits. Changed options, launcher/environment/cwd
+or the target owner's observed frontend decline older facts. Successful checked
+snapshot identities include the stable invocation witnesses and category rows;
+random private witness nonce/path spellings remain separate capture provenance.
+Source/config and target witnesses are checked again before publication. Opaque
+wrapper/frontend dependencies retain the normal command-stability contract.
+
+Signatures publish only after actual classification and normal signature success.
+Body/site/use facts publish only after normal body success. A failed or missing
+observation preserves its real evidence and source diagnostic with
+`native_facts_missing:true`; successful classification can still reach a later
+concrete semantic gap. The default authored declaration query keeps its existing
+selection behavior.
 
 An exact checked target operand selects its resolved definition. The source and
 local tokens of an aliased import select that same definition. A position outside

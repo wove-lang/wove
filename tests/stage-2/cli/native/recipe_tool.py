@@ -40,10 +40,11 @@ def main():
             path.write_bytes(bytes.fromhex(write['hex']))
             (directory / 'written').touch()
     # A declared response models a native tool independently of the source language.
-    if 'response' in options:
-        response = options['response']
-        sys.stdout.write(response.get('stdout', ''))
-        sys.stderr.write(response.get('stderr', ''))
+    response = options.get('response')
+    # Optional complete-word conditions isolate a response to one declared command boundary.
+    if response is not None and all(word in arguments for word in response.get('when_all', [])) and all(word not in arguments for word in response.get('when_none', [])):
+        sys.stdout.write(response.get('stdout', '') * response.get('stdout_repeat', 1))
+        sys.stderr.write(response.get('stderr', '') * response.get('stderr_repeat', 1))
         return response.get('exit', 0)
     program = options['program']
     os.execv(program, [program, *arguments])
