@@ -293,3 +293,34 @@ Read the owner and concrete type, then follow reference paths and operand spans.
 Recompute the position and query again after saving an edit; snapshot-local row
 IDs are not persistent symbols. The existing native observation policy remains
 unchanged, and pure Wove field queries perform no native calls.
+
+## Authored metadata and lexical context
+
+Declaration objects include `authored_metadata`: every actual metadata entry
+attached to that declaration, including legal positions after ordinary operands
+of named forms. Entries preserve `tag`, complete original `source`, file-relative
+`span`, and ordinary operand source/spans. `attachment` identifies the owning
+file, original source-tree `node`, kind, name and owning/name spans. Unknown tags
+remain authored data. Existing decoded documentation, expectation links and
+signature fragments keep their current fields.
+
+`authored_context` lists relevant real lexical ancestors nearest first: the
+provider module, an enclosing bridge with its opaque header source/span, and
+other metadata-bearing containers. Each frame has `relation:"lexical_ancestor"`,
+its own attachment, and its own metadata. The projection preserves actual
+attachment rather than calculating an effective or inherited lifecycle contract.
+The normal compiler owns pragma interpretation. User and bundled bridge
+contracts receive the same source projection.
+
+The metadata appears once on the selected declaration; reference and caller/callee
+identities remain compact. Authored responses retain their raw source-tree
+identities, and checked responses retain `checked_source` identities. Node IDs
+belong to the saved snapshot. Every span is a half-open UTF-8 byte interval in the
+original defining file, including packed checked field trees. Saved edits reload
+metadata and refresh the snapshot. Stale or unavailable declarations and the
+four-MiB output limit keep their existing behavior.
+
+This source projection performs no native observation. Checked queries retain
+their existing lazy observations and publication boundaries. Native `Size` and
+optional descriptor type rendering remain separate, explicitly partial facts;
+authored lifecycle pragmas do not establish native widths or signedness.
