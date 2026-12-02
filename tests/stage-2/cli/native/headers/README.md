@@ -45,3 +45,10 @@ Each host comparison builds and runs its original typed Wove fixture against
 the native oracle. The runner does not parse C conditional blocks, preprocessor
 macro listings, or LLVM IR function bodies. The old constant batching and
 LLVM-based proof controls were retired with that inspection path.
+
+Explicit `profile-cases.tsv` rows can append runtime outcomes, an execution mode,
+and a JSON list of C standards. The standard list selects from the existing
+contexts; it never replaces their native mode or feature flags. Mode `check`
+checks trusted Wove declarations only, while `native-error` holds the normal
+native build to the diagnostic contract in that row. This keeps unavailable
+C23 declarations separate from logical Wove admission without adding probes.

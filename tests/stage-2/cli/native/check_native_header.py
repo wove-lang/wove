@@ -165,10 +165,15 @@ def main():
 				# Use the same target profile for the reference and project bridge.
 				if (platform, selected_profile, selected_origin) != (sys.platform, profile, origin):
 					continue
+				# An explicit standard selection preserves the original mode instead of overriding its flags.
+				if runs[2:] and standard not in json.loads(runs[2]):
+					continue
 				extension = project.with_name(f"{project.name}-{label}")
+				native_error = diagnostic if runs[1:2] == ["native-error"] else None
 				check_case(installed, clang, runtime, fixtures, extension, header, standard,
 					[*flags, *json.loads(extra)], source=source, execute=execute,
-					unavailable=None if diagnostic == "-" else diagnostic,
+					unavailable=None if diagnostic == "-" or native_error is not None else diagnostic,
+					native_error=native_error,
 					selection=None if selection == "-" else selection,
 					runs=json.loads(runs[0]) if runs else None, check_only=runs[1:2] == ["check"],
 					library=runs[1:2] == ["library"])
