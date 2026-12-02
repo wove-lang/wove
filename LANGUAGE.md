@@ -144,7 +144,7 @@ The `&` head denotes a shared type in type position and a shared loan in express
 | Write a slot | `([]:set data i value)` or `(data.set i value)`. |
 | Grow or shrink | `[]:capacity`, `[]:reserve`, `[]:push`, `[]:remove`, `[]:truncate`. Reserve changes capacity. Remove transfers the element and shifts the tail. |
 | Recover from failure | `[]:try-alloc`, `[]:try-reserve`, `[]:try-push`, `[]:try-extend`, `[]:try-copy-from`, `[]:try-slice`. |
-| Share a read | `(& data)` gives `(& ([] T))`. |
+| Share a read | `&data` or `(& data)` gives `(& ([] T))`. |
 | Lend a write | `(&mut data)` gives `(mut ([] T))` from writable storage. |
 | Lend a range | `(& ([]:range data start end))`. |
 | Return a view | `(returns (& ([] u8)) (from bytes))` names the parameter that supplies the loan. |
@@ -176,6 +176,8 @@ names and generic struct fields. A fixed array copies its elements by value;
 changing a copied array leaves the original unchanged. Nested fixed layouts
 and heap arrays of those layouts preserve the enum's nominal identity. Inline
 layout cycles remain invalid.
+
+In value expressions, `&name` is shorthand for `(& name)` when `name` is one complete bare binding identifier. It uses the same lookup, type, storage, permissions, lifetime, and ownership checks, including imported aliases, module values, and lexical shadowing. For example, write `(call consume &buffer)` or `(let view &buffer)`. Keep the wrapper when attaching metadata or borrowing a complex place. Compact field paths, indexing, receiver chains, parenthesized operands, type prefixes, and mutable prefixes are not supported: retain `(& row/bytes)`, `(& rows[index])`, `(& (...))`, type `(& T)`, and `(&mut buffer)`.
 
 A borrow in a call lasts through the call. Binding a borrow with `let` holds the loan through the block. Exclusive loans require writable storage and exclude other access to the same place. Views can require an exact length, as in `(& ([] u8 4))`.
 

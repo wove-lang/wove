@@ -218,6 +218,14 @@ are valid. Call loans remain active through later arguments and the call.
 Shared reborrows permit reads through the parent. Exclusive reborrows
 suspend access through the parent until the call returns.
 
+In value positions, `&name` is equivalent to `(& name)` for one complete
+bare binding identifier. Calls, named loans, eligible borrowed returns,
+module bindings, imported aliases, and shadowing retain the canonical
+lookup, type, lifetime, storage, and permission checks. Keep explicit
+wrappers for metadata and complex places. This slice does not support
+compact paths, indexes, receiver chains, parenthesized operands, types,
+or mutable prefixes; canonical forms remain supported.
+
 Use `(let view (& ([]:range source start end)))` to keep a
 shared range of an owner or received view for the enclosing block. The
 bound view keeps the original element type. Its loan permits reads and
