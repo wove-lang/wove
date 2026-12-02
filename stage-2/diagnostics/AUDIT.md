@@ -120,8 +120,9 @@ own original file identities and spans through the shared packet. JSON exposes
 both counts; human output uses the same prepared explanation and declaration
 label. Neither renderer resolves the call again or proposes an argument edit.
 
-Unknown targets, earlier type failures, native variadic, indirect and worker
-contracts keep their existing diagnostics. This completes only the resolved
+Unknown targets, earlier type failures, native variadic and worker contracts
+keep their existing diagnostics. Resolved supported indirect calls are explained
+separately by #1466. This completes only the resolved
 ordinary-call portion of the baseline Source 35 row above.
 
 At master `01b892d2`, the consumer inventory above contains eight existing
@@ -441,3 +442,31 @@ renderers never look up fields or search the compiler graph. Help asks the
 caller to inspect the selected struct's declarations without proposing a
 spelling, deletion or rename. A plain numeric Source 34 never acquires the
 new reason.
+
+## Resolved indirect-call argument counts
+
+[#1466](https://github.com/wove-lang/wove/issues/1466) reserves context reason
+33, `indirect_call_arity`, and public identifier `call.indirect_arity_mismatch`.
+The existing `plan_indirect_call` missing/extra checks capture expected and
+supplied counts from their checked operand chains. They keep Source 35,
+the whole-call missing-argument span, the first excess argument span, and
+resolution/result-compatibility precedence. Accepted inline targets contribute
+counts without inventing a binding name. Unknown or non-callable targets,
+argument type failures, direct/native/worker calls keep their own contracts.
+
+A selected lexical read retains its actual parameter or local declaration.
+Capture that name and the written target in the defining caller's original
+file and source base; normalization never uses a structurally interned
+signature's arbitrary first provider as provenance. The existing
+`ResolvedCallArity` and `DiagnosticContext` count/location slots suffice.
+Inline or other targets without retained declaration evidence omit it.
+No transient, specialization, graph or owned record grows.
+
+The shared owned description prepares the indirect message, called spelling,
+optional `callable binding declared here` evidence, and reason once for both
+presentations. JSON exposes the existing expected/supplied argument fields.
+The dedicated reason requires two nonnegative unequal counts and a source
+location. Plain Source 35 and unknown/malformed contexts remain generic.
+Neither renderer resolves a target or signature, nor proposes adding values
+or deleting potentially effectful arguments. Counts are read only at an
+already rejecting check; valid calls do not traverse extra operand chains.
