@@ -35,3 +35,5 @@ objects are compile evidence; the Linux header CI jobs provide GNU runtime.
 
 The bridge's ordinary `<stdlib.h>` dependency supplies `free`; an unrelated
 oracle header must not be needed to make the lifecycle declaration valid.
+The minimal C23 ISO client imports only the duplication calls and their native
+`Size`, with neither oracle nor tracking header, under both provider origins.
