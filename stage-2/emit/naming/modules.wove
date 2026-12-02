@@ -1,0 +1,120 @@
+(module prepared_module_names
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Hash and encode each canonical module key once, then retain token ranges for every writer and alias.")
+
+	(use wove-file "../../hashing/blake2b.wove" (only blake2b blake2b_update blake2b_finish))
+
+	(use wove-file "./keys.wove" (only module_key module_key_capacity (value module_token_width)))
+
+	(use wove-file "./registry.wove" (only find_module_key register_module_token))
+
+	(use wove-file "./types.wove" (only (type ModuleNameInput) (type ModuleIdentity) (type ModuleNames)
+		(value invalid_name_input)))
+
+	(use wove-file "../../text/position.wove" (only byte_position no_byte_position (type BytePosition)))
+
+	(fn empty_module_names
+		(:doc "An invalid capacity publishes no key, token, or alias table.")
+		(params (error u32)) (returns ModuleNames)
+		(body
+			(return (ModuleNames.new (bytes ([]:alloc u8 0u32)) (rows ([]:alloc ModuleIdentity 0u32))
+				(files ([]:alloc i32 0u32)) (count 0u32) (used 0u32) (hashes 0u32) (encodings 0u32)
+				(error error) (file -1i32) (start 0u32) (end 0u32)))))
+
+	(fn module_names_capacity
+		(:doc "Validate canonical input spans and reserve key-plus-token bytes without hashing or encoding during measurement.")
+		(params (arena &([] u8)) (inputs &([] ModuleNameInput))) (returns BytePosition)
+		(body
+			(let-mut capacity 0u64)
+			(for
+				(:doc "Only reached canonical defining rows contribute a key; alias and inactive rows need no digest.")
+				(let index input) &inputs
+				(body
+					(if
+						(:doc "Every alias targets a real file-table row, independently of whether that source is reached.")
+						(bool:or input/identity.ltz (input/identity.to-u32.not-lt inputs.len))
+						(then (return (call no_byte_position))))
+					(if (bool:or input/active.not (input/identity.to-u32.not-eq index)) (then (continue)))
+					(if
+						(:doc "The key domain and both byte spans must be valid before subtracting widths.")
+						(bool:or (input/kind.gt 2u32)
+							(bool:or (input/path_start.gt input/path_end)
+								(bool:or (input/path_end.gt arena.len)
+									(bool:or (input/name_start.gt input/name_end) (input/name_end.gt arena.len)))))
+						(then (return (call no_byte_position))))
+					(let key (call module_key_capacity (input/path_end.sub input/path_start) (input/name_end.sub input/name_start)))
+					(if key/known.not (then (return key)))
+					(set capacity (u64:add capacity (u64:add key/value.to-u64 module_token_width.to-u64)))
+					(if (capacity.gt u64:MAX-U32) (then (return (call no_byte_position))))))
+			(return (call byte_position capacity.to-u32))))
+
+	(fn store_module_slot
+		(:doc "End the short writable field loan before the surrounding naming registry is read or updated.")
+		(params (files (mut ([] i32))) (index u32) (slot i32)) (returns void)
+		(body (files.set index slot)))
+
+	(fn read_module_slot
+		(:doc "End an alias lookup's shared field loan before publishing the destination slot.")
+		(params (files &([] i32)) (index u32)) (returns i32)
+		(body (return files[index])))
+
+	(fn prepare_module_names
+		(:doc "Compute canonical keys, digest and Base62 tokens once; repeated imports only reuse the resulting registry slot.")
+		(params (arena &([] u8)) (inputs &([] ModuleNameInput))) (returns ModuleNames)
+		(body
+			(let capacity (call module_names_capacity &arena &inputs))
+			(if capacity/known.not (then (return (call empty_module_names invalid_name_input))))
+			(let-mut names (ModuleNames.new (bytes ([]:alloc u8 capacity/value))
+				(rows ([]:alloc ModuleIdentity inputs.len)) (files ([]:alloc i32 inputs.len))
+				(count 0u32) (used 0u32) (hashes 0u32) (encodings 0u32)
+				(error 0u32) (file -1i32) (start 0u32) (end 0u32)))
+			(for
+				(:doc "An unreached source has no cached naming slot, using the existing signed lookup-absence representation.")
+				(let index) (range 0u32 inputs.len)
+				(body (call store_module_slot (&mut names/files) index -1i32)))
+			(for
+				(:doc "Prepare canonical rows before aliases so table order cannot change alias lookup behavior.")
+				(let index input) &inputs
+				(body
+					(if (bool:or input/active.not (input/identity.to-u32.not-eq index)) (then (continue)))
+					(let key (call module_key input/kind (& (arena.range input/path_start input/path_end))
+						(& (arena.range input/name_start input/name_end))))
+					(let known (call find_module_key (& names/bytes) (& names/rows) names/count (& key/bytes)))
+					(if
+						(:doc "Identical canonical frames reuse the existing token before any digest work.")
+						known.not-ltz
+						(then
+							(call store_module_slot (&mut names/files) index known)
+							(continue)))
+					(let-mut hash (call blake2b))
+					(call blake2b_update (&mut hash) (& key/bytes))
+					(let token (call blake2b_finish hash))
+					(set names/hashes names/hashes.inc)
+					(set names/encodings names/encodings.inc)
+					(let stored (call register_module_token (& key/bytes) &token index.to-i32
+						(&mut names/bytes) (&mut names/rows) names/count names/used))
+					(if
+						(:doc "No C naming consumer sees a partially accepted collision or exhausted registry.")
+						stored/error.gtz
+						(then
+							(set names/error stored/error)
+							(set names/file index.to-i32)
+							(set names/start input/name_start)
+							(set names/end input/name_end)
+							(return (move names))))
+					(call store_module_slot (&mut names/files) index stored/index)
+					(set names/used stored/used)
+					(if stored/inserted (then (set names/count names/count.inc)))))
+			(for
+				(:doc "A normalized import alias inherits its defining source's already cached module token.")
+				(let index input) &inputs
+				(body
+					(if
+						(:doc "Only alias rows need the second lookup pass.")
+						(input/identity.to-u32.not-eq index)
+						(then
+							(let slot (call read_module_slot (& names/files) input/identity.to-u32))
+							(call store_module_slot (&mut names/files) index slot)))))
+			(return (move names))))
+)
