@@ -16,7 +16,7 @@ import re
 from bridge_types import (
 	NativeType, c_bridges, declarations, native_pragmas, read_native_function, read_native_type,
 )
-from syntax import IDENTIFIER, QUALIFIED_PART, WORD, Atom, Form, IndexedReceiver, Node, SourceError, form, identifier, parse, type_prefix_form
+from syntax import INDEX_BASE, INDEX_SUFFIX, IDENTIFIER, QUALIFIED_PART, WORD, Atom, Form, IndexedReceiver, Node, SourceError, form, identifier, parse, type_prefix_form
 from target import compiler_target
 from environment import CompileTimeEnvironment, environment_name
 
@@ -359,12 +359,15 @@ def c_type(kind: Type) -> str:
 	return kind.c_name if isinstance(kind, (Record, NativeType)) else C_TYPE[kind]
 
 
-# Normalize a complete bare shared borrow only when an existing value path requests it.
+# Normalize one shared prefix around its complete existing place or receiver word.
 def shared_borrow_form(node: Node) -> Node:
 	# Type readers and opaque metadata never call this value-only normalizer.
-	if (isinstance(node, Atom) and not node.quoted and node.text.startswith("&")
-			and IDENTIFIER.fullmatch(node.text[1:])):
-		return Form("&", (Atom(node.text[1:], node.line),), node.line, tag_line=node.line)
+	if isinstance(node, Atom) and not node.quoted and node.text.startswith("&"):
+		operand = node.text[1:]
+		root, separator, operations = operand.partition(".")
+		# Reuse the established path and operation alphabets without accepting partial words.
+		if INDEX_BASE.fullmatch(root) and (not separator or INDEX_SUFFIX.fullmatch("." + operations)):
+			return Form("&", (Atom(operand, node.line),), node.line, tag_line=node.line)
 	return node
 
 

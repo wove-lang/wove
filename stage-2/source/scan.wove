@@ -26,7 +26,7 @@
 	(use wove-file "./array_heads.wove" (only is_array_head))
 	(use wove-file "./type_prefix.wove" (only type_prefix_end type_operand_prefix type_prefix_rows))
 	(use wove-file "./field_paths.wove" (only preceding_field_separator (value field_path_get_head)))
-	(use wove-file "./borrows.wove" (only read_borrow_head is_bare_shared_borrow (value bare_shared_borrow_head) (value shared_type_prefix_head)))
+	(use wove-file "./borrows.wove" (only read_borrow_head is_bare_shared_borrow shared_value_start (value bare_shared_borrow_head) (value shared_type_prefix_head)))
 
 	(use wove-file "../diagnostics/context.wove" (only (value unexpected_delimiter) (value unterminated_string) (value unterminated_raw_string) (value unterminated_character) (value invalid_string_escape) (value invalid_character_escape) (value unescaped_control_byte) (value invalid_source_utf8) (value missing_root_form) (value expected_root_form) (value expected_form_tag) (value unmatched_closer) (value unclosed_form) (value extra_root_input) (value unclosed_index)))
 
@@ -848,7 +848,16 @@
 															&body_head 0u32 4u32))
 														(then (set body_depth depth))))
 												(else
-													(let bracket (call attached_bracket_root &source start end length))
+													(let-mut operand start)
+													(if
+														(:doc "The shared prefix owns the complete following place, including every attached suffix.")
+														needs_tag.not
+														(then (set operand (call shared_value_start &source start end))))
+													(if
+														(:doc "Bare bindings already reserved their wrapper; longer words need the same two rows.")
+														(bool:and (operand.gt start) (bool:not (call is_bare_shared_borrow &source start end)))
+														(then (set receiver_rows (receiver_rows.add 2u32))))
+													(let bracket (call attached_bracket_root &source operand end length))
 													(if
 														(:doc "An indexed chain stays one raw operand and supplies a complete semantic subtree.")
 														bracket/known
@@ -860,7 +869,7 @@
 															(set receiver_rows (receiver_rows.add indexed/receiver_rows)))
 														(else
 															(set receiver_rows (receiver_rows.add
-																(call ordinary_receiver_rows &source start end needs_tag)))))))))))
+																(call ordinary_receiver_rows &source operand end needs_tag)))))))))))
 							(set needs_tag (kind.eq 40u32))
 							(if needs_tag (then (set tag_opener start)))
 							(if
@@ -2088,10 +2097,48 @@
 					(call append_source_child (&mut nodes) (&mut tails) parent previous completed)))
 			(return next)))
 
+	(fn append_shared_place
+		(:doc "Wrap one complete normalized place in the existing shared borrow, preserving its original source span.")
+		(params (source &[]u8) (offsets &[]i32) (regions (mut []IndexRegion))
+			(nodes (mut []SourceNode)) (tails (mut []i32))
+			(parent i32) (index i32) (start u32) (end u32) (limit u32)) (returns i32)
+		(body
+			(let operand start.inc)
+			(let bracket (call attached_bracket_root &source operand end limit))
+			(let-mut last end)
+			(if
+				(:doc "The outer loan span includes every suffix consumed by the borrowed place.")
+				bracket/known
+				(then
+					(let chain (call check_postfix_chain &source &offsets &regions bracket/value limit (bool false) (bool false)))
+					(set last chain/end)))
+			(call append_source_child (&mut nodes) (&mut tails) parent index
+				(call new_source_node 40u32 start last parent))
+			(call append_source_child (&mut nodes) (&mut tails) index index.inc
+				(call new_source_node bare_shared_borrow_head start start.inc index))
+			(let first (index.add 2i32))
+			(if
+				(:doc "Index expressions retain their deferred subtree and once-only evaluation.")
+				bracket/known
+				(then
+					(let chain (call check_postfix_chain &source &offsets &regions bracket/value limit (bool false) (bool false)))
+					(return (call write_postfix_chain &source &offsets (&mut regions)
+						(&mut nodes) (&mut tails) index first operand chain (bool false)))))
+			(let word (call scan_receiver_word &source operand end))
+			(if
+				(:doc "Receiver expressions remain subject to canonical borrow permission and temporary lifetime checks.")
+				word/steps.gtz
+				(then (return (call append_bare_receiver &source (&mut nodes) (&mut tails)
+					index first operand end word))))
+			(let next (call write_field_path &source (&mut nodes) index first operand end word/fields))
+			(let projection nodes[first.to-u32])
+			(call append_source_child (&mut nodes) (&mut tails) index first projection)
+			(return next)))
+
 	(fn append_type_prefix
-		(:doc "Materialize unary type wrappers with exact operator spans and a type-only shared head.")
+		(:doc "Materialize unary prefixes with exact operator spans; a single executable shared prefix uses the existing borrow head.")
 		(params (source &[]u8) (nodes (mut []SourceNode)) (tails (mut []i32))
-			(parent i32) (first i32) (start u32) (prefix u32) (end u32)) (returns i32)
+			(parent i32) (first i32) (start u32) (prefix u32) (end u32) (value bool)) (returns i32)
 		(body
 			(let-mut container parent)
 			(let-mut index first)
@@ -2107,7 +2154,11 @@
 						(u8:eq source[cursor] 38u8)
 						(then
 							(set width 1u32)
-							(set kind shared_type_prefix_head)))
+							(set kind shared_type_prefix_head)
+							(if
+								(:doc "One shared prefix in an executable operand uses the existing borrow operation; compound type prefixes stay type-only.")
+								(value.and (prefix.eq start.inc))
+								(then (set kind bare_shared_borrow_head)))))
 					(call append_source_child (&mut nodes) (&mut tails) container index
 						(call new_source_node 40u32 cursor end container))
 					(call append_source_child (&mut nodes) (&mut tails) index index.inc
@@ -2199,7 +2250,9 @@
 																	&body_head 0u32 4u32))
 																(then (set body parent))))
 														(else
-															(let bracket (call attached_bracket_root &source start end length))
+															(let-mut operand start)
+															(if head.not (then (set operand (call shared_value_start &source start end))))
+															(let bracket (call attached_bracket_root &source operand end length))
 													(if
 														(:doc "Materialize the entire bracket chain or retain its spelling as one raw token.")
 														bracket/known
@@ -2212,14 +2265,27 @@
 																(:doc "Only the compiler tree uses canonical postfix wrappers.")
 																normalize
 																(then
-																	(set index (call write_postfix_chain &source &offsets (&mut regions)
-																		(&mut nodes) (&mut tails) parent index start chain head))
+																	(if
+																		(:doc "Shared borrowing encloses the final indexed place rather than its array root.")
+																		(operand.gt start)
+																		(then (set index (call append_shared_place &source &offsets (&mut regions)
+																			(&mut nodes) (&mut tails) parent index start token/end length)))
+																		(else (set index (call write_postfix_chain &source &offsets (&mut regions)
+																			(&mut nodes) (&mut tails) parent index start chain head))))
 																	(continue))))
 														(else
 															(if
 																(:doc "The existing receiver spelling is normalized only for the compiler.")
 																normalize
-																(then (set word (call scan_receiver_word &source start end))))))))))))
+																(then
+																	(if
+																		(:doc "A nonindexed compact place shares the ordinary field and receiver normalizers.")
+																		(bool:and (operand.gt start) (bool:not (call is_bare_shared_borrow &source start end)))
+																		(then
+																			(set index (call append_shared_place &source &offsets (&mut regions)
+																				(&mut nodes) (&mut tails) parent index start token/end length))
+																			(continue)))
+																	(set word (call scan_receiver_word &source start end))))))))))))
 									(if
 										(:doc "Unary type wrappers are compiler-only operands; form heads and metadata keep their grammar.")
 										(bool:and (normalize.and metadata.ltz) (head.not.and (kind.eq 1u32)))
@@ -2229,7 +2295,7 @@
 												(:doc "One complete terminal or adjacent form supplies the element for every leading pair.")
 												(prefix.gt start)
 												(then
-													(let inner (call append_type_prefix &source (&mut nodes) (&mut tails) parent index start prefix end))
+													(let inner (call append_type_prefix &source (&mut nodes) (&mut tails) parent index start prefix end body.not-ltz))
 													(set index (index.add (i32:from-u32 (call type_prefix_rows &source start prefix))))
 													(if
 														(:doc "An inline name ends the wrappers now; an adjacent opener will enter their innermost child.")

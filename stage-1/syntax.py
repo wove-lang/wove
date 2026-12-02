@@ -302,6 +302,7 @@ def parse(source: str) -> Form:
 	source = source.replace("\r\n", "\n").replace("\r", "\n")
 	stack: list[tuple[int, list[Node]]] = [(1, [])]
 	indexes: set[int] = set()
+	shared_indexes: set[int] = set()
 	type_prefixes: dict[int, tuple[tuple[str, ...], int]] = {}
 	body_depth = metadata_depth = -1
 	line = 1
@@ -330,12 +331,22 @@ def parse(source: str) -> Form:
 			# A form head or a separate expression cannot provide an implicit array receiver.
 			if not children or prior not in ("atom", "index_close", "index_fields"):
 				raise SourceError(line)
-			receiver = children[-1]
+			receiver = children.pop()
+			shared = isinstance(receiver, Form) and receiver.tag == "&"
+			# Continue indexing the place inside its pending shared prefix.
+			if shared:
+				receiver, = receiver.operands
+			elif isinstance(receiver, Atom) and receiver.text.startswith("&"):
+				shared = True
+				receiver = replace(receiver, text=receiver.text[1:])
 			# The seed needs only named array roots and existing nested array reads.
 			if isinstance(receiver, Atom) and not INDEX_BASE.fullmatch(receiver.text):
 				raise SourceError(receiver.line)
 			indexes.add(len(stack))
-			stack.append((line, [Atom("[]:get", line), children.pop()]))
+			# The loan encloses every following suffix rather than just the named array.
+			if shared:
+				shared_indexes.add(len(stack))
+			stack.append((line, [Atom("[]:get", line), receiver]))
 			continue
 		# Complete an index with precisely one parsed expression.
 		if kind == "index_close":
@@ -345,7 +356,12 @@ def parse(source: str) -> Form:
 				raise SourceError(line)
 			start, children = stack.pop()
 			indexes.remove(depth)
-			stack[-1][1].append(Form("[]:get", tuple(children[1:]), start, tag_line=start))
+			node = Form("[]:get", tuple(children[1:]), start, tag_line=start)
+			# Preserve a pending loan across another index or field suffix.
+			if depth in shared_indexes:
+				shared_indexes.remove(depth)
+				node = Form("&", (node,), start, tag_line=start)
+			stack[-1][1].append(node)
 			continue
 		# An adjacent suffix projects fields or applies existing receiver operations to the checked element.
 		if prior == "index_close" and kind in ("atom", "string"):
@@ -355,6 +371,10 @@ def parse(source: str) -> Form:
 				raise SourceError(line)
 			children = stack[-1][1]
 			receiver = children.pop()
+			shared = isinstance(receiver, Form) and receiver.tag == "&"
+			# Attached fields project the complete place before its shared loan.
+			if shared:
+				receiver, = receiver.operands
 			# Each suffix retains the same canonical projection as an explicit field read.
 			for name in suffix["fields"].split("/")[1:]:
 				receiver = Form("struct:get", (receiver, Atom(name, line)), receiver.line, tag_line=line)
@@ -362,6 +382,9 @@ def parse(source: str) -> Form:
 			if suffix["operations"]:
 				receiver = IndexedReceiver("index:receiver", (), receiver.line, tag_line=line,
 					receiver=receiver, operations=tuple(suffix["operations"].split(".")[1:]))
+			# The existing canonical borrow readers own type, permission, and lifetime checks.
+			if shared:
+				receiver = Form("&", (receiver,), receiver.line, tag_line=receiver.line)
 			children.append(receiver)
 			previous_kind = "index_receiver" if suffix["operations"] else "index_fields"
 			continue
@@ -380,7 +403,11 @@ def parse(source: str) -> Form:
 			prefix = type_prefixes.pop(depth, None)
 			# An adjacent parenthesized type supplies the complete operand of every pending prefix.
 			if prefix is not None:
-				node = wrap_type_prefix(node, prefix[0], prefix[1])
+				# A single executable shared prefix borrows its complete canonical operand.
+				if prefix[0] == ("&",) and body_depth >= 0:
+					node = Form("&", (node,), prefix[1], tag_line=prefix[1])
+				else:
+					node = wrap_type_prefix(node, prefix[0], prefix[1])
 			# Leave an opaque metadata entry or an executable body at its own closer.
 			if depth == metadata_depth:
 				metadata_depth = -1

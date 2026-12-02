@@ -32,3 +32,8 @@ captures an ordinary byte-owning child record and clears only that slot. Parent
 cleanup still retires its live siblings. The existing root availability guard
 makes this a terminal parent use in the seed subset; it does not introduce a
 general partial-move engine or native owner clearing.
+
+Shared value prefixes reuse canonical borrow checking: `&row/field`,
+`&rows[index]`, `&rows[index]/field`, and `&(expression)` preserve the
+seed's existing supported place and view capabilities. Attached suffixes
+remain inside the borrow; type prefixes and metadata retain their own roles.

@@ -235,13 +235,16 @@ mutable shorthand; `&mutT` denotes a shared type named `mutT`. Explicit
 wrappers still carry metadata. Compound type prefixes do not expand value
 borrow syntax.
 
-In value positions, `&name` is equivalent to `(& name)` for one complete
-bare binding identifier. Calls, named loans, eligible borrowed returns,
-module bindings, imported aliases, and shadowing retain the canonical
-lookup, type, lifetime, storage, and permission checks. Keep explicit
-wrappers for metadata and complex places. This slice does not support
-compact paths, indexes, receiver chains, parenthesized operands,
-or mutable prefixes; canonical forms remain supported.
+In value positions, `&name`, `&row/field`, `&rows[index]`, and
+`&rows[index]/field` borrow the complete existing place. An adjacent form
+such as `&(struct:get row field)` or `&([]:range bytes start end)` supplies
+one complete operand. Attached field, index, and receiver suffixes belong
+inside the borrow. Index/helper evaluation, original backing and cleanup,
+nominal types, bounds, permissions, named loans, and return provenance
+match the canonical `(& operand)` form. Unsupported computed places and
+temporary escapes still reject. Type-position `&T` remains distinct by its
+consuming role. Keep canonical wrappers for borrow metadata and `(&mut place)`
+for mutable loans; no standalone whitespace or mutable prefix is added.
 
 Use `(let view (& ([]:range source start end)))` to keep a
 shared range of an owner or received view for the enclosing block. The
