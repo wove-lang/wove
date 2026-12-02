@@ -16,7 +16,7 @@ import re
 from bridge_types import (
 	NativeType, c_bridges, declarations, native_pragmas, read_native_function, read_native_type,
 )
-from syntax import IDENTIFIER, QUALIFIED_PART, WORD, Atom, Form, IndexedReceiver, Node, SourceError, form, identifier, parse
+from syntax import IDENTIFIER, QUALIFIED_PART, WORD, Atom, Form, IndexedReceiver, Node, SourceError, form, identifier, parse, type_prefix_form
 from target import compiler_target
 from environment import CompileTimeEnvironment, environment_name
 
@@ -715,10 +715,12 @@ def read_optional_owner(payload: Node, records: dict[str, NamedType]) -> Optiona
 
 # Read one array target under a permission without interning its owner shape.
 def array_view_operand(node: Node) -> tuple[str, Node] | None:
+	node = type_prefix_form(node)
 	# Permission wrappers have one array target; named references use their own path.
 	if not isinstance(node, Form) or node.tag not in ("&", "mut"):
 		return None
 	target, = checked_form(node, arity=1).operands
+	target = type_prefix_form(target)
 	# This seed slice retains its existing unbounded array descriptor subset.
 	if not isinstance(target, Form) or target.tag != "[]":
 		return None
@@ -728,6 +730,7 @@ def array_view_operand(node: Node) -> tuple[str, Node] | None:
 
 # Read a value input or a shared or mutable view of a supported element.
 def parameter_type(node: Node, records: dict[str, NamedType]) -> Type:
+	node = type_prefix_form(node)
 	# Copyable types are written as bare symbols.
 	if isinstance(node, Atom) and not node.quoted:
 		kind = records.get(node.text, node.text)
@@ -748,6 +751,7 @@ def parameter_type(node: Node, records: dict[str, NamedType]) -> Type:
 	# Exact inline loans use the existing typed slice ABI and retain the caller's actual extent.
 	if isinstance(node, Form) and node.tag in ("&", "mut"):
 		target, = checked_form(node, arity=1).operands
+		target = type_prefix_form(target)
 		# Only the fixed-array form needs this path; ordinary views and record loans keep theirs.
 		if isinstance(target, Form) and target.tag == "[]" and len(target.operands) == 2:
 			fixed = read_fixed_array_type(target, records)
@@ -2873,6 +2877,7 @@ class NativeDeclarations:
 		parameters = {}
 		# Keep named formal order and distinguish borrowed handles from byte descriptors.
 		for name, operand in operands.items():
+			operand = type_prefix_form(operand)
 			view = array_view_operand(operand)
 			# A named native borrow retains its handle or caller-place representation.
 			if isinstance(operand, Form) and operand.tag in ("&", "mut") and view is None:

@@ -24,9 +24,9 @@
 		(type ReceiverWord) (value receiver_chain_head) (value postfix_operation_head)))
 	(use wove-file "./postfix.wove" (only source_bracket_count postfix_name_end attached_bracket_root has_bracket_root (value index_get_head)))
 	(use wove-file "./array_heads.wove" (only has_array_head_prefix is_array_head))
-	(use wove-file "./array_prefix.wove" (only array_prefix_end array_operand_prefix))
+	(use wove-file "./type_prefix.wove" (only type_prefix_end type_operand_prefix type_prefix_rows))
 	(use wove-file "./field_paths.wove" (only preceding_field_separator (value field_path_get_head)))
-	(use wove-file "./borrows.wove" (only read_borrow_head is_bare_shared_borrow (value bare_shared_borrow_head)))
+	(use wove-file "./borrows.wove" (only read_borrow_head is_bare_shared_borrow (value bare_shared_borrow_head) (value shared_type_prefix_head)))
 
 	(use wove-file "../diagnostics/context.wove" (only (value unexpected_delimiter) (value unterminated_string) (value unterminated_raw_string) (value unterminated_character) (value invalid_string_escape) (value invalid_character_escape) (value unescaped_control_byte) (value invalid_source_utf8) (value missing_root_form) (value expected_root_form) (value expected_form_tag) (value unmatched_closer) (value unclosed_form) (value extra_root_input) (value unclosed_index)))
 
@@ -286,10 +286,10 @@
 			(let byte source[start])
 			(let next start.inc)
 			(if
-				(:doc "An empty bracket family stays one authored atom rather than opening an index region.")
-				(brackets.and (call has_array_head_prefix &source start length))
+				(:doc "A recursive type prefix stays in one authored atom rather than opening an index region.")
+				(brackets.and (u32:gt (call type_prefix_end &source start length) start))
 				(then
-					(let prefix (call array_prefix_end &source start length))
+					(let prefix (call type_prefix_end &source start length))
 					(let end (call bare_atom_end &source prefix length brackets))
 					(return (Token.new (kind 1u32) (error 0u32) (start start) (end end) (reason 0u32)))))
 			(if
@@ -823,15 +823,15 @@
 										(then (set metadata_depth depth))
 										(else
 											(if
-												(:doc "Each adjacent array prefix reserves two canonical rows; a parenthesized element already has its own row.")
+												(:doc "Each unary type prefix reserves a form and head; a parenthesized terminal already owns its row.")
 												needs_tag.not
 												(then
-													(let prefix (call array_operand_prefix &source start end length))
+													(let prefix (call type_operand_prefix &source start end length))
 													(if
 														(:doc "Only complete prefixes outside opaque metadata contribute semantic storage.")
 														(prefix.gt start)
 														(then
-															(let-mut extra (prefix.sub start))
+															(let-mut extra (call type_prefix_rows &source start prefix))
 															(if (prefix.eq end) (then (set extra extra.dec)))
 															(set receiver_rows (receiver_rows.add extra))))))
 											(if
@@ -1746,9 +1746,9 @@
 				(previous.eqz.or (previous.eq 40u32))
 				(then (return RenderGap.alloc)))
 			(if
-				(:doc "Preserve the authored adjacency that binds an array prefix to its complete parenthesized type.")
+				(:doc "Preserve adjacency that binds a unary prefix to its complete parenthesized type.")
 				(bool:and (kind.eq 40u32) (bool:and (previous.eq 1u32)
-					(bool:and (start.eq previous_end) (start.gtz.and (u8:eq source[start.dec] 93u8)))))
+					(bool:and (start.eq previous_end) (start.gtz.and (bool:or (u8:eq source[start.dec] 93u8) (u8:eq source[start.dec] 38u8))))))
 				(then (return RenderGap.alloc)))
 			(if
 				(:doc "Exactly one blank line precedes a function in a declaration context.")
@@ -1905,7 +1905,7 @@
 			(nodes.set receiver.to-u32 (call revise_source_node value value/end value/first_child operand))))
 
 	(fn append_shared_borrow
-		(:doc "Materialize the existing one-operand borrow shape with the compact token's complete authored span. The distinct head and full token width cannot be read as a compact type permission.")
+		(:doc "Materialize the existing bare shared-borrow shape; value and type readers interpret its separate identifier operand.")
 		(params (nodes (mut []SourceNode)) (tails (mut []i32))
 			(parent i32) (index i32) (start u32) (end u32)) (returns i32)
 		(body
@@ -2088,39 +2088,48 @@
 					(call append_source_child (&mut nodes) (&mut tails) parent previous completed)))
 			(return next)))
 
-	(fn append_array_prefix
-		(:doc "Materialize one canonical array form per authored pair with original pair spans and preorder links.")
-		(params (nodes (mut []SourceNode)) (tails (mut []i32))
+	(fn append_type_prefix
+		(:doc "Materialize unary type wrappers with exact operator spans and a type-only shared head.")
+		(params (source (& []u8)) (nodes (mut []SourceNode)) (tails (mut []i32))
 			(parent i32) (first i32) (start u32) (prefix u32) (end u32)) (returns i32)
 		(body
 			(let-mut container parent)
 			(let-mut index first)
 			(let-mut cursor start)
 			(while
-				(:doc "Every wrapper has its own exact [] head and one nested element.")
+				(:doc "Each operator owns one canonical wrapper and its complete following type.")
 				(cursor.lt prefix)
 				(body
+					(let-mut width 2u32)
+					(let-mut kind 1u32)
+					(if
+						(:doc "A compound shared prefix is unavailable to value borrow dispatch.")
+						(u8:eq source[cursor] 38u8)
+						(then
+							(set width 1u32)
+							(set kind shared_type_prefix_head)))
 					(call append_source_child (&mut nodes) (&mut tails) container index
 						(call new_source_node 40u32 cursor end container))
 					(call append_source_child (&mut nodes) (&mut tails) index index.inc
-						(call new_source_node 1u32 cursor (cursor.add 2u32) index))
+						(call new_source_node kind cursor (cursor.add width) index))
 					(set container index)
 					(set index (index.add 2i32))
-					(set cursor (cursor.add 2u32))))
+					(set cursor (cursor.add width))))
 			(return container)))
 
-	(fn close_array_prefixes
-		(:doc "Seal pending compiler-only array wrappers after their adjacent complete element closes, without a parser stack extension.")
+	(fn close_type_prefixes
+		(:doc "Seal pending unary type wrappers when their adjacent complete element closes, without a parser stack extension.")
 		(params (source (& []u8)) (nodes (mut []SourceNode))
 			(parent i32) (container i32) (end u32)) (returns i32)
 		(body
 			(let-mut current parent)
 			(while
-				(:doc "Only synthetic prefix forms start at a bracket byte; authored forms begin with a parenthesis.")
+				(:doc "Synthetic type wrappers start at [] or &, while authored forms begin with a parenthesis.")
 				(current.gt container)
 				(body
 					(let node nodes[current.to-u32])
-					(if (u8:not-eq source[node/start] 91u8) (then (return current)))
+					(if (bool:not (bool:or (u8:eq source[node/start] 91u8) (u8:eq source[node/start] 38u8)))
+						(then (return current)))
 					(call seal_source_node (&mut nodes) current node end)
 					(set current node/parent)))
 			(return current)))
@@ -2162,7 +2171,7 @@
 							(if
 								(:doc "An adjacent prefix ends with its single complete parenthesized element, including any nested prefixes.")
 								normalize
-								(then (set parent (call close_array_prefixes &source (&mut nodes) parent container end)))))
+								(then (set parent (call close_type_prefixes &source (&mut nodes) parent container end)))))
 						(else
 							(if
 								(:doc "An opener or atom contributes its own source node.")
@@ -2212,16 +2221,16 @@
 																normalize
 																(then (set word (call scan_receiver_word &source start end))))))))))))
 									(if
-										(:doc "Canonical array forms are compiler-only operands; form heads and opaque metadata retain their grammar.")
+										(:doc "Unary type wrappers are compiler-only operands; form heads and metadata keep their grammar.")
 										(bool:and (normalize.and metadata.ltz) (head.not.and (kind.eq 1u32)))
 										(then
-											(let prefix (call array_operand_prefix &source start end length))
+											(let prefix (call type_operand_prefix &source start end length))
 											(if
 												(:doc "One complete terminal or adjacent form supplies the element for every leading pair.")
 												(prefix.gt start)
 												(then
-													(let inner (call append_array_prefix (&mut nodes) (&mut tails) parent index start prefix end))
-													(set index (index.add (i32:from-u32 (prefix.sub start))))
+													(let inner (call append_type_prefix &source (&mut nodes) (&mut tails) parent index start prefix end))
+													(set index (index.add (i32:from-u32 (call type_prefix_rows &source start prefix))))
 													(if
 														(:doc "An inline name ends the wrappers now; an adjacent opener will enter their innermost child.")
 														(prefix.lt end)
@@ -2234,7 +2243,7 @@
 									(let operations word/steps)
 									(let segments word/fields)
 									(if
-										(:doc "Only complete unquoted compact operands gain the canonical shared-borrow shape; type readers retain the full non-permission head spelling.")
+										(:doc "Complete bare &name operands keep their established shape for the consuming value or type role.")
 										(bool:and (normalize.and metadata.ltz)
 											(bool:and (head.not.and (kind.eq 1u32))
 												(call is_bare_shared_borrow &source start end)))

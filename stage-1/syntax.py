@@ -44,6 +44,12 @@ class IndexedReceiver(Form):
 	receiver: Node | None = None
 	operations: tuple[str, ...] = ()
 
+
+@dataclass(frozen=True)
+class SharedTypePrefix(Form):
+	"""Keep compound shared type syntax separate from executable value borrows."""
+
+
 # A raw literal cannot close on the first byte of a doubled backtick.
 TOKEN = re.compile(
 	r'(?P<space>\s+)|(?P<open>\()|(?P<close>\))|'
@@ -52,7 +58,7 @@ TOKEN = re.compile(
 )
 # The seed only interprets brackets in executable operands.
 BODY_TOKEN = re.compile(TOKEN.pattern.replace(
-	r'(?P<atom>[^\s();"`]+)', r'(?P<atom>(?:\[\])+[^\s();"`\[\]]*|[^\s();"`\[\]]+)|(?P<index_open>\[)|(?P<index_close>\])'
+	r'(?P<atom>[^\s();"`]+)', r'(?P<atom>(?:\[\]|&)+[^\s();"`\[\]]*|[^\s();"`\[\]]+)|(?P<index_open>\[)|(?P<index_close>\])'
 ))
 INDEX_BASE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:/[A-Za-z_][A-Za-z0-9_]*)*")
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -64,6 +70,18 @@ TAG = re.compile(":?" + WORD.pattern + "|" + QUALIFIED_PART + ":" + QUALIFIED_PA
 	+ rf"(?:\.{QUALIFIED_PART})*"
 	+ r"|\[\](?::" + QUALIFIED_PART + r")?|&(?:mut)?")
 NUL_OR_ESCAPED_BACKSLASH = re.compile(r"\\\\|\\0")
+
+
+# Only a type reader may interpret the shared prefix as its existing permission form.
+def type_prefix_form(node: Node) -> Node:
+	# Compound prefixes have no executable borrow tag in the parsed tree.
+	if isinstance(node, SharedTypePrefix):
+		return Form("&", node.operands, node.line, node.metadata, node.names, node.tag_line)
+	# A bare &name keeps the existing value representation until its consuming role is known.
+	if (isinstance(node, Atom) and not node.quoted and node.text.startswith("&")
+			and IDENTIFIER.fullmatch(node.text[1:])):
+		return Form("&", (Atom(node.text[1:], node.line),), node.line, tag_line=node.line)
+	return node
 
 
 # Recognize metadata entries without interpreting their payloads.
@@ -245,23 +263,36 @@ def read_form(children: list[Node], line: int, parents: list[tuple[int, list[Nod
 	return node
 
 
-# Count complete leading array pairs without treating qualified value operations as type prefixes.
-def array_prefix_depth(text: str) -> int:
+# Read unary type operators while leaving a complete bare &name in its existing representation.
+def type_prefix_parts(text: str) -> tuple[tuple[str, ...], int]:
 	cursor = 0
-	# Repeated pairs each wrap one complete following type expression.
-	while text.startswith("[]", cursor):
-		cursor += 2
-	# A single qualified array namespace remains an ordinary operation word.
-	if cursor == 2 and text[cursor:].startswith(":"):
-		return 0
-	return cursor // 2
+	operators = []
+	# Every prefix consumes one complete following type, with no mutable-prefix spelling.
+	while cursor < len(text):
+		# A complete bracket pair contributes exactly one array operator.
+		if text.startswith("[]", cursor):
+			operators.append("[]")
+			cursor += 2
+		elif text[cursor] == "&":
+			operators.append("&")
+			cursor += 1
+		else:
+			break
+	# Bare names remain valid value borrows and become types only through type_prefix_form.
+	if operators == ["&"] and IDENTIFIER.fullmatch(text[cursor:]):
+		return (), 0
+	return tuple(operators), cursor
 
 
-# Reuse canonical array type forms and preserve the original prefix's authored line.
-def wrap_array_prefix(element: Node, depth: int, line: int) -> Node:
-	# The existing readers retain every element, permission, and supported-subset decision.
-	for _ in range(depth):
-		element = Form("[]", (element,), line, tag_line=line)
+# Array wrappers stay canonical; shared wrappers require an explicit type-consuming reader.
+def wrap_type_prefix(element: Node, operators: tuple[str, ...], line: int) -> Node:
+	# The rightmost operator consumes the terminal before its enclosing prefixes.
+	for operator in reversed(operators):
+		# Shared wrappers retain a type-only marker until the consuming role is known.
+		if operator == "&":
+			element = SharedTypePrefix("type:shared-prefix", (element,), line, tag_line=line)
+		else:
+			element = Form("[]", (element,), line, tag_line=line)
 	return element
 
 
@@ -271,7 +302,7 @@ def parse(source: str) -> Form:
 	source = source.replace("\r\n", "\n").replace("\r", "\n")
 	stack: list[tuple[int, list[Node]]] = [(1, [])]
 	indexes: set[int] = set()
-	array_prefixes: dict[int, tuple[int, int]] = {}
+	type_prefixes: dict[int, tuple[tuple[str, ...], int]] = {}
 	body_depth = metadata_depth = -1
 	line = 1
 	cursor = 0
@@ -346,10 +377,10 @@ def parse(source: str) -> Form:
 				raise SourceError(line)
 			start, children = stack.pop()
 			node = read_form(children, start, stack)
-			prefix = array_prefixes.pop(depth, None)
-			# An adjacent parenthesized type supplies the complete operand of every pending pair.
+			prefix = type_prefixes.pop(depth, None)
+			# An adjacent parenthesized type supplies the complete operand of every pending prefix.
 			if prefix is not None:
-				node = wrap_array_prefix(node, prefix[0], prefix[1])
+				node = wrap_type_prefix(node, prefix[0], prefix[1])
 			# Leave an opaque metadata entry or an executable body at its own closer.
 			if depth == metadata_depth:
 				metadata_depth = -1
@@ -386,14 +417,14 @@ def parse(source: str) -> Form:
 					body_depth = depth
 			# Prefix types are operands only; metadata and form heads keep their written grammar.
 			if metadata_depth < 0 and not head:
-				prefix = array_prefix_depth(token)
-				element = token[prefix * 2:]
-				# A named terminal becomes the same nested array structure as its canonical spelling.
-				if prefix and IDENTIFIER.fullmatch(element):
-					node = wrap_array_prefix(Atom(element, line), prefix, line)
+				operators, prefix = type_prefix_parts(token)
+				element = token[prefix:]
+				# A named terminal retains each array wrapper and type-only shared marker.
+				if operators and IDENTIFIER.fullmatch(element):
+					node = wrap_type_prefix(Atom(element, line), operators, line)
 				# A prefix binds an immediately adjacent form, never a detached following operand.
-				elif prefix and not element and cursor < len(source) and source[cursor] == "(":
-					array_prefixes[len(stack)] = (prefix, line)
+				elif operators and not element and cursor < len(source) and source[cursor] == "(":
+					type_prefixes[len(stack)] = (operators, line)
 					previous_kind = "array_prefix"
 					continue
 		# Reject characters that match no token kind.
