@@ -201,7 +201,7 @@ static inline bool long_lgamma_matches(long double value, long double result, in
 }
 #endif
 
-#if defined(__linux__) && defined(WOVE_TEST_NATIVE_NEXT)
+#if defined(__linux__) && (defined(WOVE_TEST_NATIVE_NEXT) || defined(WOVE_TEST_NATIVE_NEXT_F32X))
 #include <errno.h>
 #include <fenv.h>
 #include <stdint.h>
@@ -239,8 +239,20 @@ static const int next_modes[] = { FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWAR
 // Volatile native call targets keep the reference calls independent under optimized compilation.
 static _Float32 (*volatile next_ref_up32)(_Float32) = nextupf32;
 static _Float32 (*volatile next_ref_down32)(_Float32) = nextdownf32;
-static _Float64 (*volatile next_ref_up64)(_Float64) = nextupf64;
-static _Float64 (*volatile next_ref_down64)(_Float64) = nextdownf64;
+#if defined(WOVE_TEST_NATIVE_NEXT_F32X)
+// Instantiate the wide recipe with actual Float32x objects and its own native operations.
+typedef _Float32x fixture_next_wide;
+static fixture_next_wide (*volatile next_ref_up64)(fixture_next_wide) = nextupf32x;
+static fixture_next_wide (*volatile next_ref_down64)(fixture_next_wide) = nextdownf32x;
+enum { next_first_operation = 2 };
+#define FIXTURE_NEXT_WIDE_NAME "Float32x"
+#else
+typedef _Float64 fixture_next_wide;
+static fixture_next_wide (*volatile next_ref_up64)(fixture_next_wide) = nextupf64;
+static fixture_next_wide (*volatile next_ref_down64)(fixture_next_wide) = nextdownf64;
+enum { next_first_operation = 0 };
+#define FIXTURE_NEXT_WIDE_NAME "Float64"
+#endif
 
 typedef struct fixture_next_context {
 	fenv_t original;
@@ -252,7 +264,7 @@ typedef struct fixture_next_context {
 	int mode;
 	int seeded;
 	_Float32 values32[next_case_count];
-	_Float64 values64[next_case_count];
+	fixture_next_wide values64[next_case_count];
 	bool seen[4][4][2][next_case_count];
 } fixture_next_context;
 
@@ -283,7 +295,7 @@ static inline fixture_next_context *next_new(int fail_after_hold) {
 	int original_round = fegetround();
 	int original_flags = fetestexcept(FE_ALL_EXCEPT);
 	int original_enabled = fegetexcept();
-	if (sizeof(_Float32) != sizeof(uint32_t) || sizeof(_Float64) != sizeof(uint64_t)) return NULL;
+	if (sizeof(_Float32) != sizeof(uint32_t) || sizeof(fixture_next_wide) != sizeof(uint64_t)) return NULL;
 	fixture_next_context *context = calloc(1, sizeof *context);
 	if (!context) return NULL;
 	++next_live;
@@ -300,7 +312,7 @@ static inline fixture_next_context *next_new(int fail_after_hold) {
 	if (fail_after_hold) { next_drop(context); return NULL; }
 	for (int index = 0; index < next_case_count; ++index) {
 		memcpy(&context->values32[index], &next_bits32[index], sizeof(_Float32));
-		memcpy(&context->values64[index], &next_bits64[index], sizeof(_Float64));
+		memcpy(&context->values64[index], &next_bits64[index], sizeof(fixture_next_wide));
 	}
 	return context;
 }
@@ -312,7 +324,7 @@ static inline int next_count(void) { return next_case_count; }
 static inline _Float32 next_input32(fixture_next_context *context, int index) { return context->values32[index]; }
 
 // Produce the corresponding native wide value without changing its raw representation.
-static inline _Float64 next_input64(fixture_next_context *context, int index) { return context->values64[index]; }
+static inline fixture_next_wide next_input64(fixture_next_context *context, int index) { return context->values64[index]; }
 
 // Reset only the private non-stop state and establish the same requested rounding/sticky flags for each call.
 static inline bool next_prepare(fixture_next_context *context, int mode, int seeded) {
@@ -360,14 +372,14 @@ static inline bool next_observe32(fixture_next_context *context, int index, bool
 
 // Compare the wide operation's own native bits and fenv behavior rather than assuming nextafter semantics.
 static inline bool next_observe64(fixture_next_context *context, int index, bool down,
-		_Float64 input, _Float64 actual, int actual_errno, int actual_flags, int actual_round) {
+		fixture_next_wide input, fixture_next_wide actual, int actual_errno, int actual_flags, int actual_round) {
 	int mode = context->mode, seeded = context->seeded, operation = down ? 3 : 2;
 	if (index < 0 || index >= next_case_count || context->seen[operation][mode][seeded][index]
 		|| memcmp(&input, &context->values64[index], sizeof input) != 0) return false;
 	unsigned char actual_bits[sizeof actual];
 	memcpy(actual_bits, &actual, sizeof actual);
 	if (!next_prepare(context, mode, seeded)) return false;
-	_Float64 expected = down ? next_ref_down64(context->values64[index]) : next_ref_up64(context->values64[index]);
+	fixture_next_wide expected = down ? next_ref_down64(context->values64[index]) : next_ref_up64(context->values64[index]);
 	int expected_errno = errno;
 	int expected_flags = fetestexcept(FE_ALL_EXCEPT);
 	int expected_round = fegetround();
@@ -377,7 +389,7 @@ static inline bool next_observe64(fixture_next_context *context, int index, bool
 		uint64_t actual_word, expected_word;
 		memcpy(&actual_word, actual_bits, sizeof actual_word);
 		memcpy(&expected_word, &expected, sizeof expected_word);
-		fprintf(stderr, "Float64 case=%d down=%d mode=%d seeded=%d bits=%016llx/%016llx errno=%d/%d flags=%d/%d round=%d/%d\n",
+		fprintf(stderr, FIXTURE_NEXT_WIDE_NAME " case=%d down=%d mode=%d seeded=%d bits=%016llx/%016llx errno=%d/%d flags=%d/%d round=%d/%d\n",
 			index, down, mode, seeded, (unsigned long long)actual_word, (unsigned long long)expected_word,
 			actual_errno, expected_errno, actual_flags, expected_flags, actual_round, expected_round);
 	}
@@ -391,7 +403,7 @@ static inline bool next_complete(fixture_next_context *context, bool early) {
 		for (int mode = 0; mode < 4; ++mode) {
 			for (int seeded = 0; seeded < 2; ++seeded) {
 				for (int index = 0; index < next_case_count; ++index) {
-					bool required = !early || (mode == 0 && seeded == 0 && index == 0);
+					bool required = operation >= next_first_operation && (!early || (mode == 0 && seeded == 0 && index == 0));
 					if (context->seen[operation][mode][seeded][index] != required) return false;
 				}
 			}
@@ -412,4 +424,7 @@ static inline _Float32 next_selection32(void) { return (_Float32)0.0f; }
 
 // Supply the exact native wide value class for the corresponding feature-selection client.
 static inline _Float64 next_selection64(void) { return (_Float64)0.0; }
+
+// Produce an actual Float32x for profile clients without depending on neighbor declarations.
+static inline _Float32x next_selection32x(void) { return (_Float32x)0.0; }
 #endif

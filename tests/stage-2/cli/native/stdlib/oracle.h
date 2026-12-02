@@ -623,7 +623,7 @@ static inline bool fixture_rand48ra_signed_matches(int index, int status, long r
 }
 #endif
 
-#if defined(__linux__) && defined(WOVE_TEST_NATIVE_PARSE)
+#if defined(__linux__) && (defined(WOVE_TEST_NATIVE_PARSE) || defined(WOVE_TEST_NATIVE_PARSE_F32X))
 #include <fenv.h>
 #include <stdio.h>
 #include <string.h>
@@ -640,7 +640,20 @@ static const char *const fixture_parse_cases[] = {
 enum { fixture_parse_count = sizeof(fixture_parse_cases) / sizeof(fixture_parse_cases[0]) };
 static const int fixture_parse_modes[] = { FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO };
 static _Float32 (* volatile fixture_parse32_native)(const char *, char **) = strtof32;
-static _Float64 (* volatile fixture_parse64_native)(const char *, char **) = strtof64;
+#if defined(WOVE_TEST_NATIVE_PARSE_F32X)
+// Instantiate the existing value-only recipe with the exact native Float32x parser and neighbors.
+typedef _Float32x fixture_parse_wide;
+static fixture_parse_wide (* volatile fixture_parse64_native)(const char *, char **) = strtof32x;
+enum { fixture_parse_first_width = 1 };
+#define FIXTURE_PARSE_UP nextupf32x
+#define FIXTURE_PARSE_DOWN nextdownf32x
+#else
+typedef _Float64 fixture_parse_wide;
+static fixture_parse_wide (* volatile fixture_parse64_native)(const char *, char **) = strtof64;
+enum { fixture_parse_first_width = 0 };
+#define FIXTURE_PARSE_UP nextupf64
+#define FIXTURE_PARSE_DOWN nextdownf64
+#endif
 
 typedef struct fixture_parse_context {
 	fenv_t original_env, quiet_env;
@@ -787,9 +800,9 @@ static inline bool parse_observe32(fixture_parse_context *context, int index, co
 		flags, expected_flags, rounding, expected_rounding);
 }
 
-// Compare a real strtof64 no-end call with the original Float64 result and immediately captured status.
+// Compare the selected wide native parser's no-end call with its exact result and immediately captured status.
 static inline bool parse_observe64(fixture_parse_context *context, int index, const char *text,
-	_Float64 actual, int actual_errno, int flags, int rounding)
+	fixture_parse_wide actual, int actual_errno, int flags, int rounding)
 {
 	// Check complete input transport and require each tuple exactly once.
 	if (index < 0 || index >= fixture_parse_count || strcmp(text, fixture_parse_cases[index]) != 0
@@ -797,7 +810,7 @@ static inline bool parse_observe64(fixture_parse_context *context, int index, co
 		|| !parse_prepare(context, context->mode, context->seeded)) {
 		return false;
 	}
-	_Float64 expected = fixture_parse64_native(text, NULL);
+	fixture_parse_wide expected = fixture_parse64_native(text, NULL);
 	int expected_errno = errno;
 	int expected_flags = fetestexcept(FE_ALL_EXCEPT);
 	int expected_rounding = fegetround();
@@ -815,11 +828,11 @@ static inline bool parse_forward32(const char *text, _Float32 upper, _Float32 lo
 		&& memcmp(&lower, &expected_down, sizeof(lower)) == 0;
 }
 
-// Observe ordinary Wove forwarding of parsed Float64 values into both canonical neighbor operations.
-static inline bool parse_forward64(const char *text, _Float64 upper, _Float64 lower)
+// Observe ordinary Wove forwarding of the selected wide native value into its own two neighbor operations.
+static inline bool parse_forward64(const char *text, fixture_parse_wide upper, fixture_parse_wide lower)
 {
-	_Float64 value = fixture_parse64_native(text, NULL);
-	_Float64 expected_up = nextupf64(value), expected_down = nextdownf64(value);
+	fixture_parse_wide value = fixture_parse64_native(text, NULL);
+	fixture_parse_wide expected_up = FIXTURE_PARSE_UP(value), expected_down = FIXTURE_PARSE_DOWN(value);
 	return memcmp(&upper, &expected_up, sizeof(upper)) == 0
 		&& memcmp(&lower, &expected_down, sizeof(lower)) == 0;
 }
@@ -832,7 +845,7 @@ static inline bool parse_complete(const fixture_parse_context *context, bool ear
 		for (int mode = 0; mode < 4; mode++) {
 			for (int seeded = 0; seeded < 2; seeded++) {
 				for (int index = 0; index < fixture_parse_count; index++) {
-					bool expected = !early || (mode == 0 && seeded == 0 && index == 0);
+					bool expected = width >= fixture_parse_first_width && (!early || (mode == 0 && seeded == 0 && index == 0));
 					if (context->seen[width][mode][seeded][index] != expected) { return false; }
 				}
 			}
