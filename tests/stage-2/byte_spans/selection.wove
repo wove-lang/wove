@@ -1,0 +1,166 @@
+(module selected_source_fixture
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(use wove-file "../../../stage-2/source/prepared.wove"
+		(only new_source_facts grow_file_facts prepare_file select_file_facts retire_source_file (type SourceFacts) (type FileFacts)))
+	(use wove-file "../../../stage-2/source/selected.wove"
+		(only matching_selected_file selection_capacity selection_context_matches (type SelectedFile)))
+	(use wove-file "../../../stage-2/source/module.wove"
+		(only read_module_for_target form_parts (type SelectedDeclaration) (type FormParts)))
+	(use wove-file "../../../stage-2/source/imports.wove" (only import_keyword))
+	(use wove-file "../../../stage-2/source/c_borrowed.wove" (only read_c_borrowed))
+	(use wove-file "../../../stage-2/source/target.wove" (only default_selection (type SelectionContext)))
+	(use wove-file "../../../stage-2/json/reader.wove" (only json_parse (type JsonNode)))
+	(use wove-file "../../support/json/table.wove" (only nth code number))
+
+	(let cfg_source (embed "facts/selection.wove"))
+	(let target_source (embed "../graph/targets/entry.wove"))
+	(let deployment_source (embed "../graph/targets/deployment.wove"))
+	(let misplaced_source (embed "../cli/native/borrowed-types/misplaced-wove-function.wove"))
+	(let feature_flags "-Dfeature=0\0")
+	(let missing_flags "-Dmissing=0\0")
+	(let absent_flags "")
+
+	(fn same_parts (params (left FormParts) (right FormParts)) (returns bool)
+		(body
+			(return (bool:and (left/head.eq right/head) (bool:and (left/metadata.eq right/metadata)
+				(bool:and (left/operands.eq right/operands) (bool:and (left/name.eq right/name)
+					(bool:and (left/second_name.eq right/second_name) (left/header.eq right/header)))))))))
+
+	(fn compare_selection
+		(params (source (& ([] u8))) (parsed (& FileFacts)) (saved (& SelectedFile))
+			(context SelectionContext) (flags (& ([] u8))) (expected_count i32) (expected_error i32) (expected_placement i32))
+		(returns bool)
+		(body
+			(let nodes (& parsed/parsed/nodes))
+			(let-mut scratch ([]:alloc SelectedDeclaration nodes.len))
+			(let fresh (call read_module_for_target &source &nodes parsed/parsed/validated context (&mut scratch) &flags))
+			(let before saved/selected/result)
+			(if (bool:or (before/name.not-eq fresh/name) (bool:or (before/count.not-eq fresh/count)
+				(bool:or (before/start.not-eq fresh/start) (bool:or (before/end.not-eq fresh/end)
+					(bool:or (before/error.not-eq fresh/error) (before/mode.not-eq fresh/mode)))))) (then (return (bool false))))
+			(if (if fresh/active (then before/active.not) (else before/active)) (then (return (bool false))))
+			(if (bool:and expected_count.not-ltz (before/count.not-eq expected_count)) (then (return (bool false))))
+			(if (bool:and expected_error.not-ltz (before/error.to-i32.not-eq expected_error)) (then (return (bool false))))
+			(if (bool:and expected_placement.not-ltz (saved/selected/error.to-i32.not-eq expected_placement)) (then (return (bool false))))
+			(let declarations (& saved/selected/declarations))
+			(if (declarations.len.not-eq fresh/count.to-u32) (then (return (bool false))))
+			(let-mut placement 0u32)
+			(let-mut start 0u32)
+			(let-mut end 0u32)
+			(for (let index) (range 0u32 declarations.len)
+				(body
+					(let original scratch[index])
+					(let selected declarations[index])
+					(if (original/node.not-eq selected/node) (then (return (bool false))))
+					(if (if original/test (then selected/test.not) (else selected/test)) (then (return (bool false))))
+					(if (bool:and fresh/error.eqz fresh/active)
+						(then
+							(let parts (call form_parts &source &nodes nodes[original/node.to-u32]))
+							(if (bool:not (call same_parts parts selected/parts)) (then (return (bool false))))
+							(if (selected/tag.not-eq (call import_keyword &source nodes[parts/head.to-u32])) (then (return (bool false))))
+							(let borrowed (call read_c_borrowed &source &nodes parts))
+							(if (bool:and placement.eqz (borrowed/error.gtz.or borrowed/present))
+								(then (set placement 23u32) (set start borrowed/start) (set end borrowed/end)))))))
+			(return (bool:and (saved/selected/error.eq placement)
+				(bool:and (saved/selected/start.eq start) (saved/selected/end.eq end))))))
+
+	(fn compare_tables
+		(params (source (& ([] u8))) (parsed (& ([] FileFacts))) (selected (& ([] SelectedFile)))
+			(context SelectionContext) (flags (& ([] u8))) (count i32) (error i32) (placement i32)) (returns bool)
+		(body (return (call compare_selection &source (& parsed[0u32]) (& selected[0u32]) context &flags count error placement))))
+
+	(fn run_case
+		(params (source (& ([] u8))) (start u32) (facts (mut SourceFacts))
+			(context SelectionContext) (flags (& ([] u8))) (count i32) (error i32) (placement i32)) (returns bool)
+		(body
+			(let end (start.add source.len))
+			(call prepare_file &source start end (&mut facts/files) 0u32)
+			(call select_file_facts &source (& facts/files) 0u32 (&mut facts/selections) context &flags)
+			(if (bool:not (call selection_context_matches (& facts/selections) context &flags)) (then (return (bool false))))
+			(if (bool:not (call matching_selected_file (& facts/selections/files) 0u32 start end)) (then (return (bool false))))
+			(return (call compare_tables &source (& facts/files) (& facts/selections/files) context &flags count error placement))))
+
+	(fn dispatch_case
+		(params (which u32) (facts (mut SourceFacts)) (context SelectionContext) (flags (& ([] u8)))
+			(count i32) (error i32) (placement i32)) (returns bool)
+		(body
+			(let base (which.mul 10000u32))
+			(if which.eqz (then (return (call run_case &cfg_source base (&mut facts) context &flags count error placement))))
+			(if (which.eq 1u32) (then (return (call run_case &target_source base (&mut facts) context &flags count error placement))))
+			(if (which.eq 2u32) (then (return (call run_case &deployment_source base (&mut facts) context &flags count error placement))))
+			(return (call run_case &misplaced_source base (&mut facts) context &flags count error placement))))
+
+	(fn check_invalid_inputs (params) (returns bool)
+		(body
+			(let data (embed "preparation.jsonc"))
+			(let-mut json ([]:alloc JsonNode data.len))
+			(let parsed (call json_parse &data (&mut json)))
+			(if parsed/error.gtz (then (return (bool false))))
+			(let-mut facts (call new_source_facts 1u32))
+			(let-mut row json[0u32]/first_child)
+			(let-mut ordinal 1u32)
+			(while row.not-ltz
+				(body
+					(let bytes (call nth &json row 0i32))
+					(let-mut size 0u32)
+					(let-mut child json[bytes.to-u32]/first_child)
+					(while child.not-ltz (body (set size size.inc) (set child json[child.to-u32]/next_sibling)))
+					(let-mut parent ([]:alloc u8 size))
+					(for (let index) (range 0u32 size)
+						(body (parent.set index (u8:from-u32 (call code &data &json bytes index.to-i32)))))
+					(let begin (call code &data &json row 1i32))
+					(let end (call code &data &json row 2i32))
+					(for (let repeat) (range 0u32 2u32)
+						(body
+							(if (bool:not (call run_case (& (parent.range begin end)) (ordinal.mul 10000u32) (&mut facts)
+								(call default_selection 0u32) &absent_flags -1i32 -1i32 -1i32)) (then (return (bool false))))))
+					(set row json[row.to-u32]/next_sibling)
+					(set ordinal ordinal.inc)))
+			(return (bool true))))
+
+	(fn copy_flags (params (source (& ([] u8))) (output (mut ([] u8)))) (returns void)
+		(body (for (let index) (range 0u32 source.len) (body (output.set index source[index])))))
+
+	(fn main (params (args (& ([] (& ([] u8)))))) (returns i32)
+		(body
+			(if (bool:not (call check_invalid_inputs)) (then (return 1i32)))
+			(let data (embed "selection.jsonc"))
+			(let-mut json ([]:alloc JsonNode data.len))
+			(let parsed (call json_parse &data (&mut json)))
+			(if parsed/error.gtz (then (return 2i32)))
+			(let-mut facts (call new_source_facts 1u32))
+			(let-mut flags ([]:alloc u8 feature_flags.len))
+			(let-mut row json[0u32]/first_child)
+			(let-mut ordinal 10i32)
+			(while row.not-ltz
+				(body
+					(let kind (call code &data &json row 5i32))
+					(let-mut length 0u32)
+					(if kind.gtz
+						(then
+							(set length feature_flags.len)
+							(if (kind.eq 1u32)
+								(then (call copy_flags &feature_flags (&mut flags)))
+								(else (call copy_flags &missing_flags (&mut flags))))))
+					(let context (SelectionContext.new (mode (call code &data &json row 1i32))
+						(os (u8:from-u32 (call code &data &json row 2i32)))
+						(arch (u8:from-u32 (call code &data &json row 3i32)))
+						(deployment (call number &data &json row 4i32))))
+					(if (bool:not (call dispatch_case (call code &data &json row 0i32) (&mut facts) context
+						(& (flags.range 0u32 length)) (call number &data &json row 6i32)
+						(call number &data &json row 7i32) (call number &data &json row 8i32))) (then (return ordinal)))
+					(call grow_file_facts (&mut facts) 9u32)
+					(if (u32:not-eq (call selection_capacity (& facts/selections)) 9u32) (then (return 3i32)))
+					(set row json[row.to-u32]/next_sibling)
+					(set ordinal ordinal.inc)))
+			(if (bool:not (call run_case &cfg_source 7u32 (&mut facts) (call default_selection 0u32) &absent_flags 1i32 0i32 0i32)) (then (return 4i32)))
+			(if (call matching_selected_file (& facts/selections/files) 0u32 0u32 cfg_source.len) (then (return 5i32)))
+			(call retire_source_file (&mut facts) 0u32)
+			(if (call matching_selected_file (& facts/selections/files) 0u32 7u32 (cfg_source.len.add 7u32)) (then (return 6i32)))
+			(if (bool:not (call run_case &cfg_source 7u32 (&mut facts) (call default_selection 0u32) &absent_flags 1i32 0i32 0i32)) (then (return 7i32)))
+			(let-mut independent (call new_source_facts 1u32))
+			(if (bool:not (call run_case &cfg_source 7u32 (&mut independent) (call default_selection 2u32) &feature_flags 2i32 0i32 0i32)) (then (return 8i32)))
+			(if (bool:not (call run_case &cfg_source 7u32 (&mut facts) (call default_selection 0u32) &absent_flags 1i32 0i32 0i32)) (then (return 9i32)))
+			(return 42i32)))
+)
