@@ -182,7 +182,7 @@ def check_step(compiler, fixtures, root, workspace, case, step, before, opened, 
 def check_case(compiler, fixtures, case, values=None):
     # A sibling project directory lets fixture imports exercise external writable boundaries.
     with TemporaryDirectory(prefix='native-host-recipe-') as temporary:
-        workspace = Path(temporary)
+        workspace = Path(temporary).resolve()
         root = workspace / 'project'
         root.mkdir()
         saved = dict(values or {})
