@@ -33,6 +33,8 @@ paths, integer/bool/float actual types, admitted u32 controls and earlier
 arity/resolution/move/loan failures. A wrong store value whose expected type
 is also u32 proves that type equality alone cannot identify an index failure.
 Native aliases and nominal indices retain their distinct existing failures.
+Store-value controls separately adopt [#1595](https://github.com/wove-lang/wove/issues/1595)
+without acquiring an index reason or changing their code/span contracts.
 
 The public manifest has 88 cases, including fourteen production cc/bin
 failures that preserve previous output and retained C, plus two native calls
