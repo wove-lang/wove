@@ -1,0 +1,68 @@
+(module inspect_function_selection
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Select functions by resolved operand spans and original source identity, never shared spelling.")
+	(use wove-file "./references.wove" (only (type FunctionReferences)))
+	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
+	(use wove-file "./references.wove" (only (value definition_reference)))
+	(use wove-file "./plan.wove" (only (type FunctionPlan)))
+	(struct FunctionSelection
+		(:doc "An indirect operand has no exact function target and blocks fallback to its enclosing declaration.")
+		(fields (file i32) (declaration i32) (indirect bool)))
+	(fn select_checked_function
+		(:doc "Prefer exact checked target operands, then the authored enclosing function declaration.")
+		(params (plan (& FunctionPlan)) (references (& FunctionReferences)) (files (& ([] SuppliedFile))) (file i32) (declaration i32) (position u32))
+		(returns FunctionSelection)
+		(body
+			(if
+				(:doc "Failed signature preparation grants no permission to read the function table.")
+				plan/signatures_valid.not
+				(then (return (FunctionSelection.new (file -1i32) (declaration -1i32) (indirect (bool false))))))
+			(let rows (& references/rows))
+			(let-mut selected -1i32)
+			(let-mut width 0u32)
+			(for
+				(:doc "The narrowest matching operand wins, so an indirect target expression cannot mask an exact named reference inside it.")
+				(let index) (range 0i32 references/count)
+				(body
+					(let row rows[index.to-u32])
+					(if
+						(:doc "Only the queried file can own the selected source operand.")
+						(row/file.eq file)
+						(then
+							(if
+								(:doc "Select only the exact target operand, preserving argument and shadowing distinctions.")
+								(bool:and (position.not-lt row/operand_start) (position.lt row/operand_end))
+								(then
+									(let span (row/operand_end.sub row/operand_start))
+									(if
+										(:doc "Keep the first equal-width instance but prefer every strictly narrower source operand.")
+										(selected.ltz.or (span.lt width))
+										(then (set selected index) (set width span)))))))))
+			(if
+				(:doc "Resolve the most specific reference before considering the enclosing named function.")
+				selected.not-ltz
+				(then
+					(let row rows[selected.to-u32])
+					(return (FunctionSelection.new (file row/target_file) (declaration row/target_declaration)
+						(indirect row/target_file.ltz)))))
+			(let nodes (& plan/nodes))
+			(let trees (& plan/trees))
+			(for
+				(:doc "A position outside a target operand selects its containing named function, including an unchecked generic definition.")
+				(let index) (range 0i32 references/count)
+				(body
+					(let row rows[index.to-u32])
+					(if
+						(:doc "Only definition rows can supply an enclosing named function.")
+						(bool:and (row/role.eq definition_reference) (row/file.eq file))
+						(then
+							(let tree trees[file.to-u32])
+							(let origin (tree/base.add row/target_declaration))
+							(let node nodes[origin.to-u32])
+							(if
+								(:doc "Use original file-relative function boundaries for enclosing-function selection.")
+								(bool:and (position.not-lt (node/start.sub files[file.to-u32]/source_start)) (position.lt (node/end.sub files[file.to-u32]/source_start)))
+								(then (return (FunctionSelection.new (file file) (declaration row/target_declaration) (indirect (bool false))))))))))
+			(return (FunctionSelection.new (file -1i32) (declaration -1i32) (indirect (bool false))))))
+)
