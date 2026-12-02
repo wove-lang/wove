@@ -244,7 +244,7 @@ test: test-stage-1 test-stage-2
 test-stage-2: $(TEST_COMPILER) test-stage-2-language test-stage-2-utilities test-stage-2-native-cli \
 	test-stage-2-interop test-stage-2-runtime test-stage-2-version
 test-stage-2-language: test-stage-2-source test-stage-2-c-ext-vocabulary $(GRAPH_LANGUAGE_TESTS) $(GRAPH_TRACKED_TESTS)
-test-stage-2-utilities: test-inspect-plan test-native-inspect test-stage-2-hashing test-stage-2-json test-stage-2-cli test-stage-2-config \
+test-stage-2-utilities: test-inspect-plan test-inspect-bindings test-native-inspect test-stage-2-hashing test-stage-2-json test-stage-2-cli test-stage-2-config \
 	test-stage-2-diagnostics test-stage-2-blake2b test-stage-2-cache test-stage-2-byte-spans
 test-stage-2-interop: test-stage-2-interop-headers test-stage-2-interop-native
 test-stage-2-interop-headers: $(NATIVE_HEADER_WORK)
@@ -348,6 +348,15 @@ test-inspect-plan: $(STAGE2)/inspect/plan
 	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(STAGE2)/inspect/plan" tests/stage-2/inspect/cases.jsonc
 
 $(STAGE2)/inspect/plan: tests/stage-2/inspect/plan.wove stage-2/driver/inspect/plan.wove $(COMPILER_BUILD_INPUTS) $(TEST_COMPILER)
+	@mkdir -p "$(@D)"
+	"$(TEST_COMPILER)" bin "$<" -o "$@"
+
+# Check exact local/formal identities, callable shapes and signature/body publication boundaries.
+.PHONY: test-inspect-bindings
+test-inspect-bindings: $(STAGE2)/inspect/bindings
+	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(STAGE2)/inspect/bindings" tests/stage-2/inspect/bindings/cases.jsonc
+
+$(STAGE2)/inspect/bindings: tests/stage-2/inspect/bindings/rows.wove $(COMPILER_BUILD_INPUTS) $(TEST_COMPILER)
 	@mkdir -p "$(@D)"
 	"$(TEST_COMPILER)" bin "$<" -o "$@"
 
