@@ -2335,21 +2335,21 @@ static wvrt_slice wvrt_slice_subrange(wvrt_slice wvrtview, int32_t wvrtstart, in
 }
 
 // Narrow a shared view only after proving the signed offset and extent fit.
-wvrt_slice wvrt_slice_try_exact(wvrt_slice view, int32_t offset, int32_t extent) {
+wvrt_optional_slice wvrt_slice_try_exact(wvrt_slice view, int32_t offset, int32_t extent) {
 	// Subtract first so a large offset or extent cannot overflow or form an invalid pointer.
 	if (offset < 0 || offset > view.wvrt_length || extent < 0 || extent > view.wvrt_length - offset) {
-		return (wvrt_slice){NULL, -1, view.wvrt_element_size};
+		return (wvrt_optional_slice){false, {NULL, 0, view.wvrt_element_size}};
 	}
-	return wvrt_slice_subrange(view, offset, offset + extent);
+	return (wvrt_optional_slice){true, wvrt_slice_subrange(view, offset, offset + extent)};
 }
 
 // Extract a present shared view, including an empty one, at the written unwrap site.
-wvrt_slice wvrt_slice_require_present_at_span(wvrt_slice view, int32_t file, int32_t start, int32_t end) {
-	// A negative length is reserved for absence and is never readable as an ordinary view.
-	if (view.wvrt_length < 0) {
+wvrt_slice wvrt_slice_require_present_at_span(wvrt_optional_slice option, int32_t file, int32_t start, int32_t end) {
+	// An absent payload cannot be exposed as an ordinary readable view.
+	if (!option.wvrt_present) {
 		wvrt_trap_at_span(file, start, end, "optional view is absent");
 	}
-	return view;
+	return option.wvrt_value;
 }
 
 // Form a shared view relative to the first byte and retain the seed's line diagnostic.
