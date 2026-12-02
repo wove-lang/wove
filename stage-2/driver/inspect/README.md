@@ -55,7 +55,8 @@ version; the graph and queried module then use that same context.
 not native representation or body readiness. `target_observation` records the
 selected tool, packed arguments, bounded captured output, child status, transport
 error, overflow and target-observation error. Its `escaped_bytes` evidence uses
-`\xHH` for nonprintable bytes and doubled backslashes. Errors 1 through 5 mean
+`\xHH` for non-ASCII bytes, controls other than line feed, and backslashes
+(`\x5c`). Readable ASCII and line feeds remain unchanged. Errors 1 through 5 mean
 argument packing, transport, child failure, output overflow and unusable target
 facts respectively. A failed observation retains diagnostic 100 without guessing
 a host target or retrying another tool. With the OS established but deployment
