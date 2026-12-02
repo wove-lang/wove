@@ -739,10 +739,9 @@ test-stage-1-environment:
 
 # Lower the ordinary compiler entry directly with the Python seed.
 $(STAGE1)/wovec.c: $(COMPILER_ROOT) $(COMPILER_BUILD_INPUTS) $(SEED) $(BUILD_COMMAND) $(BUILD_VERSION) force-build-info
-	$(call build_versioned,mkdir -p "$(@D)"; c_output="$@.tmp.$$$$"; \
-		trap 'rm -f "$$c_output"' 0; $(PYTHON) "$(BUILD_COMMAND)" --stdout "$$c_output" -- \
-		env $(SEED_COMPILER) "$(COMPILER_ROOT)"; \
-		mv "$$c_output" "$@")
+	$(call build_versioned,mkdir -p "$(@D)"; \
+		$(PYTHON) "$(BUILD_COMMAND)" --stdout "$@" -- \
+		env $(SEED_COMPILER) "$(COMPILER_ROOT)")
 
 # Publish the generated pair after the seed has resolved and emitted its graph.
 define emit_seed_graph
