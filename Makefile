@@ -172,7 +172,7 @@ NATIVE_INTEROP_CHECKS := $(NATIVE_INTEROP_TESTS) test-native-numeric test-native
 	test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits test-stage-2-borrowed \
 	test-native-optional-array-fields-ledgers test-native-record-options-ledgers test-native-array-syntax-ledgers \
 	test-native-enum-array-payloads-ledgers \
-	test-native-enum-fixed-ledgers test-native-shared-index-ledgers
+	test-native-enum-fixed-ledgers test-native-shared-index-ledgers test-native-indexed-field-ledgers
 
 .PHONY: all clean stage-1 stage-2 self-host test test-stage-2 test-stage-2-json test-stage-2-cli test-stage-2-config test-stage-2-clang test-stage-2-diagnostics
 .PHONY: test-stage-2-hashing test-stage-2-blake2b test-stage-2-native test-stage-2-f80 test-stage-2-workers test-stage-2-process test-stage-2-version force-build-info
@@ -496,6 +496,13 @@ test-native-shared-index-ledgers: $(TEST_COMPILER)
 	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS)) \
 		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
 		"$(NATIVE_CLI_FIXTURES)/shared-index-references/tracked.tsv" "$(STAGE2)/shared-index-ledgers"
+
+# Verify indexed field loans preserve original byte backing and recursive parent/child cleanup.
+.PHONY: test-native-indexed-field-ledgers
+test-native-indexed-field-ledgers: $(TEST_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS)) \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"$(NATIVE_CLI_FIXTURES)/indexed-field-loans/tracked.tsv" "$(STAGE2)/indexed-field-ledgers"
 
 test-native-macro-modes:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check_macro_modes.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/macro-modes.tsv"

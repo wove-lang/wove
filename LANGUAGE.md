@@ -147,6 +147,13 @@ the index runs once and keeps its bounds check. Ordinary reads such as
 `(let item rows[index])` still copy copyable values. Indexed mutable record
 references retain their existing admission rules.
 
+A shared indexed record loan can continue through its fields, for example
+`(call inspect (& rows[index]/leaf))` or `(& rows[index]/leaf/bytes)`.
+Each step uses the same reference or array-view capability as the corresponding
+named record field. The index is evaluated once with its original bounds check,
+and the loan keeps the parent array alive. Unknown indices conservatively
+overlap the parent array for mutation and ownership checks.
+
 Copyable enum values can be fixed array elements, including through imported
 names and generic struct fields. A fixed array copies its elements by value;
 changing a copied array leaves the original unchanged. Nested fixed layouts
