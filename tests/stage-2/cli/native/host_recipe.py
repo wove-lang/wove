@@ -125,18 +125,25 @@ def check_step(compiler, fixtures, root, workspace, case, step, before, opened, 
     for stream in ('stdout', 'stderr'):
         raw = getattr(result, stream)
         value = None
+        checks = None
         # JSON pointers and delimited columns are external data formats, never source inspection.
         if stream + '_json' in expected:
             assert raw.endswith(b'\n'), (label, stream, raw)
             value = json.loads(raw)
-            check_json(value, expected[stream + '_json'], root.resolve(), str(compiler), saved)
+            checks = expected[stream + '_json']
         elif stream + '_tsv' in expected:
             assert raw.endswith(b'\n'), (label, stream, raw)
             layout = expected[stream + '_tsv']
             value = table_value(raw, layout)
-            check_json(value, layout.get('checks', []), root.resolve(), str(compiler), saved)
+            checks = layout.get('checks', [])
         elif stream in expected or stream + '_contains' not in expected:
             assert raw == recipe_bytes(expected.get(stream, ''), fixtures).replace(b'{project}', os.fsencode(root.resolve())), (label, stream, raw)
+        # Retain the recipe phase and stream when a structured assertion fails.
+        if checks is not None:
+            try:
+                check_json(value, checks, root.resolve(), str(compiler), saved)
+            except AssertionError as error:
+                raise AssertionError((label, stream, error)) from error
         # A substring expectation can accompany an exact or structured comparison.
         if stream + '_contains' in expected:
             assert str(resolve(expected[stream + '_contains'], root, str(compiler), saved)).encode() in raw, (label, stream, raw)
