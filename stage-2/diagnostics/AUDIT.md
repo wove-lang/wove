@@ -470,3 +470,27 @@ location. Plain Source 35 and unknown/malformed contexts remain generic.
 Neither renderer resolves a target or signature, nor proposes adding values
 or deleting potentially effectful arguments. Counts are read only at an
 already rejecting check; valid calls do not traverse extra operand chains.
+
+## Concrete scalar return types
+
+[#1506](https://github.com/wove-lang/wove/issues/1506) reserves context reason
+34, `scalar_return_type_mismatch`, and public `return.type_mismatch`. The
+existing literal and lexical/parameter-read checks already retain closed
+builtin expected/actual names. Only a failed expression at the actual return
+operand root, with the original whole-operand span and the checked function
+result confirming the expectation, acquires this explanation. Source 24 and
+all rejecting checks stay in place. Nested operator/argument failures, call
+results without retained type facts, nominal/native/array/callable types,
+return counts, malformed forms, fallthrough and earlier failures remain on
+their existing paths.
+
+The facts reuse `DiagnosticContext.argument_types` with ordinal zero and no
+parameter identity; no record grows. JSON exposes `expected_type` and
+`actual_type` without inventing an argument index, parameter or called name.
+The shared owned description writes the same two names for human output.
+Optional `return type declared here` evidence is limited to a matching direct
+builtin annotation in the actual function's original signature, normalized
+through that function's file and source base. The error-only signature-field
+walk never resolves another type or chooses an interned provider. Unavailable
+or substituted annotation evidence remains absent. Neither renderer diagnoses
+again or suggests a cast, deletion or replacement value.
