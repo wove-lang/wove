@@ -184,6 +184,9 @@ GRAPH_TESTS := $(GRAPH_LANGUAGE_TESTS) $(GRAPH_INTEROP_TESTS) $(GRAPH_TRACKED_TE
 NATIVE_CLI_TESTS := $(call suite_targets,native-cli,$(NATIVE_CLI_FIXTURES),test-native)
 NATIVE_INTEROP_TESTS := $(call suite_targets,native-interop,$(NATIVE_CLI_FIXTURES),test-native)
 # Keep the non-header native checks shared by the focused CI and complete local targets.
+# Keep numeric work independent while sharing the ordinary native test environment.
+NATIVE_NUMERIC_TESTS := test-native-numeric-sites test-native-half test-native-quad \
+	test-native-int128 test-native-int256
 NATIVE_INTEROP_CHECKS := $(NATIVE_INTEROP_TESTS) test-native-numeric test-native-library \
 	test-native-c-ext-library \
 	test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits test-stage-2-borrowed \
@@ -248,7 +251,9 @@ test-stage-2-interop-headers: $(NATIVE_HEADER_WORK)
 # Recursive Make inherits the four-worker jobserver and propagates any selected failure.
 test-stage-2-interop-headers-ci:
 	+$(MAKE) $(NATIVE_HEADER_CI_TARGETS)
-test-stage-2-interop-native: $(GRAPH_INTEROP_TESTS) $(NATIVE_INTEROP_CHECKS) test-stage-2-clang test-stage-2-f80
+# Offer the independent numeric work before the remaining native inventory.
+test-stage-2-interop-native: test-native-numeric $(GRAPH_INTEROP_TESTS) \
+	$(filter-out test-native-numeric,$(NATIVE_INTEROP_CHECKS)) test-stage-2-clang test-stage-2-f80
 test-stage-2-interop-native: test-native-byte-snapshot-failures test-native-packed-snapshot-failures
 
 # Keep complete header cases, runtime outcomes and native macro queries identical across shards.
@@ -397,9 +402,9 @@ STAGE_COMPARISON_TESTS := test-native-discovery test-native-emission
 
 NATIVE_TESTS := $(NATIVE_CLI_TESTS) $(NATIVE_INTEROP_TESTS) $(NATIVE_PARALLEL_TARGETS) $(NATIVE_HEADER_TARGETS) \
 	$(filter-out test-stage-2-header-shards,$(NATIVE_HEADER_AUX_TARGETS)) \
-	test-native-target-scope test-native-discovery test-native-debug test-native-parallel test-native-fmt test-native-numeric test-native-library \
+	test-native-target-scope test-native-discovery test-native-debug test-native-parallel test-native-fmt $(NATIVE_NUMERIC_TESTS) test-native-library \
 	test-native-c-ext-library test-native-library-cases test-native-library-units test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits $(NATIVE_HEADER_TESTS) test-native-stdlib-termination test-native-entries
-.PHONY: $(NATIVE_TESTS)
+.PHONY: $(NATIVE_TESTS) test-native-numeric
 
 $(NATIVE_TESTS): export WOVE_TEST_CLANG = $(CLANG)
 $(NATIVE_TESTS): export WOVE_TEST_CFLAGS = $(CFLAGS)
@@ -460,11 +465,22 @@ test-native-fmt:
 	sh "$(NATIVE_CLI_FIXTURES)/fmt/check.sh" "$(PYTHON)" "$(abspath $(TEST_COMPILER))"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/callers/cases.jsonc"
 
-test-native-numeric: $(NUMERIC_SITE_CHECK)
+# Let Make schedule the complete numeric families through its existing jobserver.
+test-native-numeric: $(NATIVE_NUMERIC_TESTS)
+
+test-native-numeric-sites: $(NUMERIC_SITE_CHECK)
 	"$(NUMERIC_SITE_CHECK)"
+
+test-native-half:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/half/check.py" "$(TEST_COMPILER)"
+
+test-native-quad:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/quad/check.py" "$(TEST_COMPILER)"
+
+test-native-int128:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/int128/check.py" "$(TEST_COMPILER)"
+
+test-native-int256:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/int256/check.py" "$(TEST_COMPILER)" runtime/probes/wide_integer.c stage-2/driver/bundled.wove
 
 # Exercise per-entry maps, profile selection and protected multi-entry publication.
