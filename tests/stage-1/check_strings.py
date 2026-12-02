@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "stage-1"))
-from syntax import Atom, Form, SourceError, parse
+from syntax import Atom, Form, SourceError, parse, type_prefix_form
 
 
 # Check the doc value and the source line of the declaration after it.
@@ -39,9 +39,36 @@ def check_equivalent(source: str, expected: list[str]) -> None:
 	assert parse(source) == parse(json.loads(canonical))
 
 
+# Normalize only the explicitly selected type specimen, retaining all source-line and metadata facts.
+def check_type_equivalent(source: str, expected: list[str]) -> None:
+	canonical, = expected
+
+	# The manifest wrapper identifies exactly one type operand; value expressions are never normalized.
+	def selected(text: str) -> Form:
+		module = parse(text)
+		declaration, = module.operands
+		assert isinstance(declaration, Form) and declaration.tag == "let"
+		operand, = declaration.operands
+
+		# Every child of this selected specimen has a type role; metadata remains byte-for-byte syntax.
+		def normalized(node):
+			node = type_prefix_form(node)
+			if isinstance(node, Atom):
+				return node
+			return Form(node.tag, tuple(normalized(child) for child in node.operands),
+				node.line, node.metadata, node.names, node.tag_line)
+
+		return Form(module.tag, (Form(declaration.tag, (normalized(operand),), declaration.line,
+			declaration.metadata, declaration.names, declaration.tag_line),), module.line,
+			module.metadata, module.names, module.tag_line)
+
+	assert selected(source) == selected(json.loads(canonical))
+
+
 # Read cases from the same manifest for both lexer spellings.
 def main(manifest: Path) -> None:
-	checks = {"value": check_value, "reject": check_rejected, "equivalent": check_equivalent}
+	checks = {"value": check_value, "reject": check_rejected, "equivalent": check_equivalent,
+		"type-equivalent": check_type_equivalent}
 	for line in manifest.read_text(encoding="utf-8").splitlines():
 		if line and not line.startswith("#"):
 			mode, label, source, *expected = line.split("\t")

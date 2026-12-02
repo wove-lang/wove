@@ -138,10 +138,20 @@ complete type expression: `[][]u8`, `[]([] u32)`, `[](& u32)`, and
 and prefix spellings can mix, including `(& []u8)`, `(mut []Header)`,
 `[](specialize Box T)`, and fixed `([] []u8 4u32)`. The prefix does not change
 which element types, ownership, permissions, or lifetimes are supported.
-It must touch its element; detached `[] T`, suffix `T[]`, fixed prefix `[N]T`,
-and compact type permissions such as `&T` are not introduced. Canonical
-`([] T)` and `([] T N)` remain accepted. Formatting preserves the authored
-type spelling, including adjacency to a parenthesized element.
+It must touch its element; detached `[] T`, suffix `T[]`, and fixed prefix `[N]T`
+are not introduced. Canonical `([] T)` and `([] T N)` remain accepted.
+Formatting preserves the authored type spelling, including adjacency to a
+parenthesized element.
+
+In type positions, `&T` is an alternative spelling of `(& T)`. Shared and
+array prefixes compose from right to left: `&[]u8` is `(& ([] u8))`, and
+`&[]&[]u8` is `(& ([] (& ([] u8))))`. A prefix can touch a complete
+parenthesized type, including `&([] u8 4u32)` and `&(specialize Box T)`.
+Mixed canonical forms such as `(& []&[]u8)` and delimiter-adjacent
+`(&([] u8))` remain accepted. These spellings retain the existing type,
+element, storage, ownership, permission, and lifetime checks. A shared
+prefix introduces no mutable prefix spelling: `&mutT` names a shared `mutT`,
+not a mutable `T`. Keep metadata on an explicit canonical wrapper.
 
 `[]` is the public array type head and operation namespace. The obsolete builtins `(array T)` and `array:alloc` are rejected. `array` remains an ordinary user identifier, including in type names and receiver expressions.
 
@@ -188,7 +198,7 @@ changing a copied array leaves the original unchanged. Nested fixed layouts
 and heap arrays of those layouts preserve the enum's nominal identity. Inline
 layout cycles remain invalid.
 
-In value expressions, `&name` is shorthand for `(& name)` when `name` is one complete bare binding identifier. It uses the same lookup, type, storage, permissions, lifetime, and ownership checks, including imported aliases, module values, and lexical shadowing. For example, write `(call consume &buffer)` or `(let view &buffer)`. Keep the wrapper when attaching metadata or borrowing a complex place. Compact field paths, indexing, receiver chains, parenthesized operands, type prefixes, and mutable prefixes are not supported: retain `(& row/bytes)`, `(& rows[index])`, `(& (...))`, type `(& T)`, and `(&mut buffer)`.
+In value expressions, `&name` is shorthand for `(& name)` when `name` is one complete bare binding identifier. It uses the same lookup, type, storage, permissions, lifetime, and ownership checks, including imported aliases, module values, and lexical shadowing. For example, write `(call consume &buffer)` or `(let view &buffer)`. Keep the wrapper when attaching metadata or borrowing a complex place. Compact field paths, indexing, receiver chains, parenthesized operands, and mutable prefixes are not supported: retain `(& row/bytes)`, `(& rows[index])`, `(& (...))`, and `(&mut buffer)`. Compound shared type prefixes remain type-only; they do not add value borrow forms.
 
 A borrow in a call lasts through the call. Binding a borrow with `let` holds the loan through the block. Exclusive loans require writable storage and exclude other access to the same place. Views can require an exact length, as in `(& ([] u8 4))`.
 
