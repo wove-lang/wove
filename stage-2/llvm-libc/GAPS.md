@@ -1017,6 +1017,7 @@ in C11, C17, and C23.
 | `strtold` | The result uses the exact `LongDouble` identity shared with `<math.h>`. The `strtold` selector reports a checked byte position within the original view, including its end, through `c-ext-cstr-offset`. The `strtold_value` selector supplies a fixed native `char **` null. Both use the original C function and preserve its native result and `errno`. Wove trusts the authored bridge; Clang reports native call incompatibilities while compiling the emitted C. Installed bundled and project fixtures compare complete and partial conversion, no conversion, and range errors with C. |
 | `strtof32_value` and `strtof64_value` | GNU/Linux value-only selectors call `strtof32` and `strtof64` with checked C-string input and a fixed native `char **` null. Their results use the canonical `Float32` and `Float64` identities selected privately from `<math.h>`, allowing direct forwarding into the corresponding neighbor operations without exporting more types or converting builtin floats. |
 | `strtof32x_value` | GNU/Linux value-only parsing uses the canonical `Float32x` identity selected privately from `<math.h>`, checked C-string input and a fixed native `char **` null. Builtin `f64`, `Float64` and separately declared `_Float32x` aliases remain distinct. |
+| `strtof64x_value` | GNU/Linux value-only parsing privately selects canonical `Float64x` from `<math.h>`. Checked C-string input and a fixed native `char **` null preserve the selected native result and errno/fenv without a positional parser or implicit conversion. |
 
 ### Native Float32 and Float64 value parsing
 
@@ -1167,6 +1168,52 @@ scope; the broader native-family work stays open in #318.
 
 [GNU native floating families](https://snapshots.sourceware.org/glibc/trunk/latest/manual/html_node/Mathematics.html),
 [GNU value parsing](https://snapshots.sourceware.org/glibc/trunk/latest/manual/html_node/Parsing-of-Floats.html).
+
+### Native Float64x values
+
+The GNU/Linux `Float64x` alias preserves `_Float64x` for `nextupf64x`,
+`nextdownf64x` and value-only `strtof64x_value` (#1489). The stdlib bridge
+selects the canonical math type privately. Checked C-string input and a
+fixed native `char **` null preserve the existing no-end-position contract.
+Ordinary Wove locals, renamed imports and helper parameters/results retain
+this exact identity. Builtin `f64`, `Float64`, `Float32x`, `LongDouble` and
+separately declared `_Float64x` aliases remain distinct.
+
+Recorded Clang/glibc facts for the exercised SDKs give 16-byte objects and
+16-byte alignment on both architectures. Arm64 uses binary128 semantics
+with 113-bit precision; amd64 uses x87 extended semantics with 64-bit
+precision and 80 meaningful bits. The amd64 ABI's six trailing padding
+bytes are indeterminate and excluded from every semantic comparison.
+Clang's canonical C spelling is `long double` on both targets; this native
+fact does not equate any Wove aliases. Native compilation and actual
+runtime observations remain separately attributed.
+
+A shared test-only representation helper seeds 30 native patterns for each
+actual format: signed zeros, subnormals, normal and finite-limit neighbors,
+infinities and signed quiet/signaling NaNs. It compares meaningful bits,
+native classification and sign, and proves that differing amd64 padding is
+ignored while a semantic change is detected. The grouped math recipe checks
+480 actual/reference result/input comparisons per full run, using the same
+native neighbor operation through independent volatile call targets.
+
+The grouped stdlib recipe compares 248 native parser results/status pairs
+from 31 inputs across four rounding modes and clear/pre-seeded sticky flags.
+The inputs exercise both formats' precision, subnormal and finite boundaries,
+as well as ordinary, empty, trailing, infinity, NaN and range cases. Result
+comparison excludes padding and observes each target's actual errno/fenv
+behavior without assuming equal precision or exception behavior. Parsed
+values also flow to both neighbor directions. Owned environment and private
+thread-locale cleanup, embedded-NUL rejection, nominal type diagnostics,
+private type selection and native profile errors retain both provider origins.
+
+Existing math/stdlib scheduling and optimized sanitizer configurations are
+reused. SDK syntax/object compilation remains separate from actual native
+Linux runtime evidence. `_Float128` APIs, decimal families, positional
+parsers and compiler/type/runtime expansion remain outside this slice;
+#318 stays open.
+
+[Arm AAPCS64](https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst),
+[AMD64 psABI](https://gitlab.com/x86-psABIs/x86-64-ABI/-/blob/master/x86-64-ABI/low-level-sys-info.tex).
 
 ### Native long-double members
 
@@ -1607,7 +1654,7 @@ source and the coverage sections above identify the contracts already enabled.
 | `assert.h` `static_assert` | See [Bundled assert coverage](#bundled-assert-coverage). |
 | `dirent.h` `readdir_r`, `readdir64_r`, scan and comparator families, Darwin Blocks variants and Darwin `getdirentries` | Represent runtime-sized native storage and nullable aliases, owned result vectors, native-record callbacks and indirect borrows, and C Blocks. Gate the raw Darwin interface on its inode ABI. |
 | `fcntl.h` optional flags and native records/commands | The shared and target-specific flag catalogs, selected optional flags, scalar and record commands, and Linux seal operations are enabled under their existing contracts. Remaining notes concern private/retired or absent commands, retained range arrays/pages, and signature records whose pointer field can encode an image offset. Reserved flags are not usable additions. See [Bundled fcntl coverage](#bundled-fcntl-coverage). |
-| `math.h` `FP_CONTRACT`, `FENV_ROUND`, decimal and `_FloatN` or `_FloatNx` families, Darwin compatibility names and `struct exception` | Translation directives are not scalar declarations. Existing native evaluation/long-double aliases, the four native Float32/Float64 nextup/down operations (#1478), the native Float32x neighbor/value-parsing family (#1486), and the glibc compatibility functions are enabled; Darwin compatibility names remain deprecated. Unprovided decimal and `_FloatN`/`_FloatNx` families need their exact selected type identities, valid native-value usage and behavior coverage assessed individually, rather than a blanket compiler prerequisite. `struct exception` contains a raw character pointer, and `complex.h` has its own ABI. |
+| `math.h` `FP_CONTRACT`, `FENV_ROUND`, decimal and `_FloatN` or `_FloatNx` families, Darwin compatibility names and `struct exception` | Translation directives are not scalar declarations. Existing native evaluation/long-double aliases, the four native Float32/Float64 nextup/down operations (#1478), the native Float32x (#1486) and Float64x (#1489) neighbor/value-parsing families, and the glibc compatibility functions are enabled; Darwin compatibility names remain deprecated. Unprovided decimal and `_FloatN`/`_FloatNx` families need their exact selected type identities, valid native-value usage and behavior coverage assessed individually, rather than a blanket compiler prerequisite. `struct exception` contains a raw character pointer, and `complex.h` has its own ABI. |
 | `signal.h` `SIG_DFL`, `SIG_IGN`, `SIG_ERR`, `signal`, `bsd_signal`, and `sigset` | Represent native function pointer values and sentinel constants with the correct C calling convention and lifetime. |
 | `signal.h` `Action`, `sigaction`, and its `SA_*` flags | Bind the native callback-bearing union and platform-typed flag members. |
 | `signal.h` `SS_ONSTACK`, `SS_DISABLE`, `Stack`, `sigaltstack`, `MINSIGSTKSZ`, and `SIGSTKSZ` | Track stack storage retained by the thread until disabled or exited. Read runtime-sized header values where required. |

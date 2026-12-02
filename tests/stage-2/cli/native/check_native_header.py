@@ -21,6 +21,12 @@ def stage_project(fixtures, project, header, source, standard, flags, macro=None
 	# Both bridge origins read the same native header through distinct import keys.
 	for name in ("project.wove", "oracle.h", "user.h"):
 		shutil.copy2(fixtures / name, project / name)
+	assets = fixtures / "assets.tsv"
+	# Explicit shared test assets keep representation helpers in one focused module.
+	if assets.is_file():
+		# Asset paths are fixture-relative declarations, without inspecting native source.
+		for name, relative in manifest_rows(assets):
+			shutil.copy2(fixtures / relative, project / name)
 	template = (fixtures / source).read_text()
 	# Selection cases substitute one explicit Wove import for the diagnostic.
 	if selection is not None:
