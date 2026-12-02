@@ -102,9 +102,9 @@ or emit code. The default authored declaration query keeps its existing behavior
 An exact checked target operand selects its resolved definition. The source and
 local tokens of an aliased import select that same definition. A position outside
 a target operand selects its containing named function; a call argument does not
-select the enclosing call's callee. A callable local or formal has no exact runtime
-target: selecting its indirect-call operand reports `selected_indirect_operand`
-and null declaration/inventory fields.
+select the enclosing call's callee. Declaration and reference queries additionally
+select supported lexical/formal binding operands as described below. Callers and
+callees retain named-function selection; indirect runtime targets remain unknown.
 
 Checked responses identify `identity_space:"checked_source"`. Their declaration
 rows refer to each file's semantic source tree, before generic clones; these can
@@ -120,7 +120,8 @@ names and canonical types, its result, and exact borrowed-result formal provenan
 in `return_origin`. `return_scratch_parameter` names the formal supplying scratch
 storage, or is -1. This slice projects primitives, void, array owners, slices,
 place references, fixed arrays and named layouts. Other type shapes, including
-callable types and optional descriptors, explicitly use `kind:"unavailable"`;
+optional descriptors, explicitly use `kind:"unavailable"`; callable types use the
+existing interned parameter/result signature;
 `coverage.type_projection:"partial"` describes this rendering boundary.
 
 References retain definitions, import selections, direct calls, function values,
@@ -147,3 +148,46 @@ in `semantic_diagnostics`; body-derived inventories are null because the normal
 planner does not publish a completed call array on failure. Native facts required
 for planning are capability gaps, not invented types or semantic errors. Ordinary
 compiler invocation performs none of the reference projection work.
+
+## Checked local and formal bindings
+
+`declaration --checked` and `references` also select the exact defining name or
+supported use of an ordinary lexical `let`/`let-mut` or function parameter.
+`declaration.target` identifies the original file, declaration, defining-name and
+owning-function rows in `checked_source` space. Shadowed names remain distinct.
+`checked_instances` retains every checked specialization's declared `type` and
+instance/formal identity; an authored generic span never chooses a single type.
+`rebindable` describes replacement of the binding slot. Its type separately
+records shared/mutable access to the referred value. In particular, an immutable
+binding can hold a mutable slice, and a mutable scalar reference formal can write
+the caller's place without replacing its own parameter descriptor.
+
+The closed reference roles are:
+
+| Role | Established fact |
+| --- | --- |
+| `definition` | Exact local/formal defining name, per checked instance |
+| `read` | Checked ordinary value or named view access |
+| `whole_assignment` | Checked whole local/formal destination |
+| `shared_loan`, `mutable_loan` | Explicit whole named place/view loan |
+| `move` | Explicit named nonoptional Wove owner transfer |
+| `callable_invocation` | Evaluated named callable binding operand |
+
+`span` locates the checked expression/form and `operand_span` the precise name.
+Incidental child reads under a write, explicit loan or move are suppressed.
+An invocation's `target` is the static binding identity and `runtime_target` is
+null, including when a local's initializer is a function reference. Callable
+`type` values render ordered `parameters` and `result` from the checked shape.
+There is no inferred runtime call graph.
+
+Binding coverage explicitly excludes loop/case binders, module/global/type/member
+inventories, projected/optional/native owner roles, executed paths, transitive
+alias effects and lifetime timelines. Identified unsupported roles or unproven
+clone-origin mappings make the result partial. `complete` covers only the closed
+roles and checked instances in this saved graph, with type rendering still
+explicitly partial. References retain repeated instances at shared source spans.
+
+After a body error, established formal types remain available, but references are
+null and local declarations are unavailable. Selecting an authored local name at
+that boundary yields a partial null declaration rather than an enclosing-function
+substitute. The compiler's original semantic diagnostic remains unchanged.
