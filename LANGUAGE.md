@@ -132,6 +132,17 @@ An immutable module fixed array with non-owning elements can lend a shared view 
 
 A local fixed array can lend its original inline storage when its elements are copyable and carry no owned storage or retained loans. This includes named structs and enums, imported aliases, and supported generic specializations. Exact and unbounded helper views preserve nominal element identity. An exclusive view still requires a mutable place, and every view keeps the existing extent, conflict, and return-origin checks.
 
+`[]T` is an alternative spelling of `([] T)`. Each adjacent `[]` prefixes one
+complete type expression: `[][]u8`, `[]([] u32)`, `[](& u32)`, and
+`[][](& u32)` reuse the corresponding nested canonical types. Parenthesized
+and prefix spellings can mix, including `(& []u8)`, `(mut []Header)`,
+`[](specialize Box T)`, and fixed `([] []u8 4u32)`. The prefix does not change
+which element types, ownership, permissions, or lifetimes are supported.
+It must touch its element; detached `[] T`, suffix `T[]`, fixed prefix `[N]T`,
+and compact type permissions such as `&T` are not introduced. Canonical
+`([] T)` and `([] T N)` remain accepted. Formatting preserves the authored
+type spelling, including adjacency to a parenthesized element.
+
 `[]` is the public array type head and operation namespace. The obsolete builtins `(array T)` and `array:alloc` are rejected. `array` remains an ordinary user identifier, including in type names and receiver expressions.
 
 The `&` head denotes a shared type in type position and a shared loan in expression position. `shared` remains an ordinary user identifier.

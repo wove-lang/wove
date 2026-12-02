@@ -52,7 +52,7 @@ TOKEN = re.compile(
 )
 # The seed only interprets brackets in executable operands.
 BODY_TOKEN = re.compile(TOKEN.pattern.replace(
-	r'(?P<atom>[^\s();"`]+)', r'(?P<atom>\[\][^\s();"`\[\]]*|[^\s();"`\[\]]+)|(?P<index_open>\[)|(?P<index_close>\])'
+	r'(?P<atom>[^\s();"`]+)', r'(?P<atom>(?:\[\])+[^\s();"`\[\]]*|[^\s();"`\[\]]+)|(?P<index_open>\[)|(?P<index_close>\])'
 ))
 INDEX_BASE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:/[A-Za-z_][A-Za-z0-9_]*)*")
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -245,12 +245,33 @@ def read_form(children: list[Node], line: int, parents: list[tuple[int, list[Nod
 	return node
 
 
-# Read one IR tree and record each form's opening line.
+# Count complete leading array pairs without treating qualified value operations as type prefixes.
+def array_prefix_depth(text: str) -> int:
+	cursor = 0
+	# Repeated pairs each wrap one complete following type expression.
+	while text.startswith("[]", cursor):
+		cursor += 2
+	# A single qualified array namespace remains an ordinary operation word.
+	if cursor == 2 and text[cursor:].startswith(":"):
+		return 0
+	return cursor // 2
+
+
+# Reuse canonical array type forms and preserve the original prefix's authored line.
+def wrap_array_prefix(element: Node, depth: int, line: int) -> Node:
+	# The existing readers retain every element, permission, and supported-subset decision.
+	for _ in range(depth):
+		element = Form("[]", (element,), line, tag_line=line)
+	return element
+
+
+# Fold Wove syntax into forms while retaining opaque metadata and original source lines.
 def parse(source: str) -> Form:
 	# Keep logical lines and raw string values consistent with file input.
 	source = source.replace("\r\n", "\n").replace("\r", "\n")
 	stack: list[tuple[int, list[Node]]] = [(1, [])]
 	indexes: set[int] = set()
+	array_prefixes: dict[int, tuple[int, int]] = {}
 	body_depth = metadata_depth = -1
 	line = 1
 	cursor = 0
@@ -325,6 +346,10 @@ def parse(source: str) -> Form:
 				raise SourceError(line)
 			start, children = stack.pop()
 			node = read_form(children, start, stack)
+			prefix = array_prefixes.pop(depth, None)
+			# An adjacent parenthesized type supplies the complete operand of every pending pair.
+			if prefix is not None:
+				node = wrap_array_prefix(node, prefix[0], prefix[1])
 			# Leave an opaque metadata entry or an executable body at its own closer.
 			if depth == metadata_depth:
 				metadata_depth = -1
@@ -350,6 +375,7 @@ def parse(source: str) -> Form:
 		elif kind == "atom":
 			node = Atom(token, line)
 			depth = len(stack) - 1
+			head = not stack[-1][1]
 			# Metadata payloads stay raw. Only a real Wove function introduces an executable body.
 			if metadata_depth < 0 and not stack[-1][1] and depth not in indexes:
 				if token.startswith(":"):
@@ -358,6 +384,18 @@ def parse(source: str) -> Form:
 						and open_head(stack[-2][1]) == "fn"
 						and declaration_context(stack[:-2], "fn") == "wove"):
 					body_depth = depth
+			# Prefix types are operands only; metadata and form heads keep their written grammar.
+			if metadata_depth < 0 and not head:
+				prefix = array_prefix_depth(token)
+				element = token[prefix * 2:]
+				# A named terminal becomes the same nested array structure as its canonical spelling.
+				if prefix and IDENTIFIER.fullmatch(element):
+					node = wrap_array_prefix(Atom(element, line), prefix, line)
+				# A prefix binds an immediately adjacent form, never a detached following operand.
+				elif prefix and not element and cursor < len(source) and source[cursor] == "(":
+					array_prefixes[len(stack)] = (prefix, line)
+					previous_kind = "array_prefix"
+					continue
 		# Reject characters that match no token kind.
 		else:
 			raise SourceError(line)
