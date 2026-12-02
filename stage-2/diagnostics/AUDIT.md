@@ -522,3 +522,25 @@ file/span/type is reported in stable graph order. Distinct concrete types and
 separately retained authored step spans remain distinct. Roots are independent:
 a shared provider may report once per root, as with existing root reports.
 No command-wide log or new warning flags are introduced.
+
+## Exact integer operator operands
+
+[#1546](https://github.com/wove-lang/wove/issues/1546) reserves context reason
+35, `scalar_operator_operand_type_mismatch`, and public
+`operator.operand_type_mismatch`. Source 24 and the rejecting operand's exact
+primary byte span stay unchanged. Only a retained `BuiltinMismatchRead` at
+that node can acquire the checked direct parent's exact integer arithmetic
+or comparison requirement. The numeric operand requirement, rather than a
+comparison's boolean result, must confirm the captured expected type.
+Explicit type-operand equality, shifts, floats, unproven types and rewritten
+postfix spans keep their established paths. No resolver or checker runs again.
+
+The error-only ordinal zip follows the parent's already checked sibling order,
+bounded by its completed unary or binary arity. `ArgumentTypeFacts` transports
+the two closed canonical names and the one-based operand index without growing
+any record. JSON exposes `expected_type`, `actual_type` and `operand_index`.
+The shared owned description writes the same names and ordinal for human
+output, without inventing parameter, binding or declaration provenance or
+suggesting a cast. Earlier resolution, arity, move, loan, return-root and
+ordinary argument failures retain precedence. Valid expressions do no extra
+work. Missing, equal or unknown facts retain the generic fallback.
