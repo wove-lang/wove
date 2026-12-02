@@ -56,6 +56,7 @@ before the prefix (`-0x80i8`). Write bytes as typed integers.
 | Bitwise operations | `and`, `or`, `xor`, and `not` on `u32` and `u64`. |
 | Shifts and rotation | `shl` and `shr` on `u32` and `u64`, and `u64:rotr`. Counts are `i32` and less than the bit width. |
 | Checked conversions | `(int:convert T value)`, `(T:from-S value)`, and `(S:to-T value)` between the five integer types, with `value.to-T` for typed receivers |
+| Native integer boundaries | `(u32:fits value)` tests an existing builtin or native integer without narrowing it; `(int:eq T left right)` compares exact builtin/native integer operands in source order. These support the shared native writer's count and error handling. |
 | Boolean logic | `bool:and`, `bool:or`, and `bool:not` |
 
 Decode exact byte views with `u16:from-le-bytes`, `u16:from-be-bytes`,
