@@ -351,6 +351,8 @@ test-native-inspect: $(TEST_COMPILER)
 	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" tests/stage-2/cli/native/inspect/fields/cases.jsonc
 	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" tests/stage-2/cli/native/inspect/metadata/pure-cases.jsonc
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" tests/stage-2/cli/native/inspect/metadata/native-cases.jsonc
+	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" tests/stage-2/cli/native/inspect/types/pure-cases.jsonc
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" tests/stage-2/cli/native/inspect/types/native-cases.jsonc
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" tests/stage-2/cli/native/inspect/target/cases.jsonc
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" tests/stage-2/cli/native/inspect/scalars/cases.jsonc
 

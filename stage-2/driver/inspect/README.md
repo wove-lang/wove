@@ -172,11 +172,35 @@ function definition. An uninstantiated generic has an empty instance array and
 explicit incomplete template coverage. Each instance includes ordered parameter
 names and canonical types, its result, and exact borrowed-result formal provenance
 in `return_origin`. `return_scratch_parameter` names the formal supplying scratch
-storage, or is -1. This slice projects primitives, void, array owners, slices,
-place references, fixed arrays and named layouts. Other type shapes, including
-optional descriptors, explicitly use `kind:"unavailable"`; callable types use the
-existing interned parameter/result signature;
-`coverage.type_projection:"partial"` describes this rendering boundary.
+storage, or is -1. The shared type renderer projects primitives, void, array
+owners, slices, place references, fixed arrays, named layouts and interned
+callable parameter/result signatures.
+
+An optional type uses `kind:"optional"` with its exact checked `payload` type.
+Supported payloads include owned arrays, ordinary nominal records, borrowed
+descriptors and native record loans. Array ownership, shared/mutable access and
+distinct nominal identities stay on the payload. Caller-backed native records
+use `kind:"buffered_record"` with their nominal `element`; the existing
+`return_origin` and `return_scratch_parameter` retain their actual lifetime
+context. A lexical fallible-slice binding reads its payload from the retained
+checked initializer, preserving the original element type rather than assuming
+bytes. Without that context its type remains unavailable. No additional language
+contexts are admitted: optional array formals and the existing closed ordinary
+record-option contexts retain their normal diagnostics.
+
+An established native scalar uses `kind:"native_scalar"`, canonical Wove name,
+file/declaration/specialization identity and the known finite `category` code.
+`authored_c_type` retains the original opaque source literal and defining-file
+byte span. Neither category1 nor C spelling establishes width, signedness, size,
+layout, ABI compatibility or limits. `representation` explicitly remains
+`kind:"unavailable"` with reason `native_representation_not_retained`.
+Resource Owner loan/access context is a separate projection limit and stays
+unavailable with reason `native_owner_access_context_not_projected`.
+
+These additions reuse the existing checked tables and observations for function,
+field and binding queries. Other type shapes remain unavailable, and
+`coverage.type_projection:"partial"` continues to describe the rendering boundary
+even when named-function coverage is complete.
 
 References retain definitions, import selections, direct calls, function values,
 worker handlers and worker launches as distinct roles. Both tokens of an aliased
@@ -321,6 +345,7 @@ metadata and refresh the snapshot. Stale or unavailable declarations and the
 four-MiB output limit keep their existing behavior.
 
 This source projection performs no native observation. Checked queries retain
-their existing lazy observations and publication boundaries. Native `Size` and
-optional descriptor type rendering remain separate, explicitly partial facts;
-authored lifecycle pragmas do not establish native widths or signedness.
+their existing lazy observations and publication boundaries. Checked type objects
+separate retained native identity/category and optional payloads from unavailable
+native representation. Authored lifecycle pragmas do not establish native widths
+or signedness.
