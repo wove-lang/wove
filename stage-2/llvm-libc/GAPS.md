@@ -1065,14 +1065,49 @@ in strict C23 profiles. Checked-format NUL rejection, output extent guards,
 nominal argument identities and overlapping loans remain explicit controls.
 The existing optimized address/undefined sanitizer recipes are reused.
 
-The `_Float32`, `_Float64`, `_Float32x`, `_Float64x` and `_Float128`
-companions have separately observed GNU-only native availability but remain
-outside this first formatting slice. Decimal, encoding and unavailable
-platform variants remain unprovided. SDK syntax/object checks are separate
+The extended native companions below reuse this formatting protocol.
+Decimal, encoding and unavailable platform variants remain unprovided.
+SDK syntax/object checks are separate
 from supported native Linux runtime evidence; #318 remains open.
 
 [GNU floating output](https://sourceware.org/glibc/manual/2.41/html_node/Printing-of-Floats.html),
 [C23 draft, sections 7.24.1.3 and 7.23.6.5](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n3096.pdf).
+
+### Native FloatN and FloatNx value formatting
+
+GNU/Linux `strfromf32`, `strfromf64`, `strfromf32x`, `strfromf64x` and
+`strfromf128` (#1556) accept the existing canonical math `Float32`,
+`Float64`, `Float32x`, `Float64x` and `Float128` identities, respectively.
+Stdlib imports those types privately. Builtin floating operands, other
+canonical types and independently authored native aliases remain distinct;
+native producers can forward their values through ordinary Wove helpers.
+
+These fixed calls use the ordinary trio's exclusive byte-view/native `Size`
+capacity, checked C-string format and native signed `int` result. The same
+caller-authored valid-format obligation, zero-capacity behavior, truncation,
+NUL termination and full would-have-written count apply. No new type,
+conversion, constructor, pragma, format parser or product wrapper is added.
+
+Both pinned glibc SDK targets expose the five companions in GNU profiles
+under C11/C17/C23. The other six screened profiles and Darwin lack these
+declarations. Declaration-only Wove checks trust the authored bridge;
+Clang diagnoses native uses under the actual feature flags and C mode.
+No native absence is turned into a Wove declaration audit. `strfromf16` and
+`strfromf128x` remain deferred: neither name was present in the screened
+contexts, and corresponding canonical Wove types are not provided.
+
+The grouped formatter oracle reuses environment ownership, guarded output,
+capacity and count/status comparisons for five actual native argument types.
+Each complete client checks 3,840 native result/status pairs plus five early
+calls, using independent volatile references, every rounding mode and both
+sticky-flag states. The native Float64x/Float128 range corpus preserves
+target-specific precision without narrowing through builtin floats. Partial
+setup failures, normal and early cleanup retain the existing errno/fenv and
+private-locale checks. Both declaration origins use the shared header runner
+and unchanged plain/optimized sanitizer recipes; no CI shard is added.
+Nominal/alias, helper forwarding, loans, NUL formats and extent failures
+remain explicit controls. Native SDK object evidence is recorded separately
+from supported Linux link/runtime results. The wider #318 inventory stays open.
 
 ### Native Float32 and Float64 value parsing
 
