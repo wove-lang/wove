@@ -91,14 +91,10 @@ NATIVE_HEADER_AUX_TARGETS := test-stage-2-header-shards $(foreach group,$(NATIVE
 NATIVE_HEADER_WORK := $(NATIVE_HEADER_TARGETS) $(NATIVE_HEADER_AUX_TARGETS)
 NATIVE_HEADER_PARTITION ?=
 NATIVE_HEADER_PARTITIONS ?= 3
-# Reject invalid or empty selections before Make can run any partial suite.
-ifneq ($(filter test-stage-2-interop-headers-ci,$(MAKECMDGOALS)),)
-NATIVE_HEADER_CI_TARGETS := $(shell $(PYTHON) "$(NATIVE_CLI_FIXTURES)/headers/partitions.py" \
-	"$(NATIVE_HEADER_PARTITION)" "$(NATIVE_HEADER_PARTITIONS)" $(NATIVE_HEADER_WORK))
-ifeq ($(strip $(NATIVE_HEADER_CI_TARGETS)),)
-$(error Invalid or empty native header CI partition)
-endif
-endif
+# Validate only when the CI recipe is reached, including through another goal.
+NATIVE_HEADER_CI_TARGETS = $(or $(shell $(PYTHON) "$(NATIVE_CLI_FIXTURES)/headers/partitions.py" \
+	"$(NATIVE_HEADER_PARTITION)" "$(NATIVE_HEADER_PARTITIONS)" $(NATIVE_HEADER_WORK)),\
+	$(error Invalid or empty native header CI partition))
 WORKER_FIXTURES := $(NATIVE_CLI_FIXTURES)/workers
 WORKER_RUNTIME := $(STAGE2)/workers/runtime.o
 WORKER_PROBE := $(STAGE2)/workers/failure
@@ -244,7 +240,9 @@ test-stage-2-utilities: test-stage-2-hashing test-stage-2-json test-stage-2-cli 
 	test-stage-2-diagnostics test-stage-2-blake2b test-stage-2-cache test-stage-2-byte-spans
 test-stage-2-interop: test-stage-2-interop-headers test-stage-2-interop-native
 test-stage-2-interop-headers: $(NATIVE_HEADER_WORK)
-test-stage-2-interop-headers-ci: $(NATIVE_HEADER_CI_TARGETS)
+# Recursive Make inherits the four-worker jobserver and propagates any selected failure.
+test-stage-2-interop-headers-ci:
+	+$(MAKE) $(NATIVE_HEADER_CI_TARGETS)
 test-stage-2-interop-native: $(GRAPH_INTEROP_TESTS) $(NATIVE_INTEROP_CHECKS) test-stage-2-clang test-stage-2-f80
 test-stage-2-interop-native: test-native-byte-snapshot-failures test-native-packed-snapshot-failures
 

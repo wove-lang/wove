@@ -65,7 +65,8 @@ def main():
 		compiler = stage / "compiler"
 		compiler.touch()
 		transport = stage / "transport.mk"
-		transport.write_text(".PHONY: partition-inventory\npartition-inventory:\n"
+		transport.write_text(".PHONY: partition-inventory partition-parent\n"
+			"partition-parent: test-stage-2-interop-headers-ci\npartition-inventory:\n"
 			"\t@printf '%s\\n' $(NATIVE_HEADER_WORK)\n"
 			"$(NATIVE_HEADER_WORK):\n"
 			f'\t@$(PYTHON) "{Path(__file__).resolve()}" --child "$(PARTITION_TEST_LOG)" "$@" "$(PARTITION_TEST_FAIL)"\n')
@@ -77,12 +78,16 @@ def main():
 		# Preserve production prerequisites while substituting only the scheduled leaf actions.
 		def run(arguments, *, observed=False, fail="", log=None):
 			argv = [*common, *(["-f", str(transport)] if observed else []), *arguments]
+			if observed:
+				argv.append("MAKE=" + shlex.join([make, "-f", str(root / "Makefile"), "-f", str(transport),
+					"-o", str(compiler), "-o", str(stage / "build/stage-1/runtime.o"),
+					"-o", str(stage / "build/stage-2/utime/oracle")]))
 			return subprocess.run(argv, cwd=root, capture_output=True, text=True, timeout=60,
 				env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "MAKEFLAGS": "",
 					"PARTITION_TEST_LOG": str(log), "PARTITION_TEST_FAIL": fail})
 
 		result = run(["partition-inventory"], observed=True)
-		assert result.returncode == 0, result.stderr
+		assert result.returncode == 0, result.stderr[-4000:]
 		inventory = result.stdout.splitlines()
 		assert inventory and len(inventory) == len(set(inventory))
 		auxiliary = {"test-stage-2-header-shards", "test-native-utime-oracle",
@@ -103,11 +108,12 @@ def main():
 			arguments = ["test-stage-2-interop-headers-ci", f"NATIVE_HEADER_PARTITION={index}", "NATIVE_HEADER_PARTITIONS=3"]
 			planned = select_work(index, 3, inventory)
 			log = stage / f"partition-{index}.jsonl"
-			result = run(["-j4", *arguments], observed=True, log=log)
-			assert result.returncode == 0, result.stderr
+			goals = ["partition-parent", *arguments[1:]] if index == 1 else arguments
+			result = run(["-j4", *goals], observed=True, log=log)
+			assert result.returncode == 0, result.stderr[-4000:]
 			peak = completed(log, planned)
 			dry = run(["-n", *arguments])
-			assert dry.returncode == 0, dry.stderr
+			assert dry.returncode == 0, dry.stderr[-4000:]
 			partition_contexts = runner_selections(dry.stdout)
 			assert {name for name, _, _ in partition_contexts} == set(registered)
 			selected_contexts.extend(partition_contexts)
@@ -117,7 +123,7 @@ def main():
 		assert Counter(selected_contexts) == Counter(contexts)
 		log = stage / "full.jsonl"
 		result = run(["-j4", "test-stage-2-interop-headers"], observed=True, log=log)
-		assert result.returncode == 0, result.stderr
+		assert result.returncode == 0, result.stderr[-4000:]
 		completed(log, inventory)
 
 		# Rejected coordinates and empty inventories cannot run a successful partial or default goal.
@@ -125,6 +131,8 @@ def main():
 			result = run(["test-stage-2-interop-headers-ci", f"NATIVE_HEADER_PARTITION={index}", f"NATIVE_HEADER_PARTITIONS={count}"])
 			assert result.returncode != 0 and "Invalid or empty native header CI partition" in result.stderr
 		result = run(["test-stage-2-interop-headers-ci", "NATIVE_HEADER_PARTITION=1", "NATIVE_HEADER_WORK="])
+		assert result.returncode != 0 and "Invalid or empty native header CI partition" in result.stderr
+		result = run(["partition-parent", "NATIVE_HEADER_PARTITION="], observed=True)
 		assert result.returncode != 0 and "Invalid or empty native header CI partition" in result.stderr
 		for work in ([], ["duplicate", "duplicate"]):
 			try:
@@ -139,7 +147,7 @@ def main():
 		log = stage / "failed.jsonl"
 		result = run(["-j4", "test-stage-2-interop-headers-ci", "NATIVE_HEADER_PARTITION=1"],
 			observed=True, log=log, fail=inventory[0])
-		assert result.returncode != 0 and "Error 7" in result.stderr, result.stderr
+		assert result.returncode != 0 and "Error 7" in result.stderr, result.stderr[-4000:]
 		assert any(json.loads(line)[1:] == ["end", inventory[0]] for line in log.read_text().splitlines())
 		print(f"{len(inventory)} work units preserved exactly once, including all auxiliary targets; invalid selections and failed children rejected")
 
