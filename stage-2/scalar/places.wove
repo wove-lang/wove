@@ -4,7 +4,53 @@
 	(:doc "Compare checked binding identities and static field paths without changing loan state.")
 
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
-	(use wove-file "./expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "./expression_rows.wove" (only (type ScalarExpression) is_indexed_record_place))
+
+	(struct PlaceOrigin
+		(:doc "Separate the original storage identity and conservative conflict path from the emitted subobject path.")
+		(fields (target i32) (local bool) (path i32)))
+
+	(fn loan_place_origin
+		(:doc "An indexed subobject retains its parent array's namespace and overlap boundary.")
+		(params (binding ScalarExpression) (place i32)) (returns PlaceOrigin)
+		(body
+			(if
+				(:doc "The indexed address transports its original array identity independently of the runtime source file.")
+				(call is_indexed_record_place binding)
+				(then (return (PlaceOrigin.new (target binding/auxiliary_first)
+					(local binding/borrowed_owner) (path binding/projection)))))
+			(return (PlaceOrigin.new (target binding/target)
+				(local (binding/kind.eq 6u32)) (path place)))))
+
+	(fn indexed_field_path
+		(:doc "A field path rooted at a captured indexed address needs that address evaluated before use.")
+		(params (expressions (& ([] ScalarExpression))) (place i32)) (returns bool)
+		(body
+			(if place.ltz (then (return (bool false))))
+			(let root (call field_place_root (& expressions) place))
+			(return (call is_indexed_record_place expressions[root.to-u32]))))
+
+	(fn conflict_field_path
+		(:doc "Dynamic indexed subobjects overlap the complete original array, without inferring index disjointness.")
+		(params (expressions (& ([] ScalarExpression))) (place i32)) (returns i32)
+		(body
+			(let-mut path place)
+			(while
+				(:doc "A nested indexed path inherits the conservative containing-array path until a static root is reached.")
+				path.not-ltz
+				(body
+					(let root (call field_place_root (& expressions) path))
+					(let value expressions[root.to-u32])
+					(if (bool:not (call is_indexed_record_place value)) (then (return path)))
+					(set path value/projection)))
+			(return path)))
+
+	(fn loan_place_operand
+		(:doc "Evaluate only indexed field paths; ordinary named places already have stable storage.")
+		(params (expressions (& ([] ScalarExpression))) (place i32)) (returns i32)
+		(body
+			(if (call indexed_field_path (& expressions) place) (then (return place)))
+			(return -1i32)))
 
 	(fn field_place_root
 		(:doc `Follow checked field projections toward the original binding or value expression.`)
@@ -21,9 +67,11 @@
 	(fn field_path_relation
 		(:doc `Compare paths from one binding. Return disjoint, equal, left ancestor, or right ancestor.`)
 		(params (nodes (& ([] SourceNode))) (expressions (& ([] ScalarExpression)))
-			(left i32) (right i32))
+			(left_place i32) (right_place i32))
 		(returns u32)
 		(body
+			(let left (call conflict_field_path (& expressions) left_place))
+			(let right (call conflict_field_path (& expressions) right_place))
 			(if
 				(:doc "A whole binding covers every field below it.")
 				left.ltz

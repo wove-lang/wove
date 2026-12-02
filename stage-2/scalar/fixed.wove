@@ -5,17 +5,19 @@
 
 	(use wove-file "../source/array_extent.wove" (only (type ArrayExtent)))
 
-	(use wove-file "./expression_rows.wove" (only (type ScalarExpression) expression_row static_array_view_row))
+	(use wove-file "./expression_rows.wove" (only (type ScalarExpression) expression_row static_array_view_row indexed_record_place_row))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/module.wove" (only form_parts))
 	(use wove-file "../source/graph.wove" (only (type GraphBinding)))
 	(use wove-file "./flow.wove" (only (type ScalarStatement) (value fixed_shared_loan) (value fixed_mut_loan)))
 	(use wove-file "./function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "./loans.wove" (only runtime_expression writable_place
-		check_writable_field fixed_access_base find_conflicting_loan loan_conflict_at (value infer_shared_array)))
+		check_writable_field fixed_access_base find_conflicting_loan loan_conflict_at indexed_array_origin
+		(value infer_shared_array) (value infer_shared_record_place)))
+	(use wove-file "./places.wove" (only loan_place_origin loan_place_operand))
 	(use wove-file "./array/types.wove" (only is_array_owner array_owner_type))
 	(use wove-file "./records.wove" (only (type ScalarRecord) fixed_array_type invalid_array_type
-		record_index is_fixed_array is_record_type record_receiver_type is_place_reference is_shared_record_reference_to
+		record_index is_fixed_array is_record_type record_receiver_type is_place_reference shared_record_reference_type is_shared_record_reference_to
 		place_reference_type place_reference_target is_readable_slice is_writable_slice slice_element_type encode_place_type owner_view_type))
 	(use wove-file "./syntax.wove" (only (type EntryRead) entry_at entry_keyword is_reborrow_keyword
 		(value fixed_subarray_place) (value fixed_owner_take) (value fixed_owner_borrow)
@@ -93,10 +95,11 @@
 					(bool:or (u32:not-eq layout/first.to-u32 (call slice_element_type (& records) type))
 						(writable.and (bool:not (call writable_place binding)))))
 				(then (return (call entry_at reference -1i32 24u32))))
-			(let target binding/target)
-			(let local_binding (binding/kind.eq 6u32))
+			(let origin (call loan_place_origin binding place))
+			(let target origin/target)
+			(let local_binding origin/local)
 			(let conflict (call find_conflicting_loan (& nodes) (& expressions) (& statements)
-					index statement target local_binding place writable (& records) (& parameters)))
+					index statement target local_binding origin/path writable (& records) (& parameters)))
 			(if
 				(:doc "Earlier arguments retain their overlapping loans until the call returns.")
 				conflict/present
@@ -105,7 +108,7 @@
 			(if writable (then (set kind fixed_mut_loan)))
 			(expressions.set index.to-u32
 				(ScalarExpression.new (kind kind) (type type) (target target)
-					(first -1i32) (start 0u32) (end 0u32) (negative (bool false))
+					(first (call loan_place_operand (& expressions) place)) (start 0u32) (end 0u32) (negative (bool false))
 					(borrowed_owner local_binding) (mutable_place (bool false)) (projection place)
 					(auxiliary_first 0i32) (auxiliary_second 0i32) (extent_check -1i32) (word 0u32) (array_extent (ArrayExtent.new (known (bool true)) (value layout/fixed_extent)))
 					(bytes_start 0u32) (bytes_end 0u32)
@@ -300,6 +303,18 @@
 					fixed_owner_borrow (call owner_view_type element writable)
 					view_start (&mut expressions)))))
 			(if
+				(:doc "The same borrowable inline record slot can supply a shared address for a field path.")
+				(expected.eq infer_shared_record_place)
+				(then
+					(let reference_type (call shared_record_reference_type (& records) element))
+					(if reference_type.eqz (then (return (call entry_at node -1i32 24u32))))
+					(let origin (call indexed_array_origin (& expressions) receiver))
+					(let address (call runtime_expression fixed_owner_borrow
+						reference_type node receiver caller view_start))
+					(expressions.set index.to-u32 (call indexed_record_place_row address
+						origin/target origin/local origin/path))
+					(return (call entry_at node index 0u32))))
+			(if
 				(:doc "A named record lends a reference only at its exact nominal type.")
 				(bool:and (call is_place_reference expected)
 					(element.eq (call place_reference_target (& records) expected)))
@@ -338,11 +353,27 @@
 			(let-mut lowered 73u32)
 			(if store (then (set lowered 74u32)))
 			(let element layout/first.to-u32)
+			(let-mut reference_type expected)
+			(if
+				(:doc "A field path requests the same shared indexed reference as an explicit whole-element helper loan.")
+				(expected.eq infer_shared_record_place)
+				(then
+					(set reference_type (call shared_record_reference_type (& records) element))
+					(if reference_type.eqz (then (return (call entry_at node -1i32 24u32))))))
 			(if
 				(:doc "An exact shared record loan uses the original checked inline element address instead of copying its value.")
-				(call is_shared_record_reference_to (& records) expected element)
-				(then (return (call store_fixed_access node caller receiver index
-					fixed_subarray_place expected view_start (&mut expressions)))))
+				(call is_shared_record_reference_to (& records) reference_type element)
+				(then
+					(let checked (call store_fixed_access node caller receiver index
+						fixed_subarray_place reference_type view_start (&mut expressions)))
+					(if
+						(:doc "The indexed field root transports its original array provenance without changing its address or bounds check.")
+						(expected.eq infer_shared_record_place)
+						(then
+							(let origin (call indexed_array_origin (& expressions) receiver))
+							(expressions.set index.to-u32 (call indexed_record_place_row expressions[index.to-u32]
+								origin/target origin/local origin/path))))
+					(return checked)))
 			(let-mut result element)
 			(if
 				(:doc "An update or subarray projection must retain the original writable place.")
