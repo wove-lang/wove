@@ -3,6 +3,7 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Inspect saved Wove declarations through normal argv, configuration, graph and metadata readers.")
 
+	(use wove-file "./checked.wove" (only inspect_checked_snapshot))
 	(use wove-file "./render.wove" (only write_navigation_response navigation_snapshot_digest))
 	(use wove-file "../project/snapshot.wove" (only load_project_snapshot current_project_snapshot (type ProjectSnapshot)))
 	(use wove-file "../files.wove" (only canonical_path))
@@ -14,7 +15,7 @@
 	(use wove-file "../diagnostics.wove" (only report_argv report_source report_file report_native_argument_failure
 			(value unreadable_file) (value project_file) (value invalid_arguments) (value invalid_config)))
 	(use wove-file "../../cli/command/args.wove" (only (type CommandArgument) first_command_argument))
-	(use wove-file "../../cli/command/resolve.wove" (only (type CommandInvocation)))
+	(use wove-file "../../cli/command/resolve.wove" (only (type CommandInvocation) command_argv_setting))
 	(use wove-file "../../config/project.wove" (only (type ProjectSetting) project_name_node project_name_width))
 	(use wove-file "../../json/reader.wove" (only (type JsonNode)))
 	(use wove-file "../../source/target.wove" (only default_selection))
@@ -26,9 +27,12 @@
 	(use wove-file "../../text/copy.wove" (only append_bytes))
 	(use wove-file "../../io/stdio.wove" (only write_stdout))
 
+	(let references_word "references")
+	(let callers_word "callers")
+	(let callees_word "callees")
 	(let declaration_word "declaration")
 	(let default_profile_word "default")
-	(let query_usage "inspect declaration requires FILE BYTE_OFFSET and an optional ROOT")
+	(let query_usage "inspect requires QUERY FILE BYTE_OFFSET and an optional ROOT")
 	(let newline "\n")
 	(let bounded_output "{\"schema_version\":1,\"query\":\"declaration\",\"status\":\"truncated\",\"complete\":false,\"declaration\":null,\"diagnostics\":[{\"reason\":\"output_limit\",\"limit_bytes\":4194304}]}\n")
 
@@ -64,7 +68,7 @@
 	(fn inspect_snapshot
 		(:doc "Admit and select the query file independently so unrelated graph failures do not erase established authored facts.")
 		(params (snapshot (& ProjectSnapshot)) (roots (& ([] ([] u8)))) (config (& ([] u8)))
-			(options (& ([] u8))) (profile (& ([] u8))) (flags (& ([] u8))) (path (& ([] u8))) (position u32))
+			(options (& ([] u8))) (profile (& ([] u8))) (flags (& ([] u8))) (path (& ([] u8))) (position u32) (query u32) (checked_semantics bool))
 		(returns i32)
 		(body
 			(let arena (& (snapshot/workspace.get arena)))
@@ -117,6 +121,11 @@
 			(let current (bool:and (call format_config_current (& config))
 					(call current_project_snapshot (& arena) (& files) (& (snapshot/workspace.get disk)))))
 			(let digest (call navigation_snapshot_digest (& (arena.range 0u32 snapshot/length)) (& files) (& roots) (& config) (& options) (& profile)))
+			(if
+				(:doc "Checked queries reuse this exact admission, configuration, digest and captured source graph.")
+				checked_semantics
+				(then (return (call inspect_checked_snapshot (& snapshot) (& roots) (& config) (& options) (& profile)
+					(& flags) (& path) position (& source) (& nodes) file declaration (& digest) error start end query))))
 			(let-mut capacity 4096u32)
 			(while
 				(:doc "Retry JSON serialization only; never reload, resolve or analyze the same request twice for output growth.")
@@ -148,7 +157,7 @@
 			(arguments (& ([] CommandArgument))) (nodes (& ([] JsonNode))) (settings (& ([] ProjectSetting)))) (returns i32)
 		(body
 			(if
-				(:doc "This first interface supports a declaration query with exact file and byte position selection.")
+				(:doc "Every query requires an exact saved file and byte position, with an optional root override.")
 				(bool:or (invocation/operands.lt 3i32) (invocation/operands.gt 4i32))
 				(then (return (call report_argv 12u32 0i32 (& query_usage) (bool false)))))
 			(let query_row (call first_command_argument (& arguments) 0i32 invocation/rows -1i32))
@@ -156,10 +165,17 @@
 			(let offset_row (call first_command_argument (& arguments) file_row.inc invocation/rows -1i32))
 			(let root_row (call first_command_argument (& arguments) offset_row.inc invocation/rows -1i32))
 			(let query arguments[query_row.to-u32])
+			(let-mut query_kind 0u32)
+			(let declaration_query (call same_bytes (& bytes) query/start query/end (& declaration_word) 0u32 declaration_word.len))
+			(if (call same_bytes (& bytes) query/start query/end (& references_word) 0u32 references_word.len) (then (set query_kind 1u32)))
+			(if (call same_bytes (& bytes) query/start query/end (& callers_word) 0u32 callers_word.len) (then (set query_kind 2u32)))
+			(if (call same_bytes (& bytes) query/start query/end (& callees_word) 0u32 callees_word.len) (then (set query_kind 3u32)))
 			(if
-				(:doc "Unsupported future query names fail explicitly rather than emitting an empty declaration result.")
-				(bool:not (call same_bytes (& bytes) query/start query/end (& declaration_word) 0u32 declaration_word.len))
+				(:doc "Unknown query names fail before any graph work.")
+				(declaration_query.not.and query_kind.eqz)
 				(then (return (call report_argv 3u32 query/argv_index (& invalid_arguments) (bool false)))))
+			(let checked_option (call command_argv_setting (& arguments) invocation/rows -9i32))
+			(let checked_semantics (bool:or checked_option/scalar.gtz query_kind.gtz))
 			(let offset arguments[offset_row.to-u32])
 			(let position (call read_decimal_digits (& bytes) offset/start offset/end 429496729u32 5u32))
 			(if
@@ -180,7 +196,7 @@
 				(let row) (range 0i32 invocation/rows)
 				(body
 					(let item arguments[row.to-u32])
-					(if (bool:or (item/rule.not-eq -1i32) (row.eq root_row))
+					(if (bool:and (item/rule.not-eq -9i32) (bool:or (item/rule.not-eq -1i32) (row.eq root_row)))
 						(then (effective.set count.to-u32 item) (set count count.inc)))))
 			(effective.set count.to-u32 (CommandArgument.new (rule -5i32) (form 1u32) (argv_index 0i32)
 					(start 0u32) (end 0u32) (scalar 1u32) (span_known (bool false))))
@@ -228,6 +244,6 @@
 			(let snapshot (call load_project_snapshot (& paths) (& order) root_count.to-i32 (call default_selection 0u32) (& flags)))
 			(let profile (call navigation_profile (& config) (& nodes) (& settings) invocation))
 			(return (call inspect_snapshot (& snapshot) (& paths) (& config) (& (options.range 0u32 frontend/probe_end))
-					(& profile) (& flags) (& path) position/magnitude))))
+					(& profile) (& flags) (& path) position/magnitude query_kind checked_semantics))))
 
 )

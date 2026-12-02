@@ -9,14 +9,14 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 wovec inspect declaration [OPTIONS] FILE BYTE_OFFSET [ROOT]
 ```
 
-This first slice of #1555 exposes authored declarations as JSON through the
+The default declaration query exposes authored declarations as JSON through the
 installed compiler. `FILE` is a saved Wove file. `BYTE_OFFSET` is an unsigned,
 zero-based UTF-8 byte position, not a character, line or UTF-16 position. Every
 span is `[start, end)` in the original defining file. EOF selects no declaration.
 The query returns the innermost active named `fn`, `struct`, `enum`, `type`,
 `let` or `let-mut` containing the position. Metadata and disabled subtrees do
-not introduce declarations. Position selection identifies declarations; resolving
-a use-site to its definition is a subsequent slice.
+not introduce declarations. The default position selection identifies declarations. Checked queries below
+resolve function operands to their definitions.
 
 Configured `entry.bin` and `entry.lib` roots come from the normal selected
 profile, including profile inheritance and environment expansion in source
@@ -40,8 +40,8 @@ identity or resolved type is claimed.
 `complete` describes this authored declaration query and its selected source
 graph. Semantic type/ownership/body analysis is explicitly `not_analyzed`, with
 `resolved_signature:null`. Existing body errors are not checked by this slice.
-References, callers and callees are subsequent queries under #1555; this response
-contains no reference inventory. Target facts are `unavailable`, with
+The default declaration response contains no reference inventory; checked
+queries below add named-function navigation. Target facts are `unavailable`, with
 `configuration.target:null`. A target-dependent cfg decision reports diagnostic
 100 and never silently excludes code or launches a native probe. Both user and
 bundled bridges retain the normal trusted-contract policy.
@@ -78,10 +78,72 @@ Read `declaration.name`, `authored_contract`, `documentation`, `expectations`,
 query again. For example, change `42i32` to `43i32` while keeping the name in place;
 `snapshot` changes even when the name span is unchanged. Recompute the byte
 position when editing earlier bytes. Follow authored links as evidence to check.
-Use the normal compiler checks for type/ownership/body validation; this first
+Use the normal compiler checks for type/ownership/body validation; the default authored
 query does not replace them.
 
 Run `make test-native-inspect` to exercise the interface with the final compiler.
 The harness installs a failing Clang trap and covers Unicode byte positions,
 same-spelled declarations, nested locals, aliases, generic contracts, profile/cfg
 selection, edited sources, unrelated graph failures and bounded output.
+
+## Checked named-function queries
+
+```sh
+wovec inspect declaration --checked FILE BYTE_OFFSET [ROOT]
+wovec inspect references FILE BYTE_OFFSET [ROOT]
+wovec inspect callers FILE BYTE_OFFSET [ROOT]
+wovec inspect callees FILE BYTE_OFFSET [ROOT]
+```
+
+These queries run the normal Wove signature and body planners against the same
+captured source graph. They do not execute compile-time native work, invoke Clang,
+or emit code. The default authored declaration query keeps its existing behavior.
+
+An exact checked target operand selects its resolved definition. The source and
+local tokens of an aliased import select that same definition. A position outside
+a target operand selects its containing named function; a call argument does not
+select the enclosing call's callee. A callable local or formal has no exact runtime
+target: selecting its indirect-call operand reports `selected_indirect_operand`
+and null declaration/inventory fields.
+
+Checked responses identify `identity_space:"checked_source"`. Their declaration
+rows refer to each file's semantic source tree, before generic clones; these can
+differ from the raw rows of an authored-only response. File and row identities,
+checked `instance` and `caller_instance` numbers, and nominal specialization rows
+are meaningful only within the returned snapshot and identity space. Canonical
+paths and original byte spans locate saved source across queries.
+
+`declaration.resolved_signature` is an array of checked instances of that original
+function definition. An uninstantiated generic has an empty instance array and
+explicit incomplete template coverage. Each instance includes ordered parameter
+names and canonical types, its result, and exact borrowed-result formal provenance
+in `return_origin`. `return_scratch_parameter` names the formal supplying scratch
+storage, or is -1. This slice projects primitives, void, array owners, slices,
+place references, fixed arrays and named layouts. Other type shapes, including
+callable types and optional descriptors, explicitly use `kind:"unavailable"`;
+`coverage.type_projection:"partial"` describes this rendering boundary.
+
+References retain definitions, import selections, direct calls, function values,
+worker handlers and worker launches as distinct roles. Both tokens of an aliased
+selection are retained. `span` is the original expression or name span and
+`operand_span` is only its target operand. Specialization type arguments are not
+references to the specialized function. Caller and callee inventories contain
+only direct calls and worker launches, preserve repeated sites, and retain each
+checked instance separately. Function values and receipt-queue handlers are not
+ordinary call edges. `indirect_sites` lists the selected function's indirect calls
+with null targets; no runtime call graph is inferred.
+
+`complete` describes named-function role coverage in the selected checked graph,
+not local-variable, type, field or member references, arbitrary future generic
+instances, target ABI facts, or complete type-shape projection. References are
+ordered by resolved graph bindings and then checked function/table source order.
+Uninstantiated templates, excluded generic-function operand/adapted callback
+roles and missing native scalar facts have explicit coverage flags and partial
+status. Coarse selector-use bits and spelling-only template mentions never become
+exact references.
+
+Signature success remains useful after a body error. Its diagnostic is retained
+in `semantic_diagnostics`; body-derived inventories are null because the normal
+planner does not publish a completed call array on failure. Native facts required
+for planning are capability gaps, not invented types or semantic errors. Ordinary
+compiler invocation performs none of the reference projection work.

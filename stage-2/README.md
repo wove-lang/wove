@@ -494,7 +494,10 @@ declarations as JSON using the existing source graph and expectation facts.
 Configured roots/profile/defines use normal resolution. The query preserves
 original byte spans, metadata and source snapshot identity, and reports blocked
 selection or graph analysis explicitly. Resolved signatures and bodies remain
-`not_analyzed` in this first slice. See the [interface and agent workflow](driver/inspect/README.md).
+`not_analyzed` by default. `--checked` and the `references`, `callers` and `callees`
+queries reuse the normal Wove checker for named-function identities, signatures,
+provenance and source spans with explicit coverage gaps. See the
+[interface and agent workflow](driver/inspect/README.md).
 
 ## Expectation inspection
 
