@@ -68,19 +68,48 @@
 					(set index index.inc)))))
 
 	(fn grow_disk
-		(:doc `Retain the published snapshots while growing the byte and row storage on demand.
+		(:doc `Grow byte storage only when its required extent exceeds the current arena.
 
-		Recursion is limited to geometric growth. The old owners stay valid
-		while their prefixes are copied, then unwind after compilation.`)
+		Table-only growth reborrows the original mutable arena. Actual byte growth
+		keeps the existing initialized-prefix copy and unchanged source offsets.`)
 		(params (path (& ([] u8))) (canonical (& ([] u8))) (destination (& ([] u8))) (private_c (& ([] u8))) (debug_source (& ([] u8)))
 			(probe_options (& ([] u8))) (probe_libraries (& ([] u8))) (context SelectionContext)
-			(protection BuildProtection) (target_index i32) (check_only bool) (partition i32) (arena (& ([] u8))) (staged (& ([] DiskFile))) (edges (& ([] DiskEdge)))
+			(protection BuildProtection) (target_index i32) (check_only bool) (partition i32) (arena (mut ([] u8))) (staged (& ([] DiskFile))) (edges (& ([] DiskEdge)))
 			(used DiskSpace) (needed DiskSpace) (progress (mut ([] GraphProgress))) (modules (& ([] GraphModule)))
 			(bindings (mut ([] GraphBinding))) (uses (mut ([] GraphUse))) (selectors (mut ([] GraphSelector)))
 			(reported (& ([] GraphResult))) (report_count i32) (unresolved bool) (human bool) (flags (& ([] u8)))
 			(timer (mut ([] CommandTiming))) (environment (& ([] u8)))) (returns EntryEmission)
 		(body
+			(if
+				(:doc "A short file or edge table does not require relocating immutable source snapshots.")
+				(needed/bytes.not-gt arena.len)
+				(then (return (call grow_disk_rows (& path) (& canonical)
+					(& destination) (& private_c) (& debug_source) (& probe_options) (& probe_libraries)
+					context protection target_index check_only partition (&mut arena) (& staged) (& edges)
+					used needed (&mut progress) (& modules) (&mut bindings) (&mut uses) (&mut selectors)
+					(& reported) report_count unresolved human (& flags) (&mut timer) (& environment)))))
 			(let-mut bytes ([]:alloc u8 (call grow_byte_capacity arena.len needed/bytes)))
+			(let copied (call append_bytes (& (arena.range 0u32 used/bytes)) (&mut bytes) 0u32))
+			(return (call grow_disk_rows (& path) (& canonical)
+				(& destination) (& private_c) (& debug_source) (& probe_options) (& probe_libraries)
+				context protection target_index check_only partition (&mut bytes) (& staged) (& edges)
+				(call disk_space copied used/files used/edges) needed (&mut progress) (& modules)
+				(&mut bindings) (&mut uses) (&mut selectors)
+				(& reported) report_count unresolved human (& flags) (&mut timer) (& environment)))))
+
+	(fn grow_disk_rows
+		(:doc `Retain source byte offsets and graph progress while growing file and edge tables.
+
+		The arena is an exclusive reborrow that remains valid until this recursive
+		continuation finishes. No reference is promoted or retained beyond its owner.`)
+		(params (path (& ([] u8))) (canonical (& ([] u8))) (destination (& ([] u8))) (private_c (& ([] u8))) (debug_source (& ([] u8)))
+			(probe_options (& ([] u8))) (probe_libraries (& ([] u8))) (context SelectionContext)
+			(protection BuildProtection) (target_index i32) (check_only bool) (partition i32) (arena (mut ([] u8))) (staged (& ([] DiskFile))) (edges (& ([] DiskEdge)))
+			(used DiskSpace) (needed DiskSpace) (progress (mut ([] GraphProgress))) (modules (& ([] GraphModule)))
+			(bindings (mut ([] GraphBinding))) (uses (mut ([] GraphUse))) (selectors (mut ([] GraphSelector)))
+			(reported (& ([] GraphResult))) (report_count i32) (unresolved bool) (human bool) (flags (& ([] u8)))
+			(timer (mut ([] CommandTiming))) (environment (& ([] u8)))) (returns EntryEmission)
+		(body
 			(let-mut files ([]:alloc DiskFile (u32:from-i32 (call grow_capacity staged.len.to-i32 needed/files))))
 			(let-mut next_edges ([]:alloc DiskEdge (u32:from-i32 (call grow_capacity edges.len.to-i32 needed/edges))))
 			(let-mut next_modules ([]:alloc GraphModule files.len))
@@ -88,17 +117,15 @@
 				uses.len.to-i32 check_only))))
 			(call copy_graph_reports (& reported) report_count (&mut next_reports))
 			(call copy_graph_modules progress[0u32] (& modules) (&mut next_modules))
-			(let copied (call append_bytes (& (arena.range 0u32 used/bytes))
-				(&mut bytes) 0u32))
 			(call copy_disk_rows (& staged) (&mut files) used/files)
 			(call copy_disk_edges (& edges) (&mut next_edges) used/edges)
 			(return (call walk_disk (& path) (& canonical)
 				(& destination) (& private_c) (& debug_source) (& probe_options)
 				(& probe_libraries)
 				context protection target_index check_only partition
-				(&mut bytes) (&mut files)
+				(&mut arena) (&mut files)
 				(&mut next_edges)
-				(call disk_space copied used/files used/edges)
+				used
 				(&mut progress)
 				(&mut next_modules) (&mut bindings) (&mut uses)
 				(&mut selectors) (&mut next_reports) report_count unresolved human (& flags) (&mut timer) (& environment)))))
@@ -312,7 +339,7 @@
 								(then (return (call grow_disk (& path) (& canonical)
 									(& destination) (& private_c) (& debug_source) (& probe_options)
 									(& probe_libraries)
-								context protection target_index check_only partition (& arena)
+								context protection target_index check_only partition (&mut arena)
 									(& staged) (& edges) used next
 									(&mut progress) (& modules) (&mut bindings)
 									(&mut uses) (&mut selectors)
