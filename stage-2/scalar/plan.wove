@@ -3236,7 +3236,7 @@
 			(return (call entry_at node index 0u32))))
 
 	(fn plan_place_borrow
-		(:doc `Borrow a named place or reborrow a reference parameter for one call.`)
+		(:doc `Borrow a named place or reborrow a reference for a call or immutable local binding.`)
 		(params (source (& []u8)) (nodes (& []SourceNode)) (node SourceNode)
 			(index i32) (reference_index i32) (caller ScalarFunction) (statement i32) (expected u32) (view_start u32)
 			(records (& []ScalarRecord)) (parameters (& []ScalarParameter)) (statements (& []ScalarStatement))
@@ -3290,7 +3290,7 @@
 
 	(fn plan_projected_loan
 		(:doc `Check a field path from named storage or a captured shared indexed address and lend its original storage.`)
-		(:expect (tests "stage-2/cli/native/indexed-field-loans/cases.tsv" "stage-2/cli/native/indexed-field-loans/tracked.tsv") (issues "gh:wove-lang/wove:1352"))
+		(:expect (tests "stage-2/cli/native/indexed-field-loans/cases.tsv" "stage-2/cli/native/indexed-field-loans/tracked.tsv" "stage-2/cli/native/named-record-loans/cases.tsv") (issues "gh:wove-lang/wove:1352" "gh:wove-lang/wove:1351"))
 		(params (source (& []u8)) (nodes (& []SourceNode)) (node SourceNode)
 			(index i32) (place i32) (caller ScalarFunction) (statement i32) (expected u32) (view_start u32)
 			(functions (& []ScalarFunction)) (parameters (& []ScalarParameter))
@@ -3327,6 +3327,18 @@
 				(then (return (call entry_at node -1i32 24u32))))
 			(let binding expressions[root.to-u32])
 			(let actual field/type)
+			(if
+				(:doc "An immutable shared record binding keeps the same exact projected place as a call loan.")
+				(bool:and (expected.eq infer_shared_array)
+					(call local_initializer &source &nodes node statement))
+				(then
+					(let reference (call shared_record_reference_type &records actual))
+					(if
+						(:doc "Array fields retain descriptor inference; only an existing record layout supplies a reference.")
+						reference.gtz
+						(then (return (call store_place_loan &nodes node index
+							statement reference actual binding place
+							&statements (&mut expressions) &records &parameters))))))
 			(if
 				(:doc "A reference formal borrows the field with its exact declared type.")
 				(call is_place_reference expected)
@@ -3479,7 +3491,8 @@
 				&parameters &records &statements (&mut expressions)))))
 
 	(fn plan_scoped_array_loan
-		(:doc `Check an immutable binding's explicit whole-array or numeric range loan.`)
+		(:doc `Check an immutable binding's shared record place or exact array and range loan.`)
+		(:expect (tests "stage-2/cli/native/named-record-loans/cases.tsv" "stage-2/cli/native/named-record-loans/tracked.tsv") (issues "gh:wove-lang/wove:1351"))
 		(params (source (& []u8)) (nodes (& []SourceNode)) (node SourceNode)
 			(index i32) (caller ScalarFunction) (statement i32) (view_start u32)
 			(functions (& []ScalarFunction)) (parameters (& []ScalarParameter))
@@ -3509,6 +3522,20 @@
 					&parameters &statements (&mut expressions) &records))))
 			(let-mut inferred infer_shared_array)
 			(if (keyword.eq 39u32) (then (set inferred infer_mut_array)))
+			(if
+				(:doc "A named shared record initializer uses the ordinary checked place borrow without copying its owner.")
+				(bool:and (bool:and (keyword.eq 35u32) (call is_scalar_name &source reference))
+					(call local_initializer &source &nodes node statement))
+				(then
+					(let type (call receiver_binding_type &source &nodes caller statement
+						reference_index &parameters &statements &expressions))
+					(let request (call shared_record_reference_type &records (call record_receiver_type type)))
+					(if
+						(:doc "Existing array and slice initializers continue through their exact element inference.")
+						request.gtz
+						(then (return (call plan_place_borrow &source &nodes node index
+							reference_index caller statement request view_start
+							&records &parameters &statements (&mut expressions)))))))
 			(if
 				(:doc "A projected field loan keeps its exact storage and written access mode.")
 				(tag.eq 52u32)
@@ -6338,9 +6365,9 @@
 			(let conflict
 				(call find_conflicting_loan &nodes &expressions
 					&statements place statement root/target
-					(root/kind.eq 6u32) place replacing &records &parameters))
+					(root/kind.eq 6u32) place (bool true) &records &parameters))
 			(if
-				(:doc "An owner replacement cannot release storage that is still lent.")
+				(:doc "Every field write excludes overlapping live loans, including writes to scalar members.")
 				conflict/present
 				(then
 					(if
@@ -6924,10 +6951,11 @@
 									(call is_lexical_owner &records statement/type))
 								(then (set previous_owner index)))
 							(if
-								(:doc "A view or scoped record holds its loans after checking the complete initializer.")
+								(:doc "An immutable reference, view, or scoped record holds its loans after checking the complete initializer.")
 								(bool:or (bool:and (kind.eq 15u32) (u32:gtz (call descriptor_payload &records statement/type)))
 									(bool:or (bool:and (kind.eq 15u32)
-									(bool:or (bool:or (call is_readable_slice statement/type)
+									(bool:or (bool:or (bool:or (call is_readable_slice statement/type)
+											(call is_place_reference statement/type))
 											(statement/type.eq native_cstrs_type))
 										(bool:or (statement/type.eq optional_view_type)
 											(bool:or (call is_optional_record_borrow statement/type)

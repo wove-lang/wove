@@ -22,6 +22,11 @@ The resulting `build/stage-1/wovec` uses the ordinary driver and runtime.
 Make invokes its `bin` command to build the next compiler generation.
 The seed's standalone lowering cases are in the [case manifest](../tests/stage-1/cases.tsv).
 
+Named shared borrows of ordinary records retain a pointer to the original local
+or projected field. They do not copy owning fields or acquire cleanup slots.
+The seed lowers this compiler-used form under its existing trusted-input
+contract; Stage 2 checks the lexical loan and storage rules.
+
 The compiler-needed [terminal record-field transfer](../tests/stage-1/field_move/README.md)
 captures an ordinary byte-owning child record and clears only that slot. Parent
 cleanup still retires its live siblings. The existing root availability guard

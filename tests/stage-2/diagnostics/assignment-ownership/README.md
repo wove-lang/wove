@@ -26,11 +26,12 @@ shared/exclusive array-field loans, mutable formals, generics, imported bodies,
 UTF-8 paths/source and physical CRLF. Correct replacements, an independent
 sibling after a field move, and a loan whose `if` arm ended remain admitted.
 
-Inferred whole-record and scalar-field borrow initializers are deliberately
-separate generic controls: they fail before reaching the assignment target.
-In particular the older `struct-field-store-types/earlier-loan` probe remains
-unchanged. Its `earlier-move` companion is the only existing public pair and
-graph context adopted by this change. Non-record receivers, immutable targets,
+Named shared whole-record borrows are now admitted by #1351. Their former
+unsupported-initializer control and `struct-field-store-types/earlier-loan`
+therefore reach the field assignment and retain the actual named loan, its
+binding and original borrow span. Scalar-field borrow initializers remain a
+separate unsupported capability control. The `earlier-move` companion retains
+its independently adopted move evidence. Non-record receivers, immutable targets,
 unknown names/fields, malformed targets and wrong assignment values retain
 existing diagnostics and precedence. Source 102 and reasons 40/41 remain
 reserved for naming preparation.
