@@ -1,0 +1,94 @@
+(module duplication
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(use wove-file "./project.wove" (only))
+	(use c-header "TEST_HEADER" (only (type Size) strdup strndup))
+	(use c-header "<errno.h>" (only errno ENOMEM))
+	(use c-header "./duplication.h" (only fixture_dup_prepare fixture_dup_limit fixture_dup_match fixture_dup_balanced fixture_dup_tracking))
+	(bridge c-header "./duplication.h"
+		(use c-header "TEST_HEADER" (only (type Size)))
+		(fn fixture_dup_prepare (params (seed i32) (fail i32)) (returns void))
+		(fn fixture_dup_limit (params (which u32)) (returns Size))
+		(fn fixture_dup_match (:pragma (c-ext-bytes output length) (c-ext-cstr text))
+			(params (output (& ([] u8))) (length Size) (text (& ([] u8))) (maximum Size) (bounded i32) (actual_errno i32)) (returns bool))
+		(fn fixture_dup_balanced (params (calls u32) (failures u32)) (returns bool))
+		(fn fixture_dup_tracking (params) (returns bool)))
+	(let empty "")
+	(let ascii "abc")
+	(let utf8 "\u00e9\u03bb")
+
+	(fn compare (params (text (& ([] u8))) (which u32) (bounded bool)) (returns bool)
+		(body
+			(let maximum (call fixture_dup_limit which))
+			(call fixture_dup_prepare 0i32 0i32)
+			(let maybe (if bounded (then (call strndup (& text) maximum)) (else (call strdup (& text)))))
+			(let saved errno)
+			(if maybe.is-null (then (return (bool false))))
+			(let output (move maybe.unwrap))
+			(return (call fixture_dup_match (& output) (int:convert Size output.len) (& text) maximum
+				(if bounded (then 1i32) (else 0i32)) saved))))
+
+	(fn limits (params (text (& ([] u8)))) (returns bool)
+		(body
+			(if (bool:not (call compare (& text) 0u32 (bool false))) (then (return (bool false))))
+			(let-mut which 0u32)
+			(while (which.lt 6u32) (body
+				(if (bool:not (call compare (& text) which (bool true))) (then (return (bool false))))
+				(set which which.inc)))
+			(return (bool true))))
+
+	(fn retained (params (early bool)) (returns i32)
+		(body
+			(let-mut input ([]:new ([] u8 3) 97u8 98u8 99u8))
+			(call fixture_dup_prepare 1i32 0i32)
+			(let first (call strdup (& input)))
+			(if first.is-null (then (return 1i32)))
+			(let original (move first.unwrap))
+			(input.set 0u32 122u8)
+			(let second (call strndup (& input) (call fixture_dup_limit 2u32)))
+			(if second.is-null (then (return 2i32)))
+			(let changed (move second.unwrap))
+			(if (u8:not-eq (original.get 0u32) 97u8) (then (return 3i32)))
+			(if (u8:not-eq (changed.get 0u32) 122u8) (then (return 4i32)))
+			(if early (then (return 42i32)))
+			(input.set 1u32 120u8)
+			(if (u8:not-eq (original.get 1u32) 98u8) (then (return 5i32)))
+			(if (u8:not-eq (changed.get 1u32) 98u8) (then (return 6i32)))
+			(return 42i32)))
+
+	(fn failures (params) (returns bool)
+		(body
+			(call fixture_dup_prepare 0i32 1i32)
+			(let full (call strdup (& ascii)))
+			(let first_errno errno)
+			(if (bool:not full.is-null) (then (return (bool false))))
+			(if (i32:not-eq first_errno ENOMEM) (then (return (bool false))))
+			(let limited (call strndup (& ascii) (call fixture_dup_limit 0u32)))
+			(let second_errno errno)
+			(if (bool:not limited.is-null) (then (return (bool false))))
+			(return (i32:eq second_errno ENOMEM))))
+
+	(fn reject (params (bounded bool)) (returns i32)
+		(body
+			(let invalid ([]:new ([] u8 3) 97u8 0u8 98u8))
+			(let output (if bounded
+				(then (call strndup (& invalid) (call fixture_dup_limit 0u32)))
+				(else (call strdup (& invalid)))))
+			(return 1i32)))
+
+	(fn main (params (args (& ([] (& ([] u8)))))) (returns i32)
+		(body
+			(if (args.len.gt 1u32) (then (return (call reject (args.len.gt 2u32)))))
+			(if (bool:not (call limits (& empty))) (then (return 1i32)))
+			(if (bool:not (call limits (& ascii))) (then (return 2i32)))
+			(if (bool:not (call limits (& utf8))) (then (return 3i32)))
+			(let bytes ([]:new ([] u8 4) 255u8 128u8 7u8 65u8))
+			(if (bool:not (call limits (& bytes))) (then (return 4i32)))
+			(if (bool:not (call limits (& (ascii.range 1u32 3u32)))) (then (return 5i32)))
+			(if (i32:not-eq (call retained (bool false)) 42i32) (then (return 6i32)))
+			(if (i32:not-eq (call retained (bool true)) 42i32) (then (return 7i32)))
+			(if (bool:not (call fixture_dup_balanced 39u32 0u32)) (then (return 8i32)))
+			(if (call fixture_dup_tracking) (then
+				(if (bool:not (call failures)) (then (return 9i32)))
+				(if (bool:not (call fixture_dup_balanced 41u32 2u32)) (then (return 10i32)))))
+			(return 42i32))))
