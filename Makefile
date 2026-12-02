@@ -248,7 +248,7 @@ test: test-stage-1 test-stage-2
 test-stage-2: $(TEST_COMPILER) test-stage-2-language test-stage-2-utilities test-stage-2-native-cli \
 	test-stage-2-interop test-stage-2-runtime test-stage-2-version
 test-stage-2-language: test-stage-2-source test-stage-2-c-ext-vocabulary $(GRAPH_LANGUAGE_TESTS) $(GRAPH_TRACKED_TESTS)
-test-stage-2-utilities: test-inspect-plan test-inspect-bindings test-native-scalar-observation test-native-owned-bool test-native-record-field-move test-native-inspect test-stage-2-hashing test-stage-2-json test-stage-2-cli test-stage-2-config \
+test-stage-2-utilities: test-inspect-native-retry test-inspect-plan test-inspect-bindings test-native-scalar-observation test-native-owned-bool test-native-record-field-move test-native-inspect test-stage-2-hashing test-stage-2-json test-stage-2-cli test-stage-2-config \
 	test-stage-2-diagnostics test-stage-2-blake2b test-stage-2-cache test-stage-2-byte-spans
 test-stage-2-interop: test-stage-2-interop-headers test-stage-2-interop-native
 test-stage-2-interop-headers: $(NATIVE_HEADER_WORK)
@@ -347,6 +347,16 @@ test-native-inspect: $(TEST_COMPILER)
 	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" tests/stage-2/cli/native/inspect/functions/cases.jsonc
 	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" tests/stage-2/cli/native/inspect/bindings/cases.jsonc
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" tests/stage-2/cli/native/inspect/target/cases.jsonc
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" tests/stage-2/cli/native/inspect/scalars/cases.jsonc
+
+# Exercise actual generic workspace exhaustion with one request-owned native batch.
+.PHONY: test-inspect-native-retry
+test-inspect-native-retry: $(STAGE2)/inspect/native-retry
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(STAGE2)/inspect/native-retry)" tests/stage-2/cli/native/inspect/scalars/retry-cases.jsonc
+
+$(STAGE2)/inspect/native-retry: tests/stage-2/inspect/native_facts/main.wove $(COMPILER_BUILD_INPUTS) $(TEST_COMPILER)
+	@mkdir -p "$(@D)"
+	"$(TEST_COMPILER)" bin "$<" -o "$@"
 
 # Exercise shared scalar observations and their normal compatibility wrapper through the final compiler.
 .PHONY: test-native-scalar-observation
