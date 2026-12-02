@@ -82,6 +82,23 @@ Integers are `i8/u8`, `i16/u16`, `i32/u32`, `i64/u64`, `i128/u128`, and `i256/u2
 (let fits (next.lt 256u32))
 ```
 
+Each primitive integer type provides case-sensitive `TYPE:MIN` and `TYPE:MAX`
+values with exactly that type. For unsigned N-bit types, they are 0 and 2^N − 1;
+for signed types, they are −2^(N−1) and 2^(N−1) − 1.
+
+Use `RESULT:MAX-BOUND` for another primitive integer type's maximum expressed
+in the result type. The bound type is uppercase: `u32:MAX-I32` is 2147483647u32,
+`u64:MAX-U32` is 4294967295u64, and `i64:MAX-I32`, `u64:MAX-U16`, and
+`u128:MAX-U64` follow the same rule. The complete maximum must fit the result
+type; `i32:MAX-U32` is rejected at compile time. No wrapping, truncation, or
+runtime conversion is performed. `MAX-SIGNED` is not an alias.
+
+These values work where equivalent typed integer literals work, including
+module initializers, arguments, results, patterns, and receiver chains. Use
+the direct result type, such as `u64:MAX-U32`, when a bound would otherwise
+need widening. Existing target and C dialect requirements still apply to the
+result type. Floats and native aliases do not provide these bounds.
+
 Use exact types on literals (`-3i32`, `0xffu8`, `1_000u64`, `1.5f32`) or a type form (`(i32 -3)`). Operators use `type:operation`. A typed receiver can spell `(u32:lt next 256u32)` as `(next.lt 256u32)` and `(u32:inc width)` as `width.inc`.
 
 | Use | Words or examples |

@@ -5,7 +5,8 @@
 
 	(use wove-file "../text/integer_limits.wove" (only (value decimal_bounds) bound_start))
 	(use wove-file "./numeric_ops.wove" (only integer_byte_width))
-	(use wove-file "./types.wove" (only is_signed_integer_value))
+	(use wove-file "./types.wove" (only is_signed_integer_value builtin_type_keyword is_builtin_integer_value))
+	(use wove-file "./integer_bounds.wove" (only read_integer_bound))
 	(use wove-file "../text/decimal.wove" (only read_bounded_decimal_spelling))
 	(use wove-file "../text/hex.wove" (only hex_digit_value))
 
@@ -18,6 +19,92 @@
 	(struct IntegerDigits
 		(:doc "Carry a significant byte offset or a distinct malformed/range issue without reserving any offset.")
 		(fields (digits u32) (issue u32)))
+
+	(struct IntegerBoundDigits
+		(:doc "Locate the canonical decimal magnitude in the existing bounds table, separately from its source spelling.")
+		(fields (start u32) (end u32) (negative bool) (known bool)))
+
+	(fn bound_integer_type
+		(:doc "Read the bound suffix through existing primitive lookup, normalizing only its four-byte keyword scratch buffer.")
+		(params (source (& ([] u8))) (start u32) (end u32)) (returns u32)
+		(body
+			(let width (end.sub start))
+			(if (bool:or (width.lt 2u32) (width.gt 4u32)) (then (return 0u32)))
+			(let-mut name ([]:new ([] u8 4) 0u8 0u8 0u8 0u8))
+			(if
+				(:doc "The suffix's uppercase signedness does not change ordinary type-name grammar.")
+				(u8:eq source[start] 73u8)
+				(then (name.set 0u32 105u8))
+				(else
+					(if (u8:not-eq source[start] 85u8) (then (return 0u32)))
+					(name.set 0u32 117u8)))
+			(let-mut index 1u32)
+			(while
+				(:doc "Copy only the checked short suffix; the authored source arena remains unchanged.")
+				(index.lt width)
+				(body
+					(name.set index source[(start.add index)])
+					(set index index.inc)))
+			(let type (call builtin_type_keyword (& name) 0u32 width))
+			(if (call is_builtin_integer_value type) (then (return type)))
+			(return 0u32)))
+
+	(fn bound_maximum_fits
+		(:doc "A nonnegative maximum fits exactly when its significant bit count fits the result's positive range.")
+		(params (result u32) (bound u32)) (returns bool)
+		(body
+			(let-mut result_bits (i32:mul (call integer_byte_width result) 8i32))
+			(let-mut bound_bits (i32:mul (call integer_byte_width bound) 8i32))
+			(if (call is_signed_integer_value result) (then (set result_bits result_bits.dec)))
+			(if (call is_signed_integer_value bound) (then (set bound_bits bound_bits.dec)))
+			(return (result_bits.not-lt bound_bits))))
+
+	(fn integer_bound_type
+		(:doc "Resolve a complete bound word to its exact result type; range validity remains with literal checking.")
+		(params (source (& ([] u8))) (start u32) (end u32)) (returns u32)
+		(body
+			(let word (call read_integer_bound (& source) start end))
+			(if word/kind.eqz (then (return 0u32)))
+			(let type (call builtin_type_keyword (& source) start word/prefix))
+			(if (bool:not (call is_builtin_integer_value type)) (then (return 0u32)))
+			(if
+				(:doc "MAX- names only an existing primitive integer bound type, without adding aliases or builtin families.")
+				(word/kind.eq 3u32)
+				(then
+					(if (u32:eqz (call bound_integer_type (& source) word/bound end)) (then (return 0u32)))))
+			(return type)))
+
+	(fn integer_bound_digits
+		(:doc "Reuse the unchanged range table for ordinary bounds or a representable explicit bound type's maximum.")
+		(params (source (& ([] u8))) (start u32) (end u32)) (returns IntegerBoundDigits)
+		(body
+			(let absent (IntegerBoundDigits.new (start 0u32) (end 0u32) (negative (bool false)) (known (bool false))))
+			(let type (call integer_bound_type (& source) start end))
+			(if type.eqz (then (return absent)))
+			(let word (call read_integer_bound (& source) start end))
+			(let-mut limit_type type)
+			(if
+				(:doc "The result prefix keeps its type while MAX- selects the named type's positive maximum.")
+				(word/kind.eq 3u32)
+				(then
+					(let bound (call bound_integer_type (& source) word/bound end))
+					(if (bool:not (call bound_maximum_fits type bound)) (then (return absent)))
+					(set limit_type bound)))
+			(let signed (call is_signed_integer_value limit_type))
+			(let negative (signed.and (word/kind.eq 1u32)))
+			(let-mut first 0u32)
+			(if
+				(:doc "Every bound except unsigned MIN selects a nonzero row of the unchanged range table.")
+				(bool:or signed (word/kind.not-eq 1u32))
+				(then
+					(let slot (call integer_limit_slot limit_type signed negative))
+					(set first (call bound_start (& decimal_bounds) slot))))
+			(let-mut limit first)
+			(while
+				(:doc "Each canonical magnitude ends at its table newline, which is not part of the value.")
+				(u8:not-eq decimal_bounds[limit] 10u8)
+				(body (set limit limit.inc)))
+			(return (IntegerBoundDigits.new (start first) (end limit) (negative negative) (known (bool true))))))
 
 	(fn integer_digits_error
 		(:doc "Retain the spelling failure category independently of the unused digit offset.")
@@ -231,6 +318,19 @@ ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
 		(params (source (& ([] u8))) (start u32) (end u32) (type u32)) (returns IntegerSpelling)
 		(body
 			(let invalid (IntegerSpelling.new (digits 0u32) (issue 1u32) (negative (bool false)) (radix 10i32)))
+			(let bound_type (call integer_bound_type (& source) start end))
+			(if
+				(:doc "A bound keeps its result prefix type; an unrepresentable cross-type maximum is a compile-time range error.")
+				bound_type.gtz
+				(then
+					(if (bound_type.not-eq type) (then (return invalid)))
+					(let bound (call integer_bound_digits (& source) start end))
+					(if
+						(:doc "A recognized bound with no representable magnitude cannot reach lowering or wrap into the result type.")
+						bound/known.not
+						(then (return (IntegerSpelling.new (digits 0u32) (issue 2u32) (negative (bool false)) (radix 10i32)))))
+					(return (IntegerSpelling.new (digits start) (issue 0u32)
+						(negative bound/negative) (radix 10i32)))))
 			(let magnitude (call integer_magnitude_start (& source) start end))
 			(let negative (start.lt magnitude))
 			(let signed (call is_signed_integer_value type))
@@ -280,6 +380,17 @@ ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
 				(carry (high.shr 16i32))))))
 
 	(fn read_integer_magnitude
+		(:doc "Read either checked source digits or the canonical decimal magnitude of a typed bound using the same limb accumulator.")
+		(params (source (& ([] u8))) (start u32) (end u32) (radix i32) (wide bool)) (returns IntegerMagnitude)
+		(body
+			(let bound (call integer_bound_digits (& source) start end))
+			(if
+				(:doc "Bound names are resolved before any magnitude digit is accumulated.")
+				bound/known
+				(then (return (call read_integer_digits_magnitude (& decimal_bounds) bound/start bound/end 10i32 wide))))
+			(return (call read_integer_digits_magnitude (& source) start end radix wide))))
+
+	(fn read_integer_digits_magnitude
 		(:doc "Accumulate validated digits as two or four u32 words. Separators contribute no bits.")
 		(params (source (& ([] u8))) (start u32) (end u32) (radix i32) (wide bool)) (returns IntegerMagnitude)
 		(body
