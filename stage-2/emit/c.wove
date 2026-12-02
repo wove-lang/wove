@@ -7,6 +7,19 @@
 	selected declarations. Resolve calls and bindings in the source plan
 	before measuring or writing any C text.`)
 
+	(use wove-file "./prepared/helpers.wove" (only (type PreparedHelpers)))
+	(use wove-file "./prepared/prepare.wove" (only prepare_helpers))
+
+	(use wove-file "./naming/types.wove" (only (value module_token_collision) (value declaration_name_collision)))
+	(use wove-file "../diagnostics/emission_names.wove" (only (value generated_name_error)))
+
+	(use wove-file "./naming/preflight.wove" (only check_native_names))
+
+	(use wove-file "./naming/plan.wove" (only (type NamePlan) prepare_name_plan))
+
+	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
+	(use wove-file "../scalar/trees.wove" (only (type ScalarTree)))
+
 	(use wove-file "../text/position.wove" (only (type BytePosition)))
 
 	(use wove-file "../text/write_result.wove" (only written_offset (type WriteResult)))
@@ -14,7 +27,8 @@
 	(use wove-file "./inline_extents.wove" (only write_c_inline_extent))
 	(use wove-file "./c_constant_text.wove" (only write_c_value_name))
 
-	(use wove-file "../diagnostics/context.wove" (only (type DiagnosticContext) no_diagnostic_context declaration_conflict_context))
+	(use wove-file "../diagnostics/context.wove" (only (type DiagnosticContext) no_diagnostic_context declaration_conflict_context
+		(value module_identity_collision) (value generated_name_collision)))
 
 	(use wove-file "./optional.wove" (only write_record_option))
 	(use wove-file "../scalar/optional/types.wove" (only optional_record_payload))
@@ -67,8 +81,7 @@
 	(use wove-file "./owner_assignment.wove" (only write_owner_assignment))
 	(use wove-file "./owned_fields.wove" (only write_array_take write_native_slot_take write_native_handle_slot_capture write_native_handle_slot write_owner_transfer write_owned_field_loan))
 	(use wove-file "./owner_checks.wove" (only write_inline_owner_argument_check))
-	(use wove-file "./owned_aggregates.wove" (only write_aggregate_take write_aggregate_drop open_owned_slot_call open_owned_slot_drop_call mark_layout_operations write_owning_layout_helpers_mode))
-	(use wove-file "./layouts.wove" (only collect_optional_layouts))
+	(use wove-file "./owned_aggregates.wove" (only write_aggregate_take write_aggregate_drop open_owned_slot_call open_owned_slot_drop_call write_owning_layout_helpers_mode))
 	(use wove-file "./c_storage.wove" (only write_storage_allocation write_storage_cleanup write_string_vector_view))
 	(use wove-file "../c/arguments.wove" (only c_null_argument_kind (value c_static_string_argument) (value c_adapted_callback_argument) (value c_macro_integer_argument) (value c_retained_callback_argument) is_c_macro_designator))
 	(use wove-file "../source/owned.wove" (only (value optional_none) (value optional_some)))
@@ -121,7 +134,7 @@
 		(:doc `Write one checked leaf as a literal, binding reference, or slice reborrow.`)
 		(params (source &[]u8) (nodes &[]SourceNode) (row ScalarExpression) (tree_base i32)
 			(parameters &[]ScalarParameter) (expressions &[]ScalarExpression) (records &[]ScalarRecord)
-			(output (mut []u8)) (offset WriteResult) (name_prefix u32) (writing bool))
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let kind row/kind)
@@ -130,7 +143,7 @@
 				(kind.eq c_lossless_value_expression)
 				(then (return (call write_lossless_macro_value &source &nodes
 					&records nodes[row/target.to-u32] row/type
-					(&mut output) offset name_prefix writing))))
+					(&mut output) offset &name_plan writing))))
 			(if
 				(:doc "Read the current value of the original C header expression.")
 				(bool:or (kind.eq c_value_expression) (kind.eq checked_foreign_handle_kind))
@@ -147,19 +160,19 @@
 				(kind.eq (call place_borrow_kind))
 				(then (return (call write_place_borrow &source &nodes
 					row &parameters &expressions &records tree_base
-					(&mut output) offset name_prefix writing))))
+					(&mut output) offset &name_plan writing))))
 			(if
 				(:doc "A range or indexed loan passes the value already evaluated by its child projection.")
 				(bool:or (kind.eq fixed_owner_transfer)
 					(bool:or (kind.eq 45u32) (kind.eq indexed_record_loan)))
 				(then (return (call write_temporary_name &nodes
-					row/first (&mut output) offset name_prefix writing))))
+					row/first (&mut output) offset &name_plan writing))))
 			(if
 				(:doc "A fixed array provides inline storage and its compile-time length.")
 				(bool:or (kind.eq fixed_shared_loan) (kind.eq fixed_mut_loan))
 				(then (return (call write_fixed_slice &source &nodes
 					row tree_base &parameters &expressions &records
-					(&mut output) offset name_prefix writing))))
+					(&mut output) offset &name_plan writing))))
 			(if
 				(:doc "Read a named view's existing descriptor, projecting its backing pointer if needed.")
 				(call is_local_slice_view kind)
@@ -171,7 +184,7 @@
 						projection
 						(then (set cursor (call open_shared_projection (&mut output) cursor writing))))
 					(set cursor (call write_local_name &source &nodes
-						row/target tree_base (&mut output) cursor name_prefix writing))
+						row/target tree_base (&mut output) cursor &name_plan writing))
 					(if
 						(:doc "Close the shared projection if the source was mutable.")
 						projection
@@ -182,13 +195,13 @@
 				(kind.eq scoped_field_loan)
 				(then (return (call write_field_place &source &nodes
 					&expressions &parameters &records row/projection tree_base
-					(&mut output) offset name_prefix writing))))
+					(&mut output) offset &name_plan writing))))
 			(if
 				(:doc "An owned record field borrows the original pointer stored in its slot.")
 				(kind.eq (call owned_field_loan_kind))
 				(then (return (call write_owned_field_loan &source &nodes row
 					&parameters &expressions &records tree_base
-					(&mut output) offset name_prefix writing))))
+					(&mut output) offset &name_plan writing))))
 			(if
 				(:doc "An array loan projects the owner's pointer without allocating.")
 				row/borrowed_owner
@@ -196,7 +209,7 @@
 					(let open (call open_array_borrow (&mut output) offset
 						(kind.eq 39u32) writing))
 					(let value (call write_local_name &source &nodes
-						row/target tree_base (&mut output) open name_prefix writing))
+						row/target tree_base (&mut output) open &name_plan writing))
 					(return (call c_byte (&mut output) value 41u8 writing))))
 			(if
 				(:doc "Use the formal directly for values and whole views, and dereference scalar places.")
@@ -213,7 +226,7 @@
 						(then (set cursor (call open_shared_projection (&mut output) cursor writing))))
 					(set cursor (call write_parameter_place &source &nodes
 						parameter row/mutable_place
-						(&mut output) cursor name_prefix writing))
+						(&mut output) cursor &name_plan writing))
 					(if
 						(:doc "Finish the shared projection when it was opened.")
 						projection
@@ -223,13 +236,13 @@
 				(:doc "An absent ordinary record passed directly to a call is a typed aggregate, independent of the null-pointer spelling used by optional arrays.")
 				(bool:and (kind.eq optional_none) (u32:gtz (call optional_record_payload &records row/type)))
 				(then (return (call write_record_option &source &nodes &records
-					row (&mut output) offset name_prefix writing))))
+					row (&mut output) offset &name_plan writing))))
 			(if
 				(:doc "Read the value at the checked local place.")
 				(kind.eq 6u32)
 				(then (return (call write_local_place &source &nodes
 					row/target tree_base (row/projection.eq indirect_local_place)
-					(&mut output) offset name_prefix writing))))
+					(&mut output) offset &name_plan writing))))
 			(if
 				(:doc "A module reference uses its defining name even in a rebased file.")
 				(kind.eq 62u32)
@@ -239,10 +252,10 @@
 						(call is_static_array_view row)
 						(then (return (call write_fixed_slice &source &nodes
 							row tree_base &parameters &expressions &records
-							(&mut output) offset name_prefix writing))))
+							(&mut output) offset &name_plan writing))))
 					(let name row/target)
 					(return (call write_binding_name &source &nodes
-						name expressions[name.to-u32] (bool false) (&mut output) offset name_prefix writing))))
+						name expressions[name.to-u32] (bool false) (&mut output) offset &name_plan writing))))
 			(if
 				(:doc "An enum constructor is the checked ordinal of its defining variant.")
 				(kind.eq enum_constructor)
@@ -351,7 +364,7 @@
 		An integer predicate can supply typed zero or negate the comparison.`)
 		(params (nodes &[]SourceNode) (expression ScalarExpression)
 			(operator ScalarOperator)
-			(output (mut []u8)) (offset WriteResult) (name_prefix u32) (writing bool))
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let symbol operator/symbol)
@@ -361,7 +374,7 @@
 				(:doc "A bit count reads the eager operand temporary and produces an i32.")
 				(u32:gtz (call word_bit_count_type kind))
 				(then (return (call write_integer_bit_count &nodes
-					expression/first operator/operand symbol (&mut output) offset name_prefix writing))))
+					expression/first operator/operand symbol (&mut output) offset &name_plan writing))))
 			(let trapping (call is_checked_integer_operator kind))
 			(let exact_wrapping (bool:or (bool:or (call is_128bit_integer result) (call is_256bit_integer result))
 				(bool:or (result.eq 10u32) (result.eq 61u32))))
@@ -371,7 +384,7 @@
 					(trapping.or (exact_wrapping.and (call is_integer_arithmetic kind))))
 				(then (return (call write_integer_arithmetic &nodes
 					expression symbol trapping
-					(&mut output) offset name_prefix writing))))
+					(&mut output) offset &name_plan writing))))
 			(let signed (result.eq 5u32))
 			(let signed_mask (signed.and (u32:gtz (call word_mask_type kind))))
 			(let signed_wrap (signed.and signed_mask.not))
@@ -385,7 +398,7 @@
 				(then
 					(let cursor (call c_byte (&mut output) offset symbol writing))
 					(return (call write_temporary_name &nodes first
-						(&mut output) cursor name_prefix writing))))
+						(&mut output) cursor &name_plan writing))))
 			(let operand_type operator/operand)
 			(if
 				(:doc "Use the already evaluated value even when unsigned ordering has a constant result.")
@@ -399,7 +412,7 @@
 					(let-mut cursor (call c_literal_text &discard_comparison_operand
 						(&mut output) offset writing))
 					(set cursor (call write_temporary_name &nodes first
-						(&mut output) cursor name_prefix writing))
+						(&mut output) cursor &name_plan writing))
 					(set cursor (call c_byte (&mut output) cursor 44u8 writing))
 					(set cursor (call c_byte (&mut output) cursor digit writing))
 					(return (call c_byte (&mut output) cursor 41u8 writing))))
@@ -407,13 +420,13 @@
 			(if
 				(:doc "Wrap i64 arithmetic in uint64_t before reinterpreting the result bits.")
 				(result.eq i64_type)
-				(then (return (call write_i64_wrapping &nodes first second symbol (&mut output) offset name_prefix writing))))
+				(then (return (call write_i64_wrapping &nodes first second symbol (&mut output) offset &name_plan writing))))
 			(if
 				(:doc "Use unsigned arithmetic before narrowing back to the requested 16-bit type.")
 				(bool:and (call is_16bit_integer result) (call is_integer_arithmetic kind))
 				(then (return (call write_16bit_wrapping &nodes first second
 					symbol (call is_signed_builtin_integer result)
-					(&mut output) offset name_prefix writing))))
+					(&mut output) offset &name_plan writing))))
 			(let-mut cursor offset)
 			(if
 				(:doc "Negate the result of the ordinary comparison after evaluating its operands.")
@@ -451,7 +464,7 @@
 						(&mut output) cursor writing))
 					(set cursor (call c_cast (&mut output) cursor 11u32 writing))))
 			(set cursor (call write_temporary_name &nodes first
-				(&mut output) cursor name_prefix writing))
+				(&mut output) cursor &name_plan writing))
 			(let-mut operator_byte symbol)
 			(if (symbol.eq 76u8) (then (set operator_byte 60u8)))
 			(if (symbol.eq 71u8) (then (set operator_byte 62u8)))
@@ -470,7 +483,7 @@
 					(set cursor (call c_byte (&mut output) cursor 48u8 writing)))
 				(else
 					(set cursor (call write_temporary_name &nodes second
-						(&mut output) cursor name_prefix writing))))
+						(&mut output) cursor &name_plan writing))))
 			(if
 				(:doc "Reduce to uint32_t before subtracting the signed bias.")
 				signed_wrap
@@ -487,7 +500,7 @@
 
 	(fn write_checked_word_binary
 		(:doc `Pass the captured operands and original span to checked division or a signed word shift.`)
-		(params (nodes &[]SourceNode) (expression ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_prefix u32) (writing bool))
+		(params (nodes &[]SourceNode) (expression ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let left expression/first)
@@ -498,10 +511,10 @@
 			(let open (call open_checked_word_binary (&mut output) offset
 				division type writing))
 			(let first (call write_temporary_name &nodes left
-				(&mut output) open name_prefix writing))
+				(&mut output) open &name_plan writing))
 			(let comma (call c_byte (&mut output) first 44u8 writing))
 			(let second (call write_temporary_name &nodes right
-				(&mut output) comma name_prefix writing))
+				(&mut output) comma &name_plan writing))
 			(let flag_start (call c_byte (&mut output) second 44u8 writing))
 			(let-mut flag 48u8)
 			(if
@@ -522,7 +535,7 @@
 
 	(fn write_word_rotation
 		(:doc "Rotate the captured word and report an invalid count at its original operand span.")
-		(params (nodes &[]SourceNode) (expression ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_prefix u32) (writing bool))
+		(params (nodes &[]SourceNode) (expression ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let word expression/first)
@@ -532,10 +545,10 @@
 			(let direct (bool:and (type.eq 54u32) right))
 			(let open (call open_word_rotate (&mut output) offset type direct writing))
 			(let value (call write_temporary_name &nodes word
-				(&mut output) open name_prefix writing))
+				(&mut output) open &name_plan writing))
 			(let comma (call c_byte (&mut output) value 44u8 writing))
 			(let-mut end (call write_temporary_name &nodes count
-				(&mut output) comma name_prefix writing))
+				(&mut output) comma &name_plan writing))
 			(if
 				(:doc "The generic runtime entries take the direction and the original type width.")
 				direct.not
@@ -555,7 +568,7 @@
 
 	(fn write_counted_word
 		(:doc "Shift or rotate the evaluated word using the checked count and its source span.")
-		(params (nodes &[]SourceNode) (expression ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_prefix u32) (writing bool))
+		(params (nodes &[]SourceNode) (expression ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let kind expression/kind)
@@ -563,14 +576,14 @@
 				(:doc "A rotation uses exact-width bits in either direction.")
 				(call word_rotates kind)
 				(then (return (call write_word_rotation &nodes
-					expression (&mut output) offset name_prefix writing))))
+					expression (&mut output) offset &name_plan writing))))
 			(let type expression/type)
 			(if
 				(:doc "Signed and full-width shifts use the runtime's checked bit operations.")
 				(bool:or (call is_signed_builtin_integer type)
 					(bool:or (call is_128bit_integer type) (call is_256bit_integer type)))
 				(then (return (call write_checked_word_binary &nodes
-					expression (&mut output) offset name_prefix writing))))
+					expression (&mut output) offset &name_plan writing))))
 			(let word expression/first)
 			(let count nodes[word.to-u32]/next_sibling)
 			(let-mut symbol 60u8)
@@ -582,12 +595,12 @@
 			(let open (call c_byte (&mut output) narrow 40u8 writing))
 			(let wide (call c_cast (&mut output) open 54u32 writing))
 			(let value (call write_temporary_name &nodes word
-				(&mut output) wide name_prefix writing))
+				(&mut output) wide &name_plan writing))
 			(let operator (call c_byte (&mut output) value symbol writing))
 			(let after_operator (call c_byte (&mut output) operator symbol writing))
 			(let check (call open_word_shift_count (&mut output) after_operator type writing))
 			(let-mut count_end (call write_temporary_name &nodes count
-				(&mut output) check name_prefix writing))
+				(&mut output) check &name_plan writing))
 			(if
 				(:doc "Narrow unsigned counts are checked at the declared width before the widened C shift.")
 				(bool:and (type.not-eq 11u32) (type.not-eq 54u32))
@@ -610,7 +623,7 @@
 	(fn open_owned_access
 		(:doc "Choose replacement or the required borrow permission for a wrapped slot.")
 		(params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord) (expression ScalarExpression)
-			(output (mut []u8)) (offset WriteResult) (name_prefix u32) (writing bool))
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(if
@@ -618,27 +631,27 @@
 				(expression/kind.eq 40u32)
 				(then (return (call open_owned_slot_drop_call &source &nodes
 					layout &owned_store_open (&mut output)
-					offset name_prefix writing))))
+					offset &name_plan writing))))
 			(if
 				(:doc "A direct heap take transfers the checked slot and clears its occupancy.")
 				(expression/kind.eq fixed_owner_take)
 				(then (return (call open_owned_slot_call &source &nodes
 					layout &owned_take_open (&mut output)
-					offset name_prefix writing))))
+					offset &name_plan writing))))
 			(if
 				(:doc "Exclusive views lend the checked mutable place directly.")
 				(call is_mutable_place_reference expression/type)
 				(then (return (call open_owned_slot_call &source &nodes
 					layout &owned_mut_open (&mut output)
-					offset name_prefix writing))))
+					offset &name_plan writing))))
 			(return (call open_owned_slot_call &source &nodes
 				layout &owned_load_open (&mut output)
-				offset name_prefix writing))))
+				offset &name_plan writing))))
 
 	(fn write_slice_access
 		(:doc `Read an inline or borrowed extent, or pass the evaluated operands and original access span to the runtime.`)
 		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(expressions &[]ScalarExpression) (expression ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_prefix u32) (writing bool))
+			(expressions &[]ScalarExpression) (expression ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let receiver expression/first)
@@ -654,9 +667,9 @@
 						(call is_record_type (call record_receiver_type type))
 						(then (return (call write_fixed_length &source &nodes &records
 							&expressions array receiver
-							(&mut output) offset name_prefix writing))))
+							(&mut output) offset &name_plan writing))))
 					(let cursor (call write_temporary_name &nodes receiver
-						(&mut output) offset name_prefix writing))
+						(&mut output) offset &name_plan writing))
 					(return (call write_slice_length (&mut output) cursor writing))))
 			(let element (call slice_element_type &records type))
 			(let row (call is_array_owner element))
@@ -668,7 +681,7 @@
 				(typed.and (bool:not (owning.or (row.or range))))
 				(then (return (call write_typed_slice_access &source &nodes
 					&records expression element
-					(&mut output) offset name_prefix writing))))
+					(&mut output) offset &name_plan writing))))
 			(let index nodes[receiver.to-u32]/next_sibling)
 			(let-mut open offset)
 			(if
@@ -694,14 +707,14 @@
 								owning
 								(then (set open (call open_owned_access &source &nodes
 									records[(u32:from-i32 (call record_index element))] expression
-									(&mut output) offset name_prefix writing)))
+									(&mut output) offset &name_plan writing)))
 								(else (set open (call open_slice_access (&mut output)
 									offset kind writing))))))))
 			(let view (call write_temporary_name &nodes receiver
-				(&mut output) open name_prefix writing))
+				(&mut output) open &name_plan writing))
 			(let comma (call c_byte (&mut output) view 44u8 writing))
 			(let-mut cursor (call write_temporary_name &nodes index
-				(&mut output) comma name_prefix writing))
+				(&mut output) comma &name_plan writing))
 			(if
 				(:doc "Pass the store value or range end after the already evaluated index or start.")
 				(bool:or (kind.eq 40u32) range)
@@ -709,7 +722,7 @@
 					(let third nodes[index.to-u32]/next_sibling)
 					(set cursor (call c_byte (&mut output) cursor 44u8 writing))
 					(set cursor (call write_temporary_name &nodes third
-						(&mut output) cursor name_prefix writing))))
+						(&mut output) cursor &name_plan writing))))
 			(return (call close_runtime_call (&mut output) cursor
 				expression/target expression/start
 				expression/end writing))))
@@ -717,7 +730,7 @@
 	(fn write_typed_slice_access
 		(:doc `Read or replace one element in the original storage after checking the index.`)
 		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(expression ScalarExpression) (element u32) (output (mut []u8)) (offset WriteResult) (name_prefix u32) (writing bool))
+			(expression ScalarExpression) (element u32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let receiver expression/first)
@@ -742,21 +755,21 @@
 					(set cursor (call c_byte (&mut output) cursor 32u8 writing))))
 			(set cursor (call write_value_type &source &nodes
 				&records element
-				(&mut output) cursor name_prefix writing))
+				(&mut output) cursor &name_plan writing))
 			(set cursor (call c_byte (&mut output) cursor 42u8 writing))
 			(set cursor (call c_byte (&mut output) cursor 41u8 writing))
 			(set cursor (call write_temporary_name &nodes receiver
-				(&mut output) cursor name_prefix writing))
+				(&mut output) cursor &name_plan writing))
 			(set cursor (call write_slice_items (&mut output) cursor writing))
 			(set cursor (call c_byte (&mut output) cursor 41u8 writing))
 			(set cursor (call c_byte (&mut output) cursor 91u8 writing))
 			(set cursor (call open_slice_offset (&mut output) cursor writing))
 			(set cursor (call write_temporary_name &nodes receiver
-				(&mut output) cursor name_prefix writing))
+				(&mut output) cursor &name_plan writing))
 			(set cursor (call write_slice_length (&mut output) cursor writing))
 			(set cursor (call c_byte (&mut output) cursor 44u8 writing))
 			(set cursor (call write_temporary_name &nodes index
-				(&mut output) cursor name_prefix writing))
+				(&mut output) cursor &name_plan writing))
 			(set cursor (call close_runtime_call (&mut output) cursor
 				expression/target expression/start
 				expression/end writing))
@@ -768,20 +781,20 @@
 					(let value nodes[index.to-u32]/next_sibling)
 					(set cursor (call c_byte (&mut output) cursor 61u8 writing))
 					(set cursor (call write_temporary_name &nodes value
-						(&mut output) cursor name_prefix writing))))
+						(&mut output) cursor &name_plan writing))))
 			(return cursor)))
 
 	(fn write_record_make
 		(:doc `Construct a record from already evaluated fields and let C zero omitted native members.`)
 		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
 			(expressions &[]ScalarExpression) (expression ScalarExpression)
-			(output (mut []u8)) (offset WriteResult) (name_prefix u32) (writing bool))
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let-mut cursor (call c_byte (&mut output) offset 40u8 writing))
 			(set cursor (call write_value_type &source &nodes
 				&records expression/type
-				(&mut output) cursor name_prefix writing))
+				(&mut output) cursor &name_plan writing))
 			(set cursor (call c_byte (&mut output) cursor 41u8 writing))
 			(set cursor (call c_byte (&mut output) cursor 123u8 writing))
 			(let first expression/first)
@@ -816,9 +829,9 @@
 							(let name nodes[initializer/first_child.to-u32])
 							(let member (call named_member layout name))
 							(set cursor (call write_member &source member
-								(&mut output) cursor name_prefix writing))))
+								(&mut output) cursor &name_plan writing))))
 					(set cursor (call c_byte (&mut output) cursor 61u8 writing))
-					(set cursor (call write_temporary_name &nodes row/first (&mut output) cursor name_prefix writing))
+					(set cursor (call write_temporary_name &nodes row/first (&mut output) cursor &name_plan writing))
 					(set field initializer/next_sibling)))
 			(return (call c_byte (&mut output) cursor 125u8 writing))))
 
@@ -827,7 +840,7 @@
 	(fn write_array_allocation
 		(:doc `Allocate one zeroed array with the evaluated count and defining element layout.`)
 		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(expression ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_prefix u32) (writing bool))
+			(expression ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let recoverable (expression/kind.eq array_try_alloc_kind))
@@ -852,7 +865,7 @@
 						owning
 						(then (set open (call open_owned_slot_drop_call &source &nodes
 							records[(u32:from-i32 (call record_index element))] &owned_alloc_open
-							(&mut output) offset name_prefix writing)))
+							(&mut output) offset &name_plan writing)))
 						(else
 							(if
 								(:doc "The recoverable runtime call has no trapping site operands.")
@@ -863,15 +876,15 @@
 									(&mut output) offset byte writing))))))))
 			(let-mut cursor (call write_temporary_name &nodes
 				expression/first
-				(&mut output) open name_prefix writing))
+				(&mut output) open &name_plan writing))
 			(if
 				(:doc "The generic allocator takes the exact element's C layout.")
 				(bool:not (owning.or (byte.or rows)))
 				(then
 					(set cursor (call write_array_layout_argument &source &nodes
-						&records element (bool false) (&mut output) cursor name_prefix writing))
+						&records element (bool false) (&mut output) cursor &name_plan writing))
 					(set cursor (call write_array_layout_argument &source &nodes
-						&records element (bool true) (&mut output) cursor name_prefix writing))))
+						&records element (bool true) (&mut output) cursor &name_plan writing))))
 			(if
 				(:doc "A null return is a normal optional result.")
 				recoverable
@@ -917,7 +930,7 @@
 	(fn write_worker_slot_operation
 		(:doc "Use the original lexical slot for a receipt move, append, or consuming join.")
 		(params (source &[]u8) (nodes &[]SourceNode) (row ScalarExpression) (tree_base i32)
-			(output (mut []u8)) (offset WriteResult) (name_prefix u32) (writing bool))
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let kind row/kind)
@@ -958,14 +971,14 @@
 						(else (set open (call c_literal_text &worker_queue_join_call
 							(&mut output) offset writing))))))
 			(let-mut cursor (call write_local_name &source &nodes
-				row/target tree_base (&mut output) open name_prefix writing))
+				row/target tree_base (&mut output) open &name_plan writing))
 			(if
 				(:doc "A worker append receives the already moved receipt after the queue slot.")
 				push
 				(then
 					(let comma (call c_byte (&mut output) cursor 44u8 writing))
 					(set cursor (call write_temporary_name &nodes
-						row/first (&mut output) comma name_prefix writing))))
+						row/first (&mut output) comma &name_plan writing))))
 			(if
 				(:doc "An unvalidated lexical move has no fallible runtime operation to locate.")
 				move
@@ -976,7 +989,7 @@
 	(fn write_worker_pool
 		(:doc "Emit checked size operands or apply admission and close to the original pool slot.")
 		(params (source &[]u8) (nodes &[]SourceNode) (row ScalarExpression) (tree_base i32)
-			(output (mut []u8)) (offset WriteResult) (name_prefix u32) (writing bool))
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let kind row/kind)
@@ -989,10 +1002,10 @@
 					(let first row/first)
 					(let second nodes[first.to-u32]/next_sibling)
 					(let threads (call write_temporary_name &nodes
-						first (&mut output) open name_prefix writing))
+						first (&mut output) open &name_plan writing))
 					(let comma (call c_byte (&mut output) threads 44u8 writing))
 					(let capacity (call write_temporary_name &nodes
-						second (&mut output) comma name_prefix writing))
+						second (&mut output) comma &name_plan writing))
 					(return (call c_byte (&mut output) capacity 41u8 writing))))
 			(let-mut open offset)
 			(if
@@ -1010,7 +1023,7 @@
 							(&mut output) offset writing))))))
 			(let slot (call write_local_name &source &nodes
 				row/target tree_base
-				(&mut output) open name_prefix writing))
+				(&mut output) open &name_plan writing))
 			(return (call c_byte (&mut output) slot 41u8 writing))))
 
 	(let tail_report_call "WVRT_C_TAIL_REPORT(")
@@ -1029,7 +1042,7 @@
 		(:doc `Write a checked value using the temporaries already evaluated for its operands.`)
 		(params (source &[]u8) (nodes &[]SourceNode) (value_index i32) (tree_base i32)
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
-			(records &[]ScalarRecord) (expressions &[]ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_prefix u32) (writing bool))
+			(records &[]ScalarRecord) (expressions &[]ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let expression expressions[value_index.to-u32])
@@ -1045,7 +1058,7 @@
 				(:doc "Record options use by-value storage; existing pointer, borrowed descriptor, and slice categories keep their checked representations.")
 				(bool:or record_operation (record_option.and (bool:or (kind.eq optional_none) (kind.eq optional_some))))
 				(then (return (call write_record_option &source &nodes &records
-					expression (&mut output) offset name_prefix writing))))
+					expression (&mut output) offset &name_plan writing))))
 			(let descriptor_value (u32:gtz (call descriptor_payload &records expression/type)))
 			(let-mut descriptor_presence (bool false))
 			(if
@@ -1056,49 +1069,49 @@
 				(:doc "Only the exact optional descriptor category selects the integer-carrier option emitter; slice and pointer options keep their existing ABI.")
 				(bool:or descriptor_presence (descriptor_value.and (bool:or (kind.eq optional_none) (kind.eq optional_view_unwrap))))
 				(then (return (call write_descriptor_option &source &nodes &records
-					&expressions expression (&mut output) offset name_prefix writing))))
+					&expressions expression (&mut output) offset &name_plan writing))))
 			(if
 				(:doc "The copy only receives descriptors already evaluated in written order.")
 				(kind.eq array_try_copy_kind)
 				(then (return (call write_slice_copy &nodes
 					expression/first
-					(&mut output) offset name_prefix writing))))
+					(&mut output) offset &name_plan writing))))
 			(if
 				(:doc "Form the fallible window or read its immutable optional descriptor.")
 				(bool:or (kind.eq try_slice_kind)
 					(bool:or (bool:or (kind.eq optional_view_absent) (kind.eq buffered_record_absent))
 						(kind.eq optional_view_unwrap)))
 				(then (return (call write_slice_option &source &nodes
-					expression tree_base (&mut output) offset name_prefix writing))))
+					expression tree_base (&mut output) offset &name_plan writing))))
 			(if
 				(:doc "A buffered record lends its exact C address only after validating the declared pointer fields.")
 				(kind.eq buffered_record_borrow_kind)
 				(then (return (call write_buffered_record_borrow &source &nodes
 					&records expression
-					(&mut output) offset name_prefix writing))))
+					(&mut output) offset &name_plan writing))))
 			(if
 				(:doc "An indexed growth place yields its captured row descriptor.")
 				(kind.eq indexed_row_owner)
 				(then (return (call write_indexed_row_owner &nodes
-					expression (&mut output) offset name_prefix writing))))
+					expression (&mut output) offset &name_plan writing))))
 			(if
 				(:doc "Use the original owner after evaluating the growth operand.")
 				(call is_array_growth kind)
 				(then (return (call write_array_growth &source &nodes
 					&expressions &parameters &records
-					expression tree_base (&mut output) offset name_prefix writing))))
+					expression tree_base (&mut output) offset &name_plan writing))))
 			(if
 				(:doc "A typed list uses its already evaluated elements.")
 				(kind.eq 71u32)
 				(then (return (call write_fixed_list &source &nodes
 					&records expression (&mut output)
-					offset name_prefix writing))))
+					offset &name_plan writing))))
 			(if
 				(:doc "The evaluation walk has already assigned the repeat or branch result.")
 				(bool:or (kind.eq 72u32)
 					(bool:or (kind.eq conditional_value) (kind.eq match_value)))
 				(then (return (call write_temporary_name &nodes value_index
-					(&mut output) offset name_prefix writing))))
+					(&mut output) offset &name_plan writing))))
 			(if
 				(:doc "Fixed accesses use inline storage or the checked heap descriptor supplying an owning slot.")
 				(call is_fixed_access kind)
@@ -1109,10 +1122,10 @@
 						(call is_readable_slice receiver/type)
 						(then (return (call write_slice_access &source &nodes
 							&records &expressions expression
-							(&mut output) offset name_prefix writing))))
+							(&mut output) offset &name_plan writing))))
 					(return (call write_fixed_access &source &nodes
 						&records &parameters &expressions
-						expression tree_base (&mut output) offset name_prefix writing))))
+						expression tree_base (&mut output) offset &name_plan writing))))
 			(if
 				(:doc "Read the native lvalue once and snapshot its current value at the Wove use site.")
 				(kind.eq c_value_snapshot_expression)
@@ -1134,22 +1147,22 @@
 				(kind.eq optional_some)
 				(then (return (call write_temporary_name &nodes
 					expression/first
-					(&mut output) offset name_prefix writing))))
+					(&mut output) offset &name_plan writing))))
 			(if
 				(:doc "Allocate inactive, correctly aligned storage for the original native type.")
 				(kind.eq (call native_alloc_kind))
 				(then (return (call write_storage_allocation &source &nodes
-					expression (&mut output) offset name_prefix writing))))
+					expression (&mut output) offset &name_plan writing))))
 			(if
 				(:doc "Project the already checked owner's native vector members.")
 				(kind.eq native_cstrs_view_kind)
 				(then (return (call write_string_vector_view &source &nodes
-					expression expressions[expression/first.to-u32]/type (&mut output) offset name_prefix writing))))
+					expression expressions[expression/first.to-u32]/type (&mut output) offset &name_plan writing))))
 			(if
 				(:doc "The descriptor stores only the count of actual strings.")
 				(kind.eq native_cstrs_len_kind)
 				(then
-					(let name (call write_temporary_name &nodes expression/first (&mut output) offset name_prefix writing))
+					(let name (call write_temporary_name &nodes expression/first (&mut output) offset &name_plan writing))
 					(return (call write_slice_length (&mut output) name writing))))
 			(if
 				(:doc "Check the captured index before lending the original row.")
@@ -1166,16 +1179,16 @@
 						(else (set open (call c_literal_text &vector_load_call
 							(&mut output) open writing))))
 					(let vector (call write_temporary_name &nodes first
-						(&mut output) open name_prefix writing))
+						(&mut output) open &name_plan writing))
 					(let comma (call c_byte (&mut output) vector 44u8 writing))
 					(let subscript (call write_temporary_name &nodes index
-						(&mut output) comma name_prefix writing))
+						(&mut output) comma &name_plan writing))
 					(return (call close_runtime_call (&mut output) subscript expression/target
 						expression/start expression/end writing))))
 			(if
 				(:doc "A count read captures the owner even when a sizing call left it inactive.")
 				(kind.eq native_tail_report_borrow_kind)
-				(then (return (call write_temporary_name &nodes expression/first (&mut output) offset name_prefix writing))))
+				(then (return (call write_temporary_name &nodes expression/first (&mut output) offset &name_plan writing))))
 			(if
 				(:doc "Read the reported count or load a byte through the original captured storage owner.")
 				(bool:or (kind.eq native_tail_report_kind) (kind.eq native_tail_load_kind))
@@ -1191,7 +1204,7 @@
 						(else (set cursor (call c_literal_text &tail_report_call
 							(&mut output) cursor writing))))
 					(set cursor (call write_temporary_name &nodes first
-						(&mut output) cursor name_prefix writing))
+						(&mut output) cursor &name_plan writing))
 					(if
 						(:doc "Only a byte load passes a captured index.")
 						load
@@ -1199,7 +1212,7 @@
 							(let index nodes[first.to-u32]/next_sibling)
 							(set cursor (call c_byte (&mut output) cursor 44u8 writing))
 							(set cursor (call write_temporary_name &nodes index
-								(&mut output) cursor name_prefix writing))))
+								(&mut output) cursor &name_plan writing))))
 					(return (call close_runtime_call (&mut output) cursor expression/target
 						expression/start expression/end writing))))
 			(if
@@ -1214,7 +1227,7 @@
 						(:doc "Only a nonempty asset needs a backing symbol.")
 						length.gtz
 						(then (set bytes (call write_temporary_name &nodes value_index
-							(&mut output) open name_prefix writing)))
+							(&mut output) open &name_plan writing)))
 						(else (set bytes (call c_byte (&mut output) open 48u8 writing))))
 					(let extent (call write_site_count (&mut output) bytes length writing))
 					(return (call c_literal_text &byte_view_end
@@ -1224,13 +1237,13 @@
 				(kind.eq enum_payload_constructor)
 				(then (return (call write_payload_constructor &source &nodes
 					&records expression
-					(&mut output) offset name_prefix writing))))
+					(&mut output) offset &name_plan writing))))
 			(if
 				(:doc "Assemble checked aggregate fields or zero an unfilled owning layout.")
 				(bool:or (kind.eq 50u32) (kind.eq aggregate_unfilled_value))
 				(then (return (call write_record_make &source &nodes
 					&records &expressions expression
-					(&mut output) offset name_prefix writing))))
+					(&mut output) offset &name_plan writing))))
 			(if
 				(:doc "Read the selected member from the checked record value.")
 				(kind.eq 52u32)
@@ -1241,7 +1254,7 @@
 						(inline.not.and expression/projection.not-ltz)
 						(then (return (call write_field_place &source &nodes
 							&expressions &parameters &records
-							value_index tree_base (&mut output) offset name_prefix writing))))
+							value_index tree_base (&mut output) offset &name_plan writing))))
 					(let reference expression/first)
 					(let receiver expressions[reference.to-u32])
 					(let type receiver/type)
@@ -1252,7 +1265,7 @@
 						(:doc "Read a pointer member through the bounds of its original scratch.")
 						pointer
 						(then (set value (call open_buffered_field &source &nodes
-							expression receiver tree_base (&mut output) value name_prefix writing))))
+							expression receiver tree_base (&mut output) value &name_plan writing))))
 					(if
 						(:doc "Lend the native member's original address through the checked scalar-view ABI.")
 						inline
@@ -1272,16 +1285,16 @@
 							(set value (call c_byte (&mut output) value 40u8 writing))
 							(set value (call write_value_type &source &nodes
 								&records (call place_reference_type (call buffered_record_layout type) (bool false))
-								(&mut output) value name_prefix writing))
+								(&mut output) value &name_plan writing))
 							(set value (call c_byte (&mut output) value 41u8 writing))))
 					(if
 						(:doc "A compound receiver has already been evaluated. Use its temporary once.")
 						(call requires_value_temporary receiver/kind)
 						(then (set value (call write_temporary_name &nodes
-							reference (&mut output) value name_prefix writing)))
+							reference (&mut output) value &name_plan writing)))
 						(else (set value (call write_scalar &source &nodes
 							receiver tree_base &parameters &expressions &records
-							(&mut output) value name_prefix writing))))
+							(&mut output) value &name_plan writing))))
 					(if
 						(:doc "A buffered record keeps its native pointer separate from the checked byte range.")
 						buffered
@@ -1317,7 +1330,7 @@
 											(let size (call c_literal_text &native_inline_stride (&mut output) limit writing))
 											(let element (call write_value_type &source &nodes &records
 												(call slice_element_type &records expression/type)
-												(&mut output) size name_prefix writing))
+												(&mut output) size &name_plan writing))
 											(return (call c_literal_text &native_inline_stride_end (&mut output) element writing))))
 									(return (call c_literal_text &native_inline_end
 										(&mut output) limit writing))))
@@ -1325,7 +1338,7 @@
 					(let member (call projected_member &nodes
 						&records &expressions expression))
 					(return (call write_member &source member
-						(&mut output) dot name_prefix writing))))
+						(&mut output) dot &name_plan writing))))
 			(if
 				(:doc "Test whether the owner is missing without invoking the native handle check.")
 				(kind.eq (call owner_is_null_kind))
@@ -1337,17 +1350,17 @@
 						place.not-ltz
 						(then (return (call write_native_handle_slot &source &nodes
 							&parameters &expressions &records place tree_base
-							(&mut output) test name_prefix writing))))
+							(&mut output) test &name_plan writing))))
 					(return (call write_local_name &source &nodes
 						expression/target tree_base
-						(&mut output) test name_prefix writing))))
+						(&mut output) test &name_plan writing))))
 			(if
 				(:doc "Only the path that transfers the owner clears its slot. The native call receives the captured pointer.")
 				(kind.eq (call native_handle_consume_kind))
 				(then
 					(return (call write_owner_transfer &source &nodes
 						expression &parameters &expressions &records tree_base
-						(&mut output) offset name_prefix writing))))
+						(&mut output) offset &name_plan writing))))
 			(if
 				(:doc "An empty receipt queue has no evaluated inputs.")
 				(kind.eq worker_queue_kind)
@@ -1356,7 +1369,7 @@
 				(:doc "Pool operations use ordered sizes or the original lexical pool owner.")
 				(call is_worker_pool_operation kind)
 				(then (return (call write_worker_pool &source &nodes
-					expression tree_base (&mut output) offset name_prefix writing))))
+					expression tree_base (&mut output) offset &name_plan writing))))
 			(if
 				(:doc "Fallible launch selects its caller-declared enum from the queue append result.")
 				(kind.eq worker_try_spawn_kind)
@@ -1365,19 +1378,19 @@
 					(let job expressions[expression/first.to-u32])
 					(return (call write_worker_try_spawn &source &nodes
 						&records expression callee job/type tree_base
-						(&mut output) offset name_prefix writing))))
+						(&mut output) offset &name_plan writing))))
 			(if
 				(:doc "Count queued receipts or transfer the oldest from the same queue descriptor.")
 				(call is_worker_queue_access kind)
 				(then (return (call write_worker_queue_access &source &nodes
-					expression tree_base (&mut output) offset name_prefix writing))))
+					expression tree_base (&mut output) offset &name_plan writing))))
 			(let collected_record (call worker_collection_record expression))
 			(if
 				(:doc "A record queue collects into an array with the exact element layout.")
 				collected_record.gtz
 				(then (return (call write_worker_record_collection &source &nodes
 					records[(u32:from-i32 (call record_index collected_record))]
-					expression tree_base (&mut output) offset name_prefix writing))))
+					expression tree_base (&mut output) offset &name_plan writing))))
 			(if
 				(:doc "Worker transfers operate on their checked lexical slots.")
 				(bool:or (call is_worker_collect kind)
@@ -1392,9 +1405,9 @@
 						boxed
 						(then (set cursor (call open_worker_unpack &source &nodes
 							records[(u32:from-i32 (call record_index result))]
-							(&mut output) cursor name_prefix writing))))
+							(&mut output) cursor &name_plan writing))))
 					(set cursor (call write_worker_slot_operation &source &nodes
-						expression tree_base (&mut output) cursor name_prefix writing))
+						expression tree_base (&mut output) cursor &name_plan writing))
 					(if boxed (then (set cursor (call c_byte (&mut output) cursor 41u8 writing))))
 					(return cursor)))
 			(if
@@ -1406,34 +1419,34 @@
 						(call is_native_owner expression/type)
 						(then (return (call write_native_slot_take &source &nodes expression
 							&parameters &expressions &records tree_base
-							(&mut output) offset name_prefix writing))))
+							(&mut output) offset &name_plan writing))))
 					(return (call write_array_take &source &nodes expression
 					&parameters &expressions &records tree_base
-					(&mut output) offset name_prefix writing))))
+					(&mut output) offset &name_plan writing))))
 			(if
 				(:doc "An evaluating aggregate move empties the original owner before publishing the transient value.")
 				(kind.eq (call owned_aggregate_take_kind))
 				(then (return (call write_aggregate_take &source &nodes
 					records[(u32:from-i32 (call record_index expression/type))] expression
 					&parameters &expressions &records tree_base
-					(&mut output) offset name_prefix writing))))
+					(&mut output) offset &name_plan writing))))
 			(let borrowed_unwrap (kind.eq borrowed_record_unwrap_kind))
 			(if
 				(:doc "An unwrap retains the captured address after checking the option.")
 				(bool:or (kind.eq (call optional_unwrap_kind)) borrowed_unwrap)
 				(then (return (call write_optional_unwrap &nodes
 					expression borrowed_unwrap
-					(&mut output) offset name_prefix writing))))
+					(&mut output) offset &name_plan writing))))
 			(if
 				(:doc "Capture a handle or storage owner only after checking its runtime state.")
 				(bool:or (kind.eq (call native_handle_borrow_kind)) (call is_native_storage_write_loan kind))
 				(then (return (call write_native_handle_borrow &source &nodes
-					expression (&mut output) offset name_prefix writing))))
+					expression (&mut output) offset &name_plan writing))))
 			(if
 				(:doc "Evaluate both values before using an integer operation's checked writeback pointer.")
 				(call is_integer_check kind)
 				(then (return (call write_integer_check &source &nodes
-					expression tree_base (&mut output) offset name_prefix writing))))
+					expression tree_base (&mut output) offset &name_plan writing))))
 			(if
 				(:doc "The runtime checks the already evaluated operand and returns the exact target type.")
 				(kind.eq 33u32)
@@ -1455,10 +1468,10 @@
 						(then
 							(set open (call write_value_type &source &nodes
 								&records target
-								(&mut output) open name_prefix writing))
+								(&mut output) open &name_plan writing))
 							(set open (call c_byte (&mut output) open 44u8 writing))))
 					(let value (call write_temporary_name &nodes operand
-						(&mut output) open name_prefix writing))
+						(&mut output) open &name_plan writing))
 					(return (call close_runtime_call (&mut output) value
 						expression/target expression/start
 						expression/end writing))))
@@ -1467,52 +1480,52 @@
 				(call is_float_conversion kind)
 				(then
 					(let input expressions[expression/first.to-u32]/type)
-					(return (call write_floating_conversion &nodes expression input (&mut output) offset name_prefix writing))))
+					(return (call write_floating_conversion &nodes expression input (&mut output) offset &name_plan writing))))
 			(if
 				(:doc "An encoder initializes inline bytes from one captured integer.")
 				(call is_integer_byte_encoder kind)
 				(then (return (call write_integer_bytes_encode &source &nodes
 					&records expression
-					(&mut output) offset name_prefix writing))))
+					(&mut output) offset &name_plan writing))))
 			(if
 				(:doc "A decoder checks the view's width before reading any bytes.")
 				(call is_integer_byte_conversion kind)
 				(then (return (call write_integer_bytes_decode &source &nodes
 					&records expression
-					(&mut output) offset name_prefix writing))))
+					(&mut output) offset &name_plan writing))))
 			(if
 				(:doc "Integer division and remainder share a runtime guard at the originating span.")
 				(call is_integer_division kind)
 				(then (return (call write_checked_word_binary &nodes
-					expression (&mut output) offset name_prefix writing))))
+					expression (&mut output) offset &name_plan writing))))
 			(if
 				(:doc "Checked shifts and rotates use both evaluated operands and a source span.")
 				(u32:gtz (call word_count_type kind))
 				(then (return (call write_counted_word &nodes
-					expression (&mut output) offset name_prefix writing))))
+					expression (&mut output) offset &name_plan writing))))
 			(if
 				(:doc "Allocate an owner using the checked element layout and element count.")
 				(bool:or (kind.eq 41u32) (kind.eq array_try_alloc_kind))
 				(then (return (call write_array_allocation &source &nodes
 					&records expression
-					(&mut output) offset name_prefix writing))))
+					(&mut output) offset &name_plan writing))))
 			(if
 				(:doc "A slice operation uses the already evaluated descriptor and checked indices.")
 				(bool:or (bool:or (kind.eq 36u32) (kind.eq 37u32))
 					(bool:or (kind.eq 40u32) (kind.eq 44u32)))
 				(then (return (call write_slice_access &source &nodes
-					&records &expressions expression (&mut output) offset name_prefix writing))))
+					&records &expressions expression (&mut output) offset &name_plan writing))))
 			(let operator (call scalar_operator kind))
 			(if
 				(:doc "Short-circuit evaluation has already stored the result for this value.")
 				operator/short_circuit
 				(then (return (call write_temporary_name &nodes value_index
-					(&mut output) offset name_prefix writing))))
+					(&mut output) offset &name_plan writing))))
 			(if
 				(:doc "Eager operators use the temporaries for their operands.")
 				operator/result.gtz
 				(then (return (call write_operator &nodes
-					expression operator (&mut output) offset name_prefix writing))))
+					expression operator (&mut output) offset &name_plan writing))))
 			(if
 				(:doc "A reference uses the address of the same defining symbol as a direct call.")
 				(bool:or (kind.eq fn_ref_kind) (kind.eq c_retained_callback_argument))
@@ -1520,14 +1533,14 @@
 					(let address (call c_byte (&mut output) offset 38u8 writing))
 					(let callee functions[expression/target.to-u32])
 					(return (call write_function_name &source &nodes
-						callee (&mut output) address name_prefix writing))))
+						callee (&mut output) address &name_plan writing))))
 			(let indirect (kind.eq indirect_call_kind))
 			(if
 				(:doc "Only direct and indirect calls need a C argument list.")
 				(bool:not (indirect.or (call is_direct_call kind)))
 				(then (return (call write_scalar &source &nodes
 					expression tree_base &parameters &expressions &records (&mut output)
-					offset name_prefix writing))))
+					offset &name_plan writing))))
 			(let worker (call is_worker_launch kind))
 			(let adapted (call is_record_worker_launch expression))
 			(if
@@ -1536,7 +1549,7 @@
 				(then (return (call write_pooled_record_worker &source &nodes
 					&records &expressions expression
 					functions[expression/target.to-u32]
-					(&mut output) offset name_prefix writing))))
+					(&mut output) offset &name_plan writing))))
 			(let result expression/type)
 			(let boxed_result (adapted.and (call is_record_type result)))
 			(let-mut cursor offset)
@@ -1545,14 +1558,14 @@
 				boxed_result
 				(then (set cursor (call open_worker_unpack &source &nodes
 					records[(u32:from-i32 (call record_index result))]
-					(&mut output) cursor name_prefix writing))))
+					(&mut output) cursor &name_plan writing))))
 			(let-mut first expression/first)
 			(if
 				(:doc "An indirect call invokes the captured pointer and starts its arguments after the target.")
 				indirect
 				(then
 					(set cursor (call write_temporary_name &nodes first
-						(&mut output) cursor name_prefix writing))
+						(&mut output) cursor &name_plan writing))
 					(set first nodes[first.to-u32]/next_sibling))
 				(else
 					(let callee functions[expression/target.to-u32])
@@ -1560,7 +1573,7 @@
 						(:doc "A native call with captured operands has already stored its result.")
 						(call has_c_arguments callee)
 						(then (return (call write_temporary_name &nodes value_index
-							(&mut output) offset name_prefix writing))))
+							(&mut output) offset &name_plan writing))))
 					(if
 						(:doc "A record worker runs through a private adapter with the exact Wove signature.")
 						adapted
@@ -1568,7 +1581,7 @@
 							(set cursor (call open_record_worker_call kind
 								(&mut output) cursor writing))
 							(set cursor (call write_worker_adapter_name &source &nodes
-								callee (&mut output) cursor name_prefix writing)))
+								callee (&mut output) cursor &name_plan writing)))
 						(else
 							(if
 								(:doc "Pass the statically checked Wove handler as the thread helper's first operand.")
@@ -1589,7 +1602,7 @@
 													(&mut output) cursor writing))))))))
 
 							(set cursor (call write_function_name &source &nodes
-								callee (&mut output) cursor name_prefix writing))
+								callee (&mut output) cursor &name_plan writing))
 						))))
 			(if
 				(:doc "The worker's job follows the handler. Other calls open their argument list here.")
@@ -1614,13 +1627,13 @@
 						(then
 							(set cursor (call open_worker_pack &source &nodes
 								records[(u32:from-i32 (call record_index type))]
-								(&mut output) cursor name_prefix writing))
+								(&mut output) cursor &name_plan writing))
 							(set cursor (call c_byte (&mut output) cursor 40u8 writing))))
 					(if
 						(:doc "An adapted callback actual is the address of its static C adapter.")
 						(row/kind.eq c_adapted_callback_argument)
 						(then (set cursor (call write_callback_adapter_name index
-							(&mut output) cursor name_prefix writing)))
+							(&mut output) cursor &name_plan writing)))
 						(else
 							(if
 								(:doc "Use the temporary if evaluation captured this argument before a later operand.")
@@ -1630,10 +1643,10 @@
 											nodes[index.to-u32]/next_sibling &records)))
 								(then (set cursor (call write_temporary_name
 									&nodes index
-									(&mut output) cursor name_prefix writing)))
+									(&mut output) cursor &name_plan writing)))
 								(else (set cursor (call write_scalar
 									&source &nodes row tree_base
-									&parameters &expressions &records (&mut output) cursor name_prefix writing))))))
+									&parameters &expressions &records (&mut output) cursor &name_plan writing))))))
 					(if
 						(:doc "A failed box allocation or launch drops a transferred job at its source site.")
 						boxed_job
@@ -1641,7 +1654,7 @@
 							(set cursor (call c_byte (&mut output) cursor 41u8 writing))
 							(set cursor (call write_worker_drop_argument &source &nodes
 								records[(u32:from-i32 (call record_index type))]
-								(&mut output) cursor name_prefix writing))
+								(&mut output) cursor &name_plan writing))
 							(set cursor (call close_runtime_call (&mut output) cursor
 								expression/auxiliary_first expression/start expression/end
 								writing))))
@@ -1660,14 +1673,14 @@
 	(fn write_temporary_declaration
 		(:doc `Begin a typed temporary declaration and leave its initializer slot open.`)
 		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(index i32) (type u32) (output (mut []u8)) (offset WriteResult) (name_prefix u32) (writing bool))
+			(index i32) (type u32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let type_end (call write_value_type &source &nodes
-				&records type (&mut output) offset name_prefix writing))
+				&records type (&mut output) offset &name_plan writing))
 			(let space (call c_byte (&mut output) type_end 32u8 writing))
 			(let name_end (call write_temporary_name &nodes index
-				(&mut output) space name_prefix writing))
+				(&mut output) space &name_plan writing))
 			(return (call c_byte (&mut output) name_end 61u8 writing))))
 
 	(let extent_check_call "wvrt_check_slice_extent_at_span(")
@@ -1675,12 +1688,12 @@
 	(fn write_extent_check
 		(:doc "Check the captured descriptor at the argument's original site before evaluating later arguments.")
 		(params (nodes &[]SourceNode) (expression ScalarExpression) (index i32) (file i32)
-			(output (mut []u8)) (offset WriteResult) (name_prefix u32) (writing bool)) (returns WriteResult)
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
 			(let open (call c_literal_text &extent_check_call
 				(&mut output) offset writing))
 			(let name (call write_temporary_name &nodes index
-				(&mut output) open name_prefix writing))
+				(&mut output) open &name_plan writing))
 			(let length (call write_slice_length (&mut output) name writing))
 			(let comma (call c_byte (&mut output) length 44u8 writing))
 			(let expected (call write_c_count (&mut output) comma expression/array_extent/value writing))
@@ -1695,7 +1708,7 @@
 		of the right. After the right, update the result inside the guard
 		and close the block. Both operands already have typed temporaries.`)
 		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(index i32) (parent i32) (left bool) (symbol u8) (output (mut []u8)) (offset WriteResult) (name_prefix u32) (writing bool))
+			(index i32) (parent i32) (left bool) (symbol u8) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let-mut cursor offset)
@@ -1704,13 +1717,13 @@
 				left
 				(then
 					(set cursor (call write_temporary_declaration &source &nodes
-						&records parent 12u32 (&mut output) cursor name_prefix writing)))
+						&records parent 12u32 (&mut output) cursor &name_plan writing)))
 				(else
 					(set cursor (call write_temporary_name &nodes
-						parent (&mut output) cursor name_prefix writing))
+						parent (&mut output) cursor &name_plan writing))
 					(set cursor (call c_byte (&mut output) cursor 61u8 writing))))
 			(set cursor (call write_temporary_name &nodes
-				index (&mut output) cursor name_prefix writing))
+				index (&mut output) cursor &name_plan writing))
 			(set cursor (call c_byte (&mut output) cursor 59u8 writing))
 			(if
 				(:doc "The right value is used before its guard closes.")
@@ -1722,7 +1735,7 @@
 				(symbol.eq 124u8)
 				(then (set cursor (call c_byte (&mut output) cursor 33u8 writing))))
 			(set cursor (call write_temporary_name &nodes
-				parent (&mut output) cursor name_prefix writing))
+				parent (&mut output) cursor &name_plan writing))
 			(set cursor (call c_byte (&mut output) cursor 41u8 writing))
 			(return (call c_byte (&mut output) cursor 123u8 writing))))
 
@@ -1774,7 +1787,7 @@
 		leaves a result temporary available to the statement writer.`)
 		(params (source &[]u8) (nodes &[]SourceNode) (root i32) (caller ScalarFunction)
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
-			(statements &[]ScalarStatement) (records &[]ScalarRecord) (bindings (mut []GraphBinding)) (expressions &[]ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_prefix u32) (writing bool))
+			(statements &[]ScalarStatement) (records &[]ScalarRecord) (bindings (mut []GraphBinding)) (expressions &[]ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let tree_base caller/name_base)
@@ -1789,7 +1802,7 @@
 						(then (return offset)))
 					(let open (call open_static_value (&mut output) offset 10u32 writing))
 					(let name (call write_temporary_name &nodes root
-						(&mut output) open name_prefix writing))
+						(&mut output) open &name_plan writing))
 					(return (call write_static_bytes &source
 						value/bytes_start value/bytes_end
 						(&mut output) name writing))))
@@ -1826,7 +1839,7 @@
 								repeated
 								(then (set cursor (call write_fixed_repeat &source &nodes
 									&records expression index
-									(&mut output) cursor name_prefix writing))))
+									(&mut output) cursor &name_plan writing))))
 							(if
 								(:doc "Invoke the native call only after capturing every operand.")
 								converted
@@ -1835,7 +1848,7 @@
 									(set cursor (call write_c_argument_call &source
 										&nodes &parameters &records (&mut bindings)
 										&expressions expression caller callee index
-										(&mut output) cursor name_prefix writing))))
+										(&mut output) cursor &name_plan writing))))
 							(if
 								(:doc "The root is ready as an expression or a completed temporary.")
 								(index.eq root)
@@ -1885,7 +1898,7 @@
 								(kind.eq c_static_string_argument)
 								(then (set cursor (call write_static_c_string &source
 									&nodes index (bool false)
-									(&mut output) cursor name_prefix writing))))
+									(&mut output) cursor &name_plan writing))))
 							(let guard expression/extent_check)
 							(let extent_guard guard.not-ltz)
 							(let owner_guard (guard.eq inline_owner_argument_guard))
@@ -1912,35 +1925,35 @@
 											(set cursor (call write_native_handle_slot_capture
 												&source &nodes expression
 												index tree_base &parameters &expressions &records
-												(&mut output) cursor name_prefix writing)))
+												(&mut output) cursor &name_plan writing)))
 										(else
 											(set cursor (call write_temporary_declaration &source &nodes
 												&records index expression/type
-												(&mut output) cursor name_prefix writing))
+												(&mut output) cursor &name_plan writing))
 											(set cursor (call write_value &source &nodes
 												index tree_base &functions &parameters
-												&records &expressions (&mut output) cursor name_prefix writing))
+												&records &expressions (&mut output) cursor &name_plan writing))
 											(set cursor (call c_byte (&mut output) cursor 59u8 writing))))))
 							(if
 								(:doc "Validate the captured foreign pointer before visiting the next argument.")
 								(kind.eq checked_foreign_handle_kind)
 								(then
 									(set cursor (call write_native_handle_check &source &nodes
-										expression index (&mut output) cursor name_prefix writing))
+										expression index (&mut output) cursor &name_plan writing))
 									(set cursor (call c_byte (&mut output) cursor 59u8 writing))))
 							(if
 								(:doc "A checked call argument reuses the same captured descriptor after its guard.")
 								extent_guard
 								(then (set cursor (call write_extent_check &nodes
 									expression index caller/file
-									(&mut output) cursor name_prefix writing))))
+									(&mut output) cursor &name_plan writing))))
 							(if
 								(:doc "Reject vacant inline owner slots before any later operand evaluates.")
 								owner_guard
 								(then (set cursor (call write_inline_owner_argument_check &source &nodes
 									records[(u32:from-i32 (call record_index expression/type))] expression
 									index caller/file
-									(&mut output) cursor name_prefix writing))))
+									(&mut output) cursor &name_plan writing))))
 							(if
 								(:doc "Open the right guard after the left value. Close it after the right value.")
 								parent_operator/short_circuit
@@ -1948,21 +1961,21 @@
 									(set cursor (call write_short_circuit_edge &source &nodes
 										&records index parent_index
 										(index.eq parent/first) parent_operator/symbol
-										(&mut output) cursor name_prefix writing))))
+										(&mut output) cursor &name_plan writing))))
 							(if
 								(:doc "Keep each arm's evaluation and result assignment inside its own branch.")
 								choice
 								(then (set cursor (call write_conditional_edge &source
 									&nodes &records index parent_index
 									expression parent
-									(&mut output) cursor name_prefix writing))))
+									(&mut output) cursor &name_plan writing))))
 							(if
 								(:doc "Switch edges evaluate only the selected result, then join it into the enclosing temporary.")
 								match
 								(then (set cursor (call write_match_edge &source &nodes
 									&records &statements &expressions
 									index parent_index tree_base
-									(&mut output) cursor name_prefix writing))))
+									(&mut output) cursor &name_plan writing))))
 							(let-mut sibling node/next_sibling)
 							(if
 								(:doc "The field spelling follows its receiver in the source but needs no evaluation.")
@@ -1984,7 +1997,7 @@
 	(fn open_owner_drop
 		(:doc `Open the drop call for a live local owner, skipping missing C handles.`)
 		(params (source &[]u8) (nodes &[]SourceNode) (row ScalarStatement) (tree_base i32)
-			(output (mut []u8)) (offset WriteResult) (name_prefix u32) (writing bool))
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let type row/type)
@@ -2015,7 +2028,7 @@
 			(let condition (call c_text_fragment (&mut output) offset 6u32 writing))
 			(let name (call write_local_name &source &nodes
 				row/target tree_base (&mut output) condition
-				name_prefix writing))
+				&name_plan writing))
 			(let close (call c_byte (&mut output) name 41u8 writing))
 			(let discard (call c_text_fragment (&mut output) close 4u32 writing))
 			(let destructor (call write_native_destructor &source &nodes
@@ -2029,7 +2042,7 @@
 		pass -1 so this transfer has no effect on their cleanup.`)
 		(params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement)
 			(records &[]ScalarRecord) (head i32) (stop i32) (exit_row i32) (transferred i32) (tree_base i32)
-			(output (mut []u8)) (offset WriteResult) (name_prefix u32) (writing bool))
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let-mut owner head)
@@ -2053,7 +2066,7 @@
 								(call is_owning_record &records type)
 								(then (set cursor (call write_aggregate_drop &source &nodes
 									records[(u32:from-i32 (call record_index type))] target tree_base
-									(&mut output) cursor name_prefix writing)))
+									(&mut output) cursor &name_plan writing)))
 								(else
 									(if
 										(:doc "Caller-owned storage releases the allocation even when initialization failed.")
@@ -2061,17 +2074,17 @@
 											(struct:get (call native_owner_contract &source &nodes type) storage))
 										(then (set cursor (call write_storage_cleanup &source &nodes
 											type target tree_base (&mut output)
-											cursor name_prefix writing)))
+											cursor &name_plan writing)))
 										(else
 											(set cursor (call open_owner_drop &source &nodes
-												row tree_base (&mut output) cursor name_prefix writing))
+												row tree_base (&mut output) cursor &name_plan writing))
 											(if
 												(:doc "A consuming iterator's hidden array lives in its capture temporary.")
 												(row/kind.eq for_source_owner)
 												(then (set cursor (call write_temporary_name &nodes
-													target (&mut output) cursor name_prefix writing)))
+													target (&mut output) cursor &name_plan writing)))
 												(else (set cursor (call write_local_name &source &nodes
-													target tree_base (&mut output) cursor name_prefix writing))))
+													target tree_base (&mut output) cursor &name_plan writing))))
 											(set cursor (call c_byte (&mut output) cursor 41u8 writing))
 											(set cursor (call c_byte (&mut output) cursor 59u8 writing))))))))
 					(set owner row/previous_owner)))
@@ -2082,19 +2095,19 @@
 		(params (source &[]u8) (nodes &[]SourceNode) (root i32) (slot i32) (caller ScalarFunction)
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
 			(statements &[]ScalarStatement) (records &[]ScalarRecord) (bindings (mut []GraphBinding)) (expressions &[]ScalarExpression)
-			(output (mut []u8)) (offset WriteResult) (name_prefix u32) (writing bool))
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let tree_base caller/name_base)
 			(let prepared (call write_nested_values &source &nodes
 				root caller &functions &parameters
-				&statements &records (&mut bindings) &expressions (&mut output) offset name_prefix writing))
+				&statements &records (&mut bindings) &expressions (&mut output) offset &name_plan writing))
 			(let initialized (call write_temporary_declaration &source &nodes
 				&records slot expressions[root.to-u32]/type
-				(&mut output) prepared name_prefix writing))
+				(&mut output) prepared &name_plan writing))
 			(let end (call write_value &source &nodes
 				root tree_base &functions &parameters
-				&records &expressions (&mut output) initialized name_prefix writing))
+				&records &expressions (&mut output) initialized &name_plan writing))
 			(return (call c_byte (&mut output) end 59u8 writing))))
 
 	(fn write_for_statement
@@ -2102,7 +2115,7 @@
 		(params (source &[]u8) (nodes &[]SourceNode) (index i32) (caller ScalarFunction)
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
 			(statements &[]ScalarStatement) (records &[]ScalarRecord) (bindings (mut []GraphBinding)) (expressions &[]ScalarExpression)
-			(output (mut []u8)) (offset WriteResult) (name_prefix u32) (writing bool))
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let statement statements[index.to-u32])
@@ -2123,7 +2136,7 @@
 					(set cursor (call write_value_capture &source &nodes
 						root index caller &functions &parameters
 						&statements &records (&mut bindings) &expressions (&mut output)
-						cursor name_prefix writing))
+						cursor &name_plan writing))
 					(set last nodes[root.to-u32]/next_sibling)))
 			(let-mut slot block)
 			(if
@@ -2135,13 +2148,13 @@
 			(set cursor (call write_value_capture &source &nodes
 				last slot caller &functions &parameters
 				&statements &records (&mut bindings) &expressions
-				(&mut output) cursor name_prefix writing))
+				(&mut output) cursor &name_plan writing))
 			(if
 				(:doc "The loop owns the captured array while its count and backing address remain stable.")
 				consuming
 				(then (set cursor (call write_for_owned_view &nodes
 					owner block
-					(&mut output) cursor name_prefix writing))))
+					(&mut output) cursor &name_plan writing))))
 			(let-mut site owner)
 			(if
 				(:doc "A borrowed row uses the checked iterator span for an unfilled slot.")
@@ -2149,13 +2162,13 @@
 				(then (set site index)))
 			(return (call write_for_body &source &nodes &records
 				&statements index block tree_base array
-				owner expressions[site.to-u32] (&mut output) cursor name_prefix writing))))
+				owner expressions[site.to-u32] (&mut output) cursor &name_plan writing))))
 
 	(fn write_statement
 		(:doc `Write one checked statement after evaluating its nested values.`)
 		(params (source &[]u8) (nodes &[]SourceNode) (index i32) (caller ScalarFunction)
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
-			(statements &[]ScalarStatement) (records &[]ScalarRecord) (bindings (mut []GraphBinding)) (expressions &[]ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_prefix u32) (writing bool))
+			(statements &[]ScalarStatement) (records &[]ScalarRecord) (bindings (mut []GraphBinding)) (expressions &[]ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let tree_base caller/name_base)
@@ -2177,7 +2190,7 @@
 						(then (set stop (call iterator_owner_boundary &nodes entry))))
 					(let cleaned (call write_cleanup &source &nodes
 						&statements &records previous_owner stop
-						index -1i32 tree_base (&mut output) offset name_prefix writing))
+						index -1i32 tree_base (&mut output) offset &name_plan writing))
 					(if
 						(:doc "C continue restarts the nearest loop even inside a switch.")
 						breaking.not
@@ -2186,7 +2199,7 @@
 					(let jump (call c_literal_text &c_goto
 						(&mut output) cleaned writing))
 					(let label (call write_loop_label &nodes loop
-						(&mut output) jump name_prefix writing))
+						(&mut output) jump &name_plan writing))
 					(return (call c_byte (&mut output) label 59u8 writing))))
 			(if
 				(:doc "An iteration statement prepares its header before entering the body.")
@@ -2194,14 +2207,14 @@
 				(then (return (call write_for_statement &source &nodes
 					index caller &functions &parameters
 					&statements &records (&mut bindings) &expressions
-					(&mut output) offset name_prefix writing))))
+					(&mut output) offset &name_plan writing))))
 			(if
 				(:doc "A value-less return releases active owners without evaluating an expression.")
 				root.ltz
 				(then
 					(let cleaned (call write_cleanup &source &nodes
 						&statements &records previous_owner -1i32 index -1i32 tree_base
-						(&mut output) offset name_prefix writing))
+						(&mut output) offset &name_plan writing))
 					(let keyword (call c_text_fragment (&mut output) cleaned 11u32 writing))
 					(return (call c_byte (&mut output) keyword 59u8 writing))))
 			(if
@@ -2211,23 +2224,23 @@
 					(let captured (call write_value_capture &source &nodes
 						root index caller &functions &parameters
 						&statements &records (&mut bindings) &expressions
-						(&mut output) offset name_prefix writing))
+						(&mut output) offset &name_plan writing))
 					(return (call write_owner_assignment &source &nodes statement
 						&parameters &records &expressions
-						index tree_base (&mut output) captured name_prefix writing))))
+						index tree_base (&mut output) captured &name_plan writing))))
 			(let value expressions[root.to-u32])
 			(if
 				(:doc "Install this site's writable static bytes directly on the original native lvalue.")
 				(bool:and (kind.eq c_value_assignment) (value/kind.eq c_static_string_argument))
 				(then
 					(let storage (call write_static_c_string &source &nodes
-						root (bool true) (&mut output) offset name_prefix writing))
+						root (bool true) (&mut output) offset &name_plan writing))
 					(let name nodes[statement/target.to-u32])
 					(let place (call write_c_value_name &source name (&mut output) storage writing))
 					(let cast (call c_literal_text &c_static_mut_string_assignment
 						(&mut output) place writing))
 					(let address (call write_temporary_name &nodes root
-						(&mut output) cast name_prefix writing))
+						(&mut output) cast &name_plan writing))
 					(return (call c_byte (&mut output) address 59u8 writing))))
 			(let loop (kind.eq 25u32))
 			(let-mut cursor offset)
@@ -2241,7 +2254,7 @@
 			(set cursor (call write_nested_values &source &nodes
 				root caller &functions &parameters
 				&statements &records (&mut bindings) &expressions
-				(&mut output) cursor name_prefix writing))
+				(&mut output) cursor &name_plan writing))
 			(if
 				(:doc "Evaluate the match subject once and switch on the integer value or variant ordinal.")
 				(kind.eq match_statement)
@@ -2255,13 +2268,13 @@
 						tagged
 						(then (set cursor (call write_temporary_declaration &source &nodes
 							&records index type
-							(&mut output) cursor name_prefix writing)))
+							(&mut output) cursor &name_plan writing)))
 						(else (set cursor (call c_literal_text &c_switch
 							(&mut output) cursor writing))))
 					(set cursor (call write_value &source &nodes
 						root tree_base &functions &parameters
 						&records &expressions
-						(&mut output) cursor name_prefix writing))
+						(&mut output) cursor &name_plan writing))
 					(if
 						(:doc "Read only the captured discriminant to choose the active union member.")
 						tagged
@@ -2270,7 +2283,7 @@
 							(set cursor (call c_literal_text &c_switch
 								(&mut output) cursor writing))
 							(set cursor (call write_temporary_name &nodes index
-								(&mut output) cursor name_prefix writing))
+								(&mut output) cursor &name_plan writing))
 							(set cursor (call c_literal_text &c_enum_tag
 								(&mut output) cursor writing))))
 					(let cases (call c_literal_text &c_switch_body
@@ -2279,25 +2292,25 @@
 					(return (call write_case_entry &source &nodes
 						&records &statements &expressions
 						arm type index tree_base
-						(&mut output) cases name_prefix writing))))
+						(&mut output) cases &name_plan writing))))
 			(if
 				(:doc "Evaluate the right-hand value once before resolving the C macro lvalue for the write.")
 				(kind.eq c_value_assignment)
 				(then
 					(set cursor (call write_temporary_declaration &source &nodes
 						&records index value/type
-						(&mut output) cursor name_prefix writing))
+						(&mut output) cursor &name_plan writing))
 					(set cursor (call write_value &source &nodes
 						root tree_base &functions &parameters
 						&records &expressions
-						(&mut output) cursor name_prefix writing))
+						(&mut output) cursor &name_plan writing))
 					(set cursor (call c_byte (&mut output) cursor 59u8 writing))
 					(let name nodes[statement/target.to-u32])
 					(set cursor (call write_c_value_name &source name
 						(&mut output) cursor writing))
 					(set cursor (call c_byte (&mut output) cursor 61u8 writing))
 					(set cursor (call write_temporary_name &nodes index
-						(&mut output) cursor name_prefix writing))
+						(&mut output) cursor &name_plan writing))
 					(return (call c_byte (&mut output) cursor 59u8 writing))))
 			(if
 				(:doc "The ordered native call already emitted the invocation and any argument cleanup.")
@@ -2314,7 +2327,7 @@
 					(let next (call write_value &source &nodes
 						root tree_base &functions &parameters
 						&records &expressions
-						(&mut output) cursor name_prefix writing))
+						(&mut output) cursor &name_plan writing))
 					(return (call c_byte (&mut output) next 59u8 writing))))
 			(if
 				(:doc "Save the return value before releasing live owners.")
@@ -2322,10 +2335,10 @@
 				(then
 					(set cursor (call write_temporary_declaration &source &nodes
 						&records index value/type
-						(&mut output) cursor name_prefix writing))
+						(&mut output) cursor &name_plan writing))
 					(set cursor (call write_value &source &nodes
 						root tree_base &functions &parameters
-						&records &expressions (&mut output) cursor name_prefix writing))
+						&records &expressions (&mut output) cursor &name_plan writing))
 					(set cursor (call c_byte (&mut output) cursor 59u8 writing))
 					(let-mut transferred -1i32)
 					(if
@@ -2343,10 +2356,10 @@
 							expressions[value/first.to-u32]/target)))
 					(set cursor (call write_cleanup &source &nodes
 						&statements &records previous_owner -1i32 index transferred tree_base
-						(&mut output) cursor name_prefix writing))
+						(&mut output) cursor &name_plan writing))
 					(set cursor (call c_text_fragment (&mut output) cursor 3u32 writing))
 					(set cursor (call write_temporary_name &nodes index
-						(&mut output) cursor name_prefix writing))
+						(&mut output) cursor &name_plan writing))
 					(return (call c_byte (&mut output) cursor 59u8 writing))))
 			(let target statement/target)
 			(let declaring (bool:or (kind.eq 15u32) (kind.eq 16u32)))
@@ -2369,14 +2382,14 @@
 								(then
 									(set cursor (call write_value_type &source &nodes
 										&records value/type
-										(&mut output) cursor name_prefix writing))
+										(&mut output) cursor &name_plan writing))
 									(set cursor (call c_byte (&mut output) cursor 32u8 writing))))
 							(if
 								(:doc "Use the checked field path for projected destinations.")
 								(kind.eq field_assignment)
 								(then (set cursor (call write_field_place &source &nodes
 									&expressions &parameters &records target tree_base
-									(&mut output) cursor name_prefix writing)))
+									(&mut output) cursor &name_plan writing)))
 								(else
 									(if
 										(:doc "A scalar formal writes through its existing address. Other writes use the local place.")
@@ -2385,14 +2398,14 @@
 											(let place expressions[target.to-u32])
 											(set cursor (call write_parameter_place &source &nodes
 												parameters[place/target.to-u32] (bool true)
-												(&mut output) cursor name_prefix writing)))
+												(&mut output) cursor &name_plan writing)))
 										(else (set cursor (call write_local_place &source &nodes
 											target tree_base (kind.eq for_element_assignment)
-											(&mut output) cursor name_prefix writing))))))
+											(&mut output) cursor &name_plan writing))))))
 							(set cursor (call c_byte (&mut output) cursor 61u8 writing))))))
 			(set cursor (call write_value &source &nodes
 				root tree_base &functions &parameters
-				&records &expressions (&mut output) cursor name_prefix writing))
+				&records &expressions (&mut output) cursor &name_plan writing))
 			(if
 				(:doc "Leave the loop before any body statement when the condition is false.")
 				loop
@@ -2410,7 +2423,7 @@
 				(then
 					(set cursor (call c_text_fragment (&mut output) cursor 4u32 writing))
 					(set cursor (call write_local_name &source &nodes
-						target tree_base (&mut output) cursor name_prefix writing))
+						target tree_base (&mut output) cursor &name_plan writing))
 					(set cursor (call c_byte (&mut output) cursor 59u8 writing))))
 			(return cursor)))
 
@@ -2419,7 +2432,7 @@
 	(fn write_formal_slot
 		(:doc "Give an owned formal its lexical owner name and other formals their ordinary parameter name.")
 		(params (source &[]u8) (nodes &[]SourceNode) (item ScalarParameter) (records &[]ScalarRecord) (tree_base i32)
-			(output (mut []u8)) (offset WriteResult) (name_prefix u32) (writing bool))
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(if
@@ -2427,15 +2440,15 @@
 				(call is_owned_parameter &records item/type)
 				(then (return (call write_local_name &source &nodes
 					item/name tree_base (&mut output) offset
-					name_prefix writing))))
+					&name_plan writing))))
 			(return (call write_parameter_name &source &nodes item
-				(&mut output) offset name_prefix writing))))
+				(&mut output) offset &name_plan writing))))
 
 	(fn write_signature
 		(:doc `Write one C signature, including generated parameter names for a definition.`)
 		(params (source &[]u8) (nodes &[]SourceNode) (function ScalarFunction)
 			(parameters &[]ScalarParameter) (records &[]ScalarRecord) (prototype bool) (private_helpers bool)
-			(output (mut []u8)) (offset WriteResult) (name_prefix u32) (writing bool))
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let result function/result)
@@ -2446,10 +2459,10 @@
 				(then (set cursor (call c_literal_text &private_function_prefix
 					(&mut output) cursor writing))))
 			(set cursor (call write_value_type &source &nodes
-				&records result (&mut output) cursor name_prefix writing))
+				&records result (&mut output) cursor &name_plan writing))
 			(set cursor (call c_byte (&mut output) cursor 32u8 writing))
 			(set cursor (call write_function_name &source
-				&nodes function (&mut output) cursor name_prefix writing))
+				&nodes function (&mut output) cursor &name_plan writing))
 			(set cursor (call c_byte (&mut output) cursor 40u8 writing))
 			(let first function/params)
 			(let limit (first.add function/arity))
@@ -2470,7 +2483,7 @@
 					(let item parameters[index.to-u32])
 					(set cursor (call write_value_type &source &nodes
 						&records item/type
-						(&mut output) cursor name_prefix writing))
+						(&mut output) cursor &name_plan writing))
 					(if
 						(:doc "The definition names each parameter for local references.")
 						prototype.not
@@ -2478,7 +2491,7 @@
 							(set cursor (call c_byte (&mut output) cursor 32u8 writing))
 							(set cursor (call write_formal_slot &source &nodes
 								item &records function/name_base
-								(&mut output) cursor name_prefix writing))))
+								(&mut output) cursor &name_plan writing))))
 					(set index index.inc)))
 			(return (call c_byte (&mut output) cursor 41u8 writing))))
 
@@ -2487,7 +2500,7 @@
 		(params (source &[]u8) (nodes &[]SourceNode) (function ScalarFunction)
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
 			(statements &[]ScalarStatement) (records &[]ScalarRecord) (bindings (mut []GraphBinding)) (expressions &[]ScalarExpression)
-			(output (mut []u8)) (offset WriteResult) (name_prefix u32) (writing bool))
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let-mut cursor offset)
@@ -2514,7 +2527,7 @@
 									&source &nodes &statements &records
 									arm/previous_owner boundary
 									-1i32 -1i32 function/name_base
-									(&mut output) cursor name_prefix writing))))
+									(&mut output) cursor &name_plan writing))))
 							(if
 								(:doc "A continuing case exits the switch after releasing its locals.")
 								(matched.and arm/falls_through)
@@ -2538,13 +2551,13 @@
 											(set cursor (call write_cleanup &source &nodes
 												&statements &records
 												boundary entry/previous_owner -1i32 -1i32 function/name_base
-												(&mut output) cursor name_prefix writing))
+												(&mut output) cursor &name_plan writing))
 											(set cursor (call c_byte (&mut output) cursor 125u8 writing))))
 									(if
 										(:doc "Emit a destination after a loop targeted by any written break.")
 										(call defines_break_label entry)
 										(then
-											(set cursor (call write_loop_label &nodes exit/owner (&mut output) cursor name_prefix writing))
+											(set cursor (call write_loop_label &nodes exit/owner (&mut output) cursor &name_plan writing))
 											(set cursor (call c_literal_text &c_loop_label_end
 												(&mut output) cursor writing))))
 									(set block exit/block)
@@ -2558,7 +2571,7 @@
 											(set cursor (call write_case_entry &source &nodes
 												&records &statements &expressions next
 												entry/type exit/owner function/name_base
-												(&mut output) cursor name_prefix writing)))
+												(&mut output) cursor &name_plan writing)))
 										(else (set cursor (call c_text_fragment
 											(&mut output) cursor 7u32 writing))))
 									(set block alternate)
@@ -2569,7 +2582,7 @@
 								index function
 								&functions &parameters
 								&statements &records (&mut bindings) &expressions
-								(&mut output) cursor name_prefix writing))
+								(&mut output) cursor &name_plan writing))
 							(let first statement/first)
 							(if
 								(:doc "An if or while has a nested block. Other statements continue with their siblings.")
@@ -2586,18 +2599,18 @@
 				(then (set cursor (call write_cleanup
 					&source &nodes &statements &records
 					end/previous_owner -1i32 -1i32 -1i32 function/name_base
-					(&mut output) cursor name_prefix writing))))
+					(&mut output) cursor &name_plan writing))))
 			(return cursor)))
 
 	(fn write_host_wrapper
 		(:doc "Bind the host C entry to the checked single-vector Wove body.")
 		(params (source &[]u8) (nodes &[]SourceNode) (function ScalarFunction)
-			(output (mut []u8)) (offset WriteResult) (name_prefix u32) (writing bool))
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let cursor (call open_host_entry (&mut output) offset writing))
 			(let entry (call write_function_name &source &nodes
-				function (&mut output) cursor name_prefix writing))
+				function (&mut output) cursor &name_plan writing))
 			(let close (call c_byte (&mut output) entry 41u8 writing))
 			(return (call c_byte (&mut output) close 10u8 writing))))
 
@@ -2605,12 +2618,12 @@
 		(:doc `Write a checked function definition and its statements in source order.`)
 		(params (source &[]u8) (nodes &[]SourceNode) (function ScalarFunction)
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
-			(statements &[]ScalarStatement) (records &[]ScalarRecord) (bindings (mut []GraphBinding)) (expressions &[]ScalarExpression) (output (mut []u8)) (offset WriteResult) (private_helpers bool) (name_prefix u32) (writing bool))
+			(statements &[]ScalarStatement) (records &[]ScalarRecord) (bindings (mut []GraphBinding)) (expressions &[]ScalarExpression) (output (mut []u8)) (offset WriteResult) (private_helpers bool) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let-mut cursor (call write_signature &source &nodes
 				function &parameters &records (bool false) private_helpers
-				(&mut output) offset name_prefix writing))
+				(&mut output) offset &name_plan writing))
 			(set cursor (call c_byte (&mut output) cursor 123u8 writing))
 			(let-mut index function/params)
 			(let limit (index.add function/arity))
@@ -2622,20 +2635,20 @@
 					(set cursor (call write_formal_slot &source
 						&nodes parameters[index.to-u32]
 						&records function/name_base
-						(&mut output) cursor name_prefix writing))
+						(&mut output) cursor &name_plan writing))
 					(set cursor (call c_byte (&mut output) cursor 59u8 writing))
 					(set index index.inc)))
 			(set cursor (call write_body &source &nodes
 				function &functions &parameters
 				&statements &records (&mut bindings) &expressions
-				(&mut output) cursor name_prefix writing))
+				(&mut output) cursor &name_plan writing))
 			(set cursor (call c_byte (&mut output) cursor 125u8 writing))
 			(set cursor (call c_byte (&mut output) cursor 10u8 writing))
 			(if
 				(:doc "The application entry receives the host ABI wrapper.")
 				function/entry
 				(then (return (call write_host_wrapper &source &nodes
-					function (&mut output) cursor name_prefix writing))))
+					function (&mut output) cursor &name_plan writing))))
 			(return cursor)))
 
 	(fn uses_runtime
@@ -2722,14 +2735,14 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
 			(statements &[]ScalarStatement) (records &[]ScalarRecord) (bindings (mut []GraphBinding)) (expressions &[]ScalarExpression)
 			(output (mut []u8)) (offset WriteResult) (has_stdint bool) (has_runtime bool) (private_helpers bool)
-			(binding_mode u8) (worker_mode u8) (name_prefix u32) (writing bool))
+			(binding_mode u8) (worker_mode u8) (helpers &PreparedHelpers) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(return (call write_program_preamble_mode &source &nodes
 					&functions &parameters &statements
 					&records (&mut bindings) &expressions
 					(&mut output) offset has_stdint has_runtime private_helpers binding_mode worker_mode
-					(bool false) name_prefix writing))))
+					(bool false) &helpers &name_plan writing))))
 
 	(fn write_program_preamble_mode
 		(:doc "Retain the full native preamble while an internal context build links ordinary storage and slot callbacks once.")
@@ -2737,7 +2750,7 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
 			(statements &[]ScalarStatement) (records &[]ScalarRecord) (bindings (mut []GraphBinding)) (expressions &[]ScalarExpression)
 			(output (mut []u8)) (offset WriteResult) (has_stdint bool) (has_runtime bool) (private_helpers bool)
-			(binding_mode u8) (worker_mode u8) (native_context bool) (name_prefix u32) (writing bool))
+			(binding_mode u8) (worker_mode u8) (native_context bool) (helpers &PreparedHelpers) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let-mut cursor offset)
@@ -2777,22 +2790,17 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 				(then (call collect_native_field_uses &source &nodes
 					&records &functions &parameters
 					&expressions (&mut field_uses))))
-			(let-mut layout_uses ([]:alloc u8 records.len))
-			(call collect_optional_layouts &records &functions &parameters
-				&statements &expressions (&mut layout_uses))
-			(call mark_layout_operations &source &nodes &records
-				(&mut bindings) &expressions (&mut layout_uses))
 			(set cursor (call write_record_layouts &source &nodes
-				&records (&mut bindings) &field_uses &layout_uses
-				(&mut output) cursor name_prefix writing))
+				&records (&mut bindings) &field_uses (& helpers/layouts)
+				(&mut output) cursor &name_plan writing))
 			(set cursor (call write_owning_layout_helpers_mode &source &nodes
-					&records (&mut bindings) &layout_uses native_context
-					(&mut output) cursor name_prefix writing))
+					&records (&mut bindings) (& helpers/layouts) native_context
+					(&mut output) cursor &name_plan writing))
 			(let-mut storage_mode binding_mode)
 			(if native_context (then (set storage_mode linked_module_bindings)))
 			(set cursor (call write_module_binding_modes &source &nodes
 					&statements &expressions &records binding_mode storage_mode
-				(&mut output) cursor name_prefix writing))
+				(&mut output) cursor &name_plan writing))
 			(let-mut index 0i32)
 			(while
 				(:doc "Forward-declare local helpers before emitting the bodies in source order.")
@@ -2812,7 +2820,7 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 						(then
 							(set cursor (call write_signature &source &nodes
 								function &parameters &records (bool true) private_helpers
-								(&mut output) cursor name_prefix writing))
+								(&mut output) cursor &name_plan writing))
 							(set cursor (call c_byte (&mut output) cursor 59u8 writing))
 							(set cursor (call c_byte (&mut output) cursor 10u8 writing))))
 					(set cursor (call write_init_status_constants &source &nodes
@@ -2820,14 +2828,14 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 
 
 					(set index index.inc)))
-			(set cursor (call write_snapshot_release_adapters &source &nodes &functions
-					(&mut output) cursor name_prefix writing))
+			(set cursor (call write_snapshot_release_adapters &source &nodes &helpers
+					(&mut output) cursor &name_plan writing))
 			(set cursor (call write_callback_adapters &source &nodes
-				&functions &parameters &expressions
-				(&mut output) cursor name_prefix writing))
+				&functions &parameters &expressions &helpers
+				(&mut output) cursor &name_plan writing))
 			(set cursor (call write_worker_adapters &source &nodes
-				&records &functions &expressions
-				worker_mode (&mut output) cursor name_prefix writing))
+				&records &functions &helpers
+				worker_mode (&mut output) cursor &name_plan writing))
 			(return cursor)))
 
 	(fn write_program_bodies
@@ -2836,14 +2844,14 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
 			(statements &[]ScalarStatement) (records &[]ScalarRecord) (bindings (mut []GraphBinding)) (expressions &[]ScalarExpression)
 			(first i32) (stop i32) (output (mut []u8)) (offset WriteResult)
-			(private_helpers bool) (name_prefix u32) (writing bool))
+			(private_helpers bool) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let-mut no_offsets ([]:alloc BytePosition 0u32))
 			(return (call write_program_bodies_recorded &source &nodes
 				&functions &parameters &statements &records
 				(&mut bindings) &expressions first stop (&mut output) offset
-				private_helpers name_prefix writing (&mut no_offsets)))))
+				private_helpers &name_plan writing (&mut no_offsets)))))
 
 	(fn write_program_bodies_recorded
 		(:doc "Use the ordinary definition writer and optionally record actual original-row boundaries. The caller reserves stop plus one offsets and sufficient output before writing.")
@@ -2851,7 +2859,7 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
 			(statements &[]ScalarStatement) (records &[]ScalarRecord) (bindings (mut []GraphBinding)) (expressions &[]ScalarExpression)
 			(first i32) (stop i32) (output (mut []u8)) (offset WriteResult)
-			(private_helpers bool) (name_prefix u32) (writing bool) (definition_offsets (mut []BytePosition)))
+			(private_helpers bool) (name_plan &NamePlan) (writing bool) (definition_offsets (mut []BytePosition)))
 		(returns WriteResult)
 		(body
 			(let-mut cursor offset)
@@ -2874,7 +2882,7 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 								function &functions
 								&parameters &statements
 								&records (&mut bindings) &expressions
-								(&mut output) cursor private_helpers name_prefix writing))))
+								(&mut output) cursor private_helpers &name_plan writing))))
 					(set index index.inc)))
 			(if
 				(:doc "The terminal boundary also represents an empty definition set without inventing a function row.")
@@ -2887,21 +2895,21 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 		(params (source &[]u8) (nodes &[]SourceNode)
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
 			(statements &[]ScalarStatement) (records &[]ScalarRecord) (bindings (mut []GraphBinding)) (expressions &[]ScalarExpression)
-			(output (mut []u8)) (offset WriteResult) (has_stdint bool) (has_runtime bool) (private_helpers bool) (name_prefix u32) (writing bool))
+			(output (mut []u8)) (offset WriteResult) (has_stdint bool) (has_runtime bool) (private_helpers bool) (helpers &PreparedHelpers) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let-mut no_offsets ([]:alloc BytePosition 0u32))
 			(return (call write_translation_unit_recorded &source &nodes
 				&functions &parameters &statements &records
 				(&mut bindings) &expressions (&mut output) offset has_stdint has_runtime
-				private_helpers name_prefix writing (&mut no_offsets)))))
+				private_helpers &helpers &name_plan writing (&mut no_offsets)))))
 
 	(fn write_translation_unit_recorded
 		(:doc "Keep the existing preamble and definition order while exposing actual definition ranges to the entry owner.")
 		(params (source &[]u8) (nodes &[]SourceNode)
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
 			(statements &[]ScalarStatement) (records &[]ScalarRecord) (bindings (mut []GraphBinding)) (expressions &[]ScalarExpression)
-			(output (mut []u8)) (offset WriteResult) (has_stdint bool) (has_runtime bool) (private_helpers bool) (name_prefix u32) (writing bool)
+			(output (mut []u8)) (offset WriteResult) (has_stdint bool) (has_runtime bool) (private_helpers bool) (helpers &PreparedHelpers) (name_plan &NamePlan) (writing bool)
 			(definition_offsets (mut []BytePosition)))
 		(returns WriteResult)
 		(body
@@ -2909,11 +2917,11 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 				&functions &parameters &statements
 				&records (&mut bindings) &expressions
 				(&mut output) offset has_stdint has_runtime private_helpers static_module_bindings
-				static_worker_adapters name_prefix writing))
+				static_worker_adapters &helpers &name_plan writing))
 			(return (call write_program_bodies_recorded &source &nodes
 				&functions &parameters &statements
 				&records (&mut bindings) &expressions 0i32 (call checked_function_count &functions)
-				(&mut output) preamble private_helpers name_prefix writing (&mut definition_offsets)))))
+				(&mut output) preamble private_helpers &name_plan writing (&mut definition_offsets)))))
 
 	(fn emit_result
 		(:doc `Return a count and originating byte span from C emission.`)
@@ -2922,6 +2930,24 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 		(body
 			(return (EmitResult.new (written written) (error error)
 				(start start) (end end) (context (call no_diagnostic_context))))))
+
+	(fn emit_name_failure
+		(:doc "Keep typed naming failures and actual single-file spans in the existing emission diagnostic packet before any output is touched.")
+		(params (plan &NamePlan) (start u32) (end u32)) (returns EmitResult)
+		(body
+			(let-mut rejected (call emit_result 0u32 start end 16u32))
+			(if
+				(:doc "Only reserved typed collision failures select the source namespace and owned reason.")
+				(bool:or (plan/error.eq module_token_collision) (plan/error.eq declaration_name_collision))
+				(then
+					(set rejected/error generated_name_error)
+					(set rejected/context/reason generated_name_collision)
+					(if (plan/error.eq module_token_collision) (then (set rejected/context/reason module_identity_collision)))))
+			(if
+				(:doc "The standalone source transport supplies file zero and source-relative arena spans.")
+				(bool:and plan/file.eqz (plan/end.not-lt plan/start))
+				(then (set rejected/start plan/start) (set rejected/end plan/end)))
+			(return rejected)))
 
 	(fn emit_module
 		(:doc `Check, measure, and emit the selected scalar program into the supplied output view.
@@ -3023,10 +3049,21 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 					embedded/end embedded/error))))
 			(call assign_global_ordinals (&mut functions) function_count (&mut records))
 			(call assign_local_ordinals (&mut nodes) &functions)
+			(let-mut files ([]:alloc SuppliedFile 1u32))
+			(files.set 0u32 (SuppliedFile.new (identity 0i32)
+				(path_start 0u32) (path_end 0u32) (source_start 0u32) (source_end source.len)
+				(source_kind 0u32) (bundled (bool false)) (c_header_exclusions 0u64)))
+			(let-mut trees ([]:alloc ScalarTree 1u32))
+			(trees.set 0u32 (ScalarTree.new (base 0i32) (rows nodes.len.to-i32)
+				(start start) (end end) (module_id 0u32) (source_rows nodes.len.to-i32)))
+			(let helpers (call prepare_helpers &source &nodes &records &functions &parameters &statements &expressions (&mut bindings)))
+			(let-mut name_plan (call prepare_name_plan &source &files &trees &nodes &functions &records &statements &expressions &helpers))
+			(call check_native_names &source &files &trees &nodes &bindings &functions &records &statements &expressions &helpers (&mut name_plan) (bool false))
+			(if name_plan/error.not-eqz (then (return (call emit_name_failure &name_plan start end))))
 			(let measured (call write_translation_unit &source &nodes
 				&functions &parameters
 				&statements &records (&mut bindings) &expressions
-				(&mut output) (call written_offset 0u32) (bool false) (bool false) (bool false) 0u32 (bool false)))
+				(&mut output) (call written_offset 0u32) (bool false) (bool false) (bool false) &helpers &name_plan (bool false)))
 			(if
 				(:doc "A short destination reports the entry span and keeps every output byte intact.")
 				(measured/complete.not.or (output.len.lt measured/next))
@@ -3037,6 +3074,6 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 			(let written (call write_translation_unit &source &nodes
 				&functions &parameters
 				&statements &records (&mut bindings) &expressions
-				(&mut output) (call written_offset 0u32) (bool false) (bool false) (bool false) 0u32 (bool true)))
+				(&mut output) (call written_offset 0u32) (bool false) (bool false) (bool false) &helpers &name_plan (bool true)))
 			(if written/complete.not (then (return (call emit_result 0u32 start end 16u32))))
 			(return (call emit_result written/next start end 0u32)))))

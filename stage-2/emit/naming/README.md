@@ -47,5 +47,31 @@ Known exact declared-name collisions reject before publication. Hidden header
 names and native semantics remain Clang's responsibility. The namespace never
 grows an extra graph-wide `w` prefix after an unrelated native declaration.
 
+Global spelling is `wg`, one role byte, `_`, and the cached stem. A module
+component has exactly 43 Base62 characters; declaration components carry their
+byte lengths and hex-encoded bytes. Structural type constructors have distinct
+tags and recursive framed operands; nominal leaves stop at the defining key.
+Typed constant arguments include their exact type and bits, and operation
+arguments include the operation's defining declaration key. A helper extends
+its owning declaration stem with a distinct helper tag and its body-local site.
+These boundaries make the construction reversible. Unknown or inconsistent
+checked facts fail preparation instead of falling back to an ordinal. Locals,
+parameters and aggregate members live in their own C scopes and retain local
+ordinals or authored member names; they do not supply a global identity.
+
+The live preflight compares selected authored native/export identifiers with
+actual generated roles and complete cached stems. Layout-use flags and ordered
+callback, snapshot-release and worker selections are prepared once in the
+entry's real binding workspace, then reused by preflight, measurement and
+writing. An unused helper-shaped native name is accepted. Ordinary owning
+layouts still define take/drop helpers without an operation-use flag; unused
+record options do not define helpers. Opaque native type payloads, member
+names, header contents and macro bodies are not inspected.
+
+No second registry copies every generated name. Injectivity uses the retained
+full canonical keys and the live full-key/module-token collision check. The
+separate injectable declaration registry tests adversarial key/name collisions;
+it is a test seam, not a claim that the installed compiler registers all names.
+
 This changes names in the existing compilation pipeline. Per-module artifacts,
 object reuse and stable runtime diagnostic file registration are separate work.

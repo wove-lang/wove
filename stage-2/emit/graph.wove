@@ -8,11 +8,21 @@
 	An inspection resolves the requested spelling in its file and reads the
 	defining declaration's callers.`)
 
+	(use wove-file "./prepared/helpers.wove" (only (type PreparedHelpers) empty_prepared_helpers))
+	(use wove-file "./prepared/prepare.wove" (only prepare_helpers))
+
+	(use wove-file "./naming/preflight.wove" (only check_native_names))
+
+	(use wove-file "./naming/plan.wove" (only (type NamePlan) empty_name_plan prepare_name_plan))
+
 	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
 
 	(use wove-file "../text/position.wove" (only no_byte_position (type BytePosition)))
 
-	(use wove-file "../diagnostics/context.wove" (only no_source_location (type DiagnosticContext) no_diagnostic_context))
+	(use wove-file "../diagnostics/context.wove" (only no_source_location (type DiagnosticContext) no_diagnostic_context
+		(value module_identity_collision) (value generated_name_collision)))
+	(use wove-file "../diagnostics/emission_names.wove" (only (value generated_name_error)))
+	(use wove-file "./naming/types.wove" (only (value module_token_collision) (value declaration_name_collision)))
 
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../values/bytes.wove" (only compile_values))
@@ -28,7 +38,7 @@
 	(use wove-file "../source/caller_edits.wove" (only write_caller_edits))
 	(use wove-file "../source/edits.wove" (only (type SourceEdit)))
 	(use wove-file "../source/receiver_edits.wove" (only write_receiver_edits))
-	(use wove-file "../scalar/records.wove" (only is_native_record (type ScalarRecord)))
+	(use wove-file "../scalar/records.wove" (only (type ScalarRecord)))
 	(use wove-file "../scalar/flow.wove" (only (type ScalarStatement)))
 	(use wove-file "../scalar/tests.wove" (only discover_graph_tests (type DiscoveredTest)))
 	(use wove-file "../scalar/plan.wove" (only plan_bodies (type CallSite)))
@@ -44,8 +54,6 @@
 	(use wove-file "../source/target.wove" (only (value library_mode)))
 	(use wove-file "./tests.wove" (only write_test_entry))
 	(use wove-file "./embeds.wove" (only bind_graph_embeds bind_module_embeds))
-	(use wove-file "./text.wove" (only native_name_prefix_slot))
-	(use wove-file "../source/c_formals.wove" (only find_c_fixed_formal c_fixed_formal_at))
 	(use wove-file "./headers.wove" (only include_capacity prepare_includes write_includes (type CInclude) (type IncludeCapacity) (type Includes)))
 	(use wove-file "../source/assets.wove" (only (type EmbedAsset) (type EmbedCheck) embed_check))
 
@@ -70,221 +78,45 @@
 				(file file) (start start) (end end) (error error)
 				(context (call no_diagnostic_context))))))
 
-	(fn reserve_native_prefix
-		(:doc `Mark a collision with one explicitly selected native identifier.`)
-		(params (arena &[]u8) (start u32) (end u32) (occupied (mut []u8)))
-		(returns void)
+	(fn graph_name_failure
+		(:doc "Carry only a real naming-preparation failure through the existing owned source packet, converting arena spans to their defining file once.")
+		(params (names &NamePlan) (files &[]SuppliedFile) (root i32) (tree ScalarTree)) (returns GraphOutput)
 		(body
-			(let slot (call native_name_prefix_slot &arena start end))
+			(let-mut code 16u32) (let-mut reason 0u32)
 			(if
-				(:doc "A higher slot cannot affect the first available choice.")
-				(slot/known.and (slot/value.lt occupied.len))
-				(then (occupied.set slot/value 1u8)))))
-
-	(fn native_prefix_capacity
-		(:doc `Bound reserved prefixes by selected symbols and the native types and fields they need.
-
-		Each occupied slot requires a longer spelling in the unsigned arena.
-		Saturating this conservative count at the arena maximum still leaves the
-		highest possible spelling slot within the represented table.`)
-		(params (bindings &[]GraphBinding) (records &[]ScalarRecord))
-		(returns u32)
-		(body
-			(let-mut count 0u32)
-			(let-mut index 0i32)
-			(while
-				(:doc "Each selected C declaration contributes at most two symbols plus its type words.")
-				(index.lt bindings.len.to-i32)
-				(body
-					(let binding bindings[index.to-u32])
+				(:doc "A token collision is distinguished by its retained typed failure, never inferred from an arbitrary numeric code.")
+				(names/error.eq module_token_collision)
+				(then (set code generated_name_error) (set reason module_identity_collision)))
+			(if
+				(:doc "Distinct declaration keys sharing one generated spelling use the separate reserved reason.")
+				(names/error.eq declaration_name_collision)
+				(then (set code generated_name_error) (set reason generated_name_collision)))
+			(let-mut file root) (let-mut start tree/start) (let-mut end tree/end)
+			(if
+				(:doc "Only preparation-supplied defining-file spans replace the existing module fallback; no second declaration is guessed.")
+				(bool:and names/file.not-ltz (names/file.to-u32.lt files.len))
+				(then
+					(let input files[names/file.to-u32])
 					(if
-						(:doc "Ordinary Wove bindings introduce no native symbols.")
-						(binding/provider.eq 8u32)
-						(then
-							(let type_width (binding/type_end.sub binding/type_start))
-							(let signature_width (binding/signature_end.sub
-								binding/signature_start))
-							(let width (u64:add 2u64
-								(type_width.to-u64.add signature_width.to-u64)))
-							(if
-								(:doc "Saturate the conservative table bound before narrowing its wide sum.")
-								(u64:lt (u64:from-u32 (u32:MAX.sub count)) width)
-								(then (return u32:MAX)))
-							(set count (count.add width.to-u32))))
-					(set index index.inc)))
-			(set index 0i32)
-			(while
-				(:doc "Include the representation and members of native types used only by a signature or field.")
-				(index.lt records.len.to-i32)
-				(body
-					(let row records[index.to-u32])
-					(if row/name.eqz (then (return count)))
-					(if
-						(:doc "A C value type can contribute one user-chosen type word and every exposed field name.")
-						row/native.gtz
-						(then
-							(let-mut width 1u32)
-							(if
-								(:doc "Record views also reserve the spellings of their exposed fields.")
-								row/count.gtz
-								(then (set width (width.add row/count.to-u32))))
-							(if
-								(:doc "Keep the conservative prefix table bound representable without a signed limit.")
-								(u32:lt (u32:MAX.sub count) width)
-								(then (return u32:MAX)))
-							(set count (count.add width))))
-					(set index index.inc)))
-			(return count)))
-
-	(fn reserve_native_types
-		(:doc `Protect native type spellings, including dependencies of selected signatures and records.`)
-		(params (arena &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (occupied (mut []u8)))
-		(returns void)
-		(body
-			(let-mut index 0i32)
-			(while
-				(:doc "Only the populated type-table prefix can name native type identifiers.")
-				(index.lt records.len.to-i32)
-				(body
-					(let row records[index.to-u32])
-					(if row/name.eqz (then (return)))
-					(if
-						(:doc "Native values keep their original C type literal.")
-						row/native.gtz
-						(then
-							(let literal nodes[row/native.to-u32])
-							(if
-								(:doc "A header field spelling can expand as a macro. Keep generated names out of its prefix.")
-								(call is_native_record row)
-								(then
-									(let-mut field row/first)
-									(while
-										(:doc "Reserve the checked spelling of each member of the view.")
-										(i32:lt -1i32 field)
-										(body
-											(let node nodes[field.to-u32])
-											(let name nodes[node/first_child.to-u32])
-											(call reserve_native_prefix &arena name/start
-												name/end (&mut occupied))
-											(set field node/next_sibling)))))))
-					(set index index.inc)))))
-
-	(fn reserve_fixed_formal_names
-		(:doc `Keep generated names distinct from header names and pointer types in hidden formals.`)
-		(params (arena &[]u8) (nodes &[]SourceNode) (functions &[]ScalarFunction)
-			(occupied (mut []u8)))
-		(returns void)
-		(body
-			(let-mut index 0i32)
-			(while
-				(:doc "Only native signatures with hidden operands contribute fixed operand spellings.")
-				(index.lt functions.len.to-i32)
-				(body
-					(let function functions[index.to-u32])
-					(if
-						(:doc "Skip the raw formal walk for ordinary declarations.")
-						function/c_fixed
-						(then
-							(let-mut row (call find_c_fixed_formal &arena &nodes
-								function/c_formals))
-							(while
-								(:doc "Reserve any names emitted from the checked native-only operand.")
-								(i32:lt -1i32 row)
-								(body
-									(let formal (call c_fixed_formal_at &arena &nodes row))
-									(let constant formal/constant)
-									(let native formal/native_type)
-									(if
-										(:doc "A header constant keeps its name in the emitted call.")
-										constant.not-ltz
-										(then
-											(let node nodes[constant.to-u32])
-											(call reserve_native_prefix &arena node/start
-												node/end (&mut occupied))))
-									(if
-										(:doc "An exact native cast can refer to a typedef or type-like macro.")
-										native.not-ltz
-										(then
-											(let node nodes[native.to-u32])
-										))
-									(set row (call find_c_fixed_formal &arena &nodes
-										nodes[row.to-u32]/next_sibling))))))
-					(set index index.inc)))))
-
-	(fn choose_name_prefix
-		(:doc `Pick the shortest generated prefix distinct from identifiers in selected C bindings.
-
-		Reserve function symbols, fixed constants, and implicit destructors.`)
-		(params (arena &[]u8) (files &[]SuppliedFile) (bindings &[]GraphBinding)
-			(nodes &[]SourceNode) (records &[]ScalarRecord)
-			(functions &[]ScalarFunction) (occupied (mut []u8)))
-		(returns u32)
-		(body
-			(let-mut index 0i32)
-			(while
-				(:doc "Reserve the possible generated-name prefixes of the original C spellings.")
-				(index.lt bindings.len.to-i32)
-				(body
-					(let binding bindings[index.to-u32])
-					(if
-						(:doc "Only C targets introduce native identifiers.")
-						(binding/provider.eq 8u32)
-						(then
-							(let base files[binding/file.to-u32]/source_start)
-							(if
-								(:doc "Reserve the ordinary symbol of each selected C function.")
-								(binding/namespace.not-eq 1u32)
-								(then (call reserve_native_prefix &arena
-									(base.add binding/native_start)
-									(base.add binding/native_end)
-									(&mut occupied))))
-							(if
-								(:doc "Reserve the words in selected native types and the destructor of each owner.")
-								binding/native_type.gtz
-								(then
-									(let type_base files[binding/native_file.to-u32]/source_start)
-									(if
-										(:doc "An owner with a native destructor carries its nonempty name span.")
-										(binding/drop_start.lt binding/drop_end)
-										(then (call reserve_native_prefix &arena
-											(type_base.add binding/drop_start)
-											(type_base.add binding/drop_end)
-											(&mut occupied))))
-								))))
-					(set index index.inc)))
-			(for
-				(:doc "The authored release symbol can occupy the generated callback's prefix just like another native function.")
-				(let index) (range 0i32 (call checked_function_count &functions))
-				(body
-					(let function functions[index.to-u32])
-					(if
-						(:doc "Only an allocating snapshot names a release symbol.")
-						function/c_snapshot_drop.not-ltz
-						(then
-							(let drop nodes[function/c_snapshot_drop.to-u32])
-							(call reserve_native_prefix &arena drop/start drop/end (&mut occupied))))))
-			(call reserve_native_types &arena &nodes
-				&records (&mut occupied))
-			(call reserve_fixed_formal_names &arena &nodes
-				&functions (&mut occupied))
-			(let-mut slot 0u32)
-			(while
-				(:doc "Use wg unless a selected symbol could overlap its generated names.")
-				(bool:and (slot.lt occupied.len)
-					(u8:eq occupied[slot] 1u8))
-				(body (set slot slot.inc)))
-			(return slot)))
+						(:doc "A malformed range cannot wrap while being translated to source-relative diagnostic coordinates.")
+						(bool:and (names/start.not-lt input/source_start)
+							(bool:and (names/end.not-lt names/start) (input/source_end.not-lt names/end)))
+						(then (set file names/file) (set start (names/start.sub input/source_start)) (set end (names/end.sub input/source_start))))))
+			(let-mut output (call graph_output 0u32 -1i32 file start end code))
+			(set output/context/reason reason)
+			(return output)))
 
 	(struct GraphCPreparation
-		(:doc "Keep the serial include operands, validation result, and generated name prefix for both emission passes.")
+		(:doc "Own the serial include operands, validation result and immutable canonical naming plan for every emission pass.")
 		(fields (paths []u8) (include_rows []CInclude)
-			(headers Includes) (name_prefix u32)))
+			(headers Includes) (names NamePlan) (helpers PreparedHelpers)))
 
 	(fn prepare_graph_c
-		(:doc "Validate and retain the serial include order. Choose generated names when C is needed.")
-		(params (arena &[]u8) (files &[]SuppliedFile) (bindings &[]GraphBinding)
-			(trees &[]ScalarTree) (nodes &[]SourceNode) (functions &[]ScalarFunction)
-			(records &[]ScalarRecord) (root i32) (check_only bool))
+		(:doc "Validate serial include order and retain canonical names once when C is needed.")
+		(params (arena &[]u8) (files &[]SuppliedFile) (bindings (mut []GraphBinding))
+			(trees &[]ScalarTree) (nodes &[]SourceNode) (functions &[]ScalarFunction) (parameters &[]ScalarParameter)
+			(records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression)
+			(root i32) (check_only bool) (library bool))
 		(returns GraphCPreparation)
 		(body
 			(let capacity (call include_capacity &bindings 0i32 bindings.len.to-i32))
@@ -296,15 +128,15 @@
 					(let failure (Includes.new (count 0i32) (length 0u32) (file root)
 						(start tree/start) (end tree/end) (error 16u32) (stdint (bool false)) (runtime (bool false))))
 					(return (GraphCPreparation.new (paths ([]:alloc u8 0u32))
-						(include_rows ([]:alloc CInclude 0u32)) (headers failure) (name_prefix 0u32)))))
-			(return (call prepare_graph_c_headers &arena &files &bindings
-				&nodes &functions &records capacity check_only))))
+						(include_rows ([]:alloc CInclude 0u32)) (headers failure) (names (call empty_name_plan)) (helpers (call empty_prepared_helpers))))))
+			(return (call prepare_graph_c_headers &arena &files (&mut bindings)
+				&trees &nodes &functions &parameters &records &statements &expressions capacity check_only library))))
 
 	(fn prepare_graph_c_headers
 		(:doc "Prepare ordered include operands and names for the supplied checked workspace, without sharing facts across different binding workspaces.")
-		(params (arena &[]u8) (files &[]SuppliedFile) (bindings &[]GraphBinding)
-			(nodes &[]SourceNode) (functions &[]ScalarFunction)
-			(records &[]ScalarRecord) (capacity IncludeCapacity) (check_only bool))
+		(params (arena &[]u8) (files &[]SuppliedFile) (bindings (mut []GraphBinding))
+			(trees &[]ScalarTree) (nodes &[]SourceNode) (functions &[]ScalarFunction) (parameters &[]ScalarParameter)
+			(records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (capacity IncludeCapacity) (check_only bool) (library bool))
 		(returns GraphCPreparation)
 		(body
 			(if
@@ -314,23 +146,22 @@
 					(let failure (Includes.new (count 0i32) (length 0u32) (file -1i32)
 						(start 0u32) (end 0u32) (error 16u32) (stdint (bool false)) (runtime (bool false))))
 					(return (GraphCPreparation.new (paths ([]:alloc u8 0u32))
-						(include_rows ([]:alloc CInclude 0u32)) (headers failure) (name_prefix 0u32)))))
+						(include_rows ([]:alloc CInclude 0u32)) (headers failure) (names (call empty_name_plan)) (helpers (call empty_prepared_helpers))))))
 			(let-mut paths ([]:alloc u8 capacity/bytes))
 			(let-mut includes ([]:alloc CInclude capacity/rows.to-u32))
 			(let headers (call prepare_includes &arena &files
 				&bindings 0i32 bindings.len.to-i32 (&mut paths) (&mut includes)))
-			(let-mut name_prefix 0u32)
+			(let-mut name_plan (call empty_name_plan))
+			(let-mut helpers (call empty_prepared_helpers))
 			(if
-				(:doc "Header failure and check-only mode complete before reserving generated identifiers.")
+				(:doc "Header failure and check-only mode complete before preparing generated names.")
 				(check_only.not.and headers/error.eqz)
 				(then
-					(let-mut occupied ([]:alloc u8 (call native_prefix_capacity
-						&bindings &records)))
-					(set name_prefix (call choose_name_prefix &arena &files
-						&bindings &nodes &records
-						&functions (&mut occupied)))))
+					(set helpers (call prepare_helpers &arena &nodes &records &functions &parameters &statements &expressions (&mut bindings)))
+					(set name_plan (call prepare_name_plan &arena &files &trees &nodes &functions &records &statements &expressions &helpers))
+					(call check_native_names &arena &files &trees &nodes &bindings &functions &records &statements &expressions &helpers (&mut name_plan) library)))
 			(return (GraphCPreparation.new (paths (move paths)) (include_rows (move includes))
-				(headers headers) (name_prefix name_prefix)))))
+				(headers headers) (names (move name_plan)) (helpers (move helpers))))))
 
 	(fn write_graph_c
 		(:doc `Measure or emit a complete C unit using the checked graph and prepared header data.
@@ -383,7 +214,9 @@
 					(i32:not-lt (call checked_function_count &functions) definition_offsets.len.to-i32))
 				(then (return (call short_graph_output &nodes
 					root plan/entry source_base tree/start tree/end))))
-			(let name_prefix prepared/name_prefix)
+			(let name_plan (& prepared/names))
+			(let helpers (& prepared/helpers))
+			(if name_plan/error.not-eqz (then (return (call graph_name_failure &name_plan &files root tree))))
 			(let test_count plan/test_count)
 			(let-mut limit output.len)
 			(if
@@ -398,7 +231,7 @@
 						(&mut bindings) &nodes &functions
 						&parameters &statements &records
 						&expressions &tests test_count private_helpers plan/library_os
-						(& prepared/paths) (& prepared/include_rows) headers name_prefix
+						(& prepared/paths) (& prepared/include_rows) headers &helpers &name_plan
 						(&mut output) (bool false)))
 					(if
 						(:doc "A short destination keeps its bytes and reports the original entry span.")
@@ -421,7 +254,7 @@
 				(&mut bindings) &nodes &functions
 				&parameters &statements &records
 				&expressions &tests test_count private_helpers plan/library_os
-				(& prepared/paths) (& prepared/include_rows) headers name_prefix
+				(& prepared/paths) (& prepared/include_rows) headers &helpers &name_plan
 				(&mut output) (bool true) (&mut definition_offsets)))
 			(if
 				(:doc "A failed writing pass cannot publish a byte count or definition boundaries.")
@@ -448,14 +281,14 @@
 			(nodes &[]SourceNode) (functions &[]ScalarFunction) (parameters &[]ScalarParameter)
 			(statements &[]ScalarStatement) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
 			(tests &[]DiscoveredTest) (test_count i32) (private_helpers bool) (library_os u8) (paths &[]u8)
-			(includes &[]CInclude) (headers Includes) (name_prefix u32) (output (mut []u8)) (writing bool))
+			(includes &[]CInclude) (headers Includes) (helpers &PreparedHelpers) (name_plan &NamePlan) (output (mut []u8)) (writing bool))
 		(returns WriteResult)
 		(body
 			(let-mut no_offsets ([]:alloc BytePosition 0u32))
 			(return (call write_c_pass_recorded &arena &files (&mut bindings)
 				&nodes &functions &parameters &statements
 				&records &expressions &tests test_count private_helpers library_os
-				&paths &includes headers name_prefix (&mut output) writing (&mut no_offsets)))))
+				&paths &includes headers &helpers &name_plan (&mut output) writing (&mut no_offsets)))))
 
 	(fn write_c_pass_recorded
 		(:doc "Use the same include, preamble, definition and footer writers while recording only actual definition boundaries.")
@@ -463,7 +296,7 @@
 			(nodes &[]SourceNode) (functions &[]ScalarFunction) (parameters &[]ScalarParameter)
 			(statements &[]ScalarStatement) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
 			(tests &[]DiscoveredTest) (test_count i32) (private_helpers bool) (library_os u8) (paths &[]u8)
-			(includes &[]CInclude) (headers Includes) (name_prefix u32) (output (mut []u8)) (writing bool)
+			(includes &[]CInclude) (headers Includes) (helpers &PreparedHelpers) (name_plan &NamePlan) (output (mut []u8)) (writing bool)
 			(definition_offsets (mut []BytePosition)))
 		(returns WriteResult)
 		(body
@@ -473,19 +306,19 @@
 				&functions &parameters &statements
 				&records (&mut bindings) &expressions
 				(&mut output) first headers/stdint
-				headers/runtime (private_helpers.or library_os.not-eqz) name_prefix writing (&mut definition_offsets)))
+				headers/runtime (private_helpers.or library_os.not-eqz) &helpers &name_plan writing (&mut definition_offsets)))
 			(if
 				(:doc "Append public wrappers to the same native C unit as the private definitions.")
 				library_os.not-eqz
 				(then (return (call write_library_abi &arena &nodes
 					&functions &parameters (&mut output)
-					width name_prefix 0u32 writing))))
+					width &name_plan 0u32 writing))))
 			(if
 				(:doc "An empty test inventory still needs a synthetic entry.")
 				test_count.not-ltz
 				(then (return (call write_test_entry &arena &files
 					&nodes &functions &tests test_count
-					(&mut output) width name_prefix writing))))
+					(&mut output) width &name_plan writing))))
 			(return width)))
 
 	(fn write_partitioned_graph
@@ -527,14 +360,14 @@
 				(foreign.not.and headers/count.gtz)
 				(then (return (call graph_output 0u32 -2i32 root
 					tree/start tree/end 0u32))))
-			(let-mut occupied ([]:alloc u8 (call native_prefix_capacity &bindings &records)))
-			(let name_prefix (call choose_name_prefix &arena &files
-				&bindings &nodes &records
-				&functions (&mut occupied)))
+			(let helpers (call prepare_helpers &arena &nodes &records &functions &parameters &statements &expressions (&mut bindings)))
+			(let-mut name_plan (call prepare_name_plan &arena &files &trees &nodes &functions &records &statements &expressions &helpers))
+			(call check_native_names &arena &files &trees &nodes &bindings &functions &records &statements &expressions &helpers (&mut name_plan) plan/library_os.not-eqz)
+			(if name_plan/error.not-eqz (then (return (call graph_name_failure &name_plan &files root tree))))
 			(let measured (call write_numbered_pass &arena &files &nodes
 				(&mut bindings) &functions &parameters
 				&statements &records &expressions
-				&assignments count name_prefix
+				&assignments count &helpers &name_plan
 				&paths &includes headers
 				&tests plan/test_count plan/library_os.not-eqz foreign
 				(&mut output) (&mut unit_ends) (bool false)))
@@ -553,7 +386,7 @@
 			(let written (call write_numbered_pass &arena &files &nodes
 				(&mut bindings) &functions &parameters
 				&statements &records &expressions
-				&assignments count name_prefix
+				&assignments count &helpers &name_plan
 				&paths &includes headers
 				&tests plan/test_count plan/library_os.not-eqz foreign
 				(&mut output) (&mut unit_ends) (bool true)))
@@ -833,8 +666,8 @@
 									&assignments count foreign
 							(&mut output) (&mut unit_ends) (bool false)))))))
 			(let prepared (call prepare_graph_c &value_arena &files
-				&bindings &trees &nodes &functions
-				&records root (bool false)))
+				(&mut bindings) &trees &nodes &functions &parameters
+				&records &statements &expressions root (bool false) plan/library_os.not-eqz))
 			(let emitted (call write_graph_c &value_arena &files
 				(&mut bindings) &trees
 				&nodes &functions &parameters
