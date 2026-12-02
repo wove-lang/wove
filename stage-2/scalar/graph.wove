@@ -18,7 +18,7 @@
 	(use wove-file "../source/module.wove" (only form_parts read_module_for_target (type ModuleRead) (type SelectedDeclaration)))
 	(use wove-file "../source/types.wove" (only is_builtin_integer source_builtin_type void_type))
 	(use wove-file "../source/owned.wove" (only is_byte_rows_descriptor))
-	(use wove-file "../source/target.wove" (only (value library_mode) (type SelectionContext)))
+	(use wove-file "../source/target.wove" (only default_selection (value library_mode) (type SelectionContext)))
 	(use wove-file "../source/exports.wove" (only c_export_directive))
 	(use wove-file "../source/imports.wove" (only import_keyword))
 	(use wove-file "../source/c_record_out.wove" (only read_c_record_out (type CRecordOut)))
@@ -67,10 +67,52 @@
 		(:doc "Report the checked definition counts and selected entry point before planning graph bodies.")
 		(fields (functions i32) (params i32) (records i32) (entry i32) (file i32) (start u32) (end u32) (error u32) (literal_reason u32) (integer_type u32) (declaration_location SourceLocation)))
 
+	(fn graph_form_matches
+		(:doc "Accept only resolver-produced facts for the same canonical source range and target context in the live CLI snapshot.")
+		(params (module GraphModule) (input SuppliedFile) (file i32) (length u32) (context SelectionContext))
+		(returns bool)
+		(body
+			(let form module/form)
+			(if (module/state.not-eq 2u32) (then (return (bool false))))
+			(if module/failed (then (return (bool false))))
+			(if form/known.not (then (return (bool false))))
+			(if (form/file.not-eq file) (then (return (bool false))))
+			(if (input/identity.not-eq file) (then (return (bool false))))
+			(if (form/source_start.not-eq input/source_start) (then (return (bool false))))
+			(if (form/source_end.not-eq input/source_end) (then (return (bool false))))
+			(if (input/source_start.gt input/source_end) (then (return (bool false))))
+			(if (input/source_end.gt length) (then (return (bool false))))
+			(if form/checked/error.gtz (then (return (bool false))))
+			(if (form/context/mode.not-eq context/mode) (then (return (bool false))))
+			(if (form/context/os.not-eq context/os) (then (return (bool false))))
+			(if (form/context/arch.not-eq context/arch) (then (return (bool false))))
+			(return (form/context/deployment.eq context/deployment))))
+
 	(fn layout_trees
-		(:doc `Keep reached module spans and reserve trees for active Wove files and selected C providers.`)
+		(:doc "Measure supplied graph views afresh, without trusting caller-supplied form counts or prior source state.")
 		(params (arena (& ([] u8))) (files (& ([] SuppliedFile)))
 			(modules (& ([] GraphModule))) (bindings (& ([] GraphBinding))) (trees (mut ([] ScalarTree))))
+		(returns TreeLayout)
+		(body (return (call layout_tree_views (& arena) (& files) (& modules) (& bindings)
+			(&mut trees) (bool false) (call default_selection 0u32)))))
+
+	(fn layout_snapshot_trees
+		(:doc `Reuse successful form measurements only immediately after resolution of this unchanged CLI source snapshot.
+
+		The caller keeps the same arena, file ranges and selection context alive. No AST
+		or borrowed source is retained in the module facts. Unmatched views take the ordinary
+		checking path; standalone callers use layout_trees instead.`)
+		(params (arena (& ([] u8))) (files (& ([] SuppliedFile)))
+			(modules (& ([] GraphModule))) (bindings (& ([] GraphBinding))) (trees (mut ([] ScalarTree))) (context SelectionContext))
+		(returns TreeLayout)
+		(body (return (call layout_tree_views (& arena) (& files) (& modules) (& bindings)
+			(&mut trees) (bool true) context))))
+
+	(fn layout_tree_views
+		(:doc `Keep reached module spans and reserve trees for active Wove files and selected C providers.`)
+		(params (arena (& ([] u8))) (files (& ([] SuppliedFile)))
+			(modules (& ([] GraphModule))) (bindings (& ([] GraphBinding))) (trees (mut ([] ScalarTree)))
+			(reuse_forms bool) (context SelectionContext))
 		(returns TreeLayout)
 		(body
 			(let-mut binding 0i32)
@@ -105,9 +147,13 @@
 						(bool:or (module/state.eq 2u32) foreign)
 						(then
 							(let input files[file.to-u32])
-							(let checked (call check_source_form
-								(& (arena.range input/source_start
-									input/source_end))))
+							(let-mut checked FormCheck.alloc)
+							(if
+								(:doc "The internal snapshot path may use only the successful check from this exact graph range and context.")
+								(reuse_forms.and (call graph_form_matches module input file arena.len context))
+								(then (set checked module/form/checked))
+								(else (set checked (call check_source_form
+									(& (arena.range input/source_start input/source_end))))))
 							(let error checked/error)
 							(let start checked/start)
 							(let end checked/end)
