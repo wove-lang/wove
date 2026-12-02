@@ -48,9 +48,11 @@ The following nonidentity conversions remain deliberately intact:
 
 - `clang/source.wove::probe_size` measures in `u64`, checks `UINT32_MAX`, then
   narrows to `u32`. Its arithmetic and overflow/capacity behavior are unchanged.
-- `c/probe.wove::prepend_probe_context` retains
-  `width.to-i32.to-u32`. The intermediate signed conversion can trap; the
-  final unsigned type does not make the complete round trip redundant.
+- At the cleanup checkpoint, `c/probe.wove::prepend_probe_context` retained
+  `width.to-i32.to-u32` behind its signed width guard. That was not an identity
+  conversion. The separate semantic correction in
+  [#1526](https://github.com/wove-lang/wove/issues/1526) replaces that guard with
+  a checked full-u32 measurement and direct allocation width.
 - Source/semantic row IDs, parameter indexes and missing-row sentinels remain
   signed. For example, `ScalarParameter.c_size` is a parameter index that uses
   a negative sentinel, and `copy_callers` counts `CallSite` rows. Their index
