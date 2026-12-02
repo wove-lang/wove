@@ -194,7 +194,8 @@ NATIVE_INTEROP_CHECKS := $(NATIVE_INTEROP_TESTS) test-native-numeric test-native
 	test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits test-stage-2-borrowed \
 	test-native-optional-array-fields-ledgers test-native-record-options-ledgers test-native-array-syntax-ledgers \
 	test-native-enum-array-payloads-ledgers \
-	test-native-enum-fixed-ledgers test-native-shared-index-ledgers test-native-indexed-field-ledgers test-native-record-push-ledgers
+	test-native-enum-fixed-ledgers test-native-shared-index-ledgers test-native-indexed-field-ledgers test-native-record-push-ledgers \
+	test-native-byte-parameter-ledgers
 
 .PHONY: all clean stage-1 stage-2 self-host test test-stage-2 test-stage-2-json test-stage-2-cli test-stage-2-config test-stage-2-clang test-stage-2-diagnostics
 .PHONY: test-stage-2-hashing test-stage-2-blake2b test-stage-2-native test-stage-2-f80 test-stage-2-workers test-stage-2-process test-stage-2-version force-build-info
@@ -557,6 +558,13 @@ test-native-record-push-ledgers: $(TEST_COMPILER)
 	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS)) \
 		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
 		"$(OWNERSHIP_TESTS)/record_push/native.tsv" "$(STAGE2)/record-push-ledgers"
+
+# Verify ordinary byte-owner parameters transfer original storage and drop remaining callee owners once.
+.PHONY: test-native-byte-parameter-ledgers
+test-native-byte-parameter-ledgers: $(TEST_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS)) \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"$(OWNERSHIP_TESTS)/byte_parameter/native.tsv" "$(STAGE2)/byte-parameter-ledgers"
 
 # Verify bracket spellings preserve nested owner transfer and reverse cleanup order.
 .PHONY: test-native-array-syntax-ledgers
@@ -971,6 +979,7 @@ $(STAGE1)/%.c: $(OWNERSHIP_TESTS)/%.wove $(SEED)
 
 # The seed reports Wove imports. Keep the project C include inputs explicit.
 $(addprefix $(STAGE1)/indexed_field/,own-identity.c copy-identity.c): $(OWNERSHIP_TESTS)/indexed_field/fixture.h
+$(addprefix $(STAGE1)/byte_parameter/,transfer.c empty.c cleanup.c): $(OWNERSHIP_TESTS)/byte_parameter/identity.h
 $(STAGE1)/bridge_types/use.c: $(OWNERSHIP_TESTS)/bridge_types/local.h
 $(STAGE1)/bridge_types/snapshot.c: $(OWNERSHIP_TESTS)/bridge_types/snapshot.h
 $(STAGE1)/bridge_types/storage.c: $(OWNERSHIP_TESTS)/bridge_types/storage.h
@@ -1069,6 +1078,12 @@ $(addprefix $(STAGE1)/record_push/,normal.tracked early.tracked empty.tracked): 
 # Field appends retain the exact existing binding-growth and recursive cleanup expectations.
 $(addprefix $(STAGE1)/record_push/field-,normal.tracked early.tracked empty.tracked): $(STAGE1)/record_push/field-%.tracked: \
 	$(OWNERSHIP_TESTS)/record_push/%.tracking.c $(STAGE1)/record_push/field-%.tracked.o \
+	$(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
+
+# Track original byte-parameter descriptors through normal, selected-result and early cleanup.
+$(addprefix $(STAGE1)/byte_parameter/,transfer.tracked empty.tracked cleanup.tracked): $(STAGE1)/byte_parameter/%.tracked: \
+	$(OWNERSHIP_TESTS)/byte_parameter/%.tracking.c $(STAGE1)/byte_parameter/%.tracked.o \
 	$(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
 

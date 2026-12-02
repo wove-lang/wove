@@ -153,6 +153,12 @@ as nested `struct:get` in the seed.
 A writable receiver is required for stores. Transfer or return an owned
 array with `(move name)`.
 
+An ordinary function can receive an owned `([] u8)` value parameter. Pass a
+fresh byte owner or `(move name)`; the callee owns the original descriptor and
+cleans it up unless it transfers it into a result or another owner. Shared and
+mutable views retain their borrowing rules. Other unbounded element types
+remain outside this seed parameter slice.
+
 An enum variant can hold an owning array with the same supported element
 layout as a declared array owner. Scalar elements, copyable Wove value layouts,
 nested array owners, and owning Wove structs use the shared array type reader.

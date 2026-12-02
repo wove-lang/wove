@@ -721,8 +721,16 @@ def parameter_type(node: Node, records: dict[str, NamedType]) -> Type:
 		# Records keep their identity and transfer if they carry ownership.
 		if isinstance(kind, Record) or copyable(kind):
 			return kind
-	# Fixed-array value parameters keep the existing exact two-operand subset.
+	# Compiler-used byte owners transfer their existing descriptor into the callee.
 	if isinstance(node, Form) and node.tag == "[]":
+		# Other unbounded element types remain outside this parameter slice.
+		if len(node.operands) == 1:
+			element, = node.operands
+			# Retain the exact builtin byte element used by the compiler's result factory.
+			if identifier(element) != U8:
+				raise SourceError(element.line)
+			return _OWNED_BYTE_ROW
+		# Fixed-array value parameters keep the existing exact two-operand subset.
 		return read_fixed_array_type(node, records)
 	# Exact inline loans use the existing typed slice ABI and retain the caller's actual extent.
 	if isinstance(node, Form) and node.tag in ("&", "mut"):
@@ -1279,8 +1287,11 @@ class FunctionEmitter:
 					raise SourceError(argument.line)
 				values.append("NULL")
 				continue
+			# Ordinary owned byte parameters consume the same move or fresh result as other owners.
+			if native is None and isinstance(kind, BufferType) and kind.access == OWNED:
+				value = self.typed(argument, kind)
 			# A borrow preserves the original array or record storage.
-			if isinstance(kind, BufferType):
+			elif isinstance(kind, BufferType):
 				value = self.borrow(argument, kind)
 			elif isinstance(kind, RecordRef):
 				value = self.borrow_record(argument, kind)
