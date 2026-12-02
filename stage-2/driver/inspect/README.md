@@ -268,7 +268,12 @@ these roles in the checked bodies of the saved graph.
 `type_span` preserve the field's syntax. `checked_instances` keeps distinct
 concrete layout/specialization rows and their exact retained declared types.
 Generic uses retain separate `function_instance` and `layout` context at the
-same original operand span. A field without an established selection type uses
+same original operand span. If concrete instances at one authored operand resolve
+to different original fields, the query returns `partial`, `complete:false`,
+`coverage.ambiguous_field:true`, and a null declaration/reference inventory.
+Specialization traversal order never chooses a target or substitutes its enclosing
+function. Selecting each original declaration still exposes its own checked uses.
+A field without an established selection type uses
 `type_fact_available:false` and `type.kind:"unavailable"`, including an unused
 field or a field seen only in constructor initializers. An initializer argument's
 type never substitutes for the field's declared type. Uninstantiated templates
