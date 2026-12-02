@@ -13,6 +13,18 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(WOVE_TEST_STDLIB_FORMAT_NATIVE)
+#include "float64x.h"
+#include "float128.h"
+enum { fixture_format_widths = 5 };
+typedef _Float32 fixture_format_float32;
+typedef _Float64 fixture_format_float64;
+#else
+enum { fixture_format_widths = 3 };
+typedef float fixture_format_float32;
+typedef double fixture_format_float64;
+#endif
+
 enum { fixture_format_count = 16, fixture_format_capacities = 6,
  fixture_format_storage = 128, fixture_format_start = 5, fixture_format_extent = 96 };
 static const char *const fixture_format_patterns[] = {
@@ -21,9 +33,17 @@ static const char *const fixture_format_patterns[] = {
 };
 static const int fixture_format_modes[] = { FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO };
 /* Volatile native call targets keep references independent under optimized compilation. */
+#if defined(WOVE_TEST_STDLIB_FORMAT_NATIVE)
+static int (*volatile format_ref32)(char *, size_t, const char *, _Float32) = strfromf32;
+static int (*volatile format_ref64)(char *, size_t, const char *, _Float64) = strfromf64;
+static int (*volatile format_ref32x)(char *, size_t, const char *, _Float32x) = strfromf32x;
+static int (*volatile format_ref64x)(char *, size_t, const char *, _Float64x) = strfromf64x;
+static int (*volatile format_ref128)(char *, size_t, const char *, _Float128) = strfromf128;
+#else
 static int (*volatile format_ref32)(char *, size_t, const char *, float) = strfromf;
 static int (*volatile format_ref64)(char *, size_t, const char *, double) = strfromd;
 static int (*volatile format_ref_long)(char *, size_t, const char *, long double) = strfroml;
+#endif
 typedef struct fixture_format_context {
  fenv_t original_env, quiet_env;
 #if defined(WOVE_TEST_STDLIB_FORMAT_LOCALE)
@@ -35,7 +55,7 @@ typedef struct fixture_format_context {
  int original_errno, original_round, original_flags;
  int mode, seeded;
  bool env_saved;
- bool seen[3][4][2][fixture_format_count][fixture_format_capacities];
+ bool seen[fixture_format_widths][4][2][fixture_format_count][fixture_format_capacities];
 } fixture_format_context;
 static int fixture_format_live, fixture_format_drops, fixture_format_restores;
 
@@ -110,25 +130,65 @@ static inline fixture_format_context *format_new(int fail)
 }
 
 /* Produce real native float values, including precision, range and rounding boundaries. */
-static inline float format_value32(int index)
+static inline fixture_format_float32 format_value32(int index)
 {
- static const float values[] = { 0.0f, -0.0f, 1.25f, -1.25f, 1.0f/3.0f, 0x1.000002p0f, FLT_TRUE_MIN, FLT_MIN, FLT_MAX, INFINITY, NAN, 1.25f, -1.25f, 0.125f, 1.005f, 1.25f };
+ static const fixture_format_float32 values[] = { 0.0f, -0.0f, 1.25f, -1.25f, 1.0f/3.0f, 0x1.000002p0f, FLT_TRUE_MIN, FLT_MIN, FLT_MAX, INFINITY, NAN, 1.25f, -1.25f, 0.125f, 1.005f, 1.25f };
  return values[index];
 }
 
 /* Produce real native double values, including precision, range and rounding boundaries. */
-static inline double format_value64(int index)
+static inline fixture_format_float64 format_value64(int index)
 {
- static const double values[] = { 0.0, -0.0, 1.25, -1.25, 1.0/3.0, 0x1.0000000000001p0, DBL_TRUE_MIN, DBL_MIN, DBL_MAX, INFINITY, NAN, 1.25, -1.25, 0.125, 1.005, 1.25 };
+ static const fixture_format_float64 values[] = { 0.0, -0.0, 1.25, -1.25, 1.0/3.0, 0x1.0000000000001p0, DBL_TRUE_MIN, DBL_MIN, DBL_MAX, INFINITY, NAN, 1.25, -1.25, 0.125, 1.005, 1.25 };
  return values[index];
 }
 
+#if defined(WOVE_TEST_STDLIB_FORMAT_NATIVE)
+/* Produce exact native Float32x values in its recorded binary64 format. */
+static inline _Float32x format_value32x(int index)
+{
+ static const _Float32x values[] = { 0.0, -0.0, 1.25, -1.25, 1.0/3.0, 0x1.0000000000001p0, DBL_TRUE_MIN, DBL_MIN, DBL_MAX, INFINITY, NAN, 1.25, -1.25, 0.125, 1.005, 1.25 };
+ return values[index];
+}
+
+/* Map range-sensitive format cases to the existing native representation corpus. */
+static inline int format_wide_seed(int index)
+{
+ static const int seeds[] = { 0, 1, -1, -1, -1, 18, 2, 10, 22, 24, 26, -1, -1, -1, -1, -1 };
+ return seeds[index];
+}
+
+/* Produce native Float64x range/precision boundaries without a builtin intermediary. */
+static inline _Float64x format_value64x(int index)
+{
+ static const _Float64x values[] = { 0, 0, (_Float64x)5/4, -(_Float64x)5/4, (_Float64x)1/3, 0, 0, 0, 0, 0, 0, (_Float64x)5/4, -(_Float64x)5/4, (_Float64x)1/8, (_Float64x)1005/1000, (_Float64x)5/4 };
+ int seed = format_wide_seed(index);
+ if (seed < 0) { return values[index]; }
+ _Float64x value;
+ /* Unsupported native storage is a real test failure, never an unavailable-case skip. */
+ if (!fixture_f64x_seed(&value, seed)) { abort(); }
+ return value;
+}
+
+/* Produce all native Float128 semantic bits through the existing binary128 corpus. */
+static inline _Float128 format_value128(int index)
+{
+ static const _Float128 values[] = { 0, 0, (_Float128)5/4, -(_Float128)5/4, (_Float128)1/3, 0, 0, 0, 0, 0, 0, (_Float128)5/4, -(_Float128)5/4, (_Float128)1/8, (_Float128)1005/1000, (_Float128)5/4 };
+ int seed = format_wide_seed(index);
+ if (seed < 0) { return values[index]; }
+ _Float128 value;
+ /* This helper constructs the actual native object, including its quiet NaN encoding. */
+ if (!fixture_f128_seed(&value, seed)) { abort(); }
+ return value;
+}
+#else
 /* Produce real native long double values, including precision, range and rounding boundaries. */
 static inline long double format_valuelong(int index)
 {
  static const long double values[] = { 0.0L, -0.0L, 1.25L, -1.25L, 1.0L/3.0L, 1.0L + LDBL_EPSILON, LDBL_TRUE_MIN, LDBL_MIN, LDBL_MAX, INFINITY, NAN, 1.25L, -1.25L, 0.125L, 1.005L, 1.25L };
  return values[index];
 }
+#endif
 
 /* Snapshot an ordinary valid native format; no test or product format parser is involved. */
 static inline const char *format_text(int index)
@@ -154,7 +214,13 @@ static inline int format_reference(int width, int index, char *output, size_t ca
 {
  if (width == 0) { return format_ref32(output, capacity, fixture_format_patterns[index], format_value32(index)); }
  if (width == 1) { return format_ref64(output, capacity, fixture_format_patterns[index], format_value64(index)); }
+#if defined(WOVE_TEST_STDLIB_FORMAT_NATIVE)
+ if (width == 2) { return format_ref32x(output, capacity, fixture_format_patterns[index], format_value32x(index)); }
+ if (width == 3) { return format_ref64x(output, capacity, fixture_format_patterns[index], format_value64x(index)); }
+ return format_ref128(output, capacity, fixture_format_patterns[index], format_value128(index));
+#else
  return format_ref_long(output, capacity, fixture_format_patterns[index], format_valuelong(index));
+#endif
 }
 
 /* Cover zero/one/two capacities, exact fit, full fit and a larger bounded caller buffer. */
@@ -195,7 +261,7 @@ static inline bool format_observe(fixture_format_context *context, int width, in
  const unsigned char *actual, size_t length, int count, int actual_errno, int flags, int rounding)
 {
  int mode = context->mode, seeded = context->seeded;
- if (width < 0 || width >= 3 || index < 0 || index >= fixture_format_count
+ if (width < 0 || width >= fixture_format_widths || index < 0 || index >= fixture_format_count
   || capacity_index < 0 || capacity_index >= fixture_format_capacities
   || length != fixture_format_storage || context->seen[width][mode][seeded][index][capacity_index]) { return false; }
  unsigned char expected[fixture_format_storage];
@@ -222,10 +288,10 @@ static inline bool format_observe(fixture_format_context *context, int width, in
  return true;
 }
 
-/* Require the complete matrix, or exactly the first three typed calls on an early owner exit. */
+/* Require the complete matrix, or exactly the first call of each type on an early owner exit. */
 static inline bool format_complete(const fixture_format_context *context, bool early)
 {
- for (int width = 0; width < 3; width++) {
+ for (int width = 0; width < fixture_format_widths; width++) {
   for (int mode = 0; mode < 4; mode++) {
    for (int seeded = 0; seeded < 2; seeded++) {
     for (int index = 0; index < fixture_format_count; index++) {
