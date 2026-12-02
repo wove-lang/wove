@@ -169,6 +169,9 @@ byte row or an owning Wove record. A record append evaluates a fresh result
 or explicit named move once, stores it in one live slot, and keeps existing
 payloads through capacity growth. Array cleanup drops every live record's
 owned fields once.
+The destination may be a whole mutable binding or a mutable named owned-array
+field, including one reached through `(mut Store)`. Field append projects the
+caller's original array; it does not copy or move that field out of its record.
 
 A function can return `(optional ([] T))` for a supported array
 element type. Use `([]:try-alloc T length)` for fallible allocation of
