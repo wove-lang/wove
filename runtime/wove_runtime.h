@@ -271,7 +271,7 @@ typedef struct wvrt_c_storage wvrt_c_storage;
 #define WVRT_C_TAIL_ALLOC(type, count, bytes, capacity, file, start, end) \
 	__extension__ ({ \
 		extern wvrt_c_storage *wvrt_c_storage_new_tail(size_t, size_t, size_t, size_t, uint32_t, \
-			int32_t, int32_t, int32_t); \
+			int32_t, uint32_t, uint32_t); \
 		wvrt_c_storage_new_tail(sizeof(type), _Alignof(type), offsetof(type, bytes), offsetof(type, count), \
 			(capacity), (file), (start), (end)); \
 	})
@@ -279,14 +279,14 @@ typedef struct wvrt_c_storage wvrt_c_storage;
 // Fetch even a sizing-only native report without expanding the usual runtime ABI.
 #define WVRT_C_TAIL_REPORT(storage, file, start, end) \
 	__extension__ ({ \
-		extern uint32_t wvrt_c_storage_tail_report(const wvrt_c_storage *, int32_t, int32_t, int32_t); \
+		extern uint32_t wvrt_c_storage_tail_report(const wvrt_c_storage *, int32_t, uint32_t, uint32_t); \
 		wvrt_c_storage_tail_report((storage), (file), (start), (end)); \
 	})
 
 // Read one byte through the runtime's allocation and native-length checks.
 #define WVRT_C_TAIL_AT(storage, index, file, start, end) \
 	__extension__ ({ \
-		extern uint8_t wvrt_c_storage_tail_at(wvrt_c_storage *, uint32_t, int32_t, int32_t, int32_t); \
+		extern uint8_t wvrt_c_storage_tail_at(wvrt_c_storage *, uint32_t, int32_t, uint32_t, uint32_t); \
 		wvrt_c_storage_tail_at((storage), (index), (file), (start), (end)); \
 	})
 
