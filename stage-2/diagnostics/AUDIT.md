@@ -674,3 +674,14 @@ Native, synthetic, nominal/owning-type mismatches and unproven results keep
 their fallback; static table initializers use a separate existing path.
 Source 24 and current byte spans remain unchanged. Internal reason 42 is
 `struct.field_initializer_type_mismatch`; naming codes/reasons remain separate.
+
+## Direct call results at explicit return roots (#1685)
+
+The existing failed direct-call result gate retains the selected Wove function,
+expected and actual result types, original call node and containing statement.
+A failure-only role check admits a closed scalar proof only for that statement's
+actual direct return operand. Native, worker, indirect, entry, provenance-bearing,
+nominal and owning categories retain their existing paths. Result-before-argument
+admission and the whole-call Source24 span stay unchanged. The existing return
+projector confirms the exact root and caller result, then uses reason34 and the
+actual caller's returns annotation. No renderer, schema or successful path grows.
