@@ -14,7 +14,7 @@ installed compiler. `FILE` is a saved Wove file. `BYTE_OFFSET` is an unsigned,
 zero-based UTF-8 byte position, not a character, line or UTF-16 position. Every
 span is `[start, end)` in the original defining file. EOF selects no declaration.
 The query returns the innermost active named `fn`, `struct`, `enum`, `type`,
-`let` or `let-mut` containing the position. Metadata and disabled subtrees do
+`let`, `let-mut` or ordinary struct field containing the position. Metadata and disabled subtrees do
 not introduce declarations. The default position selection identifies declarations. Checked queries below
 resolve function operands to their definitions.
 
@@ -245,3 +245,46 @@ After a body error, established formal types remain available, but references ar
 null and local declarations are unavailable. Selecting an authored local name at
 that boundary yields a partial null declaration rather than an enclosing-function
 substitute. The compiler's original semantic diagnostic remains unchanged.
+
+## Checked struct fields
+
+Ordinary struct field declarations are selectable in authored queries, including
+field documentation, their owning struct and original type spelling. Checked
+`declaration` and `references` queries also resolve exact member operands to that
+original field. Canonical `struct:get`, slash paths, nested paths and indexed
+struct receivers use the retained checked layout/member ordinal. Equal field
+spellings on unrelated structs remain separate identities.
+
+Field references expose `definition`, `selection`, `whole_assignment` and
+`initializer` roles. Only a proven final field destination is a whole-field
+assignment; mutating an element of an array field retains a selection of that
+field. Explicit constructor initializer names use the existing constructed
+layout/member relation. Implicit/default initialization, module/global
+initialization, native fields, executed paths and transitive alias effects are
+excluded. `coverage.symbols` is `ordinary_struct_fields`; completeness covers
+these roles in the checked bodies of the saved graph.
+
+`declaration.owner` identifies the original defining struct. `authored_type` and
+`type_span` preserve the field's syntax. `checked_instances` keeps distinct
+concrete layout/specialization rows and their exact retained declared types.
+Generic uses retain separate `function_instance` and `layout` context at the
+same original operand span. A field without an established selection type uses
+`type_fact_available:false` and `type.kind:"unavailable"`, including an unused
+field or a field seen only in constructor initializers. An initializer argument's
+type never substitutes for the field's declared type. Uninstantiated templates
+retain declarations and explicit incomplete coverage. After a body error,
+references are null, authored field declarations remain useful, and the original
+semantic diagnostic remains intact.
+
+For a compiler maintenance query, calculate the byte position from saved bytes:
+
+```sh
+field_offset=$(python3 -c 'from pathlib import Path; source=Path("stage-2/source/scan.wove").read_bytes(); print(source.index(b"(start u32)", source.index(b"(struct SourceNode"))+1)')
+wovec inspect declaration --checked stage-2/source/scan.wove "$field_offset" stage-2/wovec.wove
+wovec inspect references stage-2/source/scan.wove "$field_offset" stage-2/wovec.wove
+```
+
+Read the owner and concrete type, then follow reference paths and operand spans.
+Recompute the position and query again after saving an edit; snapshot-local row
+IDs are not persistent symbols. The existing native observation policy remains
+unchanged, and pure Wove field queries perform no native calls.
