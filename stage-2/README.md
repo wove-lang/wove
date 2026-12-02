@@ -487,6 +487,15 @@ gives the output count, defining file identity, and file-relative span.
 The [scalar graph fixtures](../tests/stage-2/scalar_graphs.tsv) check the
 native result, defining symbols, repeated imports, and original call spans.
 
+## Installed declaration queries
+
+`build/wovec inspect declaration FILE BYTE_OFFSET [ROOT]` exposes saved authored
+declarations as JSON using the existing source graph and expectation facts.
+Configured roots/profile/defines use normal resolution. The query preserves
+original byte spans, metadata and source snapshot identity, and reports blocked
+selection or graph analysis explicitly. Resolved signatures and bodies remain
+`not_analyzed` in this first slice. See the [interface and agent workflow](driver/inspect/README.md).
+
 ## Expectation inspection
 
 Use `--graph-expect ENTRY SCRATCH FILE NAME CAPACITY (IDENTITY PATH FILE)...`

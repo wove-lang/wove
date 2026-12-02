@@ -348,6 +348,7 @@ See the [native bridge contracts](https://github.com/wove-lang/wove/blob/441100e
 | `wovec fmt hello.wove` | Format a file in place. |
 | `wovec test checks.wove` | Run inline tests from the entry and its reachable modules. |
 | `wovec test checks.wove --list` | List the discovered test files and function names. |
+| `wovec inspect declaration hello.wove 18` | Query an authored declaration at a UTF-8 byte position as JSON. [Query scope and workflow](stage-2/driver/inspect/README.md). |
 | `wovec help`, `wovec help bin` | Show the command list or options for one command. |
 
 For `bin`, `cc`, `fmt` and `test`, set `"time": true` in a project profile to
