@@ -643,3 +643,17 @@ original spans, malformed shapes and earlier name/call/operator/move/loan/
 return causes. Reuse two-type facts at index zero with no parameter identity.
 No new semantic check, record growth, native/nominal inference, truthiness
 conversion, comparison polarity, fabricated declaration or cast advice.
+
+## Constructor field-value projection
+
+[#1674](https://github.com/wove-lang/wove/issues/1674) projects the existing
+closed scalar mismatch only for a body value rooted directly in a checked
+initializer wrapper (51), beneath a completed ordinary constructor (50).
+The copied seed, exact primary and selected nominal layout must agree.
+Earlier ownership, name, call, operator, shape and field failures retain
+precedence. Related field evidence is an error-only ordinal translation in
+the already selected declaration chain, without resolving names or types.
+Native, synthetic, nominal/owning-type mismatches and unproven results keep
+their fallback; static table initializers use a separate existing path.
+Source 24 and current byte spans remain unchanged. Internal reason 42 is
+`struct.field_initializer_type_mismatch`; naming codes/reasons remain separate.
