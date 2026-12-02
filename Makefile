@@ -339,7 +339,7 @@ test-stage-2-diagnostics: $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTI
 # Exercise public navigation through the final compiler with a toolchain trap.
 .PHONY: test-native-inspect
 test-native-inspect: $(TEST_COMPILER)
-	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)"
+	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" tests/stage-2/cli/native/inspect/cases.jsonc
 
 # Run general argv fixtures through the final compiler and keep the seed subject explicit.
 test-stage-2-cli: $(CLI_PROGRAMS) $(COMMAND_PROGRAM) test-seed-cli-host-entry

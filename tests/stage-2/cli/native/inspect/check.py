@@ -1,156 +1,141 @@
 # Copyright (c) 2026 wove contributors
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Exercise saved declaration queries through the normal final compiler."""
+"""Run manifest-owned saved-file scenarios and JSON assertions without language analysis."""
 
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
 
 
-METADATA = '\n(:copyright "Copyright (c) 2026 wove contributors")\n(:license "SPDX-License-Identifier: MIT OR Apache-2.0")\n'
+# Select ordinary JSON pointers and wildcard children for manifest-owned assertions.
+def select(value, pointer):
+    values = [value]
+    for token in pointer.split("/")[1:]:
+        token = token.replace("~1", "/").replace("~0", "~")
+        if token == "*":
+            values = [child for parent in values for child in (parent.values() if isinstance(parent, dict) else parent)]
+        else:
+            values = [parent[int(token)] if isinstance(parent, list) else parent[token] for parent in values]
+    return values
 
 
-def module(path, name, forms):
-    path.write_text(f"(module {name}{METADATA}{forms}\n)\n", encoding="utf-8")
-    return path.read_bytes()
+# Resolve explicit byte anchors and saved results as data, without interpreting Wove syntax.
+def resolve(value, root, compiler, saved):
+    if isinstance(value, str):
+        return value.replace("{root}", str(root)).replace("{wovec}", compiler)
+    if isinstance(value, list):
+        return [resolve(item, root, compiler, saved) for item in value]
+    if not isinstance(value, dict):
+        return value
+    if "offset" in value:
+        anchor = value["offset"]
+        return (root / anchor["file"]).read_bytes().index(anchor["needle"].encode()) + anchor.get("add", 0)
+    if "size" in value:
+        return (root / value["size"]).stat().st_size + value.get("add", 0)
+    if "saved" in value:
+        return select(saved[value["saved"]], value.get("pointer", ""))[0]
+    return {key: resolve(item, root, compiler, saved) for key, item in value.items()}
 
 
-def main():
-    compiler = str(Path(sys.argv[1]).resolve())
-    with TemporaryDirectory(prefix="wove-inspect-") as temporary:
+# Apply only generic comparisons; query semantics and expected values stay in the manifest.
+def check_json(value, checks, root, compiler, saved):
+    for check in checks:
+        actual = select(value, check["pointer"])
+        for operation, raw in check.items():
+            if operation == "pointer":
+                continue
+            expected = resolve(raw, root, compiler, saved)
+            if operation == "equals":
+                passed = actual == [expected]
+            elif operation == "not_equals":
+                passed = actual != [expected]
+            elif operation == "length":
+                passed = len(actual[0]) == expected
+            elif operation == "contains":
+                passed = expected in actual[0]
+            elif operation == "truthy":
+                passed = bool(actual[0]) == expected
+            elif operation == "any_contains":
+                passed = any(expected in item for item in actual)
+            elif operation == "any_equals":
+                passed = expected in actual
+            else:
+                raise ValueError(f"unknown assertion {operation}")
+            assert passed, (check, actual, expected)
+
+
+# Copy external fixtures and materialize generic repetition recipes for large-input cases.
+def prepare(step, fixtures, root):
+    for destination, source in step.get("copy", {}).items():
+        shutil.copyfile(fixtures / source, root / destination)
+    for name in step.get("remove", []):
+        (root / name).unlink()
+    for name, target in step.get("symlink", {}).items():
+        (root / name).symlink_to(target)
+    for name, recipe in step.get("generate", {}).items():
+        data = (fixtures / recipe["template"]).read_bytes()
+        for marker, replacement in recipe.get("replace", {}).items():
+            data = data.replace(marker.encode(), bytes.fromhex(replacement["hex"]) * replacement.get("repeat", 1))
+        (root / name).write_bytes(data)
+
+
+# Snapshot declared inputs, including absence, so each process must preserve its source state.
+def snapshot(root, names):
+    return {name: (root / name).read_bytes() if (root / name).exists() else None for name in names}
+
+
+# Execute one manifest process and retain its parsed JSON for later cross-request assertions.
+def run(step, settings, root, compiler, saved, environment):
+    before = snapshot(root, settings.get("preserve", []))
+    argv = [str(resolve(word, root, compiler, saved)) for word in step["argv"]]
+    start = time.monotonic()
+    result = subprocess.run(argv, cwd=root, env=environment, capture_output=True, timeout=30)
+    assert result.returncode == step.get("exit", 0), (step["id"], result)
+    parsed = None
+    for stream in ["stdout", "stderr"]:
+        raw = getattr(result, stream)
+        if stream in step:
+            assert raw.decode() == step[stream], (step["id"], stream, raw)
+        if stream + "_contains" in step:
+            assert step[stream + "_contains"].encode() in raw, (step["id"], stream, raw)
+        if stream + "_json" in step:
+            assert raw.endswith(b"\n"), (step["id"], stream, raw)
+            value = json.loads(raw)
+            check_json(value, step[stream + "_json"], root, compiler, saved)
+            if stream == "stdout":
+                parsed = value
+    assert snapshot(root, before) == before, step["id"]
+    assert not any((root / name).exists() for name in settings.get("absent", [])), step["id"]
+    saved[step["id"]] = parsed
+    print(f'{step["id"]}: passed ({(time.monotonic() - start) * 1000:.1f} ms)', flush=True)
+
+
+# Load external data and run every scenario through the selected final compiler.
+def main(compiler, manifest):
+    settings = json.loads("\n".join(line for line in manifest.read_text().splitlines() if not line.startswith("//")))
+    with TemporaryDirectory(prefix="wove-query-") as temporary:
         root = Path(temporary).resolve()
-        marker = root / "clang-called"
-        trap = root / "clang-trap"
-        trap.write_text(f'#!/bin/sh\nprintf called > "{marker}"\nexit 86\n')
-        trap.chmod(0o755)
-        env = dict(os.environ, CLANG=str(trap))
-        env.pop("WOVE_NATIVE_PLAN", None)
-        library = root / "library.wove"
-        source = module(library, "library", '''
-(:doc "A multibyte prefix: λ.")
-(fn target (:doc `Return the borrowed input.`)
-    (:expect (issues "gh:wove-lang/wove:1555") (tests "navigation.wove"))
-    (params (bytes (& ([] u8)))) (returns (& ([] u8)) (from bytes))
-    (body (return (& bytes))))
-(fn repeated (params) (returns i32)
-    (body (let value 1i32) (return value)))
-(fn extra (:pragma (cfg (flag extra))) (params) (returns i32) (body (return 2i32)))
-(fn off (:pragma (cfg (flag off))) (params) (returns i32) (body (return 3i32)))
-(fn identity (generic (type T)) (params (value T)) (returns T) (body (return value)))
-(type Alias i32)
-(struct Item (fields (value Alias)))
-(fn noted (:note (fn opaque (params) (returns i32))) (params) (returns i32) (body (return 0i32)))
-(fn untouched (params) (returns i32) (body (return (call nonexistent))))
-''')
-        entry = root / "main.wove"
-        module(entry, "entry", '''
-(use wove-file "./library.wove" (only (as target renamed)))
-(fn repeated (params) (returns i32) (body (return 99i32)))
-''')
-        config = {"profiles": [{"name": "default", "entry": {"bin": {"main.wove": "$MISSING_OUTPUT"}},
-                                 "cc": {"defines": ["extra=0"]}},
-                                {"name": "other", "entry": {"bin": {"library.wove": None}},
-                                 "cc": {"defines": []}}]}
-        (root / "wovec.jsonc").write_text(json.dumps(config))
-
-        def query(path, offset, *options, status=0):
-            run = subprocess.run([compiler, "inspect", "declaration", str(path), str(offset), *options],
-                                 cwd=root, env=env, capture_output=True, timeout=30)
-            assert run.returncode == status, (run.returncode, run.stdout, run.stderr)
-            assert run.stdout.endswith(b"\n"), run
-            data = json.loads(run.stdout)
-            assert data["schema_version"] == 1, data
-            assert not marker.exists(), "navigation launched Clang"
-            return data
-
-        at = source.index(b"target")
-        start = time.monotonic()
-        first = query(library, at)
-        elapsed = (time.monotonic() - start) * 1000
-        assert first["complete"] and first["status"] == "complete", first
-        assert first["configuration"]["profile"] == "default", first
-        assert first["roots"] == [str(entry.resolve())], first
-        declaration = first["declaration"]
-        assert declaration["name"] == "target" and declaration["kind"] == "fn", first
-        assert declaration["path"] == str(library.resolve()), first
-        assert declaration["name_span"] == {"start": at, "end": at + 6}, first
-        assert declaration["resolved_signature"] is None and declaration["semantic_status"] == "not_analyzed", first
-        assert any("(from bytes)" in item["source"] for item in declaration["authored_contract"]), first
-        assert len(declaration["expectations"]) == 2, first
-        assert declaration["expectations"][0]["value"] == "gh:wove-lang/wove:1555", first
-        assert declaration["documentation"][0]["text"] == "Return the borrowed input.", first
-        generic = query(library, source.index(b"identity"))
-        assert generic["declaration"]["name"] == "identity", generic
-        assert any("(generic (type T))" == item["source"] for item in generic["declaration"]["authored_contract"]), generic
-        assert query(library, source.index(b"Alias i32"))["declaration"]["kind"] == "type"
-        assert query(library, source.index(b"Item (fields"))["declaration"]["kind"] == "struct"
-        assert query(library, source.index(b"opaque"))["declaration"]["name"] == "noted"
-        assert declaration["documentation"][0]["source"] == '(:doc `Return the borrowed input.`)', first
-        assert query(library, at) == first, "identical requests must be deterministic"
-        assert query(library, source.index(b"(let value") + 5)["declaration"]["name"] == "value"
-        assert query(entry, entry.read_bytes().index(b"repeated"))["declaration"]["path"] == str(entry)
-        assert query(library, source.index(b"extra (:pragma"))["declaration"]["name"] == "extra"
-        assert query(library, source.index(b"off (:pragma"))["declaration"] is None
-        cleared = query(library, source.index(b"extra (:pragma"), "--clear-defines")
-        assert cleared["declaration"] is None and cleared["snapshot"] != first["snapshot"], cleared
-        other = query(library, at, "--profile", "other")
-        assert other["configuration"]["profile"] == "other" and other["roots"] == [str(library)], other
-        assert query(library, len(source))["status"] == "not_found"
-        assert query(library, len(source) + 1, status=1)["status"] == "unavailable"
-
-        # A saved change invalidates source-bound identities even when offsets stay valid.
-        library.write_bytes(source.replace(b"Return the borrowed input.", b"Keep the borrowed input."))
-        changed = query(library, at)
-        assert changed["snapshot"] != first["snapshot"], changed
-        assert "Keep the borrowed input." in changed["declaration"]["documentation"][0]["source"]
-        library.write_bytes(source)
-
-        # The selected file remains inspectable when another imported module fails admission.
-        broken = root / "broken.wove"
-        broken.write_text("(module broken")
-        module(entry, "entry", '(use wove-file "./library.wove" (only target))\n(use wove-file "./broken.wove" (only))')
-        partial = query(library, at, status=1)
-        assert partial["status"] == "partial" and not partial["complete"], partial
-        assert partial["declaration"]["name"] == "target" and partial["diagnostics"], partial
-
-        # No toolchain guesses target-dependent selection, even with a valid file.
-        target = root / "target.wove"
-        target_source = module(target, "target_cfg", '(fn linux_only (:pragma (cfg (os "linux"))) (params) (returns i32) (body (return 1i32)))')
-        unavailable = query(target, target_source.index(b"linux_only"), str(target), status=1)
-        assert unavailable["status"] == "unavailable" and not unavailable["complete"], unavailable
-        assert any(item["code"] == 100 for item in unavailable["diagnostics"]), unavailable
-
-        # Explicit roots work outside the project defaults; a source alias resolves canonically.
-        (root / "wovec.jsonc").write_text(json.dumps({"profiles": [{}]}))
-        assert query(library, at)["configuration"]["profile"] == "default"
-        (root / "wovec.jsonc").unlink()
-        alias = root / "alias.wove"
-        alias.symlink_to(library.name)
-        assert query(alias, at)["declaration"]["path"] == str(library), alias
-        for invalid in ["-1", "4294967296", "3x"]:
-            run = subprocess.run([compiler, "inspect", "declaration", str(library), invalid], cwd=root,
-                                 env=env, capture_output=True, timeout=30)
-            assert run.returncode and not run.stdout, run
-            assert json.loads(run.stderr)["location"]["kind"] == "argv", run
-        missing = subprocess.run([compiler, "inspect", "declaration", "absent.wove", "0"], cwd=root,
-                                 env=env, capture_output=True, timeout=30)
-        assert missing.returncode == 1 and not missing.stdout, missing
-        assert json.loads(missing.stderr)["location"]["file"] == "absent.wove", missing
-        help_run = subprocess.run([compiler, "help", "inspect"], cwd=root, env=env, capture_output=True, timeout=30)
-        assert help_run.returncode == 0 and b"BYTE_OFFSET" in help_run.stdout, help_run
-        assert library.read_bytes() == source, "inspection changed source metadata"
-        assert not marker.exists()
-        large = root / "large.wove"
-        large_source = module(large, "large", '(fn huge (:doc `' + '"' * 1100000 + '`) (params) (returns i32) (body (return 1i32)))')
-        truncated = query(large, large_source.index(b"huge"), status=1)
-        assert truncated["status"] == "truncated" and not truncated["complete"], truncated
-        print(f"inspect declarations: passed; small graph {elapsed:.1f} ms")
+        prepare({"copy": settings["files"]}, manifest.parent, root)
+        for name in settings.get("executables", []):
+            (root / name).chmod((root / name).stat().st_mode | 0o111)
+        environment = dict(os.environ)
+        for name, value in settings.get("env", {}).items():
+            if value is None:
+                environment.pop(name, None)
+            else:
+                environment[name] = resolve(value, root, str(compiler), {})
+        saved = {}
+        for step in settings["steps"]:
+            prepare(step, manifest.parent, root)
+            if "argv" in step:
+                run(step, settings, root, str(compiler), saved, environment)
 
 
 if __name__ == "__main__":
-    main()
+    main(*(Path(value).resolve() for value in sys.argv[1:]))
