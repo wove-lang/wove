@@ -50,7 +50,7 @@ JSON_FIXTURES := tests/stage-2/json
 JSON_CASES := $(JSON_FIXTURES)/cases.tsv
 JSON_PROGRAMS := $(addprefix $(STAGE2)/json/,writer writer_errors reader reader_errors utf8 frame)
 BYTE_SPAN_FIXTURES := tests/stage-2/byte_spans
-BYTE_SPAN_PROGRAMS := $(addprefix $(STAGE2)/byte_spans/,writer c_writer capacity diagnostic tree preparation summaries probe_context)
+BYTE_SPAN_PROGRAMS := $(addprefix $(STAGE2)/byte_spans/,writer c_writer capacity diagnostic tree preparation summaries probe_context equality heads comparison_faults)
 BYTE_SPAN_RUNTIME := $(STAGE2)/byte_spans/runtime
 BYTE_SPAN_MACROS := $(STAGE2)/byte_spans/runtime_macros.o
 DIAGNOSTIC_FIXTURES := tests/stage-2/diagnostics
@@ -307,6 +307,7 @@ test-stage-2-json: $(JSON_PROGRAMS)
 test-stage-2-byte-spans: $(BYTE_SPAN_PROGRAMS) $(BYTE_SPAN_RUNTIME) $(BYTE_SPAN_MACROS)
 	sh tests/stage-1/check.sh "$(PYTHON)" "$(STAGE2)/byte_spans" "$(BYTE_SPAN_FIXTURES)/cases.tsv"
 	$(PYTHON) tests/stage-2/cli/native/check.py --host "$(BYTE_SPAN_RUNTIME)" "$(BYTE_SPAN_FIXTURES)/runtime.tsv"
+	$(PYTHON) tests/stage-2/cli/native/check.py --host "$(STAGE2)/byte_spans/comparison_faults" "$(BYTE_SPAN_FIXTURES)/comparison-faults.tsv"
 
 # Call the production runtime directly so its source-span ABI is the test subject.
 $(BYTE_SPAN_RUNTIME): $(BYTE_SPAN_FIXTURES)/runtime.c runtime/wove_runtime.c runtime/wove_runtime.h Makefile
