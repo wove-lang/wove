@@ -544,3 +544,29 @@ output, without inventing parameter, binding or declaration provenance or
 suggesting a cast. Earlier resolution, arity, move, loan, return-root and
 ordinary argument failures retain precedence. Valid expressions do no extra
 work. Missing, equal or unknown facts retain the generic fallback.
+
+## Proven array index types
+
+[#1565](https://github.com/wove-lang/wove/issues/1565) reserves context reason
+36, `array_index_type_mismatch`, and public `array.index_type_mismatch`.
+Only an existing `BuiltinMismatchRead` at the actual subscript of a completed
+supported descriptor load/store or fixed scalar load/store can acquire this
+explanation. Its captured expected type must be exact builtin u32, its actual
+type a different closed builtin scalar, and its original primary span intact.
+The checked row retains its receiver; the next authored sibling alone is the
+subscript. Stored values, receiver failures and arbitrary nested operands
+cannot acquire this reason merely because their expected type is u32.
+
+The existing arity and receiver checks still precede subscript evaluation.
+The error-only context runs after return, argument and operator explanations
+have declined. Source 24, authored canonical/bracket/receiver/nested spans and
+resolution, move/loan and inner-operator precedence stay unchanged. Unsupported
+pending/projected rows, native/nominal or unproven mismatches, operator-result
+indices without retained facts, and range/growth/allocation lengths remain
+outside this slice. No new type check, lookup or accepted index rule is added.
+
+`ArgumentTypeFacts` transports the two canonical names with index zero and no
+parameter identity; no record grows. JSON exposes `expected_type` and
+`actual_type` without inventing an argument/operand ordinal or declaration.
+Both renderers consume the same owned message: an array index must have type
+u32. No cast, native representation equivalence or replacement is inferred.
