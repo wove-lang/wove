@@ -90,9 +90,11 @@ identity frames remain internal and are not reconstructed by the renderer.
 exact diagnostic packets, byte encodings, checked generic facts, helper
 selection, retained keys, and exact/short writer destinations. `names.wove`
 checks that function and export-trampoline roles copy the same cached stem in
-sizing and writing and leave the guard intact. `check_live.py` uses checked Wove
-facts to exercise real CLI collisions before publication, unused helper names,
-original declaration spans, and normal native cleanup.
+sizing and writing and leave the guard intact. `live/cases.jsonc` uses checked
+Wove facts through the shared host runner to exercise real CLI collisions
+before publication, unused helper names, original declaration spans, and
+normal native cleanup. Its programs, templates and expectations are external
+fixtures; saved table values supply literal substitutions and byte anchors.
 
 The numbered-unit fixtures retain complete one-unit/serial byte equality,
 repeated emission, exact and insufficient capacities, native object definitions
