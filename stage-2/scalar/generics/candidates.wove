@@ -1,0 +1,136 @@
+(module generic_template_candidates
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Own invariant selected template positions per file within one immutable checker forest. Instantiation state remains external and is read at each query.")
+
+	(use wove-file "../../c/identifiers.wove" (only is_c_identifier_byte))
+	(use wove-file "../../source/generics.wove" (only function_generic_list))
+	(use wove-file "../../source/module.wove" (only form_parts (type SelectedDeclaration)))
+	(use wove-file "../../source/scan.wove" (only is_metadata_form (type SourceNode)))
+	(use wove-file "../../text/bytes.wove" (only same_bytes))
+	(use wove-file "../records.wove" (only is_disabled_statement next_layout_node))
+
+	(struct TemplateFile
+		(:doc "Keep an independently owned ordered candidate list, distinguishing an unprepared file from a prepared file with no templates.")
+		(fields (known bool) (rows []i32)))
+
+	(fn new_template_files
+		(:doc "Initialize owning file slots for this check only; a new forest, selection or retry starts with a new table.")
+		(params (count u32)) (returns []TemplateFile)
+		(body
+			(let-mut files ([]:alloc TemplateFile count))
+			(let-mut index 0u32)
+			(while
+				(:doc "Every slot owns a valid empty descriptor before any lazy preparation or retirement.")
+				(index.lt count)
+				(body
+					(files.set index (TemplateFile.new (known (bool false)) (rows ([]:alloc i32 0u32))))
+					(set index index.inc)))
+			(return (move files))))
+
+	(fn prepare_template_candidates
+		(:doc "Extract only selected generic declaration positions, once and in source order. Do not retain an instantiation decision or a borrow into the source forest.")
+		(params (arena (& []u8)) (nodes (& []SourceNode))
+			(declarations (& []SelectedDeclaration)) (base i32) (limit i32)) (returns []i32)
+		(body
+			(let-mut rows ([]:alloc i32 0u32))
+			(let-mut index base)
+			(while
+				(:doc "The selected interval has already excluded inactive declarations; structural generic syntax is invariant in this forest.")
+				(index.lt limit)
+				(body
+					(let row declarations[index.to-u32]/node)
+					(if
+						(:doc "Both function and record templates use the existing leading generic-list reader.")
+						(i32:not-ltz (call function_generic_list &arena &nodes nodes[row.to-u32]))
+						(then (rows.push row)))
+					(set index index.inc)))
+			(return (move rows))))
+
+	(fn retain_template_file
+		(:doc "Prepare one file lazily while its source forest and selected interval are immutable. The table belongs only to its enclosing selector-analysis call.")
+		(params (arena (& []u8)) (nodes (& []SourceNode))
+			(declarations (& []SelectedDeclaration)) (base i32) (limit i32)
+			(files (mut []TemplateFile)) (file u32)) (returns void)
+		(body
+			(if
+				(:doc "A known empty file must not repeat the declaration scan for another selector.")
+				files[file]/known
+				(then (return)))
+			(let rows (call prepare_template_candidates &arena &nodes &declarations base limit))
+			(files.set file (TemplateFile.new (known (bool true)) (rows (move rows))))))
+
+	(fn template_may_mention
+		(:doc "Check identifier boundaries in unchecked syntax, including a qualified type or receiver.")
+		(params (arena (& []u8)) (nodes (& []SourceNode)) (root i32)
+			(start u32) (end u32)) (returns bool)
+		(body
+			(let parts (call form_parts &arena &nodes nodes[root.to-u32]))
+			(let-mut row parts/operands)
+			(let width (end.sub start))
+			(while
+				(:doc "Visit only source operands. Metadata and disabled blocks do not refer to imports.")
+				row.not-ltz
+				(body
+					(let node nodes[row.to-u32])
+					(if
+						(:doc "An identifier can occur within a qualified name or indexed receiver.")
+						(node/kind.eq 1u32)
+						(then
+							(let-mut first node/start)
+							(while
+								(:doc "Treat each identifier segment in an atom as a possible reference.")
+								(first.lt node/end)
+								(body
+									(let-mut last first)
+									(while
+										(:doc "Never match a proper prefix of a different identifier.")
+										(last.lt node/end)
+										(body
+											(if (bool:not (call is_c_identifier_byte arena[last])) (then (break)))
+											(set last last.inc)))
+									(if
+										(:doc "Defer evidence for the exact visible spelling in this template's file.")
+										(bool:and (u32:eq (last.sub first) width)
+											(call same_bytes &arena first last
+												&arena start end))
+										(then (return (bool true))))
+									(if (last.eq node/end) (then (break)))
+									(set first last.inc)))))
+					(let descend (bool:not (bool:or
+						(call is_metadata_form &arena &nodes node)
+						(call is_disabled_statement &arena &nodes node))))
+					(set row (call next_layout_node &nodes row root descend))))
+			(return (bool false))))
+
+	(fn unchecked_candidate_uses
+		(:doc "Search immutable candidate positions in declaration order, checking the current instantiation mask on every use.")
+		(params (arena (& []u8)) (nodes (& []SourceNode)) (rows (& []i32))
+			(instances (& []u8)) (start u32) (end u32)) (returns bool)
+		(body
+			(let-mut index 0u32)
+			(while
+				(:doc "A later instantiation can make a prepared candidate ineligible without invalidating its position.")
+				(index.lt rows.len)
+				(body
+					(let row rows[index])
+					(if
+						(:doc "Only an unchecked template can supply inconclusive selector evidence.")
+						(bool:and (u8:eq instances[row.to-u32] 0u8)
+							(call template_may_mention &arena &nodes row start end))
+						(then (return (bool true))))
+					(set index index.inc)))
+			(return (bool false))))
+
+	(fn unchecked_file_uses
+		(:doc "Reborrow one independently owned file list for this query without exposing a mutable table loan.")
+		(params (arena (& []u8)) (nodes (& []SourceNode)) (file (& TemplateFile))
+			(instances (& []u8)) (start u32) (end u32)) (returns bool)
+		(body (return (call unchecked_candidate_uses &arena &nodes (& file/rows) &instances start end))))
+
+	(fn unchecked_template_file_uses
+		(:doc "Keep the owning table view named while lending one prepared file's candidates to the selector query.")
+		(params (arena (& []u8)) (nodes (& []SourceNode)) (files (& []TemplateFile)) (file u32)
+			(instances (& []u8)) (start u32) (end u32)) (returns bool)
+		(body (return (call unchecked_file_uses &arena &nodes (& files[file]) &instances start end))))
+)
