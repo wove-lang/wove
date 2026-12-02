@@ -16,10 +16,9 @@
 
 	(use wove-file "./flags.wove" (only (value no_cfg_flags)))
 	(use wove-file "./scan.wove"
-		(only check_source_form semantic_tree_rows build_semantic_tree check_source_metadata
-			source_form_admission prepare_source_form build_prepared_semantic_tree
-			(type PreparedForm) (type IndexRegion) (type SourceNode) (type Token) (type FormCheck)))
-	(use wove-file "./postfix.wove" (only source_bracket_count))
+		(only check_source_form semantic_tree_rows build_semantic_tree
+			(type SourceNode) (type Token) (type FormCheck)))
+	(use wove-file "./prepared.wove" (only prepare_file retire_file new_source_facts (type FileFacts)))
 	(use wove-file "./module.wove" (only form_parts read_module_for_target (type SelectedDeclaration) (type FormParts)))
 	(use wove-file "./strings.wove" (only decode_string))
 	(use wove-file "./extent.wove" (only immutable_extent_value))
@@ -640,68 +639,28 @@
 			(return (call file_read binding_count use_count selector_count
 				(bool true) 0u32 0u32 0u32))))
 
+
 	(fn read_graph_file
-		(:doc `Prepare one immutable reached source and consume its bracket workspace immediately.
-
-		The lexical owners do not outlive this read or escape into another file or target.
-		Admission failures precede workspace allocation; structural failures precede nodes.`)
-		(params (source (& ([] u8))) (file i32) (context SelectionContext) (check_headers bool)
-			(bindings (mut ([] GraphBinding))) (uses (mut ([] GraphUse))) (selectors (mut ([] GraphSelector)))
-			(binding_offset i32) (use_offset i32) (selector_offset i32) (flags (& ([] u8))))
-		(returns FileRead)
-		(body
-			(let admission (call source_form_admission (& source)))
-			(if
-				(:doc "Invalid bytes retain the same source failure before any preparation storage.")
-				admission/error.gtz
-				(then
-					(let-mut result (call file_read binding_offset use_offset selector_offset
-						(bool false) admission/start admission/end admission/error))
-					(set result/failure admission/failure)
-					(return result)))
-			(let capacity (call source_bracket_count (& source)))
-			(if
-				(:doc "Retain indexed preparation only through this source's immediate tree read.")
-				capacity.gtz
-				(then
-					(let-mut offsets ([]:alloc i32 source.len))
-					(let-mut regions ([]:alloc IndexRegion capacity.inc))
-					(let prepared (call prepare_source_form (& source) (&mut offsets) (&mut regions)))
-					(return (call read_prepared_graph_file (& source) prepared (& offsets) (&mut regions)
-						file context check_headers (&mut bindings) (&mut uses) (&mut selectors)
-						binding_offset use_offset selector_offset (& flags)))))
-			(let-mut empty ([]:new ([] i32 1) 0i32))
-			(let-mut unused ([]:alloc IndexRegion 0u32))
-			(let prepared (call prepare_source_form (& source) (&mut empty) (&mut unused)))
-			(return (call read_prepared_graph_file (& source) prepared (& empty) (&mut unused)
-				file context check_headers (&mut bindings) (&mut uses) (&mut selectors)
-				binding_offset use_offset selector_offset (& flags)))))
-
-	(fn read_prepared_graph_file
-		(:doc "Allocate nodes only after a successful form check and consume the same source's workspace once.")
-		(params (source (& ([] u8))) (prepared PreparedForm) (offsets (& ([] i32))) (regions (mut ([] IndexRegion)))
+		(:doc "Borrow retained immutable syntax while collecting context-specific declarations without rebuilding its tree.")
+		(params (source (& ([] u8))) (facts (& FileFacts))
 			(file i32) (context SelectionContext) (check_headers bool)
 			(bindings (mut ([] GraphBinding))) (uses (mut ([] GraphUse))) (selectors (mut ([] GraphSelector)))
 			(binding_offset i32) (use_offset i32) (selector_offset i32) (flags (& ([] u8))))
 		(returns FileRead)
 		(body
-			(let checked prepared/checked)
-			(let parse_error checked/error)
+			(let checked facts/parsed/form)
 			(if
-				(:doc "No allocation is needed when admission or structure fails.")
-				parse_error.gtz
+				(:doc "Keep admission and structure failures ahead of declaration or metadata selection.")
+				checked/error.gtz
 				(then
 					(let-mut result (call file_read binding_offset use_offset selector_offset
-						(bool false) checked/start checked/end parse_error))
+						(bool false) checked/start checked/end checked/error))
 					(set result/failure checked/failure)
 					(return result)))
-			(let rows (i32:from-u32 (call semantic_tree_rows checked)))
-			(let-mut nodes ([]:alloc SourceNode rows.to-u32))
-			(let built (call build_prepared_semantic_tree (& source) prepared (&mut nodes) (& offsets) (&mut regions)))
-			(let validated (call check_source_metadata (& source) built (& nodes)))
-			(let-mut declarations ([]:alloc SelectedDeclaration rows.to-u32))
+			(let nodes (& facts/parsed/nodes))
+			(let-mut declarations ([]:alloc SelectedDeclaration nodes.len))
 			(let module (call read_module_for_target (& source) (& nodes)
-				validated context (&mut declarations) (& flags)))
+				facts/parsed/validated context (&mut declarations) (& flags)))
 			(let error module/error)
 			(if
 				(:doc "A failed or excluded module contributes no active definitions or uses.")
@@ -727,6 +686,7 @@
 				(&mut bindings) (&mut uses) (&mut selectors)
 				binding_offset use_offset selector_offset))
 			(return (call retain_file_form collected checked))))
+
 
 	(fn resolve_edge
 		(:doc `Decode the checked use path and resolve it from the importer's reached path.`)
@@ -1613,10 +1573,11 @@
 		(body
 			(let edges ([]:alloc DiskEdge 0u32))
 			(let-mut progress ([]:alloc GraphProgress 1u32))
+			(let-mut facts (call new_source_facts files.len))
 			(return (call walk_graph (& arena) (& files) entry context
 				(&mut modules) (&mut bindings) (&mut uses)
 				(&mut selectors) (bool false) (bool false) (bool false) (& edges)
-				(&mut progress) (& flags)))))
+				(&mut progress) (&mut facts/files) (& flags)))))
 
 	(fn resolve_disk_graph
 		(:doc `Continue the depth-first disk walk or request the first active use with no cached target.
@@ -1630,7 +1591,7 @@
 		(params (arena (& ([] u8))) (files (& ([] SuppliedFile))) (entry i32) (context SelectionContext)
 			(modules (mut ([] GraphModule))) (bindings (mut ([] GraphBinding)))
 			(uses (mut ([] GraphUse))) (selectors (mut ([] GraphSelector))) (edges (& ([] DiskEdge)))
-			(progress (mut ([] GraphProgress))) (recover bool) (flags (& ([] u8))))
+			(progress (mut ([] GraphProgress))) (facts (mut ([] FileFacts))) (recover bool) (flags (& ([] u8))))
 		(returns GraphResult)
 		(body
 			(if
@@ -1640,7 +1601,7 @@
 					(let loaded (call walk_graph (& arena) (& files) entry context
 						(&mut modules) (&mut bindings) (&mut uses)
 						(&mut selectors) (bool true) (bool true) recover (& edges)
-						(&mut progress) (& flags)))
+						(&mut progress) (&mut facts) (& flags)))
 					(if
 						(:doc "The resolver can resume after the driver appends the requested edge or reserves space.")
 						loaded/error.gtz
@@ -1650,7 +1611,7 @@
 			(return (call walk_graph (& arena) (& files) entry context
 				(&mut modules) (&mut bindings) (&mut uses)
 				(&mut selectors) (bool true) (bool false) recover (& edges)
-				(&mut progress) (& flags)))))
+				(&mut progress) (&mut facts) (& flags)))))
 
 	(fn save_graph_progress
 		(:doc "Checkpoint table prefixes and the current operation so a short attempt can be retried in place.")
@@ -1693,6 +1654,9 @@
 		checked tree. Provider kind 3 identifies Wove definitions. Kind 8 identifies
 		C targets with original member, header, and native type identities. Those
 		components can come from different files in an overlaid header.
+		The caller owns initialized syntax facts for this immutable invocation. Only
+		file-local nodes and source-form diagnostics are reused; target selection,
+		declarations and graph rows remain specific to this walk and its flags.
 		Keep the selection context in the result so graph consumers reuse the same selection.
 		Error spans are byte offsets in the named diagnostic file.
 		On failure, the counts report reached modules and the initialized binding prefix.`)
@@ -1702,7 +1666,7 @@
 		(params (arena (& ([] u8))) (files (& ([] SuppliedFile))) (entry i32) (context SelectionContext)
 			(modules (mut ([] GraphModule))) (bindings (mut ([] GraphBinding)))
 			(uses (mut ([] GraphUse))) (selectors (mut ([] GraphSelector))) (disk bool) (loading bool) (recover bool)
-			(edges (& ([] DiskEdge))) (progress (mut ([] GraphProgress))) (flags (& ([] u8))))
+			(edges (& ([] DiskEdge))) (progress (mut ([] GraphProgress))) (facts (mut ([] FileFacts))) (flags (& ([] u8))))
 		(returns GraphResult)
 		(body
 			(let length files.len)
@@ -1711,8 +1675,8 @@
 				(entry.ltz.or (entry.not-lt length.to-i32))
 				(then (return (call graph_result context 0i32 0i32 -1i32 0u32 0u32 27u32))))
 			(if
-				(:doc "Preflight module storage before clearing any state.")
-				(modules.len.lt length)
+				(:doc "Preflight module and invocation-fact storage before clearing any state.")
+				(bool:or (modules.len.lt length) (facts.len.lt length))
 				(then (return (call graph_result context 0i32 0i32 -1i32 0u32 0u32 16u32))))
 			(let saved progress[0u32])
 			(let initialized saved/files)
@@ -1749,16 +1713,22 @@
 					(let source_start file/source_start)
 					(let source_end file/source_end)
 					(if
-						(:doc "Parse an identity only when the first active edge reaches it.")
+						(:doc "Reuse one immutable file tree while each active graph phase rebuilds its own selected rows.")
 						pending_path.not-ltz
 						(then
+							(call prepare_file (& (arena.range source_start source_end))
+								source_start source_end (&mut facts) current.to-u32)
 							(let loaded (call read_graph_file
-								(& (arena.range source_start source_end))
+								(& (arena.range source_start source_end)) (& facts[current.to-u32])
 								current context
 								(bool:not (loading.or file/bundled))
 								(&mut bindings) (&mut uses)
 								(&mut selectors) binding_count use_count selector_count (& flags)))
 							(let error loaded/error)
+							(if
+								(:doc "Final binding no longer needs this tree once collection finishes; a capacity retry retains the same owner.")
+								(bool:and loading.not (error.not-eq 16u32))
+								(then (call retire_file (&mut facts) current.to-u32)))
 							(if
 								(:doc "Keep the last complete table prefixes when an operation needs more space.")
 								(error.eq 16u32)
