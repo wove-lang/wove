@@ -17,7 +17,9 @@
 	(use wove-file "./flags.wove" (only (value no_cfg_flags)))
 	(use wove-file "./scan.wove"
 		(only check_source_form semantic_tree_rows build_semantic_tree check_source_metadata
-			(type SourceNode) (type Token) (type FormCheck)))
+			source_form_admission prepare_source_form build_prepared_semantic_tree
+			(type PreparedForm) (type IndexRegion) (type SourceNode) (type Token) (type FormCheck)))
+	(use wove-file "./postfix.wove" (only source_bracket_count))
 	(use wove-file "./module.wove" (only form_parts read_module_for_target (type SelectedDeclaration) (type FormParts)))
 	(use wove-file "./strings.wove" (only decode_string))
 	(use wove-file "./extent.wove" (only immutable_extent_value))
@@ -613,13 +615,51 @@
 				(bool true) 0u32 0u32 0u32))))
 
 	(fn read_graph_file
-		(:doc `Read a reached source in the graph mode and release its tree after collecting active references.`)
+		(:doc `Prepare one immutable reached source and consume its bracket workspace immediately.
+
+		The lexical owners do not outlive this read or escape into another file or target.
+		Admission failures precede workspace allocation; structural failures precede nodes.`)
 		(params (source (& ([] u8))) (file i32) (context SelectionContext) (check_headers bool)
 			(bindings (mut ([] GraphBinding))) (uses (mut ([] GraphUse))) (selectors (mut ([] GraphSelector)))
 			(binding_offset i32) (use_offset i32) (selector_offset i32) (flags (& ([] u8))))
 		(returns FileRead)
 		(body
-			(let checked (call check_source_form (& source)))
+			(let admission (call source_form_admission (& source)))
+			(if
+				(:doc "Invalid bytes retain the same source failure before any preparation storage.")
+				admission/error.gtz
+				(then
+					(let-mut result (call file_read binding_offset use_offset selector_offset
+						(bool false) admission/start admission/end admission/error))
+					(set result/failure admission/failure)
+					(return result)))
+			(let capacity (call source_bracket_count (& source)))
+			(if
+				(:doc "Retain indexed preparation only through this source's immediate tree read.")
+				capacity.gtz
+				(then
+					(let-mut offsets ([]:alloc i32 source.len))
+					(let-mut regions ([]:alloc IndexRegion capacity.inc.to-u32))
+					(let prepared (call prepare_source_form (& source) (&mut offsets) (&mut regions)))
+					(return (call read_prepared_graph_file (& source) prepared (& offsets) (&mut regions)
+						file context check_headers (&mut bindings) (&mut uses) (&mut selectors)
+						binding_offset use_offset selector_offset (& flags)))))
+			(let-mut empty ([]:new ([] i32 1) 0i32))
+			(let-mut unused ([]:alloc IndexRegion 0u32))
+			(let prepared (call prepare_source_form (& source) (&mut empty) (&mut unused)))
+			(return (call read_prepared_graph_file (& source) prepared (& empty) (&mut unused)
+				file context check_headers (&mut bindings) (&mut uses) (&mut selectors)
+				binding_offset use_offset selector_offset (& flags)))))
+
+	(fn read_prepared_graph_file
+		(:doc "Allocate nodes only after a successful form check and consume the same source's workspace once.")
+		(params (source (& ([] u8))) (prepared PreparedForm) (offsets (& ([] i32))) (regions (mut ([] IndexRegion)))
+			(file i32) (context SelectionContext) (check_headers bool)
+			(bindings (mut ([] GraphBinding))) (uses (mut ([] GraphUse))) (selectors (mut ([] GraphSelector)))
+			(binding_offset i32) (use_offset i32) (selector_offset i32) (flags (& ([] u8))))
+		(returns FileRead)
+		(body
+			(let checked prepared/checked)
 			(let parse_error checked/error)
 			(if
 				(:doc "No allocation is needed when admission or structure fails.")
@@ -631,7 +671,7 @@
 					(return result)))
 			(let rows (i32:from-u32 (call semantic_tree_rows checked)))
 			(let-mut nodes ([]:alloc SourceNode rows.to-u32))
-			(let built (call build_semantic_tree (& source) checked (&mut nodes)))
+			(let built (call build_prepared_semantic_tree (& source) prepared (&mut nodes) (& offsets) (&mut regions)))
 			(let validated (call check_source_metadata (& source) built (& nodes)))
 			(let-mut declarations ([]:alloc SelectedDeclaration rows.to-u32))
 			(let module (call read_module_for_target (& source) (& nodes)

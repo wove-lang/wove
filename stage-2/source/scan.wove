@@ -45,6 +45,9 @@
 	(struct IndexRegion
 		(:doc "Keep a bracket's bounds, checked row count, and deferred construction slot.")
 		(fields (start u32) (end u32) (closed bool) (checked FormCheck) (parent i32) (first i32)))
+	(struct PreparedForm
+		(:doc "Describe the checked form and linked prefix in caller-owned, one-shot bracket workspace.")
+		(fields (checked FormCheck) (linked i32)))
 	(struct SourceNode
 		(:doc "A source row with checked annotations and its ordinal within the owning function.")
 		(fields (kind u32) (start u32) (end u32) (parent i32) (first_child i32) (next_sibling i32)
@@ -518,6 +521,38 @@
 						(then (set depth depth.dec)))))
 			(return opener)))
 
+	(fn source_form_admission
+		(:doc "Reject invalid source bytes before allocating delimiter or tree storage.")
+		(params (source (& ([] u8))))
+		(returns FormCheck)
+		(body
+			(let admission (call source_diagnostic (& source)))
+			(if
+				(:doc "UTF-8 admission has precedence over lexical and structural failures.")
+				admission/error.gtz
+				(then (return (call form_failure_reason admission/error
+					admission/start admission/end invalid_source_utf8 (call no_byte_position)))))
+			(return FormCheck.alloc)))
+
+	(fn prepare_source_form
+		(:doc `Check an admitted immutable source using caller-owned delimiter workspace.
+
+		Offsets cover the source bytes and regions cover the counted opening brackets plus
+		one sentinel, or regions are empty for bracket-free source. Construction may consume
+		the resulting region state once, immediately on the same source view.`)
+		(params (source (& ([] u8))) (offsets (mut ([] i32))) (regions (mut ([] IndexRegion))))
+		(returns PreparedForm)
+		(body
+			(let-mut linked 0i32)
+			(if
+				(:doc "Bracket-free callers retain a fixed offset sentinel and need no linking pass.")
+				regions.len.gtz
+				(then
+					(set linked (call link_brackets (& source) (&mut offsets) (&mut regions)))
+					(call check_index_regions (& source) (& offsets) (&mut regions) linked)))
+			(return (PreparedForm.new (checked (call check_source_region (& source)
+				(& offsets) (& regions) 0u32 source.len (bool false))) (linked linked)))))
+
 	(fn check_source_form
 		(:doc `Validate one tagged root and count the rows needed to build its tree.
 
@@ -529,14 +564,13 @@
 		(params (source (& ([] u8))))
 		(returns FormCheck)
 		(body
-			(let admission (call source_diagnostic (& source)))
+			(let admission (call source_form_admission (& source)))
 			(let admission_error admission/error)
 			(if
 				(:doc "Admission failures take precedence over any form structure.")
 				admission_error.gtz
 				(then
-					(return (call form_failure_reason admission_error
-							admission/start admission/end invalid_source_utf8 (call no_byte_position)))))
+					(return admission)))
 			(let capacity (call source_bracket_count (& source)))
 			(if
 				(:doc "Allocate delimiter links only for source that can contain indexing.")
@@ -544,14 +578,12 @@
 				(then
 					(let-mut offsets ([]:alloc i32 source.len))
 					(let-mut regions ([]:alloc IndexRegion capacity.inc.to-u32))
-					(let count (call link_brackets (& source) (&mut offsets) (&mut regions)))
-					(call check_index_regions (& source) (& offsets) (&mut regions) count)
-					(return (call check_source_region (& source) (& offsets)
-						(& regions) 0u32 source.len (bool false)))))
-			(let empty ([]:new ([] i32 1) 0i32))
-			(let unused ([]:alloc IndexRegion 0u32))
-			(return (call check_source_region (& source) (& empty)
-				(& unused) 0u32 source.len (bool false)))))
+					(let prepared (call prepare_source_form (& source) (&mut offsets) (&mut regions)))
+					(return prepared/checked))))
+			(let-mut empty ([]:new ([] i32 1) 0i32))
+			(let-mut unused ([]:alloc IndexRegion 0u32))
+			(let prepared (call prepare_source_form (& source) (&mut empty) (&mut unused)))
+			(return prepared/checked)))
 
 	(fn link_brackets
 		(:doc "Pair bracket tokens in one pass so nested indexes do not rescan their contents.")
@@ -2150,58 +2182,99 @@
 								reserved/next_sibling))))
 					(set cursor cursor.inc)))))
 
-	(fn build_tree
-		(:doc "Build raw source rows or insert compiler-only receiver operands in the same preorder table.")
-		(params (source (& ([] u8))) (checked FormCheck) (nodes (mut ([] SourceNode))) (normalize bool))
+	(fn tree_capacity_check
+		(:doc "Preserve source-error precedence and reject short storage before any tree write.")
+		(params (checked FormCheck) (capacity u32) (normalize bool))
 		(returns FormCheck)
 		(body
 			(if
-				(:doc "Leave storage alone when the same view failed its form check.")
+				(:doc "A failed form never consumes caller storage.")
 				checked/error.gtz
 				(then (return checked)))
 			(let-mut needed checked/rows)
 			(if
-				(:doc "Only the semantic tree includes the extra receiver rows.")
+				(:doc "Normalized receiver rows are part of semantic capacity only.")
 				normalize
 				(then (set needed (call semantic_tree_rows checked))))
 			(if
-				(:doc "Check the full capacity before publishing any rows.")
-				(nodes.len.lt needed)
+				(:doc "The full required prefix must fit before construction starts.")
+				(capacity.lt needed)
 				(then (return (call form_failure 11u32 checked/start checked/end))))
-			(let length source.len)
+			(return checked)))
+
+	(fn build_prepared_tree
+		(:doc `Construct from checked one-shot regions after the caller has checked full node capacity.
+
+		Region parent/first slots are consumed only here. Last-child tails are fresh for
+		this construction and never overload a SourceNode byte end.`)
+		(params (source (& ([] u8))) (checked FormCheck) (nodes (mut ([] SourceNode)))
+			(offsets (& ([] i32))) (regions (mut ([] IndexRegion))) (linked i32) (normalize bool))
+		(returns FormCheck)
+		(body
+			(let-mut needed checked/rows)
+			(if
+				(:doc "Only semantic construction reserves synthetic receiver rows.")
+				normalize
+				(then (set needed (call semantic_tree_rows checked))))
 			(let-mut tails
-				(:doc "Temporary last-child identities keep every source end a byte position; no tail survives construction.")
+				(:doc "No last-child construction state survives this invocation.")
 				([]:alloc i32 needed))
 			(nodes.set 0u32 (call new_source_node 0u32 0u32 0u32 -1i32))
-			(let-mut count 0i32)
-			(let capacity (call source_bracket_count (& source)))
+			(let count (call build_source_region (& source) (& offsets)
+				(&mut regions) (&mut nodes) (&mut tails) 0i32 1i32 0u32 source.len normalize (bool false)))
 			(if
-				(:doc "Bracket readers share the same cached links in raw and semantic trees.")
-				capacity.gtz
-				(then
-					(let-mut offsets ([]:alloc i32 length))
-					(let-mut regions ([]:alloc IndexRegion capacity.inc.to-u32))
-					(let linked (call link_brackets (& source) (&mut offsets) (&mut regions)))
-					(if
-						(:doc "Reserve complete preorder ranges only for semantic index expressions.")
-						normalize
-						(then (call check_index_regions (& source) (& offsets)
-							(&mut regions) linked)))
-					(set count (call build_source_region (& source) (& offsets)
-						(&mut regions) (&mut nodes) (&mut tails) 0i32 1i32 0u32 length normalize (bool false)))
-					(if
-						(:doc "Fill deferred index operands after the main stream has reserved their slots.")
-						normalize
-						(then (call build_index_regions (& source) (& offsets)
-							(&mut regions) (&mut nodes) (&mut tails) linked))))
-				(else
-					(let empty ([]:new ([] i32 1) 0i32))
-					(let-mut unused ([]:alloc IndexRegion 0u32))
-					(set count (call build_source_region (& source) (& empty)
-						(&mut unused) (&mut nodes) (&mut tails) 0i32 1i32 0u32 length normalize (bool false)))))
+				(:doc "Fill deferred normalized indexes after reserving the main preorder stream.")
+				normalize
+				(then (call build_index_regions (& source) (& offsets)
+					(&mut regions) (&mut nodes) (&mut tails) linked)))
 			(let root nodes[0u32])
-			(call seal_source_node (&mut nodes) 0i32 root length)
+			(call seal_source_node (&mut nodes) 0i32 root source.len)
 			(if normalize.not (then (return checked)))
 			(return (FormCheck.new (rows count.to-u32) (start checked/start)
 				(end checked/end) (error 0u32) (receiver_rows 0u32) (failure (call no_source_failure))))))
+
+	(fn build_prepared_semantic_tree
+		(:doc "Consume the immediate admission workspace once while preserving semantic error and capacity checks.")
+		(params (source (& ([] u8))) (prepared PreparedForm) (nodes (mut ([] SourceNode)))
+			(offsets (& ([] i32))) (regions (mut ([] IndexRegion))))
+		(returns FormCheck)
+		(body
+			(let checked prepared/checked)
+			(let normalize checked/receiver_rows.gtz)
+			(let capacity (call tree_capacity_check checked nodes.len normalize))
+			(if
+				(:doc "Failed admission and short sinks leave every caller row unchanged.")
+				capacity/error.gtz
+				(then (return capacity)))
+			(return (call build_prepared_tree (& source) checked (&mut nodes)
+				(& offsets) (&mut regions) prepared/linked normalize))))
+
+	(fn build_tree
+		(:doc "Keep standalone raw and semantic construction independent of earlier workspace owners.")
+		(params (source (& ([] u8))) (checked FormCheck) (nodes (mut ([] SourceNode))) (normalize bool))
+		(returns FormCheck)
+		(body
+			(let capacity_check (call tree_capacity_check checked nodes.len normalize))
+			(if
+				(:doc "Standalone callers retain their error-before-capacity-before-write boundary.")
+				capacity_check/error.gtz
+				(then (return capacity_check)))
+			(let capacity (call source_bracket_count (& source)))
+			(if
+				(:doc "Standalone builds prepare their own links for the same checked view.")
+				capacity.gtz
+				(then
+					(let-mut offsets ([]:alloc i32 source.len))
+					(let-mut regions ([]:alloc IndexRegion capacity.inc.to-u32))
+					(let linked (call link_brackets (& source) (&mut offsets) (&mut regions)))
+					(if
+						(:doc "Only standalone semantic normalization needs checked index row reservations.")
+						normalize
+						(then (call check_index_regions (& source) (& offsets) (&mut regions) linked)))
+					(return (call build_prepared_tree (& source) checked (&mut nodes)
+						(& offsets) (&mut regions) linked normalize))))
+			(let empty ([]:new ([] i32 1) 0i32))
+			(let-mut unused ([]:alloc IndexRegion 0u32))
+			(return (call build_prepared_tree (& source) checked (&mut nodes)
+				(& empty) (&mut unused) 0i32 normalize))))
 )
