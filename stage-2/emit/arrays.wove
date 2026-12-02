@@ -8,11 +8,11 @@
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../scalar/array/types.wove" (only is_array_owner))
-	(use wove-file "../scalar/records.wove" (only record_receiver_type record_index is_record_type is_native_record is_place_reference is_mutable_place_reference is_readable_slice is_writable_slice slice_element_type (type ScalarRecord)))
+	(use wove-file "../scalar/records.wove" (only record_receiver_type record_index is_record_type is_fixed_array is_native_record is_place_reference is_mutable_place_reference is_readable_slice is_writable_slice slice_element_type (type ScalarRecord)))
 	(use wove-file "../scalar/loans.wove" (only is_c_inline_projection (value indirect_local_place)))
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarParameter)))
 	(use wove-file "../scalar/flow.wove" (only (value fixed_mut_loan)))
-	(use wove-file "./records.wove" (only write_value_type write_field_place))
+	(use wove-file "./records.wove" (only write_value_type write_field_place write_parameter_name))
 	(use wove-file "./bindings.wove" (only write_binding_name))
 	(use wove-file "./text.wove" (only c_byte c_literal_text write_temporary_name write_local_place))
 	(use wove-file "./runtime.wove" (only write_c_count close_runtime_call write_slice_items))
@@ -288,6 +288,21 @@
 					(&mut output) drop name_prefix writing))))
 			(return (call c_byte (&mut output) drop 41u8 writing))))
 
+	(fn shared_fixed_parameter_place
+		(:doc "A shared element place can use a fixed-array value formal directly; slice formals keep their descriptor capture.")
+		(params (access ScalarExpression) (receiver ScalarExpression) (records (& ([] ScalarRecord))))
+		(returns bool)
+		(body
+			(if
+				(:doc "Only shared fixed-element places can omit a value formal's snapshot.")
+				(bool:or (access/kind.not-eq fixed_subarray_place) (receiver/kind.not-eq 2u32))
+				(then (return (bool false))))
+			(if
+				(:doc "View descriptors and reference encodings do not represent by-value inline storage.")
+				(bool:not (call is_record_type receiver/type))
+				(then (return (bool false))))
+			(return (call is_fixed_array records[(u32:from-i32 (call record_index receiver/type))]))))
+
 	(fn shared_fixed_field_read
 		(:doc "A plain fixed field reached through a shared Wove struct formal stays unchanged while its index is evaluated.")
 		(params (access ScalarExpression) (expressions (& ([] ScalarExpression))) (records (& ([] ScalarRecord))))
@@ -357,6 +372,15 @@
 					(return (call write_fixed_subscript (& source) (& nodes)
 						(& records) expression layout
 						(&mut output) place name_prefix writing))))
+			(if
+				(:doc "A by-value fixed-array formal lends its original inline storage, without a field projection or value snapshot.")
+				(call shared_fixed_parameter_place expression array (& records))
+				(then
+					(let place (call write_parameter_name (& source) (& nodes)
+						parameters[array/target.to-u32] (&mut output) begin name_prefix writing))
+					(return (call write_fixed_subscript (& source) (& nodes)
+						(& records) expression layout
+						(&mut output) place name_prefix writing))))
 			(let-mut place begin)
 			(if
 				(:doc "A deeper access dereferences the checked address captured for its inner array.")
@@ -378,9 +402,10 @@
 					begin name_prefix writing)))
 				(else
 					(if
-						(:doc "Stores, nested projections, and proved shared field loads use the original record.")
+						(:doc "Stores, owning places, and checked field projections use the original record; computed values keep their captured storage.")
 						(owning.or (bool:or (bool:or (expression/kind.eq 74u32)
-							(expression/kind.eq fixed_subarray_place))
+							(bool:and (expression/kind.eq fixed_subarray_place)
+								(bool:and (array/kind.eq 52u32) array/projection.not-ltz)))
 							(call shared_fixed_field_read expression (& expressions) (& records))))
 						(then (set place (call write_field_place (& source) (& nodes)
 							(& expressions) (& parameters) (& records) receiver tree_base

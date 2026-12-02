@@ -140,6 +140,13 @@ The `&` head denotes a shared type in type position and a shared loan in express
 
 A writable view of owning elements accepts a fresh result or an explicit move of the exact element type, such as `(rows.set 0u32 (move child))`. Replacing a populated slot drops its previous owner. A conditional store transfers the local only on the path where the store runs.
 
+A helper accepting `(row (& Row))` can borrow `(& rows[index])` from a heap
+array, readable view, or eligible fixed array when `Row` supports the same
+reference as a named value. This lends the original checked element address;
+the index runs once and keeps its bounds check. Ordinary reads such as
+`(let item rows[index])` still copy copyable values. Indexed mutable record
+references retain their existing admission rules.
+
 Copyable enum values can be fixed array elements, including through imported
 names and generic struct fields. A fixed array copies its elements by value;
 changing a copied array leaves the original unchanged. Nested fixed layouts
