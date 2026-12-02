@@ -248,8 +248,15 @@ non-owning C record view. The helper receives the caller's complete native
 object through its exact C pointer type; forwarding and shared reborrows do
 not copy it. Native calls and supported inline-byte accesses can update that
 storage. The same exact-type, writable-place and call-loan rules apply.
-These call-scoped references cannot escape as local values or results, or
-cross the function-value, worker or C-export ABI. Native records remain
+An immutable `let` can retain a shared record reference from a named local or
+checked field, including an owning child: `(let child (& parent/child))`.
+The existing lexical loan chain retains its original root and field path until
+the block ends. Shared reads and disjoint field updates remain valid; overlapping
+mutation and moves conflict even after the last read. A named reborrow preserves
+the original address and has no owned cleanup. Mutable record-reference bindings
+remain unsupported.
+References cannot escape as results or cross the function-value, worker or
+C-export ABI. Native records remain
 unsupported as generic type arguments.
 An array of owning records starts with empty slots.
 A store initializes or replaces a slot, dropping its previous value.

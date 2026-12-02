@@ -1119,6 +1119,14 @@ class FunctionEmitter:
 			range_bounds = (start, end)
 		binding, origin = self.project(source, named=True, indexed_shared=not exclusive and range_bounds is None)
 		origin_kind = origin.kind
+		# Trusted compiler locals retain ordinary record addresses without acquiring owned fields.
+		if kind is None and not exclusive and range_bounds is None:
+			# An ordinary record lends its existing storage rather than a copied aggregate.
+			if isinstance(origin_kind, Record) and not origin_kind.native:
+				return self.temporary(RecordRef(origin_kind, False), f"&({origin.c})")
+			# Reborrowing a record reference keeps its pointer and removes write permission.
+			if isinstance(origin_kind, RecordRef) and not origin_kind.record.native:
+				return self.temporary(RecordRef(origin_kind.record, False), origin.c)
 		# A local borrow retains the element type of its backing descriptor.
 		if kind is None:
 			# Infer the local view only from a typed array descriptor.

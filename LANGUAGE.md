@@ -192,6 +192,14 @@ In value expressions, `&name` is shorthand for `(& name)` when `name` is one com
 
 A borrow in a call lasts through the call. Binding a borrow with `let` holds the loan through the block. Exclusive loans require writable storage and exclude other access to the same place. Views can require an exact length, as in `(& ([] u8 4))`.
 
+An immutable local can retain a shared record reference, including a field of an
+owning record: `(let child (& parent/child))` or `(let view &record)`. The reference
+keeps the original place and its exact record type. It owns no fields and holds
+its shared loan until the block ends. Reads and disjoint field updates can
+coexist; moving or mutating the borrowed place or an enclosing owner conflicts
+with the live loan. The binding cannot escape its lexical scope or store the
+reference through `let-mut`.
+
 ## Structs and enums
 
 ```lisp
