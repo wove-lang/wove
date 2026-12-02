@@ -616,3 +616,20 @@ Plain scalar-reference assignments have no ordinary field-place proof. Native
 records, native/nominal identities, constructors, owning replacement, unsupported
 partial moves and unproven operator/call results stay outside this slice. No
 record growth, ordinal, fabricated field name/declaration or cast advice.
+
+## Exact Boolean control conditions (#1626)
+
+Internal reason 39, `control_condition_type_mismatch`, publishes
+`control.condition_type_mismatch` under Source 24. It is a different namespace
+from Source 39 ownership errors. Use only a captured closed builtin mismatch
+with a copied bool seed at the actual condition root: a parsed statement
+if/while root, or the first child of a checked pending value-if row 203.
+Statements remain pending; a completed value-if result type is not its
+condition expectation. Bool-expected branches and result joins are not
+conditions, even if an operand has the same two scalar keys.
+
+Run only on the failed path after existing contexts. Preserve Source 24,
+original spans, malformed shapes and earlier name/call/operator/move/loan/
+return causes. Reuse two-type facts at index zero with no parameter identity.
+No new semantic check, record growth, native/nominal inference, truthiness
+conversion, comparison polarity, fabricated declaration or cast advice.
