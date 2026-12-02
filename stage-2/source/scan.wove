@@ -24,6 +24,7 @@
 		(type ReceiverWord) (value receiver_chain_head) (value postfix_operation_head)))
 	(use wove-file "./postfix.wove" (only source_bracket_count postfix_name_end attached_bracket_root has_bracket_root (value index_get_head)))
 	(use wove-file "./array_heads.wove" (only has_array_head_prefix is_array_head))
+	(use wove-file "./array_prefix.wove" (only array_prefix_end array_operand_prefix))
 	(use wove-file "./field_paths.wove" (only preceding_field_separator (value field_path_get_head)))
 	(use wove-file "./borrows.wove" (only read_borrow_head is_bare_shared_borrow (value bare_shared_borrow_head)))
 
@@ -288,7 +289,8 @@
 				(:doc "An empty bracket family stays one authored atom rather than opening an index region.")
 				(brackets.and (call has_array_head_prefix &source start length))
 				(then
-					(let end (call bare_atom_end &source (start.add 2u32) length brackets))
+					(let prefix (call array_prefix_end &source start length))
+					(let end (call bare_atom_end &source prefix length brackets))
 					(return (Token.new (kind 1u32) (error 0u32) (start start) (end end) (reason 0u32)))))
 			(if
 				(:doc "Parentheses and enabled brackets are one-byte delimiter tokens.")
@@ -820,6 +822,18 @@
 										(needs_tag.and (u8:eq source[start] 58u8))
 										(then (set metadata_depth depth))
 										(else
+											(if
+												(:doc "Each adjacent array prefix reserves two canonical rows; a parenthesized element already has its own row.")
+												needs_tag.not
+												(then
+													(let prefix (call array_operand_prefix &source start end length))
+													(if
+														(:doc "Only complete prefixes outside opaque metadata contribute semantic storage.")
+														(prefix.gt start)
+														(then
+															(let-mut extra (prefix.sub start))
+															(if (prefix.eq end) (then (set extra extra.dec)))
+															(set receiver_rows (receiver_rows.add extra))))))
 											(if
 												(:doc "A compact binding borrow reserves its canonical head and storage operand outside opaque metadata.")
 												(needs_tag.not.and (call is_bare_shared_borrow &source start end))
@@ -1732,6 +1746,11 @@
 				(previous.eqz.or (previous.eq 40u32))
 				(then (return RenderGap.alloc)))
 			(if
+				(:doc "Preserve the authored adjacency that binds an array prefix to its complete parenthesized type.")
+				(bool:and (kind.eq 40u32) (bool:and (previous.eq 1u32)
+					(bool:and (start.eq previous_end) (start.gtz.and (u8:eq source[start.dec] 93u8)))))
+				(then (return RenderGap.alloc)))
+			(if
 				(:doc "Exactly one blank line precedes a function in a declaration context.")
 				(bool:and (kind.eq 40u32)
 					(bool:and (call head_matches &source nodes[node/first_child.to-u32] &fn_head)
@@ -2069,6 +2088,43 @@
 					(call append_source_child (&mut nodes) (&mut tails) parent previous completed)))
 			(return next)))
 
+	(fn append_array_prefix
+		(:doc "Materialize one canonical array form per authored pair with original pair spans and preorder links.")
+		(params (nodes (mut ([] SourceNode))) (tails (mut ([] i32)))
+			(parent i32) (first i32) (start u32) (prefix u32) (end u32)) (returns i32)
+		(body
+			(let-mut container parent)
+			(let-mut index first)
+			(let-mut cursor start)
+			(while
+				(:doc "Every wrapper has its own exact [] head and one nested element.")
+				(cursor.lt prefix)
+				(body
+					(call append_source_child (&mut nodes) (&mut tails) container index
+						(call new_source_node 40u32 cursor end container))
+					(call append_source_child (&mut nodes) (&mut tails) index index.inc
+						(call new_source_node 1u32 cursor (cursor.add 2u32) index))
+					(set container index)
+					(set index (index.add 2i32))
+					(set cursor (cursor.add 2u32))))
+			(return container)))
+
+	(fn close_array_prefixes
+		(:doc "Seal pending compiler-only array wrappers after their adjacent complete element closes, without a parser stack extension.")
+		(params (source (& ([] u8))) (nodes (mut ([] SourceNode)))
+			(parent i32) (container i32) (end u32)) (returns i32)
+		(body
+			(let-mut current parent)
+			(while
+				(:doc "Only synthetic prefix forms start at a bracket byte; authored forms begin with a parenthesis.")
+				(current.gt container)
+				(body
+					(let node nodes[current.to-u32])
+					(if (u8:not-eq source[node/start] 91u8) (then (return current)))
+					(call seal_source_node (&mut nodes) current node end)
+					(set current node/parent)))
+			(return current)))
+
 	(fn build_source_region
 		(:doc "Materialize a source document or an index expression within the original byte view.")
 		(params (source (& ([] u8))) (offsets (& ([] i32))) (regions (mut ([] IndexRegion))) (nodes (mut ([] SourceNode))) (tails (mut ([] i32)))
@@ -2102,7 +2158,11 @@
 							(if (metadata.eq parent) (then (set metadata -1i32)))
 							(if (body.eq parent) (then (set body -1i32)))
 							(call seal_source_node (&mut nodes) parent open end)
-							(set parent open/parent))
+							(set parent open/parent)
+							(if
+								(:doc "An adjacent prefix ends with its single complete parenthesized element, including any nested prefixes.")
+								normalize
+								(then (set parent (call close_array_prefixes &source (&mut nodes) parent container end)))))
 						(else
 							(if
 								(:doc "An opener or atom contributes its own source node.")
@@ -2151,6 +2211,26 @@
 																(:doc "The existing receiver spelling is normalized only for the compiler.")
 																normalize
 																(then (set word (call scan_receiver_word &source start end))))))))))))
+									(if
+										(:doc "Canonical array forms are compiler-only operands; form heads and opaque metadata retain their grammar.")
+										(bool:and (normalize.and metadata.ltz) (head.not.and (kind.eq 1u32)))
+										(then
+											(let prefix (call array_operand_prefix &source start end length))
+											(if
+												(:doc "One complete terminal or adjacent form supplies the element for every leading pair.")
+												(prefix.gt start)
+												(then
+													(let inner (call append_array_prefix (&mut nodes) (&mut tails) parent index start prefix end))
+													(set index (index.add (i32:from-u32 (prefix.sub start))))
+													(if
+														(:doc "An inline name ends the wrappers now; an adjacent opener will enter their innermost child.")
+														(prefix.lt end)
+														(then
+															(call append_source_child (&mut nodes) (&mut tails) inner index
+																(call new_source_node 1u32 prefix end inner))
+															(set index index.inc))
+														(else (set parent inner)))
+													(continue)))))
 									(let operations word/steps)
 									(let segments word/fields)
 									(if
