@@ -88,6 +88,16 @@ failed function and alternative named-borrow lifetime rules are separate work.
 
 ## Expectation consumers
 
+Field-assignment target failures previously discarded the ownership context
+already retained by `check_statement_target`, while expression uses preserved
+it. [#1642](https://github.com/wove-lang/wove/issues/1642) carries known Source
+39 move/unfilled/consume and Source 24 loan contexts through the existing
+`expression_error` normalization. It requires the existing cause and a reason
+in the matching code namespace; unknown or absent evidence keeps the generic
+fallback. Primary spans, target-before-value precedence, ownership semantics
+and existing shared packet descriptions remain unchanged. No target, type or
+loan check is repeated.
+
 Changes to a prepared explanation must audit every consumer below. A suite
 marker is a scheduling hint, not a complete inventory. Search every TSV JSON
 column and recursively inspect JSON/JSONC records; a same-line search misses
