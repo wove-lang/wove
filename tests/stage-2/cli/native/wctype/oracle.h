@@ -51,3 +51,7 @@ static inline bool fixture_towupper(wint_t input, wint_t actual) { return actual
 static inline wint_t fixture_wide_input(int input) { return btowc(input); }
 // Compare the selected Wove constant with the native typed end marker.
 static inline bool fixture_weof(wint_t value) { return value == WEOF; }
+/* Native scalar extension recipes use the shared private C/UTF-8 locale owner. */
+#if defined(WOVE_TEST_WIDE_CLASSIFIERS)
+#include "wide-query.h"
+#endif

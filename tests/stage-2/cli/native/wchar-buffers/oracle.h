@@ -43,3 +43,7 @@ static inline wchar_t fixture_extreme(int maximum) {
 	((_Bool)(_Generic(&(wcsncasecmp), int (*)(const wchar_t *, const wchar_t *, size_t): 1, default: 0) \
 		&& (result) == (wcsncasecmp)((left), (right), (count))))
 #endif
+/* The display-width recipes share private locale ownership with the Darwin predicate recipes. */
+#if defined(WOVE_TEST_WIDE_WIDTH)
+#include "wide-query.h"
+#endif
