@@ -485,6 +485,29 @@ constant to `Clock` for the native `clockid_t` argument. The installed fixture
 checks that the call replaces the sentinel fields with a valid native
 timestamp. The Darwin timed fcntl functions use this same `Stamp` identity.
 
+The [standard time batch #1620](https://github.com/wove-lang/wove/issues/1620)
+adds `time`, `difftime`, `TIME_UTC`, `timespec_get`, and `timespec_getres`.
+`time` returns canonical `Time` and exclusively lends an optional scalar output;
+`difftime` keeps both canonical operands and the native C double result.
+`timespec_get` requires a nonnull exclusive `Stamp`, whereas
+`timespec_getres` also accepts explicit null as a support query. Both retain
+the original integer base/status and the existing `Time`/`Long` field identities.
+Authored declarations remain trusted when the native C23 name is absent;
+Clang diagnoses actual native calls in those contexts.
+
+The grouped fixture compares deterministic differences and same-call
+return/output identities with independent native controls. UTC readings are
+allowed to advance or change between calls; no sleeps, timing thresholds,
+wall-clock monotonicity or equality of separate readings is assumed.
+Resolution and unsupported-base outcomes compare native statuses and initialized
+field effects. Private oracle owners cover normal, partial and early cleanup.
+
+`clock()` and `CLOCKS_PER_SEC` remain a separate identity/export choice.
+The existing time provider's `Clock` means `clockid_t`; native `clock_t` is
+currently `ClockTicks` in `<sys/times.h>`. A future standard CPU-time slice
+must choose canonical placement and preserve existing identities rather than
+silently reusing `Clock` or defining a duplicate nominal alias.
+
 ## Bundled floating-point environment coverage
 
 Both drivers bundle `fenv.h.wove`. Clang exposed the shared C environment
