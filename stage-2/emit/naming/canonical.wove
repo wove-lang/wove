@@ -16,6 +16,7 @@
 	(use wove-file "../../scalar/array/types.wove" (only is_array_owner is_optional_owner optional_owner_payload))
 	(use wove-file "../../scalar/optional/types.wove" (only is_optional_record_layout))
 	(use wove-file "../../scalar/native_owner_types.wove" (only is_native_owner native_owner_declaration))
+	(use wove-file "../../text/position.wove" (only (type BytePosition) byte_position no_byte_position))
 	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord)
 		is_record_type record_index is_native_integer native_integer_index
 		is_callable_type callable_index callable_layout_shape is_callable_layout
@@ -23,7 +24,22 @@
 		array_owner_element is_typed_slice is_writable_slice slice_element_type
 		is_place_reference is_mutable_place_reference place_reference_target
 		is_buffered_record is_optional_buffered_record buffered_record_layout is_optional_record_borrow
-		specialization_first enum_variant_ordinal))
+		specialization_first))
+
+	(fn retained_enum_ordinal
+		(:doc "Translate the checked variant row into its defining discriminant using the retained finite variant list, without resolving an authored enum name again.")
+		(params (nodes (& ([] SourceNode))) (layout ScalarRecord) (variant i32)) (returns BytePosition)
+		(body
+			(if (layout/native.not-eq -1i32) (then (return (call no_byte_position))))
+			(let-mut row layout/first)
+			(for
+				(:doc "The checked declaration count bounds malformed internal facts as well as successful variant lookup.")
+				(let ordinal) (range 0i32 layout/count)
+				(body
+					(if (bool:or row.ltz (row.to-u32.not-lt nodes.len)) (then (return (call no_byte_position))))
+					(if (row.eq variant) (then (return (call byte_position ordinal.to-u32))))
+					(set row nodes[row.to-u32]/next_sibling)))
+			(return (call no_byte_position))))
 
 	(fn append_module_token
 		(:doc "Copy the once-prepared token of the canonical defining file; alias table positions are never serialized.")
@@ -35,7 +51,9 @@
 				(bool:or file.ltz (file.to-u32.not-lt files.len))
 				(then (set output/error invalid_name_input) (return)))
 			(let slot files[file.to-u32])
-			(if (bool:or slot.ltz (slot.to-u32.not-lt modules/count))
+			(if
+				(:doc "An absent or invalid slot cannot identify a prepared canonical module.")
+				(bool:or slot.ltz (slot.to-u32.not-lt modules/count))
 				(then (set output/error invalid_name_input) (return)))
 			(let rows (& modules/rows))
 			(let row rows[slot.to-u32])
@@ -47,7 +65,9 @@
 		(params (arena (& ([] u8))) (nodes (& ([] SourceNode))) (modules (& ModuleNames))
 			(file i32) (declaration i32) (role u8) (output (mut NameBuffer))) (returns void)
 		(body
-			(if (bool:or declaration.ltz (declaration.to-u32.not-lt nodes.len))
+			(if
+				(:doc "Declaration identity must refer to an existing checked source row.")
+				(bool:or declaration.ltz (declaration.to-u32.not-lt nodes.len))
 				(then (set output/error invalid_name_input) (return)))
 			(call append_module_token &modules file (&mut output))
 			(call name_byte (&mut output) 68u8)
@@ -59,6 +79,11 @@
 				(body
 					(let node nodes[row.to-u32])
 					(if node/parent.ltz (then (break)))
+					(let parent nodes[node/parent.to-u32])
+					(if
+						(:doc "The synthetic root's sole child is the module already represented by its cached token; do not repeat that module name in every declaration stem.")
+						parent/parent.ltz
+						(then (break)))
 					(let parts (call form_parts &arena &nodes node))
 					(if
 						(:doc "Named declaration scopes are framed independently so component boundaries cannot collide.")
@@ -107,6 +132,13 @@
 					(let node nodes[argument.to-u32])
 					(let kind node/generic_kind)
 					(if
+						(:doc "Retained type and exact scalar tags must agree; absent or inconsistent facts cannot silently acquire a fabricated canonical key.")
+						(bool:or (bool:and (kind.eq checked_type_operand) (node/generic_type.not-eq node/generic_value))
+							(bool:or (bool:and (kind.eq checked_i32_operand) (node/generic_type.not-eq 5u32))
+								(bool:or (bool:and (kind.eq checked_u32_operand) (node/generic_type.not-eq 11u32))
+									(bool:and (kind.eq checked_bool_operand) (bool:or (node/generic_type.not-eq 12u32) (node/generic_value.gt 1u32))))))
+						(then (set output/error invalid_name_input) (return)))
+					(if
 						(:doc "Operation values retain their defining declaration rather than an import alias or packed row in the spelling.")
 						(kind.eq checked_operation_operand)
 						(then
@@ -133,8 +165,11 @@
 												(:doc "The retained enum row becomes its exact discriminant, never a graph-local node index.")
 												(kind.eq checked_enum_operand)
 												(then
+													(if (bool:not (call is_record_type node/generic_type)) (then (set output/error invalid_name_input) (return)))
 													(let layout records[(u32:from-i32 (call record_index node/generic_type))])
-													(set value (u32:from-i32 (call enum_variant_ordinal &nodes layout value.to-i32)))))
+													(let ordinal (call retained_enum_ordinal &nodes layout value.to-i32))
+													(if ordinal/known.not (then (set output/error invalid_name_input) (return)))
+													(set value ordinal/value)))
 											(call name_byte (&mut output) 86u8)
 											(call name_u32 (&mut output) value))))
 								(else (set output/error invalid_name_input)))))
@@ -153,9 +188,13 @@
 				(bool:or budget.eqz (bool:or row.ltz (row.to-u32.not-lt records.len)))
 				(then (set output/error invalid_name_input) (return)))
 			(let layout records[row.to-u32])
-			(if (call is_specialization_alias layout)
+			(if
+				(:doc "A repeated application follows its canonical nominal instance without introducing another key.")
+				(call is_specialization_alias layout)
 				(then (call append_record_key &arena &nodes &trees &records &modules layout/alias_of (&mut output) budget.dec) (return)))
-			(if (call is_callable_alias layout)
+			(if
+				(:doc "A callable alias uses its canonical structural signature rather than its authored alias.")
+				(call is_callable_alias layout)
 				(then (call append_type_key &arena &nodes &trees &records &modules layout/alias_of.to-u32 (&mut output) budget.dec) (return)))
 			(if
 				(:doc "A fixed array has structural identity independent of its first requesting file or its layout-table slot.")
@@ -208,15 +247,22 @@
 			(output (mut NameBuffer)) (budget u32)) (returns void)
 		(body
 			(if budget.eqz (then (set output/error invalid_name_input) (return)))
+			(if type.eqz (then (set output/error invalid_name_input) (return)))
 			(if
 				(:doc "Built-in type numbers are fixed language tags, including both wide integers, and never graph identities.")
 				(bool:or (type.lt 64u32) (bool:or (type.eq 268435454u32) (type.eq 268435455u32)))
 				(then (call name_byte (&mut output) 66u8) (call name_u32 (&mut output) type) (return)))
-			(if (call is_record_type type)
+			(if
+				(:doc "Nominal and structural row codes are decoded before encoding their identities.")
+				(call is_record_type type)
 				(then (call append_record_key &arena &nodes &trees &records &modules (call record_index type) (&mut output) budget.dec) (return)))
-			(if (call is_native_integer type)
+			(if
+				(:doc "A native scalar keeps the exact defining typedef declaration.")
+				(call is_native_integer type)
 				(then (call append_record_key &arena &nodes &trees &records &modules (call native_integer_index type) (&mut output) budget.dec) (return)))
-			(if (call is_callable_type type)
+			(if
+				(:doc "A callable code names the already interned signature row.")
+				(call is_callable_type type)
 				(then (call append_record_key &arena &nodes &trees &records &modules (call callable_index type) (&mut output) budget.dec) (return)))
 			(if
 				(:doc "Heap owners recursively retain their exact element, including nested array and nominal slot identities.")

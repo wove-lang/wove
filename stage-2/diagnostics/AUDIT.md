@@ -644,6 +644,23 @@ return causes. Reuse two-type facts at index zero with no parameter identity.
 No new semantic check, record growth, native/nominal inference, truthiness
 conversion, comparison polarity, fabricated declaration or cast advice.
 
+## Prepared generated-name collisions (#1631)
+
+Source 102 is reserved for prepared C-name collisions. Reason 40,
+`module_identity_collision`, publishes `emit.module_identity_collision`;
+reason 41, `generated_name_collision`, publishes `emit.generated_name_collision`.
+Only these exact reasons with Source 102 and a source location select their
+fixed messages. Wrong codes, location kinds, absent reasons and unknown reasons
+retain the generic packet. No new diagnostic schema, renderer graph lookup,
+canonical key/path disclosure or guessed related declaration is involved.
+
+The original preparation failure supplies the primary defining-file span before
+measurement or publication. Existing native/export peer conflicts (Source 32),
+reserved Wove/runtime names (Source 33), duplicate declarations (reason 30), and
+Clang failures (Source 72) retain their separate meaning. Source 101 and its
+retired-contract replacement guidance remain unchanged. The C-null opcode 102
+belongs to an independent namespace.
+
 ## Constructor field-value projection
 
 [#1674](https://github.com/wove-lang/wove/issues/1674) projects the existing

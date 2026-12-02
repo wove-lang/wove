@@ -3,6 +3,10 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Emit synchronous C callbacks with exact native prototypes and scoped Wove views.")
 
+	(use wove-file "./prepared/helpers.wove" (only (type PreparedHelpers)))
+
+	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
+
 	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
 
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
@@ -102,10 +106,10 @@
 	(fn write_callback_adapter
 		(:doc "Lend the original path and any native records for one invocation, returning the result unchanged.")
 		(params (source &[]u8) (nodes &[]SourceNode) (shape CallbackShape) (function ScalarFunction)
-			(row ScalarExpression) (index i32) (output (mut []u8)) (offset WriteResult) (name_prefix u32) (writing bool)) (returns WriteResult)
+			(row ScalarExpression) (index i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
 			(let-mut cursor (call c_literal_text &adapter_definition (&mut output) offset writing))
-			(set cursor (call write_callback_adapter_name index (&mut output) cursor name_prefix writing))
+			(set cursor (call write_callback_adapter_name index (&mut output) cursor &name_plan writing))
 			(set cursor (call write_callback_formals &source &nodes shape (bool true)
 				(&mut output) cursor writing))
 			(let file row/auxiliary_first)
@@ -122,7 +126,7 @@
 				(else (set cursor (call c_byte (&mut output) cursor 123u8 writing))))
 			(set cursor (call c_literal_text &return_expression (&mut output) cursor writing))
 			(set cursor (call write_function_name &source &nodes function
-				(&mut output) cursor name_prefix writing))
+				(&mut output) cursor &name_plan writing))
 			(set cursor (call c_literal_text &open_path (&mut output) cursor writing))
 			(set cursor (call close_runtime_call (&mut output) cursor file start end writing))
 			(if
@@ -141,28 +145,38 @@
 				(then (set cursor (call c_literal_text &pass_walk (&mut output) cursor writing))))
 			(return (call c_literal_text &adapter_end (&mut output) cursor writing))))
 
+	(fn prepare_callback_adapters
+		(:doc "Retain actual adapted callback argument sites once; each site already owns one checked concrete target.")
+		(params (expressions &([] ScalarExpression)) (callbacks (mut ([] i32)))) (returns u32)
+		(body
+			(let-mut count 0u32)
+			(for
+				(:doc "Unadapted native callbacks have no generated adapter declaration or collision role.")
+				(let index row) &expressions
+				(body
+					(if
+						(:doc "Only the checked adapted-argument kind contributes a file-scope helper.")
+						(row/kind.eq c_adapted_callback_argument)
+						(then (callbacks.set count index.to-i32) (set count count.inc)))))
+			(return count)))
+
 	(fn write_callback_adapters
-		(:doc "Emit a direct private adapter for each planned borrowed callback actual.")
+		(:doc "Render the prepared site list without repeating callback membership selection in either writer pass.")
 		(params (source &[]u8) (nodes &[]SourceNode) (functions &[]ScalarFunction)
-			(parameters &[]ScalarParameter) (expressions &[]ScalarExpression)
-			(output (mut []u8)) (offset WriteResult) (name_prefix u32) (writing bool)) (returns WriteResult)
+			(parameters &[]ScalarParameter) (expressions &[]ScalarExpression) (helpers &PreparedHelpers)
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
 			(let-mut cursor offset)
-			(let-mut index 0i32)
-			(while
-				(:doc "A source argument row uniquely identifies its adapter, including calls to different native declarations.")
-				(index.lt expressions.len.to-i32)
+			(let callbacks (& helpers/callbacks))
+			(for
+				(:doc "Original expression indices preserve adapter site identity and emission order across aliases.")
+				(let selected) (range 0u32 helpers/callback_count)
 				(body
+					(let index callbacks[selected])
 					(let row expressions[index.to-u32])
-					(if
-						(:doc "Only adapted callbacks need a separate C function.")
-						(row/kind.eq c_adapted_callback_argument)
-						(then
-							(let param parameters[row/auxiliary_second.to-u32])
-							(let shape (call callback_formal_shape &source &nodes param/name))
-							(set cursor (call write_callback_adapter &source &nodes shape
-								functions[row/target.to-u32] row index
-								(&mut output) cursor name_prefix writing))))
-					(set index index.inc)))
+					(let param parameters[row/auxiliary_second.to-u32])
+					(let shape (call callback_formal_shape &source &nodes param/name))
+					(set cursor (call write_callback_adapter &source &nodes shape
+						functions[row/target.to-u32] row index (&mut output) cursor &name_plan writing))))
 			(return cursor)))
 )
