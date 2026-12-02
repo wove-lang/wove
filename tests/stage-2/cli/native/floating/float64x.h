@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "binary128.h"
 
 /* Pinned Clang/glibc facts establish these two native Float64x formats.
    This selects test data, never a Wove alias-equivalence or bridge-ABI rule. */
@@ -40,14 +41,6 @@ static inline bool fixture_f64x_seed(_Float64x *output, int index)
 		UINT64_C(0xc000000000123456), UINT64_C(0x8000000000123456)
 	};
 	static const uint16_t x87_exponent[] = {0,0,0,0,0,1,1,0x3ffe,0x3fff,0x3fff,0x7ffe,0x7ffe,0x7fff,0x7fff,0x7fff};
-	static const uint64_t quad_low[] = {0,1,2,UINT64_MAX-1,UINT64_MAX,0,1,UINT64_MAX,0,1,UINT64_MAX-1,UINT64_MAX,0,UINT64_C(0x123456),UINT64_C(0x123456)};
-	static const uint64_t quad_high[] = {
-		0,0,0,UINT64_C(0x0000ffffffffffff),UINT64_C(0x0000ffffffffffff),
-		UINT64_C(0x0001000000000000),UINT64_C(0x0001000000000000),UINT64_C(0x3ffeffffffffffff),
-		UINT64_C(0x3fff000000000000),UINT64_C(0x3fff000000000000),
-		UINT64_C(0x7ffeffffffffffff),UINT64_C(0x7ffeffffffffffff),UINT64_C(0x7fff000000000000),
-		UINT64_C(0x7fff800000000000),UINT64_C(0x7fff000000000000)
-	};
 	/* Each adjacent pair shares a magnitude and differs only in its native sign bit. */
 	if (index < 0 || index >= fixture_f64x_count || !fixture_f64x_storage()) {
 		return false;
@@ -63,10 +56,8 @@ static inline bool fixture_f64x_seed(_Float64x *output, int index)
 		memcpy(storage, &significand, sizeof(significand));
 		memcpy(storage + 8, &exponent, sizeof(exponent));
 	} else {
-		uint64_t low = quad_low[magnitude];
-		uint64_t high = quad_high[magnitude] | (negative ? UINT64_C(0x8000000000000000) : 0);
-		memcpy(storage, &low, sizeof(low));
-		memcpy(storage + 8, &high, sizeof(high));
+		/* Share only raw binary128 test data, preserving the actual Float64x object type. */
+		if (!fixture_binary128_seed(storage, index)) { return false; }
 	}
 	memcpy(output, storage, sizeof(storage));
 	return true;
