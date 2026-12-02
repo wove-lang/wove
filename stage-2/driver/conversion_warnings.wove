@@ -1,0 +1,131 @@
+(module driver_conversion_warnings
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Report nonfatal conversion warnings after every fatal check in one successful root graph.")
+
+	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction)))
+	(use wove-file "../scalar/conversions.wove" (only same_type_conversion ordinary_integer_conversion))
+	(use wove-file "../scalar/calls/type_names.wove" (only builtin_name_key))
+	(use wove-file "../scalar/records.wove" (only (type ScalarRecord) is_native_integer native_integer_index))
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
+	(use wove-file "../diagnostics/scalars.wove" (only scalar_name_width write_scalar_name))
+	(use wove-file "../diagnostics/conversions.wove" (only describe_conversion_warning))
+	(use wove-file "../text/write_result.wove" (only written_offset))
+	(use wove-file "../io/process.wove" (only copy_argument))
+	(use wove-file "./graph_locations.wove" (only diagnostic_source_path diagnostic_source_range))
+	(use wove-file "./files.wove" (only canonical_path))
+	(use wove-file "./diagnostics.wove" (only report_packet))
+
+	(struct ConversionSite
+		(:doc "Deduplicate repeated checked instances of one authored step and exact type within this root only.")
+		(fields (file i32) (start u32) (end u32) (type u32)))
+
+	(let current_directory ".")
+
+	(fn conversion_type_name
+		(:doc "Name the already checked builtin or exact defining native alias by indexed lookup; never compare C representations or resolve another declaration.")
+		(params (type u32) (arena (& ([] u8))) (nodes (& ([] SourceNode)))
+			(records (& ([] ScalarRecord)))) (returns ([] u8))
+		(body
+			(let key (call builtin_name_key type))
+			(let width (call scalar_name_width key))
+			(if
+				(:doc "Builtin semantic keys have a closed canonical diagnostic spelling.")
+				width.gtz
+				(then
+					(let-mut name ([]:alloc u8 width))
+					(let written (call write_scalar_name key (&mut name) (call written_offset 0u32)))
+					(if written/complete (then (return (move name))))))
+			(if
+				(:doc "Native integer identities encode their exact defining row independently of representation facts.")
+				(call is_native_integer type)
+				(then
+					(let index (call native_integer_index type))
+					(if
+						(:doc "Missing names remain unavailable rather than borrowing an unrelated provider spelling.")
+						(index.not-ltz.and (index.to-u32.lt records.len))
+						(then
+							(let name records[index.to-u32]/name)
+							(if
+								(:doc "Only this exact declaration's retained Wove name supplies the nominal type label.")
+								(name.not-ltz.and (name.to-u32.lt nodes.len))
+								(then
+									(let spelling nodes[name.to-u32])
+									(if
+										(:doc "Validate the retained byte interval without interpreting native source.")
+										(bool:and (spelling/end.gt spelling/start) (u32:not-lt arena.len spelling/end))
+										(then (return (call copy_argument (& (arena.range spelling/start spelling/end))))))))))))
+			(let empty ([]:alloc u8 0u32))
+			(return (move empty))))
+
+	(fn repeated_conversion
+		(:doc "Coalesce only identical source spans and exact type identities; separate authored steps retain separate coordinates.")
+		(params (site ConversionSite) (seen (& ([] ConversionSite))) (count u32)) (returns bool)
+		(body
+			(let-mut index 0u32)
+			(while
+				(:doc "Only the initialized prefix belongs to already published warnings.")
+				(index.lt count)
+				(body
+					(let previous seen[index])
+					(if
+						(:doc "Distinct nominal identities and distinct chain-step spans never deduplicate each other.")
+						(bool:and (site/file.eq previous/file) (bool:and (site/start.eq previous/start)
+							(bool:and (site/end.eq previous/end) (site/type.eq previous/type))))
+						(then (return (bool true))))
+					(set index index.inc)))
+			(return (bool false))))
+
+	(fn report_conversion_warnings
+		(:doc "Walk completed rows in stable graph order; warnings neither reject valid programs nor consume the check error budget.")
+		(params (path (& ([] u8))) (arena (& ([] u8))) (files (& ([] SuppliedFile)))
+			(nodes (& ([] SourceNode))) (functions (& ([] ScalarFunction)))
+			(records (& ([] ScalarRecord))) (expressions (& ([] ScalarExpression))) (human bool)) (returns i32)
+		(body
+			(let-mut capacity 0u32)
+			(for
+				(:doc "Reserve warning sites only for completed identity conversions, avoiding graph-sized scratch in warning-free checks.")
+				(let row) (& expressions)
+				(body
+					(if
+						(:doc "Each completed identity conversion reserves one possible warning site before deduplication.")
+						(call same_type_conversion row (& expressions))
+						(then (set capacity capacity.inc)))))
+			(if capacity.eqz (then (return 0i32)))
+			(let cwd (call canonical_path (& current_directory)))
+			(let-mut seen ([]:alloc ConversionSite capacity))
+			(let-mut count 0u32)
+			(for
+				(:doc "Unvisited templates and unrelated numeric operations do not have identity conversion facts.")
+				(let index row) (& expressions)
+				(body
+					(if
+						(:doc "Only already accepted conversion rows with exactly equal checked types can warn.")
+						(call same_type_conversion row (& expressions))
+						(then
+							(let file row/target)
+							(let source (call diagnostic_source_range arena.len (& files) file))
+							(let site (ConversionSite.new (file file) (start row/start) (end row/end) (type row/type)))
+							(if
+								(:doc "A warning needs an actual source interval and is emitted once per exact authored site/type in this root.")
+								(bool:and source/available (bool:and (row/end.gt row/start)
+									(bool:and (u32:not-lt (source/end.sub source/start) row/end)
+										(bool:not (call repeated_conversion site (& seen) count)))))
+								(then
+									(let name (call conversion_type_name row/type (& arena) (& nodes) (& records)))
+									(if
+										(:doc "A missing exact type label suppresses the warning rather than guessing a native compatibility name.")
+										name.len.gtz
+										(then
+											(let display (call diagnostic_source_path (& path) (& cwd) (& arena) (& files) file))
+											(let direct (call ordinary_integer_conversion index.to-i32 row (& nodes) (& functions)))
+											(let packet (call describe_conversion_warning row/start row/end (& name) (& display)
+												(& (arena.range source/start source/end)) (bool true) direct))
+											(let status (call report_packet (& packet) human))
+											(if status.gtz (then (return status)))
+											(seen.set count site)
+											(set count count.inc)))))))))
+			(return 0i32)))
+)
