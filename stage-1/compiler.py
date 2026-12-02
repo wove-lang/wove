@@ -659,6 +659,19 @@ def drop_statements(kind: Type, expression: str) -> Iterator[str]:
 		yield f"wvrt_array_drop({expression});"
 
 
+# Recognize only the scalar/byte-owner fields whose aggregate zero has the existing null-safe drop behavior.
+def clearable_byte_record(kind: Type) -> bool:
+	# Recurse through ordinary Wove records, never native objects, handles, optional slots or views.
+	if isinstance(kind, Record):
+		return not kind.native and all(clearable_byte_record(member.kind) for member in kind.fields.values())
+	return kind == _OWNED_BYTE_ROW or kind in SCALAR_TYPES
+
+
+# Limit projected transfers to the owning ordinary record used by the source/result compatibility wrapper.
+def terminal_record_field(kind: Type) -> bool:
+	return isinstance(kind, Record) and not kind.native and owns(kind) and clearable_byte_record(kind)
+
+
 # Give an owning-record array one slot type and a destructor matching that type.
 def record_slot_definition(record: Record) -> list[str]:
 	name = record.c_name
@@ -1958,12 +1971,22 @@ class FunctionEmitter:
 		# An unwrap exposes the payload of a named optional owner.
 		if unwrap is not None:
 			target, = checked_form(unwrap, "optional:unwrap", 1).operands
-		binding = self.binding(target)
-		kind = binding.value.kind
+		projected = isinstance(target, Form) and target.tag == "struct:get"
+		# The compiler consumes one ordinary child record and never reads its parent again.
+		if projected:
+			binding, value = self.project(target, named=True)
+			root = binding.value.kind if binding is not None else None
+			# Borrowed, optional, indexed and native-owner field transfers remain outside this subset.
+			if unwrap is not None or not isinstance(root, Record) or root.native or not terminal_record_field(value.kind):
+				raise SourceError(target.line)
+		else:
+			binding = self.binding(target)
+			value = binding.value
+		kind = value.kind
 		# Only an owning value can be transferred.
 		if not owns(kind):
 			raise SourceError(node.line)
-		storage = binding.value.c
+		storage = value.c
 		expression = storage
 		# Check presence before clearing the original slot.
 		if unwrap is not None:
@@ -1973,6 +1996,7 @@ class FunctionEmitter:
 			kind = kind.payload
 			expression = f"wvrt_require_array_at_span({storage}, -1, {unwrap.line}, {unwrap.line})"
 		result = self.temporary(kind, expression)
+		# Keep parent use terminal; unconditional cleanup still drops its live siblings after only this slot is cleared.
 		self.moved.add(binding)
 		empty = f"({c_type(kind)}){{0}}" if isinstance(kind, Record) else "NULL"
 		self.emit_line(f"{storage} = {empty};")

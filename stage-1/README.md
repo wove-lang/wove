@@ -21,3 +21,9 @@ make stage-1
 The resulting `build/stage-1/wovec` uses the ordinary driver and runtime.
 Make invokes its `bin` command to build the next compiler generation.
 The seed's standalone lowering cases are in the [case manifest](../tests/stage-1/cases.tsv).
+
+The compiler-needed [terminal record-field transfer](../tests/stage-1/field_move/README.md)
+captures an ordinary byte-owning child record and clears only that slot. Parent
+cleanup still retires its live siblings. The existing root availability guard
+makes this a terminal parent use in the seed subset; it does not introduce a
+general partial-move engine or native owner clearing.
