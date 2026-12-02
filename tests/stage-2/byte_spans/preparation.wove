@@ -3,10 +3,16 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(use wove-file "../../../stage-2/source/scan.wove"
 		(only check_source_form source_form_admission prepare_source_form build_prepared_semantic_tree
-			build_source_tree build_semantic_tree semantic_tree_rows (type SourceNode) (type FormCheck) (type IndexRegion) (type PreparedForm)))
+			build_source_tree build_semantic_tree semantic_tree_rows check_source_metadata (type SourceNode) (type FormCheck) (type IndexRegion) (type PreparedForm)))
+	(use wove-file "../../../stage-2/source/prepared.wove" (only prepare_file grow_file_facts matching_file new_source_facts (type FileFacts)))
+	(use wove-file "../../../stage-2/source/module.wove" (only read_module_for_target (type SelectedDeclaration)))
+	(use wove-file "../../../stage-2/source/target.wove" (only default_selection))
 	(use wove-file "../../../stage-2/source/postfix.wove" (only source_bracket_count))
 	(use wove-file "../../../stage-2/json/reader.wove" (only json_parse (type JsonNode)))
 	(use wove-file "../../support/json/table.wove" (only nth code number))
+
+	(let absent_cfg_flags "")
+	(let supplied_cfg_flags "-Dfeature=0\0")
 
 	(fn same_check (params (a FormCheck) (b FormCheck)) (returns bool)
 		(body
@@ -90,8 +96,78 @@
 								(then (if (bool:not (call same_node paired[index] marker)) (then (return (bool false))))))))))
 			(return (bool true))))
 
+	(fn same_facts (params (source (& ([] u8))) (facts (& FileFacts))) (returns bool)
+		(body
+			(let nodes (& facts/parsed/nodes))
+			(let checked (call check_source_form (& source)))
+			(if (bool:not (call same_check checked facts/parsed/form)) (then (return (bool false))))
+			(if checked/error.gtz (then (return nodes.len.eqz)))
+			(let-mut original ([]:alloc SourceNode (call semantic_tree_rows checked)))
+			(let built (call build_semantic_tree (& source) checked (&mut original)))
+			(let validated (call check_source_metadata (& source) built (& original)))
+			(if (bool:not (call same_check validated facts/parsed/validated)) (then (return (bool false))))
+			(if (original.len.not-eq nodes.len) (then (return (bool false))))
+			(for (let index) (range 0u32 original.len)
+				(body (if (bool:not (call same_node original[index] nodes[index])) (then (return (bool false))))))
+			(return (bool true))))
+
+	(fn check_saved
+		(params (source (& ([] u8))) (files (& ([] FileFacts))) (file u32) (start u32) (end u32)) (returns bool)
+		(body
+			(if (bool:not (call matching_file (& files[file]) start end)) (then (return (bool false))))
+			(return (call same_facts (& source) (& files[file])))))
+
+	(fn check_retained (params (source (& ([] u8))) (start u32) (end u32)) (returns bool)
+		(body
+			(let-mut facts (call new_source_facts 1u32))
+			(call prepare_file (& source) start end (&mut facts/files) 0u32)
+			(if (bool:not (call check_saved (& source) (& facts/files) 0u32 start end)) (then (return (bool false))))
+			(let-mut grown (move facts))
+			(call grow_file_facts (&mut grown) 9u32)
+			(call prepare_file (& source) start end (&mut grown/files) 0u32)
+			(if (bool:not (call check_saved (& source) (& grown/files) 0u32 start end)) (then (return (bool false))))
+			(call prepare_file (& source) start end (&mut grown/files) 8u32)
+			(if (bool:not (call check_saved (& source) (& grown/files) 8u32 start end)) (then (return (bool false))))
+			(call prepare_file (& source) start.inc end.inc (&mut grown/files) 0u32)
+			(if (call check_saved (& source) (& grown/files) 0u32 start end) (then (return (bool false))))
+			(if (bool:not (call check_saved (& source) (& grown/files) 0u32 start.inc end.inc)) (then (return (bool false))))
+			(let replacement (embed "facts/selection.wove"))
+			(let replacement_end (replacement.len.add 7u32))
+			(call prepare_file (& replacement) 7u32 replacement_end (&mut grown/files) 0u32)
+			(if (bool:not (call check_saved (& replacement) (& grown/files) 0u32 7u32 replacement_end)) (then (return (bool false))))
+			(return (call check_saved (& source) (& grown/files) 8u32 start end))))
+
+	(fn first_selected
+		(params (source (& ([] u8))) (facts (& FileFacts)) (mode u32) (flags (& ([] u8))) (count i32)) (returns i32)
+		(body
+			(let nodes (& facts/parsed/nodes))
+			(let-mut declarations ([]:alloc SelectedDeclaration nodes.len))
+			(let result (call read_module_for_target (& source) (& facts/parsed/nodes)
+				facts/parsed/validated (call default_selection mode) (&mut declarations) (& flags)))
+			(if (result/error.gtz.or (result/count.not-eq count)) (then (return -1i32)))
+			(return declarations[0u32]/node)))
+
+	(fn select_saved
+		(params (source (& ([] u8))) (files (& ([] FileFacts))) (mode u32) (flags (& ([] u8))) (count i32)) (returns i32)
+		(body (return (call first_selected (& source) (& files[0u32]) mode (& flags) count))))
+
+	(fn check_selection (params) (returns bool)
+		(body
+			(let source (embed "facts/selection.wove"))
+			(let-mut facts (call new_source_facts 1u32))
+			(call prepare_file (& source) 0u32 source.len (&mut facts/files) 0u32)
+			(let fallback (call select_saved (& source) (& facts/files) 0u32 (& absent_cfg_flags) 1i32))
+			(let enabled (call select_saved (& source) (& facts/files) 0u32 (& supplied_cfg_flags) 1i32))
+			(let testing (call select_saved (& source) (& facts/files) 2u32 (& supplied_cfg_flags) 2i32))
+			(let repeated (call select_saved (& source) (& facts/files) 0u32 (& absent_cfg_flags) 1i32))
+			(if (fallback.ltz.or enabled.ltz) (then (return (bool false))))
+			(if (fallback.eq enabled) (then (return (bool false))))
+			(if (enabled.not-eq testing) (then (return (bool false))))
+			(return (fallback.eq repeated))))
+
 	(fn main (params (args (& ([] (& ([] u8)))))) (returns i32)
 		(body
+			(if (bool:not (call check_selection)) (then (return 101i32)))
 			(let data (embed "preparation.jsonc"))
 			(let-mut json ([]:alloc JsonNode data.len))
 			(let parsed (call json_parse (& data) (&mut json)))
@@ -111,6 +187,7 @@
 					(let end (call code (& data) (& json) row 2i32))
 					(if (bool:not (call check_view (& (parent.range start end)) (& data) (& json) (call nth (& json) row 3i32)))
 						(then (return ordinal)))
+					(if (bool:not (call check_retained (& (parent.range start end)) start end)) (then (return (ordinal.add 100i32))))
 					(set row json[row.to-u32]/next_sibling)
 					(set ordinal ordinal.inc)))
 			(return 42i32)))
