@@ -7,20 +7,20 @@
 #undef main
 
 int wove_emitted_main(int argc, char **argv);
-int32_t wgf1_widen_i32(uint8_t);
-uint32_t wgf2_widen_u32(uint8_t);
-uint8_t wgf3_narrow_i32(int32_t);
-uint8_t wgf4_narrow_u32(uint32_t);
-int32_t wgf5_from_word(uint32_t);
-uint32_t wgf6_from_signed(int32_t);
-int32_t wgf7_same_signed(int32_t);
-uint32_t wgf8_same_word(uint32_t);
+int32_t wgf_MzGb2Itp9sFzuzsykzFXShEZxUxCPrAECxoMqyt0QZ5RDfN00000002666e00000009776964656e5f693332E(uint8_t);
+uint32_t wgf_MzGb2Itp9sFzuzsykzFXShEZxUxCPrAECxoMqyt0QZ5RDfN00000002666e00000009776964656e5f753332E(uint8_t);
+uint8_t wgf_MzGb2Itp9sFzuzsykzFXShEZxUxCPrAECxoMqyt0QZ5RDfN00000002666e0000000a6e6172726f775f693332E(int32_t);
+uint8_t wgf_MzGb2Itp9sFzuzsykzFXShEZxUxCPrAECxoMqyt0QZ5RDfN00000002666e0000000a6e6172726f775f753332E(uint32_t);
+int32_t wgf_MzGb2Itp9sFzuzsykzFXShEZxUxCPrAECxoMqyt0QZ5RDfN00000002666e0000000966726f6d5f776f7264E(uint32_t);
+uint32_t wgf_MzGb2Itp9sFzuzsykzFXShEZxUxCPrAECxoMqyt0QZ5RDfN00000002666e0000000b66726f6d5f7369676e6564E(int32_t);
+int32_t wgf_MzGb2Itp9sFzuzsykzFXShEZxUxCPrAECxoMqyt0QZ5RDfN00000002666e0000000b73616d655f7369676e6564E(int32_t);
+uint32_t wgf_MzGb2Itp9sFzuzsykzFXShEZxUxCPrAECxoMqyt0QZ5RDfN00000002666e0000000973616d655f776f7264E(uint32_t);
 
 // Expose the full-width results of dynamic conversions at their target limits.
 int main(int argc, char **argv) {
 	return printf("%d %" PRId32 " %" PRIu32 " %u %u %u %" PRId32 " %" PRIu32 " %" PRId32 " %" PRIu32 "\n",
-		wove_emitted_main(argc, argv), wgf1_widen_i32(UINT8_MAX), wgf2_widen_u32(UINT8_MAX),
-		(unsigned)wgf3_narrow_i32(UINT8_MAX), (unsigned)wgf4_narrow_u32(UINT8_MAX),
-		(unsigned)wgf3_narrow_i32(0), wgf5_from_word(INT32_MAX),
-		wgf6_from_signed(INT32_MAX), wgf7_same_signed(INT32_MIN), wgf8_same_word(UINT32_MAX)) < 0;
+		wove_emitted_main(argc, argv), wgf_MzGb2Itp9sFzuzsykzFXShEZxUxCPrAECxoMqyt0QZ5RDfN00000002666e00000009776964656e5f693332E(UINT8_MAX), wgf_MzGb2Itp9sFzuzsykzFXShEZxUxCPrAECxoMqyt0QZ5RDfN00000002666e00000009776964656e5f753332E(UINT8_MAX),
+		(unsigned)wgf_MzGb2Itp9sFzuzsykzFXShEZxUxCPrAECxoMqyt0QZ5RDfN00000002666e0000000a6e6172726f775f693332E(UINT8_MAX), (unsigned)wgf_MzGb2Itp9sFzuzsykzFXShEZxUxCPrAECxoMqyt0QZ5RDfN00000002666e0000000a6e6172726f775f753332E(UINT8_MAX),
+		(unsigned)wgf_MzGb2Itp9sFzuzsykzFXShEZxUxCPrAECxoMqyt0QZ5RDfN00000002666e0000000a6e6172726f775f693332E(0), wgf_MzGb2Itp9sFzuzsykzFXShEZxUxCPrAECxoMqyt0QZ5RDfN00000002666e0000000966726f6d5f776f7264E(INT32_MAX),
+		wgf_MzGb2Itp9sFzuzsykzFXShEZxUxCPrAECxoMqyt0QZ5RDfN00000002666e0000000b66726f6d5f7369676e6564E(INT32_MAX), wgf_MzGb2Itp9sFzuzsykzFXShEZxUxCPrAECxoMqyt0QZ5RDfN00000002666e0000000b73616d655f7369676e6564E(INT32_MIN), wgf_MzGb2Itp9sFzuzsykzFXShEZxUxCPrAECxoMqyt0QZ5RDfN00000002666e0000000973616d655f776f7264E(UINT32_MAX)) < 0;
 }

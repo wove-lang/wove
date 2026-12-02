@@ -7,11 +7,12 @@
 	(use wove-file "../../../../stage-2/emit/naming/plan.wove" (only prepare_name_plan))
 	(use wove-file "../../../../stage-2/emit/prepared/prepare.wove" (only prepare_helpers))
 	(use wove-file "../../../../stage-2/emit/graph.wove" (only check_graph_plan))
-	(use wove-file "../../../../stage-2/source/graph.wove" (only graph_selection copy_graph_bindings (type GraphBinding)))
+	(use wove-file "../../../../stage-2/source/graph.wove" (only graph_selection copy_graph_bindings (type GraphBinding) (type GraphModule) (type GraphResult)))
 	(use wove-file "../../../../stage-2/scalar/graph.wove" (only layout_snapshot_trees))
 	(use wove-file "../../../../stage-2/source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../../../stage-2/source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../../../../stage-2/scalar/trees.wove" (only (type ScalarTree)))
-	(use wove-file "../../../../stage-2/scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
+	(use wove-file "../../../../stage-2/scalar/function_rows.wove" (only checked_function_count (type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "../../../../stage-2/scalar/records.wove" (only (type ScalarRecord)))
 	(use wove-file "../../../../stage-2/scalar/flow.wove" (only (type ScalarStatement)))
 	(use wove-file "../../../../stage-2/scalar/expression_rows.wove" (only (type ScalarExpression)))
@@ -20,20 +21,38 @@
 	(use wove-file "../../../../stage-2/emit/c.wove" (only write_translation_unit))
 	(use wove-file "../../../../stage-2/text/write_result.wove" (only written_offset))
 	(use wove-file "../../../../stage-2/io/stdio.wove" (only write_stdout))
-	(fn main (params (argv (& ([] (& ([] u8)))))) (returns i32)
+	(use wove-file "../../../../stage-2/text/bytes.wove" (only same_bytes))
+	(use wove-file "../../../../stage-2/text/decimal_write.wove" (only write_decimal_i32))
+	(use wove-file "../../../../stage-2/text/bytes.wove" (only write_byte))
+	(let node_row "n\t")
+	(let names_mode "--names")
+	(let supplied_names_mode "--supplied-names")
+	(let function_row "f\t")
+	(let record_row "r\t")
+	(let tab "\t")
+	(let newline "\n")
+	(fn write_key_row
+		(params (role (& ([] u8))) (name (& ([] u8))) (key (& ([] u8))) (index i32) (indexed bool)) (returns bool)
 		(body
-			(if (argv.len.not-eq 2u32) (then (return 1i32)))
-			(let canonical (call canonical_path (& argv[1u32])))
-			(let-mut paths ([]:alloc ([] u8) 1u32)) (paths.set 0u32 (move canonical))
-			(let order ([]:new ([] i32 1) 0i32)) (let flags ([]:alloc u8 0u32))
-			(let snapshot (call load_project_snapshot &paths &order 1i32 (call default_selection 0u32) &flags))
-			(if snapshot/resolved/error.not-eqz (then (return 7i32)))
-			(let files (& snapshot/files))
-			(let storage (& (snapshot/workspace.get arena))) (let arena (& (storage.range 0u32 snapshot/length)))
-			(let original (& (snapshot/workspace.get bindings))) (let modules (& (snapshot/workspace.get modules)))
+			(if (bool:not (call write_stdout &role)) (then (return (bool false))))
+			(if indexed
+				(then
+					(let-mut number ([]:alloc u8 12u32))
+					(let digits (call write_decimal_i32 (&mut number) (call written_offset 0u32) index))
+					(let end (call write_byte (&mut number) digits 9u8))
+					(if (end/complete.not.or (bool:not (call write_stdout (& (number.range 0u32 end/next))))) (then (return (bool false))))))
+			(if (bool:not (call write_stdout &name)) (then (return (bool false))))
+			(if (bool:not (call write_stdout &tab)) (then (return (bool false))))
+			(if (bool:not (call write_stdout &key)) (then (return (bool false))))
+			(return (call write_stdout &newline))))
+	(fn write_checked_graph
+		(params (arena (& ([] u8))) (files (& ([] SuppliedFile))) (modules (& ([] GraphModule)))
+			(original (& ([] GraphBinding))) (resolved GraphResult) (root i32) (flags (& ([] u8)))
+			(test_mode bool) (show_names bool) (supplied_names bool) (indexed bool)) (returns i32)
+		(body
 			(let-mut trees ([]:alloc ScalarTree files.len))
 			(let layout (call layout_snapshot_trees &arena &files &modules &original
-				(&mut trees) (call graph_selection snapshot/resolved)))
+				(&mut trees) (call graph_selection resolved)))
 			(if (layout/error.not-eqz.or (layout/rows.gt 16384i32)) (then (return 8i32)))
 			(let-mut nodes ([]:alloc SourceNode 16384u32))
 			(let-mut functions ([]:alloc ScalarFunction 1024u32))
@@ -44,16 +63,58 @@
 			(let-mut sites ([]:alloc CallSite 16384u32))
 			(let-mut bindings ([]:alloc GraphBinding original.len))
 			(call copy_graph_bindings &original (&mut bindings))
-			(let-mut tests ([]:alloc DiscoveredTest 0u32))
+			(let-mut tests ([]:alloc DiscoveredTest (if test_mode (then 1024u32) (else 0u32))))
 			(let checked (call check_graph_plan &arena &files &modules (&mut bindings)
-				snapshot/resolved 0i32 (bool false) (&mut trees) (&mut nodes) (&mut functions)
+				resolved root test_mode (&mut trees) (&mut nodes) (&mut functions)
 				(&mut parameters) (&mut records) (&mut statements) (&mut expressions) (&mut sites) (&mut tests) &flags))
 			(if checked/error.not-eqz (then (return 2i32)))
 			(let helpers (call prepare_helpers &arena &nodes &records &functions &parameters
 				&statements &expressions (&mut bindings)))
-			(let names (call prepare_name_plan &arena &files &trees &nodes
+			(let-mut name_files ([]:alloc SuppliedFile files.len))
+			(if supplied_names
+				(then
+					(for (let index tree) &trees
+						(body (if (bool:and index.gtz tree/rows.gtz) (then (return 9i32)))))))
+			(for (let index file) &files
+				(body
+					(let-mut identity file)
+					(if supplied_names
+						(then (set identity/source_kind 0u32) (set identity/path_start 0u32) (set identity/path_end 0u32)))
+					(name_files.set index identity)))
+			(let names (call prepare_name_plan &arena &name_files &trees &nodes
 				&functions &records &statements &expressions &helpers))
 			(if names/error.not-eqz (then (return (i32:add 20i32 names/error.to-i32))))
+			(if (names/modules/hashes.not-eq names/modules/count) (then (return 5i32)))
+			(if (names/modules/encodings.not-eq names/modules/count) (then (return 5i32)))
+			(if show_names
+				(then
+					(let function_keys (& names/functions)) (let record_keys (& names/records))
+					(let bytes (& names/spellings/bytes))
+					(let function_count (call checked_function_count &functions))
+					(for (let index) (range 0u32 function_count.to-u32)
+						(body
+							(let name nodes[functions[index]/name.to-u32]) (let key function_keys[index])
+							(if (bool:not (call write_key_row &function_row (& (arena.range name/start name/end))
+								(& (bytes.range key/start key/end)) functions[index]/c_name_ordinal indexed)) (then (return 6i32)))))
+					(for (let index record) &records
+						(body
+							(if record/name.eqz (then (break)))
+							(if record/name.gtz
+								(then
+									(let name nodes[record/name.to-u32]) (let key record_keys[index])
+									(if (bool:not (call write_key_row &record_row (& (arena.range name/start name/end))
+										(& (bytes.range key/start key/end)) record/c_name_ordinal indexed)) (then (return 6i32)))))))
+					(if indexed
+						(then
+							(let node_keys (& names/nodes))
+							(for (let index key) &node_keys
+								(body
+									(let node nodes[index])
+									(if (bool:and (key/start.lt key/end) (node/kind.eq 1u32))
+										(then
+											(if (bool:not (call write_key_row &node_row (& (arena.range node/start node/end))
+												(& (bytes.range key/start key/end)) index.to-i32 indexed)) (then (return 6i32)))))))))
+					(return 0i32)))
 			(let-mut empty ([]:alloc u8 0u32))
 			(let measured (call write_translation_unit &arena &nodes &functions &parameters
 				&statements &records (&mut bindings) &expressions (&mut empty) (call written_offset 0u32)
@@ -64,7 +125,30 @@
 				&statements &records (&mut bindings) &expressions (&mut output) (call written_offset 0u32)
 				(bool false) (bool false) (bool false) &helpers &names (bool true)))
 			(if (written/complete.not.or (written/next.not-eq measured/next)) (then (return 4i32)))
-			(if (names/modules/hashes.not-eq names/modules/encodings) (then (return 5i32)))
+			(if (names/modules/hashes.not-eq names/modules/count) (then (return 5i32)))
+			(if (names/modules/encodings.not-eq names/modules/count) (then (return 5i32)))
 			(if (bool:not (call write_stdout &output)) (then (return 6i32)))
 			(return 0i32)))
+	(fn main (params (argv (& ([] (& ([] u8)))))) (returns i32)
+		(body
+			(if (bool:and (argv.len.not-eq 2u32) (argv.len.not-eq 3u32)) (then (return 1i32)))
+			(let-mut show_names (bool false))
+			(let-mut supplied_names (bool false))
+			(if (argv.len.eq 3u32)
+				(then
+					(let mode (& argv[2u32]))
+					(set supplied_names (call same_bytes &mode 0u32 mode.len &supplied_names_mode 0u32 supplied_names_mode.len))
+					(if (bool:and supplied_names.not
+						(bool:not (call same_bytes &mode 0u32 mode.len &names_mode 0u32 names_mode.len))) (then (return 1i32)))
+					(set show_names (bool true))))
+			(let canonical (call canonical_path (& argv[1u32])))
+			(let-mut paths ([]:alloc ([] u8) 1u32)) (paths.set 0u32 (move canonical))
+			(let order ([]:new ([] i32 1) 0i32)) (let flags ([]:alloc u8 0u32))
+			(let snapshot (call load_project_snapshot &paths &order 1i32 (call default_selection 0u32) &flags))
+			(if snapshot/resolved/error.not-eqz (then (return 7i32)))
+			(let files (& snapshot/files))
+			(let storage (& (snapshot/workspace.get arena))) (let arena (& (storage.range 0u32 snapshot/length)))
+			(let original (& (snapshot/workspace.get bindings))) (let modules (& (snapshot/workspace.get modules)))
+			(return (call write_checked_graph &arena &files &modules &original snapshot/resolved 0i32 &flags
+				(bool false) show_names supplied_names (bool false)))))
 )

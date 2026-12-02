@@ -75,3 +75,58 @@ it is a test seam, not a claim that the installed compiler registers all names.
 
 This changes names in the existing compilation pipeline. Per-module artifacts,
 object reuse and stable runtime diagnostic file registration are separate work.
+
+## Failure packets
+
+Unequal module keys with the same token produce source error 102 with reason
+`emit.module_identity_collision`. An exact selected native/generated spelling
+collision uses `emit.generated_name_collision`. These failures retain the
+original defining source span through the owned diagnostic packet. Complete
+identity frames remain internal and are not reconstructed by the renderer.
+
+## Verification
+
+`tests/stage-2/emit/naming/` exercises forced module/declaration collisions,
+exact diagnostic packets, byte encodings, checked generic facts, helper
+selection, retained keys, and exact/short writer destinations. `names.wove`
+checks that function and export-trampoline roles copy the same cached stem in
+sizing and writing and leave the guard intact. `check_live.py` uses checked Wove
+facts to exercise real CLI collisions before publication, unused helper names,
+original declaration spans, and normal native cleanup.
+
+The numbered-unit fixtures retain complete one-unit/serial byte equality,
+repeated emission, exact and insufficient capacities, native object definitions
+and imports, linking, execution and cleanup. Symbol expectations come from
+checked Wove tables through the test-only supplied-graph transport, including
+specializations, module storage and worker adapters. Table ordinals are lookup
+facts, not components of the expected generated names.
+
+The library tests use native evidence instead of scanning C declarations:
+
+- The former declaration/definition spelling check is covered by the shared
+  NamePlan role test and by Clang compiling and linking the complete units.
+- The former wrapper-owner check is covered by the exact per-object public
+  definition set in `export_unit`, with no exports defined in other objects.
+- Cross-unit private references are checked as native definitions and undefined
+  imports of the same symbol. The linked image has the exact export allowlist.
+- Separate C consumers compile against the public header and execute against
+  both serial and numbered libraries. Opaque full-byte equality, deterministic
+  emission and exact/short capacity checks remain independent assertions.
+
+## Size trade-off
+
+Full identities and explicit component boundaries have a material size cost.
+A single shared-host comparison compiled frozen compiler source `3cecc81d`,
+with the same version, configuration and toolchain, through the prior `c4d563df`
+producer and the native `3cecc81d` producer. Emitted C grew from 10,510,048 to
+15,591,703 bytes (48.35%); optimized
+products grew from 3,020,904 to 3,236,584 bytes (7.14%). Both products retained
+2,610 generated symbols after optimization; their largest remaining names were
+43 and 146 bytes. These symbol observations exclude typedefs and eliminated or
+inlined definitions.
+
+That one pair took 41.85 and 43.44 seconds. Its phase packets reported 162 and
+176 ms for C emission and 40,171 and 42,062 ms for the existing combined native
+compile/link phase. This is bounded shared-host evidence, not a causal timing
+conclusion or a speedup claim. Compact display spans and component framing are
+tracked separately in [#1671](https://github.com/wove-lang/wove/issues/1671).
