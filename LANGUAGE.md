@@ -111,6 +111,8 @@ Array lengths, capacities, allocation and growth counts, indices, and array rang
 
 `([] T)` owns growable storage; `([] T N)` is an inline fixed layout. Borrow permissions wrap the referred-to type: `(& ([] T))`, `(mut ([] T))`, `(& Header)`, or `(mut i32)`. An exact view keeps its extent inside the array form, such as `(& ([] u8 4))`. A fixed or exact extent can be a bare nonnegative decimal, an exact `u32` constant or expression, or a `u32` generic constant. The entry argument type is `(& ([] (& ([] u8))))`; its rows are shared byte descriptors, distinct from a view of owning byte arrays `(& ([] ([] u8)))`. These forms preserve the same element, lifetime, and mutability checks.
 
+An immutable module fixed array with non-owning elements can lend a shared view through `(& name)`. The view refers to the original static storage and preserves its declared element type and extent. Shared helper parameters can be unbounded or exact; an exact parameter requires the same extent. A static view grants no write permission or ownership transfer and must obey the function's declared return origin.
+
 `[]` is the public array type head and operation namespace. The obsolete builtins `(array T)` and `array:alloc` are rejected. `array` remains an ordinary user identifier, including in type names and receiver expressions.
 
 The `&` head denotes a shared type in type position and a shared loan in expression position. `shared` remains an ordinary user identifier.

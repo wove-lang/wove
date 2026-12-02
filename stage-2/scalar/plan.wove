@@ -29,7 +29,7 @@
 	(use wove-file "./descriptor/types.wove" (only descriptor_payload descriptor_owner_type))
 	(use wove-file "./descriptor/origin.wove" (only descriptor_origin descriptor_parameter_origin))
 	(use wove-file "./descriptor/formals.wove" (only resolve_descriptor_formals descriptor_pair_mismatch shared_owner_formal))
-	(use wove-file "./expression_rows.wove" (only binding_initializer (type ScalarExpression) borrowed_call_row expression_row expression_with_payload unsigned_constant_row signed_constant_row receiver_fact))
+	(use wove-file "./expression_rows.wove" (only binding_initializer (type ScalarExpression) borrowed_call_row expression_row expression_with_payload unsigned_constant_row signed_constant_row receiver_fact is_static_array_view))
 	(use wove-file "../source/type_forms.wove" (only reference_mode))
 	(use wove-file "./module_bindings.wove" (only find_module_name module_binding_definition find_module_binding))
 	(use wove-file "../source/flags.wove" (only (value no_cfg_flags)))
@@ -112,7 +112,7 @@
 		is_local_slice_view (value scoped_array_initializer) (value infer_shared_array) (value infer_mut_array) (value indirect_local_place) (value local_slice_view)
 		(value local_slice_projection)))
 	(use wove-file "./constants.wove" (only constant_operation published_constant_type register_standalone_constants fold_word constant_check))
-	(use wove-file "./fixed.wove" (only plan_static_iteration_view plan_fixed_slice_loan plan_fixed_initializer seed_fixed_initializer finish_heap_fixed_access finish_owned_fixed_access finish_fixed_access))
+	(use wove-file "./fixed.wove" (only static_array_view_type plan_static_array_view plan_fixed_slice_loan plan_fixed_initializer seed_fixed_initializer finish_heap_fixed_access finish_owned_fixed_access finish_fixed_access))
 	(use wove-file "./flow.wove" (only block_statement pending_statement statement_exit_state moved_owner after_block is_loop is_loop_exit is_c_value_binding is_iteration_binding is_writable_local (type ScalarStatement)
 			(value c_writable_binding) (value c_value_expression) (value c_lossless_macro_binding) (value c_null_value_binding) (value c_lossless_value_expression) (value c_value_snapshot_expression) (value c_value_assignment) (value c_handle_reference)
 			(value fixed_shared_loan) (value fixed_mut_loan) (value field_assignment) (value parameter_assignment) (value owner_assignment) (value owner_field_assignment) (value case_payload_binding)
@@ -1461,9 +1461,11 @@
 								(call expression_row value_kind actual declaration/target
 									-1i32 0u32 0u32 (bool false)))
 							(return (call entry_at node module_binding 0u32))))
+					(let static_view (bool:and (lookup.eq storage_value_lookup)
+						(u32:gtz (call static_array_view_type (& records) actual type))))
 					(if
-						(:doc "Shared static views can only satisfy read access.")
-						(bool:not (call value_matches_type type actual))
+						(:doc "Shared static descriptors and explicit fixed-array loans satisfy only their exact read contract.")
+						(bool:not (bool:or (call value_matches_type type actual) static_view))
 						(then (return (call entry_at node -1i32 24u32))))
 					(let reference (call expression_row 62u32 actual declaration/target
 						-1i32 0u32 0u32 (bool false)))
@@ -2756,18 +2758,7 @@
 				(resolved/kind.eq 62u32)
 				(then
 					(if
-						(:doc "A fixed module table enters the same typed iterator path as a local array, retaining its original immutable backing.")
-						(bool:and (inferring.and (call is_record_type resolved/type))
-							(call is_iteration_statement (& source) (& nodes) statement))
-						(then
-							(if
-								(:doc "Module storage cannot grant an exclusive iteration loan.")
-								infer_mut
-								(then (return (call entry_at reference -1i32 24u32))))
-							(return (call plan_static_iteration_view reference index resolved
-								(& records) (&mut expressions)))))
-					(if
-						(:doc "Iteration and a fallible shared slice can refer to static storage without a local loan.")
+						(:doc "Infer a static view only for iteration, a local shared binding, or a fallible shared slice.")
 						(inferring.and
 							(bool:not (bool:or
 								(u32:eq expressions[use/parent.to-u32]/kind try_slice_kind)
@@ -2775,6 +2766,22 @@
 									(bool:and (expectation.eq infer_shared_array)
 										(call local_initializer (& source) (& nodes) use statement))))))
 						(then (return (call entry_at reference -1i32 24u32))))
+					(if
+						(:doc "A fixed module table lends its original storage through the same shared descriptor used by iteration.")
+						(call is_record_type resolved/type)
+						(then
+							(if
+								(:doc "Direct inline access keeps its fixed layout for the ordinary index and permission checks.")
+								(bool:and range_source.not
+									(bool:or (call is_array_read_expectation expectation) (expectation.eq 56u32)))
+								(then (return checked)))
+							(let-mut request expectation)
+							(if
+								(:doc "A range read infers the source's exact shared element before checking its endpoints.")
+								(bool:and range_source (call is_array_read_expectation expectation))
+								(then (set request infer_shared_array)))
+							(return (call plan_static_array_view reference index resolved request
+								(& records) (&mut expressions)))))
 					(return checked)))
 			(let-mut expected expectation)
 			(if
@@ -5995,9 +6002,10 @@
 		(body
 			(let kind row/kind)
 			(if
-				(:doc "Checked local views and fixed loans retain a separate full-width size fact.")
-				(bool:or (bool:or (kind.eq optional_view_unwrap) (call is_local_slice_view kind))
-					(bool:or (kind.eq fixed_shared_loan) (kind.eq fixed_mut_loan)))
+				(:doc "Static array views, checked local views, and fixed loans retain a separate full-width size fact.")
+				(bool:or (call is_static_array_view row)
+					(bool:or (bool:or (kind.eq optional_view_unwrap) (call is_local_slice_view kind))
+						(bool:or (kind.eq fixed_shared_loan) (kind.eq fixed_mut_loan))))
 				(then (return row/array_extent)))
 			(if
 				(:doc "A range's evaluated child links to the original two endpoints.")
