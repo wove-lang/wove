@@ -16,7 +16,7 @@ from headers.shards import STANDARDS, context_owners, parse_shard
 
 
 # Stage the shared fixture and give cc and bin the same C mode and feature flags.
-def stage_project(fixtures, project, header, source, standard, flags, macro=None, selection=None):
+def stage_project(fixtures, project, header, source, standard, flags, macro=None, selection=None, library=False):
 	project.mkdir()
 	# Both bridge origins read the same native header through distinct import keys.
 	for name in ("project.wove", "oracle.h", "user.h"):
@@ -44,15 +44,18 @@ def stage_project(fixtures, project, header, source, standard, flags, macro=None
 		build["ldlibs"] = [row[0] for row in manifest_rows(libraries)]
 	config = {"profiles": [{"name": "default", "cc": {"cstd": standard},
 		"build": {"default": build}}]}
+	# Native consumers exercise Wove exports through the ordinary public library entry profile.
+	if library:
+		config["profiles"][0]["entry"] = {"lib": {"main.wove": None}}
 	(project / "wovec.jsonc").write_text(json.dumps(config))
 
 
 # Verify values through the fixture result or check the original diagnostic.
 def check_case(compiler, clang, runtime, fixtures, project, header, standard, flags, *,
 		source="probe.wove", unavailable=None, execute=False, macro=None, native_error=None, selection=None, runs=None,
-		check_only=False):
+		check_only=False, library=False):
 	flags = [*flags, "-I.", "-Wall", "-Wextra", "-Wpedantic", "-Werror"]
-	stage_project(fixtures, project, header, source, standard, flags, macro, selection)
+	stage_project(fixtures, project, header, source, standard, flags, macro, selection, library)
 	env = {**os.environ, "CLANG": clang}
 	# Check header admission independently of the runtime's deployment requirements.
 	if unavailable == "[]" or unavailable == []:
@@ -71,7 +74,8 @@ def check_case(compiler, clang, runtime, fixtures, project, header, standard, fl
 				expected, diagnostic = contract, "-"
 		check_phase(project.name, "check", result, expected, fixtures, diagnostic)
 		return
-	result = subprocess.run([compiler, "bin", "main.wove", "-o", "out"],
+	artifact = "out-library.dylib" if sys.platform == "darwin" else "out-library.so"
+	result = subprocess.run([compiler, "bin", "main.wove", "-o", artifact if library else "out"],
 		cwd=project, env=env, capture_output=True, timeout=30)
 	# Native failures preserve Clang's stream contract and leave no executable.
 	if native_error is not None:
@@ -83,6 +87,12 @@ def check_case(compiler, clang, runtime, fixtures, project, header, standard, fl
 		assert not (project / "out").exists(), project
 		return
 	assert result.returncode == 0, (project.name, result.stderr)
+	# Compile the independent C consumer in precisely the same native mode and feature/sanitizer context.
+	if library:
+		result = subprocess.run([clang, "-std=" + standard, *flags, "consumer.c",
+			str(project / artifact), "-Wl,-rpath," + str(project), "-o", "out"],
+			cwd=project, env=env, capture_output=True, timeout=30)
+		check_phase(project.name, "native-consumer", result, {"exit": 0}, fixtures)
 	# The selected profile can reuse one executable for several runtime outcomes.
 	if execute or runs is not None:
 		expected_runs = [{"exit": 42}] if runs is None else runs
@@ -160,7 +170,8 @@ def main():
 					[*flags, *json.loads(extra)], source=source, execute=execute,
 					unavailable=None if diagnostic == "-" else diagnostic,
 					selection=None if selection == "-" else selection,
-					runs=json.loads(runs[0]) if runs else None, check_only=runs[1:2] == ["check"])
+					runs=json.loads(runs[0]) if runs else None, check_only=runs[1:2] == ["check"],
+					library=runs[1:2] == ["library"])
 			# Test optional declarations according to the configured compiler's header.
 			for optional_index, (case_origin, native, macro, source, diagnostic, *mode) in enumerate(optional_cases):
 				if case_origin != origin:
@@ -186,7 +197,8 @@ def main():
 				check_case(installed, clang, runtime, fixtures, project.with_name(f"{project.name}-{label}"),
 					header, standard, [*flags, *extra_flags], source=source,
 					unavailable=None if present else diagnostic, execute=run_fixture,
-					macro=None if run_fixture else required_macros[0], selection=selection)
+					macro=None if run_fixture else required_macros[0], selection=selection,
+					library=mode[3:4] == ["library"])
 
 	# Preserve standalone output while making each scheduled shard's coverage explicit.
 	if shard_count == 1:

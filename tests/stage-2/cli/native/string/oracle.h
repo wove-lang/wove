@@ -6,6 +6,11 @@
 #include <stdint.h>
 #include <string.h>
 
+// Only the GNU comparison clients activate their independent corpus and private locale ownership.
+#ifdef WOVE_TEST_STRVERSCMP
+#include "version.h"
+#endif
+
 _Static_assert(_Generic(&strlen, size_t (*)(const char *): 1, default: 0), "native strlen prototype");
 _Static_assert(_Generic(&strcmp, int (*)(const char *, const char *): 1, default: 0), "native strcmp prototype");
 _Static_assert(_Generic(&strncmp, int (*)(const char *, const char *, size_t): 1, default: 0), "native strncmp prototype");

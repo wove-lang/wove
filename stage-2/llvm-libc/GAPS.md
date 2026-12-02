@@ -109,8 +109,9 @@ generated-C compilation are separate cross-target evidence, without a Linux
 link or runtime claim. The existing Ubuntu C interop header target supplies
 the native Linux execution path after integration.
 
-The five unsettled `sys/select.h`, `pthread.h`, `ndbm.h`, `libgen.h`, and
-`regex.h` slices remain excluded. The central `aio.h`, `complex.h`, `iconv.h`,
+The ready batch left `sys/select.h`, `pthread.h`, `ndbm.h`, `libgen.h`, and
+`regex.h` excluded. The bounded pthread query follow-up below adds a partial
+provider without a pthread identity or synchronization API. The central `aio.h`, `complex.h`, `iconv.h`,
 `setjmp.h`, `stdckdint.h`, `stdfix.h`, `sys/uio.h`, and `sys/un.h` interfaces
 also remain outside this batch. The focused termios control-character follow-up
 exposes immediate indexed storage through the selected native extent.
@@ -900,6 +901,7 @@ the rest of the native surface.
 | --- | --- |
 | `strlen` and `size_t` | The result is the byte count before the NUL. Installed fixtures cover empty, ASCII, and multibyte input with the same ABI in bundled and project bridges. |
 | `strcmp`, `strncmp`, `strcoll` | The two source views use the normal checked C-string conversion. `strncmp` uses native `size_t` and tests zero and a shared prefix. Both origins verify comparison signs. The `strcoll` fixture selects the C locale. |
+| `strverscmp` | Linux-only optional GNU declaration with two shared checked C-string views and the raw native signed result. Native digit-run length and leading-zero rules remain native behavior. Fixtures cover both directions, equal/shared input, long digit runs, unchanged input bytes, errno, and C/C.UTF-8 private locale contexts against a separate volatile C reference. Static NUL failures do not retain heap or locale owners across the fatal guard. |
 | `strerror` | Copy the borrowed native message into an optional owner. The fixture checks a retained error string against an independent C copy after a different `strerror` call. |
 | `memcmp` | Shared binary byte views use the existing `c-ext-bytes` contract for both native `size_t` extents. Embedded NUL and high-bit bytes retain unsigned-byte comparison semantics; callers receive the native signed result, with only its sign specified. Bounds are checked against both views before the native call. |
 | `strnlen` | The selected header/profile must expose the optional declaration. The normal `c-ext-cstr` adapter rejects embedded NUL, copies the supplied NUL-free bytes, and appends a terminator. Bounds may be shorter than, equal to, or longer than the logical input, including the native maximum, without exposing unterminated caller storage. Counts and results keep the native `size_t` identity. |
@@ -913,6 +915,31 @@ each provider origin and C/profile context. That executable also checks both
 out-of-bounds operands with source spans. The bounded length fixture queries
 the real declaration in the same context and retains its unavailable-selector
 diagnostic. These use the existing grouped header target and shard ownership.
+
+## Bundled `<pthread.h>` scalar queries
+
+The bounded [member follow-up #1592](https://github.com/wove-lang/wove/issues/1592)
+adds a partial provider for Darwin's `pthread_main_np` and
+`pthread_is_threaded_np`. Both preserve native `int` as `i32`.
+The first observes the actual calling thread. The second reports historical
+thread creation; joining a peer does not make it a live-thread count. Strict
+POSIX/XOpen profiles hide both native declarations, and the screened glibc
+SDKs contain the header but neither member. Authored bridge declarations remain
+trusted; Clang owns native availability and call diagnostics.
+
+The grouped fixture uses a public Wove library entry and C-exported query
+function. A separate C consumer calls it on its main thread and on a real
+native peer, comparing each raw result to an independent volatile native
+reference. Mutex/condition coordination keeps the peer alive through the main
+observations. Normal, partial setup, live-peer failure, and early completion
+paths join every created peer before destroying its backing. An instrumented
+process may already have created a thread before its first query.
+
+This slice does not expose `pthread_t`, thread creation or retained callbacks,
+attributes, cancellation, synchronization storage, initialization protocols,
+or thread-specific storage. Those require separate representation and lifetime
+contracts. The historical ready-batch presence counts above stay attributed
+to that batch; this follow-up adds one partial provider.
 
 ## Bundled `<stdint.h>` integer families
 
