@@ -173,6 +173,23 @@ static inline int format_flags(void) { return fetestexcept(FE_ALL_EXCEPT); }
 /* Reading the selected rounding mode leaves the actual result observation intact. */
 static inline int format_round(void) { return fegetround(); }
 
+/* Check the native buffer contract independently of the reference formatter's storage writes. */
+static inline bool format_bounds(const unsigned char *storage, size_t capacity, int count)
+{
+ if (capacity > fixture_format_extent) { return false; }
+ /* Zero capacity preserves the entire arena; other calls may write only their bounded prefix. */
+ for (size_t byte = 0; byte < fixture_format_storage; byte++) {
+  bool writable = byte >= fixture_format_start && byte < fixture_format_start + capacity;
+  if (!writable && storage[byte] != 0xa5) { return false; }
+ }
+ /* The terminator belongs inside capacity and is excluded from a nonnegative returned count. */
+ if (capacity != 0 && count >= 0) {
+  size_t end = (size_t)count < capacity ? (size_t)count : capacity - 1;
+  if (storage[fixture_format_start + end] != 0) { return false; }
+ }
+ return true;
+}
+
 /* Replay the same native operation and compare full guarded storage, count and errno/fenv state. */
 static inline bool format_observe(fixture_format_context *context, int width, int index, int capacity_index,
  const unsigned char *actual, size_t length, int count, int actual_errno, int flags, int rounding)
@@ -192,7 +209,8 @@ static inline bool format_observe(fixture_format_context *context, int width, in
  int expected_round = fegetround();
  bool valid = count == expected_count && actual_errno == expected_errno
   && flags == expected_flags && rounding == expected_round
-  && memcmp(actual, expected, sizeof(expected)) == 0;
+  && memcmp(actual, expected, sizeof(expected)) == 0
+  && format_bounds(actual, capacity, count) && format_bounds(expected, capacity, expected_count);
  /* Never treat a negative native count or a truncated buffer as a complete C string. */
  if (!valid) {
   fprintf(stderr, "strfrom width=%d case=%d capacity=%zu mode=%d seeded=%d count=%d/%d errno=%d/%d flags=%d/%d round=%d/%d\n",
