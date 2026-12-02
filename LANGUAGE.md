@@ -236,7 +236,7 @@ record values retain their existing restrictions and option forms.
 | Branch as a value | `(if ready (then 1i32) (else 0i32))`. The arms have the same exact type. |
 | Loop while true | `(while condition (body ...))`. |
 | Loop over a range | `(for (let i) (range start end) (body ...))`. Bounds are half-open and both `i32`, both `u32`, or both `u64`. |
-| Loop over an array | `(for (let i item) (& data) (body ...))`. Omit `i` for values only. Use `&mut` for writable elements or `move` to consume an owner. |
+| Loop over an array | `(for (let i item) (& data) (body ...))`. `i` is an immutable `u32` position relative to the iterated view. Omit `i` for values only. Use `&mut` for writable elements or `move` to consume an owner. |
 | Leave or repeat a loop | `(break)` or `(continue)`. |
 | Match an enum | `(match status (case Ok ...) (case Failed (let code) ...))`. Cover every variant or finish with `(case _ ...)`. |
 | Match an integer | `(match n (case 0 ...) (case _ ...))`. Integer matches require a final wildcard. Value matches take one same-typed copyable expression per arm. |
