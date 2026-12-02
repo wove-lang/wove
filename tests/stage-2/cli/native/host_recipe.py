@@ -115,7 +115,7 @@ def check_case(compiler, fixtures, case):
             if 'stdout_json' in expected:
                 assert result.stdout.endswith(b'\n'), (case['label'], result.stdout)
                 try:
-                    check_json(json.loads(result.stdout), expected['stdout_json'], root, str(compiler), {})
+                    check_json(json.loads(result.stdout), expected['stdout_json'], root.resolve(), str(compiler), {})
                 except AssertionError as error:
                     raise AssertionError((case['label'], error)) from error
             else:
