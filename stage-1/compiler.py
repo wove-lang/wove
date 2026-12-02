@@ -1798,13 +1798,15 @@ class FunctionEmitter:
 			)
 
 		prefix, _, predicate = expr.tag.partition(":")
-		# Match the native inline byte result and capture its integer before extracting bytes.
-		if expr.tag == "u64:to-le-bytes":
+		# Capture once and shift unsigned bits so signed encoders preserve their two's-complement bytes.
+		if expr.tag in ("u64:to-le-bytes", "i32:to-le-bytes", "i64:to-le-bytes"):
 			operand, = form(expr, arity=1).operands
-			value = self.typed(operand, U64)
-			kind = FixedArrayType(U8, 8)
+			value = self.typed(operand, prefix)
+			width = 4 if prefix == I32 else 8
+			kind = FixedArrayType(U8, width)
 			self.fixed_arrays.add(kind)
-			items = (f"(uint8_t)({value.c} >> {shift})" for shift in range(0, 64, 8))
+			bits = f"(({c_type(U32 if width == 4 else U64)}){value.c})"
+			items = (f"(uint8_t)({bits} >> {shift})" for shift in range(0, width * 8, 8))
 			return self.temporary(kind, fixed_array_braces(items))
 
 		# Decode the exact number of bytes using the runtime's endian-independent path.
