@@ -1,0 +1,196 @@
+(module inspect_function_plan
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Own one probe-free checked function graph and publish only explicitly completed semantic tables.")
+
+	(use wove-file "../project/snapshot.wove" (only (type ProjectSnapshot)))
+	(use wove-file "../../source/graph.wove" (only graph_selection copy_graph_bindings (type GraphBinding)))
+	(use wove-file "../../source/module.wove" (only (type SelectedDeclaration) (type ModuleRead)))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../scalar/trees.wove" (only (type ScalarTree)))
+	(use wove-file "../../scalar/graph.wove" (only layout_snapshot_trees signature_capacity signatures_result
+			prepare_graph_types prepare_graph_signatures (type GraphSignatures)))
+	(use wove-file "../../scalar/generics/workspace.wove" (only graph_function_workspace can_grow_function_workspace
+			(value function_workspace_full)))
+	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
+	(use wove-file "../../scalar/records.wove" (only pending_native_scalar (type ScalarRecord)))
+	(use wove-file "../../scalar/flow.wove" (only (type ScalarStatement)))
+	(use wove-file "../../scalar/expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../../scalar/plan.wove" (only plan_bodies (type CallSite) (type BodyPlan)))
+	(use wove-file "../../diagnostics/context.wove" (only no_diagnostic_context))
+
+	(struct FunctionPlan
+		(:doc `Keep the source-linked semantic workspace alive for one navigation request.
+
+		Read signature counts and rows only when signatures_valid is true. Read
+		body expression facts and the call-site count only when bodies_valid is
+		true. A body failure preserves established signatures and its original
+		diagnostic without publishing partial call-site arrays. A missing native
+		scalar category is a capability gap, not an invented semantic error.`)
+		(fields (trees ([] ScalarTree)) (nodes ([] SourceNode)) (bindings ([] GraphBinding))
+			(selected ([] SelectedDeclaration)) (views ([] ModuleRead))
+			(functions ([] ScalarFunction)) (parameters ([] ScalarParameter)) (records ([] ScalarRecord))
+			(statements ([] ScalarStatement)) (expressions ([] ScalarExpression)) (sites ([] CallSite))
+			(signatures GraphSignatures) (bodies BodyPlan) (signatures_valid bool) (bodies_valid bool)
+			(native_facts_missing bool)))
+
+	(fn function_plan_failure
+		(:doc "Retain an existing source diagnostic without granting access to any uncommitted call-site prefix.")
+		(params (file i32) (start u32) (end u32) (error u32)) (returns BodyPlan)
+		(body (return (BodyPlan.new (count 0i32) (file file) (start start) (end end)
+					(error error) (context (call no_diagnostic_context))))))
+
+	(fn new_function_plan
+		(:doc "Allocate independent zeroed semantic tables before invoking the ordinary compiler planning routines.")
+		(params (files u32) (rows i32) (functions i32) (bindings u32)) (returns FunctionPlan)
+		(body (return (FunctionPlan.new
+					(trees ([]:alloc ScalarTree files)) (nodes ([]:alloc SourceNode rows.to-u32))
+					(bindings ([]:alloc GraphBinding bindings)) (functions ([]:alloc ScalarFunction functions.to-u32))
+					(selected ([]:alloc SelectedDeclaration rows.to-u32)) (views ([]:alloc ModuleRead files))
+					(parameters ([]:alloc ScalarParameter rows.to-u32)) (records ([]:alloc ScalarRecord rows.to-u32))
+					(statements ([]:alloc ScalarStatement rows.to-u32)) (expressions ([]:alloc ScalarExpression rows.to-u32))
+					(sites ([]:alloc CallSite rows.to-u32))
+					(signatures (call signatures_result 0i32 0i32 0i32 -1i32 -1i32 0u32 0u32 0u32))
+					(bodies (call function_plan_failure -1i32 0u32 0u32 0u32))
+					(signatures_valid (bool false)) (bodies_valid (bool false)) (native_facts_missing (bool false))))))
+
+	(fn unavailable_function_plan
+		(:doc "Return an unavailable owner with no semantic tables when graph admission or workspace measurement failed.")
+		(params (file i32) (start u32) (end u32) (error u32)) (returns FunctionPlan)
+		(body
+			(let-mut plan (call new_function_plan 0u32 0i32 0i32 0u32))
+			(set plan/bodies (call function_plan_failure file start end error))
+			(return (move plan))))
+
+	(fn function_signature_failure
+		(:doc "Carry the signature checker's literal and related-declaration facts without reinterpreting the diagnostic.")
+		(params (signatures GraphSignatures)) (returns BodyPlan)
+		(body
+			(let-mut failure (call function_plan_failure signatures/file signatures/start signatures/end signatures/error))
+			(set failure/context/reason signatures/literal_reason)
+			(set failure/context/integer_type signatures/integer_type)
+			(set failure/context/related signatures/declaration_location)
+			(return failure)))
+
+	(fn copy_function_trees
+		(:doc "Copy the measured canonical tree descriptors into one fresh semantic workspace.")
+		(params (trees (& ([] ScalarTree))) (output (mut ([] ScalarTree)))) (returns void)
+		(body
+			(for
+				(:doc "Original descriptors remain unchanged while signature preparation reserves generic clones.")
+				(let index tree) (& trees)
+				(body (output.set index tree)))))
+
+	(fn native_function_fact_gap
+		(:doc "Locate the first native scalar category the normal planner still needs, without inventing its representation.")
+		(params (nodes (& ([] SourceNode))) (records (& ([] ScalarRecord))) (count i32)) (returns BodyPlan)
+		(body
+			(for
+				(:doc "Only registered layouts can require a native category; unused table capacity carries no facts.")
+				(let index) (range 0i32 count)
+				(body
+					(let record records[index.to-u32])
+					(if
+						(:doc "Retain the pending native definition's original file and span as a capability location.")
+						(call pending_native_scalar record)
+						(then
+							(let node nodes[record/native.to-u32])
+							(return (call function_plan_failure record/file
+									(node/start.sub record/source_base) (node/end.sub record/source_base) 0u32))))))
+			(return (call function_plan_failure -1i32 0u32 0u32 0u32))))
+
+	(fn check_function_workspace
+		(:doc "Reuse normal type, signature and body planning without emitting C or observing native headers.")
+		(params (snapshot (& ProjectSnapshot)) (trees (& ([] ScalarTree))) (rows i32) (functions i32)
+			(flags (& ([] u8)))) (returns FunctionPlan)
+		(body
+			(let files (& snapshot/files))
+			(let storage (& (snapshot/workspace.get arena)))
+			(let arena (& (storage.range 0u32 snapshot/length)))
+			(let original (& (snapshot/workspace.get bindings)))
+			(let modules (& (snapshot/workspace.get modules)))
+			(let context (call graph_selection snapshot/resolved))
+			(let-mut plan (call new_function_plan files.len rows functions original.len))
+			(call copy_function_trees (& trees) (&mut plan/trees))
+			(call copy_graph_bindings (& original) (&mut plan/bindings))
+			(let types (call prepare_graph_types (& arena) (& files) (& modules)
+					(&mut plan/trees) (&mut plan/bindings) context (&mut plan/nodes) (&mut plan/records)
+					(&mut plan/selected) (&mut plan/views) (& flags)))
+			(set plan/signatures types)
+			(if
+				(:doc "A type preparation failure leaves both signature and body publication disabled.")
+				types/error.gtz
+				(then
+					(set plan/bodies (call function_signature_failure types))
+					(return (move plan))))
+			(let missing (call native_function_fact_gap (& plan/nodes) (& plan/records) types/records))
+			(if
+				(:doc "A required native scalar observation is unavailable without changing or verifying the authored bridge contract.")
+				missing/file.not-ltz
+				(then
+					(set plan/native_facts_missing (bool true))
+					(set plan/bodies missing)
+					(return (move plan))))
+			(let signatures (call prepare_graph_signatures (& arena) (& files) (& modules)
+					(&mut plan/trees) (&mut plan/bindings) -1i32 context (&mut plan/nodes)
+					(&mut plan/functions) (&mut plan/parameters) (&mut plan/records)
+					(&mut plan/statements) (&mut plan/expressions) (& plan/selected) (& plan/views)
+					types/records (& flags)))
+			(set plan/signatures signatures)
+			(if
+				(:doc "Only complete normal signatures establish parameter and borrowed-result identities.")
+				signatures/error.gtz
+				(then
+					(set plan/bodies (call function_signature_failure signatures))
+					(return (move plan))))
+			(set plan/signatures_valid (bool true))
+			(let bodies (call plan_bodies (& arena) (& plan/nodes) (& plan/functions) (& plan/parameters)
+					(&mut plan/bindings) (& plan/records) (&mut plan/statements) (&mut plan/expressions)
+					(&mut plan/sites) 0u32))
+			(set plan/bodies bodies)
+			(set plan/bodies_valid bodies/error.eqz)
+			(return (move plan))))
+
+	(fn check_function_plan
+		(:doc "Measure one captured graph and grow only an explicitly exhausted generic workspace.")
+		(:expect (tests "stage-2/inspect/cases.jsonc") (issues "gh:wove-lang/wove:1555"))
+		(params (snapshot (& ProjectSnapshot)) (flags (& ([] u8)))) (returns FunctionPlan)
+		(body
+			(let resolved snapshot/resolved)
+			(let files (& snapshot/files))
+			(if
+				(:doc "A failed graph cannot become a complete empty reference or caller result.")
+				(resolved/error.gtz.or files.len.eqz)
+				(then (return (call unavailable_function_plan resolved/file resolved/start resolved/end resolved/error))))
+			(let storage (& (snapshot/workspace.get arena)))
+			(let arena (& (storage.range 0u32 snapshot/length)))
+			(let modules (& (snapshot/workspace.get modules)))
+			(let bindings (& (snapshot/workspace.get bindings)))
+			(let-mut trees ([]:alloc ScalarTree files.len))
+			(let layout (call layout_snapshot_trees (& arena) (& files) (& modules) (& bindings)
+					(&mut trees) (call graph_selection resolved)))
+			(if
+				(:doc "Tree measurements preserve source diagnostics and signed semantic row limits.")
+				layout/error.gtz
+				(then (return (call unavailable_function_plan layout/file layout/start layout/end layout/error))))
+			(let workspace (call graph_function_workspace (& arena) (& files) (& trees)
+					layout/rows (call signature_capacity (& bindings))))
+			(if
+				(:doc "An unrepresentable specialization arena publishes no speculative facts.")
+				workspace/error.gtz
+				(then (return (call unavailable_function_plan -1i32 0u32 0u32 workspace/error))))
+			(let-mut rows workspace/rows)
+			(let-mut functions workspace/functions)
+			(while
+				(:doc "Only the compiler's dedicated generic-capacity result permits a retry; semantic diagnostics return unchanged.")
+				(bool true)
+				(body
+					(let result (call check_function_workspace (& snapshot) (& trees) rows functions (& flags)))
+					(if (result/bodies/error.not-eq function_workspace_full) (then (return (move result))))
+					(if
+						(:doc "The same normal workspace-growth guard prevents signed row and signature overflow.")
+						(bool:not (call can_grow_function_workspace rows functions))
+						(then (return (call unavailable_function_plan -1i32 0u32 0u32 16u32))))
+					(set rows (rows.add rows))
+					(set functions (functions.add functions))))))
+)
