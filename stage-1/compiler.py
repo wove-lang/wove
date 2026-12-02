@@ -702,7 +702,7 @@ def read_owned_element(node: Node, records: dict[str, NamedType]) -> str | Recor
 	name = identifier(node)
 	element = records.get(name, name)
 	# Scalars and declared records have native storage layouts.
-	if element in (U8, I32, BOOL) or isinstance(element, Record):
+	if element in (U8, I32, U32, BOOL) or isinstance(element, Record):
 		return element
 	raise SourceError(node.line)
 

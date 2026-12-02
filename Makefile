@@ -248,7 +248,7 @@ test: test-stage-1 test-stage-2
 test-stage-2: $(TEST_COMPILER) test-stage-2-language test-stage-2-utilities test-stage-2-native-cli \
 	test-stage-2-interop test-stage-2-runtime test-stage-2-version
 test-stage-2-language: test-stage-2-source test-stage-2-c-ext-vocabulary $(GRAPH_LANGUAGE_TESTS) $(GRAPH_TRACKED_TESTS)
-test-stage-2-utilities: test-inspect-native-retry test-inspect-plan test-inspect-bindings test-native-scalar-observation test-native-owned-bool test-native-record-field-move test-native-inspect test-stage-2-hashing test-stage-2-json test-stage-2-cli test-stage-2-config \
+test-stage-2-utilities: test-inspect-native-retry test-inspect-plan test-inspect-bindings test-native-scalar-observation test-native-owned-u32 test-native-owned-bool test-native-record-field-move test-native-inspect test-stage-2-hashing test-stage-2-json test-stage-2-cli test-stage-2-config \
 	test-stage-2-diagnostics test-stage-2-blake2b test-stage-2-cache test-stage-2-byte-spans
 test-stage-2-interop: test-stage-2-interop-headers test-stage-2-interop-native
 test-stage-2-interop-headers: $(NATIVE_HEADER_WORK)
@@ -395,6 +395,15 @@ test-seed-owned-bool: $(STAGE1)/owned_bool/claims $(STAGE1)/owned_bool/claims.tr
 test-native-owned-bool: $(TEST_COMPILER)
 	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS) -Wall -Wextra -Wpedantic -Werror) \
 		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" tests/stage-1/owned_bool/native.tsv "$(STAGE2)/owned-bool"
+
+# Retain exact unsigned field-type codes through the existing owner and view lowering.
+.PHONY: test-seed-owned-u32 test-native-owned-u32
+test-seed-owned-u32: $(STAGE1)/owned_u32/facts $(STAGE1)/owned_u32/facts.tracked
+	sh tests/stage-1/check.sh "$(PYTHON)" "$(STAGE1)/owned_u32" tests/stage-1/owned_u32/cases.tsv
+
+test-native-owned-u32: $(TEST_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS) -Wall -Wextra -Wpedantic -Werror) \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" tests/stage-1/owned_u32/native.tsv "$(STAGE2)/owned-u32"
 
 # Use the same byte-identity and cleanup oracle for seed and final-compiler field transfers.
 .PHONY: test-seed-record-field-move test-native-record-field-move
@@ -1084,6 +1093,11 @@ $(STAGE1)/field_move/terminal: $(OWNERSHIP_TESTS)/field_move/terminal.tracking.c
 # Check Boolean field cleanup through the existing allocation ledger.
 $(STAGE1)/owned_bool/claims.tracked: $(OWNERSHIP_TESTS)/owned_bool/claims.tracking.c \
 	$(STAGE1)/owned_bool/claims.tracked.o $(STAGE1)/runtime.tracked.o tests/support/array_tracking.h
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
+
+# Match original unsigned type-code backing, flags and reverse field cleanup on both exit paths.
+$(STAGE1)/owned_u32/facts.tracked: $(OWNERSHIP_TESTS)/owned_u32/facts.tracking.c \
+	$(STAGE1)/owned_u32/facts.tracked.o $(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
 
 # Check case-scope owners and early return cleanup against the shared allocation ledger.
