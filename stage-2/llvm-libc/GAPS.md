@@ -40,7 +40,7 @@ remains open.
 | --- | --- | --- |
 | `utmpx.h` | Enumeration reset/close and Darwin history controls | Static returned records, inline character fields, and retained filename selection |
 | `uchar.h` | Native `char16_t`, `char32_t`, and optional `char8_t` aliases | Stateful conversions and their buffer/state lifetimes |
-| `threads.h` | Yield, timed sleep with nullable remainder, and scalar thread/mutex constants | Thread and TSS callbacks, mutex storage, and synchronization protocols |
+| `threads.h` | Yield, timed sleep with nullable remainder, native thread identity queries, and scalar thread/mutex constants | Thread creation/ownership, TSS callbacks, mutex storage, and synchronization protocols |
 | `syslog.h` | Close, mask control, `LOG_MASK`/`LOG_UPTO`, and scalar priority/facility/options | Retained `openlog` identity and formatted variadic logging |
 | `sys/types.h` | Ten native scalar aliases: device, group, inode, mode, link count, offset, process, byte count, signed byte count, and user | Other platform typedefs; no assumption that every typedef is scalar |
 | `sys/socket.h` | Create, listen, shutdown, socket pair, and scalar socket constants | Address/message graphs, ancillary data, and their buffer contracts |
@@ -1444,6 +1444,76 @@ always four bytes. The native typedef preserves this difference. The
 remaining descriptor, wide-string, state and varargs interfaces
 are deliberately outside this slice; their concrete contracts remain
 listed below and in each provider. Neither header has full coverage.
+
+### Display widths and Darwin scalar categories
+
+`wcwidth` and `wcswidth` (#1563) use the existing canonical `WChar` and
+`Size` identities and preserve native signed `int` results. A NUL character
+has width zero; a nonprinting character produces negative one. Widths depend
+on `LC_CTYPE` and are compared with the native implementation rather than a
+common Unicode width table. `wcswidth` borrows a counted initialized native
+wide-character view through `c-ext-array`, stopping at the first NUL or
+nonprinting value. The entire requested prefix must fit even when scanning
+stops earlier. A zero count uses valid backing in the fixtures; this does
+not invent a native allowance for a null pointer. There is no retained
+pointer, mutable output, terminator staging or returned alias.
+
+The seven Darwin scalar additions are `iswascii`, `iswhexnumber`,
+`iswideogram`, `iswnumber`, `iswphonogram`, `iswrune` and `iswspecial`.
+They take canonical `Wint`, accept WEOF or a wide character valid under the
+current locale and retain the original zero/nonzero native integer mask.
+They do not construct classification/translation descriptors. The selected
+locale must remain stable through each scalar call.
+
+The assessed macOS SDK exposes both width functions and all seven predicates
+on both architectures in C11/C17/C23 under the four original profiles.
+The two glibc SDK targets expose the widths under X/Open/GNU settings and
+omit them in ISO/POSIX-only contexts; the Darwin predicates are absent.
+Declaration-only Wove checks trust the authored optional width declarations;
+Clang handles actual native uses under the effective flags. No new feature
+override or bridge-verification mechanism is introduced.
+
+The existing wchar-buffer and wctype groups share one native private-locale
+oracle. It owns C/UTF-8 locales, preserves errno and the prior locale binding,
+and checks partial setup, normal and early cleanup. Independent native calls
+compare scalar widths, full bounded input reconstructed separately, NUL
+stopping, nonprinting failures and exact category masks. Actual read-only
+input remains unchanged. Nominal element/count/result types, later-write
+loans and native-width extent guards remain explicit controls. Bundled and
+equivalent project declarations use the same canonical identities and
+ordinary plain/optimized sanitizer recipes. SDK object and host evidence
+remain distinct from supported Linux runtime execution.
+
+[Native width contract](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/wcswidth.3.html),
+[Darwin scalar categories and input domain](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/iswalnum.3.html).
+
+### Native C thread identity queries
+
+The GNU/Linux `<threads.h>` provider adds `Thrd` for exact native `thrd_t`,
+`thrd_current` and `thrd_equal` (#1563). This uses existing native value-alias
+lowering, not a builtin integer replacement or a new compiler type. IDs pass
+through ordinary Wove helpers; equality calls the actual native operation
+and preserves its signed zero/nonzero result. Native ID queries retain no
+caller storage and create, destroy, join or detach no thread.
+
+Use valid native identifiers for the intended threads. A copied ID confers
+no ownership or lifetime extension. An identifier may be reused after its
+original thread has exited and has either been detached or joined. The
+scoped test oracle owns a separate C peer and keeps it alive through all
+comparisons, then stops and joins it before freeing its backing. Mutex-only
+failure, live-peer partial failure, normal and early returns all preserve
+errno and verify exactly-once peer joins and storage cleanup. This adds no
+Wove callback-retention, thread-management, TSS or synchronization contract.
+
+Both pinned glibc architectures expose these queries in every original
+profile under C11/C17/C23. Their `thrd_t` native representation is
+`__thrd_t`/`unsigned long`, observed as a required native type fact rather
+than a bridge compatibility proof. The Darwin SDK lacks `<threads.h>`.
+Native SDK objects do not establish Linux link/runtime coverage; the
+ordinary grouped thread recipes supply that evidence after integration.
+
+[C thread identity API](https://sourceware.org/glibc/manual/2.41/html_node/ISO-C-Thread-Management.html),
+[C11 thread IDs and reuse, §7.26.5](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf#page=401).
 
 ### Wide stream scalar operations
 
