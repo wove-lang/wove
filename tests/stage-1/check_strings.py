@@ -1,7 +1,7 @@
 # Copyright (c) 2026 wove contributors
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check decoded seed string values and source lines."""
+"""Check Seed syntax trees, decoded strings and source lines from manifests."""
 
 import json
 from pathlib import Path
@@ -33,9 +33,15 @@ def check_rejected(source: str, expected: list[str]) -> None:
 	raise AssertionError("expected a source error")
 
 
+# Require equivalent source spellings to retain every parsed node and source-line field.
+def check_equivalent(source: str, expected: list[str]) -> None:
+	canonical, = expected
+	assert parse(source) == parse(json.loads(canonical))
+
+
 # Read cases from the same manifest for both lexer spellings.
 def main(manifest: Path) -> None:
-	checks = {"value": check_value, "reject": check_rejected}
+	checks = {"value": check_value, "reject": check_rejected, "equivalent": check_equivalent}
 	for line in manifest.read_text(encoding="utf-8").splitlines():
 		if line and not line.startswith("#"):
 			mode, label, source, *expected = line.split("\t")
