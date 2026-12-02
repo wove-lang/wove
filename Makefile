@@ -247,7 +247,7 @@ test: test-stage-1 test-stage-2
 test-stage-2: $(TEST_COMPILER) test-stage-2-language test-stage-2-utilities test-stage-2-native-cli \
 	test-stage-2-interop test-stage-2-runtime test-stage-2-version
 test-stage-2-language: test-stage-2-source test-stage-2-c-ext-vocabulary $(GRAPH_LANGUAGE_TESTS) $(GRAPH_TRACKED_TESTS)
-test-stage-2-utilities: test-inspect-plan test-inspect-bindings test-native-owned-bool test-native-inspect test-stage-2-hashing test-stage-2-json test-stage-2-cli test-stage-2-config \
+test-stage-2-utilities: test-inspect-plan test-inspect-bindings test-native-owned-bool test-native-record-field-move test-native-inspect test-stage-2-hashing test-stage-2-json test-stage-2-cli test-stage-2-config \
 	test-stage-2-diagnostics test-stage-2-blake2b test-stage-2-cache test-stage-2-byte-spans
 test-stage-2-interop: test-stage-2-interop-headers test-stage-2-interop-native
 test-stage-2-interop-headers: $(NATIVE_HEADER_WORK)
@@ -373,6 +373,15 @@ test-seed-owned-bool: $(STAGE1)/owned_bool/claims $(STAGE1)/owned_bool/claims.tr
 test-native-owned-bool: $(TEST_COMPILER)
 	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS) -Wall -Wextra -Wpedantic -Werror) \
 		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" tests/stage-1/owned_bool/native.tsv "$(STAGE2)/owned-bool"
+
+# Use the same byte-identity and cleanup oracle for seed and final-compiler field transfers.
+.PHONY: test-seed-record-field-move test-native-record-field-move
+test-seed-record-field-move: $(STAGE1)/field_move/terminal
+	@status=0; "$<" || status=$$?; test "$$status" -eq 42
+
+test-native-record-field-move: $(TEST_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS) -Wall -Wextra -Wpedantic -Werror) \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" tests/stage-1/field_move/native.tsv "$(STAGE2)/record-field-move"
 
 # Run general argv fixtures through the final compiler and keep the seed subject explicit.
 test-stage-2-cli: $(CLI_PROGRAMS) $(COMMAND_PROGRAM) test-seed-cli-host-entry
@@ -1034,6 +1043,15 @@ $(STAGE1)/%.tracked.o: $(STAGE1)/%.c $(RUNTIME_HEADER)
 
 # Relink tracked fixtures when the shared allocator probe changes.
 $(STAGE1)/%.tracked: $(OWNERSHIP_TESTS)/allocations.c $(STAGE1)/%.tracked.o $(STAGE1)/runtime.tracked.o tests/support/array_tracking.h
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
+
+# Retain the native oracle declaration as an ordinary C compilation dependency.
+$(STAGE1)/field_move/terminal.c: $(OWNERSHIP_TESTS)/field_move/fixture.h
+
+# Observe terminal child-record transfer with original sibling and child allocation identities.
+$(STAGE1)/field_move/terminal: $(OWNERSHIP_TESTS)/field_move/terminal.tracking.c \
+	$(STAGE1)/field_move/terminal.tracked.o $(STAGE1)/runtime.tracked.o \
+	$(OWNERSHIP_TESTS)/field_move/fixture.h tests/support/array_order_tracking.h
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
 
 # Check Boolean field cleanup through the existing allocation ledger.
