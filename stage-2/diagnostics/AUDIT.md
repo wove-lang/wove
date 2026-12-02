@@ -570,3 +570,31 @@ parameter identity; no record grows. JSON exposes `expected_type` and
 `actual_type` without inventing an argument/operand ordinal or declaration.
 Both renderers consume the same owned message: an array index must have type
 u32. No cast, native representation equivalence or replacement is inferred.
+
+## Proven array store-value types
+
+[#1595](https://github.com/wove-lang/wove/issues/1595) reserves context reason
+37, `array_store_value_type_mismatch`, and public
+`array.store_value_type_mismatch`. Only an existing exact builtin mismatch at
+the actual value of a completed supported descriptor/fixed-scalar store can
+acquire this explanation. The receiver's checked sibling is the subscript;
+the following sibling alone is the stored value. Source 24 and that value's
+authored byte span stay unchanged.
+
+The existing planner already seeds the value with its exact receiver element
+type and copies that expectation before calling the expression checker. Pass
+that existing copied type on the failed path and confirm its closed canonical
+name against the captured proof. The parent store result type zero is not an
+element expectation. No receiver-layout lookup, spelling inference, new type
+check, success-path traversal or record growth is needed.
+
+The error-only context follows existing return, argument, operator and index
+contexts. Earlier arity, receiver, index, move/loan and nested failures retain
+their causes. Native/nominal or unproven identities, operator/call-result
+values without retained mismatch facts, unsupported rows, field assignment,
+ranges, allocation and growth remain outside this slice. Accepted storage and
+value rules do not change.
+
+The existing two-type facts use index zero and no parameter identity. JSON
+exposes `expected_type` and `actual_type`; both renderers use one owned message
+without inventing ordinals, declaration provenance or cast advice.
