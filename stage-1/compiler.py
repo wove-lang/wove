@@ -53,6 +53,14 @@ SCALAR_LIMITS = {
 	U64: (0, 2**64 - 1),
 }
 SCALAR_TYPES = (*SCALAR_LIMITS, BOOL)
+# Keep bootstrap bounds limited to names used by the shared compiler source.
+INTEGER_BOUNDS = {
+	"i32:MIN": (I32, SCALAR_LIMITS[I32][0]),
+	"i32:MAX": (I32, SCALAR_LIMITS[I32][1]),
+	"u32:MAX": (U32, SCALAR_LIMITS[U32][1]),
+	"u32:MAX-SIGNED": (U32, SCALAR_LIMITS[I32][1]),
+	"u64:MAX": (U64, SCALAR_LIMITS[U64][1]),
+}
 OWNED = "array owner"
 SHARED = "shared view"
 MUT = "mutable view"
@@ -348,10 +356,15 @@ def c_type(kind: Type) -> str:
 	return kind.c_name if isinstance(kind, (Record, NativeType)) else C_TYPE[kind]
 
 
-# Normalize a suffixed integer atom to the equivalent typed form.
+# Normalize compiler-used bounds and suffixed integers to existing typed forms.
 def value_form(node: Node) -> Form:
 	# Quoted strings and other atoms retain the ordinary form check.
 	if isinstance(node, Atom) and not node.quoted:
+		bound = INTEGER_BOUNDS.get(node.text)
+		# Bound values retain the exact primitive type and the written source line.
+		if bound is not None:
+			kind, number = bound
+			return Form(kind, (Atom(str(number), node.line),), node.line)
 		literal = INTEGER_SUFFIX.fullmatch(node.text)
 		# Reuse the typed form's range check and C emission.
 		if literal is not None and literal[2] in SCALAR_LIMITS:
@@ -902,8 +915,9 @@ class FunctionEmitter:
 		if not operations and (not is_atom or "/" not in name):
 			return node
 		root, *fields = name.split("/")
+		bound = root in INTEGER_BOUNDS and not fields
 		# All receivers start at a bare binding and project only complete identifiers.
-		if not IDENTIFIER.fullmatch(root) or not all(IDENTIFIER.fullmatch(field) for field in fields):
+		if not (bound or IDENTIFIER.fullmatch(root)) or not all(IDENTIFIER.fullmatch(field) for field in fields):
 			return node
 		# Each dot introduces exactly one complete operation name.
 		if not all(RECEIVER_OPERATION.fullmatch(operation) for operation in operations):
@@ -919,7 +933,7 @@ class FunctionEmitter:
 			if is_atom:
 				node = Form(spelling, (), line, tag_line=line)
 			return replace(node, tag=f"struct:{operations[0]}", operands=(Atom(root, line), *node.operands))
-		receiver: Node = ReceiverAtom(root, line) if operations else Atom(root, line)
+		receiver: Node = ReceiverAtom(root, line) if operations and not bound else Atom(root, line)
 		# Each segment projects a field of the preceding value or place.
 		for field in fields:
 			receiver = Form("struct:get", (receiver, Atom(field, line)), line, tag_line=line)
@@ -934,6 +948,9 @@ class FunctionEmitter:
 		if fields:
 			_, value = self.project(receiver, named=True)
 			kind = value.kind
+		# A compiler-used bound is a typed literal, including at the root of a chain.
+		elif bound:
+			kind = INTEGER_BOUNDS[root][0]
 		else:
 			kind = self.binding(receiver, read=True).value.kind
 		# Each prefix is checked as an ordinary unary expression in an isolated emitter.
