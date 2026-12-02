@@ -193,7 +193,7 @@ NATIVE_INTEROP_CHECKS := $(NATIVE_INTEROP_TESTS) test-native-numeric test-native
 	test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits test-stage-2-borrowed \
 	test-native-optional-array-fields-ledgers test-native-record-options-ledgers test-native-array-syntax-ledgers \
 	test-native-enum-array-payloads-ledgers \
-	test-native-enum-fixed-ledgers test-native-shared-index-ledgers test-native-indexed-field-ledgers
+	test-native-enum-fixed-ledgers test-native-shared-index-ledgers test-native-indexed-field-ledgers test-native-record-push-ledgers
 
 .PHONY: all clean stage-1 stage-2 self-host test test-stage-2 test-stage-2-json test-stage-2-cli test-stage-2-config test-stage-2-clang test-stage-2-diagnostics
 .PHONY: test-stage-2-hashing test-stage-2-blake2b test-stage-2-native test-stage-2-f80 test-stage-2-workers test-stage-2-process test-stage-2-version force-build-info
@@ -548,6 +548,13 @@ test-native-record-options-ledgers: $(TEST_COMPILER)
 	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS)) \
 		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
 		"$(NATIVE_CLI_FIXTURES)/record-options/tracked.tsv" "$(STAGE2)/record-option-ledgers"
+
+# Compare binding and mutable-field appends through the same independent growth and cleanup ledgers.
+.PHONY: test-native-record-push-ledgers
+test-native-record-push-ledgers: $(TEST_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS)) \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"$(OWNERSHIP_TESTS)/record_push/native.tsv" "$(STAGE2)/record-push-ledgers"
 
 # Verify bracket spellings preserve nested owner transfer and reverse cleanup order.
 .PHONY: test-native-array-syntax-ledgers
@@ -1054,6 +1061,12 @@ $(addprefix $(STAGE1)/indexed_field/,own-identity copy-identity): $(STAGE1)/inde
 # Verify owning-record appends retain payloads across growth and release every live slot once.
 $(addprefix $(STAGE1)/record_push/,normal.tracked early.tracked empty.tracked): $(STAGE1)/record_push/%.tracked: \
 	$(OWNERSHIP_TESTS)/record_push/%.tracking.c $(STAGE1)/record_push/%.tracked.o \
+	$(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
+
+# Field appends retain the exact existing binding-growth and recursive cleanup expectations.
+$(addprefix $(STAGE1)/record_push/field-,normal.tracked early.tracked empty.tracked): $(STAGE1)/record_push/field-%.tracked: \
+	$(OWNERSHIP_TESTS)/record_push/%.tracking.c $(STAGE1)/record_push/field-%.tracked.o \
 	$(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
 
