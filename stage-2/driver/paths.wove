@@ -3,77 +3,81 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Build filesystem paths for native imports and embeds without discarding components before POSIX lookup.")
 
+	(use wove-file "../text/position.wove" (only (type BytePosition) byte_position no_byte_position))
 	(use wove-file "../text/copy.wove" (only append_bytes))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 
 	(fn relative_provider_start
 		(:doc "Trim a complete current-directory prefix from a provider path when present.")
-		(params (provider (& ([] u8))) (cwd (& ([] u8)))) (returns i32)
+		(params (provider (& ([] u8))) (cwd (& ([] u8)))) (returns u32)
 		(body
 			(let width cwd.len)
 			(if
 				(:doc "A matching partial directory name still belongs to an unrelated absolute path.")
 				(bool:and (width.gtz.and (width.lt provider.len))
-					(bool:and (call same_bytes (& provider) 0i32 width
-						(& cwd) 0i32 width)
-						(bool:or (width.eq 1i32) (u8:eq provider[width] 47u8))))
+					(bool:and (call same_bytes (& provider) 0u32 width
+						(& cwd) 0u32 width)
+						(bool:or (width.eq 1u32) (u8:eq provider[width] 47u8))))
 				(then
-					(if (width.eq 1i32) (then (return width)))
+					(if (width.eq 1u32) (then (return width)))
 					(return width.inc)))
-			(return 0i32)))
+			(return 0u32)))
 
 	(fn directory_width
-		(:doc "Return the extent of the directory prefix, including its final slash if present.")
-		(params (path (& ([] u8)))) (returns i32)
+		(:doc "Return the unsigned directory-prefix width, including its final slash when present.")
+		(params (path (& ([] u8)))) (returns u32)
 		(body
-			(let-mut cursor path.len.dec)
+			(let-mut cursor path.len)
 			(while
-				(:doc "A bare filename has an empty directory prefix.")
-				(bool:and (i32:lt -1i32 cursor)
-					(u8:not-eq path[cursor] 47u8))
-				(body (set cursor cursor.dec)))
-			(return cursor.inc)))
+				(:doc "Test for remaining bytes before decrementing the reverse cursor; a bare or empty name returns zero.")
+				cursor.gtz
+				(body
+					(if (u8:eq path[cursor.dec] 47u8) (then (return cursor)))
+					(set cursor cursor.dec)))
+			(return 0u32)))
 
 	(fn path_directory_width
 		(:doc `Use the defining directory only when the requested path is relative.`)
-		(params (defining_path (& ([] u8))) (request (& ([] u8)))) (returns i32)
+		(params (defining_path (& ([] u8))) (request (& ([] u8)))) (returns u32)
 		(body
 			(if
 				(:doc `An absolute or empty path needs no prefix.`)
 				(request.len.eqz.or
-					(u8:eq request[0i32] 47u8))
-				(then (return 0i32)))
+					(u8:eq request[0u32] 47u8))
+				(then (return 0u32)))
 			(return (call directory_width (& defining_path)))))
 
 	(fn write_file_path
 		(:doc `Measure a joined path and copy it only when the complete spelling fits. Preserve POSIX path components.`)
-		(params (defining_path (& ([] u8))) (request (& ([] u8))) (output (mut ([] u8)))) (returns i32)
+		(params (defining_path (& ([] u8))) (request (& ([] u8))) (output (mut ([] u8)))) (returns BytePosition)
 		(body
 			(let width request.len)
 			(let prefix (call path_directory_width (& defining_path) (& request)))
 			(if
 				(:doc `An empty or oversized request cannot name a file.`)
 				(width.eqz.or
-					(i32:lt (i32:sub 2147483647i32 prefix) width))
-				(then (return -1i32)))
+					(bool:or (prefix.gt 4294967295u32)
+						(width.gt (u32:sub 4294967295u32 prefix))))
+				(then (return (call no_byte_position))))
 			(let length (prefix.add width))
 			(if
 				(:doc `A short caller view receives the required width without partial output.`)
 				(output.len.lt length)
-				(then (return length)))
-			(let start (call append_bytes (& (defining_path.range 0i32 prefix))
-				(&mut output) 0i32))
-			(return (call append_bytes (& request) (&mut output) start))))
+				(then (return (call byte_position length))))
+			(let start (call append_bytes (& (defining_path.range 0u32 prefix))
+				(&mut output) 0u32))
+			(let end (call append_bytes (& request) (&mut output) start))
+			(return (call byte_position end))))
 
 	(fn join_file_path
 		(:doc `Allocate the exact joined path for callers that use byte owners.`)
 		(params (defining_path (& ([] u8))) (request (& ([] u8)))) (returns ([] u8))
 		(body
-			(let-mut empty ([]:alloc u8 0i32))
+			(let-mut empty ([]:alloc u8 0u32))
 			(let length (call write_file_path (& defining_path) (& request)
 				(&mut empty)))
-			(if length.ltz (then (return (move empty))))
-			(let-mut path ([]:alloc u8 length))
+			(if length/known.not (then (return (move empty))))
+			(let-mut path ([]:alloc u8 length/value))
 			(let end (call write_file_path (& defining_path) (& request)
 				(&mut path)))
 			(return (move path))))

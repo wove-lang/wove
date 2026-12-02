@@ -3,9 +3,13 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc `Write and measure C text with the same emission path.
 
-	The measuring pass counts bytes without touching the output. Saturate at
-	one past the maximum view length. A writing pass follows only after the
+	The measuring pass counts bytes without touching the output. Keep overflow separate from
+	every valid unsigned view length. A writing pass follows only after the
 	whole checked translation unit fits inside the supplied view.`)
+
+	(use wove-file "../text/position.wove" (only byte_position no_byte_position (type BytePosition)))
+
+	(use wove-file "../text/write_result.wove" (only advance_write write_failed (type WriteResult)))
 
 	(use wove-file "../source/types.wove" (only void_type (value f16_type) (value f32_type) (value f64_type) (value f80_type) (value f128_type)
 		(value i16_type) (value u16_type) (value i64_type) (value i128_type) (value u128_type) (value i256_type) (value u256_type)))
@@ -22,43 +26,41 @@
 	(let c_extended "long double")
 	(let c_quad "wvrt_f128")
 	(let wide_type "uint64_t")
-	(let c_output_limit 2147483648u32)
 
 	(fn c_byte
-		(:doc `Count one byte and store it only in the capacity-checked writing pass.`)
-		(params (output (mut ([] u8))) (offset u32) (byte u8) (writing bool))
-		(returns u32)
+		(:doc "Count one byte with an explicit overflow state, storing it only in the writing pass.")
+		(params (output (mut ([] u8))) (offset WriteResult) (byte u8) (writing bool)) (returns WriteResult)
 		(body
+			(let next (call advance_write offset 1u32))
+			(if next/complete.not (then (return next)))
 			(if
-				(:doc "A saturated count already exceeds every possible output view.")
-				(offset.eq c_output_limit)
-				(then (return offset)))
-			(if
-				(:doc "Only the second pass has a checked output extent.")
+				(:doc "A writing pass must retain the measured capacity before touching this byte.")
 				writing
-				(then (output.set offset.to-i32 byte)))
-			(return offset.inc)))
+				(then
+					(if (offset/next.not-lt output.len) (then (return (call write_failed))))
+					(output.set offset/next byte)))
+			(return next)))
 
 	(fn c_hex_byte
 		(:doc `Write exactly two lowercase hexadecimal digits for one byte.`)
 		(:expect
 			(tests "stage-2/hashing/base16.wove")
 			(issues "gh:wove-lang/wove:171" "gh:wove-lang/wove:239"))
-		(params (byte u8) (output (mut ([] u8))) (offset u32) (writing bool))
-		(returns u32)
+		(params (byte u8) (output (mut ([] u8))) (offset WriteResult) (writing bool))
+		(returns WriteResult)
 		(body
 			(let value byte.to-u32)
 			(let high (i32:from-u32 (value.shr 4i32)))
 			(let low (i32:from-u32 (value.and 15u32)))
 			(let next (call c_byte (&mut output) offset
-				base16_alphabet[high] writing))
+				base16_alphabet[high.to-u32] writing))
 			(return (call c_byte (&mut output) next
-				base16_alphabet[low] writing))))
+				base16_alphabet[low.to-u32] writing))))
 
 	(fn c_include_prefix
 		(:doc `Append the shared preprocessing directive prefix before a checked header operand.`)
-		(params (output (mut ([] u8))) (offset u32) (writing bool))
-		(returns u32)
+		(params (output (mut ([] u8))) (offset WriteResult) (writing bool))
+		(returns WriteResult)
 		(body
 			(let-mut next offset)
 			(set next (call c_byte (&mut output) next 35u8 writing))
@@ -74,27 +76,27 @@
 
 	(fn c_span
 		(:doc `Append the exact bytes in a checked span to the measured C text.`)
-		(params (source (& ([] u8))) (start i32) (end i32)
-			(output (mut ([] u8))) (offset u32) (writing bool))
-		(returns u32)
+		(params (source (& ([] u8))) (start u32) (end u32)
+			(output (mut ([] u8))) (offset WriteResult) (writing bool))
+		(returns WriteResult)
 		(body
 			(let-mut index start)
 			(let-mut next offset)
 			(while
 				(:doc "Keep each source byte in order in both the measuring and writing passes.")
-				(index.lt end)
+				(bool:and (index.lt end) next/complete)
 				(body
 					(set next (call c_byte (&mut output) next
-						source[index] writing))
+						source[index.to-u32] writing))
 					(set index index.inc)))
 			(return next)))
 
 	(fn c_literal_text
 		(:doc `Append a complete immutable C fragment.`)
-		(params (text (& ([] u8))) (output (mut ([] u8))) (offset u32) (writing bool))
-		(returns u32)
+		(params (text (& ([] u8))) (output (mut ([] u8))) (offset WriteResult) (writing bool))
+		(returns WriteResult)
 		(body
-			(return (call c_span (& text) 0i32 text.len
+			(return (call c_span (& text) 0u32 text.len
 				(&mut output) offset writing))))
 
 	(fn c_text_fragment
@@ -104,8 +106,8 @@
 		the unused value cast, and the generated-name prefix. Codes 6 through 10
 		select control-flow text for if, else, and a pre-tested loop.
 		Code 11 writes return without a following space.`)
-		(params (output (mut ([] u8))) (offset u32) (code u32) (writing bool))
-		(returns u32)
+		(params (output (mut ([] u8))) (offset WriteResult) (code u32) (writing bool))
+		(returns WriteResult)
 		(body
 			(let-mut next offset)
 			(if
@@ -236,8 +238,8 @@
 
 	(fn c_type_text
 		(:doc `Append the exact C scalar type for a checked signature or the ABI entry.`)
-		(params (output (mut ([] u8))) (offset u32) (code u32) (writing bool))
-		(returns u32)
+		(params (output (mut ([] u8))) (offset WriteResult) (code u32) (writing bool))
+		(returns WriteResult)
 		(body
 			(if
 				(:doc "Native binary16 uses the same type in Wove and C bridge signatures.")
@@ -412,8 +414,8 @@
 
 	(fn c_cast
 		(:doc `Write a cast to one of the checked C scalar types.`)
-		(params (output (mut ([] u8))) (offset u32) (type u32) (writing bool))
-		(returns u32)
+		(params (output (mut ([] u8))) (offset WriteResult) (type u32) (writing bool))
+		(returns WriteResult)
 		(body
 			(let open (call c_byte (&mut output) offset 40u8 writing))
 			(let name (call c_type_text (&mut output) open type writing))
@@ -421,8 +423,8 @@
 
 	(fn c_i32_bias
 		(:doc `Append the signed long long constant 2147483648LL used to wrap i32 arithmetic.`)
-		(params (output (mut ([] u8))) (offset u32) (writing bool))
-		(returns u32)
+		(params (output (mut ([] u8))) (offset WriteResult) (writing bool))
+		(returns WriteResult)
 		(body
 			(let-mut next offset)
 			(set next (call c_byte (&mut output) next 50u8 writing))
@@ -445,12 +447,12 @@
 
 	(struct CNameSpelling
 		(:doc "Select the original name bytes and an optional single-byte suffix for call scratch names.")
-		(fields (start i32) (end i32) (trailing u8)))
+		(fields (start u32) (end u32) (trailing u8)))
 
 	(fn open_static_storage
 		(:doc `Write the shared storage qualifier for a read-only C definition.`)
-		(params (output (mut ([] u8))) (offset u32) (writing bool))
-		(returns u32)
+		(params (output (mut ([] u8))) (offset WriteResult) (writing bool))
+		(returns WriteResult)
 		(body
 			(let-mut cursor offset)
 			(set cursor (call c_byte (&mut output) cursor 115u8 writing))
@@ -470,8 +472,8 @@
 
 	(fn open_static_value
 		(:doc `Open read-only C storage for a value of the requested type.`)
-		(params (output (mut ([] u8))) (offset u32) (type u32) (writing bool))
-		(returns u32)
+		(params (output (mut ([] u8))) (offset WriteResult) (type u32) (writing bool))
+		(returns WriteResult)
 		(body
 			(let prefix (call open_static_storage (&mut output) offset writing))
 			(let type_end (call c_type_text (&mut output) prefix type writing))
@@ -479,8 +481,8 @@
 
 	(fn write_asset_byte
 		(:doc `Write one exact byte as a hexadecimal C initializer with a trailing comma.`)
-		(params (byte u8) (output (mut ([] u8))) (offset u32) (writing bool))
-		(returns u32)
+		(params (byte u8) (output (mut ([] u8))) (offset WriteResult) (writing bool))
+		(returns WriteResult)
 		(body
 			(let zero (call c_byte (&mut output) offset 48u8 writing))
 			(let x (call c_byte (&mut output) zero 120u8 writing))
@@ -490,8 +492,8 @@
 	(fn write_static_bytes
 		(:doc `Finish a nonempty static array declaration with its exact byte values.`)
 		(:expect (issues "gh:wove-lang/wove:176"))
-		(params (arena (& ([] u8))) (start i32) (end i32) (output (mut ([] u8))) (offset u32) (writing bool))
-		(returns u32)
+		(params (arena (& ([] u8))) (start u32) (end u32) (output (mut ([] u8))) (offset WriteResult) (writing bool))
+		(returns WriteResult)
 		(body
 			(let-mut cursor offset)
 			(set cursor (call c_byte (&mut output) cursor 91u8 writing))
@@ -503,7 +505,7 @@
 				(:doc "Keep the payload's raw bytes in their original order.")
 				(index.lt end)
 				(body
-					(set cursor (call write_asset_byte arena[index]
+					(set cursor (call write_asset_byte arena[index.to-u32]
 						(&mut output) cursor writing))
 					(set index index.inc)))
 			(set cursor (call c_byte (&mut output) cursor 125u8 writing))
@@ -552,19 +554,26 @@
 
 	(fn native_name_prefix_slot
 		(:doc "Reserve any selected native spelling with the generated prefix and room for a role and ordinal.")
-		(params (source (& ([] u8))) (start i32) (end i32)) (returns i32)
+		(params (source (& ([] u8))) (start u32) (end u32)) (returns BytePosition)
 		(body
 			(let-mut boundary start)
 			(while
 				(:doc "Count the initial w run before looking for the generated marker.")
-				(bool:and (boundary.lt end) (u8:eq source[boundary] 119u8))
+				(bool:and (boundary.lt end) (u8:eq source[boundary.to-u32] 119u8))
 				(body (set boundary boundary.inc)))
 			(if
 				(:doc "Every generated name has a w run followed by g, a role, and at least one digit.")
 				(bool:or (boundary.eq start)
-					(bool:or (i32:lt (end.sub boundary) 3i32) (u8:not-eq source[boundary] 103u8)))
-				(then (return -1i32)))
-			(return (i32:dec (boundary.sub start)))))
+					(bool:or (u32:lt (end.sub boundary) 3u32) (u8:not-eq source[boundary.to-u32] 103u8)))
+				(then (return (call no_byte_position))))
+			(return (call byte_position (u32:dec (boundary.sub start))))))
+
+	(fn has_native_name_prefix
+		(:doc "Recognize a reserved native name prefix without assigning absence a numeric slot.")
+		(params (source (& ([] u8))) (start u32) (end u32)) (returns bool)
+		(body
+			(let slot (call native_name_prefix_slot (& source) start end))
+			(return slot/known)))
 
 	(fn get_name
 		(:doc `Write a private C name as wg, a role byte, and an unpadded Base62 ordinal.
@@ -572,7 +581,7 @@
 		A source spelling or scratch suffix follows an underscore so its
 		first byte cannot be mistaken for part of the ordinal.`)
 		(params (ordinal u32) (role CNameRole) (name CNameSpelling) (source (& ([] u8)))
-			(output (mut ([] u8))) (offset u32) (name_prefix i32) (writing bool)) (returns u32)
+			(output (mut ([] u8))) (offset WriteResult) (name_prefix u32) (writing bool)) (returns WriteResult)
 		(body
 			(let-mut next offset)
 			(let-mut extra name_prefix)
@@ -584,15 +593,17 @@
 					(set extra extra.dec)))
 			(set next (call c_text_fragment (&mut output) next 5u32 writing))
 			(set next (call c_byte (&mut output) next role/tag writing))
-			(let end (next.add (u32:from-i32 (call base62_width ordinal))))
+			(let end (call advance_write next (call base62_width ordinal)))
 			(if
-				(:doc "Saturate an ordinal that would exceed the maximum admitted output span.")
-				(end.not-lt c_output_limit)
-				(then (return c_output_limit)))
+				(:doc "An overflowing ordinal width has no unsigned output endpoint.")
+				end/complete.not
+				(then (return end)))
 			(if
 				(:doc "The measured C unit reserves the full digit span before writing.")
 				writing
-				(then (call write_base62_digits ordinal (&mut output) next.to-i32 end.to-i32)))
+				(then
+					(if (end/next.gt output.len) (then (return (call write_failed))))
+					(call write_base62_digits ordinal (&mut output) next/next end/next)))
 			(let trailing name/trailing)
 			(set next end)
 			(if
@@ -625,8 +636,8 @@
 	(fn write_local_place
 		(:doc `Write a direct local or the place reached through an iteration item pointer.`)
 		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (name i32) (tree_base i32) (indirect bool)
-			(output (mut ([] u8))) (offset u32) (name_prefix i32) (writing bool))
-		(returns u32)
+			(output (mut ([] u8))) (offset WriteResult) (name_prefix u32) (writing bool))
+		(returns WriteResult)
 		(body
 			(let-mut cursor offset)
 			(if
@@ -646,9 +657,9 @@
 	(fn write_local_name
 		(:doc "Write the defining binding's ordinal and exact source spelling at each use.")
 		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (index i32) (tree_base i32)
-			(output (mut ([] u8))) (offset u32) (name_prefix i32) (writing bool)) (returns u32)
+			(output (mut ([] u8))) (offset WriteResult) (name_prefix u32) (writing bool)) (returns WriteResult)
 		(body
-			(let name nodes[index])
+			(let name nodes[index.to-u32])
 			(let ordinal name/c_ordinal)
 			(return (call get_name (call scoped_name_ordinal ordinal (index.sub tree_base))
 				(call scoped_name_role local_role ordinal)
@@ -660,7 +671,7 @@
 	(fn write_callback_adapter_name
 		(:doc "Name the file-scope adapter by its unique packed argument row.")
 		(params (index i32)
-			(output (mut ([] u8))) (offset u32) (name_prefix i32) (writing bool)) (returns u32)
+			(output (mut ([] u8))) (offset WriteResult) (name_prefix u32) (writing bool)) (returns WriteResult)
 		(body
 			(return (call get_name index.to-u32
 				(CNameRole.new (tag callback_adapter_role))
@@ -670,9 +681,9 @@
 	(fn write_temporary_name
 		(:doc "Use the capture anchor's ordinal within its containing function.")
 		(params (nodes (& ([] SourceNode))) (index i32)
-			(output (mut ([] u8))) (offset u32) (name_prefix i32) (writing bool)) (returns u32)
+			(output (mut ([] u8))) (offset WriteResult) (name_prefix u32) (writing bool)) (returns WriteResult)
 		(body
-			(let name nodes[index])
+			(let name nodes[index.to-u32])
 			(let ordinal name/c_ordinal)
 			(return (call get_name (call scoped_name_ordinal ordinal index)
 				(call scoped_name_role temporary_role ordinal)
@@ -682,9 +693,9 @@
 	(fn write_loop_label
 		(:doc "Use the destination loop's ordinal at the label and every break targeting it.")
 		(params (nodes (& ([] SourceNode))) (loop i32)
-			(output (mut ([] u8))) (offset u32) (name_prefix i32) (writing bool)) (returns u32)
+			(output (mut ([] u8))) (offset WriteResult) (name_prefix u32) (writing bool)) (returns WriteResult)
 		(body
-			(let name nodes[loop])
+			(let name nodes[loop.to-u32])
 			(let ordinal name/c_ordinal)
 			(return (call get_name (call scoped_name_ordinal ordinal loop)
 				(call scoped_name_role loop_label_role ordinal)

@@ -49,6 +49,10 @@ CACHE_PROGRAMS := $(addprefix $(STAGE2)/cache/,format context store)
 JSON_FIXTURES := tests/stage-2/json
 JSON_CASES := $(JSON_FIXTURES)/cases.tsv
 JSON_PROGRAMS := $(addprefix $(STAGE2)/json/,writer writer_errors reader reader_errors utf8 frame)
+BYTE_SPAN_FIXTURES := tests/stage-2/byte_spans
+BYTE_SPAN_PROGRAMS := $(addprefix $(STAGE2)/byte_spans/,writer c_writer capacity diagnostic tree)
+BYTE_SPAN_RUNTIME := $(STAGE2)/byte_spans/runtime
+BYTE_SPAN_MACROS := $(STAGE2)/byte_spans/runtime_macros.o
 DIAGNOSTIC_FIXTURES := tests/stage-2/diagnostics
 DIAGNOSTIC_PROGRAM := $(STAGE2)/diagnostics/json
 DIAGNOSTIC_PACKET := $(STAGE2)/diagnostics/packet
@@ -115,7 +119,7 @@ SOURCE_PROBE_ROOT := tests/support/source_probe/main.wove
 SEED_SOURCE_ABI := $(STAGE1)/source-abi
 SEED_SOURCE_ABI_ROOT := tests/stage-2/source_scan.wove
 SEED_SOURCE_ABI_EMITTER := tests/stage-2/emit_source_probe.py
-UNIT_PROGRAMS := $(HASHING_PROGRAMS) $(JSON_PROGRAMS) $(CLI_PROGRAMS) $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTIC_REFERENCE) $(DIAGNOSTIC_CALL_REFERENCE) $(DIAGNOSTIC_ARGUMENT_TYPES) $(DIAGNOSTIC_LEXICAL) $(DIAGNOSTIC_INTEGERS) $(DIAGNOSTIC_DECLARATIONS) $(DIAGNOSTIC_RETURNS) $(DIAGNOSTIC_FIELD_REFERENCE) $(SCALAR_KIND_CHECK) $(BORROWED_TYPE_CHECK) $(DESCRIPTOR_PROVENANCE_CHECK) $(DESCRIPTOR_FORMAL_CHECK) $(NUMERIC_SITE_CHECK)
+UNIT_PROGRAMS := $(HASHING_PROGRAMS) $(JSON_PROGRAMS) $(BYTE_SPAN_PROGRAMS) $(CLI_PROGRAMS) $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTIC_REFERENCE) $(DIAGNOSTIC_CALL_REFERENCE) $(DIAGNOSTIC_ARGUMENT_TYPES) $(DIAGNOSTIC_LEXICAL) $(DIAGNOSTIC_INTEGERS) $(DIAGNOSTIC_DECLARATIONS) $(DIAGNOSTIC_RETURNS) $(DIAGNOSTIC_FIELD_REFERENCE) $(SCALAR_KIND_CHECK) $(BORROWED_TYPE_CHECK) $(DESCRIPTOR_PROVENANCE_CHECK) $(DESCRIPTOR_FORMAL_CHECK) $(NUMERIC_SITE_CHECK)
 NATIVE_FIXTURE_C := $(addsuffix .c,$(TEST_RUNNER))
 SEED_TARGET := stage-1/target.py
 SEED := stage-1/wovec.py stage-1/syntax.py stage-1/compiler.py stage-1/bridge_types.py stage-1/environment.py stage-1/inputs.py stage-1/make_deps.py $(SEED_TARGET)
@@ -217,7 +221,7 @@ test-stage-2: $(TEST_COMPILER) test-stage-2-language test-stage-2-utilities test
 	test-stage-2-interop test-stage-2-runtime test-stage-2-version
 test-stage-2-language: test-stage-2-source $(GRAPH_LANGUAGE_TESTS) $(GRAPH_TRACKED_TESTS)
 test-stage-2-utilities: test-stage-2-hashing test-stage-2-json test-stage-2-cli test-stage-2-config \
-	test-stage-2-diagnostics test-stage-2-blake2b test-stage-2-cache
+	test-stage-2-diagnostics test-stage-2-blake2b test-stage-2-cache test-stage-2-byte-spans
 test-stage-2-interop: test-stage-2-interop-headers test-stage-2-interop-native
 test-stage-2-interop-headers: $(NATIVE_HEADER_TESTS) test-stage-2-header-shards
 test-stage-2-interop-native: $(GRAPH_INTEROP_TESTS) $(NATIVE_INTEROP_CHECKS) test-stage-2-clang test-stage-2-f80
@@ -275,6 +279,22 @@ test-stage-2-hashing: $(HASHING_PROGRAMS) $(HASHING_NATIVE_PROGRAMS)
 # Run the standalone JSON utilities with the same manifest runner as the seed.
 test-stage-2-json: $(JSON_PROGRAMS)
 	sh tests/stage-1/check.sh "$(PYTHON)" "$(STAGE2)/json" "$(JSON_CASES)"
+
+# Exercise full-width byte cursors and native fault coordinates without large allocations.
+.PHONY: test-stage-2-byte-spans
+test-stage-2-byte-spans: $(BYTE_SPAN_PROGRAMS) $(BYTE_SPAN_RUNTIME) $(BYTE_SPAN_MACROS)
+	sh tests/stage-1/check.sh "$(PYTHON)" "$(STAGE2)/byte_spans" "$(BYTE_SPAN_FIXTURES)/cases.tsv"
+	$(PYTHON) tests/stage-2/cli/native/check.py --host "$(BYTE_SPAN_RUNTIME)" "$(BYTE_SPAN_FIXTURES)/runtime.tsv"
+
+# Call the production runtime directly so its source-span ABI is the test subject.
+$(BYTE_SPAN_RUNTIME): $(BYTE_SPAN_FIXTURES)/runtime.c runtime/wove_runtime.c runtime/wove_runtime.h Makefile
+	@mkdir -p "$(@D)"
+	$(CLANG) -std=c11 $(CFLAGS) -D_XOPEN_SOURCE=700 -D_DARWIN_C_SOURCE -D_GNU_SOURCE -pthread -I runtime "$<" runtime/wove_runtime.c -lm -o "$@"
+
+# Compile native vector macros and runtime definitions in one unit to retain their span ABI.
+$(BYTE_SPAN_MACROS): $(BYTE_SPAN_FIXTURES)/runtime_macros.c runtime/wove_runtime.c runtime/wove_runtime.h Makefile
+	@mkdir -p "$(@D)"
+	$(CLANG) -std=c11 $(CFLAGS) -D_XOPEN_SOURCE=700 -D_DARWIN_C_SOURCE -D_GNU_SOURCE -pthread -I runtime -c "$<" -o "$@"
 
 # Check the standalone diagnostic serializer and JSON reader together.
 test-stage-2-diagnostics: $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTIC_REFERENCE) $(DIAGNOSTIC_CALL_REFERENCE) $(DIAGNOSTIC_ARGUMENT_TYPES) $(DIAGNOSTIC_LEXICAL) $(DIAGNOSTIC_INTEGERS) $(DIAGNOSTIC_DECLARATIONS) $(DIAGNOSTIC_RETURNS) $(DIAGNOSTIC_FIELD_REFERENCE)

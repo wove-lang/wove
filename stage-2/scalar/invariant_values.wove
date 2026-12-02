@@ -3,16 +3,18 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Recover exact integers and lengths from existing checker facts.")
 
+	(use wove-file "../source/array_extent.wove" (only array_extent no_array_extent (type ArrayExtent)))
+
 	(use wove-file "./expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/types.wove" (only builtin_type_keyword is_builtin_integer is_128bit_integer))
 	(use wove-file "../source/literals.wove" (only integer_atom integer_scalar read_integer_magnitude (type IntegerMagnitude)))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../source/graph.wove" (only (type GraphBinding)))
-	(use wove-file "../source/generics.wove" (only generic_i32_value (value normalized_i32_literal)))
+	(use wove-file "../source/generics.wove" (only generic_i32_value (value normalized_i32_literal) (value normalized_u32_literal)))
 	(use wove-file "../source/array_growth.wove" (only (value array_try_alloc_kind)))
 	(use wove-file "../source/integer_ops.wove" (only integer_operator is_integer_step))
-	(use wove-file "./constants.wove" (only fold_i32))
+	(use wove-file "./constants.wove" (only fold_word))
 	(use wove-file "./constant_arithmetic.wove" (only apply_word_constant_operation constant_word_mask constant_word_sign))
 	(use wove-file "./generics/workspace.wove" (only subtree_limit))
 	(use wove-file "./trees.wove" (only source_span_owner))
@@ -46,6 +48,12 @@
 			(return (InvariantInteger.new (known known) (negative negative)
 				(magnitude (IntegerMagnitude.new (highest 0u32) (upper 0u32) (high 0u32) (low magnitude)))))))
 
+	(fn unsigned_integer
+		(:doc "Keep an optional array length as an exact nonnegative invariant value.")
+		(params (value u32) (known bool)) (returns InvariantInteger)
+		(body (return (InvariantInteger.new (known known) (negative (bool false))
+			(magnitude (IntegerMagnitude.new (highest 0u32) (upper 0u32) (high 0u32) (low value)))))))
+
 	(fn invariant_word
 		(:doc "Interpret a proved word at its exact width without losing unsigned high bits or narrow signed minima.")
 		(params (bits u32) (type u32)) (returns InvariantInteger)
@@ -62,7 +70,7 @@
 
 	(fn literal_integer
 		(:doc "Read an already validated magnitude using the source literal reader.")
-		(params (source (& ([] u8))) (start i32) (end i32) (radix i32) (type u32) (negative bool))
+		(params (source (& ([] u8))) (start u32) (end u32) (radix i32) (type u32) (negative bool))
 		(returns InvariantInteger)
 		(body
 			(return (InvariantInteger.new (known (bool true)) (negative negative)
@@ -76,7 +84,7 @@
 		(body
 			(let unknown (call small_integer 0i32 (bool false)))
 			(if (bool:not (call is_builtin_integer type)) (then (return unknown)))
-			(let node nodes[bound])
+			(let node nodes[bound.to-u32])
 			(let-mut start node/start)
 			(let-mut end node/end)
 			(let-mut type_start end)
@@ -91,22 +99,22 @@
 				(else
 					(let head node/first_child)
 					(if head.ltz (then (return unknown)))
-					(let operand nodes[head]/next_sibling)
+					(let operand nodes[head.to-u32]/next_sibling)
 					(if operand.ltz (then (return unknown)))
-					(let literal nodes[operand])
+					(let literal nodes[operand.to-u32])
 					(if
 						(:doc "Only a complete typed integer literal supplies a bound.")
-						(bool:or (u32:not-eq nodes[head]/kind 1u32)
+						(bool:or (u32:not-eq nodes[head.to-u32]/kind 1u32)
 							(bool:or (literal/kind.not-eq 1u32) literal/next_sibling.not-ltz))
 						(then (return unknown)))
-					(set type_start nodes[head]/start)
-					(set type_end nodes[head]/end)
+					(set type_start nodes[head.to-u32]/start)
+					(set type_end nodes[head.to-u32]/end)
 					(set start literal/start)
 					(set end literal/end)))
 			(let actual (call builtin_type_keyword (& source) type_start (type_end.sub type_start)))
 			(if (actual.not-eq type) (then (return unknown)))
 			(let spelling (call integer_scalar (& source) start end type))
-			(if spelling/digits.ltz (then (return unknown)))
+			(if spelling/issue.gtz (then (return unknown)))
 			(return (call literal_integer (& source) spelling/digits end spelling/radix type spelling/negative))))
 
 	(fn invariant_literal_integer
@@ -115,9 +123,13 @@
 		(body
 			(let format row/target)
 			(if
+				(:doc "A substituted unsigned literal uses its full-width payload rather than a signed source span.")
+				 (format.eq normalized_u32_literal)
+				(then (return (call unsigned_integer row/word (bool true)))))
+			(if
 				(:doc "A substituted constant stores its signed bits directly instead of a source digit span.")
 				(format.eq normalized_i32_literal)
-				(then (return (call small_integer row/start (bool true)))))
+				(then (return (call small_integer (call generic_i32_value row/word) (bool true)))))
 			(if format.not-ltz (then (return (call small_integer format (bool true)))))
 			(return (call literal_integer (& source) row/start row/end
 				(i32:sub 0i32 format) row/type row/negative))))
@@ -129,7 +141,7 @@
 		(body
 			(if (row/kind.not-eq 62u32) (then (return value)))
 			(let name row/target)
-			(let declaration statements[nodes[name]/parent])
+			(let declaration statements[nodes[name.to-u32]/parent.to-u32])
 			(if
 				(:doc "The checked name identifies a module initializer in its defining file.")
 				(bool:and (declaration/kind.eq 62u32) (declaration/target.eq name))
@@ -137,7 +149,7 @@
 			(return -1i32)))
 
 	(fn known_invariant_integer
-		(:doc "Use checked literal rows and exact i32 module constants. Local or foreign reads have no proof.")
+		(:doc "Use checked literal rows and exact signed or unsigned module words. Local or foreign reads have no proof.")
 		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (files (& ([] SuppliedFile)))
 			(bindings (mut ([] GraphBinding))) (value i32) (row ScalarExpression))
 		(returns InvariantInteger)
@@ -152,16 +164,16 @@
 					(return (call invariant_literal_integer (& source) row))))
 			(if
 				(:doc "A checked module value can reuse the constant evaluator without confusing a local shadow for a constant.")
-				(bool:and (row/kind.eq 62u32) (type.eq 5u32))
+				(bool:and (row/kind.eq 62u32) (bool:or (type.eq 5u32) (type.eq 11u32)))
 				(then
-					(let file (call source_span_owner (& files) nodes[value]/start -1i32))
+					(let file (call source_span_owner (& files) nodes[value.to-u32]/start -1i32))
 					(if file.ltz (then (return unknown)))
-					(let folded (call fold_i32 (& source) (& nodes)
-						(&mut bindings) value file files[file]/source_start))
+					(let folded (call fold_word (& source) (& nodes)
+						(&mut bindings) value file files[file.to-u32]/source_start type))
 					(if
 						(:doc "Only a successful constant result is an exact value for a bound comparison.")
 						folded/error.eqz
-						(then (return (call small_integer (call generic_i32_value folded/bits) (bool true)))))))
+						(then (return (call invariant_word folded/bits type))))))
 			(return unknown)))
 
 	(fn fold_field_word
@@ -171,10 +183,10 @@
 		(returns InvariantInteger)
 		(body
 			(let unknown (call small_integer 0i32 (bool false)))
-			(let limit (call subtree_limit (& nodes) root nodes.len))
+			(let limit (call subtree_limit (& nodes) root nodes.len.to-i32))
 			(let capacity (limit.sub root))
 			(if capacity.not-gtz (then (return unknown)))
-			(let-mut stack ([]:alloc InvariantWordFrame capacity))
+			(let-mut stack ([]:alloc InvariantWordFrame capacity.to-u32))
 			(let-mut depth 0i32)
 			(let-mut index root)
 			(let-mut result 0u32)
@@ -186,7 +198,7 @@
 						(:doc "A nonnegative row is the next operand to evaluate.")
 						index.not-ltz
 						(then
-							(let row expressions[index])
+							(let row expressions[index.to-u32])
 							(if (row/type.not-eq type) (then (return unknown)))
 							(let kind row/kind)
 							(let operator (call integer_operator kind))
@@ -201,16 +213,16 @@
 										(:doc "A binary operation retains its right operand while evaluating its left.")
 										(bool:not (call is_integer_step kind))
 										(then
-											(set right nodes[first]/next_sibling)
+											(set right nodes[first.to-u32]/next_sibling)
 											(if right.ltz (then (return unknown)))))
-									(stack.set depth (InvariantWordFrame.new (kind kind) (right right) (left 0u32)))
+									(stack.set depth.to-u32 (InvariantWordFrame.new (kind kind) (right right) (left 0u32)))
 									(set depth depth.inc)
 									(set index first))
 								(else
 									(let origin (call invariant_value_origin (& nodes)
 										(& statements) row index))
 									(if origin.ltz (then (return unknown)))
-									(let literal expressions[origin])
+									(let literal expressions[origin.to-u32])
 									(if
 										(:doc "An operand must already be a checked literal or an evaluated immutable module initializer.")
 										(bool:or (literal/kind.not-eq 1u32) (literal/type.not-eq type))
@@ -222,13 +234,13 @@
 						(else
 							(if depth.eqz (then (return (call invariant_word result type))))
 							(let top depth.dec)
-							(let frame stack[top])
+							(let frame stack[top.to-u32])
 							(let kind frame/kind)
 							(if
 								(:doc "A pending right operand starts after the left word has been saved.")
 								frame/right.not-ltz
 								(then
-									(stack.set top (InvariantWordFrame.new (kind kind) (right -1i32) (left result)))
+									(stack.set top.to-u32 (InvariantWordFrame.new (kind kind) (right -1i32) (left result)))
 									(set index frame/right))
 								(else
 									(let step (call is_integer_step kind))
@@ -245,7 +257,7 @@
 			(bindings (mut ([] GraphBinding))) (statements (& ([] ScalarStatement)))
 			(expressions (& ([] ScalarExpression))) (value i32)) (returns InvariantInteger)
 		(body
-			(let row expressions[value])
+			(let row expressions[value.to-u32])
 			(let type row/type)
 			(if
 				(:doc "Only field writes request arithmetic proofs from checked operands.")
@@ -262,7 +274,7 @@
 			(if (bool:not (call is_builtin_integer type)) (then (return unknown)))
 			(let origin (call invariant_value_origin (& nodes) (& statements) row value))
 			(if origin.ltz (then (return unknown)))
-			(let initializer expressions[origin])
+			(let initializer expressions[origin.to-u32])
 			(if
 				(:doc "Only a literal of the binding's exact integer type supplies a sign and magnitude.")
 				(bool:and (initializer/kind.eq 1u32) (initializer/type.eq type))
@@ -274,26 +286,26 @@
 		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (files (& ([] SuppliedFile)))
 			(bindings (mut ([] GraphBinding))) (parameters (& ([] ScalarParameter))) (records (& ([] ScalarRecord)))
 			(expressions (& ([] ScalarExpression))) (row ScalarExpression))
-		(returns i32)
+		(returns ArrayExtent)
 		(body
 			(if
 				(:doc "The checked fixed-array type determines length independently of the stored elements.")
 				(call is_record_type row/type)
 				(then
-					(let layout records[(call record_index row/type)])
-					(if (call is_fixed_array layout) (then (return layout/count)))))
-			(if (row/kind.eq 60u32) (then (return (row/asset_end.sub row/asset_start))))
+					(let layout records[(u32:from-i32 (call record_index row/type))])
+					(if (call is_fixed_array layout) (then (return (call array_extent layout/fixed_extent))))))
+			(if (row/kind.eq 60u32) (then (return (call array_extent (row/bytes_end.sub row/bytes_start)))))
 			(if
 				(:doc "On a fresh allocation, a known nonnegative count is the allocated length.")
 				(row/kind.eq 41u32)
 				(then
 					(let count (call known_invariant_integer (& source) (& nodes)
-						(& files) (&mut bindings) row/first expressions[row/first]))
+						(& files) (&mut bindings) row/first expressions[row/first.to-u32]))
 					(if
 						(:doc "Only a valid nonnegative exact count supplies a length.")
 						(count/known.and count/negative.not)
-						(then (return count/magnitude/low.to-i32)))
-					(return -1i32)))
+						(then (return (call array_extent count/magnitude/low))))
+					(return (call no_array_extent))))
 			(return (call known_loan_extent (& source) (& nodes)
 				row (& parameters) (& expressions)))))
 
@@ -316,7 +328,7 @@
 			(let type (call array_owner_element (& records) owner))
 			(if (bool:not (call is_record_type type)) (then (return none)))
 			(let count (call known_invariant_integer (& source) (& nodes)
-				(& files) (&mut bindings) row/first expressions[row/first]))
+				(& files) (&mut bindings) row/first expressions[row/first.to-u32]))
 			(if
 				(:doc "Zero is empty and a known negative count cannot produce a live element.")
 				(count/known.and (count/negative.or count/magnitude/low.eqz))

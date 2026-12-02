@@ -98,8 +98,8 @@
 
 
 	(struct BundleCursor
-		(:doc "The next file identity and byte offset. A negative width indicates overflow.")
-		(fields (count i32) (width i32)))
+		(:doc "The next signed file identity and unsigned byte offset, with overflow recorded independently.")
+		(fields (count i32) (width u32) (valid bool)))
 
 	(fn append_bundled_source
 		(:doc "Account for one path and payload and write them when the file table is present.")
@@ -107,20 +107,18 @@
 			(files (mut ([] SuppliedFile))) (cursor BundleCursor))
 		(returns BundleCursor)
 		(body
+			(if cursor/valid.not (then (return cursor)))
 			(let start cursor/width)
-			(if start.ltz (then (return cursor)))
 			(let path_width path.len)
 			(let source_width source.len)
+			(let path_end_wide (u64:add start.to-u64 path_width.to-u64))
+			(let source_end_wide (u64:add path_end_wide source_width.to-u64))
 			(if
-				(:doc "Each path must fit the signed source-offset range.")
-				(i32:lt (i32:sub 2147483647i32 start) path_width)
-				(then (return (BundleCursor.new (count 0i32) (width -1i32)))))
-			(let path_end (start.add path_width))
-			(if
-				(:doc "The full provider payload must fit after the path.")
-				(i32:lt (i32:sub 2147483647i32 path_end) source_width)
-				(then (return (BundleCursor.new (count 0i32) (width -1i32)))))
-			(let source_end (path_end.add source_width))
+				(:doc "Measure path and payload together before narrowing or publishing any byte range.")
+				(source_end_wide.gt 4294967295u64)
+				(then (return (BundleCursor.new (count 0i32) (width 0u32) (valid (bool false))))))
+			(let path_end path_end_wide.to-u32)
+			(let source_end source_end_wide.to-u32)
 			(let identity cursor/count)
 			(if
 				(:doc "A sized file table enables one direct copy from each view into the graph arena.")
@@ -128,11 +126,11 @@
 				(then
 					(let copied_path (call append_bytes (& path) (&mut arena) start))
 					(let copied_source (call append_bytes (& source) (&mut arena) copied_path))
-					(files.set identity (SuppliedFile.new (identity identity)
+					(files.set identity.to-u32 (SuppliedFile.new (identity identity)
 						(path_start start) (path_end path_end) (source_start path_end)
 						(source_end copied_source) (bundled identity.gtz)
 						(c_header_exclusions (call excluded_c_header_bits (& source)))))))
-			(return (BundleCursor.new (count identity.inc) (width source_end)))))
+			(return (BundleCursor.new (count identity.inc) (width source_end) (valid (bool true))))))
 
 	(fn pack_bundled_sources
 		(:doc "Visit the entry and each bundled provider in identity order for both sizing and writing.")
@@ -143,7 +141,7 @@
 		(returns BundleCursor)
 		(body
 			(let-mut cursor (call append_bundled_source (& path) (& source)
-				(&mut arena) (&mut files) BundleCursor.alloc))
+				(&mut arena) (&mut files) (BundleCursor.new (count 0i32) (width 0u32) (valid (bool true)))))
 			(set cursor (call append_bundled_source (& stdlib_path) (& stdlib_source)
 				(&mut arena) (&mut files) cursor))
 			(set cursor (call append_bundled_source (& stdio_path) (& stdio_source)
@@ -300,7 +298,7 @@
 		(returns BundleCursor)
 		(body
 			(let-mut arena ([]:new ([] u8 0)))
-			(let-mut files ([]:alloc SuppliedFile 0i32))
+			(let-mut files ([]:alloc SuppliedFile 0u32))
 			(return (call pack_bundled_sources (& path) (& source)
 				(&mut arena) (&mut files)))))
 
@@ -308,7 +306,7 @@
 		(:doc "Populate the measured arena and file table and return the written length.")
 		(params (path (& ([] u8))) (source (& ([] u8)))
 			(arena (mut ([] u8))) (files (mut ([] SuppliedFile))))
-		(returns i32)
+		(returns u32)
 		(body
 			(let written (call pack_bundled_sources (& path) (& source)
 				(&mut arena) (&mut files)))

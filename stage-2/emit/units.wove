@@ -3,6 +3,8 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Partition and emit an already checked graph as numbered C units.")
 
+	(use wove-file "../text/write_result.wove" (only written_offset write_failed (type WriteResult)))
+
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../hashing/base62.wove" (only write_base62_filename))
 	(use wove-file "../c/arguments.wove" (only (value c_storage_init_always_mode) c_checked_string_mode c_consume_mode c_handle_mut_mode
@@ -41,10 +43,14 @@
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 
 	(struct UnitIndex
-		(:doc "Store an emitted boundary or unit row index in the numbered translation unit table.")
+		(:doc "Store a numbered-unit identity independently of byte output boundaries.")
 		(fields (value i32)))
 
-	(let max_unit_name_length 21i32)
+	(struct UnitBoundary
+		(:doc "Publish a complete byte end independently of an unused output slot or a signed unit identity.")
+		(fields (end u32) (written bool)))
+
+	(let max_unit_name_length 21u32)
 	(let unit_prefix "unit-")
 	(let unit_extension ".c")
 	(let program_include "#include \"program.h\"\n")
@@ -52,24 +58,26 @@
 
 	(fn write_unit_name
 		(:doc "Write a numbered C filename using a case-safe seven-digit Base62 ordinal.")
-		(params (ordinal i32) (output (mut ([] u8)))) (returns i32)
+		(params (ordinal i32) (output (mut ([] u8)))) (returns WriteResult)
 		(body
-			(if ordinal.ltz (then (return 0i32)))
-			(let-mut digits ([]:alloc u8 14i32))
-			(let count (call write_base62_filename ordinal.to-u32 (&mut digits) 0i32 7i32))
+			(if ordinal.ltz (then (return (call write_failed))))
+			(let-mut digits ([]:alloc u8 14u32))
+			(let written (call write_base62_filename ordinal.to-u32 (&mut digits) 0u32 7u32))
+			(if written/complete.not (then (return (call write_failed))))
+			(let count written/next)
 			(if
 				(:doc "Reserve the full spelling before writing the first output byte.")
-				(output.len.lt (i32:add (unit_prefix.len.add count) unit_extension.len))
-				(then (return 0i32)))
-			(let start (call c_literal_text (& unit_prefix) (&mut output) 0u32 (bool true)))
-			(let end (call c_literal_text (& (digits.range 0i32 count)) (&mut output) start (bool true)))
-			(return (i32:from-u32 (call c_literal_text (& unit_extension) (&mut output) end (bool true))))))
+				(output.len.lt (u32:add (unit_prefix.len.add count) unit_extension.len))
+				(then (return (call write_failed))))
+			(let start (call c_literal_text (& unit_prefix) (&mut output) (call written_offset 0u32) (bool true)))
+			(let end (call c_literal_text (& (digits.range 0u32 count)) (&mut output) start (bool true)))
+			(return (call c_literal_text (& unit_extension) (&mut output) end (bool true)))))
 
 	(fn balance_groups
 		(:doc "Distribute the items over a positive unit count, giving the first groups any extra items.")
 		(params (units i32) (groups (mut ([] UnitIndex)))) (returns void)
 		(body
-			(let items groups.len.to-u32)
+			(let items groups.len)
 			(let count units.to-u32)
 			(let share (i32:from-u32 (items.div count)))
 			(let extra (i32:from-u32 (items.rem count)))
@@ -85,7 +93,7 @@
 						(:doc "Give every item in the contiguous range the same unit.")
 						(item.lt stop)
 						(body
-							(groups.set item (UnitIndex.new (value unit)))
+							(groups.set item.to-u32 (UnitIndex.new (value unit)))
 							(set item item.inc)))
 					(set unit unit.inc)))))
 
@@ -95,15 +103,15 @@
 		(params (functions (& ([] ScalarFunction))) (files i32) (requested i32) (assignments (mut ([] UnitIndex))))
 		(returns i32)
 		(body
-			(let-mut modules ([]:alloc UnitIndex files))
+			(let-mut modules ([]:alloc UnitIndex files.to-u32))
 			(let-mut active 0i32)
 			(let-mut bodies 0i32)
 			(let-mut index 0i32)
 			(while
 				(:doc "Rank body-owning files by first checked definition, including files with specialized bodies.")
-				(index.lt assignments.len)
+				(index.lt assignments.len.to-i32)
 				(body
-					(let function functions[index])
+					(let function functions[index.to-u32])
 					(if
 						(:doc "A foreign prototype does not consume a body's share of the work.")
 						function/body.not-ltz
@@ -111,10 +119,10 @@
 							(let file function/file)
 							(if
 								(:doc "A file keeps one rank even when additional specializations are appended later.")
-								(i32:eqz modules[file]/value)
+								(i32:eqz modules[file.to-u32]/value)
 								(then
 									(set active active.inc)
-									(modules.set file (UnitIndex.new (value active)))))
+									(modules.set file.to-u32 (UnitIndex.new (value active)))))
 							(set bodies bodies.inc)))
 					(set index index.inc)))
 			(let-mut width requested)
@@ -123,15 +131,15 @@
 			(let by_module (active.not-lt width))
 			(let-mut items bodies)
 			(if by_module (then (set items active)))
-			(let-mut groups ([]:alloc UnitIndex items))
+			(let-mut groups ([]:alloc UnitIndex items.to-u32))
 			(call balance_groups width (&mut groups))
 			(set index 0i32)
 			(set bodies 0i32)
 			(while
 				(:doc "Keep assignments as a parallel table so every reference retains its exact checked function row.")
-				(index.lt assignments.len)
+				(index.lt assignments.len.to-i32)
 				(body
-					(let function functions[index])
+					(let function functions[index.to-u32])
 					(if
 						(:doc "Only Wove body rows receive a unit number.")
 						function/body.not-ltz
@@ -140,9 +148,9 @@
 							(if
 								(:doc "All definitions from the same file use its original rank when grouping modules.")
 								by_module
-								(then (set item (i32:dec modules[function/file]/value))))
-							(assignments.set index
-								groups[item])
+								(then (set item (i32:dec modules[function/file.to-u32]/value))))
+							(assignments.set index.to-u32
+								groups[item.to-u32])
 							(set bodies bodies.inc)))
 					(set index index.inc)))
 			(return width)))
@@ -160,9 +168,9 @@
 			(if
 				(:doc "A native type import must name its own destructor to select an owner witness.")
 				(bool:or (binding/namespace.not-eq 1u32)
-					(binding/native_type.not-gtz.or binding/drop_start.ltz))
+					(binding/native_type.not-gtz.or binding/drop_known.not))
 				(then (return -1i32)))
-			(let tree trees[binding/native_file])
+			(let tree trees[binding/native_file.to-u32])
 			(let declaration (tree/base.add binding/native_type))
 			(if
 				(:doc "Both native owner forms keep their defining declaration separate from value layout rows.")
@@ -194,9 +202,9 @@
 				(namespace.eq 2u32)
 				(then
 					(if binding/value_macro (then (return 0u8)))
-					(let base trees[binding/file]/base)
+					(let base trees[binding/file.to-u32]/base)
 					(let definition (base.add binding/declaration))
-					(let row statements[definition])
+					(let row statements[definition.to-u32])
 					(if
 						(:doc "All selected aliases retain their checked constant or writable integer contract.")
 						(bool:or (call is_c_integer_constant row) (call is_writable_c_integer row))
@@ -205,7 +213,7 @@
 						(:doc "Replay live native pointer resources and the source of each read-only vector snapshot.")
 						(bool:or (call is_c_vector_snapshot row)
 							(binding/native_type.gtz.and
-								binding/drop_start.not-ltz))
+								binding/drop_known))
 						(then (return 2u8)))
 					(return 0u8)))
 			(if (namespace.not-eq 1u32) (then (return 0u8)))
@@ -217,7 +225,7 @@
 			(let row (call find_native_definition (& records)
 				binding/native_file binding/native_type))
 			(if row.ltz (then (return 0u8)))
-			(let layout records[row])
+			(let layout records[row.to-u32])
 			(if
 				(:doc "A native integer typedef needs its original literal in the shared header.")
 				(layout/native.gtz.and (layout/count.eq -1i32))
@@ -258,8 +266,8 @@
 						(function/c_storage.or (call has_c_other_arguments function (bool true)))))
 				(then (return (bool false))))
 			(let first function/params)
-			(let input parameters[first])
-			(let output parameters[first.inc])
+			(let input parameters[first.to-u32])
+			(let output parameters[first.inc.to-u32])
 			(let output_type output/type)
 			(return (bool:and
 				(call checked_shared_cstr_parameter input)
@@ -273,7 +281,7 @@
 			(if (bool:not (call is_place_reference type)) (then (return (bool false))))
 			(let target (call place_reference_target (& records) type))
 			(if (bool:not (call is_record_type target)) (then (return (bool false))))
-			(let layout records[(call record_index target)])
+			(let layout records[(u32:from-i32 (call record_index target))])
 			(return (bool:and (call is_native_record layout) layout/count.gtz))))
 
 	(fn checked_mutable_cstr_parameter
@@ -311,13 +319,13 @@
 			(let end (index.add arity))
 			(if
 				(:doc "With one mutable string, the existing scratch stays live through the result copy and copyback.")
-				(bool:and (arity.eq 1i32) (call checked_mutable_cstr_parameter parameters[index]))
+				(bool:and (arity.eq 1i32) (call checked_mutable_cstr_parameter parameters[index.to-u32]))
 				(then (return (bool true))))
 			(while
 				(:doc "Use the existing checked conversion only for immutable byte views.")
 				(index.lt end)
 				(body
-					(if (bool:not (call checked_shared_cstr_parameter parameters[index]))
+					(if (bool:not (call checked_shared_cstr_parameter parameters[index.to-u32]))
 						(then (return (bool false))))
 					(set index index.inc)))
 			(return (bool true))))
@@ -341,7 +349,7 @@
 						(bool:or (function/c_variadic.not-eqz.or function/c_extents.not-eqz)
 							(bool:or (call has_c_other_arguments function (bool true)) (call is_record_input function)))))
 				(then (return (bool false))))
-			(let owner parameters[function/params])
+			(let owner parameters[function/params.to-u32])
 			(return (bool:and (owner/c_mode.eq (call c_handle_mut_mode))
 				(call is_numbered_pointer_owner (& source) (& nodes) owner/type)))))
 
@@ -367,7 +375,7 @@
 				(:doc "Keep the full native type and each formal's original access mode.")
 				(index.lt limit)
 				(body
-					(let parameter parameters[index])
+					(let parameter parameters[index.to-u32])
 					(let type parameter/type)
 					(if
 						(:doc "A checked string uses its existing scratch conversion. Other parameters must pass directly.")
@@ -406,7 +414,7 @@
 					function/result))
 				(then (return (bool false))))
 			(let first function/params)
-			(let input parameters[first])
+			(let input parameters[first.to-u32])
 			(if
 				(:doc "A descriptor is a direct integer operand with its original native width and signedness.")
 				scalar
@@ -415,7 +423,7 @@
 					(return (bool:and (call is_c_value_mode input/c_mode)
 						(bool:or (call is_builtin_integer type) (call is_native_integer type))))))
 			(return (bool:and (call checked_shared_cstr_parameter input)
-				(call checked_shared_cstr_parameter parameters[first.inc])))))
+				(call checked_shared_cstr_parameter parameters[first.inc.to-u32])))))
 
 	(fn numbered_nullable_storage_parameter
 		(:doc "A nullable shared formal keeps the declared native owner type and destructor.")
@@ -438,7 +446,7 @@
 						(function/c_variadic.not-eqz.or
 							(bool:or (call has_c_other_arguments function (bool false)) (call is_record_input function)))))
 				(then (return (bool false))))
-			(let formal parameters[function/params])
+			(let formal parameters[function/params.to-u32])
 			(let type formal/type)
 			(if
 				(:doc "The private catalog models the checked move of an ordinary native pointer owner.")
@@ -446,8 +454,8 @@
 					(call is_numbered_pointer_owner (& source) (& nodes) type)))
 				(then (return (bool false))))
 			(let owner (call native_owner_contract (& source) (& nodes) type))
-			(let drop nodes[owner/drop])
-			(let symbol nodes[function/name])
+			(let drop nodes[owner/drop.to-u32])
+			(let symbol nodes[function/name.to-u32])
 			(return (call same_bytes (& source) (call native_symbol_start symbol) (call native_symbol_end symbol)
 				(& source) drop/start drop/end))))
 
@@ -472,7 +480,7 @@
 				(:doc "Preserve each direct value and require the nullable formal to write to an integer place.")
 				(index.lt end)
 				(body
-					(let parameter parameters[index])
+					(let parameter parameters[index.to-u32])
 					(let type parameter/type)
 					(let mode parameter/c_mode)
 					(if
@@ -509,7 +517,7 @@
 							(function/c_nulls.not-eq 2i32)))))
 				(then (return (bool false))))
 			(let first function/params)
-			(let output parameters[first])
+			(let output parameters[first.to-u32])
 			(let output_type output/type)
 			(if
 				(:doc "C writes through the caller's original mutable native integer place.")
@@ -517,13 +525,13 @@
 					(bool:and (call is_mutable_place_reference output_type)
 						(call is_native_integer (call place_reference_target (& records) output_type)))))
 				(then (return (bool false))))
-			(return (bool:and (call checked_shared_cstr_parameter parameters[first.inc])
+			(return (bool:and (call checked_shared_cstr_parameter parameters[first.inc.to-u32])
 				(bool:and (call numbered_nullable_storage_parameter (& source) (& nodes)
-						parameters[(first.add 2i32)])
+						parameters[(u32:from-i32 (first.add 2i32))])
 					(bool:and (call numbered_nullable_storage_parameter (& source) (& nodes)
-							parameters[(first.add 3i32)])
-						(bool:and (call is_c_vector_mode parameters[(first.add 4i32)]/c_mode)
-							(call is_c_vector_mode parameters[(first.add 5i32)]/c_mode))))))))
+							parameters[(u32:from-i32 (first.add 3i32))])
+						(bool:and (call is_c_vector_mode parameters[(u32:from-i32 (first.add 4i32))]/c_mode)
+							(call is_c_vector_mode parameters[(u32:from-i32 (first.add 5i32))]/c_mode))))))))
 
 	(fn numbered_literal_array_call
 		(:doc "Admit one writable integer view with a literal element bound and direct scalar operands.")
@@ -545,7 +553,7 @@
 				(:doc "Check the array layout and leave the other formals as ordinary C values.")
 				(index.lt end)
 				(body
-					(let parameter parameters[index])
+					(let parameter parameters[index.to-u32])
 					(let mode parameter/c_mode)
 					(let type parameter/type)
 					(if
@@ -553,10 +561,10 @@
 						(call is_c_array_mode mode)
 						(then
 							(if
-								(:doc "The view must lend its writable storage through the existing checked bound.")
+								(:doc "The writable view must retain a positive literal count; formal row positions cannot stand in for sizes.")
 								(bool:or (bool:not (call is_writable_slice type))
 									(parameter/c_count.not-ltz.or
-										parameter/c_size.not-gtz))
+										(parameter/c_size.not-eqz.or parameter/c_literal_count.eqz)))
 								(then (return (bool false))))
 							(let element (call slice_element_type (& records) type))
 							(if
@@ -591,7 +599,7 @@
 				(:doc "Each macro argument must be captured as its exact scalar C type.")
 				(index.lt end)
 				(body
-					(let parameter parameters[index])
+					(let parameter parameters[index.to-u32])
 					(if
 						(:doc "The probe uses the existing value passing ABI for every formal.")
 						(bool:not (bool:and (call is_c_value_mode parameter/c_mode)
@@ -636,7 +644,7 @@
 				native.not-ltz
 				(body
 					(if (native.eq tail) (then (set prefix ordinal)))
-					(let item nodes[native])
+					(let item nodes[native.to-u32])
 					(let parts (call form_parts (& source) (& nodes) item))
 					(if
 						(:doc "Only one plain i32 header constant may appear before the named tail.")
@@ -652,7 +660,7 @@
 							(set operand native))
 						(else
 							(if (position.not-lt end) (then (return rejected)))
-							(let parameter parameters[position])
+							(let parameter parameters[position.to-u32])
 							(let type parameter/type)
 							(let scalar (bool:and (call is_c_value_mode parameter/c_mode)
 								(call direct_scalar_abi type)))
@@ -686,7 +694,7 @@
 				(:doc "The private numbered-output catalog does not model finite initializer captures.")
 				(let parameter) (range function/params (function/params.add function/arity))
 				(body
-					(if (i32:not-ltz parameters[parameter]/c_init_statuses) (then (return (bool false))))))
+					(if (i32:not-ltz parameters[parameter.to-u32]/c_init_statuses) (then (return (bool false))))))
 			(if
 				(:doc "The private catalog models only declared fixed macro calls with direct scalar captures.")
 				function/c_macro
@@ -742,7 +750,7 @@
 				(:doc "Classify each declared scalar value or existing shared pointer loan for the private catalog.")
 				(index.lt end)
 				(body
-					(let parameter parameters[index])
+					(let parameter parameters[index.to-u32])
 					(let type parameter/type)
 					(let mode parameter/c_mode)
 					(let borrowed (borrows.and (bool:and (call is_native_owner type)
@@ -771,9 +779,9 @@
 			(let-mut mode 1u8)
 			(while
 				(:doc "Classify declared binding contracts without comparing them with native headers.")
-				(index.lt bindings.len)
+				(index.lt bindings.len.to-i32)
 				(body
-					(let binding bindings[index])
+					(let binding bindings[index.to-u32])
 					(if
 						(:doc "Each selected native binding contributes its declared include requirements.")
 						(call includes_c_header binding)
@@ -794,7 +802,7 @@
 				(:doc "Classify declared Wove signatures for the private numbered-output subset.")
 				(has_bridge.and (index.lt count))
 				(body
-					(let function functions[index])
+					(let function functions[index.to-u32])
 					(if
 						(:doc "The private subset uses the argument and result contracts declared in Wove.")
 						function/body.ltz
@@ -824,24 +832,24 @@
 		(params (source (& ([] u8))) (nodes (& ([] SourceNode)))
 			(functions (& ([] ScalarFunction))) (parameters (& ([] ScalarParameter)))
 			(statements (& ([] ScalarStatement))) (records (& ([] ScalarRecord))) (bindings (mut ([] GraphBinding))) (expressions (& ([] ScalarExpression)))
-			(assignments (& ([] UnitIndex))) (unit i32) (output (mut ([] u8))) (offset u32) (name_prefix i32) (writing bool))
-		(returns u32)
+			(assignments (& ([] UnitIndex))) (unit i32) (output (mut ([] u8))) (offset WriteResult) (name_prefix u32) (writing bool))
+		(returns WriteResult)
 		(body
 			(let-mut cursor offset)
 			(let-mut index 0i32)
 			(while
 				(:doc "Retain checked row order even when a specialization follows bodies from other units.")
-				(index.lt assignments.len)
+				(index.lt assignments.len.to-i32)
 				(body
 					(if
 						(:doc "Emit a run of this unit's definitions, skipping the other units' rows.")
-						(i32:eq assignments[index]/value unit)
+						(i32:eq assignments[index.to-u32]/value unit)
 						(then
 							(let first index)
 							(while
 								(:doc "Advance to the next partition boundary or the end of the plan.")
-								(bool:and (index.lt assignments.len)
-									(i32:eq assignments[index]/value unit))
+								(bool:and (index.lt assignments.len.to-i32)
+									(i32:eq assignments[index.to-u32]/value unit))
 								(body (set index index.inc)))
 							(set cursor (call write_program_bodies (& source)
 								(& nodes) (& functions) (& parameters)
@@ -856,16 +864,16 @@
 		(params (source (& ([] u8))) (files (& ([] SuppliedFile))) (nodes (& ([] SourceNode))) (bindings (mut ([] GraphBinding)))
 			(functions (& ([] ScalarFunction))) (parameters (& ([] ScalarParameter)))
 			(statements (& ([] ScalarStatement))) (records (& ([] ScalarRecord))) (expressions (& ([] ScalarExpression)))
-			(assignments (& ([] UnitIndex))) (count i32) (name_prefix i32)
+			(assignments (& ([] UnitIndex))) (count i32) (name_prefix u32)
 			(paths (& ([] u8))) (includes (& ([] CInclude))) (headers Includes)
 			(tests (& ([] DiscoveredTest))) (test_count i32) (library bool)
-			(foreign bool) (output (mut ([] u8))) (ends (mut ([] UnitIndex))) (writing bool))
-		(returns u32)
+			(foreign bool) (output (mut ([] u8))) (ends (mut ([] UnitBoundary))) (writing bool))
+		(returns WriteResult)
 		(body
 			(let-mut cursor (call write_program_preamble (& source) (& nodes)
 				(& functions) (& parameters) (& statements)
 				(& records) (&mut bindings) (& expressions)
-				(&mut output) 0u32 (headers/stdint.and foreign.not) (headers/runtime.and foreign.not) (bool false)
+				(&mut output) (call written_offset 0u32) (headers/stdint.and foreign.not) (headers/runtime.and foreign.not) (bool false)
 				declared_module_bindings declared_worker_adapters name_prefix writing))
 			(if
 				(:doc "Body units see only the generated prototypes for routed native calls.")
@@ -873,7 +881,7 @@
 				(then (set cursor (call write_foreign_entries (& source) (& nodes)
 					(& functions) (& parameters) (& records) (bool false)
 					(&mut output) cursor name_prefix writing))))
-			(if writing (then (ends.set 0i32 (UnitIndex.new (value cursor.to-i32)))))
+			(if writing (then (ends.set 0u32 (UnitBoundary.new (end cursor/next) (written cursor/complete)))))
 			(let-mut unit 0i32)
 			(while
 				(:doc "Write the declared includes at translation-unit depth before generated declarations.")
@@ -915,7 +923,7 @@
 						(then (set cursor (call write_library_abi (& source) (& nodes)
 							(& functions) (& parameters) (&mut output)
 							cursor name_prefix 0u32 writing))))
-					(if writing (then (ends.set unit (UnitIndex.new (value cursor.to-i32)))))))
+					(if writing (then (ends.set unit.to-u32 (UnitBoundary.new (end cursor/next) (written cursor/complete)))))))
 			(if
 				(:doc "Append the one foreign unit with its ordered native includes at translation-unit depth.")
 				foreign
@@ -926,6 +934,6 @@
 					(set cursor (call write_foreign_entries (& source) (& nodes)
 						(& functions) (& parameters) (& records) (bool true)
 						(&mut output) cursor name_prefix writing))
-					(if writing (then (ends.set (i32:inc count) (UnitIndex.new (value cursor.to-i32)))))))
+					(if writing (then (ends.set (u32:from-i32 (i32:inc count)) (UnitBoundary.new (end cursor/next) (written cursor/complete)))))))
 			(return cursor)))
 )

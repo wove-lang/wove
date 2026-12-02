@@ -8,6 +8,8 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+from decimal_boundary import check_decimal_boundaries
+
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from check import check_manifest, manifest_rows
@@ -49,6 +51,7 @@ def main():
 		subprocess.run([*check, directory / "unsupported.tsv"], check=True)
 	elif native:
 		check_manifest(compiler, directory, supported_rows(directory / "supported.tsv", bundled))
+		check_decimal_boundaries(compiler, clang)
 		# Only run mixed fixtures for the floating formats exposed by this target.
 		facts = numeric_facts(clang, "c23")
 		if facts["__FLT16_MANT_DIG__"] == 11:

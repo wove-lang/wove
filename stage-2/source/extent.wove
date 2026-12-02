@@ -3,94 +3,33 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Read module integer literals for type extents before laying out arrays.")
 
-	(use wove-file "./scan.wove" (only (type SourceNode) (value character_token)))
-	(use wove-file "./module.wove" (only form_parts))
-	(use wove-file "./types.wove" (only builtin_type_keyword is_builtin_integer is_128bit_integer))
-	(use wove-file "./literals.wove" (only integer_atom integer_scalar read_integer_magnitude))
-	(use wove-file "../text/character.wove" (only decode_character))
+	(use wove-file "./literals.wove" (only read_integer_magnitude))
+
+	(use wove-file "./scan.wove" (only (type SourceNode)))
+	(use wove-file "./generics.wove" (only read_u32_constant))
+	(use wove-file "./array_extent.wove" (only array_extent no_array_extent (type ArrayExtent)))
 
 	(fn normalized_extent
-		(:doc "Decode a checked nonnegative magnitude if it lies within the extent range.")
-		(params (source (& ([] u8))) (digits i32) (end i32) (radix i32) (wide bool)) (returns i32)
+		(:doc "Read an already validated nonnegative literal without narrowing its unsigned count.")
+		(params (source (& ([] u8))) (digits u32) (end u32) (radix i32) (wide bool))
+		(returns ArrayExtent)
 		(body
 			(let magnitude (call read_integer_magnitude (& source) digits end radix wide))
-			(let low magnitude/low)
 			(if
-				(:doc "An extent must fit in nonnegative i32 even when its initializer has a wider type.")
-				(bool:or (magnitude/highest.gtz.or magnitude/upper.gtz)
-					(magnitude/high.gtz.or (u32:lt 2147483647u32 low)))
-				(then (return -1i32)))
-			(return low.to-i32)))
-
-	(fn typed_extent_magnitude
-		(:doc "Apply the declared integer's own bounds before narrowing it to a nonnegative i32 size.")
-		(params (source (& ([] u8))) (start i32) (end i32) (type u32)) (returns i32)
-		(body
-			(if
-				(:doc "Empty magnitudes and noninteger types cannot define an extent.")
-				(bool:or (start.not-lt end) (bool:not (call is_builtin_integer type)))
-				(then (return -1i32)))
-			(let spelling (call integer_scalar (& source) start end type))
-			(let digits spelling/digits)
-			(if
-				(:doc "An invalid or negative initializer is unavailable at an extent use.")
-				(digits.ltz.or spelling/negative)
-				(then (return -1i32)))
-			(return (call normalized_extent (& source) digits end
-				spelling/radix (call is_128bit_integer type)))))
-
-	(fn suffixed_extent_value
-		(:doc "Resolve the integer suffix before interpreting the preceding magnitude.")
-		(params (source (& ([] u8))) (node SourceNode)) (returns i32)
-		(body
-			(let start node/start)
-			(let end node/end)
-			(let atom (call integer_atom (& source) start end))
-			(let suffix atom/end)
-			(if
-				(:doc "A typed atom has both a magnitude and a suffix.")
-				(bool:or (suffix.eq atom/digits) (suffix.eq end))
-				(then (return -1i32)))
-			(let type (call builtin_type_keyword (& source) suffix (end.sub suffix)))
-			(return (call typed_extent_magnitude (& source) start suffix type))))
+				(:doc "Any word above the lowest 32 bits exceeds the array domain.")
+				(bool:or (magnitude/highest.gtz.or magnitude/upper.gtz) magnitude/high.gtz)
+				(then (return (call no_array_extent))))
+			(return (call array_extent magnitude/low))))
 
 	(fn immutable_extent_value
-		(:doc "Read an immutable module initializer as a checked nonnegative i32 extent, or return -1.")
-		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (initializer i32)) (returns i32)
+		(:doc "Retain an immutable exact u32 initializer as a possible fixed array extent.")
+		(params (source (& ([] u8))) (nodes (& ([] SourceNode))) (initializer i32))
+		(returns ArrayExtent)
 		(body
-			(if initializer.ltz (then (return -1i32)))
-			(let node nodes[initializer])
-			(if (i32:lt -1i32 node/next_sibling) (then (return -1i32)))
-			(let kind node/kind)
-			(if
-				(:doc "A suffixed numeral carries its complete type in the atom.")
-				(kind.eq 1u32)
-				(then (return (call suffixed_extent_value (& source) node))))
-			(if
-				(:doc "An unconverted character's inferred type is i32.")
-				(kind.eq character_token)
-				(then (return (call decode_character (& source) node/start node/end))))
-			(if (kind.not-eq 40u32) (then (return -1i32)))
-			(let parts (call form_parts (& source) (& nodes) node))
-			(let index parts/operands)
-			(if index.ltz (then (return -1i32)))
-			(let head nodes[parts/head])
-			(let start head/start)
-			(let type (call builtin_type_keyword (& source) start (head/end.sub start)))
-			(let value nodes[index])
-			(if
-				(:doc "A typed integer initializer has a single magnitude operand.")
-				(i32:lt -1i32 value/next_sibling)
-				(then (return -1i32)))
-			(if
-				(:doc "Integer constructors accept an unquoted magnitude in any supported radix.")
-				(value/kind.eq 1u32)
-				(then (return (call typed_extent_magnitude (& source)
-					value/start value/end type))))
-			(if
-				(:doc "The i32 and explicit byte constructors can hold a single character value.")
-				(bool:and (value/kind.eq character_token)
-					(bool:or (type.eq 5u32) (type.eq 10u32)))
-				(then (return (call decode_character (& source) value/start value/end))))
-			(return -1i32)))
+			(if initializer.ltz (then (return (call no_array_extent))))
+			(let node nodes[initializer.to-u32])
+			(if node/next_sibling.not-ltz (then (return (call no_array_extent))))
+			(let literal (call read_u32_constant (& source) (& nodes) node (bool false)))
+			(if literal/error.gtz (then (return (call no_array_extent))))
+			(return (call array_extent literal/value))))
 )

@@ -3,18 +3,20 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Render a structured diagnostic and its original source line for stderr.")
 
+	(use wove-file "../text/write_result.wove" (only written_offset (type WriteResult)))
+
 	(use wove-file "./record.wove" (only (type Diagnostic) (type DiagnosticPacket) diagnostic_source))
 	(use wove-file "./description.wove" (only describe_plain_diagnostic))
 	(use wove-file "../source/scan.wove" (only source_position is_line_ending))
 	(use wove-file "../text/utf8.wove" (only valid_utf8_width))
 	(use wove-file "../text/display_width.wove" (only utf8_cells))
 	(use wove-file "../text/bytes.wove" (only write_byte))
-	(use wove-file "../text/copy.wove" (only append_bytes))
+	(use wove-file "../text/copy.wove" (only write_bytes))
 	(use wove-file "../text/decimal_write.wove" (only write_decimal_u32 write_decimal_i32))
 
 	(struct SourceExcerpt
 		(:doc "Select a source line and bounded underline for displaying a diagnostic in human form.")
-		(fields (available bool) (line u32) (column u32) (first i32) (last i32) (mark_end i32) (continues bool)))
+		(fields (available bool) (line u32) (column u32) (first u32) (last u32) (mark_end u32) (continues bool)))
 
 	(let error_label ": error[")
 	(let message_label "]: ")
@@ -30,28 +32,28 @@
 			(let end diagnostic/end)
 			(let length source.len)
 			(if
-				(:doc "An unavailable source or out-of-range start has only its path to display.")
-				(available.not.or (start.ltz.or (length.lt start)))
+				(:doc "Only a source diagnostic with available, in-range bytes can supply an excerpt.")
+				(bool:or (diagnostic/location.not-eq 1u32) (available.not.or (length.lt start)))
 				(then (return SourceExcerpt.alloc)))
-			(let position (call source_position (& source) 0i32 start))
+			(let position (call source_position (& source) 0u32 start))
 			(let-mut point start)
 			(if
 				(:doc "The LF following CR belongs to the next line according to source_position.")
 				(bool:and (point.gtz.and (point.lt length))
-					(bool:and (u8:eq source[point] 10u8)
-						(u8:eq source[point.dec] 13u8)))
+					(bool:and (u8:eq source[point.to-u32] 10u8)
+						(u8:eq source[point.dec.to-u32] 13u8)))
 				(then (set point point.inc)))
 			(let-mut first point)
 			(while
 				(:doc "Stop at the nearest preceding CR or LF.")
 				(first.gtz.and
-					(bool:not (call is_line_ending source[first.dec])))
+					(bool:not (call is_line_ending source[first.dec.to-u32])))
 				(body (set first first.dec)))
 			(let-mut last point)
 			(while
 				(:doc "The displayed line excludes its physical line ending.")
 				(bool:and (last.lt length)
-					(bool:not (call is_line_ending source[last])))
+					(bool:not (call is_line_ending source[last.to-u32])))
 				(body (set last last.inc)))
 			(let-mut mark_end end)
 			(if (last.lt mark_end) (then (set mark_end last)))
@@ -61,16 +63,16 @@
 
 	(fn scalar_width
 		(:doc "Count malformed source bytes individually, as source_position does.")
-		(params (text (& ([] u8))) (index i32)) (returns i32)
+		(params (text (& ([] u8))) (index u32)) (returns u32)
 		(body
 			(let width (call valid_utf8_width (& text) index text[index]))
-			(if width.eqz (then (return 1i32)))
+			(if width.eqz (then (return 1u32)))
 			(return width)))
 
 	(fn write_visible
 		(:doc "Write printable UTF-8 and substitute a visible character for control or malformed bytes.")
-		(params (text (& ([] u8))) (first i32) (last i32) (tabs bool) (output (mut ([] u8))) (offset i32))
-		(returns i32)
+		(params (text (& ([] u8))) (first u32) (last u32) (tabs bool) (output (mut ([] u8))) (offset WriteResult))
+		(returns WriteResult)
 		(body
 			(let-mut index first)
 			(let-mut next offset)
@@ -78,7 +80,7 @@
 				(:doc "Copy a complete printable scalar or write a question mark for the invalid byte.")
 				(index.lt last)
 				(body
-					(let byte text[index])
+					(let byte text[index.to-u32])
 					(let width (call valid_utf8_width (& text) index byte))
 					(let printable (bool:or
 						(bool:and (byte.not-lt 32u8) (byte.lt 127u8))
@@ -86,10 +88,10 @@
 					(let-mut finish index.inc)
 					(if
 						(:doc "Keep complete multibyte characters inside the selected line or text.")
-						(bool:and (i32:lt 1i32 width) (i32:not-lt (last.sub index) width))
+						(bool:and (u32:lt 1u32 width) (u32:not-lt (last.sub index) width))
 						(then
 							(set finish (index.add width))
-							(set next (call append_bytes (& (text.range index finish))
+							(set next (call write_bytes (& (text.range index.to-u32 finish.to-u32))
 								(&mut output) next)))
 						(else
 							(let-mut visible 63u8)
@@ -100,31 +102,31 @@
 
 	(fn displayed_cells
 		(:doc "Match the excerpt's printable scalar or one-cell replacement.")
-		(params (source (& ([] u8))) (start i32) (bytes i32)) (returns i32)
+		(params (source (& ([] u8))) (start u32) (bytes u32)) (returns u32)
 		(body
-			(if (bytes.eq 1i32) (then (return 1i32)))
+			(if (bytes.eq 1u32) (then (return 1u32)))
 			(return (call utf8_cells (& source) start bytes))))
 
 	(fn write_marker_cells
 		(:doc "Write the marker once per display cell or preserve a tab's next stop.")
-		(params (output (mut ([] u8))) (offset i32) (mark u8) (cells i32)) (returns i32)
+		(params (output (mut ([] u8))) (offset WriteResult) (mark u8) (cells u32)) (returns WriteResult)
 		(body
 			(if cells.eqz (then (return offset)))
 			(let next (call write_byte (&mut output) offset mark))
-			(if (cells.eq 2i32) (then (return (call write_byte (&mut output) next mark))))
+			(if (cells.eq 2u32) (then (return (call write_byte (&mut output) next mark))))
 			(return next)))
 
 	(fn write_excerpt
 		(:doc "Place a caret and underline at the excerpt's display cells while retaining scalar coordinates in the heading.")
-		(params (source (& ([] u8))) (excerpt SourceExcerpt) (output (mut ([] u8))) (offset i32))
-		(returns i32)
+		(params (source (& ([] u8))) (excerpt SourceExcerpt) (output (mut ([] u8))) (offset WriteResult))
+		(returns WriteResult)
 		(body
 			(let first excerpt/first)
 			(let last excerpt/last)
-			(let line (call append_bytes (& excerpt_indent) (&mut output) offset))
+			(let line (call write_bytes (& excerpt_indent) (&mut output) offset))
 			(let text (call write_visible (& source) first last
 				(bool true) (&mut output) line))
-			(let-mut next (call append_bytes (& excerpt_indent) (&mut output) text))
+			(let-mut next (call write_bytes (& excerpt_indent) (&mut output) text))
 			(let-mut cursor first)
 			(let-mut column 1u32)
 			(while
@@ -134,7 +136,7 @@
 					(let bytes (call scalar_width (& source) cursor))
 					(let cells (call displayed_cells (& source) cursor bytes))
 					(let-mut space 32u8)
-					(if (u8:eq source[cursor] 9u8) (then (set space 9u8)))
+					(if (u8:eq source[cursor.to-u32] 9u8) (then (set space 9u8)))
 					(set next (call write_marker_cells (&mut output) next space cells))
 					(set cursor (cursor.add bytes))
 					(set column column.inc)))
@@ -148,7 +150,7 @@
 					(let cells (call displayed_cells (& source) cursor bytes))
 					(if
 						(:doc "Include the other cell of a wide starting scalar.")
-						(cells.eq 2i32)
+						(cells.eq 2u32)
 						(then (set next (call write_byte (&mut output) next 126u8))))
 					(set cursor (cursor.add bytes))
 					(while
@@ -158,30 +160,30 @@
 							(let bytes (call scalar_width (& source) cursor))
 							(let cells (call displayed_cells (& source) cursor bytes))
 							(let-mut marker 126u8)
-							(if (u8:eq source[cursor] 9u8) (then (set marker 9u8)))
+							(if (u8:eq source[cursor.to-u32] 9u8) (then (set marker 9u8)))
 							(set next (call write_marker_cells (&mut output) next marker cells))
 							(set cursor (cursor.add bytes))))))
 			(if
 				(:doc "Indicate a span that continues past the displayed line.")
 				excerpt/continues
-				(then (return (call append_bytes (& continuation) (&mut output) next))))
+				(then (return (call write_bytes (& continuation) (&mut output) next))))
 			(return next)))
 
-	(fn write_human_location
+	(fn write_human_location_at
 		(:doc "Write the original path and readable coordinates, or the original argv index.")
-		(params (diagnostic Diagnostic) (file (& ([] u8))) (excerpt SourceExcerpt) (output (mut ([] u8))))
-		(returns i32)
+		(params (diagnostic Diagnostic) (file (& ([] u8))) (excerpt SourceExcerpt) (output (mut ([] u8))) (offset WriteResult))
+		(returns WriteResult)
 		(body
 			(if
 				(:doc "Argument diagnostics have no source line.")
 				(diagnostic/location.eq 2u32)
 				(then
-					(let begin (call append_bytes (& argv_label) (&mut output) 0i32))
+					(let begin (call write_bytes (& argv_label) (&mut output) offset))
 					(let index (call write_decimal_i32 (&mut output) begin
 						diagnostic/argv_index))
 					(return (call write_byte (&mut output) index 93u8))))
-			(let name (call write_visible (& file) 0i32 file.len
-				(bool false) (&mut output) 0i32))
+			(let name (call write_visible (& file) 0u32 file.len
+				(bool false) (&mut output) offset))
 			(if
 				(:doc "When source bytes could not be read, the filename still identifies the failure.")
 				excerpt/available.not
@@ -191,20 +193,24 @@
 			(let colon (call write_byte (&mut output) line 58u8))
 			(return (call write_decimal_u32 (&mut output) colon excerpt/column))))
 
+	(fn write_human_location
+		(:doc "Start the primary readable location at unsigned byte zero in its owned output.")
+		(params (diagnostic Diagnostic) (file (& ([] u8))) (excerpt SourceExcerpt) (output (mut ([] u8)))) (returns WriteResult)
+		(body (return (call write_human_location_at diagnostic (& file) excerpt (&mut output) (call written_offset 0u32)))))
+
 	(let note_label ": note: ")
 	(let help_label "\nhelp: ")
 
 	(fn write_evidence
 		(:doc "Display an already labeled source location and its retained excerpt.")
 		(params (location Diagnostic) (file (& ([] u8))) (source (& ([] u8)))
-			(available bool) (label (& ([] u8))) (output (mut ([] u8))) (offset i32)) (returns i32)
+			(available bool) (label (& ([] u8))) (output (mut ([] u8))) (offset WriteResult)) (returns WriteResult)
 		(body
 			(let newline (call write_byte (&mut output) offset 10u8))
 			(let excerpt (call source_excerpt location (& source) available))
-			(let capacity output.len)
-			(let position (call write_human_location location (& file) excerpt (&mut (output.range newline capacity))))
-			(let note (call append_bytes (& note_label) (&mut output) (newline.add position)))
-			(let-mut end (call write_visible (& label) 0i32 label.len (bool false) (&mut output) note))
+			(let position (call write_human_location_at location (& file) excerpt (&mut output) newline))
+			(let note (call write_bytes (& note_label) (&mut output) position))
+			(let-mut end (call write_visible (& label) 0u32 label.len (bool false) (&mut output) note))
 			(if
 				(:doc "Unavailable source bytes retain the path and note without fabricating a line or excerpt.")
 				excerpt/available
@@ -218,19 +224,19 @@
 			(let diagnostic packet/diagnostic)
 			(let description packet/description)
 			(let bytes (& packet/bytes))
-			(let source (& (bytes.range description/source/start description/source/end)))
+			(let source (& (bytes.range description/source/start.to-u32 description/source/end.to-u32)))
 			(let excerpt (call source_excerpt diagnostic (& source) description/available))
 			(let capacity (u64:add 1024u64 (bytes.len.to-u64.add bytes.len.to-u64)))
 			(if
-				(:doc "The complete packet, excerpts and markers must fit the renderer's signed output extent.")
-				(bool:or bytes.len.eqz (u64:lt 2147483647u64 capacity))
+				(:doc "The complete packet, excerpts and markers must fit the unsigned output view.")
+				(bool:or bytes.len.eqz (u64:lt 4294967295u64 capacity))
 				(then
-					(let empty ([]:alloc u8 0i32))
+					(let empty ([]:alloc u8 0u32))
 					(return (move empty))))
-			(let-mut output ([]:alloc u8 capacity.to-i32))
-			(let file (& (bytes.range description/file/start description/file/end)))
+			(let-mut output ([]:alloc u8 capacity.to-u32))
+			(let file (& (bytes.range description/file/start.to-u32 description/file/end.to-u32)))
 			(let location (call write_human_location diagnostic (& file) excerpt (&mut output)))
-			(let error (call append_bytes (& error_label) (&mut output) location))
+			(let error (call write_bytes (& error_label) (&mut output) location))
 			(let-mut code (call write_decimal_u32 (&mut output) error diagnostic/code))
 			(if
 				(:doc "Show the same prepared reason identifier that the structured output carries.")
@@ -238,7 +244,7 @@
 				(then
 					(set code (call write_byte (&mut output) code 32u8))
 					(set code (call write_visible (& bytes) description/reason/start description/reason/end (bool false) (&mut output) code))))
-			(let label (call append_bytes (& message_label) (&mut output) code))
+			(let label (call write_bytes (& message_label) (&mut output) code))
 			(let-mut end (call write_visible (& bytes) description/message/start description/message/end (bool false) (&mut output) label))
 			(if
 				(:doc "Only a retained primary source snapshot supplies the primary excerpt.")
@@ -249,25 +255,26 @@
 				(:doc "Each cause uses its own prepared file and snapshot, including imported definitions.")
 				related/file.not-ltz
 				(then (set end (call write_evidence (call diagnostic_source diagnostic/code related/start related/end)
-					(& (bytes.range description/related_file/start description/related_file/end))
-					(& (bytes.range description/related_source/start description/related_source/end)) description/related_available
-					(& (bytes.range description/related_label/start description/related_label/end)) (&mut output) end))))
+					(& (bytes.range description/related_file/start.to-u32 description/related_file/end.to-u32))
+					(& (bytes.range description/related_source/start.to-u32 description/related_source/end.to-u32)) description/related_available
+					(& (bytes.range description/related_label/start.to-u32 description/related_label/end.to-u32)) (&mut output) end))))
 			(let binding diagnostic/context/binding)
 			(if
 				(:doc "The binding note displays the same declaration and label used by the JSON binding field.")
 				binding/file.not-ltz
 				(then (set end (call write_evidence (call diagnostic_source diagnostic/code binding/start binding/end)
-					(& (bytes.range description/binding_file/start description/binding_file/end))
-					(& (bytes.range description/binding_source/start description/binding_source/end)) description/binding_available
-					(& (bytes.range description/binding_label/start description/binding_label/end)) (&mut output) end))))
+					(& (bytes.range description/binding_file/start.to-u32 description/binding_file/end.to-u32))
+					(& (bytes.range description/binding_source/start.to-u32 description/binding_source/end.to-u32)) description/binding_available
+					(& (bytes.range description/binding_label/start.to-u32 description/binding_label/end.to-u32)) (&mut output) end))))
 			(if
 				(:doc "Repair guidance is prepared once and only laid out here.")
 				(description/help/start.lt description/help/end)
 				(then
-					(set end (call append_bytes (& help_label) (&mut output) end))
+					(set end (call write_bytes (& help_label) (&mut output) end))
 					(set end (call write_visible (& bytes) description/help/start description/help/end (bool false) (&mut output) end))))
-			(let-mut result ([]:alloc u8 end))
-			(let copied (call append_bytes (& (output.range 0i32 end)) (&mut result) 0i32))
+			(if end/complete.not (then (return ([]:alloc u8 0u32))))
+			(let-mut result ([]:alloc u8 end/next))
+			(let copied (call write_bytes (& (output.range 0u32 end/next)) (&mut result) (call written_offset 0u32)))
 			(return (move result))))
 
 	(fn render_diagnostic_human

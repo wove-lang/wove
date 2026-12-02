@@ -8,6 +8,7 @@
 	Ordinary builds keep checked C after a tool failure. Debug builds
 	commit each executable against its own retained source and symbols.`)
 
+	(use wove-file "../../text/write_result.wove" (only written_offset))
 	(use wove-file "../../diagnostics/context.wove" (only (type DiagnosticContext) no_diagnostic_context))
 
 	(use wove-file "../timing.wove" (only (type CommandTiming) time_phase (value probe_phase) (value no_phase)))
@@ -45,7 +46,7 @@
 	(use wove-file "../../cli/command/schema.wove" (only (value test_command)))
 	(use wove-file "../../config/project.wove" (only (type ProjectSetting)))
 	(use wove-file "../../json/reader.wove" (only (type JsonNode)))
-	(use wove-file "../../text/copy.wove" (only append_bytes))
+	(use wove-file "../../text/copy.wove" (only append_bytes write_bytes))
 	(use wove-file "../../text/decimal_write.wove" (only write_decimal_i32))
 	(use wove-file "../../test/runner.wove" (only run_inventory))
 
@@ -72,7 +73,7 @@
 		(:doc `Return a zero-length owner to mark a failed path operation.`)
 		(params) (returns ([] u8))
 		(body
-			(let path ([]:alloc u8 0i32))
+			(let path ([]:alloc u8 0u32))
 			(return (move path))))
 
 	(fn empty_bytes
@@ -89,10 +90,10 @@
 			(if
 				(:doc `Neither a failed directory nor an unrepresentable path can name a staged file.`)
 				(start.eqz.or
-					(i32:lt (i32:sub 2147483647i32 width) start))
+					(u32:lt (u32:sub 4294967295u32 width) start))
 				(then (return (call empty_path))))
 			(let-mut path ([]:alloc u8 (start.add width)))
-			(let first (call append_bytes (& directory) (&mut path) 0i32))
+			(let first (call append_bytes (& directory) (&mut path) 0u32))
 			(let end (call append_bytes (& suffix) (&mut path) first))
 			(return (move path))))
 
@@ -108,11 +109,11 @@
 			(let suffix temporary_name.len)
 			(if
 				(:doc `The mkdtemp template must fit one byte slice.`)
-				(i32:lt (i32:sub 2147483647i32 suffix) parent)
+				(u32:lt (u32:sub 4294967295u32 suffix) parent)
 				(then (return (call empty_path))))
 			(let-mut template ([]:alloc u8 (parent.add suffix)))
-			(let copied (call append_bytes (& (target.range 0i32 parent))
-				(&mut template) 0i32))
+			(let copied (call append_bytes (& (target.range 0u32 parent))
+				(&mut template) 0u32))
 			(let end (call append_bytes (& temporary_name) (&mut template) copied))
 			(let created (call mkdtemp (&mut template)))
 			(if
@@ -132,18 +133,31 @@
 		(params (status i32) (failed_unit i32) (work (& NativeWork)) (human bool)) (returns i32)
 		(body
 			(let name (call native_failure_name (& work) failed_unit))
-			(let capacity (i32:add (clang_failure.len.add 11i32) (compile_unit.len.add name.len)))
-			(let-mut message ([]:alloc u8 capacity))
-			(let start (call append_bytes (& clang_failure) (&mut message) 0i32))
+			(let capacity (u64:add (clang_failure.len.to-u64.add 11u64)
+				(compile_unit.len.to-u64.add name.len.to-u64)))
+			(if
+				(:doc "Unrepresentable evidence retains the native failure status and stable diagnostic prefix.")
+				(capacity.gt 4294967295u64)
+				(then
+					(let diagnostic (call report_argv 68u32 0i32 (& clang_failure) human))
+					(if status.gtz (then (return status)))
+					(return diagnostic)))
+			(let-mut message ([]:alloc u8 capacity.to-u32))
+			(let start (call write_bytes (& clang_failure) (&mut message) (call written_offset 0u32)))
 			(let-mut end (call write_decimal_i32 (&mut message) start status))
 			(if
 				(:doc "A failed object adds its deterministic source-unit name to the existing native error.")
 				failed_unit.not-ltz
 				(then
-					(let at (call append_bytes (& compile_unit) (&mut message) end))
-					(set end (call append_bytes (& name) (&mut message) at))))
+					(let at (call write_bytes (& compile_unit) (&mut message) end))
+					(set end (call write_bytes (& name) (&mut message) at))))
 
-			(let diagnostic (call report_argv 68u32 0i32 (& (message.range 0i32 end)) human))
+			(let-mut diagnostic 0i32)
+			(if
+				(:doc "Publish the full native evidence only after every fragment completed.")
+				end/complete
+				(then (set diagnostic (call report_argv 68u32 0i32 (& (message.range 0u32 end/next)) human)))
+				(else (set diagnostic (call report_argv 68u32 0i32 (& clang_failure) human))))
 			(if status.gtz (then (return status)))
 			(return diagnostic)))
 
@@ -325,13 +339,13 @@
 					(u64:add 256u64 (exports.len.to-u64.add name.len.to-u64))))))
 			(let capacity (call frontend_capacity bytes.len config.len
 				arguments.len paths))
-			(let-mut options ([]:alloc u8 capacity))
+			(let-mut options ([]:alloc u8 capacity.to-u32))
 			(let frontend (call write_probe_options (& bytes) (& config)
 				invocation (& arguments) (& nodes)
 				(& settings) (& directory) library (&mut options)))
 			(if
 				(:doc "Stop before selecting declarations from an incomplete definition list.")
-				frontend/common_end.ltz
+				frontend/valid.not
 				(then (return (call preparation_failure
 					(call report_native_argument_failure human)))))
 			(let probe_end frontend/probe_end)
@@ -347,7 +361,7 @@
 					(& bytes) (& config) invocation (& arguments) (& nodes)
 					(& settings) human (&mut timer) (& environment)))))
 			(call time_phase (&mut timer) probe_phase)
-			(let observation (call observe_selection (& (options.range 0i32 probe_end))))
+			(let observation (call observe_selection (& (options.range 0u32 probe_end.to-u32))))
 			(call time_phase (&mut timer) no_phase)
 			(let-mut prepared (call prepare_selected_directory (& path) (& retained) protection target_index observation/context library_os
 				(& debug) (& unit) (& binary) (& trace) (& jobs)
@@ -364,7 +378,7 @@
 			(protection BuildProtection) (target_index i32) (selected SelectionContext) (library_os u8)
 			(debug (& ([] u8))) (unit (& ([] u8))) (binary (& ([] u8)))
 			(trace (& ([] u8))) (jobs (& ([] u8))) (exports (& ([] u8))) (name (& ([] u8)))
-			(options (mut ([] u8))) (frontend FrontendOptions) (libraries_end i32)
+			(options (mut ([] u8))) (frontend FrontendOptions) (libraries_end u32)
 			(bytes (& ([] u8))) (config (& ([] u8))) (invocation CommandInvocation)
 			(arguments (& ([] CommandArgument))) (nodes (& ([] JsonNode))) (settings (& ([] ProjectSetting))) (human bool)
 			(timer (mut ([] CommandTiming))) (environment (& ([] u8)))) (returns NativePreparation)
@@ -379,20 +393,20 @@
 				(then (set context (SelectionContext.new (mode test_mode) (os context/os)
 					(arch context/arch) (deployment context/deployment)))))
 			(let policy (call native_build_policy invocation (& arguments)
-				(& nodes) (& settings) (& (options.range 0i32 probe_end))))
+				(& nodes) (& settings) (& (options.range 0u32 probe_end.to-u32))))
 			(let generation policy/generation)
 			(let partition generation/unit_bound)
 			(let debug_build (bool:and (library.not.and test.not) (invocation/mode.eq 1u32)))
-			(let-mut debug_source ([]:alloc u8 0i32))
+			(let-mut debug_source ([]:alloc u8 0u32))
 			(if
 				(:doc "The null operand probe and the native compiler use the same logical C filename.")
 				debug_build
 				(then (set debug_source (call append_path (& debug) (& main_suffix)))))
 			(let emission (call compile_input (& path) (& retained)
-				(& unit) (& debug_source) (& (options.range 0i32 probe_end))
-				(& (options.range probe_end libraries_end))
+				(& unit) (& debug_source) (& (options.range 0u32 probe_end.to-u32))
+				(& (options.range probe_end.to-u32 libraries_end.to-u32))
 				context protection target_index (bool false) partition human
-				(& (options.range frontend/defines_start frontend/defines_end)) (&mut timer) (& environment)))
+				(& (options.range frontend/defines_start.to-u32 frontend/defines_end.to-u32)) (&mut timer) (& environment)))
 			(let emitted emission/status)
 			(let layout (call select_generation_plan generation emission/plan))
 			(call time_phase (&mut timer) no_phase)
@@ -420,9 +434,9 @@
 						(& exports) (& name) (&mut options) frontend))
 					(if
 						(:doc "Reject invalid compiler or linker arguments before preparing native work.")
-						end.ltz
+						end/complete.not
 						(then (return (call preparation_failure (call report_native_argument_failure human)))))
-					(set work (call prepare_combined_work (& program) (& (options.range 0i32 end))
+					(set work (call prepare_combined_work (& program) (& (options.range 0u32 end/next))
 					(& unit) (& binary) (& trace) (& jobs) layout))
 			(let receipt (call execute_native_work (& work) policy/workers protection target_index human (&mut timer)))
 			(return (NativePreparation.new (status receipt/checked) (work (move work)) (receipt (move receipt))
@@ -512,7 +526,7 @@
 					(return)))
 			(let start (call directory_width (& directory)))
 			(let output (call join_file_path (& retained)
-				(& (directory.range start directory.len))))
+				(& (directory.range start.to-u32 directory.len))))
 			(let moved (call rename (& directory) (& output)))))
 
 	(fn compile_binary
@@ -535,7 +549,7 @@
 			(let binary (call append_path (& directory) (& binary_suffix)))
 			(let trace (call append_path (& directory) (& dependency_suffix)))
 			(let jobs (call append_path (& directory) (& job_suffix)))
-			(let-mut debug ([]:alloc u8 0i32))
+			(let-mut debug ([]:alloc u8 0u32))
 			(if
 				(:doc "Executable debug source relocation is independent of library interface publication.")
 				library_context/os.eqz

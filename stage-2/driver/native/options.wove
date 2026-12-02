@@ -3,10 +3,11 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Pack exact native object options and preserve original object and stream names.")
 
+	(use wove-file "../../text/write_result.wove" (only (type WriteResult) written_offset))
 	(use wove-file "../arguments.wove" (only write_plain_argument write_library_compile_options write_native_output write_include_trace write_frontend_search (value quiet_unused_probe_inputs)))
 	(use wove-file "../paths.wove" (only directory_width join_file_path))
 	(use wove-file "../../io/process.wove" (only copy_argument valid_program))
-	(use wove-file "../../text/copy.wove" (only append_bytes))
+	(use wove-file "../../text/copy.wove" (only append_bytes write_bytes))
 	(use wove-file "../../text/bytes.wove" (only same_bytes))
 	(use wove-file "../../text/equal.wove" (only equal_bytes))
 	(use wove-file "../../text/decimal_write.wove" (only write_decimal_i32))
@@ -33,11 +34,12 @@
 		(:doc "Use the original ordinal for a sibling object or log, independent of completion order.")
 		(params (binary (& ([] u8))) (index i32) (suffix (& ([] u8)))) (returns ([] u8))
 		(body
-			(let-mut name ([]:alloc u8 24i32))
-			(let start (call append_bytes (& object_prefix) (&mut name) 0i32))
+			(let-mut name ([]:alloc u8 24u32))
+			(let start (call write_bytes (& object_prefix) (&mut name) (call written_offset 0u32)))
 			(let digits (call write_decimal_i32 (&mut name) start index))
-			(let end (call append_bytes (& suffix) (&mut name) digits))
-			(return (call join_file_path (& binary) (& (name.range 0i32 end))))))
+			(let end (call write_bytes (& suffix) (&mut name) digits))
+			(if end/complete.not (then (return ([]:alloc u8 0u32))))
+			(return (call join_file_path (& binary) (& (name.range 0u32 end/next))))))
 
 	(fn vacant_output
 		(:doc "Detect a conflicting private entry before starting Clang, including dangling symlinks.")
@@ -52,11 +54,11 @@
 		(body
 			(if
 				(:doc "A staged image must have an absolute path with a nonempty basename.")
-				(bool:or (directory.not-lt binary.len)
+				(bool:or (directory.not-lt binary.len.to-i32)
 					(bool:or (bool:not (call valid_program (& binary)))
-						(u8:not-eq binary[0i32] 47u8)))
+						(u8:not-eq binary[0u32] 47u8)))
 				(then (return (bool false))))
-			(let name (& (binary.range directory binary.len)))
+			(let name (& (binary.range directory.to-u32 binary.len)))
 			(return (bool:and
 				(bool:not (bool:or (call equal_bytes (& name) (& linker_stdout))
 					(call equal_bytes (& name) (& linker_stderr))))
@@ -72,7 +74,7 @@
 
 	(fn write_object_frontend
 		(:doc "Apply the same library visibility, relocation, and C language flags to objects and their audit.")
-		(params (library bool) (output (mut ([] u8))) (offset i32)) (returns i32)
+		(params (library bool) (output (mut ([] u8))) (offset WriteResult)) (returns WriteResult)
 		(body
 			(let-mut start offset)
 			(if
@@ -93,10 +95,10 @@
 			(let directory (call directory_width (& serial)))
 			(if
 				(:doc "Only a complete packed prefix and private stage can authorize header replay.")
-				(directory.eqz.or (i32:lt 2147483519i32 size))
-				(then (return ([]:alloc u8 0i32))))
-			(let-mut packed ([]:alloc u8 (size.add 128i32)))
-			(let original (call write_frontend_search (& (serial.range 0i32 directory.dec))
+				(directory.eqz.or (size.gt 4294967167u32))
+				(then (return ([]:alloc u8 0u32))))
+			(let-mut packed ([]:alloc u8 (size.add 128u32)))
+			(let original (call write_frontend_search (& (serial.range 0u32 directory.dec.to-u32))
 				(&mut packed)))
 			(let-mut end size)
 			(if
@@ -104,25 +106,28 @@
 				library
 				(then
 					(let width quiet_unused_probe_inputs.len)
+					(if
+						(:doc "The final argument and its separator must fit before subtracting unsigned byte widths.")
+						(size.lt width.inc)
+						(then (return ([]:alloc u8 0u32))))
 					(set end (end.sub width.inc))
 					(if
 						(:doc "A prefix without the expected final argument cannot be repacked for object compilation.")
-						(end.ltz.or
-							(bool:or (u8:not-eqz prefix[size.dec])
-								(bool:not (call same_bytes (& prefix) end size.dec
-									(& quiet_unused_probe_inputs) 0i32 width))))
-						(then (return ([]:alloc u8 0i32))))))
+						(bool:or (u8:not-eqz prefix[size.dec])
+							(bool:not (call same_bytes (& prefix) end size.dec
+								(& quiet_unused_probe_inputs) 0u32 width)))
+						(then (return ([]:alloc u8 0u32))))))
 			(if
 				(:doc "Check that only the driver-owned search prefix is replaced. Keep every user argument in order.")
-				(bool:or (original.ltz.or (end.lt original))
-					(bool:not (call same_bytes (& prefix) 0i32 original (& packed) 0i32 original)))
-				(then (return ([]:alloc u8 0i32))))
-			(let stage (call write_frontend_search (& (serial.range 0i32 directory)) (&mut packed)))
-			(if stage.ltz (then (return ([]:alloc u8 0i32))))
-			(let forwarded (call append_bytes (& (prefix.range original end)) (&mut packed) stage))
-			(let written (call write_object_frontend library (&mut packed) forwarded))
-			(if written.ltz (then (return ([]:alloc u8 0i32))))
-			(return (call copy_argument (& (packed.range 0i32 written))))))
+				(bool:or (original/complete.not.or (end.lt original/next))
+					(bool:not (call same_bytes (& prefix) 0u32 original/next (& packed) 0u32 original/next)))
+				(then (return ([]:alloc u8 0u32))))
+			(let stage (call write_frontend_search (& (serial.range 0u32 directory.to-u32)) (&mut packed)))
+			(if stage/complete.not (then (return ([]:alloc u8 0u32))))
+			(let forwarded (call append_bytes (& (prefix.range original/next end)) (&mut packed) stage/next))
+			(let written (call write_object_frontend library (&mut packed) (call written_offset forwarded)))
+			(if written/complete.not (then (return ([]:alloc u8 0u32))))
+			(return (call copy_argument (& (packed.range 0u32 written/next))))))
 
 	(fn pack_object_arguments
 		(:doc "Carry effective driver options to the C compile, including target and SDK options supplied in ldflags.")
@@ -133,11 +138,11 @@
 				(unit.len.to-u64.add object.len.to-u64))))
 			(if
 				(:doc "All per-unit options and paths must fit one packed argv buffer.")
-				(width.gt 2147483647u64)
-				(then (return ([]:alloc u8 0i32))))
-			(let-mut packed ([]:alloc u8 width.to-i32))
-			(let start (call append_bytes (& prefix) (&mut packed) 0i32))
-			(let dialect (call write_object_frontend library (&mut packed) start))
+				(width.gt 4294967295u64)
+				(then (return ([]:alloc u8 0u32))))
+			(let-mut packed ([]:alloc u8 width.to-u32))
+			(let start (call append_bytes (& prefix) (&mut packed) 0u32))
+			(let dialect (call write_object_frontend library (&mut packed) (call written_offset start)))
 			(let-mut phase dialect)
 			(if
 				(:doc "Only SDK-free Wove bodies receive their required freestanding mode; the original native context retains its flags.")
@@ -149,12 +154,12 @@
 				(:doc "Each frontend writes its private include graph alongside that unit's stdout.")
 				traced
 				(then (set end (call write_include_trace (&mut packed) end))))
-			(if end.ltz (then (return ([]:alloc u8 0i32))))
-			(return (call copy_argument (& (packed.range 0i32 end))))))
+			(if end/complete.not (then (return ([]:alloc u8 0u32))))
+			(return (call copy_argument (& (packed.range 0u32 end/next))))))
 
 	(fn write_objects
 		(:doc "Preserve staged unit order when assembling the object inputs. Reset any forwarded language override.")
-		(params (objects (& ([] ([] u8)))) (output (mut ([] u8))) (cursor i32)) (returns i32)
+		(params (objects (& ([] ([] u8)))) (output (mut ([] u8))) (cursor WriteResult)) (returns WriteResult)
 		(body
 			(let quiet (call write_plain_argument (& quiet_unused) (&mut output) cursor))
 			(let lang (call write_plain_argument (& language_flag) (&mut output) quiet))
