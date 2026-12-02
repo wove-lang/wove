@@ -26,11 +26,15 @@ def check_failure(commands, root, expected):
 	start = provider.read_bytes().index(operand)
 	end = start + len(operand)
 	error = expected["code"]
+	# Expand only explicit expected diagnostic data with this fixture's physical provider.
+	details = json.loads(json.dumps(expected.get("details", {})).replace('"{source}"', json.dumps(str(provider))))
+	# Additional fields cannot replace the established numeric code, message or primary coordinates.
+	assert not {"code", "message", "location"}.intersection(details)
 	for command in commands:
 		result = subprocess.run(command, cwd=root, capture_output=True, timeout=30)
 		assert result.returncode == 1 and not result.stdout, result
 		assert json.loads(result.stderr) == {"code": error, "message": expected["message"],
-			"location": {"kind": "source", "file": str(provider), "start": start, "end": end}}, result
+			"location": {"kind": "source", "file": str(provider), "start": start, "end": end}, **details}, result
 
 
 # Check byte parity for one source graph before exercising any failed re-emissions.
