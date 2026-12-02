@@ -563,7 +563,7 @@ test-stage-2-workers: export WOVE_TEST_CLANG = $(CLANG)
 test-stage-2-workers: export WOVE_TEST_CFLAGS = $(CFLAGS)
 test-stage-2-workers: export WOVE_TEST_RUNTIME = $(STAGE1)/runtime.o
 test-stage-2-workers: export WOVE_TEST_WORKER_RUNTIME = $(WORKER_RUNTIME)
-test-stage-2-workers: $(TEST_COMPILER) $(SOURCE_SCAN) $(WORKER_PROBE) $(WORKER_QUEUE_PROBE) $(WORKER_POOL_PROBE)
+test-stage-2-workers: $(TEST_COMPILER) $(SOURCE_SCAN) $(STAGE1)/runtime.o $(WORKER_PROBE) $(WORKER_QUEUE_PROBE) $(WORKER_POOL_PROBE)
 	$(PYTHON) tests/stage-2/check_graphs.py "$(SOURCE_SCAN)" tests/stage-2/worker_records/cases.tsv
 	WOVE_TEST_RUNTIME="$(WORKER_RUNTIME)" $(PYTHON) tests/stage-2/check_graphs.py "$(SOURCE_SCAN)" tests/stage-2/worker_records/ledger.tsv
 	$(PYTHON) tests/stage-2/check_units.py "$(SOURCE_SCAN)" tests/stage-2/numbered_units/workers.jsonc
@@ -661,7 +661,7 @@ test-stage-2-array-copy: $(STAGE2)/array-copy-runtime
 test-stage-2-process: export WOVE_TEST_CLANG = $(CLANG)
 test-stage-2-process: export WOVE_TEST_CFLAGS = $(CFLAGS)
 test-stage-2-process: export WOVE_TEST_RUNTIME = $(STAGE1)/runtime.o
-test-stage-2-process: $(SOURCE_SCAN)
+test-stage-2-process: $(SOURCE_SCAN) $(STAGE1)/runtime.o
 	$(PYTHON) tests/stage-2/check_graphs.py "$(SOURCE_SCAN)" "$(PROCESS_CASES)" "$(PROCESS_DESCRIPTOR_CASES)" "$(PROCESS_INHERITANCE_CASES)" "$(PROCESS_OUTCOME_CASES)"
 
 # Exercise prepared native jobs without connecting the runner to compiler CLI scheduling.
