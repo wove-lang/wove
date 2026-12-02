@@ -80,8 +80,21 @@ NATIVE_HEADER_CASES := $(NATIVE_CLI_FIXTURES)/headers/targets.tsv
 NATIVE_HEADER_GROUPS := $(shell awk '$$2 == "ir" || $$2 == "run" { print $$1 }' "$(NATIVE_HEADER_CASES)")
 NATIVE_HEADER_IR_GROUPS := $(shell awk '$$2 == "ir" { print $$1 }' "$(NATIVE_HEADER_CASES)")
 NATIVE_HEADER_SHARDS ?= 0 1 2 3
+# Keep context identity independent of the selected CI work inventory.
+NATIVE_HEADER_SHARD_COUNT := 4
 NATIVE_HEADER_TESTS := $(addprefix test-native-,$(NATIVE_HEADER_GROUPS))
 NATIVE_HEADER_TARGETS := $(foreach group,$(NATIVE_HEADER_GROUPS),$(addprefix test-native-header/$(group)/,$(NATIVE_HEADER_SHARDS)))
+NATIVE_HEADER_EXTRA_utime := test-native-utime-oracle
+NATIVE_HEADER_EXTRA_spawn := test-native-spawn-deployment
+NATIVE_HEADER_EXTRA_stdlib := test-native-stdlib-termination
+NATIVE_HEADER_AUX_TARGETS := test-stage-2-header-shards $(foreach group,$(NATIVE_HEADER_GROUPS),$(NATIVE_HEADER_EXTRA_$(group)))
+NATIVE_HEADER_WORK := $(NATIVE_HEADER_TARGETS) $(NATIVE_HEADER_AUX_TARGETS)
+NATIVE_HEADER_PARTITION ?=
+NATIVE_HEADER_PARTITIONS ?= 3
+# Validate only when the CI recipe is reached, including through another goal.
+NATIVE_HEADER_CI_TARGETS = $(or $(shell $(PYTHON) "$(NATIVE_CLI_FIXTURES)/headers/partitions.py" \
+	"$(NATIVE_HEADER_PARTITION)" "$(NATIVE_HEADER_PARTITIONS)" $(NATIVE_HEADER_WORK)),\
+	$(error Invalid or empty native header CI partition))
 WORKER_FIXTURES := $(NATIVE_CLI_FIXTURES)/workers
 WORKER_RUNTIME := $(STAGE2)/workers/runtime.o
 WORKER_PROBE := $(STAGE2)/workers/failure
@@ -178,7 +191,7 @@ NATIVE_INTEROP_CHECKS := $(NATIVE_INTEROP_TESTS) test-native-numeric test-native
 .PHONY: test-stage-2-hashing test-stage-2-blake2b test-stage-2-native test-stage-2-f80 test-stage-2-workers test-stage-2-process test-stage-2-version force-build-info
 .PHONY: test-stage-2-inventory vscode test-stage-1 test-stage-2-source test-stage-2-language test-stage-2-utilities
 .PHONY: test-stage-2-interop test-stage-2-runtime test-stage-2-self-host test-stage-2-array-copy
-.PHONY: test-stage-2-interop-headers test-stage-2-interop-native
+.PHONY: test-stage-2-interop-headers test-stage-2-interop-headers-ci test-stage-2-interop-native
 .PHONY: test-stage-2-native-cli test-stage-2-native-interop test-stage-2-self-host-incremental $(GRAPH_TESTS)
 .DELETE_ON_ERROR:
 .SECONDARY:
@@ -226,14 +239,19 @@ test-stage-2-language: test-stage-2-source $(GRAPH_LANGUAGE_TESTS) $(GRAPH_TRACK
 test-stage-2-utilities: test-stage-2-hashing test-stage-2-json test-stage-2-cli test-stage-2-config \
 	test-stage-2-diagnostics test-stage-2-blake2b test-stage-2-cache test-stage-2-byte-spans
 test-stage-2-interop: test-stage-2-interop-headers test-stage-2-interop-native
-test-stage-2-interop-headers: $(NATIVE_HEADER_TESTS) test-stage-2-header-shards
+test-stage-2-interop-headers: $(NATIVE_HEADER_WORK)
+# Recursive Make inherits the four-worker jobserver and propagates any selected failure.
+test-stage-2-interop-headers-ci:
+	+$(MAKE) $(NATIVE_HEADER_CI_TARGETS)
 test-stage-2-interop-native: $(GRAPH_INTEROP_TESTS) $(NATIVE_INTEROP_CHECKS) test-stage-2-clang test-stage-2-f80
 test-stage-2-interop-native: test-native-byte-snapshot-failures test-native-packed-snapshot-failures
 
 # Keep complete header cases, runtime outcomes and native macro queries identical across shards.
 .PHONY: test-stage-2-header-shards
+test-stage-2-header-shards: export WOVE_TEST_MAKE = $(MAKE)
 test-stage-2-header-shards:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/headers/check.py" "$(NATIVE_CLI_FIXTURES)"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/headers/check_partitions.py"
 test-stage-2-runtime: test-stage-2-foreign-units test-stage-2-array-copy test-stage-2-process test-stage-2-workers test-stage-2-inventory test-stage-2-object-jobs test-stage-2-staged-build \
 	test-stage-2-probe-attribution
 test-stage-2-self-host: self-host test-stage-2-version
@@ -368,6 +386,7 @@ NATIVE_PARALLEL_TARGETS := $(addprefix test-native-parallel-,$(NATIVE_PARALLEL_S
 STAGE_COMPARISON_TESTS := test-native-discovery test-native-emission
 
 NATIVE_TESTS := $(NATIVE_CLI_TESTS) $(NATIVE_INTEROP_TESTS) $(NATIVE_PARALLEL_TARGETS) $(NATIVE_HEADER_TARGETS) \
+	$(filter-out test-stage-2-header-shards,$(NATIVE_HEADER_AUX_TARGETS)) \
 	test-native-target-scope test-native-discovery test-native-debug test-native-parallel test-native-fmt test-native-numeric test-native-library \
 	test-native-c-ext-library test-native-library-cases test-native-library-units test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits $(NATIVE_HEADER_TESTS) test-native-stdlib-termination test-native-entries
 .PHONY: $(NATIVE_TESTS)
@@ -515,7 +534,7 @@ test-native-limits:
 
 # Keep the public header targets while Make schedules their complete context groups.
 define native_header_prerequisites
-test-native-$(1): $(addprefix test-native-header/$(1)/,$(NATIVE_HEADER_SHARDS))
+test-native-$(1): $(addprefix test-native-header/$(1)/,$(NATIVE_HEADER_SHARDS)) $(NATIVE_HEADER_EXTRA_$(1))
 $(addprefix test-native-header/$(1)/,$(NATIVE_HEADER_SHARDS)): $(wildcard $(NATIVE_CLI_FIXTURES)/$(1)/ldlibs.tsv)
 endef
 $(foreach group,$(NATIVE_HEADER_GROUPS),$(eval $(call native_header_prerequisites,$(group))))
@@ -529,15 +548,13 @@ native_header_mode = $(if $(filter $(1),$(NATIVE_HEADER_IR_GROUPS)),ir,run)
 
 $(NATIVE_HEADER_TARGETS): test-native-header/%:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check_native_header.py" "$(TEST_COMPILER)" runtime "$(NATIVE_CLI_FIXTURES)/$(call native_header_group,$*)" \
-		$(call native_header_mode,$(call native_header_group,$*)) $(call native_header_index,$*) $(words $(NATIVE_HEADER_SHARDS))
+		$(call native_header_mode,$(call native_header_group,$*)) $(call native_header_index,$*) $(NATIVE_HEADER_SHARD_COUNT)
 
 # Check the nullable timestamp allowance without depending on wall-clock scheduling.
 .PHONY: test-native-utime-oracle
-test-native-utime: test-native-utime-oracle
 
 # Preserve actual SDK deployment diagnostics for the ordinary spawn extension spellings.
 .PHONY: test-native-spawn-deployment
-test-native-spawn: test-native-spawn-deployment
 test-native-spawn-deployment: $(TEST_COMPILER)
 	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) "$(NATIVE_CLI_FIXTURES)/spawn/deployment.py" "$(TEST_COMPILER)" runtime "$(NATIVE_CLI_FIXTURES)/spawn"
 test-native-utime-oracle: $(STAGE2)/utime/oracle
@@ -548,7 +565,6 @@ $(STAGE2)/utime/oracle: $(NATIVE_CLI_FIXTURES)/utime/oracle.c $(NATIVE_CLI_FIXTU
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -Wall -Wextra -Wpedantic -Werror "$<" -o "$@"
 
 # Compare stdlib termination and callback traces in installed subprocesses.
-test-native-stdlib: test-native-stdlib-termination
 test-native-stdlib-termination:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/stdlib/termination/verify.py" "$(TEST_COMPILER)"
 
