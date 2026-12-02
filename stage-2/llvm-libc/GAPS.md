@@ -1020,6 +1020,60 @@ in C11, C17, and C23.
 | `strtof64x_value` | GNU/Linux value-only parsing privately selects canonical `Float64x` from `<math.h>`. Checked C-string input and a fixed native `char **` null preserve the selected native result and errno/fenv without a positional parser or implicit conversion. |
 | `strtof128_value` | GNU/Linux value-only parsing privately selects canonical `Float128` from `<math.h>`. Checked C-string input and a fixed native `char **` null preserve the exact native result and errno/fenv without exposing an end position or converting through builtin `f128`. |
 
+### Ordinary floating value formatting
+
+GNU/Linux `strfromf`, `strfromd` and `strfroml` (#1523) format exact C
+`float`, `double` and canonical math `LongDouble` arguments. These calls
+are not variadic and do not promote the `float` argument. Their output is
+an exclusive mutable byte view with a checked native `Size` capacity.
+The format uses the existing checked C-string contract, which rejects
+embedded NUL before entering libc. Wove does not parse the format.
+
+The caller must supply the native restricted format: percent, optional
+precision without an asterisk, then one `a`, `A`, `e`, `E`, `f`, `F`, `g`
+or `G` conversion. Flags, width, length modifiers and additional text are
+outside that contract. Invalid native formats have undefined behavior and
+are never executed by the fixtures. Capacity includes the terminator;
+zero writes nothing. Positive capacities retain at most capacity minus one
+characters followed by NUL. The original signed `int` result reports the
+full hypothetical character count excluding NUL, or a negative error.
+Complete output requires a nonnegative result smaller than capacity.
+
+The assessed glibc 2.41 SDKs expose the trio in C23 under all seven screened
+profiles, and in C11/C17 with GNU or BFP extensions. The Darwin SDK exposes
+none. No feature or language-standard override is added. The existing
+shared runner's native availability selection exercises the actual exposed
+functions in each original stdlib context. Bundled and equivalent user
+bridges share their contracts, canonical types, flags and scheduling.
+
+A grouped native oracle compares complete guarded buffers, original signed
+counts, errno, exception flags and rounding. Six capacities include empty
+zero-size views, one and two bytes, exact count, full count plus NUL and a
+larger bounded buffer. Sixteen typed values/formats include signed zeros,
+precision and subnormal boundaries, native finite limits, infinities,
+quiet NaNs, decimal rounding and all eight conversion styles. Every native
+rounding mode and both clear/pre-seeded sticky-flag states are exercised.
+Native calls through independent volatile references preserve the exact
+argument type and actual platform behavior.
+
+Every profile owns and restores its full floating environment and errno,
+and observes its unchanged numeric locale. Separate GNU-profile runs also
+own a private thread locale and independently check trap-state restoration.
+Environment-only and locale-active failures plus normal and early exits
+exercise cleanup. This distinction avoids inventing GNU locale declarations
+in strict C23 profiles. Checked-format NUL rejection, output extent guards,
+nominal argument identities and overlapping loans remain explicit controls.
+The existing optimized address/undefined sanitizer recipes are reused.
+
+The `_Float32`, `_Float64`, `_Float32x`, `_Float64x` and `_Float128`
+companions have separately observed GNU-only native availability but remain
+outside this first formatting slice. Decimal, encoding and unavailable
+platform variants remain unprovided. SDK syntax/object checks are separate
+from supported native Linux runtime evidence; #318 remains open.
+
+[GNU floating output](https://sourceware.org/glibc/manual/2.41/html_node/Printing-of-Floats.html),
+[C23 draft, sections 7.24.1.3 and 7.23.6.5](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n3096.pdf).
+
 ### Native Float32 and Float64 value parsing
 
 The two GNU/Linux value-only parsers (#1483) reuse `c-ext-cstr` and the
