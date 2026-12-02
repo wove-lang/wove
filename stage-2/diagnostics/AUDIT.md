@@ -598,3 +598,21 @@ value rules do not change.
 The existing two-type facts use index zero and no parameter identity. JSON
 exposes `expected_type` and `actual_type`; both renderers use one owned message
 without inventing ordinals, declaration provenance or cast advice.
+
+## Ordinary struct field stored-value types (#1610)
+
+Reason 38, `struct_field_store_value_type_mismatch`, publishes
+`struct.field_store_value_type_mismatch` only for an existing exact closed
+builtin mismatch at the written RHS root of an admitted ordinary field place.
+The supported forms are `(set (struct:get p value) rhs)` and `(set p/value rhs)`;
+`struct:set` remains unsupported. The statement row is pending until the value
+passes. Confirm the already checked kind-52 target, normalized operands, copied
+field expectation, RHS identity/span and retained proof on the failed path.
+Do not infer a completed kind-97 row or repeat field lookup or type checking.
+
+Use the existing two-type facts with index zero and no parameter identity.
+Source 24, authored spans and all earlier contexts/errors stay authoritative.
+Plain scalar-reference assignments have no ordinary field-place proof. Native
+records, native/nominal identities, constructors, owning replacement, unsupported
+partial moves and unproven operator/call results stay outside this slice. No
+record growth, ordinal, fabricated field name/declaration or cast advice.
