@@ -1147,6 +1147,12 @@ $(addprefix $(STAGE1)/local_mut/,bytes.tracked keys.tracked): $(STAGE1)/local_mu
 	$(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
 
+# Retain the scalar byte builder's old backing and descriptor identities through one growth and both return paths.
+$(addprefix $(STAGE1)/byte_push/,cleanup-normal.tracked cleanup-early.tracked): $(STAGE1)/byte_push/%.tracked: \
+	$(OWNERSHIP_TESTS)/byte_push/%.tracking.c $(STAGE1)/byte_push/%.tracked.o \
+	$(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
+
 # Check the nested workspace's three simultaneously live owners and their exact cleanup order.
 $(STAGE1)/reborrow.disjoint_fields.tracked: $(OWNERSHIP_TESTS)/reborrow.disjoint_fields.tracking.c \
 	$(STAGE1)/reborrow.disjoint_fields.tracked.o $(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h
