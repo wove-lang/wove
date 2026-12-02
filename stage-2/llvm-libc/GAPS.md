@@ -1090,8 +1090,9 @@ conversion, constructor, pragma, format parser or product wrapper is added.
 
 Both pinned glibc SDK targets expose the five companions in GNU profiles
 under C11/C17/C23. The other six screened profiles and Darwin lack these
-declarations. Existing optional selection retains these native absences
-without changing the original feature flags or C mode. `strfromf16` and
+declarations. Declaration-only Wove checks trust the authored bridge;
+Clang diagnoses native uses under the actual feature flags and C mode.
+No native absence is turned into a Wove declaration audit. `strfromf16` and
 `strfromf128x` remain deferred: neither name was present in the screened
 contexts, and corresponding canonical Wove types are not provided.
 
