@@ -25,7 +25,7 @@
 	(use wove-file "./postfix.wove" (only source_bracket_count postfix_name_end attached_bracket_root has_bracket_root (value index_get_head)))
 	(use wove-file "./array_heads.wove" (only has_array_head_prefix is_array_head))
 	(use wove-file "./field_paths.wove" (only preceding_field_separator (value field_path_get_head)))
-	(use wove-file "./borrows.wove" (only read_borrow_head))
+	(use wove-file "./borrows.wove" (only read_borrow_head is_bare_shared_borrow (value bare_shared_borrow_head)))
 
 	(use wove-file "../diagnostics/context.wove" (only (value unexpected_delimiter) (value unterminated_string) (value unterminated_raw_string) (value unterminated_character) (value invalid_string_escape) (value invalid_character_escape) (value unescaped_control_byte) (value invalid_source_utf8) (value missing_root_form) (value expected_root_form) (value expected_form_tag) (value unmatched_closer) (value unclosed_form) (value extra_root_input) (value unclosed_index)))
 
@@ -820,6 +820,10 @@
 										(needs_tag.and (u8:eq source[start] 58u8))
 										(then (set metadata_depth depth))
 										(else
+											(if
+												(:doc "A compact binding borrow reserves its canonical head and storage operand outside opaque metadata.")
+												(needs_tag.not.and (call is_bare_shared_borrow (& source) start end))
+												(then (set receiver_rows (receiver_rows.add 2u32))))
 											(if
 												(:doc "Only executable bodies use receiver syntax. Signature and layout heads keep their raw grammar.")
 												body_depth.ltz
@@ -1636,14 +1640,15 @@
 								(then (set identifier_start start.inc)))
 							(if
 								(:doc "Report malformed heads at the bare tag's byte span.")
-								(bool:not (bool:or (call is_form_head (& source)
+								(bool:not (bool:or (head/kind.eq bare_shared_borrow_head)
+									(bool:or (call is_form_head (& source)
 										identifier_start end entry.not)
 									(bool:and (bool:or (bool:or (head/kind.eq index_get_head)
 										(head/kind.eq postfix_operation_head))
 										(bool:or (call has_receiver_separator (& source) start end)
 											(call has_bracket_root (& source) start end)))
 										(call inside_function_body (& source) (& nodes)
-											child_index))))
+											child_index)))))
 								(then (return (call source_node_failure 12u32 head))))
 							(if
 								(:doc "Retired wrappers and lists fail where their exact tags occur.")
@@ -1879,6 +1884,21 @@
 				(call revise_source_node link link/end link/first_child receiver))
 			(let value nodes[receiver.to-u32])
 			(nodes.set receiver.to-u32 (call revise_source_node value value/end value/first_child operand))))
+
+	(fn append_shared_borrow
+		(:doc "Materialize the existing one-operand borrow shape with the compact token's complete authored span. The distinct head and full token width cannot be read as a compact type permission.")
+		(params (nodes (mut ([] SourceNode))) (tails (mut ([] i32)))
+			(parent i32) (index i32) (start u32) (end u32)) (returns i32)
+		(body
+			(let head index.inc)
+			(let operand head.inc)
+			(call append_source_child (&mut nodes) (&mut tails) parent index
+				(call new_source_node 40u32 start end parent))
+			(call append_source_child (&mut nodes) (&mut tails) index head
+				(call new_source_node bare_shared_borrow_head start end index))
+			(call append_source_child (&mut nodes) (&mut tails) index operand
+				(call new_source_node 1u32 start.inc end index))
+			(return operand.inc)))
 
 	(fn write_field_path
 		(:doc "Write a detached canonical projection or binding and retain each segment's exact span.")
@@ -2133,6 +2153,14 @@
 																(then (set word (call scan_receiver_word (& source) start end))))))))))))
 									(let operations word/steps)
 									(let segments word/fields)
+									(if
+										(:doc "Only complete unquoted compact operands gain the canonical shared-borrow shape; type readers retain the full non-permission head spelling.")
+										(bool:and (normalize.and metadata.ltz)
+											(bool:and (head.not.and (kind.eq 1u32))
+												(call is_bare_shared_borrow (& source) start end)))
+										(then
+											(set index (call append_shared_borrow (&mut nodes) (&mut tails) parent index start end))
+											(continue)))
 									(if
 										(:doc "Attach a plain field operand as one canonical subtree.")
 										(head.not.and (operations.eqz.and segments.gtz))
