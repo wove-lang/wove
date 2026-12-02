@@ -58,7 +58,10 @@ INTEGER_BOUNDS = {
 	"i32:MIN": (I32, SCALAR_LIMITS[I32][0]),
 	"i32:MAX": (I32, SCALAR_LIMITS[I32][1]),
 	"u32:MAX": (U32, SCALAR_LIMITS[U32][1]),
-	"u32:MAX-SIGNED": (U32, SCALAR_LIMITS[I32][1]),
+	"u32:MAX-I32": (U32, SCALAR_LIMITS[I32][1]),
+	"u64:MAX-I32": (U64, SCALAR_LIMITS[I32][1]),
+	"u64:MAX-U32": (U64, SCALAR_LIMITS[U32][1]),
+	"i64:MAX-I32": (I64, SCALAR_LIMITS[I32][1]),
 	"u64:MAX": (U64, SCALAR_LIMITS[U64][1]),
 }
 OWNED = "array owner"
@@ -916,7 +919,7 @@ class FunctionEmitter:
 			return node
 		root, *fields = name.split("/")
 		bound = root in INTEGER_BOUNDS and not fields
-		# All receivers start at a bare binding and project only complete identifiers.
+		# Bindings and compiler-used bounds project only complete receiver identifiers.
 		if not (bound or IDENTIFIER.fullmatch(root)) or not all(IDENTIFIER.fullmatch(field) for field in fields):
 			return node
 		# Each dot introduces exactly one complete operation name.
