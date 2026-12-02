@@ -884,6 +884,7 @@ $(STAGE1)/%.c: $(OWNERSHIP_TESTS)/%.wove $(SEED)
 	$(SEED_COMPILER) "$<" > "$@"
 
 # The seed reports Wove imports. Keep the project C include inputs explicit.
+$(addprefix $(STAGE1)/indexed_field/,own-identity.c copy-identity.c): $(OWNERSHIP_TESTS)/indexed_field/fixture.h
 $(STAGE1)/bridge_types/use.c: $(OWNERSHIP_TESTS)/bridge_types/local.h
 $(STAGE1)/bridge_types/snapshot.c: $(OWNERSHIP_TESTS)/bridge_types/snapshot.h
 $(STAGE1)/bridge_types/storage.c: $(OWNERSHIP_TESTS)/bridge_types/storage.h
@@ -960,6 +961,12 @@ $(addprefix $(STAGE1)/local_mut/,bytes.tracked keys.tracked): $(STAGE1)/local_mu
 # Check the nested workspace's three simultaneously live owners and their exact cleanup order.
 $(STAGE1)/reborrow.disjoint_fields.tracked: $(OWNERSHIP_TESTS)/reborrow.disjoint_fields.tracking.c \
 	$(STAGE1)/reborrow.disjoint_fields.tracked.o $(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
+
+# Check original indexed byte storage and exact cleanup through the existing seed allocator ledger.
+$(addprefix $(STAGE1)/indexed_field/,own-identity copy-identity): $(STAGE1)/indexed_field/%: \
+	$(OWNERSHIP_TESTS)/indexed_field/%.tracking.c $(STAGE1)/indexed_field/%.tracked.o \
+	$(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
 
 # Verify owning-record appends retain payloads across growth and release every live slot once.
