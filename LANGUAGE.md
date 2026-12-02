@@ -113,6 +113,8 @@ Array lengths, capacities, allocation and growth counts, indices, and array rang
 
 An immutable module fixed array with non-owning elements can lend a shared view through `(& name)`. The view refers to the original static storage and preserves its declared element type and extent. Shared helper parameters can be unbounded or exact; an exact parameter requires the same extent. A static view grants no write permission or ownership transfer and must obey the function's declared return origin.
 
+A local fixed array can lend its original inline storage when its elements are copyable and carry no owned storage or retained loans. This includes named structs and enums, imported aliases, and supported generic specializations. Exact and unbounded helper views preserve nominal element identity. An exclusive view still requires a mutable place, and every view keeps the existing extent, conflict, and return-origin checks.
+
 `[]` is the public array type head and operation namespace. The obsolete builtins `(array T)` and `array:alloc` are rejected. `array` remains an ordinary user identifier, including in type names and receiver expressions.
 
 The `&` head denotes a shared type in type position and a shared loan in expression position. `shared` remains an ordinary user identifier.
