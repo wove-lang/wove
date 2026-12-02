@@ -1,0 +1,114 @@
+(module emitted_name_encoding
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Build reversible C-identifier components once during name preparation, without hashing declaration or type keys.")
+
+	(use wove-file "./types.wove" (only (value invalid_name_input) (value name_capacity_failure)))
+
+	(struct NameBuffer
+		(:doc "Own the canonical spelling under construction; the first failure prevents further appends.")
+		(fields (bytes ([] u8)) (error u32)))
+
+	(fn new_name_buffer
+		(:doc "Start an empty canonical key without allocating a speculative source-sized scratch buffer.")
+		(params) (returns NameBuffer)
+		(body (return (NameBuffer.new (bytes ([]:alloc u8 0u32)) (error 0u32)))))
+
+	(fn name_width
+		(:doc "End the byte field's shared loan before its owning buffer may grow.")
+		(params (buffer (& NameBuffer))) (returns u32)
+		(body (let bytes (& buffer/bytes)) (return bytes.len)))
+
+	(fn reserve_name_width
+		(:doc "Check the complete component width in a wider domain before publishing any component bytes.")
+		(params (buffer (mut NameBuffer)) (width u64)) (returns bool)
+		(body
+			(if buffer/error.not-eqz (then (return (bool false))))
+			(let end (u64:add (u64:from-u32 (call name_width &buffer)) width))
+			(if
+				(:doc "An unrepresentable key fails before owner growth or wrapped cursor arithmetic.")
+				(end.gt u64:MAX-U32)
+				(then (set buffer/error name_capacity_failure) (return (bool false))))
+			(return (bool true))))
+
+	(fn name_byte
+		(:doc "Append one fixed alphabet byte after capacity preflight.")
+		(params (buffer (mut NameBuffer)) (byte u8)) (returns void)
+		(body
+			(if (call reserve_name_width (&mut buffer) 1u64)
+				(then (buffer/bytes.push byte)))))
+
+	(fn name_span
+		(:doc "Copy a validated already-encoded token or component; source and destination owners remain distinct.")
+		(params (buffer (mut NameBuffer)) (source (& ([] u8))) (start u32) (end u32)) (returns void)
+		(body
+			(if
+				(:doc "Reject invalid internal spans before subtraction or reading the source view.")
+				(bool:or (start.gt end) (end.gt source.len))
+				(then (set buffer/error invalid_name_input) (return)))
+			(if (bool:not (call reserve_name_width (&mut buffer) (u64:from-u32 (end.sub start)))) (then (return)))
+			(for
+				(:doc "This copies existing canonical bytes and performs no additional key encoding.")
+				(let index) (range start end)
+				(body (buffer/bytes.push source[index])))))
+
+	(fn name_at
+		(:doc "End a saved-prefix byte read before appending may reallocate the same owning buffer.")
+		(params (buffer (& NameBuffer)) (index u32)) (returns u8)
+		(body (let bytes (& buffer/bytes)) (return bytes[index])))
+
+	(fn repeat_name_span
+		(:doc "Reuse an existing cached key by indices, never retaining a pointer or view across owner growth.")
+		(params (buffer (mut NameBuffer)) (start u32) (end u32)) (returns void)
+		(body
+			(if
+				(:doc "The copied range must belong entirely to the already committed prefix.")
+				(bool:or (start.gt end) (end.gt (call name_width &buffer)))
+				(then (set buffer/error invalid_name_input) (return)))
+			(if (bool:not (call reserve_name_width (&mut buffer) (u64:from-u32 (end.sub start)))) (then (return)))
+			(for
+				(:doc "Each original byte is read into a scalar before extending the owner's storage.")
+				(let index) (range start end)
+				(body
+					(let byte (call name_at &buffer index))
+					(buffer/bytes.push byte)))))
+
+	(fn name_hex_digit
+		(:doc "Use a single lowercase hexadecimal alphabet independent of locale or native character classification.")
+		(params (value u8)) (returns u8)
+		(body
+			(if (value.lt 10u8) (then (return (value.add 48u8))))
+			(return (value.add 87u8))))
+
+	(fn name_u32
+		(:doc "Encode exactly eight hexadecimal digits, preserving the complete unsigned bit pattern without separators or variable-width ambiguity.")
+		(params (buffer (mut NameBuffer)) (value u32)) (returns void)
+		(body
+			(if (bool:not (call reserve_name_width (&mut buffer) 8u64)) (then (return)))
+			(let-mut shift 32i32)
+			(while
+				(:doc "Write high digits first so the fixed-width frame is also directly readable in native symbols.")
+				shift.gtz
+				(body
+					(set shift (shift.sub 4i32))
+					(buffer/bytes.push (call name_hex_digit (u8:from-u32 (u32:and (value.shr shift) 15u32))))))))
+
+	(fn name_component
+		(:doc "Frame the original byte length and hex-encode every byte, including underscores, punctuation and UTF-8, into an injective C-safe component.")
+		(params (buffer (mut NameBuffer)) (source (& ([] u8))) (start u32) (end u32)) (returns void)
+		(body
+			(if
+				(:doc "Malformed internal spans cannot produce a partial apparently valid declaration key.")
+				(bool:or (start.gt end) (end.gt source.len))
+				(then (set buffer/error invalid_name_input) (return)))
+			(let width (end.sub start))
+			(if (bool:not (call reserve_name_width (&mut buffer) (u64:add 8u64 (width.to-u64.mul 2u64)))) (then (return)))
+			(call name_u32 (&mut buffer) width)
+			(for
+				(:doc "No raw source byte can collide with framing or generated role markers.")
+				(let index) (range start end)
+				(body
+					(let byte source[index])
+					(buffer/bytes.push (call name_hex_digit (byte.shr 4i32)))
+					(buffer/bytes.push (call name_hex_digit (u8:and byte 15u8)))))))
+)
