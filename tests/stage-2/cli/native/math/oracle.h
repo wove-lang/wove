@@ -354,6 +354,11 @@ static inline _Float32 next_input32(fixture_next_context *context, int index) { 
 // Produce the corresponding native wide value without changing its raw representation.
 static inline fixture_next_wide next_input64(fixture_next_context *context, int index) { return context->values64[index]; }
 
+#if defined(WOVE_TEST_NATIVE_NEXT_F64X)
+// Match the typed native producer's actual ABI transport before resetting state for the reference operation.
+static fixture_next_wide (*volatile next_ref_input64)(fixture_next_context *, int) = next_input64;
+#endif
+
 // Reset only the private non-stop state and establish the same requested rounding/sticky flags for each call.
 static inline bool next_prepare(fixture_next_context *context, int mode, int seeded) {
 	if (mode < 0 || mode >= 4 || seeded < 0 || seeded >= 2) return false;
@@ -402,12 +407,26 @@ static inline bool next_observe32(fixture_next_context *context, int index, bool
 static inline bool next_observe64(fixture_next_context *context, int index, bool down,
 		fixture_next_wide input, fixture_next_wide actual, int actual_errno, int actual_flags, int actual_round) {
 	int mode = context->mode, seeded = context->seeded, operation = down ? 3 : 2;
+#if defined(WOVE_TEST_NATIVE_NEXT_F64X)
+	if (index < 0 || index >= next_case_count || context->seen[operation][mode][seeded][index]) return false;
+	fixture_next_wide reference_input = next_ref_input64(context, index);
+	if (!next_same_wide(&input, &reference_input)) {
+		fprintf(stderr, "Float64x input case=%d actual=", index); fixture_f64x_dump(&input);
+		fprintf(stderr, " native-producer="); fixture_f64x_dump(&reference_input); fprintf(stderr, "\n");
+		return false;
+	}
+#else
 	if (index < 0 || index >= next_case_count || context->seen[operation][mode][seeded][index]
 		|| !next_same_wide(&input, &context->values64[index])) return false;
+#endif
 	unsigned char actual_bits[sizeof actual];
 	memcpy(actual_bits, &actual, sizeof actual);
 	if (!next_prepare(context, mode, seeded)) return false;
+#if defined(WOVE_TEST_NATIVE_NEXT_F64X)
+	fixture_next_wide expected = down ? next_ref_down64(reference_input) : next_ref_up64(reference_input);
+#else
 	fixture_next_wide expected = down ? next_ref_down64(context->values64[index]) : next_ref_up64(context->values64[index]);
+#endif
 	int expected_errno = errno;
 	int expected_flags = fetestexcept(FE_ALL_EXCEPT);
 	int expected_round = fegetround();
