@@ -5,7 +5,7 @@
 
 	(use wove-file "./checked.wove" (only inspect_checked_snapshot))
 	(use wove-file "./render.wove" (only write_navigation_response navigation_snapshot_digest))
-	(use wove-file "../project/snapshot.wove" (only load_project_snapshot current_project_snapshot (type ProjectSnapshot)))
+	(use wove-file "../project/snapshot.wove" (only current_project_snapshot (type ProjectSnapshot)))
 	(use wove-file "../files.wove" (only canonical_path))
 	(use wove-file "../environment.wove" (only capture_environment))
 	(use wove-file "../format/callers.wove" (only format_config_current))
@@ -18,7 +18,8 @@
 	(use wove-file "../../cli/command/resolve.wove" (only (type CommandInvocation) command_argv_setting))
 	(use wove-file "../../config/project.wove" (only (type ProjectSetting) project_name_node project_name_width))
 	(use wove-file "../../json/reader.wove" (only (type JsonNode)))
-	(use wove-file "../../source/target.wove" (only default_selection))
+	(use wove-file "../../source/graph.wove" (only graph_selection))
+	(use wove-file "./target/context.wove" (only (type InspectTarget) load_inspect_graph inspect_target_current))
 	(use wove-file "../../source/scan.wove" (only check_source_form build_source_tree (type SourceNode)))
 	(use wove-file "../../source/module.wove" (only read_module_for_target (type SelectedDeclaration)))
 	(use wove-file "../../source/navigation.wove" (only select_navigation_declaration))
@@ -68,7 +69,7 @@
 	(fn inspect_snapshot
 		(:doc "Admit and select the query file independently so unrelated graph failures do not erase established authored facts.")
 		(params (snapshot (& ProjectSnapshot)) (roots (& ([] ([] u8)))) (config (& ([] u8)))
-			(options (& ([] u8))) (profile (& ([] u8))) (flags (& ([] u8))) (path (& ([] u8))) (position u32) (query u32) (checked_semantics bool))
+			(options (& ([] u8))) (profile (& ([] u8))) (flags (& ([] u8))) (path (& ([] u8))) (position u32) (query u32) (checked_semantics bool) (target_info (& InspectTarget)))
 		(returns i32)
 		(body
 			(let arena (& (snapshot/workspace.get arena)))
@@ -106,7 +107,7 @@
 						error.eqz
 						(then
 							(let built (call build_source_tree (& source) checked (&mut nodes)))
-							(let module (call read_module_for_target (& source) (& nodes) built (call default_selection 0u32) (&mut selected) (& flags)))
+							(let module (call read_module_for_target (& source) (& nodes) built (call graph_selection snapshot/resolved) (&mut selected) (& flags)))
 							(set error module/error)
 							(set start module/start)
 							(set end module/end)
@@ -119,13 +120,14 @@
 								error.eqz
 								(then (set declaration (call select_navigation_declaration (& source) (& nodes) (& selected) module/count position))))))))
 			(let current (bool:and (call format_config_current (& config))
-					(call current_project_snapshot (& arena) (& files) (& (snapshot/workspace.get disk)))))
-			(let digest (call navigation_snapshot_digest (& (arena.range 0u32 snapshot/length)) (& files) (& roots) (& config) (& options) (& profile)))
+					(bool:and (call current_project_snapshot (& arena) (& files) (& (snapshot/workspace.get disk)))
+					(call inspect_target_current (& target_info) (& options)))))
+			(let digest (call navigation_snapshot_digest (& (arena.range 0u32 snapshot/length)) (& files) (& roots) (& config) (& options) (& profile) (& target_info)))
 			(if
 				(:doc "Checked queries reuse this exact admission, configuration, digest and captured source graph.")
 				checked_semantics
 				(then (return (call inspect_checked_snapshot (& snapshot) (& roots) (& config) (& options) (& profile)
-					(& flags) (& path) position (& source) (& nodes) file declaration (& digest) error start end query))))
+					(& flags) (& path) position (& source) (& nodes) file declaration (& digest) error start end query (& target_info)))))
 			(let-mut capacity 4096u32)
 			(while
 				(:doc "Retry JSON serialization only; never reload, resolve or analyze the same request twice for output growth.")
@@ -134,7 +136,7 @@
 					(let-mut output ([]:alloc u8 capacity))
 					(let result (call write_navigation_response (&mut output) (& (arena.range 0u32 snapshot/length)) (& files)
 							(& roots) snapshot/resolved (& config) (& options) (& profile) (& flags) (& path) position
-							(& source) (& nodes) file declaration (& digest) error start end current))
+							(& source) (& nodes) file declaration (& digest) error start end current (& target_info)))
 					(if
 						(:doc "Only complete valid JSON reaches stdout; partial analysis returns a nonzero process status alongside its facts.")
 						result/error.eqz
@@ -151,7 +153,7 @@
 					(set capacity (capacity.add capacity))))))
 
 	(fn run_inspect_command
-		(:doc "Resolve a position query and optional root override without invoking Clang, linking, writing metadata or maintaining an index.")
+		(:doc "Resolve a position query and optional root override with a target observation only for a genuinely target-dependent graph.")
 		(:expect (tests "stage-2/cli/native/inspect/check.py") (issues "gh:wove-lang/wove:1555"))
 		(params (bytes (& ([] u8))) (config (& ([] u8))) (invocation CommandInvocation)
 			(arguments (& ([] CommandArgument))) (nodes (& ([] JsonNode))) (settings (& ([] ProjectSetting)))) (returns i32)
@@ -243,9 +245,9 @@
 			(let frontend (call write_probe_options (& bytes) (& config) invocation (& arguments) (& nodes) (& settings) (& empty) (bool false) (&mut options)))
 			(if frontend/valid.not (then (return (call report_native_argument_failure (bool false)))))
 			(let flags (& (options.range frontend/defines_start frontend/defines_end)))
-			(let snapshot (call load_project_snapshot (& paths) (& order) root_count.to-i32 (call default_selection 0u32) (& flags)))
+			(let graph (call load_inspect_graph (& paths) (& order) root_count.to-i32 (& (options.range 0u32 frontend/probe_end)) (& flags)))
 			(let profile (call navigation_profile (& config) (& nodes) (& settings) invocation))
-			(return (call inspect_snapshot (& snapshot) (& paths) (& config) (& (options.range 0u32 frontend/probe_end))
-					(& profile) (& flags) (& path) position/magnitude query_kind checked_semantics))))
+			(return (call inspect_snapshot (& graph/snapshot) (& paths) (& config) (& (options.range 0u32 frontend/probe_end))
+					(& profile) (& flags) (& path) position/magnitude query_kind checked_semantics (& graph/target)))))
 
 )

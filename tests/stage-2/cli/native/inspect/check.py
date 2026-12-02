@@ -13,61 +13,9 @@ from tempfile import TemporaryDirectory
 import time
 
 
-# Select ordinary JSON pointers and wildcard children for manifest-owned assertions.
-def select(value, pointer):
-    values = [value]
-    for token in pointer.split("/")[1:]:
-        token = token.replace("~1", "/").replace("~0", "~")
-        if token == "*":
-            values = [child for parent in values for child in (parent.values() if isinstance(parent, dict) else parent)]
-        else:
-            values = [parent[int(token)] if isinstance(parent, list) else parent[token] for parent in values]
-    return values
-
-
-# Resolve explicit byte anchors and saved results as data, without interpreting Wove syntax.
-def resolve(value, root, compiler, saved):
-    if isinstance(value, str):
-        return value.replace("{root}", str(root)).replace("{wovec}", compiler)
-    if isinstance(value, list):
-        return [resolve(item, root, compiler, saved) for item in value]
-    if not isinstance(value, dict):
-        return value
-    if "offset" in value:
-        anchor = value["offset"]
-        return (root / anchor["file"]).read_bytes().index(anchor["needle"].encode()) + anchor.get("add", 0)
-    if "size" in value:
-        return (root / value["size"]).stat().st_size + value.get("add", 0)
-    if "saved" in value:
-        return select(saved[value["saved"]], value.get("pointer", ""))[0]
-    return {key: resolve(item, root, compiler, saved) for key, item in value.items()}
-
-
-# Apply only generic comparisons; query semantics and expected values stay in the manifest.
-def check_json(value, checks, root, compiler, saved):
-    for check in checks:
-        actual = select(value, check["pointer"])
-        for operation, raw in check.items():
-            if operation == "pointer":
-                continue
-            expected = resolve(raw, root, compiler, saved)
-            if operation == "equals":
-                passed = actual == [expected]
-            elif operation == "not_equals":
-                passed = actual != [expected]
-            elif operation == "length":
-                passed = len(actual[0]) == expected
-            elif operation == "contains":
-                passed = expected in actual[0]
-            elif operation == "truthy":
-                passed = bool(actual[0]) == expected
-            elif operation == "any_contains":
-                passed = any(expected in item for item in actual)
-            elif operation == "any_equals":
-                passed = expected in actual
-            else:
-                raise ValueError(f"unknown assertion {operation}")
-            assert passed, (check, actual, expected)
+# Share manifest comparisons with the host transport runner.
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "support"))
+from json_assertions import resolve, check_json
 
 
 # Copy external fixtures and materialize generic repetition recipes for large-input cases.

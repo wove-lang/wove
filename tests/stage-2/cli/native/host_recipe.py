@@ -12,6 +12,11 @@ import sys
 from tempfile import TemporaryDirectory
 
 
+# Reuse generic JSON/byte-anchor comparisons; all query semantics remain external data.
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "support"))
+from json_assertions import resolve, check_json
+
+
 # Read a JSON manifest with optional full-line notices or comments.
 def read_recipe(path):
     return json.loads('\n'.join(line for line in path.read_text().splitlines()
@@ -101,11 +106,20 @@ def check_case(compiler, fixtures, case):
             stage_tool(workspace, env, case['tool'], fixtures)
         # Descriptors close even when a subprocess or expectation fails.
         try:
-            result = subprocess.run([str(compiler), *case['argv']], cwd=root, env=env,
+            arguments = [str(resolve(word, root, str(compiler), {})) for word in case['argv']]
+            result = subprocess.run([str(compiler), *arguments], cwd=root, env=env,
                                     capture_output=True, timeout=90)
             expected = case['expect']
             assert result.returncode == expected['exit'], (case['label'], result)
-            assert result.stdout == recipe_bytes(expected.get('stdout', ''), fixtures).replace(b'{project}', os.fsencode(root.resolve())), (case['label'], result.stdout)
+            # JSON pointers tolerate request-owned paths/hashes without weakening other byte contracts.
+            if 'stdout_json' in expected:
+                assert result.stdout.endswith(b'\n'), (case['label'], result.stdout)
+                try:
+                    check_json(json.loads(result.stdout), expected['stdout_json'], root.resolve(), str(compiler), {})
+                except AssertionError as error:
+                    raise AssertionError((case['label'], error)) from error
+            else:
+                assert result.stdout == recipe_bytes(expected.get('stdout', ''), fixtures).replace(b'{project}', os.fsencode(root.resolve())), (case['label'], result.stdout)
             assert result.stderr == recipe_bytes(expected.get('stderr', ''), fixtures).replace(b'{project}', os.fsencode(root.resolve())), (case['label'], result.stderr)
             # Whole-file expectations keep language assertions in external fixture bytes.
             for name, value in expected.get('files', {}).items():

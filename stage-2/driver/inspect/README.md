@@ -24,8 +24,9 @@ paths. Their output paths are irrelevant. The optional `ROOT` replaces that
 inventory. Without configured entries, the queried file is the sole root.
 `--profile NAME`, `--define NAME[=VALUE]` and `--clear-defines` use the normal
 profile and `cc.defines` resolution. A definition with `=0` is still present.
-Inspect accepts no native build flags and never invokes Clang, compiles native
-code, changes source metadata, or creates a persistent index.
+Inspect accepts no native build flags. It uses the selected profile's normal
+frontend options for target selection when needed, without compiling native
+code, changing source metadata, or creating a persistent index.
 
 The version-1 response contains the canonical defining path, snapshot-local file
 and declaration row identities, kind, name and original spans. `authored_contract`
@@ -41,18 +42,39 @@ identity or resolved type is claimed.
 graph. Semantic type/ownership/body analysis is explicitly `not_analyzed`, with
 `resolved_signature:null`. Existing body errors are not checked by this slice.
 The default declaration response contains no reference inventory; checked
-queries below add named-function navigation. Target facts are `unavailable`, with
-`configuration.target:null`. A target-dependent cfg decision reports diagnostic
-100 and never silently excludes code or launches a native probe. Both user and
-bundled bridges retain the normal trusted-contract policy.
+queries below add named-function navigation. Target-independent graphs perform
+no native observation: `target_status` is `unavailable`,
+`configuration.target` is null, and `configuration.target_observation.attempted`
+is false. If graph selection reaches a target-dependent cfg predicate, inspect
+uses the normal command-scoped target observation once, through the selected
+single-executable `CLANG`, with the effective profile frontend options. The
+bounded `-###` trace supplies the actual OS, architecture and optional deployment
+version; the graph and queried module then use that same context.
+
+`target_status:"observed"` and `configuration.target` describe selection only,
+not native representation or body readiness. `target_observation` records the
+selected tool, packed arguments, bounded captured output, child status, transport
+error, overflow and target-observation error. Its `escaped_bytes` evidence uses
+`\xHH` for non-ASCII bytes, controls other than line feed, and backslashes
+(`\x5c`). Readable ASCII and line feeds remain unchanged. Errors 1 through 5 mean
+argument packing, transport, child failure, output overflow and unusable target
+facts respectively. A failed observation retains diagnostic 100 without guessing
+a host target or retrying another tool. With the OS established but deployment
+unavailable, both deployment bounds remain false under the normal selector policy. Both user and bundled bridges retain the
+normal trusted-contract policy.
 
 `snapshot` is a BLAKE2b-256 digest encoded as 43 Base62 digits. It includes exact
 loaded source bytes and canonical paths (including bundled providers), ordered
-roots, project config, effective frontend options and selected profile. The
+roots, project config, effective frontend options, selected profile and any
+retained target observation with its tool/environment/directory witnesses. The
 options and defines strings contain NUL-separated normal driver arguments. A
 snapshot describes only that request's captured graph; file/node identities are
 not stable across edits. Every request reloads saved bytes and checks loaded
-source/config snapshots before rendering. Results are ordered deterministically.
+source/config snapshots and witnessed target tool/context identities before
+rendering. A changed witness suppresses facts as `stale`. The normal command
+contract requires implicit wrapper dependencies and the toolchain to remain
+stable; opaque dependencies are not certified by an observation. Results are
+ordered deterministically.
 There is no cross-worktree cache or unsaved-buffer support.
 
 `complete` or `not_found` has exit status 0. `partial` preserves an inspectable
@@ -82,7 +104,9 @@ Use the normal compiler checks for type/ownership/body validation; the default a
 query does not replace them.
 
 Run `make test-native-inspect` to exercise the interface with the final compiler.
-The harness installs a failing Clang trap and covers Unicode byte positions,
+Target-independent controls install a failing Clang trap. Observation-aware
+controls record exact calls, real profile targets, failed/missing tools, deployment
+facts and changed configuration/tool identities. The remaining cases cover Unicode byte positions,
 same-spelled declarations, nested locals, aliases, generic contracts, profile/cfg
 selection, edited sources, unrelated graph failures and bounded output.
 
@@ -96,8 +120,11 @@ wovec inspect callees FILE BYTE_OFFSET [ROOT]
 ```
 
 These queries run the normal Wove signature and body planners against the same
-captured source graph. They do not execute compile-time native work, invoke Clang,
-or emit code. The default authored declaration query keeps its existing behavior.
+captured source graph. Target selection follows the lazy observation policy
+above; these planners do not execute compile-time native work or emit code.
+Native scalar/representation facts can remain unavailable after target selection
+succeeds, and checked responses retain that explicit capability gap. The default
+authored declaration query keeps its existing selection behavior.
 
 An exact checked target operand selects its resolved definition. The source and
 local tokens of an aliased import select that same definition. A position outside
