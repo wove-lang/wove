@@ -3,32 +3,59 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Write a complete byte view to an open native file descriptor.")
 
-	(use c-header "<unistd.h>" (only write close unlink (type Size)))
+	(use c-header "<unistd.h>" (only write close unlink (type Size) (type SignedSize)))
 	(use c-header "<fcntl.h>" (only open O_CREAT O_EXCL O_WRONLY O_CLOEXEC (type Mode)))
 	(use c-header "<errno.h>" (only errno EINTR))
+	(use wove-file "../text/position.wove" (only (type BytePosition) no_byte_position byte_position))
+
+	(fn write_request_count
+		(:doc "Bound each native request to the supported POSIX signed-count range without limiting the logical u32 extent.")
+		(params (remaining u32)) (returns u32)
+		(body
+			(return (if
+				(:doc "A short native write remains ordinary progress, including a kernel's smaller per-call limit.")
+				(remaining.gt 2147483647u32)
+				(then 2147483647u32)
+				(else remaining)))))
+
+	(fn write_progress
+		(:doc "Convert a positive native result only after proving that it fits the requested unsigned progress.")
+		(params (offset u32) (request u32) (written SignedSize)) (returns BytePosition)
+		(body
+			(if
+				(:doc "Reject invalid arithmetic or a nonpositive native result before unsigned conversion.")
+				(bool:or (request.gt 2147483647u32)
+					(bool:or (request.gt (u32:sub 4294967295u32 offset)) (bool:not (u32:fits written))))
+				(then (return (call no_byte_position))))
+			(let progress (int:convert u32 written))
+			(if
+				(:doc "The native result cannot advance beyond the exact call's bounded input range.")
+				(progress.eqz.or (progress.gt request))
+				(then (return (call no_byte_position))))
+			(return (call byte_position (offset.add progress)))))
 
 	(fn write_all
 		(:doc "Write each byte once, advancing on short writes and retrying EINTR before any progress.")
 		(params (descriptor i32) (bytes (& ([] u8)))) (returns bool)
 		(body
 			(let end bytes.len)
-			(let-mut offset 0i32)
+			(let-mut offset 0u32)
 			(while
 				(:doc "Pass only the remaining bytes to the checked native write contract.")
-				(offset.lt end.to-i32)
+				(offset.lt end)
 				(body
-					(let count (int:convert Size (end.sub offset.to-u32)))
-					(let written (int:convert i32 (call write descriptor
-						(& (bytes.range offset.to-u32 end)) count)))
+					(let count (call write_request_count (end.sub offset)))
+					(let written (call write descriptor
+						(& (bytes.range offset (offset.add count))) (int:convert Size count)))
 					(if
-						(:doc "A positive result advances the cursor. Zero and permanent errors fail the write.")
-						written.gtz
-						(then (set offset (offset.add written)))
+						(:doc "Inspect errno immediately for the exact native failure result; EINTR makes no progress.")
+						(int:eq SignedSize written (int:convert SignedSize -1i32))
+						(then
+							(if (errno.not-eq EINTR) (then (return (bool false)))))
 						(else
-							(if
-								(:doc "An interrupted write made no progress. Retry only that failure.")
-								(bool:not (written.ltz.and (errno.eq EINTR)))
-								(then (return (bool false))))))))
+							(let next (call write_progress offset count written))
+							(if next/known.not (then (return (bool false))))
+							(set offset next/value)))))
 			(return (bool true))))
 
 	(fn open_new_output
