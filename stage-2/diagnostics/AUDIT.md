@@ -494,3 +494,31 @@ through that function's file and source base. The error-only signature-field
 walk never resolves another type or chooses an interned provider. Unavailable
 or substituted annotation evidence remains absent. Neither renderer diagnoses
 again or suggests a cast, deletion or replacement value.
+
+## Same-type conversion warnings
+
+Warning 1 has explicit `"severity":"warning"`, reason `conversion.same_type`
+and an owned `resolved_type`. It is independent of error code 1. Omitted
+severity retains the existing error meaning and byte-for-byte error JSON.
+Human output uses `warning[1 conversion.same_type]` from the same packet.
+
+Only a successful `cc --check` root reports warnings, after native facts,
+invariants and unused-selector errors have completed. Warnings use stderr,
+leave successful status and invariant stdout intact, and do not consume the
+error budget. Ordinary `cc`, `bin`, `fmt` and configuration policy are unchanged.
+A rendering or stream failure still fails. Failed-graph retries do not warn.
+
+The reader compares completed integer conversion 33 or floating conversion
+140 rows with their evaluated operand's exact type. It does not resolve or
+canonicalize types, inspect C, equate widths, change IR or remove operations.
+Unvisited and unsupported forms have no warning facts. Native integer names
+come from the exact defining row; unavailable labels are omitted, not guessed.
+The message and type are owned before rendering. Operand guidance is limited
+to ordinary nonspecialized integer function bodies; specialized definitions
+and floating casts receive no rounding-sensitive or definition-wide advice.
+
+Within each successful root, the first checked row for an exact original
+file/span/type is reported in stable graph order. Distinct concrete types and
+separately retained authored step spans remain distinct. Roots are independent:
+a shared provider may report once per root, as with existing root reports.
+No command-wide log or new warning flags are introduced.
