@@ -83,9 +83,9 @@ def symbols(path, include_local=False):
 	return symbols
 
 
-# Recognize an ordinal-based generated role with any reserved prefix.
+# Recognize the fixed generated role while exact symbol sets verify the complete retained keys.
 def generated_symbol(name, role):
-	return re.fullmatch(rf"w+g[{role}{role.upper()}][0-9A-Za-z]+(?:_[0-9A-Za-z_]*)?", name) is not None
+	return re.fullmatch(rf"wg{role}_[0-9A-Za-z_]+", name) is not None
 
 
 # Independently compile each part, verify its symbols, then link and run all objects together.

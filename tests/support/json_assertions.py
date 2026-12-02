@@ -23,9 +23,16 @@ def resolve(value, root, compiler, saved):
         return [resolve(item, root, compiler, saved) for item in value]
     if not isinstance(value, dict):
         return value
+    if "concat" in value:
+        return ''.join(str(resolve(item, root, compiler, saved)) for item in value["concat"])
     if "offset" in value:
         anchor = value["offset"]
-        return (root / anchor["file"]).read_bytes().index(anchor["needle"].encode()) + anchor.get("add", 0)
+        needle = resolve(anchor["needle"], root, compiler, saved).encode()
+        edge = anchor.get("edge", "start")
+        if edge not in {"start", "end"}:
+            raise ValueError(f"unknown byte-anchor edge {edge}")
+        return ((root / anchor["file"]).read_bytes().index(needle)
+                + (len(needle) if edge == "end" else 0) + anchor.get("add", 0))
     if "size" in value:
         return (root / value["size"]).stat().st_size + value.get("add", 0)
     if "saved" in value:

@@ -3,6 +3,7 @@
 
 """Run external command and filesystem recipes through a relocated compiler."""
 
+import argparse
 import json
 import os
 from pathlib import Path
@@ -48,7 +49,7 @@ def check_calls(calls, expected):
 
 
 # Stage ordinary files first so hard links may refer to any supplied destination.
-def stage_files(root, files, fixtures):
+def stage_files(root, files, fixtures, compiler='', saved=None):
     # All paths belong to this recipe's temporary owner, including explicit parent siblings.
     for name, entry in files.items():
         path = root / name
@@ -56,13 +57,36 @@ def stage_files(root, files, fixtures):
         # Deferred hard links retain the original file's descriptor identity.
         if 'hardlink' in entry:
             continue
-        path.write_bytes((fixtures / entry['file']).read_bytes())
+        data = recipe_bytes({'file': entry['file']} if 'file' in entry else entry['text'], fixtures)
+        # Literal marker counts and values are external data, independent of source syntax.
+        for marker, replacement in entry.get('replace', {}).items():
+            needle = marker.encode()
+            assert data.count(needle) == replacement['count'], (name, marker)
+            data = data.replace(needle, str(resolve(replacement['value'], root, compiler, saved or {})).encode())
+        path.write_bytes(data)
         path.chmod(entry.get('mode', 0o600))
     # Build aliases only after the full set of regular files exists.
     for name, entry in files.items():
         # A hard link has the same initial bytes and native metadata as its owner.
         if 'hardlink' in entry:
             os.link(root / entry['hardlink'], root / name)
+
+
+# Retain an uninterpreted delimited table under manifest-selected key and value columns.
+def table_value(data, layout):
+    result = {}
+    # Explicit extents reject malformed or duplicate observations instead of silently dropping them.
+    for line in data.decode().splitlines():
+        fields = line.split('\t')
+        assert len(fields) == layout['columns'], (layout, fields)
+        parent = result
+        # Key columns form ordinary nested dictionaries without assigning domain-specific meaning.
+        for column in layout['keys'][:-1]:
+            parent = parent.setdefault(fields[column], {})
+        key = fields[layout['keys'][-1]]
+        assert key not in parent, (layout, fields)
+        parent[key] = fields[layout['value']]
+    return result
 
 
 # Configure the shared observation proxy without embedding case code or language facts.
@@ -87,14 +111,89 @@ def stage_tool(workspace, compiler_environment, options, fixtures):
     compiler_environment['CLANG'] = str(proxy)
 
 
-# Execute one independent recipe and compare only its data-declared host contracts.
-def check_case(compiler, fixtures, case):
+# Execute an external command phase and compare only manifest-owned host observations.
+def check_step(compiler, fixtures, root, workspace, case, step, before, opened, env, saved):
+    label = step.get('id', case['label'])
+    program = str(resolve(step.get('program', str(compiler)), root, str(compiler), saved))
+    arguments = [str(resolve(word, root, str(compiler), saved)) for word in step['argv']]
+    result = subprocess.run([program, *arguments], cwd=root, env=env,
+                            capture_output=True, timeout=step.get('timeout', 90))
+    expected = step['expect']
+    assert result.returncode == expected['exit'], (label, result)
+    parsed = None
+    # Structured and byte comparisons are symmetric for both captured streams.
+    for stream in ('stdout', 'stderr'):
+        raw = getattr(result, stream)
+        value = None
+        checks = None
+        # JSON pointers and delimited columns are external data formats, never source inspection.
+        if stream + '_json' in expected:
+            assert raw.endswith(b'\n'), (label, stream, raw)
+            value = json.loads(raw)
+            checks = expected[stream + '_json']
+        elif stream + '_tsv' in expected:
+            assert raw.endswith(b'\n'), (label, stream, raw)
+            layout = expected[stream + '_tsv']
+            value = table_value(raw, layout)
+            checks = layout.get('checks', [])
+        elif stream in expected or stream + '_contains' not in expected:
+            assert raw == recipe_bytes(expected.get(stream, ''), fixtures).replace(b'{project}', os.fsencode(root.resolve())), (label, stream, raw)
+        # Retain the recipe phase and stream when a structured assertion fails.
+        if checks is not None:
+            try:
+                check_json(value, checks, root.resolve(), str(compiler), saved)
+            except AssertionError as error:
+                raise AssertionError((label, stream, error)) from error
+        # A substring expectation can accompany an exact or structured comparison.
+        if stream + '_contains' in expected:
+            assert str(resolve(expected[stream + '_contains'], root, str(compiler), saved)).encode() in raw, (label, stream, raw)
+        # Saved observations are explicit phase data for later comparisons and substitutions.
+        if stream == 'stdout':
+            parsed = value
+    # Whole-file expectations keep language assertions in external fixture bytes.
+    for name, value in expected.get('files', {}).items():
+        assert (root / name).read_bytes() == recipe_bytes(value, fixtures), (label, name)
+    # No-change contracts include inode identity and nanosecond timestamps.
+    for name in expected.get('unchanged', []):
+        assert snapshot(root / name) == before[name], (label, name)
+    # Publication contracts distinguish replacement from in-place truncation.
+    for name in expected.get('inode_changed', []):
+        assert snapshot(root / name)[1:3] != before[name][1:3], (label, name)
+    # Mode expectations are independent from changing source bytes.
+    for name, mode in expected.get('modes', {}).items():
+        assert (root / name).stat().st_mode & 0o777 == mode, (label, name)
+    # Previously opened descriptors must still expose the original complete bytes.
+    for name, stream in opened.items():
+        stream.seek(0)
+        assert stream.read() == before[name][0], (label, name)
+    # Artifact exclusions use ordinary filesystem glob patterns from the recipe.
+    for pattern in expected.get('absent_globs', []):
+        assert not list(root.rglob(pattern)), (label, pattern)
+    # Record and mutation witnesses remain outside the formatter's source directory.
+    if 'calls' in expected:
+        journal = workspace / 'calls.jsonl'
+        calls = [json.loads(line) for line in journal.read_text().splitlines()] if journal.exists() else []
+        check_calls(calls, expected['calls'])
+    # A declared tool mutation must fire before its expected file comparison counts.
+    if case.get('tool', {}).get('rewrite'):
+        assert (workspace / 'rewritten').exists(), label
+    # File creation and configuration observations must fire rather than merely skip work.
+    if case.get('tool', {}).get('write'):
+        assert (workspace / 'written').exists(), label
+    # Only explicitly named phases publish structured observations to following phases.
+    if 'id' in step:
+        saved[step['id']] = parsed
+
+
+# Execute one independent recipe and close retained descriptors after every phase.
+def check_case(compiler, fixtures, case, values=None):
     # A sibling project directory lets fixture imports exercise external writable boundaries.
     with TemporaryDirectory(prefix='native-host-recipe-') as temporary:
-        workspace = Path(temporary)
+        workspace = Path(temporary).resolve()
         root = workspace / 'project'
         root.mkdir()
-        stage_files(root, case['files'], fixtures)
+        saved = dict(values or {})
+        stage_files(root, case['files'], fixtures, str(compiler), saved)
         before = {name: snapshot(root / name) for name in case['files']}
         opened = {name: (root / name).open('rb') for name in case.get('open_read', [])}
         env = dict(os.environ)
@@ -104,69 +203,34 @@ def check_case(compiler, fixtures, case):
         # Optional tool observations are generic argv or filesystem recipes.
         if 'tool' in case:
             stage_tool(workspace, env, case['tool'], fixtures)
-        # Descriptors close even when a subprocess or expectation fails.
+        # Legacy single-command cases and explicit phase lists share the same comparison path.
         try:
-            arguments = [str(resolve(word, root, str(compiler), {})) for word in case['argv']]
-            result = subprocess.run([str(compiler), *arguments], cwd=root, env=env,
-                                    capture_output=True, timeout=90)
-            expected = case['expect']
-            assert result.returncode == expected['exit'], (case['label'], result)
-            # JSON pointers tolerate request-owned paths/hashes without weakening other byte contracts.
-            if 'stdout_json' in expected:
-                assert result.stdout.endswith(b'\n'), (case['label'], result.stdout)
-                try:
-                    check_json(json.loads(result.stdout), expected['stdout_json'], root.resolve(), str(compiler), {})
-                except AssertionError as error:
-                    raise AssertionError((case['label'], error)) from error
-            else:
-                assert result.stdout == recipe_bytes(expected.get('stdout', ''), fixtures).replace(b'{project}', os.fsencode(root.resolve())), (case['label'], result.stdout)
-            assert result.stderr == recipe_bytes(expected.get('stderr', ''), fixtures).replace(b'{project}', os.fsencode(root.resolve())), (case['label'], result.stderr)
-            # Whole-file expectations keep language assertions in external fixture bytes.
-            for name, value in expected.get('files', {}).items():
-                assert (root / name).read_bytes() == recipe_bytes(value, fixtures), (case['label'], name)
-            # No-change contracts include inode identity and nanosecond timestamps.
-            for name in expected.get('unchanged', []):
-                assert snapshot(root / name) == before[name], (case['label'], name)
-            # Publication contracts distinguish replacement from in-place truncation.
-            for name in expected.get('inode_changed', []):
-                assert snapshot(root / name)[1:3] != before[name][1:3], (case['label'], name)
-            # Mode expectations are independent from changing source bytes.
-            for name, mode in expected.get('modes', {}).items():
-                assert (root / name).stat().st_mode & 0o777 == mode, (case['label'], name)
-            # Previously opened descriptors must still expose the original complete bytes.
-            for name, stream in opened.items():
-                assert stream.read() == before[name][0], (case['label'], name)
-            # Artifact exclusions use ordinary filesystem glob patterns from the recipe.
-            for pattern in expected.get('absent_globs', []):
-                assert not list(root.rglob(pattern)), (case['label'], pattern)
-            # Record and mutation witnesses remain outside the formatter's source directory.
-            if 'calls' in expected:
-                journal = workspace / 'calls.jsonl'
-                calls = [json.loads(line) for line in journal.read_text().splitlines()] if journal.exists() else []
-                check_calls(calls, expected['calls'])
-            # A declared tool mutation must actually happen before its expected file comparison counts.
-            if case.get('tool', {}).get('rewrite'):
-                assert (workspace / 'rewritten').exists(), case['label']
-            # File-creation and configuration-write observations must fire rather than merely produce an expected skip.
-            if case.get('tool', {}).get('write'):
-                assert (workspace / 'written').exists(), case['label']
+            for step in case.get('steps', [case]):
+                # The legacy case's initial files were already staged before its snapshots.
+                if 'steps' in case:
+                    stage_files(root, step.get('files', {}), fixtures, str(compiler), saved)
+                check_step(compiler, fixtures, root, workspace, case, step, before, opened, env, saved)
         finally:
             # Close every retained descriptor before temporary cleanup removes its paths.
             for stream in opened.values():
                 stream.close()
 
 
-# Run every external case with one relocated installed compiler.
+# Run every external case with one relocated installed compiler and explicit bound values.
 def main():
-    compiler, manifest = map(Path, sys.argv[1:])
-    manifest = manifest.resolve()
+    parser = argparse.ArgumentParser()
+    parser.add_argument('compiler', type=Path)
+    parser.add_argument('manifest', type=Path)
+    parser.add_argument('--value', nargs=2, action='append', default=[])
+    options = parser.parse_args()
+    manifest = options.manifest.resolve()
     # The shared runner owns only relocation, staging and declared host observations.
     with TemporaryDirectory(prefix='native-host-installed-') as temporary:
         installed = Path(temporary) / 'wovec'
-        shutil.copy2(compiler, installed)
+        shutil.copy2(options.compiler, installed)
         # Cases never share mutable filesystem state.
         for case in read_recipe(manifest)['cases']:
-            check_case(installed, manifest.parent, case)
+            check_case(installed, manifest.parent, case, dict(options.value))
     print(f"{manifest.name}: host recipes passed")
 
 
