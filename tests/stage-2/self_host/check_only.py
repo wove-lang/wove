@@ -4,6 +4,7 @@
 """Check the live compiler graph without rebuilding it or publishing products."""
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -30,7 +31,23 @@ def snapshot(root):
 	return result
 
 
-# Copy the active source/configuration while isolating all potential output destinations.
+# Check-only success permits structured nonfatal warnings but never errors or unrelated stderr.
+def check_warnings(arguments, result):
+	assert result.returncode == 0 and not result.stdout, (arguments, result)
+	for line in result.stderr.splitlines():
+		record = json.loads(line)
+		assert record.keys() in (
+			{"code", "severity", "message", "location", "reason", "resolved_type"},
+			{"code", "severity", "message", "location", "reason", "resolved_type", "help"}), (arguments, record)
+		assert record["code"] == 1 and record["severity"] == "warning", (arguments, record)
+		assert record["reason"] == "conversion.same_type" and record["resolved_type"], (arguments, record)
+		location = record["location"]
+		assert location.keys() == {"kind", "file", "start", "end"}, (arguments, record)
+		assert location["kind"] == "source" and location["file"], (arguments, record)
+		assert 0 <= location["start"] < location["end"], (arguments, record)
+
+
+# Retain existing products across every explicit and configured check-only mode.
 def check(compiler, version):
 	source = Path(__file__).resolve().parents[3]
 	with TemporaryDirectory(prefix="wove-self-host-check-only-") as temporary:
@@ -59,7 +76,7 @@ def check(compiler, version):
 		for arguments in commands:
 			result = subprocess.run([str(compiler), *arguments], cwd=root,
 				env=environment, capture_output=True, timeout=120)
-			assert result.returncode == 0 and not result.stdout and not result.stderr, (arguments, result)
+			check_warnings(arguments, result)
 			after = snapshot(root)
 			changed = sorted(key for key in before.keys() | after.keys() if before.get(key) != after.get(key))
 			assert not changed, (arguments, changed)

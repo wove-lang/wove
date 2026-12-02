@@ -675,6 +675,14 @@ build/wovec bin input.wove -o build/input
 build/input
 ```
 
+After a successful `cc --check`, numeric conversions to the operand's exact
+resolved type report warning 1, `conversion.same_type`, on stderr. JSON includes
+`"severity":"warning"` and `resolved_type`; `--human` shows the same source span
+and explanation. Warnings preserve successful status and existing products.
+Each root reports independently, so a shared provider can warn once per root.
+Ordinary `cc` and `bin` keep their existing behavior. No conversion is removed;
+generic definitions and floating casts receive no operand-removal advice.
+
 Common options have case-sensitive short spellings with the same values,
 defaults, profile inheritance and diagnostics as their long spellings:
 
