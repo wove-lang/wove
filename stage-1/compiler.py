@@ -1597,6 +1597,28 @@ class FunctionEmitter:
 			value = self.typed(operand, kind)
 			return self.temporary(kind, f"({C_TYPE[kind]})~(uint64_t){value.c}")
 
+		# Preserve the native operand's sign and width while testing the shared writer's u32 bound.
+		if expr.tag == "u32:fits":
+			operand, = form(expr, arity=1).operands
+			value = self.expression(operand)
+			# The seed needs only integer inputs, with native classification left to Clang.
+			if value.kind not in SCALAR_LIMITS and not isinstance(value.kind, NativeType):
+				raise SourceError(node.line)
+			checked = self.temporary(U32, "0")
+			return self.temporary(BOOL, f"!__builtin_add_overflow({value.c}, 0, &{checked.c})")
+
+		# Exact typed equality lets shared I/O recognize the native negative-one error value.
+		if expr.tag == "int:eq":
+			target, left, right = form(expr, arity=3).operands
+			name = identifier(target)
+			kind = self.records.get(name, name)
+			# Reuse the same builtin/native integer domain as checked conversion.
+			if kind not in SCALAR_LIMITS and not isinstance(kind, NativeType):
+				raise SourceError(node.line)
+			first = self.temporary(kind, self.typed(left, kind).c)
+			second = self.typed(right, kind)
+			return self.temporary(BOOL, f"{first.c} == {second.c}")
+
 		# Match the complete typed alias using only the seed's current integer types.
 		destination, separator, origin = expr.tag.partition(":from-")
 		# The source-qualified alias reverses the order of the same two types.
