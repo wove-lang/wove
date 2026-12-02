@@ -244,7 +244,7 @@ test: test-stage-1 test-stage-2
 test-stage-2: $(TEST_COMPILER) test-stage-2-language test-stage-2-utilities test-stage-2-native-cli \
 	test-stage-2-interop test-stage-2-runtime test-stage-2-version
 test-stage-2-language: test-stage-2-source test-stage-2-c-ext-vocabulary $(GRAPH_LANGUAGE_TESTS) $(GRAPH_TRACKED_TESTS)
-test-stage-2-utilities: test-inspect-plan test-inspect-bindings test-native-inspect test-stage-2-hashing test-stage-2-json test-stage-2-cli test-stage-2-config \
+test-stage-2-utilities: test-inspect-plan test-inspect-bindings test-native-owned-bool test-native-inspect test-stage-2-hashing test-stage-2-json test-stage-2-cli test-stage-2-config \
 	test-stage-2-diagnostics test-stage-2-blake2b test-stage-2-cache test-stage-2-byte-spans
 test-stage-2-interop: test-stage-2-interop-headers test-stage-2-interop-native
 test-stage-2-interop-headers: $(NATIVE_HEADER_WORK)
@@ -359,6 +359,15 @@ test-inspect-bindings: $(STAGE2)/inspect/bindings
 $(STAGE2)/inspect/bindings: tests/stage-2/inspect/bindings/rows.wove $(COMPILER_BUILD_INPUTS) $(TEST_COMPILER)
 	@mkdir -p "$(@D)"
 	"$(TEST_COMPILER)" bin "$<" -o "$@"
+
+# Exercise the exact compiler-needed owning Boolean array through both producers and a cleanup ledger.
+.PHONY: test-seed-owned-bool test-native-owned-bool
+test-seed-owned-bool: $(STAGE1)/owned_bool/claims $(STAGE1)/owned_bool/claims.tracked
+	sh tests/stage-1/check.sh "$(PYTHON)" "$(STAGE1)/owned_bool" tests/stage-1/owned_bool/cases.tsv
+
+test-native-owned-bool: $(TEST_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS) -Wall -Wextra -Wpedantic -Werror) \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" tests/stage-1/owned_bool/native.tsv "$(STAGE2)/owned-bool"
 
 # Run general argv fixtures through the final compiler and keep the seed subject explicit.
 test-stage-2-cli: $(CLI_PROGRAMS) $(COMMAND_PROGRAM) test-seed-cli-host-entry
@@ -1005,6 +1014,11 @@ $(STAGE1)/%.tracked.o: $(STAGE1)/%.c $(RUNTIME_HEADER)
 
 # Relink tracked fixtures when the shared allocator probe changes.
 $(STAGE1)/%.tracked: $(OWNERSHIP_TESTS)/allocations.c $(STAGE1)/%.tracked.o $(STAGE1)/runtime.tracked.o tests/support/array_tracking.h
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
+
+# Check Boolean field cleanup through the existing allocation ledger.
+$(STAGE1)/owned_bool/claims.tracked: $(OWNERSHIP_TESTS)/owned_bool/claims.tracking.c \
+	$(STAGE1)/owned_bool/claims.tracked.o $(STAGE1)/runtime.tracked.o tests/support/array_tracking.h
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
 
 # Check case-scope owners and early return cleanup against the shared allocation ledger.
