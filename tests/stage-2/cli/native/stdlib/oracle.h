@@ -623,13 +623,13 @@ static inline bool fixture_rand48ra_signed_matches(int index, int status, long r
 }
 #endif
 
-#if defined(__linux__) && (defined(WOVE_TEST_NATIVE_PARSE) || defined(WOVE_TEST_NATIVE_PARSE_F32X) || defined(WOVE_TEST_NATIVE_PARSE_F64X))
+#if defined(__linux__) && (defined(WOVE_TEST_NATIVE_PARSE) || defined(WOVE_TEST_NATIVE_PARSE_F32X) || defined(WOVE_TEST_NATIVE_PARSE_F64X) || defined(WOVE_TEST_NATIVE_PARSE_F128))
 #include <fenv.h>
 #include <stdio.h>
 #include <string.h>
 
-#if defined(WOVE_TEST_NATIVE_PARSE_F64X)
-// Native Float64x inputs cover both target precisions and both target subnormal/finite limits.
+#if defined(WOVE_TEST_NATIVE_PARSE_F64X) || defined(WOVE_TEST_NATIVE_PARSE_F128)
+// Native extended inputs cover binary128 boundaries along with the existing Float64x formats.
 static const char *const fixture_parse_cases[] = {
 	"",
 	" ",
@@ -677,7 +677,19 @@ static const char *const fixture_parse_cases[] = {
 enum { fixture_parse_count = sizeof(fixture_parse_cases) / sizeof(fixture_parse_cases[0]) };
 static const int fixture_parse_modes[] = { FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO };
 static _Float32 (* volatile fixture_parse32_native)(const char *, char **) = strtof32;
-#if defined(WOVE_TEST_NATIVE_PARSE_F64X)
+#if defined(WOVE_TEST_NATIVE_PARSE_F128)
+#include "float128.h"
+// Preserve actual native Float128 parser/neighbor calls and complete binary128 semantics.
+typedef _Float128 fixture_parse_wide;
+static fixture_parse_wide (* volatile fixture_parse64_native)(const char *, char **) = strtof128;
+enum { fixture_parse_first_width = 1 };
+#define FIXTURE_PARSE_UP nextupf128
+#define FIXTURE_PARSE_DOWN nextdownf128
+#define FIXTURE_PARSE_WIDE_SAME fixture_f128_same
+#define FIXTURE_PARSE_WIDE_STORAGE fixture_f128_storage
+#define FIXTURE_PARSE_WIDE_CONTROL fixture_f128_comparison_control
+#define FIXTURE_PARSE_WIDE_DUMP fixture_f128_dump
+#elif defined(WOVE_TEST_NATIVE_PARSE_F64X)
 #include "float64x.h"
 // Use actual Float64x parser/neighbor calls with target-aware semantic comparison.
 typedef _Float64x fixture_parse_wide;
@@ -685,6 +697,10 @@ static fixture_parse_wide (* volatile fixture_parse64_native)(const char *, char
 enum { fixture_parse_first_width = 1 };
 #define FIXTURE_PARSE_UP nextupf64x
 #define FIXTURE_PARSE_DOWN nextdownf64x
+#define FIXTURE_PARSE_WIDE_SAME fixture_f64x_same
+#define FIXTURE_PARSE_WIDE_STORAGE fixture_f64x_storage
+#define FIXTURE_PARSE_WIDE_CONTROL fixture_f64x_comparison_control
+#define FIXTURE_PARSE_WIDE_DUMP fixture_f64x_dump
 #elif defined(WOVE_TEST_NATIVE_PARSE_F32X)
 // Instantiate the existing value-only recipe with the exact native Float32x parser and neighbors.
 typedef _Float32x fixture_parse_wide;
@@ -703,8 +719,8 @@ enum { fixture_parse_first_width = 0 };
 // Compare wide semantic representation separately from any indeterminate ABI padding.
 static inline bool parse_same_wide(const void *actual, const void *expected, size_t size)
 {
-#if defined(WOVE_TEST_NATIVE_PARSE_F64X)
-	if (size == sizeof(_Float64x)) { return fixture_f64x_same(actual, expected); }
+#if defined(WOVE_TEST_NATIVE_PARSE_F64X) || defined(WOVE_TEST_NATIVE_PARSE_F128)
+	if (size == sizeof(fixture_parse_wide)) { return FIXTURE_PARSE_WIDE_SAME(actual, expected); }
 #endif
 	return memcmp(actual, expected, size) == 0;
 }
@@ -781,8 +797,8 @@ static inline fixture_parse_context *parse_new(int fail)
 		parse_drop(context);
 		return NULL;
 	}
-#if defined(WOVE_TEST_NATIVE_PARSE_F64X)
-	if (!fixture_f64x_storage() || !fixture_f64x_comparison_control()) { parse_drop(context); return NULL; }
+#if defined(WOVE_TEST_NATIVE_PARSE_F64X) || defined(WOVE_TEST_NATIVE_PARSE_F128)
+	if (!FIXTURE_PARSE_WIDE_STORAGE() || !FIXTURE_PARSE_WIDE_CONTROL()) { parse_drop(context); return NULL; }
 #endif
 	errno = saved_errno;
 	return context;
@@ -815,8 +831,8 @@ static inline int parse_round(void) { return fegetround(); }
 // Print the complete native representation without converting or numerically comparing NaNs.
 static inline void parse_dump(const void *value, size_t size)
 {
-#if defined(WOVE_TEST_NATIVE_PARSE_F64X)
-	if (size == sizeof(_Float64x)) { fixture_f64x_dump(value); return; }
+#if defined(WOVE_TEST_NATIVE_PARSE_F64X) || defined(WOVE_TEST_NATIVE_PARSE_F128)
+	if (size == sizeof(fixture_parse_wide)) { FIXTURE_PARSE_WIDE_DUMP(value); return; }
 #endif
 	const unsigned char *bytes = value;
 	// Preserve every native result byte in failure diagnostics.
