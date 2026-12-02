@@ -39,9 +39,20 @@
 
 	(use wove-file "./target.wove" (only default_selection (type SelectionContext)))
 
+	(struct GraphForm
+		(:doc "Keep successful form facts tied to one immutable graph file range and selection context, without retaining its tree or borrowed bytes.")
+		(fields (known bool) (file i32) (source_start u32) (source_end u32)
+			(context SelectionContext) (checked FormCheck)))
+
+	(fn no_graph_form
+		(:doc "Leave unvisited, failed, and externally supplied graph rows without reusable form evidence.")
+		(params) (returns GraphForm)
+		(body (return (GraphForm.new (known (bool false)) (file -1i32)
+			(source_start 0u32) (source_end 0u32) (context (call default_selection 0u32)) (checked FormCheck.alloc)))))
+
 	(struct GraphModule
 		(:doc "Save graph traversal order, pending import range, and whether a source module is active and usable.")
-		(fields (state u32) (path i32) (order i32) (parent i32) (next_use i32) (end_use i32) (active bool) (failed bool)))
+		(fields (state u32) (path i32) (order i32) (parent i32) (next_use i32) (end_use i32) (active bool) (failed bool) (form GraphForm)))
 	(struct GraphBinding
 		(:doc "A published name with a file-local name node in the owner and a declaration in the defining file. Public C members record the binding range of their declared prerequisites. A private intrinsic type has no C header span.")
 		(fields (owner i32) (start u32) (end u32) (file i32) (declaration i32) (namespace u32)
@@ -181,7 +192,8 @@
 			(modules i32) (bindings i32) (uses i32) (selectors i32)))
 	(struct FileRead
 		(:doc "Report a file's active binding, use, and selector counts or its original admission diagnostic.")
-		(fields (bindings i32) (uses i32) (selectors i32) (active bool) (start u32) (end u32) (error u32) (failure SourceFailure) (conflict DeclarationConflict)))
+		(fields (bindings i32) (uses i32) (selectors i32) (active bool) (start u32) (end u32) (error u32) (failure SourceFailure) (conflict DeclarationConflict)
+			(form_known bool) (form FormCheck)))
 	(struct GraphRead
 		(:doc "Advance graph construction or identify the file and span that prevented resolution.")
 		(fields (next i32) (start u32) (end u32) (error u32) (file i32) (conflict DeclarationConflict)))
@@ -193,7 +205,21 @@
 		(body
 			(return (FileRead.new (bindings bindings) (uses uses)
 				(selectors selectors) (active active)
-				(start start) (end end) (error error) (failure (call no_source_failure)) (conflict (call no_declaration_conflict))))))
+				(start start) (end end) (error error) (failure (call no_source_failure)) (conflict (call no_declaration_conflict))
+				(form_known (bool false)) (form FormCheck.alloc)))))
+
+	(fn retain_file_form
+		(:doc "Attach only the successful check that produced this file read; failures never publish reusable form facts.")
+		(params (result FileRead) (checked FormCheck)) (returns FileRead)
+		(body
+			(let-mut retained result)
+			(if
+				(:doc "Both structural admission and the file operation must have succeeded.")
+				(result/error.eqz.and checked/error.eqz)
+				(then
+					(set retained/form_known (bool true))
+					(set retained/form checked)))
+			(return retained)))
 
 	(fn graph_read
 		(:doc `Return the next cursor or path row with its originating source span on failure.`)
@@ -680,8 +706,10 @@
 			(if
 				(:doc "A failed or excluded module contributes no active definitions or uses.")
 				(error.gtz.or module/active.not)
-				(then (return (call file_read binding_offset use_offset selector_offset
-					(bool false) module/start module/end error))))
+				(then
+					(let skipped (call file_read binding_offset use_offset selector_offset
+						(bool false) module/start module/end error))
+					(return (call retain_file_form skipped checked))))
 			(for
 				(:doc "A borrowing type contract belongs to a C bridge member, never to a Wove declaration or its enclosing bridge.")
 				(let index) (range 0i32 module/count)
@@ -694,10 +722,11 @@
 						(borrowed/error.gtz.or borrowed/present)
 						(then (return (call file_read binding_offset use_offset selector_offset
 							(bool false) borrowed/start borrowed/end 23u32))))))
-			(return (call collect_module (& source) (& nodes)
+			(let collected (call collect_module (& source) (& nodes)
 				(& declarations) module/count file check_headers
 				(&mut bindings) (&mut uses) (&mut selectors)
-				binding_offset use_offset selector_offset))))
+				binding_offset use_offset selector_offset))
+			(return (call retain_file_form collected checked))))
 
 	(fn resolve_edge
 		(:doc `Decode the checked use path and resolve it from the importer's reached path.`)
@@ -1531,7 +1560,7 @@
 					(path frame/path) (order frame/order)
 					(parent frame/parent) (next_use next)
 					(end_use frame/end_use) (active frame/active)
-					(failed failed)))))
+					(failed failed) (form frame/form)))))
 
 	(fn update_frame
 		(:doc "Advance a suspended frame and retain its failed-dependency state.")
@@ -1694,7 +1723,7 @@
 				(body
 					(modules.set index.to-u32
 						(GraphModule.new (state 0u32) (path -1i32) (order -1i32)
-							(parent -1i32) (next_use 0i32) (end_use 0i32) (active (bool false)) (failed (bool false))))
+							(parent -1i32) (next_use 0i32) (end_use 0i32) (active (bool false)) (failed (bool false)) (form (call no_graph_form))))
 					(set index index.inc)))
 			(let-mut module_count saved/modules)
 			(let-mut binding_count saved/bindings)
@@ -1747,7 +1776,7 @@
 											(modules.set current.to-u32
 												(GraphModule.new (state 2u32) (path pending_path) (order module_count)
 													(parent pending_parent) (next_use use_count) (end_use use_count)
-													(active (bool false)) (failed (bool true))))
+													(active (bool false)) (failed (bool true)) (form (call no_graph_form))))
 											(let reached module_count.inc)
 											(call save_graph_progress (&mut progress) length.to-i32 binding current
 												-1i32 pending_parent reached binding_count use_count selector_count)
@@ -1765,7 +1794,9 @@
 							(let end_use loaded/uses)
 							(modules.set current.to-u32
 								(GraphModule.new (state 1u32) (path pending_path) (order module_count)
-									(parent pending_parent) (next_use use_count) (end_use end_use) (active active) (failed (bool false))))
+									(parent pending_parent) (next_use use_count) (end_use end_use) (active active) (failed (bool false))
+									(form (GraphForm.new (known loaded/form_known) (file current)
+										(source_start source_start) (source_end source_end) (context context) (checked loaded/form)))))
 							(set module_count module_count.inc)
 							(set use_count end_use)
 							(set selector_count loaded/selectors)
