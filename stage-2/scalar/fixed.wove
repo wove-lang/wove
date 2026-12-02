@@ -12,28 +12,59 @@
 	(use wove-file "./flow.wove" (only (type ScalarStatement) (value fixed_shared_loan) (value fixed_mut_loan)))
 	(use wove-file "./function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "./loans.wove" (only runtime_expression writable_place
-		check_writable_field fixed_access_base find_conflicting_loan loan_conflict_at))
-	(use wove-file "./array/types.wove" (only is_array_owner))
+		check_writable_field fixed_access_base find_conflicting_loan loan_conflict_at (value infer_shared_array)))
+	(use wove-file "./array/types.wove" (only is_array_owner array_owner_type))
 	(use wove-file "./records.wove" (only (type ScalarRecord) fixed_array_type invalid_array_type
 		record_index is_fixed_array is_record_type record_receiver_type is_place_reference
-		place_reference_type place_reference_target is_readable_slice is_writable_slice slice_element_type typed_slice_type owner_view_type))
+		place_reference_type place_reference_target is_readable_slice is_writable_slice slice_element_type encode_place_type owner_view_type))
 	(use wove-file "./syntax.wove" (only (type EntryRead) entry_at entry_keyword is_reborrow_keyword
 		(value fixed_subarray_place) (value fixed_owner_take) (value fixed_owner_borrow)
 		(value fixed_owner_store) (value pending_exact_move) (value fixed_take_request)))
 	(use wove-file "./value_types.wove" (only value_matches_type is_array_read_expectation))
 
-	(fn plan_static_iteration_view
-		(:doc "Capture a module table's original storage as a shared view with its exact element and extent.")
-		(params (reference SourceNode) (index i32) (binding ScalarExpression)
+	(fn static_array_view_type
+		(:doc "Match a read-only descriptor to a registered static array's exact element identity.")
+		(params (records (& ([] ScalarRecord))) (array_type u32) (expected u32))
+		(returns u32)
+		(body
+			(if
+				(:doc "Only registered fixed layouts have inline storage and an authored extent.")
+				(bool:not (call is_record_type array_type))
+				(then (return 0u32)))
+			(let layout records[(u32:from-i32 (call record_index array_type))])
+			(if
+				(:doc "Only immutable, non-owning fixed storage supplies a static shared descriptor.")
+				(bool:or (bool:not (call is_fixed_array layout)) layout/owns_arrays)
+				(then (return 0u32)))
+			(if
+				(:doc "Inference uses the existing canonical shared-view codec, including its byte descriptor representation.")
+				(expected.eq infer_shared_array)
+				(then (return (call owner_view_type
+					(call array_owner_type (call encode_place_type layout/first.to-u32)) (bool false)))))
+			(let-mut type expected)
+			(if
+				(:doc "Explicit borrow keywords carry the descriptor code for their access mode one below them.")
+				(call is_reborrow_keyword expected)
+				(then (set type expected.dec)))
+			(if
+				(:doc "Static storage satisfies only a shared view with the exact declared element.")
+				(bool:or (bool:or (bool:not (call is_readable_slice type)) (call is_writable_slice type))
+					(u32:not-eq layout/first.to-u32 (call slice_element_type (& records) type)))
+				(then (return 0u32)))
+			(return type)))
+
+	(fn plan_static_array_view
+		(:doc "Capture a module table's original storage as a matching shared view with its exact extent.")
+		(params (reference SourceNode) (index i32) (binding ScalarExpression) (expected u32)
 			(records (& ([] ScalarRecord))) (expressions (mut ([] ScalarExpression))))
 		(returns EntryRead)
 		(body
-			(let layout records[(u32:from-i32 (call record_index binding/type))])
+			(let type (call static_array_view_type (& records) binding/type expected))
 			(if
-				(:doc "Only immutable, non-owning fixed storage supplies a static iteration descriptor.")
-				(bool:or (bool:not (call is_fixed_array layout)) layout/owns_arrays)
+				(:doc "A mismatched element, access mode, or storage shape points at the explicit borrow.")
+				type.eqz
 				(then (return (call entry_at reference -1i32 24u32))))
-			(let type (call typed_slice_type layout/first.to-u32 (bool false)))
+			(let layout records[(u32:from-i32 (call record_index binding/type))])
 			(expressions.set index.to-u32
 				(call static_array_view_row type binding/target binding/type layout/fixed_extent))
 			(return (call entry_at reference index 0u32))))
