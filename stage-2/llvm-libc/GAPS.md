@@ -939,6 +939,30 @@ out-of-bounds operands with source spans. The bounded length fixture queries
 the real declaration in the same context and retains its unavailable-selector
 diagnostic. These use the existing grouped header target and shard ownership.
 
+## Native string duplication and command processing
+
+The bounded [member batch #1638](https://github.com/wove-lang/wove/issues/1638)
+uses existing checked-text, nullable-input and allocation-snapshot contracts.
+
+| Member | Native contract and coverage |
+| --- | --- |
+| `<string.h>` `strdup`, `strndup` | Copy each present malloc-compatible result immediately to an independent optional owned byte array, then release the original once with `free`. The provider imports its real `<stdlib.h>` dependency. `strndup` uses the existing string `Size` identity and bounds bytes before the first NUL; a zero bound can produce a present empty snapshot, and truncation can split UTF-8. Allocation failure stays null. The audited GNU ISO profiles expose both declarations in C23 and hide them in C11/C17; POSIX, X/Open and extension profiles expose them. The selected Darwin profiles expose both. Both provider origins compare native snapshots and retain outputs across calls and input mutation; a separate controlled native-call recipe counts releases and injects null/ENOMEM without claiming actual allocator exhaustion. |
+| `<stdlib.h>` `system` | Checked nullable command text passes to the native command processor. Null queries availability; non-null calls return the original raw `int` status. The caller coordinates libc's process and signal effects. Both origins compare availability and fixed empty/exit commands with independent C calls, without interpreting a platform's status encoding. This public binding introduces no shell fallback inside the compiler. |
+
+The grouped header fixtures retain ordinary native availability errors, null
+input rejection, fixed-array embedded-NUL guards, native `SIZE_MAX` limits,
+multiple output owners and early-return cleanup under O3 ASan/UBSan. SDK object
+checks do not establish cross-target runtime behavior; GNU executions belong
+to the header CI matrix.
+
+Destination-returning memory writers still need generic result extents and
+parameter provenance. Interior-pointer string searches cannot return loans
+into temporary checked-C-string backing; tokenizers also retain mutable state.
+Wide memory aliases and restartable `mbstate_t` conversion contracts remain
+separate. `clock` and `CLOCKS_PER_SEC` retain the canonical-identity choice
+described above: `time.Clock` is `clockid_t`, while `sys/times.ClockTicks` is
+`clock_t`; neither name may be silently substituted or duplicated.
+
 ## Bundled `<pthread.h>` scalar queries
 
 The bounded [member follow-up #1592](https://github.com/wove-lang/wove/issues/1592)
