@@ -37,7 +37,7 @@ static int check_histogram(void) {
 		byte_histogram(input, sizeof(input), data, output_bytes + 1) != WVRT_C_EXPORT_INVALID_ARGUMENT ||
 		byte_histogram(NULL, 1, data, output_bytes) != WVRT_C_EXPORT_INVALID_ARGUMENT ||
 		byte_histogram(input, sizeof(input), NULL, output_bytes) != WVRT_C_EXPORT_INVALID_ARGUMENT ||
-		byte_histogram(input, (size_t)INT32_MAX + 1, data, output_bytes) != WVRT_C_EXPORT_INVALID_ARGUMENT ||
+		byte_histogram(input, (size_t)UINT32_MAX + 1, data, output_bytes) != WVRT_C_EXPORT_INVALID_ARGUMENT ||
 		byte_histogram(input, SIZE_MAX, data, output_bytes) != WVRT_C_EXPORT_INVALID_ARGUMENT ||
 		byte_histogram((const uint8_t *)(UINTPTR_MAX - 1), 2, data, output_bytes) != WVRT_C_EXPORT_INVALID_ARGUMENT ||
 		byte_histogram(data + output_bytes - 1, 1, data, output_bytes) != WVRT_C_EXPORT_OVERLAP ||
@@ -76,7 +76,7 @@ static int check_words(void) {
 	if (bias_words(words, 2, 5, words + 2, 2, words) != WVRT_C_EXPORT_OK ||
 		words[0] != 16 || words[1] != 4 || words[2] != 7 || words[3] != 9) { return 6; }
 
-	int32_t count = -1;
+	uint32_t count = UINT32_MAX;
 	/* Shared/shared overlap is legal, and empty shared ranges can have null addresses. */
 	if (shared_count(words, 2, words + 1, 2, &count) != WVRT_C_EXPORT_OK || count != 4 ||
 		shared_count(NULL, 0, NULL, 0, &count) != WVRT_C_EXPORT_OK || count != 0 ||

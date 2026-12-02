@@ -151,7 +151,7 @@ int main(int argc, char **argv) {
 	reject_malloc = strcmp(mode, "allocate") == 0;
 	reject_calloc = strcmp(mode, "allocate-backing") == 0;
 	wvrt_array *results = wvrt_worker_join_all_at_span(&queue, 5, 60, 88);
-	require(queue == NULL && results->wvrt_length == expected_jobs);
+	require(queue == NULL && results->wvrt_length == (uint32_t)expected_jobs);
 	require(atomic_load_explicit(&result_drops, memory_order_relaxed) == 0);
 	wvrt_array **rows = results->wvrt_items;
 	/* The array owns one exact original result at each submission index. */
