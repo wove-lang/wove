@@ -248,7 +248,7 @@ test: test-stage-1 test-stage-2
 test-stage-2: $(TEST_COMPILER) test-stage-2-language test-stage-2-utilities test-stage-2-native-cli \
 	test-stage-2-interop test-stage-2-runtime test-stage-2-version
 test-stage-2-language: test-stage-2-source test-stage-2-c-ext-vocabulary $(GRAPH_LANGUAGE_TESTS) $(GRAPH_TRACKED_TESTS)
-test-stage-2-utilities: test-inspect-plan test-inspect-bindings test-native-owned-bool test-native-record-field-move test-native-inspect test-stage-2-hashing test-stage-2-json test-stage-2-cli test-stage-2-config \
+test-stage-2-utilities: test-inspect-plan test-inspect-bindings test-native-scalar-observation test-native-owned-bool test-native-record-field-move test-native-inspect test-stage-2-hashing test-stage-2-json test-stage-2-cli test-stage-2-config \
 	test-stage-2-diagnostics test-stage-2-blake2b test-stage-2-cache test-stage-2-byte-spans
 test-stage-2-interop: test-stage-2-interop-headers test-stage-2-interop-native
 test-stage-2-interop-headers: $(NATIVE_HEADER_WORK)
@@ -347,6 +347,16 @@ test-native-inspect: $(TEST_COMPILER)
 	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" tests/stage-2/cli/native/inspect/functions/cases.jsonc
 	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" tests/stage-2/cli/native/inspect/bindings/cases.jsonc
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" tests/stage-2/cli/native/inspect/target/cases.jsonc
+
+# Exercise shared scalar observations and their normal compatibility wrapper through the final compiler.
+.PHONY: test-native-scalar-observation
+test-native-scalar-observation: $(STAGE2)/scalar-facts/main $(STAGE2)/scalar-facts/prefix
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(STAGE2)/scalar-facts/main)" tests/stage-2/scalar_facts/cases.jsonc
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(STAGE2)/scalar-facts/prefix)" tests/stage-2/scalar_facts/prefix-cases.jsonc
+
+$(addprefix $(STAGE2)/scalar-facts/,main prefix): $(STAGE2)/scalar-facts/%: tests/stage-2/scalar_facts/%.wove tests/stage-2/scalar_facts/prefix.c $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS)
+	@mkdir -p "$(@D)"
+	"$(TEST_COMPILER)" bin "$<" -o "$@"
 
 # Check the navigation-only planner through the normal final compiler and external data.
 .PHONY: test-inspect-plan
