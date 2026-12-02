@@ -359,6 +359,15 @@ def c_type(kind: Type) -> str:
 	return kind.c_name if isinstance(kind, (Record, NativeType)) else C_TYPE[kind]
 
 
+# Normalize a complete bare shared borrow only when an existing value path requests it.
+def shared_borrow_form(node: Node) -> Node:
+	# Type readers and opaque metadata never call this value-only normalizer.
+	if (isinstance(node, Atom) and not node.quoted and node.text.startswith("&")
+			and IDENTIFIER.fullmatch(node.text[1:])):
+		return Form("&", (Atom(node.text[1:], node.line),), node.line, tag_line=node.line)
+	return node
+
+
 # Normalize compiler-used bounds and suffixed integers to existing typed forms.
 def value_form(node: Node) -> Form:
 	# Quoted strings and other atoms retain the ordinary form check.
@@ -893,6 +902,7 @@ class FunctionEmitter:
 
 	# Normalize field paths and type-directed receivers to their canonical forms.
 	def access_form(self, node: Node) -> Node:
+		node = shared_borrow_form(node)
 		# Index reads reuse canonical typed evaluation; the isolated probe publishes no runtime work.
 		if isinstance(node, IndexedReceiver):
 			receiver = node.receiver
@@ -1054,6 +1064,7 @@ class FunctionEmitter:
 
 	# Register a call loan or infer a local array view without taking ownership.
 	def borrow(self, node: Node, kind: BufferType | None) -> Value:
+		node = shared_borrow_form(node)
 		exclusive = kind.access == MUT if kind is not None else isinstance(node, Form) and node.tag == "&mut"
 		tag = "&mut" if exclusive else "&"
 		target, = checked_form(node, tag, 1).operands
@@ -1173,6 +1184,7 @@ class FunctionEmitter:
 
 	# Borrow a stable record place for the remaining arguments and the call.
 	def borrow_record(self, node: Node, kind: RecordRef) -> Value:
+		node = shared_borrow_form(node)
 		tag = "&mut" if kind.writable else "&"
 		target, = checked_form(node, tag, 1).operands
 		target = self.access_form(target)
@@ -1197,6 +1209,7 @@ class FunctionEmitter:
 
 	# Lend a checked non-null pointer without transferring its native destructor.
 	def borrow_native_handle(self, node: Node, kind: NativeRef) -> Value:
+		node = shared_borrow_form(node)
 		tag = "&mut" if kind.writable else "&"
 		target, = checked_form(node, tag, 1).operands
 		binding, value = self.project(target, named=True)
@@ -1211,6 +1224,7 @@ class FunctionEmitter:
 
 	# Lend the original scalar or record place using the declared native pointer type.
 	def borrow_native_place(self, node: Node, kind: NativePlaceRef, *, initializing: bool = False) -> Value:
+		node = shared_borrow_form(node)
 		tag = "&mut" if kind.writable else "&"
 		target, = checked_form(node, tag, 1).operands
 		binding, value = self.project(target, named=True)
@@ -1255,7 +1269,7 @@ class FunctionEmitter:
 				values.append(value.c)
 				sites.append(node.line)
 				continue
-			argument = next(arguments)
+			argument = shared_borrow_form(next(arguments))
 			sites.append(argument.line)
 			# Literal null is admitted only where the bridge declares that representation.
 			literal_null = isinstance(argument, Atom) and not argument.quoted and argument.text == "null"
@@ -2113,7 +2127,7 @@ class FunctionEmitter:
 		pattern = checked_form(binder, "let", 0)
 		names = tuple(identifier(name) for name in pattern.names)
 		body = checked_form(body_node, "body")
-		source = checked_form(iterator)
+		source = checked_form(shared_borrow_form(iterator))
 		# The range endpoints evaluate once, before the loop's binding exists.
 		if source.tag == "range":
 			start_node, end_node = form(source, arity=2).operands
@@ -2309,6 +2323,7 @@ class FunctionEmitter:
 		if environment_name(statement) is not None:
 			raise SourceError(statement.line)
 		initializer, = form(statement, arity=1).operands
+		initializer = shared_borrow_form(initializer)
 		name, = statement.names
 		symbol = identifier(name)
 		scope = self.scopes[-1]
