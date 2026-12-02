@@ -227,14 +227,22 @@ planner does not publish a completed call array on failure. Native facts require
 for planning are capability gaps, not invented types or semantic errors. Ordinary
 compiler invocation performs none of the reference projection work.
 
-## Checked local, formal and counter bindings
+## Checked lexical and iteration bindings
 
 `declaration --checked` and `references` also select the exact defining name or
 supported use of an ordinary lexical `let`/`let-mut`, function parameter, or
-immutable loop counter. Counter declarations have `kind:"loop_counter"` and
+immutable loop counter or admitted array item. Counter declarations have `kind:"loop_counter"` and
 `rebindable:false`. Indexed-array counters retain their checked `u32` type for
 shared, mutable and consuming iteration; range counters retain their actual
 checked `i32`, `u32` or `u64` bound type. A single array item is not a counter.
+
+Array items have `kind:"loop_item"` and `rebindable:false`. Both the second
+name of an indexed pair and the sole name of an array loop can expose their
+actual primitive scalar or ordinary Wove POD-record type. Shared iteration and
+consuming iteration of these copyable values reuse the same checked value facts.
+Writable items, borrowed/view items, native layouts and owning or borrow-containing
+records remain excluded. No ownership or lifetime behavior is inferred.
+
 `declaration.target` identifies the original file, declaration, defining-name and
 owning-function rows in `checked_source` space. Shadowed names remain distinct.
 `checked_instances` retains every checked specialization's declared `type` and
@@ -248,7 +256,7 @@ The closed reference roles are:
 
 | Role | Established fact |
 | --- | --- |
-| `definition` | Exact local/formal/counter defining name, per checked instance |
+| `definition` | Exact local/formal/counter/item defining name, per checked instance |
 | `read` | Checked ordinary value or named view access |
 | `whole_assignment` | Checked whole local/formal destination |
 | `shared_loan`, `mutable_loan` | Explicit whole named place/view loan |
@@ -262,10 +270,12 @@ null, including when a local's initializer is a function reference. Callable
 `type` values render ordered `parameters` and `result` from the checked shape.
 There is no inferred runtime call graph.
 
-Counter declarations and reads reuse the existing checked binder and operand
+Counter/item declarations and reads reuse the existing checked binder and operand
 targets, including nearest lexical scope and generic source origins. Loop queries
-remain partial: item/view/consuming bindings and writable loop roles remain
-excluded. Binding coverage also excludes case binders, module/global/type/member
+remain partial: native/owning/borrow-containing/writable/view items and writable
+loop roles remain excluded. An exact excluded item read selects a partial null
+binding result, including named view/owner accesses; it never becomes a complete
+enclosing-function query. Binding coverage also excludes case binders, module/global/type/member
 inventories, projected/optional/native owner roles, executed paths, transitive
 alias effects and lifetime timelines. Identified unsupported roles or unproven
 clone-origin mappings make the result partial. `complete` covers only the closed
