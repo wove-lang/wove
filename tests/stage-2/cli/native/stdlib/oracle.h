@@ -936,3 +936,7 @@ static inline bool parse_clean(int drops)
 	return fixture_parse_live == 0 && fixture_parse_drops == drops && fixture_parse_restores == drops;
 }
 #endif
+
+#if defined(__linux__) && defined(WOVE_TEST_STDLIB_FORMAT)
+#include "format.h"
+#endif
