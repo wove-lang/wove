@@ -110,6 +110,23 @@ facts and changed configuration/tool identities. The remaining cases cover Unico
 same-spelled declarations, nested locals, aliases, generic contracts, profile/cfg
 selection, edited sources, unrelated graph failures and bounded output.
 
+## Active module dependencies
+
+`wovec inspect module FILE [ROOT]` returns the selected module and direct
+`incoming`/`outgoing` Wove-file imports from one saved graph, without checking
+function bodies or observing scalar categories. Edges retain canonical file
+identities, decoded paths plus exact authored path/use spans, and requested/local
+selectors with function/type/value namespaces and alias spans.
+
+Coverage is the active root forest under the effective profile, defines and
+target. Configured roots apply unless ROOT replaces them; without either, FILE
+is the sole root, so incoming edges do not cover other repository files or cfg
+alternatives. Native/header operations are excluded explicitly; unresolved or
+unproven virtual targets and graph failures weaken completeness. Source, config
+and target staleness suppress the module and both inventories together, and the
+aggregate retains the 4 MiB limit. Existing lazy target selection is the only
+possible native observation for this graph-only query.
+
 ## Checked named-function queries
 
 ```sh

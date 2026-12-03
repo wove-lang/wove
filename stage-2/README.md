@@ -498,7 +498,9 @@ selection or graph analysis explicitly. Resolved signatures and bodies remain
 queries reuse the normal Wove checker for named-function identities, signatures,
 provenance and source spans with explicit coverage gaps. `inspect function`
 returns the declaration and all named-function inventories from one checked
-request, sharing source and native evidence. See the
+request, sharing source and native evidence. `inspect module FILE [ROOT]`
+returns active incoming/outgoing imports and selectors from the retained graph
+without function analysis. See the
 [interface and agent workflow](driver/inspect/README.md).
 
 ## Expectation inspection

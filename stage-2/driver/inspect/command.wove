@@ -4,6 +4,7 @@
 	(:doc "Inspect saved Wove declarations through normal argv, configuration, graph and metadata readers.")
 
 	(use wove-file "./checked.wove" (only inspect_checked_snapshot))
+	(use wove-file "./modules/command.wove" (only inspect_module_snapshot))
 	(use wove-file "./render.wove" (only write_navigation_response navigation_snapshot_digest))
 	(use wove-file "../project/snapshot.wove" (only current_project_snapshot (type ProjectSnapshot)))
 	(use wove-file "../files.wove" (only canonical_path))
@@ -33,8 +34,10 @@
 	(let callees_word "callees")
 	(let declaration_word "declaration")
 	(let function_word "function")
+	(let module_word "module")
 	(let default_profile_word "default")
 	(let query_usage "inspect requires QUERY FILE BYTE_OFFSET and an optional ROOT")
+	(let module_usage "inspect module requires FILE and an optional ROOT")
 	(let newline "\n")
 	(let bounded_output "{\"schema_version\":1,\"query\":\"declaration\",\"status\":\"truncated\",\"complete\":false,\"declaration\":null,\"diagnostics\":[{\"reason\":\"output_limit\",\"limit_bytes\":4194304}]}\n")
 
@@ -154,38 +157,51 @@
 					(set capacity (capacity.add capacity))))))
 
 	(fn run_inspect_command
-		(:doc "Resolve a position query and optional root override with a target observation only for a genuinely target-dependent graph.")
+		(:doc "Resolve a saved-file query and optional root override, observing a target only when the selected graph genuinely needs one.")
 		(:expect (tests "stage-2/cli/native/inspect/check.py") (issues "gh:wove-lang/wove:1555"))
 		(params (bytes &[]u8) (config &[]u8) (invocation CommandInvocation)
 			(arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting)) (returns i32)
 		(body
 			(if
-				(:doc "Every query requires an exact saved file and byte position, with an optional root override.")
-				(bool:or (invocation/operands.lt 3i32) (invocation/operands.gt 4i32))
+				(:doc "Every query requires a saved file; position queries also require an offset, and all queries permit one root override.")
+				(bool:or (invocation/operands.lt 2i32) (invocation/operands.gt 4i32))
 				(then (return (call report_argv 12u32 0i32 &query_usage (bool false)))))
 			(let query_row (call first_command_argument &arguments 0i32 invocation/rows -1i32))
 			(let file_row (call first_command_argument &arguments query_row.inc invocation/rows -1i32))
 			(let offset_row (call first_command_argument &arguments file_row.inc invocation/rows -1i32))
-			(let root_row (call first_command_argument &arguments offset_row.inc invocation/rows -1i32))
 			(let query arguments[query_row.to-u32])
 			(let-mut query_kind 0u32)
+			(let module_query (call same_bytes &bytes query/start query/end &module_word 0u32 module_word.len))
+			(let root_row (if module_query (then offset_row) (else (call first_command_argument &arguments offset_row.inc invocation/rows -1i32))))
 			(let declaration_query (call same_bytes &bytes query/start query/end &declaration_word 0u32 declaration_word.len))
 			(if (call same_bytes &bytes query/start query/end &references_word 0u32 references_word.len) (then (set query_kind 1u32)))
 			(if (call same_bytes &bytes query/start query/end &callers_word 0u32 callers_word.len) (then (set query_kind 2u32)))
 			(if (call same_bytes &bytes query/start query/end &callees_word 0u32 callees_word.len) (then (set query_kind 3u32)))
 			(if (call same_bytes &bytes query/start query/end &function_word 0u32 function_word.len) (then (set query_kind 4u32)))
+			(if module_query (then (set query_kind 5u32)))
+			(if
+				(:doc "Module queries have no byte offset; the existing position-query arity diagnostic remains unchanged.")
+				(bool:and module_query.not (invocation/operands.lt 3i32))
+				(then (return (call report_argv 12u32 0i32 &query_usage (bool false)))))
 			(if
 				(:doc "Unknown query names fail before any graph work.")
 				(declaration_query.not.and query_kind.eqz)
 				(then (return (call report_argv 3u32 query/argv_index &invalid_arguments (bool false)))))
-			(let checked_option (call command_argv_setting &arguments invocation/rows -9i32))
-			(let checked_semantics (bool:or checked_option/scalar.gtz query_kind.gtz))
-			(let offset arguments[offset_row.to-u32])
-			(let position (call read_decimal_digits &bytes offset/start offset/end 429496729u32 5u32))
 			(if
-				(:doc "Offsets are bare unsigned decimal byte positions, including zero and the full u32 domain.")
-				position/valid.not
-				(then (return (call report_argv 3u32 offset/argv_index &invalid_arguments (bool false)))))
+				(:doc "A module command accepts one file and at most one explicit root.")
+				(bool:and module_query (invocation/operands.gt 3i32))
+				(then (return (call report_argv 12u32 query/argv_index &module_usage (bool false)))))
+			(let checked_option (call command_argv_setting &arguments invocation/rows -9i32))
+			(let checked_semantics (bool:and module_query.not (bool:or checked_option/scalar.gtz query_kind.gtz)))
+			(let-mut position 0u32)
+			(if
+				(:doc "Only position queries parse an offset; a module root operand must never be treated as a number.")
+				module_query.not
+				(then
+					(let offset arguments[offset_row.to-u32])
+					(let parsed (call read_decimal_digits &bytes offset/start offset/end 429496729u32 5u32))
+					(if parsed/valid.not (then (return (call report_argv 3u32 offset/argv_index &invalid_arguments (bool false)))))
+					(set position parsed/magnitude)))
 			(let query_file arguments[file_row.to-u32])
 			(let path (call canonical_path (& (bytes.range query_file/start query_file/end))))
 			(if
@@ -249,7 +265,12 @@
 			(let flags (& (options.range frontend/defines_start frontend/defines_end)))
 			(let graph (call load_inspect_graph &paths &order root_count.to-i32 (& (options.range 0u32 frontend/probe_end)) &flags))
 			(let profile (call navigation_profile &config &nodes &settings invocation))
+			(if
+				(:doc "Module dependencies consume the retained graph directly, before source admission or any checked-function/scalar/reference work.")
+				module_query
+				(then (return (call inspect_module_snapshot (& graph/snapshot) &paths &config (& (options.range 0u32 frontend/probe_end))
+					&profile &flags &path (& graph/target)))))
 			(return (call inspect_snapshot (& graph/snapshot) &paths &config (& (options.range 0u32 frontend/probe_end))
-					&profile &flags &path position/magnitude query_kind checked_semantics (& graph/target)))))
+					&profile &flags &path position query_kind checked_semantics (& graph/target)))))
 
 )
