@@ -7,16 +7,16 @@
 #undef main
 
 int wove_emitted_main(int argc, char **argv);
-uint8_t wgf_Mi8RWIO1V1liiWc3Ol7YqCQGnIJ2uX33bF2IOo7QAY2dDfN00000002666e00000008627974655f6d6178E(void);
-uint32_t wgf_Mi8RWIO1V1liiWc3Ol7YqCQGnIJ2uX33bF2IOo7QAY2dDfN00000002666e00000009776f72645f68696768E(void);
-uint32_t wgf_Mi8RWIO1V1liiWc3Ol7YqCQGnIJ2uX33bF2IOo7QAY2dDfN00000002666e00000008776f72645f6d6178E(void);
-uint8_t wgf_Mi8RWIO1V1liiWc3Ol7YqCQGnIJ2uX33bF2IOo7QAY2dDfN00000002666e0000000d65786368616e67655f62797465E(uint8_t);
-uint32_t wgf_Mi8RWIO1V1liiWc3Ol7YqCQGnIJ2uX33bF2IOo7QAY2dDfN00000002666e0000000d65786368616e67655f776f7264E(uint32_t);
+uint8_t wgf_uNjPwHesqkVUuhtR_byte_max(void);
+uint32_t wgf_uNjPwHesqkVUuhtR_word_high(void);
+uint32_t wgf_uNjPwHesqkVUuhtR_word_max(void);
+uint8_t wgf_uNjPwHesqkVUuhtR_exchange_byte(uint8_t);
+uint32_t wgf_uNjPwHesqkVUuhtR_exchange_word(uint32_t);
 
 // Read the exact unsigned results through the native function ABI.
 int main(int argc, char **argv) {
 	return printf("%d %u %u %" PRIu32 " %" PRIu32 " %" PRIu32 "\n",
 		wove_emitted_main(argc, argv),
-		(unsigned)wgf_Mi8RWIO1V1liiWc3Ol7YqCQGnIJ2uX33bF2IOo7QAY2dDfN00000002666e0000000d65786368616e67655f62797465E(0), (unsigned)wgf_Mi8RWIO1V1liiWc3Ol7YqCQGnIJ2uX33bF2IOo7QAY2dDfN00000002666e00000008627974655f6d6178E(),
-		wgf_Mi8RWIO1V1liiWc3Ol7YqCQGnIJ2uX33bF2IOo7QAY2dDfN00000002666e0000000d65786368616e67655f776f7264E(0), wgf_Mi8RWIO1V1liiWc3Ol7YqCQGnIJ2uX33bF2IOo7QAY2dDfN00000002666e00000009776f72645f68696768E(), wgf_Mi8RWIO1V1liiWc3Ol7YqCQGnIJ2uX33bF2IOo7QAY2dDfN00000002666e00000008776f72645f6d6178E()) < 0;
+		(unsigned)wgf_uNjPwHesqkVUuhtR_exchange_byte(0), (unsigned)wgf_uNjPwHesqkVUuhtR_byte_max(),
+		wgf_uNjPwHesqkVUuhtR_exchange_word(0), wgf_uNjPwHesqkVUuhtR_word_high(), wgf_uNjPwHesqkVUuhtR_word_max()) < 0;
 }
