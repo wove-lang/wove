@@ -794,3 +794,22 @@ ABI/signature rejection, earlier specialization/type-template failures and
 earlier body errors retain their contracts. Plain standalone Source34 stays
 generic. Shared reference namespace writing preserves existing value, call
 and field meanings independently of numeric source-code overlaps.
+
+## Unresolved ordinary assignment targets
+
+[#1830](https://github.com/wove-lang/wove/issues/1830), under #826, uses
+centrally reserved reason48 `unresolved_assignment_target` and public
+`name.unresolved_assignment_target`. Capture only the assigning
+`module_binding.ltz` failure after existing shape/name/local/formal/constant
+checks. Canonical `set` and exactly-one-RHS receiver `.set` use the same
+ordinary assignment gate. Source34 and the precise destination token remain
+unchanged, with destination failure before RHS planning.
+
+The original name and `value` lookup namespace are owned through existing
+reference fields; no record grows. Functions/types are separate namespaces,
+later locals are not visible, and the message claims no absent name/import.
+No declaration, type, count, help, repair or second lookup is added. Only the
+explicit captured reason survives existing statement-target normalization.
+Immutable/formal/module destinations, field/path failures, malformed forms,
+multioperand receiver dispatch and earlier errors keep their own contracts.
+Plain standalone Source34 stays generic.
