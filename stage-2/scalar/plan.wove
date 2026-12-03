@@ -12,6 +12,8 @@
 	Retain source-level call sites before either inspection or lowering.
 	Array borrow inference uses expectation codes below defining record types.`)
 
+	(use wove-file "./worker_context.wove" (only worker_context))
+	(use wove-file "../source/worker_map.wove" (only (value worker_map_kind)))
 	(use wove-file "../source/array_replace.wove" (only (value array_replace_kind)))
 
 	(use wove-file "./fields/reference.wove" (only unresolved_struct_field_at))
@@ -1818,6 +1820,55 @@
 			(return (call worker_signature &source &nodes
 				&records (&mut bindings) job/type
 				callee/result))))
+
+	(fn plan_worker_map
+		(:doc "Resolve a named context handler and seed the pool, immutable context and transferred job batch in source order.")
+		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32)
+			(expected u32) (caller ScalarFunction) (view_start u32) (functions &[]ScalarFunction)
+			(parameters &[]ScalarParameter) (bindings (mut []GraphBinding)) (records &[]ScalarRecord)
+			(expressions (mut []ScalarExpression))) (returns EntryRead)
+		(body
+			(let form (call entry_form &source &nodes node worker_map_kind 24u32))
+			(if form/error.gtz (then (return form)))
+			(let pool form/operand)
+			(if pool.ltz (then (return (call entry_at node -1i32 24u32))))
+			(let context nodes[pool.to-u32]/next_sibling)
+			(if context.ltz (then (return (call entry_at node -1i32 24u32))))
+			(let handler nodes[context.to-u32]/next_sibling)
+			(if handler.ltz (then (return (call entry_at node -1i32 24u32))))
+			(let name nodes[handler.to-u32])
+			(let jobs name/next_sibling)
+			(if
+				(:doc "The handler spelling lies between two evaluated operands and exactly one final owned batch.")
+				(jobs.ltz.or (i32:not-ltz nodes[jobs.to-u32]/next_sibling))
+				(then (return (call entry_at node -1i32 24u32))))
+			(if (bool:not (call is_scalar_name &source name)) (then (return (call entry_at name -1i32 34u32))))
+			(let target (call resolve_call_target &source &nodes &functions (&mut bindings) caller name))
+			(if (target.ltz.or functions[target.to-u32]/entry) (then (return (call entry_at name -1i32 34u32))))
+			(let callee functions[target.to-u32])
+			(if (callee/body.ltz.or (callee/arity.not-eq 2i32)) (then (return (call entry_at name -1i32 24u32))))
+			(let context_type parameters[callee/params.to-u32]/type)
+			(let job_type parameters[callee/params.inc.to-u32]/type)
+			(if
+				(:doc "No native, scoped, worker or borrowed value may enter either graph, and results cannot retain the context.")
+				(bool:not (bool:and
+					(call worker_context &source &nodes &records (&mut bindings) context_type)
+					(call worker_signature &source &nodes &records (&mut bindings) job_type callee/result)))
+				(then (return (call entry_at name -1i32 24u32))))
+			(let batch (call owning_array_type &records job_type))
+			(let result (call owning_array_type &records callee/result))
+			(if
+				(:doc "Infer exactly one array layer and preserve the ordinary expected-result rule.")
+				(bool:or (batch.eqz.or result.eqz) (bool:not (bool:or (expected.eq 42u32) (expected.eq result))))
+				(then (return (call entry_at node -1i32 24u32))))
+			(expressions.set pool.to-u32 (call expression_row 0u32 (call worker_pool_reference_type) -1i32 -1i32 0u32 0u32 (bool false)))
+			(expressions.set context.to-u32 (call expression_row 0u32 context_type -1i32 -1i32 0u32 0u32 (bool false)))
+			(let-mut job_kind 0u32)
+			(let parts (call form_parts &source &nodes nodes[jobs.to-u32]))
+			(if (u32:eq (call entry_keyword &source &nodes parts/head) 43u32) (then (set job_kind pending_exact_move)))
+			(expressions.set jobs.to-u32 (call expression_row job_kind batch -1i32 -1i32 0u32 0u32 (bool false)))
+			(expressions.set index.to-u32 (call worker_expression worker_map_kind result target pool callee/result.to-i32 node caller view_start))
+			(return (call entry_at node index 0u32))))
 
 	(fn plan_worker_queue
 		(:doc "Retain the resolved handler and infer an empty local queue from its exact result type.")
@@ -5239,6 +5290,11 @@
 				(then (return (call plan_worker_push &source &nodes
 					node index statement caller view_start
 					&parameters &records &statements (&mut expressions)))))
+			(if
+				(:doc "A blocking batch has its own context and batch signature, independent of asynchronous handlers.")
+				(tag.eq worker_map_kind)
+				(then (return (call plan_worker_map &source &nodes node index expected caller view_start
+					&functions &parameters (&mut bindings) &records (&mut expressions)))))
 			(let constructing (tag.eq 50u32))
 			(let member_read (tag.eq 52u32))
 			(let operator (call scalar_operator tag))
@@ -5965,7 +6021,7 @@
 										&functions &parameters
 										(&mut bindings) &records
 										(&mut statements) (&mut expressions) site_start view_start))))))
-					(let fresh (bool:or (bool:or (tag.eq 9u32)
+					(let fresh (bool:or (bool:or (bool:or (tag.eq worker_map_kind) (tag.eq 9u32))
 						(bool:or (tag.eq array_try_push_kind) (tag.eq worker_try_spawn_kind)))
 						(bool:or (bool:or (tag.eq worker_spawn_join_kind) (call is_worker_collect tag))
 							(tag.eq conditional_value))))
@@ -6128,7 +6184,7 @@
 							(set last_pending index)))
 					(if
 						(:doc "Record every resolved call in source order, including a field receiver checked by its parent.")
-						(call is_direct_call expression/kind)
+						(bool:or (call is_direct_call expression/kind) (expression/kind.eq worker_map_kind))
 						(then
 							(let node nodes[index.to-u32])
 							(if
@@ -6295,7 +6351,7 @@
 					(let invocation expressions[call_index.to-u32])
 					(if
 						(:doc "Call operands and all their range endpoints already have checked expression rows.")
-						(call is_direct_call invocation/kind)
+						(bool:or (call is_direct_call invocation/kind) (invocation/kind.eq worker_map_kind))
 						(then
 							(let callee functions[invocation/target.to-u32])
 							(if
@@ -6306,12 +6362,18 @@
 										invocation/first callee/arity caller))
 									(if checked/error.gtz (then (return checked)))))
 							(let-mut formal callee/params)
-							(let formal_end (formal.add callee/arity))
+							(let-mut formal_end (formal.add callee/arity))
 							(let-mut argument invocation/first)
 							(if
 								(:doc "The pooled permit occupies no formal slot in the handler.")
 								(invocation/kind.eq worker_spawn_on_kind)
 								(then (set argument nodes[argument.to-u32]/next_sibling)))
+							(if
+								(:doc "Only the context corresponds to a handler formal at batch submission; each transferred job is already checked by the exact batch element type.")
+								(invocation/kind.eq worker_map_kind)
+								(then
+									(set formal_end formal.inc)
+									(set argument nodes[argument.to-u32]/next_sibling)))
 							(let pair (call descriptor_pair_mismatch &nodes &statements &expressions
 								&records &parameters callee argument))
 							(if

@@ -3,6 +3,8 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Adapt ordinary Wove record values to the shared worker receipt runtime.")
 
+	(use wove-file "../source/worker_map.wove" (only (value worker_map_kind)))
+
 	(use wove-file "./prepared/helpers.wove" (only (type PreparedHelpers) (type WorkerAdapter)))
 
 	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
@@ -12,7 +14,7 @@
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction)))
-	(use wove-file "../scalar/records.wove" (only is_record_type is_owning_record record_index (type ScalarRecord)))
+	(use wove-file "../scalar/records.wove" (only array_owner_element is_place_reference record_receiver_type is_record_type is_owning_record record_index (type ScalarRecord)))
 	(use wove-file "../scalar/syntax.wove" (only is_worker_launch (value worker_spawn_kind) (value worker_spawn_on_kind) (value worker_try_spawn_kind) (value worker_pop_front_kind)))
 	(use wove-file "../scalar/worker.wove" (only worker_result_type worker_collection_record))
 	(use wove-file "./function_names.wove" (only write_function_name))
@@ -38,6 +40,11 @@
 	(let join_record "wvrt_worker_spawn_join_record_at_span(")
 	(let adapter_static "static ")
 	(let adapter_type "wvrt_array *")
+	(let context_formals "(const void *wvrt_context,wvrt_array *wvrt_job,int32_t wvrt_file,uint32_t wvrt_start,uint32_t wvrt_end)")
+	(let context_slice "*(const wvrt_slice*)wvrt_context,")
+	(let context_record "(const ")
+	(let context_end "*)wvrt_context,")
+	(let try_pack_record "WVRT_WORKER_TRY_PACK(")
 	(let adapter_formals "(wvrt_array *wvrt_job,int32_t wvrt_file,uint32_t wvrt_start,uint32_t wvrt_end)")
 	(let declaration_end ";\n")
 	(let ignore_site "(void)wvrt_file;(void)wvrt_start;(void)wvrt_end;")
@@ -227,7 +234,7 @@
 	(fn write_worker_adapter
 		(:doc "Expose the checked worker signature and marshal record values around the Wove call.")
 		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(function ScalarFunction) (job u32) (mode u8) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
+			(function ScalarFunction) (context u32) (job u32) (mode u8) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let-mut cursor offset)
@@ -240,8 +247,11 @@
 				(&mut output) cursor writing))
 			(let name (call write_worker_adapter_name &source &nodes function
 				(&mut output) prefix &name_plan writing))
-			(set cursor (call c_literal_text &adapter_formals
-				(&mut output) name writing))
+			(if
+				(:doc "Only blocking context adapters expose the extra erased immutable address.")
+				context.gtz
+				(then (set cursor (call c_literal_text &context_formals (&mut output) name writing)))
+				(else (set cursor (call c_literal_text &adapter_formals (&mut output) name writing))))
 			(if
 				(:doc "Use the same signature for the header declaration and the definition.")
 				(mode.eq declared_worker_adapters)
@@ -252,7 +262,7 @@
 			(let boxed_result (call is_record_type result))
 			(if
 				(:doc "An array result reuses its descriptor and needs no allocation site in the adapter.")
-				boxed_result.not
+				(boxed_result.not.or context.gtz)
 				(then (set cursor (call c_literal_text &ignore_site
 					(&mut output) cursor writing))))
 			(set cursor (call c_literal_text &return_value
@@ -260,12 +270,33 @@
 			(if
 				(:doc "The worker packs a returned record once, preserving the original launch site for allocation failure.")
 				boxed_result
-				(then (set cursor (call open_worker_pack &source &nodes
-					records[(u32:from-i32 (call record_index result))]
-					(&mut output) cursor &name_plan writing))))
+				(then
+					(if
+						(:doc "A failed context-result box returns to the coordinator so every other context reader can drain before the trap.")
+						context.gtz
+						(then (set cursor (call open_worker_transport &source &nodes
+							records[(u32:from-i32 (call record_index result))] &try_pack_record
+							(&mut output) cursor &name_plan writing)))
+						(else (set cursor (call open_worker_pack &source &nodes
+							records[(u32:from-i32 (call record_index result))]
+							(&mut output) cursor &name_plan writing))))))
 			(set cursor (call write_function_name &source &nodes function
 				(&mut output) cursor &name_plan writing))
 			(set cursor (call c_byte (&mut output) cursor 40u8 writing))
+			(if
+				(:doc "Reborrow the original typed record or the call-stack slice descriptor without copying its reachable storage.")
+				context.gtz
+				(then
+					(if
+						(:doc "Records preserve their nominal const-qualified pointer ABI.")
+						(call is_place_reference context)
+						(then
+							(set cursor (call c_literal_text &context_record (&mut output) cursor writing))
+							(set cursor (call write_record_name &source &nodes
+								records[(u32:from-i32 (call record_index (call record_receiver_type context)))]
+								(&mut output) cursor &name_plan writing))
+							(set cursor (call c_literal_text &context_end (&mut output) cursor writing)))
+						(else (set cursor (call c_literal_text &context_slice (&mut output) cursor writing))))))
 			(let boxed_job (call is_record_type job))
 			(if
 				(:doc "Transfer the exact record and release its transport before the Wove callee takes ownership.")
@@ -287,8 +318,11 @@
 					(set cursor (call write_worker_drop_argument &source &nodes
 						records[(u32:from-i32 (call record_index result))]
 						(&mut output) cursor &name_plan writing))
-					(set cursor (call c_literal_text &adapter_site
-						(&mut output) cursor writing))))
+					(if
+						(:doc "The blocking coordinator owns failure reporting after its complete drain.")
+						context.gtz
+						(then (set cursor (call c_byte (&mut output) cursor 41u8 writing)))
+						(else (set cursor (call c_literal_text &adapter_site (&mut output) cursor writing))))))
 			(return (call c_literal_text &adapter_end
 				(&mut output) cursor writing))))
 
@@ -438,17 +472,26 @@
 							(u32:gtz (call worker_collection_record row)))))
 					(if
 						(:doc "A repeated launch reuses the first adapter even through an imported alias.")
-						(call is_record_worker_launch row)
+						(bool:or (call is_record_worker_launch row) (row/kind.eq worker_map_kind))
 						(then
 							(let target row/target)
 							(if (u8:not-eqz written_functions[target.to-u32]) (then (continue)))
 							(written_functions.set target.to-u32 1u8)
 							(let operand (call worker_job_index &nodes row))
-							(let job expressions[operand.to-u32]/type)
+							(let-mut job expressions[operand.to-u32]/type)
+							(let-mut context 0u32)
+							(if
+								(:doc "The context descriptor and owned batch determine the new adapter without changing asynchronous transports.")
+								(row/kind.eq worker_map_kind)
+								(then
+									(let context_index nodes[row/first.to-u32]/next_sibling)
+									(set context expressions[context_index.to-u32]/type)
+									(let handler nodes[context_index.to-u32]/next_sibling)
+									(set job (call array_owner_element &records expressions[nodes[handler.to-u32]/next_sibling.to-u32]/type))))
 							(let result (call worker_result_type row/auxiliary_second))
 							(let drop_job (call select_worker_drop &records job (&mut written_drops)))
 							(let drop_result (call select_worker_drop &records result (&mut written_drops)))
-							(workers.set count (WorkerAdapter.new (target target) (job job) (result result)
+							(workers.set count (WorkerAdapter.new (target target) (context context) (job job) (result result)
 								(drop_job drop_job) (drop_result drop_result)))
 							(set count count.inc)))))
 			(return (WorkerSelection.new (count count) (declarations (declarations.or count.gtz))))))
@@ -485,5 +528,5 @@
 							records[(u32:from-i32 (call record_index row/result))] mode
 							(&mut output) cursor &name_plan writing))))
 					(set cursor (call write_worker_adapter &source &nodes &records
-						functions[row/target.to-u32] row/job mode (&mut output) cursor &name_plan writing))))
+						functions[row/target.to-u32] row/context row/job mode (&mut output) cursor &name_plan writing))))
 			(return cursor))))
