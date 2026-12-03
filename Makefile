@@ -73,6 +73,7 @@ DIAGNOSTIC_STRUCT_FIELD_STORE_TYPES := $(STAGE2)/diagnostics/struct_field_store_
 DIAGNOSTIC_CONTROL_CONDITION_TYPES := $(STAGE2)/diagnostics/control_condition_types
 DIAGNOSTIC_STRUCT_FIELD_INITIALIZER_TYPES := $(STAGE2)/diagnostics/struct_field_initializer_types
 DIAGNOSTIC_ASSIGNMENT_OWNERSHIP := $(STAGE2)/diagnostics/assignment_ownership
+DIAGNOSTIC_INDIRECT_ARGUMENT_TYPES := $(STAGE2)/diagnostics/indirect_argument_types
 DIAGNOSTIC_LOCAL_ASSIGNMENT_TYPES := $(STAGE2)/diagnostics/local_assignment_types
 DIAGNOSTIC_ARRAY_INDEX_TYPES := $(STAGE2)/diagnostics/array_index_types
 DIAGNOSTIC_OPERATOR_TYPES := $(STAGE2)/diagnostics/operator_types
@@ -147,7 +148,7 @@ SOURCE_PROBE_ROOT := tests/support/source_probe/main.wove
 SEED_SOURCE_ABI := $(STAGE1)/source-abi
 SEED_SOURCE_ABI_ROOT := tests/stage-2/source_scan.wove
 SEED_SOURCE_ABI_EMITTER := tests/stage-2/emit_source_probe.py
-UNIT_PROGRAMS := $(HASHING_PROGRAMS) $(JSON_PROGRAMS) $(BYTE_SPAN_PROGRAMS) $(C_EXT_VOCABULARY_PROGRAM) $(CLI_PROGRAMS) $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTIC_REFERENCE) $(DIAGNOSTIC_CALL_REFERENCE) $(DIAGNOSTIC_ARGUMENT_TYPES) $(DIAGNOSTIC_LEXICAL) $(DIAGNOSTIC_INTEGERS) $(DIAGNOSTIC_DECLARATIONS) $(DIAGNOSTIC_RETURNS) $(DIAGNOSTIC_INITIALIZER_VALUES) $(DIAGNOSTIC_FIELD_REFERENCE) $(DIAGNOSTIC_INDIRECT_ARITY) $(DIAGNOSTIC_RETURN_TYPES) $(DIAGNOSTIC_OPERATOR_TYPES) $(DIAGNOSTIC_ARRAY_INDEX_TYPES) $(DIAGNOSTIC_ARRAY_STORE_TYPES) $(DIAGNOSTIC_STRUCT_FIELD_STORE_TYPES) $(DIAGNOSTIC_CONTROL_CONDITION_TYPES) $(DIAGNOSTIC_STRUCT_FIELD_INITIALIZER_TYPES) $(DIAGNOSTIC_ASSIGNMENT_OWNERSHIP) $(DIAGNOSTIC_LOCAL_ASSIGNMENT_TYPES) $(DIAGNOSTIC_CONVERSION_WARNINGS) $(SCALAR_KIND_CHECK) $(BORROWED_TYPE_CHECK) $(DESCRIPTOR_PROVENANCE_CHECK) $(DESCRIPTOR_FORMAL_CHECK) $(NUMERIC_SITE_CHECK)
+UNIT_PROGRAMS := $(HASHING_PROGRAMS) $(JSON_PROGRAMS) $(BYTE_SPAN_PROGRAMS) $(C_EXT_VOCABULARY_PROGRAM) $(CLI_PROGRAMS) $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTIC_REFERENCE) $(DIAGNOSTIC_CALL_REFERENCE) $(DIAGNOSTIC_ARGUMENT_TYPES) $(DIAGNOSTIC_LEXICAL) $(DIAGNOSTIC_INTEGERS) $(DIAGNOSTIC_DECLARATIONS) $(DIAGNOSTIC_RETURNS) $(DIAGNOSTIC_INITIALIZER_VALUES) $(DIAGNOSTIC_FIELD_REFERENCE) $(DIAGNOSTIC_INDIRECT_ARITY) $(DIAGNOSTIC_RETURN_TYPES) $(DIAGNOSTIC_OPERATOR_TYPES) $(DIAGNOSTIC_ARRAY_INDEX_TYPES) $(DIAGNOSTIC_ARRAY_STORE_TYPES) $(DIAGNOSTIC_STRUCT_FIELD_STORE_TYPES) $(DIAGNOSTIC_CONTROL_CONDITION_TYPES) $(DIAGNOSTIC_STRUCT_FIELD_INITIALIZER_TYPES) $(DIAGNOSTIC_ASSIGNMENT_OWNERSHIP) $(DIAGNOSTIC_LOCAL_ASSIGNMENT_TYPES) $(DIAGNOSTIC_INDIRECT_ARGUMENT_TYPES) $(DIAGNOSTIC_CONVERSION_WARNINGS) $(SCALAR_KIND_CHECK) $(BORROWED_TYPE_CHECK) $(DESCRIPTOR_PROVENANCE_CHECK) $(DESCRIPTOR_FORMAL_CHECK) $(NUMERIC_SITE_CHECK)
 NATIVE_FIXTURE_C := $(addsuffix .c,$(TEST_RUNNER))
 SEED_TARGET := stage-1/target.py
 SEED := stage-1/wovec.py stage-1/syntax.py stage-1/compiler.py stage-1/workers.py stage-1/bridge_types.py stage-1/environment.py stage-1/inputs.py stage-1/make_deps.py $(SEED_TARGET)
@@ -371,7 +372,7 @@ $(BYTE_SPAN_MACROS): $(BYTE_SPAN_FIXTURES)/runtime_macros.c runtime/wove_runtime
 	$(CLANG) -std=c11 $(CFLAGS) -D_XOPEN_SOURCE=700 -D_DARWIN_C_SOURCE -D_GNU_SOURCE -pthread -I runtime -c "$<" -o "$@"
 
 # Check the standalone diagnostic serializer and JSON reader together.
-test-stage-2-diagnostics: $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTIC_REFERENCE) $(DIAGNOSTIC_CALL_REFERENCE) $(DIAGNOSTIC_ARGUMENT_TYPES) $(DIAGNOSTIC_LEXICAL) $(DIAGNOSTIC_INTEGERS) $(DIAGNOSTIC_DECLARATIONS) $(DIAGNOSTIC_RETURNS) $(DIAGNOSTIC_INITIALIZER_VALUES) $(DIAGNOSTIC_FIELD_REFERENCE) $(DIAGNOSTIC_INDIRECT_ARITY) $(DIAGNOSTIC_RETURN_TYPES) $(DIAGNOSTIC_OPERATOR_TYPES) $(DIAGNOSTIC_ARRAY_INDEX_TYPES) $(DIAGNOSTIC_ARRAY_STORE_TYPES) $(DIAGNOSTIC_STRUCT_FIELD_STORE_TYPES) $(DIAGNOSTIC_CONTROL_CONDITION_TYPES) $(DIAGNOSTIC_STRUCT_FIELD_INITIALIZER_TYPES) $(DIAGNOSTIC_ASSIGNMENT_OWNERSHIP) $(DIAGNOSTIC_LOCAL_ASSIGNMENT_TYPES) $(DIAGNOSTIC_CONVERSION_WARNINGS)
+test-stage-2-diagnostics: $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTIC_REFERENCE) $(DIAGNOSTIC_CALL_REFERENCE) $(DIAGNOSTIC_ARGUMENT_TYPES) $(DIAGNOSTIC_LEXICAL) $(DIAGNOSTIC_INTEGERS) $(DIAGNOSTIC_DECLARATIONS) $(DIAGNOSTIC_RETURNS) $(DIAGNOSTIC_INITIALIZER_VALUES) $(DIAGNOSTIC_FIELD_REFERENCE) $(DIAGNOSTIC_INDIRECT_ARITY) $(DIAGNOSTIC_RETURN_TYPES) $(DIAGNOSTIC_OPERATOR_TYPES) $(DIAGNOSTIC_ARRAY_INDEX_TYPES) $(DIAGNOSTIC_ARRAY_STORE_TYPES) $(DIAGNOSTIC_STRUCT_FIELD_STORE_TYPES) $(DIAGNOSTIC_CONTROL_CONDITION_TYPES) $(DIAGNOSTIC_STRUCT_FIELD_INITIALIZER_TYPES) $(DIAGNOSTIC_ASSIGNMENT_OWNERSHIP) $(DIAGNOSTIC_LOCAL_ASSIGNMENT_TYPES) $(DIAGNOSTIC_INDIRECT_ARGUMENT_TYPES) $(DIAGNOSTIC_CONVERSION_WARNINGS)
 	sh tests/stage-1/check.sh "$(PYTHON)" "$(STAGE2)/diagnostics" "$(DIAGNOSTIC_FIXTURES)/cases.tsv"
 
 # Exercise target-independent navigation with a trap and conditional graphs with one observed tool context.
@@ -567,8 +568,37 @@ $(NATIVE_CLI_TESTS) $(NATIVE_INTEROP_TESTS): test-native/%: $(NATIVE_CLI_FIXTURE
 # Project checked emission decisions using the ordinary final compiler and shared CLI runner.
 EMISSION_FACTS := $(STAGE2)/emit/facts
 
-test-native/fixed-field-read/cases.tsv: NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))"
-test-native/fixed-field-read/cases.tsv: $(EMISSION_FACTS)
+EMISSION_FACT_TESTS := test-native/fixed-field-read/cases.tsv test-native/record-options/cases.tsv \
+	test-native/callbacks/cases.tsv test-native/retained-callback/cases.tsv \
+	test-native/function_values/cases.tsv test-native/string-macros/cases.tsv
+
+$(EMISSION_FACT_TESTS): NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))"
+$(EMISSION_FACT_TESTS) test-native-macro-modes: $(EMISSION_FACTS)
+
+test-native/descriptor-provenance/cases.tsv: NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))" --value native_clang "$(CLANG)" --value runtime_include "$(abspath runtime)"
+test-native/descriptor-provenance/cases.tsv: $(EMISSION_FACTS)
+
+WORKER_SCOPE_RUNTIME := $(STAGE2)/workers/scope-runtime.o
+WORKER_SCOPE_OBSERVER := $(STAGE2)/workers/scope.o
+WORKER_SCOPE_FLAGS := -O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer
+WORKER_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))" \
+	--value scope_runtime "$(abspath $(WORKER_SCOPE_RUNTIME))" --value scope_observer "$(abspath $(WORKER_SCOPE_OBSERVER))" \
+	--value native_clang "$(CLANG)" --value runtime_include "$(abspath runtime)"
+
+test-native/workers/cases.tsv: NATIVE_QUERY_VALUES = $(WORKER_QUERY_VALUES)
+test-native/workers/cases.tsv test-stage-2-workers: $(EMISSION_FACTS) $(WORKER_SCOPE_RUNTIME) $(WORKER_SCOPE_OBSERVER)
+
+# Interpose only the runtime's existing worker hooks for the generated scope-exit controls.
+$(WORKER_SCOPE_RUNTIME): $(RUNTIME) $(RUNTIME_HEADER) Makefile
+	mkdir -p "$(@D)"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(WORKER_SCOPE_FLAGS) -pthread \
+		-Dpthread_create=fixture_worker_create -Dpthread_join=fixture_worker_join \
+		-Dmalloc=fixture_worker_malloc -Dcalloc=fixture_worker_calloc -Dfree=fixture_worker_free -c "$<" -o "$@"
+
+# Keep the observer on the original allocator and native thread APIs.
+$(WORKER_SCOPE_OBSERVER): $(WORKER_FIXTURES)/scope.c $(RUNTIME_HEADER) Makefile
+	mkdir -p "$(@D)"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(WORKER_SCOPE_FLAGS) -pthread -I runtime -c "$<" -o "$@"
 
 $(EMISSION_FACTS): tests/stage-2/emit/facts/main.wove $(wildcard tests/stage-2/emit/facts/*.wove) $(COMPILER_BUILD_INPUTS) $(TEST_COMPILER)
 	mkdir -p "$(@D)"
@@ -742,7 +772,7 @@ test-native-named-record-ledgers: $(TEST_COMPILER)
 		"$(NATIVE_CLI_FIXTURES)/named-record-loans/tracked.tsv" "$(STAGE2)/named-record-ledgers"
 
 test-native-macro-modes:
-	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check_macro_modes.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/macro-modes.tsv"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check_macro_modes.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/macro-modes.tsv" --value emission_facts "$(abspath $(EMISSION_FACTS))"
 
 test-native-fcntl-optional:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/fcntl/check_optional.py" "$(TEST_COMPILER)"
@@ -801,7 +831,7 @@ test-stage-2-workers: $(TEST_COMPILER) $(SOURCE_SCAN) $(STAGE1)/runtime.o $(WORK
 	$(PYTHON) tests/stage-2/check_graphs.py "$(SOURCE_SCAN)" tests/stage-2/worker_records/cases.tsv
 	WOVE_TEST_RUNTIME="$(WORKER_RUNTIME)" $(PYTHON) tests/stage-2/check_graphs.py "$(SOURCE_SCAN)" tests/stage-2/worker_records/ledger.tsv
 	$(PYTHON) tests/stage-2/check_units.py "$(SOURCE_SCAN)" tests/stage-2/numbered_units/workers.jsonc
-	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" "$(TEST_COMPILER)" "$(WORKER_FIXTURES)/cases.tsv"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" "$(TEST_COMPILER)" "$(WORKER_FIXTURES)/cases.tsv" $(WORKER_QUERY_VALUES)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(WORKER_PROBE)" "$(WORKER_FIXTURES)/failure.tsv"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(WORKER_QUEUE_PROBE)" "$(WORKER_FIXTURES)/queue-failure.tsv"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(WORKER_POOL_PROBE)" "$(WORKER_FIXTURES)/pool.tsv"

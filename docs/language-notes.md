@@ -235,7 +235,13 @@ native integer constant alias in the field's defining provider, as in
 `(bytes ([] u8 COUNT))`. The selected header, target, flags and profile supply
 the C integer constant expression; it must be positive and no greater than
 `UINT32_MAX`. Entry-module import renames retain the original C spelling.
-Bridge-local value imports are tracked separately in #1340.
+A bridge can select a constant from another provider with
+`(use c-header "<header.h>" (only (value (as COUNT LocalCount))))`.
+The alias is private to that bridge and retains the original defining constant
+and C spelling; it is not re-exported by the consumer. Native array extents use
+that declaration under the same ordered header context. Type and value selectors
+keep separate namespaces. Callable and mutable-global imports remain outside
+this bridge-local constant rule.
 
 Native inline fields support immediate `len`, `get`, and `set` operations on
 the original record storage. Scalar typedef elements retain their nominal

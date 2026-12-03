@@ -1,0 +1,95 @@
+(module prepared_native_constant_facts
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Project native binding identities and lowering decisions from the owned normal preparation.")
+
+	(use wove-file "../../../../stage-2/driver/emission/workspace.wove" (only (type EntryPreparation)))
+	(use wove-file "../../../../stage-2/driver/inspect/fields.wove" (only field_string field_u32 field_bool))
+	(use wove-file "../../../../stage-2/emit/c_values.wove" (only is_c_integer_constant))
+	(use wove-file "../../../../stage-2/emit/c.wove" (only is_c_argument_call))
+	(use wove-file "../../../../stage-2/emit/c_arguments.wove" (only c_string_actuals))
+	(use wove-file "../../../../stage-2/scalar/flow.wove" (only (value c_constant_binding)))
+	(use wove-file "../../../../stage-2/source/array_growth.wove" (only (value array_try_alloc_kind)))
+	(use wove-file "../../../../stage-2/json/writer.wove" (only (type JsonWriter) json_key json_begin_array json_end_array
+		json_begin_object json_end_object))
+
+	(let constants_key "native_constants")
+	(let headers_key "native_headers")
+	(let name_key "name")
+	(let delimiter_key "delimiter")
+	(let backing_key "string_backing")
+	(let view_key "shared_view")
+	(let integer_key "integer_assertion")
+	(let aliases_key "alias_count")
+	(let allocations_key "array_allocation_rows")
+	(let preparations_key "c_string_preparations")
+
+	(fn write_constant_facts
+		(:doc "Use the defining statement once for all imported aliases; retain the writer's used-view mark rather than guessing generated names or native values.")
+		(params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8))
+			(arena &[]u8) (preparation &EntryPreparation)) (returns JsonWriter)
+		(body
+			(let statements &preparation/workspace/statements)
+			(let expressions &preparation/workspace/expressions)
+			(let nodes &preparation/workspace/nodes)
+			(let-mut cursor (call json_key writer (&mut output) (&mut stack) &constants_key))
+			(set cursor (call json_begin_array cursor (&mut output) (&mut stack)))
+			(for (let index row) &statements
+				(body
+					(if (row/kind.not-eq c_constant_binding) (then (continue)))
+					(let name nodes[row/target.to-u32])
+					(let string (row/type.eq 34u32))
+					(let-mut aliases 0u32)
+					(for (let alias) &statements
+						(body
+							(if (bool:and (alias/kind.eq 63u32) (alias/value.eq index.to-i32))
+								(then (set aliases aliases.inc)))))
+					(set cursor (call json_begin_object cursor (&mut output) (&mut stack)))
+					(set cursor (call field_string cursor (&mut output) (&mut stack) &name_key &(arena.range name/start name/end)))
+					(set cursor (call field_bool cursor (&mut output) (&mut stack) &backing_key string))
+					(set cursor (call field_bool cursor (&mut output) (&mut stack) &view_key
+						(bool:and string (u32:eq expressions[index]/kind 62u32))))
+					(set cursor (call field_bool cursor (&mut output) (&mut stack) &integer_key (call is_c_integer_constant row)))
+					(set cursor (call field_u32 cursor (&mut output) (&mut stack) &aliases_key aliases))
+					(set cursor (call json_end_object cursor (&mut output) &stack))))
+			(return (call json_end_array cursor (&mut output) &stack))))
+
+	(fn write_native_facts
+		(:doc "Read prepared include operands and narrow allocation/call dispatch decisions from the normal checked tables, without another graph analysis or native observation.")
+		(params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8))
+			(arena &[]u8) (preparation &EntryPreparation)) (returns JsonWriter)
+		(body
+			(let prepared &preparation/workspace/assets/prepared)
+			(let includes &prepared/include_rows)
+			(let paths &prepared/paths)
+			(let expressions &preparation/workspace/expressions)
+			(let functions &preparation/workspace/functions)
+			(let nodes &preparation/workspace/nodes)
+			(let parameters &preparation/workspace/parameters)
+			(let-mut cursor (call write_constant_facts writer (&mut output) (&mut stack) &arena &preparation))
+			(set cursor (call json_key cursor (&mut output) (&mut stack) &headers_key))
+			(set cursor (call json_begin_array cursor (&mut output) (&mut stack)))
+			(for (let index) (range 0u32 prepared/headers/count.to-u32)
+				(body
+					(let row includes[index])
+					(set cursor (call json_begin_object cursor (&mut output) (&mut stack)))
+					(set cursor (call field_string cursor (&mut output) (&mut stack) &name_key &(paths.range row/start row/end)))
+					(set cursor (call field_u32 cursor (&mut output) (&mut stack) &delimiter_key row/delimiter.to-u32))
+					(set cursor (call json_end_object cursor (&mut output) &stack))))
+			(set cursor (call json_end_array cursor (&mut output) &stack))
+			(let-mut allocations 0u32)
+			(let-mut preparations 0u32)
+			(for (let expression) &expressions
+				(body
+					(if (bool:or (expression/kind.eq 41u32) (expression/kind.eq array_try_alloc_kind))
+						(then (set allocations allocations.inc)))
+					(if (bool:not (call is_c_argument_call expression &functions)) (then (continue)))
+					(let callee functions[expression/target.to-u32])
+					(if callee/c_strings.gtz
+						(then
+							(let count (call c_string_actuals &nodes &parameters &expressions expression/first
+								callee/params (callee/params.add callee/arity)))
+							(set preparations (preparations.add count.to-u32))))))
+			(set cursor (call field_u32 cursor (&mut output) (&mut stack) &allocations_key allocations))
+			(return (call field_u32 cursor (&mut output) (&mut stack) &preparations_key preparations))))
+)
