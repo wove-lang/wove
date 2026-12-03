@@ -16,11 +16,12 @@ def main():
 	clang, manifest_name, runtime_name, output_name, *tail = sys.argv[1:]
 	parser = argparse.ArgumentParser()
 	parser.add_argument("--link", action="append", default=[])
+	parser.add_argument("--input", action="append", default=[])
 	options, extra = parser.parse_known_args(tail)
 	manifest = json.loads(Path(manifest_name).read_text())
 	runtime = Path(runtime_name).resolve()
 	output = Path(output_name).resolve()
-	sources = [Path(name) for name in manifest]
+	sources = [Path(name) for name in [*manifest, *options.input]]
 	common = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
 	commands = [
 		[clang, "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror",
