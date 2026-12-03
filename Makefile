@@ -935,8 +935,7 @@ test-stage-1: stage-1 $(STAGE1)/runtime.cstr_cleanup $(addprefix $(STAGE1)/,$(TE
 # Verify the trusted seed's retained-worker ABI and cleanup independently of the final compiler.
 .PHONY: test-seed-workers
 test-seed-workers:
-	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS) -Wall -Wextra -Wpedantic -Werror) \
-		$(PYTHON) tests/stage-1/workers/check.py "$(STAGE1)/workers"
+	sh tests/stage-1/workers/build.sh "$(CURDIR)" "$(PYTHON)" "$(CLANG)" "$(STAGE1)/workers"
 
 # Check compile-time environment values and selected static asset paths with standalone seed projects.
 .PHONY: test-stage-1-environment
