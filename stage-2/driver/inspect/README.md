@@ -356,6 +356,30 @@ planner does not publish a completed call array on failure. Native facts require
 for planning are capability gaps, not invented types or semantic errors. Ordinary
 compiler invocation performs none of the reference projection work.
 
+## Checked callable aliases
+
+`inspect declaration --checked` selects callable-alias definitions and either
+spelling of a published renamed type import. Byte, coordinate and exact-name
+selectors share the existing source graph and ambiguity rules. The declaration
+keeps its own authored type name, defining span, documentation and `namespace:"type"`;
+`checked_type` exposes the normal planner's canonical callable signature.
+Same-spelled functions remain distinct declarations.
+
+`selected_binding` describes a selected published type binding. `alias_target`
+identifies its actual original provider declaration when that binding proves an
+import relation. Inline `fn-type` aliases have `alias_target:null`: sharing an
+interned callable signature with another alias or function does not establish a
+named target. Arbitrary type-use tokens and unsupported named-alias/re-export
+chains receive no additional resolution.
+
+A failed body preserves an established alias signature while making the overall
+checked response partial. Failed signature preparation withholds `checked_type`;
+independently admitted authored declarations and completed source-graph bindings
+can remain available. Each identity states its row domain (`checked_source`,
+`authored_source` or `source_graph`). Stale witnesses suppress all source-linked
+alias, selected-binding and target facts. Native ABI, emitted names and runtime
+behavior are outside this query.
+
 ## Checked lexical and iteration bindings
 
 `declaration --checked` and `references` also select the exact defining name or
