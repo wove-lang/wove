@@ -697,3 +697,17 @@ primary and all earlier checks stay unchanged. The existing argument projector
 performs its single error-only ordinal zip and publishes reason 12 with the
 selected outer formal and actual written target evidence. No resolver, renderer,
 schema, accepted-language or successful-path behavior changes.
+
+## Direct call results at exact integer operand roots (#1704)
+
+The existing failed direct-call result check can retain closed builtin facts
+for the original pending operand root of a completed exact integer operator.
+The selected ordinary plain Wove result confirms actual and the unchanged seed
+confirms expected. The shared parent-contract reader preserves the existing
+operator context's integer whitelist, result, operand and unary/binary arity
+checks. Its existing projector alone walks siblings for membership and ordinal,
+then publishes reason 35 without invented binding or declaration evidence.
+Source 24, the whole-inner-call span, earlier operator/operand validation and
+result-before-later-call-argument precedence are unchanged. Return and ordinary
+argument proofs remain separate; excluded contracts and unrelated descendants
+stay generic. No schema, resolver, operator support or accepted program changes.
