@@ -201,21 +201,9 @@ def check_tool_calls(root, options, fixtures):
 	check_calls(calls, expected)
 
 
-# Count the retained C patterns using common or host-specific expectations.
-def check_c_patterns(label, generated, patterns):
-	# Each host-specific expectation covers the active test platform.
-	for pattern, expected in patterns.items():
-		count = expected[sys.platform] if isinstance(expected, dict) else expected
-		actual = len(re.findall(pattern, generated))
-		assert actual == count, (label, pattern, actual, count)
-
-
-# Check retained C and executable publication.
-def check_binary(label, root, options, target, retained, result, patterns, previous, existing_c, extra_retained=(), retained_directory=None):
-	check_c_artifacts(root, retained, existing_c, extra_retained)
-	# Legacy rows still use retained-C assertions until their semantic oracles are migrated.
-	if patterns:
-		check_c_patterns(label, (root / retained).read_text(), patterns)
+# Check the published module inventory and executable independently of foreign source text.
+def check_binary(label, root, options, target, retained, result, previous, existing_c, extra_retained=(), retained_directory=None):
+	check_module_artifacts(root, retained, existing_c, extra_retained, required=result.returncode == 0)
 	# Additional outputs use manifest-supplied path and regex assertions.
 	for path, checks in options.get("files", {}).items():
 		content = (root / path).read_text()
@@ -230,7 +218,7 @@ def check_binary(label, root, options, target, retained, result, patterns, previ
 		declared_directory = root / artifact_path(root, retained_directory, directory=True)
 		assert (root / retained).is_relative_to(declared_directory), retained
 	for stage in root.rglob(".wovec-bin.*"):
-		assert stage == declared_directory or stage.parent == (root / retained).parent or stage == (root / retained).parent, stage
+		assert stage == declared_directory or (root / retained).is_relative_to(stage), stage
 		assert not (stage / "program").exists(), stage
 		# Driver-owned objects and stream files must not be retained as optional caller outputs.
 		assert not any(re.fullmatch(r"link-debug\.o|object-[0-9]+\.(?:o|stdout|stderr|jobs)|(?:link|symbols)\.(?:stdout|stderr|jobs)", entry.name)
@@ -259,16 +247,52 @@ def artifact_path(root, specification, *, directory=False):
 	return specification
 
 
-# Confirm that emission changed only the declared retained C paths.
-def check_c_artifacts(root, retained, existing, extra_retained=()):
+# Validate declared flat filenames and object pairs without reading C or header contents.
+def module_inventory(manifest):
+	document = json.loads(manifest.read_text())
+	assert document.keys() == {"version", "files", "sources"} and document["version"] == 2, manifest
+	names = set()
+	objects = set()
+	sources = []
+	# Inventory rows, rather than generated source semantics, authorize each retained file.
+	for row in document["files"]:
+		assert row.keys() == {"name", "input", "object", "module", "support"}, row
+		name = row["name"]
+		assert isinstance(name, str) and name not in ("", ".", "..") and Path(name).name == name, row
+		assert name not in names and not (manifest.parent / name).is_symlink(), row
+		assert (manifest.parent / name).is_file(), row
+		names.add(name)
+		# Authored files use the exact cached identity that the manifest associates with their module.
+		if row["module"] is not None:
+			assert name in (row["module"] + ".c", row["module"] + ".h"), row
+		# Each primary C input has one identically spelled object stem, independent of queue order.
+		if row["input"]:
+			assert name.endswith(".c") and row["object"] == name[:-2] + ".o", row
+			assert row["object"] not in objects, row
+			objects.add(row["object"])
+			sources.append(name)
+		else:
+			assert row["object"] is None, row
+	assert sources == document["sources"] and sources, document["sources"]
+	assert {entry.name for entry in manifest.parent.iterdir()} == names | {manifest.name}, manifest
+	return {manifest.parent / name for name in names if name.endswith(".c")}
+
+
+# Confirm that only complete declared module sets can add generated C files.
+def check_module_artifacts(root, retained, existing, extra_retained=(), *, required=True):
 	artifacts = {path.relative_to(root).as_posix() for path in root.rglob("*.c") if path.is_file()}
 	expected = set(existing)
-	changed = {artifact_path(root, value) for value in extra_retained}
-	if retained != "-":
-		changed.add(retained)
-	expected.update(changed)
+	# Additional entry points each own a separate complete inventory.
+	for specification in ([retained] if retained != "-" else []) + list(extra_retained):
+		name = artifact_path(root, specification)
+		manifest = root / name
+		# A failed compile or publication must not require a replacement generation to be visible.
+		if not required and not manifest.exists():
+			continue
+		assert manifest.name == "modules.json", name
+		expected.update(path.relative_to(root).as_posix() for path in module_inventory(manifest))
 	assert artifacts == expected, sorted(artifacts)
-	assert all((root / path).read_bytes() == data for path, data in existing.items() if path not in changed)
+	assert all((root / path).read_bytes() == data for path, data in existing.items())
 
 
 # Capture an entry without following its final symlink.
@@ -303,8 +327,8 @@ def check_queries(compiler, fixtures, root, label, queries, before, env, values)
 # Exercise one invocation with the project and files specified by its fixture row.
 def check_case(compiler, clang, runtime, fixtures, row, values=None):
 	label, inputs, argv, status, target, retained, value, diagnostic, *options = row
-	patterns = json.loads(options[0]) if options else {}
-	flags = json.loads(options[1]) if len(options) > 1 else []
+	assert not options or not json.loads(options[0]), f"{label}: generated C text assertions must use native or structured facts"
+	assert len(options) <= 1 or not json.loads(options[1]), f"{label}: native flags belong in the public build invocation"
 	tool = json.loads(options[2]) if len(options) > 2 else None
 	preserve = len(options) > 3 and options[3] == "preserve"
 	phases = json.loads(options[4]) if len(options) > 4 else {}
@@ -316,18 +340,18 @@ def check_case(compiler, clang, runtime, fixtures, row, values=None):
 	if "platforms" in phases and sys.platform not in phases["platforms"]:
 		return
 	arguments = supplied_arguments(json.loads(argv))
-	bin_command = bool(arguments) and arguments[0] in ("bin", b"bin")
+	build_command = any(argument in ("build", b"build") for argument in arguments[:2])
 	compile_options = phases.get("compile", {})
 	if "exit" in compile_options:
 		raise ValueError(f"{label}: the compiler exit belongs in the TSV status column")
 	compile_expected = {"exit": int(status), **compile_options}
 	run_expected = phases.get("run")
-	# An explicit run phase always needs a successful bin invocation with an executable to check.
+	# An explicit run phase always needs a successful build invocation with an executable to check.
 	if "run" in phases:
 		if not isinstance(run_expected, dict) or "exit" not in run_expected:
 			raise ValueError(f"{label}: a run phase must declare its exit status")
-		if preserve or not bin_command or retained == "-" or int(status) or value != "-":
-			raise ValueError(f"{label}: a run phase requires successful bin emission and its own exit expectation")
+		if preserve or not build_command or retained == "-" or int(status) or value != "-":
+			raise ValueError(f"{label}: a run phase requires successful build publication and its own exit expectation")
 	# Older successful cases declare an exit-only run after emitting or linking retained C.
 	elif value != "-" and int(status) == 0:
 		if preserve or retained == "-":
@@ -405,9 +429,9 @@ def check_case(compiler, clang, runtime, fixtures, row, values=None):
 			assert after == before, label
 			return
 		retained = artifact_path(root, compile_options.get("retained_path", retained))
-		# Bin runs the published program only after a successful compilation.
-		if bin_command and (result.returncode == 0 or (tool and "arguments" in tool)):
-			check_binary(label, root, tool or {}, target, retained, result, patterns, previous, existing_c,
+		# Build runs the published program only after a successful compilation.
+		if build_command and (result.returncode == 0 or (tool and "arguments" in tool)):
+			check_binary(label, root, tool or {}, target, retained, result, previous, existing_c,
 				compile_options.get("retained", []), compile_options.get("retained_directory"))
 			if run_expected is not None:
 				run_program(root, root / target, label, fixtures, run_expected)
@@ -419,20 +443,11 @@ def check_case(compiler, clang, runtime, fixtures, row, values=None):
 				run_program(root, root / extra["program"], label, fixtures, extra, "run " + extra["program"])
 			check_queries(compiler, fixtures, root, label, queries, query_before, env, values)
 			return
-		# cc leaves the requested target alone even when a file already occupies that path.
+		# Check and rejected invocations leave targets and prior C inputs unchanged.
 		assert entry_snapshot(root / target) == target_before, (label, target)
-		check_c_artifacts(root, retained, existing_c, compile_options.get("retained", []))
+		check_module_artifacts(root, retained, existing_c, compile_options.get("retained", []))
 		assert {path.relative_to(root): path.read_bytes() for path in root.rglob("main.c.*") if path.is_file()} == stages, label
-		if retained != "-":
-			# Legacy rows still use retained-C assertions until their semantic oracles are migrated.
-			if patterns:
-				check_c_patterns(label, (root / retained).read_text(), patterns)
-			# Legacy cc execution cases link retained C after verifying the compiler phase.
-			if run_expected is not None:
-				program = root / "result"
-				subprocess.run([*clang, *flags, "-I", Path("runtime").resolve(), str(root / retained), runtime, "-o", str(program)],
-					cwd=root, check=True, timeout=30)
-				run_program(root, program, label, fixtures, run_expected)
+		assert run_expected is None, f"{label}: native execution requires build"
 		check_queries(compiler, fixtures, root, label, queries, query_before, env, values)
 
 
