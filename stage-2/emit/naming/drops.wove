@@ -1,0 +1,108 @@
+(module prepared_native_drops
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Select implicit native destruction from checked types, preserving each authored type's defining provider.")
+
+	(use wove-file "./facts.wove" (only type_name_fact))
+
+	(use wove-file "../prepared/helpers.wove" (only (type PreparedHelpers)))
+
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+
+	(use wove-file "../../source/c_owners.wove" (only read_c_owner))
+
+	(use wove-file "../../scalar/trees.wove" (only tree_owner (type ScalarTree)))
+
+	(use wove-file "../../scalar/records.wove" (only is_native_owner_layout (type ScalarRecord)))
+
+	(use wove-file "../../scalar/native_owner_types.wove" (only native_owner_type))
+
+	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter) checked_function_count))
+
+	(use wove-file "../../scalar/flow.wove" (only (type ScalarStatement)))
+
+	(use wove-file "../../scalar/expression_rows.wove" (only (type ScalarExpression)))
+
+	(struct NativeDrops
+		(:doc "The exact type declaration indexes its defining file; compact rows enumerate selected contracts. Empty tables retain combined-unit lowering.")
+		(fields (owners []i32) (rows []u32) (complete bool)))
+
+	(fn empty_native_drops
+		(:doc "Combined-unit rendering needs no cross-module destruction targets.")
+		(params) (returns NativeDrops)
+		(body (return (NativeDrops.new (owners ([]:alloc i32 0u32)) (rows ([]:alloc u32 0u32)) (complete (bool true))))))
+
+	(fn mark_native_drop
+		(:doc "Follow checked wrapper identities to a native ownership declaration without resolving or interpreting C.")
+		(params (records &[]ScalarRecord) (type u32) (marks (mut []u8))) (returns void)
+		(body
+			(let-mut current type)
+			(for
+				(:doc "A wrapper reduces to its checked payload; nominal fields are covered by the prepared member table.")
+				(let step) (range 0u32 records.len.inc)
+				(body
+					(let fact (call type_name_fact &records current records.len.inc))
+					(if
+						(:doc "Only an admitted native-owner type can select its original contract row.")
+						(fact/kind.eq 12u32)
+						(then
+							(if (bool:and fact/row.not-ltz (fact/row.to-u32.lt marks.len)) (then (marks.set fact/row.to-u32 1u8)))
+							(return)))
+					(if (bool:or (fact/kind.lt 3u32) (fact/value.eq current)) (then (return)))
+					(set current fact/value)))))
+
+	(fn prepare_native_drops
+		(:doc "Include implicit scope, replacement and structural-helper cleanup even when no explicit destructor call exists.")
+		(params (source &[]u8) (trees &[]ScalarTree) (nodes &[]SourceNode) (records &[]ScalarRecord)
+			(functions &[]ScalarFunction) (parameters &[]ScalarParameter) (statements &[]ScalarStatement)
+			(expressions &[]ScalarExpression) (helpers &PreparedHelpers)) (returns NativeDrops)
+		(body
+			(let-mut marks ([]:alloc u8 nodes.len))
+			(for
+				(:doc "Every selected signature retains its result and all formal ownership contracts, including unused owning parameters.")
+				(let index) (range 0i32 (call checked_function_count &functions))
+				(body
+					(let function functions[index.to-u32])
+					(call mark_native_drop &records function/result (&mut marks))
+					(for
+						(:doc "The checker already supplies the exact contiguous formal range.")
+						(let formal) (range function/params (function/params.add function/arity))
+						(body (call mark_native_drop &records parameters[formal.to-u32]/type (&mut marks))))))
+			(for
+				(:doc "Locals and checked expressions cover direct acquisition, replacement and scope cleanup.")
+				(let row) &statements
+				(body (call mark_native_drop &records row/type (&mut marks))))
+			(for
+				(:doc "Expression types retain native owners returned or moved without a named local.")
+				(let row) &expressions
+				(body (call mark_native_drop &records row/type (&mut marks))))
+			(for
+				(:doc "Prepared aggregate members retain exact native payload identities independently of body call expressions.")
+				(let type) &helpers/members/types
+				(body (call mark_native_drop &records type (&mut marks))))
+			(for
+				(:doc "Owned native array slots retain the checked declaration in their dedicated layout row.")
+				(let layout) &records
+				(body
+					(if layout/name.eqz (then (break)))
+					(if (call is_native_owner_layout layout)
+						(then (call mark_native_drop &records (call native_owner_type layout/first) (&mut marks))))))
+			(let-mut owners ([]:alloc i32 nodes.len)) (let-mut count 0u32) (let-mut complete (bool true))
+			(for
+				(:doc "Read the existing authored contract only for types selected by checked facts; borrowed or destructor-free types need no target.")
+				(let row selected) &marks
+				(body
+					(owners.set row -1i32)
+					(if selected.eqz (then (continue)))
+					(let contract (call read_c_owner &source &nodes nodes[row]))
+					(if contract/drop.ltz (then (continue)))
+					(let file (call tree_owner &trees row.to-i32))
+					(if file.ltz (then (set complete (bool false)) (continue)))
+					(owners.set row file) (set count count.inc)))
+			(let-mut rows ([]:alloc u32 count)) (let-mut cursor 0u32)
+			(for
+				(:doc "Enumerate each selected type once without merging unrelated contracts by their raw native spelling.")
+				(let row owner) &owners
+				(body (if owner.not-ltz (then (rows.set cursor row) (set cursor cursor.inc)))))
+			(return (NativeDrops.new (owners (move owners)) (rows (move rows)) (complete complete)))))
+)
