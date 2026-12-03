@@ -276,6 +276,19 @@ $(STAGE2)/generics/native-keys: tests/stage-2/generics/native_keys.wove $(TEST_C
 		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
 		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
 
+# Check exact callable keys after changing their storage and generic admission boundary.
+.PHONY: test-stage-2-callable-storage-keys
+test-stage-2-utilities: test-stage-2-callable-storage-keys
+test-stage-2-callable-storage-keys: $(STAGE2)/generics/callable-keys
+	@status=0; "$(STAGE2)/generics/callable-keys" "$(NATIVE_CLI_FIXTURES)/callable-storage/generic.wove" || status=$$?; test "$$status" -eq 42
+
+# Build the retained-signature fixture through the public compiler with native sanitizer checks.
+$(STAGE2)/generics/callable-keys: tests/stage-2/generics/callable_keys.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
 # Keep complete header cases, runtime outcomes and native macro queries identical across shards.
 .PHONY: test-stage-2-header-shards
 test-stage-2-header-shards: export WOVE_TEST_MAKE = $(MAKE)
