@@ -17,16 +17,16 @@
 	(use wove-file "../source/array_growth.wove" (only (value array_push_kind) (value array_try_push_kind) (value array_remove_kind)))
 	(use wove-file "../scalar/optional/types.wove" (only is_optional_record_layout))
 	(use wove-file "../scalar/array/types.wove" (only is_array_owner is_optional_owner))
-	(use wove-file "../scalar/records.wove" (only is_fixed_array is_payload_enum is_owning_record is_owning_array_element array_owner_element slice_element_type record_index
-		member_value_type (type ScalarRecord)))
+	(use wove-file "../scalar/records.wove" (only fixed_array_element owning_element_index is_fixed_array is_payload_enum is_owning_record is_owning_array_element array_owner_element slice_element_type record_index
+		member_value_type is_native_pointer_owner_layout (type ScalarRecord)))
 	(use wove-file "./enums.wove" (only write_enum_ordinal))
 	(use wove-file "../scalar/worker.wove" (only worker_collection_record))
 	(use wove-file "../scalar/syntax.wove" (only (value fixed_subarray_place) (value fixed_owner_take)))
 	(use wove-file "../scalar/loans.wove" (only (value inline_owner_argument_guard)))
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarParameter)))
-	(use wove-file "../scalar/native_owner_types.wove" (only is_native_owner))
+	(use wove-file "../scalar/native_owner_types.wove" (only is_native_owner native_owner_type))
 	(use wove-file "./owner_checks.wove" (only mark_owner_check write_owner_check))
-	(use wove-file "./owners.wove" (only write_native_destructor))
+	(use wove-file "./owners.wove" (only write_native_destructor write_bridge_result_type))
 	(use wove-file "./owned_fields.wove" (only write_owner_slot))
 	(use wove-file "./members.wove" (only write_member named_member (type CMember)))
 	(use wove-file "./records.wove" (only write_layout_role_name write_record_name))
@@ -54,6 +54,18 @@
 	(struct OwnedMember
 		(:doc "Map an owned record field to its checked type and layout index for lifetime handling.")
 		(fields (type u32) (field i32)))
+
+	(fn write_owner_layout_type
+		(:doc "Keep slot payloads in their actual native pointer representation; ordinary owners retain their existing value typedef.")
+		(params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord)
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(body
+			(if
+				(:doc "The canonical native row retains the original declaration and full C spelling.")
+				(call is_native_pointer_owner_layout layout)
+				(then (return (call write_bridge_result_type &source &nodes (call native_owner_type layout/first)
+					(&mut output) offset writing))))
+			(return (call write_record_name &source &nodes layout (&mut output) offset &name_plan writing))))
 
 	(fn write_owner_helper_name
 		(:doc "Select the take or drop role for a concrete aggregate.")
@@ -247,15 +259,15 @@
 		(returns WriteResult)
 		(body
 			(let prefix (call c_literal_text &c_static_inline (&mut output) offset writing))
-			(let result (call write_record_name &source &nodes layout
+			(let result (call write_owner_layout_type &source &nodes layout
 				(&mut output) prefix &name_plan writing))
 			(let space (call c_byte (&mut output) result 32u8 writing))
 			(let open (call open_owner_helper &source &nodes layout
 				(bool true) (&mut output) space &name_plan writing))
-			(let argument (call write_record_name &source &nodes layout
+			(let argument (call write_owner_layout_type &source &nodes layout
 				(&mut output) open &name_plan writing))
 			(let body (call c_literal_text &c_owner_param (&mut output) argument writing))
-			(let type (call write_record_name &source &nodes layout
+			(let type (call write_owner_layout_type &source &nodes layout
 				(&mut output) body &name_plan writing))
 			(let-mut cursor (call c_literal_text &c_capture (&mut output) type writing))
 			(if
@@ -265,7 +277,7 @@
 					(&mut output) cursor writing)))
 				(else
 					(let cast (call c_literal_text &c_clear_record (&mut output) cursor writing))
-					(let name (call write_record_name &source &nodes layout
+					(let name (call write_owner_layout_type &source &nodes layout
 						(&mut output) cast &name_plan writing))
 					(set cursor (call c_literal_text &c_clear_zero
 						(&mut output) name writing))))
@@ -294,14 +306,14 @@
 			(let count (call write_c_count (&mut output) loop extent writing))
 			(let-mut cursor (call c_literal_text &fixed_drop_test
 				(&mut output) count writing))
-			(let element layout/first.to-u32)
+			(let element (call fixed_array_element &records layout))
 			(if
 				(:doc "Owned arrays drop their descriptors; inline owners drop through their exact helper.")
 				(call is_array_owner element)
 				(then (set cursor (call open_array_drop (&mut output) cursor writing)))
 				(else
 					(set cursor (call open_owner_helper &source &nodes
-						records[(u32:from-i32 (call record_index element))] (bool false)
+						records[(u32:from-i32 (call owning_element_index &records element))] (bool false)
 						(&mut output) cursor &name_plan writing))
 					(set cursor (call c_byte (&mut output) cursor 38u8 writing))))
 			(return (call c_literal_text &fixed_slot_value
@@ -309,6 +321,8 @@
 
 	(let c_optional_drop "if(wvrt_value->wvrt_present){")
 	(let c_optional_drop_value "&wvrt_value->wvrt_value);wvrt_value->wvrt_present=0;}")
+	(let pointer_drop_begin "if(*wvrt_value){")
+	(let pointer_drop_end "(*wvrt_value);*wvrt_value=0;}")
 
 	(fn write_optional_destructor_body
 		(:doc "Destroy only a present payload through its existing aggregate helper and clear presence afterwards.")
@@ -332,10 +346,19 @@
 				(&mut output) offset writing))
 			(let open (call open_owner_helper &source &nodes layout
 				(bool false) (&mut output) declaration &name_plan writing))
-			(let type (call write_record_name &source &nodes layout
+			(let type (call write_owner_layout_type &source &nodes layout
 				(&mut output) open &name_plan writing))
 			(let-mut cursor (call c_literal_text &c_owner_param
 				(&mut output) type writing))
+			(if
+				(:doc "An occupied nullable pointer slot owns exactly the same declared resource as a local. Null remains a valid initialized empty value.")
+				(call is_native_pointer_owner_layout layout)
+				(then
+					(set cursor (call c_literal_text &pointer_drop_begin (&mut output) cursor writing))
+					(set cursor (call write_native_destructor &source &nodes (call native_owner_type layout/first)
+						(&mut output) cursor writing))
+					(set cursor (call c_literal_text &pointer_drop_end (&mut output) cursor writing))
+					(return (call c_literal_text &c_owner_close (&mut output) cursor writing))))
 			(if
 				(:doc "An absent record option has no live payload to destroy.")
 				(call is_optional_record_layout layout)
@@ -408,7 +431,7 @@
 		(returns WriteResult)
 		(body
 			(let open (call c_literal_text &prefix (&mut output) offset writing))
-			(let record (call write_record_name &source &nodes layout
+			(let record (call write_owner_layout_type &source &nodes layout
 				(&mut output) open &name_plan writing))
 			(let before_slot (call c_byte (&mut output) record 44u8 writing))
 			(let slot (call write_layout_role_name &source &nodes layout heap_slot_role
@@ -428,7 +451,7 @@
 		(returns WriteResult)
 		(body
 			(let open (call c_literal_text &slot_declaration (&mut output) offset writing))
-			(let record (call write_record_name &source &nodes layout
+			(let record (call write_owner_layout_type &source &nodes layout
 					(&mut output) open &name_plan writing))
 			(let comma (call c_byte (&mut output) record 44u8 writing))
 			(let slot (call write_layout_role_name &source &nodes layout heap_slot_role
@@ -467,6 +490,18 @@
 			(bindings (mut []GraphBinding)) (expressions &[]ScalarExpression) (used (mut []u8)))
 		(returns void)
 		(body
+			(for
+				(:doc "Fixed pointer slots share the same exact take/drop helper even when no heap operation selects a callback.")
+				(let layout) &records
+				(body
+					(if layout/name.eqz (then (break)))
+					(if
+						(:doc "Other fixed elements already select their ordinary aggregate helpers through ownership membership.")
+						(bool:and (call is_fixed_array layout) (call is_native_owner (call fixed_array_element &records layout)))
+						(then
+							(let index (call owning_element_index &records (call fixed_array_element &records layout)))
+							(let flags used[index.to-u32])
+							(used.set index.to-u32 (u8:from-u32 (flags.to-u32.or 1u32)))))))
 			(let-mut index 0i32)
 			(while
 				(:doc "Checked expression rows include every selected body and its nested operands.")
@@ -479,7 +514,7 @@
 						(:doc "Only owning aggregate elements require a wrapped slot representation.")
 						(call is_owning_array_element &records element)
 						(then
-							(let layout (call record_index element))
+							(let layout (call owning_element_index &records element))
 							(let flags (u32:from-u8 used[layout.to-u32]))
 							(used.set layout.to-u32 (u8:from-u32 (flags.or 1u32)))))
 					(if
