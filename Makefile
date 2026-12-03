@@ -547,7 +547,17 @@ $(STAGE_COMPARISON_TESTS): $(BOOTSTRAP_COMPILER) $(NATIVE_COMPILER)
 
 # Each manifest stages the compiler and its inputs in its own temporary directory.
 $(NATIVE_CLI_TESTS) $(NATIVE_INTEROP_TESTS): test-native/%: $(NATIVE_CLI_FIXTURES)/%
-	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/$*"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/$*" $(NATIVE_QUERY_VALUES)
+
+# Project checked emission decisions using the ordinary final compiler and shared CLI runner.
+EMISSION_FACTS := $(STAGE2)/emit/facts
+
+test-native/fixed-field-read/cases.tsv: NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))"
+test-native/fixed-field-read/cases.tsv: $(EMISSION_FACTS)
+
+$(EMISSION_FACTS): tests/stage-2/emit/facts/main.wove $(wildcard tests/stage-2/emit/facts/*.wove) $(COMPILER_BUILD_INPUTS) $(TEST_COMPILER)
+	mkdir -p "$(@D)"
+	"$(TEST_COMPILER)" bin "$<" -o "$@"
 
 # Exercise canonical export admission through its real generated header and C consumer.
 .PHONY: test-native-c-ext-library
