@@ -21,6 +21,13 @@ temporarily owns the cached syntax. Root completion returns that syntax after
 resolver loans end. Each root constructs fresh selections, graph rows and
 semantic state. Supplied in-memory graph APIs retain their existing lifetimes.
 
+Cache rows retain stable indices through syntax take/return and cache growth.
+An owned array-slot exchange detaches each row temporarily, then restores its
+bytes and metadata to the same slot while transferring the syntax owner. The
+graph records that cache index when adopting syntax, so handback returns it
+directly without an identity scan or shifting neighboring rows. Graph growth
+copies only scalar slot numbers; bundled rows have no cache association.
+
 A coordinator-owned hash set remembers exact joined spellings before speculative
 canonicalization. A repeated spelling suppresses prefetch only. Workers retain
 their canonical open paths separately from the original-spelling hints. Actual

@@ -39,7 +39,7 @@
 		(body
 			(let reads (& cache/reads))
 			(for
-				(:doc "Only the command coordinator grows or removes these owners; workers receive detached jobs.")
+				(:doc "Only the command coordinator appends these stable slots; workers receive detached jobs.")
 				(let index) (range 0u32 reads.len)
 				(body (if (call read_identity (& reads[index]) stamp) (then (return index.to-i32)))))
 			(return -1i32)))
@@ -82,14 +82,31 @@
 		(params (form FormCheck) (validated FormCheck)) (returns PreparedSource)
 		(body (return (PreparedSource.new (form form) (validated validated) (nodes ([]:alloc SourceNode 0u32))))))
 
+	(fn empty_read
+		(:doc "Keep an initialized placeholder only while the coordinator transfers the old row's owned fields back to the same slot.")
+		(params) (returns SourceRead)
+		(body (return (SourceRead.new (ordinal 0u32) (path ([]:alloc u8 0u32))
+			(stamp FileStamp.alloc) (read_ok (bool false)) (source ([]:alloc u8 0u32))
+			(parsed (call empty_preparation FormCheck.alloc FormCheck.alloc))))))
+
+	(fn exchange_read
+		(:doc "Move one complete row out of a live slot without shifting neighbors or copying bytes and syntax.")
+		(params (reads (mut []SourceRead)) (index u32)) (returns SourceRead)
+		(body (return (reads.replace index (call empty_read)))))
+
+	(fn restore_read
+		(:doc "Replace the temporary placeholder before the coordinator exposes or searches the cache again.")
+		(params (reads (mut []SourceRead)) (index u32) (read SourceRead)) (returns void)
+		(body (reads.set index (move read))))
+
 	(fn loan_known_syntax
 		(:doc "Move the complete file-local parser result; retain bytes without copying nodes or borrowing them across roots.")
-		(params (cache (mut SourceCache)) (saved SourceRead)) (returns PreparedSource)
+		(params (cache (mut SourceCache)) (index u32) (saved SourceRead)) (returns PreparedSource)
 		(body
 			(let form saved/parsed/form)
 			(let validated saved/parsed/validated)
 			(let parsed (move saved/parsed))
-			(cache/reads.push (SourceRead.new (ordinal saved/ordinal) (path (move saved/path))
+			(call restore_read (&mut cache/reads) index (SourceRead.new (ordinal saved/ordinal) (path (move saved/path))
 				(stamp saved/stamp) (read_ok saved/read_ok)
 				(source (move saved/source)) (parsed (call empty_preparation form validated))))
 			(return (move parsed))))
@@ -98,11 +115,11 @@
 		(:doc "The requested file has a detached parser owner; move it after publication rather than copying or reparsing any nodes.")
 		(params (cache (mut SourceCache)) (index u32)) (returns PreparedSource)
 		(body
-			(let saved (cache/reads.remove index))
-			(return (call loan_known_syntax (&mut cache) (move saved)))))
+			(let saved (call exchange_read (&mut cache/reads) index))
+			(return (call loan_known_syntax (&mut cache) index (move saved)))))
 
 	(fn cache_count
-		(:doc "End the cache-table loan before a root completion may remove its final detached owners.")
+		(:doc "End the cache-table loan before appending or transferring a stable row's owners.")
 		(params (cache &SourceCache)) (returns u32)
 		(body (let reads (& cache/reads)) (return reads.len)))
 
@@ -119,13 +136,11 @@
 					(let retired (cache/reads.remove index))))))
 
 	(fn return_cached_syntax
-		(:doc "After the last graph consumer returns, move untouched file-relative nodes back without the old root's arena provenance.")
-		(params (cache (mut SourceCache)) (stamp FileStamp) (parsed PreparedSource)) (returns void)
+		(:doc "Return untouched file-relative nodes directly to the graph's saved stable slot, without an identity scan or root provenance.")
+		(params (cache (mut SourceCache)) (index u32) (parsed PreparedSource)) (returns void)
 		(body
-			(let index (call cached_index &cache stamp))
-			(if index.ltz (then (return)))
-			(let saved (cache/reads.remove index.to-u32))
-			(cache/reads.push (SourceRead.new (ordinal saved/ordinal) (path (move saved/path))
+			(let saved (call exchange_read (&mut cache/reads) index))
+			(call restore_read (&mut cache/reads) index (SourceRead.new (ordinal saved/ordinal) (path (move saved/path))
 				(stamp saved/stamp) (read_ok saved/read_ok)
 				(source (move saved/source)) (parsed (move parsed))))))
 )

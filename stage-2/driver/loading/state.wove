@@ -7,7 +7,7 @@
 
 	(struct DiskFacts
 		(:doc "Root-local graph provenance and selection state never choose the command cache's byte or syntax identity.")
-		(fields (source SourceFacts) (frontiers []u8)))
+		(fields (source SourceFacts) (frontiers []u8) (cache_slots []i32)))
 
 	(fn new_disk_facts
 		(:doc "Initialize each canonical slot; command-owned snapshots receive syntax back after every graph.")
@@ -19,17 +19,42 @@
 			(for
 				(:doc "Only initialized markers may suppress repeated frontier discovery through capacity retries.")
 				(let index) (range 0u32 capacity) (body (frontiers.set index 0u8)))
-			(return (DiskFacts.new (source (move source)) (frontiers (move frontiers))))))
+			(let vacant ([]:alloc i32 0u32))
+			(let slots (call grown_cache_slots &vacant capacity))
+			(return (DiskFacts.new (source (move source)) (frontiers (move frontiers))
+				(cache_slots (move slots))))))
+
+	(fn grown_cache_slots
+		(:doc "Copy only scalar slot numbers when the root's graph table grows; unseen and bundled rows have no cache slot.")
+		(params (prior &[]i32) (capacity u32)) (returns []i32)
+		(body
+			(let-mut slots ([]:alloc i32 capacity))
+			(for
+				(:doc "Initialize the entire new table, retaining each established file-to-cache association at its original graph ID.")
+				(let index) (range 0u32 capacity)
+				(body (slots.set index (if (index.lt prior.len) (then prior[index]) (else -1i32)))))
+			(return (move slots))))
 
 	(fn grow_disk_facts
 		(:doc "Preserve graph-local owners and extend both source facts and frontier markers.")
 		(params (facts (mut DiskFacts)) (capacity u32)) (returns void)
 		(body
 			(call grow_file_facts (&mut facts/source) capacity)
+			(if
+				(:doc "Arena or edge-only retries leave the graph file capacity unchanged and need no new slot table.")
+				(u32:lt (call cache_slot_capacity &facts) capacity)
+				(then
+					(let slots (call grown_cache_slots &facts/cache_slots capacity))
+					(set facts/cache_slots (move slots))))
 			(while
 				(:doc "New graph IDs receive unseen markers independently of speculative command cache entries.")
 				(u32:lt (call frontier_capacity &facts) capacity)
 				(body (facts/frontiers.push 0u8)))))
+
+	(fn cache_slot_capacity
+		(:doc "End the shared slot-table loan before a graph growth continuation may replace its scalar storage.")
+		(params (facts &DiskFacts)) (returns u32)
+		(body (let slots &facts/cache_slots) (return slots.len)))
 
 	(fn frontier_capacity
 		(:doc "End the shared marker-table loan before growth can replace its owning storage.")
@@ -51,8 +76,20 @@
 
 	(fn adopt_preparation
 		(:doc "Attach a complete file-local parser owner only after actual DFS publication fixes this root's arena provenance.")
-		(params (facts (mut DiskFacts)) (file u32) (start u32) (end u32) (parsed PreparedSource)) (returns void)
-		(body (call adopt_source_preparation (&mut facts/source) file start end (move parsed))))
+		(params (facts (mut DiskFacts)) (file u32) (slot u32) (start u32) (end u32) (parsed PreparedSource)) (returns void)
+		(body
+			(call adopt_source_preparation (&mut facts/source) file start end (move parsed))
+			(call set_cache_slot (&mut facts/cache_slots) file slot)))
+
+	(fn set_cache_slot
+		(:doc "Record the cache index only after the actual graph row adopts that slot's syntax owner.")
+		(params (slots (mut []i32)) (file u32) (slot u32)) (returns void)
+		(body (slots.set file slot.to-i32)))
+
+	(fn syntax_cache_slot
+		(:doc "Read the stable handback destination before releasing the corresponding graph-owned syntax row.")
+		(params (facts &DiskFacts) (file u32)) (returns i32)
+		(body (let slots &facts/cache_slots) (return slots[file])))
 
 	(fn adopt_source_preparation
 		(:doc "Keep every SourceNode field unchanged while replacing the canonical source-fact slot.")
