@@ -1,0 +1,26 @@
+<!--
+Copyright (c) 2026 wove contributors
+SPDX-License-Identifier: MIT OR Apache-2.0
+-->
+
+# Concrete callable storage
+
+The installed final compiler builds eight runtime cases with O3, strict native
+warnings, AddressSanitizer and UndefinedBehaviorSanitizer. They exercise struct
+fields, fixed and heap arrays; replacement and independent copies; shared and
+mutable views; returned function values and owning arrays; iteration and bulk
+copy; exact generic storage; imported aliases; and inline wide/void signatures.
+An indexed target records evaluation before its argument and exactly once.
+Equivalent bundled and project bridges are called through ordinary Wove wrapper
+functions stored in all three forms.
+
+Ten negative cases preserve exact parameter, result and arity matching, distinct
+generic arguments, complete field initialization, shared-view permissions,
+named loans and moved-owner diagnostics. All successful indirect calls use
+initialized matching function references.
+
+`tests/stage-2/generics/callable_keys.wove` uses the ordinary checked Wove graph.
+It checks that generic and fixed-array fingerprints survive callable table-row
+permutation. It then forces two retained signature fingerprints to collide and
+requires exact argument comparison and lookup to keep both generic instances.
+Run it with `make test-stage-2-callable-storage-keys`.

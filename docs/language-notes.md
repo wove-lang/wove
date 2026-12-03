@@ -7,7 +7,26 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 Expanded rules and current limitations. Start with the [quick reference](../QUICK-REFERENCE.md) for syntax and common operations.
 
-[Integer bounds](#integer-bounds) · [Arrays and borrows](#arrays-and-borrows) · [Record options](#record-options) · [Worker pools](#worker-pools) · [C interop](#c-interop) · [Timing](#timing)
+[Function values](#function-values) · [Integer bounds](#integer-bounds) · [Arrays and borrows](#arrays-and-borrows) · [Record options](#record-options) · [Worker pools](#worker-pools) · [C interop](#c-interop) · [Timing](#timing)
+
+## Function values
+
+A concrete `fn-type` or its named alias can be stored in a struct field,
+inline fixed array, or growable array. For example, after declaring
+`(type Unary (fn-type (params i32) (returns i32)))`, use `(operation Unary)`
+in a field list, `([] Unary 2u32)` for fixed storage, or `([]:alloc Unary 2u32)`
+for heap storage. Initialize slots with matching function values before calling
+them. Retrieve and call with `(call holder/operation 41i32)` or
+`(call operations[0u32] 41i32)`; helper parameters, results and array views keep
+the same concrete signature.
+
+Function values are copyable references to ordinary Wove functions. Replacing
+one field or array slot leaves earlier copies unchanged. Array copying,
+iteration, ownership transfers and views follow the existing storage and loan
+rules. Exact parameter order, arity and result types distinguish signatures;
+equivalent aliases share their signature, including in generic storage. The
+existing signature grammar accepts builtin scalar parameters and a builtin
+scalar or `void` result. Function references do not capture local state.
 
 ## Integer bounds
 
