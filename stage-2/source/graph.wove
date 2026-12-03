@@ -170,6 +170,11 @@
 	(struct CScopeTree
 		(:doc "Give a provider file's row range in the shared tree used to resolve C bridge dependencies.")
 		(fields (base i32) (rows i32)))
+
+	(struct CPrerequisiteRange
+		(:doc "Retain one authored use's prerequisite interval while constructing a complete canonical C scope.")
+		(fields (first i32) (limit i32)))
+
 	(struct CScopeVisit
 		(:doc "Identify a file and declaration while traversing the selected C bridge scopes.")
 		(fields (file i32) (node i32)))
@@ -1309,10 +1314,83 @@
 						(error checked/error) (file checked/file) (conflict checked/conflict)))))
 			(return (call graph_read offset 0u32 0u32 0u32))))
 
+	(fn plan_c_prerequisites
+		(:doc "Check each defining provider once and retain private canonical bindings without changing authored include order.")
+		(params (arena &[]u8) (files &[]SuppliedFile) (trees &[]CScopeTree)
+			(uses &[]BridgeUse) (length i32) (prerequisites (mut []GraphBinding))
+			(ranges (mut []CPrerequisiteRange)) (context SelectionContext)
+			(visiting (mut []CScopeVisit)) (depth i32) (flags &[]u8)) (returns GraphRead)
+		(body
+			(let-mut count 0i32)
+			(let-mut index 0i32)
+			(while
+				(:doc "Stage complete prerequisites before any imported type is checked in the consumer's temporary tree.")
+				(index.lt length)
+				(body
+					(let required (call bind_c_provider_prerequisites &arena &files &trees
+						uses[index.to-u32] (&mut prerequisites) count context
+						(&mut visiting) depth &flags))
+					(if required/error.gtz (then (return required)))
+					(ranges.set index.to-u32 (CPrerequisiteRange.new (first count) (limit required/next)))
+					(count.set required/next)
+					(index.set index.inc)))
+			(return (call graph_read count 0u32 0u32 0u32))))
+
+	(fn extend_c_prerequisite_trees
+		(:doc "Reserve every canonical provider referenced by checked prerequisites before constructing the combined native tree.")
+		(params (arena &[]u8) (files &[]SuppliedFile) (prerequisites &[]GraphBinding)
+			(length i32) (trees (mut []CScopeTree)) (first i32)) (returns i32)
+		(body
+			(let-mut next first)
+			(let-mut index 0i32)
+			(while
+				(:doc "Private selector owners, definitions and overlays retain their original file and row identities.")
+				(index.lt length)
+				(body
+					(let binding prerequisites[index.to-u32])
+					(next.set (call extend_c_scope_tree &arena &files (&mut trees) binding/owner next))
+					(if next.ltz (then (return -1i32)))
+					(next.set (call extend_c_scope_tree &arena &files (&mut trees) binding/native_file next))
+					(if next.ltz (then (return -1i32)))
+					(next.set (call extend_c_scope_tree &arena &files (&mut trees) binding/header_file next))
+					(if next.ltz (then (return -1i32)))
+					(next.set (call extend_c_scope_tree &arena &files (&mut trees) binding/default_file next))
+					(if next.ltz (then (return -1i32)))
+					(index.set index.inc)))
+			(return next)))
+
+	(fn restore_c_prerequisite_links
+		(:doc "Replay checked canonical private selectors and overlays in the complete temporary C tree, just as scalar graph preparation does.")
+		(params (trees &[]CScopeTree) (prerequisites &[]GraphBinding) (length i32)
+			(nodes (mut []SourceNode))) (returns void)
+		(body
+			(let-mut index 0i32)
+			(while
+				(:doc "Imported descriptors must see the owner in their defining bridge rather than an unlinked copy of that bridge.")
+				(index.lt length)
+				(body
+					(let binding prerequisites[index.to-u32])
+					(if
+						(:doc "A linked private selector carries its checked original declaration across temporary tree bases.")
+						(binding/native_file.not-ltz.and (binding/provider.eq c_dependency_provider))
+						(then
+							(call connect_bridge_dependency (&mut nodes)
+								(trees[binding/owner.to-u32]/base.add binding/declaration)
+								(trees[binding/native_file.to-u32]/base.add binding/native_type))))
+					(if
+						(:doc "Inherited definitions keep the same project-first overlay used during prerequisite checking.")
+						binding/default_file.not-ltz
+						(then
+							(call connect_bridge_overlay (&mut nodes)
+								(trees[binding/header_file.to-u32]/base.add binding/bridge_node)
+								(trees[binding/default_file.to-u32]/base.add binding/default_node))))
+					(index.set index.inc)))))
+
 	(fn bind_c_dependencies
 		(:doc "Resolve bridge-local type and constant selectors and record their ordered includes before public C bindings.")
 		(params (arena &[]u8) (files &[]SuppliedFile) (trees &[]CScopeTree)
-			(uses &[]BridgeUse) (length i32) (nodes (mut []SourceNode))
+			(uses &[]BridgeUse) (length i32) (prerequisites &[]GraphBinding)
+			(ranges &[]CPrerequisiteRange) (nodes (mut []SourceNode))
 			(bindings (mut []GraphBinding)) (offset i32) (context SelectionContext)
 			(visiting (mut []CScopeVisit)) (depth i32) (flags &[]u8))
 		(returns GraphRead)
@@ -1326,16 +1404,23 @@
 					(let use uses[index.to-u32])
 					(let owner use/owner)
 					(let-mut row use/first)
-					(let-mut included (bool false))
+					(let prior ranges[index.to-u32])
+					(let-mut prerequisite prior/first)
+					(while
+						(:doc "Commit this use's already checked prerequisites immediately before its own includes and selectors.")
+						(prerequisite.lt prior/limit)
+						(body
+							(if
+								(:doc "Staging cannot extend the caller's original graph-binding capacity.")
+								(count.not-lt bindings.len.to-i32)
+								(then (return (call c_scope_error &files &trees owner count use/start use/end 16u32))))
+							(call append_graph_binding (&mut bindings) count prerequisites[prerequisite.to-u32])
+							(count.set count.inc)
+							(prerequisite.set prerequisite.inc)))
 					(if
 						(:doc "An empty only list requests the header and its prerequisites without importing a name.")
 						row.ltz
 						(then
-							(let required (call bind_c_provider_prerequisites &arena &files
-								&trees use (&mut bindings) count context
-								(&mut visiting) depth &flags))
-							(if required/error.gtz (then (return required)))
-							(count.set required/next)
 							(let saved (call write_c_dependency &files &trees
 								use -1i32 -1i32 (bool true) (&mut bindings) count))
 							(if saved/error.gtz (then (return saved)))
@@ -1405,16 +1490,6 @@
 								(then (return (call c_scope_error &files &trees
 									owner count local_start local_end 30u32))))
 							(call connect_bridge_dependency (&mut nodes) row definition)
-							(if
-								(:doc "Resolve the header's prerequisites before the first selector that needs a C include.")
-								included.not
-								(then
-									(let required (call bind_c_provider_prerequisites &arena &files
-										&trees use (&mut bindings) count context
-										(&mut visiting) depth &flags))
-									(if required/error.gtz (then (return required)))
-									(count.set required/next)
-									(included.set (bool true))))
 							(let saved (call write_c_dependency &files &trees
 									use row definition (bool true)
 								(&mut bindings) count))
@@ -1450,6 +1525,21 @@
 						next.ltz
 						(then (return (call graph_read offset edge/start edge/end 16u32))))
 					(index.set index.inc)))
+			(let-mut prerequisites ([]:alloc GraphBinding bindings.len))
+			(let-mut ranges ([]:alloc CPrerequisiteRange length.to-u32))
+			(let planned (call plan_c_prerequisites &arena &files &trees &uses length
+				(&mut prerequisites) (&mut ranges) context (&mut visiting) depth &flags))
+			(if
+				(:doc "A failed prerequisite plan retains its defining diagnostic without publishing scratch bindings.")
+				planned/error.gtz
+				(then (return (GraphRead.new (next offset) (start planned/start) (end planned/end)
+					(error planned/error) (file planned/file) (conflict planned/conflict)))))
+			(next.set (call extend_c_prerequisite_trees &arena &files &prerequisites
+				planned/next (&mut trees) next))
+			(if
+				(:doc "Report transitive tree exhaustion at the original requesting import.")
+				next.ltz
+				(then (return (call graph_read offset edge/start edge/end 16u32))))
 			(let-mut nodes ([]:alloc SourceNode next.to-u32))
 			(index.set 0i32)
 			(while
@@ -1497,8 +1587,9 @@
 								(base.add match/node)
 								(bundled.add match/default_node))))
 					(index.set index.inc)))
+			(call restore_c_prerequisite_links &trees &prerequisites planned/next (&mut nodes))
 			(let read (call bind_c_dependencies &arena &files
-				&trees &uses length (&mut nodes)
+				&trees &uses length &prerequisites &ranges (&mut nodes)
 				(&mut bindings) offset context (&mut visiting) depth &flags))
 			(if read/error.gtz (then (return read)))
 			(return (call bind_c_members &source &arena &files
