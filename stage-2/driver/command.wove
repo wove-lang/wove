@@ -30,6 +30,8 @@
 	(use wove-file "../source/scan.wove" (only source_invalid))
 	(use wove-file "../source/target.wove" (only (value library_mode) (type SelectionContext)))
 	(use wove-file "./source.wove" (only compile_input))
+	(use wove-file "./loading/cache.wove" (only new_source_cache (type SourceCache)))
+	(use wove-file "./loading/jobs.wove" (only frontend_jobs))
 	(use wove-file "./arguments.wove" (only frontend_capacity write_probe_options))
 	(use wove-file "./target_scope/scope.wove"
 		(only (type TargetScope) create_target_scope select_target target_context complete_target_selection))
@@ -80,7 +82,7 @@
 		(params (first i32) (retained &[]u8) (protection BuildProtection) (target_index i32)
 			(check_only bool) (bytes &[]u8) (config &[]u8) (invocation CommandInvocation)
 			(arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting) (human bool)
-			(timer (mut []CommandTiming)) (environment &[]u8) (targets (mut TargetScope)))
+			(timer (mut []CommandTiming)) (environment &[]u8) (targets (mut TargetScope)) (source_cache (mut SourceCache)) (executor (& worker-pool)) (load_budget u32))
 		(returns i32)
 		(body
 			(let no_stage ([]:alloc u8 0u32))
@@ -108,7 +110,7 @@
 				&(bytes.range input/start input/end)
 				&retained &no_stage &no_stage
 				&(options.range 0u32 end) &no_stage context
-				protection target_index check_only 0i32 human &flags (&mut timer) &environment))
+				protection target_index check_only 0i32 human &flags (&mut timer) &environment (&mut source_cache) &executor load_budget))
 			(return (call complete_target_selection &targets selection emission/unresolved_selection emission/status human))))
 
 	(fn execute_entry
@@ -116,7 +118,7 @@
 		(params (first i32) (bytes &[]u8) (config &[]u8)
 			(invocation CommandInvocation) (arguments &[]CommandArgument)
 			(nodes &[]JsonNode) (settings &[]ProjectSetting) (human bool)
-			(timer (mut []CommandTiming)) (environment &[]u8) (targets (mut TargetScope)))
+			(timer (mut []CommandTiming)) (environment &[]u8) (targets (mut TargetScope)) (source_cache (mut SourceCache)) (executor (& worker-pool)) (load_budget u32))
 		(returns i32)
 		(body
 			(let command invocation/command)
@@ -142,7 +144,7 @@
 					(return (call execute_cc first &no_output
 						(call no_destination_protection) -1i32 (bool true)
 						&bytes &config invocation
-						&arguments &nodes &settings human (&mut timer) &environment (&mut targets)))))
+						&arguments &nodes &settings human (&mut timer) &environment (&mut targets) (&mut source_cache) &executor load_budget))))
 			(if
 				(:doc "Each emitting command requires an effective source file.")
 				operands.eqz
@@ -160,7 +162,7 @@
 					(let listed (call first_command_argument &arguments 0i32 rows test_list_rule))
 					(return (call compile_tests &path input/argv_index listed.not-ltz
 						&bytes &config invocation
-						&arguments &nodes &settings human (&mut timer) &environment))))
+						&arguments &nodes &settings human (&mut timer) &environment (&mut source_cache) &executor load_budget))))
 			(let paths (call resolve_build_paths input &path &bytes &config
 				invocation &arguments &nodes &settings human (&mut timer) (&mut targets)))
 			(if paths/status.gtz (then (return paths/status)))
@@ -186,17 +188,17 @@
 						&target &header
 						&retained protection target_index context
 						&bytes &config invocation
-						&arguments &nodes &settings human (&mut timer) &environment))))
+						&arguments &nodes &settings human (&mut timer) &environment (&mut source_cache) &executor load_budget))))
 			(return (call execute_cc first
 				&retained protection target_index (bool false)
 				&bytes &config invocation
-				&arguments &nodes &settings human (&mut timer) &environment (&mut targets)))))
+				&arguments &nodes &settings human (&mut timer) &environment (&mut targets) (&mut source_cache) &executor load_budget))))
 
 	(fn check_discovered_sources
 		(:doc "Check discovered roots through the same single-entry driver without publishing artifacts.")
 		(params (bytes &[]u8) (config &[]u8) (invocation CommandInvocation)
 			(arguments &[]CommandArgument) (nodes &[]JsonNode)
-			(settings &[]ProjectSetting) (human bool) (timer (mut []CommandTiming)) (environment &[]u8)) (returns i32)
+			(settings &[]ProjectSetting) (human bool) (timer (mut []CommandTiming)) (environment &[]u8) (source_cache (mut SourceCache)) (executor (& worker-pool)) (load_budget u32)) (returns i32)
 		(body
 			(call time_phase (&mut timer) load_phase)
 			(let selected (call select_source_paths &bytes &config invocation
@@ -232,7 +234,7 @@
 						(start start) (end end) (scalar 0u32) (span_known (bool true))))
 					(let command (call command_with_inputs invocation index.inc 1i32))
 					(let result (call execute_entry index &arena &config
-						command &effective &nodes &settings human (&mut timer) &environment (&mut targets)))
+						command &effective &nodes &settings human (&mut timer) &environment (&mut targets) (&mut source_cache) &executor load_budget))
 					(if (status.lt result) (then (set status result)))
 					(set row row.inc)))
 			(return status)))
@@ -241,7 +243,7 @@
 		(:doc "Dispatch single builds, deferred groups, or independent checks with the effective project entries.")
 		(params (bytes &[]u8) (config &[]u8) (invocation CommandInvocation)
 			(arguments &[]CommandArgument) (nodes &[]JsonNode)
-			(settings &[]ProjectSetting) (human bool) (timer (mut []CommandTiming)) (environment &[]u8)) (returns i32)
+			(settings &[]ProjectSetting) (human bool) (timer (mut []CommandTiming)) (environment &[]u8) (source_cache (mut SourceCache)) (executor (& worker-pool)) (load_budget u32)) (returns i32)
 		(body
 			(let-mut targets (call create_target_scope invocation/operands))
 			(let rows invocation/rows)
@@ -252,7 +254,7 @@
 				(:doc "Without explicit or configured roots, check-only commands discover the whole project.")
 				(check_only.and first.ltz)
 				(then (return (call check_discovered_sources &bytes &config invocation
-					&arguments &nodes &settings human (&mut timer) &environment))))
+					&arguments &nodes &settings human (&mut timer) &environment (&mut source_cache) &executor load_budget))))
 			(let output (call first_command_argument &arguments 0i32 rows 19i32))
 			(if
 				(:doc "A single configured or explicit destination cannot represent several emitting roots.")
@@ -270,12 +272,12 @@
 				(:doc "Missing input and test diagnostics are handled once by the single-entry driver.")
 				(bool:or first.ltz (invocation/command.eq test_command))
 				(then (return (call execute_entry first &bytes &config
-					invocation &arguments &nodes &settings human (&mut timer) &environment (&mut targets)))))
+					invocation &arguments &nodes &settings human (&mut timer) &environment (&mut targets) (&mut source_cache) &executor load_budget))))
 			(if
 				(:doc "Multiple emitting entries share deferred preparation so every input survives every output.")
 				(check_only.not.and (invocation/operands.gt 1i32))
 				(then (return (call execute_build_group &bytes &config invocation
-					&arguments &nodes &settings human (&mut timer) &environment (&mut targets)))))
+					&arguments &nodes &settings human (&mut timer) &environment (&mut targets) (&mut source_cache) &executor load_budget))))
 			(let-mut row first)
 			(let-mut status 0i32)
 			(while
@@ -283,7 +285,7 @@
 				row.not-ltz
 				(body
 					(let result (call execute_entry row &bytes &config
-						invocation &arguments &nodes &settings human (&mut timer) &environment (&mut targets)))
+						invocation &arguments &nodes &settings human (&mut timer) &environment (&mut targets) (&mut source_cache) &executor load_budget))
 					(if (status.lt result) (then (set status result)))
 					(set row (call first_command_argument &arguments row.inc rows -1i32))))
 			(return status)))
@@ -366,11 +368,14 @@
 				&nodes &settings 1u32 (call project_compiler_rule 0i32)))
 			(let human (style/scalar.eq 1u32))
 			(call timing_human (&mut timer) human)
+			(let-mut source_cache (call new_source_cache))
+			(let load_budget (call frontend_jobs invocation &arguments &nodes &settings))
+			(let executor (worker:open-lazy-pool load_budget load_budget))
 			(if
 				(:doc "Navigation reads saved source facts without entering native setup or compilation.")
 				(invocation/command.eq inspect_command)
 				(then (return (call run_inspect_command &bytes &config invocation
-					&arguments &nodes &settings))))
+					&arguments &nodes &settings (&mut source_cache) &executor load_budget))))
 			(let supported (call check_native_settings &config invocation
 				&arguments &nodes &settings human))
 			(if
@@ -381,7 +386,7 @@
 				(:doc "Formatting uses the same validated profile and diagnostics without entering native compilation.")
 				(invocation/command.eq format_command)
 				(then (return (call run_format_command &bytes &config invocation
-					&arguments &nodes &settings human (&mut timer)))))
+					&arguments &nodes &settings human (&mut timer) (&mut source_cache) &executor load_budget))))
 			(let environment (call capture_environment))
 			(let bytes_width (call command_input_capacity bytes.len &config &nodes
 				&settings invocation &arguments &environment))
@@ -418,7 +423,7 @@
 				(then (return (call report_argv 12u32 inputs/ambiguous &ambiguous_source human))))
 			(let effective (call command_with_inputs invocation inputs/rows inputs/operands))
 			(return (call execute_build &(effective_bytes.range 0u32 inputs/end) &config
-				effective &arguments &nodes &settings human (&mut timer) &environment))))
+				effective &arguments &nodes &settings human (&mut timer) &environment (&mut source_cache) &executor load_budget))))
 
 	(fn dispatch_native_command
 		(:doc "Preserve the native parser's user-only argument spans by packing its private byte arena.")

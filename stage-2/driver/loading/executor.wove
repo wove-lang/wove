@@ -1,0 +1,53 @@
+(module source_read_executor
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Submit detached reads through the command-owned retained pool and drain each batch before returning to DFS.")
+
+	(use wove-file "./read.wove" (only read_source_job new_source_job source_read_failed (type SourceJob)))
+	(use wove-file "./cache.wove" (only cached_index store_read (type SourceCache)))
+	(use wove-file "./jobs.wove" (only load_batch_width))
+	(use wove-file "../files.wove" (only (type FileStamp)))
+
+	(fn run_source_jobs
+		(:doc "Consume the detached input queue, returning only unadmitted jobs after draining; every budget uses the same handler and borrowed pool.")
+		(params (executor (& worker-pool)) (cache (mut SourceCache))
+			(jobs []SourceJob) (budget u32)) (returns []SourceJob)
+		(body
+			(let-mut queued (move jobs))
+			(let width (call load_batch_width budget queued.len))
+			(let-mut failed (bool false))
+			(while
+				(:doc "Stop admitting another wave after any observed failure, leaving unadmitted paths unread and undiagnosed.")
+				(queued.len.gtz.and failed.not)
+				(body
+					(let-mut pending (worker:receipt-queue read_source_job))
+					(while
+						(:doc "The batch receipt count, not the pool's reserved/waiting queue limit, bounds actual in-flight source work.")
+						(queued.len.gtz.and (u32:lt (i32:to-u32 (worker:len pending)) width))
+						(body
+							(let input (queued.remove 0u32))
+							(let permit (worker:reserve-wait executor))
+							(let receipt (worker:spawn-on read_source_job (move permit) (move input)))
+							(worker:push pending (move receipt))))
+					(while
+						(:doc "Join in logical admission order and cache every detached outcome before DFS, growth or handback can resume.")
+						(i32:gtz (worker:len pending))
+						(body
+							(let receipt (worker:pop-front pending))
+							(let result (worker:join receipt))
+							(if (call source_read_failed &result) (then (set failed (bool true))))
+							(call store_read (&mut cache) (move result))))))
+			(return (move queued))))
+
+	(fn ensure_source_read
+		(:doc "Initial roots and later actual cache misses submit a one-item batch through the same executor; cached successes and failures do no work.")
+		(params (executor (& worker-pool)) (cache (mut SourceCache)) (path &[]u8) (stamp FileStamp)
+			(budget u32)) (returns i32)
+		(body
+			(let known (call cached_index &cache stamp))
+			(if known.not-ltz (then (return known)))
+			(let-mut jobs ([]:alloc SourceJob 0u32))
+			(jobs.push (call new_source_job &path stamp 0u32))
+			(let unadmitted (call run_source_jobs &executor (&mut cache) (move jobs) budget))
+			(return (call cached_index &cache stamp))))
+)

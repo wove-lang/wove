@@ -10,38 +10,40 @@
 	(use wove-file "./protection.wove" (only (type BuildProtection)))
 	(use wove-file "./graph_emit.wove" (only (type EntryEmission) entry_status))
 	(use wove-file "./disk.wove" (only compile_disk_graph))
-	(use wove-file "./files.wove" (only canonical_path file_stamp read_source_file))
+	(use wove-file "./files.wove" (only canonical_path file_stamp))
+	(use wove-file "./loading/executor.wove" (only ensure_source_read))
+
+	(use wove-file "./loading/cache.wove" (only cached_summary copy_cached_source (type SourceCache)))
 	(use wove-file "../source/target.wove" (only (type SelectionContext)))
-	(use wove-file "../source/scan.wove" (only check_source_form))
 
 	(fn compile_input
 		(:doc `Read every entry into the same checked graph and carry a named generation plan separately from diagnostics.`)
 		(params (path &[]u8) (destination &[]u8) (staged &[]u8) (debug_source &[]u8)
 			(probe_options &[]u8) (probe_libraries &[]u8) (context SelectionContext) (protection BuildProtection)
 			(target_index i32) (check_only bool) (partition i32) (human bool) (flags &[]u8)
-			(timer (mut []CommandTiming)) (environment &[]u8))
+			(timer (mut []CommandTiming)) (environment &[]u8) (source_cache (mut SourceCache)) (executor (& worker-pool)) (load_budget u32))
 		(returns EntryEmission)
 		(body
 			(call time_phase (&mut timer) load_phase)
 			(let canonical (call canonical_path &path))
 			(let stamp (call file_stamp &canonical))
-			(let length stamp/length)
 			(if
 				(:doc "A missing or unreadable file has no source bytes yet.")
 				(stamp/state.not-eq 1u8)
 				(then (return (call entry_status (call report_file &path 64u32 0u32 0u32 &unreadable_file human)))))
-			(let-mut source ([]:alloc u8 length))
-			(let read (call read_source_file &canonical stamp (&mut source)))
+			(let cached (call ensure_source_read &executor (&mut source_cache) &canonical stamp load_budget))
+			(let saved (call cached_summary &source_cache cached.to-u32))
 			(if
 				(:doc "Keep a failed read at the input path.")
-				read.not
+				saved/read_ok.not
 				(then (return (call entry_status (call report_file &path 64u32 0u32 0u32 &unreadable_file human)))))
-			(let checked (call check_source_form &source))
+			(let source (call copy_cached_source &source_cache cached.to-u32))
+			(let checked saved/form)
 			(if
 				(:doc "Lexing and form errors already identify their original byte spans.")
 				checked/error.gtz
 				(then (return (call entry_status (call report_source_failure &path checked &source human)))))
 			(return (call compile_disk_graph &path &destination &staged &debug_source &probe_options
 				&probe_libraries context protection target_index check_only partition
-				&canonical &source stamp human &flags (&mut timer) &environment))))
+				&canonical &source saved/stamp human &flags (&mut timer) &environment (&mut source_cache) &executor load_budget))))
 )

@@ -1,0 +1,87 @@
+(module selected_frontier
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Discover selected sibling work without committing graph identity, source paths or diagnostics.")
+	(use wove-file "./read.wove" (only (type SourceJob) (type SourceRead)))
+
+	(use wove-file "./cache.wove" (only remember_source_hint (type SourceCache)))
+	(use wove-file "../disk_files.wove" (only decode_use_path join_disk_path))
+	(use wove-file "../files.wove" (only canonical_path file_stamp same_file_stamp (type FileStamp)))
+	(use wove-file "../protection.wove" (only protected_input (type BuildProtection)))
+	(use wove-file "../../source/graph.wove" (only (type GraphModule) (type GraphUse)))
+	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
+
+	(fn read_has_identity
+		(:doc "Treat an existing detached result as a reservation only, never as the canonical defining path.")
+		(params (read &SourceRead) (stamp FileStamp)) (returns bool)
+		(body (return (call same_file_stamp read/stamp stamp))))
+
+	(fn reserved_read
+		(:doc "Avoid repeated speculative reads of one identity already owned by this invocation.")
+		(params (reads &[]SourceRead) (stamp FileStamp)) (returns bool)
+		(body
+			(for
+				(:doc "Borrow each owning result only for the identity comparison.")
+				(let index) (range 0u32 reads.len)
+				(body (if (call read_has_identity (& reads[index]) stamp) (then (return (bool true))))))
+			(return (bool false))))
+
+	(fn job_has_identity
+		(:doc "Compare a queued reservation without copying its owned path.")
+		(params (job &SourceJob) (stamp FileStamp)) (returns bool)
+		(body (return (call same_file_stamp job/stamp stamp))))
+
+	(fn reserved_job
+		(:doc "Deduplicate sibling aliases before they occupy separate worker slots.")
+		(params (jobs &[]SourceJob) (stamp FileStamp)) (returns bool)
+		(body
+			(for
+				(:doc "No queued path reserves a future graph row or wins relative-import resolution.")
+				(let index) (range 0u32 jobs.len)
+				(body (if (call job_has_identity (& jobs[index]) stamp) (then (return (bool true))))))
+			(return (bool false))))
+
+	(fn discover_frontier
+		(:doc "Read only already selected Wove-file sibling edges; defer all errors and inventory effects to actual DFS requests.")
+		(params (arena &[]u8) (importer SuppliedFile)
+			(frame GraphModule) (uses &[]GraphUse) (cache (mut SourceCache)) (protection BuildProtection))
+		(returns []SourceJob)
+		(body
+			(let-mut jobs ([]:alloc SourceJob 0u32))
+			(if importer/bundled (then (return (move jobs))))
+			(let-mut index frame/next_use)
+			(while
+				(:doc "The resolver's committed use interval includes the current unresolved edge and its selected siblings.")
+				(index.lt frame/end_use)
+				(body
+					(let edge uses[index.to-u32])
+					(set index index.inc)
+					(if
+						(:doc "Malformed and native/virtual edges keep their existing resolver behavior without speculative reads.")
+						(bool:or edge/error.gtz (bool:or edge/path_known.not (edge/provider.not-eq 3u32)))
+						(then (continue)))
+					(let-mut decoded ([]:alloc u8 (edge/path_end.sub edge/path_start)))
+					(let parsed (call decode_use_path &arena importer edge/path_start edge/path_end (&mut decoded)))
+					(if parsed/error.gtz (then (continue)))
+					(let joined (call join_disk_path &arena importer (& (decoded.range 0u32 parsed/written))))
+					(if
+						(:doc "An indexed exact-spelling hit suppresses only prefetch; actual DFS still freshly resolves, protects and journals every spelling.")
+						(bool:not (call remember_source_hint (&mut cache) &joined))
+						(then (continue)))
+					(let canonical (call canonical_path &joined))
+					(if canonical.len.eqz (then (continue)))
+					(let stamp (call file_stamp &canonical))
+					(if (stamp/state.not-eq 1u8) (then (continue)))
+					(if
+						(:doc "Every native graph row, including the root, already has a command-cache outcome, so this one identity scan covers both.")
+						(call reserved_read &cache/reads stamp)
+						(then (continue)))
+					(if (call reserved_job &jobs stamp) (then (continue)))
+					(if
+						(:doc "Only a new speculative read needs destination checks; every actual spelling still takes the ordinary protection path.")
+						(call protected_input &joined protection)
+						(then (continue)))
+					(let ordinal jobs.len)
+					(jobs.push (SourceJob.new (ordinal ordinal) (path (move canonical)) (hint (move joined)) (stamp stamp)))))
+			(return (move jobs))))
+)

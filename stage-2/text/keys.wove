@@ -1,0 +1,140 @@
+(module byte_key_set
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Retain exact byte keys in an owned arena with a growing open-addressed membership table.")
+
+	(use wove-file "../hashing/fnv1a.wove" (only fnv1a_span (value fnv1a_seed)))
+
+	(use wove-file "./bytes.wove" (only same_bytes))
+
+	(struct ByteKey
+		(:doc "Store hash, stable arena offsets and occupancy directly in each slot; empty keys have an independent presence bit.")
+		(fields (start u32) (end u32) (hash u32) (present bool)))
+
+	(struct ByteKeySet
+		(:doc "Own each unique key once; wider scalar slots replace a dense entry vector and a separate index vector.")
+		(fields (bytes []u8) (slots []ByteKey) (count u32)))
+
+	(fn key_slots
+		(:doc "Rehash present scalar slot records; bytes stay in their arena and no source owner moves.")
+		(params (keys &[]ByteKey) (capacity u32)) (returns []ByteKey)
+		(body
+			(let-mut slots ([]:alloc ByteKey capacity))
+			(for
+				(:doc "Every probe starts with explicitly absent records, including the independent empty-key marker.")
+				(let index) (range 0u32 capacity) (body (slots.set index ByteKey.alloc)))
+			(for
+				(:doc "The caller keeps occupancy below half; every retained key reaches an empty slot.")
+				(let index) (range 0u32 keys.len)
+				(body
+					(let entry keys[index])
+					(if entry/present.not (then (continue)))
+					(let-mut slot (entry/hash.rem capacity))
+					(while
+						(:doc "Keep distinct colliding keys in separate slots without copying their bytes.")
+						slots[slot]/present
+						(body
+							(set slot slot.inc)
+							(if (slot.eq capacity) (then (set slot 0u32)))))
+					(slots.set slot entry)))
+			(return (move slots))))
+
+	(fn new_byte_key_set
+		(:doc "Start with a small empty table and allocate larger tables only for actual distinct keys.")
+		(params) (returns ByteKeySet)
+		(body
+			(let empty ([]:alloc ByteKey 0u32))
+			(let slots (call key_slots &empty 16u32))
+			(return (ByteKeySet.new (bytes ([]:alloc u8 0u32)) (slots (move slots)) (count 0u32)))))
+
+	(fn byte_key_count
+		(:doc "Read the unique key count without lending table storage across an insertion.")
+		(params (index &ByteKeySet)) (returns u32)
+		(body (return index/count)))
+
+	(fn byte_slot_count
+		(:doc "Copy probe capacity before table growth can replace storage.")
+		(params (index &ByteKeySet)) (returns u32)
+		(body (let slots &index/slots) (return slots.len)))
+
+	(fn byte_key_width
+		(:doc "Copy the arena length before appending bytes can replace storage.")
+		(params (index &ByteKeySet)) (returns u32)
+		(body (let bytes &index/bytes) (return bytes.len)))
+
+	(fn byte_key_slot
+		(:doc "Find an exact key or the first absent slot; hash equality still requires complete byte equality.")
+		(params (index &ByteKeySet) (key &[]u8) (hash u32)) (returns u32)
+		(body
+			(let slots &index/slots)
+			(if slots.len.eqz (then (return 0u32)))
+			(let bytes &index/bytes)
+			(let-mut slot (hash.rem slots.len))
+			(let-mut checked 0u32)
+			(while
+				(:doc "Bound lookup even for malformed full storage; ordinary insertions preserve an absent slot.")
+				(checked.lt slots.len)
+				(body
+					(let saved slots[slot])
+					(if saved/present.not (then (return slot)))
+					(if
+						(:doc "Reject different hashes before comparing complete key spans, including empty keys.")
+						(bool:and (saved/hash.eq hash) (call same_bytes &bytes saved/start saved/end &key 0u32 key.len))
+						(then (return slot)))
+					(set checked checked.inc)
+					(set slot slot.inc)
+					(if (slot.eq slots.len) (then (set slot 0u32)))))
+			(return slots.len)))
+
+	(fn occupied_byte_slot
+		(:doc "Copy occupancy so a table loan cannot survive an insertion or rehash.")
+		(params (index &ByteKeySet) (slot u32)) (returns bool)
+		(body
+			(let slots &index/slots)
+			(return (bool:and (slot.lt slots.len) slots[slot]/present))))
+
+	(fn store_byte_slot
+		(:doc "Store scalar slot metadata through the established mutable record-array view.")
+		(params (slots (mut []ByteKey)) (slot u32) (entry ByteKey)) (returns void)
+		(body (slots.set slot entry)))
+
+	(fn remember_byte_key
+		(:doc "Return true only for the first occurrence; retain bytes without interpreting or normalizing them.")
+		(params (index (mut ByteKeySet)) (key &[]u8)) (returns bool)
+		(body
+			(let hash (call fnv1a_span fnv1a_seed &key 0u32 key.len))
+			(let-mut slot (call byte_key_slot &index &key hash))
+			(if (call occupied_byte_slot &index slot) (then (return (bool false))))
+			(let capacity (call byte_slot_count &index))
+			(if
+				(:doc "Grow before crossing half occupancy; rehash scalar metadata after old table loans end.")
+				(index/count.not-lt (capacity.div 2u32))
+				(then
+					(let next
+						(if
+							(:doc "Capacity arithmetic stays in the unsigned array domain.")
+							capacity.eqz (then 16u32)
+							(else (if (capacity.gt (u32:MAX.div 2u32)) (then u32:MAX) (else (capacity.add capacity))))))
+					(let slots (call key_slots &index/slots next))
+					(set index/slots (move slots))
+					(set slot (call byte_key_slot &index &key hash))))
+			(let start (call byte_key_width &index))
+			(for
+				(:doc "The key comes from a distinct caller view; arena offsets survive dynamic byte storage growth.")
+				(let offset) (range 0u32 key.len)
+				(body (index/bytes.push key[offset])))
+			(call store_byte_slot (&mut index/slots) slot
+				(ByteKey.new (start start) (end (start.add key.len)) (hash hash) (present (bool true))))
+			(set index/count index/count.inc)
+			(return (bool true))))
+
+	(fn clear_byte_keys
+		(:doc "Release retained bytes and reset occupancy without keeping stale arena offsets.")
+		(params (index (mut ByteKeySet))) (returns void)
+		(body
+			(set index/bytes ([]:alloc u8 0u32))
+			(let empty ([]:alloc ByteKey 0u32))
+			(let slots (call key_slots &empty 16u32))
+			(set index/slots (move slots))
+			(set index/count 0u32)))
+)

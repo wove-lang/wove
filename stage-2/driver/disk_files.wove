@@ -9,7 +9,7 @@
 	(use wove-file "./protection.wove" (only protected_input report_input_collision (type BuildProtection)))
 	(use wove-file "./prepared/inputs.wove" (only record_input))
 	(use wove-file "./paths.wove" (only join_file_path directory_width))
-	(use wove-file "./files.wove" (only canonical_path empty_path file_stamp read_source_file same_file_stamp (type FileStamp)))
+	(use wove-file "./files.wove" (only canonical_path empty_path file_stamp same_file_stamp invalid_file_stamp (type FileStamp)))
 	(use wove-file "../source/paths.wove" (only append_component (value disk_source_kind) (type SuppliedFile)))
 	(use wove-file "../source/c_header_candidates.wove" (only excluded_c_header_bits))
 	(use wove-file "../source/scan.wove" (only (type Token)))
@@ -21,6 +21,10 @@
 	(struct DiskFile
 		(:doc "Pair an admitted source file with the file stamp used to check its on-disk identity.")
 		(fields (source SuppliedFile) (stamp FileStamp)))
+	(struct DiskAdmission
+		(:doc "Separate actual-spelling admission and edge reuse from the caller's source execution mechanism.")
+		(fields (canonical []u8) (stamp FileStamp) (result DiskRead) (needs_read bool)))
+
 	(struct DiskSpace
 		(:doc "Account for source arena bytes, file rows, and dependency edges during graph loading.")
 		(fields (bytes u32) (files i32) (edges i32)))
@@ -80,34 +84,14 @@
 				&(arena.range importer/path_start importer/path_end)
 				&literal))))
 
-	(fn load_new_disk_file
-		(:doc `Make the complete immutable source and path visible to the next resolver pass.`)
-		(params (canonical &[]u8) (stamp FileStamp) (used DiskSpace) (request GraphResult)
+	(fn publish_disk_file
+		(:doc "Commit an admitted snapshot using the actual DFS canonical path, graph row and existing arena/edge layout.")
+		(params (canonical &[]u8) (stamp FileStamp) (used DiskSpace) (request GraphResult) (source &[]u8)
 			(arena (mut []u8)) (files (mut []DiskFile)) (edges (mut []DiskEdge))) (returns DiskRead)
 		(body
-			(let length stamp/length)
-			(let start used/bytes)
 			(let index used/files)
 			(let edge used/edges)
-			(let width canonical.len)
-			(if
-				(:doc "Check aggregate widths before allocating or opening the source.")
-				(bool:or (u32:lt (u32:MAX.sub start) width)
-					(u32:lt (u32:MAX.sub (start.add width)) length))
-				(then (return (call disk_edge_error used request 16u32))))
-			(let path_end (start.add width))
-			(let finish (path_end.add length))
-			(let required (call disk_space finish index.inc
-				edge.inc))
-			(if
-				(:doc "Grow storage before loading so retries never read the same new source twice.")
-				(bool:or (arena.len.lt finish) (index.not-lt files.len.to-i32))
-				(then (return (call disk_read required 0u32 0u32 0u32 (bool true)))))
-			(let-mut source ([]:alloc u8 length))
-			(if
-				(:doc "A changed or unreadable file cannot publish a partial graph row.")
-				(bool:not (call read_source_file &canonical stamp (&mut source)))
-				(then (return (call disk_edge_error used request 27u32))))
+			(let start used/bytes)
 			(let copy_path (call append_bytes &canonical (&mut arena) start))
 			(let copied (call append_bytes &source (&mut arena) copy_path))
 			(files.set index.to-u32
@@ -118,7 +102,7 @@
 						(call excluded_c_header_bits &source))))
 					(stamp stamp)))
 			(call store_disk_edge (&mut edges) edge request index)
-			(return (call disk_read required 0u32 0u32 0u32 (bool false)))))
+			(return (call disk_read (call disk_space copied index.inc edge.inc) 0u32 0u32 0u32 (bool false)))))
 
 	(fn decode_use_path
 		(:doc `Decode the original quoted token in its importing source view.`)
@@ -130,68 +114,75 @@
 				(Token.new (kind 2u32) (start start) (end end) (error 0u32) (reason 0u32))
 				(&mut output)))))
 
-	(fn load_disk_edge
-		(:doc `Decode the selected use, canonicalize it, and load a new identity only when needed.`)
-		(params (used DiskSpace) (request GraphResult) (protection BuildProtection) (arena (mut []u8)) (files (mut []DiskFile))
-			(edges (mut []DiskEdge)) (human bool)) (returns DiskRead)
+	(fn completed_disk_admission
+		(:doc "A terminal guard, cached edge or capacity result owns no pending path and requires no file read.")
+		(params (result DiskRead)) (returns DiskAdmission)
+		(body (return (DiskAdmission.new (canonical (call empty_path)) (stamp (call invalid_file_stamp))
+			(result result) (needs_read (bool false))))))
+
+	(fn admit_disk_edge
+		(:doc "Protect and journal every actual spelling before identity reuse; neither a speculative reservation nor a cache entry chooses graph provenance.")
+		(params (used DiskSpace) (request GraphResult) (protection BuildProtection) (arena &[]u8)
+			(files &[]DiskFile) (edges (mut []DiskEdge)) (human bool)) (returns DiskAdmission)
 		(body
 			(let edge used/edges)
 			(let count used/files)
 			(if
-				(:doc "The edge and file tables must retain signed indices.")
+				(:doc "The edge and file tables retain the existing signed identity domain.")
 				(bool:or (edge.eq i32:MAX) (count.eq i32:MAX))
-				(then (return (call disk_edge_error used request 16u32))))
+				(then (return (call completed_disk_admission (call disk_edge_error used request 16u32)))))
 			(if
-				(:doc "Reserve the edge row before opening any provider.")
+				(:doc "Reserve the edge slot before resolving or inventorying its provider.")
 				(edge.eq edges.len.to-i32)
-				(then (return (call disk_read (call disk_space used/bytes count
-					edge.inc) 0u32 0u32 0u32 (bool true)))))
+				(then (return (call completed_disk_admission (call disk_read
+					(call disk_space used/bytes count edge.inc) 0u32 0u32 0u32 (bool true))))))
 			(let importer files[request/file.to-u32]/source)
 			(let start request/path_start)
 			(let end request/path_end)
 			(let-mut decoded ([]:alloc u8 (end.sub start)))
-			(let value (call decode_use_path &arena importer start end
-				(&mut decoded)))
+			(let value (call decode_use_path &arena importer start end (&mut decoded)))
 			(if
-				(:doc "Report an invalid escape at the literal before calling libc.")
+				(:doc "Retain the original invalid-escape span before calling libc.")
 				value/error.gtz
-				(then (return (call disk_read used value/start value/end
-					value/error (bool false)))))
-			(let joined (call join_disk_path &arena importer
-				&(decoded.range 0u32 value/written)))
+				(then (return (call completed_disk_admission
+					(call disk_read used value/start value/end value/error (bool false))))))
+			(let joined (call join_disk_path &arena importer &(decoded.range 0u32 value/written)))
 			(let canonical (call canonical_path &joined))
 			(if
-				(:doc "A missing path points to the source use that requested it.")
+				(:doc "A missing path is still diagnosed at its originating source use.")
 				(call empty_view &canonical)
-				(then (return (call disk_edge_error used request 27u32))))
+				(then (return (call completed_disk_admission (call disk_edge_error used request 27u32)))))
 			(let stamp (call file_stamp &canonical))
 			(if
-				(:doc "Only a regular file of representable length can be a source input.")
+				(:doc "Only the existing representable regular-file identities are admitted.")
 				(stamp/state.not-eq 1u8)
-				(then (return (call disk_edge_error used request 27u32))))
+				(then (return (call completed_disk_admission (call disk_edge_error used request 27u32)))))
 			(if
-				(:doc `Check each active spelling before deduplication can hide an alias inside the retained tree.`)
+				(:doc "Every actual spelling must receive destination protection before any graph or command-cache reuse.")
 				(call protected_input &joined protection)
 				(then
 					(let status (call report_input_collision &canonical human))
-					(return (DiskRead.new (space used) (start 0u32) (end 0u32)
-						(error 0u32) (grow (bool false)) (exit_status status)))))
-			(let known (call find_disk_file &files count stamp))
+					(return (call completed_disk_admission
+						(DiskRead.new (space used) (start 0u32) (end 0u32)
+							(error 0u32) (grow (bool false)) (exit_status status))))))
 			(let recorded (call record_input protection/inputs &joined human))
 			(if
-				(:doc "Every active edge must reach the inventory even when its identity reuses a loaded provider.")
+				(:doc "Journal the joined spelling even when another name has already published this native identity.")
 				recorded.gtz
-				(then (return (DiskRead.new (space used) (start 0u32) (end 0u32)
-					(error 0u32) (grow (bool false)) (exit_status recorded)))))
+				(then (return (call completed_disk_admission
+					(DiskRead.new (space used) (start 0u32) (end 0u32)
+						(error 0u32) (grow (bool false)) (exit_status recorded))))))
+			(let known (call find_disk_file &files count stamp))
 			(if
-				(:doc "Alias paths publish an edge to the cached file without reopening its contents.")
-				(i32:lt -1i32 known)
+				(:doc "An admitted alias adds only its edge and performs no additional source work.")
+				known.not-ltz
 				(then
 					(call store_disk_edge (&mut edges) edge request known)
-					(return (call disk_read (call disk_space used/bytes count
-						edge.inc) 0u32 0u32 0u32 (bool false)))))
-			(return (call load_new_disk_file &canonical stamp used request
-				(&mut arena) (&mut files) (&mut edges)))))
+					(return (call completed_disk_admission (call disk_read
+						(call disk_space used/bytes count edge.inc) 0u32 0u32 0u32 (bool false))))))
+			(return (DiskAdmission.new (canonical (move canonical)) (stamp stamp)
+				(result (call disk_read used 0u32 0u32 0u32 (bool false))) (needs_read (bool true))))))
+
 	(fn failed_path_suffix
 		(:doc "Join the physical prefix and unresolved suffix. Retain parent components beyond the first failed lookup.")
 		(params (prefix &[]u8) (suffix &[]u8))

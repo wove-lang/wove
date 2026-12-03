@@ -3,6 +3,10 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Format raw source and refresh callers only from a complete checked discovered project.")
 
+	(use wove-file "./loading/executor.wove" (only ensure_source_read))
+
+	(use wove-file "./loading/cache.wove" (only cached_summary (type SourceCache)))
+
 	(use wove-file "./source_reports.wove" (only report_source_failure))
 
 	(use wove-file "./sources/select.wove" (only select_source_paths))
@@ -21,7 +25,7 @@
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 	(use wove-file "./diagnostics.wove" (only report_file report_source
 		(value invalid_source) (value unreadable_file)))
-	(use wove-file "./files.wove" (only canonical_path checked_stamp read_source_file same_file_stamp))
+	(use wove-file "./files.wove" (only canonical_path checked_stamp same_file_stamp read_source_file))
 	(use wove-file "./source_replace.wove" (only has_single_link publish_formatted_source))
 
 	(let format_command "fmt")
@@ -126,7 +130,7 @@
 	(fn format_file
 		(:doc "Resolve symbolic links once and read a verified regular-file snapshot before formatting.")
 		(params (path &[]u8) (callers &FormatCallers)
-			(human bool) (timer (mut []CommandTiming))) (returns i32)
+			(human bool) (timer (mut []CommandTiming)) (source_cache (mut SourceCache)) (executor (& worker-pool)) (load_budget u32)) (returns i32)
 		(body
 			(call time_phase (&mut timer) format_phase)
 			(let target (call canonical_path &path))
@@ -142,17 +146,22 @@
 				(stamp/state.not-eq 1u8)
 				(then (return (call report_file &path 64u32 0u32 0u32
 					&unreadable_file human))))
+			(let cached (call ensure_source_read &executor (&mut source_cache) &target stamp load_budget))
+			(let saved (call cached_summary &source_cache cached.to-u32))
+			(if
+				(:doc "A prior graph or formatting pass keeps its first source outcome; parser diagnostics remain the formatter's responsibility.")
+				saved/read_ok.not
+				(then (return (call report_file &path 64u32 0u32 0u32 &unreadable_file human))))
 			(let allocated ([]:try-alloc u8 stamp/length))
 			(if
-				(:doc "An unavailable byte owner preserves the file and its existing read diagnostic.")
-				allocated.is-null (then (return (call report_file &path 64u32 0u32 0u32
-				&unreadable_file human))))
+				(:doc "The replacement witness needs current disk bytes independently of the retained graph source.")
+				allocated.is-null
+				(then (return (call report_file &path 64u32 0u32 0u32 &unreadable_file human))))
 			(let-mut source (move allocated.unwrap))
 			(if
-				(:doc "A failed or changed read leaves the original file untouched.")
+				(:doc "Preserve the existing pre-publication read so native checking cannot make raw formatting overwrite newer edits.")
 				(bool:not (call read_source_file &target stamp (&mut source)))
-				(then (return (call report_file &path 64u32 0u32 0u32
-					&unreadable_file human))))
+				(then (return (call report_file &path 64u32 0u32 0u32 &unreadable_file human))))
 			(let staged callers/callers/result)
 			(if
 				(:doc "Only a complete, unchanged checked graph can contribute metadata edits to this raw source.")
@@ -197,7 +206,7 @@
 		(:expect (tests "stage-2/cli/native/fmt/check.sh") (issues "gh:wove-lang/wove:95" "gh:wove-lang/wove:1064"))
 		(params (bytes &[]u8) (config &[]u8) (invocation CommandInvocation)
 			(arguments &[]CommandArgument) (nodes &[]JsonNode)
-			(settings &[]ProjectSetting) (human bool) (timer (mut []CommandTiming))) (returns i32)
+			(settings &[]ProjectSetting) (human bool) (timer (mut []CommandTiming)) (source_cache (mut SourceCache)) (executor (& worker-pool)) (load_budget u32)) (returns i32)
 		(body
 			(call time_phase (&mut timer) format_phase)
 			(let selected (call select_source_paths &bytes &config invocation
@@ -206,14 +215,14 @@
 			(let paths &selected/paths)
 			(let order &selected/order)
 			(let callers (call prepare_format_callers &bytes &config invocation
-				&arguments &nodes &settings &paths &order selected/count (&mut timer)))
+				&arguments &nodes &settings &paths &order selected/count (&mut timer) (&mut source_cache) &executor load_budget))
 			(let-mut status 0i32)
 			(let-mut row 0i32)
 			(while
 				(:doc "Format every selected file in order and retain failures without hiding subsequent diagnostics.")
 				(row.lt selected/count)
 				(body
-					(let result (call format_file &paths[order[row.to-u32].to-u32] &callers human (&mut timer)))
+					(let result (call format_file &paths[order[row.to-u32].to-u32] &callers human (&mut timer) (&mut source_cache) &executor load_budget))
 					(if (status.lt result) (then (set status result)))
 					(set row row.inc)))
 			(let staged callers/callers/result)

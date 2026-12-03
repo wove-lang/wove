@@ -3,11 +3,23 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Load all discovered project roots and their active imports into one immutable source graph.")
 
-	(use wove-file "../../source/prepared.wove" (only grow_file_facts new_source_facts (type SourceFacts)))
+	(use wove-file "../loading/cache.wove" (only cached_index cached_summary copy_cached_source take_cached_syntax (type SourceCache)))
+
+	(use wove-file "../loading/executor.wove" (only ensure_source_read run_source_jobs))
+
+	(use wove-file "../loading/state.wove" (only new_disk_facts grow_disk_facts claim_frontier adopt_preparation (type DiskFacts)))
+
+	(use wove-file "../loading/frontier.wove" (only discover_frontier))
+
+	(use wove-file "../loading/publish.wove" (only load_source_edge))
+
+	(use wove-file "../loading/finish.wove" (only return_root_syntax))
+
+	(use wove-file "../../source/prepared.wove" (only (type SourceFacts)))
 	(use wove-file "../../text/capacity.wove" (only grow_byte_capacity))
 
 	(use wove-file "../files.wove" (only canonical_path file_stamp read_source_file))
-	(use wove-file "../disk_files.wove" (only find_disk_file load_disk_edge disk_space (type DiskFile) (type DiskSpace)))
+	(use wove-file "../disk_files.wove" (only find_disk_file disk_space (type DiskFile) (type DiskSpace)))
 	(use wove-file "../disk.wove" (only grow_capacity copy_disk_rows copy_disk_paths seed_disk_rows))
 	(use wove-file "../graph_storage.wove" (only copy_disk_edges copy_graph_modules copy_graph_imports))
 	(use wove-file "../bundled.wove" (only measure_bundled_sources write_bundled_sources))
@@ -88,6 +100,15 @@
 			(return (ProjectSnapshot.new (workspace (move workspace)) (files (move files))
 				(length used/bytes) (edges used/edges) (resolved resolved)))))
 
+	(fn finish_project_snapshot
+		(:doc "Return immutable syntax to the command before another target context or root graph is prepared; snapshots retain their ordinary graph and byte owners.")
+		(params (facts DiskFacts) (source_cache (mut SourceCache)) (workspace ProjectWorkspace)
+			(used DiskSpace) (resolved GraphResult)) (returns ProjectSnapshot)
+		(body
+			(let-mut retained (move facts))
+			(call return_root_syntax (&mut retained) (& workspace/disk) used/files (&mut source_cache))
+			(return (call retain_project_snapshot (move workspace) used resolved))))
+
 	(fn empty_project_snapshot
 		(:doc "An empty or unavailable project publishes no source graph or generated metadata.")
 		(params (context SelectionContext) (error u32)) (returns ProjectSnapshot)
@@ -102,7 +123,8 @@
 
 	(fn load_project_root
 		(:doc "Admit a discovered root through the same canonical path, inode and exact read contracts as imported sources.")
-		(params (path &[]u8) (used DiskSpace) (arena (mut []u8)) (disk (mut []DiskFile)))
+		(params (path &[]u8) (used DiskSpace) (arena (mut []u8)) (disk (mut []DiskFile)) (facts (mut DiskFacts)) (source_cache (mut SourceCache))
+			(executor (& worker-pool)) (load_budget u32))
 		(returns ProjectRootRead)
 		(body
 			(let canonical (call canonical_path &path))
@@ -120,34 +142,50 @@
 						(previous/length.not-eq stamp/length)
 						(then (return (call root_read_result used -1i32 27u32 (bool false)))))
 					(return (call root_read_result used known 0u32 (bool false)))))
+			(let cached (call cached_index &source_cache stamp))
+			(let-mut length stamp/length)
+			(if
+				(:doc "A prior target-context pass keeps its first immutable extent instead of another read or parse.")
+				cached.not-ltz
+				(then (let saved (call cached_summary &source_cache cached.to-u32)) (set length saved/stamp/length)))
 			(let start used/bytes)
 			(if
 				(:doc "Byte extents use the unsigned arena; file identities retain their checked signed row bound.")
 				(bool:or (used/files.eq i32:MAX)
 					(bool:or (canonical.len.gt (u32:MAX.sub start))
-						(stamp/length.gt (u32:sub (u32:MAX.sub start) canonical.len))))
+						(length.gt (u32:sub (u32:MAX.sub start) canonical.len))))
 				(then (return (call root_read_result used -1i32 16u32 (bool false)))))
-			(let needed (call disk_space (start.add (canonical.len.add stamp/length)) used/files.inc used/edges))
+			(let needed (call disk_space (start.add (canonical.len.add length)) used/files.inc used/edges))
 			(if
 				(:doc "Reserve the whole root before reading it so capacity retries do not reopen an admitted snapshot.")
 				(bool:or (needed/bytes.gt arena.len) (needed/files.gt disk.len.to-i32))
 				(then (return (call root_read_result needed -1i32 0u32 (bool true)))))
-			(let-mut source ([]:alloc u8 stamp/length))
+			(let index
+				(if
+					(:doc "Capacity checks leave the cache unchanged; preserve its known row instead of scanning the same identities twice.")
+					cached.not-ltz
+					(then cached)
+					(else (call ensure_source_read &executor (&mut source_cache) &canonical stamp load_budget))))
+			(let saved (call cached_summary &source_cache index.to-u32))
 			(if
-				(:doc "A changed identity or short read never publishes a file row.")
-				(bool:not (call read_source_file &canonical stamp (&mut source)))
+				(:doc "A cached failed read remains failed and publishes no root or syntax owner.")
+				saved/read_ok.not
 				(then (return (call root_read_result used -1i32 27u32 (bool false)))))
+			(let source (call copy_cached_source &source_cache index.to-u32))
 			(let path_end (call append_bytes &canonical (&mut arena) start))
 			(let source_end (call append_bytes &source (&mut arena) path_end))
 			(disk.set used/files.to-u32 (DiskFile.new (source (SuppliedFile.new (identity used/files)
 				(path_start start) (path_end path_end) (source_start path_end) (source_end source_end)
-				(source_kind disk_source_kind) (bundled (bool false)) (c_header_exclusions (call excluded_c_header_bits &source)))) (stamp stamp)))
+				(source_kind disk_source_kind) (bundled (bool false)) (c_header_exclusions (call excluded_c_header_bits &source)))) (stamp saved/stamp)))
+			(let parsed (call take_cached_syntax (&mut source_cache) index.to-u32))
+			(call adopt_preparation (&mut facts) used/files.to-u32 path_end source_end (move parsed))
 			(return (call root_read_result needed used/files 0u32 (bool false)))))
 
 	(fn load_project_workspace
 		(:doc "Retain the root inventory, suspended resolver and syntax owners through growth; release load-only facts before returning a semantic snapshot.")
 		(params (paths &[][]u8) (order &[]i32) (context SelectionContext)
-			(flags &[]u8) (initial DiskSpace) (next_root i32) (storage ProjectWorkspace) (facts SourceFacts))
+			(flags &[]u8) (initial DiskSpace) (next_root i32) (storage ProjectWorkspace) (facts DiskFacts) (source_cache (mut SourceCache))
+			(executor (& worker-pool)) (load_budget u32))
 		(returns ProjectSnapshot)
 		(body
 			(let-mut work (move storage))
@@ -166,12 +204,12 @@
 						(:doc "Each selected spelling contributes a root even when canonical identity deduplicates its bytes.")
 						(next.lt capacity/roots)
 						(then
-							(let loaded (call load_project_root &paths[order[next.to-u32].to-u32] used (&mut work/arena) (&mut work/disk)))
+							(let loaded (call load_project_root &paths[order[next.to-u32].to-u32] used (&mut work/arena) (&mut work/disk) (&mut retained) (&mut source_cache) &executor load_budget))
 							(if loaded/grow (then (set needed loaded/space) (break)))
 							(if
 								(:doc "A failed root makes the entire navigation graph unusable without affecting raw formatting.")
 								loaded/error.gtz
-								(then (return (call retain_project_snapshot (move work) used
+								(then (return (call finish_project_snapshot (move retained) (&mut source_cache) (move work) used
 									(call graph_result context 0i32 0i32 -1i32 0u32 0u32 loaded/error)))))
 							(call remember_project_root (&mut work/roots) next loaded/file)
 							(set used loaded/space)
@@ -183,32 +221,42 @@
 					(call copy_disk_edges &work/edges (&mut targets) used/edges)
 					(let resolved (call resolve_project_views &work/arena used &files
 						&work/roots context (&mut work/modules) (&mut work/bindings) (&mut work/uses) (&mut work/selectors)
-						&targets (&mut work/progress) (&mut work/root_progress) (&mut retained) &flags))
+						&targets (&mut work/progress) (&mut work/root_progress) (&mut retained/source) &flags))
 					(if
 						(:doc "A successful forest is ready for exactly one semantic project plan.")
 						resolved/error.eqz
-						(then (return (call retain_project_snapshot (move work) used resolved))))
+						(then (return (call finish_project_snapshot (move retained) (&mut source_cache) (move work) used resolved))))
 					(if
 						(:doc "A selected import request uses the ordinary native loader and records its canonical provider edge.")
 						(resolved/path_state.eq 1u8)
 						(then
-							(let loaded (call load_disk_edge used resolved protection (&mut work/arena) (&mut work/disk) (&mut work/edges) (bool false)))
+							(if
+								(:doc "Selected sibling preparation is detached and drained before publishing this actual forest edge.")
+								(call claim_frontier (&mut retained) resolved/file.to-u32)
+								(then
+									(let modules (& work/modules))
+									(let uses (& work/uses))
+								(let jobs (call discover_frontier (& work/arena) files[resolved/file.to-u32]
+										modules[resolved/file.to-u32] &uses (&mut source_cache) protection))
+									(let unadmitted (call run_source_jobs &executor (&mut source_cache) (move jobs) load_budget))))
+							(let loaded (call load_source_edge used resolved protection (&mut work/arena) (&mut work/disk) (&mut work/edges)
+								(&mut retained) (&mut source_cache) &executor load_budget (bool false)))
 							(if loaded/grow (then (set needed loaded/space) (break)))
 							(if
 								(:doc "No output destination is supplied, so loader failures are source-read or capacity failures only.")
 								(loaded/error.gtz.or loaded/exit_status.gtz)
-								(then (return (call retain_project_snapshot (move work) used (call graph_result context resolved/modules resolved/bindings
+								(then (return (call finish_project_snapshot (move retained) (&mut source_cache) (move work) used (call graph_result context resolved/modules resolved/bindings
 										resolved/file loaded/start loaded/end (if loaded/error.gtz (then loaded/error) (else 27u32)))))))
 							(set used loaded/space)
 							(continue)))
 					(if
 						(:doc "Only a short resolver workspace may retry; source and selection diagnostics keep their original span.")
 						(resolved/error.not-eq 16u32)
-						(then (return (call retain_project_snapshot (move work) used resolved))))
+						(then (return (call finish_project_snapshot (move retained) (&mut source_cache) (move work) used resolved))))
 					(if
 						(:doc "A table at the signed limit cannot be grown or treated as an empty checked graph.")
 						(table_capacity.gt 1073741823i32)
-						(then (return (call retain_project_snapshot (move work) used resolved))))
+						(then (return (call finish_project_snapshot (move retained) (&mut source_cache) (move work) used resolved))))
 					(set table_capacity (table_capacity.add table_capacity))
 					(break)))
 			(let-mut next_arena ([]:alloc u8 (call grow_byte_capacity capacity/space/bytes needed/bytes)))
@@ -242,13 +290,14 @@
 				(edges (move next_edges)) (roots (move next_roots)) (modules (move next_modules))
 				(bindings (move next_bindings)) (uses (move next_uses)) (selectors (move next_selectors))
 				(progress (move next_progress)) (root_progress (move next_root_progress))))
-			(call grow_file_facts (&mut retained) file_capacity.to-u32)
-			(return (call load_project_workspace &paths &order context &flags used next (move grown) (move retained)))))
+			(call grow_disk_facts (&mut retained) file_capacity.to-u32)
+			(return (call load_project_workspace &paths &order context &flags used next (move grown) (move retained) (&mut source_cache) &executor load_budget))))
 
 	(fn load_project_snapshot
 		(:doc "Seed bundled providers once, then load the complete discovered inventory under one effective profile selection.")
 		(params (paths &[][]u8) (order &[]i32) (count i32)
-			(context SelectionContext) (flags &[]u8)) (returns ProjectSnapshot)
+			(context SelectionContext) (flags &[]u8) (source_cache (mut SourceCache))
+			(executor (& worker-pool)) (load_budget u32)) (returns ProjectSnapshot)
 		(body
 			(if count.eqz (then (return (call empty_project_snapshot context 0u32))))
 			(if
@@ -260,11 +309,13 @@
 			(if canonical.len.eqz (then (return (call empty_project_snapshot context 27u32))))
 			(let stamp (call file_stamp &canonical))
 			(if (stamp/state.not-eq 1u8) (then (return (call empty_project_snapshot context 27u32))))
-			(let-mut source ([]:alloc u8 stamp/length))
+			(let cached (call ensure_source_read &executor (&mut source_cache) &canonical stamp load_budget))
+			(let saved (call cached_summary &source_cache cached.to-u32))
 			(if
-				(:doc "The initial root uses the same verified exact-extent read as every later import.")
-				(bool:not (call read_source_file &canonical stamp (&mut source)))
+				(:doc "The first requested root reuses the first owned outcome even across a native target-selection retry.")
+				saved/read_ok.not
 				(then (return (call empty_project_snapshot context 27u32))))
+			(let source (call copy_cached_source &source_cache cached.to-u32))
 			(let size (call measure_bundled_sources &canonical &source))
 			(if size/valid.not (then (return (call empty_project_snapshot context 16u32))))
 			(let-mut arena ([]:alloc u8 (call grow_byte_capacity 4096u32 size/width)))
@@ -272,7 +323,7 @@
 			(let written (call write_bundled_sources &canonical &source (&mut arena) (&mut bundled)))
 			(let capacity (call grow_capacity 8i32 size/count))
 			(let-mut disk ([]:alloc DiskFile capacity.to-u32))
-			(call seed_disk_rows &bundled stamp (&mut disk))
+			(call seed_disk_rows &bundled saved/stamp (&mut disk))
 			(let-mut roots ([]:alloc i32 count.to-u32))
 			(roots.set 0u32 0i32)
 			(let workspace (ProjectWorkspace.new (arena (move arena)) (disk (move disk))
@@ -280,9 +331,13 @@
 				(bindings ([]:alloc GraphBinding 64u32)) (uses ([]:alloc GraphUse 64u32))
 				(selectors ([]:alloc GraphSelector 64u32)) (progress ([]:alloc GraphProgress 1u32))
 				(root_progress ([]:alloc RootProgress 1u32))))
+			(let-mut facts (call new_disk_facts capacity.to-u32))
+			(let first bundled[0u32])
+			(let parsed (call take_cached_syntax (&mut source_cache) cached.to-u32))
+			(call adopt_preparation (&mut facts) 0u32 first/source_start first/source_end (move parsed))
 			(return (call load_project_workspace &paths &order context &flags
 				(call disk_space written size/count 0i32) 1i32 (move workspace)
-				(call new_source_facts capacity.to-u32)))))
+				(move facts) (&mut source_cache) &executor load_budget))))
 
 	(fn project_root_file
 		(:doc "Only canonical files in the discovered writable root inventory may receive generated metadata.")

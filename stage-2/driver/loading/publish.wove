@@ -1,0 +1,74 @@
+(module command_source_publication
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Publish an actually requested cached snapshot only after spelling admission and root-local capacity checks.")
+
+	(use wove-file "../disk_files.wove" (only admit_disk_edge publish_disk_file disk_read disk_space disk_edge_error
+		(type DiskRead) (type DiskSpace) (type DiskFile)))
+	(use wove-file "../protection.wove" (only (type BuildProtection)))
+	(use wove-file "../../source/graph.wove" (only (type GraphResult) (type DiskEdge)))
+	(use wove-file "./cache.wove" (only cached_index cached_summary take_cached_syntax (type SourceCache)))
+	(use wove-file "./executor.wove" (only ensure_source_read))
+	(use wove-file "./read.wove" (only (type SourceRead)))
+	(use wove-file "./state.wove" (only adopt_preparation (type DiskFacts)))
+
+	(fn publish_owned_read
+		(:doc "End the immutable cache-row loan before syntax transfer can resize or reorder its owning table.")
+		(params (read &SourceRead) (canonical &[]u8) (used DiskSpace) (request GraphResult)
+			(arena (mut []u8)) (files (mut []DiskFile)) (edges (mut []DiskEdge))) (returns DiskRead)
+		(body (return (call publish_disk_file &canonical read/stamp used request (& read/source)
+			(&mut arena) (&mut files) (&mut edges)))))
+
+	(fn publish_cached_read
+		(:doc "A speculative reader's path never defines the graph; use only the actual admitted canonical spelling.")
+		(params (cache &SourceCache) (index u32) (canonical &[]u8) (used DiskSpace) (request GraphResult)
+			(arena (mut []u8)) (files (mut []DiskFile)) (edges (mut []DiskEdge))) (returns DiskRead)
+		(body
+			(let rows (& cache/reads))
+			(return (call publish_owned_read (& rows[index]) &canonical used request
+				(&mut arena) (&mut files) (&mut edges)))))
+
+	(fn load_source_edge
+		(:doc "Use the same executor for every actual miss; cache hits preserve first bytes, parser results and failures without freshness rescans.")
+		(params (used DiskSpace) (request GraphResult) (protection BuildProtection)
+			(arena (mut []u8)) (files (mut []DiskFile)) (edges (mut []DiskEdge))
+			(facts (mut DiskFacts)) (cache (mut SourceCache)) (executor (& worker-pool))
+			(budget u32) (human bool)) (returns DiskRead)
+		(body
+			(let admitted (call admit_disk_edge used request protection &arena &files (&mut edges) human))
+			(if admitted/needs_read.not (then (return admitted/result)))
+			(let canonical (& admitted/canonical))
+			(let stamp admitted/stamp)
+			(let known (call cached_index &cache stamp))
+			(let-mut length stamp/length)
+			(if
+				(:doc "Identity reuse preserves the first measured extent rather than any later on-disk size.")
+				known.not-ltz
+				(then (let saved (call cached_summary &cache known.to-u32)) (set length saved/stamp/length)))
+			(let width canonical.len)
+			(let start used/bytes)
+			(if
+				(:doc "Preserve the existing capacity-error precedence before attempting or publishing a new source.")
+				(bool:or (width.gt (u32:MAX.sub start)) (length.gt (u32:sub (u32:MAX.sub start) width)))
+				(then (return (call disk_edge_error used request 16u32))))
+			(let source_start (start.add width))
+			(let finish (source_start.add length))
+			(let needed (call disk_space finish used/files.inc used/edges.inc))
+			(if
+				(:doc "A growth continuation keeps every admitted result and returns only after its worker receipts have drained.")
+				(bool:or (arena.len.lt finish) (used/files.not-lt files.len.to-i32))
+				(then (return (call disk_read needed 0u32 0u32 0u32 (bool true)))))
+			(let index
+				(if
+					(:doc "The cache has not changed during scalar capacity checks, so a known row needs no second identity scan.")
+					known.not-ltz
+					(then known)
+					(else (call ensure_source_read &executor (&mut cache) &canonical stamp budget))))
+			(let saved (call cached_summary &cache index.to-u32))
+			(if saved/read_ok.not (then (return (call disk_edge_error used request 27u32))))
+			(let result (call publish_cached_read &cache index.to-u32 &canonical used request
+				(&mut arena) (&mut files) (&mut edges)))
+			(let parsed (call take_cached_syntax (&mut cache) index.to-u32))
+			(call adopt_preparation (&mut facts) used/files.to-u32 source_start finish (move parsed))
+			(return result)))
+)

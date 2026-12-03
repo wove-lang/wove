@@ -270,8 +270,14 @@ test-stage-2-header-shards: export WOVE_TEST_MAKE = $(MAKE)
 test-stage-2-header-shards:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/headers/check.py" "$(NATIVE_CLI_FIXTURES)"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/headers/check_partitions.py"
-test-stage-2-runtime: test-stage-2-foreign-units test-stage-2-array-copy test-stage-2-array-replace test-stage-2-process test-stage-2-workers test-stage-2-inventory test-stage-2-object-jobs test-stage-2-staged-build \
+test-stage-2-runtime: test-stage-2-foreign-units test-stage-2-array-copy test-stage-2-array-replace test-stage-2-process test-stage-2-workers test-stage-2-loading test-stage-2-inventory test-stage-2-object-jobs test-stage-2-staged-build \
 	test-stage-2-probe-attribution
+
+# Exercise cached syntax handback and retained submissions through the final public compiler.
+.PHONY: test-stage-2-loading
+test-stage-2-loading: $(TEST_COMPILER)
+	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/stage-2/driver/loading/fixtures.jsonc
+	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/stage-2/driver/loading/paths.jsonc
 test-stage-2-self-host: self-host test-stage-2-version
 
 # Exercise real incremental builds in a disposable source archive.
