@@ -36,7 +36,8 @@ fixture="$output/stage-2/hashing/fnv1a"
 native_import=stage-2/clang/values.wove
 seed_import=stage-2/source/scan.wove
 asset=stage-2/clang/templates/probe_header.tmpl.h
-native_unit=stage-2/.wovec-cache/default/wovec/bin/main.c
+native_unit=stage-2/.wovec-cache/default/wovec/bin/modules
+retained_checks="$source_root/tests/support/native/retained.py"
 products="stage-1/wovec.c stage-1/wovec $native_unit stage-2/wovec wovec stage-2/hashing/fnv1a"
 
 # Keep the version and output paths fixed while changing only source input bytes.
@@ -47,7 +48,7 @@ build() {
 # Check live-source adoption and byte parity between the two native generations.
 check_live_build() {
 	test ! -e "$output/self-host-source"
-	cmp "$output/$native_unit" "$output/.wovec-cache/release/wovec/bin/main.c"
+	"$python" "$source_root/tests/support/native/compare.py" "$output/$native_unit/modules.json" "$output/.wovec-cache/release/wovec/bin/modules/modules.json"
 }
 
 # Record both artifact bytes and timestamps before a rebuild.
@@ -55,7 +56,8 @@ save_products() {
 	# Preserve relative product paths in the comparison tree.
 	for product in $products; do
 		mkdir -p "$work/before/$(dirname "$product")"
-		cp -p "$output/$product" "$work/before/$product"
+		rm -rf "$work/before/$product"
+		cp -Rp "$output/$product" "$work/before/$product"
 	done
 }
 
@@ -65,9 +67,7 @@ check_unchanged() {
 	for product in $products; do
 		before="$work/before/$product"
 		after="$output/$product"
-		cmp "$before" "$after"
-		test -z "$(find "$before" -newer "$after")"
-		test -z "$(find "$after" -newer "$before")"
+		"$python" "$retained_checks" same "$before" "$after"
 	done
 }
 
@@ -123,7 +123,7 @@ build all "$fixture"
 check_live_build
 # A transitive native edit must rebuild all compiler generations and the standalone fixture.
 for product in $products; do
-	test -n "$(find "$output/$product" -newer "$work/before/$product")"
+	"$python" "$retained_checks" newer "$output/$product" "$work/before/$product"
 done
 
 save_products
@@ -134,7 +134,7 @@ build all "$fixture"
 check_live_build
 # Both the seed generation and the native generations should be fresh from the live inputs.
 for product in $products; do
-	test -n "$(find "$output/$product" -newer "$work/before/$product")"
+	"$python" "$retained_checks" newer "$output/$product" "$work/before/$product"
 done
 save_products
 build all "$fixture"
