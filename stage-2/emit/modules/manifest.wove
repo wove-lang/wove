@@ -1,0 +1,92 @@
+(module module_artifact_manifest
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Record the complete generated file inventory and ordered C inputs using existing cached module identities.")
+
+	(use wove-file "./set.wove" (only (type ModuleArtifact) (type ModuleArtifacts)))
+
+	(use wove-file "./types.wove" (only (type ModuleOwnership)))
+
+	(use wove-file "../naming/plan.wove" (only (type NamePlan)))
+
+	(use wove-file "../../json/writer.wove" (only (type JsonWriter) json_writer writer_error json_key json_string json_u32 json_bool json_null
+		json_begin_array json_end_array json_begin_object json_end_object json_finish))
+
+	(struct ArtifactManifest
+		(:doc "Own a finished JSON document prefix; incomplete documents cannot authorize staging or native compilation.")
+		(fields (bytes []u8) (length u32) (complete bool)))
+
+	(let version_key "version") (let files_key "files") (let sources_key "sources")
+	(let name_key "name") (let input_key "input") (let module_key "module") (let support_key "support")
+
+	(fn failed_artifact_manifest
+		(:doc "Discard the incomplete document instead of handing publication a usable prefix.")
+		(params) (returns ArtifactManifest)
+		(body (return (ArtifactManifest.new (bytes ([]:alloc u8 0u32)) (length 0u32) (complete (bool false))))))
+
+	(fn write_manifest_owner
+		(:doc "An authored module uses its retained token directly; structural/runtime/product support has no authored identity.")
+		(params (artifact &ModuleArtifact) (catalog &ModuleOwnership) (names &NamePlan) (state JsonWriter)
+			(output (mut []u8)) (stack (mut []u8))) (returns JsonWriter)
+		(body
+			(if artifact/module.ltz (then (return (call json_null state (&mut output) (&mut stack)))))
+			(let slots &catalog/work/slots) (let modules &names/modules)
+			(let rows &modules/rows) (let bytes &modules/bytes)
+			(if (artifact/module.to-u32.not-lt slots.len) (then (return (call writer_error state 3u32))))
+			(let slot slots[artifact/module.to-u32])
+			(if (slot.not-lt modules/count) (then (return (call writer_error state 3u32))))
+			(let row rows[slot])
+			(return (call json_string state (&mut output) (&mut stack) &(bytes.range row/token_start row/token_end)))))
+
+	(fn write_manifest_file
+		(:doc "Record exact retained filenames and ownership independently of source order and worker queue slots.")
+		(params (artifact &ModuleArtifact) (catalog &ModuleOwnership) (names &NamePlan) (state JsonWriter)
+			(output (mut []u8)) (stack (mut []u8))) (returns JsonWriter)
+		(body
+			(let-mut cursor (call json_begin_object state (&mut output) (&mut stack)))
+			(set cursor (call json_key cursor (&mut output) (&mut stack) &name_key))
+			(set cursor (call json_string cursor (&mut output) (&mut stack) &artifact/name))
+			(set cursor (call json_key cursor (&mut output) (&mut stack) &input_key))
+			(set cursor (call json_bool cursor (&mut output) (&mut stack) artifact/input))
+			(set cursor (call json_key cursor (&mut output) (&mut stack) &module_key))
+			(set cursor (call write_manifest_owner &artifact &catalog &names cursor (&mut output) (&mut stack)))
+			(set cursor (call json_key cursor (&mut output) (&mut stack) &support_key))
+			(set cursor (call json_u32 cursor (&mut output) (&mut stack) artifact/support))
+			(return (call json_end_object cursor (&mut output) &stack))))
+
+	(fn prepare_artifact_manifest
+		(:doc "Finish one explicit file inventory and C source list before filesystem effects, bounding UTF-8 escaping without source inspection.")
+		(params (artifacts &ModuleArtifacts) (catalog &ModuleOwnership) (names &NamePlan)) (returns ArtifactManifest)
+		(body
+			(if artifacts/complete.not (then (return (call failed_artifact_manifest))))
+			(let files &artifacts/files) (let-mut capacity 128u64)
+			(for
+				(:doc "A filename occurs at most twice and each UTF-8 byte needs at most six JSON escape bytes; metadata and a cached token have a fixed bounded allowance.")
+				(let index) (range 0u32 files.len)
+				(body (set capacity (capacity.add (u64:add 512u64 (files[index]/name.len.to-u64.mul 12u64))))))
+			(if (capacity.gt 1073741824u64) (then (return (call failed_artifact_manifest))))
+			(let-mut output ([]:alloc u8 capacity.to-u32)) (let-mut stack ([]:alloc u8 3u32))
+			(let-mut cursor (call json_begin_object (call json_writer) (&mut output) (&mut stack)))
+			(set cursor (call json_key cursor (&mut output) (&mut stack) &version_key))
+			(set cursor (call json_u32 cursor (&mut output) (&mut stack) 1u32))
+			(set cursor (call json_key cursor (&mut output) (&mut stack) &files_key))
+			(set cursor (call json_begin_array cursor (&mut output) (&mut stack)))
+			(for
+				(:doc "Visit borrowed owning records by index so manifest preparation neither clones nor transfers generated buffers.")
+				(let index) (range 0u32 files.len)
+				(body (set cursor (call write_manifest_file &files[index] &catalog &names cursor (&mut output) (&mut stack)))))
+			(set cursor (call json_end_array cursor (&mut output) &stack))
+			(set cursor (call json_key cursor (&mut output) (&mut stack) &sources_key))
+			(set cursor (call json_begin_array cursor (&mut output) (&mut stack)))
+			(for
+				(:doc "Only complete C inputs enter native compilation; headers remain in the explicit publication inventory.")
+				(let index) (range 0u32 files.len)
+				(body
+					(if files[index]/input.not (then (continue)))
+					(set cursor (call json_string cursor (&mut output) (&mut stack) &files[index]/name))))
+			(set cursor (call json_end_array cursor (&mut output) &stack))
+			(set cursor (call json_end_object cursor (&mut output) &stack))
+			(set cursor (call json_finish cursor))
+			(if cursor/error.not-eqz (then (return (call failed_artifact_manifest))))
+			(return (ArtifactManifest.new (bytes (move output)) (length cursor/written) (complete (bool true))))))
+)

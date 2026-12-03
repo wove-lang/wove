@@ -6,8 +6,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 The Wove writer loads and checks one graph, prepares immutable names and helper
 facts, and writes one C/header pair for each reached module plus explicit
 structural support when needed. It emits an explicit source manifest. The native
-orchestrator passes every manifest input and the actual runtime source to one
-Clang compile command, then links the exact object list separately. It reads no
+orchestrator compiles every manifest input and the actual runtime source serially
+with explicit private object paths, then links the exact object list once. Each
+command retains the original working directory. It reads no
 C or header contents. Wove verifiers own the behavioral assertions.
 
 Cases cover interleaved by-value generic layouts, shared Wove/native storage,
