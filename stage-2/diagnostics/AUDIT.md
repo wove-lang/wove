@@ -711,3 +711,16 @@ Source 24, the whole-inner-call span, earlier operator/operand validation and
 result-before-later-call-argument precedence are unchanged. Return and ordinary
 argument proofs remain separate; excluded contracts and unrelated descendants
 stay generic. No schema, resolver, operator support or accepted program changes.
+
+## Ordinary field initializer value shape (#1709)
+
+Reason 43, `struct.field_initializer_value_count`, identifies only the shared
+member reader's known missing/extra-value failure when called for a concrete
+ordinary Wove constructor. Source 24 and the whole-member primary are unchanged.
+Field declarations pass no constructor capability; native aggregates stay on
+their existing path. Missing heads and all name, cfg, lookup, duplicate, type
+and ownership checks retain their original order and fallback. The reason-only
+packet adds no count/type/subject/declaration fields and needs no lookup, walk
+or inference. Shared description preparation requires non-warning Source 24
+and removes stale optional facts before JSON or human rendering. Missing
+required constructor fields and local assignment types remain separate work.
