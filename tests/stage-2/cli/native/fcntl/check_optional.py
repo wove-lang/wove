@@ -29,7 +29,7 @@ def check_member(compiler, stage, template, name, expected, available):
 	(project / "main.wove").write_bytes(source)
 	# Available definitions must compile, link, and yield the header's audited value.
 	if available:
-		result = subprocess.run([compiler, "bin", "main.wove", "-o", "probe",
+		result = subprocess.run([compiler, "build", "main.wove", "-o", "probe",
 			"--cflag=-Wall", "--cflag=-Wextra", "--cflag=-Wpedantic", "--cflag=-Werror"],
 			cwd=project, capture_output=True, timeout=30)
 		assert result.returncode == 0, (name, result.stderr)
@@ -37,9 +37,9 @@ def check_member(compiler, stage, template, name, expected, available):
 		assert probe.returncode == 42, (name, probe.returncode)
 		return
 	# Wove accepts the trusted declaration; the actual missing native constant belongs to Clang.
-	checked = subprocess.run([compiler, "cc", "--check", "main.wove"], cwd=project, capture_output=True, timeout=30)
+	checked = subprocess.run([compiler, "check", "main.wove"], cwd=project, capture_output=True, timeout=30)
 	assert checked.returncode == 0 and not checked.stderr, (name, checked)
-	result = subprocess.run([compiler, "bin", "main.wove", "-o", "probe"],
+	result = subprocess.run([compiler, "build", "main.wove", "-o", "probe"],
 		cwd=project, capture_output=True, timeout=30)
 	assert result.returncode == 1 and b'"code":68' in result.stderr and b'error:' in result.stderr, (name, result)
 

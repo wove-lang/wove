@@ -68,10 +68,10 @@ def check(compiler, version):
 			"WOVE_VERSION_PATH": str(root / "build/version.txt")}
 		before = snapshot(root)
 		commands = [
-			["cc", "--check"],
-			["cc", "--check", "--release"],
-			["cc", "--check", "--debug", "stage-2/wovec.wove"],
-			["cc", "--check", "stage-2/wovec.wove", "-o", "products/override"],
+			["check"],
+			["check", "--release"],
+			["check", "--debug", "stage-2/wovec.wove"],
+			["check", "stage-2/wovec.wove"],
 		]
 		for arguments in commands:
 			result = subprocess.run([str(compiler), *arguments], cwd=root,

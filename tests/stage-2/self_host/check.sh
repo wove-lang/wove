@@ -100,7 +100,7 @@ stamp = path.stat()
 try:
     closing = original.rindex(b")")
     path.write_bytes(original[:closing] + original[closing + 1:])
-    for arguments in (("cc", "--check"), ("bin", "--release")):
+    for arguments in (("check",), ("build", "--release")):
         result = subprocess.run([sys.argv[1], *arguments], capture_output=True, timeout=60)
         assert result.returncode == 1 and not result.stdout, result
         diagnostic = json.loads(result.stderr)

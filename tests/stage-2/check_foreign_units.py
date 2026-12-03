@@ -34,7 +34,7 @@ def build(runner, compiler, root, fixture, case, parts, flags=()):
 	units += [root / name for name in (*case.get("sources", []), "wove_runtime.c")]
 	target = root / "app"
 	run = subprocess.run([runner, compiler, root / "image", target, sys.platform,
-		"", "", "4", str(len(units)), *units, "bin", "unused.wove", "-o", target,
+		"", "", "4", str(len(units)), *units, "build", "unused.wove", "-o", target,
 		"--cstd=c11", "--cflag=-O0", "--cflag=-fno-builtin", "--cflag=-I.", *(f"--cflag={flag}" for flag in flags)],
 		cwd=root, text=True, capture_output=True, check=True, timeout=60)
 	return tuple(map(int, run.stdout.split())), run.stderr, units

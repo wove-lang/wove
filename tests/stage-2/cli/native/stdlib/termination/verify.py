@@ -70,7 +70,7 @@ def main():
 				project = stage / f"{origin}-{standard}-{profile}"
 				stage_project(STDLIB, project, header, "termination/run.wove", standard, flags)
 				shutil.copy2(FIXTURES / "trace.h", project / "trace.h")
-				compile_program([installed, "bin", "main.wove", "-o", "out"], project, env)
+				compile_program([installed, "build", "main.wove", "-o", "out"], project, env)
 				check_exits(project, project / "out", project.name, cases)
 	print(f"stdlib termination: C, bundled, and project subprocesses checked in {len(standards) * len(profiles)} host profiles")
 

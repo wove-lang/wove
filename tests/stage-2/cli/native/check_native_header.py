@@ -42,8 +42,7 @@ def stage_project(fixtures, project, header, source, standard, flags, macro=None
 	# Header-local library dependencies apply only to linking, not native probes.
 	if libraries.is_file():
 		build["ldlibs"] = [row[0] for row in manifest_rows(libraries)]
-	config = {"profiles": [{"name": "default", "cc": {"cstd": standard},
-		"build": {"default": build}}]}
+	config = {"profiles": [{"name": "default", "build": {"default": {"cstd": standard, **build}}}]}
 	# Native consumers exercise Wove exports through the ordinary public library entry profile.
 	if library:
 		config["profiles"][0]["entry"] = {"lib": {"main.wove": None}}
@@ -62,7 +61,7 @@ def check_case(compiler, clang, runtime, fixtures, project, header, standard, fl
 		unavailable = None
 		check_only = True
 	if unavailable is not None or check_only:
-		result = subprocess.run([compiler, "cc", "--check", "main.wove"],
+		result = subprocess.run([compiler, "check", "main.wove"],
 			cwd=project, env=env, capture_output=True, timeout=30)
 		expected = {"exit": 1 if unavailable is not None else 0}
 		diagnostic = unavailable if unavailable is not None else "-"
@@ -75,7 +74,7 @@ def check_case(compiler, clang, runtime, fixtures, project, header, standard, fl
 		check_phase(project.name, "check", result, expected, fixtures, diagnostic)
 		return
 	artifact = "out-library.dylib" if sys.platform == "darwin" else "out-library.so"
-	result = subprocess.run([compiler, "bin", "main.wove", "-o", artifact if library else "out"],
+	result = subprocess.run([compiler, "build", "main.wove", "-o", artifact if library else "out"],
 		cwd=project, env=env, capture_output=True, timeout=30)
 	# Native failures preserve Clang's stream contract and leave no executable.
 	if native_error is not None:

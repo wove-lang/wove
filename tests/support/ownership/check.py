@@ -1,7 +1,7 @@
 # Copyright (c) 2026 wove contributors
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check exact cleanup ledgers using public Wove C emission and the shared allocator probe."""
+"""Check exact cleanup ledgers using published Wove module artifacts and the shared allocator probe."""
 
 import json
 import os
@@ -11,6 +11,9 @@ import subprocess
 import sys
 from pathlib import Path
 from tempfile import mkdtemp
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "native"))
+from artifacts import module_inventory
 
 
 # Retain commands and raw streams so a failed ownership ledger can be inspected directly.
@@ -57,16 +60,25 @@ def main():
         profile = {"profiles": [{"name": "default", "build": {"default": {
             "cflags": [*flags, "-I" + str(manifest.parent)]}}}]}
         (directory / "wovec.jsonc").write_text(json.dumps(profile) + "\n")
-        emitted = directory / ".wovec-cache/default/emitted/bin/main.c"
-        result = execute([str(compiler), "cc", str(manifest.parent / source), "-o", str(directory / "emitted")],
-                         directory, "emit")
+        emitted = directory / ".wovec-cache/default/emitted/bin/modules/modules.json"
+        result = execute([str(compiler), "build", str(manifest.parent / source), "-o", str(directory / "emitted")],
+                         directory, "build")
         assert result.returncode == 0, (label, result.stderr)
-        obj = directory / "emitted.o"
-        result = execute([*clang, "-std=c11", *flags, "-I", str(root / "runtime"),
-                          "-I", str(manifest.parent), "-Dmain=wove_test_main", "-c", str(emitted), "-o", str(obj)], directory, "compile")
-        assert result.returncode == 0, (label, result.stderr)
+        module_inventory(emitted)
+        inventory = json.loads(emitted.read_text())
+        objects = []
+        # Compile the actual authored module inputs against the independent tracked runtime below.
+        for row in inventory["files"]:
+            if not row["input"] or row["support"] == 3:
+                continue
+            obj = directory / row["object"]
+            result = execute([*clang, "-std=c11", *flags, "-I", str(root / "runtime"),
+                              "-I", str(manifest.parent), "-Dmain=wove_test_main", "-c",
+                              str(emitted.parent / row["name"]), "-o", str(obj)], directory, row["name"] + ".compile")
+            assert result.returncode == 0, (label, result.stderr)
+            objects.append(str(obj))
         program = directory / "program"
-        result = execute([*clang, "-std=c11", *flags, str(obj), str(manifest.parent / probe),
+        result = execute([*clang, "-std=c11", *flags, *objects, str(manifest.parent / probe),
                           str(runtime), "-o", str(program)], directory, "link")
         assert result.returncode == 0, (label, result.stderr)
         result = execute([str(program)], directory, "run")

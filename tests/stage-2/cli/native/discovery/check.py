@@ -9,6 +9,10 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "support/native"))
+from artifacts import generation_snapshot
+
+
 
 CHAIN_LENGTH = 140
 METADATA = '''
@@ -57,12 +61,12 @@ def check_edge_failure(root, entry, compilers, requested, code):
 	start = terminal.read_bytes().index(failed_use.encode())
 	end = start + len(failed_use)
 	for compiler in compilers:
-		result = subprocess.run([compiler, "cc", entry, "-o", "failed"], cwd=root, capture_output=True, timeout=30)
+		result = subprocess.run([compiler, "build", entry, "-o", "failed"], cwd=root, capture_output=True, timeout=30)
 		assert result.returncode == 1 and not result.stdout, result
 		diagnostic = json.loads(result.stderr)
 		assert diagnostic["code"] == code, diagnostic
 		assert diagnostic["location"] == {"kind": "source", "file": str(terminal), "start": start, "end": end}, diagnostic
-	assert not (root / ".wovec-cache/default/failed/bin/main.c").exists()
+	assert not (root / ".wovec-cache/default/failed/bin/modules/modules.json").exists()
 
 
 # Compare both emitted units and execute the same reached call chain.
@@ -72,13 +76,13 @@ def main():
 		root = Path(directory).resolve()
 		entry = write_graph(root)
 		entries = set(root.rglob("*"))
-		checked = subprocess.run([second, "cc", "--check", entry], cwd=root, capture_output=True, check=True, timeout=30)
+		checked = subprocess.run([second, "check", entry], cwd=root, capture_output=True, check=True, timeout=30)
 		assert not checked.stdout and not checked.stderr, checked
 		assert set(root.rglob("*")) == entries
-		subprocess.run([first, "cc", entry, "-o", "first"], cwd=root, check=True, timeout=30)
-		subprocess.run([second, "bin", entry, "-o", "discovery"], cwd=root, check=True, timeout=30)
-		assert (root / ".wovec-cache/default/first/bin/main.c").read_bytes() == (
-			root / ".wovec-cache/default/discovery/bin/main.c").read_bytes()
+		subprocess.run([first, "build", entry, "-o", "first"], cwd=root, check=True, timeout=30)
+		subprocess.run([second, "build", entry, "-o", "discovery"], cwd=root, check=True, timeout=30)
+		assert generation_snapshot(root / ".wovec-cache/default/first/bin/modules/modules.json") == generation_snapshot(
+			root / ".wovec-cache/default/discovery/bin/modules/modules.json")
 		run = subprocess.run([root / "discovery"], cwd=root, timeout=30)
 		assert run.returncode == 42, run
 		check_edge_failure(root, entry, (first, second), "./missing.wove", 27)

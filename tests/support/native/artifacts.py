@@ -1,0 +1,44 @@
+# Copyright (c) 2026 wove contributors
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+"""Validate module manifests and compare generated artifacts as opaque bytes."""
+
+import json
+from pathlib import Path
+
+
+# Validate declared flat filenames and object pairs without reading C or header contents.
+def module_inventory(manifest):
+	document = json.loads(manifest.read_text())
+	assert document.keys() == {"version", "files", "sources"} and document["version"] == 2, manifest
+	names = set()
+	objects = set()
+	sources = []
+	# Inventory rows, rather than generated source semantics, authorize each retained file.
+	for row in document["files"]:
+		assert row.keys() == {"name", "input", "object", "module", "support"}, row
+		name = row["name"]
+		assert isinstance(name, str) and name not in ("", ".", "..") and Path(name).name == name, row
+		assert name not in names and not (manifest.parent / name).is_symlink(), row
+		assert (manifest.parent / name).is_file(), row
+		names.add(name)
+		# Authored files use the exact cached identity that the manifest associates with their module.
+		if row["module"] is not None:
+			assert name in (row["module"] + ".c", row["module"] + ".h"), row
+		# Each primary C input has one identically spelled object stem, independent of queue order.
+		if row["input"]:
+			assert name.endswith(".c") and row["object"] == name[:-2] + ".o", row
+			assert row["object"] not in objects, row
+			objects.add(row["object"])
+			sources.append(name)
+		else:
+			assert row["object"] is None, row
+	assert sources == document["sources"] and sources, document["sources"]
+	assert {entry.name for entry in manifest.parent.iterdir()} == names | {manifest.name}, manifest
+	return {manifest.parent / name for name in names if name.endswith(".c")}
+
+
+# Compare complete owned generations without interpreting emitted source or header text.
+def generation_snapshot(manifest):
+	module_inventory(manifest)
+	return {entry.name: entry.read_bytes() for entry in manifest.parent.iterdir()}
