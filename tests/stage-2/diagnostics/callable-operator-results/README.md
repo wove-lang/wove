@@ -1,0 +1,32 @@
+<!--
+Copyright (c) 2026 wove contributors
+SPDX-License-Identifier: MIT OR Apache-2.0
+-->
+
+# Callable results at checked operator operands
+
+These cases preserve Source24 and the whole inner-call primary while explaining
+a checked callable result mismatch with `operator.operand_type_mismatch`. Only
+the existing completed Integer/Boolean operator whitelist supplies the operand,
+result and arity contract. The existing error-only context performs its single
+bounded ordinal walk; no callable provider or declaration evidence is invented.
+
+The 31 improved cases cover first/second/unary operands, comparisons whose result
+is bool, checked arithmetic/division, all three Boolean operators, binding and
+inline targets with/without arguments, conditional targets, aliases, formals,
+fields, shadowing/interning, metadata, imported/generic bodies, UTF-8/CRLF and
+result precedence before inner arity/argument/name errors. The 21 exact rejecting
+controls retain earlier operand and operator-result/arity errors, matching-result
+inner argument/arity failures, other consumer roles, excluded float/shift parents,
+native/worker calls, caller provenance and unrelated deferred conditional/field
+errors. Three matching Integer/Boolean programs retain strict native result42.
+
+Inline forwarders require the exact pending indirect call, original failed
+root/target and copied expected type. Return and existing argument contexts keep
+their precedence. No new operator family, cast, successful-path traversal or
+public packet field is introduced.
+
+The CLI manifest checks exact JSON/human output, poisoned output preservation,
+rejected publication to explicit output paths and strict accepted execution.
+The 53 graph cases include a reused legacy Boolean result-before-arity control.
+Existing operator packet units cover unchanged transport and presentation.
