@@ -3,13 +3,11 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Inspect saved Wove declarations through normal argv, configuration, graph and metadata readers.")
 
-	(use wove-file "./checked.wove" (only inspect_checked_snapshot))
+	(use wove-file "./snapshot.wove" (only inspect_snapshot))
+	(use wove-file "./symbols/command.wove" (only inspect_symbols_snapshot))
 	(use wove-file "./modules/command.wove" (only inspect_module_snapshot))
-	(use wove-file "./render.wove" (only write_navigation_response navigation_snapshot_digest))
-	(use wove-file "../project/snapshot.wove" (only current_project_snapshot (type ProjectSnapshot)))
 	(use wove-file "../files.wove" (only canonical_path))
 	(use wove-file "../environment.wove" (only capture_environment))
-	(use wove-file "../format/callers.wove" (only format_config_current))
 	(use wove-file "../inputs.wove" (only materialize_command_inputs))
 	(use wove-file "../entries/capacity.wove" (only command_input_capacity))
 	(use wove-file "../arguments.wove" (only frontend_capacity write_probe_options))
@@ -19,15 +17,10 @@
 	(use wove-file "../../cli/command/resolve.wove" (only (type CommandInvocation) command_argv_setting))
 	(use wove-file "../../config/project.wove" (only (type ProjectSetting) project_name_node project_name_width))
 	(use wove-file "../../json/reader.wove" (only (type JsonNode)))
-	(use wove-file "../../source/graph.wove" (only graph_selection))
-	(use wove-file "./target/context.wove" (only (type InspectTarget) load_inspect_graph inspect_target_current))
-	(use wove-file "../../source/scan.wove" (only check_source_form build_source_tree (type SourceNode)))
-	(use wove-file "../../source/module.wove" (only read_module_for_target (type SelectedDeclaration)))
-	(use wove-file "../../source/navigation.wove" (only select_navigation_declaration))
+	(use wove-file "./target/context.wove" (only load_inspect_graph))
 	(use wove-file "../../text/decimal.wove" (only read_decimal_digits))
 	(use wove-file "../../text/bytes.wove" (only same_bytes))
 	(use wove-file "../../text/copy.wove" (only append_bytes))
-	(use wove-file "../../io/stdio.wove" (only write_stdout))
 
 	(let references_word "references")
 	(let callers_word "callers")
@@ -35,11 +28,13 @@
 	(let declaration_word "declaration")
 	(let function_word "function")
 	(let module_word "module")
+	(let symbols_word "symbols")
+	(let name_usage "inspect name lookup requires --name NAME and an optional ROOT")
+	(let symbols_usage "inspect symbols requires TEXT and an optional ROOT")
+	(let root_usage "inspect name lookup requires a configured entry, ROOT, or --file PATH")
 	(let default_profile_word "default")
 	(let query_usage "inspect requires QUERY FILE BYTE_OFFSET and an optional ROOT")
 	(let module_usage "inspect module requires FILE and an optional ROOT")
-	(let newline "\n")
-	(let bounded_output "{\"schema_version\":1,\"query\":\"declaration\",\"status\":\"truncated\",\"complete\":false,\"declaration\":null,\"diagnostics\":[{\"reason\":\"output_limit\",\"limit_bytes\":4194304}]}\n")
 
 	(fn navigation_invocation
 		(:doc "Select configured roots through normal check-only input materialization after removing query operands.")
@@ -70,92 +65,6 @@
 			(let end (call append_bytes &(decoded.range 0u32 length) (&mut value) 0u32))
 			(return (move value))))
 
-	(fn inspect_snapshot
-		(:doc "Admit and select the query file independently so unrelated graph failures do not erase established authored facts.")
-		(params (snapshot &ProjectSnapshot) (roots &[][]u8) (config &[]u8)
-			(options &[]u8) (profile &[]u8) (flags &[]u8) (path &[]u8) (position u32) (query u32) (checked_semantics bool) (target_info &InspectTarget))
-		(returns i32)
-		(body
-			(let arena &(snapshot/workspace.get arena))
-			(let files &snapshot/files)
-			(let-mut file -1i32)
-			(for
-				(:doc "Use the canonical path identity from the loaded graph, never a spelling match between identifiers.")
-				(let index input) &files
-				(body
-					(if (call same_bytes &arena input/path_start input/path_end &path 0u32 path.len)
-						(then (set file input/identity)))))
-			(let-mut source_start 0u32)
-			(let-mut source_end 0u32)
-			(if
-				(:doc "An unavailable file still produces a complete JSON error envelope for this source snapshot.")
-				file.not-ltz
-				(then
-					(set source_start files[file.to-u32]/source_start)
-					(set source_end files[file.to-u32]/source_end)))
-			(let source &(arena.range source_start source_end))
-			(let checked (call check_source_form &source))
-			(let-mut error checked/error)
-			(let-mut start checked/start)
-			(let-mut end checked/end)
-			(let-mut nodes ([]:alloc SourceNode checked/rows))
-			(let-mut selected ([]:alloc SelectedDeclaration checked/rows))
-			(let-mut declaration -1i32)
-			(if
-				(:doc "Do not inspect a source absent from the resolved loader inventory.")
-				file.ltz
-				(then (set error 27u32) (set start 0u32) (set end 0u32))
-				(else
-					(if
-						(:doc "Only successfully parsed source rows enter the existing module selector.")
-						error.eqz
-						(then
-							(let built (call build_source_tree &source checked (&mut nodes)))
-							(let module (call read_module_for_target &source &nodes built (call graph_selection snapshot/resolved) (&mut selected) &flags))
-							(set error module/error)
-							(set start module/start)
-							(set end module/end)
-							(if
-								(:doc "An offset beyond EOF is invalid; EOF itself selects no half-open declaration.")
-								(position.gt source.len)
-								(then (set error 7u32) (set start source.len) (set end source.len)))
-							(if
-								(:doc "Only successful admission converts its nonnegative selected count into the navigation array domain; blocked cfg decisions remain unavailable.")
-								error.eqz
-								(then (set declaration (call select_navigation_declaration &source &nodes &selected module/count.to-u32 position))))))))
-			(let current (bool:and (call format_config_current &config)
-					(bool:and (call current_project_snapshot &arena &files &(snapshot/workspace.get disk))
-					(call inspect_target_current &target_info &options))))
-			(let digest (call navigation_snapshot_digest &(arena.range 0u32 snapshot/length) &files &roots &config &options &profile &target_info))
-			(if
-				(:doc "Checked queries reuse this exact admission, configuration, digest and captured source graph.")
-				checked_semantics
-				(then (return (call inspect_checked_snapshot &snapshot &roots &config &options &profile
-					&flags &path position &source &nodes file declaration &digest error start end query &target_info))))
-			(let-mut capacity 4096u32)
-			(while
-				(:doc "Retry JSON serialization only; never reload, resolve or analyze the same request twice for output growth.")
-				(bool true)
-				(body
-					(let-mut output ([]:alloc u8 capacity))
-					(let result (call write_navigation_response (&mut output) &(arena.range 0u32 snapshot/length) &files
-							&roots snapshot/resolved &config &options &profile &flags &path position
-							&source &nodes file declaration &digest error start end current &target_info))
-					(if
-						(:doc "Only complete valid JSON reaches stdout; partial analysis returns a nonzero process status alongside its facts.")
-						result/error.eqz
-						(then
-							(let written (bool:and (call write_stdout &(output.range 0u32 result/written)) (call write_stdout &newline)))
-							(if written.not (then (return 2i32)))
-							(return (if (current.and (error.eqz.and snapshot/resolved/error.eqz)) (then 0i32) (else 1i32)))))
-					(if
-						(:doc "A bounded error replaces any truncated JSON and explicitly states the result limit.")
-						(bool:or (result/error.not-eq 1u32) (capacity.eq 4194304u32))
-						(then
-							(let written (call write_stdout &bounded_output))
-							(return 1i32)))
-					(set capacity (capacity.add capacity))))))
-
 	(fn run_inspect_command
 		(:doc "Resolve a saved-file query and optional root override, observing a target only when the selected graph genuinely needs one.")
 		(:expect (tests "stage-2/cli/native/inspect/check.py") (issues "gh:wove-lang/wove:1555"))
@@ -163,51 +72,88 @@
 			(arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting)) (returns i32)
 		(body
 			(if
-				(:doc "Every query requires a saved file; position queries also require an offset, and all queries permit one root override.")
-				(bool:or (invocation/operands.lt 2i32) (invocation/operands.gt 4i32))
+				(:doc "All forms need a query word; position queries retain their existing maximum arity.")
+				(bool:or (invocation/operands.lt 1i32) (invocation/operands.gt 4i32))
 				(then (return (call report_argv 12u32 0i32 &query_usage (bool false)))))
+			(let name_option (call command_argv_setting &arguments invocation/rows -10i32))
+			(let file_option (call command_argv_setting &arguments invocation/rows -11i32))
+			(if
+				(:doc "A selector supplies one exact name and at most one defining file, never conflicting repeated controls.")
+				(bool:or (name_option/count.gt 1i32) (file_option/count.gt 1i32))
+				(then (return (call report_argv 3u32 0i32 &invalid_arguments (bool false)))))
+			(let named name_option/row.not-ltz)
 			(let query_row (call first_command_argument &arguments 0i32 invocation/rows -1i32))
-			(let file_row (call first_command_argument &arguments query_row.inc invocation/rows -1i32))
-			(let offset_row (call first_command_argument &arguments file_row.inc invocation/rows -1i32))
+			(let operand_row (call first_command_argument &arguments query_row.inc invocation/rows -1i32))
+			(let offset_row (call first_command_argument &arguments operand_row.inc invocation/rows -1i32))
 			(let query arguments[query_row.to-u32])
 			(let-mut query_kind 0u32)
 			(let module_query (call same_bytes &bytes query/start query/end &module_word 0u32 module_word.len))
-			(let root_row (if module_query (then offset_row) (else (call first_command_argument &arguments offset_row.inc invocation/rows -1i32))))
+			(let symbols_query (call same_bytes &bytes query/start query/end &symbols_word 0u32 symbols_word.len))
 			(let declaration_query (call same_bytes &bytes query/start query/end &declaration_word 0u32 declaration_word.len))
 			(if (call same_bytes &bytes query/start query/end &references_word 0u32 references_word.len) (then (set query_kind 1u32)))
 			(if (call same_bytes &bytes query/start query/end &callers_word 0u32 callers_word.len) (then (set query_kind 2u32)))
 			(if (call same_bytes &bytes query/start query/end &callees_word 0u32 callees_word.len) (then (set query_kind 3u32)))
 			(if (call same_bytes &bytes query/start query/end &function_word 0u32 function_word.len) (then (set query_kind 4u32)))
 			(if module_query (then (set query_kind 5u32)))
+			(if symbols_query (then (set query_kind 6u32)))
 			(if
-				(:doc "Module queries have no byte offset; the existing position-query arity diagnostic remains unchanged.")
-				(bool:and module_query.not (invocation/operands.lt 3i32))
+				(:doc "Module and discovery queries cannot also request an exact declaration name.")
+				(bool:and named (module_query.or symbols_query))
+				(then (return (call report_argv 3u32 query/argv_index &invalid_arguments (bool false)))))
+			(if
+				(:doc "Existing source-position arity errors retain their original diagnostic before query dispatch.")
+				(bool:and (named.not.and (symbols_query.not.and module_query.not)) (invocation/operands.lt 3i32))
 				(then (return (call report_argv 12u32 0i32 &query_usage (bool false)))))
 			(if
-				(:doc "Unknown query names fail before any graph work.")
+				(:doc "Unknown query words fail without loading a graph.")
 				(declaration_query.not.and query_kind.eqz)
 				(then (return (call report_argv 3u32 query/argv_index &invalid_arguments (bool false)))))
 			(if
-				(:doc "A module command accepts one file and at most one explicit root.")
-				(bool:and module_query (invocation/operands.gt 3i32))
+				(:doc "An exact name leaves only one optional positional root.")
+				(bool:and named (invocation/operands.gt 2i32))
+				(then (return (call report_argv 12u32 query/argv_index &name_usage (bool false)))))
+			(if
+				(:doc "Discovery needs its literal substring and permits one explicit root.")
+				(bool:and symbols_query (bool:or (invocation/operands.lt 2i32) (invocation/operands.gt 3i32)))
+				(then (return (call report_argv 12u32 query/argv_index &symbols_usage (bool false)))))
+			(if
+				(:doc "The module command keeps one file and at most one root.")
+				(bool:and module_query (bool:or (invocation/operands.lt 2i32) (invocation/operands.gt 3i32)))
 				(then (return (call report_argv 12u32 query/argv_index &module_usage (bool false)))))
+			(if
+				(:doc "A defining-file option narrows name lookup, rather than silently overriding a source-position file.")
+				(bool:and (file_option/row.not-ltz) (named.not.and symbols_query.not))
+				(then (return (call report_argv 3u32 query/argv_index &invalid_arguments (bool false)))))
+			(let root_row (if
+				(:doc "An exact name leaves its first positional operand for the optional root.")
+				named (then operand_row)
+				(else (if
+					(:doc "Module/discovery forms use the next operand after their file or substring as the root.")
+					(module_query.or symbols_query) (then offset_row)
+					(else (call first_command_argument &arguments offset_row.inc invocation/rows -1i32))))))
+			(let file_row (if (named.or symbols_query) (then file_option/row) (else operand_row)))
 			(let checked_option (call command_argv_setting &arguments invocation/rows -9i32))
-			(let checked_semantics (bool:and module_query.not (bool:or checked_option/scalar.gtz query_kind.gtz)))
+			(let checked_semantics (bool:and (module_query.not.and symbols_query.not) (bool:or checked_option/scalar.gtz query_kind.gtz)))
 			(let-mut position 0u32)
 			(if
-				(:doc "Only position queries parse an offset; a module root operand must never be treated as a number.")
-				module_query.not
+				(:doc "Only a source-position selector interprets a positional offset as a number.")
+				(named.not.and (module_query.not.and symbols_query.not))
 				(then
 					(let offset arguments[offset_row.to-u32])
 					(let parsed (call read_decimal_digits &bytes offset/start offset/end 429496729u32 5u32))
 					(if parsed/valid.not (then (return (call report_argv 3u32 offset/argv_index &invalid_arguments (bool false)))))
 					(set position parsed/magnitude)))
-			(let query_file arguments[file_row.to-u32])
-			(let path (call canonical_path &(bytes.range query_file/start query_file/end)))
+			(let-mut path ([]:alloc u8 0u32))
 			(if
-				(:doc "A missing or invalid path retains its authored operand rather than publishing an empty canonical query location.")
-				path.len.eqz
-				(then (return (call report_file &(bytes.range query_file/start query_file/end) 64u32 0u32 0u32 &unreadable_file (bool false)))))
+				(:doc "A supplied file keeps normal saved-file admission and canonical path behavior; name discovery need not invent a file.")
+				file_row.not-ltz
+				(then
+					(let query_file arguments[file_row.to-u32])
+					(set path (call canonical_path &(bytes.range query_file/start query_file/end)))
+					(if
+						(:doc "A missing path retains its authored operand diagnostic.")
+						path.len.eqz
+						(then (return (call report_file &(bytes.range query_file/start query_file/end) 64u32 0u32 0u32 &unreadable_file (bool false)))))))
 			(let environment (call capture_environment))
 			(let-mut effective ([]:alloc CommandArgument arguments.len.inc))
 			(let-mut count 0i32)
@@ -218,7 +164,8 @@
 					(let item arguments[row.to-u32])
 					(if
 						(:doc "The checked-query switch is consumed here and must not enter normal source input materialization.")
-						(bool:and (item/rule.not-eq -9i32) (bool:or (item/rule.not-eq -1i32) (row.eq root_row)))
+						(bool:and (bool:and (item/rule.not-eq -9i32) (bool:and (item/rule.not-eq -10i32) (item/rule.not-eq -11i32)))
+							(bool:or (item/rule.not-eq -1i32) (row.eq root_row)))
 						(then (effective.set count.to-u32 item) (set count count.inc)))))
 			(effective.set count.to-u32 (CommandArgument.new (rule -5i32) (form 1u32) (argv_index 0i32)
 					(start 0u32) (end 0u32) (scalar 1u32) (span_known (bool false))))
@@ -235,6 +182,10 @@
 					(let failed nodes[inputs/invalid.to-u32])
 					(return (call report_source &project_file 3u32 failed/key_start failed/key_end &invalid_config &config (bool false)))))
 			(if inputs/ambiguous.not-ltz (then (return (call report_argv 12u32 inputs/ambiguous &invalid_arguments (bool false)))))
+			(if
+				(:doc "Name lookup follows configured or explicit roots; without either, only an explicit defining file can supply the existing file-root fallback.")
+				(inputs/operands.eqz.and path.len.eqz)
+				(then (return (call report_argv 12u32 0i32 &root_usage (bool false)))))
 			(let root_count (if inputs/operands.eqz (then 1u32) (else inputs/operands.to-u32)))
 			(let-mut paths ([]:alloc []u8 root_count))
 			(let-mut order ([]:alloc i32 root_count))
@@ -270,6 +221,14 @@
 				module_query
 				(then (return (call inspect_module_snapshot &graph/snapshot &paths &config &(options.range 0u32 frontend/probe_end)
 					&profile &flags &path &graph/target))))
+			(if
+				(:doc "Discovery and exact-name selection share the same loaded graph and never fall back to source-text matching.")
+				(named.or symbols_query)
+				(then
+					(let selected_text arguments[(u32:from-i32 (if named (then name_option/row) (else operand_row)))])
+					(return (call inspect_symbols_snapshot &graph/snapshot &paths &config &(options.range 0u32 frontend/probe_end)
+						&profile &flags &(bytes.range selected_text/start selected_text/end) &path named query_kind
+						&(bytes.range query/start query/end) checked_semantics &graph/target))))
 			(return (call inspect_snapshot &graph/snapshot &paths &config &(options.range 0u32 frontend/probe_end)
 					&profile &flags &path position query_kind checked_semantics &graph/target))))
 
