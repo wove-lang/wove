@@ -512,10 +512,10 @@ and an owned `resolved_type`. It is independent of error code 1. Omitted
 severity retains the existing error meaning and byte-for-byte error JSON.
 Human output uses `warning[1 conversion.same_type]` from the same packet.
 
-Only a successful `cc --check` root reports warnings, after native facts,
+Only a successful `check` root reports warnings, after native facts,
 invariants and unused-selector errors have completed. Warnings use stderr,
 leave successful status and invariant stdout intact, and do not consume the
-error budget. Ordinary `cc`, `bin`, `fmt` and configuration policy are unchanged.
+error budget. Build, format and configuration policy are unchanged.
 A rendering or stream failure still fails. Failed-graph retries do not warn.
 
 The reader compares completed integer conversion 33 or floating conversion

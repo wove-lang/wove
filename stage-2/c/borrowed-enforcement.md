@@ -75,7 +75,7 @@ The factory result, immutable captures, prototypes and unwrap retain `T`.
 
 The external manifest in `tests/stage-2/cli/native/descriptor-provenance/` runs
 safe native controls and checks exact diagnostic records for invalid programs.
-All lifetime violations use `cc --check` and are never executed. Controls cover
+All lifetime violations use `check` and are never executed. Controls cover
 single evaluation, lexical cleanup, forwarding, same-origin and explicit-none
 branches, later paired formals, renamed imports, disjoint owner fields and a
 real explicit Locale. Native carrier controls include a high-bit unsigned

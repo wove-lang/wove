@@ -13,7 +13,7 @@ Short syntax, rules and examples—not a design rationale. Detailed constraints 
 
 ## Quick start
 
-Save as `hello.wove`, then run `wovec bin hello.wove -o ./hello` and `./hello`.
+Save as `hello.wove`, then run `wovec build hello.wove -o ./hello` and `./hello`.
 
 ```lisp
 (module hello
@@ -147,7 +147,7 @@ Counts, capacities, indices, range endpoints and indexed-loop positions are `u32
 | Construct an enum | `Status:Ok`, `(Status:Failed 7i32)`; canonical `(enum:new Status Failed 7i32)`. |
 | Default a copyable enum | `Status.alloc`: first variant, zeroed payload. |
 | Chain reads | `rows[i]/header/size.gtz`: index, field path, typed operation. |
-| Checked field bound | `(size (:invariant (min-val 0i32)) i32)`; `cc --check` reports provable violations. |
+| Checked field bound | `(size (:invariant (min-val 0i32)) i32)`; `check` reports provable violations. |
 
 ## Control flow
 
@@ -217,17 +217,16 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 
 | Command | Use |
 | --- | --- |
-| `wovec bin hello.wove -o ./hello` | Build an executable. |
-| `wovec cc -o ./hello hello.wove` | Emit C under `.wovec-cache/default/hello/bin/main.c`. |
-| `wovec cc --check --human hello.wove` | Check without C emission; terminal diagnostics. Default: JSON Lines. |
-| `wovec fmt hello.wove` | Format in place. |
+| `wovec build hello.wove -o ./hello` | Build an executable. |
+| `wovec check --human hello.wove` | Check sources; terminal diagnostics. Default: JSON Lines. |
+| `wovec format hello.wove` | Format in place. |
 | `wovec test checks.wove`, `wovec test checks.wove --list` | Run / list inline tests in reachable modules. |
 | `wovec inspect symbols answer hello.wove` | Discover active declared names; select exactly with `inspect declaration --name answer hello.wove`. |
 | `wovec inspect function --file hello.wove --line 6 --column 5` | Query saved source at a one-based line and Unicode-scalar column. |
 | `wovec inspect declaration hello.wove 18` | JSON query at a UTF-8 byte position; `--checked` adds checked function signatures and callable-alias types. |
 | `wovec inspect references hello.wove 18` | Named-function references; also `callers`, `callees`. [Queries](stage-2/driver/inspect/README.md). |
 | `wovec inspect expression hello.wove 18` | Exact checked expression type, selected place and retained immediate provenance. |
-| `wovec help`, `wovec help bin` | Commands / command-specific options. |
+| `wovec help`, `wovec help build` | Commands / command-specific options. |
 | `--time` | Phase and total wall time on stderr; also profile `"time": true`. [Details](docs/language-notes.md#timing). |
 
 From a compiler checkout, use `build/wovec` if `wovec` is outside your PATH.

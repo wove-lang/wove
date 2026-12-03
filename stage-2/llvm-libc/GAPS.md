@@ -589,7 +589,7 @@ reads. Clang folded all 24,792 comparisons across the 240 configurations
 to equality. The host fixture also links under C11, C17, and C23 with
 standard, POSIX, and extension modes, including unsigned plain `char`.
 The glibc X/Open cases with an invalid expansion verify Clang's diagnostic
-through `wovec bin`.
+through `wovec build`.
 
 | Members | Coverage or outstanding contract |
 | --- | --- |
@@ -1275,7 +1275,7 @@ nine declarations. The macOS 27.2 SDK hides them in all audited profiles.
 Glibc changed the ordering families from by-value arguments to const pointers
 in version 2.31. The provider authors the current pointer signatures. Wove
 checks calls, types and borrows against those trusted declarations; it does
-not audit the C prototypes in `cc --check`. Clang owns incompatibilities
+not audit the C prototypes in `check`. Clang owns incompatibilities
 when the emitted native calls are compiled. Optional/prototype annotations
 do not replace that native compilation boundary.
 [Glibc 2.31 release notes](https://sourceware.org/legacy-ml/libc-announce/2020/msg00001.html)
@@ -2022,7 +2022,7 @@ visibility. Darwin supplies that declaration through explicit
 `<xlocale.h>` inclusion.
 
 Selected fixed operands retain their declared Wove slots. Clang processes the emitted calls when a native build
-succeeds or `bin` publishes an artifact. Function availability remains a
+succeeds or `build` publishes an artifact. Function availability remains a
 separate observation. Native errors retain the original Clang diagnostics
 and the defining operand span. The batch reuses the ordinary serial C
 preamble and its selected include order. See [#1111](https://github.com/wove-lang/wove/issues/1111).

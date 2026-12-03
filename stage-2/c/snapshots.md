@@ -49,8 +49,8 @@ ownership and remains valid after the native source changes or its owner
 is released.
 
 Only selected declarations are checked. Native result validation reuses
-the complete preamble batch used for fixed operands in `cc --check` and
-`bin`; it adds no per-getter frontend. A `c-ext-macro` result is captured once
+the complete preamble batch used for fixed operands in `check` and
+`build`; it adds no per-getter frontend. A `c-ext-macro` result is captured once
 and asserted beside its actual expansion, so typed, literal, type-token
 and member-token operands retain their original meaning. If byte macros
 are selected, the same batch checks the ordinary serial C unit containing
