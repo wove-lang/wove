@@ -83,9 +83,13 @@
 
 	(use wove-file "../source/array_replace.wove" (only is_array_replace   ))
 
+	(use wove-file "./prepared/members.wove" (only (type PreparedMemberTypes) prepared_member_type))
+
 	(use wove-file "./prepared/helpers.wove" (only (type PreparedHelpers)))
 
 	(use wove-file "./prepared/prepare.wove" (only prepare_helpers))
+
+	(use wove-file "./prepared/runtime.wove" (only is_runtime_operation))
 
 	(use wove-file "./naming/types.wove" (only (value module_token_collision) (value declaration_name_collision)))
 
@@ -101,7 +105,7 @@
 
 	(use wove-file "../text/position.wove" (only (type BytePosition)))
 
-	(use wove-file "../text/write_result.wove" (only written_offset (type WriteResult)))
+	(use wove-file "../text/write_result.wove" (only written_offset write_failed (type WriteResult)))
 
 	(use wove-file "./inline_extents.wove" (only write_c_inline_extent))
 
@@ -142,7 +146,6 @@
 
 	(use wove-file "../scalar/array/types.wove" (only is_array_owner optional_byte_owner_type is_optional_owner optional_owner_payload))
 	(use wove-file "../scalar/records.wove" (only is_owned_row_layout owning_element_index count_declarations record_index is_record_type is_native_record is_buffered_record buffered_record_layout place_reference_type is_payload_enum is_place_reference is_mutable_place_reference record_receiver_type place_borrow_kind is_native_integer is_typed_slice slice_element_type is_readable_slice is_writable_slice is_owning_record is_initialized_array_element is_initialized_value_layout array_owner_element (type ScalarRecord)))
-	(use wove-file "../scalar/type_sites.wove" (only target_numeric_site))
 
 	(use wove-file "./field_uses.wove" (only native_field_use_capacity collect_native_field_uses))
 
@@ -420,62 +423,6 @@
 					(return (call c_byte (&mut output) offset digit writing))))
 			(return (call write_integer_literal &source row
 				(&mut output) offset writing))))
-
-	(fn is_runtime_operation
-		(:doc `Identify the checked operations that use the shared runtime ABI.`)
-		(:pragma (inline always))
-		(params (kind u32))
-		(returns bool)
-		(body
-			(if (kind.eq owned_field_view_kind) (then (return (bool true))))
-			(if ((kind.eq buffered_record_borrow_kind).or ((kind.eq array_try_copy_kind).or (kind.eq checked_foreign_handle_kind))) (then (return (bool true))))
-			(if
-				(:doc "Capture each owner and index before inspecting native byte-tail metadata or bytes.")
-				((kind.eq native_tail_report_borrow_kind).or
-					((kind.eq native_tail_report_kind).or (kind.eq native_tail_load_kind)))
-				(then (return (bool true))))
-			(if
-				(:doc "Native vector operations capture the owner, view, and index once.")
-				((kind.eq native_cstrs_view_kind).or
-					((kind.eq native_cstrs_len_kind).or (kind.eq native_cstrs_load_kind)))
-				(then (return (bool true))))
-			(if
-				(:doc "Optional shared windows and their checks use the captured descriptor.")
-				((kind.eq try_slice_kind).or
-					(((kind.eq optional_view_absent).or (kind.eq buffered_record_absent)).or
-						(kind.eq optional_view_unwrap)))
-				(then (return (bool true))))
-			(if
-				(:doc "Optional construction or allocation captures its operand once.")
-				((kind.eq optional_some).or (kind.eq array_try_alloc_kind))
-				(then (return (bool true))))
-			(if
-				(:doc "Named conversions and recoverable integer operations capture their operands once.")
-				((((call is_integer_check kind).or (call is_array_growth kind)).or
-					((call is_integer_byte_conversion kind).or (call is_float_conversion kind))).or
-					(((call is_owner_take kind).or
-						((kind.eq (call owned_field_loan_kind)).or (kind.eq scoped_field_loan))).or
-						((kind.eq c_value_snapshot_expression).or
-							((kind.eq (call native_alloc_kind)).or (call is_native_owner_write_loan kind)))))
-				(then (return (bool true))))
-			(if ((kind.eq indexed_row_owner).or (call is_array_replace kind)) (then (return (bool true))))
-			(if
-				(:doc "Pool and queue operations and fallible or pooled jobs must be captured in source order.")
-				(((call is_worker_pool_operation kind).or (call is_worker_queue_access kind)).or
-					((kind.eq worker_map_kind).or ((kind.eq worker_spawn_on_kind).or (kind.eq worker_try_spawn_kind))))
-				(then (return (bool true))))
-			(if
-				(:doc "A bit count uses the exact-width runtime helper even in test-only units.")
-				((call word_bit_count_type kind).gtz)
-				(then (return (bool true))))
-			(return ((((call is_integer_division kind).or
-					((kind.eq (call optional_unwrap_kind)).or (kind.eq borrowed_record_unwrap_kind))).or (((call word_count_type kind).gtz).or (call is_fixed_access kind))).or
-				(((kind.eq (call native_handle_borrow_kind)).or (kind.eq (call native_handle_consume_kind))).or
-					((kind.eq 33u32).or
-						((kind.eq 36u32).or
-							((kind.eq 37u32).or
-								((kind.eq 40u32).or
-									((kind.eq 41u32).or (kind.eq 44u32)))))))))))
 
 	(fn requires_value_temporary
 		(:doc `Identify expressions with their own evaluation step when nested in another expression.`)
@@ -1976,7 +1923,7 @@
 		leaves a result temporary available to the statement writer.`)
 		(params (source &[]u8) (nodes &[]SourceNode) (root i32) (caller ScalarFunction)
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
-			(statements &[]ScalarStatement) (records &[]ScalarRecord) (bindings (mut BindingView)) (expressions &[]ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
+			(statements &[]ScalarStatement) (records &[]ScalarRecord) (members &PreparedMemberTypes) (expressions &[]ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let tree_base caller/name_base)
@@ -2037,7 +1984,7 @@
 								(then
 									(let callee functions[expression/target.to-u32])
 									(cursor.set (call write_c_argument_call &source
-										&nodes &parameters &records (&mut bindings)
+										&nodes &parameters &records &members
 										&expressions expression caller callee index
 										(&mut output) cursor &name_plan writing))))
 							(if
@@ -2287,14 +2234,14 @@
 		(:doc `Evaluate one header value and save it before evaluating any following value.`)
 		(params (source &[]u8) (nodes &[]SourceNode) (root i32) (slot i32) (caller ScalarFunction)
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
-			(statements &[]ScalarStatement) (records &[]ScalarRecord) (bindings (mut BindingView)) (expressions &[]ScalarExpression)
+			(statements &[]ScalarStatement) (records &[]ScalarRecord) (members &PreparedMemberTypes) (expressions &[]ScalarExpression)
 			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let tree_base caller/name_base)
 			(let prepared (call write_nested_values &source &nodes
 				root caller &functions &parameters
-				&statements &records (&mut bindings) &expressions (&mut output) offset &name_plan writing))
+				&statements &records &members &expressions (&mut output) offset &name_plan writing))
 			(let initialized (call write_temporary_declaration &source &nodes
 				&records slot expressions[root.to-u32]/type
 				(&mut output) prepared &name_plan writing))
@@ -2307,7 +2254,7 @@
 		(:doc `Capture a view, moved array, or both range bounds before opening the loop body.`)
 		(params (source &[]u8) (nodes &[]SourceNode) (index i32) (caller ScalarFunction)
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
-			(statements &[]ScalarStatement) (records &[]ScalarRecord) (bindings (mut BindingView)) (expressions &[]ScalarExpression)
+			(statements &[]ScalarStatement) (records &[]ScalarRecord) (members &PreparedMemberTypes) (expressions &[]ScalarExpression)
 			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
@@ -2328,7 +2275,7 @@
 				(then
 					(cursor.set (call write_value_capture &source &nodes
 						root index caller &functions &parameters
-						&statements &records (&mut bindings) &expressions (&mut output)
+						&statements &records &members &expressions (&mut output)
 						cursor &name_plan writing))
 					(last.set nodes[root.to-u32]/next_sibling)))
 			(let-mut slot block)
@@ -2340,7 +2287,7 @@
 					(slot.set owner)))
 			(cursor.set (call write_value_capture &source &nodes
 				last slot caller &functions &parameters
-				&statements &records (&mut bindings) &expressions
+				&statements &records &members &expressions
 				(&mut output) cursor &name_plan writing))
 			(if
 				(:doc "The loop owns the captured array while its count and backing address remain stable.")
@@ -2361,7 +2308,7 @@
 		(:doc `Write one checked statement after evaluating its nested values.`)
 		(params (source &[]u8) (nodes &[]SourceNode) (index i32) (caller ScalarFunction)
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
-			(statements &[]ScalarStatement) (records &[]ScalarRecord) (bindings (mut BindingView)) (expressions &[]ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
+			(statements &[]ScalarStatement) (records &[]ScalarRecord) (members &PreparedMemberTypes) (expressions &[]ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let tree_base caller/name_base)
@@ -2399,7 +2346,7 @@
 				(kind.eq for_statement)
 				(then (return (call write_for_statement &source &nodes
 					index caller &functions &parameters
-					&statements &records (&mut bindings) &expressions
+					&statements &records &members &expressions
 					(&mut output) offset &name_plan writing))))
 			(if
 				(:doc "A value-less return releases active owners without evaluating an expression.")
@@ -2416,7 +2363,7 @@
 				(then
 					(let captured (call write_value_capture &source &nodes
 						root index caller &functions &parameters
-						&statements &records (&mut bindings) &expressions
+						&statements &records &members &expressions
 						(&mut output) offset &name_plan writing))
 					(return (call write_owner_assignment &source &nodes statement
 						&parameters &records &expressions
@@ -2446,7 +2393,7 @@
 					(condition_prefix.set 9u32)))
 			(cursor.set (call write_nested_values &source &nodes
 				root caller &functions &parameters
-				&statements &records (&mut bindings) &expressions
+				&statements &records &members &expressions
 				(&mut output) cursor &name_plan writing))
 			(if
 				(:doc "Evaluate the match subject once and switch on the integer value or variant ordinal.")
@@ -2692,7 +2639,7 @@
 		(:doc `Write nested statements and open and close each block at its checked source-tree boundaries.`)
 		(params (source &[]u8) (nodes &[]SourceNode) (function ScalarFunction)
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
-			(statements &[]ScalarStatement) (records &[]ScalarRecord) (bindings (mut BindingView)) (expressions &[]ScalarExpression)
+			(statements &[]ScalarStatement) (records &[]ScalarRecord) (members &PreparedMemberTypes) (expressions &[]ScalarExpression)
 			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
@@ -2774,7 +2721,7 @@
 							(cursor.set (call write_statement &source &nodes
 								index function
 								&functions &parameters
-								&statements &records (&mut bindings) &expressions
+								&statements &records &members &expressions
 								(&mut output) cursor &name_plan writing))
 							(let first statement/first)
 							(if
@@ -2811,9 +2758,10 @@
 		(:doc `Write a checked function definition and its statements in source order.`)
 		(params (source &[]u8) (nodes &[]SourceNode) (function ScalarFunction)
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
-			(statements &[]ScalarStatement) (records &[]ScalarRecord) (bindings (mut BindingView)) (expressions &[]ScalarExpression) (output (mut []u8)) (offset WriteResult) (private_helpers bool) (name_plan &NamePlan) (writing bool))
+			(statements &[]ScalarStatement) (records &[]ScalarRecord) (members &PreparedMemberTypes) (expressions &[]ScalarExpression) (output (mut []u8)) (offset WriteResult) (private_helpers bool) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
+			(if members/complete.not (then (return (call write_failed))))
 			(let-mut cursor (call write_signature &source &nodes
 				function &parameters &records (bool false) private_helpers
 				(&mut output) offset &name_plan writing))
@@ -2833,7 +2781,7 @@
 					(index.set index.inc)))
 			(cursor.set (call write_body &source &nodes
 				function &functions &parameters
-				&statements &records (&mut bindings) &expressions
+				&statements &records &members &expressions
 				(&mut output) cursor &name_plan writing))
 			(cursor.set (call c_byte (&mut output) cursor 125u8 writing))
 			(cursor.set (call c_byte (&mut output) cursor 10u8 writing))
@@ -2844,96 +2792,18 @@
 					function (&mut output) cursor &name_plan writing))))
 			(return cursor)))
 
-	(fn uses_runtime
-		(:doc `Detect whether a checked expression or a signature needs the shared C runtime.`)
-		(params (expressions &[]ScalarExpression) (parameters &[]ScalarParameter) (records &[]ScalarRecord))
-		(returns bool)
-		(body
-			(let-mut index 0i32)
-			(while
-				(:doc "Runtime expressions can occur in any selected body or nested operand.")
-				(index.lt expressions.len.to-i32)
-				(body
-					(let value expressions[index.to-u32])
-					(if
-						(:doc "The runtime ABI supplies checked operations and the owned array result type.")
-						(((call is_runtime_operation value/kind).or
-							((call is_checked_integer_operator value/kind).or
-								(call is_static_bytes value/kind))).or
-							(((call is_worker_owner value/type).or
-								((call is_array_owner value/type).or
-									(call is_optional_owner value/type))).or
-								((value/kind.eq 62u32).and
-									(value/type.eq 34u32))))
-						(then (return (bool true))))
-					(index.set index.inc)))
-			(index.set 0i32)
-			(while
-				(:doc "Array formals need their runtime ABI even when the body ignores them.")
-				(index.lt parameters.len.to-i32)
-				(body
-					(let type parameters[index.to-u32]/type)
-					(if
-						(:doc "Both borrowed views and transferred owners use runtime descriptors.")
-						((call is_readable_slice type).or (call is_array_owner type))
-						(then (return (bool true))))
-					(index.set index.inc)))
-			(index.set 0i32)
-			(while
-				(:doc "Owning and scoped record layouts use runtime array types even when never constructed.")
-				(index.lt records.len.to-i32)
-				(body
-					(let layout records[index.to-u32])
-					(if layout/name.eqz (then (return (bool false))))
-					(if (layout/owns_arrays.or layout/borrows_bytes)
-						(then (return (bool true))))
-					(index.set index.inc)))
-			(return (bool false))))
-
-	(let c_bitint_check `#ifndef WVRT_HAS_INT256
-#error "Wove generated C requires C23 _BitInt(256)"
-#else
-_Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove requires 32-byte _BitInt(256)");
-#endif
-`)
-
-	(struct ProgramRuntime
-		(:doc "Determine whether emitted C needs the Wove runtime or a native bit-precise integer.")
-		(fields (needed bool) (bit_integer bool)))
-
-	(fn program_runtime
-		(:doc "Identify the implicit runtime header and wide integer assertion from the checked program.")
-		(params (source &[]u8) (nodes &[]SourceNode)
-			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
-			(statements &[]ScalarStatement) (records &[]ScalarRecord)
-			(bindings (mut BindingView)) (expressions &[]ScalarExpression))
-		(returns ProgramRuntime)
-		(body
-			(let bit_integer ((call target_numeric_site &source &nodes
-				(&mut bindings) &expressions &statements
-				&functions &parameters &records i256_type).not-ltz))
-			(let needed ((bit_integer.or
-					(call uses_runtime &expressions &parameters &records)).or
-				(((call target_numeric_site &source &nodes
-					(&mut bindings) &expressions &statements
-					&functions &parameters &records i128_type).not-ltz).or
-					((call target_numeric_site &source &nodes
-						(&mut bindings) &expressions &statements
-						&functions &parameters &records f128_type).not-ltz))))
-			(return (ProgramRuntime.new (needed needed) (bit_integer bit_integer)))))
-
 	(fn write_program_preamble
 		(:doc `Write the shared types, ownership helpers, bindings, and prototypes from the checked plan.`)
 		(params (source &[]u8) (nodes &[]SourceNode)
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
-			(statements &[]ScalarStatement) (records &[]ScalarRecord) (bindings (mut BindingView)) (expressions &[]ScalarExpression)
+			(statements &[]ScalarStatement) (records &[]ScalarRecord) (members &PreparedMemberTypes) (expressions &[]ScalarExpression)
 			(output (mut []u8)) (offset WriteResult) (has_stdint bool) (has_runtime bool) (private_helpers bool)
 			(binding_mode u8) (worker_mode u8) (helpers &PreparedHelpers) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(return (call write_program_preamble_mode &source &nodes
 					&functions &parameters &statements
-					&records (&mut bindings) &expressions
+					&records &members &expressions
 					(&mut output) offset has_stdint has_runtime private_helpers binding_mode worker_mode
 					(bool false) &helpers &name_plan writing))))
 
@@ -2941,18 +2811,17 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 		(:doc "Retain the full native preamble while an internal context build links ordinary storage and slot callbacks once.")
 		(params (source &[]u8) (nodes &[]SourceNode)
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
-			(statements &[]ScalarStatement) (records &[]ScalarRecord) (bindings (mut BindingView)) (expressions &[]ScalarExpression)
+			(statements &[]ScalarStatement) (records &[]ScalarRecord) (members &PreparedMemberTypes) (expressions &[]ScalarExpression)
 			(output (mut []u8)) (offset WriteResult) (has_stdint bool) (has_runtime bool) (private_helpers bool)
 			(binding_mode u8) (worker_mode u8) (native_context bool) (helpers &PreparedHelpers) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
+			(if members/complete.not (then (return (call write_failed))))
 			(let-mut cursor offset)
 			(let count (call checked_function_count &functions))
 			(let has_records (records.len.gtz.and
 				(i32:not-eqz records[0u32]/name)))
-			(let runtime (call program_runtime &source &nodes
-				&functions &parameters &statements
-				&records (&mut bindings) &expressions))
+			(let runtime &helpers/runtime)
 			(if
 				(:doc "Even an unused callable prototype can need a wide runtime typedef.")
 				runtime/needed
@@ -2984,10 +2853,10 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 					&records &functions &parameters
 					&expressions (&mut field_uses))))
 			(cursor.set (call write_record_layouts &source &nodes
-				&records (&mut bindings) &field_uses &helpers/layouts
+				&records &members &field_uses &helpers/layouts
 				(&mut output) cursor &name_plan writing))
 			(cursor.set (call write_owning_layout_helpers_mode &source &nodes
-					&records (&mut bindings) &helpers/layouts native_context
+					&records &members &helpers/layouts native_context
 					(&mut output) cursor &name_plan writing))
 			(let-mut storage_mode binding_mode)
 			(if native_context (then (storage_mode.set linked_module_bindings)))
@@ -3034,7 +2903,7 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 		(:doc "Write a range of definitions in checked row order.")
 		(params (source &[]u8) (nodes &[]SourceNode)
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
-			(statements &[]ScalarStatement) (records &[]ScalarRecord) (bindings (mut BindingView)) (expressions &[]ScalarExpression)
+			(statements &[]ScalarStatement) (records &[]ScalarRecord) (members &PreparedMemberTypes) (expressions &[]ScalarExpression)
 			(first i32) (stop i32) (output (mut []u8)) (offset WriteResult)
 			(private_helpers bool) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
@@ -3042,14 +2911,14 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 			(let-mut no_offsets ([]:alloc BytePosition 0u32))
 			(return (call write_program_bodies_recorded &source &nodes
 				&functions &parameters &statements &records
-				(&mut bindings) &expressions first stop (&mut output) offset
+				&members &expressions first stop (&mut output) offset
 				private_helpers &name_plan writing (&mut no_offsets)))))
 
 	(fn write_program_bodies_recorded
 		(:doc "Use the ordinary definition writer and optionally record actual original-row boundaries. The caller reserves stop plus one offsets and sufficient output before writing.")
 		(params (source &[]u8) (nodes &[]SourceNode)
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
-			(statements &[]ScalarStatement) (records &[]ScalarRecord) (bindings (mut BindingView)) (expressions &[]ScalarExpression)
+			(statements &[]ScalarStatement) (records &[]ScalarRecord) (members &PreparedMemberTypes) (expressions &[]ScalarExpression)
 			(first i32) (stop i32) (output (mut []u8)) (offset WriteResult)
 			(private_helpers bool) (name_plan &NamePlan) (writing bool) (definition_offsets (mut []BytePosition)))
 		(returns WriteResult)
@@ -3073,7 +2942,7 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 							(cursor.set (call write_definition &source &nodes
 								function &functions
 								&parameters &statements
-								&records (&mut bindings) &expressions
+								&records &members &expressions
 								(&mut output) cursor private_helpers &name_plan writing))))
 					(index.set index.inc)))
 			(if
@@ -3086,33 +2955,33 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 		(:doc "Measure or write the complete serial program with the same preamble and body writers.")
 		(params (source &[]u8) (nodes &[]SourceNode)
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
-			(statements &[]ScalarStatement) (records &[]ScalarRecord) (bindings (mut BindingView)) (expressions &[]ScalarExpression)
+			(statements &[]ScalarStatement) (records &[]ScalarRecord) (members &PreparedMemberTypes) (expressions &[]ScalarExpression)
 			(output (mut []u8)) (offset WriteResult) (has_stdint bool) (has_runtime bool) (private_helpers bool) (helpers &PreparedHelpers) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let-mut no_offsets ([]:alloc BytePosition 0u32))
 			(return (call write_translation_unit_recorded &source &nodes
 				&functions &parameters &statements &records
-				(&mut bindings) &expressions (&mut output) offset has_stdint has_runtime
+				&members &expressions (&mut output) offset has_stdint has_runtime
 				private_helpers &helpers &name_plan writing (&mut no_offsets)))))
 
 	(fn write_translation_unit_recorded
 		(:doc "Keep the existing preamble and definition order while exposing actual definition ranges to the entry owner.")
 		(params (source &[]u8) (nodes &[]SourceNode)
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
-			(statements &[]ScalarStatement) (records &[]ScalarRecord) (bindings (mut BindingView)) (expressions &[]ScalarExpression)
+			(statements &[]ScalarStatement) (records &[]ScalarRecord) (members &PreparedMemberTypes) (expressions &[]ScalarExpression)
 			(output (mut []u8)) (offset WriteResult) (has_stdint bool) (has_runtime bool) (private_helpers bool) (helpers &PreparedHelpers) (name_plan &NamePlan) (writing bool)
 			(definition_offsets (mut []BytePosition)))
 		(returns WriteResult)
 		(body
 			(let preamble (call write_program_preamble &source &nodes
 				&functions &parameters &statements
-				&records (&mut bindings) &expressions
+				&records &members &expressions
 				(&mut output) offset has_stdint has_runtime private_helpers static_module_bindings
 				static_worker_adapters &helpers &name_plan writing))
 			(return (call write_program_bodies_recorded &source &nodes
 				&functions &parameters &statements
-				&records (&mut bindings) &expressions 0i32 (call checked_function_count &functions)
+				&records &members &expressions 0i32 (call checked_function_count &functions)
 				(&mut output) preamble private_helpers &name_plan writing (&mut definition_offsets)))))
 
 	(fn emit_result
@@ -3259,7 +3128,7 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 			(if name_plan/error.not-eqz (then (return (call emit_name_failure &name_plan start end))))
 			(let measured (call write_translation_unit &source &nodes
 				&functions &parameters
-				&statements &records (&mut bindings) &expressions
+				&statements &records &helpers/members &expressions
 				(&mut output) (call written_offset 0u32) (bool false) (bool false) (bool false) &helpers &name_plan (bool false)))
 			(if
 				(:doc "A short destination reports the entry span and keeps every output byte intact.")
@@ -3270,7 +3139,7 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 					(return (call emit_result 0u32 entry/start entry/end 16u32))))
 			(let written (call write_translation_unit &source &nodes
 				&functions &parameters
-				&statements &records (&mut bindings) &expressions
+				&statements &records &helpers/members &expressions
 				(&mut output) (call written_offset 0u32) (bool false) (bool false) (bool false) &helpers &name_plan (bool true)))
 			(if written/complete.not (then (return (call emit_result 0u32 start end 16u32))))
 			(return (call emit_result written/next start end 0u32)))))
