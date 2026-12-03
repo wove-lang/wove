@@ -1,0 +1,68 @@
+(module native_artifact_cleanup
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Retire driver-owned object and stream artifacts after their processes and dependency checks finish.")
+	(use wove-file "./work.wove" (only (type NativeWork) (type NativeUnit)))
+	(use wove-file "../bin/object_jobs.wove" (only (type ObjectJob)))
+	(use wove-file "./options.wove" (only (value linker_jobs)))
+	(use wove-file "../paths.wove" (only join_file_path))
+	(use wove-file "../bin/cleanup.wove" (only discard_directory_at))
+	(use c-header "<fcntl.h>" (only AT_FDCWD))
+	(use c-header "<unistd.h>" (only unlink))
+
+	(fn discard_native_path
+		(:doc "Retire a driver-owned output even when a failed tool left a directory; unlink symlinks before the existing no-follow recursive directory cleanup.")
+		(params (path &[]u8)) (returns void)
+		(body
+			(if
+				(:doc "A nonempty driver pathname owns only its own entry, never a resolved symlink destination.")
+				(path.len.gtz.and (i32:not-eqz (call unlink &path)))
+				(then (call discard_directory_at AT_FDCWD &path)))))
+
+	(fn discard_native_unit
+		(:doc "The original unit owns its object and frontend observation paths.")
+		(params (unit &NativeUnit) (keep bool)) (returns void)
+		(body
+			(if keep.not (then (call discard_native_path (& unit/object))))
+			(call discard_native_path (& unit/jobs_path))))
+
+	(fn discard_native_streams
+		(:doc "Each drained job owns its independent captured stdout and stderr files.")
+		(params (job &ObjectJob)) (returns void)
+		(body
+			(call discard_native_path (& job/stdout_path))
+			(call discard_native_path (& job/stderr_path))))
+
+	(fn discard_native_outputs
+		(:doc "Retire private objects and traces. Debug object paths are never individually resolved during cleanup: their captured owner alone authorizes no-follow recursive deletion, including after a directory substitution.")
+		(params (work &NativeWork)) (returns void)
+		(body
+			(let debug (& work/debug_owner))
+			(let keep debug.len.gtz)
+			(let units (& work/units))
+			(let jobs (& work/jobs))
+			(let links (& work/link_jobs))
+			(for
+				(:doc "Object paths and frontend observations are no longer needed after complete link and diagnostic replay.")
+				(let index) (range 0i32 units.len.to-i32)
+				(body
+					(call discard_native_unit (& units[index.to-u32]) keep)))
+			(for
+				(:doc "Every original compile owns its captured stream files independently of success.")
+				(let index) (range 0i32 jobs.len.to-i32)
+				(body
+					(call discard_native_streams (& jobs[index.to-u32]))))
+			(for
+				(:doc "Only the ordered link stage owns these captured output paths.")
+				(let index) (range 0i32 links.len.to-i32)
+				(body
+					(call discard_native_streams (& links[index.to-u32]))))
+			(if keep.not (then (call discard_native_path (& work/debug_objects))))
+			(let binary (& work/binary))
+			(if
+				(:doc "A preparation with no private binary owns no relative link-observation pathname.")
+				binary.len.gtz
+				(then
+					(let link_trace (call join_file_path &binary &linker_jobs))
+					(call discard_native_path &link_trace)))))
+)

@@ -18,7 +18,7 @@
 	(use c-header "<stdio.h>" (only rename))
 	(use c-header "<sys/stat.h>" (only lstat S_ISREG (type Stat)))
 	(use wove-file "../clang.wove" (only clang_program))
-	(use wove-file "../arguments.wove" (only frontend_capacity write_probe_options write_probe_libraries write_clang_arguments (type FrontendOptions)))
+	(use wove-file "../arguments.wove" (only frontend_capacity write_probe_options write_probe_libraries (type FrontendOptions)))
 	(use wove-file "../../c/arguments.wove" (only (value c_retained_callback_argument)))
 	(use wove-file "./image.wove" (only linked_image linked_executable_image))
 	(use wove-file "./library.wove" (only lock_library_directory install_library (value library_stage_header) (value library_stage_exports)))
@@ -28,9 +28,15 @@
 	(use wove-file "./test_runtime.wove" (only create_test_stage stage_test_runtime))
 	(use wove-file "./parallel_options.wove" (only native_build_policy))
 	(use wove-file "../generation/plan.wove" (only select_generation_plan (type GenerationPlan)))
-	(use wove-file "../native/prepare.wove" (only prepare_combined_work))
+	(use wove-file "../native/prepare.wove" (only prepare_object_work generation_sources))
+	(use wove-file "../native/context.wove" (only empty_context link_response_options observe_object_context))
+	(use wove-file "../native/symbols.wove" (only check_native_debug))
 	(use wove-file "../native/execute.wove" (only execute_native_work))
-	(use wove-file "../native/work.wove" (only (value no_canonical_source) native_publication_status empty_native_receipt native_failure_name failed_native_work (type NativeWork)))
+	(use wove-file "../platform.wove" (only host_os))
+	(use wove-file "../native/debug.wove" (only debug_owner_unchanged discard_debug_owner))
+	(use wove-file "../native/options.wove" (only vacant_output))
+	(use wove-file "../native/cleanup.wove" (only discard_native_outputs))
+	(use wove-file "../native/work.wove" (only (value no_canonical_source) native_publication_status empty_native_receipt native_failure_name native_unit_count failed_native_work (type NativeWork)))
 	(use wove-file "../prepared/state.wove" (only (type NativePreparation)))
 	(use wove-file "../output.wove" (only retain_checked_unit (value native_runtime_header) (value native_runtime_source)))
 	(use wove-file "../diagnostics.wove" (only report_argv report_native_argument_failure (value project_file)))
@@ -58,8 +64,6 @@
 	(let binary_suffix "/program")
 	(let source_suffix "/wove_runtime.c")
 	(let header_suffix "/wove_runtime.h")
-	(let dependency_suffix "/clang.stdout")
-	(let job_suffix "/clang.jobs")
 	(let publish_library_failure "could not publish shared library")
 	(let publish_binary_failure "could not publish executable")
 	(let retained_image_failure "retained C strings require an executable image")
@@ -68,6 +72,7 @@
 	(let compile_unit " while compiling ")
 	(let test_stage_failure "could not prepare private test build")
 	(let test_image_failure "could not build a runnable test executable")
+	(let object_context_failure "could not prepare native compilation context")
 
 	(fn empty_path
 		(:doc `Return a zero-length owner to mark a failed path operation.`)
@@ -147,7 +152,7 @@
 			(let-mut end (call write_decimal_i32 (&mut message) start status))
 			(if
 				(:doc "A failed object adds its deterministic source-unit name to the existing native error.")
-				failed_unit.not-ltz
+				(bool:and failed_unit.not-ltz (u32:gt (call native_unit_count &work) 1u32))
 				(then
 					(let at (call write_bytes &compile_unit (&mut message) end))
 					(set end (call write_bytes &name (&mut message) at))))
@@ -191,26 +196,26 @@
 		(params (status i32) (retained bool)) (returns NativeBuild)
 		(body (return (NativeBuild.new (status status) (retained retained) (plan GenerationPlan.alloc)))))
 
+	(fn publish_debug_sources
+		(:doc "Move the complete private source stage beside its already stable objects, without replacing an existing source entry.")
+		(params (directory &[]u8) (debug &[]u8)) (returns bool)
+		(body
+			(return (bool:and (call vacant_output &debug)
+				(bool:and (call ensure_parents &debug) (i32:eqz (call rename &directory &debug)))))))
+
 	(fn publish_debug
 		(:doc `Make the complete debug directory available before installing the executable that names it.`)
 		(params (path &[]u8) (target &[]u8) (directory &[]u8)
-			(debug &[]u8) (trace &[]u8) (jobs &[]u8) (target_index i32) (human bool))
+			(debug &[]u8) (target_index i32) (human bool))
 		(returns i32)
 		(body
-			(let removed_trace (call unlink &trace))
-			(let removed_jobs (call unlink &jobs))
 			(if
 				(:doc `A relocation failure leaves the previous debug build and executable intact.`)
-				(bool:not (bool:and (call ensure_parents &debug)
-					(i32:eqz (call rename &directory &debug))))
+				(bool:not (call publish_debug_sources &directory &debug))
 				(then (return (call report_argv 69u32 target_index &publish_binary_failure human))))
 			(let binary (call append_path &debug &binary_suffix))
 			(let status (call install_binary &path &target
 				&binary target_index human))
-			(if
-				(:doc `An unsuccessful executable rename discards only this build's unpublished source and symbols.`)
-				status.gtz
-				(then (call discard_private_stage &debug)))
 			(return status)))
 
 	(fn stage_runtime_asset
@@ -270,7 +275,7 @@
 			(protection BuildProtection) (target_index i32) (library_context SelectionContext)
 			(public_header &[]u8) (directory &[]u8)
 			(debug &[]u8) (unit &[]u8)
-			(runtime &[]u8) (header &[]u8) (binary &[]u8) (trace &[]u8) (jobs &[]u8)
+			(runtime &[]u8) (header &[]u8) (binary &[]u8)
 			(bytes &[]u8) (config &[]u8) (invocation CommandInvocation)
 			(arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting) (human bool)
 			(timer (mut []CommandTiming)) (environment &[]u8)) (returns NativeBuild)
@@ -278,16 +283,18 @@
 			(let prepared (call prepare_in_directory &path &target &retained
 				protection target_index library_context &public_header &directory
 				&debug &unit &runtime &header
-				&binary &trace &jobs
+				&binary
 				&bytes &config invocation &arguments
 				&nodes &settings human (&mut timer) &environment))
 			(if
 				(:doc "Preparation failures keep numbered cleanup and have already reported their original diagnostic.")
 				prepared/status.gtz
-				(then (return (NativeBuild.new (status prepared/status) (retained (bool false)) (plan prepared/work/plan)))))
+				(then
+					(call discard_debug_owner &prepared/work/debug_owner prepared/work/debug_identity)
+					(return (NativeBuild.new (status prepared/status) (retained (bool false)) (plan prepared/work/plan)))))
 			(let result (call publish_clang_result &path &target
 				&retained &binary &public_header
-				&directory &debug &trace &jobs
+				&directory &debug
 				library_context/os &prepared (invocation/command.eq test_command) target_index human (&mut timer)))
 			(return (NativeBuild.new (status result/status) (retained result/retained) (plan prepared/work/plan)))))
 
@@ -307,7 +314,7 @@
 			(protection BuildProtection) (target_index i32) (library_context SelectionContext)
 			(public_header &[]u8) (directory &[]u8)
 			(debug &[]u8) (unit &[]u8)
-			(runtime &[]u8) (header &[]u8) (binary &[]u8) (trace &[]u8) (jobs &[]u8)
+			(runtime &[]u8) (header &[]u8) (binary &[]u8)
 			(bytes &[]u8) (config &[]u8) (invocation CommandInvocation)
 			(arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting) (human bool)
 			(timer (mut []CommandTiming)) (environment &[]u8)) (returns NativePreparation)
@@ -356,7 +363,7 @@
 				(:doc "Library path selection already established its required target before any private preparation.")
 				library
 				(then (return (call prepare_selected_directory &path &retained protection target_index library_context library_os
-					&debug &unit &binary &trace &jobs
+					&debug &unit &binary
 					&exports &name (&mut options) frontend libraries_end
 					&bytes &config invocation &arguments &nodes
 					&settings human (&mut timer) &environment))))
@@ -364,7 +371,7 @@
 			(let observation (call observe_selection &(options.range 0u32 probe_end)))
 			(call time_phase (&mut timer) no_phase)
 			(let-mut prepared (call prepare_selected_directory &path &retained protection target_index observation/context library_os
-				&debug &unit &binary &trace &jobs
+				&debug &unit &binary
 				&exports &name (&mut options) frontend libraries_end
 				&bytes &config invocation &arguments &nodes
 				&settings human (&mut timer) &environment))
@@ -377,7 +384,7 @@
 		(params (path &[]u8) (retained &[]u8)
 			(protection BuildProtection) (target_index i32) (selected SelectionContext) (library_os u8)
 			(debug &[]u8) (unit &[]u8) (binary &[]u8)
-			(trace &[]u8) (jobs &[]u8) (exports &[]u8) (name &[]u8)
+			(exports &[]u8) (name &[]u8)
 			(options (mut []u8)) (frontend FrontendOptions) (libraries_end u32)
 			(bytes &[]u8) (config &[]u8) (invocation CommandInvocation)
 			(arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting) (human bool)
@@ -396,7 +403,8 @@
 				&nodes &settings &(options.range 0u32 probe_end)))
 			(let generation policy/generation)
 			(let partition generation/unit_bound)
-			(let debug_build (bool:and (library.not.and test.not) (invocation/mode.eq 1u32)))
+			(let debug_build (bool:and test.not (invocation/mode.eq 1u32)))
+			(let darwin_symbols (bool:and (test.not.and (invocation/mode.eq 1u32)) (context/os.eq 2u8)))
 			(let-mut debug_source ([]:alloc u8 0u32))
 			(if
 				(:doc "The null operand probe and the native compiler use the same logical C filename.")
@@ -418,42 +426,90 @@
 					(debug_build (bool false)) (executable_requirement 0u32) (unresolved_selection emission/unresolved_selection) (context emission/context)))))
 			(let executable_requirement emission/retained_argument)
 			(let program (call clang_program))
-			(let-mut work (call failed_native_work -1i32 -1i32 layout &unit))
+			(if
+				(:doc "Add the final source location while the exact debug translation unit is still private.")
+				debug_build
+				(then
 					(if
-						(:doc "Add the final source location while the exact debug translation unit is still private.")
-						debug_build
+						(:doc "Do not prepare a command with an incomplete debug source.")
+						(bool:not (call name_debug_unit &unit &debug_source))
+						(then (return (call preparation_failure
+							(call report_argv 69u32 target_index &publish_binary_failure human)))))))
+			(let sources (call generation_sources &unit layout))
+			(let native_os (if library_os.eqz (then (call host_os)) (else library_os)))
+			(let-mut object_context (call empty_context 0i32))
+			(if
+				(:doc "Clang must separate opaque link inputs from the generated source's effective frontend settings before native commands are packed.")
+				(call link_response_options &(options.range 0u32 probe_end) frontend/common_end)
+				(then
+					(call time_phase (&mut timer) probe_phase)
+					(let observed (call observe_object_context &program &(options.range 0u32 probe_end) frontend/common_end &unit &binary))
+					(call time_phase (&mut timer) no_phase)
+					(if
+						(:doc "An incomplete native context cannot authorize a compile or publication.")
+						observed/status.not-eqz
 						(then
 							(if
-								(:doc "Do not prepare a command with an incomplete debug source.")
-								(bool:not (call name_debug_unit &unit &debug_source))
-								(then (return (call preparation_failure
-									(call report_argv 69u32 target_index &publish_binary_failure human)))))))
-					(let end (call write_clang_arguments &bytes &config invocation
-						&arguments &nodes &settings
-						&unit &binary library_os
-						&exports &name (&mut options) frontend))
-					(if
-						(:doc "Reject invalid compiler or linker arguments before preparing native work.")
-						end/complete.not
-						(then (return (call preparation_failure (call report_native_argument_failure human)))))
-					(set work (call prepare_combined_work &program &(options.range 0u32 end/next)
-					&unit &binary &trace &jobs layout))
+								(:doc "A real failing Clang query retains its child status and ordinary native diagnostic; no compile receipt is fabricated.")
+								observed/status.gtz
+								(then
+									(let failed (call failed_native_work observed/status -1i32 layout &unit))
+									(return (call preparation_failure (call report_clang_status observed/status -1i32 &failed human)))))
+							(return (call preparation_failure (call report_argv 69u32 target_index &object_context_failure human)))))
+					(set object_context (move observed))))
+			(let work (call prepare_object_work &program &sources &binary &unit layout
+				(bool true) darwin_symbols &debug &object_context/options native_os library &exports &name &bytes &config invocation
+				&arguments &nodes &settings))
 			(let receipt (call execute_native_work &work policy/workers protection target_index human (&mut timer)))
-			(return (NativePreparation.new (status receipt/checked) (work (move work)) (receipt (move receipt))
+			(let-mut status receipt/checked)
+			(if
+				(:doc "A failed exclusive debug reservation owns no destination and must never reach source publication.")
+				(bool:and status.eqz (work/status.eq -3i32))
+				(then (set status (call report_argv 69u32 target_index &publish_binary_failure human))))
+			(if
+				(:doc "Preserve the library publication diagnostic before checking retained artifacts for an unsuitable linked image.")
+				(bool:and status.eqz (bool:and receipt/status.eqz
+					(bool:and (darwin_symbols.and library) (bool:not (call linked_image &binary library_os)))))
+				(then (set status (call report_argv 69u32 target_index &publish_library_failure human))))
+			(if
+				(:doc "Verify stable debug ownership and any Clang-created bundle before publishing an image. No additional tool is launched.")
+				(bool:and status.eqz (bool:and receipt/status.eqz debug_build))
+				(then (set status (call check_native_debug &work &receipt target_index human))))
+			(return (NativePreparation.new (status status) (work (move work)) (receipt (move receipt))
 				(debug_build debug_build) (executable_requirement executable_requirement) (unresolved_selection (bool false)) (context emission/context)))))
 
 	(fn publish_clang_result
 		(:doc "Publish the common native receipt through the existing executable, test, debug and library authorities.")
 		(params (path &[]u8) (target &[]u8) (retained &[]u8)
 			(binary &[]u8) (public_header &[]u8) (directory &[]u8) (debug &[]u8)
-			(trace &[]u8) (jobs &[]u8) (library_os u8) (native &NativePreparation) (test bool) (target_index i32) (human bool) (timer (mut []CommandTiming))) (returns NativeBuild)
+			(library_os u8) (native &NativePreparation) (test bool) (target_index i32) (human bool) (timer (mut []CommandTiming))) (returns NativeBuild)
 		(body
+			(let result (call publish_clang_artifacts &path &target &retained &binary &public_header
+				&directory &debug library_os &native test target_index human (&mut timer)))
+			(if
+				(:doc "A failed publication rolls back its public pair first, then removes only this build's retained debug owner.")
+				result/status.gtz
+				(then (call discard_debug_owner &native/work/debug_owner native/work/debug_identity)))
+			(return result)))
+
+	(fn publish_clang_artifacts
+		(:doc "Publish the common native receipt through the existing executable, test, debug and library authorities.")
+		(params (path &[]u8) (target &[]u8) (retained &[]u8)
+			(binary &[]u8) (public_header &[]u8) (directory &[]u8) (debug &[]u8)
+			(library_os u8) (native &NativePreparation) (test bool) (target_index i32) (human bool) (timer (mut []CommandTiming))) (returns NativeBuild)
+		(body
+			(call discard_native_outputs &native/work)
 			(let unit &native/work/canonical)
 			(let debug_build native/debug_build)
 			(let executable_requirement native/executable_requirement)
 
+			(if
+				(:doc "Deferred preparations must still own the same retained object directories when their turn to publish arrives.")
+				(bool:not (call debug_owner_unchanged &native/work/debug_owner
+					native/work/debug_identity native/work/debug_directory_identity))
+				(then (return (call native_build_result (call report_argv 69u32 target_index &publish_binary_failure human) (bool false)))))
 			(let library library_os.gtz)
-			(let status (call native_publication_status &native/work &native/receipt))
+			(let status (call native_publication_status &native/receipt))
 			(let checked native/receipt/checked)
 			(if checked.gtz (then (return (call native_build_result checked (bool false)))))
 			(if
@@ -487,6 +543,17 @@
 				(then
 					(if (:doc "Failed links cannot publish a partial shared-library artifact set.") status.not-eqz
 						(then (return (call native_build_result (call report_clang_status status native/receipt/failed_unit &native/work human) (bool false)))))
+					(if
+						(:doc "A debug library's complete source stage is installed beside its stable objects before the existing library/header/C transaction.")
+						debug_build
+						(then
+							(if
+								(:doc "A blocked source destination cannot modify the previous shared-library artifact set.")
+								(bool:not (call publish_debug_sources &directory &debug))
+								(then (return (call native_build_result (call report_argv 69u32 target_index &publish_library_failure human) (bool false)))))
+							(let source (call append_path &debug &main_suffix))
+							(let image (call append_path &debug &binary_suffix))
+							(return (call publish_library &path &target &retained &source &image &public_header library_os target_index human))))
 					(return (call publish_library &path &target
 						&retained &unit &binary
 						&public_header library_os target_index human))))
@@ -498,7 +565,7 @@
 						(then (return (call native_build_result (call report_clang_status status native/receipt/failed_unit &native/work human) (bool false)))))
 					(return (call native_build_result (call publish_debug &path
 						&target &directory &debug
-						&trace &jobs target_index human) (bool false)))))
+						target_index human) (bool false)))))
 			(let published (call retain_checked_unit &path &retained
 				&unit target_index human))
 			(if published.gtz (then (return (call native_build_result published (bool false)))))
@@ -547,23 +614,17 @@
 			(let runtime (call append_path &directory &source_suffix))
 			(let header (call append_path &directory &header_suffix))
 			(let binary (call append_path &directory &binary_suffix))
-			(let trace (call append_path &directory &dependency_suffix))
-			(let jobs (call append_path &directory &job_suffix))
 			(let-mut debug ([]:alloc u8 0u32))
-			(if
-				(:doc "Executable debug source relocation is independent of library interface publication.")
-				library_context/os.eqz
-				(then (set debug (call debug_directory &target &retained
-					&directory invocation/mode))))
+			(set debug (call debug_directory &target &retained &directory invocation/mode))
 			(let result (call build_in_directory &path &target &retained
 				protection target_index library_context &public_header &directory
 				&debug &unit
-				&runtime &header &binary &trace &jobs
+				&runtime &header &binary
 				&bytes &config invocation
 				&arguments &nodes &settings human (&mut timer) &environment))
 			(call finish_binary_stage &directory &retained
 				&unit &runtime &header
-				&binary &trace &jobs
+				&binary
 				library_context/os invocation/mode result)
 			(return result/status)))
 
@@ -571,20 +632,17 @@
 		(:doc "Release or retain the completed native stage using the same policy for immediate and deferred publication.")
 		(params (directory &[]u8) (retained &[]u8) (unit &[]u8)
 			(runtime &[]u8) (header &[]u8) (binary &[]u8)
-			(trace &[]u8) (jobs &[]u8) (library_os u8) (mode u32) (result NativeBuild)) (returns void)
+			(library_os u8) (mode u32) (result NativeBuild)) (returns void)
 		(body
 
 			(if
 				(:doc `A published debug directory already owns the private source and runtime files.`)
-				(bool:and (library_os.eqz.and (mode.eq 1u32))
-					result/status.eqz)
+				(bool:and (mode.eq 1u32) result/status.eqz)
 				(then (return)))
 			(let removed_binary (call unlink &binary))
 			(let removed_header (call unlink &header))
 			(let removed_runtime (call unlink &runtime))
 			(let removed_unit (call unlink &unit))
-			(let removed_trace (call unlink &trace))
-			(let removed_jobs (call unlink &jobs))
 			(if
 				(:doc "Remove the private symbol list and any remaining interface stage on either result.")
 				library_os.not-eqz
@@ -614,13 +672,11 @@
 			(let runtime (call append_path &directory &source_suffix))
 			(let header (call append_path &directory &header_suffix))
 			(let binary (call append_path &directory &binary_suffix))
-			(let trace (call append_path &directory &dependency_suffix))
-			(let jobs (call append_path &directory &job_suffix))
 			(let empty (call empty_path))
 			(let result (call build_in_directory &path &binary &unit
 				(call no_destination_protection) input_index (call default_selection test_mode)
 				&empty &directory &empty &unit
-				&runtime &header &binary &trace &jobs
+				&runtime &header &binary
 				&bytes &config invocation
 				&arguments &nodes &settings human (&mut timer) &environment))
 			(let-mut status result/status)

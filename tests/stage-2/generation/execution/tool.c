@@ -39,16 +39,19 @@ int main(int argc, char **argv) {
 	fclose(jobs);
 	FILE *output = fopen(argv[2], "wb");
 	if (!output) return 95;
-	fputs("combined side effect", output);
+	fputs("native stage side effect", output);
 	fclose(output);
-	fputs("child stderr\n", stderr);
+	int status = (int)strtol(argv[3], NULL, 10);
+	int compile = strstr(argv[2], "/object-0.o") != NULL;
+	int verbose = !compile || status != 0 || getenv("WOVE_EXECUTION_WAIT_FAILURE");
+	if (verbose) fputs("child stderr\n", stderr);
 	fflush(stderr);
 	unsigned long count = strtoul(argv[4], NULL, 10);
 	/* Ordinary output crosses the public relay limit without losing private bytes. */
-	for (unsigned long i = 0; i < count; ++i) fputc('x', stdout);
-	fputs("\ndigraph \"dependencies\" {\n}\n", stdout);
+	for (unsigned long i = 0; verbose && i < count; ++i) fputc('x', stdout);
+	if (verbose) fputc('\n', stdout);
+	if (compile) fputs("digraph \"dependencies\" {\n}\n", stdout);
 	fflush(stdout);
-	int status = (int)strtol(argv[3], NULL, 10);
 	if (status < 0) raise(-status);
 	return status;
 }

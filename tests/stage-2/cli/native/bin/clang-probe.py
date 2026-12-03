@@ -8,14 +8,67 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
+
+
+# Resolve data-declared filesystem operations against complete native argv words.
+def selected_path(rule, arguments):
+	path = Path(arguments[arguments.index(rule['after']) + 1])
+	for _ in range(rule.get('parents', 0)):
+		path = path.parent
+	if 'rebase' in rule:
+		path = Path(rule['rebase']) / path.name
+	if 'append' in rule:
+		path = path / rule['append']
+	if 'suffix' in rule:
+		path = Path(str(path) + rule['suffix'])
+	return path
+
+
+# Apply external host operations only after a real successful native invocation.
+def after_success(specification, arguments):
+	for operation in specification.get('operations', []):
+		path = selected_path(operation['path'], arguments)
+		if operation['action'] == 'remove':
+			path.unlink()
+		elif operation['action'] == 'move':
+			path.rename(selected_path(operation['to'], arguments))
+		elif operation['action'] == 'mkdir':
+			path.mkdir(parents=operation.get('parents', False))
+		elif operation['action'] == 'symlink':
+			path.symlink_to(str(Path.cwd() / operation['target']))
+		else:
+			raise ValueError(operation)
 
 
 # Delegate to Clang after applying the fixture toolchain's spelling aliases.
 def run_clang(arguments):
 	clang = json.loads(os.environ["WOVE_REAL_CLANG"])
+	mutation = json.loads(os.environ.get("WOVE_CLANG_ARGUMENT_SUFFIX", "{}"))
+	# External host recipes may suppress a declared suffix at one complete-word command boundary.
+	if mutation and all(word in arguments for word in mutation.get("when_all", [])):
+		suffix = mutation["drop"]
+		assert suffix and arguments[-len(suffix):] == suffix
+		arguments = arguments[:-len(suffix)]
 	aliases = json.loads(os.environ.get("WOVE_CLANG_TEST_ALIASES", "{}"))
 	arguments = [aliases.get(argument, argument) for argument in arguments]
+	post = os.environ.get("WOVE_CLANG_AFTER_SUCCESS", "{}")
+	if post.startswith('@'):
+		post = '\n'.join(line for line in Path(post[1:]).read_text().splitlines() if not line.startswith('//'))
+	post = json.loads(post)
+	selected = bool(post) and all(word in arguments for word in post.get('when_all', []))
+	read_only = os.environ.get("WOVE_CLANG_LIBRARY_READ_ONLY") == "1" and "-o" in arguments and "-c" not in arguments and any(flag in arguments for flag in ("-shared", "-dynamiclib"))
+	if selected or read_only:
+		result = subprocess.run([*clang, *arguments])
+		if result.returncode == 0:
+			if read_only:
+				output = Path(arguments[arguments.index("-o") + 1])
+				output.chmod(output.stat().st_mode & ~0o111)
+			if selected:
+				after_success(post, arguments)
+				result.returncode = post.get('status', result.returncode)
+		raise SystemExit(result.returncode)
 	os.execvp(clang[0], [*clang, *arguments])
 
 
@@ -57,12 +110,14 @@ def main():
 	# Capture the bytes presented to Clang before the driver can clean up its stage.
 	if "WOVE_CLANG_CAPTURE_UNIT" in os.environ and "-o" in arguments:
 		output = Path(arguments[arguments.index("-o") + 1])
-		shutil.copyfile(output.with_name("main.c"), os.environ["WOVE_CLANG_CAPTURE_UNIT"])
+		shutil.copyfile(Path(arguments[arguments.index("-I") + 1]) / "main.c", os.environ["WOVE_CLANG_CAPTURE_UNIT"])
 	# A fixture can replace the tool with a staged-output and status probe.
 	if "WOVE_CLANG_STATUS" in os.environ:
 		output = Path(arguments[arguments.index("-o") + 1])
 		# The output entry may be a relative symlink to a real executable in the stage.
-		if "WOVE_CLANG_LINK_TARGET" in os.environ:
+		if "WOVE_CLANG_OUTPUT_DIRECTORY" in os.environ:
+			output.mkdir()
+		elif "WOVE_CLANG_LINK_TARGET" in os.environ:
 			executable = output.with_suffix(".real")
 			shutil.copyfile(os.environ["WOVE_CLANG_LINK_TARGET"], executable)
 			executable.chmod(0o700)
@@ -74,8 +129,14 @@ def main():
 				output.chmod(0o700)
 		# Only an explicitly requested frontend graph reports the fixture dependency; links keep ordinary stdout.
 		if "WOVE_CLANG_DEPENDENCY" in os.environ and "-dependency-dot" in arguments:
-			dependency = json.dumps(str(output.with_name(os.environ["WOVE_CLANG_DEPENDENCY"])))
+			dependency = json.dumps(str(Path(arguments[arguments.index("-I") + 1]) / os.environ["WOVE_CLANG_DEPENDENCY"]))
 			sys.stdout.write(f'digraph "dependencies" {{\n  header_0 [ shape="box", label={dependency}];\n}}\n')
+		# Compile-side fixture output cannot impersonate a successful link's symbol bundle.
+		if os.environ.get("WOVE_CLANG_PRECREATE_BUNDLE") == "1" and "-c" in arguments:
+			bundle = Path(arguments[arguments.index("-I") + 1]) / "program.dSYM"
+			(bundle / "Contents/Resources/DWARF").mkdir(parents=True)
+			(bundle / "Contents/Resources/DWARF/program").write_bytes(b"not link output")
+			(bundle / "Contents/Info.plist").write_bytes(b"not link output")
 		return int(os.environ["WOVE_CLANG_STATUS"])
 	# A case can expect forwarded tool stdout while verifying the program's streams separately.
 	if "WOVE_CLANG_STDOUT" in os.environ:

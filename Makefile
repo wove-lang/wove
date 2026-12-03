@@ -480,7 +480,12 @@ test-native-generation-plan: test-native-generation-failures test-native-generat
 .PHONY: test-native-generation-failures
 test-native-generation-failures: $(TEST_COMPILER)
 	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/stage-2/generation/faults/cases.jsonc
-test-stage-2-native-cli: test-stage-2-prepared-entry test-stage-2-compile-environment test-native-entries
+test-stage-2-native-cli: test-stage-2-prepared-entry test-stage-2-compile-environment test-native-entries test-native-split
+
+# Exercise caller-owned C under the actual selected target and SDK with separate generated objects.
+.PHONY: test-native-split
+test-native-split: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/split/recipes.jsonc"
 
 # Check complete prepared command transport and real-child receipts at independent widths.
 .PHONY: test-native-generation-execution

@@ -1,0 +1,88 @@
+(module native_debug_ownership
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Reserve immutable per-build native object paths beside future retained sources, with explicit no-follow ownership for failure cleanup.")
+
+	(use wove-file "../files.wove" (only path_identity same_path_identity (type FileIdentity)))
+	(use wove-file "../paths.wove" (only directory_width))
+	(use wove-file "../publication.wove" (only ensure_parents))
+	(use wove-file "../bin/cleanup.wove" (only discard_private_stage))
+	(use wove-file "../../io/process.wove" (only copy_argument))
+	(use wove-file "../../text/copy.wove" (only append_bytes))
+	(use c-header "<sys/stat.h>" (only mkdir lstat S_ISDIR (type Stat) (type Mode)))
+	(use c-header "<unistd.h>" (only unlink))
+
+	(let objects_suffix "/objects")
+	(let object_anchor_suffix "/objects/program")
+
+	(fn debug_path
+		(:doc "Append one fixed child suffix to an owned absolute debug directory without dropping its basename.")
+		(params (root &[]u8) (suffix &[]u8)) (returns []u8)
+		(body
+			(if
+				(:doc "A failed or unrepresentable reservation cannot become a relative output path.")
+				(root.len.eqz.or (root.len.gt (u32:MAX.sub suffix.len)))
+				(then (return ([]:alloc u8 0u32))))
+			(let-mut path ([]:alloc u8 (root.len.add suffix.len)))
+			(let start (call append_bytes &root (&mut path) 0u32))
+			(let end (call append_bytes &suffix (&mut path) start))
+			(return (move path))))
+
+	(fn debug_root
+		(:doc "The planned sources directory is a child of this build's unique retained owner.")
+		(params (sources &[]u8)) (returns []u8)
+		(body
+			(let end (call directory_width &sources))
+			(if end.eqz (then (return ([]:alloc u8 0u32))))
+			(return (call copy_argument (& (sources.range 0u32 end.dec))))))
+
+	(fn reserve_debug_owner
+		(:doc "Create the final object directory exclusively before launching native work. Never reuse a preexisting per-build owner.")
+		(params (root &[]u8)) (returns bool)
+		(body
+			(if
+				(:doc "Only an absolute, representable owned root may receive retained objects.")
+				(bool:or root.len.eqz (u8:not-eq root[0u32] 47u8))
+				(then (return (bool false))))
+			(let objects (call debug_path &root &objects_suffix))
+			(if
+				(:doc "A failed exclusive mkdir grants no ownership of the existing entry.")
+				(bool:or objects.len.eqz
+					(bool:or (bool:not (call ensure_parents &root))
+						(i32:not-eqz (call mkdir &root (int:convert Mode 448i32)))))
+				(then (return (bool false))))
+			(if
+				(:doc "A partially initialized owner contains no caller files and is discarded through the existing no-follow cleanup.")
+				(i32:not-eqz (call mkdir &objects (int:convert Mode 448i32)))
+				(then (call discard_private_stage &root) (return (bool false))))
+			(return (bool true))))
+
+	(fn debug_directory_matches
+		(:doc "The reserved directory must remain a real directory with its captured native identity.")
+		(params (path &[]u8) (identity FileIdentity)) (returns bool)
+		(body
+			(let-mut info Stat.new)
+			(return (bool:and (i32:eqz (call lstat &path (&mut info)))
+				(bool:and (call S_ISDIR info/st_mode)
+					(call same_path_identity identity (call path_identity &path)))))))
+
+	(fn debug_owner_unchanged
+		(:doc "Check both retained ownership boundaries before native work and publication; symlinks never authorize retained objects.")
+		(params (root &[]u8) (identity FileIdentity) (objects_identity FileIdentity)) (returns bool)
+		(body
+			(if root.len.eqz (then (return (bool true))))
+			(if (bool:not (call debug_directory_matches &root identity)) (then (return (bool false))))
+			(let objects (call debug_path &root &objects_suffix))
+			(return (call debug_directory_matches &objects objects_identity))))
+
+	(fn discard_debug_owner
+		(:doc "Delete only this reservation's directory. Unlink a substituted symlink or file without traversing it; never recurse into a different directory identity.")
+		(params (root &[]u8) (identity FileIdentity)) (returns void)
+		(body
+			(if root.len.eqz (then (return)))
+			(if
+				(:doc "Only the captured root owns recursive cleanup of its descendants.")
+				(call debug_directory_matches &root identity)
+				(then (call discard_private_stage &root))
+				(else (let removed (call unlink &root))))))
+)

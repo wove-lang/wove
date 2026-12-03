@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import shlex
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -205,11 +206,23 @@ def check_case(compiler, fixtures, case, values=None):
             stage_tool(workspace, env, case['tool'], fixtures)
         # Legacy single-command cases and explicit phase lists share the same comparison path.
         try:
-            for step in case.get('steps', [case]):
-                # The legacy case's initial files were already staged before its snapshots.
-                if 'steps' in case:
-                    stage_files(root, step.get('files', {}), fixtures, str(compiler), saved)
+            # External shell recipes reuse the shared phase/result comparison path.
+            if 'script' in case:
+                native = shutil.which(os.environ.get('WOVE_TEST_CLANG', os.environ.get('CLANG', 'clang')))
+                assert native
+                env.update({'WOVE_RECIPE_COMPILER': str(compiler), 'WOVE_RECIPE_PYTHON': sys.executable,
+                            'WOVE_RECIPE_ACTIONS': str(Path(__file__).with_name('host_actions.py')),
+                            'WOVE_RECIPE_FIXTURES': str(fixtures),
+                            'WOVE_RECIPE_NATIVE_PREFIX': json.dumps([str(Path(native).resolve()),
+                                *case.get('native_prefix', []), *shlex.split(os.environ.get('WOVE_TEST_CFLAGS', ''))])})
+                step = {**case, 'program': 'sh', 'argv': [str(fixtures / case['script'])]}
                 check_step(compiler, fixtures, root, workspace, case, step, before, opened, env, saved)
+            else:
+                # Existing explicit phases and legacy commands preserve their shared saved values.
+                for step in case.get('steps', [case]):
+                    if 'steps' in case:
+                        stage_files(root, step.get('files', {}), fixtures, str(compiler), saved)
+                    check_step(compiler, fixtures, root, workspace, case, step, before, opened, env, saved)
         finally:
             # Close every retained descriptor before temporary cleanup removes its paths.
             for stream in opened.values():
@@ -222,6 +235,7 @@ def main():
     parser.add_argument('compiler', type=Path)
     parser.add_argument('manifest', type=Path)
     parser.add_argument('--value', nargs=2, action='append', default=[])
+    parser.add_argument('--case', action='append', default=[], dest='selected')
     options = parser.parse_args()
     manifest = options.manifest.resolve()
     # The shared runner owns only relocation, staging and declared host observations.
@@ -229,8 +243,13 @@ def main():
         installed = Path(temporary) / 'wovec'
         shutil.copy2(options.compiler, installed)
         # Cases never share mutable filesystem state.
-        for case in read_recipe(manifest)['cases']:
-            check_case(installed, manifest.parent, case, dict(options.value))
+        specification = read_recipe(manifest)
+        assert set(options.selected) <= {case['label'] for case in specification['cases']}, options.selected
+        for case in specification['cases']:
+            # Platform guards and common staged files remain explicit external data.
+            if case.get('platform', sys.platform) == sys.platform and (not options.selected or case['label'] in options.selected):
+                prepared = {**case, 'files': {**specification.get('files', {}), **case.get('files', {})}}
+                check_case(installed, manifest.parent, prepared, dict(options.value))
     print(f"{manifest.name}: host recipes passed")
 
 
