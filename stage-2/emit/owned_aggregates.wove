@@ -17,7 +17,7 @@
 	(use wove-file "../source/array_growth.wove" (only (value array_push_kind) (value array_try_push_kind) (value array_remove_kind)))
 	(use wove-file "../scalar/optional/types.wove" (only is_optional_record_layout))
 	(use wove-file "../scalar/array/types.wove" (only is_array_storage_owner is_array_owner is_optional_owner))
-	(use wove-file "../scalar/records.wove" (only owning_element_index is_owned_row_layout fixed_array_element is_fixed_array is_payload_enum is_owning_record is_owning_array_element array_owner_element slice_element_type record_index
+	(use wove-file "../scalar/records.wove" (only owning_element_index is_owned_row_layout fixed_array_element is_fixed_array is_payload_enum is_owning_record is_initialized_array_element is_initialized_value_layout array_owner_element slice_element_type record_index
 		member_value_type is_native_pointer_owner_layout (type ScalarRecord)))
 	(use wove-file "./enums.wove" (only write_enum_ordinal))
 	(use wove-file "../scalar/worker.wove" (only worker_collection_record))
@@ -398,6 +398,9 @@
 				(&mut output) cursor writing))))
 
 	(let slot_definition "WVRT_DEFINE_OWNED_SLOT(")
+	(let value_slot_definition "WVRT_DEFINE_VALUE_SLOT(")
+	(let linked_value_slot_definition "WVRT_DEFINE_LINKED_VALUE_SLOT(")
+	(let value_slot_declaration "WVRT_DECLARE_VALUE_SLOT(")
 	(let linked_slot_definition "WVRT_DEFINE_LINKED_OWNED_SLOT(")
 	(let slot_declaration "WVRT_DECLARE_OWNED_SLOT(")
 	(let slot_declaration_end ");\nextern void ")
@@ -456,13 +459,31 @@
 				(bool false) (&mut output) before_destroy &name_plan writing))
 			(return (call c_literal_text &slot_definition_end (&mut output) drop writing))))
 
+	(fn write_value_slot_definition
+		(:doc "Define an exact occupied-value slot whose callback clears only its live flag. No owning take/drop helper or borrowed field destructor is requested.")
+		(params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord) (prefix &[]u8)
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(body
+			(let open (call c_literal_text &prefix (&mut output) offset writing))
+			(let record (call write_owner_layout_type &source &nodes layout (&mut output) open &name_plan writing))
+			(let comma (call c_byte (&mut output) record 44u8 writing))
+			(let slot (call write_layout_role_name &source &nodes layout heap_slot_role (&mut output) comma &name_plan writing))
+			(let before_drop (call c_byte (&mut output) slot 44u8 writing))
+			(let drop (call write_layout_role_name &source &nodes layout heap_slot_drop_role (&mut output) before_drop &name_plan writing))
+			(return (call c_literal_text &slot_definition_end (&mut output) drop writing))))
+
 	(fn write_slot_declaration
 		(:doc "Declare the shared slot layout and the single callback defined in the original native context.")
 		(params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord)
 			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
-			(let open (call c_literal_text &slot_declaration (&mut output) offset writing))
+			(let-mut open offset)
+			(if
+				(:doc "Shared headers use the identical occupied layout while retaining a distinct nonowning callback contract.")
+				(call is_initialized_value_layout layout)
+				(then (set open (call c_literal_text &value_slot_declaration (&mut output) offset writing)))
+				(else (set open (call c_literal_text &slot_declaration (&mut output) offset writing))))
 			(let record (call write_owner_layout_type &source &nodes layout
 					(&mut output) open &name_plan writing))
 			(let comma (call c_byte (&mut output) record 44u8 writing))
@@ -523,8 +544,8 @@
 					(let element (call slot_operation_element row
 						&expressions &records))
 					(if
-						(:doc "Only owning aggregate elements require a wrapped slot representation.")
-						(call is_owning_array_element &records element)
+						(:doc "Both resource owners and scoped nonowning aggregates require their selected occupied-slot codec.")
+						(call is_initialized_array_element &records element)
 						(then
 							(let layout (call owning_element_index &records element))
 							(let flags (u32:from-u8 used[layout.to-u32]))
@@ -566,6 +587,17 @@
 					(let layout records[row/emit_row.to-u32])
 					(let flags used[row/emit_row.to-u32])
 					(set position position.inc)
+					(if
+						(:doc "A selected nonowning occupied value has only its exact slot and no-op payload callback; its record never acquires owner take/drop helpers.")
+						(bool:and (call is_initialized_value_layout layout) (call slot_helpers_selected layout flags))
+						(then
+							(if
+								(:doc "Retain the original context's unique callback linkage, matching existing multi-unit occupied-slot calls.")
+								linked_slots
+								(then (set cursor (call write_value_slot_definition &source &nodes layout &linked_value_slot_definition
+									(&mut output) cursor &name_plan writing)))
+								(else (set cursor (call write_value_slot_definition &source &nodes layout &value_slot_definition
+									(&mut output) cursor &name_plan writing))))))
 					(if
 						(:doc "Copyable layouts need no ownership helpers.")
 						(call owning_layout_selected layout flags)
