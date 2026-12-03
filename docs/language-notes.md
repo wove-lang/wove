@@ -143,6 +143,17 @@ coexist; moving or mutating the borrowed place or an enclosing owner conflicts
 with the live loan. The binding cannot escape its lexical scope or store the
 reference through `let-mut`.
 
+In statement position, `(place.set value)` assigns to the same writable place as
+`(set place value)`. This includes scalar bindings, whole owning bindings and
+supported field paths or mutable references. The receiver is the original place;
+it is not read as a value before assignment. Existing type, loan, move,
+initialization and cleanup rules still apply. The form produces no value.
+
+One explicit value selects place assignment. Two explicit operands retain array
+element assignment: `(data.set index value)`. Attached metadata does not count
+as an operand. Immutable/shared places, temporary values and unsupported indexed
+assignment targets remain invalid.
+
 ## Record options
 
 An ordinary Wove record option stores explicit presence beside its exact by-value
