@@ -24,3 +24,9 @@ manifest uses `test-native-optional-storage-ledgers` and the shared ownership
 transport with strict warnings, optimization, ASan and UBSan. No emitted C text
 is interpreted. Existing record-option and optional-array-field suites keep the
 closed generic, indirect, callback, worker and export boundaries covered.
+
+The two heap fatal-exit controls use UBSan with the same strict warnings and
+optimization. Runtime traps exit before normal scope cleanup, so Linux
+LeakSanitizer may report their deliberately live outer arrays after the expected
+diagnostic. All successful runtimes, fixed/field traps and exact cleanup ledgers
+retain ASan and UBSan; no sanitizer setting changes globally.
