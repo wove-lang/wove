@@ -760,14 +760,42 @@ The driver applies the resolved standard after forwarded options at both the
 Clang driver and frontend levels.
 
 Every native `bin` and `test` build emits one complete `main.c` through the
-existing emitter and prepares one combined compile/link command through the
-existing native job engine. The split-context certifier, native source lexer,
-certificate journals, and preprocessor replay path have been removed.
-`--jobs` retains its independent worker budget for the common runner, but this
-single command uses one child at every budget. The driver drains that child
-before publication and preserves previous public artifacts on failure.
-Future partitioning requires Wove IR/emitter information and toolchain-owned
-facts; it cannot reintroduce a C inspection path.
+existing emitter. Each generated native unit is compiled to a private object,
+then one ordered Clang invocation links the objects. This separation also
+applies at `--jobs 1`; the job budget controls live workers independently of
+source layout. No generated C parser, context certifier, or compilation cache
+is involved. A failed compile prevents linking, and every started child is
+drained before publication. Ordinary builds remove driver-owned objects and logs;
+debug builds retain their objects as described below.
+
+Timing reports name the actual `compile` and `link` invocations separately.
+The link invocation may include LTO and compilation of caller-owned native
+sources passed through `--link` and Clang-owned symbol extraction; it is not
+a measurement of pure linker CPU.
+Caller-owned native inputs and opaque options keep Clang's ordinary semantics.
+CFLAGS compilation-database output (`-MJ`, including response-file spelling)
+describes the generated compilation. The later link adds Clang's `-MJ /dev/null`
+default after CFLAGS to preserve that caller-owned file; explicit link options
+follow it and can override it. The driver neither expands response files nor
+promises a complete database of arbitrary foreign-source work.
+Debug executables and libraries retain a unique build directory containing
+`objects/` and `sources/`. Generated objects and Darwin LTO debug-map objects
+are written directly to their final absolute paths. Sources move beside them
+before the executable or library/header transaction commits. LLDB can read
+local function, line and source information through those retained objects;
+keep the complete build directory while debugging that image. Older build
+directories remain available to previously copied executables and libraries.
+
+Object-only Clang links do not automatically produce a portable dSYM bundle.
+Wove launches only Clang and the linker. If a real foreign-input link lets
+Clang produce a complete dSYM, Wove validates and retains it under `sources/`
+without launching another tool. Such internal symbol work remains included
+in link timing; there is no separate symbol-tool phase.
+
+Failed native work or publication removes only the new debug reservation,
+using captured directory identities and no-follow cleanup. Previous public
+images, library headers, retained C and debug owners stay intact. Ordinary
+nondebug object/log cleanup and the seed/intermediate build recipes are unchanged.
 
 Ordinary `cc` and `bin` builds use explicit UTF-8 source paths or, when
 none are supplied, the effective profile's `entry.bin` and `entry.lib`
@@ -871,8 +899,8 @@ functions. An unavailable provider reports the original importing use.
 Selected embeds use their defining module's directory. The complete
 graph emits as one retained C translation unit.
 
-`bin` launches Clang once with the selected profile's native options and
-a private copy of the generated unit containing the packaged runtime.
+`bin` compiles the private generated unit containing the packaged runtime,
+then links its object through Clang with the selected profile's native options.
 It uses `clang` from PATH or the executable named by `CLANG`. After Clang
 succeeds, it checks that the staged output is a regular executable before
 renaming it onto the target. On tool failure it reports the status and
@@ -880,11 +908,15 @@ leaves any previous executable in place. Ordinary builds retain optional
 Clang side outputs beside the retained C when possible.
 
 A debug `bin` build retains its exact Clang input, bundled runtime, and
-optional Clang side outputs in a per-build `.wovec-bin.*` directory under
-that same `bin/` cache directory. The debug line table points to the retained C and runtime sources. On
-Darwin, load `program.dSYM` from the same directory with LLDB's
-`target symbols add` command. A failed rebuild leaves the previous
-executable and its retained debug directory intact.
+optional Clang side outputs in `sources/`, beside stable `objects/`, in a
+per-build `.wovec-bin.*` directory under that same `bin/` cache directory.
+The debug line table points to the retained C and runtime sources. LLDB
+loads local function and line information through those retained objects.
+If the current Clang link also produces a complete Darwin `program.dSYM`,
+it remains under `sources/` and can be loaded with `target symbols add`.
+Generated-only object links do not automatically provide that bundle.
+A failed rebuild leaves the previous executable and its retained debug
+directory intact.
 
 Both commands check the requested target, retained C, and retained tree
 against the active inputs before publishing. The check follows existing

@@ -148,6 +148,11 @@ def prepare_tool(root, clang, options, target):
 def check_tool_calls(root, options, fixtures):
 	log = root / "clang.jsonl"
 	calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+	# External host recipes may select native argv by complete words, preserving the original journal.
+	if "select" in options:
+		selected = options["select"]
+		calls = [call for call in calls if all(word in call for word in selected.get("all", []))
+			and all(word not in call for word in selected.get("none", []))]
 	# Lifecycle fixtures can count every launch without duplicating the complete argv matrix.
 	if "call_count" in options:
 		assert len(calls) == options["call_count"], calls
@@ -217,6 +222,9 @@ def check_binary(label, root, options, target, retained, result, patterns, previ
 	for stage in root.rglob(".wovec-bin.*"):
 		assert stage.parent == (root / retained).parent or stage == (root / retained).parent, stage
 		assert not (stage / "program").exists(), stage
+		# Driver-owned objects and stream files must not be retained as optional caller outputs.
+		assert not any(re.fullmatch(r"link-debug\.o|object-[0-9]+\.(?:o|stdout|stderr|jobs)|(?:link|symbols)\.(?:stdout|stderr|jobs)", entry.name)
+			for entry in stage.iterdir()), stage
 	binary = root / target
 	# A failed build with an existing target must preserve its executable bytes.
 	if result.returncode and previous is not None:

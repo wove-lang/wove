@@ -103,7 +103,7 @@ selection; Wove ownership and pragma-shape errors keep their exact diagnostics.
 Formatter caller fixtures now require the exact refreshed metadata when an
 obsolete native admission requirement was the only reason refresh was skipped.
 All remaining byte, mode, inode, outside-file and publication checks are retained.
-Timing recipes require the ordered canonical compile-link phase and preserve
+Timing recipes require the ordered compile and link phases and preserve
 source errors, argument positions, discovery/testing phases and normal streams.
 The incremental build sentinel uses the existing standalone FNV fixture after
 the retired numbered-header target was removed.

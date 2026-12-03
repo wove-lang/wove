@@ -40,26 +40,33 @@ def copy_fixture(source, destination, replacements, repetitions):
 	destination.write_bytes(content * repetitions)
 
 
-# Require one complete native compile/link command and preserve explicit compiler flags.
+# Require one generated compile followed by its ordered link at every independent worker width.
 def check_calls(log, phase, values, groups):
 	calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 	native = [args for args in calls if "-o" in args and "-###" not in args]
-	assert len(native) == 1, (phase["argv"], native)
-	command = native[0]
-	assert "-c" not in command and "-ffreestanding" not in command, command
-	assert any(Path(arg).name == "main.c" for arg in command), command
-	assert Path(command[command.index("-o") + 1]).name == "program", command
+	assert len(native) == 2, (phase["argv"], native)
+	compiled, linked = native
+	assert "-c" in compiled and "-c" not in linked, native
+	assert all("-ffreestanding" not in command for command in native), native
+	object_path = Path(compiled[compiled.index("-o") + 1])
+	assert object_path.name == "object-0.o", compiled
+	assert str(object_path.with_name("main.c")) in compiled, compiled
+	assert str(object_path.with_name("main.c")) not in linked, linked
+	assert str(object_path) in linked, linked
+	assert Path(linked[linked.index("-o") + 1]).name == "program", linked
+	assert linked.index(str(object_path)) > linked.index("none"), linked
 	argv = words(phase["argv"], values, groups)
 	flags = []
-	# Explicit flags remain ordered through the public command parser and native runner.
+	# Explicit flags remain ordered through the public command parser in both native actions.
 	for index, arg in enumerate(argv):
 		if arg.startswith("--cflag="):
 			flags.append(arg.partition("=")[2])
 		elif arg == "--cflag":
 			flags.append(argv[index + 1])
-	cursor = 0
-	for flag in flags:
-		cursor = command.index(flag, cursor) + 1
+	for command in native:
+		cursor = 0
+		for flag in flags:
+			cursor = command.index(flag, cursor) + 1
 	# The retired preprocessor/certifier never runs in this product path.
 	assert all("-E" not in args for args in calls), calls
 

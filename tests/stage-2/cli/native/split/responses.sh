@@ -1,0 +1,55 @@
+#!/bin/sh
+# Copyright (c) 2026 wove contributors
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+. "$WOVE_RECIPE_FIXTURES/check.sh"
+
+# CLI link responses remain opaque, while explicit target/SDK flags and compiler responses retain their stages.
+: >"$WOVE_CLANG_LOG"
+"$compiler" bin main.wove --clear-cflags --cflag=@compile.rsp \
+	--ldflag=-target "--ldflag=$triple" --ldflag=-isysroot "--ldflag=$sdk" \
+	--ldflag=@foreign.rsp -o response-cli
+run42 ./response-cli
+"$python" "$actions" --calls "$fixtures/calls-response.jsonc"
+"$python" "$actions" --calls "$fixtures/calls-response-target.jsonc" host.json
+"$python" "$actions" --calls "$fixtures/calls-response-context.jsonc"
+sed '$ s/,$//' 'response db.json' >response-db.json
+"$python" "$actions" --json response-db.json "$fixtures/../debug/database.jsonc"
+
+# Only Clang expands the target/SDK response; its effective generated frontend context remains explicit.
+head -n 1 "$fixtures/foreign.rsp" >target.rsp
+printf '%s\n' '-target' "\"$triple\"" '-isysroot' "\"$sdk\"" >>target.rsp
+: >"$WOVE_CLANG_LOG"
+"$compiler" bin main.wove --clear-cflags --cflag=@compile.rsp \
+	--ldflag=@target.rsp '--link=caller helper.c' -o response-target
+run42 ./response-target
+"$python" "$actions" --calls "$fixtures/calls-response-sdk.jsonc" host.json
+
+# The declared bridge's required include directory exists only inside this linker response.
+: >"$WOVE_CLANG_LOG"
+"$compiler" bin main.wove --clear-cflags --define=WOVE_REQUIRED_MACRO=40 \
+	--ldflag=@include.rsp '--link=caller helper.c' -o response-include
+run42 ./response-include
+"$python" "$actions" --calls "$fixtures/calls-response-include.jsonc"
+
+# The selected profile's opaque linker response follows the same executable and library route.
+cp "$fixtures/response-project.jsonc" wovec.jsonc
+: >"$WOVE_CLANG_LOG"
+"$compiler" bin main.wove -o response-profile
+run42 ./response-profile
+"$python" "$actions" --calls "$fixtures/calls-response.jsonc"
+
+# Named profile responses preserve both frontend-only SDK settings and a required bridge include.
+for profile in target-response include-response; do
+	: >"$WOVE_CLANG_LOG"
+	"$compiler" bin main.wove "--profile=$profile" -o "profile-$profile"
+	run42 "./profile-$profile"
+	case "$profile" in
+		target-response) "$python" "$actions" --calls "$fixtures/calls-response-sdk.jsonc" host.json ;;
+		include-response) "$python" "$actions" --calls "$fixtures/calls-response-include.jsonc" ;;
+	esac
+done
+: >"$WOVE_CLANG_LOG"
+"$compiler" bin library.wove --profile=include-response
+run42 ./consumer
+"$python" "$actions" --calls "$fixtures/calls-response-include.jsonc"

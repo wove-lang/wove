@@ -1,18 +1,19 @@
 (module native_work_preparation
 	(:copyright "Copyright (c) 2026 wove contributors")
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(:doc "Prepare owning native work for the admitted graph, with exact per-original-unit commands and one ordered link or one genuine combined command.")
+	(:doc "Prepare owning native work for the admitted graph, with exact per-original-unit commands and one ordered link.")
 
 	(use wove-file "../../text/write_result.wove" (only written_offset))
+	(use wove-file "./debug.wove" (only debug_root debug_path reserve_debug_owner (value objects_suffix) (value object_anchor_suffix)))
 	(use wove-file "./work.wove" (only (type NativeWork) (type NativeUnit) (value current_directory)))
-	(use wove-file "./options.wove" (only indexed_object_path vacant_image vacant_output pack_object_arguments write_objects
-		(value object_suffix) (value stdout_suffix) (value stderr_suffix) (value jobs_suffix) (value linker_stdout) (value linker_stderr) (value linker_jobs)))
-	(use wove-file "../generation/plan.wove" (only generation_unit_roles (type GenerationPlan)))
+	(use wove-file "./options.wove" (only indexed_object_path vacant_image vacant_output pack_object_arguments write_objects write_debug_objects symbol_bundle_path
+		(value debug_object_name) (value object_suffix) (value stdout_suffix) (value stderr_suffix) (value jobs_suffix) (value linker_stdout) (value linker_stderr) (value linker_jobs)))
+	(use wove-file "../generation/plan.wove" (only generation_unit_roles (type GenerationPlan) (value numbered_layout)))
 	(use wove-file "../bin/units.wove" (only staged_unit_path))
 	(use wove-file "../bin/object_jobs.wove" (only (type ObjectJob)))
 	(use wove-file "../bin/jobs.wove" (only clang_trace_environment))
-	(use wove-file "../arguments.wove" (only frontend_capacity write_probe_options write_link_inputs write_library_link_options write_clang_standard write_native_output))
-	(use wove-file "../files.wove" (only canonical_path))
+	(use wove-file "../arguments.wove" (only frontend_capacity write_probe_options write_link_inputs write_library_compile_options write_library_link_options write_clang_standard write_native_output write_include_trace))
+	(use wove-file "../files.wove" (only canonical_path path_identity (type FileIdentity)))
 	(use wove-file "../paths.wove" (only directory_width join_file_path))
 	(use wove-file "../../io/process.wove" (only copy_argument valid_program))
 	(use wove-file "../../cli/command/schema.wove" (only builds_executable))
@@ -31,26 +32,12 @@
 				(:doc "Original generation IDs, rather than live queue slots, determine path spelling.")
 				(let original) (range 0i32 plan/units)
 				(body
-					(sources.set original.to-u32 (call staged_unit_path &anchor original))))
+					(if
+						(:doc "The complete original translation unit keeps its existing main.c pathname.")
+						(u8:not-eq plan/layout numbered_layout)
+						(then (sources.set original.to-u32 (call copy_argument &anchor)))
+						(else (sources.set original.to-u32 (call staged_unit_path &anchor original))))))
 			(return (move sources))))
-
-	(fn prepare_combined_work
-		(:doc "Own the unchanged complete Clang argv and checked jobs environment, capture stdout, and inherit stderr exactly as the combined command requires.")
-		(params (program &[]u8) (packed &[]u8) (unit &[]u8) (binary &[]u8)
-			(trace &[]u8) (jobs_path &[]u8) (plan GenerationPlan)) (returns NativeWork)
-		(body
-			(let-mut units ([]:alloc NativeUnit 1u32))
-			(units.set 0u32 (NativeUnit.new (original_id 0i32) (roles (call generation_unit_roles plan 0i32))
-				(source (call copy_argument &unit)) (object ([]:alloc u8 0u32)) (jobs_path (call copy_argument &jobs_path))))
-			(let-mut jobs ([]:alloc ObjectJob 1u32))
-			(jobs.set 0u32 (ObjectJob.new (arguments (call copy_argument &packed))
-				(stdout_path (call copy_argument &trace)) (stderr_path ([]:alloc u8 0u32))
-				(environment (call clang_trace_environment &jobs_path))))
-			(return (NativeWork.new (status 0i32) (failed_unit -1i32) (plan plan)
-				(executable (call copy_argument &program)) (program (call copy_argument &program))
-				(working_directory (call canonical_path &current_directory))
-				(units (move units)) (jobs (move jobs)) (link_jobs ([]:alloc ObjectJob 0u32))
-					(binary (call copy_argument &binary)) (canonical (call copy_argument &unit))))))
 
 	(fn failed_object_work
 		(:doc "Preserve the captured preparation context through an ordinary prelaunch failure. Original source owners remain available for diagnostics and canonical-C publication without inventing commands or child receipts.")
@@ -71,13 +58,14 @@
 				(executable (call copy_argument &executable)) (program (call copy_argument &program))
 				(working_directory (call copy_argument &working_directory))
 				(units (move units)) (jobs ([]:alloc ObjectJob 0u32)) (link_jobs ([]:alloc ObjectJob 0u32))
-				(binary (call copy_argument &binary)) (canonical (call copy_argument &canonical))
+				(binary (call copy_argument &binary)) (canonical (call copy_argument &canonical)) (debug_objects ([]:alloc u8 0u32)) (link_jobs_path ([]:alloc u8 0u32))
+				(debug_owner ([]:alloc u8 0u32)) (debug_identity FileIdentity.alloc) (debug_directory_identity FileIdentity.alloc)
 				))))
 
 	(fn prepare_object_work
 		(:doc "Prepare all original object commands and the complete ordered link before starting any child. Trace paths are present only when dependency observation is requested. Actual unit count bounds storage independently of the full-u32 execution width.")
 		(params (program &[]u8) (sources &[][]u8) (binary &[]u8) (canonical &[]u8)
-			(plan GenerationPlan) (traced bool) (os u8) (library bool) (exports &[]u8) (name &[]u8)
+			(plan GenerationPlan) (traced bool) (darwin_debug bool) (debug &[]u8) (object_options &[]u8) (os u8) (library bool) (exports &[]u8) (name &[]u8)
 			(bytes &[]u8) (config &[]u8) (invocation CommandInvocation)
 			(arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting))
 		(returns NativeWork)
@@ -103,16 +91,36 @@
 						(exports.len.eqz.or name.len.eqz)))
 				(then (return (call failed_object_work -1i32 -1i32 plan &program &executable
 							&working_directory &sources &binary &canonical))))
-			(let object_paths (count.to-u64.mul (directory.to-u64.add 20u64)))
+			(let-mut owner (call debug_root &debug))
+			(let-mut object_anchor (call copy_argument &binary))
+			(if
+				(:doc "Debug object paths are final before compilation; the source stage will later move beside them.")
+				owner.len.gtz
+				(then (set object_anchor (call debug_path &owner &object_anchor_suffix))))
+			(let-mut debug_objects ([]:alloc u8 0u32))
+			(if
+				(:doc "Reserve a driver-owned path only for the already observed Darwin debug finishing context.")
+				darwin_debug
+				(then
+					(set debug_objects (call join_file_path &object_anchor &debug_object_name))
+					(let bundle (call symbol_bundle_path &binary))
+					(if
+						(:doc "Neither a preexisting linker object nor a failed pathname may be reused.")
+						(bool:or (debug_objects.len.eqz.or bundle.len.eqz)
+							(bool:or (bool:not (call vacant_output &debug_objects)) (bool:not (call vacant_output &bundle))))
+						(then (return (call failed_object_work -1i32 -1i32 plan &program &executable
+							&working_directory &sources &binary &canonical))))))
+
+			(let object_paths (count.to-u64.mul (object_anchor.len.to-u64.add 20u64)))
 			(let paths (u64:add (object_paths.add directory.to-u64)
 				(binary.len.to-u64.add
-					(exports.len.to-u64.add name.len.to-u64))))
+					(object_anchor.len.to-u64.add (debug_objects.len.to-u64.add (exports.len.to-u64.add name.len.to-u64))))))
 			(let capacity (call frontend_capacity bytes.len config.len
 				invocation/rows.to-u32 paths))
 			(let-mut options ([]:alloc u8 capacity))
 			(let frontend (call write_probe_options &bytes &config
 				invocation &arguments &nodes &settings
-				&(binary.range 0u32 directory) (bool false) (&mut options)))
+				&(binary.range 0u32 directory.dec) (bool false) (&mut options)))
 			(let common frontend/common_end)
 			(if
 				(:doc "An option preparation failure retains the original admission for its ordinary failure publication.")
@@ -128,7 +136,7 @@
 				(body
 					(let unit &sources[index.to-u32])
 					(let roles (call generation_unit_roles plan index))
-					(let object (call indexed_object_path &binary index &object_suffix))
+					(let object (call indexed_object_path &object_anchor index &object_suffix))
 					(if
 						(:doc "An input or reserved private object path cannot be silently interpreted as another option or overwritten.")
 						(bool:or (bool:not (call valid_program &unit))
@@ -136,9 +144,12 @@
 								(bool:not (call vacant_output &object))))
 						(then (return (call failed_object_work -1i32 index plan &program &executable
 									&working_directory &sources &binary &canonical))))
-					(let packed (call pack_object_arguments
-						&(options.range 0u32 frontend/probe_end)
-							&unit &object library traced (bool false)))
+					(let packed (if
+						(:doc "Opaque link responses use Clang's observed generated-input context; ordinary commands retain their exact existing prefix.")
+						object_options.len.gtz
+						(then (call pack_object_arguments &object_options &unit &object library traced (bool false)))
+						(else (call pack_object_arguments &(options.range 0u32 frontend/probe_end)
+							&unit &object library traced (bool false)))))
 					(if
 						(:doc "Unrepresentable argv keeps the original unit identity and already-admitted evidence without launching partial work.")
 						packed.len.eqz
@@ -147,7 +158,7 @@
 					(let-mut environment environ)
 					(let-mut jobs_path ([]:alloc u8 0u32))
 					(if
-						(:doc "Only the compile jobs have frontend sysroots to capture.")
+						(:doc "Each generated compile has its own frontend sysroot observation.")
 						traced
 						(then
 							(let log (call indexed_object_path &binary index &jobs_suffix))
@@ -162,35 +173,58 @@
 					(objects.set index.to-u32 (move object))))
 
 
-			(let inputs (call write_objects &objects (&mut options) (call written_offset common)))
+			(let retained (call write_debug_objects &debug_objects (&mut options) (call written_offset common)))
+			(let inputs (call write_objects &objects (&mut options) retained))
 			(let-mut links (call write_link_inputs &bytes &config
 				invocation &arguments &nodes &settings os (&mut options) inputs))
 			(if
-				(:doc "A shared image uses only the platform's link options in this phase.")
+				(:doc "Foreign inputs compiled by the ordered link need the same library relocation and visibility defaults as generated objects, after raw options as in the original invocation.")
 				library
-				(then (set links (call write_library_link_options os &exports &name
-					(&mut options) links))))
+				(then
+					(let compiled (call write_library_compile_options (&mut options) links))
+					(set links (call write_library_link_options os &exports &name
+						(&mut options) compiled))))
 			(let standard (call write_clang_standard frontend/standard (&mut options) links))
-			(let end (call write_native_output &binary (&mut options) standard))
+			(let-mut end (call write_native_output &binary (&mut options) standard))
+			(if
+				(:doc "Clang may compile caller-owned inputs during this link. Observe every actual frontend graph without classifying or rerunning those inputs.")
+				traced
+				(then (set end (call write_include_trace (&mut options) end))))
 			(if
 				(:doc "A link-argument preparation failure owns no child and retains the same admitted publication context.")
 				end/complete.not
 				(then (return (call failed_object_work -1i32 -1i32 plan &program &executable
 							&working_directory &sources &binary &canonical))))
 			(let-mut environment environ)
+			(let-mut link_jobs_path ([]:alloc u8 0u32))
 			(if
 				(:doc "The ordered link has its own checked option-log destination.")
 				traced
 				(then
-					(let path (call join_file_path &binary &linker_jobs))
-					(set environment (call clang_trace_environment &path))))
+					(set link_jobs_path (call join_file_path &binary &linker_jobs))
+					(set environment (call clang_trace_environment &link_jobs_path))))
 			(let-mut link_jobs ([]:alloc ObjectJob 1u32))
 			(link_jobs.set 0u32 (ObjectJob.new (arguments (call copy_argument &(options.range 0u32 end/next)))
 				(stdout_path (call join_file_path &binary &linker_stdout))
 				(stderr_path (call join_file_path &binary &linker_stderr)) (environment (move environment))))
+			(let-mut debug_identity FileIdentity.alloc)
+			(let-mut directory_identity FileIdentity.alloc)
+			(if
+				(:doc "Reserve final object paths only after every command is packed; failed argument preparation owns no retained directory.")
+				owner.len.gtz
+				(then
+					(if
+						(:doc "A preexisting or unusable retained owner must fail before any native child starts.")
+						(bool:not (call reserve_debug_owner &owner))
+						(then (return (call failed_object_work -3i32 -1i32 plan &program &executable
+							&working_directory &sources &binary &canonical))))
+					(set debug_identity (call path_identity &owner))
+					(let objects (call debug_path &owner &objects_suffix))
+					(set directory_identity (call path_identity &objects))))
 			(return (NativeWork.new (status 0i32) (failed_unit -1i32) (plan plan)
 				(executable (move executable)) (program (call copy_argument &program))
 				(working_directory (move working_directory))
 				(units (move units)) (jobs (move jobs)) (link_jobs (move link_jobs))
-					(binary (call copy_argument &binary)) (canonical (call copy_argument &canonical))))))
+					(binary (call copy_argument &binary)) (canonical (call copy_argument &canonical)) (debug_objects (move debug_objects)) (link_jobs_path (move link_jobs_path))
+				(debug_owner (move owner)) (debug_identity debug_identity) (debug_directory_identity directory_identity)))))
 )

@@ -1,0 +1,115 @@
+(module native_debug_symbols
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Validate stable native debug ownership and any bundle produced by the actual Clang link, without launching another tool.")
+
+	(use wove-file "./work.wove" (only (type NativeWork) (type NativeReceipt)))
+	(use wove-file "./debug.wove" (only debug_owner_unchanged debug_path))
+	(use wove-file "./options.wove" (only regular_output vacant_output symbol_bundle_path))
+	(use wove-file "../paths.wove" (only join_file_path))
+	(use wove-file "../diagnostics.wove" (only report_argv))
+	(use wove-file "../../text/copy.wove" (only append_bytes))
+	(use c-header "<sys/stat.h>" (only lstat S_ISDIR S_ISREG (type Stat)))
+
+	(let dwarf_suffix "Contents/Resources/DWARF/program")
+	(let contents_directory "Contents")
+	(let resources_directory "Contents/Resources")
+	(let dwarf_directory_name "Contents/Resources/DWARF")
+	(let plist_suffix "Contents/Info.plist")
+	(let output_failure "could not retain native debug artifacts")
+	(let sources_suffix "/sources")
+
+	(fn symbol_directory
+		(:doc "A fixed symbol-bundle directory must itself be a real directory, never a followed symlink.")
+		(params (path &[]u8)) (returns bool)
+		(body
+			(let-mut info Stat.new)
+			(return (bool:and (i32:eqz (call lstat &path (&mut info))) (call S_ISDIR info/st_mode)))))
+
+	(fn symbol_bundle_ready
+		(:doc "Check the expected fixed bundle entries without following a directory or final-file symlink. Clang owns DWARF semantics; the driver checks only its required output kinds.")
+		(params (bundle &[]u8)) (returns bool)
+		(body
+			(if
+				(:doc "Require a real root and space for its directory anchor before joining fixed bundle entries.")
+				(bundle.len.eq u32:MAX)
+				(then (return (bool false))))
+			(if (bool:not (call symbol_directory &bundle)) (then (return (bool false))))
+			(let-mut anchor ([]:alloc u8 bundle.len.inc))
+			(let copied (call append_bytes &bundle (&mut anchor) 0u32))
+			(anchor.set copied 47u8)
+			(let contents (call join_file_path &anchor &contents_directory))
+			(let resources (call join_file_path &anchor &resources_directory))
+			(let dwarf_directory (call join_file_path &anchor &dwarf_directory_name))
+			(if
+				(:doc "Every fixed parent must remain a directory entry owned by this bundle.")
+				(bool:not (bool:and (call symbol_directory &contents)
+					(bool:and (call symbol_directory &resources) (call symbol_directory &dwarf_directory))))
+				(then (return (bool false))))
+			(let dwarf (call join_file_path &anchor &dwarf_suffix))
+			(let plist (call join_file_path &anchor &plist_suffix))
+			(return (bool:and (call regular_output &dwarf) (call regular_output &plist)))))
+
+	(fn completed_symbol_link
+		(:doc "Only the current drained link can provide symbols. Its fresh-stage bundle slot was checked vacant during preparation and immediately before launch.")
+		(params (work &NativeWork) (receipt &NativeReceipt)) (returns bool)
+		(body
+			(let reserved (& work/debug_objects))
+			(let pids (& receipt/linked/pids))
+			(let statuses (& receipt/linked/statuses))
+			(if
+				(:doc "Keep unattempted or failing work distinct from a real successful link process.")
+				(bool:or (reserved.len.eqz.or receipt/status.not-eqz)
+					(bool:or receipt/checked.not-eqz
+						(bool:or (receipt/linked/attempted.not-eq 1i32)
+							(bool:or receipt/linked/status.not-eqz (bool:or (pids.len.not-eq 1u32) (statuses.len.not-eq 1u32))))))
+				(then (return (bool false))))
+			(return (bool:and (i32:gtz pids[0u32]) (i32:eqz statuses[0u32])))))
+
+	(fn check_native_debug
+		(:doc "Retain real objects at their recorded paths. A missing dSYM is normal for object-only Clang links; an existing current-link bundle must be complete and no-follow.")
+		(params (work &NativeWork) (receipt &NativeReceipt) (target_index i32) (human bool)) (returns i32)
+		(body
+			(let owner (& work/debug_owner))
+			(if owner.len.eqz (then (return 0i32)))
+			(if
+				(:doc "Both fresh directory boundaries must still have their reserved identities before publication.")
+				(bool:not (call debug_owner_unchanged &owner work/debug_identity work/debug_directory_identity))
+				(then (return (call report_argv 69u32 target_index &output_failure human))))
+			(let units (& work/units))
+			(for
+				(:doc "The successful link must leave every generated debug object as a real regular file at its recorded path.")
+				(let index) (range 0u32 units.len)
+				(body
+					(if
+						(:doc "An overridden link may not replace or remove an object needed for later local debugging.")
+						(bool:not (call regular_output (& units[index]/object)))
+						(then (return (call report_argv 69u32 target_index &output_failure human))))))
+			(let sources (call debug_path &owner &sources_suffix))
+			(if
+				(:doc "Native side outputs must not occupy the source stage's final destination.")
+				(bool:not (call vacant_output &sources))
+				(then (return (call report_argv 69u32 target_index &output_failure human))))
+			(let objects (& work/debug_objects))
+			(if
+				(:doc "Darwin LTO may leave either a file or a directory, but never a symlink to unowned debug data.")
+				(objects.len.gtz.and (bool:not (call vacant_output &objects)))
+				(then
+					(let-mut info Stat.new)
+					(if
+						(:doc "A regular retained LTO object or its real directory remains available to the debugger.")
+						(bool:or (i32:not-eqz (call lstat &objects (&mut info)))
+							(bool:not (bool:or (call S_ISDIR info/st_mode) (call S_ISREG info/st_mode))))
+						(then (return (call report_argv 69u32 target_index &output_failure human))))))
+			(if
+				(:doc "Only the already observed Darwin debug link reserves the optional native symbol bundle.")
+				objects.len.gtz
+				(then
+					(let bundle (call symbol_bundle_path (& work/binary)))
+					(if
+						(:doc "Absent bundles require no finishing action. Existing bundles must belong to this real successful link and have the expected fixed output kinds.")
+						(bool:and (bool:not (call vacant_output &bundle))
+							(bool:not (bool:and (call completed_symbol_link &work &receipt) (call symbol_bundle_ready &bundle))))
+						(then (return (call report_argv 69u32 target_index &output_failure human))))))
+			(return 0i32)))
+)
