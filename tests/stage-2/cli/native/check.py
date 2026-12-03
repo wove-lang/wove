@@ -206,7 +206,7 @@ def check_c_patterns(label, generated, patterns):
 
 
 # Check retained C and executable publication.
-def check_binary(label, root, options, target, retained, result, patterns, previous, existing_c, extra_retained=()):
+def check_binary(label, root, options, target, retained, result, patterns, previous, existing_c, extra_retained=(), retained_directory=None):
 	check_c_artifacts(root, retained, existing_c, extra_retained)
 	generated = (root / retained).read_text()
 	# Apply the same retained-C pattern checks used by cc fixtures.
@@ -219,8 +219,13 @@ def check_binary(label, root, options, target, retained, result, patterns, previ
 		for pattern in checks.get("omits", []):
 			assert not re.search(pattern, content), (path, pattern)
 	# Toolchain flags can request side outputs, which belong with retained C.
+	declared_directory = None
+	# An explicit directory artifact binds the retained source subtree to its unique owner.
+	if retained_directory is not None:
+		declared_directory = root / artifact_path(root, retained_directory, directory=True)
+		assert (root / retained).is_relative_to(declared_directory), retained
 	for stage in root.rglob(".wovec-bin.*"):
-		assert stage.parent == (root / retained).parent or stage == (root / retained).parent, stage
+		assert stage == declared_directory or stage.parent == (root / retained).parent or stage == (root / retained).parent, stage
 		assert not (stage / "program").exists(), stage
 		# Driver-owned objects and stream files must not be retained as optional caller outputs.
 		assert not any(re.fullmatch(r"link-debug\.o|object-[0-9]+\.(?:o|stdout|stderr|jobs)|(?:link|symbols)\.(?:stdout|stderr|jobs)", entry.name)
@@ -234,12 +239,17 @@ def check_binary(label, root, options, target, retained, result, patterns, previ
 
 
 # Resolve one explicitly named artifact, including a unique retained debug stage.
-def artifact_path(root, specification):
+def artifact_path(root, specification, *, directory=False):
 	# Debug staging has a fresh native directory name for each invocation.
 	if isinstance(specification, dict):
 		assert specification.keys() == {"glob"}, specification
 		matches = list(root.glob(specification["glob"]))
-		assert len(matches) == 1 and matches[0].is_file(), (specification, matches)
+		assert len(matches) == 1, (specification, matches)
+		# Directory artifacts describe a real retained owner rather than a symlink destination.
+		if directory:
+			assert matches[0].is_dir() and not matches[0].is_symlink(), (specification, matches)
+		else:
+			assert matches[0].is_file(), (specification, matches)
 		return matches[0].relative_to(root).as_posix()
 	return specification
 
@@ -380,7 +390,7 @@ def check_case(compiler, clang, runtime, fixtures, row):
 		# Bin runs the published program only after a successful compilation.
 		if bin_command and (result.returncode == 0 or (tool and "arguments" in tool)):
 			check_binary(label, root, tool or {}, target, retained, result, patterns, previous, existing_c,
-				compile_options.get("retained", []))
+				compile_options.get("retained", []), compile_options.get("retained_directory"))
 			if run_expected is not None:
 				run_program(root, root / target, label, fixtures, run_expected)
 			# Existing publication regressions separately exercise the preserved old target.
