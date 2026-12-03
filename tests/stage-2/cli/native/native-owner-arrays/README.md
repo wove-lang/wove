@@ -8,7 +8,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 The portable user bridge allocates real resources and records each original
 pointer, identity and destruction count. Reads and mutations verify the native
 pointer; invalid or repeated destruction aborts. The normal-success exit audit
-requires every allocation to have been destroyed exactly once. Pointer typedefs
+requires every allocation to have been destroyed exactly once. The authored C
+implementation gives every generated translation unit the same ledger storage. Pointer typedefs
 and distinct nominal declarations share the same C representation without
 sharing Wove identity.
 
