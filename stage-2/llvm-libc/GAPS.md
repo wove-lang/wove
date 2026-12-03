@@ -2126,8 +2126,10 @@ aliases are unsigned long; glibc uses unsigned int. `Cc` is the native
 unsigned-char alias on both targets. A bundled declaration has the same
 nominal and borrow checks as its project-provider equivalent. Ordinary
 Wove helpers can forward mutable settings through the support in #1323.
-Scalar field reads are supported; native scalar-field assignment remains
-the separate [#1339](https://github.com/wove-lang/wove/issues/1339) boundary.
+Scalar fields support reads and assignment through mutable settings locals or
+existing writable references. The field-write fixtures toggle `c_lflag` using
+its exact `TcFlag` alias, preserve the other acquired settings, compare the
+original object and native status, and restore both terminals after readback.
 
 The settings fixtures compare raw results, errno, defined native state and
 all control characters against a paired native terminal. They acquire
@@ -2161,7 +2163,7 @@ controls, including optimized address/undefined-sanitizer runs.
 This covers the inspected function interface and immediate control-character
 storage, not every header declaration. Additional baud rates and flag constants
 need individual declarations and evidence. Escaping character-field views,
-native scalar-field assignment (#1339), arbitrary ioctl type-token macros and
+aggregate replacement, arbitrary ioctl type-token macros and
 opt-in `ttydefchars` definition/linkage rules remain separate concerns.
 
 [Darwin terminal control implementation](https://github.com/apple-oss-distributions/Libc/blob/71bbe350ab79eef58113991d817ccc6165061a64/gen/FreeBSD/termios.c),

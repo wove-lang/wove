@@ -1,11 +1,68 @@
-(module unsupported_native_field_assignment
+(module native_terminal_field_assignment
 	(:copyright "Copyright (c) 2026 wove contributors")
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+
 	(use wove-file "./project.wove" (only))
-	(use c-header "TEST_HEADER" (only (type Termios) (type TcFlag)))
-	(fn write
-		(:doc "Retain the native scalar-field assignment boundary tracked separately in #1339.")
-		(params (settings (mut Termios)) (flag TcFlag)) (returns void)
-		(body (set settings/c_lflag flag) (return)))
-	(fn main (params (args (& ([] (& ([] u8)))))) (returns i32)
-		(body (return 42i32))))
+	(use c-header "TEST_HEADER" (only (type (as Termios Settings)) tcgetattr tcsetattr (value TCSANOW)))
+	(use c-header "<errno.h>" (only (value errno) (value ERANGE)))
+	(use c-header "./oracle.h" (only (type Context) fixture_new fixture_fd fixture_get_status fixture_record fixture_saved
+		fixture_apply_status fixture_flag_next fixture_flag_calls fixture_clean))
+	(bridge c-header "./oracle.h"
+		(use c-header "TEST_HEADER" (only (type (as Termios Settings)) (type TcFlag)))
+		(type Context (:pragma (c-ext-owned (drop fixture_drop))) (c-type "fixture_settings_context *"))
+		(fn fixture_new (params (fail i32) (cooked bool)) (returns Context))
+		(fn fixture_fd (params (context &Context) (kind i32)) (returns i32))
+		(fn fixture_get_status (params (context (mut Context)) (kind i32) (result i32) (saved_errno i32)) (returns bool))
+		(fn fixture_record (params (context &Context) (actual &Settings)) (returns bool))
+		(fn fixture_saved (params (context &Context) (actual &Settings)) (returns bool))
+		(fn fixture_apply_status (params (context (mut Context)) (kind i32) (action i32) (result i32) (saved_errno i32)) (returns bool))
+		(fn fixture_flag_next (params (context (mut Context)) (actual TcFlag)) (returns TcFlag))
+		(fn fixture_flag_calls (params (expected i32)) (returns bool))
+		(fn fixture_clean (params (drops i32) (restores i32)) (returns bool)))
+
+	(fn write (params (context (mut Context)) (settings (mut Settings))) (returns void)
+		(body (set settings/c_lflag (call fixture_flag_next (&mut context) settings/c_lflag))))
+
+	(fn acquire (params (context (mut Context)) (settings (mut Settings))) (returns bool)
+		(body
+			(let fd (call fixture_fd &context 0i32))
+			(set errno ERANGE)
+			(let status (call tcgetattr fd (&mut settings)))
+			(let saved errno)
+			(if (bool:not (call fixture_get_status (&mut context) 0i32 status saved)) (then (return (bool false))))
+			(return (call fixture_record &context &settings))))
+
+	(fn apply (params (context (mut Context)) (settings &Settings)) (returns bool)
+		(body
+			(let fd (call fixture_fd &context 0i32))
+			(set errno ERANGE)
+			(let status (call tcsetattr fd TCSANOW &settings))
+			(let saved errno)
+			(return (call fixture_apply_status (&mut context) 0i32 TCSANOW status saved))))
+
+	(fn exercise (params) (returns i32)
+		(body
+			(let-mut context (call fixture_new 0i32 (bool true)))
+			(if (owner:is-null context) (then (return 1i32)))
+			(let-mut settings (Settings.new))
+			(if (bool:not (call acquire (&mut context) (&mut settings))) (then (return 2i32)))
+			(let original settings)
+			(set settings/c_lflag (call fixture_flag_next (&mut context) settings/c_lflag))
+			(if (bool:not (call fixture_record &context &settings)) (then (return 3i32)))
+			(if (bool:not (call apply (&mut context) &settings)) (then (return 4i32)))
+			(let-mut live (Settings.new))
+			(if (bool:not (call acquire (&mut context) (&mut live))) (then (return 5i32)))
+			(if (bool:not (call fixture_saved &context &original)) (then (return 6i32)))
+			(call write (&mut context) (&mut live))
+			(if (bool:not (call fixture_record &context &live)) (then (return 7i32)))
+			(if (bool:not (call fixture_flag_calls 2i32)) (then (return 8i32)))
+			(if (bool:not (call apply (&mut context) &live)) (then (return 9i32)))
+			(if (bool:not (call acquire (&mut context) (&mut live))) (then (return 10i32)))
+			(if (bool:not (call fixture_saved &context &live)) (then (return 11i32)))
+			(return 42i32)))
+
+	(fn main (params (args &[]&[]u8)) (returns i32)
+		(body
+			(let result (call exercise))
+			(if (bool:not (call fixture_clean 1i32 2i32)) (then (return 12i32)))
+			(return result))))
