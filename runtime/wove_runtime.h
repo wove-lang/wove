@@ -608,6 +608,38 @@ typedef struct wvrt_worker_receipt wvrt_worker_receipt;
 typedef struct WvrtWorkerPool WvrtWorkerPool;
 typedef struct WvrtWorkerPool WvrtWorkerPermit;
 
+// Only the blocking map entry can attach this call-scoped read-only context to a frame.
+typedef wvrt_array *(*wvrt_context_worker)(const void *context, wvrt_array *job,
+	int32_t file, uint32_t start, uint32_t end);
+typedef struct {
+	size_t stride;
+	size_t alignment;
+	size_t value_size;
+	size_t value_offset;
+	void (*value_drop)(void *);
+	void (*slot_drop)(void *);
+	bool boxed;
+} wvrt_worker_map_layout;
+
+// Describe the exact existing array representation without copying its payload graph.
+#define WVRT_WORKER_MAP_ARRAY_LAYOUT ((wvrt_worker_map_layout){sizeof(wvrt_array *), _Alignof(wvrt_array *), 0, 0, NULL, NULL, false})
+#define WVRT_WORKER_MAP_RECORD_LAYOUT(type) ((wvrt_worker_map_layout){sizeof(type), _Alignof(type), sizeof(type), 0, NULL, NULL, true})
+#define WVRT_WORKER_MAP_OWNED_LAYOUT(slot, drop, type, destroy) ((wvrt_worker_map_layout){sizeof(slot), _Alignof(slot), sizeof(type), offsetof(slot, wvrt_value), destroy, drop, true})
+
+// Consume the batch and retain every context reader until complete drain or failure cleanup.
+wvrt_array *wvrt_worker_map_on_at_span(WvrtWorkerPool *pool, const void *context,
+	wvrt_context_worker handler, wvrt_array *jobs, wvrt_worker_map_layout job_layout,
+	wvrt_worker_map_layout result_layout, int32_t file, uint32_t start, uint32_t end);
+// Return allocation failure to the batch coordinator after disposing the captured value.
+wvrt_array *wvrt_worker_try_pack_value(void *value, size_t size, size_t alignment, void (*drop)(void *));
+
+// A batch adapter reports failed result boxing to its coordinator so every other frame can drain.
+#define WVRT_WORKER_TRY_PACK(type, value, drop) \
+	__extension__ ({ \
+		type wvrt_worker_packed = (value); \
+		wvrt_worker_try_pack_value(&wvrt_worker_packed, sizeof(type), _Alignof(type), (drop)); \
+	})
+
 // Declare record transport and fallible launch for a program that uses them.
 #define WVRT_DECLARE_RECORD_WORKERS() \
 	typedef wvrt_array *(*wvrt_record_worker)(wvrt_array *job, int32_t file, uint32_t start, uint32_t end); \
