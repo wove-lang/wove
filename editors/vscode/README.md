@@ -29,5 +29,5 @@ Double-quoted strings use JSON escapes. Raw backtick strings can span lines and
 use a doubled backtick for an embedded backtick. Parentheses, double quotes,
 single quotes, and backticks pair while typing and can surround a selection.
 
-See the [Wove language reference](https://github.com/wove-lang/wove/blob/master/LANGUAGE.md)
+See the [Wove quick reference](https://github.com/wove-lang/wove/blob/master/QUICK-REFERENCE.md)
 for the current syntax.

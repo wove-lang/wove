@@ -28,7 +28,7 @@ exports remain explicitly closed. Ordinary record payloads may themselves
 contain supported nested or imported records, array owners and fixed owner
 slots; a present option preserves their existing completeness checks. Synthetic
 option rows are appended after layout dependency ordering and never enter a
-source member walk. LANGUAGE.md and the public record-options manifest describe
+source member walk. QUICK-REFERENCE.md and the public record-options manifest describe
 the supported combinations. The allocation ledgers reuse the shared ownership
 transport and tracked allocator rather than a record-specific runtime.
 

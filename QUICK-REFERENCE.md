@@ -1,0 +1,225 @@
+<!--
+Copyright (c) 2026 wove contributors
+SPDX-License-Identifier: MIT OR Apache-2.0
+-->
+
+# wove quick reference
+
+Short syntax, rules and examples—not a design rationale. Detailed constraints and edge cases belong in the [language notes](docs/language-notes.md).
+
+[Quick start](#quick-start) · [Forms and metadata](#forms-and-metadata) · [Bindings and functions](#bindings-and-functions) · [Numbers](#numbers) · [Text and bytes](#text-and-bytes)
+
+[Arrays and borrows](#arrays-and-borrows) · [Structs and enums](#structs-and-enums) · [Control flow](#control-flow) · [Imports and generics](#imports-and-generics) · [Workers](#workers) · [C interop](#c-interop) · [Commands](#commands)
+
+## Quick start
+
+Save as `hello.wove`, then run `wovec bin hello.wove -o ./hello` and `./hello`.
+
+```lisp
+(module hello
+    (:doc "Print a greeting through the C standard library.")
+    (use c-header "<stdio.h>" (only puts))
+    (let greeting "Hello, wove")
+
+    (fn main (params (argv &[]&[]u8)) (returns i32)
+        (:doc "Return 1 if printing fails.")
+        (body
+            (let status (call puts &greeting))
+            (return (if status.ltz (then 1i32) (else 0i32))))))
+```
+
+### Program entry
+
+| Form | Meaning |
+| --- | --- |
+| `(fn main (params (argv &[]&[]u8)) (returns i32) ...)` | Shared argument byte views; return the process exit status. |
+| `argv.len`, `argv[0u32]`, `argv[1u32]` | Argument count, executable name when present, first user argument. Rows exclude trailing NULs. |
+
+## Forms and metadata
+
+One named `module` per UTF-8 file. Names are case-sensitive C identifiers. Put names immediately after their tag; metadata may interleave with the remaining children.
+
+| Write | Meaning |
+| --- | --- |
+| `(module math ...)`, `(fn twice ...)` | Named declarations. |
+| `(:doc "Return the doubled value.")` | Documentation attached to a form. |
+| `(:expect (tests "math/twice.wove") (issues "gh:owner/repo:42"))` | Test paths under `tests/` and issue links; either group is optional. |
+| `(:pragma (cfg (flag trace)))` | Select when `--define trace` is present; `trace=0` is still present. |
+| `(:pragma (cfg (all (os "macos") (arch "aarch64"))))` | Target selection; also `os_min`, `os_max`, `not`, `any`, `test`. |
+| `(:pragma (test))` | Test function: `(params)` and `(returns void)`. |
+| `(disabled (:doc "Why this is disabled.") ...)` | Retain forms without semantic checking. |
+
+## Bindings and functions
+
+```lisp
+(fn twice (params (value i32)) (returns i32)
+    (:doc "Double an i32 with wrapping addition.")
+    (body (return (value.add value))))
+```
+
+| Write | Rule |
+| --- | --- |
+| `(let count 3i32)`, `(let-mut count 3i32)` | Immutable or writable local; module `let` is an immutable constant/static byte view. |
+| `count`, `(set count 4i32)` | Read the nearest binding; replace writable storage with the same type. Scope starts after the initializer. |
+| `(fn name (params ...) (returns T) (body ...))` | Each signature/body form exactly once; keep `(params)` when empty. |
+| `(call twice 21i32)`, `(return value)`, `(return)` | Exact argument/result types; a non-void result needs a value context. |
+| `(type Unary (fn-type (params i32) (returns i32)))` | Callable type alias; inline `fn-type` also works in parameters. |
+| `(fn-ref twice)`, `(call f 21i32)` | Take/call a function value. `call` resolves bindings before named functions. |
+
+## Numbers
+
+Operators use `type:operation`: `(u32:lt width 256u32)` = `(width.lt 256u32)`; `(u32:inc width)` = `width.inc`. [Bound rules](docs/language-notes.md#integer-bounds).
+
+| Use | Types, words or examples |
+| --- | --- |
+| Integers | `i8/u8`, `i16/u16`, `i32/u32`, `i64/u64`, `i128/u128`, `i256/u256`. Wide types require target support; 256-bit requires C23 `_BitInt(256)`. |
+| Floats | `f16`, `f32`, `f64`, `f80`, `f128`, subject to target format support. |
+| Typed literals | `-3i32`, `0xffu8`, `0b1100_0011u8`, `1_000u64`, `1.5f32`; canonical `(i32 -3)`. |
+| Bounds | `u32:MIN`, `u32:MAX`, `i32:MIN`, `i32:MAX`: constants of exactly the named type. |
+| Another type's maximum | `u64:MAX-U32`, `u32:MAX-I32`. Uppercase bound type; its entire maximum must fit the result type. |
+| Wrapping arithmetic | `add`, `sub`, `mul`, `inc`, `dec`. |
+| Checked arithmetic | `add-checked`, `sub-checked`, `mul-checked` trap on overflow; `div`, `rem` trap on zero divisors. |
+| Recoverable arithmetic | `(u32:try_add a b (&mut out))` returns `bool`; also `try_sub`, `try_mul`, `try_div`, `try_rem`. Failure preserves `out`. |
+| Integer comparison | `eq`, `lt`, `le`, `gt`, `ge`; zero forms `eqz`, `ltz`, `lez`, `gtz`, `gez`. Prefix `not-` to negate. |
+| Integer bits | `and`, `or`, `xor`, `not`; `shl`, `shr`, `rotl`, `rotr` take `i32` counts; `clz`, `ctz`, `popcnt` return `i32`. |
+| Integer conversion | `(int:convert u8 value)`, `(u8:from-u32 value)`, `value.to-u8` check range and trap on failure. `(u8:fits value)` tests it. |
+| Endian bytes | `to-le-bytes`, `to-be-bytes` produce fixed bytes; `from-le-bytes`, `from-be-bytes` require exact-length shared bytes. |
+| Float operations | `add`, `sub`, `mul`, `div`, `neg`; `eq`, `not-eq`, `lt`, `le`, `gt`, `ge`. |
+| Float conversion | `(f64:from-f32 x)` widens; `(i32:from-f64 x)` truncates toward zero and checks range. `from-bits` / `to-bits`: `f16/u16`, `f32/u32`, `f64/u64`. |
+| Booleans | `(bool true)`, `(bool false)`, `bool:not`; `bool:and` / `bool:or` short-circuit. |
+
+## Text and bytes
+
+| Write | Value |
+| --- | --- |
+| `(let line "one\ntwo")` at module scope | Static `&[]u8`; JSON escapes plus `\0`. Lend with `&line`. |
+| `` `raw text` `` | Multiline raw bytes; double an interior backtick to include it. |
+| `'A'`, `'\n'`, `'\x41'` | An `i32` byte; `(u8 '\n')` gives `u8`. |
+| `(let asset (embed "./data.bin"))` | Static bytes, embedded at compile time relative to the defining file. |
+
+## Arrays and borrows
+
+Counts, capacities, indices, range endpoints and indexed-loop positions are `u32`. Indexing checks bounds; ranges are half-open. [Detailed storage and lifetime rules](docs/language-notes.md#arrays-and-borrows).
+
+| Type | Meaning |
+| --- | --- |
+| `[]T` = `([] T)` | Growable owner. Prefixes nest: `[][]u8`, `[](& u32)`. |
+| `([] T N)` | Inline fixed layout; exact `u32` extent or generic constant. |
+| `&T` = `(& T)` | Shared reference/view: `&Header`, `&[]u8`, `&([] u8 4u32)`. |
+| `(mut T)` | Exclusive reference/view: `(mut Header)`, `(mut []u8)`. |
+| `&[]&[]u8` | Shared array of shared byte views; the entry argument type. |
+
+| Use | Write / rule |
+| --- | --- |
+| Allocate / initialize | `([]:alloc u8 count)`, `([]:new ([] u8 2) 1u8 2u8)`, `[]:repeat`. Allocation zeroes copyable slots; owning slots start unfilled. |
+| Read / count | `data[i]` = `([]:get data i)`; `data.len`. |
+| Write | `(data.set i value)` = `([]:set data i value)`. |
+| Resize | `[]:capacity`, `[]:reserve`, `[]:push`, `[]:remove`, `[]:truncate`. Remove transfers a slot and shifts the tail. |
+| Recover from failure | `[]:try-alloc`, `[]:try-reserve`, `[]:try-push`, `[]:try-extend`, `[]:try-copy-from`, `[]:try-slice`. |
+| Shared / exclusive loan | `&data` = `(& data)`; `(&mut data)` requires writable storage. |
+| Borrow a place/expression | `&row/bytes`, `&rows[i]/field`, `&(struct:get row bytes)`; the whole operand is borrowed and evaluated once. Keep `(& operand)` for metadata. |
+| Lend a range | `&([]:range data start end)`. |
+| Return a view | `(returns &[]u8 (from bytes))`: the named parameter supplies the loan. |
+| Transfer ownership | `(move data)` invalidates the original place; scope exit drops remaining owners. |
+| Loan lifetime | Direct call borrow: through the call. A named borrow: through its block; overlapping mutation/move conflicts. |
+| Optional owner | `(optional:none []u8)`, `(optional:some (move data))`, `result.is-null`, `(move result.unwrap)`. |
+| Optional record | `(optional Item)`, `(optional:some value)`, `value.is-none`, `value.unwrap`; locals/direct parameters/results only. [Limits](docs/language-notes.md#record-options). |
+| Optional shared range | `[]:try-slice` takes a `u32` offset/length; test `view.is-none` before borrowing `view.unwrap`. Empty and absent differ. |
+
+## Structs and enums
+
+```lisp
+(struct Header (fields (size i32)))
+(enum Status (variants (Ok) (Failed i32)))
+(let-mut header (Header.new (size 0i32)))
+(set header/size 42i32)
+(let result (Status:Failed header/size))
+```
+
+| Use | Write / rule |
+| --- | --- |
+| Construct a struct | `(Header.new (size 0i32))` = `(struct:new Header (size 0i32))`; each field once. |
+| Read / write a field | `header/size` = `(struct:get header size)`; `(set header/size 42i32)`. |
+| Lend a struct | `&header` / `(&mut header)` for `&Header` / `(mut Header)`. |
+| Allocate a struct | `Header.alloc` = `(struct:alloc Header)`; copyable fields zeroed, owning locals unfilled. |
+| Construct an enum | `Status:Ok`, `(Status:Failed 7i32)`; canonical `(enum:new Status Failed 7i32)`. |
+| Default a copyable enum | `Status.alloc`: first variant, zeroed payload. |
+| Chain reads | `rows[i]/header/size.gtz`: index, field path, typed operation. |
+| Checked field bound | `(size (:invariant (min-val 0i32)) i32)`; `cc --check` reports provable violations. |
+
+## Control flow
+
+| Use | Write / rule |
+| --- | --- |
+| Statement / value branch | `(if ready (then ...) (else ...))`; statement `else` optional, value arms same exact type. |
+| While | `(while condition (body ...))`. |
+| Range loop | `(for (let i) (range start end) (body ...))`; half-open, matching `i32`, `u32` or `u64` bounds. |
+| Array loop | `(for (let i item) &data (body ...))`; immutable `u32` index relative to view. Omit `i` for values only; `&mut` writes, `move` consumes. |
+| Loop control | `(break)`, `(continue)`. |
+| Enum match | `(match status (case Ok ...) (case Failed (let code) ...))`; exhaustive or final `(case _ ...)`. |
+| Integer match | `(match n (case 0 ...) (case _ ...))`; final wildcard required. Value matches: same-typed copyable arms. |
+
+## Imports and generics
+
+```lisp
+(use wove-file "./scanner.wove"
+    (only scan (as scan_next next) (type Token) (value alphabet)))
+(struct Block (generic (type T) (const N u32)) (fields (items ([] T N))))
+```
+
+| Use | Write / rule |
+| --- | --- |
+| Select exports | `(only scan (type Token) (value alphabet))`; paths relative to importing file. |
+| Rename an import | `(as scan_next next)`, `(type (as Token ScanToken))`. |
+| Generic parameters | `(generic (type T) (const N u32))`; constants can also be `i32`, `bool`, fieldless enums. Compile-time operations: `(fn Before)`. |
+| Specialize | Type: `(specialize Block u8 4u32)`; call: `(call (specialize identity i32) 42i32)`. |
+
+## Workers
+
+Handlers take/return one owned array or named Wove struct; move existing jobs. Borrowed/native values cannot cross the boundary.
+
+| Use | Write |
+| --- | --- |
+| Start and wait | `(worker:spawn-join digest (move job))`. |
+| Collect later | `(let receipt (worker:spawn digest (move job)))`, `(worker:join receipt)`. |
+| Queue receipts | `worker:receipt-queue`, `worker:push`, `worker:join-all`. |
+| Recover launch failure | `(worker:try-spawn digest pending Launch (move job))`; caller-declared outcome enum. |
+| Reuse threads | `worker:open-pool`, `worker:try-reserve` / `worker:reserve-wait`, `worker:spawn-on`, `worker:try-close`. |
+
+## C interop
+
+```lisp
+(bridge c-header "<stdlib.h>"
+    (fn absolute (params (value i32)) (returns i32) (c-name "abs")))
+(use c-header "<stdlib.h>" (only absolute))
+```
+
+Bridges are trusted declarations. Wove checks the declared Wove contract; Clang checks native semantics. Bundled/user bridges follow identical rules. [Detailed contracts and shared-library rules](docs/language-notes.md#c-interop).
+
+| Use | Write / rule |
+| --- | --- |
+| Select native exports | `(use c-header "<stdio.h>" (only puts printf))`; `type` / `value` selectors also work. |
+| Declare a bridge | `(bridge c-header "<header.h>" ...)` or `"./project.h"`; signatures without bodies. |
+| Native scalar typedef | `(type Sample (c-type "sample_t"))`; exact native identity/ABI. |
+| Native inline field | `(struct Record (c-type "NativeRecord") (fields (words ([] Sample 4))))`; immediate `len`/`get`/`set`, no escaping view. |
+| C-string parameter | `(:pragma (c-ext-cstr path))` on the bridge function. |
+| Owned handle | `(type File (:pragma (c-ext-owned (drop fclose))) (c-type "FILE *"))`. |
+| Helper borrows | `&File` / `(mut File)` retain the exact native owner; forward with `&` / `&mut`. |
+| Macro call | `(:pragma (c-ext-macro))`; declared Wove signature, Clang-owned expansion. |
+| Shared-library export | `(:pragma (c-ext-export))` plus an `entry.lib` source; Clang validates the complete public header in C and C++20. |
+
+## Commands
+
+| Command | Use |
+| --- | --- |
+| `wovec bin hello.wove -o ./hello` | Build an executable. |
+| `wovec cc -o ./hello hello.wove` | Emit C under `.wovec-cache/default/hello/bin/main.c`. |
+| `wovec cc --check --human hello.wove` | Check without C emission; terminal diagnostics. Default: JSON Lines. |
+| `wovec fmt hello.wove` | Format in place. |
+| `wovec test checks.wove`, `wovec test checks.wove --list` | Run / list inline tests in reachable modules. |
+| `wovec inspect declaration hello.wove 18` | JSON query at a UTF-8 byte position; `--checked` adds checked signatures. |
+| `wovec inspect references hello.wove 18` | Named-function references; also `callers`, `callees`. [Queries](stage-2/driver/inspect/README.md). |
+| `wovec help`, `wovec help bin` | Commands / command-specific options. |
+| `--time` | Phase and total wall time on stderr; also profile `"time": true`. [Details](docs/language-notes.md#timing). |
+
+From a compiler checkout, use `build/wovec` if `wovec` is outside your PATH.
