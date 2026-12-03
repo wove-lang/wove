@@ -4,6 +4,7 @@
 
 """Compile an opaque generated source manifest once, then link its exact objects."""
 
+import argparse
 import json
 from pathlib import Path
 import subprocess
@@ -12,7 +13,10 @@ import sys
 
 # Leave semantic assertions in Wove and retain the actual two native invocations.
 def main():
-	clang, manifest_name, runtime_name, output_name, *extra = sys.argv[1:]
+	clang, manifest_name, runtime_name, output_name, *tail = sys.argv[1:]
+	parser = argparse.ArgumentParser()
+	parser.add_argument("--link", action="append", default=[])
+	options, extra = parser.parse_known_args(tail)
 	manifest = json.loads(Path(manifest_name).read_text())
 	runtime = Path(runtime_name).resolve()
 	output = Path(output_name).resolve()
@@ -24,7 +28,7 @@ def main():
 		 f"-I{runtime.parent}", *extra, "-c", *map(str, sources), str(runtime)],
 		[clang, *common,
 		 *[str(output.parent / source.with_suffix(".o").name) for source in sources],
-		 str(output.parent / "wove_runtime.o"), "-o", str(output)],
+		 str(output.parent / "wove_runtime.o"), *options.link, "-o", str(output)],
 	]
 	# One compile invocation receives every explicit input; linking is a separate command.
 	for phase, command in zip(("compile", "link"), commands):
