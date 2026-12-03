@@ -11,6 +11,12 @@ field and whole-holder transfers, nested siblings, restored availability,
 explicit initialization of an unfilled slot, and original unwrap trap spans.
 Its rejection cases retain full JSON ownership context and exact source spans.
 
+`native-element` is a runtime control for the now-supported native pointer
+element shape. Its portable resource ledger checks a vacant slot, an
+initialized null, optional-field and whole-holder moves, unwrap transfer and
+exactly-once destruction after return. It replaces the former declaration-only
+rejection for this shape.
+
 `tracked.tsv` uses `tests/support/ownership/check.py`. The runner asks the
 public `cc` command for retained C, compiles the runtime with the existing
 tracked allocator, and links an independent C ledger using
