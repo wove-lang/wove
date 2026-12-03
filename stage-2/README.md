@@ -503,6 +503,12 @@ returns active incoming/outgoing imports and selectors from the retained graph
 without function analysis. See the
 [interface and agent workflow](driver/inspect/README.md).
 
+Default inspect JSON includes readable identities and bounded saved context.
+Use `--context 0` to omit excerpts or `--context N` for up to eight neighboring
+lines. `--evidence` exposes retained native captures and full authored/ancestor
+metadata without adding analysis; these optional raw details are omitted by
+default. Presentation options preserve the same snapshot and completion contract.
+
 ## Expectation inspection
 
 Use `--graph-expect ENTRY SCRATCH FILE NAME CAPACITY (IDENTITY PATH FILE)...`
