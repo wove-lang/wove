@@ -1,0 +1,116 @@
+(module native_batch_receipt_checks
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+
+	(use wove-file "../../../../../support/native/observe.wove" (only read_observation signed_observation json_member json_observed_text))
+
+	(use wove-file "../../../../../../stage-2/driver/generation/manifest.wove" (only read_module_inputs))
+
+	(use wove-file "../../../../../../stage-2/driver/files.wove" (only canonical_path))
+
+	(use wove-file "../../../../../../stage-2/driver/native/path.wove" (only observed_native_path))
+
+	(use wove-file "../../../../../../stage-2/driver/paths.wove" (only directory_width))
+
+	(use wove-file "../../../../../../stage-2/io/process.wove" (only copy_argument))
+
+	(use wove-file "../../../../../../stage-2/json/reader.wove" (only (type JsonNode) json_parse))
+
+	(use wove-file "../../../../../../stage-2/text/packed.wove" (only argument_end starts_with))
+
+	(use wove-file "../../../../../../stage-2/text/equal.wove" (only equal_bytes))
+
+	(use c-header "<unistd.h>" (only sysconf _SC_NPROCESSORS_ONLN))
+
+	(let directory_key "directory")
+	(let trace_key "trace")
+	(let arguments_key "arguments")
+	(let object_prefix "object-")
+	(let link_name "link.jobs")
+
+	(fn find_input (params (directory &[]u8) (sources &[][]u8) (word &[]u8)) (returns i32)
+		(body
+			(for (let index) (range 0u32 sources.len)
+				(body
+					(let source &sources[index])
+					(let width (call directory_width &source))
+					(let path (call observed_native_path &directory &(source.range width source.len)))
+					(if (call equal_bytes &path &word) (then (return index.to-i32)))))
+			(return -1i32)))
+
+	(fn check_arguments
+		(params (bytes &[]u8) (nodes &[]JsonNode) (root i32) (directory &[]u8) (sources &[][]u8) (seen (mut []u8))) (returns i32)
+		(body
+			(let field (call json_member &bytes &nodes root &arguments_key))
+			(if field.ltz (then (return -1i32)))
+			(let-mut cursor nodes[field.to-u32]/first_child)
+			(let-mut previous -1i32) (let-mut count 0i32)
+			(while cursor.not-ltz
+				(body
+					(let word (call json_observed_text &bytes nodes[cursor.to-u32]))
+					(let index (call find_input &directory &sources &word))
+					(if index.not-ltz
+						(then
+							(if seen[index.to-u32].not-eqz (then (return -1i32)))
+							(if (count.gtz.and (index.not-eq previous.inc)) (then (return -1i32)))
+							(seen.set index.to-u32 1u8)
+							(previous.set index) (count.set count.inc)))
+					(cursor.set nodes[cursor.to-u32]/next_sibling)))
+			(return count)))
+
+	(fn main (params (args &[]&[]u8)) (returns i32)
+		(body
+			(if (args.len.not-eq 5u32) (then (return 1i32)))
+			(if (i32:not-eq (call signed_observation &args[3u32]) 42i32) (then (return 2i32)))
+			(let paths (call read_observation &args[2u32]))
+			(let end (call argument_end &paths 0u32))
+			(if (end.inc.not-eq paths.len) (then (return 3i32)))
+			(let anchor (call canonical_path &(paths.range 0u32 end)))
+			(let inputs (call read_module_inputs &anchor))
+			(if inputs/complete.not (then (return 4i32)))
+			(let sources &inputs/sources)
+			(let-mut expected (call signed_observation &args[4u32]))
+			(if expected.ltz
+				(then
+					(let available (int:convert i64 (call sysconf _SC_NPROCESSORS_ONLN)))
+					(expected.set 1i32)
+					(if available.gtz (then (expected.set sources.len.to-i32)))
+					(if (available.gtz.and (available.lt sources.len.to-i64)) (then (expected.set available.to-i32)))))
+			(let-mut seen ([]:alloc u8 sources.len))
+			(let bytes (call read_observation &args[1u32]))
+			(let-mut directory ([]:alloc u8 0u32))
+			(let-mut cursor 0u32) (let-mut calls 0i32) (let-mut compiles 0i32) (let-mut links 0i32)
+			(let-mut minimum u32:MAX) (let-mut maximum 0u32)
+			(while (cursor.lt bytes.len)
+				(body
+					(let end (call argument_end &bytes cursor))
+					(if (end.eq bytes.len) (then (return 5i32)))
+					(let row &(bytes.range cursor end))
+					(let-mut nodes ([]:alloc JsonNode row.len))
+					(let parsed (call json_parse &row (&mut nodes)))
+					(if parsed/error.not-eqz (then (return 6i32)))
+					(let dir_slot (call json_member &row &nodes 0i32 &directory_key))
+					(let trace_slot (call json_member &row &nodes 0i32 &trace_key))
+					(if (dir_slot.ltz.or trace_slot.ltz) (then (return 7i32)))
+					(let current (call json_observed_text &row nodes[dir_slot.to-u32]))
+					(if current.len.eqz (then (return 8i32)))
+					(if calls.eqz
+						(then (directory.set (move current)))
+						(else (if (bool:not (call equal_bytes &current &directory)) (then (return 9i32)))))
+					(let trace (call json_observed_text &row nodes[trace_slot.to-u32]))
+					(let first (call directory_width &trace))
+					(let name &(trace.range first trace.len))
+					(if (call starts_with &name &object_prefix)
+						(then
+							(let width (call check_arguments &row &nodes 0i32 &directory &sources (&mut seen)))
+							(if width.not-gtz (then (return 10i32)))
+							(if (width.to-u32.lt minimum) (then (minimum.set width.to-u32)))
+							(if (width.to-u32.gt maximum) (then (maximum.set width.to-u32)))
+							(compiles.set compiles.inc)))
+					(if (call equal_bytes &name &link_name) (then (links.set links.inc)))
+					(calls.set calls.inc) (cursor.set end.inc)))
+			(if (compiles.not-eq expected) (then (return 11i32)))
+			(if (links.not-eq 1i32) (then (return 12i32)))
+			(if (u32:gt (maximum.sub minimum) 1u32) (then (return 13i32)))
+			(for (let present) &seen (body (if (present.not-eq 1u8) (then (return 14i32)))))
+			(return 0i32))))
