@@ -4,6 +4,8 @@
 	(:doc "Launch tools with an explicit environment and private file redirection.")
 
 	(use wove-file "./process.wove" (only valid_program count_arguments argument_vector))
+	(use wove-file "./capture/directory.wove" (only add_spawn_directory))
+
 	(use wove-file "./capture/descriptors.wove" (only move_above_stdio))
 	(use c-header "<fcntl.h>" (only open O_CREAT O_EXCL O_WRONLY O_CLOEXEC (type Mode)))
 	(use c-header "<spawn.h>" (only (type Pid) (type Actions) (type Attributes)
@@ -14,7 +16,7 @@
 	(fn spawn_to_writer
 		(:doc `Create the child's standard output from one already open descriptor. PATH retries can reuse it.`)
 		(params (program &[]u8) (vector &[][]u8) (writer i32) (diagnostics i32)
-			(environment &[][]u8)) (returns i32)
+			(environment &[][]u8) (directory &[]u8)) (returns i32)
 		(body
 			(let-mut actions (native:alloc Actions))
 			(if
@@ -31,6 +33,10 @@
 				(diagnostics.not-ltz.and
 					((((call posix_spawn_file_actions_adddup2 (&mut actions) diagnostics STDERR_FILENO).eqz).and
 						((call posix_spawn_file_actions_addclose (&mut actions) diagnostics).eqz)).not))
+				(then (return -1i32)))
+			(if
+				(:doc "Add the requested directory to this child's owned action list after parent-side capture files have been opened.")
+				(i32:not-eqz (call add_spawn_directory (&mut actions) &directory))
 				(then (return -1i32)))
 			(let-mut attributes (native:alloc Attributes))
 			(if
@@ -63,7 +69,7 @@
 			(if descriptor.ltz (then (return -1i32)))
 			(return (call move_above_stdio descriptor))))
 
-	(fn start_process_files_at
+	(fn start_process_files_in_at
 		(:doc `Launch with complete stdout and optional stderr in separate new private files.
 
 		The executable chooses the native image; program remains argv[0].
@@ -71,13 +77,14 @@
 		An empty diagnostic path inherits stderr.`)
 		(params (executable &[]u8) (program &[]u8) (arguments &[]u8)
 			(path &[]u8) (error_path &[]u8)
-			(environment &[][]u8)) (returns FileChild)
+			(environment &[][]u8) (directory &[]u8)) (returns FileChild)
 		(body
 			(if
 				(:doc "Validate all nonempty names before a cstr conversion can reach POSIX.")
 				(((((call valid_program &executable).and (call valid_program &program)).and
 					(call valid_program &path)).and
-					(error_path.len.eqz.or (call valid_program &error_path))).not)
+					((error_path.len.eqz.or (call valid_program &error_path)).and
+						(directory.len.eqz.or (call valid_program &directory)))).not)
 				(then (return (call failed_file_launch))))
 			(let count (call count_arguments &arguments))
 			(if count/known.not (then (return (call failed_file_launch))))
@@ -97,7 +104,7 @@
 							(let closed (call close writer))
 							(return (call failed_file_launch))))))
 			(let child (call spawn_to_writer &executable &vector
-				writer diagnostics &environment))
+				writer diagnostics &environment &directory))
 			(let closed (call close writer))
 			(let-mut error_closed 0i32)
 			(if
@@ -106,6 +113,14 @@
 				(then (error_closed.set (call close diagnostics))))
 			(return (FileChild.new (pid child)
 				(ok (child.gtz.and (closed.eqz.and error_closed.eqz)))))))
+
+	(fn start_process_files_at
+		(:doc "Preserve the inherited-directory transport for existing captures while sharing the same child, descriptor and environment ownership.")
+		(params (executable &[]u8) (program &[]u8) (arguments &[]u8)
+			(path &[]u8) (error_path &[]u8) (environment &[][]u8)) (returns FileChild)
+		(body
+			(let directory "")
+			(return (call start_process_files_in_at &executable &program &arguments &path &error_path &environment &directory))))
 
 	(fn start_process_files
 		(:doc "Preserve PATH search and argv[0] for ordinary launches through the common file transport.")
