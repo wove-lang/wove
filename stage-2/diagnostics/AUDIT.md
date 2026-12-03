@@ -724,3 +724,15 @@ packet adds no count/type/subject/declaration fields and needs no lookup, walk
 or inference. Shared description preparation requires non-warning Source 24
 and removes stale optional facts before JSON or human rendering. Missing
 required constructor fields and local assignment types remain separate work.
+## Boolean operand type projection (#1725)
+
+The existing reason 35 projects closed scalar facts only at the actual pending
+operand of completed `bool:not`, `bool:and` or `bool:or` parents. The retained
+operator identity has a dedicated internal field; zero means unavailable. It
+selects a canonical name and Boolean-expression guidance in the shared owned
+packet, without new public fields or renderer inference. Unknown, stale and
+wrong namespace/code/warning contexts cannot produce a named Boolean message.
+Ordinary direct-call results reuse the same bounded parent-contract reader;
+other call contracts retain their existing paths. Source 24, exact byte spans,
+earlier validation order and short-circuit lowering remain unchanged. Closed
+integer operator messages retain their previous bytes and lack Boolean help.
