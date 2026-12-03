@@ -1,0 +1,62 @@
+(module source_coordinates
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Resolve one-based physical lines and Unicode-scalar columns at canonical saved-source byte boundaries.")
+
+	(use wove-file "./scan.wove" (only is_line_ending))
+	(use wove-file "../text/utf8.wove" (only valid_utf8_width))
+	(use wove-file "../text/position.wove" (only (type BytePosition) byte_position no_byte_position))
+
+	(fn source_offset
+		(:doc "Invert source_position at scalar and line boundaries: CRLF is indivisible, tabs count once, and malformed bytes count individually. EOF is valid; absent lines or columns are never clamped.")
+		(:expect (tests "stage-2/byte_spans/coordinates.wove") (issues "gh:wove-lang/wove:1761"))
+		(params (source &[]u8) (requested_line u32) (requested_column u32)) (returns BytePosition)
+		(body
+			(if
+				(:doc "Neither zero coordinate names a source boundary.")
+				(requested_line.eqz.or requested_column.eqz)
+				(then (return (call no_byte_position))))
+			(let-mut cursor 0u32)
+			(let-mut line 1u32)
+			(let-mut column 1u32)
+			(while
+				(:doc "Visit each canonical boundary once, including EOF after the final scalar or complete line break.")
+				(bool true)
+				(body
+					(if
+						(:doc "A boundary is established before testing EOF, so empty and trailing lines retain column one.")
+						(bool:and (line.eq requested_line) (column.eq requested_column))
+						(then (return (call byte_position cursor))))
+					(if
+						(:doc "No later source boundary can repair a missing line or an exhausted view.")
+						(cursor.eq source.len)
+						(then (return (call no_byte_position))))
+					(let byte source[cursor])
+					(if
+						(:doc "Consume a physical newline atomically; no coordinate selects the interior of a CRLF pair.")
+						(call is_line_ending byte)
+						(then
+							(if
+								(:doc "A column beyond this line's end cannot select the following line or wrap its counter.")
+								(bool:or (line.eq requested_line) (line.eq u32:MAX))
+								(then (return (call no_byte_position))))
+							(set cursor cursor.inc)
+							(if
+								(:doc "Only an adjacent LF belongs to the CR just consumed.")
+								(bool:and (byte.eq 13u8) (cursor.lt source.len))
+								(then (if (u8:eq source[cursor] 10u8) (then (set cursor cursor.inc)))))
+							(set line line.inc)
+							(set column 1u32))
+						(else
+							(if
+								(:doc "Reject unrepresentable columns before incrementing their full-width counter.")
+								(column.eq u32:MAX)
+								(then (return (call no_byte_position))))
+							(let-mut width (call valid_utf8_width &source cursor byte))
+							(if
+								(:doc "Match source_position's recovery exactly, preserving any following physical newline.")
+								width.eqz
+								(then (set width 1u32)))
+							(set cursor (cursor.add width))
+							(set column column.inc)))))))
+)
