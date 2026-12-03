@@ -571,10 +571,12 @@ EMISSION_FACTS := $(STAGE2)/emit/facts
 
 EMISSION_FACT_TESTS := test-native/fixed-field-read/cases.tsv test-native/record-options/cases.tsv \
 	test-native/callbacks/cases.tsv test-native/retained-callback/cases.tsv \
-	test-native/function_values/cases.tsv test-native/string-macros/cases.tsv
+	test-native/function_values/cases.tsv test-native/callable_aliases/cases.tsv test-native/string-macros/cases.tsv
 
 $(EMISSION_FACT_TESTS): NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))"
 $(EMISSION_FACT_TESTS) test-native-macro-modes: $(EMISSION_FACTS)
+
+test-native/callable_aliases/cases.tsv: NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))" --value native_clang "$(CLANG)" --value runtime_include "$(abspath runtime)"
 
 test-native/descriptor-provenance/cases.tsv: NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))" --value native_clang "$(CLANG)" --value runtime_include "$(abspath runtime)"
 test-native/descriptor-provenance/cases.tsv: $(EMISSION_FACTS)
