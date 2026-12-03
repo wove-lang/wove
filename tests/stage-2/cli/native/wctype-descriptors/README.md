@@ -5,15 +5,17 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Explicit-locale classification descriptors
 
-Linux bundled `<wctype.h>` and the project bridge use the same owned Locale,
-optional Class result and paired-owner consumer contracts. Darwin exercises
-the project bridge only: the canonical cross-header dependency needed by its
-bundled `<xlocale.h>` activation is tracked separately in #1789.
+Linux bundled `<wctype.h>`, Darwin bundled `<xlocale.h>` and the project bridge
+use the canonical Class from `<wctype.h>` and the same owned Locale,
+optional-result and paired-owner consumer contracts. The project bridge imports
+Class instead of redeclaring it, just as `<xlocale.h>` does.
 
 Each of the twelve standard classes is checked over ASCII and WEOF against
 an independent native producer/consumer. Helpers retain descriptor provenance
 through lookup, unwrap, copy, forward and consumption. Unknown names become
 none; missing locales, embedded NUL and absent unwrap have runtime controls.
+Each positive program also produces through the bundled bridge and consumes
+through the project bridge, then reverses those origins using the same Class.
 Source rejection cases cover mismatched owners, moving a borrowed owner,
 escaping a local owner, optional/integer/forged descriptors, null locale and
 wrong input type. No invalid descriptor reaches libc.
