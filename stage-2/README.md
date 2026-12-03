@@ -778,6 +778,14 @@ describes the generated compilation. The later link adds Clang's `-MJ /dev/null`
 default after CFLAGS to preserve that caller-owned file; explicit link options
 follow it and can override it. The driver neither expands response files nor
 promises a complete database of arbitrary foreign-source work.
+
+Opaque link responses can contain both frontend settings and foreign inputs.
+For these responses, Wove asks Clang's driver for the generated input's JSON
+compilation record without compiling or linking any input. The observed
+target, SDK and include context reaches object compilation while foreign
+inputs remain at the ordered link. Compiler response files retain their
+original words and side outputs; the final link retains its original opaque
+response references. Wove does not read or expand response-file syntax.
 Debug executables and libraries retain a unique build directory containing
 `objects/` and `sources/`. Generated objects and Darwin LTO debug-map objects
 are written directly to their final absolute paths. Sources move beside them

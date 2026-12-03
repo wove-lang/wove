@@ -67,6 +67,7 @@ def run_clang(arguments):
 				output.chmod(output.stat().st_mode & ~0o111)
 			if selected:
 				after_success(post, arguments)
+				result.returncode = post.get('status', result.returncode)
 		raise SystemExit(result.returncode)
 	os.execvp(clang[0], [*clang, *arguments])
 
