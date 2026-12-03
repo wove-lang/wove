@@ -50,7 +50,7 @@ JSON_FIXTURES := tests/stage-2/json
 JSON_CASES := $(JSON_FIXTURES)/cases.tsv
 JSON_PROGRAMS := $(addprefix $(STAGE2)/json/,writer writer_errors reader reader_errors utf8 frame)
 BYTE_SPAN_FIXTURES := tests/stage-2/byte_spans
-BYTE_SPAN_PROGRAMS := $(addprefix $(STAGE2)/byte_spans/,writer c_writer capacity diagnostic tree preparation selection binding_interval template_candidates summaries probe_context equality heads comparison_faults)
+BYTE_SPAN_PROGRAMS := $(addprefix $(STAGE2)/byte_spans/,writer c_writer capacity diagnostic tree preparation selection binding_interval template_candidates summaries probe_context equality heads comparison_faults coordinates)
 BYTE_SPAN_RUNTIME := $(STAGE2)/byte_spans/runtime
 BYTE_SPAN_MACROS := $(STAGE2)/byte_spans/runtime_macros.o
 C_EXT_VOCABULARY_FIXTURES := tests/stage-2/c_ext_vocabulary
@@ -200,7 +200,7 @@ NATIVE_NUMERIC_TESTS := test-native-numeric-sites test-native-half test-native-q
 NATIVE_INTEROP_CHECKS := $(NATIVE_INTEROP_TESTS) test-native-numeric test-native-library \
 	test-native-c-ext-library \
 	test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits test-stage-2-borrowed \
-	test-native-optional-array-fields-ledgers test-native-record-options-ledgers test-native-array-syntax-ledgers \
+	test-native-optional-array-fields-ledgers test-native-record-options-ledgers test-native-optional-storage-ledgers test-native-array-syntax-ledgers \
 	test-native-enum-array-payloads-ledgers \
 	test-native-enum-fixed-ledgers test-native-shared-index-ledgers test-native-indexed-field-ledgers test-native-record-push-ledgers \
 	test-native-byte-parameter-ledgers test-native-named-record-ledgers
@@ -425,6 +425,7 @@ test-stage-2-diagnostics: $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTI
 .PHONY: test-native-inspect
 test-native-inspect: $(TEST_COMPILER)
 	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" tests/stage-2/cli/native/inspect/presentation/cases.jsonc
+	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" tests/stage-2/cli/native/inspect/coordinates/cases.jsonc
 	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" tests/stage-2/cli/native/inspect/symbols/cases.jsonc
 	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" tests/stage-2/cli/native/inspect/modules/cases.jsonc
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" tests/stage-2/cli/native/inspect/modules/native-cases.jsonc
@@ -799,6 +800,13 @@ test-native-owning-enum-storage-ledgers: $(TEST_COMPILER)
 	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
 		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
 		"$(NATIVE_CLI_FIXTURES)/owning-enum-storage/tracked.tsv" "$(STAGE2)/owning-enum-storage-ledgers"
+
+# Check optional aggregate storage against exact allocation identities and destruction order.
+.PHONY: test-native-optional-storage-ledgers
+test-native-optional-storage-ledgers: $(TEST_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"$(NATIVE_CLI_FIXTURES)/optional-storage/tracked.tsv" "$(STAGE2)/optional-storage-ledgers"
 
 # Verify copyable enum rows preserve their enclosing owner through removal and return.
 .PHONY: test-native-enum-fixed-ledgers

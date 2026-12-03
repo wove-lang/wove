@@ -153,11 +153,18 @@ results can enter `some` directly. Replacing an owning option evaluates the new
 value before dropping the previous present payload, and scope exit drops a
 payload only when present. A failed unwrap reports its written source span.
 
-Record options currently support locals and direct Wove parameters and results,
-including nested and imported record payloads. Optional record fields, array
-elements, generic type arguments, references, indirect calls, callbacks, worker
-endpoints and shared-library signatures remain unsupported. Native and scoped
-record values retain their existing restrictions and option forms.
+Record options support locals, direct Wove parameters and results, struct fields,
+and heap or fixed-array elements, including nested and imported record payloads.
+Optional owned arrays can also be stored in fields and array elements. Presence
+is independent of a zero-valued payload or a present empty array. An initialized
+absent owning element remains distinct from an unfilled or moved-out slot.
+Presence checks inspect stored options without consuming their payloads; an owning
+option must move out before its payload is consumed by `unwrap`. Replacement,
+removal and scope exit retain the ordinary move and loan rules.
+
+Generic option arguments, option references, indirect calls, callbacks, worker
+endpoints and shared-library signatures retain their existing restrictions. Native
+and scoped record values retain their existing restrictions and option forms.
 
 ## Worker pools
 
@@ -262,6 +269,22 @@ object at its original address. Missing handles and inactive storage are checked
 before entering the helper. A borrowed parameter cannot copy, consume, destroy,
 initialize or replace ownership, or return an escaping reference. The caller
 retains responsibility for the owner's lifetime and exactly one destruction.
+
+Managed native pointer owners, including `File`, can be elements of heap and
+fixed arrays. Each occupied slot holds the original native pointer and its
+exact declared Wove owner type. A slot's initialized state is separate from
+an initialized null owner; cleanup skips vacant slots and applies the owner's
+existing null and destructor rules to occupied slots. Initialize with a fresh
+owner or an explicit move. Replacement, removal, growth and fixed-element
+moves preserve ownership and release each remaining resource once.
+
+Indexed shared and exclusive owner loans evaluate the index once and retain
+the containing array's lifetime. Dependent descriptors keep that same origin;
+overlapping mutation or ownership transfer remains excluded conservatively.
+A native initializer can fill an occupied empty pointer slot using its existing
+`c-ext-init` contract. Borrowing a vacant slot or using a missing handle still
+traps. Managed native storage owners and the existing restrictions on owning
+fixed-array views and default allocation retain their separate contracts.
 
 Before `bin` publishes a shared library, the selected Clang toolchain validates the
 complete generated public header in the build's C standard and in C++20. The C

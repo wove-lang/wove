@@ -124,7 +124,7 @@ Counts, capacities, indices, range endpoints and indexed-loop positions are `u32
 | Transfer ownership | `(move data)` invalidates the original place; scope exit drops remaining owners. |
 | Loan lifetime | Direct call borrow: through the call. A named borrow: through its block; overlapping mutation/move conflicts. |
 | Optional owner | `(optional:none []u8)`, `(optional:some (move data))`, `result.is-null`, `(move result.unwrap)`. |
-| Optional record | `(optional Item)`, `(optional:some value)`, `value.is-none`, `value.unwrap`; locals/direct parameters/results only. [Limits](docs/language-notes.md#record-options). |
+| Optional record | `(optional Item)`, `(optional:some value)`, `value.is-none`, `value.unwrap`; locals, direct parameters/results, fields and array elements. [Limits](docs/language-notes.md#record-options). |
 | Optional shared range | `[]:try-slice` takes a `u32` offset/length; test `view.is-none` before borrowing `view.unwrap`. Empty and absent differ. |
 
 ## Structs and enums
@@ -222,6 +222,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | `wovec fmt hello.wove` | Format in place. |
 | `wovec test checks.wove`, `wovec test checks.wove --list` | Run / list inline tests in reachable modules. |
 | `wovec inspect symbols answer hello.wove` | Discover active declared names; select exactly with `inspect declaration --name answer hello.wove`. |
+| `wovec inspect function --file hello.wove --line 6 --column 5` | Query saved source at a one-based line and Unicode-scalar column. |
 | `wovec inspect declaration hello.wove 18` | JSON query at a UTF-8 byte position; `--checked` adds checked signatures. |
 | `wovec inspect references hello.wove 18` | Named-function references; also `callers`, `callees`. [Queries](stage-2/driver/inspect/README.md). |
 | `wovec help`, `wovec help bin` | Commands / command-specific options. |
