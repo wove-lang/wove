@@ -47,6 +47,24 @@ the direct result type, such as `u64:MAX-U32`, when a bound would otherwise
 need widening. Existing target and C dialect requirements still apply to the
 result type. Floats and native aliases do not provide these bounds.
 
+## Expression receivers
+
+An adjacent `.operation` can use a complete parenthesized value expression:
+`((a.add b).add c)` means the same operation as `(u32:add (a.add b) c)`
+when the receiver has type `u32`. The receiver is evaluated once, before the
+remaining operands. Each following suffix uses the preceding result's exact
+type; all but the final suffix are zero-argument operations. For example,
+`(call next).inc.to-u32` applies `inc`, then converts that result to `u32`.
+A parenthesized outer operation takes its written arguments after the suffix.
+
+The dot must touch `)`, and its operation name must touch the dot. Whitespace
+separates expressions: `((call next) .inc)` is invalid. The receiver must already
+be a valid expression; `(value)` and extra parentheses do not introduce grouping.
+Canonical typed operations remain supported. Existing type, arity, move, loan,
+place, temporary and cleanup rules still apply. In particular, suffix syntax
+does not make a temporary writable, borrowable or able to escape. Brackets and
+slash fields do not gain expression-result syntax through this extension.
+
 ## Arrays and borrows
 
 Array lengths, capacities, allocation and growth counts, indices, and array range endpoints are exactly `u32`. Indexed array loops also bind a `u32` index. Ranges are half-open and indexing checks bounds; signed or wider operands require an explicit checked conversion. Every count from zero through `4294967295u32` is valid in the type domain, subject to storage and address-space limits.

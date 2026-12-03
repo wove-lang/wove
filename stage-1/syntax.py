@@ -40,7 +40,7 @@ Node = Atom | Form
 
 @dataclass(frozen=True)
 class IndexedReceiver(Form):
-	"""Retain an indexed value until its existing receiver operations can be typed."""
+	"""Retain a parsed postfix value until its existing receiver operations can be typed."""
 	receiver: Node | None = None
 	operations: tuple[str, ...] = ()
 
@@ -194,7 +194,7 @@ def read_form(children: list[Node], line: int, parents: list[tuple[int, list[Nod
 		raise SourceError(line)
 	head, *children = children
 	indexed = head if isinstance(head, IndexedReceiver) else None
-	# Only a parsed indexed suffix can introduce this internal receiver head.
+	# Only a parsed postfix suffix can introduce this internal receiver head.
 	if indexed is not None:
 		head = Atom("index:receiver", indexed.tag_line)
 	# A projected call head is an executable form, never a name or metadata payload.
@@ -363,11 +363,14 @@ def parse(source: str) -> Form:
 				node = Form("&", (node,), start, tag_line=start)
 			stack[-1][1].append(node)
 			continue
-		# An adjacent suffix projects fields or applies existing receiver operations to the checked element.
-		if prior == "index_close" and kind in ("atom", "string"):
+		# Existing indexed suffixes and adjacent expression-result operations share one typed receiver path.
+		if ((prior == "index_close" and kind in ("atom", "string"))
+				or (prior == "close" and kind == "atom" and token.startswith(".")
+					and body_depth >= 0 and metadata_depth < 0)):
 			suffix = INDEX_SUFFIX.fullmatch(token) if kind == "atom" else None
 			# A suffix cannot introduce arbitrary calls, quoted operands or incomplete paths.
-			if suffix is None or not token:
+			if (suffix is None or not token
+					or (prior == "close" and (suffix["fields"] or not suffix["operations"]))):
 				raise SourceError(line)
 			children = stack[-1][1]
 			receiver = children.pop()
