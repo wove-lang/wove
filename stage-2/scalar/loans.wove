@@ -4,6 +4,7 @@
 	(:doc `Check scoped and call loans by binding identity and statically checked field path.`)
 
 	(use wove-file "../ir/expression/kinds.wove" (only
+		(value owned_field_view_kind)
 		(value array_try_copy_kind)
 		(value array_try_extend_kind)
 		(value array_try_push_kind)
@@ -306,18 +307,13 @@
 					(path_start 0u32) (path_end 0u32) (path_selected (bool false))))
 			(return (call entry_at node index 0u32))))
 
-	(fn plan_owned_field_loan
-		(:doc "Lend the original array descriptor through a checked field path.")
+	(fn check_owned_field_loan
+		(:doc "Check one descriptor loan against the field's exact element, original root permission, and active overlapping loans.")
 		(params (nodes &[]SourceNode) (node SourceNode) (index i32) (place i32) (statement i32)
-			(expected u32) (owner u32) (binding ScalarExpression) (statements &[]ScalarStatement)
-			(expressions (mut []ScalarExpression)) (records &[]ScalarRecord) (parameters &[]ScalarParameter))
+			(type u32) (owner u32) (binding ScalarExpression) (statements &[]ScalarStatement)
+			(expressions &[]ScalarExpression) (records &[]ScalarRecord) (parameters &[]ScalarParameter))
 		(returns EntryRead)
 		(body
-			(let-mut type expected)
-			(if
-				(:doc "Byte borrow keywords carry the corresponding view code one below them.")
-				(call is_reborrow_keyword expected)
-				(then (type.set expected.dec)))
 			(let mutable (call is_writable_slice type))
 			(let origin (call loan_place_origin binding place))
 			(let target origin/target)
@@ -333,6 +329,26 @@
 				(:doc "After shape and permission checks, preserve the exact conflicting loan.")
 				conflict/present
 				(then (return (call loan_conflict_at node conflict))))
+			(return (call entry_at node index 0u32))))
+
+	(fn plan_owned_field_loan
+		(:doc "Lend the original array descriptor through a checked field path.")
+		(params (nodes &[]SourceNode) (node SourceNode) (index i32) (place i32) (statement i32)
+			(expected u32) (owner u32) (binding ScalarExpression) (statements &[]ScalarStatement)
+			(expressions (mut []ScalarExpression)) (records &[]ScalarRecord) (parameters &[]ScalarParameter))
+		(returns EntryRead)
+		(body
+			(let-mut type expected)
+			(if
+				(:doc "Byte borrow keywords carry the corresponding view code one below them.")
+				(call is_reborrow_keyword expected)
+				(then (type.set expected.dec)))
+			(let checked (call check_owned_field_loan &nodes node index place statement
+				type owner binding &statements &expressions &records &parameters))
+			(if checked/error.gtz (then (return checked)))
+			(let origin (call loan_place_origin binding place))
+			(let target origin/target)
+			(let local_binding origin/local)
 			(expressions.set index.to-u32
 				(ScalarExpression.new (kind (call owned_field_loan_kind)) (type type) (target target)
 					(first (call loan_place_operand &expressions place)) (start 0u32) (end 0u32) (negative (bool false)) (borrowed_owner local_binding)
@@ -340,6 +356,30 @@
 					(bytes_start 0u32) (bytes_end 0u32)
 					(path_start 0u32) (path_end 0u32) (path_selected (bool false))))
 			(return (call entry_at node index 0u32))))
+
+	(fn plan_owned_field_view
+		(:doc "Capture a store's temporary writable descriptor without replacing the checked field's receiver, ordinal, or root path.")
+		(params (nodes &[]SourceNode) (index i32) (statement i32)
+			(statements &[]ScalarStatement) (expressions (mut []ScalarExpression))
+			(records &[]ScalarRecord) (parameters &[]ScalarParameter))
+		(returns EntryRead)
+		(body
+			(let field expressions[index.to-u32])
+			(let node nodes[index.to-u32])
+			(if
+				(:doc "Only original named field storage can supply this implicit writable descriptor.")
+				field/projection.ltz
+				(then (return (call entry_at node -1i32 24u32))))
+			(let binding expressions[field/projection.to-u32])
+			(let type (call owner_view_type field/type (bool true)))
+			(let checked (call check_owned_field_loan &nodes node index index statement
+				type field/type binding &statements &expressions &records &parameters))
+			(if checked/error.gtz (then (return checked)))
+			(let-mut view field)
+			(view/kind.set owned_field_view_kind)
+			(view/type.set type)
+			(expressions.set index.to-u32 view)
+			(return checked)))
 
 	(fn plan_scoped_field_loan
 		(:doc "Lend an existing shared byte descriptor from its original record place.")
@@ -565,7 +605,7 @@
 			(let-mut projection view/projection)
 			(if
 				(:doc "A descriptor field's target is its ordinal. Use its record binding and full field path.")
-				(view/kind.eq 52u32)
+				(bool:or (view/kind.eq 52u32) (view/kind.eq owned_field_view_kind))
 				(then
 					(if projection.ltz (then (return (bool false))))
 					(let binding expressions[projection.to-u32])
@@ -878,6 +918,13 @@
 								(earlier.not-eq child)
 								(body
 									(let loan expressions[earlier.to-u32])
+									(if
+										(:doc "An implicit field descriptor retains its member ordinal; derive its original binding and path before comparing later operands.")
+										(bool:and (loan/kind.eq owned_field_view_kind)
+											(call descriptor_receiver_conflicts &nodes &expressions
+												earlier target local_binding place exclusive))
+										(then (return (LoanConflict.new (present (bool true)) (binding -1i32)
+											(loan earlier) (reason temporary_loan_conflict)))))
 									(if
 										(:doc "A completed earlier descriptor result retains its Owner while later operands are being checked, before the call's final guard pass.")
 										(bool:and exclusive (u32:gtz (call descriptor_payload &records loan/type)))
