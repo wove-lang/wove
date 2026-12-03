@@ -5,76 +5,75 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Prepared C names
 
-Module naming uses BLAKE2b-256 and its existing 43-character padded Base62
-encoding. Prepare each reached canonical defining module once; reuse its token
-across symbols, references, helpers, measurement and writing. Existing FNV
-fingerprints and dense checker rows remain lookup aids.
+Generated C name format **v2** uses `wg`, the existing role byte, `_`, a
+cached module token, `_`, and the admitted original C identifier unchanged:
 
-The versioned identity frame contains length-prefixed fields for the domain,
-source kind, canonical path and declared module name. It excludes contents,
-source offsets, entry paths, working directories, graph order and job counts.
+```text
+wgf_<module-token>_store_probe_totals
+```
+
+Prepare each reached canonical module once. Compute the existing BLAKE2b-256
+digest, select its **first 12 raw bytes**, interpret that prefix as a big-endian
+96-bit unsigned integer, and encode that value once with the existing Base62
+alphabet. Emit significant digits only: zero is `0`, and tokens have 1–17
+characters. This does not parameterize BLAKE2b for a 12-byte digest or trim a
+full-width Base62 encoding. Other hashing interfaces and output widths stay
+unchanged. All references, helpers, sizing and writing reuse the cached token.
+
+The existing `wove.module-identity.v1` frame contains length-prefixed fields for
+the domain, source kind, complete canonical path and declared module name. It
+excludes contents, source offsets, entry paths, graph order and job counts.
 Lengths are unsigned 64-bit little-endian values. Retain the complete frame
-beside its encoded token, and reject distinct keys with the same token before
-publishing C. The collision fixture supplies a token to the ordinary registry;
+beside its token and reject distinct keys producing the same token before
+publication. The collision fixture injects a token into the ordinary registry;
 there is no installed compiler override.
 
 Disk sources use the loader's canonical absolute path. This is independent of
-the entry's directory and current working directory, but deliberately sensitive
-to moving a checkout. Bundled sources retain the existing logical paths from
-`driver/bundled_paths.wove`; supplied graphs retain normalized virtual paths.
-The three source kinds have separate key domains. The loader currently merges
-hard links by native file identity and retains the first canonical path. That
-existing first-path boundary remains: importing a different hard-link spelling
-first can change the module key. Lexical aliases, repeated imports and renamed
-import bindings reuse the canonical defining row. No inode or device number is
-part of the name key.
+the entry directory and working directory, but deliberately sensitive to moving
+a checkout. Bundled sources retain their existing logical paths; supplied graphs
+retain normalized virtual paths. Source kinds have separate key domains. The
+loader merges hard links by native file identity and retains the first canonical
+path; importing a different hard-link spelling first can change the key. Lexical
+aliases, repeated imports and renamed bindings reuse the canonical defining row.
+No inode or device number is part of the name key.
 
-Named declarations combine the cached module token with a distinct role and
-injectively encoded, length-framed name components. Helpers belong to a stable
-declaration and role; body-local callsite ordinals may distinguish its helpers.
-Specializations belong to their template's defining module and retain canonical
-type, typed constant bit-pattern and operation declaration components. These
-suffixes are interned once without another hash.
+Original names are copied directly. There is no hex pass, length frame, escaping,
+per-symbol hash, recursive tuple spelling or duplicate encoded identity registry.
+Declaration, type and specialization identity remains in the existing checked
+facts. Comparisons consume original names/scopes, normalized generic tags, exact
+constant bits and types, enum discriminants and operation declarations. They do
+not resolve names or invoke generic checking again. Nominal identities stop
+before fields; aliases follow their existing canonical references.
 
-Shared structural layouts have no requesting-module owner. They use a fixed
-compiler namespace and reversible canonical shape spelling. Nominal leaves use
-their cached defining-module token and declaration key; nominal identities stop
-before their fields. This is the explicit exception to real-module prefixes.
-Neither first-use order nor a graph-wide ordinal determines a suffix.
+Only genuine generic or scope distinctions add a compact decimal rank before
+the original identifier: `<module-token>_<rank>_<owner>`. The rank belongs to
+that module/raw-name owner and follows exact retained facts rather than graph
+rows, discovery order or worker scheduling. Structural helpers use their first
+nominal leaf as a readable owner. Shapes with only builtin leaves have a separate
+underscore namespace, a fixed builtin category and an owner-local rank. Existing
+function-local site ordinals distinguish callback helpers before their cached
+owner stem. No recursive generic or shape tuple enters the output spelling.
 
-Authored native names, exports, `main` and runtime ABI spellings are preserved.
-Known exact declared-name collisions reject before publication. Hidden header
-names and native semantics remain Clang's responsibility. The namespace never
-grows an extra graph-wide `w` prefix after an unrelated native declaration.
+Prepare spellings once for a checked graph and share them across its emitted
+units. Equal retained facts receive equal names regardless of traversal or job
+order. Different programs with different reachable specialization sets may have
+different internal ranks; generated names provide no independent-invocation ABI.
+Authored native names, public exports, `main` and runtime ABI spellings retain
+their existing contracts. Locals, parameters, labels and members keep their local
+C scopes and existing spellings.
 
-Global spelling is `wg`, one role byte, `_`, and the cached stem. A module
-component has exactly 43 Base62 characters; declaration components carry their
-byte lengths and hex-encoded bytes. Structural type constructors have distinct
-tags and recursive framed operands; nominal leaves stop at the defining key.
-Typed constant arguments include their exact type and bits, and operation
-arguments include the operation's defining declaration key. A helper extends
-its owning declaration stem with a distinct helper tag and its body-local site.
-These boundaries make the construction reversible. Unknown or inconsistent
-checked facts fail preparation instead of falling back to an ordinal. Locals,
-parameters and aggregate members live in their own C scopes and retain local
-ordinals or authored member names; they do not supply a global identity.
+The live preflight compares selected native/export identifiers with actual
+generated roles and cached stems. Layout selectors and retained callback,
+snapshot-release and worker lists are shared by preflight, measurement and
+writing. Unused helper-shaped native names remain accepted. Opaque native type
+payloads, headers, members and macro bodies are not inspected. A separate
+injectable declaration registry exercises collision handling; the installed
+compiler does not copy every generated name into another registry.
 
-The live preflight compares selected authored native/export identifiers with
-actual generated roles and complete cached stems. Layout-use flags and ordered
-callback, snapshot-release and worker selections are prepared once in the
-entry's real binding workspace, then reused by preflight, measurement and
-writing. An unused helper-shaped native name is accepted. Ordinary owning
-layouts still define take/drop helpers without an operation-use flag; unused
-record options do not define helpers. Opaque native type payloads, member
-names, header contents and macro bodies are not inspected.
-
-No second registry copies every generated name. Injectivity uses the retained
-full canonical keys and the live full-key/module-token collision check. The
-separate injectable declaration registry tests adversarial key/name collisions;
-it is a test seam, not a claim that the installed compiler registers all names.
-
-This changes names in the existing compilation pipeline. Per-module artifacts,
-object reuse and stable runtime diagnostic file registration are separate work.
+This changes internal C display names in the existing compilation pipeline.
+Per-module artifact reuse and stable runtime diagnostic file registration are
+separate work. The module identity frame remains v1; only its selected digest
+prefix and the generated spelling format change.
 
 ## Failure packets
 

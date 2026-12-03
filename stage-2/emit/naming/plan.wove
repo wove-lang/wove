@@ -7,9 +7,11 @@
 
 	(use wove-file "./types.wove" (only (type ModuleNames) (value invalid_name_input)))
 
-	(use wove-file "./encoding.wove" (only (type NameBuffer) new_name_buffer name_width name_byte name_u32 repeat_name_span))
+	(use wove-file "./encoding.wove" (only (type NameBuffer) new_name_buffer name_width name_byte name_ordinal repeat_name_span))
 
-	(use wove-file "./canonical.wove" (only append_function_key append_record_key append_declaration_key))
+	(use wove-file "./canonical.wove" (only append_function_key append_record_key append_raw_owner))
+
+	(use wove-file "./bindings.wove" (only binding_scope_rank))
 
 	(use wove-file "./inputs.wove" (only graph_module_name_inputs))
 
@@ -67,15 +69,18 @@
 	(fn prepare_binding_name
 		(:doc "Cache only a selected referenced binding's original declaration, shared by its storage and all references.")
 		(params (arena &([] u8)) (nodes &([] SourceNode)) (trees &([] ScalarTree))
-			(plan (mut NamePlan)) (name i32)) (returns void)
+			(statements &[]ScalarStatement) (expressions &[]ScalarExpression) (plan (mut NamePlan)) (selected u32)) (returns void)
 		(body
+			(let name statements[selected]/target)
 			(if (bool:or name.ltz (name.to-u32.not-lt nodes.len)) (then (set plan/error invalid_name_input) (return)))
 			(let saved (call read_name_range &plan/nodes name.to-u32))
 			(if (saved/end.gt saved/start) (then (return)))
 			(let node nodes[name.to-u32])
 			(let file (call tree_owner &trees name))
 			(let start (call name_width &plan/spellings))
-			(call append_declaration_key &arena &nodes &plan/modules file node/parent 100u8 (&mut plan/spellings))
+			(let rank (call binding_scope_rank &arena &nodes &trees &plan/modules &statements &expressions selected))
+			(if rank/known.not (then (call name_plan_failure (&mut plan) invalid_name_input file node) (return)))
+			(call append_raw_owner &arena &nodes &plan/modules file node/parent rank/value (&mut plan/spellings))
 			(let end (call name_width &plan/spellings))
 			(let error plan/spellings/error)
 			(if
@@ -98,16 +103,16 @@
 			(return -1i32)))
 
 	(fn prepare_helper_name
-		(:doc "Extend the already cached owning function key with a helper domain and function-local site, without hashing or re-encoding its generic operands.")
-		(params (plan (mut NamePlan)) (function i32) (site i32) (ordinal u32) (tag u8)) (returns void)
+		(:doc "Prefix the already cached owning function spelling with its existing function-local helper site, without hashing or encoding generic operands.")
+		(params (plan (mut NamePlan)) (function i32) (site i32) (ordinal u32)) (returns void)
 		(body
 			(let saved (call read_name_range &plan/nodes site.to-u32))
 			(if (saved/end.gt saved/start) (then (return)))
 			(let owner (call read_name_range &plan/functions function.to-u32))
 			(let start (call name_width &plan/spellings))
+			(call name_ordinal (&mut plan/spellings) ordinal)
+			(call name_byte (&mut plan/spellings) 95u8)
 			(call repeat_name_span (&mut plan/spellings) owner/start owner/end)
-			(call name_byte (&mut plan/spellings) tag)
-			(call name_u32 (&mut plan/spellings) ordinal)
 			(let end (call name_width &plan/spellings))
 			(call store_name_range (&mut plan/nodes) site.to-u32 start end)))
 
@@ -131,7 +136,7 @@
 				(body
 					(let function functions[index.to-u32])
 					(let start (call name_width &plan/spellings))
-					(call append_function_key &arena &nodes &trees &records &plan/modules function (&mut plan/spellings) budget)
+					(call append_function_key &arena &nodes &trees &records &plan/modules &functions function (&mut plan/spellings) budget)
 					(let end (call name_width &plan/spellings))
 					(let error plan/spellings/error)
 					(if
@@ -140,7 +145,7 @@
 						(then (call name_plan_failure (&mut plan) error function/file nodes[function/name.to-u32]) (return (move plan))))
 					(call store_name_range (&mut plan/functions) index.to-u32 start end)))
 			(for
-				(:doc "Canonical structural and nominal rows retain full reversible stems independently of ordinal or requester order.")
+				(:doc "Checked layouts retain compact owner-local ranks independently of discovery or requester order.")
 				(let index layout) &records
 				(body
 					(if layout/name.eqz (then (break)))
@@ -159,11 +164,11 @@
 					(if
 						(:doc "Both declaration and planned use select immutable Wove module storage.")
 						(bool:and (row/kind.eq 62u32) (expressions[index]/kind.eq 62u32))
-						(then (call prepare_binding_name &arena &nodes &trees (&mut plan) row/target)))
+						(then (call prepare_binding_name &arena &nodes &trees &statements &expressions (&mut plan) index)))
 					(if
 						(:doc "Native integer and object declarations retain their actual C names; only C strings acquire a Wove view.")
 						(bool:and (row/kind.eq c_constant_binding) (row/type.eq 34u32))
-						(then (call prepare_binding_name &arena &nodes &trees (&mut plan) row/target)))))
+						(then (call prepare_binding_name &arena &nodes &trees &statements &expressions (&mut plan) index)))))
 			(let callbacks &helpers/callbacks)
 			(for
 				(:doc "Callback keys consume the same actual site list as the preamble rather than reselecting adapters.")
@@ -172,14 +177,14 @@
 					(let index callbacks[selected])
 					(let owner (call callback_owner &nodes &functions index))
 					(if owner.ltz (then (set plan/error invalid_name_input) (return (move plan))))
-					(call prepare_helper_name (&mut plan) owner index nodes[index.to-u32]/c_ordinal.to-u32 76u8)))
+					(call prepare_helper_name (&mut plan) owner index nodes[index.to-u32]/c_ordinal.to-u32)))
 			(let snapshots &helpers/snapshots)
 			(for
 				(:doc "Prepared snapshot rows retain the exact owning function and authored drop node used by the writer.")
 				(let selected) (range 0u32 helpers/snapshot_count)
 				(body
 					(let row snapshots[selected])
-					(call prepare_helper_name (&mut plan) row/function row/drop 0u32 83u8)))
+					(call prepare_helper_name (&mut plan) row/function row/drop 0u32)))
 			(if plan/spellings/error.not-eqz (then (set plan/error plan/spellings/error)))
 			(return (move plan))))
 )

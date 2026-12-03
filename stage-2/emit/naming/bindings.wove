@@ -1,0 +1,69 @@
+(module checked_binding_name_ranks
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Disambiguate selected global bindings only inside the same raw-name owner, using retained statement and declaration facts.")
+
+	(use wove-file "./types.wove" (only (type ModuleNames)))
+
+	(use wove-file "./order.wove" (only same_module_identity compare_owner compare_declaration))
+
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+
+	(use wove-file "../../scalar/trees.wove" (only (type ScalarTree) tree_owner))
+
+	(use wove-file "../../scalar/flow.wove" (only (type ScalarStatement) (value c_constant_binding)))
+
+	(use wove-file "../../scalar/expression_rows.wove" (only (type ScalarExpression)))
+
+	(use wove-file "../../text/position.wove" (only (type BytePosition) byte_position no_byte_position))
+
+	(fn binding_name_selected
+		(:doc "Reuse the existing checked storage/use selectors; native integer and object declarations retain their ABI names.")
+		(params (row ScalarStatement) (expression ScalarExpression)) (returns bool)
+		(body (return (bool:or (bool:and (row/kind.eq 62u32) (expression/kind.eq 62u32))
+			(bool:and (row/kind.eq c_constant_binding) (row/type.eq 34u32))))))
+
+	(fn first_binding_reference
+		(:doc "Repeated planned uses of the same defining target contribute exactly one existing declaration to the local rank.")
+		(params (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (index u32)) (returns bool)
+		(body
+			(let row statements[index])
+			(for
+				(:doc "Graph rows are used only for equality and lookup, never as ordering or spelling components.")
+				(let prior) (range 0u32 index)
+				(body
+					(let other statements[prior])
+					(if
+						(:doc "A previous selected use of this exact defining target prevents duplicate rank contributions.")
+						(bool:and (other/kind.eq row/kind) (bool:and (other/target.eq row/target) (call binding_name_selected other expressions[prior])))
+						(then (return (bool false))))))
+			(return (bool true))))
+
+	(fn binding_scope_rank
+		(:doc "Keep ordinary global identifiers raw; only genuinely different checked scopes sharing a raw module/name receive a compact owner-local rank.")
+		(params (arena &[]u8) (nodes &[]SourceNode) (trees &[]ScalarTree) (modules &ModuleNames)
+			(statements &[]ScalarStatement) (expressions &[]ScalarExpression) (selected u32)) (returns BytePosition)
+		(body
+			(let row statements[selected])
+			(let file (call tree_owner &trees row/target))
+			(let declaration nodes[row/target.to-u32]/parent)
+			(let-mut needed (bool false)) (let-mut rank 1u32)
+			(for
+				(:doc "Only actual selected declarations in this raw owner's existing namespace affect its scope rank.")
+				(let index other) &statements
+				(body
+					(if (bool:or (other/kind.not-eq row/kind) (bool:not (call binding_name_selected other expressions[index]))) (then (continue)))
+					(let other_file (call tree_owner &trees other/target))
+					(if (bool:not (call same_module_identity &modules file other_file)) (then (continue)))
+					(let other_declaration nodes[other/target.to-u32]/parent)
+					(let group (call compare_owner &arena &nodes &modules other_file other_declaration file declaration))
+					(if (group.eq 2i32) (then (return (call no_byte_position))))
+					(if group.not-eqz (then (continue)))
+					(let order (call compare_declaration &arena &nodes &modules other_file other_declaration file declaration nodes.len))
+					(if (order.eq 2i32) (then (return (call no_byte_position))))
+					(if order.eqz (then (continue)))
+					(set needed (bool true))
+					(if (bool:and order.ltz (call first_binding_reference &statements &expressions index)) (then (set rank rank.inc)))))
+			(if needed.not (then (set rank 0u32)))
+			(return (call byte_position rank))))
+)

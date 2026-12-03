@@ -12,7 +12,37 @@
 	(use wove-file "../../../../stage-2/emit/prepared/helpers.wove" (only empty_prepared_helpers))
 	(use wove-file "../../../../stage-2/emit/naming/plan.wove" (only prepare_name_plan))
 	(use wove-file "../../../../stage-2/emit/ordinals.wove" (only assign_local_ordinals))
+	(use wove-file "../../../../stage-2/scalar/function_rows.wove" (only (type ScalarFunction)))
+
 	(use wove-file "../../../../stage-2/text/bytes.wove" (only same_bytes))
+	(use wove-file "../../../../stage-2/source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../../../stage-2/scalar/trees.wove" (only (type ScalarTree)))
+	(use wove-file "../../../../stage-2/scalar/records.wove" (only (type ScalarRecord)))
+	(use wove-file "../../../../stage-2/emit/naming/types.wove" (only (type ModuleNames)))
+
+	(fn readable_key
+		(params (arena &[]u8) (nodes &[]SourceNode) (trees &[]ScalarTree) (records &[]ScalarRecord)
+			(modules &ModuleNames) (reversed &[]ScalarFunction) (function ScalarFunction) (key &NameBuffer) (budget u32)) (returns bool)
+		(body
+			(let name nodes[function/name.to-u32])
+			(let slots (& modules/files)) (let module_rows (& modules/rows))
+			(let module module_rows[slots[function/file.to-u32].to-u32])
+			(let spelling (& key/bytes))
+			(let token_width (module/token_end.sub module/token_start))
+			(let raw_width (name/end.sub name/start))
+			(let plain_width (u32:add token_width.inc raw_width))
+			(if (spelling.len.lt plain_width) (then (return (bool false))))
+			(if (bool:not (call same_bytes &spelling 0u32 token_width (& modules/bytes) module/token_start module/token_end)) (then (return (bool false))))
+			(if (spelling[token_width].not-eq 95u8) (then (return (bool false))))
+			(if (bool:not (call same_bytes &spelling (spelling.len.sub raw_width) spelling.len &arena name/start name/end)) (then (return (bool false))))
+			(if function/specialization.ltz (then (if (spelling.len.not-eq plain_width) (then (return (bool false))))))
+			(if function/specialization.not-ltz (then (if (spelling.len.not-gt plain_width) (then (return (bool false))))))
+			(let-mut reordered (call new_name_buffer))
+			(call append_function_key &arena &nodes &trees &records &modules &reversed function (&mut reordered) budget)
+			(let alternate (& reordered/bytes))
+			(if (bool:or reordered/error.not-eqz (bool:not (call same_bytes &spelling 0u32 spelling.len &alternate 0u32 alternate.len))) (then (return (bool false))))
+			(return (bool true))))
+
 	(fn main (params (argv (& ([] (& ([] u8)))))) (returns i32)
 		(body
 			(if (argv.len.not-eq 2u32) (then (return 1i32)))
@@ -30,13 +60,19 @@
 			(if (bool:or (modules/hashes.not-eq modules/count) (modules/encodings.not-eq modules/count)) (then (return 3i32)))
 			(let budget (u32:add (u32:from-i32 plan/signatures/records) (u32:from-i32 plan/signatures/functions)))
 			(let functions (& plan/functions)) (let records (& plan/records))
+			(let-mut reversed ([]:alloc ScalarFunction plan/signatures/functions.to-u32))
+			(let reverse_last reversed.len.dec)
+			(for (let index) (range 0u32 reversed.len)
+				(body (reversed.set index functions[(reverse_last.sub index)])))
 			(let-mut keys ([]:alloc NameBuffer plan/signatures/functions.to-u32))
 			(for (let index) (range 0i32 plan/signatures/functions)
 				(body
 					(let-mut key (call new_name_buffer))
-					(call append_function_key &arena (& plan/nodes) (& plan/trees) (& plan/records) &modules
+					(call append_function_key &arena (& plan/nodes) (& plan/trees) (& plan/records) &modules &functions
 						functions[index.to-u32] (&mut key) budget)
 					(if key/error.not-eqz (then (return 4i32)))
+					(if (bool:not (call readable_key &arena (& plan/nodes) (& plan/trees) &records &modules &reversed functions[index.to-u32] &key budget))
+						(then (return 30i32)))
 					(for (let prior) (range 0u32 index.to-u32)
 						(body
 							(let left (& keys[prior]/bytes)) (let right (& key/bytes))
