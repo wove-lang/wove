@@ -570,6 +570,9 @@ EMISSION_FACTS := $(STAGE2)/emit/facts
 test-native/fixed-field-read/cases.tsv test-native/record-options/cases.tsv test-native/callbacks/cases.tsv test-native/retained-callback/cases.tsv: NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))"
 test-native/fixed-field-read/cases.tsv test-native/record-options/cases.tsv test-native/callbacks/cases.tsv test-native/retained-callback/cases.tsv: $(EMISSION_FACTS)
 
+test-native/string-macros/cases.tsv: NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))"
+test-native/string-macros/cases.tsv test-native-macro-modes: $(EMISSION_FACTS)
+
 $(EMISSION_FACTS): tests/stage-2/emit/facts/main.wove $(wildcard tests/stage-2/emit/facts/*.wove) $(COMPILER_BUILD_INPUTS) $(TEST_COMPILER)
 	mkdir -p "$(@D)"
 	"$(TEST_COMPILER)" bin "$<" -o "$@"
@@ -735,7 +738,7 @@ test-native-named-record-ledgers: $(TEST_COMPILER)
 		"$(NATIVE_CLI_FIXTURES)/named-record-loans/tracked.tsv" "$(STAGE2)/named-record-ledgers"
 
 test-native-macro-modes:
-	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check_macro_modes.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/macro-modes.tsv"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check_macro_modes.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/macro-modes.tsv" --value emission_facts "$(abspath $(EMISSION_FACTS))"
 
 test-native-fcntl-optional:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/fcntl/check_optional.py" "$(TEST_COMPILER)"
