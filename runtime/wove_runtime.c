@@ -1370,11 +1370,16 @@ struct WvrtWorkerPool {
 	pthread_t *threads;
 	wvrt_worker_receipt **queue;
 	size_t started;
+	size_t thread_slots;
+	size_t thread_limit;
 	size_t capacity;
+	size_t queue_limit;
 	size_t first;
 	size_t waiting;
 	size_t reserved;
+	size_t running;
 	size_t references;
+	bool lazy;
 	bool accepting;
 	bool stopping;
 };
@@ -1423,10 +1428,12 @@ static void *wvrt_pool_thread(void *context) {
 		wvrt_worker_receipt *frame = pool->queue[pool->first];
 		pool->first = (pool->first + 1) % pool->capacity;
 		--pool->waiting;
+		++pool->running;
 		wvrt_pool_check(pthread_cond_signal(&pool->admission), "could not signal pool capacity");
 		wvrt_pool_check(pthread_mutex_unlock(&pool->lock), "could not unlock worker queue");
 		wvrt_pool_execute(frame);
 		wvrt_pool_check(pthread_mutex_lock(&pool->lock), "could not publish pooled result");
+		--pool->running;
 		wvrt_worker_done(frame);
 		// Pool-local waiters can be interested in different frames, so each checks its own predicate.
 		wvrt_pool_check(pthread_cond_broadcast(&pool->completed), "could not signal pooled result");
@@ -1471,23 +1478,30 @@ static void wvrt_pool_release(WvrtWorkerPool *pool) {
 	}
 }
 
-// Allocate the waiting queue and roll back all resources if any part of startup fails.
-WvrtWorkerPool *wvrt_worker_pool_open(int32_t threads, int32_t capacity) {
-	if (threads <= 0 || capacity <= 0) { return NULL; }
+// Initialize one owner; eager startup retains its complete initial allocation and rollback.
+static WvrtWorkerPool *wvrt_pool_open(uint32_t threads, uint32_t capacity, bool lazy) {
+	if (threads == 0 || capacity == 0) { return NULL; }
 	WvrtWorkerPool *pool = calloc(1, sizeof *pool);
 	if (pool == NULL) { return NULL; }
-	pool->threads = calloc((size_t)threads, sizeof *pool->threads);
-	pool->queue = calloc((size_t)capacity, sizeof *pool->queue);
-	if (pool->threads == NULL || pool->queue == NULL) { goto wvrt_storage; }
+	// An empty lazy owner reserves no storage proportional to either requested limit.
+	if (!lazy) {
+		pool->threads = calloc((size_t)threads, sizeof *pool->threads);
+		pool->queue = calloc((size_t)capacity, sizeof *pool->queue);
+		if (pool->threads == NULL || pool->queue == NULL) { goto wvrt_storage; }
+		pool->thread_slots = (size_t)threads;
+		pool->capacity = (size_t)capacity;
+	}
 	if (pthread_mutex_init(&pool->lock, NULL) != 0) { goto wvrt_storage; }
 	if (pthread_cond_init(&pool->available, NULL) != 0) { goto wvrt_unlock; }
 	if (pthread_cond_init(&pool->completed, NULL) != 0) { goto wvrt_available; }
 	if (pthread_cond_init(&pool->admission, NULL) != 0) { goto wvrt_completed; }
-	pool->capacity = (size_t)capacity;
+	pool->thread_limit = (size_t)threads;
+	pool->queue_limit = (size_t)capacity;
+	pool->lazy = lazy;
 	pool->accepting = true;
 	pool->references = 1;
 	// Workers see complete shared state before the first one is started.
-	while (pool->started < (size_t)threads) {
+	while (!lazy && pool->started < (size_t)threads) {
 		// A failed start still leaves a valid owner for closing the initialized prefix.
 		if (pthread_create(&pool->threads[pool->started], NULL, wvrt_pool_thread, pool) != 0) {
 			wvrt_worker_pool_drop(pool);
@@ -1509,16 +1523,72 @@ wvrt_storage:
 	return NULL;
 }
 
+// Preserve the established signed eager constructor and its invalid-size behavior.
+WvrtWorkerPool *wvrt_worker_pool_open(int32_t threads, int32_t capacity) {
+	if (threads <= 0 || capacity <= 0) { return NULL; }
+	return wvrt_pool_open((uint32_t)threads, (uint32_t)capacity, false);
+}
+
+// Publish only an idle owner; the first real reservation starts its first worker.
+WvrtWorkerPool *wvrt_worker_pool_open_lazy(uint32_t threads, uint32_t capacity) {
+	return wvrt_pool_open(threads, capacity, true);
+}
+
+// Grow ring storage for actual outstanding reservations while retaining FIFO order.
+static bool wvrt_pool_grow_queue_locked(WvrtWorkerPool *pool, size_t needed) {
+	if (needed <= pool->capacity) { return true; }
+	if (needed > SIZE_MAX / sizeof *pool->queue) { return false; }
+	wvrt_worker_receipt **queue = calloc(needed, sizeof *queue);
+	if (queue == NULL) { return false; }
+	// Reserved slots have no frame yet; copy only the waiting receipt prefix.
+	for (size_t index = 0; index < pool->waiting; ++index) {
+		queue[index] = pool->queue[(pool->first + index) % pool->capacity];
+	}
+	free(pool->queue);
+	pool->queue = queue;
+	pool->capacity = needed;
+	pool->first = 0;
+	return true;
+}
+
+// Retain idle high-water workers, growing one handle only when actual demand exceeds them.
+static bool wvrt_pool_grow_worker_locked(WvrtWorkerPool *pool, size_t pending) {
+	size_t room = pool->thread_limit - pool->running;
+	size_t needed = pending >= room ? pool->thread_limit : pool->running + pending;
+	if (needed <= pool->started) { return true; }
+	size_t slots = pool->started + 1;
+	// A failed later growth leaves the already-started service capacity usable.
+	if (slots > pool->thread_slots) {
+		if (slots > SIZE_MAX / sizeof *pool->threads) { return pool->started != 0; }
+		pthread_t *threads = realloc(pool->threads, slots * sizeof *threads);
+		if (threads == NULL) { return pool->started != 0; }
+		pool->threads = threads;
+		pool->thread_slots = slots;
+	}
+	// Workers acquire this same mutex before reading the published pool state.
+	if (pthread_create(&pool->threads[pool->started], NULL, wvrt_pool_thread, pool) != 0) {
+		return pool->started != 0;
+	}
+	++pool->started;
+	return true;
+}
+
 // The locked queue counts waiting frames and unused permits against the same capacity.
 static bool wvrt_pool_can_reserve(const WvrtWorkerPool *pool) {
 	return pool->accepting &&
-		pool->reserved < pool->capacity - pool->waiting &&
+		pool->reserved < pool->queue_limit - pool->waiting &&
 		pool->references != SIZE_MAX;
 }
 
 // Claim a waiting slot and give the new permit its own reference to the pool.
 static WvrtWorkerPermit *wvrt_pool_reserve_locked(WvrtWorkerPool *pool) {
 	if (!wvrt_pool_can_reserve(pool)) { return NULL; }
+	// Resource growth precedes admission, so a failed first start cannot strand a receipt.
+	if (pool->lazy) {
+		size_t needed = pool->waiting + pool->reserved + 1;
+		if (!wvrt_pool_grow_queue_locked(pool, needed) ||
+			!wvrt_pool_grow_worker_locked(pool, needed)) { return NULL; }
+	}
 	++pool->reserved;
 	++pool->references;
 	return pool;
@@ -1709,6 +1779,13 @@ static wvrt_array *wvrt_worker_finish(wvrt_worker_receipt *worker, WvrtWorkerSit
 #else
 // Targets without native threads report an unavailable pool through the open result.
 WvrtWorkerPool *wvrt_worker_pool_open(int32_t threads, int32_t capacity) {
+	(void)threads;
+	(void)capacity;
+	return NULL;
+}
+
+// Unsupported targets cannot service a lazy reservation either.
+WvrtWorkerPool *wvrt_worker_pool_open_lazy(uint32_t threads, uint32_t capacity) {
 	(void)threads;
 	(void)capacity;
 	return NULL;
