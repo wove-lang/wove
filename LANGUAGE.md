@@ -288,6 +288,33 @@ Worker handlers take and return one owned array or named Wove struct. Move an ex
 | Queue receipts | `(worker:receipt-queue digest)`, `(worker:push pending (move receipt))`, `(worker:join-all pending)`. |
 | Recover a job on launch failure | `(worker:try-spawn digest pending Launch (move job))` returns a caller-declared outcome enum. |
 | Reuse threads | `worker:open-pool`, `worker:try-reserve` / `worker:reserve-wait`, `worker:spawn-on`, `worker:try-close`. |
+| Start reused workers on demand | `(let pool (worker:open-lazy-pool jobs waiting))`, with `u32` limits. |
+| Lend submission access to a helper | `(params (submission (& worker-pool)))`, called with `&pool`. |
+
+`worker:open-pool` retains its eager startup and two `i32` operands.
+`worker:open-lazy-pool` starts no threads and reserves no thread or queue
+vectors when opened. Successful reservations grow storage and start workers
+according to actual demand, up to the supplied limits. A budget of one still
+uses one native worker and the same submission queue. Idle workers remain
+available for later batches. Zero limits or unavailable native threads produce
+a null owner. A failed first worker start cannot produce a usable permit;
+failed later growth may retain the existing service capacity.
+
+The waiting limit counts queued jobs and unused permits; running jobs are
+separate. Reserve before moving a job. Resolve every permit and drain every
+receipt before leaving a batch boundary. `worker:try-close` reports false
+while unused permits remain. Scope cleanup retires receipts and unused
+permits; pool cleanup closes admission and joins workers once those
+reservations are resolved. Existing strong permits and receipts can outlive
+their pool owner.
+
+A shared `(& worker-pool)` reference only grants submission access. It can
+be forwarded or retained in an immutable local loan of the original pool
+slot. It cannot close the pool, become a new owner, or escape through a
+return, record field, function value, or C export. End a named capability's
+block before moving or closing its owner. Pool, permit and receipt owners
+otherwise keep their inferred types; no by-value `worker-pool` type or mutable
+submission reference is introduced.
 
 ## C interop
 

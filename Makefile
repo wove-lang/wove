@@ -110,6 +110,7 @@ WORKER_RUNTIME := $(STAGE2)/workers/runtime.o
 WORKER_PROBE := $(STAGE2)/workers/failure
 WORKER_QUEUE_PROBE := $(STAGE2)/workers/queue-failure
 WORKER_POOL_PROBE := $(STAGE2)/workers/pool
+WORKER_UNSUPPORTED_PROBE := $(STAGE2)/workers/unsupported
 BYTE_SNAPSHOT_FIXTURES := $(NATIVE_CLI_FIXTURES)/byte-snapshot
 SNAPSHOT_PROBE_RUNTIME := $(STAGE2)/snapshot/runtime.o
 SNAPSHOT_PROBE_SUPPORT := tests/support/snapshot
@@ -739,7 +740,7 @@ test-stage-2-workers: export WOVE_TEST_CLANG = $(CLANG)
 test-stage-2-workers: export WOVE_TEST_CFLAGS = $(CFLAGS)
 test-stage-2-workers: export WOVE_TEST_RUNTIME = $(STAGE1)/runtime.o
 test-stage-2-workers: export WOVE_TEST_WORKER_RUNTIME = $(WORKER_RUNTIME)
-test-stage-2-workers: $(TEST_COMPILER) $(SOURCE_SCAN) $(STAGE1)/runtime.o $(WORKER_PROBE) $(WORKER_QUEUE_PROBE) $(WORKER_POOL_PROBE)
+test-stage-2-workers: $(TEST_COMPILER) $(SOURCE_SCAN) $(STAGE1)/runtime.o $(WORKER_PROBE) $(WORKER_QUEUE_PROBE) $(WORKER_POOL_PROBE) $(WORKER_UNSUPPORTED_PROBE)
 	$(PYTHON) tests/stage-2/check_graphs.py "$(SOURCE_SCAN)" tests/stage-2/worker_records/cases.tsv
 	WOVE_TEST_RUNTIME="$(WORKER_RUNTIME)" $(PYTHON) tests/stage-2/check_graphs.py "$(SOURCE_SCAN)" tests/stage-2/worker_records/ledger.tsv
 	$(PYTHON) tests/stage-2/check_units.py "$(SOURCE_SCAN)" tests/stage-2/numbered_units/workers.jsonc
@@ -747,6 +748,7 @@ test-stage-2-workers: $(TEST_COMPILER) $(SOURCE_SCAN) $(STAGE1)/runtime.o $(WORK
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(WORKER_PROBE)" "$(WORKER_FIXTURES)/failure.tsv"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(WORKER_QUEUE_PROBE)" "$(WORKER_FIXTURES)/queue-failure.tsv"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(WORKER_POOL_PROBE)" "$(WORKER_FIXTURES)/pool.tsv"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(WORKER_UNSUPPORTED_PROBE)" "$(WORKER_FIXTURES)/unsupported.tsv"
 
 # Intercept thread creation and join in the runtime object used by the worker probe.
 $(WORKER_RUNTIME): $(RUNTIME) $(RUNTIME_HEADER)
@@ -758,6 +760,11 @@ $(WORKER_RUNTIME): $(RUNTIME) $(RUNTIME_HEADER)
 # The probe can still call the original thread APIs when a case allows them.
 $(WORKER_PROBE) $(WORKER_QUEUE_PROBE) $(WORKER_POOL_PROBE): $(STAGE2)/workers/%: $(WORKER_FIXTURES)/%.c $(WORKER_RUNTIME) $(RUNTIME_HEADER)
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -pthread -I runtime $(filter-out %.h,$^) -o "$@"
+
+# Force only the platform gate off to execute the real non-POSIX pool implementation on the host.
+$(WORKER_UNSUPPORTED_PROBE): $(WORKER_FIXTURES)/unsupported.c $(RUNTIME) $(RUNTIME_HEADER) Makefile
+	mkdir -p "$(@D)"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -pthread -U__unix__ -U__APPLE__ -I runtime $(filter-out %.h Makefile,$^) -o "$@"
 
 .PHONY: test-native-byte-snapshot-failures
 test-native-byte-snapshot-failures: $(BYTE_SNAPSHOT_PROBE)

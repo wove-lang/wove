@@ -1,0 +1,18 @@
+/* Copyright (c) 2026 wove contributors */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
+
+#include <stdint.h>
+#include <stdlib.h>
+#include "wove_runtime.h"
+
+/* Exercise the runtime's non-POSIX branch without claiming an execution on another target. */
+int main(void) {
+	if (wvrt_worker_pool_open(1, 1) != NULL) { abort(); }
+	if (wvrt_worker_pool_open_lazy(UINT32_MAX, UINT32_MAX) != NULL) { abort(); }
+	if (wvrt_worker_pool_reserve(NULL) != NULL) { abort(); }
+	if (wvrt_worker_pool_reserve_wait(NULL) != NULL) { abort(); }
+	if (wvrt_worker_pool_close(NULL)) { abort(); }
+	wvrt_worker_pool_drop(NULL);
+	wvrt_worker_permit_drop(NULL);
+	return 0;
+}
