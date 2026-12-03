@@ -607,6 +607,7 @@ typedef struct WvrtWorkerPool WvrtWorkerPermit;
 	})
 
 WvrtWorkerPool *wvrt_worker_pool_open(int32_t threads, int32_t capacity);
+WvrtWorkerPool *wvrt_worker_pool_open_lazy(uint32_t threads, uint32_t capacity);
 WvrtWorkerPermit *wvrt_worker_pool_reserve(WvrtWorkerPool *pool);
 WvrtWorkerPermit *wvrt_worker_pool_reserve_wait(WvrtWorkerPool *pool);
 bool wvrt_worker_pool_close(WvrtWorkerPool *pool);

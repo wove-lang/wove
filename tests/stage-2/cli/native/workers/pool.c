@@ -21,6 +21,9 @@ static int create_calls;
 static int join_calls;
 static int fail_create;
 static bool fail_malloc;
+static atomic_int calloc_calls;
+static atomic_int fail_calloc_call;
+static atomic_size_t maximum_request;
 static int expected_jobs;
 static int expected_results;
 static pthread_t executor;
@@ -40,6 +43,12 @@ void *fixture_worker_malloc(size_t size) {
 
 /* Count the pool state, waiting ring, thread storage, and array backing blocks. */
 void *fixture_worker_calloc(size_t count, size_t size) {
+	size_t requested = count != 0 && size > SIZE_MAX / count ? SIZE_MAX : count * size;
+	size_t maximum = atomic_load(&maximum_request);
+	/* Record even rejected requests, so a failed giant allocation cannot masquerade as bounded storage. */
+	while (requested > maximum && !atomic_compare_exchange_weak(&maximum_request, &maximum, requested)) {
+	}
+	if (1 + atomic_fetch_add(&calloc_calls, 1) == atomic_load(&fail_calloc_call)) { return NULL; }
 	void *allocation = calloc(count, size);
 	if (allocation != NULL) { atomic_fetch_add(&allocations, 1); }
 	return allocation;
@@ -130,10 +139,10 @@ static void *wait_for_slot(void *pool) {
 }
 
 /* Mix one waiting frame with one unused permit and drain accepted jobs. */
-static void check_draining(void) {
+static void check_draining(bool lazy) {
 	expected_jobs = 3;
 	expected_results = 3;
-	WvrtWorkerPool *pool = wvrt_worker_pool_open(1, 2);
+	WvrtWorkerPool *pool = lazy ? wvrt_worker_pool_open_lazy(1, 2) : wvrt_worker_pool_open(1, 2);
 	require(pool != NULL);
 	wvrt_worker_receipt *first = submit(wvrt_worker_pool_reserve(pool), 1);
 	/* Wait until the first job is running and no longer counts against the bound. */
@@ -166,10 +175,10 @@ static void check_draining(void) {
 }
 
 /* Leaving pool scope preserves reservations and receipts without reopening admission. */
-static void check_retirement(bool submit_last) {
+static void check_retirement(bool submit_last, bool lazy) {
 	expected_jobs = submit_last ? 2 : 1;
 	expected_results = expected_jobs;
-	WvrtWorkerPool *pool = wvrt_worker_pool_open(1, 2);
+	WvrtWorkerPool *pool = lazy ? wvrt_worker_pool_open_lazy(1, 2) : wvrt_worker_pool_open(1, 2);
 	require(pool != NULL);
 	atomic_store(&released, true);
 	wvrt_worker_receipt *first = submit(wvrt_worker_pool_reserve(pool), 1);
@@ -187,10 +196,137 @@ static void check_retirement(bool submit_last) {
 	collect(first, 1);
 }
 
+/* A full-u32 policy opens only one small owner and starts no speculative worker. */
+static void check_lazy_empty(void) {
+	require(wvrt_worker_pool_open_lazy(0, UINT32_MAX) == NULL);
+	require(wvrt_worker_pool_open_lazy(UINT32_MAX, 0) == NULL);
+	WvrtWorkerPool *pool = wvrt_worker_pool_open_lazy(UINT32_MAX, UINT32_MAX);
+	require(pool != NULL && create_calls == 0 && join_calls == 0);
+	require(atomic_load(&allocations) == 1 && atomic_load(&maximum_request) < 4096);
+	require(wvrt_worker_pool_close(pool) && wvrt_worker_pool_close(pool));
+	wvrt_worker_pool_drop(pool);
+}
+
+/* All budgets, including one, reuse an actual native worker across three drained batches. */
+static void check_lazy_batches(bool wide) {
+	expected_jobs = expected_results = 3;
+	atomic_store(&released, true);
+	WvrtWorkerPool *pool = wvrt_worker_pool_open_lazy(wide ? UINT32_MAX : 1, UINT32_MAX);
+	require(pool != NULL && create_calls == 0);
+	/* Sequential completion leaves the same high-water worker available to the next batch. */
+	for (uint8_t id = 1; id <= 3; ++id) {
+		collect(submit(wvrt_worker_pool_reserve_wait(pool), id), id);
+		require(create_calls == 1 && join_calls == 0);
+	}
+	require(wvrt_worker_pool_close(pool) && join_calls == 1);
+	require(atomic_load(&maximum_request) < 4096);
+	wvrt_worker_pool_drop(pool);
+}
+
+/* Real reservations bound both storage vectors, and later frontiers reuse their high-water capacity. */
+static void check_lazy_reservations(void) {
+	WvrtWorkerPool *pool = wvrt_worker_pool_open_lazy(UINT32_MAX, UINT32_MAX);
+	require(pool != NULL);
+	/* Each pass holds three real permits rather than allocating for the raw policy limit. */
+	for (int batch = 0; batch < 2; ++batch) {
+		WvrtWorkerPermit *permits[3];
+		/* Outstanding reservations are admitted work even before they receive a job. */
+		for (size_t index = 0; index < 3; ++index) {
+			permits[index] = wvrt_worker_pool_reserve(pool);
+			require(permits[index] != NULL);
+		}
+		require(create_calls == 3 && !wvrt_worker_pool_close(pool));
+		/* Unused permits release admission without shrinking or retiring idle workers. */
+		for (size_t index = 0; index < 3; ++index) {
+			wvrt_worker_permit_drop(permits[index]);
+		}
+		require(join_calls == 0);
+	}
+	require(wvrt_worker_pool_close(pool) && join_calls == 3);
+	require(atomic_load(&maximum_request) < 4096);
+	wvrt_worker_pool_drop(pool);
+}
+
+/* Failed first storage/startup publishes no reservation and leaves an independently closable owner. */
+static void check_lazy_first_failure(int storage) {
+	WvrtWorkerPool *pool = wvrt_worker_pool_open_lazy(3, 3);
+	require(pool != NULL);
+	/* Queue storage precedes thread-handle storage, and both precede native thread startup. */
+	if (storage != 0) {
+		atomic_store(&fail_calloc_call, atomic_load(&calloc_calls) + storage);
+	} else {
+		fail_create = 1;
+	}
+	require(wvrt_worker_pool_reserve(pool) == NULL);
+	require(create_calls == (storage == 0 ? 1 : 0));
+	require(wvrt_worker_pool_close(pool) && join_calls == 0);
+	wvrt_worker_pool_drop(pool);
+}
+
+/* A later growth failure keeps the existing worker serviceable without replaying either accepted job. */
+static void check_lazy_later_failure(bool native) {
+	WvrtWorkerPool *pool = wvrt_worker_pool_open_lazy(3, 3);
+	require(pool != NULL);
+	WvrtWorkerPermit *first = wvrt_worker_pool_reserve(pool);
+	require(first != NULL && create_calls == 1);
+	/* Growing the second waiting slot precedes its optional second thread handle. */
+	if (native) {
+		fail_create = 2;
+	} else {
+		atomic_store(&fail_calloc_call, atomic_load(&calloc_calls) + 2);
+	}
+	WvrtWorkerPermit *second = wvrt_worker_pool_reserve(pool);
+	require(second != NULL && !wvrt_worker_pool_close(pool));
+	expected_jobs = expected_results = 2;
+	atomic_store(&released, true);
+	wvrt_worker_receipt *one = submit(first, 1);
+	wvrt_worker_receipt *two = submit(second, 2);
+	require(wvrt_worker_pool_close(pool) && join_calls == 1);
+	require(create_calls == (native ? 2 : 1));
+	wvrt_worker_pool_drop(pool);
+	collect(one, 1);
+	collect(two, 2);
+}
+
+/* A rejected ring growth neither consumes admission nor prevents later work on the retained worker. */
+static void check_lazy_later_queue_failure(void) {
+	WvrtWorkerPool *pool = wvrt_worker_pool_open_lazy(3, 3);
+	require(pool != NULL);
+	WvrtWorkerPermit *first = wvrt_worker_pool_reserve(pool);
+	require(first != NULL && create_calls == 1);
+	atomic_store(&fail_calloc_call, atomic_load(&calloc_calls) + 1);
+	require(wvrt_worker_pool_reserve(pool) == NULL);
+	expected_jobs = expected_results = 2;
+	atomic_store(&released, true);
+	collect(submit(first, 1), 1);
+	collect(submit(wvrt_worker_pool_reserve_wait(pool), 2), 2);
+	require(wvrt_worker_pool_close(pool) && create_calls == 1 && join_calls == 1);
+	wvrt_worker_pool_drop(pool);
+}
+
 /* Check partial startup and both ownership cleanup paths after failed submission. */
 int main(int argc, char **argv) {
 	require(argc == 2 && atexit(verify_cleanup) == 0);
 	const char *mode = argv[1];
+	/* Lazy controls share the existing tracked allocator, handler, receipt and cleanup oracles. */
+	if (strncmp(mode, "lazy-", 5) == 0) {
+		if (strcmp(mode, "lazy-empty") == 0) { check_lazy_empty(); }
+		else if (strcmp(mode, "lazy-one") == 0) { check_lazy_batches(false); }
+		else if (strcmp(mode, "lazy-wide") == 0) { check_lazy_batches(true); }
+		else if (strcmp(mode, "lazy-reservations") == 0) { check_lazy_reservations(); }
+		else if (strcmp(mode, "lazy-drain") == 0) { check_draining(true); }
+		else if (strcmp(mode, "lazy-first-queue") == 0) { check_lazy_first_failure(1); }
+		else if (strcmp(mode, "lazy-first-handles") == 0) { check_lazy_first_failure(2); }
+		else if (strcmp(mode, "lazy-first-thread") == 0) { check_lazy_first_failure(0); }
+		else if (strcmp(mode, "lazy-later-handles") == 0) { check_lazy_later_failure(false); }
+		else if (strcmp(mode, "lazy-later-thread") == 0) { check_lazy_later_failure(true); }
+		else if (strcmp(mode, "lazy-later-queue") == 0) { check_lazy_later_queue_failure(); }
+		else {
+			require(strcmp(mode, "lazy-drop-submit") == 0 || strcmp(mode, "lazy-drop-unused") == 0);
+			check_retirement(strcmp(mode, "lazy-drop-submit") == 0, true);
+		}
+		return 0;
+	}
 	/* An unavailable pool and its empty reservations can leave lexical scope. */
 	if (strcmp(mode, "startup") == 0) {
 		require(wvrt_worker_pool_open(0, 2) == NULL);
@@ -222,10 +358,10 @@ int main(int argc, char **argv) {
 	}
 	/* Each manifest case starts with a fresh producer and no pending work. */
 	if (strcmp(mode, "drain") == 0) {
-		check_draining();
+		check_draining(false);
 	} else {
 		require(strcmp(mode, "drop-submit") == 0 || strcmp(mode, "drop-unused") == 0);
-		check_retirement(strcmp(mode, "drop-submit") == 0);
+		check_retirement(strcmp(mode, "drop-submit") == 0, false);
 	}
 	return 0;
 }

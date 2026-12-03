@@ -7,7 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 Expanded rules and current limitations. Start with the [quick reference](../QUICK-REFERENCE.md) for syntax and common operations.
 
-[Integer bounds](#integer-bounds) · [Arrays and borrows](#arrays-and-borrows) · [Record options](#record-options) · [C interop](#c-interop) · [Timing](#timing)
+[Integer bounds](#integer-bounds) · [Arrays and borrows](#arrays-and-borrows) · [Record options](#record-options) · [Worker pools](#worker-pools) · [C interop](#c-interop) · [Timing](#timing)
 
 ## Integer bounds
 
@@ -115,6 +115,33 @@ including nested and imported record payloads. Optional record fields, array
 elements, generic type arguments, references, indirect calls, callbacks, worker
 endpoints and shared-library signatures remain unsupported. Native and scoped
 record values retain their existing restrictions and option forms.
+
+## Worker pools
+
+`worker:open-pool` retains its eager startup and two `i32` operands.
+`worker:open-lazy-pool` starts no threads and reserves no thread or queue
+vectors when opened. Successful reservations grow storage and start workers
+according to actual demand, up to the supplied limits. A budget of one still
+uses one native worker and the same submission queue. Idle workers remain
+available for later batches. Zero limits or unavailable native threads produce
+a null owner. A failed first worker start cannot produce a usable permit;
+failed later growth may retain the existing service capacity.
+
+The waiting limit counts queued jobs and unused permits; running jobs are
+separate. Reserve before moving a job. Resolve every permit and drain every
+receipt before leaving a batch boundary. `worker:try-close` reports false
+while unused permits remain. Scope cleanup retires receipts and unused
+permits; pool cleanup closes admission and joins workers once those
+reservations are resolved. Existing strong permits and receipts can outlive
+their pool owner.
+
+A shared `(& worker-pool)` reference only grants submission access. It can
+be forwarded or retained in an immutable local loan of the original pool
+slot. It cannot close the pool, become a new owner, or escape through a
+return, record field, function value, or C export. End a named capability's
+block before moving or closing its owner. Pool, permit and receipt owners
+otherwise keep their inferred types; no by-value `worker-pool` type or mutable
+submission reference is introduced.
 
 ## C interop
 

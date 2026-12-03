@@ -185,6 +185,8 @@ Handlers take/return one owned array or named Wove struct; move existing jobs. B
 | Queue receipts | `worker:receipt-queue`, `worker:push`, `worker:join-all`. |
 | Recover launch failure | `(worker:try-spawn digest pending Launch (move job))`; caller-declared outcome enum. |
 | Reuse threads | `worker:open-pool`, `worker:try-reserve` / `worker:reserve-wait`, `worker:spawn-on`, `worker:try-close`. |
+| Start workers on demand | `(worker:open-lazy-pool jobs waiting)`; `u32` limits, one queue for every budget. [Pool rules](docs/language-notes.md#worker-pools). |
+| Lend submission access | `(params (submission &worker-pool))`, called with `&pool`; no close, move or escape. |
 
 ## C interop
 

@@ -103,8 +103,9 @@ local declarations and broader fallback expressions remain outside the seed's
 compiler-required subset.
 
 A named `struct` has scalar fields or nested Wove records, including
-records selected through imports. Use `struct:new` to supply every field
-exactly once and `struct:get` to read fields. Copyable records keep their
+records selected through imports. Use `struct:new` or `Type.new` to supply every
+field exactly once, including in eligible static fixed-array initializers, and
+`struct:get` to read fields. Copyable records keep their
 defining identity, including through import aliases. Default allocation
 through `struct:alloc` or `Type.alloc` zeroes copyable fields using the
 same layout rules as `[]:alloc`.
