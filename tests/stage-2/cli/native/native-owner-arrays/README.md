@@ -19,7 +19,8 @@ calls, dependent descriptors and once-evaluated initialization indices. The
 bundled `File` control performs real stream I/O and checks that all four native
 descriptors are closed after their Wove owners leave scope.
 
-Source rejections cover copying, wrong nominal identity, repeated owners,
+Source rejections cover copying, direct indexed heap-element moves (use removal),
+wrong nominal identity, repeated owners,
 immutable mutation, overlapping argument loans and live dependent descriptors.
 Existing unsupported owning fixed-array references/default allocation and
 fallible owning allocation stay explicit boundaries. Runtime controls distinguish
