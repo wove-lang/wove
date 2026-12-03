@@ -48,7 +48,7 @@
 	(fn require_layout_type
 		(:doc "Follow the checked representation of references and descriptors; no source name resolution or graph mutation occurs here.")
 		(params (records &[]ScalarRecord) (flags (mut []u8)) (queue (mut []u32)) (cursor (mut LayoutQueue))
-			(type u32)) (returns void)
+			(type u32) (reference_need u8)) (returns void)
 		(body
 			(let-mut current type) (let-mut need complete_layout)
 			(for
@@ -58,7 +58,7 @@
 					(if
 						(:doc "A pointer requires the target declaration without requiring its complete by-value storage.")
 						(call is_place_reference current)
-						(then (set current (call place_reference_target &records current)) (set need forward_layout) (continue)))
+						(then (set current (call place_reference_target &records current)) (set need reference_need) (continue)))
 					(if
 						(:doc "An optional array owner retains its existing concrete payload type.")
 						(call is_optional_owner current)
@@ -99,37 +99,38 @@
 			(if
 				(:doc "Inline arrays require their complete element storage.")
 				(call is_fixed_array layout)
-				(then (call require_layout_type &records (&mut flags) (&mut queue) (&mut cursor) layout/first.to-u32) (return)))
+				(then (call require_layout_type &records (&mut flags) (&mut queue) (&mut cursor) layout/first.to-u32 forward_layout) (return)))
 			(if
 				(:doc "An optional record stores its payload by value after its presence flag.")
 				(call is_optional_record_layout layout)
-				(then (call require_layout_type &records (&mut flags) (&mut queue) (&mut cursor) (call optional_record_payload &records (call record_type row.to-i32))) (return)))
+				(then (call require_layout_type &records (&mut flags) (&mut queue) (&mut cursor) (call optional_record_payload &records (call record_type row.to-i32)) forward_layout) (return)))
 			(if
 				(:doc "A function-pointer typedef keeps the checked result and ordered formal types visible in its C declaration.")
 				(call is_callable_layout layout)
 				(then
 					(let shape (call callable_layout_shape layout))
-					(call require_layout_type &records (&mut flags) (&mut queue) (&mut cursor) shape/result)
+					(call require_layout_type &records (&mut flags) (&mut queue) (&mut cursor) shape/result forward_layout)
 					(let-mut formal shape/first)
 					(while
 						(:doc "The already checked signature supplies the original formal chain.")
 						formal.not-ltz
 						(body
 							(call require_layout_type &records (&mut flags) (&mut queue) (&mut cursor)
-								(call callable_parameter_type &source &nodes formal shape/named))
+								(call callable_parameter_type &source &nodes formal shape/named) forward_layout)
 							(set formal nodes[formal.to-u32]/next_sibling)))
 					(return)))
 			(let offsets &members/offsets) (let types &members/types)
 			(for
 				(:doc "Concrete generic instances have distinct retained ranges even when they share authored member nodes.")
 				(let index) (range offsets[row] offsets[row.inc])
-				(body (call require_layout_type &records (&mut flags) (&mut queue) (&mut cursor) types[index])))))
+				(body (call require_layout_type &records (&mut flags) (&mut queue) (&mut cursor) types[index] forward_layout)))))
 
-	(fn prepare_layout_closure
+	(fn prepare_layout_dependencies
 		(:doc "Expand only required checked layouts, then discard transient queue/marks instead of retaining a graph-sized bitmap for every module.")
 		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (members &PreparedMemberTypes)
-			(roots &[]u32)) (returns LayoutClosure)
+			(roots &[]u32) (types &[]u32) (reference_need u8)) (returns LayoutClosure)
 		(body
+			(if (bool:not (bool:or (reference_need.eq forward_layout) (reference_need.eq complete_layout))) (then (return (call empty_layout_closure))))
 			(let count (call layout_count &records)) (let offsets &members/offsets)
 			(if (bool:or members/complete.not (bool:or count.ltz (offsets.len.not-eq count.to-u32.inc))) (then (return (call empty_layout_closure))))
 			(let-mut flags ([]:alloc u8 count.to-u32)) (let-mut queue ([]:alloc u32 count.to-u32))
@@ -138,6 +139,10 @@
 				(:doc "Roots are exact existing checked layout rows, independent of module traversal and future worker batches.")
 				(let row) &roots
 				(body (call require_layout_row (&mut flags) (&mut queue) (&mut cursor) row.to-i32 complete_layout)))
+			(for
+				(:doc "Checked signature and body type codes enter the same monotone closure without resolving their source spelling again.")
+				(let type) &types
+				(body (call require_layout_type &records (&mut flags) (&mut queue) (&mut cursor) type reference_need)))
 			(let-mut position 0u32)
 			(while
 				(:doc "Monotone upgrades terminate even when references or descriptor elements lead back to an already selected layout.")
@@ -167,4 +172,20 @@
 						(then (entries.set output (LayoutNeed.new (row row) (need flags[row]))) (set output output.inc)))))
 			(if (output.not-eq selected) (then (return (call empty_layout_closure))))
 			(return (LayoutClosure.new (entries (move entries)) (complete (bool true))))))
+
+	(fn prepare_layout_closure
+		(:doc "Select complete declarations from exact checked layout rows, retaining forward-only pointer fields.")
+		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (members &PreparedMemberTypes)
+			(roots &[]u32)) (returns LayoutClosure)
+		(body
+			(let types ([]:alloc u32 0u32))
+			(return (call prepare_layout_dependencies &source &nodes &records &members &roots &types forward_layout))))
+
+	(fn prepare_type_closure
+		(:doc "Select layouts directly from checked type codes. Signature references need forward declarations; body references may require complete pointee storage.")
+		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (members &PreparedMemberTypes)
+			(types &[]u32) (reference_need u8)) (returns LayoutClosure)
+		(body
+			(let roots ([]:alloc u32 0u32))
+			(return (call prepare_layout_dependencies &source &nodes &records &members &roots &types reference_need))))
 )
