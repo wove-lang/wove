@@ -4,12 +4,12 @@
 	(:doc "Prepare owning native work for the admitted graph, with exact per-original-unit commands and one ordered link.")
 
 	(use wove-file "../../text/write_result.wove" (only written_offset))
-	(use wove-file "./debug.wove" (only debug_root debug_path reserve_debug_owner (value objects_suffix) (value object_anchor_suffix)))
+	(use wove-file "./debug.wove" (only debug_root debug_path reserve_debug_owner discard_debug_owner (value objects_suffix) (value object_anchor_suffix)))
 	(use wove-file "./parents.wove" (only empty_debug_parents prepare_debug_parents discard_debug_parents close_debug_parents))
 	(use wove-file "./work.wove" (only (type NativeWork) (type NativeUnit) (value current_directory)))
 	(use wove-file "./options.wove" (only indexed_object_path vacant_image vacant_output pack_object_arguments write_objects write_debug_objects symbol_bundle_path
 		(value debug_object_name) (value stdout_suffix) (value stderr_suffix) (value jobs_suffix) (value linker_stdout) (value linker_stderr) (value linker_jobs)))
-	(use wove-file "../generation/plan.wove" (only generation_unit_roles (type GenerationPlan) (value numbered_layout)))
+	(use wove-file "../generation/plan.wove" (only generation_unit_roles (type GenerationPlan) (value numbered_layout) (value module_layout)))
 	(use wove-file "../bin/units.wove" (only staged_unit_path))
 	(use wove-file "../bin/object_jobs.wove" (only (type ObjectJob)))
 	(use wove-file "../bin/jobs.wove" (only clang_trace_environment))
@@ -23,6 +23,8 @@
 	(use wove-file "../../config/project.wove" (only (type ProjectSetting)))
 	(use wove-file "../../json/reader.wove" (only (type JsonNode)))
 	(use c-header "<unistd.h>" (only environ))
+
+	(use c-header "<stdio.h>" (only rename))
 
 	(fn generation_sources
 		(:doc "Resolve source paths once from the admitted layout. Original native context stays main.c and original body ordinals keep their staged names.")
@@ -43,11 +45,19 @@
 	(use wove-file "../output.wove" (only valid_path_component))
 
 	(fn native_object_path
-		(:doc "Keep the manifest's exact object basename in the reserved object directory; queue positions never become module identities.")
+		(:doc "Join the manifest's exact object basename beside its selected source; queue positions never become module identities.")
 		(params (anchor &[]u8) (name &[]u8)) (returns []u8)
 		(body
 			(if (bool:not (call valid_path_component &name)) (then (return ([]:alloc u8 0u32))))
 			(return (call join_file_path &anchor &name))))
+
+	(fn native_source_path
+		(:doc "A retained debug module tree occupies its final stable directory before compilation; other sources keep their exact prepared paths.")
+		(params (source &[]u8) (anchor &[]u8) (relocate bool)) (returns []u8)
+		(body
+			(if relocate.not (then (return (call copy_argument &source))))
+			(let start (call directory_width &source))
+			(return (call join_file_path &anchor &(source.range start source.len)))))
 
 	(fn failed_object_work
 		(:doc "Preserve the captured preparation context through an ordinary prelaunch failure. Original source owners remain available for diagnostics and canonical-C publication without inventing commands or child receipts.")
@@ -122,7 +132,14 @@
 						(then (return (call failed_object_work -1i32 -1i32 plan &program &executable
 							&working_directory &sources &binary &canonical))))))
 
-			(let object_paths (count.to-u64.mul (object_anchor.len.to-u64.add 20u64)))
+			(let-mut object_paths 0u64)
+			(for
+				(:doc "Bound each manifest object path by its actual source or retained anchor and exact basename rather than assuming a fixed token width.")
+				(let index) (range 0u32 count)
+				(body
+					(let source &sources[index]) (let object_name &object_names[index])
+					(let anchor_width (if (owner.len.eqz.and (plan/layout.eq module_layout)) (then source.len) (else object_anchor.len)))
+					(set object_paths (object_paths.add (anchor_width.to-u64.add object_name.len.to-u64)))))
 			(let paths ((object_paths.add directory.to-u64).add
 				(binary.len.to-u64.add
 					(object_anchor.len.to-u64.add (debug_objects.len.to-u64.add (exports.len.to-u64.add name.len.to-u64))))))
@@ -145,9 +162,12 @@
 				(:doc "Prepare all jobs and validate argument packing before starting any child.")
 				(let index) (range 0i32 count.to-i32)
 				(body
-					(let unit &sources[index.to-u32])
+					(let unit (call native_source_path &sources[index.to-u32] &object_anchor
+						(owner.len.gtz.and (plan/layout.eq module_layout))))
 					(let roles (call generation_unit_roles plan index))
-					(let object (call native_object_path &object_anchor &object_names[index.to-u32]))
+					(let object (if (plan/layout.eq module_layout)
+						(then (call native_object_path &unit &object_names[index.to-u32]))
+						(else (call native_object_path &object_anchor &object_names[index.to-u32]))))
 					(if
 						(:doc "An input or reserved private object path cannot be silently interpreted as another option or overwritten.")
 						(((call valid_program &unit).not).or
@@ -242,6 +262,20 @@
 								&working_directory &sources &binary &canonical))))
 					(debug_identity.set (call path_identity &owner))
 					(let objects (call debug_path &owner &objects_suffix))
+					(if
+						(:doc "Install the completed manifest-owned C/header tree into the exclusive final debug directory before any child; object paths and debug references then stay stable through publication.")
+						(plan/layout.eq module_layout)
+						(then
+							(let width (call directory_width &canonical))
+							(if
+								(:doc "A failed move grants no permission to compile or publish; release only the captured new debug owner and its newly created parents.")
+								(bool:or width.eqz (i32:not-eqz (call rename &(canonical.range 0u32 width.dec) &objects)))
+								(then
+									(call discard_debug_owner &owner debug_identity &parents)
+									(call discard_debug_parents &parents)
+									(call close_debug_parents (&mut parents))
+									(return (call failed_object_work -3i32 -1i32 plan &program &executable
+										&working_directory &sources &binary &canonical))))))
 					(directory_identity.set (call path_identity &objects))))
 			(return (NativeWork.new (status 0i32) (failed_unit -1i32) (plan plan)
 				(executable (move executable)) (program (call copy_argument &program))
