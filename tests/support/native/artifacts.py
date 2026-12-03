@@ -10,7 +10,8 @@ from pathlib import Path
 # Validate declared flat filenames and object pairs without reading C or header contents.
 def module_inventory(manifest):
 	document = json.loads(manifest.read_text())
-	assert document.keys() == {"version", "files", "sources"} and document["version"] == 2, manifest
+	assert document["version"] in (2, 3), manifest
+	assert document.keys() == {"version", "files", "sources"} | ({"units"} if document["version"] == 3 else set()), manifest
 	names = set()
 	objects = set()
 	sources = []
@@ -34,6 +35,21 @@ def module_inventory(manifest):
 			sources.append(name)
 		else:
 			assert row["object"] is None, row
+	# Aggregation membership is ordinary manifest data; generated C remains opaque.
+	if document["version"] == 3:
+		units = document["units"]
+		assert [unit["source"] for unit in units] == sources
+		included = []
+		for unit in units:
+			assert unit.keys() == {"source", "members", "runtime", "product"} and unit["members"], unit
+			assert type(unit["runtime"]) is bool and type(unit["product"]) is bool, unit
+			included.extend(unit["members"])
+		assert len(included) == len(set(included)), included
+		by_name = {row["name"]: row for row in document["files"]}
+		assert all(name in by_name and name.endswith(".c") and not by_name[name]["input"] for name in included)
+		assert all(row["name"] in included for row in document["files"] if row["module"] is not None and row["name"].endswith(".c"))
+		assert sum(unit["runtime"] for unit in units) == 1 and sum(unit["product"] for unit in units) <= 1
+		assert all(by_name[name]["support"] == 7 and by_name[name]["module"] is None for name in sources)
 	assert sources == document["sources"] and sources, document["sources"]
 	expected = names | objects | {manifest.name}
 	# Darwin may also retain the exact linker-owned LTO object reserved by native debug work.
