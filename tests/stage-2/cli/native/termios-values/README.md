@@ -38,7 +38,7 @@ all 19 X/Open delay expressions. Its `optional.tsv` requirements come from
 Clang JSON facts, so it runs only when the selected native context exposes
 the complete family. Darwin exposes it in all four feature profiles; the
 inspected glibc 2.41 exposes it under X/Open and extension settings. Linux
-ISO/POSIX rows build a use of each missing macro through both providers and
+ISO/POSIX C17 rows build a use of each missing macro through both providers and
 require Clang's actual undeclared-identifier diagnostic. They do not replace
 native failure with a Wove admission or library-specific availability check.
 

@@ -2187,7 +2187,7 @@ and no common numeric encoding or libc-specific compiler rule is added.
 Installed bundled and exact-key project fixtures compare each available
 expression with native C, retaining zero-valued selectors and the exact
 unsigned native representation. Each unavailable Linux ISO/POSIX delay has
-its own actual-use Clang failure case. The combined provider now declares
+its own actual-use Clang failure case in C17, through both providers. The combined provider now declares
 all 99 checklist macro names, without claiming complete header coverage:
 nonstandard baud rates and platform flags, `struct winsize`, and the newer
 `tcgetwinsize`/`tcsetwinsize` functions remain omitted. Native availability
