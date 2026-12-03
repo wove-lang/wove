@@ -166,7 +166,7 @@ def main():
 		"clang": subprocess.check_output([clang, "--version"], text=True)})
 	single, target, version, revision = producer(args.single.resolve(), root, reports, "single", clang)
 	worker, worker_source, _, worker_revision = producer(args.worker.resolve(), root, reports, "worker", clang)
-	observer = args.worker.resolve() / "tests/support/native/measure_clang.py"
+	observer = worker_source / "tests/support/native/measure_clang.py"
 	results = []
 	for instrumented in (False, True):
 		for label, compiler, jobs in (("single", single, 1), ("worker", worker, 4)):
