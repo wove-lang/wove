@@ -3,19 +3,49 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 
 	(bridge c-header "./user.h"
-		(type TimevalSeconds (c-type "time_t"))
-		(type TimevalMicros (c-type "suseconds_t"))
+		(:doc "Read wall time and process interval timers through their native records.")
+		(:expect (tests "stage-2/cli/native/timeval/cases.tsv" "stage-2/cli/native/void-pointer/records.tsv")
+			(issues "gh:wove-lang/wove:318" "gh:wove-lang/wove:694"))
+		(:pragma (cfg (any (os "macos") (os "linux"))))
+
+		(use c-header "<time.h>" (only (type Stamp)))
+
+		(type TimevalSeconds
+			(:doc "Preserve the native time_t width of the whole seconds in a timeval.")
+			(c-type "time_t"))
+		(type TimevalMicros
+			(:doc "Preserve the signed native microseconds component of a timeval.")
+			(c-type "suseconds_t"))
 		(struct Timeval
+			(:doc "Pair whole seconds and microseconds for native clock, duration, and timeout calls.")
 			(c-type "struct timeval")
 			(fields (tv_sec TimevalSeconds) (tv_usec TimevalMicros)))
 
 		(fn gettimeofday
+			(:doc "Write the current time through a mutable native record loan and pass a typed null timezone.")
 			(params (sample (mut Timeval)) (const timezone (c-type "void *") null))
 			(returns i32))
 
-		(type IntervalTimerWhich (:pragma (cfg (os "macos"))) (c-type "int"))
-		(type IntervalTimerWhich (:pragma (cfg (os "linux"))) (c-type "__itimer_which_t"))
+		(struct Timezone
+			(:doc "Carry the legacy minutes-west and daylight-saving settings of the native time API.")
+			(:pragma (c-ext-optional))
+			(c-type "struct timezone")
+			(fields (tz_minuteswest i32) (tz_dsttime i32)))
+		(fn gettimeofday_timezone
+			(:doc "Write wall time and the legacy timezone through disjoint native record loans.")
+			(:pragma (c-ext-void-ptr timezone))
+			(c-name "gettimeofday")
+			(params (sample (mut Timeval)) (timezone (mut Timezone)))
+			(returns i32))
+
+		(type IntervalTimerWhich
+			(:doc "Select the native interval timer in getitimer and setitimer.")
+			(:pragma (cfg (os "macos"))) (c-type "int"))
+		(type IntervalTimerWhich
+			(:doc "Select the native interval timer in getitimer and setitimer.")
+			(:pragma (cfg (os "linux"))) (c-type "__itimer_which_t"))
 		(struct IntervalTimer
+			(:doc "Pair the interval timer's remaining time with the period used to reload it.")
 			(c-type "struct itimerval")
 			(fields (it_interval Timeval) (it_value Timeval)))
 		(const ITIMER_REAL IntervalTimerWhich)
@@ -23,9 +53,74 @@
 		(const ITIMER_PROF IntervalTimerWhich)
 
 		(fn getitimer
+			(:doc "Write the selected process timer into the caller's native record and return C status.")
 			(params (which IntervalTimerWhich) (value (mut IntervalTimer)))
 			(returns i32))
 		(fn setitimer
-			(params (which IntervalTimerWhich) (setting (& IntervalTimer))
+			(:doc "Read the new setting and optionally write the previous setting through a disjoint native record loan. Explicit null discards the previous setting.")
+			(:pragma (c-ext-nullable previous))
+			(params (which IntervalTimerWhich) (setting &IntervalTimer)
 				(previous (mut IntervalTimer)))
-			(returns i32))))
+			(returns i32))
+
+		(fn adjtime
+			(:doc "Request a native gradual wall-clock adjustment and optionally read the outstanding adjustment. Null delta queries without changing the clock; privileges and native status remain libc's responsibility.")
+			(:pragma (c-ext-optional) (c-ext-nullable delta previous))
+			(params (delta &Timeval) (previous (mut Timeval)))
+			(returns i32))
+
+		(fn settimeofday
+			(:doc "Pass the requested wall time and legacy timezone directly to libc. Each pointer may be null where the selected native interface permits it; native privilege, validation and timezone behavior are preserved.")
+			(:pragma (c-ext-optional) (c-ext-nullable sample timezone))
+			(params (sample &Timeval) (timezone &Timezone))
+			(returns i32))
+
+		(fn timeradd
+			(:doc "Add two native timeval values into disjoint caller-owned output, preserving the header's microsecond normalization.")
+			(:pragma (c-ext-optional) (c-ext-macro))
+			(params (left &Timeval) (right &Timeval) (output (mut Timeval)))
+			(returns void))
+
+		(fn timersub
+			(:doc "Subtract native timeval values into disjoint output, preserving signed seconds and the header's borrow normalization.")
+			(:pragma (c-ext-optional) (c-ext-macro))
+			(params (left &Timeval) (right &Timeval) (output (mut Timeval)))
+			(returns void))
+
+		(fn timerclear
+			(:doc "Clear both native timeval fields through one exclusive caller-owned record loan.")
+			(:pragma (c-ext-optional) (c-ext-macro))
+			(params (sample (mut Timeval)))
+			(returns void))
+
+		(fn timerisset
+			(:doc "Return the native integer truth value for a nonzero timeval without changing it.")
+			(:pragma (c-ext-optional) (c-ext-macro))
+			(params (sample &Timeval))
+			(returns i32))
+
+		(fn TIMEVAL_TO_TIMESPEC
+			(:doc "Convert timeval microseconds to timespec nanoseconds through disjoint exact native record loans.")
+			(:pragma (c-ext-optional) (c-ext-macro))
+			(params (sample &Timeval) (output (mut Stamp)))
+			(returns void))
+
+		(fn TIMESPEC_TO_TIMEVAL
+			(:doc "Convert timespec nanoseconds to timeval microseconds using the header's truncation. Preserve the native macro's timeval-first argument order.")
+			(:pragma (c-ext-optional) (c-ext-macro))
+			(params (output (mut Timeval)) (sample &Stamp))
+			(returns void))
+
+		(disabled
+			(:doc `select still needs its fd_set representation, valid descriptor-index contract,
+			and the related FD_* macro fixtures. Nullable native record loans alone do not
+			establish the descriptor-set protocol.`))
+		(disabled
+			(:doc `utimes, futimes, lutimes, and glibc futimesat accept a borrowed
+			native timeval pair or null for the current time. Cover the pair,
+			path or descriptor, and the null form together in the file-time slice.`))
+		(disabled
+			(:doc `Comparator macros such as timercmp
+			and Darwin timevalcmp take a C operator token. The fixed comparison
+			contracts need their own coverage. Darwin's timeval64, clockinfo, and
+			DST_* names are extension-profile members.`))))

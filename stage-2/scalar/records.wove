@@ -179,6 +179,21 @@
 		(params (layout ScalarRecord)) (returns bool)
 		(body (return (layout/name.eq callable_layout_name))))
 
+	(fn is_storage_scalar_type
+		(:doc "Builtin scalars, native integers and concrete function pointers have complete copyable storage without owned or borrowed payloads.")
+		(:expect (tests "stage-2/cli/native/callable-storage/cases.tsv") (issues "gh:wove-lang/wove:1390"))
+		(params (type u32)) (returns bool)
+		(body (return (bool:or (call is_builtin_scalar type)
+			(bool:or (call is_native_integer type) (call is_callable_type type))))))
+
+	(fn value_layout_index
+		(:doc "Find the emitted layout required by an aggregate value or a concrete function-pointer typedef.")
+		(params (type u32)) (returns i32)
+		(body
+			(if (call is_record_type type) (then (return (call record_index type))))
+			(if (call is_callable_type type) (then (return (call callable_index type))))
+			(return -1i32)))
+
 	(fn is_callable_alias
 		(:doc "Identify a defining type name that refers to an interned signature.")
 		(params (layout ScalarRecord)) (returns bool)
@@ -310,15 +325,16 @@
 			(return (bool:and (call is_record_type type)
 				records[(u32:from-i32 (call record_index type))]/borrows_bytes))))
 
-	(fn is_owning_struct_element
-		(:doc "Identify a named owning Wove struct with no borrowed storage.")
+	(fn is_owning_named_value
+		(:doc "Identify a named owning Wove value with no borrowed storage.")
+		(:expect (tests "stage-2/cli/native/owning-enum-storage/cases.tsv" "stage-2/cli/native/owning-enum-storage/tracked.tsv") (issues "gh:wove-lang/wove:1391"))
 		(params (records &[]ScalarRecord) (type u32))
 		(returns bool)
 		(body
 			(if (bool:not (call is_record_type type)) (then (return (bool false))))
 			(let layout records[(u32:from-i32 (call record_index type))])
 			(return (layout/owns_arrays.and
-				(layout/native.eqz.and
+				(bool:and (bool:or layout/native.eqz (call is_payload_enum layout))
 					(layout/name.gtz.and
 						layout/borrows_bytes.not))))))
 
@@ -345,7 +361,7 @@
 						(option/name.eq optional_record_name)
 						(then (return (call has_inline_owner_slots &source &nodes &records
 							(&mut bindings) option/first.to-u32))))))
-			(if (bool:not (call is_owning_struct_element &records type)) (then (return (bool false))))
+			(if (bool:not (call is_owning_named_value &records type)) (then (return (bool false))))
 			(let layout records[(u32:from-i32 (call record_index type))])
 			(let-mut field layout/first)
 			(while
@@ -364,13 +380,24 @@
 			(return (bool false))))
 
 	(fn is_owning_array_element
-		(:doc "Use an initialized heap slot for an owning named struct or an owning fixed layout.")
+		(:doc "Use initialized slots for independent owning named values and fixed layouts.")
 		(params (records &[]ScalarRecord) (type u32)) (returns bool)
-		(body (return (bool:or (call is_owning_struct_element &records type)
+		(body (return (bool:or (call is_owning_named_value &records type)
 			(call is_owning_fixed_array &records type)))))
 
+	(fn has_default_allocation
+		(:doc "Keep existing zero defaults and unfilled plain aggregate layouts separate from the ability to move a value between container slots.")
+		(params (records &[]ScalarRecord) (type u32)) (returns bool)
+		(body
+			(if (bool:not (call is_record_type type)) (then (return (bool false))))
+			(let layout records[(u32:from-i32 (call record_index type))])
+			(if layout/borrows_bytes (then (return (bool false))))
+			(if layout/owns_arrays.not (then (return (bool true))))
+			(return (layout/native.eqz.and
+				(layout/name.gtz.or (call is_fixed_array layout))))))
+
 	(fn owned_array_leaf_type
-		(:doc "Resolve an array element without allowing scoped records or owning enum payloads.")
+		(:doc "Resolve an array element through its existing independent ownership capability.")
 		(params (source &[]u8) (nodes &[]SourceNode)
 			(records &[]ScalarRecord) (bindings (mut []GraphBinding)) (file i32) (source_base u32) (index i32))
 		(returns u32)
@@ -378,7 +405,7 @@
 			(let type (call value_type &source &nodes
 				&records (&mut bindings) file source_base index))
 			(if
-				(:doc "An owning struct can move between slots only when its lifetime is independent.")
+				(:doc "An owning value can move between slots only when its lifetime is independent.")
 				(bool:or (call is_scoped_record &records type)
 					(bool:and (call is_owning_record &records type)
 						(bool:not (call is_owning_array_element &records type))))
@@ -422,7 +449,7 @@
 		(body
 			(if
 				(:doc "Scalar aliases and heap descriptors already have complete inline representations.")
-				(bool:or (bool:or (call is_builtin_scalar type) (call is_native_integer type))
+				(bool:or (call is_storage_scalar_type type)
 					(call is_array_owner type))
 				(then (return (bool true))))
 			(if (bool:not (call is_record_type type)) (then (return (bool false))))
@@ -552,9 +579,12 @@
 		(body
 			(let name nodes[index.to-u32])
 			(if
-				(:doc "A nested structural type or quoted spelling cannot name a nominal element.")
+				(:doc "Named values, record applications and concrete callable forms supply exact inline element types.")
 				(bool:not (bool:or (call is_scalar_name &source name)
-					(call has_specialization_head &source &nodes name)))
+					(bool:or (call has_specialization_head &source &nodes name)
+						(bool:and (name/kind.eq 40u32)
+							(bool:and name/first_child.not-ltz
+								(u32:eq (call callable_keyword &source nodes[name/first_child.to-u32]) fn_type_kind))))))
 				(then (return 0u32)))
 			(let type (call value_type &source &nodes
 				&records (&mut bindings) file source_base index))
@@ -668,6 +698,11 @@
 					(set hash (call fnv1a_byte hash 2u8))
 					(set element (call array_owner_element &records element))))
 			(if
+				(:doc "A concrete callable contributes its structural signature identity instead of its temporary signature row.")
+				(call is_callable_type element)
+				(then (return (call fnv1a_u32_le (call fnv1a_byte hash 5u8)
+					records[(u32:from-i32 (call callable_index element))]/identity))))
+			(if
 				(:doc "Use the defining bridge key even when the alias appears through an import.")
 				(call is_native_integer element)
 				(then (return (call fnv1a_u32_le (call fnv1a_byte hash 4u8)
@@ -770,7 +805,7 @@
 			(if
 				(:doc "The later pass adds shapes that need registered nominal types or owner layouts.")
 				(element.gtz.and
-					(scalar_elements.or (bool:or (call is_native_integer element)
+					(scalar_elements.or (bool:or (call is_storage_scalar_type element)
 						(bool:or (call is_record_type element) (call is_array_owner element)))))
 				(then
 					(if
@@ -1352,10 +1387,14 @@
 			(return type)))
 
 	(fn encode_place_type
-		(:doc `Encode native integers and records with their disjoint layout table rows. Built-ins keep their codes.`)
+		(:doc `Encode table-backed values by their disjoint layout rows. Built-ins keep their codes.`)
 		(params (element u32))
 		(returns u32)
 		(body
+			(if
+				(:doc "A callable slot uses its existing canonical signature row within the shared element-code interval.")
+				(call is_callable_type element)
+				(then (return (call record_type (call callable_index element)))))
 			(if
 				(:doc "Native aliases use the same table as record layouts, with a disjoint defining row.")
 				(call is_native_integer element)
@@ -1409,11 +1448,15 @@
 		(returns u32)
 		(body
 			(if
-				(:doc "A table-backed code names either a record layout or a native alias.")
+				(:doc "A table-backed code names an aggregate, native alias, or concrete callable.")
 				(call is_record_type code)
 				(then
 					(let row (call record_index code))
 					(let layout records[row.to-u32])
+					(if
+						(:doc "Recover the exact concrete signature from its existing slot row.")
+						(call is_callable_layout layout)
+						(then (return (callable_type_base.add row.to-u32))))
 					(if
 						(:doc "A nested array's slot identity refers to the exact inner owner.")
 						(call is_owned_row_layout layout)
@@ -1707,6 +1750,7 @@
 
 	(fn check_generic_argument
 		(:doc "Normalize a constant or resolve a concrete type in the application's namespace.")
+		(:expect (tests "stage-2/cli/native/generic-native-integers/cases.tsv") (issues "gh:wove-lang/wove:1401"))
 		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
 			(bindings (mut []GraphBinding)) (scope TypeScope) (argument i32) (kind u32) (record_arguments bool)) (returns GenericConstant)
 		(body
@@ -1774,8 +1818,8 @@
 					scope/file scope/source_base argument))))
 			(let-mut error 0u32)
 			(if
-				(:doc "Foreign aliases and layout views cannot substitute for a Wove type parameter.")
-				(bool:or (bool:not (bool:or (call is_builtin_scalar type) (call is_record_type type)))
+				(:doc "The shared scalar capability retains builtin, native integer and concrete callable arguments; foreign record views retain their separate contracts.")
+				(bool:or (bool:not (bool:or (call is_storage_scalar_type type) (call is_record_type type)))
 					(bool:and (call is_record_type type)
 						(call is_native_record records[(u32:from-i32 (call record_index type))])))
 				(then (set error 23u32)))
@@ -1792,7 +1836,7 @@
 			(let leaf (call generic_owner_leaf &records type))
 			(if
 				(:doc "An anonymous fixed layout or foreign alias cannot serve as the leaf of this argument.")
-				(bool:or (call is_builtin_scalar leaf)
+				(bool:or (bool:or (call is_builtin_scalar leaf) (call is_callable_type leaf))
 					(bool:and (call is_record_type leaf)
 						(i32:gtz records[(u32:from-i32 (call record_index leaf))]/name)))
 				(then (return (call constant_at node type 0u32))))
@@ -1878,6 +1922,7 @@
 
 	(fn hash_generic_type
 		(:doc "Hash ownership depth, then use the ordinary scalar or nominal identity for the leaf.")
+		(:expect (tests "stage-2/cli/native/generic-native-integers/facts.jsonc") (issues "gh:wove-lang/wove:1401"))
 		(params (records &[]ScalarRecord) (prefix u32) (type u32)) (returns u32)
 		(body
 			(let-mut hash prefix)
@@ -1888,6 +1933,16 @@
 				(body
 					(set hash (call fnv1a_u32_le hash 2u32))
 					(set element (call array_owner_element &records element))))
+			(if
+				(:doc "A native integer contributes its defining nominal identity in a separate domain, never its temporary type-table code.")
+				(call is_native_integer element)
+				(then (return (call fnv1a_u32_le (call fnv1a_u32_le hash 3u32)
+					records[(u32:from-i32 (call native_integer_index element))]/identity))))
+			(if
+				(:doc "Concrete function types hash the already interned exact signature rather than a graph-local type code.")
+				(call is_callable_type element)
+				(then (return (call fnv1a_u32_le (call fnv1a_u32_le hash 4u32)
+					records[(u32:from-i32 (call callable_index element))]/identity))))
 			(if
 				(:doc "A named leaf uses its defining record's stable identity.")
 				(call is_record_type element)
@@ -2146,8 +2201,17 @@
 			(if
 				(:doc "A supported compound value type resolves through the structural layout table.")
 				(name/kind.eq 40u32)
-				(then (return (call fixed_array_type &source &nodes
-					&records name (&mut bindings) file source_base))))
+				(then
+					(let parts (call form_parts &source &nodes name))
+					(if
+						(:doc "Inline callable values reuse the signature already interned during layout discovery.")
+						(u32:eq (call entry_keyword &source &nodes parts/head) fn_type_kind)
+						(then
+							(let shape (call read_callable_type &source &nodes name))
+							(if shape/error.gtz (then (return 0u32)))
+							(return (call find_callable_type &source &nodes &records shape))))
+					(return (call fixed_array_type &source &nodes
+						&records name (&mut bindings) file source_base))))
 			(if
 				(:doc "A quoted name cannot name a local record.")
 				(bool:not (call is_scalar_name &source name))
@@ -2155,9 +2219,13 @@
 			(let found (call find_record &source &nodes
 				&records (&mut bindings) file source_base name))
 			(if
+				(:doc "A named function type resolves through the same defining alias used by local and parameter readers.")
+				found.ltz
+				(then (return (call find_callable_alias &source name (call scope_at file source_base)
+					&records (&mut bindings)))))
+			(if
 				(:doc "A signature needs a type bound in the current file.")
-				(found.ltz.or
-					(call is_generic_template records[found.to-u32]))
+				(call is_generic_template records[found.to-u32])
 				(then (return 0u32)))
 			(if
 				(:doc "A selected native alias keeps its own nominal type in Wove signatures.")
@@ -2205,7 +2273,7 @@
 				scope/source_base leaf))
 			(if
 				(:doc "Declared owners retain the same scalar and Wove value layouts as array allocations; the shared leaf reader has already rejected scoped or unsupported owning elements.")
-				(bool:not (bool:or (bool:or (call is_builtin_scalar type) (call is_native_integer type))
+				(bool:not (bool:or (call is_storage_scalar_type type)
 					(bool:and (call is_record_type type)
 						(bool:or (i32:eqz records[(u32:from-i32 (call record_index type))]/native)
 							(call is_enum_layout records[(u32:from-i32 (call record_index type))])))))
@@ -2482,7 +2550,7 @@
 			(if
 				(:doc "Wove scalar views and supported native and record views retain their exact element type.")
 				(bool:or (bool:or (call is_builtin_integer element_type) (call is_native_integer element_type))
-					(bool:or (wove.and (call is_builtin_scalar element_type))
+					(bool:or (wove.and (call is_storage_scalar_type element_type))
 						(bool:and (call is_record_type element_type)
 							(bool:not (call is_native_record records[(u32:from-i32 (call record_index element_type))])))))
 				(then (return (call parameter_type_at node
@@ -2813,12 +2881,6 @@
 			(if
 				(:doc "Nested values cannot carry a scoped record outside the binding that owns its loans.")
 				(call is_scoped_record &records type)
-				(then (return 0u32)))
-			(if
-				(:doc "An ordinary struct can own another struct. Enum payloads keep their existing owner types.")
-				(bool:and (call is_owning_record &records type)
-					(payload.not.and
-						(i32:not-eqz records[(u32:from-i32 (call record_index type))]/native)))
 				(then (return 0u32)))
 			(if
 				(:doc "Native integer aliases keep their exact scalar identity in Wove fields; native record views retain their separate storage contracts.")
@@ -3309,7 +3371,7 @@
 		(body
 			(let array (call is_fixed_array layout))
 			(let element (array.and
-				(call is_record_type layout/first.to-u32)))
+				(i32:not-ltz (call value_layout_index layout/first.to-u32))))
 			(let-mut field -1i32)
 			(if
 				(:doc "An array carries the source field that led to its element dependency.")
@@ -3437,7 +3499,7 @@
 							(let type (call member_value_type &source &nodes
 								&records (&mut bindings) layout member))
 							(if
-								(:doc "An owning enum cannot be copied into a record or inline array member.")
+								(:doc "A declared member requires a supported value type.")
 								type.eqz
 								(then
 									(let parts (call form_parts &source &nodes member))
@@ -3531,10 +3593,10 @@
 									(stack.set depth.to-u32
 										(LayoutVisit.new (row row) (field next) (element (bool false))))
 									(if
-										(:doc "Only a by-value aggregate field needs a separate layout.")
-										(call is_record_type type)
+										(:doc "A by-value aggregate or callable field needs its defining layout first.")
+										(i32:not-ltz (call value_layout_index type))
 										(then
-											(let child (call record_index type))
+											(let child (call value_layout_index type))
 											(let mark marks[child.to-u32])
 											(if
 												(:doc "A visiting child closes a cycle through inline storage.")

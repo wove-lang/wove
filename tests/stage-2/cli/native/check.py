@@ -3,6 +3,7 @@
 
 """Check native compiler scenarios and host probes against their manifests."""
 
+import argparse
 import json
 import os
 import re
@@ -12,6 +13,10 @@ import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+# Keep sibling helpers available when controls load this runner through importlib.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from host_recipe import check_step, read_recipe, snapshot
 
 
 # Interpret inline UTF-8 and file-backed data without normalizing newlines.
@@ -206,11 +211,11 @@ def check_c_patterns(label, generated, patterns):
 
 
 # Check retained C and executable publication.
-def check_binary(label, root, options, target, retained, result, patterns, previous, existing_c, extra_retained=()):
+def check_binary(label, root, options, target, retained, result, patterns, previous, existing_c, extra_retained=(), retained_directory=None):
 	check_c_artifacts(root, retained, existing_c, extra_retained)
-	generated = (root / retained).read_text()
-	# Apply the same retained-C pattern checks used by cc fixtures.
-	check_c_patterns(label, generated, patterns)
+	# Legacy rows still use retained-C assertions until their semantic oracles are migrated.
+	if patterns:
+		check_c_patterns(label, (root / retained).read_text(), patterns)
 	# Additional outputs use manifest-supplied path and regex assertions.
 	for path, checks in options.get("files", {}).items():
 		content = (root / path).read_text()
@@ -219,8 +224,13 @@ def check_binary(label, root, options, target, retained, result, patterns, previ
 		for pattern in checks.get("omits", []):
 			assert not re.search(pattern, content), (path, pattern)
 	# Toolchain flags can request side outputs, which belong with retained C.
+	declared_directory = None
+	# An explicit directory artifact binds the retained source subtree to its unique owner.
+	if retained_directory is not None:
+		declared_directory = root / artifact_path(root, retained_directory, directory=True)
+		assert (root / retained).is_relative_to(declared_directory), retained
 	for stage in root.rglob(".wovec-bin.*"):
-		assert stage.parent == (root / retained).parent or stage == (root / retained).parent, stage
+		assert stage == declared_directory or stage.parent == (root / retained).parent or stage == (root / retained).parent, stage
 		assert not (stage / "program").exists(), stage
 		# Driver-owned objects and stream files must not be retained as optional caller outputs.
 		assert not any(re.fullmatch(r"link-debug\.o|object-[0-9]+\.(?:o|stdout|stderr|jobs)|(?:link|symbols)\.(?:stdout|stderr|jobs)", entry.name)
@@ -234,12 +244,17 @@ def check_binary(label, root, options, target, retained, result, patterns, previ
 
 
 # Resolve one explicitly named artifact, including a unique retained debug stage.
-def artifact_path(root, specification):
+def artifact_path(root, specification, *, directory=False):
 	# Debug staging has a fresh native directory name for each invocation.
 	if isinstance(specification, dict):
 		assert specification.keys() == {"glob"}, specification
 		matches = list(root.glob(specification["glob"]))
-		assert len(matches) == 1 and matches[0].is_file(), (specification, matches)
+		assert len(matches) == 1, (specification, matches)
+		# Directory artifacts describe a real retained owner rather than a symlink destination.
+		if directory:
+			assert matches[0].is_dir() and not matches[0].is_symlink(), (specification, matches)
+		else:
+			assert matches[0].is_file(), (specification, matches)
 		return matches[0].relative_to(root).as_posix()
 	return specification
 
@@ -277,14 +292,26 @@ def publication_snapshot(root):
 	return {path.relative_to(root): entry_snapshot(path) for path in root.rglob("*")}
 
 
+# Reuse the host recipe runner for manifest-owned observations of the same staged project.
+def check_queries(compiler, fixtures, root, label, queries, before, env, values):
+	saved = dict(values or {})
+	# Each command resolves its byte anchors and JSON comparisons from external data.
+	for step in queries:
+		check_step(compiler, fixtures, root, root, {"label": label}, step, before, {}, env, saved)
+
+
 # Exercise one invocation with the project and files specified by its fixture row.
-def check_case(compiler, clang, runtime, fixtures, row):
+def check_case(compiler, clang, runtime, fixtures, row, values=None):
 	label, inputs, argv, status, target, retained, value, diagnostic, *options = row
 	patterns = json.loads(options[0]) if options else {}
 	flags = json.loads(options[1]) if len(options) > 1 else []
 	tool = json.loads(options[2]) if len(options) > 2 else None
 	preserve = len(options) > 3 and options[3] == "preserve"
 	phases = json.loads(options[4]) if len(options) > 4 else {}
+	queries = read_recipe(fixtures / phases["queries"]["file"]) if "queries" in phases else []
+	# Post-build observations must follow a successful invocation whose artifacts were checked.
+	if queries and (preserve or int(status)):
+		raise ValueError(f"{label}: query phases require a successful emitting invocation")
 	# Host-adaptive cases keep platform choices and expectations in their external manifest.
 	if "platforms" in phases and sys.platform not in phases["platforms"]:
 		return
@@ -331,6 +358,7 @@ def check_case(compiler, clang, runtime, fixtures, row):
 				os.link(root / source["hardlink"], root / destination)
 			elif isinstance(source, dict) and "symlink" in source:
 				(root / destination).symlink_to(source["symlink"])
+		query_before = {name: snapshot(root / name) for name in entries} if queries else {}
 		# Existing C paths can also be Wove inputs. A failed command must preserve their bytes.
 		existing_c = {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*.c") if path.is_file()}
 		stages = {path.relative_to(root): path.read_bytes() for path in root.rglob("main.c.*") if path.is_file()}
@@ -380,7 +408,7 @@ def check_case(compiler, clang, runtime, fixtures, row):
 		# Bin runs the published program only after a successful compilation.
 		if bin_command and (result.returncode == 0 or (tool and "arguments" in tool)):
 			check_binary(label, root, tool or {}, target, retained, result, patterns, previous, existing_c,
-				compile_options.get("retained", []))
+				compile_options.get("retained", []), compile_options.get("retained_directory"))
 			if run_expected is not None:
 				run_program(root, root / target, label, fixtures, run_expected)
 			# Existing publication regressions separately exercise the preserved old target.
@@ -389,21 +417,23 @@ def check_case(compiler, clang, runtime, fixtures, row):
 			# Multiple-entry builds declare each additional executable and its run expectation.
 			for extra in phases.get("runs", []):
 				run_program(root, root / extra["program"], label, fixtures, extra, "run " + extra["program"])
+			check_queries(compiler, fixtures, root, label, queries, query_before, env, values)
 			return
 		# cc leaves the requested target alone even when a file already occupies that path.
 		assert entry_snapshot(root / target) == target_before, (label, target)
 		check_c_artifacts(root, retained, existing_c, compile_options.get("retained", []))
 		assert {path.relative_to(root): path.read_bytes() for path in root.rglob("main.c.*") if path.is_file()} == stages, label
 		if retained != "-":
-			generated = (root / retained).read_text()
-			# The case can count defining symbols without pinning installation-dependent hashes.
-			check_c_patterns(label, generated, patterns)
+			# Legacy rows still use retained-C assertions until their semantic oracles are migrated.
+			if patterns:
+				check_c_patterns(label, (root / retained).read_text(), patterns)
 			# Legacy cc execution cases link retained C after verifying the compiler phase.
 			if run_expected is not None:
 				program = root / "result"
 				subprocess.run([*clang, *flags, "-I", Path("runtime").resolve(), str(root / retained), runtime, "-o", str(program)],
 					cwd=root, check=True, timeout=30)
 				run_program(root, program, label, fixtures, run_expected)
+		check_queries(compiler, fixtures, root, label, queries, query_before, env, values)
 
 
 # Read tab-separated manifest rows, skipping headers and comments.
@@ -423,7 +453,7 @@ def check_host(program, manifest):
 
 
 # Run the supplied cases against an installed copy of this compiler.
-def check_manifest(compiler, fixtures, rows):
+def check_manifest(compiler, fixtures, rows, values=None):
 	clang = [os.environ.get("WOVE_TEST_CLANG", "clang"), "-std=c11",
 		*shlex.split(os.environ.get("WOVE_TEST_CFLAGS", ""))]
 	runtime = Path(os.environ.get("WOVE_TEST_RUNTIME", "runtime/wove_runtime.c")).resolve()
@@ -433,7 +463,7 @@ def check_manifest(compiler, fixtures, rows):
 		shutil.copy2(compiler, installed)
 		# The manifest supplies paths, argv, artifacts, and diagnostics.
 		for row in rows:
-			check_case(installed, clang, runtime, fixtures, row)
+			check_case(installed, clang, runtime, fixtures, row, values)
 
 
 # Run either a host probe or compiler scenarios using the suite's compiler settings.
@@ -443,8 +473,13 @@ def main():
 		program, manifest = (Path(value).resolve() for value in sys.argv[2:])
 		check_host(program, manifest)
 		return
-	compiler, manifest = (Path(value).resolve() for value in sys.argv[1:])
-	check_manifest(compiler, manifest.parent, manifest_rows(manifest))
+	parser = argparse.ArgumentParser()
+	parser.add_argument("compiler", type=Path)
+	parser.add_argument("manifest", type=Path)
+	parser.add_argument("--value", nargs=2, action="append", default=[])
+	options = parser.parse_args()
+	compiler, manifest = options.compiler.resolve(), options.manifest.resolve()
+	check_manifest(compiler, manifest.parent, manifest_rows(manifest), dict(options.value))
 
 
 if __name__ == "__main__":

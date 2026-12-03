@@ -63,7 +63,7 @@ One named `module` per UTF-8 file. Names are case-sensitive C identifiers. Put n
 | `count`, `(set count 4i32)` | Read the nearest binding; replace writable storage with the same type. Scope starts after the initializer. |
 | `(fn name (params ...) (returns T) (body ...))` | Each signature/body form exactly once; keep `(params)` when empty. |
 | `(call twice 21i32)`, `(return value)`, `(return)` | Exact argument/result types; a non-void result needs a value context. |
-| `(type Unary (fn-type (params i32) (returns i32)))` | Callable type alias; inline `fn-type` also works in parameters. |
+| `(type Unary (fn-type (params i32) (returns i32)))` | Callable type alias; named and inline types work in parameters, fields, and arrays. |
 | `(fn-ref twice)`, `(call f 21i32)` | Take/call a function value. `call` resolves bindings before named functions. |
 
 ## Numbers
@@ -114,6 +114,7 @@ Counts, capacities, indices, range endpoints and indexed-loop positions are `u32
 | Allocate / initialize | `([]:alloc u8 count)`, `([]:new ([] u8 2) 1u8 2u8)`, `[]:repeat`. Allocation zeroes copyable slots; owning slots start unfilled. |
 | Read / count | `data[i]` = `([]:get data i)`; `data.len`. |
 | Write | `(data.set i value)` = `([]:set data i value)`. |
+| Replace / return old | `(data.replace i value)` = `([]:replace data i value)`; keeps the same live slot. |
 | Resize | `[]:capacity`, `[]:reserve`, `[]:push`, `[]:remove`, `[]:truncate`. Remove transfers a slot and shifts the tail. |
 | Recover from failure | `[]:try-alloc`, `[]:try-reserve`, `[]:try-push`, `[]:try-extend`, `[]:try-copy-from`, `[]:try-slice`. |
 | Shared / exclusive loan | `&data` = `(& data)`; `(&mut data)` requires writable storage. |

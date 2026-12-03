@@ -12,6 +12,8 @@
 	Retain source-level call sites before either inspection or lowering.
 	Array borrow inference uses expectation codes below defining record types.`)
 
+	(use wove-file "../source/array_replace.wove" (only (value array_replace_kind)))
+
 	(use wove-file "./fields/reference.wove" (only unresolved_struct_field_at))
 	(use wove-file "../source/array_extent.wove" (only array_extent no_array_extent (type ArrayExtent)))
 	(use wove-file "./array/extents.wove" (only extent_check))
@@ -101,7 +103,7 @@
 	(use wove-file "./array/types.wove" (only is_array_owner array_slot_code optional_byte_owner_type is_optional_owner optional_owner_type optional_owner_payload))
 	(use wove-file "./array/ranges.wove" (only is_range_element))
 	(use wove-file "./records.wove"
-		(only scope_at enum_operand_type checked_enum_value is_generic_template is_callable_type callable_index callable_layout_shape (value callable_alias_kind) declaration_kind register_module_records register_module_record_arrays register_owned_rows order_record_layouts validate_record_array_fields value_type copyable_type owned_array_leaf_type is_owning_array_element has_inline_owner_slots is_owning_record is_scoped_record read_parameter_type read_optional_native_parameter optional_record_borrow_type read_view_parameter_extent find_record pointer_owner_definition record_type record_index is_record_type
+		(only scope_at enum_operand_type checked_enum_value is_generic_template is_callable_type is_storage_scalar_type callable_index callable_layout_shape (value callable_alias_kind) declaration_kind register_module_records register_module_record_arrays register_owned_rows order_record_layouts validate_record_array_fields value_type copyable_type owned_array_leaf_type is_owning_array_element has_default_allocation has_inline_owner_slots is_owning_record is_scoped_record read_parameter_type read_optional_native_parameter optional_record_borrow_type read_view_parameter_extent find_record pointer_owner_definition record_type record_index is_record_type
 			find_member member_value_type native_field_type read_member_operand register_static_array find_fixed_array_type is_fixed_array is_enum_layout is_payload_enum is_typed_slice is_copyable_fixed_array typed_slice_type encode_place_type slice_element_code slice_element_type is_readable_slice is_writable_slice shared_byte_rows_type
 			owning_array_type array_owner_element owner_view_type read_owned_array_type byte_rows_owner_type is_native_integer is_borrowed_descriptor_layout native_value_type find_native_node (type ScalarRecord)
 			is_native_record native_exact_scalar_type is_optional_record_borrow is_optional_buffered_record is_buffered_record buffered_record_layout is_place_reference is_mutable_place_reference place_reference_type place_reference_target shared_record_reference_type is_shared_record_reference_to mutable_scalar_target record_receiver_type worker_pool_reference_type is_worker_pool_reference))
@@ -2393,7 +2395,7 @@
 					(let argument (call direct_call_argument_mismatch &source &nodes node index operand
 						caller callee kind expected actual &functions &expressions))
 					(if
-						(:doc "Keep the existing exact ordinary argument proof before considering an integer operand root.")
+						(:doc "Keep the existing exact ordinary argument proof before considering an integer or Boolean operand root.")
 						(argument/mismatch/node.eq index)
 						(then (return argument)))
 					(return (call direct_call_operator_mismatch &source &nodes node index operand
@@ -3690,16 +3692,17 @@
 				(then (return (call entry_at node -1i32 24u32))))
 			(let subscript nodes[receiver.to-u32]/next_sibling)
 			(let length (kind.eq 36u32))
-			(let store (kind.eq 40u32))
+			(let replace (kind.eq array_replace_kind))
+			(let store (bool:or (kind.eq 40u32) replace))
 			(let record_loan (bool:or (call is_place_reference expected) (expected.eq infer_shared_record_place)))
 			(let projecting (bool:and (kind.eq 37u32) (expected.eq 56u32)))
 			(let moving (expected.eq fixed_take_request))
 			(let writable (bool:or (projecting.or moving)
 				(store.or (bool:or (call is_mutable_place_reference expected) (expected.eq 39u32)))))
 			(if
-				(:doc "Length returns u32, and a store occupies its own statement.")
+				(:doc "Length returns u32; only a destructive store requires statement context.")
 				(bool:or (length.and (bool:not (call value_matches_type expected 11u32)))
-					(store.and (expected.not-eq 40u32)))
+					(bool:and store (replace.not.and (expected.not-eq 40u32))))
 				(then (return (call entry_at node -1i32 24u32))))
 			(let-mut receiver_type 55u32)
 			(if writable (then (set receiver_type 56u32)))
@@ -3871,8 +3874,18 @@
 					(if
 						(:doc "A store checks its value as the element type at the value's own span.")
 						store
-						(then (expressions.set stored.to-u32
-							(call expression_row value_kind element -1i32 -1i32 0u32 0u32 (bool false))))
+						(then
+							(if
+								(:doc "Replacement returns the exact detached element, independently of its incoming value.")
+								replace
+								(then
+									(if
+										(:doc "Infer a local owner result or match the exact surrounding element type.")
+										(bool:not (bool:or (expected.eq 42u32) (call value_matches_type expected element)))
+										(then (return (call entry_at node -1i32 24u32))))
+									(set result element)))
+							(expressions.set stored.to-u32
+								(call expression_row value_kind element -1i32 -1i32 0u32 0u32 (bool false))))
 						(else
 							(if
 								(:doc "Check the exact element type or the context of a borrowed byte row.")
@@ -3914,9 +3927,9 @@
 					element_node &records (&mut bindings)
 					(call scope_at caller/file caller/source_base)))))
 			(if
-				(:doc "Built-in scalars, exact native integers, nested owners, and complete records have supported allocation layouts.")
+				(:doc "Copyable scalar values, nested owners and complete records have supported allocation layouts.")
 				(bool:not (bool:or (call is_array_owner type)
-					(bool:or (bool:or (call is_builtin_scalar type) (call is_native_integer type))
+					(bool:or (call is_storage_scalar_type type)
 						(call is_record_type type))))
 				(then (return (call entry_at element_node -1i32 24u32))))
 			(let-mut owner (call owning_array_type &records type))
@@ -3955,8 +3968,8 @@
 				&records (&mut bindings) caller/file caller/source_base name))
 			(let spelling nodes[name.to-u32])
 			(if
-				(:doc "Use the same eligible layouts as array allocation and require a nominal aggregate.")
-				(bool:not (call is_record_type type))
+				(:doc "A standalone constructor needs its existing default or unfilled representation independently of movable container storage.")
+				(bool:not (call has_default_allocation &records type))
 				(then (return (call entry_at spelling -1i32 24u32))))
 			(let layout records[(u32:from-i32 (call record_index type))])
 			(let enum (call is_enum_layout layout))
@@ -4693,8 +4706,8 @@
 				(then (return (call entry_at place -1i32 24u32))))
 			(let element (call slice_element_type &records type))
 			(if
-				(:doc "Typed bulk copy uses the exact layout of a built-in scalar or native integer.")
-				(bool:not (bool:or (call is_builtin_scalar element) (call is_native_integer element)))
+				(:doc "Typed bulk copy uses each copyable scalar element's exact native layout.")
+				(bool:not (call is_storage_scalar_type element))
 				(then (return (call entry_at place -1i32 24u32))))
 			(let-mut shared (call typed_slice_type element (bool false)))
 			(if (element.eq 10u32) (then (set shared 35u32)))
@@ -5170,7 +5183,7 @@
 						(&mut bindings) caller/file caller/source_base))))
 			(if
 				(:doc "Resolve the array receiver before selecting the exact result and lowering.")
-				(bool:or (tag.eq 36u32) (bool:or (tag.eq 37u32) (tag.eq 40u32)))
+				(bool:or (tag.eq array_replace_kind) (bool:or (tag.eq 36u32) (bool:or (tag.eq 37u32) (tag.eq 40u32))))
 				(then
 					(let form (call entry_form &source &nodes node tag 24u32))
 					(if form/error.gtz (then (return form)))
@@ -5424,7 +5437,7 @@
 				(then
 					(let base caller/source_base)
 					(let context (DiagnosticContext.new (reason problem/reason)
-						(binding (call no_source_location)) (related (call no_source_location)) (arguments (call no_argument_counts)) (argument_types (call no_argument_type_facts)) (integer_type 0u32) (declaration_kind 0u32)))
+						(binding (call no_source_location)) (related (call no_source_location)) (arguments (call no_argument_counts)) (argument_types (call no_argument_type_facts)) (integer_type 0u32) (declaration_kind 0u32) (boolean_operator 0u32)))
 					(return (BodyPlan.new (count 0i32) (file caller/file)
 						(start (start.sub base)) (end (end.sub base)) (error error) (context context)))))
 			(if
@@ -5433,7 +5446,7 @@
 				(then
 					(let facts problem/arity)
 					(let context (DiagnosticContext.new (reason problem/reason)
-						(binding facts/spelling) (related facts/declaration) (arguments facts/arguments) (argument_types (call no_argument_type_facts)) (integer_type 0u32) (declaration_kind 0u32)))
+						(binding facts/spelling) (related facts/declaration) (arguments facts/arguments) (argument_types (call no_argument_type_facts)) (integer_type 0u32) (declaration_kind 0u32) (boolean_operator 0u32)))
 					(let base caller/source_base)
 					(return (BodyPlan.new (count 0i32) (file caller/file)
 						(start (start.sub base)) (end (end.sub base)) (error error) (context context)))))
@@ -5453,7 +5466,7 @@
 							(start (name/start.sub base)) (end (name/end.sub base))))))
 			(let context (DiagnosticContext.new (reason problem/reason) (binding binding)
 					(related (SourceLocation.new (file caller/file)
-							(start (transfer/start.sub base)) (end (transfer/end.sub base)))) (arguments (call no_argument_counts)) (argument_types (call no_argument_type_facts)) (integer_type 0u32) (declaration_kind 0u32)))
+							(start (transfer/start.sub base)) (end (transfer/end.sub base)))) (arguments (call no_argument_counts)) (argument_types (call no_argument_type_facts)) (integer_type 0u32) (declaration_kind 0u32) (boolean_operator 0u32)))
 			(return (BodyPlan.new (count 0i32) (file caller/file)
 					(start (start.sub base)) (end (end.sub base))
 					(error error)
@@ -5956,7 +5969,7 @@
 						(bool:or (tag.eq array_try_push_kind) (tag.eq worker_try_spawn_kind)))
 						(bool:or (bool:or (tag.eq worker_spawn_join_kind) (call is_worker_collect tag))
 							(tag.eq conditional_value))))
-					(let construct (bool:or (tag.eq array_remove_kind)
+					(let construct (bool:or (bool:or (tag.eq array_remove_kind) (tag.eq array_replace_kind))
 						(bool:or (returning_record.and
 								(bool:or (tag.eq fixed_list_kind)
 									(bool:or (tag.eq 50u32)
@@ -6072,7 +6085,7 @@
 													(then (return (call body_error_with_context caller failed/start failed/end failed/error typed))))
 												(let operated (call operator_type_context &nodes failed index &expressions))
 												(if
-													(:doc "Only an existing exact integer operand failure acquires the checked parent's type facts after earlier contexts decline.")
+												(:doc "Only an existing exact integer or Boolean operand failure acquires the checked parent's type facts after earlier contexts decline.")
 													(operated/reason.eq scalar_operator_operand_type_mismatch)
 													(then (return (call body_error_with_context caller failed/start failed/end failed/error operated))))
 												(let subscript (call array_index_type_context &nodes failed index &expressions))
@@ -6524,8 +6537,8 @@
 						(:doc "Consuming loops take a row. Shared loops lend its original storage.")
 						(bool:not (bool:or (bool:and (consuming.or (bool:not (call is_writable_slice type)))
 								(call is_array_owner element))
-							(bool:or (call is_builtin_scalar element)
-								(bool:or (call is_record_type element) (call is_native_integer element)))))
+							(bool:or (call is_storage_scalar_type element)
+								(call is_record_type element))))
 						(then (return (call body_error caller iterator_node/start
 							iterator_node/end 24u32))))))
 			(let body block/operand)

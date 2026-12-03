@@ -22,7 +22,7 @@ static inline bool fixture_baud(uint32_t index, speed_t value)
 static inline bool fixture_input(uint32_t index, tcflag_t value)
 {
 	static const tcflag_t native[] = {
-		IGNBRK, BRKINT, IGNPAR, PARMRK, INPCK, ISTRIP, INLCR, IGNCR, ICRNL, IXON, IXOFF,
+		IGNBRK, BRKINT, IGNPAR, PARMRK, INPCK, ISTRIP, INLCR, IGNCR, ICRNL, IXON, IXOFF, IXANY,
 	};
 	return index < sizeof(native) / sizeof(native[0]) && value == native[index];
 }
@@ -31,7 +31,7 @@ static inline bool fixture_input(uint32_t index, tcflag_t value)
 static inline bool fixture_output(uint32_t index, tcflag_t value)
 {
 	static const tcflag_t native[] = {
-		OPOST,
+		OPOST, ONLCR, OCRNL, ONOCR, ONLRET, OFILL, OFDEL, VTDLY, VT0, VT1,
 	};
 	return index < sizeof(native) / sizeof(native[0]) && value == native[index];
 }
@@ -62,5 +62,16 @@ static inline bool fixture_index(uint32_t index, int32_t value)
 	};
 	return index < sizeof(native) / sizeof(native[0]) && value == native[index];
 }
+
+#if defined(NLDLY) && defined(NL0) && defined(NL1) && defined(CRDLY) && defined(CR0) && defined(CR1) && defined(CR2) && defined(CR3) && defined(TABDLY) && defined(TAB0) && defined(TAB1) && defined(TAB2) && defined(TAB3) && defined(BSDLY) && defined(BS0) && defined(BS1) && defined(FFDLY) && defined(FF0) && defined(FF1)
+// Compare each selected X/Open delay expression without substituting a common encoding.
+static inline bool fixture_delays(uint32_t index, tcflag_t value)
+{
+	static const tcflag_t native[] = {
+		NLDLY, NL0, NL1, CRDLY, CR0, CR1, CR2, CR3, TABDLY, TAB0, TAB1, TAB2, TAB3, BSDLY, BS0, BS1, FFDLY, FF0, FF1,
+	};
+	return index < sizeof(native) / sizeof(native[0]) && value == native[index];
+}
+#endif
 
 #endif

@@ -7,7 +7,26 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 Expanded rules and current limitations. Start with the [quick reference](../QUICK-REFERENCE.md) for syntax and common operations.
 
-[Integer bounds](#integer-bounds) · [Arrays and borrows](#arrays-and-borrows) · [Record options](#record-options) · [Worker pools](#worker-pools) · [C interop](#c-interop) · [Timing](#timing)
+[Function values](#function-values) · [Integer bounds](#integer-bounds) · [Arrays and borrows](#arrays-and-borrows) · [Record options](#record-options) · [Worker pools](#worker-pools) · [C interop](#c-interop) · [Timing](#timing)
+
+## Function values
+
+A concrete `fn-type` or its named alias can be stored in a struct field,
+inline fixed array, or growable array. For example, after declaring
+`(type Unary (fn-type (params i32) (returns i32)))`, use `(operation Unary)`
+in a field list, `([] Unary 2u32)` for fixed storage, or `([]:alloc Unary 2u32)`
+for heap storage. Initialize slots with matching function values before calling
+them. Retrieve and call with `(call holder/operation 41i32)` or
+`(call operations[0u32] 41i32)`; helper parameters, results and array views keep
+the same concrete signature.
+
+Function values are copyable references to ordinary Wove functions. Replacing
+one field or array slot leaves earlier copies unchanged. Array copying,
+iteration, ownership transfers and views follow the existing storage and loan
+rules. Exact parameter order, arity and result types distinguish signatures;
+equivalent aliases share their signature, including in generic storage. The
+existing signature grammar accepts builtin scalar parameters and a builtin
+scalar or `void` result. Function references do not capture local state.
 
 ## Integer bounds
 
@@ -33,6 +52,14 @@ result type. Floats and native aliases do not provide these bounds.
 Array lengths, capacities, allocation and growth counts, indices, and array range endpoints are exactly `u32`. Indexed array loops also bind a `u32` index. Ranges are half-open and indexing checks bounds; signed or wider operands require an explicit checked conversion. Every count from zero through `4294967295u32` is valid in the type domain, subject to storage and address-space limits.
 
 `([] T)` owns growable storage; `([] T N)` is an inline fixed layout. Borrow permissions wrap the referred-to type: `(& ([] T))`, `(mut ([] T))`, `(& Header)`, or `(mut i32)`. An exact view keeps its extent inside the array form, such as `(& ([] u8 4))`. A fixed or exact extent can be a bare nonnegative decimal, an exact `u32` constant or expression, or a `u32` generic constant. The entry argument type is `(& ([] (& ([] u8))))`; its rows are shared byte descriptors, distinct from a view of owning byte arrays `(& ([] ([] u8)))`. These forms preserve the same element, lifetime, and mutability checks.
+
+An enum with an owning payload can be stored in a struct field, fixed array,
+or heap array. Initialize it from a fresh value or an explicit move; owning
+enums remain noncopyable. A consuming match extracts the active payload. A
+partial field or fixed-slot move leaves that slot unavailable until replaced,
+and heap removal transfers its result while retaining the other elements.
+Cleanup visits only the active variant and the owners still held by each
+container, including early exits and values whose payload was never extracted.
 
 An immutable module fixed array with non-owning elements can lend a shared view through `(& name)`. The view refers to the original static storage and preserves its declared element type and extent. Shared helper parameters can be unbounded or exact; an exact parameter requires the same extent. A static view grants no write permission or ownership transfer and must obey the function's declared return origin.
 
@@ -67,6 +94,22 @@ The `&` head denotes a shared type in type position and a shared loan in express
 `[]:try-slice` takes an exact `u32` offset and length, including a runtime length. Its optional result carries presence separately from the view count, so a present empty view remains distinct from absence and no count is reserved as a failure sentinel. The receiver is borrowed before the offset and length are evaluated.
 
 A writable view of owning elements accepts a fresh result or an explicit move of the exact element type, such as `(rows.set 0u32 (move child))`. Replacing a populated slot drops its previous owner. A conditional store transfers the local only on the path where the store runs.
+
+`(data.replace index value)` (or `([]:replace data index value)`) writes the
+exact element type and returns the previous value. The receiver must be
+writable and the index exactly `u32`. The receiver, index and replacement
+are evaluated once in that order, using the same array-write checks as `set`.
+Bounds and owner-slot initialization are checked after the replacement is
+captured. An invalid index or vacant owning slot traps at the replacement;
+a captured incoming owner is released before that trap.
+
+Replacement transfers an old owner without dropping it and installs the new
+owner exactly once. Length, capacity and every other slot remain unchanged;
+there is no allocation, tail shift or deep copy. The result has ordinary
+ownership and scope cleanup, and the same move, loan and alias restrictions
+as other array writes. Unlike `set`, `replace` requires an initialized old
+owning slot. Use `set` to fill an initially vacant or previously moved slot.
+
 
 A helper accepting `(row (& Row))` can borrow `(& rows[index])` from a heap
 array, readable view, or eligible fixed array when `Row` supports the same

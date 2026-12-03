@@ -1868,6 +1868,31 @@ class FunctionEmitter:
 		if expr.tag == "move":
 			return self.move_owner(expr)
 
+		# Exchange a live array element while preserving every slot and the old owner's cleanup.
+		if expr.tag == "[]:replace":
+			target, subscript, operand = form(expr, arity=3).operands
+			binding, kind, fields = self.array_access(target, node.line, writable=True)
+			element = kind.element
+			# Capture the original descriptor before evaluating either later operand.
+			view = self.temporary(BufferType(MUT, element), array_view(fields, MUT))
+			# The seed reuses only the element representations already accepted by array stores.
+			index = self.typed(subscript, U32)
+			value = self.typed(operand, element)
+			# Exact owning records transfer through their existing occupancy-aware slot ABI.
+			if isinstance(element, Record) and owns(element):
+				self.owned_slots.add(element)
+				slot = f"{element.c_name}_slot"
+				return self.temporary(element,
+					f"wvrt_owned_array_replace({slot}, {slot}_drop, {view.c}, {index.c}, {value.c}, "
+					f"-1, {node.line}, {node.line})")
+			# Nested byte arrays retain their established pointer-valued representation.
+			if element == _OWNED_BYTE_ROW:
+				return self.temporary(element,
+					f"wvrt_array_replace_row_at_span({view.c}, {index.c}, {value.c}, -1, {node.line}, {node.line})")
+			return self.temporary(element,
+				f"wvrt_array_replace_value({c_type(element)}, {view.c}, {index.c}, {value.c}, "
+				f"-1, {node.line}, {node.line})")
+
 		# Detached source jobs leave their array's live slot before worker admission.
 		if expr.tag == "[]:remove":
 			target, subscript = form(expr, arity=2).operands

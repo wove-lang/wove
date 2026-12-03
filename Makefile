@@ -263,7 +263,32 @@ test-stage-2-interop-headers-ci:
 # Offer the independent numeric work before the remaining native inventory.
 test-stage-2-interop-native: test-native-numeric $(GRAPH_INTEROP_TESTS) \
 	$(filter-out test-native-numeric,$(NATIVE_INTEROP_CHECKS)) test-stage-2-clang test-stage-2-f80
-test-stage-2-interop-native: test-native-byte-snapshot-failures test-native-packed-snapshot-failures
+test-stage-2-interop-native: test-native-byte-snapshot-failures test-native-packed-snapshot-failures test-native-generic-integer-facts
+
+# Check nominal native generic reuse and collision handling through checked Wove facts.
+.PHONY: test-native-generic-integer-facts
+test-native-generic-integer-facts: $(TEST_COMPILER) $(STAGE2)/generics/native-keys
+	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/generic-native-integers/facts.jsonc" --value keys "$(abspath $(STAGE2)/generics/native-keys)"
+
+# Compile the checked-key fixture with the final compiler and strict native sanitizer checks.
+$(STAGE2)/generics/native-keys: tests/stage-2/generics/native_keys.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
+# Check exact callable keys after changing their storage and generic admission boundary.
+.PHONY: test-stage-2-callable-storage-keys
+test-stage-2-utilities: test-stage-2-callable-storage-keys
+test-stage-2-callable-storage-keys: $(STAGE2)/generics/callable-keys
+	@status=0; "$(STAGE2)/generics/callable-keys" "$(NATIVE_CLI_FIXTURES)/callable-storage/generic.wove" || status=$$?; test "$$status" -eq 42
+
+# Build the retained-signature fixture through the public compiler with native sanitizer checks.
+$(STAGE2)/generics/callable-keys: tests/stage-2/generics/callable_keys.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
 
 # Keep complete header cases, runtime outcomes and native macro queries identical across shards.
 .PHONY: test-stage-2-header-shards
@@ -271,7 +296,7 @@ test-stage-2-header-shards: export WOVE_TEST_MAKE = $(MAKE)
 test-stage-2-header-shards:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/headers/check.py" "$(NATIVE_CLI_FIXTURES)"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/headers/check_partitions.py"
-test-stage-2-runtime: test-stage-2-foreign-units test-stage-2-array-copy test-stage-2-process test-stage-2-workers test-stage-2-inventory test-stage-2-object-jobs test-stage-2-staged-build \
+test-stage-2-runtime: test-stage-2-foreign-units test-stage-2-array-copy test-stage-2-array-replace test-stage-2-process test-stage-2-workers test-stage-2-inventory test-stage-2-object-jobs test-stage-2-staged-build \
 	test-stage-2-probe-attribution
 test-stage-2-self-host: self-host test-stage-2-version
 
@@ -536,7 +561,17 @@ $(STAGE_COMPARISON_TESTS): $(BOOTSTRAP_COMPILER) $(NATIVE_COMPILER)
 
 # Each manifest stages the compiler and its inputs in its own temporary directory.
 $(NATIVE_CLI_TESTS) $(NATIVE_INTEROP_TESTS): test-native/%: $(NATIVE_CLI_FIXTURES)/%
-	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/$*"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/$*" $(NATIVE_QUERY_VALUES)
+
+# Project checked emission decisions using the ordinary final compiler and shared CLI runner.
+EMISSION_FACTS := $(STAGE2)/emit/facts
+
+test-native/fixed-field-read/cases.tsv: NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))"
+test-native/fixed-field-read/cases.tsv: $(EMISSION_FACTS)
+
+$(EMISSION_FACTS): tests/stage-2/emit/facts/main.wove $(wildcard tests/stage-2/emit/facts/*.wove) $(COMPILER_BUILD_INPUTS) $(TEST_COMPILER)
+	mkdir -p "$(@D)"
+	"$(TEST_COMPILER)" bin "$<" -o "$@"
 
 # Exercise canonical export admission through its real generated header and C consumer.
 .PHONY: test-native-c-ext-library
@@ -666,6 +701,14 @@ test-native-enum-array-payloads-ledgers: $(TEST_COMPILER)
 	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS)) \
 		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
 		"tests/stage-2/owning_enums/tracked.tsv" "$(STAGE2)/enum-array-payload-ledgers"
+
+# Check owning enum storage against exact allocator ledgers through the existing public emission transport.
+.PHONY: test-native-owning-enum-storage-ledgers
+test-stage-2-interop-native: test-native-owning-enum-storage-ledgers
+test-native-owning-enum-storage-ledgers: $(TEST_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"$(NATIVE_CLI_FIXTURES)/owning-enum-storage/tracked.tsv" "$(STAGE2)/owning-enum-storage-ledgers"
 
 # Verify copyable enum rows preserve their enclosing owner through removal and return.
 .PHONY: test-native-enum-fixed-ledgers
@@ -850,6 +893,14 @@ $(TEST_RUNTIME): $(STAGE2)/test/wove_test.o $(TEST_RUNNER).o $(STAGE1)/runtime.o
 # Check runtime array copy directly with a C fixture.
 test-stage-2-array-copy: $(STAGE2)/array-copy-runtime
 	"$(STAGE2)/array-copy-runtime"
+
+# Verify stable-slot runtime transfer, captured-input cleanup and nested Wove-owner ledgers.
+.PHONY: test-stage-2-array-replace
+test-stage-2-array-replace: $(STAGE2)/array-replace-runtime $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(STAGE2)/array-replace-runtime" tests/stage-2/array_replace/cases.jsonc
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS)) \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"$(NATIVE_CLI_FIXTURES)/array-replace/tracked.tsv" "$(STAGE2)/array-replace-ledgers"
 
 # Run the Wove launcher and interleave unrelated launches during descriptor creation.
 test-stage-2-process: export WOVE_TEST_CLANG = $(CLANG)
@@ -1146,6 +1197,11 @@ $(STAGE1)/runtime.tracked.o: $(RUNTIME) $(RUNTIME_HEADER)
 
 # Exercise rejected descriptor contracts directly at the copy ABI.
 $(STAGE2)/array-copy-runtime: tests/stage-2/array_copy/runtime.c $(STAGE1)/runtime.o $(RUNTIME_HEADER)
+	mkdir -p "$(@D)"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime "$<" "$(STAGE1)/runtime.o" -o "$@"
+
+# Exercise replacement's public runtime ABI with exact status/stream observations.
+$(STAGE2)/array-replace-runtime: tests/stage-2/array_replace/runtime.c $(STAGE1)/runtime.o $(RUNTIME_HEADER) Makefile
 	mkdir -p "$(@D)"
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime "$<" "$(STAGE1)/runtime.o" -o "$@"
 

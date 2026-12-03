@@ -143,7 +143,7 @@ existing conditional behavior.
 
 Use `([]:alloc T count)` for a local owned array with `u8`, `i32`,
 owned byte rows, or a Wove record as its element type. Use `[]:len`,
-`[]:get`, and `[]:set` with exact element types and `u32` indices. Array lengths, capacities, allocation and growth counts, range endpoints, and indexed-loop bindings are exactly `u32`. Fixed and exact extents accept bare nonnegative decimals and exact `u32` constants, including `u32` generic counts; signed and wider count expressions require an explicit checked conversion. Use
+`[]:get`, `[]:set`, and `[]:replace` with exact element types and `u32` indices. Replacement returns the old live element without changing the array extent or neighboring slots. Array lengths, capacities, allocation and growth counts, range endpoints, and indexed-loop bindings are exactly `u32`. Fixed and exact extents accept bare nonnegative decimals and exact `u32` constants, including `u32` generic counts; signed and wider count expressions require an explicit checked conversion. Use
 `(receiver.operation args...)` to pass a bare binding as the first operand
 of an operation in its type's namespace. The seed supports that spelling
 for the same receiver-first operations as its canonical array, record,
@@ -273,6 +273,11 @@ remain unsupported.
 References cannot escape as results or cross the function-value, worker or
 C-export ABI. Native records remain
 unsupported as generic type arguments.
+Native integer aliases, including bundled `Size` and `PtrDiff`, can be direct
+type arguments of generic structs and functions. Their fields, parameters and
+results retain the defining native declaration and representation. Renamed
+imports of one alias share its specialization; distinct aliases require the
+existing explicit conversions even when their C representations agree.
 An array of owning records starts with empty slots.
 A store initializes or replaces a slot, dropping its previous value.
 Borrowing an empty slot traps.
