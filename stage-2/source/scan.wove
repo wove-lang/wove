@@ -23,6 +23,9 @@
 	scan_receiver_word invalid_receiver_word has_implicit_operand dotted_head_kind type_new_separator
 		(type ReceiverWord) (value receiver_chain_head) (value postfix_operation_head)))
 	(use wove-file "./postfix.wove" (only source_bracket_count has_expression_postfix source_open_form_count postfix_name_end attached_bracket_root has_bracket_root (value index_get_head)))
+
+	(use wove-file "./receiver_context.wove" (only receiver_context constant_receiver_context advance_receiver_context))
+
 	(use wove-file "./array_heads.wove" (only is_array_head))
 	(use wove-file "./type_prefix.wove" (only type_prefix_end type_operand_prefix type_prefix_rows))
 	(use wove-file "./field_paths.wove" (only preceding_field_separator (value field_path_get_head)))
@@ -843,15 +846,20 @@
 			(let-mut receiver_rows 0u32)
 			(let-mut metadata_depth -1i32)
 			(let-mut body_depth -1i32)
+			(let-mut constant_context (call receiver_context))
 			(if expression (then (body_depth.set 0i32)))
 			(while
 				(:doc "Advance by raw token ends and keep only the state of the open forms.")
 				(cursor.lt length)
 				(body
-					(let token (call scan_token_range &source cursor length (body_depth.not-ltz.and metadata_depth.ltz)))
+					(let lexical_value (body_depth.not-ltz.or (call constant_receiver_context constant_context 0u32)))
+					(let token (call scan_token_range &source cursor length (lexical_value.and metadata_depth.ltz)))
 					(let kind token/kind)
 					(let start token/start)
 					(let end token/end)
+					(let value_context (body_depth.not-ltz.or (call constant_receiver_context constant_context kind)))
+					(constant_context.set (call advance_receiver_context &source constant_context
+						kind start end metadata_depth.not-ltz))
 					(let error token/error)
 					(cursor.set end)
 					(if
@@ -878,7 +886,7 @@
 							(if
 								(:doc "The first significant token after an opener must be a bare tag.")
 								((needs_tag.and (kind.not-eq 1u32)).and
-									(((body_depth.not-ltz.and metadata_depth.ltz).and
+									(((value_context.and metadata_depth.ltz).and
 										((kind.eq 40u32).and
 											((call expression_region_key &source &offsets &regions start).gtz))).not))
 								(then (return (call form_failure_reason 7u32 start end expected_form_tag (call byte_position tag_opener)))))
@@ -908,8 +916,8 @@
 												(needs_tag.not.and (call is_bare_shared_borrow &source start end))
 												(then (receiver_rows.set (receiver_rows.add 2u32))))
 											(if
-												(:doc "Value receivers need an executable body; type constructor heads also normalize in static initializers.")
-												body_depth.ltz
+												(:doc "Value receivers use executable or immutable module initializer roles; constructors also retain their static type operand.")
+												value_context.not
 												(then
 													(let constructor (call type_new_separator &source start end))
 													(if
@@ -946,7 +954,7 @@
 																(call ordinary_receiver_rows &source operand end needs_tag)))))))))))
 							(if
 								(:doc "The closing delimiter owns its byte-adjacent suffix; no whitespace or grouping is invented.")
-								((kind.eq 41u32).and ((body_depth.not-ltz.and metadata_depth.ltz).and (depth.gt body_depth)))
+								((kind.eq 41u32).and ((value_context.and metadata_depth.ltz).and (depth.gt body_depth)))
 								(then
 									(let key (call expression_region_key &source &offsets &regions start))
 									(if key.gtz
@@ -1491,6 +1499,37 @@
 					(cursor.set parent)))
 			(return (bool false))))
 
+	(fn inside_module_initializer
+		(:doc "Recognize only the first ordinary initializer of an actual immutable module declaration, stopping at metadata boundaries.")
+		(params (source &[]u8) (nodes &[]SourceNode) (index i32)) (returns bool)
+		(body
+			(let-mut cursor index)
+			(while
+				(:doc "Nested arithmetic stays in the same initializer; unrelated declarations and opaque payloads establish no value role.")
+				cursor.not-ltz
+				(body
+					(let current nodes[cursor.to-u32])
+					(if (call is_metadata_form &source &nodes current) (then (return (bool false))))
+					(let parent current/parent)
+					(if parent.ltz (then (return (bool false))))
+					(let owner nodes[parent.to-u32])
+					(if
+						(:doc "Only the containing let form can own the module initializer's first operand.")
+						(owner/kind.eq 40u32)
+						(then
+							(let head nodes[owner/first_child.to-u32])
+							(if
+								(:doc "Local let forms and C declarations do not broaden static expression admission.")
+								((call head_matches &source head &let_head).and
+									((call declaration_context &source &nodes owner 6u32).eq 1u32))
+								(then
+									(let name head/next_sibling)
+									(if name.ltz (then (return (bool false))))
+									(if ((call is_wove_name &source nodes[name.to-u32]).not) (then (return (bool false))))
+									(return (cursor.eq (call first_ordinary_child &source &nodes nodes[name.to-u32])))))))
+					(cursor.set parent)))
+			(return (bool false))))
+
 	(fn generic_name_ordinal
 		(:doc "Only the first ordinary field of a Wove function or struct establishes generic parameters.")
 		(params (source &[]u8) (nodes &[]SourceNode) (owner SourceNode))
@@ -1766,8 +1805,8 @@
 											((call expression_suffix_head &source &nodes child).not-ltz))).or
 										((call has_receiver_separator &source start end).or
 											(call has_bracket_root &source start end))).and
-										(call inside_function_body &source &nodes
-											child_index)))).not)
+										((call inside_function_body &source &nodes
+											child_index).or (call inside_module_initializer &source &nodes child_index))))).not)
 								(then (return (call source_node_failure 12u32 head))))
 							(if
 								(:doc "Retired wrappers and lists fail where their exact tags occur.")
@@ -2345,15 +2384,20 @@
 			(let-mut index first)
 			(let-mut metadata -1i32)
 			(let-mut body -1i32)
+			(let-mut constant_context (call receiver_context))
 			(if expression (then (body.set container)))
 			(while
 				(:doc "Track the parent and opaque metadata while materializing the admitted token stream.")
 				(cursor.lt length)
 				(body
-					(let token (call scan_token_range &source cursor length (body.not-ltz.and metadata.ltz)))
+					(let lexical_value (body.not-ltz.or (call constant_receiver_context constant_context 0u32)))
+					(let token (call scan_token_range &source cursor length (lexical_value.and metadata.ltz)))
 					(let kind token/kind)
 					(let start token/start)
 					(let-mut end token/end)
+					(let value_context (body.not-ltz.or (call constant_receiver_context constant_context kind)))
+					(constant_context.set (call advance_receiver_context &source constant_context
+						kind start end metadata.not-ltz))
 					(cursor.set end)
 					(if
 						(:doc "A closer splices any method operand and finalizes the original span.")
@@ -2370,7 +2414,7 @@
 							(parent.set open/parent)
 							(if
 								(:doc "A raw tree keeps the suffix as an adjacent token; a semantic tree already owns its typed wrappers.")
-								(bool:and body.not-ltz metadata.ltz)
+								(bool:and value_context metadata.ltz)
 								(then
 									(let key (call expression_region_key &source &offsets &regions start))
 									(if key.gtz
@@ -2396,8 +2440,8 @@
 									(let container nodes[parent.to-u32])
 									(let head container/first_child.ltz)
 									(if
-										(:doc "Only executable, nonmetadata expressions can supply an adjacent result receiver.")
-										((kind.eq 40u32).and (body.not-ltz.and metadata.ltz))
+										(:doc "Only admitted nonmetadata value roles can supply an adjacent result receiver.")
+										((kind.eq 40u32).and (value_context.and metadata.ltz))
 										(then
 											(let key (call expression_region_key &source &offsets &regions start))
 											(if key.gtz
@@ -2424,8 +2468,8 @@
 												(then (metadata.set parent))
 												(else
 													(if
-														(:doc "Normalize constructor heads outside bodies while leaving ordinary value receivers to executable children.")
-														body.ltz
+														(:doc "Normalize constructors outside value roles while retaining ordinary receiver handling in actual initializer expressions.")
+														value_context.not
 														(then
 															(let constructor (call type_new_separator &source start end))
 															(if

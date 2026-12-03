@@ -1,0 +1,95 @@
+(module source_receiver_context
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Track only the authored immutable module initializer role shared by receiver row counting and tree construction.")
+
+	(use wove-file "../text/bytes.wove" (only same_bytes))
+	(use wove-file "../c/identifiers.wove" (only is_c_identifier))
+
+	(let module_word "module")
+	(let let_word "let")
+
+	(struct ReceiverContext
+		(:doc "Keep lexical depth and the first initializer boundary without a second tree or any evaluation state.")
+		(fields (depth i32) (head bool) (root u32) (declaration i32) (phase u32)))
+
+	(fn receiver_context
+		(:doc "Begin outside a named module and outside every initializer.")
+		(params) (returns ReceiverContext)
+		(body (return (ReceiverContext.new (depth 0i32) (head (bool false))
+			(root 0u32) (declaration -1i32) (phase 0u32)))))
+
+	(fn constant_receiver_context
+		(:doc "The pending or open initializer admits value receivers; its declaration's closer cannot become a value.")
+		(params (context ReceiverContext) (kind u32)) (returns bool)
+		(body
+			(return (context/declaration.not-ltz.and
+				(((context/phase.eq 1u32).or (context/phase.eq 2u32)).and
+					((kind.not-eq 41u32).or (context/depth.gt context/declaration)))))))
+
+	(fn advance_receiver_context
+		(:doc "Advance once per authored token; metadata remains opaque and only the first value after an immutable module name is an initializer.")
+		(params (source &[]u8) (context ReceiverContext) (kind u32)
+			(start u32) (end u32) (opaque bool)) (returns ReceiverContext)
+		(body
+			(if kind.eqz (then (return context)))
+			(let-mut next context)
+			(if
+				(:doc "Only complete bare tags and names outside metadata establish declaration roles.")
+				((kind.eq 1u32).and opaque.not)
+				(then
+					(if
+						(:doc "A root module must own its following declaration names.")
+						((context/head.and (context/depth.eq 1i32)).and
+							(call same_bytes &source start end &module_word 0u32 module_word.len))
+						(then (next/root.set 1u32))
+						(else
+							(if
+								(:doc "Require the module's actual unquoted name before admitting its child declarations.")
+								(((context/root.eq 1u32).and (context/depth.eq 1i32)).and
+									(context/head.not.and (call is_c_identifier &source start end)))
+								(then (next/root.set 2u32)))))
+					(if
+						(:doc "Bridge members, local bindings, mutable declarations and nested modules do not establish this role.")
+						(((context/root.eq 2u32).and (context/depth.eq 2i32)).and
+							(context/head.and (call same_bytes &source start end &let_word 0u32 let_word.len)))
+						(then
+							(next/declaration.set context/depth)
+							(next/phase.set 0u32)))
+					(if
+						(:doc "The declaration name itself remains a raw name, never an expression receiver.")
+						((context/declaration.not-ltz.and (context/depth.eq context/declaration)).and
+							((context/phase.eqz.and context/head.not).and (call is_c_identifier &source start end)))
+						(then (next/phase.set 1u32)))
+					(if
+						(:doc "A leading-colon form after the name is metadata, so its matching closer must leave the initializer pending.")
+						(((context/phase.eq 2u32).and context/head).and
+							((context/depth.eq context/declaration.inc).and (u8:eq source[start] 58u8)))
+						(then (next/phase.set 1u32)))))
+			(if
+				(:doc "Only a pending value at declaration depth starts the single initializer; nested metadata cannot consume it.")
+				(((context/phase.eq 1u32).and (context/depth.eq context/declaration)).and
+					(opaque.not.and (kind.not-eq 41u32)))
+				(then
+					(next/phase.set 3u32)
+					(if (kind.eq 40u32) (then (next/phase.set 2u32)))))
+			(if
+				(:doc "Closing the initializer's own form ends its role; an attached suffix is handled by the caller on this same token.")
+				(((context/phase.eq 2u32).and (kind.eq 41u32)).and
+					(context/depth.eq context/declaration.inc))
+				(then (next/phase.set 3u32)))
+			(next/head.set (kind.eq 40u32))
+			(if next/head (then (next/depth.set context/depth.inc)))
+			(if
+				(:doc "The declaration boundary resets the pending name and initializer state together.")
+				(kind.eq 41u32)
+				(then
+					(next/depth.set context/depth.dec)
+					(if
+						(:doc "No later module declaration inherits the preceding initializer's context.")
+						(next/depth.lt context/declaration)
+						(then
+							(next/declaration.set -1i32)
+							(next/phase.set 0u32)))))
+			(return next)))
+)
