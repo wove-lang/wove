@@ -19,7 +19,7 @@ static inline bool fixture_invalid(int actual) {
 	int actual_errno = errno;
 	struct itimerval setting = {0};
 	errno = 317;
-	int expected = setitimer(-1, &setting, NULL);
+	int expected = setitimer(42, &setting, NULL);
 	int expected_errno = errno;
 	errno = actual_errno;
 	return actual == expected && actual_errno == expected_errno;
