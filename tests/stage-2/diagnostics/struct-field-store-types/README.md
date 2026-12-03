@@ -23,8 +23,10 @@ assignment row, repeats field lookup or performs a second type check.
 
 Use the existing two-type facts with index zero and no parameter identity.
 Both output formats share the owned message without an ordinal, invented
-field name/declaration or cast advice. Plain scalar-reference and local
-assignments have no checked field projection and retain their diagnostics.
+field name/declaration or cast advice. Plain scalar-reference assignments have no checked field projection and
+retain their diagnostics. Ordinary writable locals now use the separate
+[#1753](https://github.com/wove-lang/wove/issues/1753) assignment proof; the
+local-assignment control pair and graph adopt its reason without field context.
 Earlier return/argument/operator/index/array-store contexts and target arity,
 lookup, receiver, immutable, move and loan failures retain precedence. Native
 records, native/nominal identities, constructors, owner replacement and

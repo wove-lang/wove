@@ -48,7 +48,10 @@ cc/bin failures protecting old artifacts, and two accepted native executions.
 Thirty supplied graphs pin the exact reason and absent optional evidence.
 The constructor inventory's malformed-member pair and graph, plus the field
 reference inventory's malformed-initializer pair, adopt the same shape cause.
-Missing required constructor fields and local assignment types remain deferred.
+Missing required constructor fields remain deferred. Ordinary writable local
+assignment types now use the dedicated [#1753](https://github.com/wove-lang/wove/issues/1753)
+diagnostic; the local-assignment JSON/human pair and graph retain their RHS span
+and adopt that reason and the already selected binding declaration.
 
 The source audit inspects 415 generic Source24 native-CLI JSON records, 900
 header/profile records, and recursively parsed JSON/JSONC diagnostic objects.
