@@ -68,6 +68,22 @@ The `&` head denotes a shared type in type position and a shared loan in express
 
 A writable view of owning elements accepts a fresh result or an explicit move of the exact element type, such as `(rows.set 0u32 (move child))`. Replacing a populated slot drops its previous owner. A conditional store transfers the local only on the path where the store runs.
 
+`(data.replace index value)` (or `([]:replace data index value)`) writes the
+exact element type and returns the previous value. The receiver must be
+writable and the index exactly `u32`. The receiver, index and replacement
+are evaluated once in that order, using the same array-write checks as `set`.
+Bounds and owner-slot initialization are checked after the replacement is
+captured. An invalid index or vacant owning slot traps at the replacement;
+a captured incoming owner is released before that trap.
+
+Replacement transfers an old owner without dropping it and installs the new
+owner exactly once. Length, capacity and every other slot remain unchanged;
+there is no allocation, tail shift or deep copy. The result has ordinary
+ownership and scope cleanup, and the same move, loan and alias restrictions
+as other array writes. Unlike `set`, `replace` requires an initialized old
+owning slot. Use `set` to fill an initially vacant or previously moved slot.
+
+
 A helper accepting `(row (& Row))` can borrow `(& rows[index])` from a heap
 array, readable view, or eligible fixed array when `Row` supports the same
 reference as a named value. This lends the original checked element address;
