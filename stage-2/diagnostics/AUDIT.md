@@ -756,3 +756,22 @@ proofs remain first. Native, indirect, owning, provenance-bearing, substituted
 and unproven categories keep their established paths. No binding/type lookup,
 second resolver or role scan repeats; result-before-argument precedence, Source
 24, original byte spans, accepted programs and emitted C stay unchanged.
+
+## Resolved non-callable bindings
+
+[#1822](https://github.com/wove-lang/wove/issues/1822), under #826, uses
+centrally reserved reason 46, `non_callable_binding`, and public
+`call.non_callable_binding`. The public rejection remains Source24 at the
+actual written target. Only the existing local non-callable check and the
+indirect target check reached after a successful bare value read capture it.
+The local gate deliberately precedes availability checking, including a moved
+non-callable shadow. The explanation asserts no availability. Earlier read,
+loan, native or move failures and exhausted value/function fallback retain
+their original contracts; inline targets do not gain this reason.
+
+The checker copies an optional closed scalar name and exact retained local
+or parameter declaration. Module/provider declarations are omitted when
+source identity is not retained. Existing mismatch storage carries only an
+optional actual-name key; no record grows and no argument ordinal, expected
+type, signature provider, hidden function, import or repair is inferred.
+Both presentations use the same owned message and snapshots.
