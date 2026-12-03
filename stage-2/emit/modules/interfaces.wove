@@ -1,0 +1,102 @@
+(module module_artifact_interfaces
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Select each module's header and body layouts from indexed checked rows, reusing one immutable member preparation and the existing type dependency closure.")
+
+	(use wove-file "./types.wove" (only (type ModuleOwnership) (value layout_entity)))
+
+	(use wove-file "./sections.wove" (only (type ModuleSections)))
+
+	(use wove-file "./layouts.wove" (only (type LayoutClosure) prepare_layout_dependencies empty_layout_closure
+		(value forward_layout) (value complete_layout)))
+
+	(use wove-file "../prepared/helpers.wove" (only (type PreparedHelpers)))
+
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+
+	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord)))
+
+	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
+
+	(use wove-file "../../scalar/flow.wove" (only (type ScalarStatement)))
+
+	(use wove-file "../../scalar/expression_rows.wove" (only (type ScalarExpression)))
+
+	(struct UnitLayouts
+		(:doc "Own only selected scalar layout facts for one logical artifact pair; headers can use forward references while bodies can dereference complete storage.")
+		(fields (header LayoutClosure) (body LayoutClosure) (complete bool)))
+
+	(fn empty_unit_layouts
+		(:doc "Failed preparation never exposes a partially usable artifact interface.")
+		(params) (returns UnitLayouts)
+		(body (return (UnitLayouts.new (header (call empty_layout_closure)) (body (call empty_layout_closure)) (complete (bool false))))))
+
+	(fn prepare_unit_layouts
+		(:doc "Consume only this module's pre-indexed entities, functions, storage and body rows; no source name resolution or repeated full-graph selection occurs.")
+		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
+			(functions &[]ScalarFunction) (parameters &[]ScalarParameter) (statements &[]ScalarStatement) (expressions &[]ScalarExpression)
+			(catalog &ModuleOwnership) (sections &ModuleSections) (helpers &PreparedHelpers) (unit u32)) (returns UnitLayouts)
+		(body
+			(if (bool:or sections/complete.not (unit.not-lt sections/count)) (then (return (call empty_unit_layouts))))
+			(let entities &sections/entities) (let entity_offsets &entities/offsets) (let entity_rows &entities/rows)
+			(let definitions &sections/functions) (let function_offsets &definitions/offsets) (let function_rows &definitions/rows)
+			(let storage &sections/storage) (let storage_offsets &storage/offsets) (let storage_rows &storage/rows)
+			(let bodies &sections/body_rows) (let body_offsets &bodies/offsets) (let body_rows &bodies/rows)
+			(let facts &catalog/entities) (let-mut root_count 0u32)
+			(for
+				(:doc "Only primary layout entities contribute roots; helper-role facts refer to those same checked rows.")
+				(let position) (range entity_offsets[unit] entity_offsets[unit.inc])
+				(body (if (entity_rows[position].not-lt catalog/count) (then (return (call empty_unit_layouts))))
+					(if (facts[entity_rows[position]]/kind.eq layout_entity) (then (set root_count root_count.inc)))))
+			(let-mut signature_count (storage_offsets[unit.inc].sub storage_offsets[unit]).to-u64)
+			(for
+				(:doc "Measure only the selected checked signatures, including their original result and ordered formal types.")
+				(let position) (range function_offsets[unit] function_offsets[unit.inc])
+				(body
+					(let function functions[function_rows[position]])
+					(if (bool:or function/arity.ltz function/params.ltz) (then (return (call empty_unit_layouts))))
+					(set signature_count (signature_count.add function/arity.to-u64.inc))))
+			(let body_count (body_offsets[unit.inc].sub body_offsets[unit]).to-u64)
+			(let body_capacity (signature_count.add (body_count.mul 2u64)))
+			(if (body_capacity.gt u64:MAX-U32) (then (return (call empty_unit_layouts))))
+			(let-mut roots ([]:alloc u32 root_count)) (let-mut root_position 0u32)
+			(for
+				(:doc "Keep the exact checked layout rows and let the existing dependency ordering decide their emitted order.")
+				(let position) (range entity_offsets[unit] entity_offsets[unit.inc])
+				(body
+					(let fact facts[entity_rows[position]])
+					(if (fact/kind.eq layout_entity)
+						(then (roots.set root_position fact/row.to-u32) (set root_position root_position.inc)))))
+			(let-mut types ([]:alloc u32 signature_count.to-u32)) (let-mut type_position 0u32)
+			(for
+				(:doc "Signature dependencies use authoritative checked types, including distinct concrete generic parameter layouts.")
+				(let position) (range function_offsets[unit] function_offsets[unit.inc])
+				(body
+					(let function functions[function_rows[position]])
+					(types.set type_position function/result) (set type_position type_position.inc)
+					(for
+						(:doc "The checked signature already supplies a contiguous formal range.")
+						(let formal) (range function/params (function/params.add function/arity))
+						(body (types.set type_position parameters[formal.to-u32]/type) (set type_position type_position.inc)))))
+			(for
+				(:doc "Extern module storage exposes its checked value representation in the defining header.")
+				(let position) (range storage_offsets[unit] storage_offsets[unit.inc])
+				(body (types.set type_position statements[storage_rows[position]]/type) (set type_position type_position.inc)))
+			(let header (call prepare_layout_dependencies &source &nodes &records &helpers/members &roots &types forward_layout))
+			(if header/complete.not (then (return (call empty_unit_layouts))))
+			(let-mut body_types ([]:alloc u32 body_capacity.to-u32))
+			(for
+				(:doc "The body retains its interface dependencies without borrowing the transient type buffer after preparation.")
+				(let position type) &types
+				(body (body_types.set position type)))
+			(for
+				(:doc "Visit only this module's indexed body rows; both local declarations and checked expressions can require complete native or Wove layouts.")
+				(let position) (range body_offsets[unit] body_offsets[unit.inc])
+				(body
+					(let row body_rows[position])
+					(body_types.set type_position statements[row]/type) (set type_position type_position.inc)
+					(body_types.set type_position expressions[row]/type) (set type_position type_position.inc)))
+			(let body (call prepare_layout_dependencies &source &nodes &records &helpers/members &roots &body_types complete_layout))
+			(let complete body/complete)
+			(return (UnitLayouts.new (header (move header)) (body (move body)) (complete complete)))))
+)
