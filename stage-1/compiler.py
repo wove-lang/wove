@@ -109,6 +109,7 @@ BINARY_OPS = {
 	"i32:mul": (I32, I32, "*"),
 	"i32:div": (I32, I32, "/"),
 	"i32:rem": (I32, I32, "%"),
+	"i32:or": (I32, I32, "|"),
 	"i64:eq": (I64, BOOL, "=="),
 	"i64:lt": (I64, BOOL, "<"),
 	"i64:not-lt": (I64, BOOL, ">="),
@@ -2013,6 +2014,10 @@ class FunctionEmitter:
 			left, right = form(expr, arity=2).operands
 			first = self.typed(left, kind)
 			second = self.typed(right, kind)
+			# Recover a signed bitwise word without a checked numeric conversion.
+			if expr.tag == "i32:or":
+				bits = f"(uint32_t){first.c} | (uint32_t){second.c}"
+				return self.temporary(I32, f"wvrt_i32_from_wrapped_bits({bits})")
 			# Promoted u8 addition fits int; explicitly retain its modulo-256 result.
 			if expr.tag == "u8:add":
 				return self.temporary(U8, f"(uint8_t)({first.c} + {second.c})")
