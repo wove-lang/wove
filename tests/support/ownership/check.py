@@ -57,8 +57,15 @@ def main():
         label, source, probe, expected = line.split("\t")
         directory = build / label
         directory.mkdir(exist_ok=True)
+        probe_object = directory / "probe.o"
+        # The real probe supplies authored native dependencies during the public build too.
+        result = execute([*clang, "-std=c11", *flags, "-I", str(root / "runtime"),
+                          "-I", str(manifest.parent), "-c", str(manifest.parent / probe),
+                          "-o", str(probe_object)], directory, "probe")
+        assert result.returncode == 0, (label, result.stderr)
         profile = {"profiles": [{"name": "default", "build": {"default": {
-            "cflags": [*flags, "-I" + str(manifest.parent)]}}}]}
+            "cflags": [*flags, "-I" + str(manifest.parent), "-Dmain=wove_test_main"],
+            "ldflags": [str(probe_object)]}}}]}
         (directory / "wovec.jsonc").write_text(json.dumps(profile) + "\n")
         emitted = directory / ".wovec-cache/default/emitted/bin/modules/modules.json"
         result = execute([str(compiler), "build", str(manifest.parent / source), "-o", str(directory / "emitted")],
@@ -78,7 +85,7 @@ def main():
             assert result.returncode == 0, (label, result.stderr)
             objects.append(str(obj))
         program = directory / "program"
-        result = execute([*clang, "-std=c11", *flags, *objects, str(manifest.parent / probe),
+        result = execute([*clang, "-std=c11", *flags, *objects, str(probe_object),
                           str(runtime), "-o", str(program)], directory, "link")
         assert result.returncode == 0, (label, result.stderr)
         result = execute([str(program)], directory, "run")
