@@ -288,11 +288,19 @@ test-stage-2-callable-storage-keys: $(STAGE2)/generics/callable-keys
 # Check exact immutable provenance unions, unknown facts, hash collisions, and finite convergence.
 .PHONY: test-stage-2-provenance-sets
 test-stage-2-language: test-stage-2-provenance-sets
-test-stage-2-provenance-sets: $(STAGE2)/provenance/sets
-	@status=0; "$<" || status=$$?; test "$$status" -eq 42
+test-stage-2-provenance-sets: $(STAGE2)/provenance/sets $(STAGE2)/provenance/values
+	@status=0; "$(STAGE2)/provenance/sets" || status=$$?; test "$$status" -eq 42
+	@status=0; "$(STAGE2)/provenance/values" || status=$$?; test "$$status" -eq 42
 
 # Build the shared carrier primitive through the final public compiler with native sanitizer checks.
 $(STAGE2)/provenance/sets: tests/stage-2/provenance_sets/main.wove stage-2/scalar/provenance/sets.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
+# Check exact component extraction, immutable copies, distinct storage identities, and incomplete facts.
+$(STAGE2)/provenance/values: tests/stage-2/provenance_sets/values.wove stage-2/scalar/provenance/values.wove stage-2/scalar/provenance/sets.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	mkdir -p "$(@D)"
 	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
 		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \

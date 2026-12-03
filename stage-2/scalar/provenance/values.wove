@@ -1,0 +1,255 @@
+(module scalar_provenance_values
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Retain immutable checked component facts separately from live storage captures; only flow transfers resolve the latter.")
+
+	(use wove-file "./sets.wove" (only (type OriginSets) (value unknown_origin_set)
+		new_origin_sets known_origin_set singleton_origin_set join_origin_sets))
+
+	(struct LoanOrigins
+		(:doc "A canonical identity belongs only to the function's loan-set store.")
+		(fields (identity u32)))
+
+	(struct StorageOrigins
+		(:doc "A canonical identity belongs only to the distinct function-local storage-reference store.")
+		(fields (identity u32)))
+
+	(struct ValueComponent
+		(:doc "An exact checked field ordinal or the single conservative array-element key points to an immutable child value fact.")
+		(fields (key i32) (value u32)))
+
+	(struct ValueProvenance
+		(:doc "Direct origins describe this value; summaries include inline children while retaining exact child facts for extraction. Value zero is unknown, never proven empty.")
+		(fields (type u32) (direct_loans LoanOrigins) (direct_storage StorageOrigins)
+			(loans LoanOrigins) (storage StorageOrigins) (first u32) (count u32)))
+
+	(struct ProvenanceValues
+		(:doc "Keep loan and storage domains in separate stores. Immutable value and component rows are shared by independent flow snapshots without sharing mutable capture maps.")
+		(fields (loan_sets OriginSets) (storage_sets OriginSets)
+			(rows ([] ValueProvenance)) (components ([] ValueComponent))))
+
+	(fn unknown_value_provenance
+		(:doc "An absent proof cannot certify a loan-free or storage-free value.")
+		(params) (returns ValueProvenance)
+		(body
+			(return (ValueProvenance.new (type 0u32)
+				(direct_loans (LoanOrigins.new (identity unknown_origin_set)))
+				(direct_storage (StorageOrigins.new (identity unknown_origin_set)))
+				(loans (LoanOrigins.new (identity unknown_origin_set)))
+				(storage (StorageOrigins.new (identity unknown_origin_set))) (first 0u32) (count 0u32)))))
+
+	(fn new_provenance_values
+		(:doc "Publish the unknown value row before interning any checked loan-free leaf or aggregate component.")
+		(params) (returns ProvenanceValues)
+		(body
+			(let-mut rows ([]:alloc ValueProvenance 0u32))
+			(rows.push (call unknown_value_provenance))
+			(return (ProvenanceValues.new (loan_sets (call new_origin_sets))
+				(storage_sets (call new_origin_sets)) (rows (move rows))
+				(components ([]:alloc ValueComponent 0u32))))))
+
+	(fn provenance_value_count
+		(:doc "End the immutable row owner's field loan before interning can grow it.")
+		(params (values &ProvenanceValues)) (returns u32)
+		(body (let rows &values/rows) (return rows.len)))
+
+	(fn provenance_value
+		(:doc "Invalid or missing value identities retain the explicit unknown fact.")
+		(params (values &ProvenanceValues) (identity u32)) (returns ValueProvenance)
+		(body
+			(let rows &values/rows)
+			(if (identity.not-lt rows.len) (then (return (call unknown_value_provenance))))
+			(return rows[identity])))
+
+	(fn provenance_component
+		(:doc "Copy one component from a validated immutable interval without holding a loan across interning.")
+		(params (values &ProvenanceValues) (position u32)) (returns ValueComponent)
+		(body (let components &values/components) (return components[position])))
+
+	(fn provenance_component_count
+		(:doc "End the component owner's field loan before publishing another immutable interval.")
+		(params (values &ProvenanceValues)) (returns u32)
+		(body (let components &values/components) (return components.len)))
+
+	(fn same_provenance_components
+		(:doc "Canonical value identity requires exact ordered field keys and child identities, without folding sibling provenance together.")
+		(params (values &ProvenanceValues) (row ValueProvenance) (components &[]ValueComponent)) (returns bool)
+		(body
+			(if (row/count.not-eq components.len) (then (return (bool false))))
+			(for
+				(:doc "Each retained checked component must equal the corresponding immutable child fact.")
+				(let index) (range 0u32 row/count)
+				(body
+					(let old (call provenance_component &values (row/first.add index)))
+					(let next components[index])
+					(if (bool:or (old/key.not-eq next/key) (old/value.not-eq next/value)) (then (return (bool false))))))
+			(return (bool true))))
+
+	(fn intern_provenance_value
+		(:doc "Intern complete checked component facts, preserving unknown children and separately typed direct loan and storage identities.")
+		(params (values (mut ProvenanceValues)) (type u32) (direct_loans LoanOrigins)
+			(direct_storage StorageOrigins) (components &[]ValueComponent)) (returns u32)
+		(body
+			(if type.eqz (then (return 0u32)))
+			(if
+				(:doc "An arbitrary out-of-store identity is unknown rather than a fabricated complete origin set.")
+				(bool:or
+					(bool:not (bool:or (direct_loans/identity.eq unknown_origin_set)
+						(call known_origin_set &values/loan_sets direct_loans/identity)))
+					(bool:not (bool:or (direct_storage/identity.eq unknown_origin_set)
+						(call known_origin_set &values/storage_sets direct_storage/identity))))
+				(then (return 0u32)))
+			(let count (call provenance_value_count &values))
+			(let-mut previous -2i32)
+			(for
+				(:doc "Only existing immutable child rows and sorted exact keys form an acyclic value graph; missing child zero remains explicit unknown.")
+				(let index) (range 0u32 components.len)
+				(body
+					(let child components[index])
+					(if (bool:or (child/key.not-gt previous) (child/value.not-lt count)) (then (return 0u32)))
+					(set previous child/key)))
+			(for
+				(:doc "Replaying the same flow transfer reuses an existing exact value identity instead of allocating a new convergence witness.")
+				(let identity) (range 1u32 count)
+				(body
+					(let row (call provenance_value &values identity))
+					(if
+						(:doc "Direct domains, nominal type, and all exact components determine immutable value equality.")
+						(bool:and (row/type.eq type)
+							(bool:and (row/direct_loans/identity.eq direct_loans/identity)
+								(bool:and (row/direct_storage/identity.eq direct_storage/identity)
+									(call same_provenance_components &values row &components))))
+						(then (return identity)))))
+			(let-mut loans direct_loans/identity)
+			(let-mut storage direct_storage/identity)
+			(for
+				(:doc "Whole-value summaries union inline children but keep live heap references as stable IDs, without reading any mutable capture map.")
+				(let index) (range 0u32 components.len)
+				(body
+					(let child (call provenance_value &values components[index]/value))
+					(set loans (call join_origin_sets (&mut values/loan_sets) loans child/loans/identity))
+					(set storage (call join_origin_sets (&mut values/storage_sets) storage child/storage/identity))))
+			(let first (call provenance_component_count &values))
+			(for
+				(:doc "Publish an immutable copy of the scratch component interval after its summary is complete.")
+				(let index) (range 0u32 components.len)
+				(body (values/components.push components[index])))
+			(values/rows.push (ValueProvenance.new (type type) (direct_loans direct_loans)
+				(direct_storage direct_storage) (loans (LoanOrigins.new (identity loans)))
+				(storage (StorageOrigins.new (identity storage))) (first first) (count components.len)))
+			(return count)))
+
+	(fn proven_leaf_value
+		(:doc "Record a caller-proved loan-free leaf; checked transfer rules alone may make this proof.")
+		(params (values (mut ProvenanceValues)) (type u32)) (returns u32)
+		(body
+			(let components ([]:alloc ValueComponent 0u32))
+			(return (call intern_provenance_value (&mut values) type
+				(LoanOrigins.new (identity 0u32)) (StorageOrigins.new (identity 0u32)) &components))))
+
+	(fn loan_leaf_value
+		(:doc "Record one already checked stable loan identity without substituting a heap allocation identity for its place obligation.")
+		(params (values (mut ProvenanceValues)) (type u32) (loan u32)) (returns u32)
+		(body
+			(let identity (call singleton_origin_set (&mut values/loan_sets) loan))
+			(let components ([]:alloc ValueComponent 0u32))
+			(return (call intern_provenance_value (&mut values) type
+				(LoanOrigins.new (identity identity)) (StorageOrigins.new (identity 0u32)) &components))))
+
+	(fn storage_leaf_value
+		(:doc "Preserve a genuine heap descriptor's stable storage identity independently of later flow-local captures.")
+		(params (values (mut ProvenanceValues)) (type u32) (storage u32)) (returns u32)
+		(body
+			(let identity (call singleton_origin_set (&mut values/storage_sets) storage))
+			(let components ([]:alloc ValueComponent 0u32))
+			(return (call intern_provenance_value (&mut values) type
+				(LoanOrigins.new (identity 0u32)) (StorageOrigins.new (identity identity)) &components))))
+
+	(fn exact_component_value
+		(:doc "Select only the checked field or conservative array summary; an absent component is unknown even when a sibling is complete.")
+		(params (values &ProvenanceValues) (identity u32) (key i32)) (returns u32)
+		(body
+			(let row (call provenance_value &values identity))
+			(for
+				(:doc "Sorted exact keys retain field identity without inventing per-index disjointness.")
+				(let index) (range 0u32 row/count)
+				(body
+					(let component (call provenance_component &values (row/first.add index)))
+					(if (component/key.eq key) (then (return component/value)))
+					(if (component/key.gt key) (then (return 0u32)))))
+			(return 0u32)))
+
+	(fn replace_component_value
+		(:doc "Change current component contents while leaving every copied immutable value and its retained lexical obligations intact.")
+		(params (values (mut ProvenanceValues)) (identity u32) (key i32) (replacement u32)) (returns u32)
+		(body
+			(let row (call provenance_value &values identity))
+			(if row/type.eqz (then (return 0u32)))
+			(let-mut found (bool false))
+			(let-mut components ([]:alloc ValueComponent 0u32))
+			(for
+				(:doc "Only the already represented checked field changes; unrelated exact child facts retain their original identities.")
+				(let index) (range 0u32 row/count)
+				(body
+					(let child (call provenance_component &values (row/first.add index)))
+					(if
+						(:doc "A replacement produces a fresh immutable fact instead of editing the original component row.")
+						(child/key.eq key)
+						(then (set found (bool true)) (components.push (ValueComponent.new (key key) (value replacement))))
+						(else (components.push child)))))
+			(if found.not (then (return 0u32)))
+			(return (call intern_provenance_value (&mut values) row/type row/direct_loans row/direct_storage &components))))
+
+	(fn join_component_values
+		(:doc "Join one acyclic inline component graph; stable heap IDs remain leaves and are never expanded into mutable storage captures here.")
+		(params (values (mut ProvenanceValues)) (left u32) (right u32) (remaining u32)) (returns u32)
+		(body
+			(let count (call provenance_value_count &values))
+			(if (bool:or (left.not-lt count) (right.not-lt count)) (then (return 0u32)))
+			(if (left.eq right) (then (return left)))
+			(if remaining.eqz (then (return 0u32)))
+			(let a (call provenance_value &values left))
+			(let b (call provenance_value &values right))
+			(if (bool:or a/type.eqz (a/type.not-eq b/type)) (then (return 0u32)))
+			(let loans (call join_origin_sets (&mut values/loan_sets) a/direct_loans/identity b/direct_loans/identity))
+			(let storage (call join_origin_sets (&mut values/storage_sets) a/direct_storage/identity b/direct_storage/identity))
+			(let-mut first 0u32)
+			(let-mut second 0u32)
+			(let-mut components ([]:alloc ValueComponent 0u32))
+			(while
+				(:doc "Join only matching checked component keys; a missing predecessor component contributes unknown rather than fabricated empty contents.")
+				(bool:or (first.lt a/count) (second.lt b/count))
+				(body
+					(let-mut take_first (first.lt a/count))
+					(let-mut take_second (second.lt b/count))
+					(let-mut x (ValueComponent.new (key 0i32) (value 0u32)))
+					(let-mut y (ValueComponent.new (key 0i32) (value 0u32)))
+					(if take_first (then (set x (call provenance_component &values (a/first.add first)))))
+					(if take_second (then (set y (call provenance_component &values (b/first.add second)))))
+					(if
+						(:doc "Two present keys select the earlier ordinal; an equal ordinal selects both predecessor facts.")
+						(take_first.and take_second)
+						(then (set take_first (x/key.not-gt y/key)) (set take_second (y/key.not-gt x/key))))
+					(let-mut key 0i32)
+					(let-mut first_value 0u32)
+					(let-mut second_value 0u32)
+					(if
+						(:doc "The selected left component retains its exact child identity for the recursive value join.")
+						take_first
+						(then (set key x/key) (set first_value x/value) (set first first.inc)))
+					(if
+						(:doc "A right-only component still joins with unknown on the other reachable path.")
+						take_second
+						(then (set key y/key) (set second_value y/value) (set second second.inc)))
+					(let joined (call join_component_values (&mut values) first_value second_value remaining.dec))
+					(components.push (ValueComponent.new (key key) (value joined)))))
+			(return (call intern_provenance_value (&mut values) a/type
+				(LoanOrigins.new (identity loans)) (StorageOrigins.new (identity storage)) &components))))
+
+	(fn join_provenance_values
+		(:doc "Join facts from two reachable predecessors. Unreachable flow is handled separately; unknown value zero is an absorbing missing proof.")
+		(params (values (mut ProvenanceValues)) (left u32) (right u32)) (returns u32)
+		(body
+			(let height_bound (call provenance_value_count &values))
+			(return (call join_component_values (&mut values) left right height_bound))))
+)
