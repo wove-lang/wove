@@ -32,6 +32,13 @@
 
 	(use wove-file "../../../../stage-2/emit/naming/preflight.wove" (only check_native_names))
 
+	(use wove-file "../../../../stage-2/emit/modules/product.wove" (only prepare_product_imports write_library_product))
+	(use wove-file "../../../../stage-2/emit/library.wove" (only check_library_exports write_library_abi))
+	(use wove-file "../../../../stage-2/scalar/tests.wove" (only (type DiscoveredTest)))
+
+	(let module_mode "module") (let library_mode "library")
+	(let library_source "support-library.c") (let library_header "library.h")
+
 	(let main_name "main")
 
 	(fn select_fixture_entry (params (source &[]u8) (nodes &[]SourceNode) (functions (mut []ScalarFunction))) (returns void)
@@ -45,27 +52,33 @@
 					(if (call same_bytes &source name/start name/end &main_name 0u32 main_name.len)
 						(then (set function/entry (bool true)) (functions.set row function)))))))
 
-	(fn write_fixture_file (params (artifact &ModuleArtifact) (root &[]u8) (state JsonWriter)
+	(fn write_fixture_bytes (params (name &[]u8) (bytes &[]u8) (header bool) (root &[]u8) (state JsonWriter)
 		(manifest (mut []u8)) (stack (mut []u8))) (returns JsonWriter)
 		(body
-			(let name &artifact/name) (let bytes &artifact/bytes)
 			(let-mut path ([]:alloc u8 (root.len.add name.len)))
 			(let start (call c_literal_text &root (&mut path) (call written_offset 0u32) (bool true)))
 			(let end (call c_literal_text &name (&mut path) start (bool true)))
 			(if end/complete.not (then (return (call writer_error state 4u32))))
 			(if (bool:not (call write_new_file &path &bytes)) (then (return (call writer_error state 4u32))))
-			(if artifact/header.not (then (return (call json_string state (&mut manifest) (&mut stack) &path))))
+			(if header.not (then (return (call json_string state (&mut manifest) (&mut stack) &path))))
 			(return state)))
+
+	(fn write_fixture_file (params (artifact &ModuleArtifact) (root &[]u8) (state JsonWriter)
+		(manifest (mut []u8)) (stack (mut []u8))) (returns JsonWriter)
+		(body (return (call write_fixture_bytes &artifact/name &artifact/bytes artifact/header &root state (&mut manifest) (&mut stack)))))
 
 	(fn main (params (args &[]&[]u8)) (returns i32)
 		(body
-			(if (args.len.lt 3u32) (then (return 1i32)))
+			(if (args.len.lt 4u32) (then (return 1i32)))
+			(let mode &args[3u32])
+			(let library (call same_bytes &mode 0u32 mode.len &library_mode 0u32 library_mode.len))
+			(if (bool:not (bool:or library (call same_bytes &mode 0u32 mode.len &module_mode 0u32 module_mode.len))) (then (return 2i32)))
 			(let entry (call canonical_path &args[1u32])) (let-mut paths ([]:alloc ([] u8) 1u32)) (paths.set 0u32 (move entry))
 			(let order ([]:new ([] i32 1) 0i32)) (let flags ([]:alloc u8 0u32))
 			(let-mut option_size 0u32)
-			(for (let index) (range 3u32 args.len) (body (set option_size (option_size.add args[index].len.inc))))
+			(for (let index) (range 4u32 args.len) (body (set option_size (option_size.add args[index].len.inc))))
 			(let-mut options ([]:alloc u8 option_size)) (let-mut option_end (call written_offset 0u32))
-			(for (let index) (range 3u32 args.len)
+			(for (let index) (range 4u32 args.len)
 				(body (set option_end (call write_plain_argument &args[index] (&mut options) option_end))))
 			(if option_end/complete.not (then (return 2i32)))
 			(let graph (call load_inspect_graph &paths &order 1i32 &options &flags)) (let snapshot &graph/snapshot)
@@ -75,15 +88,19 @@
 			(call assign_local_ordinals (&mut checked/nodes) &checked/functions)
 			(let storage &(snapshot/workspace.get arena)) (let source &(storage.range 0u32 snapshot/length))
 			(call select_fixture_entry &source &checked/nodes (&mut checked/functions))
+			(if library
+				(then
+					(let exports (call check_library_exports &source &checked/nodes &checked/functions &checked/parameters))
+					(if exports/error.not-eqz (then (return 22i32)))))
 			(let helpers (call prepare_helpers &source &checked/nodes &checked/records &checked/functions
 				&checked/parameters &checked/statements &checked/expressions (&mut checked/bindings)))
 			(let-mut names (call prepare_module_name_plan &source &snapshot/files &checked/trees &checked/nodes
 				&checked/functions &checked/records &checked/statements &checked/expressions &helpers))
 			(call check_native_names &source &snapshot/files &checked/trees &checked/nodes &checked/bindings &checked/functions
-				&checked/records &checked/statements &checked/expressions &helpers (&mut names) (bool false))
+				&checked/records &checked/statements &checked/expressions &helpers (&mut names) library)
 			(if names/error.not-eqz (then (return 4i32)))
 			(let catalog (call prepare_module_ownership &source &checked/trees &checked/nodes &checked/functions
-				&checked/records &checked/statements &checked/expressions &names &helpers 0i32 (bool false) (bool false)))
+				&checked/records &checked/statements &checked/expressions &names &helpers 0i32 (bool false) library))
 			(if catalog/complete.not (then (return 5i32)))
 			(let sections (call prepare_module_sections &catalog &checked/nodes &checked/functions &checked/statements &checked/records &helpers))
 			(if sections/complete.not (then (return 10i32)))
@@ -113,6 +130,27 @@
 			(if (files.len.not-eq (sections/count.mul 2u32)) (then (return 15i32)))
 			(for (let index) (range 0u32 files.len)
 				(body (set json (call write_fixture_file &files[index] &root json (&mut manifest) (&mut stack)))))
+			(if library
+				(then
+					(let tests ([]:alloc DiscoveredTest 0u32))
+					(let imports (call prepare_product_imports &source &checked/nodes &checked/functions &tests -1i32 (bool true) &sections))
+					(if imports/complete.not (then (return 23i32)))
+					(for (let kind) (range 0u32 2u32)
+						(body
+							(let header (kind.eq 1u32)) (let-mut output ([]:alloc u8 0u32)) (let-mut size 0u32)
+							(for (let pass) (range 0u32 2u32)
+								(body
+									(let writing (pass.eq 1u32)) (let-mut cursor (call written_offset 0u32))
+									(if header
+										(then (set cursor (call write_library_abi &source &checked/nodes &checked/functions &checked/parameters (&mut output) cursor &names 1u32 writing)))
+										(else (set cursor (call write_library_product &source &checked/nodes &checked/functions &checked/parameters &catalog &sections &names &imports (&mut output) cursor writing))))
+									(if cursor/complete.not (then (return 24i32)))
+									(if writing
+										(then (if (cursor/next.not-eq size) (then (return 25i32))))
+										(else (set size cursor/next) (set output ([]:alloc u8 size))))))
+							(if header
+								(then (set json (call write_fixture_bytes &library_header &output header &root json (&mut manifest) (&mut stack))))
+								(else (set json (call write_fixture_bytes &library_source &output header &root json (&mut manifest) (&mut stack)))))))))
 			(set json (call json_end_array json (&mut manifest) &stack))
 			(set json (call json_finish json))
 			(if json/error.not-eqz (then (return 19i32)))
