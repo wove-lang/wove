@@ -186,6 +186,26 @@ block before moving or closing its owner. Pool, permit and receipt owners
 otherwise keep their inferred types; no by-value `worker-pool` type or mutable
 submission reference is introduced.
 
+`(worker:map-on &pool &context handler (move jobs))` blocks until a pooled
+batch has finished. The named ordinary Wove handler takes the immutable context
+first and one owned job second; its owned result becomes one element of the
+returned array, in input order. Jobs and results use the same transferable array
+or ordinary record endpoints as other workers. Context endpoints are shared
+ordinary records or shared array views, recursively containing only ordinary
+Wove scalars, records and owned arrays. Native, scoped, worker, borrowed and
+callable storage is excluded from that graph. A direct shared scalar endpoint
+is not supported.
+
+The context retains its original storage and one call-scoped shared loan through
+operand evaluation, all admitted jobs and failure cleanup. Handlers cannot mutate
+or retain it. The batch consumes its jobs, preserves exact context view extents,
+and returns no escaping receipt. Empty input starts no worker. A one-worker pool
+still executes on a native worker. Allocation or admission failure releases
+unconsumed jobs and partial results, drains every admitted job, then traps at the
+written batch form. Existing process-fatal handler traps retain their behavior.
+The pool remains reusable after successful batches. Existing asynchronous
+operations and their handler signatures are unchanged.
+
 ## C interop
 
 | Native declaration | Rule |
