@@ -13,6 +13,8 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+# Keep sibling helpers available when controls load this runner through importlib.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from host_recipe import check_step, read_recipe, snapshot
 
 
