@@ -7,21 +7,21 @@
 #undef main
 
 int wove_emitted_main(int argc, char **argv);
-int32_t wgf_MauNJ4BFyFp825rAo70e8u5aQUFRoCpWLz7eDd4dI7WmDfN00000002666e00000003616464E(int32_t, int32_t);
-int32_t wgf_MauNJ4BFyFp825rAo70e8u5aQUFRoCpWLz7eDd4dI7WmDfN00000002666e000000087375627472616374E(int32_t, int32_t);
-_Bool wgf_MauNJ4BFyFp825rAo70e8u5aQUFRoCpWLz7eDd4dI7WmDfN00000002666e000000046c657373E(int32_t, int32_t);
-_Bool wgf_MauNJ4BFyFp825rAo70e8u5aQUFRoCpWLz7eDd4dI7WmDfN00000002666e00000005657175616cE(int32_t, int32_t);
-_Bool wgf_MauNJ4BFyFp825rAo70e8u5aQUFRoCpWLz7eDd4dI7WmDfN00000002666e00000013636f6d70617269736f6e5f617267756d656e74E(void);
-_Bool wgf_MauNJ4BFyFp825rAo70e8u5aQUFRoCpWLz7eDd4dI7WmDfN00000002666e000000057472757468E(void);
-_Bool wgf_MauNJ4BFyFp825rAo70e8u5aQUFRoCpWLz7eDd4dI7WmDfN00000002666e0000000766616c73697479E(void);
+int32_t wgf_hOEnJclTMzyOElld_add(int32_t, int32_t);
+int32_t wgf_hOEnJclTMzyOElld_subtract(int32_t, int32_t);
+_Bool wgf_hOEnJclTMzyOElld_less(int32_t, int32_t);
+_Bool wgf_hOEnJclTMzyOElld_equal(int32_t, int32_t);
+_Bool wgf_hOEnJclTMzyOElld_comparison_argument(void);
+_Bool wgf_hOEnJclTMzyOElld_truth(void);
+_Bool wgf_hOEnJclTMzyOElld_falsity(void);
 
 // Report the cursor result, dynamic wrap boundaries, and the boolean helpers' values.
 int main(int argc, char **argv) {
 	return printf("%d %" PRId32 " %" PRId32 " %" PRId32 " %" PRId32 " %d %d %d %d %d %d %d\n",
 		wove_emitted_main(argc, argv),
-		wgf_MauNJ4BFyFp825rAo70e8u5aQUFRoCpWLz7eDd4dI7WmDfN00000002666e00000003616464E(INT32_MAX, 1), wgf_MauNJ4BFyFp825rAo70e8u5aQUFRoCpWLz7eDd4dI7WmDfN00000002666e00000003616464E(INT32_MIN, -1),
-		wgf_MauNJ4BFyFp825rAo70e8u5aQUFRoCpWLz7eDd4dI7WmDfN00000002666e000000087375627472616374E(INT32_MIN, 1), wgf_MauNJ4BFyFp825rAo70e8u5aQUFRoCpWLz7eDd4dI7WmDfN00000002666e000000087375627472616374E(INT32_MAX, -1),
-		wgf_MauNJ4BFyFp825rAo70e8u5aQUFRoCpWLz7eDd4dI7WmDfN00000002666e000000046c657373E(-1, 0), wgf_MauNJ4BFyFp825rAo70e8u5aQUFRoCpWLz7eDd4dI7WmDfN00000002666e000000046c657373E(0, -1),
-		wgf_MauNJ4BFyFp825rAo70e8u5aQUFRoCpWLz7eDd4dI7WmDfN00000002666e00000005657175616cE(-1, -1), wgf_MauNJ4BFyFp825rAo70e8u5aQUFRoCpWLz7eDd4dI7WmDfN00000002666e00000005657175616cE(-1, 0),
-		wgf_MauNJ4BFyFp825rAo70e8u5aQUFRoCpWLz7eDd4dI7WmDfN00000002666e00000013636f6d70617269736f6e5f617267756d656e74E(), wgf_MauNJ4BFyFp825rAo70e8u5aQUFRoCpWLz7eDd4dI7WmDfN00000002666e000000057472757468E(), wgf_MauNJ4BFyFp825rAo70e8u5aQUFRoCpWLz7eDd4dI7WmDfN00000002666e0000000766616c73697479E()) < 0;
+		wgf_hOEnJclTMzyOElld_add(INT32_MAX, 1), wgf_hOEnJclTMzyOElld_add(INT32_MIN, -1),
+		wgf_hOEnJclTMzyOElld_subtract(INT32_MIN, 1), wgf_hOEnJclTMzyOElld_subtract(INT32_MAX, -1),
+		wgf_hOEnJclTMzyOElld_less(-1, 0), wgf_hOEnJclTMzyOElld_less(0, -1),
+		wgf_hOEnJclTMzyOElld_equal(-1, -1), wgf_hOEnJclTMzyOElld_equal(-1, 0),
+		wgf_hOEnJclTMzyOElld_comparison_argument(), wgf_hOEnJclTMzyOElld_truth(), wgf_hOEnJclTMzyOElld_falsity()) < 0;
 }

@@ -4,7 +4,6 @@
 import json
 import os
 from pathlib import Path
-import re
 import shlex
 import shutil
 import subprocess
@@ -53,8 +52,32 @@ def dynamic_symbols(image, darwin):
 	return {name.removeprefix("_") for name in names} if darwin else names
 
 
+# Read the existing Wove-only checked-name transport for this exact supplied graph.
+def checked_name_facts(naming, graph):
+	files = [str(value) for row in graph["files"] for value in row]
+	command = [naming, "--mode", graph["mode"], "--target", *graph["target"], str(graph["entry"]), *files]
+	result = subprocess.run(command, check=True, capture_output=True, text=True, timeout=30)
+	assert not result.stderr, result
+	facts = {}
+	# These rows are checked Wove facts, independent of emitted C and native object discovery.
+	for line in result.stdout.splitlines():
+		kind, index, name, key = line.split("\t")
+		identity = kind, int(index), name
+		assert identity not in facts, identity
+		facts[identity] = key
+	return facts
+
+
+# Resolve exactly one source-declaration selector before compiling the numbered objects.
+def selected_private_symbol(facts, selector):
+	keys = {key for (kind, _, name), key in facts.items()
+		if kind == selector["kind"] and name == selector["name"]}
+	assert len(keys) == 1, (selector, keys)
+	return "wg" + selector["role"] + "_" + next(iter(keys))
+
+
 # Link independently compiled PIC objects through the serial library's exact allowlist.
-def build_numbered(parts, root, image_name, allowlist, command, darwin, layout):
+def build_numbered(parts, root, image_name, allowlist, command, darwin, layout, facts):
 	root.mkdir()
 	objects = []
 	tables = {}
@@ -72,10 +95,9 @@ def build_numbered(parts, root, image_name, allowlist, command, darwin, layout):
 		definitions = {name for name, kind in table.items() if kind == "T" and name in exports}
 		assert definitions == (exports if unit == layout["export_unit"] else set()), (unit, definitions)
 	# Resolve checked private definitions and their consumers in distinct objects.
-	for provider, consumer, pattern in layout["imports"]:
-		names = {name for name, kind in tables[provider].items() if kind != "U" and re.fullmatch(pattern, name)}
-		assert len(names) == 1, (provider, pattern, tables[provider])
-		name = next(iter(names))
+	for provider, consumer, selector in layout["imports"]:
+		name = selected_private_symbol(facts, selector)
+		assert tables[provider].get(name) not in (None, "U"), (provider, selector, name, tables[provider])
 		assert tables[consumer].get(name) == "U", (consumer, name, tables[consumer])
 	runtime = root / "runtime.o"
 	subprocess.run([*flags, "-c", str(RUNTIME / "wove_runtime.c"), "-o", str(runtime)], check=True, timeout=30)
@@ -90,7 +112,7 @@ def build_numbered(parts, root, image_name, allowlist, command, darwin, layout):
 
 
 # Check both output forms against the same serial public interface and complete symbol allowlist.
-def check_library(probe, wovec, target, darwin, root, clang, command, fixture_root, case):
+def check_library(probe, wovec, naming, target, darwin, root, clang, command, fixture_root, case):
 	files = []
 	for index, (name, fixture) in enumerate(case["files"]):
 		source = root / name
@@ -131,7 +153,8 @@ def check_library(probe, wovec, target, darwin, root, clang, command, fixture_ro
 	short = emit(probe, graph, requested, width - 1)
 	assert (exact.returncode, exact.stdout, exact.stderr) == (0, first.stdout, b"")
 	assert short.returncode == 1 and short.stdout.startswith(b"error 16 ") and not short.stderr, short
-	linked = build_numbered(parts, root / "numbered", image_name, allowlist, command, darwin, layout)
+	facts = checked_name_facts(naming, graph)
+	linked = build_numbered(parts, root / "numbered", image_name, allowlist, command, darwin, layout, facts)
 	assert dynamic_symbols(linked, darwin) == exports
 	run_consumer(command, linked, public_header, case["consumer"], fixture_root, case["execution"])
 
@@ -147,7 +170,7 @@ def check_diagnostics(probe, target, fixture_root, cases):
 
 
 # Use the native Mach-O or ELF consumer and symbol tools on each supported host.
-def main(probe, wovec, manifest):
+def main(probe, wovec, naming, manifest):
 	settings = json.loads("\n".join(line for line in manifest.read_text().splitlines() if not line.startswith("//")))
 	darwin = sys.platform == "darwin"
 	target = ["macos" if darwin else "linux", "-", "-"]
@@ -155,7 +178,7 @@ def main(probe, wovec, manifest):
 	command = [*clang, *shlex.split(os.environ.get("WOVE_TEST_CFLAGS", ""))]
 	for case in settings["cases"]:
 		with TemporaryDirectory(prefix="wove-numbered-library-") as temporary:
-			check_library(probe, wovec, target, darwin, Path(temporary).resolve(), clang, command, manifest.parent, case)
+			check_library(probe, wovec, naming, target, darwin, Path(temporary).resolve(), clang, command, manifest.parent, case)
 	check_diagnostics(probe, target, manifest.parent, settings["rejected"])
 
 

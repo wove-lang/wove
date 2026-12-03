@@ -1,16 +1,20 @@
 (module emitted_name_encoding
 	(:copyright "Copyright (c) 2026 wove contributors")
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(:doc "Build reversible C-identifier components once during name preparation, without hashing declaration or type keys.")
+	(:doc "Copy raw C-safe identifiers and cached tokens once during name preparation.")
 
 	(use wove-file "./types.wove" (only (value invalid_name_input) (value name_capacity_failure)))
+
+	(use wove-file "../../text/decimal_write.wove" (only write_decimal_u32))
+
+	(use wove-file "../../text/write_result.wove" (only written_offset))
 
 	(struct NameBuffer
 		(:doc "Own the canonical spelling under construction; the first failure prevents further appends.")
 		(fields (bytes ([] u8)) (error u32)))
 
 	(fn new_name_buffer
-		(:doc "Start an empty canonical key without allocating a speculative source-sized scratch buffer.")
+		(:doc "Start an empty spelling without allocating a speculative source-sized scratch buffer.")
 		(params) (returns NameBuffer)
 		(body (return (NameBuffer.new (bytes ([]:alloc u8 0u32)) (error 0u32)))))
 
@@ -41,7 +45,7 @@
 				(then (buffer/bytes.push byte)))))
 
 	(fn name_span
-		(:doc "Copy a validated already-encoded token or component; source and destination owners remain distinct.")
+		(:doc "Copy a validated raw identifier or cached module token; source and destination owners remain distinct.")
 		(params (buffer (mut NameBuffer)) (source &([] u8)) (start u32) (end u32)) (returns void)
 		(body
 			(if
@@ -75,42 +79,12 @@
 					(let byte (call name_at &buffer index))
 					(buffer/bytes.push byte)))))
 
-	(fn name_hex_digit
-		(:doc "Use a single lowercase hexadecimal alphabet independent of locale or native character classification.")
-		(params (value u8)) (returns u8)
-		(body
-			(if (value.lt 10u8) (then (return (value.add 48u8))))
-			(return (value.add 87u8))))
-
-	(fn name_u32
-		(:doc "Encode exactly eight hexadecimal digits, preserving the complete unsigned bit pattern without separators or variable-width ambiguity.")
+	(fn name_ordinal
+		(:doc "Append a compact decimal disambiguator using the existing integer writer; raw names never enter a numeric encoder.")
 		(params (buffer (mut NameBuffer)) (value u32)) (returns void)
 		(body
-			(if (bool:not (call reserve_name_width (&mut buffer) 8u64)) (then (return)))
-			(let-mut shift 32i32)
-			(while
-				(:doc "Write high digits first so the fixed-width frame is also directly readable in native symbols.")
-				shift.gtz
-				(body
-					(set shift (shift.sub 4i32))
-					(buffer/bytes.push (call name_hex_digit (u8:from-u32 (u32:and (value.shr shift) 15u32))))))))
-
-	(fn name_component
-		(:doc "Frame the original byte length and hex-encode every byte, including underscores, punctuation and UTF-8, into an injective C-safe component.")
-		(params (buffer (mut NameBuffer)) (source &([] u8)) (start u32) (end u32)) (returns void)
-		(body
-			(if
-				(:doc "Malformed internal spans cannot produce a partial apparently valid declaration key.")
-				(bool:or (start.gt end) (end.gt source.len))
-				(then (set buffer/error invalid_name_input) (return)))
-			(let width (end.sub start))
-			(if (bool:not (call reserve_name_width (&mut buffer) (u64:add 8u64 (width.to-u64.mul 2u64)))) (then (return)))
-			(call name_u32 (&mut buffer) width)
-			(for
-				(:doc "No raw source byte can collide with framing or generated role markers.")
-				(let index) (range start end)
-				(body
-					(let value source[index].to-u32)
-					(buffer/bytes.push (call name_hex_digit (u8:from-u32 (value.shr 4i32))))
-					(buffer/bytes.push (call name_hex_digit (u8:from-u32 (u32:and value 15u32))))))))
+			(let-mut digits ([]:repeat ([] u8 10) 0u8))
+			(let written (call write_decimal_u32 (&mut digits) (call written_offset 0u32) value))
+			(if written/complete.not (then (set buffer/error name_capacity_failure) (return)))
+			(call name_span (&mut buffer) &digits 0u32 written/next)))
 )

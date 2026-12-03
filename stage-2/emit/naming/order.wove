@@ -1,0 +1,287 @@
+(module retained_name_order
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Order authoritative declaration and specialization facts directly, using no serialized identity, resolver or symbol hash.")
+
+	(use wove-file "./types.wove" (only (type ModuleNames)))
+
+	(use wove-file "./facts.wove" (only type_name_fact (type NameTypeFact)))
+
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+
+	(use wove-file "../../source/module.wove" (only form_parts))
+
+	(use wove-file "../../source/generics.wove" (only (value checked_type_operand)
+		(value checked_i32_operand) (value checked_u32_operand) (value checked_bool_operand)
+		(value checked_enum_operand) (value checked_operation_operand)))
+
+	(use wove-file "../../scalar/trees.wove" (only tree_owner (type ScalarTree)))
+
+	(use wove-file "../../scalar/callable_types.wove" (only callable_parameter_type))
+
+	(use wove-file "../../text/position.wove" (only (type BytePosition) byte_position no_byte_position))
+
+	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord)
+		is_record_type record_index callable_layout_shape specialization_first))
+
+	(fn retained_enum_ordinal
+		(:doc "Translate the checked variant row into its defining discriminant using the retained finite variant list, without resolving an authored enum name again.")
+		(params (nodes &([] SourceNode)) (layout ScalarRecord) (variant i32)) (returns BytePosition)
+		(body
+			(if (layout/native.not-eq -1i32) (then (return (call no_byte_position))))
+			(let-mut row layout/first)
+			(for
+				(:doc "The checked declaration count bounds malformed internal facts as well as successful variant lookup.")
+				(let ordinal) (range 0i32 layout/count)
+				(body
+					(if (bool:or row.ltz (row.to-u32.not-lt nodes.len)) (then (return (call no_byte_position))))
+					(if (row.eq variant) (then (return (call byte_position ordinal.to-u32))))
+					(set row nodes[row.to-u32]/next_sibling)))
+			(return (call no_byte_position))))
+
+
+	(fn compare_number
+		(:doc "Return a three-way order for a retained language tag, extent or exact constant word.")
+		(params (left u32) (right u32)) (returns i32)
+		(body
+			(if (left.lt right) (then (return -1i32)))
+			(if (left.gt right) (then (return 1i32)))
+			(return 0i32)))
+
+	(fn compare_span
+		(:doc "Compare original bytes lexically without copying, encoding or inspecting native source semantics; two denotes an invalid internal span.")
+		(params (left &[]u8) (left_start u32) (left_end u32)
+			(right &[]u8) (right_start u32) (right_end u32)) (returns i32)
+		(body
+			(if
+				(:doc "Reject invalid internal source extents before subtraction or byte reads.")
+				(bool:or (left_start.gt left_end) (bool:or (left_end.gt left.len)
+				(bool:or (right_start.gt right_end) (right_end.gt right.len)))) (then (return 2i32)))
+			(let width (left_end.sub left_start)) (let other (right_end.sub right_start))
+			(for
+				(:doc "The first differing raw byte determines the order; no temporary name representation is built.")
+				(let index) (range 0u32 width)
+				(body
+					(if (index.eq other) (then (return 1i32)))
+					(let order (call compare_number left[(left_start.add index)].to-u32 right[(right_start.add index)].to-u32))
+					(if order.not-eqz (then (return order)))))
+			(return (call compare_number width other))))
+
+	(fn same_module_identity
+		(:doc "Use canonical module lookup slots only for equality filtering; their graph-local order never determines a rank.")
+		(params (modules &ModuleNames) (left i32) (right i32)) (returns bool)
+		(body
+			(let files &modules/files)
+			(if (bool:or left.ltz (bool:or right.ltz (bool:or (left.to-u32.not-lt files.len) (right.to-u32.not-lt files.len)))) (then (return (bool false))))
+			(let a files[left.to-u32]) (let b files[right.to-u32])
+			(return (bool:and a.not-ltz (bool:and (a.to-u32.lt modules/count) (a.eq b))))))
+
+	(fn compare_module
+		(:doc "Use the existing full module-key registry to compare canonical defining files, including aliases, without another hash or identity copy.")
+		(params (modules &ModuleNames) (left i32) (right i32)) (returns i32)
+		(body
+			(let files &modules/files) (let rows &modules/rows)
+			(if (bool:or left.ltz (bool:or right.ltz (bool:or (left.to-u32.not-lt files.len) (right.to-u32.not-lt files.len)))) (then (return 2i32)))
+			(let a files[left.to-u32]) (let b files[right.to-u32])
+			(if (bool:or a.ltz (bool:or b.ltz (bool:or (a.to-u32.not-lt modules/count) (b.to-u32.not-lt modules/count)))) (then (return 2i32)))
+			(if (a.eq b) (then (return 0i32)))
+			(let first rows[a.to-u32]) (let second rows[b.to-u32])
+			(return (call compare_span &modules/bytes first/key_start first/key_end &modules/bytes second/key_start second/key_end))))
+
+	(fn compare_source_node
+		(:doc "Compare existing optional source slots by their raw span, never by packed row number or source offset.")
+		(params (arena &[]u8) (nodes &[]SourceNode) (left i32) (right i32)) (returns i32)
+		(body
+			(if left.ltz (then (if right.ltz (then (return 0i32))) (return -1i32)))
+			(if right.ltz (then (return 1i32)))
+			(if (bool:or (left.to-u32.not-lt nodes.len) (right.to-u32.not-lt nodes.len)) (then (return 2i32)))
+			(let a nodes[left.to-u32]) (let b nodes[right.to-u32])
+			(return (call compare_span &arena a/start a/end &arena b/start b/end))))
+
+	(fn compare_owner
+		(:doc "Group one original identifier in one defining module; scope and generic distinctions are handled only inside that owner's group.")
+		(params (arena &[]u8) (nodes &[]SourceNode) (modules &ModuleNames)
+			(left_file i32) (left i32) (right_file i32) (right i32)) (returns i32)
+		(body
+			(let module_order (call compare_module &modules left_file right_file))
+			(if module_order.not-eqz (then (return module_order)))
+			(if (bool:or left.ltz (bool:or right.ltz (bool:or (left.to-u32.not-lt nodes.len) (right.to-u32.not-lt nodes.len)))) (then (return 2i32)))
+			(let a (call form_parts &arena &nodes nodes[left.to-u32]))
+			(let b (call form_parts &arena &nodes nodes[right.to-u32]))
+			(if (bool:or a/name.ltz b/name.ltz) (then (return 2i32)))
+			(return (call compare_source_node &arena &nodes a/name b/name))))
+
+	(fn named_scope
+		(:doc "Follow retained parent links to an enclosing named or header scope, excluding the module already represented by its full key.")
+		(params (arena &[]u8) (nodes &[]SourceNode) (row i32) (budget u32)) (returns i32)
+		(body
+			(let-mut current row) (let-mut remaining budget)
+			(while
+				(:doc "A bounded parent walk skips anonymous grouping without reading declaration bodies or adding frontend analysis.")
+				current.not-ltz
+				(body
+					(if (bool:or remaining.eqz (current.to-u32.not-lt nodes.len)) (then (return -2i32)))
+					(set remaining remaining.dec)
+					(let node nodes[current.to-u32])
+					(if node/parent.ltz (then (return -1i32)))
+					(if (node/parent.to-u32.not-lt nodes.len) (then (return -2i32)))
+					(let parent nodes[node/parent.to-u32])
+					(if parent/parent.ltz (then (return -1i32)))
+					(let parts (call form_parts &arena &nodes node))
+					(if (bool:or parts/name.not-ltz parts/header.not-ltz) (then (return current)))
+					(set current node/parent)))
+			(return -1i32)))
+
+	(fn compare_scope
+		(:doc "Order original declaration heads, names and enclosing header/name scopes directly; body edits and offsets do not enter identity.")
+		(params (arena &[]u8) (nodes &[]SourceNode) (left i32) (right i32) (budget u32)) (returns i32)
+		(body
+			(if budget.eqz (then (return 2i32)))
+			(let a (call named_scope &arena &nodes left budget)) (let b (call named_scope &arena &nodes right budget))
+			(if (bool:or (a.eq -2i32) (b.eq -2i32)) (then (return 2i32)))
+			(if a.ltz (then (if b.ltz (then (return 0i32))) (return -1i32)))
+			(if b.ltz (then (return 1i32)))
+			(let first (call form_parts &arena &nodes nodes[a.to-u32]))
+			(let second (call form_parts &arena &nodes nodes[b.to-u32]))
+			(let head (call compare_source_node &arena &nodes first/head second/head))
+			(if head.not-eqz (then (return head)))
+			(let name (call compare_source_node &arena &nodes first/name second/name))
+			(if name.not-eqz (then (return name)))
+			(let header (call compare_source_node &arena &nodes first/header second/header))
+			(if header.not-eqz (then (return header)))
+			(return (call compare_scope &arena &nodes nodes[a.to-u32]/parent nodes[b.to-u32]/parent budget.dec))))
+
+	(fn compare_declaration
+		(:doc "Combine the cached canonical module, raw owner identifier and retained enclosing scopes without constructing another encoded key.")
+		(params (arena &[]u8) (nodes &[]SourceNode) (modules &ModuleNames)
+			(left_file i32) (left i32) (right_file i32) (right i32) (budget u32)) (returns i32)
+		(body
+			(let owner (call compare_owner &arena &nodes &modules left_file left right_file right))
+			(if owner.not-eqz (then (return owner)))
+			(return (call compare_scope &arena &nodes left right budget))))
+
+	(fn valid_argument_fact
+		(:doc "Require the same retained exact tag/type invariant consumed by the former naming serializer, without rechecking or resolving the argument.")
+		(params (node SourceNode)) (returns bool)
+		(body
+			(if (node/generic_kind.eq checked_type_operand) (then (return (node/generic_type.eq node/generic_value))))
+			(if (node/generic_kind.eq checked_i32_operand) (then (return (node/generic_type.eq 5u32))))
+			(if (node/generic_kind.eq checked_u32_operand) (then (return (node/generic_type.eq 11u32))))
+			(if (node/generic_kind.eq checked_bool_operand) (then (return (bool:and (node/generic_type.eq 12u32) (node/generic_value.lt 2u32)))))
+			(if (node/generic_kind.eq checked_enum_operand) (then (return (call is_record_type node/generic_type))))
+			(if (node/generic_kind.eq checked_operation_operand) (then (return node/generic_type.eqz)))
+			(return (bool false))))
+
+	(fn compare_arguments
+		(:doc "Compare normalized generic tags, exact types and scalar/enum/operation facts directly, including unused formals.")
+		(params (arena &[]u8) (nodes &[]SourceNode) (trees &[]ScalarTree) (records &[]ScalarRecord) (modules &ModuleNames)
+			(left i32) (right i32) (budget u32)) (returns i32)
+		(body
+			(if budget.eqz (then (return 2i32)))
+			(if left.ltz (then (if right.ltz (then (return 0i32))) (return -1i32)))
+			(if right.ltz (then (return 1i32)))
+			(let-mut a (call specialization_first &arena &nodes left))
+			(let-mut b (call specialization_first &arena &nodes right))
+			(let-mut remaining budget)
+			(while
+				(:doc "The retained ordered operand chains are bounded by the checked graph; no graph-local row is used to order arguments.")
+				a.not-ltz
+				(body
+					(if remaining.eqz (then (return 2i32))) (set remaining remaining.dec)
+					(if b.ltz (then (return 1i32)))
+					(if (bool:or (a.to-u32.not-lt nodes.len) (b.to-u32.not-lt nodes.len)) (then (return 2i32)))
+					(let first nodes[a.to-u32]) (let second nodes[b.to-u32])
+					(if (bool:or (bool:not (call valid_argument_fact first)) (bool:not (call valid_argument_fact second))) (then (return 2i32)))
+					(let kind (call compare_number first/generic_kind.to-u32 second/generic_kind.to-u32))
+					(if kind.not-eqz (then (return kind)))
+					(if
+						(:doc "Operation operands retain their defining declaration, never an alias spelling or fingerprint.")
+						(first/generic_kind.eq checked_operation_operand)
+						(then
+							(let x first/generic_value.to-i32) (let y second/generic_value.to-i32)
+							(let order (call compare_declaration &arena &nodes &modules (call tree_owner &trees x) x (call tree_owner &trees y) y budget.dec))
+							(if order.not-eqz (then (return order))))
+						(else
+							(let type (call compare_type &arena &nodes &trees &records &modules first/generic_type second/generic_type budget.dec))
+							(if type.not-eqz (then (return type)))
+							(if
+								(:doc "Type operands have no value; all other normalized scalar words compare only after their exact types match.")
+								(first/generic_kind.not-eq checked_type_operand)
+								(then
+									(let-mut x first/generic_value) (let-mut y second/generic_value)
+									(if
+										(:doc "Equal nominal enum types compare retained discriminants, excluding packed variant rows.")
+										(first/generic_kind.eq checked_enum_operand)
+										(then
+											(let x_ordinal (call retained_enum_ordinal &nodes records[(u32:from-i32 (call record_index first/generic_type))] x.to-i32))
+											(let y_ordinal (call retained_enum_ordinal &nodes records[(u32:from-i32 (call record_index second/generic_type))] y.to-i32))
+											(if (bool:or x_ordinal/known.not y_ordinal/known.not) (then (return 2i32)))
+											(set x x_ordinal/value) (set y y_ordinal/value)))
+									(let value (call compare_number x y))
+									(if value.not-eqz (then (return value)))))))
+					(set a first/next_sibling) (set b second/next_sibling)))
+			(if b.not-ltz (then (return -1i32)))
+			(return 0i32)))
+
+	(fn compare_type
+		(:doc "Compare exact checked structural and nominal facts recursively without encoding any tuple into a name or hidden key.")
+		(params (arena &[]u8) (nodes &[]SourceNode) (trees &[]ScalarTree) (records &[]ScalarRecord) (modules &ModuleNames)
+			(left u32) (right u32) (budget u32)) (returns i32)
+		(body
+			(if budget.eqz (then (return 2i32)))
+			(let a (call type_name_fact &records left budget)) (let b (call type_name_fact &records right budget))
+			(return (call compare_type_facts &arena &nodes &trees &records &modules a b budget))))
+
+	(fn compare_type_facts
+		(:doc "Order constructor categories before their exact payloads; aliases were already decoded into authoritative facts.")
+		(params (arena &[]u8) (nodes &[]SourceNode) (trees &[]ScalarTree) (records &[]ScalarRecord) (modules &ModuleNames)
+			(left NameTypeFact) (right NameTypeFact) (budget u32)) (returns i32)
+		(body
+			(if (bool:or budget.eqz (bool:or left/kind.eqz right/kind.eqz)) (then (return 2i32)))
+			(let kind (call compare_number left/kind right/kind))
+			(if kind.not-eqz (then (return kind)))
+			(if (left/kind.eq 1u32) (then (return (call compare_number left/value right/value))))
+			(if
+				(:doc "Nominal identities stop at original declarations plus retained generic operands, avoiding recursive field cycles.")
+				(left/kind.eq 2u32)
+				(then
+					(let a records[left/row.to-u32]) (let b records[right/row.to-u32])
+					(if (bool:or (a/file.to-u32.not-lt trees.len) (b/file.to-u32.not-lt trees.len)) (then (return 2i32)))
+					(let x (trees[a/file.to-u32]/base.add a/declaration))
+					(let y (trees[b/file.to-u32]/base.add b/declaration))
+					(let declaration (call compare_declaration &arena &nodes &modules a/file x b/file y budget.dec))
+					(if declaration.not-eqz (then (return declaration)))
+					(return (call compare_arguments &arena &nodes &trees &records &modules a/specialization b/specialization budget.dec))))
+			(if
+				(:doc "Native owners use their original checked defining declarations rather than a numeric type code.")
+				(left/kind.eq 12u32)
+				(then (return (call compare_declaration &arena &nodes &modules
+					(call tree_owner &trees left/row) left/row (call tree_owner &trees right/row) right/row budget.dec))))
+			(if
+				(:doc "Fixed extents participate exactly, independently of layout registration order.")
+				(left/kind.eq 3u32)
+				(then
+					(let extent (call compare_number left/extent right/extent))
+					(if extent.not-eqz (then (return extent)))))
+			(let payload (call compare_type &arena &nodes &trees &records &modules left/value right/value budget.dec))
+			(if payload.not-eqz (then (return payload)))
+			(if
+				(:doc "Callable identity retains ordered exact formal types and result, excluding authored parameter names.")
+				(left/kind.eq 5u32)
+				(then
+					(let a (call callable_layout_shape records[left/row.to-u32]))
+					(let b (call callable_layout_shape records[right/row.to-u32]))
+					(let-mut x a/first) (let-mut y b/first) (let-mut remaining budget)
+					(while
+						(:doc "Both formal chains come from the checked callable layout and are bounded by the existing node table.")
+						x.not-ltz
+						(body
+							(if remaining.eqz (then (return 2i32))) (set remaining remaining.dec)
+							(if y.ltz (then (return 1i32)))
+							(let parameter (call compare_type &arena &nodes &trees &records &modules
+								(call callable_parameter_type &arena &nodes x a/named) (call callable_parameter_type &arena &nodes y b/named) budget.dec))
+							(if parameter.not-eqz (then (return parameter)))
+							(set x nodes[x.to-u32]/next_sibling) (set y nodes[y.to-u32]/next_sibling)))
+					(if y.not-ltz (then (return -1i32)))))
+			(return 0i32)))
+)
