@@ -132,9 +132,8 @@ inlined definitions.
 That one pair took 41.85 and 43.44 seconds. Its phase packets reported 162 and
 176 ms for C emission and 40,171 and 42,062 ms for the existing combined native
 compile/link phase. This is bounded shared-host evidence, not a causal timing
-conclusion or a speedup claim. Compact display spans and component framing are
-tracked separately in [#1671](https://github.com/wove-lang/wove/issues/1671).
-
+conclusion or a speedup claim. These measurements describe format v1; the
+matched-input format-v2 comparison follows.
 
 ## Compact format comparison
 
