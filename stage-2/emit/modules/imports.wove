@@ -3,6 +3,22 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Select C-side module includes from exact checked function references and defining storage names; headers retain selective layout closures instead of owner-header cycles.")
 
+	(use wove-file "./drops.wove" (only mark_native_drop_dependency))
+
+	(use wove-file "./types.wove" (only (type ModuleOwnership)))
+
+	(use wove-file "./interfaces.wove" (only (type UnitLayouts)))
+
+	(use wove-file "../naming/plan.wove" (only (type NamePlan)))
+
+	(use wove-file "../prepared/helpers.wove" (only (type PreparedHelpers)))
+
+	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
+
+	(use wove-file "../../scalar/native_owner_types.wove" (only native_owner_type))
+
+	(use wove-file "../../scalar/flow.wove" (only (type ScalarStatement)))
+
 	(use wove-file "./sections.wove" (only (type ModuleSections)))
 
 	(use wove-file "../../source/worker_map.wove" (only (value worker_map_kind)))
@@ -15,7 +31,7 @@
 
 	(use wove-file "../../scalar/flow.wove" (only (value c_value_snapshot_expression)))
 
-	(use wove-file "../../scalar/records.wove" (only byte_rows_owner_type))
+	(use wove-file "../../scalar/records.wove" (only byte_rows_owner_type is_native_owner_layout (type ScalarRecord)))
 
 	(struct UnitImports
 		(:doc "Retain unique scalar module positions in stable worklist order, independent of call order and worker scheduling.")
@@ -28,7 +44,9 @@
 
 	(fn prepare_unit_imports
 		(:doc "Inspect only one module's indexed expression rows and discard temporary marks after collecting unique dependencies.")
-		(params (sections &ModuleSections) (expressions &[]ScalarExpression) (unit u32)) (returns UnitImports)
+		(params (sections &ModuleSections) (expressions &[]ScalarExpression) (statements &[]ScalarStatement)
+			(records &[]ScalarRecord) (functions &[]ScalarFunction) (parameters &[]ScalarParameter)
+			(catalog &ModuleOwnership) (layouts &UnitLayouts) (helpers &PreparedHelpers) (names &NamePlan) (unit u32)) (returns UnitImports)
 		(body
 			(if (bool:or sections/complete.not (unit.not-lt sections/count)) (then (return (call empty_unit_imports))))
 			(let bodies &sections/body_rows) (let offsets &bodies/offsets) (let rows &bodies/rows)
@@ -67,6 +85,48 @@
 					(if (owner.to-u32.not-lt marked.len) (then (return (call empty_unit_imports))))
 					(if marked[owner.to-u32].not-eqz (then (continue)))
 					(marked.set owner.to-u32 1u8) (set count count.inc)))
+			(for
+				(:doc "Implicit local cleanup and replacement retain their checked native type even without an explicit destructor expression.")
+				(let position) (range offsets[unit] offsets[unit.inc])
+				(body
+					(let row rows[position])
+					(if (bool:not (call mark_native_drop_dependency &records &catalog &names expressions[row]/type unit (&mut marked))) (then (return (call empty_unit_imports))))
+					(if (bool:not (call mark_native_drop_dependency &records &catalog &names statements[row]/type unit (&mut marked))) (then (return (call empty_unit_imports))))))
+			(let definitions &sections/functions) (let function_offsets &definitions/offsets) (let function_rows &definitions/rows)
+			(for
+				(:doc "An unused owning formal still has an implicit scope-exit cleanup in its defining function.")
+				(let position) (range function_offsets[unit] function_offsets[unit.inc])
+				(body
+					(let function functions[function_rows[position]])
+					(for
+						(:doc "Use the checked signature directly rather than looking for a body reference to each parameter.")
+						(let formal) (range function/params (function/params.add function/arity))
+						(body
+							(if (bool:not (call mark_native_drop_dependency &records &catalog &names parameters[formal.to-u32]/type unit (&mut marked)))
+								(then (return (call empty_unit_imports))))))))
+			(for
+				(:doc "Structural owner and aggregate helper definitions require their native drop-provider headers before helper bodies are rendered.")
+				(let entry) &layouts/body/entries
+				(body
+					(let layout records[entry/row])
+					(if
+						(:doc "A native array slot layout retains the original authored ownership declaration.")
+						(call is_native_owner_layout layout)
+						(then
+							(if (bool:not (call mark_native_drop_dependency &records &catalog &names (call native_owner_type layout/first) unit (&mut marked)))
+								(then (return (call empty_unit_imports))))))
+					(let members &helpers/members) (let member_offsets &members/offsets) (let types &members/types)
+					(for
+						(:doc "Prepared member types preserve exact native identities in records and enum payloads.")
+						(let member) (range member_offsets[entry/row] member_offsets[entry/row.inc])
+						(body
+							(if (bool:not (call mark_native_drop_dependency &records &catalog &names types[member] unit (&mut marked)))
+								(then (return (call empty_unit_imports))))))))
+			(set count 0u32)
+			(for
+				(:doc "Explicit and implicit edges share one unique stable module inventory.")
+				(let selected) &marked
+				(body (if selected.not-eqz (then (set count count.inc)))))
 			(let-mut units ([]:alloc u32 count)) (let-mut position 0u32)
 			(for
 				(:doc "The common module ordering makes the same logical dependencies independent of first-use order.")
