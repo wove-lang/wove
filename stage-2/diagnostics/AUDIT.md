@@ -71,7 +71,7 @@ reason or schema field. Numeric opcode 101 is a separate namespace.
 
 Move facts currently travel through `scalar/syntax.wove` (`EntryRead.related`),
 `scalar/plan.wove` (`BodyPlan`), and `emit/graph.wove` (`GraphPlan` and
-`GraphOutput`). They disappear at `driver/graph_emit.wove` (`EntryEmission`).
+`GraphOutput`). They disappear at `driver/emission/result.wove` (`EntryEmission`).
 The driver then calls `report_graph_source` with only code and primary span.
 
 For named loans, `scalar/loans.wove` (`has_scoped_place_loan`) already visits the
