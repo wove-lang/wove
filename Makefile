@@ -1188,11 +1188,9 @@ $(SNAPSHOT_PROBE_RUNTIME): $(RUNTIME) $(RUNTIME_HEADER)
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -Dmalloc=fixture_snapshot_malloc \
 		-Dcalloc=fixture_snapshot_calloc -Dfree=fixture_snapshot_free -c "$<" -o "$@"
 
-# Emit through the final compiler while preserving the separately intercepted runtime link.
-$(BYTE_SNAPSHOT_PROBE).c: $(BYTE_SNAPSHOT_FIXTURES)/failure.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
-	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" cc "$<" --cstd c11 --clear-cflags \
-		$(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) -o "$(BYTE_SNAPSHOT_PROBE)"
-	cp "$(dir $@).wovec-cache/default/$(notdir $(BYTE_SNAPSHOT_PROBE))/bin/main.c" "$@"
+# Preserve the independent byte allocation oracle through the existing internal emitter fixture.
+$(BYTE_SNAPSHOT_PROBE).c: $(BYTE_SNAPSHOT_FIXTURES)/failure.wove $(NATIVE_FIXTURE_TOOLS)
+	$(call emit_seed_graph,$(EMIT_NATIVE_FIXTURE) --private-helpers)
 
 $(BYTE_SNAPSHOT_PROBE): $(BYTE_SNAPSHOT_PROBE).c $(SNAPSHOT_PROBE_RUNTIME) $(BYTE_SNAPSHOT_FIXTURES)/failure.c $(BYTE_SNAPSHOT_FIXTURES)/failure.h $(SNAPSHOT_PROBE_SUPPORT)/allocation.c $(SNAPSHOT_PROBE_SUPPORT)/allocation.h
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime -I "$(BYTE_SNAPSHOT_FIXTURES)" -I "$(SNAPSHOT_PROBE_SUPPORT)" $(filter-out %.h,$^) -o "$@"
@@ -1201,13 +1199,10 @@ $(BYTE_SNAPSHOT_PROBE): $(BYTE_SNAPSHOT_PROBE).c $(SNAPSHOT_PROBE_RUNTIME) $(BYT
 test-native-packed-snapshot-failures: $(PACKED_SNAPSHOT_PROBE)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(PACKED_SNAPSHOT_PROBE)" "$(PACKED_SNAPSHOT_FIXTURES)/failure.tsv"
 
-# Retain the public C artifact and link it with the original packed allocation oracle.
-$(PACKED_SNAPSHOT_PROBE).c: $(PACKED_SNAPSHOT_FIXTURES)/failure.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
-	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" cc "$<" --cstd c11 --clear-cflags \
-		$(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) -o "$(PACKED_SNAPSHOT_PROBE)"
-	cp "$(dir $@).wovec-cache/default/$(notdir $(PACKED_SNAPSHOT_PROBE))/bin/main.c" "$@"
+# Preserve the independent packed allocation oracle through the existing internal emitter fixture.
+$(PACKED_SNAPSHOT_PROBE).c: $(PACKED_SNAPSHOT_FIXTURES)/failure.wove $(NATIVE_FIXTURE_TOOLS)
+	$(call emit_seed_graph,$(EMIT_NATIVE_FIXTURE) --private-helpers)
 
-# Share the allocation interceptor with byte snapshots while keeping the packed outcomes in their own fixture.
 $(PACKED_SNAPSHOT_PROBE): $(PACKED_SNAPSHOT_PROBE).c $(SNAPSHOT_PROBE_RUNTIME) $(PACKED_SNAPSHOT_FIXTURES)/failure.c $(PACKED_SNAPSHOT_FIXTURES)/failure.h $(SNAPSHOT_PROBE_SUPPORT)/allocation.c $(SNAPSHOT_PROBE_SUPPORT)/allocation.h
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime -I "$(PACKED_SNAPSHOT_FIXTURES)" -I "$(SNAPSHOT_PROBE_SUPPORT)" $(filter-out %.h,$^) -o "$@"
 

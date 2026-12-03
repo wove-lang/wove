@@ -17,6 +17,8 @@ from tempfile import TemporaryDirectory
 # Keep sibling helpers available when controls load this runner through importlib.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from host_recipe import check_step, read_recipe, snapshot
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "support/native"))
+from artifacts import module_inventory
 
 
 # Interpret inline UTF-8 and file-backed data without normalizing newlines.
@@ -245,37 +247,6 @@ def artifact_path(root, specification, *, directory=False):
 			assert matches[0].is_file(), (specification, matches)
 		return matches[0].relative_to(root).as_posix()
 	return specification
-
-
-# Validate declared flat filenames and object pairs without reading C or header contents.
-def module_inventory(manifest):
-	document = json.loads(manifest.read_text())
-	assert document.keys() == {"version", "files", "sources"} and document["version"] == 2, manifest
-	names = set()
-	objects = set()
-	sources = []
-	# Inventory rows, rather than generated source semantics, authorize each retained file.
-	for row in document["files"]:
-		assert row.keys() == {"name", "input", "object", "module", "support"}, row
-		name = row["name"]
-		assert isinstance(name, str) and name not in ("", ".", "..") and Path(name).name == name, row
-		assert name not in names and not (manifest.parent / name).is_symlink(), row
-		assert (manifest.parent / name).is_file(), row
-		names.add(name)
-		# Authored files use the exact cached identity that the manifest associates with their module.
-		if row["module"] is not None:
-			assert name in (row["module"] + ".c", row["module"] + ".h"), row
-		# Each primary C input has one identically spelled object stem, independent of queue order.
-		if row["input"]:
-			assert name.endswith(".c") and row["object"] == name[:-2] + ".o", row
-			assert row["object"] not in objects, row
-			objects.add(row["object"])
-			sources.append(name)
-		else:
-			assert row["object"] is None, row
-	assert sources == document["sources"] and sources, document["sources"]
-	assert {entry.name for entry in manifest.parent.iterdir()} == names | {manifest.name}, manifest
-	return {manifest.parent / name for name in names if name.endswith(".c")}
 
 
 # Confirm that only complete declared module sets can add generated C files.

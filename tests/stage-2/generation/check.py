@@ -26,7 +26,7 @@ def main():
 		# Synthetic checked rows use the existing native-only field-store fixture facility; production and pure policy remain seed-compatible.
 		for name in ("plan", "layout"):
 			program = directory / name
-			checked([compiler, "bin", fixtures / (name + ".wove"), "--jobs", "1", "-o", program], root)
+			checked([compiler, "build", fixtures / (name + ".wove"), "--jobs", "1", "-o", program], root)
 			checked([program], root, 42)
 		seed = directory / "seed.c"
 		# Use the ordinary seed frontend and exact source fixture rather than a second planner implementation.
