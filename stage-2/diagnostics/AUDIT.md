@@ -736,3 +736,23 @@ Ordinary direct-call results reuse the same bounded parent-contract reader;
 other call contracts retain their existing paths. Source 24, exact byte spans,
 earlier validation order and short-circuit lowering remain unchanged. Closed
 integer operator messages retain their previous bytes and lack Boolean help.
+
+## Writable local assignment types (#1753)
+
+Internal reason 44, `local_assignment_type_mismatch`, renders as
+`binding.assignment_type_mismatch` only for an existing non-warning Source 24
+at the actual ordinary writable local's RHS. The checker transports the
+already selected lexical declaration identity, preserving absence for other
+roles. The failure-only projector confirms the original root/span, retained
+seed and declaration type against the existing unequal closed scalar proof.
+It copies only truthful authored binding coordinates, never a field or formal.
+JSON and human rendering share owned expected/actual text, optional binding
+and safe declared-type guidance through existing fields.
+
+The ordinary direct-call failure gate can retain its already selected closed
+result only for that same transported local identity, untouched pending seed
+and immediate statement parent. Existing return, ordinary argument and operator
+proofs remain first. Native, indirect, owning, provenance-bearing, substituted
+and unproven categories keep their established paths. No binding/type lookup,
+second resolver or role scan repeats; result-before-argument precedence, Source
+24, original byte spans, accepted programs and emitted C stay unchanged.
