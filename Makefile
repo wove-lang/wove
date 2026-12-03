@@ -296,7 +296,7 @@ test-stage-2-header-shards:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/headers/check.py" "$(NATIVE_CLI_FIXTURES)"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/headers/check_partitions.py"
 test-stage-2-runtime: test-stage-2-foreign-units test-stage-2-array-copy test-stage-2-array-replace test-stage-2-process test-stage-2-workers test-stage-2-inventory test-stage-2-object-jobs test-stage-2-staged-build \
-	test-stage-2-probe-attribution
+	test-stage-2-probe-attribution test-stage-2-owned-slot
 test-stage-2-self-host: self-host test-stage-2-version
 
 # Exercise real incremental builds in a disposable source archive.
@@ -1222,6 +1222,12 @@ $(STAGE2)/array-copy-runtime: tests/stage-2/array_copy/runtime.c $(STAGE1)/runti
 $(STAGE2)/array-replace-runtime: tests/stage-2/array_replace/runtime.c $(STAGE1)/runtime.o $(RUNTIME_HEADER) Makefile
 	mkdir -p "$(@D)"
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime "$<" "$(STAGE1)/runtime.o" -o "$@"
+
+# Check one callback identity across separately compiled slot consumers in strict C modes.
+.PHONY: test-stage-2-owned-slot
+test-stage-2-owned-slot:
+	WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS)) $(PYTHON) tests/stage-2/owned_slot/check.py \
+		$(call shell_quote,$(CLANG)) "$(STAGE2)/owned-slot"
 
 # Simulate an allocator that clobbers errno when native call scratch is released.
 $(STAGE1)/runtime.cstr_cleanup: tests/support/cstr_cleanup.c $(STAGE1)/runtime.tracked.o $(RUNTIME_HEADER)
