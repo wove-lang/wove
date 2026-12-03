@@ -48,7 +48,10 @@ before fields; aliases follow their existing canonical references.
 Only genuine generic or scope distinctions add a compact decimal rank before
 the original identifier: `<module-token>_<rank>_<owner>`. The rank belongs to
 that module/raw-name owner and follows exact retained facts rather than graph
-rows, discovery order or worker scheduling. Structural helpers use their first
+rows, discovery order or worker scheduling. A temporary sort of existing row
+references assigns each owner group once in O(n log n) preparation; equivalent
+aliases share the same rank. No identity bytes are copied into another registry.
+Structural helpers use their first
 nominal leaf as a readable owner. Shapes with only builtin leaves have a separate
 underscore namespace, a fixed builtin category and an owner-local rank. Existing
 function-local site ordinals distinguish callback helpers before their cached

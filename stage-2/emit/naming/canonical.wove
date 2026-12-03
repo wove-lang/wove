@@ -9,9 +9,7 @@
 
 	(use wove-file "./facts.wove" (only record_name_fact))
 
-	(use wove-file "./owners.wove" (only fact_name_owner compare_name_owners (type NameOwner)))
-
-	(use wove-file "./order.wove" (only same_module_identity compare_owner compare_declaration compare_arguments compare_type_facts))
+	(use wove-file "./owners.wove" (only fact_name_owner (type NameOwner)))
 
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 
@@ -19,9 +17,9 @@
 
 	(use wove-file "../../scalar/trees.wove" (only (type ScalarTree)))
 
-	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction) checked_function_count))
+	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction)))
 
-	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord) is_specialization_alias is_callable_alias))
+	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord)))
 
 	(use wove-file "../../scalar/calls/type_names.wove" (only builtin_name_key))
 
@@ -66,31 +64,10 @@
 			(call name_span (&mut output) &arena name/start name/end)))
 
 	(fn append_function_key
-		(:doc "Compute a compact rank among this raw owner's retained concrete facts, independent of discovery order, and copy its original identifier once.")
-		(params (arena &[]u8) (nodes &[]SourceNode) (trees &[]ScalarTree)
-			(records &[]ScalarRecord) (modules &ModuleNames) (functions &[]ScalarFunction) (function ScalarFunction)
-			(output (mut NameBuffer)) (budget u32)) (returns void)
-		(body
-			(let valid (call compare_arguments &arena &nodes &trees &records &modules function/specialization function/specialization budget))
-			(if valid.not-eqz (then (set output/error invalid_name_input) (return)))
-			(let-mut needed function/specialization.not-ltz) (let-mut rank 1u32)
-			(for
-				(:doc "Only declarations in the same canonical module/raw-name group can affect this owner's local rank; unrelated graph rows never become name components.")
-				(let index) (range 0i32 (call checked_function_count &functions))
-				(body
-					(let other functions[index.to-u32])
-					(if (bool:not (call same_module_identity &modules other/file function/file)) (then (continue)))
-					(let owner (call compare_owner &arena &nodes &modules other/file other/origin function/file function/origin))
-					(if (owner.eq 2i32) (then (set output/error invalid_name_input) (return)))
-					(if owner.not-eqz (then (continue)))
-					(let-mut order (call compare_declaration &arena &nodes &modules other/file other/origin function/file function/origin budget))
-					(if (order.eq 2i32) (then (set output/error invalid_name_input) (return)))
-					(if order.not-eqz (then (set needed (bool true))))
-					(if order.eqz (then (set order (call compare_arguments &arena &nodes &trees &records &modules other/specialization function/specialization budget))))
-					(if (order.eq 2i32) (then (set output/error invalid_name_input) (return)))
-					(if order.ltz (then (set rank rank.inc)))))
-			(if needed.not (then (set rank 0u32)))
-			(call append_raw_owner &arena &nodes &modules function/file function/origin rank (&mut output))))
+		(:doc "Copy the original function identifier with its once-prepared compact owner-local discriminator.")
+		(params (arena &[]u8) (nodes &[]SourceNode) (modules &ModuleNames) (function ScalarFunction)
+			(rank u32) (output (mut NameBuffer))) (returns void)
+		(body (call append_raw_owner &arena &nodes &modules function/file function/origin rank (&mut output))))
 
 	(fn append_builtin_owner
 		(:doc "Keep ownerless structural helpers in a separate underscore namespace with their fixed builtin category and compact local rank.")
@@ -113,47 +90,14 @@
 				(else (call name_span (&mut output) &builtin_word 0u32 builtin_word.len)))))
 
 	(fn append_record_key
-		(:doc "Rank exact retained layouts inside their readable defining owner, without serializing structural or generic operand tuples.")
+		(:doc "Copy a checked layout's readable owner with the exact rank already shared by its canonical aliases.")
 		(params (arena &[]u8) (nodes &[]SourceNode) (trees &[]ScalarTree)
-			(records &[]ScalarRecord) (modules &ModuleNames) (row i32)
-			(output (mut NameBuffer)) (budget u32)) (returns void)
+			(records &[]ScalarRecord) (modules &ModuleNames) (row i32) (rank u32)
+			(output (mut NameBuffer))) (returns void)
 		(body
-			(let fact (call record_name_fact &records row budget))
-			(let owner (call fact_name_owner &arena &nodes &trees &records fact budget))
-			(let valid (call compare_type_facts &arena &nodes &trees &records &modules fact fact budget))
-			(if (bool:or (owner/file.eq -2i32) valid.not-eqz) (then (set output/error invalid_name_input) (return)))
-			(let-mut needed (fact/kind.not-eq 2u32))
-			(if
-				(:doc "Concrete nominal templates require a discriminator even when only one instance is reachable.")
-				(fact/kind.eq 2u32)
-				(then (set needed records[fact/row.to-u32]/specialization.not-ltz)))
-			(let-mut rank 1u32)
-			(for
-				(:doc "Canonical aliases contribute no extra rank; each actual checked shape is compared only inside its own nominal or builtin owner group.")
-				(let index layout) &records
-				(body
-					(if layout/name.eqz (then (break)))
-					(if (bool:or (call is_specialization_alias layout) (call is_callable_alias layout)) (then (continue)))
-					(let other (call record_name_fact &records index.to-i32 budget))
-					(let other_owner (call fact_name_owner &arena &nodes &trees &records other budget))
-					(if
-						(:doc "Canonical module slots are an equality-only filter before any owner comparison; unrelated modules never require lexical key walks here.")
-						(bool:and owner/file.not-ltz other_owner/file.not-ltz)
-						(then (if (bool:not (call same_module_identity &modules owner/file other_owner/file)) (then (continue)))))
-					(let group (call compare_name_owners &arena &nodes &modules other_owner owner))
-					(if (group.eq 2i32) (then (set output/error invalid_name_input) (return)))
-					(if group.not-eqz (then (continue)))
-					(if
-						(:doc "Only a distinct authored nominal scope can force an ordinary type's raw name to acquire a rank; structural helpers do not change ordinary spelling.")
-						(bool:and (fact/kind.eq 2u32) (other/kind.eq 2u32))
-						(then
-							(let scope (call compare_declaration &arena &nodes &modules other_owner/file other_owner/declaration owner/file owner/declaration budget))
-							(if (scope.eq 2i32) (then (set output/error invalid_name_input) (return)))
-							(if scope.not-eqz (then (set needed (bool true))))))
-					(let order (call compare_type_facts &arena &nodes &trees &records &modules other fact budget))
-					(if (order.eq 2i32) (then (set output/error invalid_name_input) (return)))
-					(if order.ltz (then (set rank rank.inc)))))
+			(let fact (call record_name_fact &records row nodes.len))
+			(let owner (call fact_name_owner &arena &nodes &trees &records fact nodes.len))
+			(if (owner/file.eq -2i32) (then (set output/error invalid_name_input) (return)))
 			(if owner/file.ltz (then (call append_builtin_owner owner rank (&mut output)) (return)))
-			(if needed.not (then (set rank 0u32)))
 			(call append_raw_owner &arena &nodes &modules owner/file owner/declaration rank (&mut output))))
 )

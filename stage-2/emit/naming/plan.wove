@@ -11,7 +11,7 @@
 
 	(use wove-file "./canonical.wove" (only append_function_key append_record_key append_raw_owner))
 
-	(use wove-file "./bindings.wove" (only binding_scope_rank))
+	(use wove-file "./ranks.wove" (only prepare_name_ranks))
 
 	(use wove-file "./inputs.wove" (only graph_module_name_inputs))
 
@@ -69,7 +69,7 @@
 	(fn prepare_binding_name
 		(:doc "Cache only a selected referenced binding's original declaration, shared by its storage and all references.")
 		(params (arena &([] u8)) (nodes &([] SourceNode)) (trees &([] ScalarTree))
-			(statements &[]ScalarStatement) (expressions &[]ScalarExpression) (plan (mut NamePlan)) (selected u32)) (returns void)
+			(statements &[]ScalarStatement) (ranks &[]u32) (plan (mut NamePlan)) (selected u32)) (returns void)
 		(body
 			(let name statements[selected]/target)
 			(if (bool:or name.ltz (name.to-u32.not-lt nodes.len)) (then (set plan/error invalid_name_input) (return)))
@@ -78,9 +78,7 @@
 			(let node nodes[name.to-u32])
 			(let file (call tree_owner &trees name))
 			(let start (call name_width &plan/spellings))
-			(let rank (call binding_scope_rank &arena &nodes &trees &plan/modules &statements &expressions selected))
-			(if rank/known.not (then (call name_plan_failure (&mut plan) invalid_name_input file node) (return)))
-			(call append_raw_owner &arena &nodes &plan/modules file node/parent rank/value (&mut plan/spellings))
+			(call append_raw_owner &arena &nodes &plan/modules file node/parent ranks[selected] (&mut plan/spellings))
 			(let end (call name_width &plan/spellings))
 			(let error plan/spellings/error)
 			(if
@@ -129,14 +127,28 @@
 				(functions ([]:alloc NameRange functions.len)) (records ([]:alloc NameRange records.len))
 				(nodes ([]:alloc NameRange nodes.len)) (error error) (file file) (start start) (end end)))
 			(if error.not-eqz (then (return (move plan))))
-			(let budget nodes.len)
+			(let function_ranks (call prepare_name_ranks &arena &nodes &trees &records (& plan/modules) &functions &statements &expressions 0u32))
+			(if
+				(:doc "No function spelling is published when any authoritative retained argument or declaration fact is inconsistent.")
+				function_ranks/error.not-eqz
+				(then
+					(set plan/error function_ranks/error)
+					(if
+						(:doc "A failed individual retained fact keeps its existing defining source location.")
+						function_ranks/row.not-ltz
+						(then
+							(let function functions[function_ranks/row.to-u32])
+							(set plan/file function/file)
+							(let name nodes[function/name.to-u32]) (set plan/start name/start) (set plan/end name/end)))
+					(return (move plan))))
+			(let function_values (& function_ranks/values))
 			(for
 				(:doc "Store one stem per checked function; negative foreign-wrapper ordinals remain lookup-only views of the same slot.")
 				(let index) (range 0i32 (call checked_function_count &functions))
 				(body
 					(let function functions[index.to-u32])
 					(let start (call name_width &plan/spellings))
-					(call append_function_key &arena &nodes &trees &records &plan/modules &functions function (&mut plan/spellings) budget)
+					(call append_function_key &arena &nodes &plan/modules function function_values[index.to-u32] (&mut plan/spellings))
 					(let end (call name_width &plan/spellings))
 					(let error plan/spellings/error)
 					(if
@@ -144,19 +156,28 @@
 						error.not-eqz
 						(then (call name_plan_failure (&mut plan) error function/file nodes[function/name.to-u32]) (return (move plan))))
 					(call store_name_range (&mut plan/functions) index.to-u32 start end)))
+			(let record_ranks (call prepare_name_ranks &arena &nodes &trees &records (& plan/modules) &functions &statements &expressions 1u32))
+			(if
+				(:doc "All checked layouts share one fact-based rank preparation across aliases and emitted units.")
+				record_ranks/error.not-eqz
+				(then (set plan/error record_ranks/error) (return (move plan))))
+			(let record_values (& record_ranks/values))
 			(for
 				(:doc "Checked layouts retain compact owner-local ranks independently of discovery or requester order.")
 				(let index layout) &records
 				(body
 					(if layout/name.eqz (then (break)))
 					(let start (call name_width &plan/spellings))
-					(call append_record_key &arena &nodes &trees &records &plan/modules index.to-i32 (&mut plan/spellings) budget)
+					(call append_record_key &arena &nodes &trees &records &plan/modules index.to-i32 record_values[index] (&mut plan/spellings))
 					(let end (call name_width &plan/spellings))
 					(if
 						(:doc "A failed layout key retains its preparation failure instead of publishing a partial stem.")
 						plan/spellings/error.not-eqz
 						(then (set plan/error plan/spellings/error) (set plan/file layout/file) (return (move plan))))
 					(call store_name_range (&mut plan/records) index start end)))
+			(let binding_ranks (call prepare_name_ranks &arena &nodes &trees &records &plan/modules &functions &statements &expressions 2u32))
+			(if binding_ranks/error.not-eqz (then (set plan/error binding_ranks/error) (return (move plan))))
+			(let binding_values (& binding_ranks/values))
 			(for
 				(:doc "Only actual used module storage and native string bindings need file-scope node names.")
 				(let index row) &statements
@@ -164,11 +185,11 @@
 					(if
 						(:doc "Both declaration and planned use select immutable Wove module storage.")
 						(bool:and (row/kind.eq 62u32) (expressions[index]/kind.eq 62u32))
-						(then (call prepare_binding_name &arena &nodes &trees &statements &expressions (&mut plan) index)))
+						(then (call prepare_binding_name &arena &nodes &trees &statements &binding_values (&mut plan) index)))
 					(if
 						(:doc "Native integer and object declarations retain their actual C names; only C strings acquire a Wove view.")
 						(bool:and (row/kind.eq c_constant_binding) (row/type.eq 34u32))
-						(then (call prepare_binding_name &arena &nodes &trees &statements &expressions (&mut plan) index)))))
+						(then (call prepare_binding_name &arena &nodes &trees &statements &binding_values (&mut plan) index)))))
 			(let callbacks &helpers/callbacks)
 			(for
 				(:doc "Callback keys consume the same actual site list as the preamble rather than reselecting adapters.")
