@@ -13,6 +13,8 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from host_recipe import check_step, read_recipe, snapshot
+
 
 # Interpret inline UTF-8 and file-backed data without normalizing newlines.
 def phase_bytes(value, fixtures):
@@ -208,9 +210,9 @@ def check_c_patterns(label, generated, patterns):
 # Check retained C and executable publication.
 def check_binary(label, root, options, target, retained, result, patterns, previous, existing_c, extra_retained=(), retained_directory=None):
 	check_c_artifacts(root, retained, existing_c, extra_retained)
-	generated = (root / retained).read_text()
-	# Apply the same retained-C pattern checks used by cc fixtures.
-	check_c_patterns(label, generated, patterns)
+	# Legacy rows still use retained-C assertions until their semantic oracles are migrated.
+	if patterns:
+		check_c_patterns(label, (root / retained).read_text(), patterns)
 	# Additional outputs use manifest-supplied path and regex assertions.
 	for path, checks in options.get("files", {}).items():
 		content = (root / path).read_text()
@@ -287,6 +289,14 @@ def publication_snapshot(root):
 	return {path.relative_to(root): entry_snapshot(path) for path in root.rglob("*")}
 
 
+# Reuse the host recipe runner for manifest-owned observations of the same staged project.
+def check_queries(compiler, fixtures, root, label, queries, before, env):
+	saved = {}
+	# Each command resolves its byte anchors and JSON comparisons from external data.
+	for step in queries:
+		check_step(compiler, fixtures, root, root, {"label": label}, step, before, {}, env, saved)
+
+
 # Exercise one invocation with the project and files specified by its fixture row.
 def check_case(compiler, clang, runtime, fixtures, row):
 	label, inputs, argv, status, target, retained, value, diagnostic, *options = row
@@ -295,6 +305,10 @@ def check_case(compiler, clang, runtime, fixtures, row):
 	tool = json.loads(options[2]) if len(options) > 2 else None
 	preserve = len(options) > 3 and options[3] == "preserve"
 	phases = json.loads(options[4]) if len(options) > 4 else {}
+	queries = read_recipe(fixtures / phases["queries"]["file"]) if "queries" in phases else []
+	# Post-build observations must follow a successful invocation whose artifacts were checked.
+	if queries and (preserve or int(status)):
+		raise ValueError(f"{label}: query phases require a successful emitting invocation")
 	# Host-adaptive cases keep platform choices and expectations in their external manifest.
 	if "platforms" in phases and sys.platform not in phases["platforms"]:
 		return
@@ -341,6 +355,7 @@ def check_case(compiler, clang, runtime, fixtures, row):
 				os.link(root / source["hardlink"], root / destination)
 			elif isinstance(source, dict) and "symlink" in source:
 				(root / destination).symlink_to(source["symlink"])
+		query_before = {name: snapshot(root / name) for name in entries} if queries else {}
 		# Existing C paths can also be Wove inputs. A failed command must preserve their bytes.
 		existing_c = {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*.c") if path.is_file()}
 		stages = {path.relative_to(root): path.read_bytes() for path in root.rglob("main.c.*") if path.is_file()}
@@ -399,21 +414,23 @@ def check_case(compiler, clang, runtime, fixtures, row):
 			# Multiple-entry builds declare each additional executable and its run expectation.
 			for extra in phases.get("runs", []):
 				run_program(root, root / extra["program"], label, fixtures, extra, "run " + extra["program"])
+			check_queries(compiler, fixtures, root, label, queries, query_before, env)
 			return
 		# cc leaves the requested target alone even when a file already occupies that path.
 		assert entry_snapshot(root / target) == target_before, (label, target)
 		check_c_artifacts(root, retained, existing_c, compile_options.get("retained", []))
 		assert {path.relative_to(root): path.read_bytes() for path in root.rglob("main.c.*") if path.is_file()} == stages, label
 		if retained != "-":
-			generated = (root / retained).read_text()
-			# The case can count defining symbols without pinning installation-dependent hashes.
-			check_c_patterns(label, generated, patterns)
+			# Legacy rows still use retained-C assertions until their semantic oracles are migrated.
+			if patterns:
+				check_c_patterns(label, (root / retained).read_text(), patterns)
 			# Legacy cc execution cases link retained C after verifying the compiler phase.
 			if run_expected is not None:
 				program = root / "result"
 				subprocess.run([*clang, *flags, "-I", Path("runtime").resolve(), str(root / retained), runtime, "-o", str(program)],
 					cwd=root, check=True, timeout=30)
 				run_program(root, program, label, fixtures, run_expected)
+		check_queries(compiler, fixtures, root, label, queries, query_before, env)
 
 
 # Read tab-separated manifest rows, skipping headers and comments.
