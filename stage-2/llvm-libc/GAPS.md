@@ -52,14 +52,14 @@ remains open.
 | `stdbit.h` | All 70 typed functions and four version/endian constants | The 14 type-generic operations |
 | `semaphore.h` | Checked-name unlink | Named-handle failure sentinels and unnamed semaphore initialization/destruction protocols |
 | `search.h` | Table creation/destruction | Retained entries, search results, and callbacks |
-| `sched.h` | Yield, policy limits, Linux process-policy/CPU queries, and scalar policies | Parameter records, affinity sets, and setters |
+| `sched.h` | Yield, policy limits, Linux process-policy/CPU queries, scalar policies, and native process parameter/interval calls | Affinity masks and variable CPU sets |
 | `pwd.h` | Enumeration controls and caller-backed UID/name lookups with explicit status | Static record getters and nullable string projections; the record exposes only native UID/GID fields |
 | `nl_types.h` | `NL_SETD` and `NL_CAT_LOCALE` | Catalog handles, the native failure sentinel, and borrowed message lifetimes |
 | `netinet/tcp.h` | `TCP_NODELAY` and optional `TCP_MAXSEG` | Other options and protocol records |
 | `netinet/in.h` | Native address/port aliases and selected protocol, address, and text-length constants | Address records and packet layouts |
 | `netdb.h` | Enumeration controls, copied error messages, and scalar error constants | Static database records and linked address-info result ownership |
 | `net/if.h` | Native unsigned interface index lookup | Interface lists, retained names, and name-buffer extents |
-| `mqueue.h` | Native descriptor/attribute types and close/unlink/getattr | Queue creation, data buffers, and retained notifications |
+| `mqueue.h` | Native descriptor/attribute types, close/unlink, and get/set attributes | Queue creation, data buffers, and retained notifications |
 | `arpa/inet.h` | Checked IPv4 parse and native-width byte-order conversions | Static formatting results and address buffer contracts |
 
 `strxfrm` writes a bounded mutable byte view and preserves its native `size_t`
@@ -794,11 +794,12 @@ declaration through ordinary bridge imports.
 | --- | --- |
 | `gettimeofday`, `struct timeval`, `time_t`, and `suseconds_t` | The caller supplies a mutable `Timeval` loan. The binding supplies a fixed typed `void *` null and preserves the C status. The project and bundled fixtures check a seeded full-width value, live field writes, and the raw status against C. |
 | `struct timezone` and the nonnull timezone operand | Darwin extension and glibc miscellaneous profiles expose the legacy record. The native formal remains `void *` in every tested profile. The bundled `gettimeofday_timezone` binding lends a complete mutable `Timezone` in place through `c-ext-void-ptr`. A native oracle checks the C prototype, status, and both output records on Darwin and glibc. [Compiler support #694](https://github.com/wove-lang/wove/issues/694) |
-| `struct itimerval`, `ITIMER_REAL`, `ITIMER_VIRTUAL`, `ITIMER_PROF`, `getitimer`, and `setitimer` | The selector uses the native `int` on Darwin and glibc's `__itimer_which_t` across GNU and standard profiles. Both records contain canonical `Timeval` members. The fixture reads all three timers and verifies a process-local update, the saved previous setting, and restoration before expiration. Passing a null previous-setting pointer needs the nullable record contract. [Compiler prerequisite #686](https://github.com/wove-lang/wove/issues/686) |
+| `struct itimerval`, `ITIMER_REAL`, `ITIMER_VIRTUAL`, `ITIMER_PROF`, `getitimer`, and `setitimer` | The selector uses the native `int` on Darwin and glibc's `__itimer_which_t` across GNU and standard profiles. Both records contain canonical `Timeval` members. The fixture reads all three timers and verifies a process-local update, the saved previous setting, and restoration before expiration. The nullable previous-setting operand discards that output. A separate fixture disarms and restores its process timer through explicit null and compares an invalid-selector status/errno against C. [Nullable record contract #686](https://github.com/wove-lang/wove/issues/686) |
 | `select`, `fd_set`, and `FD_*` | The general descriptor-set slice needs all four nullable native record arguments and fixtures for the actual platform macros. Glibc re-exposes the descriptor-set interfaces from `<sys/select.h>`. Darwin exposes `FD_COPY` in extension profiles. [Compiler prerequisite #686](https://github.com/wove-lang/wove/issues/686) |
-| `adjtime` and `settimeofday` | Darwin extension and glibc miscellaneous profiles expose these clock-setting interfaces. Their native shared and mutable record pointer positions can be nullable. [Compiler prerequisite #686](https://github.com/wove-lang/wove/issues/686) |
+| `adjtime` and `settimeofday` | Bundled through nullable shared and mutable native record loans. Each pointer and null combination compiles and links in the exposed profiles; these fixtures have no runtime invocations. Strict profiles exercise Clang's original unavailable-call diagnostics. Raw privilege, status and legacy timezone semantics remain native. [Nullable record contract #686](https://github.com/wove-lang/wove/issues/686) |
 | `utimes`, `futimes`, `lutimes`, and `futimesat` | The file-time group needs an exact borrowed pair of native `timeval` values and the null form for current time. The audited headers always expose `utimes`, gate `futimes` and `lutimes` in extension profiles, and expose `futimesat` only on GNU glibc. |
-| `timeradd`, `timersub`, `timerclear`, `timerisset`, `timercmp`, `timevalcmp`, `TIMEVAL_TO_TIMESPEC`, and `TIMESPEC_TO_TIMEVAL` | These extension macros need per-operation fixtures and exact pointer contracts. Comparison macros take an operator token. The conversion macros are GNU-only on glibc and appear in Darwin extension profiles. Darwin also exposes `timevalcmp`. |
+| `timeradd`, `timersub`, `timerclear`, `timerisset`, `TIMEVAL_TO_TIMESPEC`, and `TIMESPEC_TO_TIMEVAL` | Bundled with exact shared inputs and disjoint mutable outputs. Native C oracles cover carry/borrow normalization, full-width and negative seconds, clearing/truth, conversion and truncation. `TIMESPEC_TO_TIMEVAL` preserves the native timeval-first argument order. Hidden profiles retain Clang diagnostics; the conversion macros require GNU glibc or the exposed Darwin profiles. |
+| `timercmp` and Darwin `timevalcmp` | Comparator macros take a C operator token and remain separate from the fixed-arity arithmetic operations. |
 | Darwin `struct timeval64`, `struct clockinfo`, and `DST_*` | These are extension-profile members for separate coverage. The portable wall-time binding uses the native `struct timeval` and a typed null timezone. |
 
 ## Bundled `<sys/statvfs.h>` filesystem capacity
@@ -963,6 +964,29 @@ separate. `clock` and `CLOCKS_PER_SEC` retain the canonical-identity choice
 described above: `time.Clock` is `clockid_t`, while `sys/times.ClockTicks` is
 `clock_t`; neither name may be silently substituted or duplicated.
 
+## Native scheduling parameters and message-queue attributes
+
+The Linux `sched.h` slice includes complete native `Parameters`
+(`struct sched_param`) with its standard `sched_priority` field,
+`sched_getparam`, `sched_setparam`, `sched_setscheduler` and
+`sched_rr_get_interval`. The interval uses the canonical `time.Stamp`
+representation. Query fixtures compare current native priority/interval records
+against C; setter failure fixtures use an invalid process identifier, preserving
+raw status and `errno` without changing another process's scheduling policy.
+The inspected Darwin header does not declare this function family, so these
+provider members retain Linux cfg guards. Affinity sets remain separate.
+[LLVM scheduling checklist](https://libc.llvm.org/headers/sched.html) ·
+[GNU native scheduling reference](https://sourceware.org/glibc/manual/latest/html_node/Basic-Scheduling-Functions.html)
+
+Linux `mq_setattr` accepts a shared native `Attributes` record and an optional,
+disjoint mutable previous-attributes loan. The fixture toggles `O_NONBLOCK` on
+its own queue descriptor, checks that the other supplied fields are ignored,
+compares previous and queried attributes, restores flags with a null previous
+output, and closes/unlinks the queue. An invalid descriptor compares raw status
+and `errno` against C. The queue handle keeps its existing caller-managed lifetime;
+creation, message buffers and retained notifications remain separate.
+[Native queue-attribute reference](https://man7.org/linux/man-pages/man3/mq_setattr.3.html)
+
 ## Bundled `<pthread.h>` scalar queries
 
 The bounded [member follow-up #1592](https://github.com/wove-lang/wove/issues/1592)
@@ -981,6 +1005,16 @@ reference. Mutex/condition coordination keeps the peer alive through the main
 observations. Normal, partial setup, live-peer failure, and early completion
 paths join every created peer before destroying its backing. An instrumented
 process may already have created a thread before its first query.
+
+The provider also exposes `pthread_getconcurrency` and `pthread_setconcurrency`
+as native `i32` functions. This is a process concurrency hint, not a live-thread
+count or a scheduling guarantee. Zero delegates policy to the implementation;
+set returns its native error number independently of `errno`. The fixture
+compares negative, zero and positive requests against C and restores the original
+hint. Darwin exposes the pair in all four screened feature profiles; the retained
+glibc headers expose it under XOpen and GNU extensions. Hidden glibc calls retain
+Clang diagnostics for equivalent project and bundled declarations.
+[POSIX concurrency reference](https://pubs.opengroup.org/onlinepubs/9699919799/functions/pthread_setconcurrency.html)
 
 This slice does not expose `pthread_t`, thread creation or retained callbacks,
 attributes, cancellation, synchronization storage, initialization protocols,
