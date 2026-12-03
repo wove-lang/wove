@@ -49,5 +49,5 @@ explain: indirect-argument-results `inner-indirect` and `inner-inline`, and
 callable-argument-results `indirect-outer`. Their paired JSON/human and graph
 contexts adopt only the proven reason-45 facts. Inputs, flags, status, primary
 spans and publication rules stay unchanged. The own operator-root control retains the actual #1805 base reason-35 output;
-pending assignment PR fixtures remain frozen until that change becomes the
-actual base.
+the own assignment-root control retains the actual #1808 base reason-44
+output.
