@@ -444,7 +444,7 @@ $(STAGE2)/inspect/native-retry: tests/stage-2/inspect/native_facts/main.wove $(C
 .PHONY: test-expression-kinds
 test-expression-kinds:
 	$(PYTHON) tools/check-expression-kinds.py stage-2/ir/expression/kinds.wove
-	$(PYTHON) tests/stage-2/expression-kinds/check.py tools/check-expression-kinds.py stage-2/ir/expression/kinds.wove
+	$(PYTHON) tests/stage-2/expression-kinds/check.py tools/check-expression-kinds.py stage-2/ir/expression/kinds.wove tests/stage-2/expression-kinds/cases.jsonc
 
 # Preserve encoded operation boundaries and ordinary/deferred lowering through the final compiler.
 test-stage-2-utilities: test-expression-kinds test-expression-kind-operations
