@@ -1,0 +1,70 @@
+(module inspect_selected_expression_facts
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Prepare the bounded selected-expression projection once before serialization retries, without another graph pass or semantic analysis.")
+
+	(use wove-file "./select.wove" (only (type ExpressionInstance) (type ExpressionSelection) select_expression_instances))
+	(use wove-file "./binding.wove" (only selected_local_binding))
+	(use wove-file "./place.wove" (only (type ExpressionPlace) no_expression_place expression_place_fact))
+	(use wove-file "./provenance.wove" (only (type ExpressionProvenance) no_expression_provenance expression_provenance_fact))
+	(use wove-file "./roles.wove" (only expression_role (value expression_write_role)))
+	(use wove-file "../plan.wove" (only (type FunctionPlan)))
+
+
+	(struct ExpressionFact
+		(:doc "Cache selected type, role, place and immediate provenance independently of JSON capacity; the hit preserves original and normalized identities.")
+		(fields (hit ExpressionInstance) (type u32) (role u32) (place ExpressionPlace) (provenance ExpressionProvenance)))
+
+	(struct ExpressionFacts
+		(:doc "Own one completed bounded source selection and its prepared projections for all output attempts.")
+		(fields (selection ExpressionSelection) (rows []ExpressionFact)))
+
+	(fn expression_instance_at
+		(:doc "Copy one POD hit through a short selection loan before its owner is moved into the final fact bundle.")
+		(params (selection &ExpressionSelection) (index u32)) (returns ExpressionInstance)
+		(body (let rows &selection/rows) (return rows[index])))
+
+	(fn prepare_expression_fact
+		(:doc "Keep a checked local write destination distinct from an evaluated expression, using only the accepted statement's exact selected declaration.")
+		(params (arena &[]u8) (plan &FunctionPlan) (hit ExpressionInstance)) (returns ExpressionFact)
+		(body
+			(let-mut fact (ExpressionFact.new (hit hit) (type 0u32) (role 0u32)
+				(place (call no_expression_place)) (provenance (call no_expression_provenance))))
+			(if plan/bodies_valid.not (then (return fact)))
+			(let functions &plan/functions) (let expressions &plan/expressions) (let statements &plan/statements) (let nodes &plan/nodes)
+			(let function functions[hit/instance.to-u32])
+			(if
+				(:doc "An accepted bare destination is not an unvisited value: its statement already names the precise mutable local and its declared type.")
+				hit/statement.not-ltz
+				(then
+					(let statement statements[hit/statement.to-u32])
+					(let declaration nodes[statement/target.to-u32]/parent)
+					(let target statements[declaration.to-u32])
+					(let binding (call selected_local_binding &arena &plan function statement/target))
+					(set fact/type target/type)
+					(set fact/role expression_write_role)
+					(set fact/place/root hit/row)
+					(set fact/place/binding binding)
+					(set fact/place/writable_known binding/known)
+					(set fact/place/writable (binding/known.and binding/rebindable))
+					(return fact)))
+			(set fact/type expressions[hit/row.to-u32]/type)
+			(set fact/role (call expression_role &arena &plan hit/row))
+			(set fact/place (call expression_place_fact &arena &plan function hit/row))
+			(set fact/provenance (call expression_provenance_fact &arena &plan function hit/row))
+			(return fact)))
+
+	(fn collect_expression_facts
+		(:doc "Select only the requested bodies and prepare their retained hits once; failed bodies authorize no expression-array reads.")
+		(params (arena &[]u8) (plan &FunctionPlan) (file i32) (position u32)) (returns ExpressionFacts)
+		(body
+			(let selection (call select_expression_instances &arena &plan file position))
+			(let-mut rows ([]:alloc ExpressionFact selection/count))
+			(for
+				(:doc "Only the bounded retained hits need root/member/provenance walks, independent of graph size and output retries.")
+				(let index) (range 0u32 selection/count)
+				(body
+					(let hit (call expression_instance_at &selection index))
+					(rows.set index (call prepare_expression_fact &arena &plan hit))))
+			(return (ExpressionFacts.new (selection (move selection)) (rows (move rows))))))
+)
