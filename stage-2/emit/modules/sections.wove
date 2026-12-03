@@ -4,11 +4,11 @@
 	(:doc "Index one completed ownership catalog and checked body scopes for module artifact writers, without copying graph owners or repeating semantic selection.")
 
 	(use wove-file "./types.wove" (only (type ModuleOwnership) (value module_support) (value structural_support)
-		(value support_entity) (value function_entity) (value storage_entity)))
+		(value support_entity) (value function_entity) (value layout_helper_entity) (value storage_entity)))
 
 	(use wove-file "./rows.wove" (only (type RowSections) prepare_row_sections empty_row_sections))
 
-	(use wove-file "../names.wove" (only (value module_data_role) (value bridge_string_backing_role)))
+	(use wove-file "../names.wove" (only (value module_data_role) (value bridge_string_backing_role) (value worker_drop_role)))
 
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 
@@ -18,10 +18,14 @@
 
 	(use wove-file "../../scalar/flow.wove" (only (type ScalarStatement)))
 
+	(use wove-file "../prepared/helpers.wove" (only (type PreparedHelpers)))
+
+	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord) layout_count))
+
 	(struct ModuleSections
 		(:doc "Module positions retain the existing worklist order. One optional final structural section owns exact structural rows, while runtime/product support stays explicit in the catalog.")
 		(fields (entities RowSections) (functions RowSections) (storage RowSections) (body_rows RowSections)
-			(function_owner []i32) (storage_owner []i32) (count u32) (structural i32) (complete bool)))
+			(function_owner []i32) (storage_owner []i32) (worker_by_function []i32) (worker_drops []u8) (count u32) (structural i32) (complete bool)))
 
 	(fn empty_module_sections
 		(:doc "No partially grouped artifacts escape invalid preparation.")
@@ -29,6 +33,7 @@
 		(body (return (ModuleSections.new (entities (call empty_row_sections)) (functions (call empty_row_sections))
 			(storage (call empty_row_sections)) (body_rows (call empty_row_sections))
 			(function_owner ([]:alloc i32 0u32)) (storage_owner ([]:alloc i32 0u32))
+			(worker_by_function ([]:alloc i32 0u32)) (worker_drops ([]:alloc u8 0u32))
 			(count 0u32) (structural -1i32) (complete (bool false))))))
 
 	(fn absent_owners
@@ -63,7 +68,7 @@
 	(fn prepare_module_sections
 		(:doc "Index catalog entities, definitions, primary storage and checked body rows once; future workers borrow only their selected ranges.")
 		(params (catalog &ModuleOwnership) (nodes &[]SourceNode) (functions &[]ScalarFunction)
-			(statements &[]ScalarStatement)) (returns ModuleSections)
+			(statements &[]ScalarStatement) (records &[]ScalarRecord) (helpers &PreparedHelpers)) (returns ModuleSections)
 		(body
 			(let facts &catalog/entities) (let slots &catalog/work/slots)
 			(if (bool:or catalog/complete.not (catalog/count.gt facts.len)) (then (return (call empty_module_sections))))
@@ -80,6 +85,17 @@
 			(let-mut storage_owners (call absent_owners statements.len))
 			(let-mut storage_names (call absent_owners nodes.len))
 			(let-mut body_owners (call absent_owners nodes.len))
+			(let-mut worker_by_function (call absent_owners functions.len))
+			(let-mut worker_drops ([]:alloc u8 (i32:to-u32 (call layout_count &records))))
+			(let workers &helpers/workers)
+			(if (helpers/worker_count.gt workers.len) (then (return (call empty_module_sections))))
+			(for
+				(:doc "The retained worker prefix supplies exact context and job facts through a direct function-to-adapter lookup.")
+				(let index) (range 0u32 helpers/worker_count)
+				(body
+					(let target workers[index]/target)
+					(if (bool:or target.ltz (target.to-u32.not-lt functions.len)) (then (return (call empty_module_sections))))
+					(worker_by_function.set target.to-u32 index.to-i32)))
 			(for
 				(:doc "Every catalog fact retains its checked row and logical owner; only primary storage facts select a definition.")
 				(let index) (range 0u32 catalog/count)
@@ -92,6 +108,12 @@
 						(else (if (fact/support.not-eq module_support) (then (return (call empty_module_sections))))))
 					(if (bool:or owner.ltz (owner.to-u32.not-lt count)) (then (return (call empty_module_sections))))
 					(entity_owners.set index owner)
+					(if
+						(:doc "Erased worker destructors retain the exact once-selected payload row instead of being rediscovered by every adapter writer.")
+						(bool:and (fact/kind.eq layout_helper_entity) (fact/symbol.eq worker_drop_role))
+						(then
+							(if (bool:or fact/row.ltz (fact/row.to-u32.not-lt worker_drops.len)) (then (return (call empty_module_sections))))
+							(worker_drops.set fact/row.to-u32 1u8)))
 					(if
 						(:doc "All checked functions retain their defining owner; only actual bodies contribute body rows.")
 						(fact/kind.eq function_entity)
@@ -115,5 +137,6 @@
 			(let complete (bool:and (entities/complete.and definitions/complete) (storage/complete.and bodies/complete)))
 			(return (ModuleSections.new (entities (move entities)) (functions (move definitions)) (storage (move storage))
 				(body_rows (move bodies)) (function_owner (move function_owners)) (storage_owner (move storage_names))
+				(worker_by_function (move worker_by_function)) (worker_drops (move worker_drops))
 				(count count) (structural structural) (complete complete)))))
 )
