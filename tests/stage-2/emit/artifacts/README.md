@@ -1,0 +1,30 @@
+<!--
+Copyright (c) 2026 wove contributors
+SPDX-License-Identifier: MIT OR Apache-2.0
+-->
+
+The Wove writer loads and checks one graph, prepares immutable names and helper
+facts, and writes one C/header pair for each reached module plus explicit
+structural support when needed. It emits an explicit source manifest. The native
+orchestrator passes every manifest input and the actual runtime source to one
+Clang compile command, then links the exact object list separately. It reads no
+C or header contents. Wove verifiers own the behavioral assertions.
+
+Cases cover interleaved by-value generic layouts, shared Wove/native storage,
+worker payload owners, generic defining modules, callback captures, snapshot
+release callbacks and blocking shared-context workers. Generated programs run
+under ASan/UBSan.
+
+The native inline controls reuse the existing separately compiled fixture library
+and modes 0, 1, 2 and 3. Shared ordinary native declarations acquire one pointer
+slot in their authored bridge owner. The slot uses the native compiler's exact
+`__typeof__(&symbol)` type and the existing cached function key in role `P`.
+Importers invoke the stored pointer value through the existing argument/result
+adaptation. Owner-local calls and macro/projection lowering retain their native
+spelling. The selected-role control checks exact selection and ordinary collision
+preflight. A combined-unit name plan is rejected by module artifact preparation.
+
+Mode 3 is a native fixture address control. It does not take a Wove native
+function reference. `native-reference.wove` preserves the currently rejected
+`fn-ref abs` probe outside this admitted suite; language admission is tracked
+separately in [#1775](https://github.com/wove-lang/wove/issues/1775).
