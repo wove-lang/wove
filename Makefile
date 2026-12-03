@@ -262,7 +262,19 @@ test-stage-2-interop-headers-ci:
 # Offer the independent numeric work before the remaining native inventory.
 test-stage-2-interop-native: test-native-numeric $(GRAPH_INTEROP_TESTS) \
 	$(filter-out test-native-numeric,$(NATIVE_INTEROP_CHECKS)) test-stage-2-clang test-stage-2-f80
-test-stage-2-interop-native: test-native-byte-snapshot-failures test-native-packed-snapshot-failures
+test-stage-2-interop-native: test-native-byte-snapshot-failures test-native-packed-snapshot-failures test-native-generic-integer-facts
+
+# Check nominal native generic reuse and collision handling through checked Wove facts.
+.PHONY: test-native-generic-integer-facts
+test-native-generic-integer-facts: $(TEST_COMPILER) $(STAGE2)/generics/native-keys
+	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/generic-native-integers/facts.jsonc" --value keys "$(abspath $(STAGE2)/generics/native-keys)"
+
+# Compile the checked-key fixture with the final compiler and strict native sanitizer checks.
+$(STAGE2)/generics/native-keys: tests/stage-2/generics/native_keys.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
 
 # Keep complete header cases, runtime outcomes and native macro queries identical across shards.
 .PHONY: test-stage-2-header-shards
