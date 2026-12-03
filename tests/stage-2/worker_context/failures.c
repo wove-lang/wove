@@ -79,7 +79,7 @@ static wvrt_array *handle(const void *shared, wvrt_array *job, int32_t file, uin
 	require(shared == &context && *(const unsigned *)shared == 1747);
 	require(!pthread_equal(caller, pthread_self()));
 	atomic_fetch_add(&started, 1);
-	if (fail_result) { fail_malloc = 1; }
+	if (fail_result && *(const uint32_t *)job->wvrt_items == 4) { fail_malloc = 1; }
 	Result result = {job};
 	wvrt_array *boxed = WVRT_WORKER_TRY_PACK(Result, result, drop_result);
 	atomic_fetch_add(&finished, 1);
@@ -112,6 +112,7 @@ int main(int argc, char **argv) {
 	for (uint32_t index = 0; index < 9; ++index) {
 		wvrt_array *job = wvrt_array_new_at_span(1, sizeof(uint32_t), _Alignof(uint32_t), 0, 0, 0);
 		job->wvrt_drop_element = drop_job;
+		*(uint32_t *)job->wvrt_items = index;
 		((wvrt_array **)jobs->wvrt_items)[index] = job;
 	}
 	atexit(check_exit);
@@ -120,6 +121,11 @@ int main(int argc, char **argv) {
 	if (argc > 2 && argv[1][0] == 'c') { fail_calloc = atoi(argv[2]); }
 	if (argc > 1 && argv[1][0] == 't') { fail_create = 1; }
 	if (argc > 1 && argv[1][0] == 'r') { fail_result = true; }
+	// A missing later input still requires every earlier admitted reader to drain.
+	if (argc > 1 && argv[1][0] == 'v') {
+		wvrt_array_drop(((wvrt_array **)jobs->wvrt_items)[4]);
+		((wvrt_array **)jobs->wvrt_items)[4] = NULL;
+	}
 	wvrt_worker_map_layout input = WVRT_WORKER_MAP_ARRAY_LAYOUT;
 	wvrt_worker_map_layout output = WVRT_WORKER_MAP_OWNED_LAYOUT(ResultSlot, drop_slot, Result, drop_result);
 	wvrt_array *results = wvrt_worker_map_on_at_span(pool, &context, handle, jobs, input, output, 0, 1747, 1750);
