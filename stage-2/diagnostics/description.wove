@@ -21,7 +21,7 @@
 			(value uninitialized_owner) (value consumed_owner) (value iteration_loan_conflict) (value possible_loan_conflict)
 			(value struct_field_initializer_value_count) (value struct_field_initializer_type_mismatch) has_struct_field_initializer_type_facts (type DiagnosticContext) (type ArgumentCounts) (value control_condition_type_mismatch) has_control_condition_type_facts (value struct_field_store_value_type_mismatch) has_struct_field_store_value_type_facts (value array_store_value_type_mismatch) has_array_store_value_type_facts (value array_index_type_mismatch) has_array_index_type_facts (value scalar_operator_operand_type_mismatch) has_operator_type_facts (value scalar_return_type_mismatch) has_return_type_facts (value indirect_call_arity) has_indirect_call_arity_facts (value fixed_call_arity) (value immutable_local_assignment) (value unresolved_value) (value unresolved_call) (value unresolved_struct_field) (value scalar_argument_type_mismatch)
 			has_return_value_facts (value return_value_count) has_duplicate_declaration_facts (value duplicate_wove_declaration) has_integer_literal_facts (value invalid_integer_spelling) (value integer_literal_out_of_range) no_diagnostic_context no_source_location has_argument_type_facts argument_type_source_file))
-	(use wove-file "./scalars.wove" (only scalar_name_width write_scalar_name))
+	(use wove-file "./scalars.wove" (only scalar_name_width write_scalar_name scalar_name_valid))
 	(use wove-file "./context.wove" (only has_boolean_operator_type_facts (value local_assignment_type_mismatch) has_local_assignment_type_facts))
 
 	(use wove-file "./context.wove" (only (value indirect_argument_type_mismatch)))
@@ -40,6 +40,11 @@
 	(use wove-file "./control_condition_types.wove" (only write_control_condition_type_message))
 	(use wove-file "../text/copy.wove" (only append_bytes write_bytes))
 	(use wove-file "../text/decimal_write.wove" (only write_decimal_i32))
+
+	(use wove-file "./context.wove" (only (value non_callable_binding)))
+	(use wove-file "./non_callable.wove" (only write_non_callable_message))
+	(let non_callable_reason "call.non_callable_binding")
+	(let non_callable_label "binding declared here")
 
 	(let field_message "cannot resolve field")
 	(let field_suffix " in this struct")
@@ -207,7 +212,7 @@
 
 	(fn write_message
 		(:doc "Choose the primary explanation from the checker's explicit semantic reason.")
-		(params (reason u32) (counts ArgumentCounts) (name &[]u8) (reference &[]u8) (fallback &[]u8) (output (mut []u8))) (returns WriteResult)
+		(params (reason u32) (counts ArgumentCounts) (actual u32) (name &[]u8) (reference &[]u8) (fallback &[]u8) (output (mut []u8))) (returns WriteResult)
 		(body
 			(if (call is_emission_name_reason reason) (then (return (call write_emission_name_message reason (&mut output) (call written_offset 0u32)))))
 			(if (call is_source_reason reason) (then (return (call write_source_message reason (&mut output) (call written_offset 0u32)))))
@@ -218,6 +223,7 @@
 			(if (reason.eq unresolved_value) (then (return (call write_reference_message &unresolved_message &reference (&mut output)))))
 			(if (reason.eq unresolved_struct_field) (then (return (call write_field_reference_message &reference (&mut output)))))
 			(if (reason.eq unresolved_call) (then (return (call write_reference_message &unresolved_call_message &reference (&mut output)))))
+			(if (reason.eq non_callable_binding) (then (return (call write_non_callable_message &name actual (&mut output)))))
 			(if (reason.eq use_after_move) (then (return (call write_subject &moved_message &name (&mut output)))))
 			(if (reason.eq uninitialized_owner) (then (return (call write_subject &uninitialized_message &name (&mut output)))))
 			(if (reason.eq consumed_owner) (then (return (call write_subject &consumed_message &name (&mut output)))))
@@ -254,6 +260,7 @@
 			(if (reason.eq immutable_local_assignment) (then (return (call write_bytes &immutable_reason (&mut output) offset))))
 			(if (reason.eq unresolved_value) (then (return (call write_bytes &unresolved_reason (&mut output) offset))))
 			(if (reason.eq unresolved_call) (then (return (call write_bytes &unresolved_call_reason (&mut output) offset))))
+			(if (reason.eq non_callable_binding) (then (return (call write_bytes &non_callable_reason (&mut output) offset))))
 			(if (reason.eq local_assignment_type_mismatch) (then (return (call write_bytes &local_assignment_type_reason (&mut output) offset))))
 			(if (reason.eq array_store_value_type_mismatch) (then (return (call write_bytes &array_store_type_reason (&mut output) offset))))
 			(if (reason.eq struct_field_store_value_type_mismatch) (then (return (call write_bytes &struct_field_store_type_reason (&mut output) offset))))
@@ -276,6 +283,7 @@
 		(body
 			(if (call is_source_reason reason) (then (return (call write_bytes &opener_label (&mut output) offset))))
 			(if (reason.eq unresolved_struct_field) (then (return (call write_bytes &struct_label (&mut output) offset))))
+			(if (reason.eq non_callable_binding) (then (return (call write_bytes &non_callable_label (&mut output) offset))))
 			(if (reason.eq struct_field_initializer_type_mismatch) (then (return (call write_bytes &initializer_type_label (&mut output) offset))))
 			(if (reason.eq duplicate_wove_declaration) (then (return (call write_bytes &declaration_label (&mut output) offset))))
 			(if (reason.eq scalar_return_type_mismatch) (then (return (call write_bytes &return_type_label (&mut output) offset))))
@@ -331,6 +339,22 @@
 		(returns DiagnosticPacket)
 		(body
 			(let-mut context diagnostic/context)
+			(if
+				(:doc "The binding reason belongs solely to non-warning Source24; normalize its optional type and discard unrelated arity, mismatch and availability fields.")
+				(context/reason.eq non_callable_binding)
+				(then
+					(let binding context/binding)
+					(let declaration context/related)
+					(let actual context/argument_types/actual)
+					(context.set (call no_diagnostic_context))
+					(if
+						(:doc "Wrong-code, argv and warning packets keep their generic standalone behavior.")
+						(bool:and diagnostic/warning.not (bool:and (diagnostic/code.eq 24u32) (diagnostic/location.eq 1u32)))
+						(then
+							(context/reason.set non_callable_binding)
+							(context/binding.set binding)
+							(context/related.set declaration)
+							(if (call scalar_name_valid actual) (then (context/argument_types/actual.set actual)))))))
 			(if
 				(:doc "The reason-only initializer shape belongs solely to non-warning Source24; discard unrelated subject, count, type and declaration fields before either renderer sees it.")
 				(context/reason.eq struct_field_initializer_value_count)
@@ -487,6 +511,7 @@
 				(:doc "Only the selected local name may remain optional binding evidence; no unrelated field or parameter declaration is invented.")
 				(context/reason.eq local_assignment_type_mismatch)
 				(then (context/related.set (call no_source_location))))
+			(let non_callable (context/reason.eq non_callable_binding))
 			(let typed ((call has_local_assignment_type_facts context).or ((call has_struct_field_initializer_type_facts context).or ((call has_control_condition_type_facts context).or ((call has_struct_field_store_value_type_facts context).or ((call has_array_store_value_type_facts context).or ((call has_array_index_type_facts context).or
 				((call has_operator_type_facts context).or ((call has_argument_type_facts context).or (call has_return_type_facts context))))))))))
 			(let source_reason (call is_source_reason context/reason))
@@ -513,7 +538,7 @@
 			(let parameter &(related_source.range parameter_first parameter_last))
 			(if
 				(:doc "Unavailable optional names and paths never publish empty binding or foreign-file evidence.")
-				((context/reason.eq indirect_call_arity).or ((context/reason.eq unresolved_struct_field).or (duplicate.or (integer_literal.or (typed.or source_reason)))))
+				(bool:or (context/reason.eq indirect_call_arity) (bool:or (context/reason.eq unresolved_struct_field) (non_callable.or (duplicate.or (integer_literal.or (typed.or source_reason))))))
 				(then
 					(if (name.len.eqz.or binding_file.len.eqz) (then (context/binding.set (call no_source_location))))
 					(let related context/related)
@@ -595,7 +620,7 @@
 										(:doc "The repeated name and namespace supply the same owned duplicate explanation to both renderers.")
 										duplicate
 										(then (let packet_write_2 (call write_duplicate_declaration_message context/declaration_kind &declaration_name (&mut bytes))) (if packet_write_2/complete.not (then (return (call empty_packet_bytes (call diagnostic_with_context diagnostic diagnostic/file context))))) (message_end.set packet_write_2/next))
-										(else (let packet_write_3 (call write_message context/reason context/arguments &name &reference &fallback (&mut bytes))) (if packet_write_3/complete.not (then (return (call empty_packet_bytes (call diagnostic_with_context diagnostic diagnostic/file context))))) (message_end.set packet_write_3/next)))))))
+										(else (let packet_write_3 (call write_message context/reason context/arguments context/argument_types/actual &name &reference &fallback (&mut bytes))) (if packet_write_3/complete.not (then (return (call empty_packet_bytes (call diagnostic_with_context diagnostic diagnostic/file context))))) (message_end.set packet_write_3/next)))))))
 					(if
 						(:doc "Only complete integer facts publish a literal reason; generic numeric-code overlaps remain unchanged.")
 						integer_literal
@@ -620,7 +645,7 @@
 										(else
 											(if
 												(:doc "An indirect call identifies its written binding without claiming it is a named function declaration.")
-												((context/reason.eq indirect_call_arity).or (context/reason.eq indirect_argument_type_mismatch))
+												(bool:or non_callable (bool:or (context/reason.eq indirect_call_arity) (context/reason.eq indirect_argument_type_mismatch)))
 												(then (binding_label_end.set (call append_bytes &indirect_called_label (&mut bytes) name_end)))
 												(else (binding_label_end.set (call append_bytes &binding_label (&mut bytes) name_end))))))))))
 					(let packet_write_7 (call write_related_label context/reason (&mut bytes) (call written_offset binding_label_end))) (if packet_write_7/complete.not (then (return (call empty_packet_bytes (call diagnostic_with_context diagnostic diagnostic/file context))))) (related_label_end.set packet_write_7/next)
@@ -665,6 +690,14 @@
 				(then
 					(let packet_write_10 (call write_scalar_name context/integer_type (&mut bytes) (call written_offset reference_namespace_end))) (if packet_write_10/complete.not (then (return (call empty_packet_bytes (call diagnostic_with_context diagnostic diagnostic/file context))))) (expected_type_end.set packet_write_10/next)
 					(actual_type_end.set expected_type_end)))
+
+			(if
+				(:doc "A non-callable value exposes only its optional checked actual type, with no expected type or argument index.")
+				(bool:and fits (bool:and non_callable (call scalar_name_valid context/argument_types/actual)))
+				(then
+					(let actual (call write_scalar_name context/argument_types/actual (&mut bytes) (call written_offset reference_namespace_end)))
+					(if actual/complete.not (then (return (call empty_packet_bytes (call diagnostic_with_context diagnostic diagnostic/file context)))))
+					(actual_type_end.set actual/next)))
 
 			(let-mut source_expected_end actual_type_end)
 			(if
