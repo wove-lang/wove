@@ -392,6 +392,12 @@ directory. Relative paths in raw Clang flags and response files resolve there.
 Use absolute paths when a native include directory, forced include or response
 file belongs to the project workspace.
 
+The effective jobs count also bounds native compilation units. Each generated
+`unit-N.c` includes its assigned module C files and produces one `unit-N.o`.
+The original module C/header names and Wove declaration ownership stay stable;
+`modules.json` records exact unit membership and object selection. Jobs=1 creates
+one unit, while jobs=0 sizes units automatically, bounded by the input count.
+
 ## Timing
 
 For `build`, `check`, `format` and `test`, set `"time": true` in a project profile to
