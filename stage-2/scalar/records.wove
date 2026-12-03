@@ -445,6 +445,27 @@
 			(return (call record_option_type &records (call value_type &source &nodes &records
 				(&mut bindings) file source_base payload)))))
 
+	(fn is_scoped_storage_value
+		(:doc "Recognize the bounded nonowning shared value representations that may be provisionally stored locally with a complete checked provenance and lifetime proof. This grants no ownership, exclusive copy or transport contract.")
+		(params (records &[]ScalarRecord) (type u32)) (returns bool)
+		(body
+			(if (call is_readable_slice type) (then (return (bool:not (call is_writable_slice type)))))
+			(if (bool:not (call is_record_type type)) (then (return (bool false))))
+			(let layout records[(u32:from-i32 (call record_index type))])
+			(return (bool:and layout/native.eqz
+				(bool:and layout/count.not-ltz (layout/borrows_bytes.and layout/owns_arrays.not))))))
+
+	(fn scoped_storage_type
+		(:doc "Resolve a provisional shared value only in a local storage role. Existing independent owner/signature readers remain unchanged, and the original function planner must record the resulting ordered obligation.")
+		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
+			(bindings (mut []GraphBinding)) (file i32) (source_base u32) (index i32)) (returns u32)
+		(body
+			(let type (call storage_value_type &source &nodes &records (&mut bindings) file source_base index))
+			(if (call is_scoped_storage_value &records type) (then (return type)))
+			(let view (call read_parameter_type &source &nodes &records (&mut bindings) file source_base index (bool true)))
+			(if (bool:and view/error.eqz (call is_scoped_storage_value &records view/type)) (then (return view/type)))
+			(return 0u32)))
+
 	(fn owned_array_leaf_type
 		(:doc "Resolve an array element through its existing independent ownership capability.")
 		(params (source &[]u8) (nodes &[]SourceNode)
@@ -634,11 +655,15 @@
 			(bindings (mut []GraphBinding)) (file i32) (source_base u32) (index i32))
 		(returns u32)
 		(body
-			(let type (call owned_array_leaf_type &source &nodes
+			(let-mut type (call owned_array_leaf_type &source &nodes
 				&records (&mut bindings) file source_base index))
 			(if
+				(:doc "Shared retaining elements remain provisional in local inline constructors; their complete layout flags later keep static and transport roles closed.")
+				type.eqz
+				(then (set type (call scoped_storage_type &source &nodes &records (&mut bindings) file source_base index))))
+			(if
 				(:doc "Named and generic elements obey one layout capability check, independent of their spelling.")
-				(bool:not (call is_fixed_value_element &records type))
+				(bool:not (bool:or (call is_fixed_value_element &records type) (call is_scoped_storage_value &records type)))
 				(then (return 0u32)))
 			(return type)))
 
@@ -826,13 +851,14 @@
 				(then (return next)))
 			(if (next.eq records.len.to-i32) (then (return -1i32)))
 			(let identity (call fixed_array_identity &records shape))
+			(let borrows (bool:or (call is_readable_slice element) (call is_scoped_record &records element)))
 			(let code (call array_element_code &records element))
 			(if code.eqz (then (return next)))
 			(records.set next.to-u32
 				(ScalarRecord.new (c_name_ordinal 0i32) (name -1i32) (file -1i32)
 					(identity identity) (first code.to-i32)
 					(count 0i32) (declaration -1i32) (native 0i32)
-					(source_base 0u32) (emit_row 0i32) (owns_arrays (bool false)) (borrows_bytes (bool false)) (nested_borrows (bool false))
+					(source_base 0u32) (emit_row 0i32) (owns_arrays (bool false)) (borrows_bytes borrows) (nested_borrows borrows)
 					(generic -1i32) (specialization -1i32) (argument_file -1i32) (argument_base 0i32) (argument_source_base 0u32) (alias_of -1i32) (fixed_extent shape/extent/value)))
 			(return next.inc)))
 
@@ -905,7 +931,7 @@
 				(element.gtz.and
 					(scalar_elements.or (bool:or (call is_owning_array_element &records element)
 						(bool:or (call is_storage_scalar_type element)
-							(bool:or (call is_record_type element) (call is_array_storage_owner element))))))
+							(bool:or (call is_scoped_storage_value &records element) (bool:or (call is_record_type element) (call is_array_storage_owner element)))))))
 				(then
 					(if
 						(:doc "An invalid extent name points at the original identifier.")
@@ -2893,7 +2919,7 @@
 
 			(if
 				(:doc "Substituted inline elements retain the same exact layout and ownership capabilities as named elements.")
-				(bool:not (call is_fixed_value_element &records resolved))
+				(bool:not (bool:or (call is_fixed_value_element &records resolved) (call is_scoped_storage_value &records resolved)))
 				(then (return invalid)))
 			(return (FixedArrayShape.new (element resolved)
 				(extent (call substituted_extent &source &nodes
@@ -3459,7 +3485,7 @@
 					node (&mut bindings) file source_base))))
 			(if
 				(:doc "Immutable module tables cannot be the defining storage of an owner.")
-				(call fixed_array_owns &records type)
+				(bool:or (call fixed_array_owns &records type) (call is_scoped_record &records type))
 				(then (return (call entry_at node -1i32 23u32))))
 			(let-mut row next)
 			(while

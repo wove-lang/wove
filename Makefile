@@ -293,7 +293,7 @@ test-stage-2-provenance-sets: $(STAGE2)/provenance/sets $(STAGE2)/provenance/val
 	$(STAGE2)/provenance/loans $(STAGE2)/provenance/context $(STAGE2)/provenance/evaluation \
 	$(STAGE2)/provenance/leaf $(STAGE2)/provenance/record $(STAGE2)/provenance/inline $(STAGE2)/provenance/array $(STAGE2)/provenance/order \
 	$(STAGE2)/provenance/complete $(STAGE2)/provenance/walk $(STAGE2)/provenance/lifetime \
-	$(STAGE2)/provenance/effects $(STAGE2)/provenance/blocks
+	$(STAGE2)/provenance/effects $(STAGE2)/provenance/blocks $(STAGE2)/provenance/reference
 	@status=0; "$(STAGE2)/provenance/sets" || status=$$?; test "$$status" -eq 42
 	@status=0; "$(STAGE2)/provenance/values" || status=$$?; test "$$status" -eq 42
 	@status=0; "$(STAGE2)/provenance/flow" || status=$$?; test "$$status" -eq 42
@@ -312,6 +312,7 @@ test-stage-2-provenance-sets: $(STAGE2)/provenance/sets $(STAGE2)/provenance/val
 	@status=0; "$(STAGE2)/provenance/lifetime" || status=$$?; test "$$status" -eq 42
 	@status=0; "$(STAGE2)/provenance/effects" || status=$$?; test "$$status" -eq 42
 	@status=0; "$(STAGE2)/provenance/blocks" || status=$$?; test "$$status" -eq 42
+	@status=0; "$(STAGE2)/provenance/reference" || status=$$?; test "$$status" -eq 42
 
 # Build the shared carrier primitive through the final public compiler with native sanitizer checks.
 $(STAGE2)/provenance/sets: tests/stage-2/provenance_sets/main.wove stage-2/scalar/provenance/sets.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
@@ -434,6 +435,13 @@ $(STAGE2)/provenance/effects: tests/stage-2/provenance_sets/effects.wove stage-2
 
 # Converge checked loops beyond two passes and preserve break, continue, range and match edges.
 $(STAGE2)/provenance/blocks: tests/stage-2/provenance_sets/blocks.wove stage-2/scalar/provenance/blocks.wove stage-2/scalar/provenance/statement.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
+# Preserve exact indexed reference payloads, receiver leases, nominal identity and occupied-state failures.
+$(STAGE2)/provenance/reference: tests/stage-2/provenance_sets/reference.wove stage-2/scalar/provenance/reference.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	mkdir -p "$(@D)"
 	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
 		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \

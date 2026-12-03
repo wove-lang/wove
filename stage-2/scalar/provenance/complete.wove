@@ -6,7 +6,7 @@
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression) returned_call_argument))
 	(use wove-file "../records.wove" (only (type ScalarRecord) is_record_type record_index is_fixed_array
-		fixed_array_element is_readable_slice slice_element_type array_owner_element is_writable_slice is_owning_array_element))
+		fixed_array_element is_place_reference is_readable_slice slice_element_type array_owner_element is_writable_slice is_owning_array_element))
 	(use wove-file "../array/types.wove" (only is_array_owner))
 	(use wove-file "../owners.wove" (only is_owner_take))
 	(use wove-file "../places.wove" (only (type PlaceOrigin)))
@@ -26,6 +26,7 @@
 	(use wove-file "./record.wove" (only checked_record_provenance checked_component_provenance))
 	(use wove-file "./array.wove" (only checked_array_element_provenance))
 	(use wove-file "./place.wove" (only checked_local_place_provenance))
+	(use wove-file "./reference.wove" (only checked_indexed_reference_provenance checked_reference_payload))
 
 	(fn completed_fixed_provenance
 		(:doc "Join only actually evaluated list/repeat operand snapshots into an immutable inline summary. No initialized elements and an unknown initialized child remain different facts.")
@@ -145,11 +146,29 @@
 				(:doc "A checked shared descriptor field copies its current exact value with the original backing origins. This adds no predecessor descriptor-slot loan and grants no exclusive permission.")
 				(bool:and (row/kind.eq 252u32) row/borrowed_owner)
 				(then
-					(let value (call checked_local_place_provenance (&mut context) &records &expressions row/projection expressions.len))
+					(let-mut value (call unknown_provenance_transfer))
+					(if
+						(:doc "An indexed field path has already evaluated its exact place before this outer loan. Named paths instead read current local facts at this semantic capture point.")
+						row/first.not-ltz
+						(then
+							(let captured (call evaluated_provenance &context/evaluation row/projection))
+							(set value (call known_origin_transfer &context captured)))
+						(else (set value (call checked_local_place_provenance (&mut context) &records &expressions row/projection expressions.len))))
 					(if value/known
 						(then
 							(let fact (call provenance_value &context/values value/value))
 							(if (fact/type.eq row/type) (then (return value)))))))
+			(if
+				(:doc "A finalized descriptor range or indexed/range reborrow preserves its already evaluated exact descriptor's original origins and live backing identities. Length/index bounds remain the existing runtime checks; this proves no new copy or exclusive permission.")
+				(bool:and (bool:or (row/kind.eq 44u32) (row/kind.eq 45u32)) (call is_readable_slice row/type))
+				(then
+					(let value (call evaluated_provenance &context/evaluation row/first))
+					(let fact (call provenance_value &context/values value))
+					(if (fact/type.eq row/type) (then (return (call known_origin_transfer &context value))))))
+			(if
+				(:doc "An indexed reference keeps an exact reference wrapper and current payload, rather than relabelling a record fact under an incompatible reference type.")
+				(call is_place_reference row/type)
+				(then (return (call checked_indexed_reference_provenance (&mut context) &records &expressions site))))
 			(if (row/kind.eq 50u32) (then (return (call checked_record_provenance (&mut context) &nodes &records &expressions site))))
 			(if
 				(:doc "List and repeat constructors carry inline snapshots rather than an origin-free scalar placeholder.")
@@ -176,7 +195,9 @@
 				(:doc "An ordinary checked field read uses the receiver snapshot captured before later effects, with exact layout and inherited obligations.")
 				(row/kind.eq 52u32)
 				(then
-					(let receiver (call evaluated_provenance &context/evaluation row/first))
+					(let captured (call evaluated_provenance &context/evaluation row/first))
+					(let unpacked (call checked_reference_payload (&mut context) &records captured))
+					(let receiver unpacked/value)
 					(let fact (call provenance_value &context/values receiver))
 					(if
 						(:doc "A native or unrepresented receiver cannot acquire a Wove field shape merely by sharing an ordinal.")
