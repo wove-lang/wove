@@ -22,7 +22,7 @@
 	(use wove-file "./receiver_words.wove" (only has_receiver_separator preceding_receiver_separator ordinary_receiver_rows
 	scan_receiver_word invalid_receiver_word has_implicit_operand dotted_head_kind type_new_separator
 		(type ReceiverWord) (value receiver_chain_head) (value postfix_operation_head)))
-	(use wove-file "./postfix.wove" (only source_bracket_count postfix_name_end attached_bracket_root has_bracket_root (value index_get_head)))
+	(use wove-file "./postfix.wove" (only source_bracket_count has_expression_postfix source_open_form_count postfix_name_end attached_bracket_root has_bracket_root (value index_get_head)))
 	(use wove-file "./array_heads.wove" (only is_array_head))
 	(use wove-file "./type_prefix.wove" (only type_prefix_end type_operand_prefix type_prefix_rows))
 	(use wove-file "./field_paths.wove" (only preceding_field_separator (value field_path_get_head)))
@@ -47,6 +47,9 @@
 	(struct IndexRegion
 		(:doc "Keep a bracket's bounds, checked row count, and deferred construction slot.")
 		(fields (start u32) (end u32) (closed bool) (checked FormCheck) (parent i32) (first i32)))
+	(struct OpenSourceForm
+		(:doc "Retain one lexically open form and whether it occupies its parent's head slot; no syntax tree or checker state is duplicated.")
+		(fields (start u32) (head bool)))
 	(struct PreparedForm
 		(:doc "Describe the checked form and linked prefix in caller-owned, one-shot bracket workspace.")
 		(fields (checked FormCheck) (linked i32)))
@@ -589,8 +592,23 @@
 			(return prepared/checked)))
 
 	(fn link_brackets
-		(:doc "Pair bracket tokens in one pass so nested indexes do not rescan their contents.")
+		(:doc "Keep the bracket-only path on a fixed sentinel; allocate an opener stack only for source with possible expression suffixes.")
 		(params (source &[]u8) (offsets (mut []i32)) (regions (mut []IndexRegion)))
+		(returns i32)
+		(body
+			(if
+				(:doc "A raw close-and-dot pair bounds the only new delimiter work.")
+				(call has_expression_postfix &source)
+				(then
+					(let-mut forms ([]:alloc OpenSourceForm (call source_open_form_count &source)))
+					(return (call link_source_delimiters &source (&mut offsets) (&mut regions) (&mut forms) (bool true)))))
+			(let-mut sentinel ([]:new ([] OpenSourceForm 1) OpenSourceForm.alloc))
+			(return (call link_source_delimiters &source (&mut offsets) (&mut regions) (&mut sentinel) (bool false)))))
+
+	(fn link_source_delimiters
+		(:doc "Pair bracket and adjacent form-result regions in one lexical walk without rechecking expression bodies.")
+		(params (source &[]u8) (offsets (mut []i32)) (regions (mut []IndexRegion))
+			(forms (mut []OpenSourceForm)) (collect_forms bool))
 		(returns i32)
 		(body
 			(let end source.len)
@@ -598,6 +616,7 @@
 			(let-mut open 0i32)
 			(let-mut count 0i32)
 			(let-mut depth 0i32)
+			(let-mut form_depth 0u32)
 			(let-mut metadata -1i32)
 			(let-mut head (bool false))
 			(while
@@ -611,6 +630,29 @@
 						(:doc "Brackets in a metadata payload are opaque, just like those inside quoted atoms.")
 						(bool:and (head.and metadata.ltz) (bool:and (token/kind.eq 1u32) (u8:eq source[token/start] 58u8)))
 						(then (metadata.set depth)))
+					(if
+						(:doc "Remember each opener only when the file can contain an attached form result.")
+						(bool:and collect_forms (token/kind.eq 40u32))
+						(then
+							(forms.set form_depth (OpenSourceForm.new (start token/start) (head head)))
+							(form_depth.set form_depth.inc)))
+					(if
+						(:doc "Cache only complete close-and-dot pairs; ordinary malformed delimiters remain the structural checker's responsibility.")
+						(bool:and collect_forms (bool:and (token/kind.eq 41u32) form_depth.gtz))
+						(then
+							(form_depth.set form_depth.dec)
+							(let form forms[form_depth])
+							(if
+								(:doc "Whitespace separates an ordinary expression from any later word.")
+								(bool:and metadata.ltz (bool:and (cursor.lt end) (u8:eq source[cursor] 46u8)))
+								(then
+									(count.set count.inc)
+									(offsets.set form/start count)
+									(offsets.set token/start count)
+									(let-mut grouped 0i32)
+									(if form/head (then (grouped.set 1i32)))
+									(regions.set count.to-u32 (IndexRegion.new (start form/start) (end cursor) (closed (bool true))
+										(checked FormCheck.alloc) (parent grouped) (first 0i32)))))))
 					(head.set (token/kind.eq 40u32))
 					(if head (then (depth.set depth.inc)))
 					(if
@@ -652,7 +694,7 @@
 					(let region regions[cursor.to-u32])
 					(if
 						(:doc "Keep unmatched delimiters for the ordinary lexical error path.")
-						region/closed
+						(bool:and region/closed (u8:eq source[region/start] 91u8))
 						(then
 							(let checked (call check_source_region &source &offsets
 								&regions region/start.inc region/end.dec (bool true)))
@@ -761,6 +803,37 @@
 			(return (FormCheck.new (rows steps) (start root) (end cursor) (error 0u32)
 				(receiver_rows extra) (failure (call no_source_failure))))))
 
+	(fn expression_region_key
+		(:doc "Select only a cached parenthesized result at its actual opener or closer, never a bracket or an unused offset slot.")
+		(params (source &[]u8) (offsets &[]i32) (regions &[]IndexRegion) (position u32)) (returns i32)
+		(body
+			(if regions.len.eqz (then (return 0i32)))
+			(let key offsets[position])
+			(if key.not-gtz (then (return 0i32)))
+			(let region regions[key.to-u32])
+			(if (bool:and region/closed (u8:eq source[region/start] 40u8)) (then (return key)))
+			(return 0i32)))
+
+	(fn expression_operation_chain
+		(:doc "Read adjacent dot operations only; brackets and slash projections do not gain new expression-result admission.")
+		(params (source &[]u8) (offsets &[]i32) (regions &[]IndexRegion) (start u32) (limit u32))
+		(returns FormCheck)
+		(body
+			(let-mut cursor start)
+			(let-mut count 0u32)
+			(while
+				(:doc "Names and separators use the existing postfix lexer, preserving its error spans.")
+				(bool true)
+				(body
+					(let step (call postfix_step &source &offsets &regions cursor limit))
+					(if step/error.gtz (then (return (call form_token_failure step))))
+					(if step/kind.eqz (then (break)))
+					(if (step/kind.not-eq 46u32) (then (return (call form_failure 7u32 step/start step/end))))
+					(count.set count.inc)
+					(cursor.set step/end)))
+			(return (FormCheck.new (rows count) (start start) (end cursor) (error 0u32)
+				(receiver_rows 0u32) (failure (call no_source_failure))))))
+
 	(fn check_source_region
 		(:doc "Validate a document root or exactly one ordinary expression in a bracket.")
 		(params (source &[]u8) (offsets &[]i32) (regions &[]IndexRegion) (begin u32) (length u32) (expression bool))
@@ -811,7 +884,10 @@
 						(then
 							(if
 								(:doc "The first significant token after an opener must be a bare tag.")
-								(needs_tag.and (kind.not-eq 1u32))
+								(bool:and (needs_tag.and (kind.not-eq 1u32))
+									(bool:not (bool:and (body_depth.not-ltz.and metadata_depth.ltz)
+										(bool:and (kind.eq 40u32)
+											(i32:gtz (call expression_region_key &source &offsets &regions start))))))
 								(then (return (call form_failure_reason 7u32 start end expected_form_tag (call byte_position tag_opener)))))
 							(if
 								(:doc "Only unquoted atoms outside metadata can introduce receiver shorthand.")
@@ -875,6 +951,21 @@
 														(else
 															(receiver_rows.set (receiver_rows.add
 																(call ordinary_receiver_rows &source operand end needs_tag)))))))))))
+							(if
+								(:doc "The closing delimiter owns its byte-adjacent suffix; no whitespace or grouping is invented.")
+								(bool:and (kind.eq 41u32) (bool:and (body_depth.not-ltz.and metadata_depth.ltz) (depth.gt body_depth)))
+								(then
+									(let key (call expression_region_key &source &offsets &regions start))
+									(if key.gtz
+										(then
+											(let region regions[key.to-u32])
+											(let chain (call expression_operation_chain &source &offsets &regions end length))
+											(if chain/error.gtz (then (return chain)))
+											(cursor.set chain/end)
+											(rows.set rows.inc)
+											(let-mut extra (u32:dec (chain/rows.mul 2u32)))
+											(if region/parent.gtz (then (extra.set extra.dec)))
+											(receiver_rows.set (receiver_rows.add extra))))))
 							(needs_tag.set (kind.eq 40u32))
 							(if needs_tag (then (tag_opener.set start)))
 							(if
@@ -914,7 +1005,7 @@
 									(if
 										(:doc "Preserve the exclusive end of the actual root.")
 										depth.eqz
-										(then (root_end.set end)))))
+										(then (root_end.set cursor)))))
 							(if
 								(:doc "Only an opener increases depth.")
 								needs_tag
@@ -1569,6 +1660,21 @@
 			(return (call form_failure code
 					node/start node/end))))
 
+	(fn expression_suffix_head
+		(:doc "Locate the raw adjacent suffix that serves as an expression-result call's head, without treating its receiver as grouping.")
+		(params (source &[]u8) (nodes &[]SourceNode) (form SourceNode)) (returns i32)
+		(body
+			(if (bool:or (form/kind.not-eq 40u32) form/first_child.ltz) (then (return -1i32)))
+			(let receiver nodes[form/first_child.to-u32])
+			(if (bool:or (receiver/kind.not-eq 40u32) receiver/next_sibling.ltz) (then (return -1i32)))
+			(let suffix nodes[receiver/next_sibling.to-u32])
+			(if
+				(:doc "Only the admitted dot token immediately following the original closer can supply this raw head.")
+				(bool:and (suffix/kind.eq 1u32) (bool:and (suffix/start.eq receiver/end)
+					(bool:and (suffix/start.lt suffix/end) (u8:eq source[suffix/start] 46u8))))
+				(then (return receiver/next_sibling)))
+			(return -1i32)))
+
 	(fn check_metadata_children
 		(:doc `Validate child heads, fixed opening slots, and the enclosing metadata prefix.`)
 		(params (source &[]u8) (nodes &[]SourceNode)
@@ -1583,7 +1689,12 @@
 				(:doc "A tagged form can own metadata. The synthetic root has no prefix.")
 				in_prefix
 				(then
-					(let tag nodes[child_index.to-u32])
+					(let-mut tag nodes[child_index.to-u32])
+					(let suffix (call expression_suffix_head &source &nodes container))
+					(if
+						(:doc "The metadata prefix starts after the complete raw receiver and its adjacent suffix.")
+						suffix.not-ltz
+						(then (tag.set nodes[suffix.to-u32])))
 					(name_mode.set (call form_name_mode &source
 						&nodes container tag))
 					(interleaved.set name_mode.gtz)
@@ -1672,7 +1783,8 @@
 									(bool:or (call is_form_head &source
 										identifier_start end entry.not)
 									(bool:and (bool:or (bool:or (head/kind.eq index_get_head)
-										(head/kind.eq postfix_operation_head))
+										(bool:or (head/kind.eq postfix_operation_head)
+											(i32:not-ltz (call expression_suffix_head &source &nodes child))))
 										(bool:or (call has_receiver_separator &source start end)
 											(call has_bracket_root &source start end)))
 										(call inside_function_body &source &nodes
@@ -1763,6 +1875,11 @@
 				(:doc "Preserve adjacency that binds a unary prefix to its complete parenthesized type.")
 				(bool:and (kind.eq 40u32) (bool:and (previous.eq 1u32)
 					(bool:and (start.eq previous_end) (start.gtz.and (bool:or (u8:eq source[start.dec] 93u8) (u8:eq source[start.dec] 38u8))))))
+				(then (return RenderGap.alloc)))
+			(if
+				(:doc "An attached operation remains adjacent to its complete parenthesized receiver after formatting.")
+				(bool:and (previous.eq 41u32) (bool:and (kind.eq 1u32)
+					(bool:and (start.eq previous_end) (u8:eq source[start] 46u8))))
 				(then (return RenderGap.alloc)))
 			(if
 				(:doc "Exactly one blank line precedes a function in a declaration context.")
@@ -1889,7 +2006,7 @@
 		(params (source &[]u8) (checked FormCheck) (nodes (mut []SourceNode)))
 		(returns FormCheck)
 		(body (return (call build_tree &source checked (&mut nodes)
-			checked/receiver_rows.gtz))))
+			(checked/receiver_rows.gtz.or (call has_expression_postfix &source))))))
 
 	(fn place_implicit_operand
 		(:doc "Insert the reserved type or receiver after metadata and before written operands.")
@@ -2102,6 +2219,55 @@
 					(call append_source_child (&mut nodes) (&mut tails) parent previous completed)))
 			(return next)))
 
+	(fn write_expression_receiver_headers
+		(:doc "Reserve the existing postfix wrappers in preorder around the original expression; the expression itself remains one subtree.")
+		(params (source &[]u8) (nodes (mut []SourceNode)) (tails (mut []i32))
+			(parent i32) (index i32) (start u32) (chain FormCheck) (head bool)) (returns i32)
+		(body
+			(let-mut form index)
+			(let-mut tag index.inc)
+			(let-mut container parent)
+			(let-mut end chain/end)
+			(let-mut remaining chain/rows)
+			(if
+				(:doc "A written call already owns its outer form; a bare value needs a complete wrapper.")
+				head
+				(then (form.set parent) (tag.set index))
+				(else (call append_source_child (&mut nodes) (&mut tails) parent form
+					(call new_source_node 40u32 start end parent))))
+			(while
+				(:doc "Each outer operation takes the complete preceding prefix as its first operand.")
+				remaining.gtz
+				(body
+					(let operand tag.inc)
+					(let dot (call preceding_receiver_separator &source end))
+					(let grouped (head.and (remaining.eq chain/rows)))
+					(if
+						(:doc "Inner prefixes are detached until their reserved parent operand is initialized.")
+						(remaining.not-eq chain/rows)
+						(then (nodes.set form.to-u32 (call new_source_node 40u32 start end container))))
+					(call append_source_child (&mut nodes) (&mut tails) form tag
+						(call new_source_node postfix_operation_head dot end form))
+					(if
+						(:doc "Only the written outer call defers its receiver until the original metadata prefix is complete.")
+						grouped.not
+						(then
+							(let row nodes[tag.to-u32])
+							(nodes.set tag.to-u32 (call revise_source_node row row/end row/first_child operand))
+							(tails.set form.to-u32 operand)))
+					(remaining.set remaining.dec)
+					(if
+						(:doc "The caller enters the reserved original form and streams its children normally.")
+						remaining.eqz
+						(then
+							(nodes.set operand.to-u32 (call new_source_node 40u32 start start.inc form))
+							(return operand)))
+					(container.set form)
+					(form.set operand)
+					(tag.set form.inc)
+					(end.set dot)))
+			(return index)))
+
 	(fn append_shared_place
 		(:doc "Wrap one complete normalized place in the existing shared borrow, preserving its original source span.")
 		(params (source &[]u8) (offsets &[]i32) (regions (mut []IndexRegion))
@@ -2225,6 +2391,22 @@
 							(call seal_source_node (&mut nodes) parent open end)
 							(parent.set open/parent)
 							(if
+								(:doc "A raw tree keeps the suffix as an adjacent token; a semantic tree already owns its typed wrappers.")
+								(bool:and body.not-ltz metadata.ltz)
+								(then
+									(let key (call expression_region_key &source &offsets &regions start))
+									(if key.gtz
+										(then
+											(let region regions[key.to-u32])
+											(let chain (call expression_operation_chain &source &offsets &regions end length))
+											(cursor.set chain/end)
+											(if normalize
+												(then (parent.set region/parent))
+												(else
+													(call append_source_child (&mut nodes) (&mut tails) parent index
+														(call new_source_node 1u32 end chain/end parent))
+													(index.set index.inc)))))))
+							(if
 								(:doc "An adjacent prefix ends with its single complete parenthesized element, including any nested prefixes.")
 								normalize
 								(then (parent.set (call close_type_prefixes &source (&mut nodes) parent container end)))))
@@ -2235,6 +2417,24 @@
 								(then
 									(let container nodes[parent.to-u32])
 									(let head container/first_child.ltz)
+									(if
+										(:doc "Only executable, nonmetadata expressions can supply an adjacent result receiver.")
+										(bool:and (kind.eq 40u32) (body.not-ltz.and metadata.ltz))
+										(then
+											(let key (call expression_region_key &source &offsets &regions start))
+											(if key.gtz
+												(then
+													(let region regions[key.to-u32])
+													(if normalize
+														(then
+															(let chain (call expression_operation_chain &source &offsets &regions region/end length))
+															(let receiver (call write_expression_receiver_headers &source (&mut nodes) (&mut tails)
+																parent index start chain head))
+															(regions.set key.to-u32 (IndexRegion.new (start region/start) (end region/end) (closed region/closed)
+																(checked region/checked) (parent parent) (first receiver)))
+															(parent.set receiver)
+															(index.set receiver.inc)
+															(continue)))))))
 									(let-mut word (call invalid_receiver_word))
 									(if
 										(:doc "Keep every atom inside a leading-colon entry in raw form.")
@@ -2377,7 +2577,7 @@
 					(let first region/first)
 					(if
 						(:doc "Unclaimed pairs belong to opaque source and have no semantic subtree.")
-						first.gtz
+						(bool:and first.gtz (u8:eq source[region/start] 91u8))
 						(then
 							(let parent region/parent)
 							(let form nodes[parent.to-u32])
@@ -2452,7 +2652,7 @@
 		(returns FormCheck)
 		(body
 			(let checked prepared/checked)
-			(let normalize checked/receiver_rows.gtz)
+			(let normalize (checked/receiver_rows.gtz.or prepared/linked.gtz))
 			(let capacity (call tree_capacity_check checked nodes.len normalize))
 			(if
 				(:doc "Failed admission and short sinks leave every caller row unchanged.")

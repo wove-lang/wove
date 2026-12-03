@@ -13,6 +13,8 @@
 	Array borrow inference uses expectation codes below defining record types.`)
 
 	(use wove-file "../ir/expression/kinds.wove" (only
+		(value pending_receiver_value)
+		(value receiver_argument_gate)
 		(value aggregate_unfilled_value)
 		(value array_capacity_kind)
 		(value array_push_kind)
@@ -357,6 +359,8 @@
 		The span is half-open in the caller's original file. The file values
 		come from the compilation's file table or the single-file caller.`)
 		(fields (caller_file i32) (caller i32) (callee_file i32) (callee i32) (start u32) (end u32)))
+
+	(use wove-file "./postfix.wove" (only is_expression_receiver seed_receiver_value))
 
 	(struct FunctionScope
 		(:doc "Keep the file, source and tree ranges, and entry selection used to check a function body.")
@@ -2845,7 +2849,7 @@
 
 	(fn plan_operator
 		(:doc `Seed every operand with the exact operator type, including short-circuited operands.`)
-		(params (nodes &[]SourceNode) (node SourceNode) (index i32)
+		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32)
 			(operator ScalarOperator) (expression ScalarExpression) (expressions (mut []ScalarExpression)))
 		(returns EntryRead)
 		(body
@@ -2861,7 +2865,8 @@
 						(:doc "Keep a chain prefix already checked at the exact operand type.")
 						(bool:not (prior/kind.gtz.and
 							(bool:and (u32:eq prior/type operator/operand)
-								(call is_receiver_step &nodes argument))))
+								(bool:or (call is_receiver_step &nodes argument)
+									(call is_expression_receiver &source &nodes argument)))))
 						(then (expressions.set argument.to-u32 expected)))
 					(argument.set nodes[argument.to-u32]/next_sibling)
 					(remaining.set remaining.dec)))
@@ -2892,7 +2897,7 @@
 				(symbol 61u8) (arity 2i32) (short_circuit (bool false))))
 			(let expression (call expression_row kind 12u32 -1i32
 				spelling/next_sibling 0u32 0u32 (bool false)))
-			(return (call plan_operator &nodes node index
+			(return (call plan_operator &source &nodes node index
 				operator expression (&mut expressions)))))
 
 	(fn plan_word_count
@@ -5217,12 +5222,43 @@
 			(statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (view_start u32))
 		(returns EntryRead)
 		(body
+			(let node nodes[index.to-u32])
+			(let-mut receiver -1i32)
+			(let-mut saved (call expression_row 0u32 0u32 -1i32 -1i32 0u32 0u32 (bool false)))
+			(if
+				(:doc "Only an adjacent operation may retain a receiver already completed by the ordinary deferred-value walk.")
+				(node/kind.eq 40u32)
+				(then
+					(let head nodes[node/first_child.to-u32])
+					(if
+						(:doc "Canonical forms avoid this source view and retain their existing planning order.")
+						(head/kind.eq postfix_operation_head)
+						(then
+							(let parts (call form_parts &source &nodes node))
+							(let prior expressions[parts/operands.to-u32])
+							(if
+								(:doc "An unfinished prefix keeps its seeded children; a completed prefix must never be replaced by an unvisited operand row.")
+								(prior/kind.gtz.and (bool:not (call is_pending_value prior/kind)))
+								(then (receiver.set parts/operands) (saved.set prior)))))))
 			(let checked (call plan_expression_value &source &nodes
 				caller index expected statement local_assignment &functions &parameters
 				(&mut bindings) &records &statements
 				(&mut expressions) view_start))
+			(if
+				(:doc "Canonical conversion and other operand seeders keep their exact type requirement while reusing the completed receiver's value and ownership facts.")
+				(checked/error.eqz.and receiver.not-ltz)
+				(then
+					(let seeded expressions[receiver.to-u32])
+					(if
+						(:doc "Restore only an ordinary operand expectation; place, move and loan plans retain their own admission checks.")
+						(seeded/kind.eqz.and seeded/type.gtz)
+						(then
+							(if
+								(:doc "A saved result must satisfy the exact expectation selected by the existing operation.")
+								(bool:not (call value_matches_type seeded/type saved/type))
+								(then (return (call entry_at nodes[receiver.to-u32] -1i32 24u32))))
+							(expressions.set receiver.to-u32 saved)))))
 			(if checked/error.eqz (then (return checked)))
-			(let node nodes[index.to-u32])
 			(if (node/kind.not-eq 40u32) (then (return checked)))
 			(let head nodes[node/first_child.to-u32])
 			(if (head/kind.not-eq postfix_operation_head) (then (return checked)))
@@ -5237,6 +5273,17 @@
 		(returns EntryRead)
 		(body
 			(let node nodes[index.to-u32])
+			(let prior expressions[index.to-u32])
+			(if
+				(:doc "A computed prefix has already passed the ordinary walk before its parent's type-directed dispatch.")
+				(bool:and (prior/kind.gtz.and (bool:not (call is_pending_value prior/kind)))
+					(call is_expression_receiver &source &nodes index))
+				(then
+					(if
+						(:doc "The retained receiver must still satisfy this consumer's ordinary exact or inferred value expectation.")
+						(call value_matches_type expected prior/type)
+						(then (return (call entry_at node index 0u32))))
+					(return (call entry_at node -1i32 24u32))))
 			(if
 				(:doc "Only an explicit immutable declaration introduces a scoped array loan.")
 				(expected.eq scoped_array_initializer)
@@ -5253,6 +5300,10 @@
 				&records &statements (&mut expressions) view_start))
 			(if resolved/error.gtz (then (return resolved)))
 			(let tag resolved/operand.to-u32)
+			(if
+				(:doc "Deferred dispatch uses the same value walk and argument gate as other expressions whose result type depends on children.")
+				(tag.eq pending_receiver_value)
+				(then (return (call seed_receiver_value &source &nodes index expected (&mut expressions)))))
 			(let returning_view (caller/return_source.not-ltz.and
 				(bool:and (call is_readable_slice expected)
 					(call is_provenance_return &source &nodes
@@ -5733,11 +5784,11 @@
 							(let site nodes[site_index.to-u32])
 							(let checked (call runtime_expression tag operator_result
 								site operand caller view_start))
-							(return (call plan_operator &nodes node index
+							(return (call plan_operator &source &nodes node index
 								operator checked (&mut expressions)))))
 					(let expression (call expression_row tag operator_result
 						-1i32 operand 0u32 0u32 (bool false)))
-					(return (call plan_operator &nodes node index
+					(return (call plan_operator &source &nodes node index
 						operator expression (&mut expressions)))))
 			(return (call plan_literal &source &nodes
 				node operand actual index (&mut expressions)))))
@@ -6149,7 +6200,8 @@
 		(:doc "Resolve a typed join or finish a read whose receiver type was initially deferred.")
 		(params (source &[]u8) (nodes &[]SourceNode) (index i32) (row ScalarExpression)
 			(caller ScalarFunction) (view_start u32) (statement i32) (local_assignment i32)
-			(statements &[]ScalarStatement) (bindings (mut []GraphBinding)) (records &[]ScalarRecord)
+			(functions &[]ScalarFunction) (parameters &[]ScalarParameter) (statements &[]ScalarStatement)
+			(bindings (mut []GraphBinding)) (records &[]ScalarRecord)
 			(expressions (mut []ScalarExpression)))
 		(returns EntryRead)
 		(body
@@ -6158,6 +6210,11 @@
 				(:doc "The composed optional operation consumes no owner and resolves only after its original place is checked.")
 				(kind.eq pending_optional_read)
 				(then (return (call finish_optional_read &nodes index row caller view_start &records (&mut expressions)))))
+			(if
+				(:doc "A unary operation has no following operand gate, so finish its checked receiver here and reuse the canonical planner.")
+				(kind.eq pending_receiver_value)
+				(then (return (call plan_expression &source &nodes caller index row/type statement -1i32
+					&functions &parameters (&mut bindings) &records &statements (&mut expressions) view_start))))
 			(if
 				(:doc "The present optional derives its type and ownership from the now-checked payload.")
 				(kind.eq pending_optional_some)
@@ -6197,7 +6254,8 @@
 		(:doc "Resolve deferred values inside a completed interval, before finishing any parent that depends on them.")
 		(params (source &[]u8) (nodes &[]SourceNode) (first i32) (last i32)
 			(caller ScalarFunction) (view_start u32) (statement i32) (local_assignment i32)
-			(statements &[]ScalarStatement) (bindings (mut []GraphBinding)) (records &[]ScalarRecord)
+			(functions &[]ScalarFunction) (parameters &[]ScalarParameter) (statements &[]ScalarStatement)
+			(bindings (mut []GraphBinding)) (records &[]ScalarRecord)
 			(expressions (mut []ScalarExpression)))
 		(returns EntryRead)
 		(body
@@ -6212,7 +6270,7 @@
 						(call is_pending_value row/kind)
 						(then
 							(let checked (call finish_pending_value &source &nodes
-								index row caller view_start statement local_assignment &statements (&mut bindings)
+								index row caller view_start statement local_assignment &functions &parameters &statements (&mut bindings)
 								&records (&mut expressions)))
 							(if checked/error.gtz (then (return checked)))))
 					(index.set index.dec)))
@@ -6222,14 +6280,15 @@
 		(:doc "Finish the target before deriving the first argument's exact type.")
 		(params (source &[]u8) (nodes &[]SourceNode) (argument i32) (call_index i32)
 			(caller ScalarFunction) (view_start u32) (statement i32) (local_assignment i32)
-			(statements &[]ScalarStatement) (bindings (mut []GraphBinding))
+			(functions &[]ScalarFunction) (parameters &[]ScalarParameter) (statements &[]ScalarStatement)
+			(bindings (mut []GraphBinding))
 			(records &[]ScalarRecord) (expressions (mut []ScalarExpression)))
 		(returns EntryRead)
 		(body
 			(let invocation expressions[call_index.to-u32])
 			(let target invocation/first)
 			(let checked (call finish_value_rows &source &nodes
-				target argument.dec caller view_start statement local_assignment &statements
+				target argument.dec caller view_start statement local_assignment &functions &parameters &statements
 				(&mut bindings) &records (&mut expressions)))
 			(if checked/error.gtz (then (return checked)))
 			(return (call plan_indirect_call &source &nodes
@@ -6239,14 +6298,15 @@
 	(fn prepare_match_results
 		(:doc "Finish the subject and resolve its cases at the point where their arm expressions become visible.")
 		(params (source &[]u8) (nodes &[]SourceNode) (index i32) (root i32)
-			(caller ScalarFunction) (view_start u32) (bindings (mut []GraphBinding)) (records &[]ScalarRecord)
+			(caller ScalarFunction) (view_start u32) (statement i32)
+			(functions &[]ScalarFunction) (parameters &[]ScalarParameter) (bindings (mut []GraphBinding)) (records &[]ScalarRecord)
 			(statements (mut []ScalarStatement)) (expressions (mut []ScalarExpression)))
 		(returns EntryRead)
 		(body
 			(let row expressions[root.to-u32])
 			(let subject row/first)
 			(let checked (call finish_value_rows &source &nodes
-				subject index.dec caller view_start -1i32 -1i32 &statements
+				subject index.dec caller view_start statement -1i32 &functions &parameters &statements
 				(&mut bindings) &records (&mut expressions)))
 			(if checked/error.gtz (then (return checked)))
 			(let type expressions[subject.to-u32]/type)
@@ -6372,7 +6432,7 @@
 						(row/kind.eq indirect_argument_gate)
 						(then
 							(let checked (call prepare_indirect_arguments &source &nodes
-								index row/target caller view_start statement local_assignment &statements
+								index row/target caller view_start statement local_assignment &functions &parameters &statements
 								(&mut bindings) &records (&mut expressions)))
 							(if
 								(:doc "Keep the target or argument span reported while checking the call signature.")
@@ -6410,6 +6470,21 @@
 												(then (return (call body_error_with_context caller checked/start checked/end checked/error assigned))))))
 									(return (call expression_error caller &nodes checked))))
 							(row.set expressions[index.to-u32])))
+
+					(if
+						(:doc "Check all receiver children once before deriving the existing typed operation's remaining operand expectations.")
+						(row/kind.eq receiver_argument_gate)
+						(then
+							(let parent row/target)
+							(let pending expressions[parent.to-u32])
+							(let finished (call finish_value_rows &source &nodes pending/first index.dec
+								caller view_start statement local_assignment &functions &parameters &statements
+								(&mut bindings) &records (&mut expressions)))
+							(if finished/error.gtz (then (return (call expression_error caller &nodes finished))))
+							(let checked (call plan_expression &source &nodes caller parent pending/type statement -1i32
+								&functions &parameters (&mut bindings) &records &statements (&mut expressions) view_start))
+							(if checked/error.gtz (then (return (call expression_error caller &nodes checked))))
+							(row.set expressions[index.to-u32])))
 					(let type row/type)
 					(let kind row/kind)
 					(let member_move (kind.eq pending_member_move))
@@ -6420,7 +6495,7 @@
 						(kind.eq match_case_gate)
 						(then
 							(let checked (call prepare_match_results &source &nodes
-								index row/target caller view_start
+								index row/target caller view_start statement &functions &parameters
 								(&mut bindings) &records
 								(&mut statements) (&mut expressions)))
 							(if
@@ -6557,7 +6632,7 @@
 							(site_count.set site_count.inc)))
 					(index.set index.inc)))
 			(let finished (call finish_value_rows &source &nodes
-				first_pending last_pending caller view_start statement local_assignment &statements
+				first_pending last_pending caller view_start statement local_assignment &functions &parameters &statements
 				(&mut bindings) &records (&mut expressions)))
 			(if
 				(:doc "Retain the offending operand's span when resolving a deferred result.")
@@ -7656,6 +7731,15 @@
 				(body
 					(let value nodes[cursor.to-u32])
 					(if (value/kind.not-eq 40u32) (then (return (bool false))))
+					(if
+						(:doc "An adjacent result operation checks its complete expression receiver before selecting the existing typed operation.")
+						value/parent.not-ltz
+						(then
+							(let parent nodes[value/parent.to-u32])
+							(if
+								(:doc "The compiler-only postfix head identifies this first operand without copying its result or changing place admission.")
+								(u32:eq nodes[parent/first_child.to-u32]/kind postfix_operation_head)
+								(then (return (bool true))))))
 					(let head nodes[value/first_child.to-u32])
 					(if
 						(:doc "Read dynamic types from the already checked postfix expression.")
@@ -7833,6 +7917,12 @@
 						&parameters (&mut bindings) &records
 						&statements (&mut expressions) view_start))
 					(if checked/error.gtz (then (return checked)))))
+
+			(if
+				(:doc "A computed join must finish through the existing child-first value pass before its namespace can be selected.")
+				(bool:and (call is_expression_receiver &source &nodes receiver)
+					(call is_pending_value expressions[receiver.to-u32]/kind))
+				(then (return (call entry_at node pending_receiver_value.to-i32 0u32))))
 			(let selected (call resolve_receiver_type &source &nodes
 				caller statement receiver &parameters (&mut bindings)
 				&records &statements &expressions))
