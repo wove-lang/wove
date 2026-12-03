@@ -34,6 +34,14 @@ Array lengths, capacities, allocation and growth counts, indices, and array rang
 
 `([] T)` owns growable storage; `([] T N)` is an inline fixed layout. Borrow permissions wrap the referred-to type: `(& ([] T))`, `(mut ([] T))`, `(& Header)`, or `(mut i32)`. An exact view keeps its extent inside the array form, such as `(& ([] u8 4))`. A fixed or exact extent can be a bare nonnegative decimal, an exact `u32` constant or expression, or a `u32` generic constant. The entry argument type is `(& ([] (& ([] u8))))`; its rows are shared byte descriptors, distinct from a view of owning byte arrays `(& ([] ([] u8)))`. These forms preserve the same element, lifetime, and mutability checks.
 
+An enum with an owning payload can be stored in a struct field, fixed array,
+or heap array. Initialize it from a fresh value or an explicit move; owning
+enums remain noncopyable. A consuming match extracts the active payload. A
+partial field or fixed-slot move leaves that slot unavailable until replaced,
+and heap removal transfers its result while retaining the other elements.
+Cleanup visits only the active variant and the owners still held by each
+container, including early exits and values whose payload was never extracted.
+
 An immutable module fixed array with non-owning elements can lend a shared view through `(& name)`. The view refers to the original static storage and preserves its declared element type and extent. Shared helper parameters can be unbounded or exact; an exact parameter requires the same extent. A static view grants no write permission or ownership transfer and must obey the function's declared return origin.
 
 A local fixed array can lend its original inline storage when its elements are copyable and carry no owned storage or retained loans. This includes named structs and enums, imported aliases, and supported generic specializations. Exact and unbounded helper views preserve nominal element identity. An exclusive view still requires a mutable place, and every view keeps the existing extent, conflict, and return-origin checks.
