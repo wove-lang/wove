@@ -159,6 +159,8 @@
 
 	(use wove-file "./assignments/calls.wove" (only direct_call_assignment_mismatch))
 
+	(use wove-file "./assignments/indirect.wove" (only indirect_call_assignment_mismatch pending_indirect_assignment_context))
+
 	(use wove-file "../diagnostics/context.wove" (only (value local_assignment_type_mismatch)))
 
 	(use wove-file "./ownership/errors.wove" (only assignment_target_ownership_evidence))
@@ -2362,7 +2364,8 @@
 		(:expect (tests "stage-2/cli/native/function_values/cases.tsv")
 			(issues "gh:wove-lang/wove:475" "gh:wove-lang/wove:613"))
 		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)
-			(index i32) (operand i32) (expected u32) (caller ScalarFunction) (declaration SourceLocation) (records &[]ScalarRecord)
+			(index i32) (operand i32) (expected u32) (caller ScalarFunction) (declaration SourceLocation) (statement i32) (local_assignment i32)
+			(statements &[]ScalarStatement) (records &[]ScalarRecord)
 			(expressions (mut []ScalarExpression)))
 		(returns EntryRead)
 		(body
@@ -2385,7 +2388,13 @@
 						(:doc "The checked ordinary argument root retains precedence before the disjoint remaining consumer.")
 						argued/mismatch/node.not-ltz
 						(then (return argued)))
-					(return (call indirect_call_operator_mismatch &source &nodes node index operand caller expected result &expressions))))
+					(let next_consumer (call indirect_call_operator_mismatch &source &nodes node index operand caller expected result &expressions))
+					(if
+						(:doc "The earlier disjoint argument/operator consumer retains its existing failure proof before the remaining role.")
+						next_consumer/mismatch/node.not-ltz
+						(then (return next_consumer)))
+					(return (call indirect_call_assignment_mismatch &source &nodes node index operand
+						statement local_assignment caller expected result &statements &expressions))))
 			(let-mut argument target/next_sibling)
 			(let-mut formal shape/first)
 			(while
@@ -2555,7 +2564,7 @@
 						(then
 							(let declaration (call indirect_binding_location caller &nodes &parameters expressions[operand.to-u32]))
 							(return (call plan_indirect_call &source &nodes
-								node index operand expected caller declaration &records (&mut expressions)))))
+								node index operand expected caller declaration statement local_assignment &statements &records (&mut expressions)))))
 					(if
 						(:doc "Only an absent value permits checking the operation or function namespace.")
 						(error.not-eq 34u32)
@@ -6139,7 +6148,8 @@
 	(fn finish_pending_value
 		(:doc "Resolve a typed join or finish a read whose receiver type was initially deferred.")
 		(params (source &[]u8) (nodes &[]SourceNode) (index i32) (row ScalarExpression)
-			(caller ScalarFunction) (view_start u32) (bindings (mut []GraphBinding)) (records &[]ScalarRecord)
+			(caller ScalarFunction) (view_start u32) (statement i32) (local_assignment i32)
+			(statements &[]ScalarStatement) (bindings (mut []GraphBinding)) (records &[]ScalarRecord)
 			(expressions (mut []ScalarExpression)))
 		(returns EntryRead)
 		(body
@@ -6167,7 +6177,8 @@
 				(:doc "A call without written arguments can finish as soon as its target type is available.")
 				(kind.eq pending_indirect_call)
 				(then (return (call plan_indirect_call &source &nodes
-					nodes[index.to-u32] index row/first row/type caller (call no_source_location) &records (&mut expressions)))))
+					nodes[index.to-u32] index row/first row/type caller (call no_source_location)
+					statement local_assignment &statements &records (&mut expressions)))))
 			(let receiver row/first)
 			(let expected row/type)
 			(if
@@ -6185,7 +6196,8 @@
 	(fn finish_value_rows
 		(:doc "Resolve deferred values inside a completed interval, before finishing any parent that depends on them.")
 		(params (source &[]u8) (nodes &[]SourceNode) (first i32) (last i32)
-			(caller ScalarFunction) (view_start u32) (bindings (mut []GraphBinding)) (records &[]ScalarRecord)
+			(caller ScalarFunction) (view_start u32) (statement i32) (local_assignment i32)
+			(statements &[]ScalarStatement) (bindings (mut []GraphBinding)) (records &[]ScalarRecord)
 			(expressions (mut []ScalarExpression)))
 		(returns EntryRead)
 		(body
@@ -6200,7 +6212,7 @@
 						(call is_pending_value row/kind)
 						(then
 							(let checked (call finish_pending_value &source &nodes
-								index row caller view_start (&mut bindings)
+								index row caller view_start statement local_assignment &statements (&mut bindings)
 								&records (&mut expressions)))
 							(if checked/error.gtz (then (return checked)))))
 					(index.set index.dec)))
@@ -6209,19 +6221,20 @@
 	(fn prepare_indirect_arguments
 		(:doc "Finish the target before deriving the first argument's exact type.")
 		(params (source &[]u8) (nodes &[]SourceNode) (argument i32) (call_index i32)
-			(caller ScalarFunction) (view_start u32) (bindings (mut []GraphBinding))
+			(caller ScalarFunction) (view_start u32) (statement i32) (local_assignment i32)
+			(statements &[]ScalarStatement) (bindings (mut []GraphBinding))
 			(records &[]ScalarRecord) (expressions (mut []ScalarExpression)))
 		(returns EntryRead)
 		(body
 			(let invocation expressions[call_index.to-u32])
 			(let target invocation/first)
 			(let checked (call finish_value_rows &source &nodes
-				target argument.dec caller view_start
+				target argument.dec caller view_start statement local_assignment &statements
 				(&mut bindings) &records (&mut expressions)))
 			(if checked/error.gtz (then (return checked)))
 			(return (call plan_indirect_call &source &nodes
 				nodes[call_index.to-u32] call_index target invocation/type caller (call no_source_location)
-				&records (&mut expressions)))))
+				statement local_assignment &statements &records (&mut expressions)))))
 
 	(fn prepare_match_results
 		(:doc "Finish the subject and resolve its cases at the point where their arm expressions become visible.")
@@ -6233,7 +6246,7 @@
 			(let row expressions[root.to-u32])
 			(let subject row/first)
 			(let checked (call finish_value_rows &source &nodes
-				subject index.dec caller view_start
+				subject index.dec caller view_start -1i32 -1i32 &statements
 				(&mut bindings) &records (&mut expressions)))
 			(if checked/error.gtz (then (return checked)))
 			(let type expressions[subject.to-u32]/type)
@@ -6359,7 +6372,7 @@
 						(row/kind.eq indirect_argument_gate)
 						(then
 							(let checked (call prepare_indirect_arguments &source &nodes
-								index row/target caller view_start
+								index row/target caller view_start statement local_assignment &statements
 								(&mut bindings) &records (&mut expressions)))
 							(if
 								(:doc "Keep the target or argument span reported while checking the call signature.")
@@ -6385,6 +6398,16 @@
 										(:doc "Only the exact pending indirect operand result may retain the checked parent's existing operand context.")
 										(operated/reason.eq scalar_operator_operand_type_mismatch)
 										(then (return (call body_error_with_context caller checked/start checked/end checked/error operated))))
+									(if
+										(:doc "Only this exact pending inline RHS may reuse the already selected ordinary local assignment context.")
+										assigning
+										(then
+											(let assigned (call pending_indirect_assignment_context &source &nodes checked root
+												local_assignment expected caller &statements &expressions))
+											(if
+												(:doc "Earlier return and target failures keep precedence; only the proven original local RHS gains reason 44.")
+												(assigned/reason.eq local_assignment_type_mismatch)
+												(then (return (call body_error_with_context caller checked/start checked/end checked/error assigned))))))
 									(return (call expression_error caller &nodes checked))))
 							(row.set expressions[index.to-u32])))
 					(let type row/type)
@@ -6534,7 +6557,7 @@
 							(site_count.set site_count.inc)))
 					(index.set index.inc)))
 			(let finished (call finish_value_rows &source &nodes
-				first_pending last_pending caller view_start
+				first_pending last_pending caller view_start statement local_assignment &statements
 				(&mut bindings) &records (&mut expressions)))
 			(if
 				(:doc "Retain the offending operand's span when resolving a deferred result.")
@@ -6560,6 +6583,16 @@
 						(:doc "An inline call without arguments keeps only its exact captured checked-operator result proof.")
 						(operated/reason.eq scalar_operator_operand_type_mismatch)
 						(then (return (call body_error_with_context caller finished/start finished/end finished/error operated))))
+					(if
+						(:doc "Only this exact pending inline RHS may reuse the already selected ordinary local assignment context.")
+						assigning
+						(then
+							(let assigned (call pending_indirect_assignment_context &source &nodes finished root
+								local_assignment expected caller &statements &expressions))
+							(if
+								(:doc "Earlier return and target failures keep precedence; only the proven original local RHS gains reason 44.")
+								(assigned/reason.eq local_assignment_type_mismatch)
+								(then (return (call body_error_with_context caller finished/start finished/end finished/error assigned))))))
 					(return (call expression_error caller &nodes finished))))
 			(if
 				(:doc "Check derived argument types and lengths after resolving each call operand.")
