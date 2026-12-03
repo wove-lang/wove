@@ -12,9 +12,10 @@ share one flat directory. The existing `ObjectJob` launch, poll, and drain engin
 executes the prepared commands in the original working directory.
 
 Ordinary objects remain in the owned module tree through publication. Debug
-module files move into their exclusive final directory before any native child,
-so C/header/object paths and Darwin object references stay stable through link
-and image publication. No C/header copies or object-name reconstruction are needed.
+objects occupy their exclusive final directory before compilation. After native
+header checking and linking, the prepared C/header inventory moves beside those
+objects, with its manifest marker last. Darwin object references stay stable
+through image publication. No C/header copies or object-name reconstruction are needed.
 The full unsigned worker budget bounds live slots; allocation depends on actual
 work. Generic object jobs and ordered links remain available to their standalone
 runner fixtures, with original IDs and explicit product owners.
