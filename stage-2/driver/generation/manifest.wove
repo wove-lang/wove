@@ -19,17 +19,19 @@
 
 	(use wove-file "../../text/decimal.wove" (only read_decimal_digits))
 
+	(use wove-file "../../text/copy.wove" (only append_bytes))
+
 	(struct ModuleInputs
 		(:doc "Own only the manifest's ordered absolute C inputs; failed reads carry no partial executable work.")
-		(fields (sources [][]u8) (runtime i32) (product i32) (complete bool)))
+		(fields (sources [][]u8) (objects [][]u8) (runtime i32) (product i32) (complete bool)))
 
 	(let version_key "version") (let files_key "files") (let sources_key "sources")
-	(let name_key "name") (let input_key "input") (let support_key "support") (let version_one "1")
+	(let object_key "object") (let name_key "name") (let input_key "input") (let support_key "support") (let version_two "2")
 
 	(fn failed_module_inputs
 		(:doc "Invalidate the complete source inventory before any native work is prepared.")
 		(params) (returns ModuleInputs)
-		(body (return (ModuleInputs.new (sources ([]:alloc []u8 0u32)) (runtime -1i32) (product -1i32) (complete (bool false))))))
+		(body (return (ModuleInputs.new (sources ([]:alloc []u8 0u32)) (objects ([]:alloc []u8 0u32)) (runtime -1i32) (product -1i32) (complete (bool false))))))
 
 	(fn manifest_field
 		(:doc "Find one required manifest member through decoded JSON keys, rejecting duplicate spellings rather than choosing an ambiguous value.")
@@ -62,7 +64,7 @@
 			(return decoded/written)))
 
 	(fn parse_module_inputs
-		(:doc "Require version one and agreement between every primary file row and the ordered source list, then join only those exact retained names.")
+		(:doc "Require version two and agreement between every primary file row and the ordered source list, then join only those exact retained names.")
 		(params (anchor &[]u8) (bytes &[]u8)) (returns ModuleInputs)
 		(body
 			(let rows (call json_value_count &bytes))
@@ -76,7 +78,7 @@
 			(let sources (call manifest_field &bytes &nodes 0i32 &sources_key (&mut scratch)))
 			(if (bool:or version.ltz (bool:or files.ltz sources.ltz)) (then (return (call failed_module_inputs))))
 			(let number nodes[version.to-u32])
-			(if (bool:or (number/kind.not-eq 4u32) (bool:not (call same_bytes &bytes number/start number/end &version_one 0u32 version_one.len)))
+			(if (bool:or (number/kind.not-eq 4u32) (bool:not (call same_bytes &bytes number/start number/end &version_two 0u32 version_two.len)))
 				(then (return (call failed_module_inputs))))
 			(if (bool:or (nodes[files.to-u32]/kind.not-eq 2u32) (nodes[sources.to-u32]/kind.not-eq 2u32)) (then (return (call failed_module_inputs))))
 			(let-mut row nodes[sources.to-u32]/first_child) (let-mut count 0u32)
@@ -85,7 +87,7 @@
 				row.not-ltz
 				(body (set count count.inc) (set row nodes[row.to-u32]/next_sibling)))
 			(if count.eqz (then (return (call failed_module_inputs))))
-			(let-mut paths ([]:alloc []u8 count)) (let-mut index 0u32)
+			(let-mut paths ([]:alloc []u8 count)) (let-mut objects ([]:alloc []u8 count)) (let-mut index 0u32)
 			(let-mut runtime -1i32) (let-mut product -1i32)
 			(set row nodes[files.to-u32]/first_child)
 			(let-mut source_row nodes[sources.to-u32]/first_child)
@@ -102,6 +104,8 @@
 					(if (role_node/kind.not-eq 4u32) (then (return (call failed_module_inputs))))
 					(let role (call read_decimal_digits &bytes role_node/start role_node/end 0u32 6u32))
 					(if (bool:or role/valid.not (role/magnitude.eq 2u32)) (then (return (call failed_module_inputs))))
+					(let object (call manifest_field &bytes &nodes row &object_key (&mut scratch)))
+					(if object.ltz (then (return (call failed_module_inputs))))
 					(let length (call manifest_filename &bytes nodes[name.to-u32] (&mut scratch)))
 					(if length.eqz (then (return (call failed_module_inputs))))
 					(let primary nodes[input.to-u32]/kind)
@@ -122,11 +126,21 @@
 								(:doc "Only one selected product body may own library wrappers or the test dispatcher.")
 								(bool:or (role/magnitude.eq 5u32) (role/magnitude.eq 6u32))
 								(then (if product.not-ltz (then (return (call failed_module_inputs)))) (set product index.to-i32)))
+							(let object_length (call manifest_filename &bytes nodes[object.to-u32] (&mut other)))
+							(if (bool:or (object_length.not-eq length) (length.lt 3u32)) (then (return (call failed_module_inputs))))
+							(if
+								(:doc "The primary object must retain the exact C stem, including the cached module ID, so batches cannot silently target an ordinal or unrelated basename.")
+								(bool:or (bool:or (u8:not-eq scratch[length.dec] 99u8) (u8:not-eq scratch[(length.sub 2u32)] 46u8))
+									(bool:or (u8:not-eq other[length.dec] 111u8) (bool:not (call same_bytes &scratch 0u32 length.dec &other 0u32 length.dec))))
+								(then (return (call failed_module_inputs))))
+							(let-mut object_name ([]:alloc u8 object_length))
+							(let copied (call append_bytes &(other.range 0u32 object_length) (&mut object_name) 0u32))
+							(objects.set index (move object_name))
 							(paths.set index (call join_file_path &anchor &(scratch.range 0u32 length)))
 							(set index index.inc) (set source_row source/next_sibling)))
 					(set row nodes[row.to-u32]/next_sibling)))
 			(if (bool:or runtime.ltz (bool:or source_row.not-ltz (index.not-eq count))) (then (return (call failed_module_inputs))))
-			(return (ModuleInputs.new (sources (move paths)) (runtime runtime) (product product) (complete (bool true))))))
+			(return (ModuleInputs.new (sources (move paths)) (objects (move objects)) (runtime runtime) (product product) (complete (bool true))))))
 
 	(fn read_module_inputs
 		(:doc "Read the completed private marker once; no C/header contents participate in native work preparation.")

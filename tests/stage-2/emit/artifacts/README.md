@@ -11,6 +11,12 @@ with explicit private object paths, then links the exact object list once. Each
 command retains the original working directory. It reads no
 C or header contents. Wove verifiers own the behavioral assertions.
 
+Authored module pairs are named `<cached-module-id>.c` and
+`<cached-module-id>.h`. The manifest records the matching
+`<cached-module-id>.o` basename. Headers and included C fragments have no
+primary object. Runtime and product files use their explicit support stems.
+These names are independent of execution width, queue slots and future batches.
+
 Cases cover interleaved by-value generic layouts, shared Wove/native storage,
 worker payload owners, generic defining modules, callback captures, snapshot
 release callbacks and blocking shared-context workers. Generated programs run

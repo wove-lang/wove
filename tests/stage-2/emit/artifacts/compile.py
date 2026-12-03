@@ -25,7 +25,9 @@ def main():
 	objects_directory = output.parent / "objects"
 	objects_directory.mkdir()
 	common = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
-	objects = [objects_directory / f"unit-{index}.o" for index in range(len(sources))]
+	objects_by_source = {item["name"]: item["object"] for item in manifest["files"] if item["input"]}
+	objects = [objects_directory / objects_by_source[name] for name in manifest["sources"]]
+	objects.extend(objects_directory / Path(name).with_suffix(".o").name for name in options.input)
 	compile_receipts = []
 	# Explicit private outputs avoid basename collisions and preserve original-cwd flags.
 	for source, object_path in zip(sources, objects):
