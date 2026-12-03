@@ -2133,3 +2133,34 @@ opt-in `ttydefchars` definition/linkage rules remain separate concerns.
 [Darwin terminal control implementation](https://github.com/apple-oss-distributions/Libc/blob/71bbe350ab79eef58113991d817ccc6165061a64/gen/FreeBSD/termios.c),
 [Darwin tty flow modes](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/tty.c),
 [GNU terminal interface](https://sourceware.org/glibc/manual/latest/html_node/Terminal-Modes.html).
+
+## Terminal constant member batch
+
+The next reverse-checklist screen under [#318](https://github.com/wove-lang/wove/issues/318)
+adds 57 terminal constants using the already supported `Speed`/`speed_t`,
+`TcFlag`/`tcflag_t` and `i32` representations. The new
+`tests/stage-2/cli/native/termios-values/` group lists every member and compares
+each with an independent native header expression through bundled and exact-key
+project providers. These are member additions to an existing header, not new
+provider coverage or a claim that the header is complete.
+
+| Family | Added count | Existing contract and remaining boundary |
+| --- | --- | --- |
+| Standard baud selectors | 14 | Exact native `Speed`, without substituting decimal bit rates. Nonstandard baud rates remain outside this batch. |
+| Input masks | 11 | Exact native `TcFlag`; no new settings mutation or device behavior. |
+| Output mask | 1 | `OPOST` only. Delay and implementation-specific output masks remain unexposed. |
+| Control masks and character-size selectors | 11 | Exact native `TcFlag`, including zero-valued `CS5` and the `CSIZE` mask. |
+| Local masks | 9 | Exact native `TcFlag`, preserving high bits such as Darwin's `NOFLSH`. |
+| Control-character indices | 11 | Native integer indices. Indices may alias; values are distinct from `Cc` bytes stored in initialized `c_cc` slots. |
+
+The screen retains the earlier concrete blockers: `wordexp.h` arbitrary
+append/reuse flags need ownership transitions; `wctype.h` descriptors need
+locale provenance and target-dependent representation; remaining wide text and
+`uchar.h` conversions need output/state contracts; `utmpx.h` static returned
+records and retained filename selection need storage lifetimes; `threads.h`
+creation and TSS callbacks need retained callback/owner protocols. Existing
+`utime.h`, `ulimit.h`, scalar wide queries and terminal function slices are
+already present. This batch does not reopen those boundaries or add compiler,
+loader, runtime, native-driver or bridge-verification behavior.
+
+[LLVM terminal checklist](https://libc.llvm.org/headers/termios.html)
