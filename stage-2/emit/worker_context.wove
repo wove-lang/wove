@@ -1,0 +1,77 @@
+(module emit_worker_context
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Lower blocking context batches using the ordinary captured values and exact array-slot layouts.")
+
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction)))
+	(use wove-file "../scalar/records.wove" (only (type ScalarRecord) is_record_type is_place_reference record_index array_owner_element))
+	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
+	(use wove-file "./text.wove" (only c_literal_text c_byte write_temporary_name))
+	(use wove-file "./records.wove" (only write_record_name))
+	(use wove-file "./owned_aggregates.wove" (only open_owned_slot_drop_call))
+	(use wove-file "./workers.wove" (only write_worker_adapter_name write_worker_drop_name))
+	(use wove-file "./runtime.wove" (only close_runtime_call))
+
+	(let map_open "wvrt_worker_map_on_at_span(*")
+	(let array_layout "WVRT_WORKER_MAP_ARRAY_LAYOUT")
+	(let record_layout "WVRT_WORKER_MAP_RECORD_LAYOUT(")
+	(let owned_layout "WVRT_WORKER_MAP_OWNED_LAYOUT(")
+
+	(fn write_worker_map_layout
+		(:doc "Reuse the actual element and populated-slot ABI, with the same recursive destructors as ordinary arrays.")
+		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (type u32)
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(body
+			(if
+				(:doc "A nested array has a direct owned descriptor instead of a record box.")
+				(bool:not (call is_record_type type))
+				(then (return (call c_literal_text &array_layout (&mut output) offset writing))))
+			(let layout records[(u32:from-i32 (call record_index type))])
+			(let-mut cursor offset)
+			(if
+				(:doc "Only owning records wrap each value in the existing live slot.")
+				layout/owns_arrays
+				(then (set cursor (call open_owned_slot_drop_call &source &nodes layout &owned_layout
+					(&mut output) cursor &name_plan writing)))
+				(else (set cursor (call c_literal_text &record_layout (&mut output) cursor writing))))
+			(set cursor (call write_record_name &source &nodes layout (&mut output) cursor &name_plan writing))
+			(if
+				(:doc "The transport box and array slot release the same exact owned fields.")
+				layout/owns_arrays
+				(then
+					(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+					(set cursor (call write_worker_drop_name &source &nodes layout (&mut output) cursor &name_plan writing))))
+			(return (call c_byte (&mut output) cursor 41u8 writing))))
+
+	(fn write_worker_map
+		(:doc "Pass once-captured operands to the blocking coordinator; only a slice descriptor itself needs an address.")
+		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
+			(expressions &[]ScalarExpression) (row ScalarExpression) (function ScalarFunction)
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(body
+			(let context nodes[row/first.to-u32]/next_sibling)
+			(let handler nodes[context.to-u32]/next_sibling)
+			(let jobs nodes[handler.to-u32]/next_sibling)
+			(let-mut cursor (call c_literal_text &map_open (&mut output) offset writing))
+			(set cursor (call write_temporary_name &nodes row/first (&mut output) cursor &name_plan writing))
+			(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+			(if
+				(:doc "Record references already point at the caller's original complete object.")
+				(bool:not (call is_place_reference expressions[context.to-u32]/type))
+				(then (set cursor (call c_byte (&mut output) cursor 38u8 writing))))
+			(set cursor (call write_temporary_name &nodes context (&mut output) cursor &name_plan writing))
+			(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+			(set cursor (call write_worker_adapter_name &source &nodes function (&mut output) cursor &name_plan writing))
+			(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+			(set cursor (call write_temporary_name &nodes jobs (&mut output) cursor &name_plan writing))
+			(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+			(set cursor (call write_worker_map_layout &source &nodes &records
+				(call array_owner_element &records expressions[jobs.to-u32]/type) (&mut output) cursor &name_plan writing))
+			(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+			(set cursor (call write_worker_map_layout &source &nodes &records
+				function/result (&mut output) cursor &name_plan writing))
+			(return (call close_runtime_call (&mut output) cursor row/auxiliary_first row/start row/end writing))))
+)

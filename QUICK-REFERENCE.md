@@ -183,6 +183,7 @@ Handlers take/return one owned array or named Wove struct; move existing jobs. B
 | --- | --- |
 | Start and wait | `(worker:spawn-join digest (move job))`. |
 | Collect later | `(let receipt (worker:spawn digest (move job)))`, `(worker:join receipt)`. |
+| Blocking shared-context batch | `(worker:map-on &pool &context digest (move jobs))`. |
 | Queue receipts | `worker:receipt-queue`, `worker:push`, `worker:join-all`. |
 | Recover launch failure | `(worker:try-spawn digest pending Launch (move job))`; caller-declared outcome enum. |
 | Reuse threads | `worker:open-pool`, `worker:try-reserve` / `worker:reserve-wait`, `worker:spawn-on`, `worker:try-close`. |

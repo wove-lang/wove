@@ -1313,6 +1313,18 @@ static wvrt_array *wvrt_worker_try_pack(const void *value, size_t size, size_t a
 	return box;
 }
 
+// A blocking batch must defer its allocation trap until all context readers have returned.
+wvrt_array *wvrt_worker_try_pack_value(void *value, size_t size, size_t alignment, void (*drop)(void *)) {
+	wvrt_array *box = wvrt_worker_try_pack(value, size, alignment);
+	// Dispose the captured value once before returning boxing failure to the draining coordinator.
+	if (box == NULL) {
+		if (drop != NULL) { drop(value); }
+		return NULL;
+	}
+	box->wvrt_drop_element = drop;
+	return box;
+}
+
 // Take responsibility for the value even when allocating its one-slot transport fails.
 wvrt_array *wvrt_worker_pack_at_span(void *value, size_t size, size_t alignment,
 	void (*drop)(void *), int32_t file, uint32_t start, uint32_t end) {
@@ -1336,6 +1348,8 @@ void wvrt_worker_unpack(wvrt_array *box, void *value) {
 typedef struct {
 	wvrt_array *(*array)(wvrt_array *);
 	wvrt_record_worker record;
+	wvrt_context_worker context_handler;
+	const void *context;
 } WvrtWorkerEntry;
 
 typedef struct {
@@ -1364,6 +1378,11 @@ static void wvrt_worker_done(void *context) {
 
 // Invoke either handler ABI and pass the launch site to record adapters that pack a result.
 static wvrt_array *wvrt_worker_invoke(wvrt_worker_receipt *worker) {
+	if (worker->handler.context_handler != NULL) {
+		WvrtWorkerSite site = worker->origin;
+		return worker->handler.context_handler(worker->handler.context, worker->job,
+			site.file, site.start, site.end);
+	}
 	if (worker->handler.record == NULL) { return worker->handler.array(worker->job); }
 	WvrtWorkerSite site = worker->origin;
 	return worker->handler.record(worker->job, site.file, site.start, site.end);
@@ -2343,6 +2362,127 @@ static wvrt_array *wvrt_worker_collect(wvrt_array **slot, WvrtWorkerResultLayout
 	wvrt_array *results = wvrt_array_new_at_span(0, layout.stride, layout.alignment, site.file, site.start, site.end);
 	results->wvrt_drop_element = layout.drop;
 	return results;
+#endif
+}
+
+#ifdef WVRT_POSIX_WORKERS
+// Leave each original job live until both its frame and any record transport exist.
+static wvrt_array *wvrt_worker_map_take(wvrt_array *jobs, uint32_t index,
+	wvrt_worker_map_layout layout, const char **error) {
+	unsigned char *slot = (unsigned char *)jobs->wvrt_items + (size_t)index * jobs->wvrt_element_size;
+	// An owning record's existing array representation carries its live flag before the value.
+	if (layout.boxed && layout.slot_drop != NULL && !*(const bool *)slot) {
+		*error = "uninitialized array element";
+		return NULL;
+	}
+	// An array job already has its original descriptor and needs no boxing allocation.
+	if (!layout.boxed) {
+		wvrt_array **row = (wvrt_array **)slot;
+		if (*row == NULL) { *error = "uninitialized byte row"; return NULL; }
+		wvrt_array *job = *row;
+		*row = NULL;
+		return job;
+	}
+	wvrt_array *job = wvrt_worker_try_pack(slot + layout.value_offset, layout.value_size, layout.alignment);
+	if (job == NULL) { *error = "could not allocate batch job"; return NULL; }
+	job->wvrt_drop_element = layout.value_drop;
+	if (layout.slot_drop != NULL) { *(bool *)slot = false; }
+	return job;
+}
+#endif
+
+// Borrow context only inside this blocking call; private frames are drained before any return or trap.
+wvrt_array *wvrt_worker_map_on_at_span(WvrtWorkerPool *pool, const void *context,
+	wvrt_context_worker handler, wvrt_array *jobs, wvrt_worker_map_layout job_layout,
+	wvrt_worker_map_layout result_layout, int32_t file, uint32_t start, uint32_t end) {
+	if (jobs == NULL) { wvrt_trap_at_span(file, start, end, "missing batch jobs"); }
+#ifdef WVRT_POSIX_WORKERS
+	WvrtWorkerSite site = {file, start, end};
+	const int previous = wvrt_worker_protect(site, jobs);
+#else
+	(void)pool;
+	(void)context;
+	(void)handler;
+	(void)job_layout;
+#endif
+	uint32_t count = jobs->wvrt_length;
+	wvrt_array *results = wvrt_array_try_new(count, result_layout.stride, result_layout.alignment);
+	// No worker has been admitted while initial output storage is prepared.
+	if (results == NULL) {
+		wvrt_array_drop(jobs);
+		wvrt_trap_at_span(file, start, end, "could not allocate batch results");
+	}
+	results->wvrt_length = 0;
+	results->wvrt_drop_element = result_layout.boxed ? result_layout.slot_drop : wvrt_drop_row;
+	// Empty work never asks the pool to start or reserve a worker.
+	if (count == 0) {
+		wvrt_array_drop(jobs);
+#ifdef WVRT_POSIX_WORKERS
+		return wvrt_worker_deliver(results, previous);
+#else
+		return results;
+#endif
+	}
+#ifdef WVRT_POSIX_WORKERS
+	wvrt_array *pending = wvrt_array_try_new(count, sizeof(wvrt_worker_receipt *), _Alignof(wvrt_worker_receipt *));
+	const char *error = NULL;
+	if (pending == NULL) { error = "could not allocate batch receipts"; }
+	if (pending != NULL) { pending->wvrt_length = 0; }
+	// Receipt storage is bounded by the actual input, independently of the pool's configured limits.
+	for (uint32_t index = 0; error == NULL && index < count; ++index) {
+		WvrtWorkerPermit *permit = wvrt_worker_pool_reserve_wait(pool);
+		if (permit == NULL) { error = "could not reserve batch worker"; break; }
+		wvrt_worker_receipt *frame = malloc(sizeof *frame);
+		// A failed allocation leaves this job untouched and resolves its unused reservation.
+		if (frame == NULL) {
+			wvrt_worker_permit_drop(permit);
+			error = "could not allocate batch worker";
+			break;
+		}
+		wvrt_array *job = wvrt_worker_map_take(jobs, index, job_layout, &error);
+		// Failed packing has not transferred the source slot's owner.
+		if (job == NULL) {
+			free(frame);
+			wvrt_worker_permit_drop(permit);
+			break;
+		}
+		WvrtWorkerEntry entry = {.context_handler = handler, .context = context};
+		wvrt_worker_prepare(frame, entry, job, site);
+		wvrt_pool_enqueue(permit, frame);
+		((wvrt_worker_receipt **)pending->wvrt_items)[pending->wvrt_length++] = frame;
+	}
+	// Every admitted frame is joined in input order even after admission or result boxing fails.
+	for (uint32_t index = 0; pending != NULL && index < pending->wvrt_length; ++index) {
+		wvrt_array *result;
+		const char *joined = wvrt_worker_retire(((wvrt_worker_receipt **)pending->wvrt_items)[index], true, &result);
+		// A failed adapter reports no result; later frames still retain their context until retired.
+		if (joined != NULL || error != NULL) {
+			if (error == NULL) { error = result == NULL ? "could not produce batch result" : joined; }
+			wvrt_array_drop(result);
+			continue;
+		}
+		unsigned char *item = (unsigned char *)results->wvrt_items + (size_t)index * result_layout.stride;
+		// Restore each result through its already admitted inline or array-owner layout.
+		if (result_layout.boxed) {
+			wvrt_worker_unpack(result, item + result_layout.value_offset);
+			if (result_layout.slot_drop != NULL) { *(bool *)item = true; }
+		} else {
+			*(wvrt_array **)item = result;
+		}
+		++results->wvrt_length;
+	}
+	wvrt_array_drop(pending);
+	wvrt_array_drop(jobs);
+	// Context is no longer reachable by a worker before either cleanup or the error is published.
+	if (error != NULL) {
+		wvrt_array_drop(results);
+		wvrt_trap_at_span(file, start, end, error);
+	}
+	return wvrt_worker_deliver(results, previous);
+#else
+	wvrt_array_drop(jobs);
+	wvrt_array_drop(results);
+	wvrt_trap_at_span(file, start, end, "could not start batch workers");
 #endif
 }
 
