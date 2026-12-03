@@ -29,16 +29,22 @@ def module_inventory(manifest):
 		if row["input"]:
 			assert name.endswith(".c") and row["object"] == name[:-2] + ".o", row
 			assert row["object"] not in objects, row
+			assert (manifest.parent / row["object"]).is_file() and not (manifest.parent / row["object"]).is_symlink(), row
 			objects.add(row["object"])
 			sources.append(name)
 		else:
 			assert row["object"] is None, row
 	assert sources == document["sources"] and sources, document["sources"]
-	assert {entry.name for entry in manifest.parent.iterdir()} == names | {manifest.name}, manifest
+	expected = names | objects | {manifest.name}
+	# Darwin may also retain the exact linker-owned LTO object reserved by native debug work.
+	if (manifest.parent / "link-debug.o").exists():
+		expected.add("link-debug.o")
+	assert {entry.name for entry in manifest.parent.iterdir()} == expected, manifest
 	return {manifest.parent / name for name in names if name.endswith(".c")}
 
 
 # Compare complete owned generations without interpreting emitted source or header text.
 def generation_snapshot(manifest):
 	module_inventory(manifest)
-	return {entry.name: entry.read_bytes() for entry in manifest.parent.iterdir()}
+	document = json.loads(manifest.read_text())
+	return {name: (manifest.parent / name).read_bytes() for name in [manifest.name, *(row["name"] for row in document["files"])]}
