@@ -285,6 +285,19 @@ test-stage-2-utilities: test-stage-2-callable-storage-keys
 test-stage-2-callable-storage-keys: $(STAGE2)/generics/callable-keys
 	@status=0; "$(STAGE2)/generics/callable-keys" "$(NATIVE_CLI_FIXTURES)/callable-storage/generic.wove" || status=$$?; test "$$status" -eq 42
 
+# Check exact immutable provenance unions, unknown facts, hash collisions, and finite convergence.
+.PHONY: test-stage-2-provenance-sets
+test-stage-2-language: test-stage-2-provenance-sets
+test-stage-2-provenance-sets: $(STAGE2)/provenance/sets
+	@status=0; "$<" || status=$$?; test "$$status" -eq 42
+
+# Build the shared carrier primitive through the final public compiler with native sanitizer checks.
+$(STAGE2)/provenance/sets: tests/stage-2/provenance_sets/main.wove stage-2/scalar/provenance/sets.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
 # Build the retained-signature fixture through the public compiler with native sanitizer checks.
 $(STAGE2)/generics/callable-keys: tests/stage-2/generics/callable_keys.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	mkdir -p "$(@D)"
