@@ -310,15 +310,16 @@
 			(return (bool:and (call is_record_type type)
 				records[(u32:from-i32 (call record_index type))]/borrows_bytes))))
 
-	(fn is_owning_struct_element
-		(:doc "Identify a named owning Wove struct with no borrowed storage.")
+	(fn is_owning_named_value
+		(:doc "Identify a named owning Wove value with no borrowed storage.")
+		(:expect (tests "stage-2/cli/native/owning-enum-storage/cases.tsv" "stage-2/cli/native/owning-enum-storage/tracked.tsv") (issues "gh:wove-lang/wove:1391"))
 		(params (records &[]ScalarRecord) (type u32))
 		(returns bool)
 		(body
 			(if (bool:not (call is_record_type type)) (then (return (bool false))))
 			(let layout records[(u32:from-i32 (call record_index type))])
 			(return (layout/owns_arrays.and
-				(layout/native.eqz.and
+				(bool:and (bool:or layout/native.eqz (call is_payload_enum layout))
 					(layout/name.gtz.and
 						layout/borrows_bytes.not))))))
 
@@ -345,7 +346,7 @@
 						(option/name.eq optional_record_name)
 						(then (return (call has_inline_owner_slots &source &nodes &records
 							(&mut bindings) option/first.to-u32))))))
-			(if (bool:not (call is_owning_struct_element &records type)) (then (return (bool false))))
+			(if (bool:not (call is_owning_named_value &records type)) (then (return (bool false))))
 			(let layout records[(u32:from-i32 (call record_index type))])
 			(let-mut field layout/first)
 			(while
@@ -364,13 +365,24 @@
 			(return (bool false))))
 
 	(fn is_owning_array_element
-		(:doc "Use an initialized heap slot for an owning named struct or an owning fixed layout.")
+		(:doc "Use initialized slots for independent owning named values and fixed layouts.")
 		(params (records &[]ScalarRecord) (type u32)) (returns bool)
-		(body (return (bool:or (call is_owning_struct_element &records type)
+		(body (return (bool:or (call is_owning_named_value &records type)
 			(call is_owning_fixed_array &records type)))))
 
+	(fn has_default_allocation
+		(:doc "Keep existing zero defaults and unfilled plain aggregate layouts separate from the ability to move a value between container slots.")
+		(params (records &[]ScalarRecord) (type u32)) (returns bool)
+		(body
+			(if (bool:not (call is_record_type type)) (then (return (bool false))))
+			(let layout records[(u32:from-i32 (call record_index type))])
+			(if layout/borrows_bytes (then (return (bool false))))
+			(if layout/owns_arrays.not (then (return (bool true))))
+			(return (layout/native.eqz.and
+				(layout/name.gtz.or (call is_fixed_array layout))))))
+
 	(fn owned_array_leaf_type
-		(:doc "Resolve an array element without allowing scoped records or owning enum payloads.")
+		(:doc "Resolve an array element through its existing independent ownership capability.")
 		(params (source &[]u8) (nodes &[]SourceNode)
 			(records &[]ScalarRecord) (bindings (mut []GraphBinding)) (file i32) (source_base u32) (index i32))
 		(returns u32)
@@ -378,7 +390,7 @@
 			(let type (call value_type &source &nodes
 				&records (&mut bindings) file source_base index))
 			(if
-				(:doc "An owning struct can move between slots only when its lifetime is independent.")
+				(:doc "An owning value can move between slots only when its lifetime is independent.")
 				(bool:or (call is_scoped_record &records type)
 					(bool:and (call is_owning_record &records type)
 						(bool:not (call is_owning_array_element &records type))))
@@ -2822,12 +2834,6 @@
 				(call is_scoped_record &records type)
 				(then (return 0u32)))
 			(if
-				(:doc "An ordinary struct can own another struct. Enum payloads keep their existing owner types.")
-				(bool:and (call is_owning_record &records type)
-					(payload.not.and
-						(i32:not-eqz records[(u32:from-i32 (call record_index type))]/native)))
-				(then (return 0u32)))
-			(if
 				(:doc "Native integer aliases keep their exact scalar identity in Wove fields; native record views retain their separate storage contracts.")
 				(bool:and (call is_record_type type)
 					(call is_native_record records[(u32:from-i32 (call record_index type))]))
@@ -3444,7 +3450,7 @@
 							(let type (call member_value_type &source &nodes
 								&records (&mut bindings) layout member))
 							(if
-								(:doc "An owning enum cannot be copied into a record or inline array member.")
+								(:doc "A declared member requires a supported value type.")
 								type.eqz
 								(then
 									(let parts (call form_parts &source &nodes member))

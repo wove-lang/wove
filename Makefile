@@ -683,6 +683,14 @@ test-native-enum-array-payloads-ledgers: $(TEST_COMPILER)
 		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
 		"tests/stage-2/owning_enums/tracked.tsv" "$(STAGE2)/enum-array-payload-ledgers"
 
+# Check owning enum storage against exact allocator ledgers through the existing public emission transport.
+.PHONY: test-native-owning-enum-storage-ledgers
+test-stage-2-interop-native: test-native-owning-enum-storage-ledgers
+test-native-owning-enum-storage-ledgers: $(TEST_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"$(NATIVE_CLI_FIXTURES)/owning-enum-storage/tracked.tsv" "$(STAGE2)/owning-enum-storage-ledgers"
+
 # Verify copyable enum rows preserve their enclosing owner through removal and return.
 .PHONY: test-native-enum-fixed-ledgers
 test-native-enum-fixed-ledgers: $(TEST_COMPILER)
