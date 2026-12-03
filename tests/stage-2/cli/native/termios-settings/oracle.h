@@ -38,6 +38,7 @@ static int fixture_live_count;
 static int fixture_drop_count;
 static int fixture_restore_count;
 static int fixture_bad_cleanup_count;
+static int fixture_field_write_count;
 
 // Compare defined fields and native logical speeds, never padding or a guessed baud representation.
 static inline bool fixture_same(const struct termios *a, const struct termios *b) {
@@ -157,6 +158,16 @@ static inline bool fixture_get_status(fixture_settings_context *context, int kin
 	if (!valid) fprintf(stderr, "tcgetattr kind=%d Wove=%d/%d native=%d/%d\n", kind, actual, saved_errno, expected, native_errno);
 	return valid && (kind ? expected == -1 : expected == 0);
 }
+
+// Change only the independent expected flags; Wove performs the actual local or reference field write.
+static inline tcflag_t fixture_flag_next(fixture_settings_context *context, tcflag_t actual) {
+	++fixture_field_write_count;
+	context->expected.c_lflag = actual ^ ECHO;
+	return context->expected.c_lflag;
+}
+
+// Check each native RHS was evaluated once for its corresponding Wove store.
+static inline bool fixture_flag_calls(int expected) { return fixture_field_write_count == expected; }
 
 // Read the Wove object only after its successful acquisition or a checked native mutation of that valid object.
 static inline bool fixture_record(fixture_settings_context *context, const struct termios *actual) {
