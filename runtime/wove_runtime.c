@@ -1560,8 +1560,13 @@ static bool wvrt_pool_grow_worker_locked(WvrtWorkerPool *pool, size_t pending) {
 	// A failed later growth leaves the already-started service capacity usable.
 	if (slots > pool->thread_slots) {
 		if (slots > SIZE_MAX / sizeof *pool->threads) { return pool->started != 0; }
-		pthread_t *threads = realloc(pool->threads, slots * sizeof *threads);
+		pthread_t *threads = calloc(slots, sizeof *threads);
 		if (threads == NULL) { return pool->started != 0; }
+		// Only initialized native thread handles move; jobs and receipts retain their addresses.
+		if (pool->started != 0) {
+			memcpy(threads, pool->threads, pool->started * sizeof *threads);
+		}
+		free(pool->threads);
 		pool->threads = threads;
 		pool->thread_slots = slots;
 	}
@@ -1586,6 +1591,7 @@ static WvrtWorkerPermit *wvrt_pool_reserve_locked(WvrtWorkerPool *pool) {
 	// Resource growth precedes admission, so a failed first start cannot strand a receipt.
 	if (pool->lazy) {
 		size_t needed = pool->waiting + pool->reserved + 1;
+		// Publish no permit until its queue slot and at least one service worker exist.
 		if (!wvrt_pool_grow_queue_locked(pool, needed) ||
 			!wvrt_pool_grow_worker_locked(pool, needed)) { return NULL; }
 	}
