@@ -10,6 +10,9 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "support"))
+from json_assertions import check_json
+
 
 # Substitute platform values or splice the configured compiler argv as whole words.
 def command_words(words, variables, tools):
@@ -31,7 +34,11 @@ def run_phase(root, phase, variables, tools):
 			env[name] = value.format_map(variables)
 	result = subprocess.run(argv, cwd=root, env=env, capture_output=True, timeout=45)
 	assert result.returncode == phase.get("exit", 0), (argv, result)
-	assert re.fullmatch(phase.get("stdout", ""), result.stdout.decode()), (argv, result.stdout)
+	# Structured facts use generic JSON comparisons without decoding foreign source.
+	if "stdout_json" in phase:
+		check_json(json.loads(result.stdout), phase["stdout_json"], root, tools["{wovec}"][0], {})
+	else:
+		assert re.fullmatch(phase.get("stdout", ""), result.stdout.decode()), (argv, result.stdout)
 	stderr = result.stderr.decode()
 	# Tool failures can print target-specific locations before the final Wove diagnostic.
 	if "diagnostic" in phase:
@@ -91,7 +98,8 @@ def check_case(fixtures, common, case, variables, tools):
 		# Each generated artifact can carry platform-independent structural expectations.
 		for name, expected in case.get("inspect", {}).items():
 			path = root / name.format_map(variables)
-			text = path.read_text()
+			assert path.is_file(), path
+			text = path.read_text() if any(key in expected for key in ("matches", "omits", "counts")) else ""
 			if "max_bytes" in expected:
 				assert path.stat().st_size <= expected["max_bytes"], (path, path.stat().st_size)
 			assert all(re.search(pattern, text) for pattern in expected.get("matches", [])), (path, expected)
@@ -109,7 +117,7 @@ def check_case(fixtures, common, case, variables, tools):
 
 
 # Relocate the compiler before running the project cases on the selected host toolchain.
-def main(compiler, manifest):
+def main(compiler, manifest, facts=None):
 	settings = json.loads("\n".join(line for line in manifest.read_text().splitlines() if not line.startswith("//")))
 	variables = settings["platforms"][sys.platform]
 	clang = [os.environ.get("WOVE_TEST_CLANG", "clang")]
@@ -118,6 +126,9 @@ def main(compiler, manifest):
 		installed = Path(install) / compiler.name
 		shutil.copy2(compiler, installed)
 		tools = {"{wovec}": [str(installed)], "{clang}": clang, "{python}": [sys.executable]}
+		# The separately built projection consumes the same prepared production facts.
+		if facts is not None:
+			tools["{entry_facts}"] = [str(facts)]
 		# Run the same manifest for macOS and Linux with their native symbol and loader tools.
 		for case in settings["cases"]:
 			check_case(manifest.parent, settings["files"], case, variables, tools)

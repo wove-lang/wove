@@ -571,10 +571,12 @@ EMISSION_FACTS := $(STAGE2)/emit/facts
 
 EMISSION_FACT_TESTS := test-native/fixed-field-read/cases.tsv test-native/record-options/cases.tsv \
 	test-native/callbacks/cases.tsv test-native/retained-callback/cases.tsv \
-	test-native/function_values/cases.tsv test-native/string-macros/cases.tsv
+	test-native/function_values/cases.tsv test-native/callable_aliases/cases.tsv test-native/string-macros/cases.tsv
 
 $(EMISSION_FACT_TESTS): NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))"
 $(EMISSION_FACT_TESTS) test-native-macro-modes: $(EMISSION_FACTS)
+
+test-native/callable_aliases/cases.tsv: NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))" --value native_clang "$(CLANG)" --value runtime_include "$(abspath runtime)"
 
 test-native/descriptor-provenance/cases.tsv: NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))" --value native_clang "$(CLANG)" --value runtime_include "$(abspath runtime)"
 test-native/descriptor-provenance/cases.tsv: $(EMISSION_FACTS)
@@ -676,15 +678,15 @@ test-native-int256:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/int256/check.py" "$(TEST_COMPILER)" runtime/probes/wide_integer.c stage-2/driver/bundled.wove
 
 # Exercise per-entry maps, profile selection and protected multi-entry publication.
-test-native-entries:
-	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/library/check.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/entries/cases.jsonc"
-	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/library/check.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/entries/environment.jsonc"
+test-native-entries: $(EMISSION_FACTS)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/library/check.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/entries/cases.jsonc" "$(EMISSION_FACTS)"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/library/check.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/entries/environment.jsonc" "$(EMISSION_FACTS)"
 
 # Schedule installed-library cases independently from the numbered checks that need the source scanner.
 test-native-library: test-native-library-cases test-native-library-units
 
-test-native-library-cases:
-	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/library/check.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/library/cases.jsonc"
+test-native-library-cases: $(EMISSION_FACTS)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/library/check.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/library/cases.jsonc" "$(EMISSION_FACTS)"
 
 test-native-library-units: $(SOURCE_SCAN) $(NAMING_FACTS)
 	$(PYTHON) tests/stage-2/check_library_units.py "$(SOURCE_SCAN)" "$(TEST_COMPILER)" "$(NAMING_FACTS)" tests/stage-2/numbered_units/library.jsonc
