@@ -1,0 +1,124 @@
+(module inspect_saved_snapshot
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Share admitted saved-declaration publication between source positions and exact name selection.")
+
+	(use wove-file "./checked.wove" (only inspect_checked_snapshot))
+	(use wove-file "./render.wove" (only write_navigation_response navigation_snapshot_digest))
+	(use wove-file "../project/snapshot.wove" (only current_project_snapshot (type ProjectSnapshot)))
+	(use wove-file "../format/callers.wove" (only format_config_current))
+	(use wove-file "./target/context.wove" (only (type InspectTarget) inspect_target_current))
+	(use wove-file "../../source/graph.wove" (only graph_selection))
+	(use wove-file "../../source/scan.wove" (only check_source_form build_source_tree (type SourceNode)))
+	(use wove-file "../../source/module.wove" (only read_module_for_target (type SelectedDeclaration)))
+	(use wove-file "../../source/navigation.wove" (only select_navigation_declaration))
+	(use wove-file "../../text/bytes.wove" (only same_bytes))
+	(use wove-file "../../io/stdio.wove" (only write_stdout))
+
+	(let newline "\n")
+	(let bounded_output "{\"schema_version\":1,\"query\":\"declaration\",\"status\":\"truncated\",\"complete\":false,\"declaration\":null,\"diagnostics\":[{\"reason\":\"output_limit\",\"limit_bytes\":4194304}]}\n")
+
+	(fn navigation_snapshot_current
+		(:doc "Revalidate the same saved graph, configuration and observed target witnesses before either selector publishes identities.")
+		(params (snapshot &ProjectSnapshot) (config &[]u8) (options &[]u8) (target_info &InspectTarget)) (returns bool)
+		(body
+			(return (bool:and (call format_config_current &config)
+				(bool:and (call current_project_snapshot &(snapshot/workspace.get arena) &snapshot/files &(snapshot/workspace.get disk))
+					(call inspect_target_current &target_info &options))))))
+
+	(fn inspect_selected_snapshot
+		(:doc "Preserve one admitted declaration identity through the existing authored or checked query, without reloading or selecting a different name.")
+		(params (snapshot &ProjectSnapshot) (roots &[][]u8) (config &[]u8) (options &[]u8) (profile &[]u8)
+			(flags &[]u8) (path &[]u8) (position u32) (query u32) (checked_semantics bool) (target_info &InspectTarget)
+			(source &[]u8) (nodes &[]SourceNode) (file i32) (declaration i32) (error u32) (start u32) (end u32)) (returns i32)
+		(body
+			(let arena &(snapshot/workspace.get arena))
+			(let files &snapshot/files)
+			(let current (call navigation_snapshot_current &snapshot &config &options &target_info))
+			(let digest (call navigation_snapshot_digest &(arena.range 0u32 snapshot/length) &files &roots &config &options &profile &target_info))
+			(if
+				(:doc "Checked queries reuse this exact admission, configuration, digest and captured source graph.")
+				checked_semantics
+				(then (return (call inspect_checked_snapshot &snapshot &roots &config &options &profile
+					&flags &path position &source &nodes file declaration &digest error start end query &target_info))))
+			(let-mut capacity 4096u32)
+			(while
+				(:doc "Retry JSON serialization only; never reload, resolve or analyze the same request twice for output growth.")
+				(bool true)
+				(body
+					(let-mut output ([]:alloc u8 capacity))
+					(let result (call write_navigation_response (&mut output) &(arena.range 0u32 snapshot/length) &files
+							&roots snapshot/resolved &config &options &profile &flags &path position
+							&source &nodes file declaration &digest error start end current &target_info))
+					(if
+						(:doc "Only complete valid JSON reaches stdout; partial analysis returns a nonzero process status alongside its facts.")
+						result/error.eqz
+						(then
+							(let written (bool:and (call write_stdout &(output.range 0u32 result/written)) (call write_stdout &newline)))
+							(if written.not (then (return 2i32)))
+							(return (if (current.and (error.eqz.and snapshot/resolved/error.eqz)) (then 0i32) (else 1i32)))))
+					(if
+						(:doc "A bounded error replaces any truncated JSON and explicitly states the result limit.")
+						(bool:or (result/error.not-eq 1u32) (capacity.eq 4194304u32))
+						(then
+							(let written (call write_stdout &bounded_output))
+							(return 1i32)))
+					(set capacity (capacity.add capacity))))))
+
+	(fn inspect_snapshot
+		(:doc "Admit and select the query file independently so unrelated graph failures do not erase established authored facts.")
+		(params (snapshot &ProjectSnapshot) (roots &[][]u8) (config &[]u8)
+			(options &[]u8) (profile &[]u8) (flags &[]u8) (path &[]u8) (position u32) (query u32) (checked_semantics bool) (target_info &InspectTarget))
+		(returns i32)
+		(body
+			(let arena &(snapshot/workspace.get arena))
+			(let files &snapshot/files)
+			(let-mut file -1i32)
+			(for
+				(:doc "Use the canonical path identity from the loaded graph, never a spelling match between identifiers.")
+				(let index input) &files
+				(body
+					(if (call same_bytes &arena input/path_start input/path_end &path 0u32 path.len)
+						(then (set file input/identity)))))
+			(let-mut source_start 0u32)
+			(let-mut source_end 0u32)
+			(if
+				(:doc "An unavailable file still produces a complete JSON error envelope for this source snapshot.")
+				file.not-ltz
+				(then
+					(set source_start files[file.to-u32]/source_start)
+					(set source_end files[file.to-u32]/source_end)))
+			(let source &(arena.range source_start source_end))
+			(let checked (call check_source_form &source))
+			(let-mut error checked/error)
+			(let-mut start checked/start)
+			(let-mut end checked/end)
+			(let-mut nodes ([]:alloc SourceNode checked/rows))
+			(let-mut selected ([]:alloc SelectedDeclaration checked/rows))
+			(let-mut declaration -1i32)
+			(if
+				(:doc "Do not inspect a source absent from the resolved loader inventory.")
+				file.ltz
+				(then (set error 27u32) (set start 0u32) (set end 0u32))
+				(else
+					(if
+						(:doc "Only successfully parsed source rows enter the existing module selector.")
+						error.eqz
+						(then
+							(let built (call build_source_tree &source checked (&mut nodes)))
+							(let module (call read_module_for_target &source &nodes built (call graph_selection snapshot/resolved) (&mut selected) &flags))
+							(set error module/error)
+							(set start module/start)
+							(set end module/end)
+							(if
+								(:doc "An offset beyond EOF is invalid; EOF itself selects no half-open declaration.")
+								(position.gt source.len)
+								(then (set error 7u32) (set start source.len) (set end source.len)))
+							(if
+								(:doc "Only successful admission converts its nonnegative selected count into the navigation array domain; blocked cfg decisions remain unavailable.")
+								error.eqz
+								(then (set declaration (call select_navigation_declaration &source &nodes &selected module/count.to-u32 position))))))))
+			(return (call inspect_selected_snapshot &snapshot &roots &config &options &profile &flags &path position query
+				checked_semantics &target_info &source &nodes file declaration error start end))))
+
+)
