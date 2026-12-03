@@ -14,5 +14,10 @@ int main(void) {
 	if (wvrt_worker_pool_close(NULL)) { abort(); }
 	wvrt_worker_pool_drop(NULL);
 	wvrt_worker_permit_drop(NULL);
+	wvrt_array *jobs = wvrt_array_new_at_span(0, sizeof(wvrt_array *), _Alignof(wvrt_array *), 0, 0, 0);
+	wvrt_worker_map_layout rows = WVRT_WORKER_MAP_ARRAY_LAYOUT;
+	wvrt_array *result = wvrt_worker_map_on_at_span(NULL, NULL, NULL, jobs, rows, rows, 0, 17, 47);
+	if (result->wvrt_length != 0) { abort(); }
+	wvrt_array_drop(result);
 	return 0;
 }
