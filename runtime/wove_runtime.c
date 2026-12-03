@@ -1316,6 +1316,7 @@ static wvrt_array *wvrt_worker_try_pack(const void *value, size_t size, size_t a
 // A blocking batch must defer its allocation trap until all context readers have returned.
 wvrt_array *wvrt_worker_try_pack_value(void *value, size_t size, size_t alignment, void (*drop)(void *)) {
 	wvrt_array *box = wvrt_worker_try_pack(value, size, alignment);
+	// Dispose the captured value once before returning boxing failure to the draining coordinator.
 	if (box == NULL) {
 		if (drop != NULL) { drop(value); }
 		return NULL;
