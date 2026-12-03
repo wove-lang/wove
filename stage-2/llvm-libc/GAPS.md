@@ -1942,7 +1942,7 @@ extension actions; cross-target header checks are not runtime proof.
 | Header | Native contract that needs more work |
 | --- | --- |
 | `<wordexp.h>` | The fresh fixed-`WRDE_DOOFFS` binding manages complete and `WRDE_NOSPACE` partial results. Arbitrary flags, append/reuse and additional combinations remain disabled pending their offset and ownership-transition contracts. |
-| `<wctype.h>` integer `wctype_t` descriptors | The scalar ABI works, but descriptor validity remains tied to `LC_CTYPE` and can refer to locale storage. A returned integer currently carries no locale loan. See the bounded audit above. |
+| `<wctype.h>` integer `wctype_t` descriptors | Descriptor validity remains tied to `LC_CTYPE` and can refer to locale storage. The earlier ABI-only result predates the current generic `c-ext-borrowed` and `(from owner)` contracts. Reconcile explicit-locale factories/consumers against those existing contracts in a focused native lifecycle audit; implicit global-locale invalidation remains separate. This clock-control screen does not claim that integer provenance is still a language blocker. |
 | `<wctype.h>` `wctrans_t` descriptors | Preserve the borrowed pointer representation on glibc, the integer representation on Darwin, and the locale association/lifetime on both. |
 | `<wchar.h>` and `<uchar.h>` | Wide text and stateful conversion need wide string representation and exact nullable buffer and state contracts. Wide formatted I/O also uses `va_list`. |
 | `<utmpx.h>` and `<libgen.h>` | The libc-returned records or strings have storage lifetimes tied to iteration, locale, or subsequent calls. `basename` and `dirname` can also return aliases into the caller's mutable path. |
@@ -2231,3 +2231,54 @@ and exact record/call contracts for that newer interface require their own
 screen; this constant-only change does not add an ioctl adapter or infer
 replacement behavior. Existing retained-storage and lifetime omissions in
 other headers remain unchanged.
+
+## Reverse-checklist native clock controls
+
+The next bounded reverse screen reaches `<time.h>` after the existing
+word-expansion, wide-character, login-record and scalar POSIX slices. It adds
+members to the existing `time.h.wove` provider; provider-presence counts do not
+change. Every declaration is expressible on the screened master through the
+ordinary user-bridge contracts, without a compiler or runtime extension.
+
+| Member | Declared contract and item-level evidence |
+| --- | --- |
+| `CLOCK_REALTIME`, `CLOCK_PROCESS_CPUTIME_ID`, `CLOCK_THREAD_CPUTIME_ID` | Preserve each native C `int` expression, converting explicitly to canonical `Clock` (`clockid_t`) for calls. Each expression is compared with native C and used for resolution queries. |
+| `TIMER_ABSTIME` | Preserve the native flag expression; Linux fixtures compare it with C and use an expired absolute monotonic deadline. The inspected Darwin SDK does not declare it. |
+| `clock_getres` | Lend an exclusive canonical `Stamp`, preserving status and errno. Successful output is compared with independent native resolution. Invalid selectors preserve native failure behavior. Linux also admits explicit null through `c-ext-nullable`. |
+| `clock_settime` | Lend a shared `Stamp`, preserving status and errno without retaining storage. Tests use only the non-settable `CLOCK_MONOTONIC` clock and compare native failure; no system clock is changed. |
+| `clock_getcpuclockid` | Use canonical `Pid` from `<unistd.h>` and a required exclusive `Clock` output. Preserve zero or a positive native error number. The returned identifier grants no process ownership; the Linux fixture compares it with C and reads the successful current-process clock. |
+| `clock_nanosleep` | Borrow a shared duration/deadline and optional exclusive remainder. Preserve the native zero/positive-error result. Linux fixtures cover zero relative intervals, expired absolute deadlines and invalid nanoseconds, with present and null remainders. |
+| `nanosleep` null remainder | Add the existing nullable-record opt-in while retaining the required shared duration. Tests cover zero duration and invalid nanoseconds through both present and null remainder paths. |
+
+The native Darwin `clock_getres(CLOCK_REALTIME, NULL)` control writes through
+null and fails under ASan, including when a C fixture calls libc directly with
+no Wove pointer adapter. The ordinary non-Linux declaration therefore requires
+nonnull output; a matching project declaration rejects null with the same
+Wove diagnostic. A monotonic-only null control had passed and was insufficient
+to justify a wider native contract. The original control and crash are retained
+as evidence, rather than replaced by a compiler workaround or a hidden shim.
+The Linux declaration uses the same general `cfg` and nullable pragmas available
+to user bridges. No native header text is parsed and no availability probes are
+added to the compiler or these fixtures.
+
+The explicit fixture matrix uses C11/C17/C23 and ISO, POSIX.1-2008, X/Open 700
+and extension profiles. Darwin has runtime controls for the common slice and
+Clang absence cases for `clock_getcpuclockid`, `clock_nanosleep` and
+`TIMER_ABSTIME`. The inspected glibc arm64/amd64 POSIX, X/Open and extension
+contexts compile the complete slice; strict ISO omits the POSIX clock types.
+Cross-target object compilation is recorded separately from Linux execution.
+No elapsed-time threshold or forced interruption is used, and this slice makes
+no claim to test signal interruption or privileged successful clock updates.
+
+`clock()`/`CLOCKS_PER_SEC` retain the canonical `ClockTicks` placement/export
+decision documented above. Calendar record operations and formatting need
+their own declared `struct tm` surface and native member evidence; they are
+not reclassified here as missing scalar ABI machinery. Static calendar results,
+returned text/interior aliases and retained timer notification state keep their
+separate lifetime and ownership requirements. The existing wide-state,
+word-expansion transition and login-record boundaries remain outside this
+clock-only batch.
+
+[LLVM time checklist](https://libc.llvm.org/headers/time.html) ·
+[Native resolution and setting](https://man7.org/linux/man-pages/man2/clock_getres.2.html) ·
+[Native selected-clock sleeping](https://man7.org/linux/man-pages/man2/clock_nanosleep.2.html)
