@@ -12,9 +12,9 @@ fail_build() {
 		--clear-cflags --cflag=-g '--cflag=-Iconfigured headers' \
 		--define=WOVE_REQUIRED_MACRO=40 '--link=caller helper.c' -o program \
 		>compile.out 2>compile.err || actual=$?
-	test "$actual" = 17
+	test "$actual" = "${2:-17}"
 	test ! -s compile.out
-	"$python" "$actions" --json compile.err "$fixtures/context-status-failure.jsonc"
+	"$python" "$actions" --json compile.err "$fixtures/${3:-context-status-failure.jsonc}"
 }
 
 # An absent debug namespace must disappear completely after a failed first compilation.
@@ -44,7 +44,7 @@ rmdir .wovec-cache/debug
 mkdir -p outside/program/bin
 printf '%s\n' 'outside sentinel' >outside/keep
 "$python" "$actions" --snapshot "$fixtures/snapshot-parents-outside.jsonc" outside-before.json
-fail_build mutate-parents-substitution.jsonc
+fail_build mutate-parents-substitution.jsonc 1 parents-publication-failure.jsonc
 "$python" "$actions" --snapshot "$fixtures/snapshot-parents-outside.jsonc" outside-after.json
 cmp outside-before.json outside-after.json
 test -L .wovec-cache/debug
