@@ -144,8 +144,11 @@ def in_function_body(parents: list[tuple[int, list[Node]]]) -> bool:
 	for depth in range(len(parents) - 1, 1, -1):
 		head = open_head(parents[depth][1])
 		# Metadata entries own opaque payload forms.
-		if head is None or head.startswith(":"):
+		if head is not None and head.startswith(":"):
 			return False
+		# A pending computed head has no bare tag yet; its actual function body still owns inner field receivers.
+		if head is None:
+			continue
 		# The body field belongs to a function only in a Wove declaration context.
 		if head == "body" and open_head(parents[depth - 1][1]) == "fn":
 			return declaration_context(parents[:depth - 1], "fn") == "wove"
