@@ -11,14 +11,14 @@ import sys
 
 
 # Route the normalized frontend through the recording proxy without changing its options.
-def record_frontend(arguments, command, proxy):
+def record_frontend(arguments, command, proxy, root=Path(".")):
 	run = subprocess.run([*command, *arguments], capture_output=True)
 	lines = []
 	for line in run.stderr.decode().splitlines(keepends=True):
 		if line.startswith(' "') and ' "-cc1"' in line:
 			words = shlex.split(line)
 			assert words[1] == "-cc1", words
-			Path("frontend.json").write_text(json.dumps({"program": words[0], "arguments": words[1:]}))
+			(root / "frontend.json").write_text(json.dumps({"program": words[0], "arguments": words[1:]}))
 			line = re.sub(r'^ "(?:[^"\\]|\\.)*"', lambda _: " " + json.dumps(str(proxy.resolve())), line, count=1)
 		lines.append(line)
 	sys.stdout.buffer.write(run.stdout)
@@ -27,8 +27,8 @@ def record_frontend(arguments, command, proxy):
 
 
 # Execute the resolved frontend directly, with cc1 ahead of any SDK wrapper options.
-def run_frontend(arguments):
-	program = json.loads(Path("frontend.json").read_text())["program"]
+def run_frontend(arguments, root=Path(".")):
+	program = json.loads((root / "frontend.json").read_text())["program"]
 	os.execvp(program, [program, *arguments])
 
 
