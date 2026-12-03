@@ -46,7 +46,9 @@ expectations and identified 51 programs containing authored callable types or
 references. Focused before/after checks found exactly three newly explained
 assignment roots: the existing local-assignment `indirect-result`, indirect-return
 `nonreturn-assignment`, and indirect-argument-result `outer-result-assignment`.
-Their JSON/human presentations and graph contexts adopt only reason 44 and its
+The current #1799 base adds its `assignment-root` as a fourth existing case.
+These JSON/human presentations and graph contexts adopt only reason 44 and its
 proven facts; inputs, invocation flags, primary spans, status and publication
-rules stay unchanged. Pending #1799/#1805 fixtures remain frozen until those
-changes become the actual base.
+rules stay unchanged. The own nested-argument control retains the incoming #1799 reason-12 output
+byte-for-byte; pending #1805 fixtures remain frozen until that change becomes
+the actual base.
