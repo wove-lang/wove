@@ -1225,9 +1225,31 @@ $(STAGE2)/array-replace-runtime: tests/stage-2/array_replace/runtime.c $(STAGE1)
 
 # Check one callback identity across separately compiled slot consumers in strict C modes.
 .PHONY: test-stage-2-owned-slot
-test-stage-2-owned-slot:
-	WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS)) $(PYTHON) tests/stage-2/owned_slot/check.py \
-		$(call shell_quote,$(CLANG)) "$(STAGE2)/owned-slot"
+test-stage-2-owned-slot: test-owned-slot-c11 test-owned-slot-c17 test-owned-slot-c23
+
+OWNED_SLOT_FLAGS := -O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer
+
+# Compile every consumer independently, then link one external callback definition in each C mode.
+define owned_slot_mode
+OWNED_SLOT_OBJECTS_$(1) := $$(addprefix $$(STAGE2)/owned-slot/$(1)/,definition.o consumer_a.o consumer_b.o main.o runtime.o)
+
+$$(STAGE2)/owned-slot/$(1)/%.o: tests/stage-2/owned_slot/%.c tests/stage-2/owned_slot/slot.h $$(RUNTIME_HEADER) Makefile
+	mkdir -p "$$(@D)"
+	$$(call shell_quote,$$(CLANG)) -std=$(1) $$(CFLAGS) $$(OWNED_SLOT_FLAGS) -I runtime -c "$$<" -o "$$@"
+
+$$(STAGE2)/owned-slot/$(1)/runtime.o: $$(RUNTIME) $$(RUNTIME_HEADER) Makefile
+	mkdir -p "$$(@D)"
+	$$(call shell_quote,$$(CLANG)) -std=$(1) $$(CFLAGS) $$(OWNED_SLOT_FLAGS) -I runtime -c "$$<" -o "$$@"
+
+$$(STAGE2)/owned-slot/$(1)/program: $$(OWNED_SLOT_OBJECTS_$(1)) Makefile
+	$$(call shell_quote,$$(CLANG)) $$(CFLAGS) $$(OWNED_SLOT_FLAGS) $$(filter %.o,$$^) -o "$$@"
+
+.PHONY: test-owned-slot-$(1)
+test-owned-slot-$(1): $$(STAGE2)/owned-slot/$(1)/program
+	$$(PYTHON) "$$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$$<" tests/stage-2/owned_slot/cases.jsonc
+endef
+
+$(foreach mode,c11 c17 c23,$(eval $(call owned_slot_mode,$(mode))))
 
 # Simulate an allocator that clobbers errno when native call scratch is released.
 $(STAGE1)/runtime.cstr_cleanup: tests/support/cstr_cleanup.c $(STAGE1)/runtime.tracked.o $(RUNTIME_HEADER)
