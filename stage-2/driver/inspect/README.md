@@ -121,6 +121,10 @@ At most 256 candidates are retained, while `matches` counts every matching admit
 name. Overflow reports truncation and incomplete status. Stale witnesses suppress
 all candidates. A unique exact selector passes the same admitted declaration and
 saved name position into normal declaration/reference/caller/callee preparation.
+Authored candidate rows and checked canonical rows belong to their respective
+projections. Original file/form/name spans preserve the cross-projection source
+location; join checked caller identities with the checked `function` bundle,
+rather than equating an authored row number with a normalized checked row.
 Discovery performs no body checking; unrelated body failures do not block it.
 Graph admission, cfg, target and later semantic failures retain their normal
 partial/unavailable diagnostics. Existing FILE/BYTE_OFFSET forms remain supported.
