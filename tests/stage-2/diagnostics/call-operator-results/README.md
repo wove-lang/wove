@@ -65,3 +65,9 @@ primaries directly inside a width-prefixed integer form; no profile case has
 that shape. Only those focused old expectations are executed. The audit uses no
 C-source parsing, native compatibility reconstruction, broad profile execution
 or blanket expectation regeneration.
+
+Boolean `not`, `and` and `or` operand roots now use the same bounded call-result
+proof under [#1725](https://github.com/wove-lang/wove/issues/1725). The original
+`bool-operator` JSON/human pair and supplied graph adopt the named Boolean
+operand explanation and guidance; their Source 24 primary remains `270..281`.
+The other exclusions above still apply.
