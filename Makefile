@@ -576,6 +576,28 @@ test-native/string-macros/cases.tsv test-native-macro-modes: $(EMISSION_FACTS)
 test-native/descriptor-provenance/cases.tsv: NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))" --value native_clang "$(CLANG)" --value runtime_include "$(abspath runtime)"
 test-native/descriptor-provenance/cases.tsv: $(EMISSION_FACTS)
 
+WORKER_SCOPE_RUNTIME := $(STAGE2)/workers/scope-runtime.o
+WORKER_SCOPE_OBSERVER := $(STAGE2)/workers/scope.o
+WORKER_SCOPE_FLAGS := -O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer
+WORKER_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))" \
+	--value scope_runtime "$(abspath $(WORKER_SCOPE_RUNTIME))" --value scope_observer "$(abspath $(WORKER_SCOPE_OBSERVER))" \
+	--value native_clang "$(CLANG)" --value runtime_include "$(abspath runtime)"
+
+test-native/workers/cases.tsv: NATIVE_QUERY_VALUES = $(WORKER_QUERY_VALUES)
+test-native/workers/cases.tsv test-stage-2-workers: $(EMISSION_FACTS) $(WORKER_SCOPE_RUNTIME) $(WORKER_SCOPE_OBSERVER)
+
+# Interpose only the runtime's existing worker hooks for the generated scope-exit controls.
+$(WORKER_SCOPE_RUNTIME): $(RUNTIME) $(RUNTIME_HEADER) Makefile
+	mkdir -p "$(@D)"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(WORKER_SCOPE_FLAGS) -pthread \
+		-Dpthread_create=fixture_worker_create -Dpthread_join=fixture_worker_join \
+		-Dmalloc=fixture_worker_malloc -Dcalloc=fixture_worker_calloc -Dfree=fixture_worker_free -c "$<" -o "$@"
+
+# Keep the observer on the original allocator and native thread APIs.
+$(WORKER_SCOPE_OBSERVER): $(WORKER_FIXTURES)/scope.c $(RUNTIME_HEADER) Makefile
+	mkdir -p "$(@D)"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(WORKER_SCOPE_FLAGS) -pthread -I runtime -c "$<" -o "$@"
+
 $(EMISSION_FACTS): tests/stage-2/emit/facts/main.wove $(wildcard tests/stage-2/emit/facts/*.wove) $(COMPILER_BUILD_INPUTS) $(TEST_COMPILER)
 	mkdir -p "$(@D)"
 	"$(TEST_COMPILER)" bin "$<" -o "$@"
@@ -800,7 +822,7 @@ test-stage-2-workers: $(TEST_COMPILER) $(SOURCE_SCAN) $(STAGE1)/runtime.o $(WORK
 	$(PYTHON) tests/stage-2/check_graphs.py "$(SOURCE_SCAN)" tests/stage-2/worker_records/cases.tsv
 	WOVE_TEST_RUNTIME="$(WORKER_RUNTIME)" $(PYTHON) tests/stage-2/check_graphs.py "$(SOURCE_SCAN)" tests/stage-2/worker_records/ledger.tsv
 	$(PYTHON) tests/stage-2/check_units.py "$(SOURCE_SCAN)" tests/stage-2/numbered_units/workers.jsonc
-	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" "$(TEST_COMPILER)" "$(WORKER_FIXTURES)/cases.tsv"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" "$(TEST_COMPILER)" "$(WORKER_FIXTURES)/cases.tsv" $(WORKER_QUERY_VALUES)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(WORKER_PROBE)" "$(WORKER_FIXTURES)/failure.tsv"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(WORKER_QUEUE_PROBE)" "$(WORKER_FIXTURES)/queue-failure.tsv"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(WORKER_POOL_PROBE)" "$(WORKER_FIXTURES)/pool.tsv"
