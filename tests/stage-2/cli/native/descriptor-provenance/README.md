@@ -20,10 +20,17 @@ checks that cannot depend on native extent guards or a local copy.
 
 `carriers.h` retains a high unsigned 128-bit bit, a negative signed value, and
 qualified 64-bit and 8-bit values. Its consumers return 42 only for exact bits.
-Retained-C assertions keep the original typedef at helper/prototype boundaries
-and use comma value conversion for assignable conditional transport. Factory
-counters prove single evaluation. `locale.wove` is an explicit test bridge for
-a real Locale; it does not activate a bundled descriptor provider.
+The wide, signed, and qualified cases check the exact selected Wove Descriptor
+identity and return provenance. The native Owner access projection remains
+explicitly unavailable. An emission-fact query retains the actual checked
+function identity and its prepared C symbol; Clang then checks that helper's
+exact native function type against the retained translation unit under the
+original C17 feature context. The selected row must be unique in the complete
+expected function list. Existing high-bit, negative-carrier, qualified-storage,
+and single-evaluation behavior remains required, without reading emitted C.
+The small-qualified retained-C assertion remains a separate migration case.
+`locale.wove` is an explicit test bridge for a real Locale; it does not activate
+a bundled descriptor provider.
 
 The absent-unwrap case intentionally executes the ordinary optional failure
 policy and checks its exact source span. It contains no live Owner allocation.
