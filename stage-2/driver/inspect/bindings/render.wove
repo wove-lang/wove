@@ -3,9 +3,15 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Render exact binding identities, per-instance declared types and closed reference roles.")
 
+	(use wove-file "../context/function.wove" (only write_function_identity))
+
+	(use wove-file "../presentation.wove" (only (type InspectPresentation)))
+	(use wove-file "../context/index.wove" (only (type InspectContext)))
+	(use wove-file "../context/render.wove" (only write_inspect_context))
+
 	(use wove-file "./rows.wove" (only (type BindingRows) (type BindingRow) (value formal_binding) (value counter_binding) (value item_binding)))
 	(use wove-file "./uses.wove" (only (type BindingUses) (type BindingUse) (value read_role) (value write_role)
-		(value shared_role) (value mutable_role) (value move_role) (value invoke_role)))
+			(value shared_role) (value mutable_role) (value move_role) (value invoke_role)))
 	(use wove-file "./selection.wove" (only same_binding_origin))
 	(use wove-file "../plan.wove" (only (type FunctionPlan)))
 	(use wove-file "../types/bindings.wove" (only write_binding_checked_type))
@@ -13,7 +19,7 @@
 	(use wove-file "../fields.wove" (only field_string field_i32 field_bool))
 	(use wove-file "../../../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../../../json/writer.wove" (only (type JsonWriter) json_begin_object json_end_object
-		json_begin_array json_end_array json_key json_null))
+			json_begin_array json_end_array json_key json_null))
 
 	(let file_key "file") (let declaration_key "declaration") (let name_node_key "name_node")
 	(let function_key "function") (let path_key "path") (let kind_key "kind") (let name_key "name")
@@ -22,12 +28,13 @@
 	(let parameter_word "parameter") (let local_word "local") (let counter_word "loop_counter") (let item_word "loop_item") (let target_key "target") (let role_key "role")
 	(let definition_word "definition") (let read_word "read") (let write_word "whole_assignment")
 	(let shared_word "shared_loan") (let mutable_word "mutable_loan") (let move_word "move") (let invoke_word "callable_invocation")
+	(let owner_key "owner")
 	(let operand_key "operand_span") (let runtime_key "runtime_target")
 
 	(fn write_binding_identity
 		(:doc "Use the original file and defining-name row as canonical identity, independently of specialization.")
 		(params (initial JsonWriter) (output (mut []u8)) (stack (mut []u8)) (arena &[]u8)
-			(files &[]SuppliedFile) (row BindingRow)) (returns JsonWriter)
+			(files &[]SuppliedFile) (row BindingRow) (plan &FunctionPlan) (context &InspectContext) (presentation InspectPresentation)) (returns JsonWriter)
 		(body
 			(let file files[row/file.to-u32])
 			(let-mut writer (call json_begin_object initial (&mut output) (&mut stack)))
@@ -36,6 +43,12 @@
 			(set writer (call field_i32 writer (&mut output) (&mut stack) &name_node_key row/original_name))
 			(set writer (call field_i32 writer (&mut output) (&mut stack) &function_key row/function_origin))
 			(set writer (call field_string writer (&mut output) (&mut stack) &path_key &(arena.range file/path_start file/path_end)))
+			(set writer (call field_string writer (&mut output) (&mut stack) &name_key
+					&(arena.range (file/source_start.add row/name_start) (file/source_start.add row/name_end))))
+			(set writer (call write_binding_kind writer (&mut output) (&mut stack) row/kind))
+			(set writer (call json_key writer (&mut output) (&mut stack) &owner_key))
+			(set writer (call write_function_identity writer (&mut output) (&mut stack) &arena &files row/file row/function_origin &plan))
+			(set writer (call write_inspect_context writer (&mut output) (&mut stack) &arena &files &context row/file row/name_start presentation))
 			(return (call json_end_object writer (&mut output) &stack))))
 
 	(fn write_binding_kind
@@ -50,16 +63,17 @@
 	(fn write_binding_declaration
 		(:doc "Expose every checked instance type at a shared authored origin instead of choosing a representative type.")
 		(params (initial JsonWriter) (output (mut []u8)) (stack (mut []u8)) (arena &[]u8)
-			(files &[]SuppliedFile) (plan &FunctionPlan) (catalog &BindingRows) (selected i32)) (returns JsonWriter)
+			(files &[]SuppliedFile) (plan &FunctionPlan) (catalog &BindingRows) (selected i32) (context &InspectContext) (presentation InspectPresentation)) (returns JsonWriter)
 		(body
 			(if selected.ltz (then (return (call json_null initial (&mut output) (&mut stack)))))
 			(let rows &catalog/rows) (let target rows[selected.to-u32])
 			(let nodes &plan/nodes) (let name nodes[target/name.to-u32])
 			(let-mut writer (call json_begin_object initial (&mut output) (&mut stack)))
 			(set writer (call json_key writer (&mut output) (&mut stack) &target_key))
-			(set writer (call write_binding_identity writer (&mut output) (&mut stack) &arena &files target))
+			(set writer (call write_binding_identity writer (&mut output) (&mut stack) &arena &files target &plan &context presentation))
 			(set writer (call write_binding_kind writer (&mut output) (&mut stack) target/kind))
 			(set writer (call field_string writer (&mut output) (&mut stack) &name_key &(arena.range name/start name/end)))
+			(set writer (call write_inspect_context writer (&mut output) (&mut stack) &arena &files &context target/file target/name_start presentation))
 			(set writer (call field_bool writer (&mut output) (&mut stack) &rebind_key target/rebindable))
 			(set writer (call json_key writer (&mut output) (&mut stack) &span_key))
 			(set writer (call write_navigation_span writer (&mut output) (&mut stack) target/start target/end))
@@ -97,13 +111,14 @@
 	(fn write_binding_use
 		(:doc "An invocation target names the static binding; runtime_target remains null even for a fn-ref initializer.")
 		(params (initial JsonWriter) (output (mut []u8)) (stack (mut []u8)) (arena &[]u8)
-			(files &[]SuppliedFile) (binding BindingRow) (row BindingUse)) (returns JsonWriter)
+			(files &[]SuppliedFile) (binding BindingRow) (row BindingUse) (plan &FunctionPlan) (context &InspectContext) (presentation InspectPresentation)) (returns JsonWriter)
 		(body
 			(let-mut writer (call json_begin_object initial (&mut output) (&mut stack)))
 			(set writer (call write_binding_role writer (&mut output) (&mut stack) row/role))
+			(set writer (call write_inspect_context writer (&mut output) (&mut stack) &arena &files &context row/file row/operand_start presentation))
 			(set writer (call field_i32 writer (&mut output) (&mut stack) &instance_key row/instance))
 			(set writer (call json_key writer (&mut output) (&mut stack) &target_key))
-			(set writer (call write_binding_identity writer (&mut output) (&mut stack) &arena &files binding))
+			(set writer (call write_binding_identity writer (&mut output) (&mut stack) &arena &files binding &plan &context presentation))
 			(set writer (call json_key writer (&mut output) (&mut stack) &span_key))
 			(set writer (call write_navigation_span writer (&mut output) (&mut stack) row/start row/end))
 			(set writer (call json_key writer (&mut output) (&mut stack) &operand_key))
@@ -118,7 +133,7 @@
 	(fn write_binding_inventory
 		(:doc "Retain definitions and uses per checked instance; never publish partial body arrays after body failure.")
 		(params (initial JsonWriter) (output (mut []u8)) (stack (mut []u8)) (arena &[]u8)
-			(files &[]SuppliedFile) (catalog &BindingRows) (uses &BindingUses) (selected i32)) (returns JsonWriter)
+			(files &[]SuppliedFile) (catalog &BindingRows) (uses &BindingUses) (selected i32) (plan &FunctionPlan) (context &InspectContext) (presentation InspectPresentation)) (returns JsonWriter)
 		(body
 			(if (selected.ltz.or uses/available.not) (then (return (call json_null initial (&mut output) (&mut stack)))))
 			(let bindings &catalog/rows) (let rows &uses/rows) (let target bindings[selected.to-u32])
@@ -130,8 +145,8 @@
 					(let binding bindings[index])
 					(if (bool:not (call same_binding_origin target binding)) (then (continue)))
 					(let row (BindingUse.new (binding index.to-i32) (role 0u32) (file binding/file) (instance binding/instance)
-						(start binding/start) (end binding/end) (operand_start binding/name_start) (operand_end binding/name_end)))
-					(set writer (call write_binding_use writer (&mut output) (&mut stack) &arena &files binding row))))
+							(start binding/start) (end binding/end) (operand_start binding/name_start) (operand_end binding/name_end)))
+					(set writer (call write_binding_use writer (&mut output) (&mut stack) &arena &files binding row &plan &context presentation))))
 			(for
 				(:doc "Use filtering compares canonical origin identities rather than name spelling or a first generic instance.")
 				(let index) (range 0u32 uses/count)
@@ -140,7 +155,7 @@
 					(if
 						(:doc "Retain all matching checked instances of this authored binding.")
 						(call same_binding_origin target binding)
-						(then (set writer (call write_binding_use writer (&mut output) (&mut stack) &arena &files binding row))))))
+						(then (set writer (call write_binding_use writer (&mut output) (&mut stack) &arena &files binding row &plan &context presentation))))))
 			(return (call json_end_array writer (&mut output) &stack))))
 
 )

@@ -3,22 +3,30 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Render exact named-function queries from one request-owned checked plan.")
 
+	(use wove-file "../../source/module.wove" (only form_parts))
+	(use wove-file "./context/owner.wove" (only write_inspect_owner))
+	(use wove-file "./context/function.wove" (only write_function_identity))
+
+	(use wove-file "./presentation.wove" (only (type InspectPresentation) default_inspect_presentation))
+	(use wove-file "./context/index.wove" (only (type InspectContext) prepare_inspect_context))
+	(use wove-file "./context/render.wove" (only write_inspect_context))
+
 	(use wove-file "./native/context.wove" (only (type InspectScalars)))
-	(use wove-file "./native/render.wove" (only write_inspect_scalars))
+	(use wove-file "./native/render.wove" (only write_inspect_scalars_with_presentation))
 	(use wove-file "./target/context.wove" (only (type InspectTarget)))
 	(use wove-file "./plan.wove" (only (type FunctionPlan)))
 	(use wove-file "./references.wove" (only (type FunctionReferences) (type FunctionReference)
-		(value direct_reference) (value function_value_reference) (value worker_handler_reference)
-		(value definition_reference) (value import_reference) (value indirect_reference) (value worker_launch_reference)))
+			(value direct_reference) (value function_value_reference) (value worker_handler_reference)
+			(value definition_reference) (value import_reference) (value indirect_reference) (value worker_launch_reference)))
 	(use wove-file "./selection.wove" (only (type FunctionSelection)))
 	(use wove-file "./signatures.wove" (only write_function_signature))
-	(use wove-file "./render.wove" (only write_navigation_response_prefix write_navigation_declaration_fields write_navigation_span))
+	(use wove-file "./render.wove" (only write_navigation_response_prefix_with_presentation write_navigation_declaration_fields_with_presentation write_navigation_span))
 	(use wove-file "./fields.wove" (only field_string field_i32 field_u32 field_bool))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../../source/graph.wove" (only (type GraphResult)))
 	(use wove-file "../../json/writer.wove" (only (type JsonWriter) json_begin_object json_end_object
-		json_begin_array json_end_array json_key json_null json_finish))
+			json_begin_array json_end_array json_key json_null json_finish))
 
 	(let identity_key "identity_space")
 	(let checked_source_word "checked_source")
@@ -65,20 +73,7 @@
 		(:doc "Completeness covers exact named-function roles only after body success and without excluded template or callback roles.")
 		(params (plan &FunctionPlan) (references &FunctionReferences)) (returns bool)
 		(body (return (plan/bodies_valid.and (references/available.and (references/error.eqz.and
-			(references/unchecked_templates.not.and references/unsupported_roles.not)))))))
-
-	(fn write_function_identity
-		(:doc "Write a canonical definition identity independently of its checked specialization context.")
-		(params (initial JsonWriter) (output (mut []u8)) (stack (mut []u8)) (arena &[]u8)
-			(files &[]SuppliedFile) (file i32) (declaration i32)) (returns JsonWriter)
-		(body
-			(if file.ltz (then (return (call json_null initial (&mut output) (&mut stack)))))
-			(let input files[file.to-u32])
-			(let-mut writer (call json_begin_object initial (&mut output) (&mut stack)))
-			(set writer (call field_i32 writer (&mut output) (&mut stack) &file_key file))
-			(set writer (call field_i32 writer (&mut output) (&mut stack) &declaration_key declaration))
-			(set writer (call field_string writer (&mut output) (&mut stack) &path_key &(arena.range input/path_start input/path_end)))
-			(return (call json_end_object writer (&mut output) &stack))))
+							(references/unchecked_templates.not.and references/unsupported_roles.not)))))))
 
 	(fn write_reference_role
 		(:doc "Keep definitions, selections, values and worker handlers distinct from executable call edges.")
@@ -95,10 +90,11 @@
 	(fn write_function_reference
 		(:doc "Retain each original call span, its precise target operand and the checked caller/target instance identities.")
 		(params (initial JsonWriter) (output (mut []u8)) (stack (mut []u8)) (arena &[]u8)
-			(files &[]SuppliedFile) (plan &FunctionPlan) (row FunctionReference)) (returns JsonWriter)
+			(files &[]SuppliedFile) (plan &FunctionPlan) (row FunctionReference) (context &InspectContext) (presentation InspectPresentation)) (returns JsonWriter)
 		(body
 			(let-mut writer (call json_begin_object initial (&mut output) (&mut stack)))
 			(set writer (call write_reference_role writer (&mut output) (&mut stack) row/role))
+			(set writer (call write_inspect_context writer (&mut output) (&mut stack) &arena &files &context row/file row/operand_start presentation))
 			(set writer (call field_i32 writer (&mut output) (&mut stack) &file_key row/file))
 			(let file files[row/file.to-u32])
 			(set writer (call field_string writer (&mut output) (&mut stack) &path_key &(arena.range file/path_start file/path_end)))
@@ -107,7 +103,7 @@
 			(set writer (call json_key writer (&mut output) (&mut stack) &operand_key))
 			(set writer (call write_navigation_span writer (&mut output) (&mut stack) row/operand_start row/operand_end))
 			(set writer (call json_key writer (&mut output) (&mut stack) &target_key))
-			(set writer (call write_function_identity writer (&mut output) (&mut stack) &arena &files row/target_file row/target_declaration))
+			(set writer (call write_function_identity writer (&mut output) (&mut stack) &arena &files row/target_file row/target_declaration &plan))
 			(set writer (call field_i32 writer (&mut output) (&mut stack) &instance_key row/instance))
 			(set writer (call json_key writer (&mut output) (&mut stack) &caller_key))
 			(if
@@ -118,20 +114,24 @@
 					(let functions &plan/functions)
 					(let caller functions[row/caller.to-u32])
 					(set writer (call write_function_identity writer (&mut output) (&mut stack) &arena &files
-						caller/file (caller/origin.sub caller/tree_base)))))
+							caller/file (caller/origin.sub caller/tree_base) &plan))))
 			(set writer (call field_i32 writer (&mut output) (&mut stack) &caller_instance_key row/caller))
 			(return (call json_end_object writer (&mut output) &stack))))
 
 	(fn write_checked_declaration
 		(:doc "Render prepared original rows for authored metadata while checked signatures stay in the shared plan.")
 		(params (initial JsonWriter) (output (mut []u8)) (stack (mut []u8)) (arena &[]u8)
-			(files &[]SuppliedFile) (nodes &[]SourceNode) (plan &FunctionPlan) (target FunctionSelection)) (returns JsonWriter)
+			(files &[]SuppliedFile) (nodes &[]SourceNode) (plan &FunctionPlan) (target FunctionSelection) (context &InspectContext) (presentation InspectPresentation)) (returns JsonWriter)
 		(body
 			(if target/file.ltz (then (return (call json_null initial (&mut output) (&mut stack)))))
 			(let file files[target/file.to-u32])
 			(let source &(arena.range file/source_start file/source_end))
-			(let-mut writer (call write_navigation_declaration_fields initial (&mut output) (&mut stack) &source &nodes
-				target/file &(arena.range file/path_start file/path_end) target/declaration))
+			(let-mut writer (call write_navigation_declaration_fields_with_presentation initial (&mut output) (&mut stack) &source &nodes
+					target/file &(arena.range file/path_start file/path_end) target/declaration presentation))
+			(let parts (call form_parts &source &nodes nodes[target/declaration.to-u32]))
+			(let name nodes[parts/name.to-u32])
+			(set writer (call write_inspect_context writer (&mut output) (&mut stack) &arena &files &context target/file name/start presentation))
+			(set writer (call write_inspect_owner writer (&mut output) (&mut stack) &source &nodes target/file target/declaration.to-u32 0i32))
 			(set writer (call json_key writer (&mut output) (&mut stack) &signatures_key))
 			(set writer (call json_begin_array writer (&mut output) (&mut stack)))
 			(let functions &plan/functions)
@@ -153,7 +153,7 @@
 		(:doc "Filter canonical identities, retaining repeated call sites and per-instance context instead of spelling matches.")
 		(params (initial JsonWriter) (output (mut []u8)) (stack (mut []u8)) (arena &[]u8)
 			(files &[]SuppliedFile) (plan &FunctionPlan) (references &FunctionReferences)
-			(target FunctionSelection) (query u32) (indirect bool)) (returns JsonWriter)
+			(target FunctionSelection) (query u32) (indirect bool) (context &InspectContext) (presentation InspectPresentation)) (returns JsonWriter)
 		(body
 			(if
 				(:doc "Unavailable analysis or an unresolved target has no successful empty inventory.")
@@ -183,44 +183,44 @@
 									(let origin (caller/origin.sub caller/tree_base))
 									(set include (bool:and (caller/file.eq target/file) (origin.eq target/declaration)))
 									(set include (include.and (if indirect (then (row/role.eq indirect_reference)) (else call_edge))))))))
-					(if include (then (set writer (call write_function_reference writer (&mut output) (&mut stack) &arena &files &plan row))))))
+					(if include (then (set writer (call write_function_reference writer (&mut output) (&mut stack) &arena &files &plan row &context presentation))))))
 			(return (call json_end_array writer (&mut output) &stack))))
 
 	(fn write_projection_field
 		(:doc "Filter one existing reference table into the requested collection without repeating graph, semantic or native work.")
 		(params (initial JsonWriter) (output (mut []u8)) (stack (mut []u8)) (arena &[]u8)
 			(files &[]SuppliedFile) (plan &FunctionPlan) (references &FunctionReferences)
-			(target FunctionSelection) (query u32) (available bool)) (returns JsonWriter)
+			(target FunctionSelection) (query u32) (available bool) (context &InspectContext) (presentation InspectPresentation)) (returns JsonWriter)
 		(body
 			(let-mut writer initial)
 			(if (query.eq 1u32) (then (set writer (call json_key writer (&mut output) (&mut stack) &references_key))))
 			(if (query.eq 2u32) (then (set writer (call json_key writer (&mut output) (&mut stack) &callers_key))))
 			(if (query.eq 3u32) (then (set writer (call json_key writer (&mut output) (&mut stack) &callees_key))))
-			(if available (then (return (call write_checked_inventory writer (&mut output) (&mut stack) &arena &files &plan &references target query (bool false)))))
+			(if available (then (return (call write_checked_inventory writer (&mut output) (&mut stack) &arena &files &plan &references target query (bool false) &context presentation))))
 			(return (call json_null writer (&mut output) (&mut stack)))))
 
-	(fn write_checked_response
+	(fn write_checked_response_with_presentation
 		(:doc "Share the authored snapshot envelope and append bounded checked facts with explicit semantic coverage and diagnostics.")
 		(params (output (mut []u8)) (arena &[]u8) (files &[]SuppliedFile) (roots &[][]u8)
 			(graph GraphResult) (config &[]u8) (options &[]u8) (profile &[]u8) (flags &[]u8)
 			(path &[]u8) (position u32) (source &[]u8) (nodes &[]SourceNode) (file i32)
 			(declaration i32) (digest &[]u8) (error u32) (start u32) (end u32) (current bool)
-			(plan &FunctionPlan) (references &FunctionReferences) (target FunctionSelection) (query u32) (unsupported_projection bool) (query_name &[]u8) (target_info &InspectTarget) (scalars &InspectScalars))
+			(plan &FunctionPlan) (references &FunctionReferences) (target FunctionSelection) (query u32) (unsupported_projection bool) (query_name &[]u8) (target_info &InspectTarget) (scalars &InspectScalars) (context &InspectContext) (presentation InspectPresentation))
 		(returns JsonWriter)
 		(body
 			(let-mut stack ([]:alloc u8 96u32))
 			(let complete (bool:and unsupported_projection.not (call checked_query_complete &plan &references)))
 			(let available (current.and unsupported_projection.not))
-			(let-mut writer (call write_navigation_response_prefix (&mut output) (&mut stack) &arena &files &roots
-				graph &config &options &profile &flags &path position &source &nodes file target/declaration
-				&digest error start end current &query_name (bool true) complete &target_info))
-			(set writer (call write_inspect_scalars writer (&mut output) (&mut stack) &scalars))
+			(let-mut writer (call write_navigation_response_prefix_with_presentation (&mut output) (&mut stack) &arena &files &roots
+					graph &config &options &profile &flags &path position &source &nodes file target/declaration
+					&digest error start end current &query_name (bool true) complete &target_info presentation))
+			(set writer (call write_inspect_scalars_with_presentation writer (&mut output) (&mut stack) &scalars presentation))
 			(set writer (call field_string writer (&mut output) (&mut stack) &identity_key &checked_source_word))
 			(set writer (call json_key writer (&mut output) (&mut stack) &declaration_key))
 			(if
 				(:doc "Suppress source-linked result facts after a saved source or configuration change.")
 				available
-				(then (set writer (call write_checked_declaration writer (&mut output) (&mut stack) &arena &files &nodes &plan target)))
+				(then (set writer (call write_checked_declaration writer (&mut output) (&mut stack) &arena &files &nodes &plan target &context presentation)))
 				(else (set writer (call json_null writer (&mut output) (&mut stack)))))
 			(if
 				(:doc "A function query renders all three collections from the same immutable checked owner and one shared publication decision.")
@@ -229,17 +229,17 @@
 					(for
 						(:doc "Only serialization filters repeat; collection, checking and observation stay outside this loop.")
 						(let projection) (range 1u32 4u32)
-						(body (set writer (call write_projection_field writer (&mut output) (&mut stack) &arena &files &plan &references target projection available)))))
+						(body (set writer (call write_projection_field writer (&mut output) (&mut stack) &arena &files &plan &references target projection available &context presentation)))))
 				(else
 					(if
 						(:doc "Existing individual queries retain their selected collection and declaration-only omission.")
 						query.gtz
-						(then (set writer (call write_projection_field writer (&mut output) (&mut stack) &arena &files &plan &references target query available))))))
+						(then (set writer (call write_projection_field writer (&mut output) (&mut stack) &arena &files &plan &references target query available &context presentation))))))
 			(set writer (call json_key writer (&mut output) (&mut stack) &indirect_key))
 			(if
 				(:doc "Suppress source-linked result facts after a saved source or configuration change.")
 				available
-				(then (set writer (call write_checked_inventory writer (&mut output) (&mut stack) &arena &files &plan &references target 3u32 (bool true))))
+				(then (set writer (call write_checked_inventory writer (&mut output) (&mut stack) &arena &files &plan &references target 3u32 (bool true) &context presentation)))
 				(else (set writer (call json_null writer (&mut output) (&mut stack)))))
 			(set writer (call json_key writer (&mut output) (&mut stack) &coverage_key))
 			(set writer (call json_begin_object writer (&mut output) (&mut stack)))
@@ -267,5 +267,18 @@
 			(set writer (call json_end_array writer (&mut output) &stack))
 			(set writer (call json_end_object writer (&mut output) &stack))
 			(return (call json_finish writer))))
+
+	(fn write_checked_response
+		(:doc "Preserve the existing entry point with default presentation and no additional analysis.")
+		(params (output (mut []u8)) (arena &[]u8) (files &[]SuppliedFile) (roots &[][]u8)
+			(graph GraphResult) (config &[]u8) (options &[]u8) (profile &[]u8) (flags &[]u8)
+			(path &[]u8) (position u32) (source &[]u8) (nodes &[]SourceNode) (file i32)
+			(declaration i32) (digest &[]u8) (error u32) (start u32) (end u32) (current bool)
+			(plan &FunctionPlan) (references &FunctionReferences) (target FunctionSelection) (query u32) (unsupported_projection bool) (query_name &[]u8) (target_info &InspectTarget) (scalars &InspectScalars))
+		(returns JsonWriter)
+		(body
+			(let context (call prepare_inspect_context &arena &files))
+			(return (call write_checked_response_with_presentation (&mut output) &arena &files &roots graph &config &options &profile &flags &path position &source &nodes file declaration &digest error start end current &plan &references target query unsupported_projection &query_name &target_info &scalars &context
+					(call default_inspect_presentation)))))
 
 )
