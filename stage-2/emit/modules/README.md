@@ -1,0 +1,50 @@
+<!--
+Copyright (c) 2026 wove contributors
+SPDX-License-Identifier: MIT OR Apache-2.0
+-->
+
+# Prepared module ownership
+
+`prepare_module_ownership` consumes one completed checked graph together with its
+existing `NamePlan` and `PreparedHelpers`. Finish the normal local-ordinal and value preparation and
+`prepare_helpers`, including its binding mutations, before constructing the
+catalog. Retain the graph, names and helper owners unchanged beside the returned
+facts.
+
+The module worklist orders the already cached complete module keys and resolves
+canonical file aliases to the same work item. It includes reached modules with
+only types or storage. Neither worklist positions nor checked table indices are
+serialized identities: names and eventual artifact identities continue to use
+the existing cached module token and declaration key. No hashing or encoding is
+performed by this catalog.
+
+Entity facts retain the exact checked row, existing symbol role, logical owner
+and cached declaration-key span. Concrete generic functions follow their
+defining module. Worker adapters follow their target, callbacks follow their
+concrete capture owner, and erased worker drops follow their payload layout.
+Layouts without an authored file use an explicit structural-support role while
+retaining their individual checked layout identities. This permits later
+selective dependencies without requiring a universal layout header.
+
+Native declarations and existing adapters retain their logical module owner.
+Ordinary native declarations have symbol role zero because their ABI name is
+authored; routed foreign entries retain the writer's existing private role.
+The catalog does not prescribe native translation-unit placement or introduce
+shared foreign definitions. Ordinary module units can include native headers
+and types where required; any shared foreign definition needs a demonstrated
+state or address contract. Runtime and entry, test or library support have
+explicit logical roles.
+
+The first slice exposes prepared ownership and work membership. Dependency and
+interface construction, direct C/header rendering, scheduling and native
+compilation remain separate consumers under #1736–#1740. Entity order retains
+the existing checked and prepared-helper order; it is not a new declaration
+ordering policy. The existing serial checker and product writers remain the
+production path.
+
+`make test-native-module-ownership` runs the standalone controls with the final
+compiler. They cover empty work, aliases and reordered discovery, defining
+ownership of generic instances, structural layouts, module storage and worker
+adapters/drops, callback captures, snapshot releases, explicit product roles,
+invalid preparation inputs, and the runtime behavior of the worker input.
+Ownership controls also run under AddressSanitizer and UndefinedBehaviorSanitizer.
