@@ -1,0 +1,94 @@
+(module shared_storage_fixture
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+
+	(use wove-file "../../../../stage-2/driver/inspect/target/context.wove" (only load_inspect_graph))
+	(use wove-file "../../../../stage-2/driver/inspect/plan.wove" (only check_function_plan_with_scalars))
+	(use wove-file "../../../../stage-2/driver/inspect/native/context.wove" (only create_inspect_scalars))
+	(use wove-file "../../../../stage-2/driver/files.wove" (only canonical_path))
+	(use wove-file "../../../../stage-2/emit/prepared/prepare.wove" (only prepare_helpers))
+	(use wove-file "../../../../stage-2/emit/naming/plan.wove" (only prepare_name_plan))
+	(use wove-file "../../../../stage-2/emit/modules/plan.wove" (only prepare_module_ownership))
+	(use wove-file "../../../../stage-2/emit/modules/types.wove" (only (value storage_entity) (value function_entity)))
+	(use wove-file "../../../../stage-2/emit/names.wove" (only (value module_data_role) (value bridge_string_backing_role)))
+	(use wove-file "../../../../stage-2/emit/bindings.wove" (only write_module_binding_at
+		(value declared_module_bindings) (value linked_module_bindings)))
+	(use wove-file "../../../../stage-2/emit/c.wove" (only write_signature write_definition))
+	(use wove-file "../../../../stage-2/emit/ordinals.wove" (only assign_local_ordinals))
+	(use wove-file "../../../../stage-2/emit/text.wove" (only c_literal_text))
+	(use wove-file "../../../../stage-2/text/write_result.wove" (only written_offset))
+	(use wove-file "../../../../stage-2/text/equal.wove" (only equal_bytes))
+	(use wove-file "../../../../stage-2/io/stdio.wove" (only write_stdout))
+
+	(let header_mode "header") (let objects_mode "objects") (let use_mode "use") (let verify_mode "verify")
+	(let runtime_include "#include \"wove_runtime.h\"\n")
+	(let objects_include "#include \"storage.h\"\n#include \"strings.h\"\n")
+	(let use_include "#include \"storage.h\"\n") (let declaration_end ";\n")
+
+	(fn main (params (args &[]&[]u8)) (returns i32)
+		(body
+			(if (args.len.not-eq 3u32) (then (return 1i32)))
+			(let mode &args[2u32])
+			(let header (call equal_bytes &mode &header_mode)) (let objects (call equal_bytes &mode &objects_mode))
+			(let consumer (call equal_bytes &mode &use_mode)) (let verify (call equal_bytes &mode &verify_mode))
+			(if (bool:not (bool:or (header.or objects) (consumer.or verify))) (then (return 2i32)))
+			(let entry (call canonical_path &args[1u32])) (let-mut paths ([]:alloc ([] u8) 1u32)) (paths.set 0u32 (move entry))
+			(let order ([]:new ([] i32 1) 0i32)) (let flags ([]:alloc u8 0u32)) (let options ([]:alloc u8 0u32))
+			(let graph (call load_inspect_graph &paths &order 1i32 &options &flags)) (let snapshot &graph/snapshot)
+			(let-mut scalars (call create_inspect_scalars))
+			(let-mut checked (call check_function_plan_with_scalars &snapshot &flags (bool true) &options &graph/target (&mut scalars)))
+			(if (checked/signatures_valid.not.or checked/bodies_valid.not) (then (return 3i32)))
+			(call assign_local_ordinals (&mut checked/nodes) &checked/functions)
+			(let storage &(snapshot/workspace.get arena)) (let source &(storage.range 0u32 snapshot/length))
+			(let helpers (call prepare_helpers &source &checked/nodes &checked/records &checked/functions
+				&checked/parameters &checked/statements &checked/expressions (&mut checked/bindings)))
+			(let names (call prepare_name_plan &source &snapshot/files &checked/trees &checked/nodes
+				&checked/functions &checked/records &checked/statements &checked/expressions &helpers))
+			(if names/error.not-eqz (then (return 4i32)))
+			(let catalog (call prepare_module_ownership &source &checked/trees &checked/nodes &checked/functions
+				&checked/records &checked/statements &checked/expressions &names &helpers 0i32 (bool false) (bool false)))
+			(if catalog/complete.not (then (return 5i32)))
+			(let facts &catalog/entities) (let functions &checked/functions)
+			(let-mut selected 0u32) (let-mut provider -1i32) (let-mut client -1i32)
+			(for (let index) (range 0u32 catalog/count)
+				(body
+					(let fact facts[index])
+					(if (bool:and (fact/kind.eq storage_entity) (bool:or (fact/symbol.eq module_data_role) (fact/symbol.eq bridge_string_backing_role)))
+						(then (set selected selected.inc) (set provider fact/module)))
+					(if (fact/kind.eq function_entity) (then (set client fact/module)))))
+			(if (bool:or (selected.not-eq 2u32) (bool:or provider.ltz (bool:or client.ltz (provider.eq client)))) (then (return 6i32)))
+			(if verify (then (return 42i32)))
+			(let-mut output ([]:alloc u8 0u32)) (let-mut size 0u32)
+			(for (let pass) (range 0u32 2u32)
+				(body
+					(let writing (pass.eq 1u32)) (let-mut cursor (call written_offset 0u32))
+					(if header (then (set cursor (call c_literal_text &runtime_include (&mut output) cursor writing))))
+					(if objects (then (set cursor (call c_literal_text &objects_include (&mut output) cursor writing))))
+					(if consumer (then (set cursor (call c_literal_text &use_include (&mut output) cursor writing))))
+					(for (let index) (range 0u32 catalog/count)
+						(body
+							(let fact facts[index])
+							(if (bool:and consumer.not (bool:and (fact/kind.eq storage_entity)
+								(bool:or (fact/symbol.eq module_data_role) (fact/symbol.eq bridge_string_backing_role))))
+								(then
+									(let linkage (if header (then declared_module_bindings) (else linked_module_bindings)))
+									(set cursor (call write_module_binding_at &source &checked/nodes &checked/statements &checked/expressions &checked/records
+										fact/row.to-u32 linkage linkage (&mut output) cursor &names writing))))
+							(if (bool:and objects.not (fact/kind.eq function_entity))
+								(then
+									(let function functions[fact/row.to-u32])
+									(if function/body.ltz (then (continue)))
+									(if header
+										(then
+											(set cursor (call write_signature &source &checked/nodes function &checked/parameters &checked/records
+												(bool true) (bool false) (&mut output) cursor &names writing))
+											(set cursor (call c_literal_text &declaration_end (&mut output) cursor writing)))
+										(else (set cursor (call write_definition &source &checked/nodes function &functions &checked/parameters &checked/statements
+											&checked/records &helpers/members &checked/expressions (&mut output) cursor (bool false) &names writing))))))))
+					(if cursor/complete.not (then (return 7i32)))
+					(if writing
+						(then (if (cursor/next.not-eq size) (then (return 8i32))))
+						(else (set size cursor/next) (set output ([]:alloc u8 size))))))
+			(if (call write_stdout &output) (then (return 0i32)))
+			(return 9i32)))
+)

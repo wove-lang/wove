@@ -698,6 +698,7 @@ test-native-module-ownership: $(TEST_COMPILER)
 .PHONY: test-native-module-interfaces
 test-native-module-interfaces: $(TEST_COMPILER)
 	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/stage-2/emit/interfaces/cases.jsonc
+	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/stage-2/emit/interfaces/storage.jsonc
 
 # Check command-scoped target queries through public roots and independent mutation fixtures.
 test-native-target-scope: $(STAGE2)/target-scope-controls
