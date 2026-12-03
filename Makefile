@@ -50,7 +50,7 @@ JSON_FIXTURES := tests/stage-2/json
 JSON_CASES := $(JSON_FIXTURES)/cases.tsv
 JSON_PROGRAMS := $(addprefix $(STAGE2)/json/,writer writer_errors reader reader_errors utf8 frame)
 BYTE_SPAN_FIXTURES := tests/stage-2/byte_spans
-BYTE_SPAN_PROGRAMS := $(addprefix $(STAGE2)/byte_spans/,writer c_writer capacity diagnostic tree preparation selection binding_interval template_candidates summaries probe_context equality heads comparison_faults)
+BYTE_SPAN_PROGRAMS := $(addprefix $(STAGE2)/byte_spans/,writer c_writer capacity diagnostic tree preparation selection binding_interval template_candidates summaries probe_context equality heads comparison_faults coordinates)
 BYTE_SPAN_RUNTIME := $(STAGE2)/byte_spans/runtime
 BYTE_SPAN_MACROS := $(STAGE2)/byte_spans/runtime_macros.o
 C_EXT_VOCABULARY_FIXTURES := tests/stage-2/c_ext_vocabulary
@@ -380,6 +380,7 @@ test-stage-2-diagnostics: $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTI
 .PHONY: test-native-inspect
 test-native-inspect: $(TEST_COMPILER)
 	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" tests/stage-2/cli/native/inspect/presentation/cases.jsonc
+	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" tests/stage-2/cli/native/inspect/coordinates/cases.jsonc
 	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" tests/stage-2/cli/native/inspect/symbols/cases.jsonc
 	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" tests/stage-2/cli/native/inspect/modules/cases.jsonc
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" tests/stage-2/cli/native/inspect/modules/native-cases.jsonc

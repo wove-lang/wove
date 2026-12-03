@@ -117,6 +117,42 @@ Invalid invocations/configuration use the existing stderr diagnostics. Output
 write failures return 2. A missing declaration is `null`, never an invented
 empty reference list.
 
+## Saved-source coordinates
+
+```sh
+wovec inspect function --file stage-2/scalar/plan.wove --line 6902 --column 5
+wovec inspect references --file hello.wove --line 6 --column 5 [ROOT]
+```
+
+`declaration`, `function`, `references`, `callers` and `callees` accept one
+exclusive selector: positional `FILE BYTE_OFFSET`, exact `--name NAME`, or the
+complete `--file FILE --line LINE --column COLUMN` triple. An optional positional
+ROOT and the normal profile, defines and configuration controls apply to all
+three modes. Coordinates refer to saved bytes, not unsaved editor buffers.
+
+Lines and columns start at one. Lines are physical CR, LF or CRLF lines; CRLF
+counts as one indivisible break. Columns count Unicode scalars, including each
+combining mark separately. A tab counts as one scalar, independent of display
+width. Each malformed UTF-8 byte counts once, matching diagnostic source
+positions. Coordinates resolve to the scalar's leading byte or the boundary
+before a line break. There is no coordinate inside a UTF-8 scalar or CRLF pair.
+
+The boundary after the last scalar of a line is valid. EOF is valid, including
+line 1 column 1 of an empty file and column 1 of an empty trailing line; normal
+half-open selection returns no declaration at EOF. Zero, negative, malformed,
+overflowing, missing, repeated, conflicting or out-of-range coordinates are
+argument errors. Missing lines and columns are never clamped to another position.
+
+JSON retains the requested pair as
+`selector:{"kind":"line_column","line":6,"column":5}` and the resolved
+zero-based `byte_offset` separately. Conversion uses the already captured file
+from the selected saved-source graph, before the existing selection and checker.
+A file outside that graph remains unavailable with `byte_offset:null`; no extra
+file read supplies a mapping. All declaration and reference spans remain original
+byte spans. Equivalent byte, coordinate and name queries share the same snapshot
+and identities. The selector does not enter the snapshot digest. Partial and stale
+graphs retain their existing status and coverage limits.
+
 ## Symbol discovery and exact names
 
 ```sh
@@ -166,8 +202,9 @@ Locate names with `inspect symbols TEXT`, then use `--name` and optionally
 `--file` to select the declaration. Read its authored contract, documentation and
 expectation links, then ask for checked references or callers as needed. Edit the
 saved file and repeat the same name selector: the snapshot changes without
-recalculating a byte position. Saved FILE/BYTE_OFFSET queries remain available
-for editors and callers that already have exact positions.
+recalculating a byte position. Use `--file FILE --line LINE --column COLUMN` for a location supplied by an editor
+or diagnostic in the saved file. Saved FILE/BYTE_OFFSET queries remain available
+for callers that already have exact byte positions.
 
 Run `make test-native-inspect` to exercise the interface with the final compiler.
 Target-independent controls install a failing Clang trap. Observation-aware
