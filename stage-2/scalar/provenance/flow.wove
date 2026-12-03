@@ -175,4 +175,197 @@
 			(return (call put_binding_fact (&mut flow) (ProvenanceBinding.new (identity old/identity)
 				(declaration old/declaration) (scope old/scope) (type old/type) (has_value (bool false))
 				(value 0u32) (history old/history))))))
+
+	(fn assign_binding_provenance
+		(:doc "After checked assignment or copying, update current contents and retain all previously established concrete block-duration obligations.")
+		(params (flow (mut ProvenanceFlow)) (values (mut ProvenanceValues))
+			(identity u32) (incoming u32) (captured LoanOrigins)) (returns bool)
+		(body
+			(if flow/reachable.not (then (return (bool true))))
+			(let old (call provenance_binding &flow identity))
+			(if old/identity.eqz (then (return (bool false))))
+			(let value (call provenance_value &values incoming))
+			(let history (call join_origin_sets (&mut values/loan_sets) old/history/identity captured/identity))
+			(let-mut current incoming)
+			(if
+				(:doc "The checked nominal type must agree; unsupported current contents remain an unknown proof.")
+				(value/type.not-eq old/type)
+				(then (set current 0u32)))
+			(let stored (call put_binding_fact (&mut flow) (ProvenanceBinding.new (identity old/identity)
+				(declaration old/declaration) (scope old/scope) (type old/type) (has_value (bool true))
+				(value current) (history (LoanOrigins.new (identity history))))))
+			(return (stored.and current.not-eqz))))
+
+	(fn joined_binding_fact
+		(:doc "Join two reachable binding facts while preserving unknown availability and exact checked declaration/type/scope identity.")
+		(params (values (mut ProvenanceValues)) (left ProvenanceBinding) (right ProvenanceBinding))
+		(returns ProvenanceBinding)
+		(body
+			(let-mut base left)
+			(if left/identity.eqz (then (set base right)))
+			(let-mut first 0u32)
+			(let-mut second 0u32)
+			(if left/identity.not-eqz (then (set first left/history/identity)))
+			(if right/identity.not-eqz (then (set second right/history/identity)))
+			(let-mut history (call join_origin_sets (&mut values/loan_sets) first second))
+			(let-mut present (bool false))
+			(let-mut current 0u32)
+			(if
+				(:doc "Only a value present under the same checked identity on both live predecessors supplies current contents.")
+				(bool:and left/identity.not-eqz right/identity.not-eqz)
+				(then
+					(if
+						(:doc "A metadata mismatch is an incomplete fact rather than a guessed common declaration.")
+						(bool:or (left/identity.not-eq right/identity)
+							(bool:or (left/declaration.not-eq right/declaration)
+								(bool:or (left/scope.not-eq right/scope) (left/type.not-eq right/type))))
+						(then (set history unknown_origin_set))
+						(else
+							(set present (left/has_value.and right/has_value))
+							(if
+								(:doc "Unknown current provenance stays unknown; unreachable predecessors were already removed by the flow join.")
+								present
+								(then (set current (call join_provenance_values (&mut values) left/value right/value))))))))
+			(return (ProvenanceBinding.new (identity base/identity) (declaration base/declaration)
+				(scope base/scope) (type base/type) (has_value present) (value current)
+				(history (LoanOrigins.new (identity history)))))))
+
+	(fn joined_storage_fact
+		(:doc "Join possible initialized elements of one stable allocation without turning an empty or absent predecessor into unknown contents.")
+		(params (values (mut ProvenanceValues)) (left ProvenanceStorage) (right ProvenanceStorage))
+		(returns ProvenanceStorage)
+		(body
+			(if left/identity.eqz (then (return right)))
+			(if right/identity.eqz (then (return left)))
+			(if
+				(:doc "A stable site never changes its checked element type; inconsistent metadata fails closed.")
+				(bool:or (left/identity.not-eq right/identity) (left/element.not-eq right/element))
+				(then (return (ProvenanceStorage.new (identity left/identity) (element left/element)
+					(has_elements (bool true)) (value 0u32)
+					(history (LoanOrigins.new (identity unknown_origin_set)))))))
+			(let-mut current 0u32)
+			(if left/has_elements (then (set current left/value)))
+			(if
+				(:doc "Only actual possible elements join; first insertion and empty/populated branches keep their complete present summary.")
+				right/has_elements
+				(then
+					(if
+						(:doc "Two initialized summaries weakly retain every possible element.")
+						left/has_elements
+						(then (set current (call join_provenance_values (&mut values) left/value right/value)))
+						(else (set current right/value)))))
+			(let history (call join_origin_sets (&mut values/loan_sets) left/history/identity right/history/identity))
+			(return (ProvenanceStorage.new (identity left/identity) (element left/element)
+				(has_elements (left/has_elements.or right/has_elements)) (value current)
+				(history (LoanOrigins.new (identity history)))))))
+
+	(fn join_provenance_flows
+		(:doc "Join live predecessor maps pointwise after their real scope exits; unreachable flow contributes no unknown facts.")
+		(params (values (mut ProvenanceValues)) (left &ProvenanceFlow) (right &ProvenanceFlow))
+		(returns ProvenanceFlow)
+		(body
+			(if left/reachable.not (then (return (call copy_provenance_flow &right))))
+			(if right/reachable.not (then (return (call copy_provenance_flow &left))))
+			(let-mut joined (call new_provenance_flow (bool true)))
+			(for
+				(:doc "Every represented left binding joins the corresponding right proof, including a missing reachable component.")
+				(let binding) &left/bindings
+				(body
+					(let other (call provenance_binding &right binding/identity))
+					(let fact (call joined_binding_fact (&mut values) binding other))
+					(let stored (call put_binding_fact (&mut joined) fact))))
+			(for
+				(:doc "Right-only bindings remain incomplete on the other live path; dead branch locals must leave at the actual scope edge.")
+				(let binding) &right/bindings
+				(body
+					(if
+						(:doc "Do not repeat a binding already joined from the left map.")
+						(i32:ltz (call binding_position &left binding/identity))
+						(then
+							(let absent (call provenance_binding &left binding/identity))
+							(let fact (call joined_binding_fact (&mut values) absent binding))
+							(let stored (call put_binding_fact (&mut joined) fact))))))
+			(for
+				(:doc "Updates to an already-existing heap allocation survive branch merging under its original stable storage identity.")
+				(let storage) &left/storage
+				(body
+					(let other (call provenance_storage &right storage/identity))
+					(let fact (call joined_storage_fact (&mut values) storage other))
+					(let stored (call put_storage_fact (&mut joined) fact))))
+			(for
+				(:doc "An allocation absent from one predecessor has no possible elements there, rather than an unknown fabricated payload.")
+				(let storage) &right/storage
+				(body
+					(if
+						(:doc "Right-only allocations retain every initialized capture on their actual reaching edge.")
+						(i32:ltz (call storage_position &left storage/identity))
+						(then (let stored (call put_storage_fact (&mut joined) storage))))))
+			(return (move joined))))
+
+	(fn same_binding_fact
+		(:doc "Compare current contents and retained obligations under the same checked binding metadata.")
+		(params (left ProvenanceBinding) (right ProvenanceBinding)) (returns bool)
+		(body
+			(if
+				(:doc "Canonical immutable fact identities and exact scope metadata determine the binding's abstract state.")
+				(bool:or (left/identity.not-eq right/identity)
+					(bool:or (left/declaration.not-eq right/declaration)
+						(bool:or (left/scope.not-eq right/scope)
+							(bool:or (left/type.not-eq right/type)
+								(bool:or (left/value.not-eq right/value) (left/history/identity.not-eq right/history/identity))))))
+				(then (return (bool false))))
+			(if left/has_value (then (return right/has_value)))
+			(return right/has_value.not)))
+
+	(fn same_storage_fact
+		(:doc "Compare live allocation contents and concrete retained history without consulting intern-table allocation counts.")
+		(params (left ProvenanceStorage) (right ProvenanceStorage)) (returns bool)
+		(body
+			(if
+				(:doc "An initialized element summary is distinct from known no-elements even when its value row is zero.")
+				(bool:or (left/identity.not-eq right/identity)
+					(bool:or (left/element.not-eq right/element)
+						(bool:or (left/value.not-eq right/value) (left/history/identity.not-eq right/history/identity))))
+				(then (return (bool false))))
+			(if left/has_elements (then (return right/has_elements)))
+			(return right/has_elements.not)))
+
+	(fn same_provenance_flow
+		(:doc "Convergence compares relevant sparse flow entries, not insertion order or the number of unrelated canonical facts interned during replay.")
+		(params (left &ProvenanceFlow) (right &ProvenanceFlow)) (returns bool)
+		(body
+			(if left/reachable.not (then (return right/reachable.not)))
+			(if right/reachable.not (then (return (bool false))))
+			(if
+				(:doc "Different live map domains cannot represent the same converged flow point.")
+				(bool:or (u32:not-eq (call provenance_binding_count &left) (call provenance_binding_count &right))
+					(u32:not-eq (call provenance_storage_count &left) (call provenance_storage_count &right)))
+				(then (return (bool false))))
+			(for
+				(:doc "Compare bindings by checked identity so branch insertion order is irrelevant.")
+				(let binding) &left/bindings
+				(body
+					(if
+						(:doc "A missing or changed right fact requires another solver step.")
+						(bool:not (call same_binding_fact binding (call provenance_binding &right binding/identity)))
+						(then (return (bool false))))))
+			(for
+				(:doc "Compare each current capture map under the original stable heap identity.")
+				(let storage) &left/storage
+				(body
+					(if
+						(:doc "Neither a changed history nor changed possible contents can be ignored at convergence.")
+						(bool:not (call same_storage_fact storage (call provenance_storage &right storage/identity)))
+						(then (return (bool false))))))
+			(return (bool true))))
+
+	(fn provenance_binding_count
+		(:doc "Read the sparse binding-map size without exposing a mutable snapshot array.")
+		(params (flow &ProvenanceFlow)) (returns u32)
+		(body (let bindings &flow/bindings) (return bindings.len)))
+
+	(fn provenance_storage_count
+		(:doc "Read the sparse allocation-map size without using the immutable intern store as flow state.")
+		(params (flow &ProvenanceFlow)) (returns u32)
+		(body (let storage &flow/storage) (return storage.len)))
 )
