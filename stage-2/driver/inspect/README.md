@@ -28,10 +28,40 @@ Inspect accepts no native build flags. It uses the selected profile's normal
 frontend options for target selection when needed, without compiling native
 code, changing source metadata, or creating a persistent index.
 
+Default JSON is a focused maintenance view. Exact identities, completeness,
+configuration, snapshot witnesses, diagnostics and known signatures/types remain
+available. Function targets and callers include their names and exact defining name spans;
+selected declarations retain lexical owners.
+retained function, binding, field and import roles include saved source locations.
+`location.line` and `location.column` are one-based; columns count Unicode scalars
+and CRLF counts as one line break. Identity rows still belong to their stated
+authored or checked projection. Join projections by defining file and original
+spans, never by assuming their declaration row numbers are equal.
+
+`--context N` selects zero to eight neighboring lines on either side of a hit
+(default two). Zero omits excerpt text while retaining locations; use it for large inventories
+that would otherwise exceed the four-MiB response limit. Each `context`
+contains its exact half-open byte extent, starting line/column and at most 2048
+source bytes, with `truncated` marking a clipped long line/window. Malformed UTF-8
+is explicit as `invalid_utf8:true` and `text:null`. Context comes from one prepared
+index over the captured saved sources; results do not reread files. Selected
+documentation and authored contract previews are also bounded to 2048 bytes and
+retain the original spans and an explicit truncation flag.
+
+`--evidence` reveals the already retained native tool/argv/captures, native
+category inventory, complete authored metadata and lexical ancestor projections.
+It does not perform another check or native observation. Successful raw native
+captures and the `authored_metadata`/`authored_context` fields are omitted by
+default; consumers of these version-1 optional details must request this flag.
+Concise native failures retain their real status/error/cleanup facts and at most
+2048 diagnostic bytes; explicit evidence retains the existing bounded captures.
+The top-level `presentation` records the context/evidence selection. Neither
+option changes graph selection, native options, snapshot identity or completeness.
+
 The version-1 response contains the canonical defining path, snapshot-local file
 and declaration row identities, kind, name and original spans. `authored_contract`
 contains original signature/type/initializer fragments, with function bodies
-omitted. `documentation` includes original metadata and decoded `text` when a
+omitted. `documentation` includes decoded `text` when a
 string is available. `expectations` reuses the established provenance collector:
 `value` is decoded, `source` is the original token, and both link and attachment
 spans are retained. Test links describe authored expectations, not measured
@@ -53,8 +83,9 @@ version; the graph and queried module then use that same context.
 
 `target_status:"observed"` and `configuration.target` describe selection only,
 not native representation or body readiness. `target_observation` records the
-selected tool, packed arguments, bounded captured output, child status, transport
-error, overflow and target-observation error. Its `escaped_bytes` evidence uses
+child status, transport error, overflow and target-observation error.
+With `--evidence` it also records the selected tool, packed arguments and bounded
+captured output. Its `escaped_bytes` evidence uses
 `\xHH` for non-ASCII bytes, controls other than line feed, and backslashes
 (`\x5c`). Readable ASCII and line feeds remain unchanged. Errors 1 through 5 mean
 argument packing, transport, child failure, output overflow and unusable target
@@ -189,11 +220,12 @@ and does not expand numeric, link, asset or compile-time native work. Pure graph
 retain zero native calls; authored-only queries never classify scalar categories.
 
 `native_scalar_observation` records whether a batch was required, attempted and
-completed, its error/capture/cleanup outcome, actual tool and packed argv, exact
-witness digest and successful category rows. Record indices belong to this
+completed, its error/capture/cleanup outcome and exact witness digest.
+With `--evidence` it also includes actual tool/packed argv and successful category
+rows. Record indices belong to this
 request's type workspace. Category1 establishes an integer even though its normal
 nominal sentinel remains unchanged. The request keeps the full bounded capture;
-JSON exposes up to 65536 bytes of each escaped stdout/trace with original lengths
+`--evidence` exposes up to 65536 bytes of each escaped stdout/trace with original lengths
 and explicit truncation flags. Native stderr is not mixed into the JSON protocol.
 The ordinary compiler retains its existing diagnostic forwarding behavior.
 
@@ -397,7 +429,7 @@ unchanged, and pure Wove field queries perform no native calls.
 
 ## Authored metadata and lexical context
 
-Declaration objects include `authored_metadata`: every actual metadata entry
+With `--evidence`, declaration objects include `authored_metadata`: every actual metadata entry
 attached to that declaration, including legal positions after ordinary operands
 of named forms. Entries preserve `tag`, complete original `source`, file-relative
 `span`, and ordinary operand source/spans. `attachment` identifies the owning
