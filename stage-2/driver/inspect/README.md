@@ -117,7 +117,15 @@ wovec inspect declaration --checked FILE BYTE_OFFSET [ROOT]
 wovec inspect references FILE BYTE_OFFSET [ROOT]
 wovec inspect callers FILE BYTE_OFFSET [ROOT]
 wovec inspect callees FILE BYTE_OFFSET [ROOT]
+wovec inspect function FILE BYTE_OFFSET [ROOT]
 ```
+
+`function` combines the checked declaration, references, callers, callees and
+indirect sites in one response, sharing the graph, observations and snapshot.
+It accepts named functions; exact local/field/unsupported binding selections
+return partial/null facts with `coverage.unsupported_projection:true`. The
+aggregate shares the 4 MiB limit and one stale-publication decision. Existing
+individual queries retain their behavior.
 
 These queries run the normal Wove type, signature and body planners against the
 same captured source graph. Target selection follows the lazy observation policy
