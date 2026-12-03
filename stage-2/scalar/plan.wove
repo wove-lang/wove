@@ -120,7 +120,7 @@
 	(use wove-file "./array/types.wove" (only is_array_storage_owner is_array_owner array_slot_code optional_byte_owner_type is_optional_owner optional_owner_type optional_owner_payload))
 	(use wove-file "./array/ranges.wove" (only is_range_element))
 	(use wove-file "./records.wove"
-		(only scope_at enum_operand_type checked_enum_value is_generic_template is_callable_type is_storage_scalar_type callable_index callable_layout_shape (value callable_alias_kind) declaration_kind register_module_records register_module_record_arrays register_owned_rows order_record_layouts validate_record_array_fields value_type copyable_type owned_array_leaf_type is_owning_array_element has_default_allocation has_inline_owner_slots is_owning_record is_scoped_record read_parameter_type read_optional_native_parameter optional_record_borrow_type read_view_parameter_extent find_record pointer_owner_definition record_type record_index is_record_type
+		(only owning_element_index scope_at enum_operand_type checked_enum_value is_generic_template is_callable_type is_storage_scalar_type callable_index callable_layout_shape (value callable_alias_kind) declaration_kind register_module_records register_module_record_arrays register_owned_rows order_record_layouts validate_record_array_fields value_type copyable_type owned_array_leaf_type is_owning_array_element has_default_allocation has_inline_owner_slots is_owning_record is_scoped_record read_parameter_type read_optional_native_parameter optional_record_borrow_type read_view_parameter_extent find_record pointer_owner_definition record_type record_index is_record_type
 			find_member member_value_type native_field_type read_member_operand register_static_array find_fixed_array_type is_fixed_array is_enum_layout is_payload_enum is_typed_slice is_copyable_fixed_array typed_slice_type encode_place_type slice_element_code slice_element_type is_readable_slice is_writable_slice shared_byte_rows_type
 			owning_array_type array_owner_element owner_view_type read_owned_array_type byte_rows_owner_type is_native_integer is_borrowed_descriptor_layout native_value_type find_native_node (type ScalarRecord)
 			is_native_record native_exact_scalar_type is_optional_record_borrow is_optional_buffered_record is_buffered_record buffered_record_layout is_place_reference is_mutable_place_reference place_reference_type place_reference_target shared_record_reference_type is_shared_record_reference_to mutable_scalar_target record_receiver_type worker_pool_reference_type is_worker_pool_reference))
@@ -3519,6 +3519,36 @@
 			(return (call finish_indexed_array_loan node index reference_index
 				receiver expected record (&mut expressions)))))
 
+	(fn plan_indexed_handle_loan
+		(:doc "Reuse the ordinary indexed loan checker and the original native contract, with no copied resource or independent place model.")
+		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)
+			(index i32) (place i32) (caller ScalarFunction) (statement i32) (expected u32) (mode u8) (view_start u32)
+			(functions &[]ScalarFunction) (parameters &[]ScalarParameter) (bindings (mut []GraphBinding))
+			(records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression))) (returns EntryRead)
+		(body
+			(let row (call owning_element_index &records expected))
+			(if row.ltz (then (return (call entry_at node -1i32 24u32))))
+			(let exclusive (call is_c_exclusive_owner_mode mode))
+			(let reference (call place_reference_type (call record_type row) exclusive))
+			(let checked (call plan_indexed_array_loan &source &nodes node index place caller statement reference view_start
+				&functions &parameters (&mut bindings) &records &statements (&mut expressions)))
+			(if checked/error.gtz (then (return checked)))
+			(let origin expressions[index.to-u32])
+			(expressions.set place.to-u32 (call indexed_record_place_row expressions[place.to-u32]
+				origin/target origin/borrowed_owner origin/projection))
+			(let-mut kind (call native_handle_borrow_kind))
+			(if
+				(:doc "Qualified shared and initialization formals retain their existing original-slot capture mode.")
+				(mode.eq c_shared_handle_slot_mode) (then (set kind native_handle_slot_borrow_kind)))
+			(if
+				(:doc "The indexed checker already proved exclusive array access; the native operation keeps its active or empty-owner check.")
+				exclusive
+				(then
+					(set kind (call native_storage_mut_borrow_kind))
+					(if (call is_c_handle_init_mode mode) (then (set kind (call native_handle_init_borrow_kind))))))
+			(expressions.set index.to-u32 (call runtime_expression kind expected node place caller view_start))
+			(return (call entry_at node index 0u32))))
+
 	(fn plan_view
 		(:doc `Check a call loan and select its named or projected storage.`)
 		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)
@@ -3566,6 +3596,12 @@
 				(:doc "A resource formal can lend a projected owner slot or a named handle.")
 				(call is_native_owner expected)
 				(then
+					(if
+						(:doc "A native array element lends its checked occupied slot and keeps the containing array's conservative loan identity.")
+						(tag.eq 37u32)
+						(then (return (call plan_indexed_handle_loan &source &nodes
+							node index reference_index caller statement expected mode view_start
+							&functions &parameters (&mut bindings) &records &statements (&mut expressions)))))
 					(if
 						(:doc "A loan of an owning field checks the complete original place.")
 						(tag.eq 52u32)
@@ -4016,9 +4052,9 @@
 					(call scope_at caller/file caller/source_base)))))
 			(if
 				(:doc "Copyable scalar values, nested owners and complete records have supported allocation layouts.")
-				(bool:not (bool:or (call is_array_storage_owner type)
-					(bool:or (call is_storage_scalar_type type)
-						(call is_record_type type))))
+				(bool:not (bool:or (call is_native_owner type)
+					(bool:or (call is_array_storage_owner type)
+						(bool:or (call is_storage_scalar_type type) (call is_record_type type)))))
 				(then (return (call entry_at element_node -1i32 24u32))))
 			(let-mut owner (call owning_array_type &records type))
 			(if
@@ -4027,7 +4063,8 @@
 				(then
 					(if
 						(:doc "A recoverable allocator cannot expose partially initialized owning elements.")
-						(bool:or (call is_array_storage_owner type) (call is_owning_record &records type))
+						(bool:or (call is_native_owner type)
+							(bool:or (call is_array_storage_owner type) (call is_owning_record &records type)))
 						(then (return (call entry_at element_node -1i32 24u32))))
 					(set owner (call optional_owner_type owner))))
 			(if

@@ -33,7 +33,7 @@
 	(use wove-file "../source/graph.wove" (only find_binding_use (type GraphBinding)))
 	(use wove-file "../source/types.wove" (only is_reserved_type_name is_builtin_integer is_builtin_scalar (value i256_type) (value worker_pool_type) (value worker_pool_reference_word)))
 	(use wove-file "./parameter_types.wove" (only parameter_type_at parameter_owner_at parameter_type_from_entry (type ParameterTypeRead)))
-	(use wove-file "./native_owner_types.wove" (only (value buffered_record_base) (value optional_buffered_record_base) (value optional_reference_base) (value optional_array_base) native_owner_type is_native_owner))
+	(use wove-file "./native_owner_types.wove" (only (value buffered_record_base) (value optional_buffered_record_base) (value optional_reference_base) (value optional_array_base) native_owner_type native_owner_declaration is_native_owner))
 	(use wove-file "../source/owned.wove" (only owned_element_node optional_type_operand optional_array_operand))
 	(use wove-file "../emit/names.wove" (only record_identity (value fixed_array_role)))
 	(use wove-file "../hashing/fnv1a.wove" (only fnv1a_byte fnv1a_u32_le (value fnv1a_seed)))
@@ -54,7 +54,7 @@
 		Their original C spelling and defining identity remain unchanged.
 		A borrowed integer descriptor uses count -7 and keeps its canonical
 		flattened Owner declaration in first, with its own native C literal.
-		A fixed array has name -1, element type in first, and
+		A fixed array has name -1, canonical element slot code in first, and
 		extent in fixed_extent, separate from signed field counts and native tags. Its identity is a C fingerprint of the shape.
 		Unit and payload enums have native -1 and -2.
 		They keep their first variant and count in the same positions
@@ -380,11 +380,16 @@
 			(return (bool false))))
 
 	(fn is_owning_array_element
-		(:doc "Use initialized slots for independent owning named values and fixed layouts.")
+		(:doc "Use initialized slots for independent owning named values, fixed layouts, exact record or array options, and declared native pointer owners.")
 		(params (records &[]ScalarRecord) (type u32)) (returns bool)
-		(body (return (bool:or (call is_optional_owner type) (bool:or (call is_owning_named_value &records type)
-				(bool:or (call is_owning_fixed_array &records type)
-					(bool:and (call is_owning_record &records type) (i32:eq records[(u32:from-i32 (call record_index type))]/name optional_record_name))))))))
+		(body
+			(return (bool:or (call is_optional_owner type)
+				(bool:or (bool:and (call is_native_owner type)
+					(i32:not-ltz (call owning_element_index &records type)))
+					(bool:or (call is_owning_named_value &records type)
+						(bool:or (call is_owning_fixed_array &records type)
+							(bool:and (call is_owning_record &records type)
+								(i32:eq records[(u32:from-i32 (call record_index type))]/name optional_record_name)))))))))
 
 	(fn has_default_allocation
 		(:doc "Keep existing zero defaults and unfilled plain aggregate layouts separate from the ability to move a value between container slots.")
@@ -440,6 +445,9 @@
 			(records &[]ScalarRecord) (bindings (mut []GraphBinding)) (file i32) (source_base u32) (index i32))
 		(returns u32)
 		(body
+			(let owner (call pointer_owner_definition &source &nodes &records (&mut bindings)
+				file source_base nodes[index.to-u32]))
+			(if owner.not-ltz (then (return (call native_owner_type owner))))
 			(let type (call storage_value_type &source &nodes
 				&records (&mut bindings) file source_base index))
 			(if
@@ -461,6 +469,11 @@
 		(params (layout ScalarRecord))
 		(returns bool)
 		(body (return (layout/name.eq -1i32))))
+
+	(fn fixed_array_element
+		(:doc "Decode the exact fixed element through the shared canonical slot codec, preserving high native owner identities without a signed narrowing conversion.")
+		(params (records &[]ScalarRecord) (layout ScalarRecord)) (returns u32)
+		(body (return (call decode_place_type &records layout/first.to-u32))))
 
 	(fn is_enum_layout
 		(:doc `Recognize either nominal enum layout in the shared type table.`)
@@ -487,8 +500,8 @@
 		(body
 			(if
 				(:doc "Scalar aliases and heap descriptors already have complete inline representations.")
-				(bool:or (call is_storage_scalar_type type)
-					(call is_array_storage_owner type))
+				(bool:or (call is_owning_array_element &records type)
+					(bool:or (call is_storage_scalar_type type) (call is_array_storage_owner type)))
 				(then (return (bool true))))
 			(if (bool:not (call is_record_type type)) (then (return (bool false))))
 			(let layout records[(u32:from-i32 (call record_index type))])
@@ -615,7 +628,7 @@
 			(bindings (mut []GraphBinding)) (file i32) (source_base u32) (index i32))
 		(returns u32)
 		(body
-			(let type (call storage_value_type &source &nodes
+			(let type (call owned_array_leaf_type &source &nodes
 				&records (&mut bindings) file source_base index))
 			(if
 				(:doc "Named and generic elements obey one layout capability check, independent of their spelling.")
@@ -678,29 +691,43 @@
 			(return (FixedArrayShape.new (element element) (extent extent)))))
 
 	(fn owning_element_index
-		(:doc "Select the canonical lifecycle row for an aggregate or exact optional array descriptor stored in initialized owner slots.")
+		(:doc "Select the bounded lifecycle row while keeping optional-array and native-pointer categories and defining identities distinct.")
 		(params (records &[]ScalarRecord) (type u32)) (returns i32)
 		(body
 			(if (call is_record_type type) (then (return (call record_index type))))
 			(if
-				(:doc "Structural optional rows retain their bounded payload and explicit category; no high semantic code is narrowed into a signed field.")
+				(:doc "Structural optional rows retain their bounded payload; no high semantic code is narrowed into a signed field.")
 				(call is_optional_owner type)
 				(then
 					(let code (call owned_row_code &records type))
 					(if code.gtz (then (return (call record_index code))))))
+			(if (bool:not (call is_native_owner type)) (then (return -1i32)))
+			(let declaration (call native_owner_declaration type))
+			(for
+				(:doc "Only an exact declared native pointer row supplies its existing transfer and destruction contract.")
+				(let index row) &records
+				(body
+					(if row/name.eqz (then (break)))
+					(if
+						(:doc "Match the native owner's defining declaration rather than a structural optional row or source spelling.")
+						(bool:and (call is_native_pointer_owner_layout row) (row/first.eq declaration))
+						(then (return index.to-i32)))))
 			(return -1i32)))
 
 	(fn array_element_code
-		(:doc "Use the shared canonical slot interval for exact optional descriptors; ordinary values retain their established place encoding.")
+		(:doc "Encode optional array descriptors and native pointer owners in disjoint canonical rows; ordinary values retain their established place encoding.")
 		(params (records &[]ScalarRecord) (type u32)) (returns u32)
 		(body
 			(if (call is_optional_owner type) (then (return (call owned_row_code &records type))))
+			(if
+				(:doc "A registered native owner supplies its bounded row without narrowing the original high native type code.")
+				(call is_native_owner type)
+				(then
+					(let index (call owning_element_index &records type))
+					(if index.ltz (then (return 0u32)))
+					(return (call record_type index))))
 			(return (call encode_place_type type))))
 
-	(fn fixed_array_element
-		(:doc "Decode the exact fixed element from its bounded canonical slot without narrowing a high optional type code.")
-		(params (records &[]ScalarRecord) (layout ScalarRecord)) (returns u32)
-		(body (return (call decode_place_type &records layout/first.to-u32))))
 
 	(fn fixed_array_type
 		(:doc `Resolve a fixed array spelling against the structural layout table.`)
@@ -755,6 +782,11 @@
 						(then (set hash (call fnv1a_byte hash 6u8)) (set element (call optional_owner_payload element))))
 					(set hash (call fnv1a_byte hash 2u8))
 					(set element (call array_owner_element &records element))))
+			(if
+				(:doc "A pointer owner contributes its defining bridge identity rather than a temporary source-row code.")
+				(call is_native_owner element)
+				(then (return (call fnv1a_u32_le (call fnv1a_byte hash 6u8)
+					records[(u32:from-i32 (call owning_element_index &records element))]/identity))))
 			(if
 				(:doc "A concrete callable contributes its structural signature identity instead of its temporary signature row.")
 				(call is_callable_type element)
@@ -865,8 +897,9 @@
 			(if
 				(:doc "The later pass adds shapes that need registered nominal types or owner layouts.")
 				(element.gtz.and
-					(scalar_elements.or (bool:or (call is_storage_scalar_type element)
-						(bool:or (call is_record_type element) (call is_array_storage_owner element)))))
+					(scalar_elements.or (bool:or (call is_owning_array_element &records element)
+						(bool:or (call is_storage_scalar_type element)
+							(bool:or (call is_record_type element) (call is_array_storage_owner element))))))
 				(then
 					(if
 						(:doc "An invalid extent name points at the original identifier.")
@@ -1513,6 +1546,10 @@
 				(then
 					(let row (call record_index code))
 					(let layout records[row.to-u32])
+					(if
+						(:doc "A pointer slot recovers the original nominal owner and its exact native contract.")
+						(call is_native_pointer_owner_layout layout)
+						(then (return (call native_owner_type layout/first))))
 					(if
 						(:doc "Recover the exact concrete signature from its existing slot row.")
 						(call is_callable_layout layout)
@@ -2335,7 +2372,7 @@
 				scope/source_base leaf))
 			(if
 				(:doc "Declared owners retain the same scalar and Wove value layouts as array allocations; the shared leaf reader has already rejected scoped or unsupported owning elements.")
-				(bool:not (bool:or (call is_optional_owner type)
+				(bool:not (bool:or (call is_owning_array_element &records type)
 					(bool:or (call is_storage_scalar_type type)
 					(bool:and (call is_record_type type)
 						(bool:or (i32:eqz records[(u32:from-i32 (call record_index type))]/native)
@@ -2620,12 +2657,13 @@
 				(then (return (call parameter_type_at node type 0u32))))
 			(if
 				(:doc "Wove scalar views and supported native and record views retain their exact element type.")
-				(bool:or (bool:or (call is_builtin_integer element_type) (call is_native_integer element_type))
+				(bool:or (wove.and (call is_native_owner element_type))
+					(bool:or (bool:or (call is_builtin_integer element_type) (call is_native_integer element_type))
 					(bool:or (wove.and (call is_storage_scalar_type element_type))
 						(bool:and (call is_record_type element_type)
-							(bool:not (call is_native_record records[(u32:from-i32 (call record_index element_type))])))))
+							(bool:not (call is_native_record records[(u32:from-i32 (call record_index element_type))]))))))
 				(then (return (call parameter_type_at node
-					(call typed_slice_type element_type (type.eq 38u32)) 0u32))))
+					(call typed_slice_type (call array_element_code &records element_type) (type.eq 38u32)) 0u32))))
 			(return (call parameter_type_at nodes[element.to-u32] 0u32 23u32))))
 
 	(fn read_view_parameter_extent
@@ -3386,8 +3424,8 @@
 					(call is_fixed_array records[(u32:from-i32 (call record_index element))]))
 				(body
 					(set element (call fixed_array_element &records records[(u32:from-i32 (call record_index element))]))))
-			(return (bool:or (call is_array_storage_owner element)
-				(call is_owning_record &records element)))))
+			(return (bool:or (call is_native_owner element)
+				(bool:or (call is_array_storage_owner element) (call is_owning_record &records element))))))
 
 	(fn register_static_array
 		(:doc "Append all new static array layers in inner-to-outer order after the ordered value layouts.")
@@ -3551,8 +3589,8 @@
 				(call is_fixed_array layout)
 				(then
 					(let element (call fixed_array_element &records layout))
-					(let owns (bool:or (call is_array_storage_owner element)
-						(call is_owning_record &records element)))
+					(let owns (bool:or (call is_native_owner element)
+						(bool:or (call is_array_storage_owner element) (call is_owning_record &records element))))
 					(records.set row.to-u32 (call layout_state layout layout/emit_row owns))
 					(return ok)))
 			(if

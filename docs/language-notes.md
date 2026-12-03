@@ -270,6 +270,22 @@ before entering the helper. A borrowed parameter cannot copy, consume, destroy,
 initialize or replace ownership, or return an escaping reference. The caller
 retains responsibility for the owner's lifetime and exactly one destruction.
 
+Managed native pointer owners, including `File`, can be elements of heap and
+fixed arrays. Each occupied slot holds the original native pointer and its
+exact declared Wove owner type. A slot's initialized state is separate from
+an initialized null owner; cleanup skips vacant slots and applies the owner's
+existing null and destructor rules to occupied slots. Initialize with a fresh
+owner or an explicit move. Replacement, removal, growth and fixed-element
+moves preserve ownership and release each remaining resource once.
+
+Indexed shared and exclusive owner loans evaluate the index once and retain
+the containing array's lifetime. Dependent descriptors keep that same origin;
+overlapping mutation or ownership transfer remains excluded conservatively.
+A native initializer can fill an occupied empty pointer slot using its existing
+`c-ext-init` contract. Borrowing a vacant slot or using a missing handle still
+traps. Managed native storage owners and the existing restrictions on owning
+fixed-array views and default allocation retain their separate contracts.
+
 Before `bin` publishes a shared library, the selected Clang toolchain validates the
 complete generated public header in the build's C standard and in C++20. The C
 check uses the actual emitted native declarations, project headers, runtime and
