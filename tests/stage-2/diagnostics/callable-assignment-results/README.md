@@ -50,5 +50,5 @@ The current #1799 base adds its `assignment-root` as a fourth existing case.
 These JSON/human presentations and graph contexts adopt only reason 44 and its
 proven facts; inputs, invocation flags, primary spans, status and publication
 rules stay unchanged. The own nested-argument control retains the incoming #1799 reason-12 output
-byte-for-byte; pending #1805 fixtures remain frozen until that change becomes
-the actual base.
+byte-for-byte; the #1805 base adds its `assignment-root` as a fifth existing case, and the
+own nested-operator control retains its incoming reason-35 output.
