@@ -17,6 +17,9 @@ sed '$ s/,$//' 'response db.json' >response-db.json
 "$python" "$actions" --json response-db.json "$fixtures/response-database.jsonc"
 
 # A caller-supplied mixed assembly/C response cannot make its first input stand in for the generated C context.
+if [ "$(uname -s)" = Linux ]; then
+	printf '\n.section .note.GNU-stack,""\n' >>foreign-assembly.s
+fi
 : >"$WOVE_CLANG_LOG"
 "$compiler" bin main.wove --clear-cflags --cflag=@compile.rsp --ldflag=@mixed.rsp -o response-mixed >mixed.out 2>mixed.err
 test ! -s mixed.out
