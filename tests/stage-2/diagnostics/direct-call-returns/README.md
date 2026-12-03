@@ -77,3 +77,6 @@ with no matching authored local Wove function target in their fixture. They are
 source-audited with the Wove tokenizer. No C source
 parsing, native compatibility reconstruction, broad profile execution or blanket
 expectation regeneration is used.
+
+The operator-child control is subsequently adopted by #1704 as reason 35,
+independently of this explicit return-root proof.

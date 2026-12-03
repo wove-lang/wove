@@ -62,3 +62,6 @@ call, corresponding to those old pairs. Eight profile primaries have the same
 shape but no authored local Wove function target; their native/header contracts
 stay unchanged. The audit uses no C-source parsing, native compatibility
 reconstruction, broad profile execution or blanket expectation regeneration.
+
+The operator-descendant control is subsequently adopted by #1704 as reason 35;
+its pending operand role remains distinct from this ordinary argument proof.
