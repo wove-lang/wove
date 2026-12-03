@@ -48,3 +48,6 @@ integer operator parents. Both bridge origins and platform/feature conditions
 remain unchanged. The library JSON consumer's generic errors belong to other
 source codes. No header or library expectation changes, foreign-source parsing
 or duplicate native header execution are needed.
+
+The ordinary call-result control is subsequently adopted by #1704 using this
+same reason and projector after retaining its already checked result facts.
