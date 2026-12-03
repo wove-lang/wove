@@ -6,6 +6,10 @@
 	(use wove-file "./sets.wove" (only (type OriginSets) (value unknown_origin_set)
 		new_origin_sets known_origin_set singleton_origin_set join_origin_sets))
 
+	(let unknown_inline_elements 0u8)
+	(let no_inline_elements 1u8)
+	(let some_inline_elements 2u8)
+
 	(struct LoanOrigins
 		(:doc "A canonical identity belongs only to the function's loan-set store.")
 		(fields (identity u32)))
@@ -19,8 +23,8 @@
 		(fields (key i32) (value u32)))
 
 	(struct ValueProvenance
-		(:doc "Direct origins describe this value; summaries include inline children while retaining exact child facts for extraction. Value zero is unknown, never proven empty.")
-		(fields (type u32) (direct_loans LoanOrigins) (direct_storage StorageOrigins)
+		(:doc "Direct origins describe this value; summaries retain exact inline children and live heap references. Element zero makes no array-shape assertion; a nonzero element distinguishes possible inline contents from no inline elements. Value zero is unknown, never proven empty.")
+		(fields (type u32) (element u32) (inline_state u8) (direct_loans LoanOrigins) (direct_storage StorageOrigins)
 			(loans LoanOrigins) (storage StorageOrigins) (first u32) (count u32)))
 
 	(struct ProvenanceValues
@@ -32,7 +36,7 @@
 		(:doc "An absent proof cannot certify a loan-free or storage-free value.")
 		(params) (returns ValueProvenance)
 		(body
-			(return (ValueProvenance.new (type 0u32)
+			(return (ValueProvenance.new (type 0u32) (element 0u32) (inline_state unknown_inline_elements)
 				(direct_loans (LoanOrigins.new (identity unknown_origin_set)))
 				(direct_storage (StorageOrigins.new (identity unknown_origin_set)))
 				(loans (LoanOrigins.new (identity unknown_origin_set)))
@@ -85,9 +89,9 @@
 					(if (bool:or (old/key.not-eq next/key) (old/value.not-eq next/value)) (then (return (bool false))))))
 			(return (bool true))))
 
-	(fn intern_provenance_value
-		(:doc "Intern caller-supplied checked component facts, preserving unknown children and separately typed origin domains. Interning alone does not establish a complete checked type shape.")
-		(params (values (mut ProvenanceValues)) (type u32) (direct_loans LoanOrigins)
+	(fn intern_provenance_shape
+		(:doc "Intern caller-supplied checked shape facts, preserving unknown children, inline-array initialization state and separately typed origin domains. Interning alone does not establish a complete checked type shape.")
+		(params (values (mut ProvenanceValues)) (type u32) (element u32) (inline_state u8) (direct_loans LoanOrigins)
 			(direct_storage StorageOrigins) (components &[]ValueComponent)) (returns u32)
 		(body
 			(if type.eqz (then (return 0u32)))
@@ -108,6 +112,30 @@
 					(let child components[index])
 					(if (bool:or (child/key.not-gt previous) (child/value.not-lt count)) (then (return 0u32)))
 					(set previous child/key)))
+			(if
+				(:doc "Ordinary values make no inline-array assertion; shaped arrays keep emptiness separate from an unknown initialized child.")
+				element.eqz
+				(then (if inline_state.not-eqz (then (return 0u32))))
+				(else
+					(if (inline_state.gt some_inline_elements) (then (return 0u32)))
+					(if
+						(:doc "No possible inline elements has no child; every other array summary explicitly represents its single conservative element key.")
+						(inline_state.eq no_inline_elements)
+						(then (if components.len.not-eqz (then (return 0u32))))
+						(else
+							(if (components.len.not-eq 1u32) (then (return 0u32)))
+							(let component components[0u32])
+							(if (component/key.not-eq -1i32) (then (return 0u32)))
+							(if
+								(:doc "Unknown inline contents cannot be laundered into a known summary by supplying one selected child.")
+								(bool:and (inline_state.eq unknown_inline_elements) component/value.not-eqz)
+								(then (return 0u32)))
+							(if
+								(:doc "Represented elements keep the caller's exact checked nominal element type.")
+								component/value.not-eqz
+								(then
+									(let child (call provenance_value &values component/value))
+									(if (child/type.not-eq element) (then (return 0u32)))))))))
 			(for
 				(:doc "Replaying the same flow transfer reuses an existing exact value identity instead of allocating a new convergence witness.")
 				(let identity) (range 1u32 count)
@@ -115,10 +143,12 @@
 					(let row (call provenance_value &values identity))
 					(if
 						(:doc "Direct domains, nominal type, and all exact components determine immutable value equality.")
-						(bool:and (row/type.eq type)
+						(bool:and (bool:and (row/type.eq type)
+							(row/element.eq element))
+							(bool:and (row/inline_state.eq inline_state)
 							(bool:and (row/direct_loans/identity.eq direct_loans/identity)
 								(bool:and (row/direct_storage/identity.eq direct_storage/identity)
-									(call same_provenance_components &values row &components))))
+									(call same_provenance_components &values row &components)))))
 						(then (return identity)))))
 			(let-mut loans direct_loans/identity)
 			(let-mut storage direct_storage/identity)
@@ -134,10 +164,39 @@
 				(:doc "Publish an immutable copy of the scratch component interval after its summary is complete.")
 				(let index) (range 0u32 components.len)
 				(body (values/components.push components[index])))
-			(values/rows.push (ValueProvenance.new (type type) (direct_loans direct_loans)
+			(values/rows.push (ValueProvenance.new (type type) (element element) (inline_state inline_state) (direct_loans direct_loans)
 				(direct_storage direct_storage) (loans (LoanOrigins.new (identity loans)))
 				(storage (StorageOrigins.new (identity storage))) (first first) (count components.len)))
 			(return count)))
+
+	(fn intern_provenance_value
+		(:doc "Intern an ordinary checked value without asserting an inline-array initialization state; raw component interning still grants no type-shape or storage permission.")
+		(params (values (mut ProvenanceValues)) (type u32) (direct_loans LoanOrigins)
+			(direct_storage StorageOrigins) (components &[]ValueComponent)) (returns u32)
+		(body
+			(return (call intern_provenance_shape (&mut values) type 0u32 unknown_inline_elements
+				direct_loans direct_storage &components))))
+
+	(fn intern_array_provenance_value
+		(:doc "Retain possible inline elements alongside genuine live heap references. No inline elements is distinct from unknown contents and does not erase any heap reference.")
+		(params (values (mut ProvenanceValues)) (type u32) (element u32) (inline_state u8)
+			(direct_loans LoanOrigins) (direct_storage StorageOrigins) (summary u32)) (returns u32)
+		(body
+			(if element.eqz (then (return 0u32)))
+			(if
+				(:doc "A caller cannot declare no inline elements while supplying an initialized element summary.")
+				(bool:and (inline_state.eq no_inline_elements) summary.not-eqz)
+				(then (return 0u32)))
+			(let-mut components ([]:alloc ValueComponent 0u32))
+			(if
+				(:doc "Only actual empty inline state omits the conservative element child; unknown state carries explicit unknown zero.")
+				(inline_state.not-eq no_inline_elements)
+				(then
+					(let-mut current summary)
+					(if (inline_state.eq unknown_inline_elements) (then (set current 0u32)))
+					(components.push (ValueComponent.new (key -1i32) (value current)))))
+			(return (call intern_provenance_shape (&mut values) type element inline_state
+				direct_loans direct_storage &components))))
 
 	(fn proven_leaf_value
 		(:doc "Record a caller-proved loan-free leaf; checked transfer rules alone may make this proof.")
@@ -184,7 +243,10 @@
 		(params (values (mut ProvenanceValues)) (identity u32) (key i32) (replacement u32)) (returns u32)
 		(body
 			(let row (call provenance_value &values identity))
-			(if row/type.eqz (then (return 0u32)))
+			(if
+				(:doc "The conservative array element key is never a strongly replaceable field; its existing possible values require the dedicated weak transfer.")
+				(bool:or row/type.eqz (row/element.not-eqz.or key.ltz))
+				(then (return 0u32)))
 			(let-mut found (bool false))
 			(let-mut components ([]:alloc ValueComponent 0u32))
 			(for
@@ -200,6 +262,65 @@
 			(if found.not (then (return 0u32)))
 			(return (call intern_provenance_value (&mut values) row/type row/direct_loans row/direct_storage &components))))
 
+	(fn weak_inline_array_value
+		(:doc "After checked access, initialization and lifetime validation, retain every possible inline element. First initialization establishes a summary; later writes cannot forget other indices or unknown prior contents.")
+		(params (values (mut ProvenanceValues)) (identity u32) (incoming u32)) (returns u32)
+		(body
+			(let old (call provenance_value &values identity))
+			(if old/element.eqz (then (return 0u32)))
+			(if
+				(:doc "A represented incoming element must keep the registered nominal element type; unknown zero remains an unknown successful write.")
+				incoming.not-eqz
+				(then
+					(let fact (call provenance_value &values incoming))
+					(if (fact/type.not-eq old/element) (then (return 0u32)))))
+			(let-mut current 0u32)
+			(if
+				(:doc "Known no-elements is the only predecessor that can establish its first real element without a prior summary.")
+				(old/inline_state.eq no_inline_elements)
+				(then (set current incoming))
+				(else
+					(if
+						(:doc "Existing possible elements weakly join; unknown inline contents remain unknown instead of becoming the latest selected element.")
+						(old/inline_state.eq some_inline_elements)
+						(then
+							(let previous (call lookup_component_value &values identity -1i32))
+							(set current (call join_provenance_values (&mut values) previous incoming))))))
+			(return (call intern_array_provenance_value (&mut values) old/type old/element some_inline_elements
+				old/direct_loans old/direct_storage current))))
+
+	(fn join_inline_array_values
+		(:doc "Join possible initialized inline elements separately from live heap references. Empty predecessors contribute no element rather than unknown; unknown contents remain absorbing.")
+		(params (values (mut ProvenanceValues)) (left ValueProvenance) (right ValueProvenance)
+			(loans LoanOrigins) (storage StorageOrigins) (remaining u32)) (returns u32)
+		(body
+			(if
+				(:doc "An unknown inline predecessor cannot be replaced by an empty or selected known child.")
+				(bool:or (left/inline_state.eq unknown_inline_elements) (right/inline_state.eq unknown_inline_elements))
+				(then (return (call intern_array_provenance_value (&mut values) left/type left/element unknown_inline_elements
+					loans storage 0u32))))
+			(let-mut state no_inline_elements)
+			(let-mut current 0u32)
+			(if
+				(:doc "A present left summary survives an empty right predecessor.")
+				(left/inline_state.eq some_inline_elements)
+				(then
+					(set state some_inline_elements)
+					(let component (call provenance_component &values left/first))
+					(set current component/value)))
+			(if
+				(:doc "Only two actual element summaries require a recursive value join.")
+				(right/inline_state.eq some_inline_elements)
+				(then
+					(let component (call provenance_component &values right/first))
+					(if
+						(:doc "The first present alternative establishes the result without joining with unknown zero.")
+						(state.eq no_inline_elements)
+						(then (set current component/value))
+						(else (set current (call join_component_values (&mut values) current component/value remaining.dec))))
+					(set state some_inline_elements)))
+			(return (call intern_array_provenance_value (&mut values) left/type left/element state loans storage current))))
+
 	(fn join_component_values
 		(:doc "Join one acyclic inline component graph; stable heap IDs remain leaves and are never expanded into mutable storage captures here.")
 		(params (values (mut ProvenanceValues)) (left u32) (right u32) (remaining u32)) (returns u32)
@@ -211,8 +332,17 @@
 			(let a (call provenance_value &values left))
 			(let b (call provenance_value &values right))
 			(if (bool:or a/type.eqz (a/type.not-eq b/type)) (then (return 0u32)))
+			(if
+				(:doc "A missing or mismatched array shape is unknown, even when its outer nominal type happens to agree.")
+				(a/element.not-eq b/element)
+				(then (return 0u32)))
 			(let loans (call join_origin_sets (&mut values/loan_sets) a/direct_loans/identity b/direct_loans/identity))
 			(let storage (call join_origin_sets (&mut values/storage_sets) a/direct_storage/identity b/direct_storage/identity))
+			(if
+				(:doc "Shaped arrays preserve no-elements initialization independently of their ordinary component-key merge.")
+				a/element.not-eqz
+				(then (return (call join_inline_array_values (&mut values) a b
+					(LoanOrigins.new (identity loans)) (StorageOrigins.new (identity storage)) remaining))))
 			(let-mut first 0u32)
 			(let-mut second 0u32)
 			(let-mut components ([]:alloc ValueComponent 0u32))

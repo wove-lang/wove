@@ -291,7 +291,7 @@ test-stage-2-language: test-stage-2-provenance-sets
 test-stage-2-provenance-sets: $(STAGE2)/provenance/sets $(STAGE2)/provenance/values \
 	$(STAGE2)/provenance/flow $(STAGE2)/provenance/scope $(STAGE2)/provenance/capture \
 	$(STAGE2)/provenance/loans $(STAGE2)/provenance/context $(STAGE2)/provenance/evaluation \
-	$(STAGE2)/provenance/leaf $(STAGE2)/provenance/record
+	$(STAGE2)/provenance/leaf $(STAGE2)/provenance/record $(STAGE2)/provenance/inline $(STAGE2)/provenance/array
 	@status=0; "$(STAGE2)/provenance/sets" || status=$$?; test "$$status" -eq 42
 	@status=0; "$(STAGE2)/provenance/values" || status=$$?; test "$$status" -eq 42
 	@status=0; "$(STAGE2)/provenance/flow" || status=$$?; test "$$status" -eq 42
@@ -302,6 +302,8 @@ test-stage-2-provenance-sets: $(STAGE2)/provenance/sets $(STAGE2)/provenance/val
 	@status=0; "$(STAGE2)/provenance/evaluation" || status=$$?; test "$$status" -eq 42
 	@status=0; "$(STAGE2)/provenance/leaf" || status=$$?; test "$$status" -eq 42
 	@status=0; "$(STAGE2)/provenance/record" || status=$$?; test "$$status" -eq 42
+	@status=0; "$(STAGE2)/provenance/inline" || status=$$?; test "$$status" -eq 42
+	@status=0; "$(STAGE2)/provenance/array" || status=$$?; test "$$status" -eq 42
 
 # Build the shared carrier primitive through the final public compiler with native sanitizer checks.
 $(STAGE2)/provenance/sets: tests/stage-2/provenance_sets/main.wove stage-2/scalar/provenance/sets.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
@@ -368,6 +370,20 @@ $(STAGE2)/provenance/leaf: tests/stage-2/provenance_sets/leaf.wove stage-2/scala
 
 # Assemble checked nominal fields from current operand snapshots and reject incomplete receiver extraction.
 $(STAGE2)/provenance/record: tests/stage-2/provenance_sets/record.wove stage-2/scalar/provenance/record.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
+# Distinguish no inline elements from unknown and preserve weak summaries alongside live heap alternatives.
+$(STAGE2)/provenance/inline: tests/stage-2/provenance_sets/inline.wove stage-2/scalar/provenance/values.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
+# Read live heap and inline alternatives without laundering unknown, vacant or nominally mismatched elements.
+$(STAGE2)/provenance/array: tests/stage-2/provenance_sets/array.wove stage-2/scalar/provenance/array.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	mkdir -p "$(@D)"
 	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
 		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
