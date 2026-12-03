@@ -4,19 +4,23 @@
 	(:doc "Evaluate provisional canonical checked rows in language order before provenance acceptance. Replay calls the same transfer/query routines and never invokes the syntax planner or deferred finalizer.")
 
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../source/array_growth.wove" (only is_array_growth (value array_push_kind)))
 	(use wove-file "../../source/enum_forms.wove" (only (value match_value) (value enum_constructor)))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../flow.wove" (only (type ScalarStatement)))
 	(use wove-file "../records.wove" (only (type ScalarRecord)))
+	(use wove-file "../owners.wove" (only is_owner_take))
 	(use wove-file "../syntax.wove" (only (type EntryRead) entry_at scalar_operator))
 	(use wove-file "../conditional.wove" (only is_pending_value (value conditional_value)))
-	(use wove-file "../loans.wove" (only checked_access_conflict loan_conflict_at indexed_growth_receiver))
+	(use wove-file "../loans.wove" (only checked_access_conflict loan_conflict_at))
 	(use wove-file "./context.wove" (only (type ProvenanceContext)))
 	(use wove-file "./access.wove" (only (value operand_access)))
 	(use wove-file "./evaluation.wove" (only evaluated_provenance copy_provenance_evaluation))
 	(use wove-file "./flow.wove" (only new_provenance_flow copy_provenance_flow join_provenance_flows))
 	(use wove-file "./values.wove" (only join_provenance_values))
 	(use wove-file "./complete.wove" (only completed_checked_provenance retain_completed_provenance))
+	(use wove-file "./store.wove" (only checked_heap_store_provenance checked_fixed_store_provenance))
+	(use wove-file "./effects.wove" (only move_binding_provenance))
 
 	(fn walk_checked_value
 		(:doc "Walk only finalized evaluated operands, query each original semantic access immediately before its capture, then retain the completed result before releasing that consumer's operands.")
@@ -31,6 +35,7 @@
 			(let node nodes[site.to-u32])
 			(if context/flow/reachable.not (then (return (call entry_at node site 0u32))))
 			(let row expressions[site.to-u32])
+			(let function_body context/function_body)
 			(if
 				(:doc "No flow replay may repair, resolve or reinterpret a seeded/pending canonical value.")
 				(row/kind.eqz.or (call is_pending_value row/kind))
@@ -57,7 +62,11 @@
 				(then (return (call walk_checked_short_circuit (&mut context) &nodes &records &statements &expressions
 					site consumer remaining.dec))))
 			(let-mut operand row/first)
-			(let growth (call indexed_growth_receiver &expressions row))
+			(let-mut growth -1i32)
+			(if
+				(:doc "Every checked growth receiver is captured before its value, including ordinary named and projected owners whose descriptor remains live across later operands.")
+				(call is_array_growth row/kind)
+				(then (set growth row/projection)))
 			(if growth.not-ltz (then (set operand growth)))
 			(let-mut left remaining)
 			(while
@@ -82,6 +91,34 @@
 			(if context/flow/reachable.not (then (return (call entry_at node site 0u32))))
 			(let access (call checked_access_conflict &nodes &expressions &statements site operand_access (&mut context)))
 			(if access/present (then (return (call loan_conflict_at node access))))
+			(if
+				(:doc "The checked store's receiver/index/value have now all evaluated. Retain every possible heap capture or update the current inline place only after destination lifetime proof.")
+				(bool:or (bool:or (row/kind.eq 40u32) (row/kind.eq 74u32)) (row/kind.eq array_push_kind))
+				(then
+					(let-mut destination row/first)
+					(let-mut stored -1i32)
+					(if
+						(:doc "A push's checked receiver precedes its detached value; an indexed store has the value after the already evaluated subscript.")
+						(row/kind.eq array_push_kind)
+						(then (set destination row/projection) (set stored row/first))
+						(else
+							(if (destination.ltz.or (destination.to-u32.not-lt nodes.len)) (then (return (call entry_at node -1i32 24u32))))
+							(let subscript nodes[destination.to-u32]/next_sibling)
+							(if (subscript.ltz.or (subscript.to-u32.not-lt nodes.len)) (then (return (call entry_at node -1i32 24u32))))
+							(set stored nodes[subscript.to-u32]/next_sibling)))
+					(let incoming (call evaluated_provenance &context/evaluation stored))
+					(if
+						(:doc "Inline arrays keep immutable value snapshots and update their current local place; genuine heap descriptors update their allocation capture maps.")
+						(row/kind.eq 74u32)
+						(then
+							(let write (call checked_fixed_store_provenance (&mut context) &nodes &statements &expressions
+								function_body site destination incoming))
+							(if write/error.not-eqz (then (return write))))
+						(else
+							(let receiver (call evaluated_provenance &context/evaluation destination))
+							(let write (call checked_heap_store_provenance (&mut context) &nodes &statements
+								function_body site receiver incoming))
+							(if write/error.not-eqz (then (return write)))))))
 			(let result (call completed_checked_provenance (&mut context) &nodes &records &expressions site))
 			(if
 				(:doc "Only after every actual operand and access may an existing mandatory trap remove the normal successor.")
@@ -89,6 +126,12 @@
 				(then (set context/flow/reachable (bool false)) (return (call entry_at node site 0u32))))
 			(let retained (call retain_completed_provenance (&mut context) site consumer result/value))
 			(if retained.not (then (return (call entry_at node -1i32 24u32))))
+			(if
+				(:doc "Only after the consumer/destination snapshot exists may a canonical move retire the source's current references, freezing its concrete historical captures at this exact point.")
+				(call is_owner_take row/kind)
+				(then
+					(let moved (call move_binding_provenance (&mut context) row/target.to-u32.inc))
+					(if moved.not (then (return (call entry_at node -1i32 24u32))))))
 			(return (call entry_at node site 0u32))))
 
 	(fn walk_checked_choice

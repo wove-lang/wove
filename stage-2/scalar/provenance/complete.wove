@@ -6,8 +6,9 @@
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression) returned_call_argument))
 	(use wove-file "../records.wove" (only (type ScalarRecord) is_record_type record_index is_fixed_array
-		fixed_array_element is_readable_slice slice_element_type array_owner_element))
+		fixed_array_element is_readable_slice slice_element_type array_owner_element is_writable_slice is_owning_array_element))
 	(use wove-file "../array/types.wove" (only is_array_owner))
+	(use wove-file "../owners.wove" (only is_owner_take))
 	(use wove-file "../places.wove" (only (type PlaceOrigin)))
 	(use wove-file "./context.wove" (only (type ProvenanceContext)))
 	(use wove-file "./types.wove" (only origin_free_value_type))
@@ -84,7 +85,28 @@
 				(then
 					(let summary (call proven_leaf_value (&mut context/values) element))
 					(let stored (call weak_store_provenance (&mut context/flow) (&mut context/values) identity summary
-						(LoanOrigins.new (identity 0u32))))))
+						(LoanOrigins.new (identity 0u32)))))
+				(else
+					(if
+						(:doc "A raw shared-view element defaults to a valid empty descriptor. A nested array owner also defaults to an empty descriptor, without inventing a genuine heap allocation identity.")
+						(bool:or (bool:and (call is_readable_slice element) (bool:not (call is_writable_slice element)))
+							(call is_array_owner element))
+						(then
+							(let-mut child_element 0u32)
+							(if (call is_array_owner element)
+								(then (set child_element (call array_owner_element &records element)))
+								(else (set child_element (call slice_element_type &records element))))
+							(let empty (call intern_array_provenance_value (&mut context/values) element child_element no_inline_elements
+								(LoanOrigins.new (identity 0u32)) (StorageOrigins.new (identity 0u32)) 0u32))
+							(let stored (call weak_store_provenance (&mut context/flow) (&mut context/values) identity empty
+								(LoanOrigins.new (identity 0u32)))))
+						(else
+							(if
+								(:doc "Only the existing runtime guarded-slot capability proves no initialized elements. Every other unsupported default stays an unknown normal possibility, never a false guaranteed trap.")
+								(bool:not (call is_owning_array_element &records element))
+								(then
+									(let stored (call weak_store_provenance (&mut context/flow) (&mut context/values) identity 0u32
+										(LoanOrigins.new (identity 0u32))))))))))
 			(let storage (call singleton_origin_set (&mut context/values/storage_sets) identity))
 			(let value (call intern_array_provenance_value (&mut context/values) row/type element no_inline_elements
 				(LoanOrigins.new (identity 0u32)) (StorageOrigins.new (identity storage)) 0u32))
@@ -98,9 +120,14 @@
 			(if context/flow/reachable.not (then (return (ProvenanceTransfer.new (normal (bool false)) (known (bool false)) (value 0u32)))))
 			(if (site.ltz.or (site.to-u32.not-lt expressions.len)) (then (return (call unknown_provenance_transfer))))
 			(let row expressions[site.to-u32])
+			(if (row/kind.eq 41u32) (then (return (call completed_allocation_provenance (&mut context) &records row site))))
+			(if
+				(:doc "A canonical value whose complete representation has no borrowed contents or live heap descriptors is origin-free independently of numeric contents or field snapshots. Pending/seeded rows still fail in the shared leaf transfer.")
+				(call origin_free_value_type &records row/type)
+				(then (return (call checked_leaf_provenance (&mut context) &records &expressions site))))
 			(if
 				(:doc "A named by-value aggregate snapshot preserves its original component and heap identities rather than rebuilding from its initializer.")
-				(row/kind.eq 6u32)
+				(bool:or (row/kind.eq 6u32) (call is_owner_take row/kind))
 				(then
 					(let binding (call provenance_binding &context/flow row/target.to-u32.inc))
 					(if
@@ -112,7 +139,6 @@
 				(:doc "List and repeat constructors carry inline snapshots rather than an origin-free scalar placeholder.")
 				(bool:or (row/kind.eq 71u32) (row/kind.eq 72u32))
 				(then (return (call completed_fixed_provenance (&mut context) &nodes &records &expressions site))))
-			(if (row/kind.eq 41u32) (then (return (call completed_allocation_provenance (&mut context) &records row site))))
 			(if
 				(:doc "A direct heap loan retains genuine live allocation identities, so a descriptor created before a later element store observes that store's captures.")
 				(bool:and row/borrowed_owner (bool:or (row/kind.eq 35u32) (row/kind.eq 39u32)))
@@ -121,7 +147,7 @@
 					(if view/known (then (return view)))))
 			(if
 				(:doc "A checked by-value load combines current heap alternatives and immutable inline snapshots only after its index has evaluated. Explicit access eligibility remains the original checker's obligation.")
-				(row/kind.eq 37u32)
+				(bool:or (row/kind.eq 37u32) (row/kind.eq 73u32))
 				(then
 					(let receiver (call evaluated_provenance &context/evaluation row/first))
 					(let fact (call provenance_value &context/values receiver))
