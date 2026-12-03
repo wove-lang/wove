@@ -685,3 +685,15 @@ nominal and owning categories retain their existing paths. Result-before-argumen
 admission and the whole-call Source24 span stay unchanged. The existing return
 projector confirms the exact root and caller result, then uses reason34 and the
 actual caller's returns annotation. No renderer, schema or successful path grows.
+
+## Nested direct-call argument results (#1698)
+
+The existing result rejection carries closed builtin facts only for the exact
+pending argument root of an already checked ordinary direct call. Both authored
+targets must be plain names with selected body-backed signatures and no native,
+entry, variadic or provenance contract. The original seed confirms expected;
+the selected inner result confirms actual. Source 24, the whole-inner-call
+primary and all earlier checks stay unchanged. The existing argument projector
+performs its single error-only ordinal zip and publishes reason 12 with the
+selected outer formal and actual written target evidence. No resolver, renderer,
+schema, accepted-language or successful-path behavior changes.
