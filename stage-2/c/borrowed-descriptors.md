@@ -232,7 +232,7 @@ Source evidence is pinned to master `5ccbbcd5a88c53e0fa3f2334d8817173eafe5cfe`.
 | Existing path | Reuse and required bounded extension |
 | --- | --- |
 | `source/c_owners.wove`: `read_c_type`, ownership marker validation | Resolve the exact carrier and canonical owner declaration; validate the new mutually exclusive marker in a focused reader module. |
-| `source/c_dependencies.wove`: `find_bridge_type_dependency` and existing selective import resolution | Resolve the canonical Owner transitively when only Descriptor is selected, including aliases, repeated paths and later declarations; do not make an unselected Owner name ambiently visible to user code. |
+| `source/c_dependencies.wove`: `find_bridge_dependency` and existing selective import resolution | Resolve the canonical Owner transitively when only Descriptor is selected, including aliases, repeated paths and later declarations; do not make an unselected Owner name ambiently visible to user code. |
 | `scalar/c_types.wove`: `remember_native_type`; `scalar/records.wove`: native type identity | Keep defining-file/declaration identity and original C spelling; add an opaque borrowed category instead of treating it as numeric or owning. |
 | `source/functions.wove`: `read_return_origin`; `source/c_headers.wove`: `read_c_function` | Reuse the existing `from` grammar and resolved formal rows for factory/helper results; add the explicit paired-formal relationship. |
 | `scalar/function_rows.wove`: `return_source`; `scalar/loans.wove`: `borrowed_call_row`, `returned_call_argument`, `native_loan_conflicts`, `find_scoped_place_loan` | Attach each factory/copy/call result to its original Owner place and keep it on the existing lexical loan chain. Do not create a parallel lifetime traversal. |
