@@ -267,7 +267,7 @@ test-stage-2-interop-native: test-native-byte-snapshot-failures test-native-pack
 # Check nominal native generic reuse and collision handling through checked Wove facts.
 .PHONY: test-native-generic-integer-facts
 test-native-generic-integer-facts: $(TEST_COMPILER) $(STAGE2)/generics/native-keys
-	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/generic-native-integers/facts.jsonc" --value keys "$(abspath $(STAGE2)/generics/native-keys)"
+	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/generic-native-integers/facts.jsonc" --value keys "$(abspath $(STAGE2)/generics/native-keys)"
 
 # Compile the checked-key fixture with the final compiler and strict native sanitizer checks.
 $(STAGE2)/generics/native-keys: tests/stage-2/generics/native_keys.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
