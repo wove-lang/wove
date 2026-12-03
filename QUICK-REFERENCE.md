@@ -77,6 +77,7 @@ Operators use `type:operation`: `(u32:lt width 256u32)` = `(width.lt 256u32)`; `
 | Typed literals | `-3i32`, `0xffu8`, `0b1100_0011u8`, `1_000u64`, `1.5f32`; canonical `(i32 -3)`. |
 | Bounds | `u32:MIN`, `u32:MAX`, `i32:MIN`, `i32:MAX`: constants of exactly the named type. |
 | Another type's maximum | `u64:MAX-U32`, `u32:MAX-I32`. Uppercase bound type; its entire maximum must fit the result type. |
+| Expression receiver | `((a.add b).add c)`, `(call next).inc.to-u32`; the dot touches the closing `)`. |
 | Wrapping arithmetic | `add`, `sub`, `mul`, `inc`, `dec`. |
 | Checked arithmetic | `add-checked`, `sub-checked`, `mul-checked` trap on overflow; `div`, `rem` trap on zero divisors. |
 | Recoverable arithmetic | `(u32:try_add a b (&mut out))` returns `bool`; also `try_sub`, `try_mul`, `try_div`, `try_rem`. Failure preserves `out`. |

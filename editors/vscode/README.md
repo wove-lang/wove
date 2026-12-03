@@ -25,6 +25,8 @@ It recognizes qualified constructors such as `Point.new`, `Point.alloc`, and
 `Status:Ok`.
 Conversion operations such as `i32:to-u32` and `index.to-u32` use the
 same operation highlighting as other qualified or receiver forms.
+Adjacent expression suffixes such as `((a.add b).add c)` and
+`(call next).inc` use that highlighting too.
 Double-quoted strings use JSON escapes. Raw backtick strings can span lines and
 use a doubled backtick for an embedded backtick. Parentheses, double quotes,
 single quotes, and backticks pair while typing and can surround a selection.

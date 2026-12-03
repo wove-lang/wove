@@ -311,7 +311,7 @@ test-stage-2-source: export WOVE_TEST_CLANG = $(CLANG)
 test-stage-2-source: export WOVE_TEST_CFLAGS = $(CFLAGS)
 test-stage-2-source: export WOVE_TEST_RUNTIME = $(STAGE1)/runtime.o
 test-stage-2-source: export WOVE_TEST_TRACKED_RUNTIME = $(STAGE1)/runtime.tracked.o
-test-stage-2-source: $(SOURCE_SCAN) test-seed-source-abi $(STAGE1)/runtime.tracked.o $(ARRAY_SYNTAX_HEADS) $(ARRAY_SYNTAX_KEYWORDS) $(STAGE2)/source/array-prefix $(STAGE2)/source/shared-prefix $(STAGE2)/source/shared-value $(STAGE2)/source/constructors
+test-stage-2-source: $(SOURCE_SCAN) test-seed-source-abi $(STAGE1)/runtime.tracked.o $(ARRAY_SYNTAX_HEADS) $(ARRAY_SYNTAX_KEYWORDS) $(STAGE2)/source/array-prefix $(STAGE2)/source/shared-prefix $(STAGE2)/source/shared-value $(STAGE2)/source/constructors $(STAGE2)/source/expression-receivers
 	"$(SOURCE_SCAN)"
 	"$(ARRAY_SYNTAX_HEADS)"
 	"$(ARRAY_SYNTAX_KEYWORDS)"
@@ -319,6 +319,7 @@ test-stage-2-source: $(SOURCE_SCAN) test-seed-source-abi $(STAGE1)/runtime.track
 	"$(STAGE2)/source/shared-prefix"
 	"$(STAGE2)/source/shared-value"
 	"$(STAGE2)/source/constructors"
+	"$(STAGE2)/source/expression-receivers"
 	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/support/source_probe/transport.jsonc
 	$(PYTHON) tests/stage-2/check_units.py "$(SOURCE_SCAN)" tests/stage-2/numbered_units/cases.jsonc
 	$(PYTHON) tests/stage-2/check_streams.py "$(SOURCE_SCAN)" \
@@ -552,7 +553,7 @@ $(SEED_CLI_ENTRY): $(SEED_CLI_ENTRY).c $(STAGE1)/runtime.o
 # Keep the aggregate entry point for installed-compiler and worker checks.
 test-stage-2-native: test-stage-2-native-cli test-stage-2-native-interop test-stage-2-f80 test-stage-2-workers
 
-test-stage-2-native-cli: test-native-parallel $(NATIVE_CLI_TESTS) test-native-discovery test-native-debug test-native-fmt test-native-dependency-plan test-native-emission-metadata test-native-generation-plan test-native-place-set-contracts
+test-stage-2-native-cli: test-native-parallel $(NATIVE_CLI_TESTS) test-native-discovery test-native-debug test-native-fmt test-native-dependency-plan test-native-emission-metadata test-native-generation-plan test-native-place-set-contracts test-native-expression-receiver-contracts
 
 # Keep the pure generation policy's host and original-role oracles independent of actual runner scheduling.
 .PHONY: test-native-generation-plan
@@ -764,6 +765,15 @@ test-native-owned-field-store-contracts: $(TEST_COMPILER)
 		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
 		"$(NATIVE_CLI_FIXTURES)/owned-array-field-stores/tracked.tsv" "$(STAGE2)/owned-field-store-ledgers"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/inspect/check.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/owned-array-field-stores/inspect.jsonc"
+
+# Verify computed receivers retain exactly-once calls, ownership transfer and normal or early cleanup.
+.PHONY: test-native-expression-receiver-contracts
+test-native-expression-receiver-contracts: $(TEST_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS)) \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"$(NATIVE_CLI_FIXTURES)/expression-receiver/tracked.tsv" "$(STAGE2)/expression-receiver-ledgers"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/inspect/check.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/expression-receiver/inspect.jsonc"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/expression-receiver/fmt.jsonc"
 
 # Verify optional field cleanup through public C emission and independent allocation ledgers.
 .PHONY: test-native-optional-array-fields-ledgers
@@ -1188,6 +1198,10 @@ $(SEED_SOURCE_ABI): tests/stage-2/source_scan.probe.c $(SEED_SOURCE_ABI).c $(STA
 .PHONY: test-seed-source-abi
 test-seed-source-abi: $(SEED_SOURCE_ABI) tests/stage-2/source_abi_input.wove
 	"$(SEED_SOURCE_ABI)" tests/stage-2/source_abi_input.wove
+
+# Check expression suffix tree shape, capacity failure, and delimiter-adjacent rendering.
+$(STAGE2)/source/expression-receivers: tests/stage-2/expression_receivers/structure.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	$(call build_unit_program,)
 
 # Check recursive array prefixes against canonical semantic trees and raw formatter idempotence.
 $(STAGE2)/source/array-prefix: tests/stage-2/array_prefix/structure.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
