@@ -504,6 +504,9 @@ It uses the normal checked graph once. An enclosing function never substitutes
 for a missing expression. Metadata, unevaluated heads and unsupported body
 positions return a null expression with explicit unavailable coverage.
 Expression queries require a source position; `--name` is rejected.
+The shared `--file FILE --line LINE --column COLUMN` selector resolves the
+same saved expression once, preserving its requested coordinates separately
+from the mapped byte offset.
 
 `expression.source` preserves the exact original span, a UTF-8-safe preview of
 at most 256 bytes, and readable enclosing function/module identities. It uses
