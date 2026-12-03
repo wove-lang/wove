@@ -25,6 +25,9 @@ def main():
 		language = arguments[arguments.index("-x") + 1]
 		name = "validation-cpp.c" if language == "c++" else "validation-c.c"
 		(root / name).write_bytes(Path(arguments[-1]).read_bytes())
+		# Compare the producer proof with the exact prepared library support file as opaque bytes.
+		if language == "c":
+			(root / "canonical-c.c").write_bytes(Path(arguments[-1]).with_name("support-library.c").read_bytes())
 		# An earlier inclusion of the same physical header must not certify a skipped proof include.
 		if language == "c" and os.environ.get("WOVE_TEST_INCLUDE_PUBLIC") == "1":
 			arguments = ["-include", str(Path(arguments[-1]).with_name("library.h")), *arguments]
