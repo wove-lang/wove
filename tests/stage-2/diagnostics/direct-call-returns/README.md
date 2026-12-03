@@ -80,3 +80,9 @@ expectation regeneration is used.
 
 The operator-child control is subsequently adopted by #1704 as reason 35,
 independently of this explicit return-root proof.
+
+Ordinary writable local assignment roots now use the separate
+[#1753](https://github.com/wove-lang/wove/issues/1753) result proof. The existing
+`assignment-child` pair and graph keep Source 24 and the whole-call primary,
+while naming the local assignment requirement and its selected binding. They
+still do not claim a return role or a caller return annotation.
