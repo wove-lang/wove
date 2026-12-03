@@ -3,6 +3,7 @@
 
 """Check native compiler scenarios and host probes against their manifests."""
 
+import argparse
 import json
 import os
 import re
@@ -292,15 +293,15 @@ def publication_snapshot(root):
 
 
 # Reuse the host recipe runner for manifest-owned observations of the same staged project.
-def check_queries(compiler, fixtures, root, label, queries, before, env):
-	saved = {}
+def check_queries(compiler, fixtures, root, label, queries, before, env, values):
+	saved = dict(values or {})
 	# Each command resolves its byte anchors and JSON comparisons from external data.
 	for step in queries:
 		check_step(compiler, fixtures, root, root, {"label": label}, step, before, {}, env, saved)
 
 
 # Exercise one invocation with the project and files specified by its fixture row.
-def check_case(compiler, clang, runtime, fixtures, row):
+def check_case(compiler, clang, runtime, fixtures, row, values=None):
 	label, inputs, argv, status, target, retained, value, diagnostic, *options = row
 	patterns = json.loads(options[0]) if options else {}
 	flags = json.loads(options[1]) if len(options) > 1 else []
@@ -416,7 +417,7 @@ def check_case(compiler, clang, runtime, fixtures, row):
 			# Multiple-entry builds declare each additional executable and its run expectation.
 			for extra in phases.get("runs", []):
 				run_program(root, root / extra["program"], label, fixtures, extra, "run " + extra["program"])
-			check_queries(compiler, fixtures, root, label, queries, query_before, env)
+			check_queries(compiler, fixtures, root, label, queries, query_before, env, values)
 			return
 		# cc leaves the requested target alone even when a file already occupies that path.
 		assert entry_snapshot(root / target) == target_before, (label, target)
@@ -432,7 +433,7 @@ def check_case(compiler, clang, runtime, fixtures, row):
 				subprocess.run([*clang, *flags, "-I", Path("runtime").resolve(), str(root / retained), runtime, "-o", str(program)],
 					cwd=root, check=True, timeout=30)
 				run_program(root, program, label, fixtures, run_expected)
-		check_queries(compiler, fixtures, root, label, queries, query_before, env)
+		check_queries(compiler, fixtures, root, label, queries, query_before, env, values)
 
 
 # Read tab-separated manifest rows, skipping headers and comments.
@@ -452,7 +453,7 @@ def check_host(program, manifest):
 
 
 # Run the supplied cases against an installed copy of this compiler.
-def check_manifest(compiler, fixtures, rows):
+def check_manifest(compiler, fixtures, rows, values=None):
 	clang = [os.environ.get("WOVE_TEST_CLANG", "clang"), "-std=c11",
 		*shlex.split(os.environ.get("WOVE_TEST_CFLAGS", ""))]
 	runtime = Path(os.environ.get("WOVE_TEST_RUNTIME", "runtime/wove_runtime.c")).resolve()
@@ -462,7 +463,7 @@ def check_manifest(compiler, fixtures, rows):
 		shutil.copy2(compiler, installed)
 		# The manifest supplies paths, argv, artifacts, and diagnostics.
 		for row in rows:
-			check_case(installed, clang, runtime, fixtures, row)
+			check_case(installed, clang, runtime, fixtures, row, values)
 
 
 # Run either a host probe or compiler scenarios using the suite's compiler settings.
@@ -472,8 +473,13 @@ def main():
 		program, manifest = (Path(value).resolve() for value in sys.argv[2:])
 		check_host(program, manifest)
 		return
-	compiler, manifest = (Path(value).resolve() for value in sys.argv[1:])
-	check_manifest(compiler, manifest.parent, manifest_rows(manifest))
+	parser = argparse.ArgumentParser()
+	parser.add_argument("compiler", type=Path)
+	parser.add_argument("manifest", type=Path)
+	parser.add_argument("--value", nargs=2, action="append", default=[])
+	options = parser.parse_args()
+	compiler, manifest = options.compiler.resolve(), options.manifest.resolve()
+	check_manifest(compiler, manifest.parent, manifest_rows(manifest), dict(options.value))
 
 
 if __name__ == "__main__":
