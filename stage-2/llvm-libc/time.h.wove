@@ -3,53 +3,117 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 
 	(bridge c-header "<time.h>"
-		(:doc "Query standard calendar time and UTC resolution, and keep the existing POSIX clock and sleep views.")
-		(:expect (tests "stage-2/cli/native/cases.tsv" "stage-2/cli/native/time/profile-cases.tsv")
+		(:doc "Query calendar time and native clock resolution, and lend caller-owned storage to POSIX clock and sleep controls.")
+		(:expect (tests "stage-2/cli/native/cases.tsv" "stage-2/cli/native/time/profile-cases.tsv"
+				"stage-2/cli/native/time-clocks/profile-cases.tsv")
 			(issues "gh:wove-lang/wove:318" "gh:wove-lang/wove:1620"))
+
+		(use c-header "<unistd.h>" (only (type Pid)))
+
 		(type Clock
 			(:doc "Identify which native clock clock_gettime or clock_getres should query.")
 			(c-type "clockid_t"))
+
 		(const CLOCK_MONOTONIC
 			(:doc "Use the header constant's C int type. Convert to Clock at clock_gettime calls.")
 			i32)
+
+		(const CLOCK_REALTIME
+			(:doc "Select the native wall clock; convert its C int selector to Clock at calls.")
+			(:pragma (c-ext-optional)) i32)
+
+		(const CLOCK_PROCESS_CPUTIME_ID
+			(:doc "Select native CPU time consumed by the process without extending any process lifetime.")
+			(:pragma (c-ext-optional)) i32)
+
+		(const CLOCK_THREAD_CPUTIME_ID
+			(:doc "Select the calling thread's native CPU clock without conferring thread ownership.")
+			(:pragma (c-ext-optional)) i32)
+
+		(const TIMER_ABSTIME
+			(:doc "Interpret clock_nanosleep's input as an absolute native deadline. Clang owns availability under the selected SDK and profile.")
+			(:pragma (c-ext-optional)) i32)
+
 		(type Time
 			(:doc "Carry native time_t seconds across the target C ABI.")
 			(c-type "time_t"))
+
 		(type Long
 			(:doc "Preserve the C long nanosecond component used by native clock calls.")
 			(c-type "long"))
-		(struct
-			Stamp
+
+		(struct Stamp
 			(:doc "Pair native seconds and nanoseconds for clock readings and elapsed intervals.")
 			(c-type "struct timespec")
 			(fields (tv_sec Time) (tv_nsec Long)))
+
 		(const TIME_UTC
 			(:doc "Select the native standard UTC time base, independently of POSIX clock identifiers.")
 			i32)
+
 		(fn time
 			(:doc "Return native time_t, including its -1 failure value, and also store it through a present exclusive scalar loan. Explicit null requests only the result.")
 			(:pragma (c-ext-nullable timer))
 			(params (timer (mut Time)))
 			(returns Time))
+
 		(fn difftime
 			(:doc "Compute native calendar-time difference in seconds as C double, without replacing libc's arithmetic with integer subtraction.")
 			(params (later Time) (earlier Time))
 			(returns f64))
+
 		(fn timespec_get
 			(:doc "Fill a nonnull caller-owned Stamp for the requested native base, preserving the original base-or-zero status.")
 			(:pragma (c-ext-optional))
 			(params (stamp (mut Stamp)) (base i32))
 			(returns i32))
+
 		(fn timespec_getres
 			(:doc "Read native base resolution or query support with explicit null. The C23 declaration's availability remains Clang-owned.")
 			(:pragma (c-ext-optional) (c-ext-nullable stamp))
 			(params (stamp (mut Stamp)) (base i32))
 			(returns i32))
+
 		(fn clock_gettime
 			(:doc "Store the reading in a caller-owned timespec.")
 			(params (clock Clock) (stamp (mut Stamp)))
 			(returns i32))
+
+		(fn clock_getres
+			(:doc "Read the selected native clock's resolution into an exclusive Stamp. Keep output nonnull: the audited Darwin CLOCK_REALTIME implementation writes through null. Preserve native status and errno.")
+			(:pragma (cfg (not (os "linux"))) (c-ext-optional))
+			(params (clock Clock) (stamp (mut Stamp)))
+			(returns i32))
+
+		(fn clock_getres
+			(:doc "Read Linux native clock resolution into an exclusive Stamp, or query support with explicit null through its verified native contract. Preserve zero or negative-one status and errno.")
+			(:pragma (cfg (os "linux")) (c-ext-optional) (c-ext-nullable stamp))
+			(params (clock Clock) (stamp (mut Stamp)))
+			(returns i32))
+
+		(fn clock_settime
+			(:doc "Request a native clock update from a shared Stamp without retaining it. Native clock settability, privileges and timestamp validity determine status and errno.")
+			(:pragma (c-ext-optional))
+			(params (clock Clock) (stamp &Stamp))
+			(returns i32))
+
+		(fn clock_getcpuclockid
+			(:doc "Write a process CPU clock identifier to a required exclusive Clock slot. Zero selects the caller; preserve zero or the positive native error number. The identifier does not keep a process alive.")
+			(:pragma (c-ext-optional))
+			(params (pid Pid) (clock (mut Clock)))
+			(returns i32))
+
+		(fn clock_nanosleep
+			(:doc "Sleep against the selected native clock using a shared relative duration or absolute deadline. An optional exclusive remainder is meaningful after an interrupted relative sleep, not an absolute sleep. Preserve zero or the positive native error number; retain neither loan.")
+			(:pragma (c-ext-optional) (c-ext-nullable remaining))
+			(params (clock Clock) (flags i32) (duration &Stamp) (remaining (mut Stamp)))
+			(returns i32))
+
 		(fn nanosleep
-			(:doc "Pause for a native timespec and store any remaining time on interruption.")
+			(:doc "Pause for a shared native duration and optionally store unslept time after interruption. Explicit null discards the remainder; preserve native status and errno.")
+			(:pragma (c-ext-nullable remaining))
 			(params (duration &Stamp) (remaining (mut Stamp)))
-			(returns i32))))
+			(returns i32))
+
+		(disabled
+			(:doc `clock and CLOCKS_PER_SEC need an explicit canonical clock_t export choice: Clock is clockid_t, while ClockTicks is already defined by sys/times.h. Calendar record operations and formatting need their own declared struct tm surface and member-level evidence; static calendar/string results and returned interior pointers additionally need storage provenance. POSIX timers retain notification state and require a timer ownership and cancellation protocol. This clock-control slice adds none of those contracts.`))))
