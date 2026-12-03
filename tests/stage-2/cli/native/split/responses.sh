@@ -14,7 +14,21 @@ run42 ./response-cli
 "$python" "$actions" --calls "$fixtures/calls-response-target.jsonc" host.json
 "$python" "$actions" --calls "$fixtures/calls-response-context.jsonc"
 sed '$ s/,$//' 'response db.json' >response-db.json
-"$python" "$actions" --json response-db.json "$fixtures/../debug/database.jsonc"
+"$python" "$actions" --json response-db.json "$fixtures/response-database.jsonc"
+
+# A caller-supplied mixed assembly/C response cannot make its first input stand in for the generated C context.
+: >"$WOVE_CLANG_LOG"
+"$compiler" bin main.wove --clear-cflags --cflag=@compile.rsp --ldflag=@mixed.rsp -o response-mixed >mixed.out 2>mixed.err
+test ! -s mixed.out
+# Clang may diagnose the caller's final language reset after its last input, as in the combined invocation.
+if [ -s mixed.err ]; then
+	grep -Fx "clang: warning: '-x none' after last input file has no effect [-Wunused-command-line-argument]" mixed.err >/dev/null
+	test "$(wc -l <mixed.err)" -eq 1
+fi
+run42 ./response-mixed
+"$python" "$actions" --calls "$fixtures/calls-response-mixed.jsonc"
+sed '$ s/,$//' 'response db.json' >response-db.json
+"$python" "$actions" --json response-db.json "$fixtures/response-database.jsonc"
 
 # Only Clang expands the target/SDK response; its effective generated frontend context remains explicit.
 head -n 1 "$fixtures/foreign.rsp" >target.rsp
@@ -54,7 +68,7 @@ done
 run42 ./consumer
 "$python" "$actions" --calls "$fixtures/calls-response-include.jsonc"
 
-# Native context failure preserves previous image/C/database artifacts and never starts object compilation.
+# Native context failure preserves previous image/C and outside artifacts and never starts object compilation.
 cp "$fixtures/response-project.jsonc" outside.json
 "$python" "$actions" --snapshot "$fixtures/snapshot-response.jsonc" context-before.json
 for failure in symlink status; do
