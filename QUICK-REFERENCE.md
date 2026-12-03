@@ -221,6 +221,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | `wovec cc --check --human hello.wove` | Check without C emission; terminal diagnostics. Default: JSON Lines. |
 | `wovec fmt hello.wove` | Format in place. |
 | `wovec test checks.wove`, `wovec test checks.wove --list` | Run / list inline tests in reachable modules. |
+| `wovec inspect symbols answer hello.wove` | Discover active declared names; select exactly with `inspect declaration --name answer hello.wove`. |
 | `wovec inspect declaration hello.wove 18` | JSON query at a UTF-8 byte position; `--checked` adds checked signatures. |
 | `wovec inspect references hello.wove 18` | Named-function references; also `callers`, `callees`. [Queries](stage-2/driver/inspect/README.md). |
 | `wovec help`, `wovec help bin` | Commands / command-specific options. |
