@@ -16,8 +16,8 @@
 	(use wove-file "../source/graph.wove" (only (type GraphBinding)))
 	(use wove-file "../source/array_growth.wove" (only (value array_push_kind) (value array_try_push_kind) (value array_remove_kind)))
 	(use wove-file "../scalar/optional/types.wove" (only is_optional_record_layout))
-	(use wove-file "../scalar/array/types.wove" (only is_array_owner is_optional_owner))
-	(use wove-file "../scalar/records.wove" (only fixed_array_element owning_element_index is_fixed_array is_payload_enum is_owning_record is_owning_array_element array_owner_element slice_element_type record_index
+	(use wove-file "../scalar/array/types.wove" (only is_array_storage_owner is_array_owner is_optional_owner))
+	(use wove-file "../scalar/records.wove" (only owning_element_index is_owned_row_layout fixed_array_element is_fixed_array is_payload_enum is_owning_record is_owning_array_element array_owner_element slice_element_type record_index
 		member_value_type is_native_pointer_owner_layout (type ScalarRecord)))
 	(use wove-file "./enums.wove" (only write_enum_ordinal))
 	(use wove-file "../scalar/worker.wove" (only worker_collection_record))
@@ -33,7 +33,7 @@
 	(use wove-file "./runtime.wove" (only open_array_drop write_c_count))
 	(use wove-file "./names.wove" (only (value owner_take_role) (value owner_drop_role)
 		(value heap_slot_role) (value heap_slot_drop_role)))
-	(use wove-file "./text.wove" (only c_byte c_literal_text write_local_name))
+	(use wove-file "./text.wove" (only c_byte c_literal_text c_type_text write_local_name))
 
 	(let c_static_inline "static inline __attribute__((unused)) ")
 	(let c_static_drop "static inline __attribute__((unused)) void ")
@@ -56,12 +56,16 @@
 		(fields (type u32) (field i32)))
 
 	(fn write_owner_layout_type
-		(:doc "Keep slot payloads in their actual native pointer representation; ordinary owners retain their existing value typedef.")
+		(:doc "Keep optional array and native owner slots in their exact existing pointer representations; aggregates retain their ordinary value typedef.")
 		(params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord)
 			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
 			(if
-				(:doc "The canonical native row retains the original declaration and full C spelling.")
+				(:doc "A structural optional owner uses the same native array pointer type as its local value.")
+				(bool:and (call is_owned_row_layout layout) (layout/count.eq 1i32))
+				(then (return (call c_type_text (&mut output) offset 41u32 writing))))
+			(if
+				(:doc "The disjoint native pointer row retains its original declaration and complete C spelling.")
 				(call is_native_pointer_owner_layout layout)
 				(then (return (call write_bridge_result_type &source &nodes (call native_owner_type layout/first)
 					(&mut output) offset writing))))
@@ -309,7 +313,7 @@
 			(let element (call fixed_array_element &records layout))
 			(if
 				(:doc "Owned arrays drop their descriptors; inline owners drop through their exact helper.")
-				(call is_array_owner element)
+				(call is_array_storage_owner element)
 				(then (set cursor (call open_array_drop (&mut output) cursor writing)))
 				(else
 					(set cursor (call open_owner_helper &source &nodes
@@ -319,6 +323,7 @@
 			(return (call c_literal_text &fixed_slot_value
 				(&mut output) cursor writing))))
 
+	(let optional_array_drop_end "*wvrt_value);*wvrt_value=0;")
 	(let c_optional_drop "if(wvrt_value->wvrt_present){")
 	(let c_optional_drop_value "&wvrt_value->wvrt_value);wvrt_value->wvrt_present=0;}")
 	(let pointer_drop_begin "if(*wvrt_value){")
@@ -351,7 +356,14 @@
 			(let-mut cursor (call c_literal_text &c_owner_param
 				(&mut output) type writing))
 			(if
-				(:doc "An occupied nullable pointer slot owns exactly the same declared resource as a local. Null remains a valid initialized empty value.")
+				(:doc "An initialized none remains a live slot; its null payload and any taken payload both use the existing null-safe array cleanup.")
+				(bool:and (call is_owned_row_layout layout) (layout/count.eq 1i32))
+				(then
+					(let drop (call open_array_drop (&mut output) cursor writing))
+					(let clear (call c_literal_text &optional_array_drop_end (&mut output) drop writing))
+					(return (call c_literal_text &c_owner_close (&mut output) clear writing))))
+			(if
+				(:doc "An occupied nullable native pointer slot owns its declared resource; null is an initialized empty value, distinct from vacancy.")
 				(call is_native_pointer_owner_layout layout)
 				(then
 					(set cursor (call c_literal_text &pointer_drop_begin (&mut output) cursor writing))

@@ -200,7 +200,7 @@ NATIVE_NUMERIC_TESTS := test-native-numeric-sites test-native-half test-native-q
 NATIVE_INTEROP_CHECKS := $(NATIVE_INTEROP_TESTS) test-native-numeric test-native-library \
 	test-native-c-ext-library \
 	test-native-emission test-native-macro-modes test-native-fcntl-optional test-native-limits test-stage-2-borrowed \
-	test-native-optional-array-fields-ledgers test-native-record-options-ledgers test-native-array-syntax-ledgers \
+	test-native-optional-array-fields-ledgers test-native-record-options-ledgers test-native-optional-storage-ledgers test-native-array-syntax-ledgers \
 	test-native-enum-array-payloads-ledgers \
 	test-native-enum-fixed-ledgers test-native-shared-index-ledgers test-native-indexed-field-ledgers test-native-record-push-ledgers \
 	test-native-byte-parameter-ledgers test-native-named-record-ledgers
@@ -755,6 +755,13 @@ test-native-owning-enum-storage-ledgers: $(TEST_COMPILER)
 	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
 		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
 		"$(NATIVE_CLI_FIXTURES)/owning-enum-storage/tracked.tsv" "$(STAGE2)/owning-enum-storage-ledgers"
+
+# Check optional aggregate storage against exact allocation identities and destruction order.
+.PHONY: test-native-optional-storage-ledgers
+test-native-optional-storage-ledgers: $(TEST_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"$(NATIVE_CLI_FIXTURES)/optional-storage/tracked.tsv" "$(STAGE2)/optional-storage-ledgers"
 
 # Verify copyable enum rows preserve their enclosing owner through removal and return.
 .PHONY: test-native-enum-fixed-ledgers
