@@ -8,7 +8,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 The shared graph checker and C emitter use the subset the Python seed can
 compile. The rest of the compiler builds with that emitter and uses the
 full language. The
-[Wove language reference](../LANGUAGE.md) describes shared syntax and semantics.
+[Wove quick reference](../QUICK-REFERENCE.md) describes shared syntax and semantics.
 
 ## Forms and selection
 
@@ -277,7 +277,7 @@ An array of owning records starts with empty slots.
 A store initializes or replaces a slot, dropping its previous value.
 Borrowing an empty slot traps.
 
-The [application entry signature](../LANGUAGE.md#program-entry) also applies
+The [application entry signature](../QUICK-REFERENCE.md#program-entry) also applies
 to the compiler's `main`.
 
 ## Imports and C headers

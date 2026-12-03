@@ -80,6 +80,13 @@ control-flow block. Use the file's comment syntax.
 
 Purpose notes are optional under `tests/`.
 
+## Language documentation
+
+`QUICK-REFERENCE.md` is a short end-user syntax reference: an anchor index,
+compact tables and small examples. Keep extended rules, limitations and
+explanations in `docs/language-notes.md`; do not append design rationale,
+implementation history or feature-delivery narratives to the quick reference.
+
 ## Copyright headers
 
 - Start Wove source and fixtures with a named module whose first two metadata entries are

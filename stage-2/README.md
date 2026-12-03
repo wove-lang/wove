@@ -7,7 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 The self-hosted compiler lives in this directory. The shared graph checker
 and C emitter use the [seed language subset](LANGUAGE-SUBSET.md). For
-application code, use the [Wove language reference](../LANGUAGE.md).
+application code, use the [Wove quick reference](../QUICK-REFERENCE.md).
 
 ## Source scanner, tree reader, and renderer
 

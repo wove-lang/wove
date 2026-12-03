@@ -18,7 +18,7 @@ agents. Its self-hosted compiler emits C.
 
 ## Language
 
-[Wove language reference](LANGUAGE.md)
+[Wove quick reference](QUICK-REFERENCE.md)
 
 License options are [MIT](LICENSE-MIT) and [Apache-2.0](LICENSE-APACHE).
 
