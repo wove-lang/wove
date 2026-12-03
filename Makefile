@@ -288,13 +288,14 @@ test-stage-2-callable-storage-keys: $(STAGE2)/generics/callable-keys
 # Check exact immutable provenance unions, unknown facts, hash collisions, and finite convergence.
 .PHONY: test-stage-2-provenance-sets
 test-stage-2-language: test-stage-2-provenance-sets
-test-stage-2-provenance-sets: $(STAGE2)/provenance/sets $(STAGE2)/provenance/values $(STAGE2)/provenance/flow $(STAGE2)/provenance/scope $(STAGE2)/provenance/capture $(STAGE2)/provenance/loans
+test-stage-2-provenance-sets: $(STAGE2)/provenance/sets $(STAGE2)/provenance/values $(STAGE2)/provenance/flow $(STAGE2)/provenance/scope $(STAGE2)/provenance/capture $(STAGE2)/provenance/loans $(STAGE2)/provenance/context
 	@status=0; "$(STAGE2)/provenance/sets" || status=$$?; test "$$status" -eq 42
 	@status=0; "$(STAGE2)/provenance/values" || status=$$?; test "$$status" -eq 42
 	@status=0; "$(STAGE2)/provenance/flow" || status=$$?; test "$$status" -eq 42
 	@status=0; "$(STAGE2)/provenance/scope" || status=$$?; test "$$status" -eq 42
 	@status=0; "$(STAGE2)/provenance/capture" || status=$$?; test "$$status" -eq 42
 	@status=0; "$(STAGE2)/provenance/loans" || status=$$?; test "$$status" -eq 42
+	@status=0; "$(STAGE2)/provenance/context" || status=$$?; test "$$status" -eq 42
 
 # Build the shared carrier primitive through the final public compiler with native sanitizer checks.
 $(STAGE2)/provenance/sets: tests/stage-2/provenance_sets/main.wove stage-2/scalar/provenance/sets.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
@@ -333,6 +334,13 @@ $(STAGE2)/provenance/capture: tests/stage-2/provenance_sets/capture.wove stage-2
 
 # Reuse authoritative binding/path overlap for stable captured loans and reject missing or inconsistent origins.
 $(STAGE2)/provenance/loans: tests/stage-2/provenance_sets/loans.wove stage-2/scalar/provenance/loans.wove stage-2/scalar/provenance/values.wove stage-2/scalar/provenance/sets.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
+# Exercise captured histories and live heap updates through the existing authoritative loan-query entry point.
+$(STAGE2)/provenance/context: tests/stage-2/provenance_sets/context.wove stage-2/scalar/provenance/context.wove stage-2/scalar/loans.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	mkdir -p "$(@D)"
 	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
 		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \

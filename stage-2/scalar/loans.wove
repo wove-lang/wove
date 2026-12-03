@@ -3,6 +3,10 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc `Check scoped and call loans by binding identity and statically checked field path.`)
 
+	(use wove-file "./provenance/context.wove" (only (type ProvenanceContext)))
+	(use wove-file "./provenance/capture.wove" (only capture_value_loans))
+	(use wove-file "./provenance/loans.wove" (only captured_loan_conflict))
+
 	(use wove-file "../source/worker_map.wove" (only (value worker_map_kind)))
 	(use wove-file "../source/array_replace.wove" (only is_array_replace (value fixed_replace_kind) (value fixed_owned_replace_kind)))
 
@@ -240,7 +244,7 @@
 		(:doc `Check the identity and access mode of a whole or projected place loan.`)
 		(params (nodes &[]SourceNode) (node SourceNode) (index i32)
 			(statement i32) (expected u32) (actual u32) (binding ScalarExpression) (place i32)
-			(statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (records &[]ScalarRecord) (parameters &[]ScalarParameter))
+			(statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (records &[]ScalarRecord) (parameters &[]ScalarParameter) (loan_context (mut ProvenanceContext)))
 		(returns EntryRead)
 		(body
 			(let mutable (call is_mutable_place_reference expected))
@@ -253,7 +257,7 @@
 			(let target origin/target)
 			(let local_binding origin/local)
 			(let conflict (call find_conflicting_loan &nodes &expressions &statements
-					index statement target local_binding origin/path mutable &records &parameters))
+					index statement target local_binding origin/path mutable &records &parameters (&mut loan_context)))
 			(if
 				(:doc "An earlier shared loan also conflicts when the new overlapping loan is exclusive.")
 				conflict/present
@@ -277,7 +281,7 @@
 		(:doc "Lend the original array descriptor through a checked field path.")
 		(params (nodes &[]SourceNode) (node SourceNode) (index i32) (place i32) (statement i32)
 			(expected u32) (owner u32) (binding ScalarExpression) (statements &[]ScalarStatement)
-			(expressions (mut []ScalarExpression)) (records &[]ScalarRecord) (parameters &[]ScalarParameter))
+			(expressions (mut []ScalarExpression)) (records &[]ScalarRecord) (parameters &[]ScalarParameter) (loan_context (mut ProvenanceContext)))
 		(returns EntryRead)
 		(body
 			(let-mut type expected)
@@ -295,7 +299,7 @@
 					(mutable.and (bool:not (call writable_place binding))))
 				(then (return (call entry_at node -1i32 24u32))))
 			(let conflict (call find_conflicting_loan &nodes &expressions
-					&statements index statement target local_binding origin/path mutable &records &parameters))
+					&statements index statement target local_binding origin/path mutable &records &parameters (&mut loan_context)))
 			(if
 				(:doc "After shape and permission checks, preserve the exact conflicting loan.")
 				conflict/present
@@ -311,7 +315,7 @@
 	(fn plan_scoped_field_loan
 		(:doc "Lend an existing shared byte descriptor from its original record place.")
 		(params (nodes &[]SourceNode) (node SourceNode) (index i32) (place i32) (statement i32)
-			(expected u32) (binding ScalarExpression) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (records &[]ScalarRecord) (parameters &[]ScalarParameter))
+			(expected u32) (binding ScalarExpression) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (records &[]ScalarRecord) (parameters &[]ScalarParameter) (loan_context (mut ProvenanceContext)))
 		(returns EntryRead)
 		(body
 			(let origin (call loan_place_origin binding place))
@@ -322,7 +326,7 @@
 				(bool:not (bool:or (expected.eq 35u32) (expected.eq 34u32)))
 				(then (return (call entry_at node -1i32 24u32))))
 			(let conflict (call find_conflicting_loan &nodes &expressions
-					&statements index statement target local_binding origin/path (bool false) &records &parameters))
+					&statements index statement target local_binding origin/path (bool false) &records &parameters (&mut loan_context)))
 			(if
 				(:doc "After shape and permission checks, preserve the exact conflicting loan.")
 				conflict/present
@@ -648,7 +652,7 @@
 		A shared loan permits reads of its source. A mutable loan excludes
 		every access through the source for the lifetime of the binding.`)
 		(params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression)
-			(statement i32) (target i32) (local_binding bool) (place i32) (exclusive bool) (records &[]ScalarRecord) (parameters &[]ScalarParameter))
+			(statement i32) (target i32) (local_binding bool) (place i32) (exclusive bool) (records &[]ScalarRecord) (parameters &[]ScalarParameter) (loan_context (mut ProvenanceContext)))
 		(returns LoanConflict)
 		(body
 			(let-mut index statements[statement.to-u32]/previous_loan)
@@ -744,6 +748,41 @@
 												place projection))))
 								(then (return (call scoped_loan_conflict declaration))))))
 					(set index declaration/previous_loan)))
+			(return (call find_captured_binding_loan &nodes &expressions &statements
+				target local_binding place exclusive (&mut loan_context)))))
+
+	(fn find_captured_binding_loan
+		(:doc "Extend the authoritative lexical loan query with transitive current captures and concrete block-duration history; checking access never replays syntax or type planning.")
+		(params (nodes &[]SourceNode) (expressions &[]ScalarExpression) (statements &[]ScalarStatement)
+			(target i32) (local_binding bool) (place i32) (exclusive bool)
+			(loan_context (mut ProvenanceContext))) (returns LoanConflict)
+		(body
+			(if loan_context/flow/reachable.not (then (return (call no_loan_conflict))))
+			(for
+				(:doc "Only surviving facts at this ordered flow point participate; later statements and departed sibling scopes cannot retroactively add captures.")
+				(let binding) &loan_context/flow/bindings
+				(body
+					(let-mut captured binding/history)
+					(if
+						(:doc "A live descriptor observes current heap captures while retired current contents retain only their established concrete history.")
+						binding/has_value
+						(then (set captured (call capture_value_loans (&mut loan_context/values)
+							&loan_context/flow binding/value captured))))
+					(let conflict (call captured_loan_conflict &loan_context/values &loan_context/loans captured
+						&nodes &expressions (PlaceOrigin.new (target target) (local local_binding) (path place)) exclusive))
+					(if
+						(:doc "Unknown provenance fails closed without fabricating a concrete origin; represented conflicts keep the original checked loan site.")
+						conflict/present
+						(then
+							(let-mut name -1i32)
+							(if
+								(:doc "Retain a real declaration name only when the function-local fact has a checked statement anchor.")
+								(binding/declaration.not-ltz.and (binding/declaration.to-u32.lt statements.len))
+								(then (set name statements[binding/declaration.to-u32]/target)))
+							(let-mut reason named_loan_conflict)
+							(if conflict/known.not (then (set reason possible_loan_conflict)))
+							(return (LoanConflict.new (present (bool true)) (binding name)
+								(loan conflict/site) (reason reason)))))))
 			(return (call no_loan_conflict))))
 
 	(fn find_conflicting_loan
@@ -755,12 +794,12 @@
 		and value. Loans made by nested calls in completed operands have ended.`)
 		(params (nodes &[]SourceNode) (expressions &[]ScalarExpression)
 			(statements &[]ScalarStatement) (index i32) (statement i32)
-			(target i32) (local_binding bool) (place i32) (exclusive bool) (records &[]ScalarRecord) (parameters &[]ScalarParameter))
+			(target i32) (local_binding bool) (place i32) (exclusive bool) (records &[]ScalarRecord) (parameters &[]ScalarParameter) (loan_context (mut ProvenanceContext)))
 		(returns LoanConflict)
 		(body
 			(let scoped
 				(call find_scoped_place_loan &nodes &statements &expressions
-					statement target local_binding place exclusive &records &parameters))
+					statement target local_binding place exclusive &records &parameters (&mut loan_context)))
 			(if
 				(:doc "Return the named loan with the binding that maintains its lexical lifetime.")
 				scoped/present
