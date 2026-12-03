@@ -573,6 +573,9 @@ test-native/function_values/cases.tsv test-native/fixed-field-read/cases.tsv tes
 test-native/string-macros/cases.tsv: NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))"
 test-native/string-macros/cases.tsv test-native-macro-modes: $(EMISSION_FACTS)
 
+test-native/descriptor-provenance/cases.tsv: NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))" --value native_clang "$(CLANG)" --value runtime_include "$(abspath runtime)"
+test-native/descriptor-provenance/cases.tsv: $(EMISSION_FACTS)
+
 $(EMISSION_FACTS): tests/stage-2/emit/facts/main.wove $(wildcard tests/stage-2/emit/facts/*.wove) $(COMPILER_BUILD_INPUTS) $(TEST_COMPILER)
 	mkdir -p "$(@D)"
 	"$(TEST_COMPILER)" bin "$<" -o "$@"
