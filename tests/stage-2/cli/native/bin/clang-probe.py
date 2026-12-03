@@ -58,6 +58,10 @@ def run_clang(arguments):
 		post = '\n'.join(line for line in Path(post[1:]).read_text().splitlines() if not line.startswith('//'))
 	post = json.loads(post)
 	selected = bool(post) and all(word in arguments for word in post.get('when_all', []))
+	# A data-selected occurrence counts matching whole argv words in the existing journal.
+	if selected and 'occurrence' in post:
+		calls = [json.loads(line) for line in Path(os.environ['WOVE_CLANG_LOG']).read_text().splitlines()]
+		selected = sum(all(word in call for word in post.get('when_all', [])) for call in calls) == post['occurrence']
 	read_only = os.environ.get("WOVE_CLANG_LIBRARY_READ_ONLY") == "1" and "-o" in arguments and "-c" not in arguments and any(flag in arguments for flag in ("-shared", "-dynamiclib"))
 	if selected or read_only:
 		result = subprocess.run([*clang, *arguments])
