@@ -802,7 +802,12 @@ in link timing; there is no separate symbol-tool phase.
 
 Failed native work or publication removes only the new debug reservation,
 using captured directory identities and no-follow cleanup. Previous public
-images, library headers, retained C and debug owners stay intact. Ordinary
+images, library headers, retained C and debug owners stay intact. A failed
+first debug build also removes newly created empty cache parents. Captured
+close-on-exec parent descriptors and exact entry identities anchor that
+rollback; preexisting, substituted or nonempty directories grant no deletion
+authority. Terminal publication or discard retires those descriptors once.
+Ordinary
 nondebug object/log cleanup and the seed/intermediate build recipes are unchanged.
 
 Ordinary `cc` and `bin` builds use explicit UTF-8 source paths or, when

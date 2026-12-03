@@ -97,7 +97,8 @@ int main(void) {
 	char *arguments[] = {"owner", "first", "second", "third", NULL};
 	// Each lexical root must finish before the next test can allocate its phase owner.
 	for (int count = 1; count <= 4; ++count) {
-		expected_elements = count == 4 ? 1 : 12;
+		// Ten current phases plus the root row; the removed symbol-tool phase owns no row.
+		expected_elements = count == 4 ? 1 : 11;
 		expected_argument_bytes = count == 1 ? 0 : (size_t)count * sizeof(wvrt_slice);
 		argument_allocations = 0;
 		allocated = 0;
