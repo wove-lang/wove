@@ -60,7 +60,8 @@ through accepted ordinary direct calls returning 42. Forty-one supplied graphs
 pin the unchanged primary, semantic context and optional original annotation.
 Five existing public expectation rows adopt the same role: the original return
 pair, the argument inventory's helper-return pair, and the arity inventory's
-result-before-arity row. The genuine nested argument-call row remains generic.
+result-before-arity row. The genuine nested argument-call row is subsequently adopted by #1698 as
+reason 12, independently of this return-root proof.
 The existing return packet unit and all shared diagnostic units retain their
 prepared-text and bounded-output contracts.
 
