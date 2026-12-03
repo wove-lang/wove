@@ -19,7 +19,8 @@ the existing cached module token and declaration key. No hashing or encoding is
 performed by this catalog.
 
 Entity facts retain the exact checked row, existing symbol role, logical owner
-and cached declaration-key span. Concrete generic functions follow their
+and cached declaration-key span. Storage rows index the checked statement table;
+their target names supply the separate cached declaration key. Concrete generic functions follow their
 defining module. Worker adapters follow their target, callbacks follow their
 concrete capture owner, and erased worker drops follow their payload layout.
 Layouts without an authored file use an explicit structural-support role while
