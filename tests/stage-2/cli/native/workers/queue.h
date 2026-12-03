@@ -63,7 +63,15 @@ static inline int32_t queue_release_unclaimed(void) {
 }
 
 /* Report all completed handlers after their queues have been retired. */
+#ifdef WOVE_TEST_WORKER_SCOPE
+/* The supplemental native ledger observes the existing caller-visible completion boundary. */
+extern void fixture_worker_scope_checkpoint(void);
+#endif
+
 static inline int32_t queue_finished(void) {
+#ifdef WOVE_TEST_WORKER_SCOPE
+	fixture_worker_scope_checkpoint();
+#endif
 	return atomic_load_explicit(&queue_completed, memory_order_acquire);
 }
 

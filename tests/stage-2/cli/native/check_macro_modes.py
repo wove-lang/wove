@@ -4,13 +4,13 @@
 """Run native CLI fixtures against the macro inventory of the configured C header."""
 
 from functools import cache
+import argparse
 import json
 import os
 from pathlib import Path
 import shlex
 import shutil
 import subprocess
-import sys
 from tempfile import TemporaryDirectory
 
 from check import check_case, manifest_rows
@@ -72,7 +72,12 @@ def declaration_available(frontend, standard, header, name, flags=()):
 
 # Reuse ordinary publication, diagnostic, and execution expectations for matching cases.
 def main():
-	compiler, manifest = (Path(value).resolve() for value in sys.argv[1:])
+	parser = argparse.ArgumentParser()
+	parser.add_argument("compiler", type=Path)
+	parser.add_argument("manifest", type=Path)
+	parser.add_argument("--value", nargs=2, action="append", default=[])
+	options = parser.parse_args()
+	compiler, manifest = options.compiler.resolve(), options.manifest.resolve()
 	frontend = os.environ.get("CLANG", "clang")
 	clang = [os.environ.get("WOVE_TEST_CLANG", "clang"), "-std=c11",
 		*shlex.split(os.environ.get("WOVE_TEST_CFLAGS", ""))]
@@ -83,7 +88,7 @@ def main():
 		for standard, header, name, required, *row in manifest_rows(manifest):
 			present = name.encode() in macro_inventory(frontend, standard, header, names=(name,))
 			if present == (required == "present"):
-				check_case(installed, clang, runtime, manifest.parent, row)
+				check_case(installed, clang, runtime, manifest.parent, row, dict(options.value))
 
 
 if __name__ == "__main__":

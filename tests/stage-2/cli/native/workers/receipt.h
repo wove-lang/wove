@@ -46,7 +46,15 @@ static inline int32_t receipt_finish(int32_t mask) {
 }
 
 /* Report which handlers had reached completion when the caller resumed. */
+#ifdef WOVE_TEST_WORKER_SCOPE
+/* The supplemental native ledger observes the existing caller-visible completion boundary. */
+extern void fixture_worker_scope_checkpoint(void);
+#endif
+
 static inline int32_t receipt_completed(void) {
+#ifdef WOVE_TEST_WORKER_SCOPE
+	fixture_worker_scope_checkpoint();
+#endif
 	return atomic_load_explicit(&receipt_finished, memory_order_acquire);
 }
 
