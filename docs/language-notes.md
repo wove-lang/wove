@@ -236,6 +236,19 @@ identity, selected native size and C qualifiers. Stores require mutable Wove
 storage; Clang also enforces the native declaration's qualifiers. A field view
 cannot escape into a binding or a call argument.
 
+Native scalar fields of complete non-owning records support assignment through
+mutable locals and existing writable record references, for example
+`(set settings/c_lflag flags)` or `(set (struct:get settings c_lflag) flags)`.
+The value must have the field's exact declared Wove type, including native alias
+identity. Nested native fields retain their original C names. The assignment
+stores in the caller's original object after evaluating its value once; it does
+not copy and replace the record. Native field access conservatively excludes
+loans of the whole record rather than claiming that native members are disjoint.
+Clang enforces the actual member's qualifiers and addressability, including
+`const`, missing members and unsupported bitfields. Native owners, aggregate
+replacement, unions and additional escaping reference lifetimes are outside
+this scalar-store rule.
+
 Native owner parameters borrow the caller's resource for the call. Shared loans
 permit reads; mutable loans require writable ownership and exclude overlapping
 loans. The same rules apply to managed native storage: helpers borrow the active

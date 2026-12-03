@@ -27,9 +27,11 @@
 	(use wove-file "../source/types.wove" (only is_builtin_scalar (value worker_receipt_type) (value worker_queue_type) (value worker_pool_type) (value worker_permit_type)))
 	(use wove-file "../scalar/array/types.wove" (only is_optional_owner is_array_owner))
 	(use wove-file "../scalar/native_owner_types.wove" (only is_native_owner))
-	(use wove-file "../scalar/records.wove" (only is_callable_type callable_index record_index member_value_type is_record_type is_native_integer native_integer_index is_typed_slice is_writable_slice
+	(use wove-file "../scalar/records.wove" (only is_callable_type callable_index record_index record_receiver_type member_value_type is_record_type is_native_integer native_integer_index is_typed_slice is_writable_slice
 			is_fixed_array is_optional_buffered_record is_buffered_record is_optional_record_borrow optional_record_borrow_reference is_native_record native_exact_scalar_layout is_place_reference is_mutable_place_reference place_reference_target is_worker_pool_reference (type ScalarRecord)))
 	(use wove-file "../scalar/loans.wove" (only (value indirect_local_place)))
+
+	(use wove-file "../scalar/fields/native.wove" (only native_field_path))
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarParameter)))
 
 	(use wove-file "./callable_types.wove" (only write_callable_name write_callable_layout))
@@ -37,7 +39,7 @@
 	(use wove-file "./members.wove" (only write_member ordinal_member named_member projected_member (type CMember)))
 	(use wove-file "./runtime.wove" (only open_array_layout_query write_c_count))
 	(use wove-file "./names.wove" (only (value fixed_slot_role) (value borrowed_unwrap_role)))
-	(use wove-file "./text.wove" (only c_byte c_literal_text c_type_text get_name (type CNameRole) (type CNameSpelling) record_name_role parameter_name_role fixed_array_name_role write_local_place write_local_name write_temporary_name))
+	(use wove-file "./text.wove" (only c_byte c_span c_literal_text c_type_text get_name (type CNameRole) (type CNameSpelling) record_name_role parameter_name_role fixed_array_name_role write_local_place write_local_name write_temporary_name))
 
 	(let c_worker_receipt "wvrt_worker_receipt*")
 	(let c_worker_pool "WvrtWorkerPool*")
@@ -56,6 +58,7 @@
 	(let c_pointer_alignas_end "*) ")
 	(let c_pointer_items "*wvrt_items;}")
 	(let c_layout_end ";\n")
+	(let c_native_store_open "*(&")
 
 	(fn write_record_name
 		(:doc `Write the stable C typedef name of a checked nominal type or fixed array.`)
@@ -324,10 +327,40 @@
 					(set cursor (call write_member_separator (&mut output) cursor
 						reference writing))
 					(set reference (bool false))
-					(let member (call projected_member &nodes
-						&records &expressions expressions[root.to-u32]))
-					(set cursor (call write_member &source member
-						(&mut output) cursor &name_plan writing))))
+					(let field expressions[root.to-u32])
+					(let type (call record_receiver_type expressions[field/first.to-u32]/type))
+					(let layout records[(u32:from-i32 (call record_index type))])
+					(if
+						(:doc "A native member retains its declared C spelling rather than the generated Wove member namespace.")
+						(call is_native_record layout)
+						(then
+							(let name nodes[field/target.to-u32])
+							(set cursor (call c_span &source name/start name/end (&mut output) cursor writing)))
+						(else
+							(let member (call projected_member &nodes &records &expressions field))
+							(set cursor (call write_member &source member
+								(&mut output) cursor &name_plan writing))))))
+			(return cursor)))
+
+	(fn write_field_store_place
+		(:doc "Store through the original addressable scalar member. Native const and volatile qualifiers stay on the C lvalue, and Clang rejects nonaddressable bitfields.")
+		(params (source &[]u8) (nodes &[]SourceNode) (expressions &[]ScalarExpression)
+			(parameters &[]ScalarParameter) (records &[]ScalarRecord)
+			(place i32) (tree_base i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
+		(returns WriteResult)
+		(body
+			(let native (call native_field_path &records &expressions place))
+			(let-mut cursor offset)
+			(if
+				(:doc "Taking the actual native member's address preserves its qualifiers and requires addressable storage.")
+				native
+				(then (set cursor (call c_literal_text &c_native_store_open (&mut output) cursor writing))))
+			(set cursor (call write_field_place &source &nodes &expressions &parameters &records
+				place tree_base (&mut output) cursor &name_plan writing))
+			(if
+				(:doc "The direct address and dereference evaluate the original receiver only once.")
+				native
+				(then (set cursor (call c_byte (&mut output) cursor 41u8 writing))))
 			(return cursor)))
 
 	(fn write_place_borrow
