@@ -2,7 +2,7 @@
 # Copyright (c) 2026 wove contributors
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Compile an opaque generated source manifest once, then link its exact objects."""
+"""Compile each explicit manifest input serially, then link its exact object."""
 
 import argparse
 import json
@@ -11,36 +11,41 @@ import subprocess
 import sys
 
 
-# Leave semantic assertions in Wove and retain the actual two native invocations.
+# Leave semantic assertions in Wove and retain every actual native invocation.
 def main():
-	clang, manifest_name, runtime_name, output_name, *tail = sys.argv[1:]
+	clang, manifest_name, output_name, *tail = sys.argv[1:]
 	parser = argparse.ArgumentParser()
 	parser.add_argument("--link", action="append", default=[])
 	parser.add_argument("--input", action="append", default=[])
 	options, extra = parser.parse_known_args(tail)
 	manifest = json.loads(Path(manifest_name).read_text())
-	runtime = Path(runtime_name).resolve()
 	output = Path(output_name).resolve()
-	sources = [Path(name) for name in [*manifest, *options.input]]
+	sources = [output.parent / name for name in manifest["sources"]] + [Path(name).resolve() for name in options.input]
+	working_directory = Path.cwd()
+	objects_directory = output.parent / "objects"
+	objects_directory.mkdir()
 	common = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
-	commands = [
-		[clang, "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror",
+	objects = [objects_directory / f"unit-{index}.o" for index in range(len(sources))]
+	compile_receipts = []
+	# Explicit private outputs avoid basename collisions and preserve original-cwd flags.
+	for source, object_path in zip(sources, objects):
+		command = [clang, "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror",
 		 "-D_GNU_SOURCE", "-D_DARWIN_C_SOURCE", *common,
-		 f"-I{runtime.parent}", *extra, "-c", *map(str, sources), str(runtime)],
-		[clang, *common,
-		 *[str(output.parent / source.with_suffix(".o").name) for source in sources],
-		 str(output.parent / "wove_runtime.o"), *options.link, "-o", str(output)],
-	]
-	# One compile invocation receives every explicit input; linking is a separate command.
-	for phase, command in zip(("compile", "link"), commands):
-		result = subprocess.run(command, cwd=output.parent, check=False)
-		(output.parent / f"{output.name}.{phase}.json").write_text(json.dumps({
-			"argv": command, "cwd": str(output.parent), "returncode": result.returncode,
-		}, indent=2) + "\n")
+		 f"-I{output.parent}", *extra, "-c", str(source), "-o", str(object_path)]
+		result = subprocess.run(command, cwd=working_directory, check=False)
+		compile_receipts.append({"argv": command, "cwd": str(working_directory),
+			"returncode": result.returncode})
+		(output.parent / f"{output.name}.compile.json").write_text(
+			json.dumps(compile_receipts, indent=2) + "\n")
 		# Preserve Clang's failure code and diagnostics without inspecting foreign source.
 		if result.returncode:
 			return result.returncode
-	return 0
+	command = [clang, *common, *map(str, objects), *options.link, "-o", str(output)]
+	result = subprocess.run(command, cwd=working_directory, check=False)
+	(output.parent / f"{output.name}.link.json").write_text(json.dumps({
+		"argv": command, "cwd": str(working_directory), "returncode": result.returncode,
+	}, indent=2) + "\n")
+	return result.returncode
 
 
 # The native fixture runner owns execution and the Wove result verifier.

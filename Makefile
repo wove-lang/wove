@@ -875,7 +875,7 @@ test-native-module-interfaces: $(TEST_COMPILER)
 	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/stage-2/emit/interfaces/cases.jsonc
 	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/stage-2/emit/interfaces/storage.jsonc
 
-# Compile explicit per-module C/header artifacts through one native compile command and a separate link.
+# Compile explicit per-module C/header artifacts serially, then link their exact object list.
 .PHONY: test-native-module-artifacts
 test-native-module-artifacts: $(TEST_COMPILER)
 	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/stage-2/emit/artifacts/cases.jsonc
