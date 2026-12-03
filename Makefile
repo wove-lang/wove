@@ -604,7 +604,7 @@ test-inspect-context: $(STAGE2)/inspect/context
 
 $(STAGE2)/inspect/context: tests/stage-2/inspect/context/main.wove $(COMPILER_BUILD_INPUTS) $(TEST_COMPILER)
 	@mkdir -p "$(@D)"
-	"$(TEST_COMPILER)" bin "$<" --jobs 1 --cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+	"$(TEST_COMPILER)" build "$<" --jobs 1 --cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
 		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
 
 # Exercise actual generic workspace exhaustion with one request-owned native batch.
