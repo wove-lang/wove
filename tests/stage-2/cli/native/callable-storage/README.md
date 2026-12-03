@@ -5,16 +5,18 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Concrete callable storage
 
-The installed final compiler builds eight runtime cases with O3, strict native
+The installed final compiler builds nine successful runtime cases with O3, strict native
 warnings, AddressSanitizer and UndefinedBehaviorSanitizer. They exercise struct
 fields, fixed and heap arrays; replacement and independent copies; shared and
 mutable views; returned function values and owning arrays; iteration and bulk
 copy; exact generic storage; imported aliases; and inline wide/void signatures.
 An indexed target records evaluation before its argument and exactly once.
+Heap arrays and existing typed views lend shared/mutable subranges; a separate
+runtime bounds case preserves the exact range trap.
 Equivalent bundled and project bridges are called through ordinary Wove wrapper
 functions stored in all three forms.
 
-Ten negative cases preserve exact parameter, result and arity matching, distinct
+Twelve negative cases preserve exact parameter, result and arity matching, distinct
 generic arguments, complete field initialization, shared-view permissions,
 named loans and moved-owner diagnostics. All successful indirect calls use
 initialized matching function references.
