@@ -71,3 +71,6 @@ No external/profile primary is inside an authored constructor initializer.
 Formatter parsing diagnostics have their own namespace. This audit uses the
 existing Wove tokenizer, without C parsing, guessed native compatibility,
 blanket regeneration or broad native profile execution.
+
+The malformed-member shape control is subsequently adopted by #1709 as
+reason 43, separately from this checked field-value type mismatch.
