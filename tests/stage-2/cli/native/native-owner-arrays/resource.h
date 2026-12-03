@@ -9,9 +9,9 @@
 
 typedef struct fixture_resource { uint32_t identity; int32_t value; } fixture_resource;
 typedef fixture_resource *fixture_resource_alias;
-static fixture_resource *fixture_resources[128];
-static uint32_t fixture_drop_counts[128];
-static uint32_t fixture_created, fixture_dropped;
+extern fixture_resource *fixture_resources[128];
+extern uint32_t fixture_drop_counts[128];
+extern uint32_t fixture_created, fixture_dropped;
 
 /* Require every remaining allocation to have been retired before process exit. */
 static void fixture_audit(void) {
