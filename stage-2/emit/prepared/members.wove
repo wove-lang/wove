@@ -1,0 +1,107 @@
+(module prepared_member_types
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Retain the field and payload types that existing layout, ownership and snapshot writers resolve during rendering.")
+
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../source/graph.wove" (only (type GraphBinding)))
+	(use wove-file "../../scalar/records.wove" (only member_value_type (type ScalarRecord)))
+	(use wove-file "./selection.wove" (only value_layout_selection
+		(value record_value_layout) (value payload_value_layout)))
+
+	(struct PreparedMemberTypes
+		(:doc "Offsets select the members of an existing checked layout ordinal. Member names retain exact flattened node identities; types contain the resolver's original result, including fieldless enum variants.")
+		(fields (offsets []u32) (names []i32) (types []u32) (complete bool)))
+
+	(fn empty_member_types
+		(:doc "A failed preparation publishes no partially resolved member table.")
+		(params) (returns PreparedMemberTypes)
+		(body (return (PreparedMemberTypes.new (offsets ([]:alloc u32 0u32))
+			(names ([]:alloc i32 0u32)) (types ([]:alloc u32 0u32)) (complete (bool false))))))
+
+	(fn has_resolved_members
+		(:doc "Only complete Wove records and payload enums ask the existing writers for named member types.")
+		(params (layout ScalarRecord) (flags u8)) (returns bool)
+		(body
+			(let kind (call value_layout_selection layout flags))
+			(return (bool:or (kind.eq record_value_layout) (kind.eq payload_value_layout)))))
+
+	(fn member_type_capacity
+		(:doc "Reserve one scalar result per actual selected field or variant, without multiplying layout and syntax capacities.")
+		(params (records &[]ScalarRecord) (layouts &[]u8)) (returns u64)
+		(body
+			(let-mut count 0u64)
+			(for
+				(:doc "Uninitialized rows, aliases, native types and structural layouts do not contribute member chains.")
+				(let index layout) &records
+				(body
+					(if layout/name.eqz (then (break)))
+					(if
+						(:doc "Use the same value-layout selector as rendering before considering a declared field count.")
+						(call has_resolved_members layout layouts[index])
+						(then (if layout/count.gtz (then (set count (count.add layout/count.to-u64))))))))
+			(return count)))
+
+	(fn resolve_member_types
+		(:doc "Resolve through the existing checked Wove namespace while the coordinator still owns the mutable binding workspace.")
+		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
+			(bindings (mut []GraphBinding)) (layouts &[]u8)
+			(offsets (mut []u32)) (names (mut []i32)) (types (mut []u32))) (returns bool)
+		(body
+			(let-mut cursor 0u32)
+			(for
+				(:doc "Every checked layout gets a range, including an empty range for non-member and unused workspace rows.")
+				(let index layout) &records
+				(body
+					(offsets.set index cursor)
+					(if layout/name.eqz (then (continue)))
+					(if (bool:not (call has_resolved_members layout layouts[index])) (then (continue)))
+					(if (bool:or (layout/c_name_ordinal.not-eq index.to-i32) layout/count.ltz) (then (return (bool false))))
+					(let-mut field layout/first)
+					(for
+						(:doc "Retain the exact source member anchor beside its one resolved type; concrete generic layouts have separate ranges.")
+						(let ordinal) (range 0i32 layout/count)
+						(body
+							(if (bool:or field.ltz (bool:or (field.to-u32.not-lt nodes.len) (cursor.not-lt types.len))) (then (return (bool false))))
+							(let member nodes[field.to-u32])
+							(names.set cursor member/first_child)
+							(types.set cursor (call member_value_type &source &nodes &records (&mut bindings) layout member))
+							(set field member/next_sibling)
+							(set cursor cursor.inc)))))
+			(offsets.set records.len cursor)
+			(return (cursor.eq types.len))))
+
+	(fn prepare_member_types
+		(:doc "Complete the writer's existing member lookups once before retaining an immutable rendering context.")
+		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
+			(bindings (mut []GraphBinding)) (layouts &[]u8)) (returns PreparedMemberTypes)
+		(body
+			(if (bool:or (records.len.not-eq layouts.len) (records.len.eq u32:MAX)) (then (return (call empty_member_types))))
+			(let capacity (call member_type_capacity &records &layouts))
+			(if (capacity.gt u64:MAX-U32) (then (return (call empty_member_types))))
+			(let-mut offsets ([]:alloc u32 records.len.inc))
+			(let-mut names ([]:alloc i32 capacity.to-u32)) (let-mut types ([]:alloc u32 capacity.to-u32))
+			(let complete (call resolve_member_types &source &nodes &records (&mut bindings) &layouts
+				(&mut offsets) (&mut names) (&mut types)))
+			(if complete.not (then (return (call empty_member_types))))
+			(return (PreparedMemberTypes.new (offsets (move offsets)) (names (move names))
+				(types (move types)) (complete (bool true))))))
+
+	(fn prepared_member_type
+		(:doc "Read an already resolved field by its exact checked layout and source-name anchor, without namespace resolution or binding mutation.")
+		(params (members &PreparedMemberTypes) (layout ScalarRecord) (member SourceNode)) (returns u32)
+		(body
+			(let offsets &members/offsets) (let names &members/names) (let types &members/types)
+			(if
+				(:doc "Only a successfully prepared checked layout can select a member range.")
+				(bool:or members/complete.not (bool:or layout/c_name_ordinal.ltz
+					(layout/c_name_ordinal.to-u32.inc.not-lt offsets.len)))
+				(then (return 0u32)))
+			(let start offsets[layout/c_name_ordinal.to-u32])
+			(let end offsets[layout/c_name_ordinal.to-u32.inc])
+			(for
+				(:doc "The short retained member range also distinguishes specializations that share original source nodes.")
+				(let index) (range start end)
+				(body (if (names[index].eq member/first_child) (then (return types[index])))))
+			(return 0u32)))
+)
