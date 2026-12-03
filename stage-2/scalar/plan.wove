@@ -113,7 +113,7 @@
 	(use wove-file "../source/generics.wove" (only has_specialization_head is_checked_non_type_operand
 		(value normalized_u32_literal) (value checked_i32_operand) (value checked_u32_operand) (value checked_function_operand) (value checked_operation_operand) (value checked_bool_operand) (value checked_enum_operand)))
 	(use wove-file "./optional/types.wove" (only register_optional_records optional_record_payload))
-	(use wove-file "./array/types.wove" (only is_array_owner array_slot_code optional_byte_owner_type is_optional_owner optional_owner_type optional_owner_payload))
+	(use wove-file "./array/types.wove" (only is_array_storage_owner is_array_owner array_slot_code optional_byte_owner_type is_optional_owner optional_owner_type optional_owner_payload))
 	(use wove-file "./array/ranges.wove" (only is_range_element))
 	(use wove-file "./records.wove"
 		(only scope_at enum_operand_type checked_enum_value is_generic_template is_callable_type is_storage_scalar_type callable_index callable_layout_shape (value callable_alias_kind) declaration_kind register_module_records register_module_record_arrays register_owned_rows order_record_layouts validate_record_array_fields value_type copyable_type owned_array_leaf_type is_owning_array_element has_default_allocation has_inline_owner_slots is_owning_record is_scoped_record read_parameter_type read_optional_native_parameter optional_record_borrow_type read_view_parameter_extent find_record pointer_owner_definition record_type record_index is_record_type
@@ -128,10 +128,10 @@
 	(use wove-file "./value_types.wove" (only value_matches_type is_array_read_expectation (value postfix_receiver_value) (value static_number)))
 	(use wove-file "./borrowed_results.wove" (only borrowed_result_view is_provenance_return invalid_return_origin))
 	(use wove-file "./signatures.wove" (only read_signature_head complete_signature (type ScalarSignature)))
-	(use wove-file "../source/owned.wove" (only (value optional_none) (value optional_some) (value pending_optional_some)))
+	(use wove-file "../source/owned.wove" (only (value optional_none) (value optional_some) (value pending_optional_some) (value pending_optional_read)))
 	(use wove-file "./recoverable_growth.wove" (only read_push_outcome))
 	(use wove-file "./optional/read.wove" (only read_record_option))
-	(use wove-file "./optional.wove" (only read_optional_result plan_optional_constructor finish_optional_some))
+	(use wove-file "./optional.wove" (only read_optional_result plan_optional_constructor finish_optional_some finish_optional_read))
 	(use wove-file "./parameter_types.wove" (only parameter_type_diagnostic))
 	(use wove-file "./owners.wove" (only is_lexical_owner is_owned_parameter is_replaceable_owner is_worker_owner is_nullable_worker_owner owned_array_take_kind owned_aggregate_take_kind native_handle_borrow_kind owner_is_null_kind native_handle_consume_kind (value native_handle_slot_borrow_kind) (value checked_foreign_handle_kind)
 			native_storage_init_borrow_kind native_storage_mut_borrow_kind native_handle_init_borrow_kind
@@ -727,9 +727,17 @@
 				instances/error.gtz
 				(then (return (EntryRead.new (operand -1i32) (start instances/start)
 					(end instances/end) (error instances/error) (related -1i32) (reason instances/literal_reason) (binding -1i32) (arity (call no_call_arity)) (mismatch (call no_builtin_mismatch)) (integer_type instances/integer_type) (declaration_location instances/declaration_location)))))
+			(let option_rows (call register_optional_records (&mut records) instances/next))
+			(if
+				(:doc "Storage fields and fixed elements require exact option rows before layout dependency ordering.")
+				option_rows.ltz
+				(then (return (call entry_at nodes[module/name.to-u32] -1i32 23u32))))
+			(let early_owners (call register_owned_rows &source &nodes 0i32 nodes.len.to-i32
+				(&mut bindings) (call scope_at file 0u32) (&mut records) option_rows))
+			(if early_owners/error.gtz (then (return early_owners)))
 			(let arrays (call register_module_record_arrays &source &nodes
 				&declarations module/count 0i32 file 0u32
-				(&mut bindings) (&mut records) instances/next))
+				(&mut bindings) (&mut records) early_owners/operand))
 			(if
 				(:doc "Record array sizes and elements resolve before field dependency checking.")
 				arrays/error.gtz
@@ -3885,6 +3893,13 @@
 						(:doc "Other heap elements keep their existing copy, loan, and removal rules.")
 						(projecting.or moving)
 						(then (return (call entry_at reference -1i32 24u32))))
+					(if
+						(:doc "A pure presence/copyable-unwrap probe reads the occupied optional slot without transferring its owner or introducing an escaping loan.")
+						(bool:and (store.not.and (bool:or (expected.eq 57u32) (expected.eq postfix_receiver_value)))
+							(bool:or (call is_optional_owner element) (u32:gtz (call optional_record_payload &records element))))
+						(then
+							(expressions.set index.to-u32 (call runtime_expression kind element node receiver caller view_start))
+							(return (call entry_at node index 0u32))))
 					(let-mut value_kind 0u32)
 					(if
 						(:doc "An owning record slot can only be read through an exact reference.")
@@ -3996,7 +4011,7 @@
 					(call scope_at caller/file caller/source_base)))))
 			(if
 				(:doc "Copyable scalar values, nested owners and complete records have supported allocation layouts.")
-				(bool:not (bool:or (call is_array_owner type)
+				(bool:not (bool:or (call is_array_storage_owner type)
 					(bool:or (call is_storage_scalar_type type)
 						(call is_record_type type))))
 				(then (return (call entry_at element_node -1i32 24u32))))
@@ -4007,7 +4022,7 @@
 				(then
 					(if
 						(:doc "A recoverable allocator cannot expose partially initialized owning elements.")
-						(bool:or (call is_array_owner type) (call is_owning_record &records type))
+						(bool:or (call is_array_storage_owner type) (call is_owning_record &records type))
 						(then (return (call entry_at element_node -1i32 24u32))))
 					(set owner (call optional_owner_type owner))))
 			(if
@@ -4398,9 +4413,11 @@
 					(call is_fixed_array records[(u32:from-i32 (call record_index field_type))]))))
 			(if
 				(:doc "An owning field supplies its value only through an explicit move.")
-				(bool:or (bool:or (call is_native_owner field_type)
+				(bool:and (bool:not (bool:and (expected.eq 57u32)
+					(bool:or (call is_optional_owner field_type) (u32:gtz (call optional_record_payload &records field_type)))))
+					(bool:or (bool:or (call is_native_owner field_type)
 					(bool:or (call is_array_owner field_type) (call is_optional_owner field_type)))
-					(fixed_access.not.and (call is_owning_record &records field_type)))
+					(fixed_access.not.and (call is_owning_record &records field_type))))
 				(then (return (call entry_at site -1i32 24u32))))
 			(let kind binding/kind)
 			(if
@@ -4704,7 +4721,7 @@
 					(if
 						(:doc "Match the exact result required by the enclosing expression.")
 						(bool:not (bool:or (call value_matches_type expected result)
-							(bool:and (row.and remove) (expected.eq 42u32))))
+							(bool:and (bool:and (row.or owning) remove) (expected.eq 42u32))))
 						(then (return (call entry_at node -1i32 24u32))))))
 			(let-mut operand_kind 0u32)
 			(if
@@ -5101,6 +5118,13 @@
 								(else
 									(let parameter (call find_function_parameter &source &nodes caller &parameters nodes[operand.to-u32]))
 									(if parameter.not-ltz (then (set option parameters[parameter.to-u32]/type)))))
+							(if
+								(:doc "The same lexical owning array option exposes its presence through the optional family without copying its payload.")
+								(bool:and (call is_optional_owner option) (tag.eq optional_view_absent))
+								(then
+									(expressions.set operand.to-u32 (call expression_row 0u32 57u32 -1i32 -1i32 0u32 0u32 (bool false)))
+									(expressions.set index.to-u32 (call expression_row pending_optional_read expected tag.to-i32 operand 0u32 0u32 (bool false)))
+									(return (call entry_at node index 0u32))))
 							(let payload (call optional_record_payload &records option))
 							(if
 								(:doc "Presence grants no payload loan. Extraction copies only a copyable payload; an owner requires the move checker.")
@@ -5118,6 +5142,25 @@
 											(bool:not (bool:or (expected.eq 42u32) (expected.eq result))))
 										(then (return (call entry_at node -1i32 24u32))))
 									(expressions.set index.to-u32 (call runtime_expression operation result node operand caller view_start))
+									(return (call entry_at node index 0u32))))))))
+			(if
+				(:doc "Composed optional places reuse the normal field/index planner, then derive presence or copyable payload from that exact checked value.")
+				(bool:or (tag.eq optional_view_absent) (tag.eq (call optional_unwrap_kind)))
+				(then
+					(let form (call entry_form &source &nodes node tag 24u32))
+					(if form/error.gtz (then (return form)))
+					(let operand form/operand)
+					(if
+						(:doc "Only original field/index storage joins the existing lexical operation; computed producers retain their existing admission rules.")
+						(bool:and operand.not-ltz (i32:ltz nodes[operand.to-u32]/next_sibling))
+						(then
+							(let place (call place_keyword &source &nodes nodes[operand.to-u32]))
+							(if
+								(:doc "The stored place is evaluated once through its usual typed operand chain.")
+								(bool:or (place.eq 52u32) (place.eq 37u32))
+								(then
+									(expressions.set operand.to-u32 (call expression_row 0u32 57u32 -1i32 -1i32 0u32 0u32 (bool false)))
+									(expressions.set index.to-u32 (call expression_row pending_optional_read expected tag.to-i32 operand 0u32 0u32 (bool false)))
 									(return (call entry_at node index 0u32))))))))
 			(if
 				(:doc "Presence testing and read-only extraction resolve a lexical view option.")
@@ -5864,6 +5907,10 @@
 		(returns EntryRead)
 		(body
 			(let kind row/kind)
+			(if
+				(:doc "The composed optional operation consumes no owner and resolves only after its original place is checked.")
+				(kind.eq pending_optional_read)
+				(then (return (call finish_optional_read &nodes index row caller view_start &records (&mut expressions)))))
 			(if
 				(:doc "The present optional derives its type and ownership from the now-checked payload.")
 				(kind.eq pending_optional_some)
