@@ -5,6 +5,7 @@
 """Record the native driver invocation and optionally fail after writing its stage."""
 
 import json
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -111,13 +112,24 @@ def main():
 	# Cross-target link fixtures check portable public headers with the real host SDK.
 	if "-ast-dump=json" in arguments and os.environ.get("WOVE_CLANG_HOST_AST") == "1":
 		run_clang([argument for argument in arguments if not argument.startswith("--target=")])
-	# Capture the bytes presented to Clang before the driver can clean up its stage.
-	if "WOVE_CLANG_CAPTURE_UNIT" in os.environ and "-o" in arguments:
-		output = Path(arguments[arguments.index("-o") + 1])
-		shutil.copyfile(Path(arguments[arguments.index("-I") + 1]) / "main.c", os.environ["WOVE_CLANG_CAPTURE_UNIT"])
+	# Retain opaque per-child receipts for every manifest-owned prepared input before cleanup.
+	if "WOVE_CLANG_CAPTURE_UNIT" in os.environ and "-I" in arguments:
+		manifest = Path(arguments[arguments.index("-I") + 1]) / "modules.json"
+		if manifest.is_file():
+			document = json.loads(manifest.read_text())
+			receipt = {row["name"]: hashlib.sha256((manifest.parent / row["name"]).read_bytes()).hexdigest()
+				for row in document["files"]}
+			Path(os.environ["WOVE_CLANG_CAPTURE_UNIT"] + "." + str(os.getpid()) + ".json").write_text(json.dumps(receipt))
 	# A fixture can replace the tool with a staged-output and status probe.
 	if "WOVE_CLANG_STATUS" in os.environ:
-		output = Path(arguments[arguments.index("-o") + 1])
+		if "-c" in arguments and "-o" not in arguments:
+			manifest = Path(arguments[arguments.index("-I") + 1]) / "modules.json"
+			for row in json.loads(manifest.read_text())["files"]:
+				if row["input"] and str(manifest.parent / row["name"]) in arguments:
+					(manifest.parent / row["object"]).write_bytes(b"partial native object")
+			output = manifest.parent / next(row["object"] for row in json.loads(manifest.read_text())["files"] if row["input"])
+		else:
+			output = Path(arguments[arguments.index("-o") + 1])
 		# The output entry may be a relative symlink to a real executable in the stage.
 		if "WOVE_CLANG_OUTPUT_DIRECTORY" in os.environ:
 			output.mkdir()
@@ -137,8 +149,9 @@ def main():
 			sys.stdout.write(f'digraph "dependencies" {{\n  header_0 [ shape="box", label={dependency}];\n}}\n')
 		# Compile-side fixture output cannot impersonate a successful link's symbol bundle.
 		if os.environ.get("WOVE_CLANG_PRECREATE_BUNDLE") == "1" and "-c" in arguments:
-			bundle = Path(arguments[arguments.index("-I") + 1]) / "program.dSYM"
-			(bundle / "Contents/Resources/DWARF").mkdir(parents=True)
+			native = Path(arguments[arguments.index("-I") + 1])
+			bundle = (native.parent if (native / "modules.json").exists() else native) / "program.dSYM"
+			(bundle / "Contents/Resources/DWARF").mkdir(parents=True, exist_ok=True)
 			(bundle / "Contents/Resources/DWARF/program").write_bytes(b"not link output")
 			(bundle / "Contents/Info.plist").write_bytes(b"not link output")
 		return int(os.environ["WOVE_CLANG_STATUS"])
