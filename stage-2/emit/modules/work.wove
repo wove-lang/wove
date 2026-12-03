@@ -1,0 +1,105 @@
+(module emission_module_work
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Order already prepared canonical module keys without hashing, encoding or assigning another module identity.")
+
+	(use wove-file "./types.wove" (only (type ModuleWorklist)))
+	(use wove-file "../naming/types.wove" (only (type ModuleNames)))
+
+	(fn empty_module_work
+		(:doc "An invalid naming result publishes no partial module membership or alias lookup.")
+		(params) (returns ModuleWorklist)
+		(body (return (ModuleWorklist.new (slots ([]:alloc u32 0u32))
+			(by_file ([]:alloc i32 0u32)) (complete (bool false))))))
+
+	(fn valid_module_keys
+		(:doc "Check cached spans and file lookups before reading bytes; the authoritative naming registry already checked key and token collisions.")
+		(params (names &ModuleNames)) (returns bool)
+		(body
+			(let rows &names/rows) (let bytes &names/bytes) (let files &names/files)
+			(if
+				(:doc "A failed or malformed registry cannot become a worklist.")
+				(bool:or names/error.not-eqz (bool:or (names/count.gt rows.len) (names/used.gt bytes.len)))
+				(then (return (bool false))))
+			(for
+				(:doc "Every canonical registry row retains its own original defining file and complete cached key and token.")
+				(let index) (range 0u32 names/count)
+				(body
+					(let row rows[index])
+					(if (bool:or row/file.ltz (row/file.to-u32.not-lt files.len)) (then (return (bool false))))
+					(if (i32:not-eq files[row/file.to-u32] index.to-i32) (then (return (bool false))))
+					(if (bool:or (row/key_start.not-lt row/key_end) (row/key_end.gt names/used)) (then (return (bool false))))
+					(if (bool:or (row/token_start.not-lt row/token_end) (row/token_end.gt names/used)) (then (return (bool false))))))
+			(for
+				(:doc "Inactive files remain absent and every canonical or alias lookup selects an existing cached module.")
+				(let slot) &files
+				(body (if
+					(:doc "A lookup is either absent or selects an already validated cached row.")
+					(bool:or (slot.lt -1i32) (slot.not-ltz.and (slot.to-u32.not-lt names/count)))
+					(then (return (bool false))))))
+			(return (bool true))))
+
+	(fn module_key_before
+		(:doc "Compare complete retained key bytes; file order, token encoding and worker count do not participate in work ordering.")
+		(params (names &ModuleNames) (left u32) (right u32)) (returns bool)
+		(body
+			(let rows &names/rows) (let bytes &names/bytes)
+			(let a rows[left]) (let b rows[right])
+			(let a_width (a/key_end.sub a/key_start)) (let b_width (b/key_end.sub b/key_start))
+			(let-mut index 0u32)
+			(while
+				(:doc "A difference decides order before a shorter equal prefix; all spans were validated once.")
+				(bool:and (index.lt a_width) (index.lt b_width))
+				(body
+					(let x bytes[(a/key_start.add index)]) (let y bytes[(b/key_start.add index)])
+					(if (x.not-eq y) (then (return (x.lt y))))
+					(set index index.inc)))
+			(return (a_width.lt b_width))))
+
+	(fn order_module_slots
+		(:doc "Sort only scalar registry indices; cached keys, tokens and all source owners remain untouched.")
+		(params (names &ModuleNames) (slots (mut []u32))) (returns void)
+		(body
+			(for
+				(:doc "The prefix is canonical-key ordered before the next cached registry slot is inserted.")
+				(let index) (range 0u32 slots.len)
+				(body
+					(let-mut position index)
+					(while
+						(:doc "Move a larger scalar predecessor right without moving any module or graph data.")
+						position.gtz
+						(body
+							(let previous slots[position.dec])
+							(if (bool:not (call module_key_before &names index previous)) (then (break)))
+							(slots.set position previous)
+							(set position position.dec)))
+					(slots.set position index)))))
+
+	(fn prepare_module_work
+		(:doc "Build one reusable reached-module worklist from the existing naming registry, including type-only modules and canonical aliases.")
+		(params (names &ModuleNames)) (returns ModuleWorklist)
+		(body
+			(if (bool:not (call valid_module_keys &names)) (then (return (call empty_module_work))))
+			(let-mut slots ([]:alloc u32 names/count))
+			(call order_module_slots &names (&mut slots))
+			(let-mut inverse ([]:alloc i32 names/count))
+			(for
+				(:doc "The inverse connects each cached naming slot to its local position in this ordered view.")
+				(let position slot) &slots
+				(body (inverse.set slot position.to-i32)))
+			(let files &names/files)
+			(let-mut by_file ([]:alloc i32 files.len))
+			(for
+				(:doc "Aliases inherit the same canonical work item; inactive files do not create work.")
+				(let file slot) &files
+				(body (by_file.set file (if slot.ltz (then -1i32) (else inverse[slot.to-u32])))))
+			(return (ModuleWorklist.new (slots (move slots)) (by_file (move by_file)) (complete (bool true))))))
+
+	(fn module_work_owner
+		(:doc "Translate a checked defining-file ID without making an absent or structural owner look like module zero.")
+		(params (work &ModuleWorklist) (file i32)) (returns i32)
+		(body
+			(let files &work/by_file)
+			(if (bool:or file.ltz (file.to-u32.not-lt files.len)) (then (return -1i32)))
+			(return files[file.to-u32])))
+)

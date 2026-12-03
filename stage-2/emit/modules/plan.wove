@@ -1,0 +1,76 @@
+(module prepared_module_ownership
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Prepare logical ownership and reusable module work from one completed checked/named graph; this is metadata, not another renderer.")
+
+	(use wove-file "./types.wove" (only (type ModuleOwnership) (type EntityOwner)
+		(value runtime_support) (value entry_support) (value test_support) (value library_support)))
+	(use wove-file "./work.wove" (only prepare_module_work module_work_owner))
+	(use wove-file "./facts.wove" (only empty_module_ownership reject_ownership append_support_owner))
+	(use wove-file "./declarations.wove" (only collect_function_owners collect_layout_owners storage_owner_count collect_storage_owners))
+	(use wove-file "./adapters.wove" (only collect_adapter_owners))
+	(use wove-file "../naming/plan.wove" (only (type NamePlan)))
+	(use wove-file "../prepared/helpers.wove" (only (type PreparedHelpers)))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../scalar/trees.wove" (only (type ScalarTree)))
+	(use wove-file "../../scalar/function_rows.wove" (only checked_function_count (type ScalarFunction)))
+	(use wove-file "../../scalar/records.wove" (only layout_count (type ScalarRecord)))
+	(use wove-file "../../scalar/flow.wove" (only (type ScalarStatement)))
+	(use wove-file "../../scalar/expression_rows.wove" (only (type ScalarExpression)))
+
+	(fn valid_owner_inputs
+		(:doc "Helper prefixes and parallel checked/name tables must belong to the same completed preparation before any metadata is published.")
+		(params (names &NamePlan) (helpers &PreparedHelpers) (nodes &[]SourceNode)
+			(functions &[]ScalarFunction) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression)) (returns bool)
+		(body
+			(if names/error.not-eqz (then (return (bool false))))
+			(let function_keys &names/functions) (let record_keys &names/records) (let node_keys &names/nodes)
+			(let layouts &helpers/layouts) (let workers &helpers/workers) (let callbacks &helpers/callbacks) (let snapshots &helpers/snapshots)
+			(if (bool:or (function_keys.len.not-eq functions.len) (record_keys.len.not-eq records.len)) (then (return (bool false))))
+			(if (bool:or (node_keys.len.not-eq nodes.len) (statements.len.not-eq expressions.len)) (then (return (bool false))))
+			(if (layouts.len.not-eq records.len) (then (return (bool false))))
+			(return (bool:not (bool:or (helpers/worker_count.gt workers.len)
+				(bool:or (helpers/callback_count.gt callbacks.len) (helpers/snapshot_count.gt snapshots.len)))))))
+
+	(fn ownership_capacity
+		(:doc "Reserve scalar metadata from actual checked counts and selected storage, never from a job budget or another graph copy.")
+		(params (helpers &PreparedHelpers) (functions &[]ScalarFunction) (records &[]ScalarRecord)
+			(statements &[]ScalarStatement) (expressions &[]ScalarExpression)) (returns u64)
+		(body
+			(let declarations (u64:add (i32:to-u64 (call checked_function_count &functions))
+				(u64:mul (i32:to-u64 (call layout_count &records)) 8u64)))
+			(let adapters (u64:add (helpers/worker_count.to-u64.mul 3u64)
+				(helpers/callback_count.to-u64.add helpers/snapshot_count.to-u64)))
+			(let storage (call storage_owner_count &statements &expressions))
+			(return (u64:add (declarations.add adapters) (storage.add 2u64)))))
+
+	(fn prepare_module_ownership
+		(:doc "The caller finishes checking, values, helper mutation and naming first, then retains those owners unchanged beside this catalog. Support roles do not choose headers, filenames or native carriers.")
+		(params (source &[]u8) (trees &[]ScalarTree) (nodes &[]SourceNode)
+			(functions &[]ScalarFunction) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression)
+			(names &NamePlan) (helpers &PreparedHelpers) (root i32) (test bool) (library bool)) (returns ModuleOwnership)
+		(body
+			(if
+				(:doc "Reject mismatched preparation tables before traversing their checked rows.")
+				(bool:not (call valid_owner_inputs &names &helpers &nodes &functions &records &statements &expressions))
+				(then (return (call empty_module_ownership))))
+			(let work (call prepare_module_work &names/modules))
+			(if work/complete.not (then (return (call empty_module_ownership))))
+			(let capacity (call ownership_capacity &helpers &functions &records &statements &expressions))
+			(if (capacity.gt u64:MAX-U32) (then (return (call empty_module_ownership))))
+			(let-mut plan (ModuleOwnership.new (work (move work)) (entities ([]:alloc EntityOwner capacity.to-u32)) (count 0u32) (complete (bool true))))
+			(call collect_function_owners (&mut plan) &names &functions)
+			(call collect_layout_owners (&mut plan) &names &helpers &records)
+			(call collect_storage_owners (&mut plan) &names &source &trees &statements &expressions)
+			(call collect_adapter_owners (&mut plan) &names &helpers &nodes &functions &records)
+			(if
+				(:doc "The selected product retains its logical root owner; support roles do not choose a physical native or runtime artifact.")
+				root.not-ltz
+				(then
+					(let owner (call module_work_owner &plan/work root))
+					(if (bool:or owner.ltz (test.and library)) (then (call reject_ownership (&mut plan))))
+					(call append_support_owner (&mut plan) -1i32 runtime_support)
+					(call append_support_owner (&mut plan) owner
+						(if library (then library_support) (else (if test (then test_support) (else entry_support)))))))
+			(return (move plan))))
+)
