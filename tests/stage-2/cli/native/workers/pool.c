@@ -288,6 +288,22 @@ static void check_lazy_later_failure(bool native) {
 	collect(two, 2);
 }
 
+/* A rejected ring growth neither consumes admission nor prevents later work on the retained worker. */
+static void check_lazy_later_queue_failure(void) {
+	WvrtWorkerPool *pool = wvrt_worker_pool_open_lazy(3, 3);
+	require(pool != NULL);
+	WvrtWorkerPermit *first = wvrt_worker_pool_reserve(pool);
+	require(first != NULL && create_calls == 1);
+	atomic_store(&fail_calloc_call, atomic_load(&calloc_calls) + 1);
+	require(wvrt_worker_pool_reserve(pool) == NULL);
+	expected_jobs = expected_results = 2;
+	atomic_store(&released, true);
+	collect(submit(first, 1), 1);
+	collect(submit(wvrt_worker_pool_reserve_wait(pool), 2), 2);
+	require(wvrt_worker_pool_close(pool) && create_calls == 1 && join_calls == 1);
+	wvrt_worker_pool_drop(pool);
+}
+
 /* Check partial startup and both ownership cleanup paths after failed submission. */
 int main(int argc, char **argv) {
 	require(argc == 2 && atexit(verify_cleanup) == 0);
@@ -304,6 +320,7 @@ int main(int argc, char **argv) {
 		else if (strcmp(mode, "lazy-first-thread") == 0) { check_lazy_first_failure(0); }
 		else if (strcmp(mode, "lazy-later-handles") == 0) { check_lazy_later_failure(false); }
 		else if (strcmp(mode, "lazy-later-thread") == 0) { check_lazy_later_failure(true); }
+		else if (strcmp(mode, "lazy-later-queue") == 0) { check_lazy_later_queue_failure(); }
 		else {
 			require(strcmp(mode, "lazy-drop-submit") == 0 || strcmp(mode, "lazy-drop-unused") == 0);
 			check_retirement(strcmp(mode, "lazy-drop-submit") == 0, true);
