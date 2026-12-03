@@ -253,11 +253,11 @@ stage-1: $(BOOTSTRAP_COMPILER)
 
 stage-2: $(NATIVE_COMPILER)
 
-# Compare complete module inventories from the same graph and exercise the final executable.
+# Compare generated C, headers and manifests, validate objects, and exercise the final executable.
 self-host: $(FINAL_COMPILER)
 	"$(FINAL_COMPILER)" build --release "$(COMPILER_ROOT)" -o "$(SELF_HOST_VERIFIED)"
-	diff -qr "$(STAGE2)/.wovec-cache/default/wovec/bin/modules" "$(BUILD_DIR)/.wovec-cache/release/wovec/bin/modules"
-	diff -qr "$(STAGE2)/.wovec-cache/default/wovec/bin/modules" "$(STAGE2)/.wovec-cache/release/wovec-self-hosted/bin/modules"
+	$(PYTHON) tests/support/native/compare.py "$(STAGE2)/.wovec-cache/default/wovec/bin/modules/modules.json" "$(BUILD_DIR)/.wovec-cache/release/wovec/bin/modules/modules.json"
+	$(PYTHON) tests/support/native/compare.py "$(STAGE2)/.wovec-cache/default/wovec/bin/modules/modules.json" "$(STAGE2)/.wovec-cache/release/wovec-self-hosted/bin/modules/modules.json"
 	"$(FINAL_COMPILER)" build "$(NATIVE_CLI_FIXTURES)/input.wove" -o "$(SELF_HOST_SMOKE)"
 	@status=0; "$(SELF_HOST_SMOKE)" || status=$$?; test "$$status" -eq 42
 	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) "$(SELF_HOST_FIXTURES)/check_only.py" "$(FINAL_COMPILER)" "$(BUILD_VERSION)"
