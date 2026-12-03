@@ -567,8 +567,8 @@ $(NATIVE_CLI_TESTS) $(NATIVE_INTEROP_TESTS): test-native/%: $(NATIVE_CLI_FIXTURE
 # Project checked emission decisions using the ordinary final compiler and shared CLI runner.
 EMISSION_FACTS := $(STAGE2)/emit/facts
 
-test-native/fixed-field-read/cases.tsv test-native/record-options/cases.tsv test-native/callbacks/cases.tsv test-native/retained-callback/cases.tsv: NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))"
-test-native/fixed-field-read/cases.tsv test-native/record-options/cases.tsv test-native/callbacks/cases.tsv test-native/retained-callback/cases.tsv: $(EMISSION_FACTS)
+test-native/function_values/cases.tsv test-native/fixed-field-read/cases.tsv test-native/record-options/cases.tsv test-native/callbacks/cases.tsv test-native/retained-callback/cases.tsv: NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))"
+test-native/function_values/cases.tsv test-native/fixed-field-read/cases.tsv test-native/record-options/cases.tsv test-native/callbacks/cases.tsv test-native/retained-callback/cases.tsv: $(EMISSION_FACTS)
 
 test-native/string-macros/cases.tsv: NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))"
 test-native/string-macros/cases.tsv test-native-macro-modes: $(EMISSION_FACTS)

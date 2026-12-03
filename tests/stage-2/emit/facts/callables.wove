@@ -1,0 +1,139 @@
+(module callable_emission_facts
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Project canonical callable layouts, checked references and actual operand links from the completed normal entry owner.")
+
+	(use wove-file "./reads.wove" (only inside_body))
+	(use wove-file "../../../../stage-2/driver/emission/workspace.wove" (only (type EntryPreparation)))
+	(use wove-file "../../../../stage-2/driver/inspect/fields.wove" (only field_string field_u32 field_i32))
+	(use wove-file "../../../../stage-2/driver/inspect/types.wove" (only write_checked_type))
+	(use wove-file "../../../../stage-2/emit/prepared/selection.wove" (only value_layout_selection (value callable_value_layout)))
+	(use wove-file "../../../../stage-2/scalar/records.wove" (only callable_layout_shape))
+	(use wove-file "../../../../stage-2/scalar/callable_types.wove" (only callable_parameter_type))
+	(use wove-file "../../../../stage-2/scalar/function_rows.wove" (only checked_function_count (type ScalarFunction)))
+	(use wove-file "../../../../stage-2/scalar/syntax.wove" (only is_direct_call (value fn_ref_kind) (value indirect_call_kind)))
+	(use wove-file "../../../../stage-2/json/writer.wove" (only (type JsonWriter) json_key json_null
+		json_string json_begin_array json_end_array json_begin_object json_end_object))
+
+	(let layouts_key "callable_layouts") (let parameters_key "parameters") (let result_key "result")
+	(let references_key "function_references") (let indirect_key "indirect_calls")
+	(let function_key "function") (let target_key "target") (let type_key "type")
+	(let operands_key "operands") (let source_key "source") (let start_key "start") (let end_key "end")
+	(let direct_key "direct_call") (let first_target_key "first_operand_target")
+
+	(fn write_callable_layout_facts
+		(params (initial JsonWriter) (output (mut []u8)) (stack (mut []u8))
+			(arena &[]u8) (preparation &EntryPreparation)) (returns JsonWriter)
+		(body
+			(let nodes &preparation/workspace/nodes) (let records &preparation/workspace/records)
+			(let used &preparation/workspace/assets/prepared/helpers/layouts)
+			(let-mut writer (call json_key initial (&mut output) (&mut stack) &layouts_key))
+			(set writer (call json_begin_array writer (&mut output) (&mut stack)))
+			(for (let index row) &records
+				(body
+					(if row/name.eqz (then (break)))
+					(if (u8:not-eq (call value_layout_selection row used[index]) callable_value_layout) (then (continue)))
+					(let shape (call callable_layout_shape row))
+					(set writer (call json_begin_object writer (&mut output) (&mut stack)))
+					(set writer (call json_key writer (&mut output) (&mut stack) &parameters_key))
+					(set writer (call json_begin_array writer (&mut output) (&mut stack)))
+					(let-mut formal shape/first)
+					(while formal.not-ltz
+						(body
+							(let type (call callable_parameter_type &arena &nodes formal shape/named))
+							(set writer (call write_checked_type writer (&mut output) (&mut stack) &arena &nodes &records type 0u32))
+							(set formal nodes[formal.to-u32]/next_sibling)))
+					(set writer (call json_end_array writer (&mut output) &stack))
+					(set writer (call json_key writer (&mut output) (&mut stack) &result_key))
+					(set writer (call write_checked_type writer (&mut output) (&mut stack) &arena &nodes &records shape/result 0u32))
+					(set writer (call json_end_object writer (&mut output) &stack))))
+			(return (call json_end_array writer (&mut output) &stack))))
+
+	(fn write_callable_reference_facts
+		(params (initial JsonWriter) (output (mut []u8)) (stack (mut []u8))
+			(arena &[]u8) (preparation &EntryPreparation)) (returns JsonWriter)
+		(body
+			(let nodes &preparation/workspace/nodes) (let functions &preparation/workspace/functions)
+			(let expressions &preparation/workspace/expressions) (let records &preparation/workspace/records)
+			(let-mut writer (call json_key initial (&mut output) (&mut stack) &references_key))
+			(set writer (call json_begin_array writer (&mut output) (&mut stack)))
+			(for (let index) (range 0i32 (call checked_function_count &functions))
+				(body
+					(let function functions[index.to-u32])
+					(if function/body.ltz (then (continue)))
+					(let name nodes[function/name.to-u32])
+					(for (let row) (range function/tree_base function/tree_limit)
+						(body
+							(let expression expressions[row.to-u32])
+							(if (bool:or (expression/kind.not-eq fn_ref_kind) (bool:not (call inside_body &nodes row function/body))) (then (continue)))
+							(let target nodes[functions[expression/target.to-u32]/name.to-u32])
+							(set writer (call json_begin_object writer (&mut output) (&mut stack)))
+							(set writer (call field_string writer (&mut output) (&mut stack) &function_key &(arena.range name/start name/end)))
+							(set writer (call field_string writer (&mut output) (&mut stack) &target_key &(arena.range target/start target/end)))
+							(set writer (call json_key writer (&mut output) (&mut stack) &type_key))
+							(set writer (call write_checked_type writer (&mut output) (&mut stack) &arena &nodes &records expression/type 0u32))
+							(set writer (call json_end_object writer (&mut output) &stack))))))
+			(return (call json_end_array writer (&mut output) &stack))))
+
+	(fn write_indirect_operands
+		(:doc "Follow the same first/next-sibling operand links as indirect invocation lowering; row numbers never establish evaluation order.")
+		(params (initial JsonWriter) (output (mut []u8)) (stack (mut []u8)) (arena &[]u8)
+			(preparation &EntryPreparation) (function ScalarFunction) (first i32)) (returns JsonWriter)
+		(body
+			(let nodes &preparation/workspace/nodes) (let expressions &preparation/workspace/expressions)
+			(let functions &preparation/workspace/functions) (let records &preparation/workspace/records)
+			(let-mut writer (call json_begin_array initial (&mut output) (&mut stack)))
+			(let-mut operand first)
+			(while operand.not-ltz
+				(body
+					(let expression expressions[operand.to-u32]) (let node nodes[operand.to-u32])
+					(set writer (call json_begin_object writer (&mut output) (&mut stack)))
+					(set writer (call field_string writer (&mut output) (&mut stack) &source_key &(arena.range node/start node/end)))
+					(set writer (call field_u32 writer (&mut output) (&mut stack) &start_key (node/start.sub function/source_base)))
+					(set writer (call field_u32 writer (&mut output) (&mut stack) &end_key (node/end.sub function/source_base)))
+					(set writer (call json_key writer (&mut output) (&mut stack) &type_key))
+					(set writer (call write_checked_type writer (&mut output) (&mut stack) &arena &nodes &records expression/type 0u32))
+					(set writer (call json_key writer (&mut output) (&mut stack) &direct_key))
+					(if (call is_direct_call expression/kind)
+						(then
+							(let target nodes[functions[expression/target.to-u32]/name.to-u32])
+							(set writer (call json_string writer (&mut output) (&mut stack) &(arena.range target/start target/end))))
+						(else (set writer (call json_null writer (&mut output) (&mut stack)))))
+					(if expression/first.not-ltz
+						(then (set writer (call field_i32 writer (&mut output) (&mut stack) &first_target_key expressions[expression/first.to-u32]/target))))
+					(set writer (call json_end_object writer (&mut output) &stack))
+					(set operand node/next_sibling)))
+			(return (call json_end_array writer (&mut output) &stack))))
+
+	(fn write_indirect_call_facts
+		(params (initial JsonWriter) (output (mut []u8)) (stack (mut []u8))
+			(arena &[]u8) (preparation &EntryPreparation)) (returns JsonWriter)
+		(body
+			(let nodes &preparation/workspace/nodes) (let functions &preparation/workspace/functions)
+			(let expressions &preparation/workspace/expressions)
+			(let-mut writer (call json_key initial (&mut output) (&mut stack) &indirect_key))
+			(set writer (call json_begin_array writer (&mut output) (&mut stack)))
+			(for (let index) (range 0i32 (call checked_function_count &functions))
+				(body
+					(let function functions[index.to-u32])
+					(if function/body.ltz (then (continue)))
+					(let name nodes[function/name.to-u32])
+					(for (let row) (range function/tree_base function/tree_limit)
+						(body
+							(let expression expressions[row.to-u32])
+							(if (bool:or (expression/kind.not-eq indirect_call_kind) (bool:not (call inside_body &nodes row function/body))) (then (continue)))
+							(set writer (call json_begin_object writer (&mut output) (&mut stack)))
+							(set writer (call field_string writer (&mut output) (&mut stack) &function_key &(arena.range name/start name/end)))
+							(set writer (call json_key writer (&mut output) (&mut stack) &operands_key))
+							(set writer (call write_indirect_operands writer (&mut output) (&mut stack) &arena &preparation function expression/first))
+							(set writer (call json_end_object writer (&mut output) &stack))))))
+			(return (call json_end_array writer (&mut output) &stack))))
+
+	(fn write_callable_facts
+		(params (initial JsonWriter) (output (mut []u8)) (stack (mut []u8))
+			(arena &[]u8) (preparation &EntryPreparation)) (returns JsonWriter)
+		(body
+			(let layouts (call write_callable_layout_facts initial (&mut output) (&mut stack) &arena &preparation))
+			(let references (call write_callable_reference_facts layouts (&mut output) (&mut stack) &arena &preparation))
+			(return (call write_indirect_call_facts references (&mut output) (&mut stack) &arena &preparation))))
+)
