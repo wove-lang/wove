@@ -775,3 +775,22 @@ source identity is not retained. Existing mismatch storage carries only an
 optional actual-name key; no record grows and no argument ordinal, expected
 type, signature provider, hidden function, import or repair is inferred.
 Both presentations use the same owned message and snapshots.
+
+## Unresolved explicit function references
+
+[#1825](https://github.com/wove-lang/wove/issues/1825), under #826, uses
+centrally reserved reason47 `unresolved_function_reference` and public
+`name.unresolved_function_reference`. Only `read_function_reference`'s
+completed bare-name concrete-function lookup failure captures it. The
+original Source34 and target span remain unchanged. A selected unapplied
+generic can have a binding without a concrete function row; the explanation
+therefore claims no missing function or import. The actual primary token
+supplies optional owned reference text and the `function` namespace.
+
+No declaration, type, count, help or repair is inferred, and no record grows.
+The registration prepass still ignores failure records and leaves diagnosis
+in body order. Malformed/extra/inline operands, operation substitutions,
+ABI/signature rejection, earlier specialization/type-template failures and
+earlier body errors retain their contracts. Plain standalone Source34 stays
+generic. Shared reference namespace writing preserves existing value, call
+and field meanings independently of numeric source-code overlaps.
