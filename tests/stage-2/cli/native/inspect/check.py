@@ -21,6 +21,7 @@ from json_assertions import resolve, check_json
 # Copy external fixtures and materialize generic repetition recipes for large-input cases.
 def prepare(step, fixtures, root):
     for destination, source in step.get("copy", {}).items():
+        (root / destination).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(fixtures / source, root / destination)
     for name in step.get("remove", []):
         (root / name).unlink()

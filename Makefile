@@ -379,6 +379,8 @@ test-stage-2-diagnostics: $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTI
 # Exercise target-independent navigation with a trap and conditional graphs with one observed tool context.
 .PHONY: test-native-inspect
 test-native-inspect: $(TEST_COMPILER)
+	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" tests/stage-2/cli/native/inspect/aliases/cases.jsonc
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" tests/stage-2/inspect/aliases/native-cases.jsonc
 	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" tests/stage-2/inspect/expressions/cli.jsonc
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" tests/stage-2/inspect/expressions/native-cases.jsonc
 	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" tests/stage-2/cli/native/inspect/presentation/cases.jsonc
@@ -453,6 +455,17 @@ test-expression-kind-operations: $(STAGE2)/expression-kinds
 	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" "$(TEST_COMPILER)" tests/stage-2/expression-kinds/runtime.tsv
 
 $(STAGE2)/expression-kinds: tests/stage-2/expression-kinds/main.wove $(COMPILER_BUILD_INPUTS) $(TEST_COMPILER)
+	@mkdir -p "$(@D)"
+	$(call build_unit_program,)
+
+# Project retained callable-alias identities and import targets through the final compiler.
+test-stage-2-utilities: test-inspect-aliases
+
+.PHONY: test-inspect-aliases
+test-inspect-aliases: $(STAGE2)/inspect/aliases
+	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(STAGE2)/inspect/aliases" tests/stage-2/inspect/aliases/cases.jsonc
+
+$(STAGE2)/inspect/aliases: tests/stage-2/inspect/aliases/main.wove $(COMPILER_BUILD_INPUTS) $(TEST_COMPILER)
 	@mkdir -p "$(@D)"
 	$(call build_unit_program,)
 
