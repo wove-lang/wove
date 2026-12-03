@@ -32,9 +32,26 @@
 
 	(use wove-file "../../../../stage-2/emit/naming/preflight.wove" (only check_native_names))
 
-	(use wove-file "../../../../stage-2/emit/modules/product.wove" (only prepare_product_imports write_library_product))
+	(use wove-file "../../../../stage-2/emit/modules/product.wove" (only prepare_product_imports write_library_product write_test_product))
 	(use wove-file "../../../../stage-2/emit/library.wove" (only check_library_exports write_library_abi))
-	(use wove-file "../../../../stage-2/scalar/tests.wove" (only (type DiscoveredTest)))
+	(use wove-file "../../../../stage-2/scalar/tests.wove" (only (type DiscoveredTest) discover_graph_tests))
+
+	(use wove-file "../../../../stage-2/driver/project/snapshot.wove" (only load_project_snapshot))
+	(use wove-file "../../../../stage-2/driver/inspect/target/context.wove" (only (type InspectGraph) (type InspectTarget)))
+	(use wove-file "../../../../stage-2/driver/target_scope/scope.wove" (only create_target_scope))
+	(use wove-file "../../../../stage-2/source/target.wove" (only default_selection (value test_mode)))
+	(use wove-file "../../../../stage-2/driver/bin/test_runtime.wove" (only stage_test_runtime))
+	(use wove-file "../../../../stage-2/driver/output.wove" (only (value native_runtime_header)))
+
+	(let test_product "test") (let test_source "support-test.c")
+	(let runtime_name "wove_runtime.c") (let runtime_header "wove_runtime.h")
+
+	(fn load_fixture_graph (params (paths &[][]u8) (order &[]i32) (options &[]u8) (flags &[]u8) (test bool)) (returns InspectGraph)
+		(body
+			(if test.not (then (return (call load_inspect_graph &paths &order 1i32 &options &flags))))
+			(let snapshot (call load_project_snapshot &paths &order 1i32 (call default_selection test_mode) &flags))
+			(let target (InspectTarget.new (scope (call create_target_scope 1i32)) (index -1i32)))
+			(return (InspectGraph.new (snapshot (move snapshot)) (target (move target))))))
 
 	(let module_mode "module") (let library_mode "library")
 	(let library_source "support-library.c") (let library_header "library.h")
@@ -72,7 +89,8 @@
 			(if (args.len.lt 4u32) (then (return 1i32)))
 			(let mode &args[3u32])
 			(let library (call same_bytes &mode 0u32 mode.len &library_mode 0u32 library_mode.len))
-			(if (bool:not (bool:or library (call same_bytes &mode 0u32 mode.len &module_mode 0u32 module_mode.len))) (then (return 2i32)))
+			(let test (call same_bytes &mode 0u32 mode.len &test_product 0u32 test_product.len))
+			(if (bool:not (bool:or (library.or test) (call same_bytes &mode 0u32 mode.len &module_mode 0u32 module_mode.len))) (then (return 2i32)))
 			(let entry (call canonical_path &args[1u32])) (let-mut paths ([]:alloc ([] u8) 1u32)) (paths.set 0u32 (move entry))
 			(let order ([]:new ([] i32 1) 0i32)) (let flags ([]:alloc u8 0u32))
 			(let-mut option_size 0u32)
@@ -81,7 +99,7 @@
 			(for (let index) (range 4u32 args.len)
 				(body (set option_end (call write_plain_argument &args[index] (&mut options) option_end))))
 			(if option_end/complete.not (then (return 2i32)))
-			(let graph (call load_inspect_graph &paths &order 1i32 &options &flags)) (let snapshot &graph/snapshot)
+			(let graph (call load_fixture_graph &paths &order &options &flags test)) (let snapshot &graph/snapshot)
 			(let-mut scalars (call create_inspect_scalars))
 			(let-mut checked (call check_function_plan_with_scalars &snapshot &flags (bool true) &options &graph/target (&mut scalars)))
 			(if (checked/signatures_valid.not.or checked/bodies_valid.not) (then (return 3i32)))
@@ -100,7 +118,7 @@
 				&checked/records &checked/statements &checked/expressions &helpers (&mut names) library)
 			(if names/error.not-eqz (then (return 4i32)))
 			(let catalog (call prepare_module_ownership &source &checked/trees &checked/nodes &checked/functions
-				&checked/records &checked/statements &checked/expressions &names &helpers 0i32 (bool false) library))
+				&checked/records &checked/statements &checked/expressions &names &helpers 0i32 test library))
 			(if catalog/complete.not (then (return 5i32)))
 			(let sections (call prepare_module_sections &catalog &checked/nodes &checked/functions &checked/statements &checked/records &helpers))
 			(if sections/complete.not (then (return 10i32)))
@@ -151,6 +169,30 @@
 							(if header
 								(then (set json (call write_fixture_bytes &library_header &output header &root json (&mut manifest) (&mut stack))))
 								(else (set json (call write_fixture_bytes &library_source &output header &root json (&mut manifest) (&mut stack)))))))))
+			(if test
+				(then
+					(let modules &(snapshot/workspace.get modules))
+					(let nodes &checked/nodes) (let-mut tests ([]:alloc DiscoveredTest nodes.len))
+					(let discovered (call discover_graph_tests &source &snapshot/files &modules snapshot/resolved (&mut tests) &flags))
+					(if (bool:or discovered/error.not-eqz (discovered/count.not-eq 2i32)) (then (return 26i32)))
+					(let imports (call prepare_product_imports &source &nodes &checked/functions &tests discovered/count (bool false) &sections))
+					(if imports/complete.not (then (return 27i32)))
+					(let-mut output ([]:alloc u8 0u32)) (let-mut size 0u32)
+					(for (let pass) (range 0u32 2u32)
+						(body
+							(let writing (pass.eq 1u32))
+							(let cursor (call write_test_product &source &snapshot/files &nodes &checked/functions &tests discovered/count
+								&catalog &sections &names &imports (&mut output) (call written_offset 0u32) writing))
+							(if cursor/complete.not (then (return 28i32)))
+							(if writing
+								(then (if (cursor/next.not-eq size) (then (return 29i32))))
+								(else (set size cursor/next) (set output ([]:alloc u8 size))))))
+					(set json (call write_fixture_bytes &test_source &output (bool false) &root json (&mut manifest) (&mut stack)))
+					(set json (call write_fixture_bytes &runtime_header &native_runtime_header (bool true) &root json (&mut manifest) (&mut stack)))
+					(let-mut runtime ([]:alloc u8 (root.len.add runtime_name.len)))
+					(let prefix (call c_literal_text &root (&mut runtime) (call written_offset 0u32) (bool true)))
+					(let end (call c_literal_text &runtime_name (&mut runtime) prefix (bool true)))
+					(if (bool:or end/complete.not (bool:not (call stage_test_runtime &runtime))) (then (return 30i32)))))
 			(set json (call json_end_array json (&mut manifest) &stack))
 			(set json (call json_finish json))
 			(if json/error.not-eqz (then (return 19i32)))
