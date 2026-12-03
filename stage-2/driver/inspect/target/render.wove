@@ -3,6 +3,8 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Describe observed target selection independently of semantic/native representation readiness.")
 
+	(use wove-file "../presentation.wove" (only (type InspectPresentation) default_inspect_presentation))
+
 	(use wove-file "./context.wove" (only (type InspectTarget)))
 	(use wove-file "../fields.wove" (only field_string field_u32 field_i32 field_bool))
 	(use wove-file "../../target.wove" (only (type TargetObservation)))
@@ -17,6 +19,8 @@
 	(let major_key "major") (let minor_key "minor") (let patch_key "patch")
 	(let attempted_key "attempted") (let error_key "error") (let capture_key "capture_error") (let child_key "child_status")
 	(let overflow_key "overflow") (let tool_key "tool") (let arguments_key "arguments") (let output_key "output")
+	(let output_truncated_key "output_truncated")
+	(let output_length_key "output_length")
 	(let encoding_key "evidence_encoding") (let encoding_word "escaped_bytes")
 
 	(fn write_inspect_target_status
@@ -76,18 +80,24 @@
 			(return (call field_string writer (&mut output) (&mut stack) &key &(escaped.range 0u32 written/next)))))
 
 	(fn write_inspect_observation
-		(:doc "Keep transport, child, overflow and unusable-fact failures attached to the actual selected-tool evidence.")
+		(:doc "Preserve the default API while exposing raw target evidence only on explicit request.")
 		(params (initial JsonWriter) (output (mut []u8)) (stack (mut []u8)) (target &InspectTarget)) (returns JsonWriter)
+		(body (return (call write_inspect_observation_with_presentation initial (&mut output) (&mut stack) &target
+					(call default_inspect_presentation)))))
+
+	(fn write_inspect_observation_with_presentation
+		(:doc "Keep transport, child, overflow and unusable-fact failures attached to the actual selected-tool evidence.")
+		(params (initial JsonWriter) (output (mut []u8)) (stack (mut []u8)) (target &InspectTarget) (presentation InspectPresentation)) (returns JsonWriter)
 		(body
 			(let-mut writer (call json_begin_object initial (&mut output) (&mut stack)))
 			(set writer (call field_bool writer (&mut output) (&mut stack) &attempted_key target/index.not-ltz))
 			(if target/index.ltz (then (return (call json_end_object writer (&mut output) &stack))))
 			(let observations &(target/scope.get observations))
-			(return (call write_target_observation writer (&mut output) (&mut stack) &observations[target/index.to-u32]))))
+			(return (call write_target_observation writer (&mut output) (&mut stack) &observations[target/index.to-u32] presentation))))
 
 	(fn write_target_observation
 		(:doc "Borrow an observation through the normal record-parameter boundary while its scope retains ownership.")
-		(params (initial JsonWriter) (output (mut []u8)) (stack (mut []u8)) (observation &TargetObservation)) (returns JsonWriter)
+		(params (initial JsonWriter) (output (mut []u8)) (stack (mut []u8)) (observation &TargetObservation) (presentation InspectPresentation)) (returns JsonWriter)
 		(body
 			(let-mut writer initial)
 			(set writer (call field_u32 writer (&mut output) (&mut stack) &error_key observation/error.to-u32))
@@ -99,11 +109,23 @@
 				(then (set writer (call json_i32 writer (&mut output) (&mut stack) observation/capture/child_status)))
 				(else (set writer (call json_null writer (&mut output) (&mut stack)))))
 			(set writer (call field_bool writer (&mut output) (&mut stack) &overflow_key observation/capture/overflow))
-			(set writer (call field_string writer (&mut output) (&mut stack) &encoding_key &encoding_word))
-			(set writer (call write_target_evidence writer (&mut output) (&mut stack) &tool_key &observation/program))
-			(set writer (call write_target_evidence writer (&mut output) (&mut stack) &arguments_key &observation/arguments))
 			(let captured &observation/output)
-			(set writer (call write_target_evidence writer (&mut output) (&mut stack) &output_key &(captured.range 0u32 observation/capture/length)))
+			(set writer (call field_u32 writer (&mut output) (&mut stack) &output_length_key observation/capture/length))
+			(if
+				(:doc "Full target tool/argv/capture is presentation detail, while actual failed output remains bounded in concise responses.")
+				presentation/evidence
+				(then
+					(set writer (call field_string writer (&mut output) (&mut stack) &encoding_key &encoding_word))
+					(set writer (call write_target_evidence writer (&mut output) (&mut stack) &tool_key &observation/program))
+					(set writer (call write_target_evidence writer (&mut output) (&mut stack) &arguments_key &observation/arguments))
+					(set writer (call write_target_evidence writer (&mut output) (&mut stack) &output_key &(captured.range 0u32 observation/capture/length)))))
+			(if
+				(:doc "Concise failures keep the real diagnostic prefix without claiming complete evidence.")
+				(bool:and presentation/evidence.not observation/error.not-eqz)
+				(then
+					(let limit (if (observation/capture/length.gt 2048u32) (then 2048u32) (else observation/capture/length)))
+					(set writer (call field_bool writer (&mut output) (&mut stack) &output_truncated_key (limit.lt observation/capture/length)))
+					(set writer (call write_target_evidence writer (&mut output) (&mut stack) &output_key &(captured.range 0u32 limit)))))
 			(return (call json_end_object writer (&mut output) &stack))))
 
 )

@@ -56,6 +56,8 @@ def check_json(value, checks, root, compiler, saved):
                 passed = len(actual[0]) == expected
             elif operation == "contains":
                 passed = expected in actual[0]
+            elif operation == "not_contains":
+                passed = expected not in actual[0]
             elif operation == "truthy":
                 passed = bool(actual[0]) == expected
             elif operation == "any_contains":

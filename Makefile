@@ -255,7 +255,7 @@ test: test-stage-1 test-stage-2
 test-stage-2: $(TEST_COMPILER) test-stage-2-language test-stage-2-utilities test-stage-2-native-cli \
 	test-stage-2-interop test-stage-2-runtime test-stage-2-version
 test-stage-2-language: test-stage-2-source test-stage-2-c-ext-vocabulary $(GRAPH_LANGUAGE_TESTS) $(GRAPH_TRACKED_TESTS)
-test-stage-2-utilities: test-inspect-modules test-inspect-fields test-inspect-native-retry test-inspect-plan test-inspect-bindings test-native-scalar-observation test-native-owned-u32 test-native-owned-bool test-native-record-field-move test-native-inspect test-stage-2-hashing test-stage-2-json test-stage-2-cli test-stage-2-config \
+test-stage-2-utilities: test-inspect-context test-inspect-modules test-inspect-fields test-inspect-native-retry test-inspect-plan test-inspect-bindings test-native-scalar-observation test-native-owned-u32 test-native-owned-bool test-native-record-field-move test-native-inspect test-stage-2-hashing test-stage-2-json test-stage-2-cli test-stage-2-config \
 	test-stage-2-diagnostics test-stage-2-blake2b test-stage-2-cache test-stage-2-byte-spans
 test-stage-2-interop: test-stage-2-interop-headers test-stage-2-interop-native
 test-stage-2-interop-headers: $(NATIVE_HEADER_WORK)
@@ -379,6 +379,7 @@ test-stage-2-diagnostics: $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTI
 # Exercise target-independent navigation with a trap and conditional graphs with one observed tool context.
 .PHONY: test-native-inspect
 test-native-inspect: $(TEST_COMPILER)
+	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" tests/stage-2/cli/native/inspect/presentation/cases.jsonc
 	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" tests/stage-2/cli/native/inspect/symbols/cases.jsonc
 	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" tests/stage-2/cli/native/inspect/modules/cases.jsonc
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" tests/stage-2/cli/native/inspect/modules/native-cases.jsonc
@@ -405,6 +406,16 @@ test-inspect-modules: $(STAGE2)/inspect/modules
 $(STAGE2)/inspect/modules: tests/stage-2/inspect/modules/main.wove $(COMPILER_BUILD_INPUTS) $(TEST_COMPILER)
 	@mkdir -p "$(@D)"
 	"$(TEST_COMPILER)" bin "$<" -o "$@"
+
+# Compare indexed source coordinates at every byte, including CRLF and UTF-8 interiors.
+.PHONY: test-inspect-context
+test-inspect-context: $(STAGE2)/inspect/context
+	"$<"
+
+$(STAGE2)/inspect/context: tests/stage-2/inspect/context/main.wove $(COMPILER_BUILD_INPUTS) $(TEST_COMPILER)
+	@mkdir -p "$(@D)"
+	"$(TEST_COMPILER)" bin "$<" --jobs 1 --cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
 
 # Exercise actual generic workspace exhaustion with one request-owned native batch.
 .PHONY: test-inspect-native-retry

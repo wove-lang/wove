@@ -3,21 +3,24 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Run request-owned named-function analysis once and retry only bounded JSON serialization.")
 
+	(use wove-file "./presentation.wove" (only (type InspectPresentation) default_inspect_presentation))
+	(use wove-file "./context/index.wove" (only prepare_inspect_context))
+
 	(use wove-file "./target/context.wove" (only (type InspectTarget) inspect_target_current))
 	(use wove-file "./native/context.wove" (only create_inspect_scalars inspect_scalars_current inspect_scalar_snapshot))
 	(use wove-file "./bindings/rows.wove" (only collect_binding_rows))
 	(use wove-file "./bindings/uses.wove" (only collect_binding_uses))
 	(use wove-file "./bindings/selection.wove" (only select_checked_binding authored_binding_position))
-	(use wove-file "./bindings/query.wove" (only write_binding_response binding_query_complete))
+	(use wove-file "./bindings/query.wove" (only write_binding_response_with_presentation binding_query_complete))
 	(use wove-file "./fields/rows.wove" (only collect_field_rows))
 	(use wove-file "./fields/uses.wove" (only collect_field_uses))
 	(use wove-file "./fields/selection.wove" (only select_checked_field))
-	(use wove-file "./fields/query.wove" (only write_field_response field_query_complete))
+	(use wove-file "./fields/query.wove" (only write_field_response_with_presentation field_query_complete))
 	(use wove-file "./plan.wove" (only check_function_plan_with_scalars))
 	(use wove-file "./references.wove" (only collect_function_references))
 	(use wove-file "./selection.wove" (only select_checked_function (type FunctionSelection)))
 	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
-	(use wove-file "./query.wove" (only write_checked_response checked_query_complete))
+	(use wove-file "./query.wove" (only write_checked_response_with_presentation checked_query_complete))
 	(use wove-file "../project/snapshot.wove" (only (type ProjectSnapshot) current_project_snapshot))
 	(use wove-file "../format/callers.wove" (only format_config_current))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode) check_source_form semantic_tree_rows build_semantic_tree))
@@ -72,12 +75,12 @@
 			(let built (call build_semantic_tree &source checked (&mut nodes)))
 			(return (move nodes))))
 
-	(fn inspect_checked_snapshot
+	(fn inspect_checked_snapshot_with_presentation
 		(:doc "Keep analysis tied to the captured saved graph and revalidate source/config snapshots after checking.")
 		(params (snapshot &ProjectSnapshot) (roots &[][]u8) (config &[]u8)
 			(options &[]u8) (profile &[]u8) (flags &[]u8) (path &[]u8) (position u32)
 			(source &[]u8) (nodes &[]SourceNode) (file i32) (declaration i32) (digest &[]u8)
-			(error u32) (start u32) (end u32) (query u32) (target_info &InspectTarget)) (returns i32)
+			(error u32) (start u32) (end u32) (query u32) (target_info &InspectTarget) (presentation InspectPresentation)) (returns i32)
 		(body
 			(let-mut scalars (call create_inspect_scalars))
 			(let plan (call check_function_plan_with_scalars &snapshot &flags (bool true) &options &target_info (&mut scalars)))
@@ -95,24 +98,25 @@
 			(let field_selected field_selection/field)
 			(let field_query (bool:and (query.lt 2u32) (field_selected.not-ltz.or field_selection/ambiguous)))
 			(let binding_query (bool:and field_query.not (bool:and (query.lt 2u32)
-				(bool:or (selected.not-ltz.or uses/selected_unavailable) (call authored_binding_position &source &nodes position)))))
+						(bool:or (selected.not-ltz.or uses/selected_unavailable) (call authored_binding_position &source &nodes position)))))
 			(let unsupported_projection (bool:and (query.eq 4u32)
-				(bool:or (field_selected.not-ltz.or field_selection/ambiguous)
-					(bool:or (selected.not-ltz.or uses/selected_non_function) (call authored_binding_position &source &nodes position)))))
+					(bool:or (field_selected.not-ltz.or field_selection/ambiguous)
+						(bool:or (selected.not-ltz.or uses/selected_non_function) (call authored_binding_position &source &nodes position)))))
 			(let complete (if
-				(:doc "Select the matching closed-role completion contract for this response.")
-				field_query (then (call field_query_complete &field_catalog &field_uses refs/unchecked_templates field_selected))
-				(else (if
-					(:doc "Lexical and named-function requests retain their existing completion contracts.")
-					binding_query (then (call binding_query_complete &catalog &uses refs/unchecked_templates selected))
-					(else (bool:and unsupported_projection.not (call checked_query_complete &plan &refs)))))))
+					(:doc "Select the matching closed-role completion contract for this response.")
+					field_query (then (call field_query_complete &field_catalog &field_uses refs/unchecked_templates field_selected))
+					(else (if
+							(:doc "Lexical and named-function requests retain their existing completion contracts.")
+							binding_query (then (call binding_query_complete &catalog &uses refs/unchecked_templates selected))
+							(else (bool:and unsupported_projection.not (call checked_query_complete &plan &refs)))))))
 			(let target (call select_checked_function &plan &refs &files file declaration position))
 			(let target_nodes (call checked_declaration_nodes &arena &files target))
 			(let current (bool:and (call format_config_current &config)
-				(bool:and (call current_project_snapshot &arena &files &(snapshot/workspace.get disk))
-					(bool:and (call inspect_target_current &target_info &options) (call inspect_scalars_current &scalars &options)))))
+					(bool:and (call current_project_snapshot &arena &files &(snapshot/workspace.get disk))
+						(bool:and (call inspect_target_current &target_info &options) (call inspect_scalars_current &scalars &options)))))
 			(set scalars/current current)
 			(let name (call checked_query_name query))
+			(let context (call prepare_inspect_context &arena &files))
 			(let-mut capacity 4096u32)
 			(while
 				(:doc "No retry repeats source loading or semantic checking; output remains capped at four MiB.")
@@ -120,20 +124,20 @@
 				(body
 					(let-mut output ([]:alloc u8 capacity))
 					(let result (if
-						(:doc "Exact field operands take precedence over their enclosing lexical binding or function.")
-						field_query
-						(then (call write_field_response (&mut output) &arena &files &roots
-							snapshot/resolved &config &options &profile &flags &path position &source &nodes
-							file &checked_digest error start end current &plan &field_catalog &field_uses refs/unchecked_templates field_selected field_selection/ambiguous query &name &target_info &scalars))
-						(else (if
-							(:doc "Binding and named-function queries reuse the same plan and saved-snapshot validation.")
-							binding_query
-							(then (call write_binding_response (&mut output) &arena &files &roots
-								snapshot/resolved &config &options &profile &flags &path position &source &nodes
-								file &checked_digest error start end current &plan &catalog &uses refs/unchecked_templates selected query &name &target_info &scalars))
-							(else (call write_checked_response (&mut output) &arena &files &roots
-								snapshot/resolved &config &options &profile &flags &path position &source &target_nodes
-								file declaration &checked_digest error start end current &plan &refs target query unsupported_projection &name &target_info &scalars))))))
+							(:doc "Exact field operands take precedence over their enclosing lexical binding or function.")
+							field_query
+							(then (call write_field_response_with_presentation (&mut output) &arena &files &roots
+									snapshot/resolved &config &options &profile &flags &path position &source &nodes
+									file &checked_digest error start end current &plan &field_catalog &field_uses refs/unchecked_templates field_selected field_selection/ambiguous query &name &target_info &scalars &context presentation))
+							(else (if
+									(:doc "Binding and named-function queries reuse the same plan and saved-snapshot validation.")
+									binding_query
+									(then (call write_binding_response_with_presentation (&mut output) &arena &files &roots
+											snapshot/resolved &config &options &profile &flags &path position &source &nodes
+											file &checked_digest error start end current &plan &catalog &uses refs/unchecked_templates selected query &name &target_info &scalars &context presentation))
+									(else (call write_checked_response_with_presentation (&mut output) &arena &files &roots
+											snapshot/resolved &config &options &profile &flags &path position &source &target_nodes
+											file declaration &checked_digest error start end current &plan &refs target query unsupported_projection &name &target_info &scalars &context presentation))))))
 					(if
 						(:doc "Only complete valid JSON may reach stdout.")
 						result/error.eqz
@@ -148,5 +152,15 @@
 							(let written (call write_checked_truncation query))
 							(return 1i32)))
 					(set capacity (capacity.add capacity))))))
+
+	(fn inspect_checked_snapshot
+		(:doc "Preserve the existing entry point with default presentation and no additional analysis.")
+		(params (snapshot &ProjectSnapshot) (roots &[][]u8) (config &[]u8)
+			(options &[]u8) (profile &[]u8) (flags &[]u8) (path &[]u8) (position u32)
+			(source &[]u8) (nodes &[]SourceNode) (file i32) (declaration i32) (digest &[]u8)
+			(error u32) (start u32) (end u32) (query u32) (target_info &InspectTarget)) (returns i32)
+		(body
+			(return (call inspect_checked_snapshot_with_presentation &snapshot &roots &config &options &profile &flags &path position &source &nodes file declaration &digest error start end query &target_info
+					(call default_inspect_presentation)))))
 
 )
