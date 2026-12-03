@@ -25,6 +25,7 @@ static inline uint32_t fixture_zero(uint32_t expected) {
 static inline uint32_t fixture_trace(uint32_t expected) {
 	uint32_t value = fixture_next(expected);
 	(void)putchar((int)('0' + value));
+	(void)fflush(stdout);
 	return value;
 }
 
