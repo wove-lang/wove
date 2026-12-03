@@ -8,6 +8,8 @@ writable record place. The cases compare receiver, slash-path, canonical
 field-get, and explicit-loan forms for primitive and record elements, local
 and mutable-reference roots, nested paths, nominal imports, and generic
 whole-field types. Owning elements retain replacement cleanup.
+The shared `replace` path returns the previous scalar or owner intact and
+leaves the incoming value in the original field slot.
 
 Native order probes require exactly one index evaluation followed by one
 value evaluation, including before bounds failure. Negative JSON/human rows
