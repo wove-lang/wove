@@ -33,6 +33,19 @@ cleanup still retires its live siblings. The existing root availability guard
 makes this a terminal parent use in the seed subset; it does not introduce a
 general partial-move engine or native owner clearing.
 
+Detached loader records also transfer owned array fields and parser records
+containing ordinary record arrays. These transfers clear the selected slot
+while preserving unaffected siblings and the parent's recursive cleanup.
+Owned job-array parameters and record removal use the existing descriptor
+and live-slot transfer operations.
+
+Retained-worker lowering preserves shared pool parameters as pointers to the
+original owner slot, including helper forwarding. Lazy construction, blocking
+reservation, direct record-handler submission, receipt queues, joins and owner
+close/drop use the ordinary runtime ABI and nominal record drop adapters.
+`make test-seed-workers` checks seed-generated native execution, forwarding
+and cleanup through native thread and allocation ledgers.
+
 Shared value prefixes reuse canonical borrow checking: `&row/field`,
 `&rows[index]`, `&rows[index]/field`, and `&(expression)` preserve the
 seed's existing supported place and view capabilities. Attached suffixes

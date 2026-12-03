@@ -10,13 +10,19 @@ named Wove owner contains an owning Wove record whose members recursively use
 primitive scalars and owned byte arrays. It captures the actual child value,
 clears only that child's slot to its existing null-safe empty representation,
 and keeps the normal unconditional parent cleanup. Native owners, optional or
-indexed projections, borrowed roots, and direct byte-field moves are outside
-this slice.
+indexed projections, and borrowed roots are outside this slice.
 
 The existing root availability guard conservatively makes this a terminal use
 of the containing binding. It does not add general per-field partial-move
 tracking or change the native language's ownership rules. Whole-binding moves,
 parameter handling, constructor/result transfer and cleanup retain their paths.
+
+The source-loader lowering additionally accepts direct owned byte-array fields
+and detached parser records containing ordinary record arrays. Those transfers
+clear only the selected field, preserving unaffected siblings without adding
+per-field loan validation to the trusted seed. `byte-field.wove` is an accepted
+seed fixture; the retained-worker fixture exercises sibling reads, nested
+parser arrays and balanced cleanup after these transfers.
 
 `terminal.wove` uses the real source/result shape: program/arguments siblings,
 a capture with output/trace owners and a nonzero scalar status. Six exercises
