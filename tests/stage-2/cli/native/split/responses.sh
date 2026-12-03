@@ -32,26 +32,6 @@ run42 ./response-target
 run42 ./response-include
 "$python" "$actions" --calls "$fixtures/calls-response-include.jsonc"
 
-# Native context failure preserves previous image/C/database artifacts and never starts object compilation.
-cp "$fixtures/response-project.jsonc" outside.json
-"$python" "$actions" --snapshot "$fixtures/snapshot-response.jsonc" context-before.json
-for failure in symlink status; do
-	: >"$WOVE_CLANG_LOG"
-	actual=0
-	WOVE_CLANG_AFTER_SUCCESS="@$fixtures/mutate-context-$failure.jsonc" \
-		"$compiler" bin main.wove -o response-profile >compile.out 2>compile.err || actual=$?
-	test ! -s compile.out
-	case "$failure" in
-		symlink) test "$actual" = 1 ;;
-		status) test "$actual" = 17 ;;
-	esac
-	"$python" "$actions" --json compile.err "$fixtures/context-$failure-failure.jsonc"
-	"$python" "$actions" --calls "$fixtures/calls-reservation.jsonc"
-	"$python" "$actions" --snapshot "$fixtures/snapshot-response.jsonc" context-after.json
-	cmp context-before.json context-after.json
-	test -z "$(find . -maxdepth 1 -name '.wovec-bin.*' -print)"
-done
-
 # The selected profile's opaque linker response follows the same executable and library route.
 cp "$fixtures/response-project.jsonc" wovec.jsonc
 : >"$WOVE_CLANG_LOG"
@@ -73,3 +53,23 @@ done
 "$compiler" bin library.wove --profile=include-response
 run42 ./consumer
 "$python" "$actions" --calls "$fixtures/calls-response-include.jsonc"
+
+# Native context failure preserves previous image/C/database artifacts and never starts object compilation.
+cp "$fixtures/response-project.jsonc" outside.json
+"$python" "$actions" --snapshot "$fixtures/snapshot-response.jsonc" context-before.json
+for failure in symlink status; do
+	: >"$WOVE_CLANG_LOG"
+	actual=0
+	WOVE_CLANG_AFTER_SUCCESS="@$fixtures/mutate-context-$failure.jsonc" \
+		"$compiler" bin main.wove -o response-profile >compile.out 2>compile.err || actual=$?
+	test ! -s compile.out
+	case "$failure" in
+		symlink) test "$actual" = 1 ;;
+		status) test "$actual" = 17 ;;
+	esac
+	"$python" "$actions" --json compile.err "$fixtures/context-$failure-failure.jsonc"
+	"$python" "$actions" --calls "$fixtures/calls-reservation.jsonc"
+	"$python" "$actions" --snapshot "$fixtures/snapshot-response.jsonc" context-after.json
+	cmp context-before.json context-after.json
+	test -z "$(find . -maxdepth 1 -name '.wovec-bin.*' -print)"
+done
