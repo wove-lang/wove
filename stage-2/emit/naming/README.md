@@ -134,3 +134,24 @@ That one pair took 41.85 and 43.44 seconds. Its phase packets reported 162 and
 compile/link phase. This is bounded shared-host evidence, not a causal timing
 conclusion or a speedup claim. Compact display spans and component framing are
 tracked separately in [#1671](https://github.com/wove-lang/wove/issues/1671).
+
+
+## Compact format comparison
+
+A matched-input comparison used frozen compiler source `ae121f5c` and its
+unchanged version asset, profile, flags, canonical input root and native
+toolchain. The existing final compiler and the format-v2 final from `427955fd8`
+compiled that same input:
+
+| Complete artifact | Existing format | Format v2 | Reduction |
+| --- | ---: | ---: | ---: |
+| Emitted C | 16,035,401 bytes | 11,712,234 bytes | 26.96% |
+| Native executable | 3,338,296 bytes | 3,140,616 bytes | 5.92% |
+
+Both products report `wovec 0.0.261203.0506-ae121f5`. Each compiler's explicit C
+emission equals the complete C retained by its native build. The input checkout
+was clean and its source tree was unchanged. Module keys include canonical
+paths, so these totals belong to that shared input root. The comparison measures
+complete artifacts, including typedefs and optimized-away declarations in C;
+it makes no compilation-time or speedup claim. The earlier framing measurements
+above remain historical evidence.

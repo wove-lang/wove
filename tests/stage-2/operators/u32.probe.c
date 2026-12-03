@@ -9,10 +9,10 @@
 #undef main
 
 int wove_emitted_main(int argc, char **argv);
-uint32_t wgf_MvM0rHueJ5t2fadVThlJG3Z7GONSY2WWuxvhhkAYk9tbDfN00000002666e00000003616464E(uint32_t, uint32_t);
-uint32_t wgf_MvM0rHueJ5t2fadVThlJG3Z7GONSY2WWuxvhhkAYk9tbDfN00000002666e000000087375627472616374E(uint32_t, uint32_t);
-uint32_t wgf_MvM0rHueJ5t2fadVThlJG3Z7GONSY2WWuxvhhkAYk9tbDfN00000002666e0000000b6f7264657265645f616464E(wvrt_mut_slice);
-uint32_t wgf_MvM0rHueJ5t2fadVThlJG3Z7GONSY2WWuxvhhkAYk9tbDfN00000002666e000000106f7264657265645f7375627472616374E(wvrt_mut_slice);
+uint32_t wgf_RVPqBmAg7Nq6umGM_add(uint32_t, uint32_t);
+uint32_t wgf_RVPqBmAg7Nq6umGM_subtract(uint32_t, uint32_t);
+uint32_t wgf_RVPqBmAg7Nq6umGM_ordered_add(wvrt_mut_slice);
+uint32_t wgf_RVPqBmAg7Nq6umGM_ordered_subtract(wvrt_mut_slice);
 
 // Report the full-width wrap results and count the effects of each operand.
 int main(int argc, char **argv) {
@@ -20,10 +20,10 @@ int main(int argc, char **argv) {
 	uint8_t sub_state = 0;
 	const wvrt_mut_slice addition = {&add_state, 1, sizeof add_state};
 	const wvrt_mut_slice subtraction = {&sub_state, 1, sizeof sub_state};
-	const uint32_t ordered_add = wgf_MvM0rHueJ5t2fadVThlJG3Z7GONSY2WWuxvhhkAYk9tbDfN00000002666e0000000b6f7264657265645f616464E(addition);
-	const uint32_t ordered_subtract = wgf_MvM0rHueJ5t2fadVThlJG3Z7GONSY2WWuxvhhkAYk9tbDfN00000002666e000000106f7264657265645f7375627472616374E(subtraction);
+	const uint32_t ordered_add = wgf_RVPqBmAg7Nq6umGM_ordered_add(addition);
+	const uint32_t ordered_subtract = wgf_RVPqBmAg7Nq6umGM_ordered_subtract(subtraction);
 	return printf("%d %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 " %u %u\n",
-		wove_emitted_main(argc, argv), wgf_MvM0rHueJ5t2fadVThlJG3Z7GONSY2WWuxvhhkAYk9tbDfN00000002666e00000003616464E(UINT32_MAX, 1), wgf_MvM0rHueJ5t2fadVThlJG3Z7GONSY2WWuxvhhkAYk9tbDfN00000002666e000000087375627472616374E(0, 1),
-		wgf_MvM0rHueJ5t2fadVThlJG3Z7GONSY2WWuxvhhkAYk9tbDfN00000002666e00000003616464E(INT32_MAX, 1), wgf_MvM0rHueJ5t2fadVThlJG3Z7GONSY2WWuxvhhkAYk9tbDfN00000002666e000000087375627472616374E(UINT32_MAX, INT32_MAX),
+		wove_emitted_main(argc, argv), wgf_RVPqBmAg7Nq6umGM_add(UINT32_MAX, 1), wgf_RVPqBmAg7Nq6umGM_subtract(0, 1),
+		wgf_RVPqBmAg7Nq6umGM_add(INT32_MAX, 1), wgf_RVPqBmAg7Nq6umGM_subtract(UINT32_MAX, INT32_MAX),
 		ordered_add, ordered_subtract, (unsigned)add_state, (unsigned)sub_state) < 0;
 }

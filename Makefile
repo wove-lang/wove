@@ -143,6 +143,7 @@ DESCRIPTOR_FORMAL_CHECK := $(STAGE2)/scalar/descriptor_formals
 NUMERIC_SITE_CHECK := $(STAGE2)/scalar/numeric_sites
 SOURCE_SCAN := $(STAGE2)/source_scan
 SOURCE_PROBE_ROOT := tests/support/source_probe/main.wove
+NAMING_FACTS := $(STAGE2)/emit/name-facts
 SEED_SOURCE_ABI := $(STAGE1)/source-abi
 SEED_SOURCE_ABI_ROOT := tests/stage-2/source_scan.wove
 SEED_SOURCE_ABI_EMITTER := tests/stage-2/emit_source_probe.py
@@ -579,6 +580,11 @@ test-native-discovery:
 test-native-debug:
 	sh "$(NATIVE_CLI_FIXTURES)/debug/check.sh" "$(PYTHON)" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/debug/cases.tsv"
 
+# Project checked names through the existing supplied-graph transport, independently of generated C.
+$(NAMING_FACTS): tests/stage-2/emit/naming/supplied.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	@mkdir -p "$(@D)"
+	"$(TEST_COMPILER)" bin "$<" --jobs 1 -o "$@"
+
 # Check source formatting and filesystem replacement through a relocated compiler.
 test-native-fmt:
 	sh "$(NATIVE_CLI_FIXTURES)/fmt/check.sh" "$(PYTHON)" "$(abspath $(TEST_COMPILER))"
@@ -613,8 +619,8 @@ test-native-library: test-native-library-cases test-native-library-units
 test-native-library-cases:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/library/check.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/library/cases.jsonc"
 
-test-native-library-units: $(SOURCE_SCAN)
-	$(PYTHON) tests/stage-2/check_library_units.py "$(SOURCE_SCAN)" "$(TEST_COMPILER)" tests/stage-2/numbered_units/library.jsonc
+test-native-library-units: $(SOURCE_SCAN) $(NAMING_FACTS)
+	$(PYTHON) tests/stage-2/check_library_units.py "$(SOURCE_SCAN)" "$(TEST_COMPILER)" "$(NAMING_FACTS)" tests/stage-2/numbered_units/library.jsonc
 
 test-native-emission:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/emission/check.py" "$(BOOTSTRAP_COMPILER)" "$(NATIVE_COMPILER)" "$(NATIVE_CLI_FIXTURES)/emission/cases.tsv"
