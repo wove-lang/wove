@@ -3,6 +3,8 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Own one invocation's canonical module tokens and declaration spellings before any C measurement or rendering.")
 
+	(use wove-file "./drops.wove" (only (type NativeDrops) empty_native_drops prepare_native_drops))
+
 	(use wove-file "./native.wove" (only (type NativeTargets) empty_native_targets prepare_native_targets_for_mode))
 
 	(use wove-file "../prepared/helpers.wove" (only (type PreparedHelpers)))
@@ -25,7 +27,7 @@
 
 	(use wove-file "../../scalar/trees.wove" (only (type ScalarTree) tree_owner))
 
-	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction) checked_function_count))
+	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter) checked_function_count))
 
 	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord)))
 
@@ -41,13 +43,13 @@
 		(:doc "Keep ownership outside writer APIs; table indices select existing names but never enter their bytes.")
 		(fields (modules ModuleNames) (spellings NameBuffer)
 			(functions ([] NameRange)) (records ([] NameRange)) (nodes ([] NameRange))
-			(error u32) (file i32) (start u32) (end u32) (native NativeTargets)))
+			(error u32) (file i32) (start u32) (end u32) (native NativeTargets) (drops NativeDrops)))
 
 	(fn empty_name_plan
 		(:doc "Represent an unavailable or intentionally unprepared naming context without a fake module identity.")
 		(params) (returns NamePlan)
 		(body
-			(return (NamePlan.new (modules (call empty_module_names 0u32)) (spellings (call new_name_buffer)) (native (call empty_native_targets))
+			(return (NamePlan.new (modules (call empty_module_names 0u32)) (spellings (call new_name_buffer)) (native (call empty_native_targets)) (drops (call empty_native_drops))
 				(functions ([]:alloc NameRange 0u32)) (records ([]:alloc NameRange 0u32)) (nodes ([]:alloc NameRange 0u32))
 				(error 0u32) (file -1i32) (start 0u32) (end 0u32)))))
 
@@ -127,7 +129,7 @@
 			(let error modules/error) (let file modules/file) (let start modules/start) (let end modules/end)
 			(let native (call prepare_native_targets_for_mode &nodes &functions &expressions module_mode))
 			(let native_complete native/complete)
-			(let-mut plan (NamePlan.new (modules (move modules)) (spellings (call new_name_buffer)) (native (move native))
+			(let-mut plan (NamePlan.new (modules (move modules)) (spellings (call new_name_buffer)) (native (move native)) (drops (call empty_native_drops))
 				(functions ([]:alloc NameRange functions.len)) (records ([]:alloc NameRange records.len))
 				(nodes ([]:alloc NameRange nodes.len)) (error error) (file file) (start start) (end end)))
 			(if error.not-eqz (then (return (move plan))))
@@ -224,7 +226,22 @@
 	(fn prepare_module_name_plan
 		(:doc "Reuse the same cached function keys and registry while preparing exact cross-owner native target uses for independent module emission.")
 		(params (arena &[]u8) (files &[]SuppliedFile) (trees &[]ScalarTree) (nodes &[]SourceNode)
-			(functions &[]ScalarFunction) (records &[]ScalarRecord) (statements &[]ScalarStatement)
+			(functions &[]ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement)
 			(expressions &[]ScalarExpression) (helpers &PreparedHelpers)) (returns NamePlan)
-		(body (return (call prepare_name_plan_mode &arena &files &trees &nodes &functions &records &statements &expressions &helpers (bool true)))))
+		(body
+			(let drops (call prepare_native_drops &arena &trees &nodes &records &functions &parameters &statements &expressions &helpers))
+			(let complete drops/complete)
+			(let-mut plan (call prepare_name_plan_mode &arena &files &trees &nodes &functions &records &statements &expressions &helpers (bool true)))
+			(if complete.not (then (set plan/error invalid_name_input) (return (move plan))))
+			(for
+				(:doc "Cache each selected native type's original defining key once; its drop address uses a dedicated role of that key.")
+				(let row) &drops/rows
+				(body
+					(let start (call name_width &plan/spellings))
+					(call append_raw_owner &arena &nodes &plan/modules drops/owners[row] row.to-i32 0u32 (&mut plan/spellings))
+					(let end (call name_width &plan/spellings))
+					(call store_name_range (&mut plan/nodes) row start end)))
+			(set plan/drops (move drops))
+			(if plan/spellings/error.not-eqz (then (set plan/error plan/spellings/error)))
+			(return (move plan))))
 )
