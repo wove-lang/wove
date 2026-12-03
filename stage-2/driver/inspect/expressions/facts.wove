@@ -3,21 +3,46 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Prepare the bounded selected-expression projection once before serialization retries, without another graph pass or semantic analysis.")
 
-	(use wove-file "./select.wove" (only (type ExpressionInstance) (type ExpressionSelection) select_expression_instances))
+	(use wove-file "./select.wove" (only (type ExpressionInstance) (type ExpressionSelection) select_expression_instances original_expression_row))
 	(use wove-file "./binding.wove" (only selected_local_binding))
 	(use wove-file "./place.wove" (only (type ExpressionPlace) no_expression_place expression_place_fact))
 	(use wove-file "./provenance.wove" (only (type ExpressionProvenance) no_expression_provenance expression_provenance_fact))
 	(use wove-file "./roles.wove" (only expression_role (value expression_write_role)))
 	(use wove-file "../plan.wove" (only (type FunctionPlan)))
+	(use wove-file "../../../scalar/syntax.wove" (only is_direct_call (value fn_ref_kind)))
 
+	(struct ExpressionLink
+		(:doc "A retained evaluated operand keeps its checked row/type and validated original source row; a missing origin publishes no source identity.")
+		(fields (row i32) (origin i32) (type u32)))
 
 	(struct ExpressionFact
 		(:doc "Cache selected type, role, place and immediate provenance independently of JSON capacity; the hit preserves original and normalized identities.")
-		(fields (hit ExpressionInstance) (type u32) (role u32) (place ExpressionPlace) (provenance ExpressionProvenance)))
+		(fields (hit ExpressionInstance) (type u32) (role u32) (target i32) (place ExpressionPlace) (provenance ExpressionProvenance)
+			(receiver ExpressionLink) (index ExpressionLink) (source_argument ExpressionLink) (scratch_argument ExpressionLink)))
 
 	(struct ExpressionFacts
 		(:doc "Own one completed bounded source selection and its prepared projections for all output attempts.")
 		(fields (selection ExpressionSelection) (rows []ExpressionFact)))
+
+	(fn no_expression_link
+		(:doc "Represent an unavailable evaluated operand without reserving any valid source or IR row.")
+		(params) (returns ExpressionLink)
+		(body (return (ExpressionLink.new (row -1i32) (origin -1i32) (type 0u32)))))
+
+	(fn checked_expression_link
+		(:doc "Cache only a visited typed operand with a nonempty authored span, never an expected-type placeholder or synthetic head.")
+		(params (plan &FunctionPlan) (instance i32) (row i32)) (returns ExpressionLink)
+		(body
+			(if (plan/bodies_valid.not.or row.ltz) (then (return (call no_expression_link))))
+			(let expressions &plan/expressions) (let functions &plan/functions) (let nodes &plan/nodes)
+			(if (row.to-u32.not-lt expressions.len) (then (return (call no_expression_link))))
+			(let value expressions[row.to-u32])
+			(if (value/kind.eqz.or value/type.eqz) (then (return (call no_expression_link))))
+			(let original (call original_expression_row &nodes functions[instance.to-u32] row))
+			(if original.ltz (then (return (call no_expression_link))))
+			(let source nodes[original.to-u32])
+			(if (bool:not (source/end.gt source/start)) (then (return (call no_expression_link))))
+			(return (ExpressionLink.new (row row) (origin original) (type value/type)))))
 
 	(fn expression_instance_at
 		(:doc "Copy one POD hit through a short selection loan before its owner is moved into the final fact bundle.")
@@ -28,8 +53,10 @@
 		(:doc "Keep a checked local write destination distinct from an evaluated expression, using only the accepted statement's exact selected declaration.")
 		(params (arena &[]u8) (plan &FunctionPlan) (hit ExpressionInstance)) (returns ExpressionFact)
 		(body
-			(let-mut fact (ExpressionFact.new (hit hit) (type 0u32) (role 0u32)
-				(place (call no_expression_place)) (provenance (call no_expression_provenance))))
+			(let-mut fact (ExpressionFact.new (hit hit) (type 0u32) (role 0u32) (target -1i32)
+				(place (call no_expression_place)) (provenance (call no_expression_provenance))
+				(receiver (call no_expression_link)) (index (call no_expression_link))
+				(source_argument (call no_expression_link)) (scratch_argument (call no_expression_link))))
 			(if plan/bodies_valid.not (then (return fact)))
 			(let functions &plan/functions) (let expressions &plan/expressions) (let statements &plan/statements) (let nodes &plan/nodes)
 			(let function functions[hit/instance.to-u32])
@@ -49,9 +76,19 @@
 					(set fact/place/writable (binding/known.and binding/rebindable))
 					(return fact)))
 			(set fact/type expressions[hit/row.to-u32]/type)
+			(let value expressions[hit/row.to-u32])
+			(if
+				(:doc "A direct call or function value retains its exact selected signature; other target payloads use different namespaces.")
+				(bool:and (bool:or (call is_direct_call value/kind) (value/kind.eq fn_ref_kind))
+					(value/target.not-ltz.and (value/target.lt plan/signatures/functions)))
+				(then (set fact/target value/target)))
 			(set fact/role (call expression_role &arena &plan hit/row))
 			(set fact/place (call expression_place_fact &arena &plan function hit/row))
 			(set fact/provenance (call expression_provenance_fact &arena &plan function hit/row))
+			(set fact/receiver (call checked_expression_link &plan hit/instance fact/place/receiver))
+			(set fact/index (call checked_expression_link &plan hit/instance fact/place/index))
+			(set fact/source_argument (call checked_expression_link &plan hit/instance fact/provenance/argument))
+			(set fact/scratch_argument (call checked_expression_link &plan hit/instance fact/provenance/scratch))
 			(return fact)))
 
 	(fn collect_expression_facts
