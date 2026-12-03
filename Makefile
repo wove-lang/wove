@@ -243,10 +243,10 @@ stage-2: $(NATIVE_COMPILER)
 
 # Compare complete module inventories from the same graph and exercise the final executable.
 self-host: $(FINAL_COMPILER)
-	"$(FINAL_COMPILER)" bin --release "$(COMPILER_ROOT)" -o "$(SELF_HOST_VERIFIED)"
+	"$(FINAL_COMPILER)" build --release "$(COMPILER_ROOT)" -o "$(SELF_HOST_VERIFIED)"
 	diff -qr "$(STAGE2)/.wovec-cache/default/wovec/bin/modules" "$(BUILD_DIR)/.wovec-cache/release/wovec/bin/modules"
 	diff -qr "$(STAGE2)/.wovec-cache/default/wovec/bin/modules" "$(STAGE2)/.wovec-cache/release/wovec-self-hosted/bin/modules"
-	"$(FINAL_COMPILER)" bin "$(NATIVE_CLI_FIXTURES)/input.wove" -o "$(SELF_HOST_SMOKE)"
+	"$(FINAL_COMPILER)" build "$(NATIVE_CLI_FIXTURES)/input.wove" -o "$(SELF_HOST_SMOKE)"
 	@status=0; "$(SELF_HOST_SMOKE)" || status=$$?; test "$$status" -eq 42
 	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) "$(SELF_HOST_FIXTURES)/check_only.py" "$(FINAL_COMPILER)" "$(BUILD_VERSION)"
 
@@ -275,7 +275,7 @@ test-native-generic-integer-facts: $(TEST_COMPILER) $(STAGE2)/generics/native-ke
 # Compile the checked-key fixture with the final compiler and strict native sanitizer checks.
 $(STAGE2)/generics/native-keys: tests/stage-2/generics/native_keys.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	mkdir -p "$(@D)"
-	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags \
 		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
 		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
 
@@ -288,7 +288,7 @@ test-stage-2-callable-storage-keys: $(STAGE2)/generics/callable-keys
 # Build the retained-signature fixture through the public compiler with native sanitizer checks.
 $(STAGE2)/generics/callable-keys: tests/stage-2/generics/callable_keys.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	mkdir -p "$(@D)"
-	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags \
 		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
 		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
 
@@ -420,7 +420,7 @@ test-inspect-modules: $(STAGE2)/inspect/modules
 
 $(STAGE2)/inspect/modules: tests/stage-2/inspect/modules/main.wove $(COMPILER_BUILD_INPUTS) $(TEST_COMPILER)
 	@mkdir -p "$(@D)"
-	"$(TEST_COMPILER)" bin "$<" -o "$@"
+	"$(TEST_COMPILER)" build "$<" -o "$@"
 
 # Compare indexed source coordinates at every byte, including CRLF and UTF-8 interiors.
 .PHONY: test-inspect-context
@@ -439,7 +439,7 @@ test-inspect-native-retry: $(STAGE2)/inspect/native-retry
 
 $(STAGE2)/inspect/native-retry: tests/stage-2/inspect/native_facts/main.wove $(COMPILER_BUILD_INPUTS) $(TEST_COMPILER)
 	@mkdir -p "$(@D)"
-	"$(TEST_COMPILER)" bin "$<" -o "$@"
+	"$(TEST_COMPILER)" build "$<" -o "$@"
 
 # Validate declaration allocations independently of any compiler executable or bootstrap path.
 .PHONY: test-expression-kinds
@@ -477,7 +477,7 @@ test-inspect-fields: $(STAGE2)/inspect/fields
 
 $(STAGE2)/inspect/fields: tests/stage-2/inspect/fields/rows.wove $(COMPILER_BUILD_INPUTS) $(TEST_COMPILER)
 	@mkdir -p "$(@D)"
-	"$(TEST_COMPILER)" bin "$<" -o "$@"
+	"$(TEST_COMPILER)" build "$<" -o "$@"
 
 # Exercise shared scalar observations and their normal compatibility wrapper through the final compiler.
 .PHONY: test-native-scalar-observation
@@ -487,7 +487,7 @@ test-native-scalar-observation: $(STAGE2)/scalar-facts/main $(STAGE2)/scalar-fac
 
 $(addprefix $(STAGE2)/scalar-facts/,main prefix): $(STAGE2)/scalar-facts/%: tests/stage-2/scalar_facts/%.wove tests/stage-2/scalar_facts/prefix.c $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS)
 	@mkdir -p "$(@D)"
-	"$(TEST_COMPILER)" bin "$<" -o "$@"
+	"$(TEST_COMPILER)" build "$<" -o "$@"
 
 # Check the navigation-only planner through the normal final compiler and external data.
 .PHONY: test-inspect-plan
@@ -496,7 +496,7 @@ test-inspect-plan: $(STAGE2)/inspect/plan
 
 $(STAGE2)/inspect/plan: tests/stage-2/inspect/plan.wove stage-2/driver/inspect/plan.wove $(COMPILER_BUILD_INPUTS) $(TEST_COMPILER)
 	@mkdir -p "$(@D)"
-	"$(TEST_COMPILER)" bin "$<" -o "$@"
+	"$(TEST_COMPILER)" build "$<" -o "$@"
 
 # Check exact local/formal identities, callable shapes and signature/body publication boundaries.
 .PHONY: test-inspect-bindings
@@ -505,7 +505,7 @@ test-inspect-bindings: $(STAGE2)/inspect/bindings
 
 $(STAGE2)/inspect/bindings: tests/stage-2/inspect/bindings/rows.wove $(COMPILER_BUILD_INPUTS) $(TEST_COMPILER)
 	@mkdir -p "$(@D)"
-	"$(TEST_COMPILER)" bin "$<" -o "$@"
+	"$(TEST_COMPILER)" build "$<" -o "$@"
 
 # Exercise the exact compiler-needed owning Boolean array through both producers and a cleanup ledger.
 .PHONY: test-seed-owned-bool test-native-owned-bool
@@ -594,7 +594,7 @@ test-stage-2-compile-environment: $(STAGE2)/environment-lookup $(SOURCE_SCAN)
 	WOVE_TEST_CLANG="$(CLANG)" $(PYTHON) tests/stage-2/environment/check.py "$(SOURCE_SCAN)" stage-1/emit.py runtime tests/stage-2/environment/cases.jsonc
 
 $(STAGE2)/environment-lookup: tests/stage-2/environment_lookup.wove $(TEST_COMPILER)
-	"$(TEST_COMPILER)" bin "$<" -o "$@"
+	"$(TEST_COMPILER)" build "$<" -o "$@"
 test-stage-2-native-interop: $(NATIVE_INTEROP_CHECKS) $(NATIVE_HEADER_TESTS)
 
 # Give independent numbered-build cases to Make's existing workers.
@@ -660,7 +660,7 @@ $(WORKER_SCOPE_OBSERVER): $(WORKER_FIXTURES)/scope.c $(RUNTIME_HEADER) Makefile
 
 $(EMISSION_FACTS): tests/stage-2/emit/facts/main.wove $(wildcard tests/stage-2/emit/facts/*.wove) $(COMPILER_BUILD_INPUTS) $(TEST_COMPILER)
 	mkdir -p "$(@D)"
-	"$(TEST_COMPILER)" bin "$<" -o "$@"
+	"$(TEST_COMPILER)" build "$<" -o "$@"
 
 # Exercise canonical export admission through its real generated header and C consumer.
 .PHONY: test-native-c-ext-library
@@ -719,7 +719,7 @@ test-native-target-scope: $(STAGE2)/target-scope-controls
 
 # Build the target-scope API fixture with ordinary installed-compiler settings.
 $(STAGE2)/target-scope-controls: tests/stage-2/target_scope/main.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS)
-	"$(TEST_COMPILER)" bin "$<" --jobs 1 -o "$@"
+	"$(TEST_COMPILER)" build "$<" --jobs 1 -o "$@"
 
 test-native-discovery:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/discovery/check.py" "$(BOOTSTRAP_COMPILER)" "$(NATIVE_COMPILER)"
@@ -730,7 +730,7 @@ test-native-debug:
 # Project checked names through the existing supplied-graph transport, independently of generated C.
 $(NAMING_FACTS): tests/stage-2/emit/naming/supplied.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	@mkdir -p "$(@D)"
-	"$(TEST_COMPILER)" bin "$<" --jobs 1 -o "$@"
+	"$(TEST_COMPILER)" build "$<" --jobs 1 -o "$@"
 
 # Check source formatting and filesystem replacement through a relocated compiler.
 test-native-fmt:
@@ -1025,7 +1025,7 @@ test-stage-2-config: $(CONFIG_PROGRAM) $(STAGE2)/config/paths
 
 # Exercise configured-path expansion against supplied environment snapshots.
 $(STAGE2)/config/paths: $(CONFIG_FIXTURES)/paths.wove stage-2/config/paths.wove $(TEST_COMPILER)
-	"$(TEST_COMPILER)" bin "$<" -o "$@"
+	"$(TEST_COMPILER)" build "$<" -o "$@"
 
 # Run the generated inline-test entry against the separate Wove runner archive.
 test-stage-2-inventory: export WOVE_TEST_CLANG = $(CLANG)
@@ -1075,7 +1075,7 @@ test-stage-2-object-jobs: $(STAGE2)/object-jobs
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$<" "$(OBJECT_JOB_FIXTURES)/cases.tsv"
 
 $(STAGE2)/object-jobs: $(addprefix $(OBJECT_JOB_FIXTURES)/,main.wove tool.py scenarios.jsonc) $(TEST_COMPILER)
-	"$(TEST_COMPILER)" bin "$<" -o "$@"
+	"$(TEST_COMPILER)" build "$<" -o "$@"
 
 # Emit a private scalar foreign unit and build it through the staged object runner.
 .PHONY: test-stage-2-foreign-units
@@ -1088,7 +1088,7 @@ test-stage-2-staged-build: $(STAGE2)/staged-build
 	$(PYTHON) "$(STAGED_BUILD_FIXTURES)/check.py" "$<" $(call shell_quote,$(CLANG)) "$(STAGED_BUILD_FIXTURES)/cases.jsonc"
 
 $(STAGE2)/staged-build: $(STAGED_BUILD_FIXTURES)/main.wove $(TEST_COMPILER)
-	"$(TEST_COMPILER)" bin "$<" -o "$@"
+	"$(TEST_COMPILER)" build "$<" -o "$@"
 
 # Exercise entry preparation, input inspection, publication and discard through the shared driver.
 .PHONY: test-stage-2-prepared-entry
@@ -1097,7 +1097,7 @@ test-stage-2-prepared-entry: $(STAGE2)/prepared-entry
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" "$<" "$(PREPARED_ENTRY_FIXTURES)/cases.tsv"
 
 $(STAGE2)/prepared-entry: $(PREPARED_ENTRY_FIXTURES)/main.wove stage-2/driver/prepared/entry.wove $(TEST_COMPILER)
-	"$(TEST_COMPILER)" bin "$<" --jobs 1 -o "$@"
+	"$(TEST_COMPILER)" build "$<" --jobs 1 -o "$@"
 
 # Check generated C, archived JSON, and live tool invocation.
 test-stage-2-clang: test-stage-2-ast $(AST_LIVE) $(MEMBER_INDEX_CHECK) $(SCALAR_KIND_CHECK)
@@ -1139,7 +1139,7 @@ test-stage-2-cache: $(CACHE_PROGRAMS)
 	$(PYTHON) "$(CACHE_FIXTURES)/check.py" "$(STAGE2)/cache/store" "$(CACHE_FIXTURES)/cases.jsonc"
 
 $(CACHE_PROGRAMS): $(STAGE2)/cache/%: $(CACHE_FIXTURES)/%.wove $(TEST_COMPILER)
-	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags \
 		$(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) -o "$@"
 
 # Exercise the seed's programs, diagnostics, and emitted headers independently.
@@ -1236,7 +1236,7 @@ $(STAGE2)/source/constructors: tests/stage-2/constructors/structure.wove $(TEST_
 
 # Exercise bracket heads, source trees and existing operation IDs through the public compiler.
 $(ARRAY_SYNTAX_HEADS) $(ARRAY_SYNTAX_KEYWORDS): $(STAGE2)/source/array-%: tests/stage-2/array_syntax/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS)
-	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags \
 		$(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) -o "$@"
 
 # Check the current Git commit or explicit override on each native build.
@@ -1259,7 +1259,7 @@ endef
 define build_with_wovec
 	$(call build_versioned,printf 'Building %s\n' "$@"; \
 		$(PYTHON) "$(BUILD_COMMAND)" \
-		"$<" bin --time $(1) $(2))
+		"$<" build --time $(1) $(2))
 endef
 
 $(NATIVE_COMPILER): $(BOOTSTRAP_COMPILER) $(COMPILER_BUILD_INPUTS) $(BUILD_COMMAND) wovec.jsonc $(BUILD_VERSION) force-build-info
@@ -1270,7 +1270,7 @@ $(FINAL_COMPILER): $(NATIVE_COMPILER) $(COMPILER_BUILD_INPUTS) $(BUILD_COMMAND) 
 
 # Use the public final compiler while retaining each unit program's original C mode and flags.
 define build_unit_program
-	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --cstd c11 --clear-cflags \
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --cstd c11 --clear-cflags \
 		$(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) $(1) -o "$@"
 endef
 
@@ -1297,7 +1297,7 @@ $(SEED_BLAKE2B_PROBE): $(SEED_BLAKE2B_PROBE).c $(STAGE1)/runtime.o Makefile
 
 # The ordinary Wove entry loads each manifest file and retains the original target flags.
 $(CONFIG_PROGRAM): $(CONFIG_FIXTURES)/project.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
-	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --cstd c11 --clear-cflags \
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --cstd c11 --clear-cflags \
 		$(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) -o "$@"
 
 # The Wove driver preserves argument boundaries and all original resolver assertions.
