@@ -1,0 +1,121 @@
+(module scalar_provenance_record
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Assemble finalized Wove record values from evaluation-time operand snapshots and extract exact checked components with explicit required access obligations.")
+
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_record_type record_index is_generic_template))
+	(use wove-file "./context.wove" (only (type ProvenanceContext)))
+	(use wove-file "./evaluation.wove" (only evaluated_provenance))
+	(use wove-file "./values.wove" (only (type ValueComponent) (type LoanOrigins) (type StorageOrigins)
+		provenance_value provenance_component intern_provenance_value lookup_component_value))
+	(use wove-file "./leaf.wove" (only (type ProvenanceTransfer) unknown_provenance_transfer known_origin_transfer))
+	(use wove-file "./capture.wove" (only attach_value_obligations))
+
+	(fn checked_record_provenance
+		(:doc "Transfer an already finalized ordinary Wove constructor. Source-order effects have already happened; field order here canonicalizes checked ordinals without re-evaluating children or granting type/ownership/lifetime eligibility.")
+		(params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord)
+			(expressions &[]ScalarExpression) (site i32)) (returns ProvenanceTransfer)
+		(body
+			(if
+				(:doc "An earlier mandatory trap produces no normal record value and never a fabricated loan-free constructor.")
+				context/flow/reachable.not
+				(then (return (ProvenanceTransfer.new (normal (bool false)) (known (bool false)) (value 0u32)))))
+			(if
+				(:doc "Only an existing finalized constructor supplies a canonical record type and field chain.")
+				(site.ltz.or (site.to-u32.not-lt expressions.len))
+				(then (return (call unknown_provenance_transfer))))
+			(let row expressions[site.to-u32])
+			(if
+				(:doc "Other operations and descriptor/native contracts retain their dedicated transfer boundaries.")
+				(bool:or (row/kind.not-eq 50u32) (bool:not (call is_record_type row/type)))
+				(then (return (call unknown_provenance_transfer))))
+			(let index (call record_index row/type))
+			(if
+				(:doc "Missing nominal layouts cannot be reconstructed from field spellings.")
+				(index.ltz.or (index.to-u32.not-lt records.len))
+				(then (return (call unknown_provenance_transfer))))
+			(let layout records[index.to-u32])
+			(if
+				(:doc "Only an ordinary checked Wove struct is handled here; fixed, native, generic-template and synthetic layouts keep their existing separate rules.")
+				(bool:or (call is_generic_template layout)
+					(bool:or layout/name.not-gtz (layout/native.not-eqz.or layout/count.ltz)))
+				(then (return (call unknown_provenance_transfer))))
+			(let-mut components ([]:alloc ValueComponent layout/count.to-u32))
+			(for
+				(:doc "Every checked field ordinal starts with an explicit unknown child; omitted or incomplete facts never become empty provenance.")
+				(let ordinal) (range 0u32 layout/count.to-u32)
+				(body (components.set ordinal (ValueComponent.new (key ordinal.to-i32) (value 0u32)))))
+			(let-mut field row/first)
+			(let-mut count 0i32)
+			(while
+				(:doc "Read the finalized field wrappers in their original source order; values come only from the current evaluation's completed snapshots.")
+				field.not-ltz
+				(body
+					(if
+						(:doc "Malformed internal chains fail closed before any source-table access or unbounded traversal.")
+						(bool:or (count.not-lt layout/count)
+							(bool:or (field.to-u32.not-lt nodes.len) (field.to-u32.not-lt expressions.len)))
+						(then (return (call unknown_provenance_transfer))))
+					(let member expressions[field.to-u32])
+					(let source member/first)
+					(if
+						(:doc "Only the existing checked field ordinal and canonical value operand identify a component; no new name or type resolution runs here.")
+						(bool:or (member/kind.not-eq 51u32)
+							(bool:or (member/target.ltz.or (member/target.not-lt layout/count))
+								(source.ltz.or (source.to-u32.not-lt expressions.len))))
+						(then (return (call unknown_provenance_transfer))))
+					(let value (call evaluated_provenance &context/evaluation source))
+					(if
+						(:doc "A represented child keeps its already checked exact type; absent child zero remains explicit unknown in the assembled record.")
+						value.not-eqz
+						(then
+							(let fact (call provenance_value &context/values value))
+							(if
+								(:doc "An unrelated nominal value cannot be smuggled into a field merely by reusing its ordinal.")
+								(fact/type.not-eq expressions[source.to-u32]/type)
+								(then (return (call unknown_provenance_transfer))))))
+					(components.set member/target.to-u32 (ValueComponent.new (key member/target) (value value)))
+					(set count count.inc)
+					(set field nodes[field.to-u32]/next_sibling)))
+			(let value (call intern_provenance_value (&mut context/values) row/type
+				(LoanOrigins.new (identity 0u32)) (StorageOrigins.new (identity 0u32)) &components))
+			(return (call known_origin_transfer &context value))))
+
+	(fn checked_component_provenance
+		(:doc "Extract an exact checked record component after the caller proves complete receiver type shape and access. Canonical type/count and required receiver/place/inherited obligations come from that checked access; no borrow or copy permission is inferred.")
+		(params (context (mut ProvenanceContext)) (receiver u32) (checked_type u32) (checked_count u32)
+			(ordinal i32) (expected u32)
+			(required LoanOrigins) (storage StorageOrigins)) (returns ProvenanceTransfer)
+		(body
+			(if
+				(:doc "No normal predecessor cannot produce a detached child value.")
+				context/flow/reachable.not
+				(then (return (ProvenanceTransfer.new (normal (bool false)) (known (bool false)) (value 0u32)))))
+			(let parent (call known_origin_transfer &context receiver))
+			(if
+				(:doc "A raw known child cannot launder an unknown parent or unrepresented inherited obligations.")
+				parent/known.not
+				(then (return (call unknown_provenance_transfer))))
+			(let shape (call provenance_value &context/values receiver))
+			(if
+				(:doc "An incomplete or differently named receiver cannot acquire a complete shape merely because one raw child has known origins.")
+				(bool:or (shape/type.not-eq checked_type)
+					(bool:or (shape/count.not-eq checked_count) (ordinal.ltz.or (ordinal.to-u32.not-lt checked_count))))
+				(then (return (call unknown_provenance_transfer))))
+			(for
+				(:doc "Every checked field ordinal must be represented exactly; an array summary or sparse child list cannot stand in for the receiver's record shape.")
+				(let index) (range 0u32 checked_count)
+				(body
+					(let component (call provenance_component &context/values (shape/first.add index)))
+					(if (component/key.not-eq index.to-i32) (then (return (call unknown_provenance_transfer))))))
+			(let child (call lookup_component_value &context/values receiver ordinal))
+			(let fact (call provenance_value &context/values child))
+			(if
+				(:doc "The existing checked member type, including nominal identity, must match the immutable child exactly.")
+				(bool:or expected.eqz (fact/type.not-eq expected))
+				(then (return (call unknown_provenance_transfer))))
+			(let value (call attach_value_obligations (&mut context/values) child required storage))
+			(return (call known_origin_transfer &context value))))
+)
