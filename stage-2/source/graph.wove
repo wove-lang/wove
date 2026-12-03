@@ -32,8 +32,8 @@
 	(use wove-file "./types.wove" (only is_reserved_type_name))
 	(use wove-file "./tree_copy.wove" (only copy_tree))
 	(use wove-file "./c_scope.wove" (only connect_bridge_overlay))
-	(use wove-file "./c_headers.wove" (only (type HeaderMatch) find_c_header find_header_kind find_c_declaration))
-	(use wove-file "./c_dependencies.wove" (only connect_bridge_type))
+	(use wove-file "./c_headers.wove" (only (type HeaderMatch) find_c_header find_header_kind find_c_declaration find_c_member))
+	(use wove-file "./c_dependencies.wove" (only connect_bridge_dependency))
 	(use wove-file "./c_dependency_paths.wove" (only scoped_uses count_bridge_uses (type BridgeUse)))
 
 
@@ -1157,7 +1157,7 @@
 			(return (next.add rows))))
 
 	(fn write_c_dependency
-		(:doc "Publish a private type link and an include span when C needs its header.")
+		(:doc "Publish a private declaration link and an include span when C needs its header.")
 		(params (files &[]SuppliedFile) (trees &[]CScopeTree) (use BridgeUse)
 			(selector i32) (definition i32) (include bool) (bindings (mut []GraphBinding)) (count i32))
 		(returns GraphRead)
@@ -1191,7 +1191,7 @@
 					(set header_start 0u32)
 					(set header_end 0u32)))
 			(if
-				(:doc "A type selector points to its canonical definition even when the target is an overlay.")
+				(:doc "A private selector points to its canonical definition even when the target is an overlay.")
 				selector.not-ltz
 				(then
 					(set native_file (call c_scope_owner &trees definition))
@@ -1269,8 +1269,48 @@
 				owner header edge &selectors (&mut bindings)
 				offset context (&mut visiting) depth &flags))))
 
+
+	(fn check_c_dependency_constant
+		(:doc "Check a private constant through its defining provider's ordinary selection path, including that provider's private type dependencies. Scratch bindings never become consumer exports or numeric facts.")
+		(params (arena &[]u8) (files &[]SuppliedFile) (trees &[]CScopeTree)
+			(use BridgeUse) (name SourceNode) (offset i32) (capacity u32) (context SelectionContext)
+			(visiting (mut []CScopeVisit)) (depth i32) (flags &[]u8)) (returns GraphRead)
+		(body
+			(if
+				(:doc "A constant cannot depend on a scope already active on this import path.")
+				(call c_scope_visiting &visiting depth use/file use/node)
+				(then (return (call c_scope_error &files &trees use/owner offset use/start use/end 28u32))))
+			(if
+				(:doc "Use the same bounded depth as ordinary header prerequisite resolution.")
+				(depth.not-lt visiting.len.to-i32)
+				(then (return (call c_scope_error &files &trees use/owner offset use/start use/end 16u32))))
+			(let header (HeaderMatch.new (file use/file) (node use/node)
+				(start use/header_start) (end use/header_end) (error 0u32)
+				(default_file use/default_file) (default_node use/default_node) (replace (bool false))))
+			(let edge (GraphUse.new (start use/start) (end use/end)
+				(path_start use/start) (path_end use/end) (first 0i32) (limit 1i32)
+				(error 0u32) (provider 8u32) (path_known (bool true))))
+			(let-mut selectors ([]:alloc GraphSelector 1u32))
+			(selectors.set 0u32 (GraphSelector.new (original_start name/start) (original_end name/end)
+				(local_start name/start) (local_end name/end) (local_bare (bool true)) (error 0u32)
+				(namespace 2u32) (local_node -1i32)))
+			(let-mut scratch ([]:alloc GraphBinding capacity))
+			(let checked (call bind_c_header_scope &arena &files &arena use/owner header edge &selectors
+				(&mut scratch) 0i32 context (&mut visiting) depth &flags))
+			(if
+				(:doc "A missing request retains its importing span; a malformed declaration retains its defining file. Recovery keeps only the real committed binding prefix.")
+				checked/error.gtz
+				(then
+					(if
+						(:doc "The temporary selector uses arena offsets until attached to the original consumer file.")
+						checked/file.ltz
+						(then (return (call c_scope_error &files &trees use/owner offset checked/start checked/end checked/error))))
+					(return (GraphRead.new (next offset) (start checked/start) (end checked/end)
+						(error checked/error) (file checked/file) (conflict checked/conflict)))))
+			(return (call graph_read offset 0u32 0u32 0u32))))
+
 	(fn bind_c_dependencies
-		(:doc "Resolve bridge-local type selectors and record their ordered includes before public C bindings.")
+		(:doc "Resolve bridge-local type and constant selectors and record their ordered includes before public C bindings.")
 		(params (arena &[]u8) (files &[]SuppliedFile) (trees &[]CScopeTree)
 			(uses &[]BridgeUse) (length i32) (nodes (mut []SourceNode))
 			(bindings (mut []GraphBinding)) (offset i32) (context SelectionContext)
@@ -1301,48 +1341,70 @@
 							(if saved/error.gtz (then (return saved)))
 							(set count saved/next)))
 					(while
-						(:doc "Resolve each explicitly named type in the dependency's target provider.")
+						(:doc "Resolve each explicit native type or constant in its defining provider.")
 						row.not-ltz
 						(body
 							(let selector (call read_selector &arena &nodes row))
 							(if
-								(:doc "Bridge-local dependencies select only native types.")
-								(selector/error.gtz.or (selector/namespace.not-eq 1u32))
+								(:doc "Private dependencies select native types or immutable native constants.")
+								(selector/error.gtz.or
+									(bool:not (bool:or (selector/namespace.eq 1u32) (selector/namespace.eq 2u32))))
 								(then (return (call c_scope_error &files &trees
 									owner count selector/start selector/end 26u32))))
 							(let name nodes[selector/first.to-u32])
 							(let start name/start)
 							(let end name/end)
 							(let base trees[use/file.to-u32]/base)
-							(let found (call find_c_declaration &arena &nodes
-								(base.add use/node) &arena
-								start end 1u32 context &flags))
+							(let-mut found_declaration -1i32)
 							(if
-								(:doc "Errors inside the native type contract keep the provider's original location.")
-								found/error.gtz
-								(then (return (call c_scope_error &files &trees
-									owner count found/start found/end
-									found/error))))
-							(let definition found/declaration)
+								(:doc "A constant is validated in its complete defining scope before linking its canonical row into this consumer.")
+								(selector/namespace.eq 2u32)
+								(then
+									(let checked (call check_c_dependency_constant &arena &files &trees use name count
+										bindings.len context (&mut visiting) depth &flags))
+									(if checked/error.gtz (then (return checked)))
+									(let found (call find_c_member &arena &nodes (base.add use/node) 13u32
+										&arena start end context &flags))
+									(set found_declaration found/declaration))
+								(else
+									(let found (call find_c_declaration &arena &nodes
+										(base.add use/node) &arena start end 1u32 context &flags))
+									(if
+										(:doc "Malformed native type contracts retain their original provider locations.")
+										found/error.gtz
+										(then (return (call c_scope_error &files &trees owner count
+											found/start found/end found/error))))
+									(set found_declaration found/declaration)))
+							(let definition found_declaration)
 							(if
 								(:doc "A missing requested type is diagnosed in the explicit dependency declaration.")
 								definition.ltz
 								(then (return (call c_scope_error &files &trees
 									owner count start end 29u32))))
+							(if
+								(:doc "Value selection adds only const declarations; mutable storage and callable imports retain their existing boundary.")
+								(selector/namespace.eq 2u32)
+								(then
+									(let parts (call form_parts &arena &nodes nodes[definition.to-u32]))
+									(if
+										(:doc "The Wove declaration tag establishes immutable constant identity without interpreting native source.")
+										(u32:not-eq (call import_keyword &arena nodes[parts/head.to-u32]) 14u32)
+										(then (return (call c_scope_error &files &trees owner count start end 26u32))))))
 							(let local_name nodes[selector/second.to-u32])
 							(let local_start local_name/start)
 							(let local_end local_name/end)
 							(if
-								(:doc "The local type spelling must be a bare identifier just as in a module use.")
+								(:doc "A private local spelling must be a bare identifier just as in a module use.")
 								(bool:not (call is_import_name &arena local_name))
 								(then (return (call c_scope_error &files &trees
 									owner count local_start local_end 26u32))))
 							(if
 								(:doc "A private type alias cannot shadow an intrinsic type name.")
-								(call is_reserved_type_name &arena local_start local_end)
+								(bool:and (selector/namespace.eq 1u32)
+									(call is_reserved_type_name &arena local_start local_end))
 								(then (return (call c_scope_error &files &trees
 									owner count local_start local_end 30u32))))
-							(call connect_bridge_type (&mut nodes) row definition)
+							(call connect_bridge_dependency (&mut nodes) row definition)
 							(if
 								(:doc "Resolve the header's prerequisites before the first selector that needs a C include.")
 								included.not
@@ -1420,7 +1482,7 @@
 					(set index index.inc)))
 			(set index 0i32)
 			(while
-				(:doc "Connect each dependency's project and bundled scopes before looking up its public types.")
+				(:doc "Connect each dependency's project and bundled scopes before looking up its public members.")
 				(index.lt length)
 				(body
 					(let match uses[index.to-u32])
