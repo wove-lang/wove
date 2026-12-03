@@ -567,11 +567,12 @@ $(NATIVE_CLI_TESTS) $(NATIVE_INTEROP_TESTS): test-native/%: $(NATIVE_CLI_FIXTURE
 # Project checked emission decisions using the ordinary final compiler and shared CLI runner.
 EMISSION_FACTS := $(STAGE2)/emit/facts
 
-test-native/function_values/cases.tsv test-native/fixed-field-read/cases.tsv test-native/record-options/cases.tsv test-native/callbacks/cases.tsv test-native/retained-callback/cases.tsv: NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))"
-test-native/function_values/cases.tsv test-native/fixed-field-read/cases.tsv test-native/record-options/cases.tsv test-native/callbacks/cases.tsv test-native/retained-callback/cases.tsv: $(EMISSION_FACTS)
+EMISSION_FACT_TESTS := test-native/fixed-field-read/cases.tsv test-native/record-options/cases.tsv \
+	test-native/callbacks/cases.tsv test-native/retained-callback/cases.tsv \
+	test-native/function_values/cases.tsv test-native/string-macros/cases.tsv
 
-test-native/string-macros/cases.tsv: NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))"
-test-native/string-macros/cases.tsv test-native-macro-modes: $(EMISSION_FACTS)
+$(EMISSION_FACT_TESTS): NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))"
+$(EMISSION_FACT_TESTS) test-native-macro-modes: $(EMISSION_FACTS)
 
 test-native/descriptor-provenance/cases.tsv: NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))" --value native_clang "$(CLANG)" --value runtime_include "$(abspath runtime)"
 test-native/descriptor-provenance/cases.tsv: $(EMISSION_FACTS)
