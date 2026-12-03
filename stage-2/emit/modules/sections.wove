@@ -1,0 +1,119 @@
+(module module_artifact_sections
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Index one completed ownership catalog and checked body scopes for module artifact writers, without copying graph owners or repeating semantic selection.")
+
+	(use wove-file "./types.wove" (only (type ModuleOwnership) (value module_support) (value structural_support)
+		(value support_entity) (value function_entity) (value layout_entity) (value storage_entity)))
+
+	(use wove-file "./rows.wove" (only (type RowSections) prepare_row_sections empty_row_sections))
+
+	(use wove-file "../names.wove" (only (value module_data_role) (value bridge_string_backing_role)))
+
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+
+	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction)))
+
+	(use wove-file "../../scalar/generics/workspace.wove" (only subtree_limit))
+
+	(use wove-file "../../scalar/flow.wove" (only (type ScalarStatement)))
+
+	(struct ModuleSections
+		(:doc "Module positions retain the existing worklist order. One optional final structural section owns exact structural rows, while runtime/product support stays explicit in the catalog.")
+		(fields (entities RowSections) (functions RowSections) (storage RowSections) (body_rows RowSections)
+			(function_owner []i32) (storage_owner []i32) (count u32) (structural i32) (complete bool)))
+
+	(fn empty_module_sections
+		(:doc "No partially grouped artifacts escape invalid preparation.")
+		(params) (returns ModuleSections)
+		(body (return (ModuleSections.new (entities (call empty_row_sections)) (functions (call empty_row_sections))
+			(storage (call empty_row_sections)) (body_rows (call empty_row_sections))
+			(function_owner ([]:alloc i32 0u32)) (storage_owner ([]:alloc i32 0u32))
+			(count 0u32) (structural -1i32) (complete (bool false))))))
+
+	(fn absent_owners
+		(:doc "Initialize an explicit absent mapping instead of letting zero accidentally select the first module.")
+		(params (count u32)) (returns []i32)
+		(body
+			(let-mut owners ([]:alloc i32 count))
+			(for
+				(:doc "Only populated checked rows receive an owner later.")
+				(let index) (range 0u32 count)
+				(body (owners.set index -1i32)))
+			(return (move owners))))
+
+	(fn mark_body_owner
+		(:doc "Use the checked preorder body range, including concrete generic clones, to assign each body row to its defining module once.")
+		(params (nodes &[]SourceNode) (function ScalarFunction) (owner i32) (owners (mut []i32))) (returns bool)
+		(body
+			(if function/body.ltz (then (return (bool true))))
+			(if (bool:or (function/body.to-u32.not-lt nodes.len)
+				(bool:or (function/tree_limit.lt function/body) (function/tree_limit.to-u32.gt nodes.len))) (then (return (bool false))))
+			(let limit (call subtree_limit &nodes function/body function/tree_limit))
+			(if (bool:or (limit.lt function/body) (limit.to-u32.gt owners.len)) (then (return (bool false))))
+			(for
+				(:doc "Disjoint checked bodies cannot overwrite another module's scope; repeated same-owner ranges remain harmless.")
+				(let row) (range function/body limit)
+				(body
+					(let previous owners[row.to-u32])
+					(if (previous.not-ltz.and (previous.not-eq owner)) (then (return (bool false))))
+					(owners.set row.to-u32 owner)))
+			(return (bool true))))
+
+	(fn prepare_module_sections
+		(:doc "Index catalog entities, definitions, primary storage and checked body rows once; future workers borrow only their selected ranges.")
+		(params (catalog &ModuleOwnership) (nodes &[]SourceNode) (functions &[]ScalarFunction)
+			(statements &[]ScalarStatement)) (returns ModuleSections)
+		(body
+			(let facts &catalog/entities) (let slots &catalog/work/slots)
+			(if (bool:or catalog/complete.not (catalog/count.gt facts.len)) (then (return (call empty_module_sections))))
+			(let-mut structural -1i32) (let-mut count slots.len)
+			(for
+				(:doc "A structural owner exists only when exact catalog entities require it; runtime/product roles do not become fabricated Wove modules.")
+				(let index) (range 0u32 catalog/count)
+				(body
+					(let fact facts[index])
+					(if (fact/support.eq structural_support)
+						(then (set structural slots.len.to-i32) (set count slots.len.inc)))))
+			(let-mut entity_owners (call absent_owners catalog/count))
+			(let-mut function_owners (call absent_owners functions.len))
+			(let-mut storage_owners (call absent_owners statements.len))
+			(let-mut storage_names (call absent_owners nodes.len))
+			(let-mut body_owners (call absent_owners nodes.len))
+			(for
+				(:doc "Every catalog fact retains its checked row and logical owner; only primary storage facts select a definition.")
+				(let index) (range 0u32 catalog/count)
+				(body
+					(let fact facts[index])
+					(if (fact/kind.eq support_entity) (then (continue)))
+					(let-mut owner fact/module)
+					(if (fact/support.eq structural_support)
+						(then (set owner structural))
+						(else (if (fact/support.not-eq module_support) (then (return (call empty_module_sections))))))
+					(if (bool:or owner.ltz (owner.to-u32.not-lt count)) (then (return (call empty_module_sections))))
+					(entity_owners.set index owner)
+					(if
+						(:doc "Native declarations keep ownership facts but only Wove bodies enter the function-definition section.")
+						(fact/kind.eq function_entity)
+						(then
+							(if (bool:or fact/row.ltz (fact/row.to-u32.not-lt functions.len)) (then (return (call empty_module_sections))))
+							(function_owners.set fact/row.to-u32 owner)
+							(if (bool:not (call mark_body_owner &nodes functions[fact/row.to-u32] owner (&mut body_owners))) (then (return (call empty_module_sections))))))
+					(if
+						(:doc "A backing/view pair shares one physical checked statement and emits through the existing primary binding writer.")
+						(bool:and (fact/kind.eq storage_entity)
+							(bool:or (fact/symbol.eq module_data_role) (fact/symbol.eq bridge_string_backing_role)))
+						(then
+							(if (bool:or fact/row.ltz (fact/row.to-u32.not-lt statements.len)) (then (return (call empty_module_sections))))
+							(let name statements[fact/row.to-u32]/target)
+							(if (bool:or name.ltz (name.to-u32.not-lt storage_names.len)) (then (return (call empty_module_sections))))
+							(storage_owners.set fact/row.to-u32 owner) (storage_names.set name.to-u32 owner)))))
+			(let entities (call prepare_row_sections &entity_owners count))
+			(let definitions (call prepare_row_sections &function_owners count))
+			(let storage (call prepare_row_sections &storage_owners count))
+			(let bodies (call prepare_row_sections &body_owners count))
+			(let complete (bool:and (entities/complete.and definitions/complete) (storage/complete.and bodies/complete)))
+			(return (ModuleSections.new (entities (move entities)) (functions (move definitions)) (storage (move storage))
+				(body_rows (move bodies)) (function_owner (move function_owners)) (storage_owner (move storage_names))
+				(count count) (structural structural) (complete complete)))))
+)
