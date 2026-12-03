@@ -60,7 +60,7 @@ One named `module` per UTF-8 file. Names are case-sensitive C identifiers. Put n
 | Write | Rule |
 | --- | --- |
 | `(let count 3i32)`, `(let-mut count 3i32)` | Immutable or writable local; module `let` is an immutable constant/static byte view. |
-| `count`, `(set count 4i32)` | Read the nearest binding; replace writable storage with the same type. Scope starts after the initializer. |
+| `count`, `(count.set 4i32)` = `(set count 4i32)` | Read the nearest binding; replace writable storage with the same type. Scope starts after the initializer. |
 | `(fn name (params ...) (returns T) (body ...))` | Each signature/body form exactly once; keep `(params)` when empty. |
 | `(call twice 21i32)`, `(return value)`, `(return)` | Exact argument/result types; a non-void result needs a value context. |
 | `(type Unary (fn-type (params i32) (returns i32)))` | Callable type alias; named and inline types work in parameters, fields, and arrays. |
@@ -140,7 +140,7 @@ Counts, capacities, indices, range endpoints and indexed-loop positions are `u32
 | Use | Write / rule |
 | --- | --- |
 | Construct a struct | `(Header.new (size 0i32))` = `(struct:new Header (size 0i32))`; each field once. |
-| Read / write a field | `header/size` = `(struct:get header size)`; `(set header/size 42i32)`. |
+| Read / write a field | `header/size` = `(struct:get header size)`; `(header/size.set 42i32)` = `(set header/size 42i32)`. |
 | Lend a struct | `&header` / `(&mut header)` for `&Header` / `(mut Header)`. |
 | Allocate a struct | `Header.alloc` = `(struct:alloc Header)`; copyable fields zeroed, owning locals unfilled. |
 | Construct an enum | `Status:Ok`, `(Status:Failed 7i32)`; canonical `(enum:new Status Failed 7i32)`. |

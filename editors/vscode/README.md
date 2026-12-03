@@ -31,3 +31,7 @@ single quotes, and backticks pair while typing and can surround a selection.
 
 See the [Wove quick reference](https://github.com/wove-lang/wove/blob/master/QUICK-REFERENCE.md)
 for the current syntax.
+
+Place assignment such as `(count.set count.inc)` and `(header/size.set value)`
+uses the assignment highlight. Array `(data.set index value)` retains its
+existing element-write syntax.

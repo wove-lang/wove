@@ -521,7 +521,7 @@ $(SEED_CLI_ENTRY): $(SEED_CLI_ENTRY).c $(STAGE1)/runtime.o
 # Keep the aggregate entry point for installed-compiler and worker checks.
 test-stage-2-native: test-stage-2-native-cli test-stage-2-native-interop test-stage-2-f80 test-stage-2-workers
 
-test-stage-2-native-cli: test-native-parallel $(NATIVE_CLI_TESTS) test-native-discovery test-native-debug test-native-fmt test-native-dependency-plan test-native-emission-metadata test-native-generation-plan
+test-stage-2-native-cli: test-native-parallel $(NATIVE_CLI_TESTS) test-native-discovery test-native-debug test-native-fmt test-native-dependency-plan test-native-emission-metadata test-native-generation-plan test-native-place-set-contracts
 
 # Keep the pure generation policy's host and original-role oracles independent of actual runner scheduling.
 .PHONY: test-native-generation-plan
@@ -716,6 +716,15 @@ test-native-library-units: $(SOURCE_SCAN) $(NAMING_FACTS)
 
 test-native-emission:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/emission/check.py" "$(BOOTSTRAP_COMPILER)" "$(NATIVE_COMPILER)" "$(NATIVE_CLI_FIXTURES)/emission/cases.tsv"
+
+# Verify place assignment cleanup, authored reference spans and formatter stability.
+.PHONY: test-native-place-set-contracts
+test-native-place-set-contracts: $(TEST_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS)) \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"$(NATIVE_CLI_FIXTURES)/place-set/tracked.tsv" "$(STAGE2)/place-set-ledgers"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/inspect/check.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/place-set/inspect.jsonc"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/place-set/fmt.jsonc"
 
 # Verify optional field cleanup through public C emission and independent allocation ledgers.
 .PHONY: test-native-optional-array-fields-ledgers
