@@ -1,0 +1,133 @@
+(module scalar_provenance_leaf
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Build origin facts only from finalized checked scalar and view rows; unsupported retaining shapes stay unknown until their shared transfer supplies a complete fact.")
+
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_readable_slice is_writable_slice slice_element_type))
+	(use wove-file "../conditional.wove" (only is_pending_value))
+	(use wove-file "../flow.wove" (only (value fixed_shared_loan) (value fixed_mut_loan)))
+	(use wove-file "../places.wove" (only (type PlaceOrigin)))
+	(use wove-file "../loans.wove" (only is_local_slice_view (value local_slice_projection)))
+	(use wove-file "./context.wove" (only (type ProvenanceContext)))
+	(use wove-file "./types.wove" (only origin_free_value_type))
+	(use wove-file "./sets.wove" (only known_origin_set join_origin_sets singleton_origin_set))
+	(use wove-file "./values.wove" (only (type ValueComponent) (type LoanOrigins) 
+		provenance_value provenance_component proven_leaf_value loan_leaf_value intern_provenance_value))
+	(use wove-file "./flow.wove" (only provenance_binding))
+	(use wove-file "./loans.wove" (only register_provenance_loan))
+
+	(struct ProvenanceTransfer
+		(:doc "No normal successor differs from an unknown value on a live successor. Known summaries do not by themselves prove complete checked type shape, copyability or destination lifetime.")
+		(fields (normal bool) (known bool) (value u32)))
+
+	(fn unknown_provenance_transfer
+		(:doc "Preserve a live but unsupported value without substituting a loan-free leaf.")
+		(params) (returns ProvenanceTransfer)
+		(body (return (ProvenanceTransfer.new (normal (bool true)) (known (bool false)) (value 0u32)))))
+
+	(fn known_origin_transfer
+		(:doc "Report represented origin summaries for a supported checked transfer. Complete checked type shape and eligibility remain separate proof obligations; neither a nonzero row nor this flag grants admission.")
+		(params (context &ProvenanceContext) (identity u32)) (returns ProvenanceTransfer)
+		(body
+			(let fact (call provenance_value &context/values identity))
+			(let known (bool:and fact/type.not-eqz
+				(bool:and (call known_origin_set &context/values/loan_sets fact/loans/identity)
+					(call known_origin_set &context/values/storage_sets fact/storage/identity))))
+			(return (ProvenanceTransfer.new (normal (bool true)) (known known) (value identity)))))
+
+	(fn checked_view_projection
+		(:doc "A finalized shared projection of an exclusive view retains the original backing constraints and a shared loan of the parent lease; it grants no mutable-capability copy.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (row ScalarExpression)
+			(site i32) (source u32)) (returns u32)
+		(body
+			(let old (call provenance_value &context/values source))
+			(if
+				(:doc "Only the existing checked projection mode may change descriptor permission, retaining its exact element type.")
+				(bool:not (bool:and (call is_writable_slice old/type)
+					(bool:and (bool:not (call is_writable_slice row/type))
+						(u32:eq (call slice_element_type &records row/type) (call slice_element_type &records old/type)))))
+				(then (return 0u32)))
+			(let identity site.to-u32.inc)
+			(let registered (call register_provenance_loan (&mut context/loans) identity site
+				(PlaceOrigin.new (target row/target) (local (bool true)) (path -1i32)) (bool false)))
+			(if registered.not (then (return 0u32)))
+			(let lease (call singleton_origin_set (&mut context/values/loan_sets) identity))
+			(let loans (call join_origin_sets (&mut context/values/loan_sets) old/direct_loans/identity lease))
+			(let-mut components ([]:alloc ValueComponent 0u32))
+			(for
+				(:doc "The checked permission projection keeps every existing immutable component and live storage reference.")
+				(let index) (range 0u32 old/count)
+				(body (components.push (call provenance_component &context/values (old/first.add index)))))
+			(return (call intern_provenance_value (&mut context/values) row/type
+				(LoanOrigins.new (identity loans)) old/direct_storage &components))))
+
+	(fn checked_leaf_provenance
+		(:doc "Transfer one finalized checked row in its actual evaluation order. The caller retains the result before releasing operand temporaries and separately validates access, copyability, shape and destination lifetime.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord)
+			(expressions &[]ScalarExpression) (site i32)) (returns ProvenanceTransfer)
+		(body
+			(if
+				(:doc "A preceding mandatory runtime guard with no normal value does not fabricate an empty descriptor for later operands.")
+				context/flow/reachable.not
+				(then (return (ProvenanceTransfer.new (normal (bool false)) (known (bool false)) (value 0u32)))))
+			(if
+				(:doc "Only an existing checked expression row can supply its canonical type and operation.")
+				(site.ltz.or (site.to-u32.not-lt expressions.len))
+				(then (return (call unknown_provenance_transfer))))
+			(let row expressions[site.to-u32])
+			(if
+				(:doc "Seeded or pending rows must be canonically finalized once by the original planner before provenance publication.")
+				(row/kind.eqz.or (call is_pending_value row/kind))
+				(then (return (call unknown_provenance_transfer))))
+			(if
+				(:doc "A checked origin-free representation needs no scalar value interpretation or new constant propagation.")
+				(call origin_free_value_type &records row/type)
+				(then
+					(let value (call proven_leaf_value (&mut context/values) row/type))
+					(return (call known_origin_transfer &context value))))
+			(if (bool:not (call is_readable_slice row/type)) (then (return (call unknown_provenance_transfer))))
+			(if
+				(:doc "A checked static shared descriptor has no local backing lifetime or live mutable heap capture.")
+				(bool:and (row/kind.eq 62u32) (bool:not (call is_writable_slice row/type)))
+				(then
+					(let value (call proven_leaf_value (&mut context/values) row/type))
+					(return (call known_origin_transfer &context value))))
+			(if
+				(:doc "A named local descriptor copies its already checked current value rather than borrowing the predecessor descriptor slot.")
+				(bool:or (row/kind.eq 6u32) (call is_local_slice_view row/kind))
+				(then
+					(if row/target.ltz (then (return (call unknown_provenance_transfer))))
+					(let binding (call provenance_binding &context/flow row/target.to-u32.inc))
+					(if binding/has_value.not (then (return (call unknown_provenance_transfer))))
+					(let fact (call provenance_value &context/values binding/value))
+					(if
+						(:doc "Changing permission requires the separate checked projection transfer; a mismatched nominal descriptor never becomes a copied proof.")
+						(fact/type.not-eq row/type)
+						(then
+							(if
+								(:doc "Only the already checked shared projection of an exclusive descriptor may preserve origins under its shared result type.")
+								(row/kind.eq local_slice_projection)
+								(then
+									(let projected (call checked_view_projection (&mut context) &records row site binding/value))
+									(return (call known_origin_transfer &context projected))))
+							(return (call unknown_provenance_transfer))))
+					(return (call known_origin_transfer &context binding/value))))
+			(if
+				(:doc "Direct owner, formal and fixed-storage loans use existing checked origin metadata; retaining element shapes require the later storage transfer, never a fabricated empty payload.")
+				(bool:and (row/target.not-ltz.and
+					(call origin_free_value_type &records (call slice_element_type &records row/type)))
+					(bool:or (row/kind.eq 2u32)
+						(bool:or (bool:or (row/kind.eq 35u32) (row/kind.eq 39u32))
+							(bool:or (row/kind.eq fixed_shared_loan) (row/kind.eq fixed_mut_loan)))))
+				(then
+					(let identity site.to-u32.inc)
+					(let local row/borrowed_owner)
+					(let registered (call register_provenance_loan (&mut context/loans) identity site
+						(PlaceOrigin.new (target row/target) (local local) (path row/projection))
+						(call is_writable_slice row/type)))
+					(if registered.not (then (return (call unknown_provenance_transfer))))
+					(let value (call loan_leaf_value (&mut context/values) row/type identity))
+					(return (call known_origin_transfer &context value))))
+			(return (call unknown_provenance_transfer))))
+)
