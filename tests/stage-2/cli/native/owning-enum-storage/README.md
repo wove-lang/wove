@@ -5,9 +5,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Owning enums in aggregate storage
 
-Eight runtime fixtures use the same nominal enum through struct fields, fixed
+Nine runtime fixtures use the same nominal enum through struct fields, fixed
 arrays and heap slots. They cover field replacement, partial field/fixed-slot
-moves, helper returns, nested/generic owners, heap replacement/removal, inactive
+moves, helper returns, nested/generic owners, heap replacement/removal, heap/fixed exchange returning the previous value, inactive
 unit/scalar variants, early return and unextracted payloads. Heap storage with a
 vacant slot must release only populated elements.
 
