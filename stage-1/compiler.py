@@ -3045,6 +3045,10 @@ class NativeDeclarations:
 			# Selection was applied before the declaration was resolved.
 			if pragma.tag == "cfg":
 				continue
+			# The trusted bridge supplies the binding; Clang owns availability and native prototypes.
+			if pragma.tag in ("c-ext-optional", "c-ext-prototype"):
+				form(pragma, arity=0)
+				continue
 			# A macro uses its declared scalar inputs but contributes no addressable prototype.
 			if pragma.tag == "c-ext-macro":
 				form(pragma, arity=0)
