@@ -14,7 +14,7 @@
 	(use wove-file "./prepared/members.wove" (only (type PreparedMemberTypes) prepared_member_type))
 
 	(use wove-file "./linkage.wove" (only write_helper_linkage write_void_helper_linkage
-		(value private_definition) (value external_declaration) (value declaration_end)))
+		(value private_definition) (value external_declaration) (value external_definition) (value declaration_end)))
 
 	(use wove-file "./prepared/selection.wove" (only owning_layout_selected slot_helpers_selected owner_check_selected))
 
@@ -43,9 +43,7 @@
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarParameter)))
 
 	(use wove-file "../scalar/native_owner_types.wove" (only is_native_owner native_owner_type))
-
-	(use wove-file "./owner_checks.wove" (only mark_owner_check write_owner_check))
-
+	(use wove-file "./owner_checks.wove" (only mark_owner_check write_owner_check_mode))
 	(use wove-file "./owners.wove" (only write_native_destructor write_bridge_result_type))
 
 	(use wove-file "./owned_fields.wove" (only write_owner_slot))
@@ -588,50 +586,49 @@
 					&records &members &used (bool false)
 					(&mut output) offset &name_plan writing))))
 
+	(fn write_owning_layout_helpers_at
+		(:doc "Select one checked layout's existing helper roles once for a declaration or its uniquely owned definitions.")
+		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
+			(members &PreparedMemberTypes) (layout ScalarRecord) (flags u8) (mode u8) (linked_slots bool)
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(body
+			(if (bool:not (call owning_layout_selected layout flags)) (then (return offset)))
+			(let take (call write_take_helper_mode &source &nodes layout mode (&mut output) offset &name_plan writing))
+			(let-mut cursor (call write_drop_helper_mode &source &nodes &records &members layout mode (&mut output) take &name_plan writing))
+			(if
+				(:doc "Heap-slot declarations and their erased callback follow the existing retained use bit.")
+				(call slot_helpers_selected layout flags)
+				(then
+					(if
+						(:doc "An internal interface declares the shared slot and callback without defining the callback.")
+						(mode.eq external_declaration)
+						(then (set cursor (call write_slot_declaration &source &nodes layout (&mut output) cursor &name_plan writing)))
+						(else
+							(if
+								(:doc "The owning module or existing linked-slot caller provides the single callback address.")
+								(bool:or (mode.eq external_definition) linked_slots)
+								(then (set cursor (call write_slot_definition_prefix &source &nodes layout &linked_slot_definition (&mut output) cursor &name_plan writing)))
+								(else (set cursor (call write_slot_definition &source &nodes layout (&mut output) cursor &name_plan writing))))))))
+			(if
+				(:doc "Only the retained completeness bit requests the existing validation helper.")
+				(call owner_check_selected layout flags)
+				(then (set cursor (call write_owner_check_mode &source &nodes &records &members layout mode (&mut output) cursor &name_plan writing))))
+			(return cursor)))
+
 	(fn write_owning_layout_helpers_mode
-		(:doc "Reuse checked layout membership and operation flags, with an internal option for unique externally declared slot callbacks.")
+		(:doc "Retain the existing whole-plan helper path while sharing exact row selection with internal module declarations and owned definitions.")
 		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
 			(members &PreparedMemberTypes) (used &[]u8) (linked_slots bool)
-			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
-		(returns WriteResult)
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
 			(let-mut cursor offset)
-			(let-mut position 0i32)
-			(while
-				(:doc "The zeroed record table tail ends its checked emission order.")
-				(position.lt records.len.to-i32)
+			(for
+				(:doc "The original checked dependency order defines child helpers before their owning aggregates.")
+				(let row) &records
 				(body
-					(let row records[position.to-u32])
-					(if row/name.eqz (then (return cursor)))
+					(if row/name.eqz (then (break)))
 					(let layout records[row/emit_row.to-u32])
-					(let flags used[row/emit_row.to-u32])
-					(position.set position.inc)
-					(if
-						(:doc "Copyable layouts need no ownership helpers.")
-						(call owning_layout_selected layout flags)
-						(then
-							(let take (call write_take_helper &source &nodes layout
-								(&mut output) cursor &name_plan writing))
-							(cursor.set (call write_drop_helper &source &nodes
-								&records &members layout
-								(&mut output) take &name_plan writing))
-							(if
-								(:doc "Emit a slot wrapper only for a record used by a lowered array operation.")
-								(call slot_helpers_selected layout flags)
-								(then
-									(if
-										(:doc "Only the original native context defines a linked callback address.")
-										linked_slots
-										(then (cursor.set (call write_slot_definition_prefix &source
-													&nodes layout &linked_slot_definition
-													(&mut output) cursor &name_plan writing)))
-										(else (cursor.set (call write_slot_definition &source
-									&nodes layout (&mut output)
-													cursor &name_plan writing))))))
-							(if
-								(:doc "Only layouts used by a guarded argument need completeness checks.")
-								(call owner_check_selected layout flags)
-								(then (cursor.set (call write_owner_check &source &nodes
-									&records &members layout
-									(&mut output) cursor &name_plan writing))))))))
-			(return cursor))))
+					(cursor.set (call write_owning_layout_helpers_at &source &nodes &records &members layout used[row/emit_row.to-u32]
+						private_definition linked_slots (&mut output) cursor &name_plan writing))))
+			(return cursor)))
+)
