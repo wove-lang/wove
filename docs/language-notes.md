@@ -135,6 +135,22 @@ In value expressions, `&name`, `&row/bytes`, `&rows[index]`, and `&rows[index]/f
 
 A borrow in a call lasts through the call. Binding a borrow with `let` holds the loan through the block. Exclusive loans require writable storage and exclude other access to the same place. Views can require an exact length, as in `(& ([] u8 4))`.
 
+Shared byte views can be stored in local heap or fully initialized fixed arrays.
+A nonowning Wove record containing such a view can also be stored in another
+record, a local heap array, or a fully initialized fixed array. Copies, shared
+aliases, and owner moves retain the original backing loan. The backing must
+outlive every container holding it, including the container's cleanup order;
+its mutation, exclusive borrowing, and move remain blocked until the containing
+block ends. Reading the value for the last time does not end that loan.
+
+Heap slots for these nonowning records start uninitialized. `set` initializes a
+slot, and reading or removing an uninitialized slot traps. Destroying a vacant
+slot is safe. Copies and cleanup of an initialized payload never destroy the
+borrowed backing. Empty shared-view descriptors retain their existing default
+value. Scoped record elements do not support `replace`, mutable indexed record
+references, or element iteration. This local storage support does not introduce
+new parameter, return, native, worker, or optional transport capabilities.
+
 An immutable local can retain a shared record reference, including a field of an
 owning record: `(let child (& parent/child))` or `(let view &record)`. The reference
 keeps the original place and its exact record type. It owns no fields and holds
