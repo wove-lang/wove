@@ -93,6 +93,7 @@ WRAPPING_OPS = {
 STEP_OPS = {"inc": "add", "dec": "sub"}
 BINARY_OPS = {
 	"u8:add": (U8, U8, "+"),
+	"u8:sub": (U8, U8, "-"),
 	"u8:eq": (U8, BOOL, "=="),
 	"u8:not-eq": (U8, BOOL, "!="),
 	"u8:lt": (U8, BOOL, "<"),
@@ -2018,9 +2019,9 @@ class FunctionEmitter:
 			if expr.tag == "i32:or":
 				bits = f"(uint32_t){first.c} | (uint32_t){second.c}"
 				return self.temporary(I32, f"wvrt_i32_from_wrapped_bits({bits})")
-			# Promoted u8 addition fits int; explicitly retain its modulo-256 result.
-			if expr.tag == "u8:add":
-				return self.temporary(U8, f"(uint8_t)({first.c} + {second.c})")
+			# Promoted byte addition and subtraction fit int; retain their modulo-256 result.
+			if kind == result == U8:
+				return self.temporary(U8, f"(uint8_t)({first.c} {operator} {second.c})")
 			# Keep the full unsigned product before reducing it to the low word.
 			if expr.tag == "u32:mul":
 				return self.temporary(U32, f"(uint32_t)((uint64_t){first.c} * {second.c})")
