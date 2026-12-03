@@ -95,6 +95,14 @@ The `&` head denotes a shared type in type position and a shared loan in express
 
 A writable view of owning elements accepts a fresh result or an explicit move of the exact element type, such as `(rows.set 0u32 (move child))`. Replacing a populated slot drops its previous owner. A conditional store transfers the local only on the path where the store runs.
 
+An owned array field can be an element-store receiver directly, for example
+`(state/items.set 0u32 value)` or `([]:set state/items 0u32 value)`, when its
+original record place is writable. The operation borrows that field before
+evaluating the index and value, preserving their order, exact element type,
+bounds checks, and owner cleanup. Shared, immutable, moved, or conflicting
+borrowed places stay invalid; a plain field read still cannot copy its owner.
+Nested field paths and mutable record references use the same place rules.
+
 `(data.replace index value)` (or `([]:replace data index value)`) writes the
 exact element type and returns the previous value. The receiver must be
 writable and the index exactly `u32`. The receiver, index and replacement
