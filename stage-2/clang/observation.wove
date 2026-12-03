@@ -6,7 +6,7 @@
 	(use wove-file "./trace.wove" (only relay_trace_diagnostics))
 	(use wove-file "../driver/files.wove" (only file_stamp read_source_file))
 	(use wove-file "../io/capture/child.wove" (only reap_capture_child))
-	(use wove-file "../io/process_file.wove" (only start_process_files_at))
+	(use wove-file "../io/process_file.wove" (only start_process_files_in_at))
 	(use wove-file "../io/temporary.wove" (only create_temporary_directory))
 	(use wove-file "../text/copy.wove" (only append_bytes))
 	(use c-header "<unistd.h>" (only environ unlink rmdir))
@@ -14,6 +14,7 @@
 	(let observation_directory "/wove-observation.XXXXXX")
 	(let stdout_suffix "/stdout")
 	(let trace_suffix "/trace")
+	(let inherited_directory "")
 
 	(struct ClangObservation
 		(:doc "Keep the captured bytes and include witness until every consumer has resolved its facts.")
@@ -86,10 +87,10 @@
 			(if bytes.is-null (then (return (call failed_observation 5u32))))
 			(return (ClangObservation.new (output (move bytes.unwrap)) (trace (move observed)) (error 0u32)))))
 
-	(fn capture_observation_files_at
+	(fn capture_observation_files_in_at
 		(:doc "Reap one frontend before measuring stdout and stderr in a separate private directory.")
 		(params (executable &[]u8) (program &[]u8) (arguments &[]u8) (directory &[]u8)
-			(limit i32) (trace_limit i32) (forward_errors bool)) (returns ClangObservation)
+			(limit i32) (trace_limit i32) (forward_errors bool) (native_directory &[]u8)) (returns ClangObservation)
 		(body
 			(let stdout (call capture_path &directory &stdout_suffix))
 			(let stderr (call capture_path &directory &trace_suffix))
@@ -97,8 +98,8 @@
 			(let output (move stdout.unwrap))
 			(let diagnostics (move stderr.unwrap))
 			(let environment environ)
-			(let child (call start_process_files_at &executable &program &arguments
-				&output &diagnostics &environment))
+			(let child (call start_process_files_in_at &executable &program &arguments
+				&output &diagnostics &environment &native_directory))
 			(let status (call reap_capture_child child/pid))
 			(let result (call read_observation_with_policy &output &diagnostics
 				(child/ok.and status.eqz) limit trace_limit forward_errors))
@@ -110,21 +111,36 @@
 				(then (return (call failed_observation 3u32))))
 			(return (move result))))
 
-	(fn capture_observation_at
+	(fn capture_observation_files_at
+		(:doc "Preserve inherited execution cwd for captures outside the explicit native pipeline; directory remains capture storage.")
+		(params (executable &[]u8) (program &[]u8) (arguments &[]u8) (directory &[]u8)
+			(limit i32) (trace_limit i32) (forward_errors bool)) (returns ClangObservation)
+		(body (return (call capture_observation_files_in_at &executable &program &arguments
+			&directory limit trace_limit forward_errors &inherited_directory))))
+
+	(fn capture_observation_in_at
 		(:doc "Keep capture storage outside the translation unit's quote-include directory.")
-		(params (executable &[]u8) (program &[]u8) (arguments &[]u8) (limit i32) (trace_limit i32) (forward_errors bool))
+		(params (executable &[]u8) (program &[]u8) (arguments &[]u8) (limit i32) (trace_limit i32) (forward_errors bool) (native_directory &[]u8))
 		(returns ClangObservation)
 		(body
 			(let directory (call create_temporary_directory &observation_directory))
 			(if directory.len.eqz (then (return (call failed_observation 3u32))))
-			(let result (call capture_observation_files_at &executable &program &arguments
-				&directory limit trace_limit forward_errors))
+			(let result (call capture_observation_files_in_at &executable &program &arguments
+				&directory limit trace_limit forward_errors &native_directory))
 			(let removed (call rmdir &directory))
 			(if
 				(:doc "Keep the first failure if removal is also unsuccessful.")
 				(removed.not-eqz.and result/error.eqz)
 				(then (return (call failed_observation 3u32))))
 			(return (move result))))
+
+	(fn capture_observation_at
+		(:doc "Preserve inherited execution cwd while retaining independent private capture storage.")
+		(params (executable &[]u8) (program &[]u8) (arguments &[]u8) (limit i32) (trace_limit i32) (forward_errors bool))
+		(returns ClangObservation)
+		(body (return (call capture_observation_in_at &executable &program &arguments
+			limit trace_limit forward_errors &inherited_directory))))
+
 	(fn capture_observation_files_with_policy
 		(:doc "Preserve ordinary executable lookup for existing policy-controlled captures.")
 		(params (program &[]u8) (arguments &[]u8) (directory &[]u8)
