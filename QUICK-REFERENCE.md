@@ -114,6 +114,7 @@ Counts, capacities, indices, range endpoints and indexed-loop positions are `u32
 | Allocate / initialize | `([]:alloc u8 count)`, `([]:new ([] u8 2) 1u8 2u8)`, `[]:repeat`. Allocation zeroes copyable slots; owning slots start unfilled. |
 | Read / count | `data[i]` = `([]:get data i)`; `data.len`. |
 | Write | `(data.set i value)` = `([]:set data i value)`. |
+| Replace / return old | `(data.replace i value)` = `([]:replace data i value)`; keeps the same live slot. |
 | Resize | `[]:capacity`, `[]:reserve`, `[]:push`, `[]:remove`, `[]:truncate`. Remove transfers a slot and shifts the tail. |
 | Recover from failure | `[]:try-alloc`, `[]:try-reserve`, `[]:try-push`, `[]:try-extend`, `[]:try-copy-from`, `[]:try-slice`. |
 | Shared / exclusive loan | `&data` = `(& data)`; `(&mut data)` requires writable storage. |

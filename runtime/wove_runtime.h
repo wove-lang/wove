@@ -406,6 +406,12 @@ void *wvrt_array_borrow_mut_owned_at_span(wvrt_mut_slice view, uint32_t index,
 	int32_t file, uint32_t start, uint32_t end);
 void wvrt_array_store_owned_at_span(wvrt_mut_slice view, uint32_t index, void *slot,
 	void (*drop)(void *), int32_t file, uint32_t start, uint32_t end);
+void wvrt_array_replace_owned_at_span(wvrt_mut_slice view, uint32_t index, void *incoming,
+	void *previous, void (*drop)(void *), int32_t file, uint32_t start, uint32_t end);
+void wvrt_array_replace_value_at_span(wvrt_mut_slice view, uint32_t index, const void *incoming,
+	void *previous, int32_t file, uint32_t start, uint32_t end);
+wvrt_array *wvrt_array_replace_row_at_span(wvrt_mut_slice view, uint32_t index, wvrt_array *incoming,
+	int32_t file, uint32_t start, uint32_t end);
 void wvrt_array_push_owned_at_span(wvrt_array *owner, void *slot, int32_t file, uint32_t start, uint32_t end);
 void wvrt_array_remove_owned_at_span(wvrt_array *owner, uint32_t index, void *slot,
 	int32_t file, uint32_t start, uint32_t end);
@@ -455,6 +461,26 @@ void wvrt_array_remove_owned_at_span(wvrt_array *owner, uint32_t index, void *sl
 // Pass the captured owner through a populated slot of the same layout.
 #define wvrt_owned_array_store(slot, drop, view, index, value, file, start, end) \
 	wvrt_array_store_owned_at_span((view), (index), &(slot){true, (value)}, (drop), (file), (start), (end))
+
+// Exchange two live owners without invoking the old value's destructor.
+#define wvrt_owned_array_replace(slot, drop, view, index, value, file, start, end) \
+	__extension__ ({ \
+		slot wvrt_incoming = {true, (value)}; \
+		slot wvrt_previous; \
+		wvrt_array_replace_owned_at_span((view), (index), &wvrt_incoming, &wvrt_previous, \
+			(drop), (file), (start), (end)); \
+		wvrt_previous.wvrt_value; \
+	})
+
+// Capture an exact copyable value and return the previous value at the same index.
+#define wvrt_array_replace_value(type, view, index, value, file, start, end) \
+	__extension__ ({ \
+		type wvrt_incoming = (value); \
+		type wvrt_previous; \
+		wvrt_array_replace_value_at_span((view), (index), &wvrt_incoming, &wvrt_previous, \
+			(file), (start), (end)); \
+		wvrt_previous; \
+	})
 #define wvrt_owned_array_push(slot, owner, value, file, start, end) \
 	wvrt_array_push_owned_at_span((owner), &(slot){true, (value)}, (file), (start), (end))
 
@@ -549,6 +575,31 @@ static inline void wvrt_inline_array_slot_drop(wvrt_array **slot) {
 		if (wvrt_slot->wvrt_live) { destroy(&wvrt_slot->wvrt_value); } \
 		wvrt_slot->wvrt_value = (replacement); \
 		wvrt_slot->wvrt_live = true; \
+	})
+
+// Exchange a copyable inline element after its existing checked-index expression.
+#define WVRT_INLINE_VALUE_EXCHANGE(place, replacement) \
+	__extension__ ({ \
+		__auto_type wvrt_place = (place); \
+		__auto_type wvrt_previous = *wvrt_place; \
+		*wvrt_place = (replacement); \
+		wvrt_previous; \
+	})
+
+// Keep inline slots initialized and release the captured input before a bounds or vacancy trap.
+#define WVRT_INLINE_ARRAY_EXCHANGE(array, count, index, replacement, destroy, file, start, end) \
+	__extension__ ({ \
+		__auto_type wvrt_array_place = (array); \
+		uint32_t wvrt_index = (index); \
+		__auto_type wvrt_incoming = (replacement); \
+		if (wvrt_index >= (count)) { destroy(&wvrt_incoming); } \
+		size_t wvrt_checked = wvrt_array_index_at_span((count), wvrt_index, (file), (start), (end)); \
+		__auto_type wvrt_slot = &wvrt_array_place->wvrt_items[wvrt_checked]; \
+		if (!wvrt_slot->wvrt_live) { destroy(&wvrt_incoming); } \
+		wvrt_inline_slot_require(wvrt_slot->wvrt_live, (file), (start), (end)); \
+		__auto_type wvrt_previous = wvrt_slot->wvrt_value; \
+		wvrt_slot->wvrt_value = wvrt_incoming; \
+		wvrt_previous; \
 	})
 
 typedef struct wvrt_worker_receipt wvrt_worker_receipt;

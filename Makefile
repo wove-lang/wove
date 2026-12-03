@@ -270,7 +270,7 @@ test-stage-2-header-shards: export WOVE_TEST_MAKE = $(MAKE)
 test-stage-2-header-shards:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/headers/check.py" "$(NATIVE_CLI_FIXTURES)"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/headers/check_partitions.py"
-test-stage-2-runtime: test-stage-2-foreign-units test-stage-2-array-copy test-stage-2-process test-stage-2-workers test-stage-2-inventory test-stage-2-object-jobs test-stage-2-staged-build \
+test-stage-2-runtime: test-stage-2-foreign-units test-stage-2-array-copy test-stage-2-array-replace test-stage-2-process test-stage-2-workers test-stage-2-inventory test-stage-2-object-jobs test-stage-2-staged-build \
 	test-stage-2-probe-attribution
 test-stage-2-self-host: self-host test-stage-2-version
 
@@ -845,6 +845,14 @@ $(TEST_RUNTIME): $(STAGE2)/test/wove_test.o $(TEST_RUNNER).o $(STAGE1)/runtime.o
 test-stage-2-array-copy: $(STAGE2)/array-copy-runtime
 	"$(STAGE2)/array-copy-runtime"
 
+# Verify stable-slot runtime transfer, captured-input cleanup and nested Wove-owner ledgers.
+.PHONY: test-stage-2-array-replace
+test-stage-2-array-replace: $(STAGE2)/array-replace-runtime $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(STAGE2)/array-replace-runtime" tests/stage-2/array_replace/cases.jsonc
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS)) \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"$(NATIVE_CLI_FIXTURES)/array-replace/tracked.tsv" "$(STAGE2)/array-replace-ledgers"
+
 # Run the Wove launcher and interleave unrelated launches during descriptor creation.
 test-stage-2-process: export WOVE_TEST_CLANG = $(CLANG)
 test-stage-2-process: export WOVE_TEST_CFLAGS = $(CFLAGS)
@@ -1140,6 +1148,11 @@ $(STAGE1)/runtime.tracked.o: $(RUNTIME) $(RUNTIME_HEADER)
 
 # Exercise rejected descriptor contracts directly at the copy ABI.
 $(STAGE2)/array-copy-runtime: tests/stage-2/array_copy/runtime.c $(STAGE1)/runtime.o $(RUNTIME_HEADER)
+	mkdir -p "$(@D)"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime "$<" "$(STAGE1)/runtime.o" -o "$@"
+
+# Exercise replacement's public runtime ABI with exact status/stream observations.
+$(STAGE2)/array-replace-runtime: tests/stage-2/array_replace/runtime.c $(STAGE1)/runtime.o $(RUNTIME_HEADER) Makefile
 	mkdir -p "$(@D)"
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime "$<" "$(STAGE1)/runtime.o" -o "$@"
 
