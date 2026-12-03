@@ -1,0 +1,211 @@
+(module scalar_provenance_complete
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Complete canonical checked values from current ordered operand snapshots; no function in this module parses, resolves types or changes checked operation rows.")
+
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression) returned_call_argument))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_record_type record_index is_fixed_array
+		fixed_array_element is_readable_slice slice_element_type array_owner_element))
+	(use wove-file "../array/types.wove" (only is_array_owner))
+	(use wove-file "../places.wove" (only (type PlaceOrigin)))
+	(use wove-file "./context.wove" (only (type ProvenanceContext)))
+	(use wove-file "./types.wove" (only origin_free_value_type))
+	(use wove-file "./values.wove" (only (type ValueComponent) (type LoanOrigins) (type StorageOrigins)
+		(value no_inline_elements) (value some_inline_elements) provenance_value provenance_component
+		proven_leaf_value intern_array_provenance_value intern_provenance_shape join_provenance_values))
+	(use wove-file "./sets.wove" (only singleton_origin_set join_origin_sets))
+	(use wove-file "./flow.wove" (only provenance_binding register_storage_fact weak_store_provenance))
+	(use wove-file "./loans.wove" (only register_provenance_loan))
+	(use wove-file "./evaluation.wove" (only evaluated_provenance publish_evaluated_provenance
+		retain_provenance_temporary release_provenance_consumer))
+	(use wove-file "./capture.wove" (only capture_value_loans))
+	(use wove-file "./leaf.wove" (only (type ProvenanceTransfer) checked_leaf_provenance
+		unknown_provenance_transfer known_origin_transfer))
+	(use wove-file "./record.wove" (only checked_record_provenance checked_component_provenance))
+	(use wove-file "./array.wove" (only checked_array_element_provenance))
+
+	(fn completed_fixed_provenance
+		(:doc "Join only actually evaluated list/repeat operand snapshots into an immutable inline summary. No initialized elements and an unknown initialized child remain different facts.")
+		(params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord)
+			(expressions &[]ScalarExpression) (site i32)) (returns ProvenanceTransfer)
+		(body
+			(let row expressions[site.to-u32])
+			(if (bool:not (call is_record_type row/type)) (then (return (call unknown_provenance_transfer))))
+			(let layout_index (call record_index row/type))
+			(if (layout_index.ltz.or (layout_index.to-u32.not-lt records.len)) (then (return (call unknown_provenance_transfer))))
+			(let layout records[layout_index.to-u32])
+			(if (bool:not (call is_fixed_array layout)) (then (return (call unknown_provenance_transfer))))
+			(let element (call fixed_array_element &records layout))
+			(let-mut current 0u32)
+			(let-mut count 0u32)
+			(let-mut operand row/first)
+			(while
+				(:doc "Follow the canonical operand chain once; source spelling and mutable binding contents cannot replace completed snapshots.")
+				operand.not-ltz
+				(body
+					(if
+						(:doc "Checked list shape still bounds internal traversal before reading source or expression rows.")
+						(bool:or (count.not-lt nodes.len)
+							(bool:or (operand.to-u32.not-lt nodes.len) (operand.to-u32.not-lt expressions.len)))
+						(then (return (call unknown_provenance_transfer))))
+					(let value (call evaluated_provenance &context/evaluation operand))
+					(let fact (call provenance_value &context/values value))
+					(if (value.not-eqz.and (fact/type.not-eq element)) (then (return (call unknown_provenance_transfer))))
+					(if
+						(:doc "Only actual initialized possibilities participate in a join; the first unknown child stays unknown.")
+						count.eqz
+						(then (set current value))
+						(else (set current (call join_provenance_values (&mut context/values) current value))))
+					(set count count.inc)
+					(set operand nodes[operand.to-u32]/next_sibling)))
+			(let-mut expected layout/fixed_extent)
+			(if (row/kind.eq 72u32) (then (set expected 1u32)))
+			(if (count.not-eq expected) (then (return (call unknown_provenance_transfer))))
+			(let-mut state some_inline_elements)
+			(if layout/fixed_extent.eqz (then (set state no_inline_elements) (set current 0u32)))
+			(let value (call intern_array_provenance_value (&mut context/values) row/type element state
+				(LoanOrigins.new (identity 0u32)) (StorageOrigins.new (identity 0u32)) current))
+			(return (call known_origin_transfer &context value))))
+
+	(fn completed_allocation_provenance
+		(:doc "Register the genuine checked allocation site once. Origin-free default values have represented contents; retaining payloads require separate runtime initialization proof before admission.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord)
+			(row ScalarExpression) (site i32)) (returns ProvenanceTransfer)
+		(body
+			(if (bool:not (call is_array_owner row/type)) (then (return (call unknown_provenance_transfer))))
+			(let element (call array_owner_element &records row/type))
+			(let identity site.to-u32.inc)
+			(let registered (call register_storage_fact (&mut context/flow) identity element))
+			(if registered.not (then (return (call unknown_provenance_transfer))))
+			(if
+				(:doc "A scalar allocation's initialized default payload is origin-free. Replaying a live allocation site must retain its old possible captures rather than clearing them.")
+				(call origin_free_value_type &records element)
+				(then
+					(let summary (call proven_leaf_value (&mut context/values) element))
+					(let stored (call weak_store_provenance (&mut context/flow) (&mut context/values) identity summary
+						(LoanOrigins.new (identity 0u32))))))
+			(let storage (call singleton_origin_set (&mut context/values/storage_sets) identity))
+			(let value (call intern_array_provenance_value (&mut context/values) row/type element no_inline_elements
+				(LoanOrigins.new (identity 0u32)) (StorageOrigins.new (identity storage)) 0u32))
+			(return (call known_origin_transfer &context value))))
+
+	(fn completed_checked_provenance
+		(:doc "Dispatch by the finalized operation and canonical receiver type. Unsupported operations stay explicit unknown; represented summaries never grant copy, access or destination-lifetime permission.")
+		(params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord)
+			(expressions &[]ScalarExpression) (site i32)) (returns ProvenanceTransfer)
+		(body
+			(if context/flow/reachable.not (then (return (ProvenanceTransfer.new (normal (bool false)) (known (bool false)) (value 0u32)))))
+			(if (site.ltz.or (site.to-u32.not-lt expressions.len)) (then (return (call unknown_provenance_transfer))))
+			(let row expressions[site.to-u32])
+			(if
+				(:doc "A named by-value aggregate snapshot preserves its original component and heap identities rather than rebuilding from its initializer.")
+				(row/kind.eq 6u32)
+				(then
+					(let binding (call provenance_binding &context/flow row/target.to-u32.inc))
+					(if
+						(:doc "Only a current exact checked nominal value provides a local aggregate proof.")
+						(binding/has_value.and (binding/type.eq row/type))
+						(then (return (call known_origin_transfer &context binding/value))))))
+			(if (row/kind.eq 50u32) (then (return (call checked_record_provenance (&mut context) &nodes &records &expressions site))))
+			(if
+				(:doc "List and repeat constructors carry inline snapshots rather than an origin-free scalar placeholder.")
+				(bool:or (row/kind.eq 71u32) (row/kind.eq 72u32))
+				(then (return (call completed_fixed_provenance (&mut context) &nodes &records &expressions site))))
+			(if (row/kind.eq 41u32) (then (return (call completed_allocation_provenance (&mut context) &records row site))))
+			(if
+				(:doc "A direct heap loan retains genuine live allocation identities, so a descriptor created before a later element store observes that store's captures.")
+				(bool:and row/borrowed_owner (bool:or (row/kind.eq 35u32) (row/kind.eq 39u32)))
+				(then
+					(let view (call completed_owner_view_provenance (&mut context) &records row site))
+					(if view/known (then (return view)))))
+			(if
+				(:doc "A checked by-value load combines current heap alternatives and immutable inline snapshots only after its index has evaluated. Explicit access eligibility remains the original checker's obligation.")
+				(row/kind.eq 37u32)
+				(then
+					(let receiver (call evaluated_provenance &context/evaluation row/first))
+					(let fact (call provenance_value &context/values receiver))
+					(if
+						(:doc "Only represented checked array shape supplies an element extraction proof.")
+						fact/element.not-eqz
+						(then (return (call checked_array_element_provenance (&mut context) receiver fact/type row/type
+							(LoanOrigins.new (identity 0u32)) (StorageOrigins.new (identity 0u32))))))))
+			(if
+				(:doc "An ordinary checked field read uses the receiver snapshot captured before later effects, with exact layout and inherited obligations.")
+				(row/kind.eq 52u32)
+				(then
+					(let receiver (call evaluated_provenance &context/evaluation row/first))
+					(let fact (call provenance_value &context/values receiver))
+					(if
+						(:doc "A native or unrepresented receiver cannot acquire a Wove field shape merely by sharing an ordinal.")
+						(call is_record_type fact/type)
+						(then
+							(let index (call record_index fact/type))
+							(if
+								(:doc "The canonical nominal receiver must identify an existing layout row.")
+								(index.not-ltz.and (index.to-u32.lt records.len))
+								(then
+									(let layout records[index.to-u32])
+									(if
+										(:doc "Only complete ordinary Wove layouts use ordinal component extraction.")
+										(layout/name.gtz.and (layout/native.eqz.and layout/count.not-ltz))
+										(then (return (call checked_component_provenance (&mut context) receiver fact/type
+											layout/count.to-u32 row/target row/type fact/direct_loans fact/direct_storage))))))))))
+			(if
+				(:doc "Only a finalized same-type borrowed result can reuse the declared lending argument's completed snapshot; other contracts retain their dedicated proof boundary.")
+				(row/kind.eq 3u32)
+				(then
+					(let argument (call returned_call_argument row))
+					(if
+						(:doc "A call without a declared lending operand cannot acquire result provenance from its arguments.")
+						argument.not-ltz
+						(then
+							(let value (call evaluated_provenance &context/evaluation argument))
+							(let fact (call provenance_value &context/values value))
+							(if (fact/type.eq row/type) (then (return (call known_origin_transfer &context value))))))))
+			(return (call checked_leaf_provenance (&mut context) &records &expressions site))))
+
+	(fn completed_owner_view_provenance
+		(:doc "Retag a checked direct heap owner's current descriptor under its exact shared/exclusive view type, retaining the original owner loan and genuine heap roots rather than snapshotting its current element contents.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (row ScalarExpression)
+			(site i32)) (returns ProvenanceTransfer)
+		(body
+			(if (row/target.ltz.or (bool:not (call is_readable_slice row/type))) (then (return (call unknown_provenance_transfer))))
+			(let binding (call provenance_binding &context/flow row/target.to-u32.inc))
+			(if binding/has_value.not (then (return (call unknown_provenance_transfer))))
+			(let fact (call provenance_value &context/values binding/value))
+			(let element (call slice_element_type &records row/type))
+			(if
+				(:doc "A local heap owner must supply the complete canonical descriptor shape; a coincidental element type never turns an inline or unknown value into a live heap reference.")
+				(bool:or (bool:not (call is_array_owner fact/type)) (fact/element.not-eq element))
+				(then (return (call unknown_provenance_transfer))))
+			(let identity site.to-u32.inc)
+			(let registered (call register_provenance_loan (&mut context/loans) identity site
+				(PlaceOrigin.new (target row/target) (local (bool true)) (path row/projection)) (row/kind.eq 39u32)))
+			(if registered.not (then (return (call unknown_provenance_transfer))))
+			(let lease (call singleton_origin_set (&mut context/values/loan_sets) identity))
+			(let loans (call join_origin_sets (&mut context/values/loan_sets) fact/direct_loans/identity lease))
+			(let-mut components ([]:alloc ValueComponent 0u32))
+			(for
+				(:doc "Retain all immutable inline alternatives and live direct backing references without reading current heap contents during descriptor construction.")
+				(let index) (range 0u32 fact/count)
+				(body (components.push (call provenance_component &context/values (fact/first.add index)))))
+			(let value (call intern_provenance_shape (&mut context/values) row/type element fact/inline_state
+				(LoanOrigins.new (identity loans)) fact/direct_storage &components))
+			(return (call known_origin_transfer &context value))))
+
+	(fn retain_completed_provenance
+		(:doc "Publish the immutable result and retain its parent obligation before releasing this completed consumer's operands. The caller has already checked the corresponding ordered accesses and effects.")
+		(params (context (mut ProvenanceContext)) (site i32) (consumer i32) (value u32)) (returns bool)
+		(body
+			(let published (call publish_evaluated_provenance (&mut context/evaluation) site value))
+			(if published.not (then (return (bool false))))
+			(if
+				(:doc "A root remains in current statement scratch for its destination transfer; nested operands keep concrete historical loans and live heap references until their actual consumer completes.")
+				consumer.not-ltz
+				(then
+					(let history (call capture_value_loans (&mut context/values) &context/flow value (LoanOrigins.new (identity 0u32))))
+					(let retained (call retain_provenance_temporary (&mut context/evaluation) site consumer value history))
+					(if retained.not (then (return (bool false))))))
+			(return (call release_provenance_consumer (&mut context/evaluation) site))))
+)
