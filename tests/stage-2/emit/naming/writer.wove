@@ -3,9 +3,10 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(use wove-file "../../../../stage-2/driver/project/snapshot.wove" (only load_project_snapshot))
 	(use wove-file "../../../../stage-2/driver/files.wove" (only canonical_path))
-	(use wove-file "../../../../stage-2/source/target.wove" (only default_selection))
-	(use wove-file "../../../../stage-2/emit/naming/plan.wove" (only prepare_name_plan))
+	(use wove-file "../../../../stage-2/source/target.wove" (only default_selection target_os))
+	(use wove-file "../../../../stage-2/emit/naming/plan.wove" (only prepare_name_plan (type NamePlan)))
 	(use wove-file "../../../../stage-2/emit/prepared/prepare.wove" (only prepare_helpers))
+	(use wove-file "../../../../stage-2/emit/prepared/helpers.wove" (only (type PreparedHelpers)))
 	(use wove-file "../../../../stage-2/emit/graph.wove" (only check_graph_plan))
 	(use wove-file "../../../../stage-2/source/graph.wove" (only graph_selection copy_graph_bindings (type GraphBinding) (type GraphModule) (type GraphResult)))
 	(use wove-file "../../../../stage-2/scalar/graph.wove" (only layout_snapshot_trees))
@@ -27,6 +28,12 @@
 	(let node_row "n\t")
 	(let names_mode "--names")
 	(let supplied_names_mode "--supplied-names")
+	(let facts_mode "--facts")
+	(let module_row "m\t")
+	(let layout_row "l\t")
+	(let prepared_row "s\t")
+	(let callback_row "c\t")
+	(let empty_name "")
 	(let function_row "f\t")
 	(let record_row "r\t")
 	(let tab "\t")
@@ -45,10 +52,40 @@
 			(if (bool:not (call write_stdout &tab)) (then (return (bool false))))
 			(if (bool:not (call write_stdout &key)) (then (return (bool false))))
 			(return (call write_stdout &newline))))
+
+	(fn write_plan_facts
+		(:doc "Project cached module tokens, layout keys and selected helper keys directly from checked preparation; never inspect emitted C.")
+		(params (plan (& NamePlan)) (helpers (& PreparedHelpers))) (returns bool)
+		(body
+			(let modules (& plan/modules)) (let module_bytes (& modules/bytes)) (let module_rows (& modules/rows))
+			(for (let index) (range 0u32 modules/count)
+				(body
+					(let row module_rows[index])
+					(if (bool:not (call write_key_row &module_row &empty_name
+						(& (module_bytes.range row/token_start row/token_end)) index.to-i32 (bool true))) (then (return (bool false))))))
+			(let bytes (& plan/spellings/bytes)) (let layouts (& plan/records)) (let prepared (& plan/nodes))
+			(for (let index row) &layouts
+				(body
+					(if (row/start.lt row/end)
+						(then (if (bool:not (call write_key_row &layout_row &empty_name
+							(& (bytes.range row/start row/end)) index.to-i32 (bool true))) (then (return (bool false))))))))
+			(for (let index row) &prepared
+				(body
+					(if (row/start.lt row/end)
+						(then (if (bool:not (call write_key_row &prepared_row &empty_name
+							(& (bytes.range row/start row/end)) index.to-i32 (bool true))) (then (return (bool false))))))))
+			(let callbacks (& helpers/callbacks))
+			(for (let index) (range 0u32 helpers/callback_count)
+				(body
+					(let row prepared[callbacks[index].to-u32])
+					(if (bool:not (call write_key_row &callback_row &empty_name
+						(& (bytes.range row/start row/end)) index.to-i32 (bool true))) (then (return (bool false))))))
+			(return (bool true))))
+
 	(fn write_checked_graph
 		(params (arena (& ([] u8))) (files (& ([] SuppliedFile))) (modules (& ([] GraphModule)))
 			(original (& ([] GraphBinding))) (resolved GraphResult) (root i32) (flags (& ([] u8)))
-			(test_mode bool) (show_names bool) (supplied_names bool) (indexed bool)) (returns i32)
+			(test_mode bool) (show_names bool) (supplied_names bool) (indexed bool) (facts bool)) (returns i32)
 		(body
 			(let-mut trees ([]:alloc ScalarTree files.len))
 			(let layout (call layout_snapshot_trees &arena &files &modules &original
@@ -86,6 +123,7 @@
 			(if names/error.not-eqz (then (return (i32:add 20i32 names/error.to-i32))))
 			(if (names/modules/hashes.not-eq names/modules/count) (then (return 5i32)))
 			(if (names/modules/encodings.not-eq names/modules/count) (then (return 5i32)))
+			(if facts (then (if (bool:not (call write_plan_facts &names &helpers)) (then (return 6i32)))))
 			(if show_names
 				(then
 					(let function_keys (& names/functions)) (let record_keys (& names/records))
@@ -131,24 +169,34 @@
 			(return 0i32)))
 	(fn main (params (argv (& ([] (& ([] u8)))))) (returns i32)
 		(body
-			(if (bool:and (argv.len.not-eq 2u32) (argv.len.not-eq 3u32)) (then (return 1i32)))
+			(if (bool:or (argv.len.lt 2u32) (argv.len.gt 4u32)) (then (return 1i32)))
 			(let-mut show_names (bool false))
 			(let-mut supplied_names (bool false))
-			(if (argv.len.eq 3u32)
+			(let-mut facts (bool false))
+			(if (argv.len.ge 3u32)
 				(then
 					(let mode (& argv[2u32]))
+					(set facts (call same_bytes &mode 0u32 mode.len &facts_mode 0u32 facts_mode.len))
 					(set supplied_names (call same_bytes &mode 0u32 mode.len &supplied_names_mode 0u32 supplied_names_mode.len))
-					(if (bool:and supplied_names.not
+					(if (bool:and (bool:and supplied_names.not facts.not)
 						(bool:not (call same_bytes &mode 0u32 mode.len &names_mode 0u32 names_mode.len))) (then (return 1i32)))
 					(set show_names (bool true))))
 			(let canonical (call canonical_path (& argv[1u32])))
 			(let-mut paths ([]:alloc ([] u8) 1u32)) (paths.set 0u32 (move canonical))
 			(let order ([]:new ([] i32 1) 0i32)) (let flags ([]:alloc u8 0u32))
-			(let snapshot (call load_project_snapshot &paths &order 1i32 (call default_selection 0u32) &flags))
+			(let-mut selection (call default_selection 0u32))
+			(if
+				(:doc "Only fact projection accepts an explicit OS for selected provider declarations; ordinary writer modes keep their context.")
+				(argv.len.eq 4u32)
+				(then
+					(if facts.not (then (return 1i32)))
+					(set selection/os (call target_os (& argv[3u32])))
+					(if selection/os.eqz (then (return 1i32)))))
+			(let snapshot (call load_project_snapshot &paths &order 1i32 selection &flags))
 			(if snapshot/resolved/error.not-eqz (then (return 7i32)))
 			(let files (& snapshot/files))
 			(let storage (& (snapshot/workspace.get arena))) (let arena (& (storage.range 0u32 snapshot/length)))
 			(let original (& (snapshot/workspace.get bindings))) (let modules (& (snapshot/workspace.get modules)))
 			(return (call write_checked_graph &arena &files &modules &original snapshot/resolved 0i32 &flags
-				(bool false) show_names supplied_names (bool false)))))
+				(bool false) show_names supplied_names facts facts))))
 )
