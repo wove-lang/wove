@@ -273,6 +273,11 @@ remain unsupported.
 References cannot escape as results or cross the function-value, worker or
 C-export ABI. Native records remain
 unsupported as generic type arguments.
+Native integer aliases, including bundled `Size` and `PtrDiff`, can be direct
+type arguments of generic structs and functions. Their fields, parameters and
+results retain the defining native declaration and representation. Renamed
+imports of one alias share its specialization; distinct aliases require the
+existing explicit conversions even when their C representations agree.
 An array of owning records starts with empty slots.
 A store initializes or replaces a slot, dropping its previous value.
 Borrowing an empty slot traps.
