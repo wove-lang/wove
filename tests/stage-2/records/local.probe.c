@@ -9,19 +9,19 @@
 #undef main
 
 int wove_emitted_main(int argc, char **argv);
-uint32_t wgf_MXYl5R1JKVLEuV5Akl7f0Nz1BJ2b1cWfSLcZ3Y7MGyKsDfN00000002666e00000009726561645f6b696e64E(uint32_t);
-int32_t wgf_MXYl5R1JKVLEuV5Akl7f0Nz1BJ2b1cWfSLcZ3Y7MGyKsDfN00000002666e0000000a726561645f7374617274E(int32_t);
-_Bool wgf_MXYl5R1JKVLEuV5Akl7f0Nz1BJ2b1cWfSLcZ3Y7MGyKsDfN00000002666e00000005666c616773E(_Bool, uint8_t);
-int32_t wgf_MXYl5R1JKVLEuV5Akl7f0Nz1BJ2b1cWfSLcZ3Y7MGyKsDfN00000002666e000000076f726465726564E(wvrt_mut_slice);
+uint32_t wgf_1DNoyxI76wv1bqwyc_read_kind(uint32_t);
+int32_t wgf_1DNoyxI76wv1bqwyc_read_start(int32_t);
+_Bool wgf_1DNoyxI76wv1bqwyc_flags(_Bool, uint8_t);
+int32_t wgf_1DNoyxI76wv1bqwyc_ordered(wvrt_mut_slice);
 
 // Observe native field widths and the effects of reordered constructor operands.
 int main(int argc, char **argv) {
 	uint8_t counter = 0;
 	const wvrt_mut_slice state = {&counter, 1, sizeof counter};
-	const int32_t ordered = wgf_MXYl5R1JKVLEuV5Akl7f0Nz1BJ2b1cWfSLcZ3Y7MGyKsDfN00000002666e000000076f726465726564E(state);
+	const int32_t ordered = wgf_1DNoyxI76wv1bqwyc_ordered(state);
 	return printf("%d %" PRIu32 " %" PRIu32 " %" PRId32 " %" PRId32 " %d %d %d %" PRId32 " %u\n",
-		wove_emitted_main(argc, argv), wgf_MXYl5R1JKVLEuV5Akl7f0Nz1BJ2b1cWfSLcZ3Y7MGyKsDfN00000002666e00000009726561645f6b696e64E(UINT32_MAX), wgf_MXYl5R1JKVLEuV5Akl7f0Nz1BJ2b1cWfSLcZ3Y7MGyKsDfN00000002666e00000009726561645f6b696e64E(UINT32_C(2147483648)),
-		wgf_MXYl5R1JKVLEuV5Akl7f0Nz1BJ2b1cWfSLcZ3Y7MGyKsDfN00000002666e0000000a726561645f7374617274E(INT32_MIN), wgf_MXYl5R1JKVLEuV5Akl7f0Nz1BJ2b1cWfSLcZ3Y7MGyKsDfN00000002666e0000000a726561645f7374617274E(INT32_MAX),
-		wgf_MXYl5R1JKVLEuV5Akl7f0Nz1BJ2b1cWfSLcZ3Y7MGyKsDfN00000002666e00000005666c616773E(1, UINT8_MAX), wgf_MXYl5R1JKVLEuV5Akl7f0Nz1BJ2b1cWfSLcZ3Y7MGyKsDfN00000002666e00000005666c616773E(0, UINT8_MAX), wgf_MXYl5R1JKVLEuV5Akl7f0Nz1BJ2b1cWfSLcZ3Y7MGyKsDfN00000002666e00000005666c616773E(1, 0),
+		wove_emitted_main(argc, argv), wgf_1DNoyxI76wv1bqwyc_read_kind(UINT32_MAX), wgf_1DNoyxI76wv1bqwyc_read_kind(UINT32_C(2147483648)),
+		wgf_1DNoyxI76wv1bqwyc_read_start(INT32_MIN), wgf_1DNoyxI76wv1bqwyc_read_start(INT32_MAX),
+		wgf_1DNoyxI76wv1bqwyc_flags(1, UINT8_MAX), wgf_1DNoyxI76wv1bqwyc_flags(0, UINT8_MAX), wgf_1DNoyxI76wv1bqwyc_flags(1, 0),
 		ordered, (unsigned)counter) < 0;
 }
