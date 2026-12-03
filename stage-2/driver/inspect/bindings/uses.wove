@@ -24,7 +24,7 @@
 
 	(struct BindingUses
 		(:doc "A failed body plan publishes no uses; unsupported roles explicitly weaken the closed inventory.")
-		(fields (rows []BindingUse) (claimed []bool) (count i32) (error u32) (available bool) (unsupported bool) (selected_unavailable bool)))
+		(fields (rows []BindingUse) (claimed []bool) (count i32) (error u32) (available bool) (unsupported bool) (selected_unavailable bool) (selected_non_function bool)))
 
 	(fn binding_index
 		(:doc "Canonicalize the two checked namespaces through exact table indexes, including owned formals in the local namespace.")
@@ -181,19 +181,18 @@
 				(else (call append_binding_use &nodes &catalog function instance binding role index operand (&mut uses))))
 			(if operand.not-ltz (then (call claim_binding_operand &nodes operand (&mut uses/claimed))))))
 
-	(fn unprojected_iteration_read
-		(:doc "Recognize only established local read/view namespaces whose exact target is an excluded iteration binder; no source name is resolved.")
-		(params (catalog &BindingRows) (statements &[]ScalarStatement) (expression ScalarExpression)) (returns bool)
+	(fn unprojected_local_target
+		(:doc "Retain an unsupported exact local namespace target for selection without resolving its spelling or publishing a binding row.")
+		(params (catalog &BindingRows) (statements &[]ScalarStatement) (expression ScalarExpression)) (returns i32)
 		(body
 			(let named_view (bool:and expression/borrowed_owner
 				(bool:or (bool:or (expression/kind.eq 35u32) (expression/kind.eq 39u32))
 					(bool:or (expression/kind.eq 63u32) (bool:or (expression/kind.eq 146u32) (expression/kind.eq 147u32))))))
-			(if (bool:not (bool:or (expression/kind.eq 6u32) named_view)) (then (return (bool false))))
+			(if (bool:not (bool:or (expression/kind.eq 6u32) named_view)) (then (return -1i32)))
 			(let target expression/target)
-			(if (target.ltz.or (target.to-u32.not-lt statements.len)) (then (return (bool false))))
-			(let kind statements[target.to-u32]/kind)
-			(if (bool:not (bool:or (kind.eq for_binding) (kind.eq for_mut_binding))) (then (return (bool false))))
-			(return (i32:ltz (call binding_index &catalog target (bool true))))))
+			(if (target.ltz.or (target.to-u32.not-lt statements.len)) (then (return -1i32)))
+			(if (i32:not-ltz (call binding_index &catalog target (bool true))) (then (return -1i32)))
+			(return target)))
 
 	(fn collect_binding_uses
 		(:doc "Publish the closed binding-role inventory only after successful body checking.")
@@ -201,7 +200,7 @@
 		(body
 			(let nodes (& plan/nodes))
 			(let-mut uses (BindingUses.new (rows ([]:alloc BindingUse nodes.len)) (claimed ([]:alloc bool nodes.len))
-				(count 0i32) (error 0u32) (available (bool false)) (unsupported (bool false)) (selected_unavailable (bool false))))
+				(count 0i32) (error 0u32) (available (bool false)) (unsupported (bool false)) (selected_unavailable (bool false)) (selected_non_function (bool false))))
 			(if plan/bodies_valid.not (then (return (move uses))))
 			(let functions (& plan/functions)) (let expressions (& plan/expressions)) (let statements (& plan/statements))
 			(for
@@ -223,11 +222,18 @@
 									(bool:and (expression/kind.gtz.and (expression/kind.not-eq 3u32)) expression/projection.not-ltz))
 								(then (set uses/unsupported (bool true))))
 							(if
-								(:doc "An excluded item operand remains a partial binding selection, including named view/owner accesses that retain a local namespace target.")
+								(:doc "A function-only projection rejects exact unsupported local operands; individual queries retain their existing iteration fallback guard.")
 								(bool:and (bool:and (node/kind.eq 1u32) (function/file.eq selected_file))
-									(bool:and (bool:and (selected_position.not-lt (node/start.sub function/source_base)) (selected_position.lt (node/end.sub function/source_base)))
-										(call unprojected_iteration_read &catalog &statements expression)))
-								(then (set uses/selected_unavailable (bool true))))
+									(bool:and (selected_position.not-lt (node/start.sub function/source_base)) (selected_position.lt (node/end.sub function/source_base))))
+								(then
+									(let target (call unprojected_local_target &catalog &statements expression))
+									(if
+										(:doc "The checked namespace proves a nonfunction selection even when its declaration category is outside the projected catalog.")
+										target.not-ltz
+										(then
+											(set uses/selected_non_function (bool true))
+											(let kind statements[target.to-u32]/kind)
+											(if (bool:or (kind.eq for_binding) (kind.eq for_mut_binding)) (then (set uses/selected_unavailable (bool true))))))))
 							(let claimed (call binding_operand_claimed &uses index))
 							(if
 								(:doc "Only unclaimed operands contribute independently to the closed role inventory.")

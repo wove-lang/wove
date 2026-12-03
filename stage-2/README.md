@@ -496,7 +496,9 @@ original byte spans, metadata and source snapshot identity, and reports blocked
 selection or graph analysis explicitly. Resolved signatures and bodies remain
 `not_analyzed` by default. `--checked` and the `references`, `callers` and `callees`
 queries reuse the normal Wove checker for named-function identities, signatures,
-provenance and source spans with explicit coverage gaps. See the
+provenance and source spans with explicit coverage gaps. `inspect function`
+returns the declaration and all named-function inventories from one checked
+request, sharing source and native evidence. See the
 [interface and agent workflow](driver/inspect/README.md).
 
 ## Expectation inspection
