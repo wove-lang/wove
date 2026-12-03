@@ -297,7 +297,7 @@ Native type spellings are opaque. It does not compare bridge declarations with
 C headers, prototypes, macro shapes, or record layouts. Clang diagnoses native
 mismatches while compiling the emitted calls; C-legal conversions can succeed.
 The legacy `c-ext-optional` and `c-ext-prototype` annotations perform no native
-availability or compatibility audit. `cc --check` checks the Wove graph and the
+availability or compatibility audit. `check` checks the Wove graph and the
 native facts required for lowering, without validating bridge correctness.
 
 Native inline extents may also name a native `(const COUNT i32)` or an admitted
@@ -356,7 +356,7 @@ A native initializer can fill an occupied empty pointer slot using its existing
 traps. Managed native storage owners and the existing restrictions on owning
 fixed-array views and default allocation retain their separate contracts.
 
-Before `bin` publishes a shared library, the selected Clang toolchain validates the
+Before `build` publishes a shared library, the selected Clang toolchain validates the
 complete generated public header in the build's C standard and in C++20. The C
 check uses the actual emitted native declarations, project headers, runtime and
 macro environment. The C++ check requires a self-contained consumer header. It
@@ -380,15 +380,13 @@ link an interposing definition, so successful validation does not establish that
 an arbitrary external name is available to every consumer.
 
 A validation failure forwards Clang's diagnostics and preserves the previous
-shared library, public header and retained C. The `cc` command emits C without
-publishing a shared-library header; these consumer checks run when `bin` builds
-the library.
+shared library, public header and retained C.
 
 Historical full reference: [native bridge contracts](https://github.com/wove-lang/wove/blob/441100e53b916fe12accbfea89a0cfc66af8c41c/LANGUAGE.md#c-interop) and [shared-library ABI](https://github.com/wove-lang/wove/blob/441100e53b916fe12accbfea89a0cfc66af8c41c/LANGUAGE.md#shared-libraries) for exact signatures and lifetimes.
 
 ## Timing
 
-For `bin`, `cc`, `fmt` and `test`, set `"time": true` in a project profile to
+For `build`, `check`, `format` and `test`, set `"time": true` in a project profile to
 report phase and total wall time on stderr. Named profiles inherit omitted
 settings from the default profile. An explicit `--time` enables the same report
 even when the selected profile sets false. Timing follows the effective human
