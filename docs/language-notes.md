@@ -64,6 +64,8 @@ Canonical typed operations remain supported. Existing type, arity, move, loan,
 place, temporary and cleanup rules still apply. In particular, suffix syntax
 does not make a temporary writable, borrowable or able to escape. Brackets and
 slash fields do not gain expression-result syntax through this extension.
+Expression receivers are accepted in executable function bodies; module
+initializers retain their existing constant-expression forms.
 
 ## Arrays and borrows
 
