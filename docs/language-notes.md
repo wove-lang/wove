@@ -345,6 +345,14 @@ shared library, public header and retained C.
 
 Historical full reference: [native bridge contracts](https://github.com/wove-lang/wove/blob/441100e53b916fe12accbfea89a0cfc66af8c41c/LANGUAGE.md#c-interop) and [shared-library ABI](https://github.com/wove-lang/wove/blob/441100e53b916fe12accbfea89a0cfc66af8c41c/LANGUAGE.md#shared-libraries) for exact signatures and lifetimes.
 
+## Native build paths
+
+`build` retains generated C, headers and objects together in a flat `modules`
+directory. Native compilation and toolchain queries run from that owned
+directory. Relative paths in raw Clang flags and response files resolve there.
+Use absolute paths when a native include directory, forced include or response
+file belongs to the project workspace.
+
 ## Timing
 
 For `build`, `check`, `format` and `test`, set `"time": true` in a project profile to
