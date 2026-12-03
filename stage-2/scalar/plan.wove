@@ -13,6 +13,7 @@
 	Array borrow inference uses expectation codes below defining record types.`)
 
 	(use wove-file "./provenance/context.wove" (only (type ProvenanceContext) new_provenance_context))
+	(use wove-file "./provenance/accept.wove" (only accept_function_provenance))
 	(use wove-file "./provenance/order.wove" (only source_contains_site))
 	(use wove-file "./provenance/access.wove" (only register_provenance_access (value completed_access)))
 
@@ -126,7 +127,7 @@
 	(use wove-file "./array/types.wove" (only is_array_storage_owner is_array_owner array_slot_code optional_byte_owner_type is_optional_owner optional_owner_type optional_owner_payload))
 	(use wove-file "./array/ranges.wove" (only is_range_element))
 	(use wove-file "./records.wove"
-		(only owning_element_index scope_at enum_operand_type checked_enum_value is_generic_template is_callable_type is_storage_scalar_type callable_index callable_layout_shape (value callable_alias_kind) declaration_kind register_module_records register_module_record_arrays register_owned_rows order_record_layouts validate_record_array_fields value_type copyable_type owned_array_leaf_type is_owning_array_element has_default_allocation has_inline_owner_slots is_owning_record is_scoped_record read_parameter_type read_optional_native_parameter optional_record_borrow_type read_view_parameter_extent find_record pointer_owner_definition record_type record_index is_record_type
+		(only owning_element_index scope_at enum_operand_type checked_enum_value is_generic_template is_callable_type is_storage_scalar_type callable_index callable_layout_shape (value callable_alias_kind) declaration_kind register_module_records register_module_record_arrays register_owned_rows order_record_layouts validate_record_array_fields value_type copyable_type owned_array_leaf_type is_owning_array_element has_default_allocation has_inline_owner_slots is_owning_record is_scoped_record is_nested_scoped_record read_parameter_type read_optional_native_parameter optional_record_borrow_type read_view_parameter_extent find_record pointer_owner_definition record_type record_index is_record_type
 			find_member member_value_type native_field_type read_member_operand register_static_array find_fixed_array_type is_fixed_array is_enum_layout is_payload_enum is_typed_slice is_copyable_fixed_array typed_slice_type encode_place_type slice_element_code slice_element_type is_readable_slice is_writable_slice shared_byte_rows_type
 			owning_array_type array_owner_element owner_view_type read_owned_array_type byte_rows_owner_type is_native_integer is_borrowed_descriptor_layout native_value_type find_native_node (type ScalarRecord)
 			is_native_record native_exact_scalar_type is_optional_record_borrow is_optional_buffered_record is_buffered_record buffered_record_layout is_place_reference is_mutable_place_reference place_reference_type place_reference_target shared_record_reference_type is_shared_record_reference_to mutable_scalar_target record_receiver_type worker_pool_reference_type is_worker_pool_reference))
@@ -271,6 +272,10 @@
 								(bool:or (call is_readable_slice result)
 									(bool:and (call is_scoped_record &records result)
 										(bool:not (call is_owning_record &records result)))))))
+						(then (set result 0u32)))
+					(if
+						(:doc "Nested local captures have no new return-transport contract, even when a provenance clause was written for an existing direct scoped result.")
+						(call is_nested_scoped_record &records result)
 						(then (set result 0u32)))
 					(if
 						(:doc "The C entry requires i32 in every compilation mode.")
@@ -1084,7 +1089,7 @@
 				(:doc "A constant record retains the defining type and ordinary field checks.")
 				record
 				(then (return (call plan_record_make &source &nodes
-					node operand index file source_base expected (bool false)
+					node operand index file source_base expected (bool false) (bool false)
 					&records (&mut bindings) (&mut expressions)))))
 			(if
 				(:doc "The table spelling already registered its layers. Nested initializers check their exact type.")
@@ -4202,6 +4207,14 @@
 				(call expression_row kind type ordinal value 0u32 0u32 (bool false)))
 			(return (call entry_at node index 0u32))))
 
+	(fn constructor_needs_provenance
+		(:doc "Record a new nested or formerly excluded scoped constructor obligation from complete canonical layout capabilities. This makes no dynamic capture decision and grants no storage/copy or lifetime permission.")
+		(params (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site i32) (local bool)) (returns bool)
+		(body
+			(let row expressions[site.to-u32])
+			(return (bool:or (call is_nested_scoped_record &records row/type)
+				(bool:and local.not (call is_scoped_record &records row/type))))))
+
 	(fn plan_record_make
 		(:doc `Check named field initializers and seed their values in source order.
 
@@ -4210,7 +4223,7 @@
 		row, and a native record can omit fields.`)
 		(:expect (tests "stage-2/cli/native/record-init.tsv") (issues "gh:wove-lang/wove:543" "gh:wove-lang/wove:546"))
 		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)
-			(name i32) (index i32) (file i32) (source_base u32) (expected u32) (scoped_initializer bool) (records &[]ScalarRecord)
+			(name i32) (index i32) (file i32) (source_base u32) (expected u32) (scoped_initializer bool) (provisional bool) (records &[]ScalarRecord)
 			(bindings (mut []GraphBinding)) (expressions (mut []ScalarExpression)))
 		(returns EntryRead)
 		(body
@@ -4253,7 +4266,7 @@
 				(then (return (call entry_at node -1i32 24u32))))
 			(if
 				(:doc "The borrow fields of a scoped record need the lifetime of a named local declaration.")
-				(layout/borrows_bytes.and scoped_initializer.not)
+				(bool:and layout/borrows_bytes (scoped_initializer.not.and provisional.not))
 				(then (return (call entry_at node -1i32 24u32))))
 			(let first spelling/next_sibling)
 			(let native (call is_native_record layout))
@@ -5456,10 +5469,16 @@
 						(call local_initializer &source &nodes node statement)
 						(call is_provenance_return &source &nodes
 							node caller statement)))
-					(return (call plan_record_make &source &nodes
+					(let made (call plan_record_make &source &nodes
 						node operand index caller/file caller/source_base
-						expected scoped_initializer
-						&records (&mut bindings) (&mut expressions)))))
+						expected scoped_initializer (bool true)
+						&records (&mut bindings) (&mut expressions)))
+					(if
+						(:doc "A newly represented nested constructor or a formerly excluded scoped temporary is provisional until the function's ordered flow acceptance; original type/field checks still own its canonical rows.")
+						(bool:and made/error.eqz
+							(call constructor_needs_provenance &records &expressions index scoped_initializer))
+						(then (set loan_context/requires_flow (bool true))))
+					(return made)))
 			(if
 				(:doc "Read the requested field from the receiver's defining layout.")
 				member_read
@@ -7329,6 +7348,12 @@
 						node/end 24u32))))
 			(statements.set outer.to-u32
 				(call block_statement caller/first_statement -1i32 previous_owner falls_through))
+			(if
+				(:doc "Newly represented scoped transfers remain provisional until ordered provenance acceptance. Canonical planning and existing checks have already finalized every reachable operation exactly once.")
+				loan_context/requires_flow
+				(then
+					(let accepted (call accept_function_provenance (&mut loan_context) &nodes &records &statements &expressions outer caller/first_statement))
+					(if accepted/error.not-eqz (then (return (call expression_error caller &nodes accepted))))))
 			(return (call body_success site_count))))
 
 	(fn plan_bodies
