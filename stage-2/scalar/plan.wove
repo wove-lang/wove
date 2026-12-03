@@ -13,6 +13,7 @@
 	Array borrow inference uses expectation codes below defining record types.`)
 
 	(use wove-file "./provenance/context.wove" (only (type ProvenanceContext) new_provenance_context))
+	(use wove-file "./provenance/order.wove" (only source_contains_site))
 
 	(use wove-file "./worker_context.wove" (only worker_context))
 	(use wove-file "../source/worker_map.wove" (only (value worker_map_kind)))
@@ -6157,12 +6158,34 @@
 			(expressions.set root.to-u32
 				(call expression_row initial_kind expected
 					-1i32 -1i32 0u32 0u32 (bool false)))
+			(let-mut completions ([]:alloc i32 0u32))
+			(let-mut open_count 0u32)
 			(let-mut index root)
 			(while
 				(:doc "Every source row inside the value expression follows its parent in the tree table.")
 				(bool:and (index.lt caller/tree_limit)
 					(u32:lt nodes[index.to-u32]/start end))
 				(body
+					(let-mut completing (bool true))
+					(while
+						(:doc "Finish each completed operand before planning a later sibling. Tree ancestry, including normalized receiver rows, determines completion independently of overlapping source spans.")
+						(open_count.not-eqz.and completing)
+						(body
+							(let previous completions[open_count.dec])
+							(if
+								(:doc "An open ancestor still needs this descendant; only exited subtrees are eligible for canonical finalization.")
+								(call source_contains_site &nodes previous index)
+								(then (set completing (bool false)))
+								(else
+									(set open_count open_count.dec)
+									(let previous_row expressions[previous.to-u32])
+									(if
+										(:doc "Only the original planning traversal may finalize a pending row, and every already finalized row is skipped.")
+										(call is_pending_value previous_row/kind)
+										(then
+											(let completed (call finish_pending_value &source &nodes previous previous_row
+												caller view_start (&mut bindings) &records (&mut expressions)))
+											(if completed/error.gtz (then (return (call expression_error caller &nodes completed))))))))))
 					(let-mut row expressions[index.to-u32])
 					(if
 						(:doc "Resolve the inline target before visiting the first argument and imposing its exact type.")
@@ -6311,6 +6334,17 @@
 													(then (return (call body_error_with_context caller failed/start failed/end failed/error initialized))))
 												(return (call expression_error caller &nodes failed))))))))
 					(let expression expressions[index.to-u32])
+					(if
+						(:doc "Track only checked value heads and deferred value heads, excluding field wrappers, metadata and type-only rows.")
+						(bool:or (expression/type.not-eqz.and expression/kind.not-eqz)
+							(call is_pending_value expression/kind))
+						(then
+							(if
+								(:doc "Reuse bounded stack backing after completed subtrees leave its readable prefix.")
+								(open_count.lt completions.len)
+								(then (completions.set open_count index))
+								(else (completions.push index)))
+							(set open_count open_count.inc)))
 					(if
 						(:doc "Record the rows that need their children's final types.")
 						(call is_pending_value expression/kind)
