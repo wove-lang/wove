@@ -1,0 +1,138 @@
+(module inspect_symbol_facts
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Discover active authored declarations from one saved graph without checking bodies or introducing another resolver.")
+
+	(use wove-file "../../project/snapshot.wove" (only (type ProjectSnapshot)))
+	(use wove-file "../modules/facts.wove" (only selected_module_available))
+	(use wove-file "../../../source/scan.wove" (only (type SourceNode) check_source_form build_source_tree))
+	(use wove-file "../../../source/module.wove" (only (type SelectedDeclaration) read_module_for_target form_parts))
+	(use wove-file "../../../source/navigation/fields.wove" (only navigation_field_owner))
+	(use wove-file "../../../source/navigation.wove" (only navigation_declaration_name navigation_lexical_owner))
+	(use wove-file "../../../source/graph.wove" (only graph_selection))
+	(use wove-file "../../../source/target.wove" (only (type SelectionContext)))
+	(use wove-file "../../../text/bytes.wove" (only same_bytes))
+
+	(struct SymbolFile
+		(:doc "Retain admitted source rows once for candidate rendering and any subsequent exact semantic query.")
+		(fields (nodes []SourceNode) (selected []SelectedDeclaration) (count u32) (module_name i32) (valid bool)))
+
+	(struct SymbolRow
+		(:doc "Keep snapshot-local defining identities and a lexical owner; never identify declarations by spelling alone.")
+		(fields (file i32) (declaration i32) (name i32) (owner i32)))
+
+	(struct SymbolInventory
+		(:doc "Retain at most 256 candidates while counting every name match, so truncation cannot become a false unique selection.")
+		(fields (files []SymbolFile) (rows []SymbolRow) (count u32) (matches u32) (valid bool) (available bool)))
+
+	(fn admit_symbol_file
+		(:doc "Use the same production parser and active module selection as saved-position navigation.")
+		(params (source &[]u8) (context SelectionContext) (flags &[]u8)) (returns SymbolFile)
+		(body
+			(let checked (call check_source_form &source))
+			(let-mut nodes ([]:alloc SourceNode checked/rows))
+			(let-mut selected ([]:alloc SelectedDeclaration checked/rows))
+			(if
+				(:doc "A failed parse contributes no candidates and weakens inventory completeness.")
+				checked/error.gtz
+				(then (return (SymbolFile.new (nodes (move nodes)) (selected (move selected))
+					(count 0u32) (module_name -1i32) (valid (bool false))))))
+			(let built (call build_source_tree &source checked (&mut nodes)))
+			(let module (call read_module_for_target &source &nodes built context (&mut selected) &flags))
+			(return (SymbolFile.new (nodes (move nodes)) (selected (move selected))
+				(count (if module/error.eqz (then module/count.to-u32) (else 0u32)))
+				(module_name module/name) (valid module/error.eqz)))))
+
+	(fn symbol_name_matches
+		(:doc "Compare only a declared identifier, using exact bytes or a case-sensitive literal substring.")
+		(params (source &[]u8) (name SourceNode) (text &[]u8) (exact bool)) (returns bool)
+		(body
+			(if exact (then (return (call same_bytes &source name/start name/end &text 0u32 text.len))))
+			(let width (name/end.sub name/start))
+			(if (text.len.gt width) (then (return (bool false))))
+			(let limit (width.sub text.len))
+			(for
+				(:doc "A byte substring is not a pattern, lexer or source-text search.")
+				(let offset) (range 0u32 limit.inc)
+				(body
+					(let start (name/start.add offset))
+					(if
+						(:doc "Match only complete identifier bytes within the declared name span.")
+						(call same_bytes &source start (start.add text.len) &text 0u32 text.len)
+						(then (return (bool true))))))
+			(return (bool false))))
+
+	(struct SymbolProgress
+		(:doc "Carry bounded retained rows separately from the total number of matching declaration identities.")
+		(fields (count u32) (matches u32)))
+
+	(fn collect_symbol_rows
+		(:doc "Borrow one admitted tree only while collecting its declaration identities, ending its loan before the owner moves.")
+		(params (source &[]u8) (file &SymbolFile) (identity i32) (text &[]u8) (exact bool)
+			(rows (mut []SymbolRow)) (initial SymbolProgress)) (returns SymbolProgress)
+		(body
+			(if file/valid.not (then (return initial)))
+			(let nodes &file/nodes)
+			(let-mut count initial/count)
+			(let-mut matches initial/matches)
+			(for
+				(:doc "Only shared active-declaration eligibility can introduce a candidate.")
+				(let row) (range 0u32 nodes.len)
+				(body
+					(let name (call navigation_declaration_name &source &nodes &file/selected file/count row))
+					(if name.ltz (then (continue)))
+					(let parts (call form_parts &source &nodes nodes[row]))
+					(let field (call navigation_field_owner &source &nodes row))
+					(for
+						(:doc "The production form reader retains both opening names of indexed iteration patterns.")
+						(let which) (range 0u32 2u32)
+						(body
+							(let candidate (if which.eqz (then name) (else (if field.not-ltz (then -1i32) (else parts/second_name)))))
+							(if candidate.ltz (then (continue)))
+							(if (bool:not (call symbol_name_matches &source nodes[candidate.to-u32] &text exact)) (then (continue)))
+							(set matches matches.inc)
+							(if
+								(:doc "Count overflow candidates but never retain more than the advertised limit.")
+								(count.lt rows.len)
+								(then
+									(rows.set count (SymbolRow.new (file identity) (declaration row.to-i32) (name candidate)
+										(owner (call navigation_lexical_owner &source &nodes row))))
+									(set count count.inc)))))))
+			(return (SymbolProgress.new (count count) (matches matches)))))
+
+	(fn collect_symbols
+		(:doc "Traverse the immutable loaded graph in file/source order, preserving all same-spelled declaration identities.")
+		(params (snapshot &ProjectSnapshot) (flags &[]u8) (text &[]u8) (path &[]u8) (exact bool))
+		(returns SymbolInventory)
+		(body
+			(let arena &(snapshot/workspace.get arena))
+			(let inputs &snapshot/files)
+			(let-mut files ([]:alloc SymbolFile inputs.len))
+			(let-mut rows ([]:alloc SymbolRow 256u32))
+			(let-mut count 0u32)
+			(let-mut matches 0u32)
+			(let-mut valid (bool true))
+			(let-mut available path.len.eqz)
+			(for
+				(:doc "A defining-file filter narrows canonical graph identities without adding an unselected file to the graph.")
+				(let index input) &inputs
+				(body
+					(if
+						(:doc "The loader also retains unselected bundled providers; only committed active-graph membership authorizes declaration discovery.")
+						(bool:not (call selected_module_available &snapshot input/identity))
+						(then (continue)))
+					(if
+						(:doc "Unselected defining files need no additional source admission.")
+						(bool:and path.len.gtz (bool:not (call same_bytes &arena input/path_start input/path_end &path 0u32 path.len)))
+						(then (continue)))
+					(set available (bool true))
+					(let source &(arena.range input/source_start input/source_end))
+					(let file (call admit_symbol_file &source (call graph_selection snapshot/resolved) &flags))
+					(set valid (valid.and file/valid))
+					(let progress (call collect_symbol_rows &source &file input/identity &text exact (&mut rows)
+						(SymbolProgress.new (count count) (matches matches))))
+					(set count progress/count)
+					(set matches progress/matches)
+					(files.set index (move file))))
+			(return (SymbolInventory.new (files (move files)) (rows (move rows)) (count count) (matches matches) (valid valid) (available available)))))
+)

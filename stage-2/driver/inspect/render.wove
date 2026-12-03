@@ -3,7 +3,6 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Render bounded declaration queries from existing graph and authored metadata facts.")
 
-	(use wove-file "./context/owner.wove" (only write_inspect_owner))
 
 	(use wove-file "./presentation.wove" (only (type InspectPresentation) default_inspect_presentation))
 	(use wove-file "./context/index.wove" (only (type InspectContext) prepare_inspect_context))
@@ -13,6 +12,9 @@
 	(use wove-file "./target/render.wove" (only write_inspect_target_status write_inspect_target write_inspect_observation_with_presentation))
 
 	(let presentation_word "presentation") (let context_lines_word "context_lines") (let evidence_word "evidence")
+	(let ambiguous_status "ambiguous")
+	(let truncated_status "truncated")
+
 	(let observation_word "target_observation")
 	(let wove_navigation_v1_word "wove-navigation-v1")
 	(let start_word "start")
@@ -26,7 +28,10 @@
 	(let name_word "name")
 	(let name_span_word "name_span")
 
+	(use wove-file "../../source/navigation.wove" (only navigation_lexical_owner))
 	(use wove-file "../../source/navigation/fields.wove" (only navigation_field_owner navigation_field_parts))
+
+	(let location_key "location") (let line_key "line") (let column_key "column") (let scope_key "scope") (let node_key "node")
 
 	(let field_word "field") (let owner_word "owner") (let authored_type_word "authored_type")
 	(let authored_contract_word "authored_contract")
@@ -78,7 +83,7 @@
 	(use wove-file "./fields.wove" (only field_string field_u32 field_i32 field_bool))
 	(use wove-file "../../json/writer.wove" (only (type JsonWriter) json_writer json_key json_string json_null
 			json_begin_object json_end_object json_begin_array json_end_array json_finish))
-	(use wove-file "../../source/scan.wove" (only (type SourceNode) (type Token) new_source_node))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode) (type Token) new_source_node source_position))
 	(use wove-file "../../source/module.wove" (only form_parts next_form_metadata next_form_operand))
 	(use wove-file "../../source/expectations.wove" (only (type ExpectationLink) (type ExpectationOwner) collect_declaration_expectations))
 	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
@@ -165,10 +170,58 @@
 			(set writer (call json_end_object writer (&mut output) &stack))
 			(return writer)))
 
+	(fn write_navigation_context
+		(:doc "Append coordinates and lexical identities from retained source rows, without duplicating bodies or ancestor metadata.")
+		(params (initial JsonWriter) (output (mut []u8)) (stack (mut []u8)) (source &[]u8)
+			(nodes &[]SourceNode) (file i32) (declaration i32) (name_start u32) (owner i32)) (returns JsonWriter)
+		(body
+			(let position (call source_position &source 0u32 name_start))
+			(let-mut writer (call json_key initial (&mut output) (&mut stack) &location_key))
+			(set writer (call json_begin_object writer (&mut output) (&mut stack)))
+			(set writer (call field_u32 writer (&mut output) (&mut stack) &line_key position/line))
+			(set writer (call field_u32 writer (&mut output) (&mut stack) &column_key position/column))
+			(set writer (call json_end_object writer (&mut output) &stack))
+			(return (call write_navigation_scope writer (&mut output) (&mut stack) &source &nodes file declaration owner))))
+
+	(fn write_navigation_scope
+		(:doc "Append retained lexical owner and immediate scope without rescanning source coordinates.")
+		(params (initial JsonWriter) (output (mut []u8)) (stack (mut []u8)) (source &[]u8)
+			(nodes &[]SourceNode) (file i32) (declaration i32) (owner i32)) (returns JsonWriter)
+		(body
+			(let node nodes[declaration.to-u32])
+			(let-mut writer initial)
+			(set writer (call json_key writer (&mut output) (&mut stack) &owner_word))
+			(if
+				(:doc "Only a retained named ancestor supplies an owner identity; absence remains null.")
+				owner.ltz
+				(then (set writer (call json_null writer (&mut output) (&mut stack))))
+				(else
+					(let parts (call form_parts &source &nodes nodes[owner.to-u32]))
+					(let name nodes[parts/name.to-u32])
+					(set writer (call json_begin_object writer (&mut output) (&mut stack)))
+					(set writer (call field_i32 writer (&mut output) (&mut stack) &file_word file))
+					(set writer (call field_i32 writer (&mut output) (&mut stack) &declaration_word owner))
+					(set writer (call field_string writer (&mut output) (&mut stack) &name_word &(source.range name/start name/end)))
+					(set writer (call json_end_object writer (&mut output) &stack))))
+			(set writer (call json_key writer (&mut output) (&mut stack) &scope_key))
+			(if
+				(:doc "Anonymous lexical scopes remain distinguishable for same-spelled locals sharing one named owner.")
+				node/parent.ltz
+				(then (set writer (call json_null writer (&mut output) (&mut stack))))
+				(else
+					(let scope nodes[node/parent.to-u32])
+					(set writer (call json_begin_object writer (&mut output) (&mut stack)))
+					(set writer (call field_i32 writer (&mut output) (&mut stack) &file_word file))
+					(set writer (call field_i32 writer (&mut output) (&mut stack) &node_key node/parent))
+					(set writer (call json_key writer (&mut output) (&mut stack) &span_word))
+					(set writer (call write_navigation_span writer (&mut output) (&mut stack) scope/start scope/end))
+					(set writer (call json_end_object writer (&mut output) &stack))))
+			(return writer)))
+
 	(fn write_navigation_declaration_fields_with_presentation
 		(:doc "Render an already selected nonnegative declaration and its authored contracts/documentation; this helper does not establish semantic facts.")
 		(params (initial JsonWriter) (output (mut []u8)) (stack (mut []u8)) (source &[]u8)
-			(nodes &[]SourceNode) (file i32) (path &[]u8) (declaration i32) (presentation InspectPresentation)) (returns JsonWriter)
+			(nodes &[]SourceNode) (file i32) (path &[]u8) (declaration i32) (name_override i32) (presentation InspectPresentation)) (returns JsonWriter)
 		(body
 			(let-mut writer initial)
 			(let position declaration.to-u32)
@@ -179,7 +232,11 @@
 					field_owner.not-ltz
 					(then (call navigation_field_parts &source &nodes node))
 					(else (call form_parts &source &nodes node))))
-			(let name nodes[(u32:from-i32 (if field_owner.not-ltz (then parts/head) (else parts/name)))])
+			(let name_index (if
+					(:doc "A selected secondary opening name keeps its own atom identity; ordinary declarations use their existing name slot.")
+					name_override.not-ltz (then name_override)
+					(else (if field_owner.not-ltz (then parts/head) (else parts/name)))))
+			(let name nodes[name_index.to-u32])
 			(let head nodes[parts/head.to-u32])
 			(set writer (call json_begin_object writer (&mut output) (&mut stack)))
 			(set writer (call field_i32 writer (&mut output) (&mut stack) &file_word file))
@@ -199,14 +256,6 @@
 				(:doc "Authored field navigation exposes its defining struct and exact type spelling without claiming semantic analysis.")
 				field_owner.not-ltz
 				(then
-					(let owner_parts (call form_parts &source &nodes nodes[field_owner.to-u32]))
-					(let owner_name nodes[owner_parts/name.to-u32])
-					(set writer (call json_key writer (&mut output) (&mut stack) &owner_word))
-					(set writer (call json_begin_object writer (&mut output) (&mut stack)))
-					(set writer (call field_i32 writer (&mut output) (&mut stack) &file_word file))
-					(set writer (call field_i32 writer (&mut output) (&mut stack) &declaration_word field_owner))
-					(set writer (call field_string writer (&mut output) (&mut stack) &name_word &(source.range owner_name/start owner_name/end)))
-					(set writer (call json_end_object writer (&mut output) &stack))
 					(if
 						(:doc "Only an existing authored type operand supplies type text.")
 						parts/operands.not-ltz
@@ -296,18 +345,26 @@
 	(fn write_navigation_declaration
 		(:doc "Complete an authored-only declaration without claiming checked semantic facts.")
 		(params (initial JsonWriter) (output (mut []u8)) (stack (mut []u8)) (source &[]u8)
-			(nodes &[]SourceNode) (file i32) (path &[]u8) (declaration i32) (arena &[]u8) (files &[]SuppliedFile) (context &InspectContext) (presentation InspectPresentation)) (returns JsonWriter)
+			(nodes &[]SourceNode) (file i32) (path &[]u8) (declaration i32) (position u32) (arena &[]u8) (files &[]SuppliedFile) (context &InspectContext) (presentation InspectPresentation)) (returns JsonWriter)
 		(body
-			(let-mut writer (call write_navigation_declaration_fields_with_presentation initial (&mut output) (&mut stack)
-					&source &nodes file &path declaration presentation))
 			(let parts (call form_parts &source &nodes nodes[declaration.to-u32]))
 			(let field_owner (call navigation_field_owner &source &nodes declaration.to-u32))
-			(let name nodes[(u32:from-i32 (if field_owner.not-ltz (then nodes[declaration.to-u32]/first_child) (else parts/name)))])
-			(set writer (call write_inspect_context writer (&mut output) (&mut stack) &arena &files &context file name/start presentation))
+			(let-mut name_override -1i32)
 			(if
-				(:doc "Fields already retain their owning struct; other authored declarations gain their exact lexical owner.")
-				field_owner.ltz
-				(then (set writer (call write_inspect_owner writer (&mut output) (&mut stack) &source &nodes file declaration.to-u32 0i32))))
+				(:doc "The two opening names of an indexed binding share a form identity but retain distinct name spans and selected positions.")
+				(bool:and parts/second_name.not-ltz field_owner.ltz)
+				(then
+					(let second nodes[parts/second_name.to-u32])
+					(if
+						(:doc "The selected byte must belong to the secondary name's half-open span.")
+						(bool:and (position.not-lt second/start) (position.lt second/end))
+						(then (set name_override parts/second_name)))))
+			(let-mut writer (call write_navigation_declaration_fields_with_presentation initial (&mut output) (&mut stack)
+					&source &nodes file &path declaration name_override presentation))
+			(set writer (call write_navigation_scope writer (&mut output) (&mut stack) &source &nodes file declaration
+					(call navigation_lexical_owner &source &nodes declaration.to-u32)))
+			(let name nodes[(u32:from-i32 (if name_override.not-ltz (then name_override) (else (if field_owner.not-ltz (then parts/head) (else parts/name)))))])
+			(set writer (call write_inspect_context writer (&mut output) (&mut stack) &arena &files &context file name/start presentation))
 			(set writer (call json_key writer (&mut output) (&mut stack) &resolved_signature_word))
 			(set writer (call json_null writer (&mut output) (&mut stack)))
 			(set writer (call field_string writer (&mut output) (&mut stack) &semantic_status_word &not_analyzed_word))
@@ -344,6 +401,18 @@
 			(declaration i32) (digest &[]u8) (error u32) (start u32) (end u32) (current bool)
 			(query_name &[]u8) (checked bool) (analysis_complete bool) (target_info &InspectTarget) (presentation InspectPresentation)) (returns JsonWriter)
 		(body
+			(return (call write_snapshot_response_prefix_with_status_and_presentation (&mut output) (&mut stack) &arena &files
+					&roots graph &config &selection &profile &flags &query_path position position_query declaration &digest
+					error start end current &query_name checked analysis_complete &target_info 0u32 presentation))))
+
+	(fn write_snapshot_response_prefix_with_status_and_presentation
+		(:doc "Share saved-graph provenance and diagnostics without requiring position parsing or semantic analysis for graph-only queries.")
+		(params (output (mut []u8)) (stack (mut []u8)) (arena &[]u8) (files &[]SuppliedFile)
+			(roots &[][]u8) (graph GraphResult) (config &[]u8) (selection &[]u8)
+			(profile &[]u8) (flags &[]u8) (query_path &[]u8) (position u32) (position_query bool)
+			(declaration i32) (digest &[]u8) (error u32) (start u32) (end u32) (current bool)
+			(query_name &[]u8) (checked bool) (analysis_complete bool) (target_info &InspectTarget) (status u32) (presentation InspectPresentation)) (returns JsonWriter)
+		(body
 			(let-mut writer (call json_writer))
 			(set writer (call json_begin_object writer (&mut output) (&mut stack)))
 			(set writer (call field_u32 writer (&mut output) (&mut stack) &schema_version_word 1u32))
@@ -353,7 +422,16 @@
 			(set writer (call field_bool writer (&mut output) (&mut stack) &evidence_word presentation/evidence))
 			(set writer (call json_end_object writer (&mut output) &stack))
 			(set writer (call field_string writer (&mut output) (&mut stack) &query_word &query_name))
-			(set writer (call write_navigation_status writer (&mut output) (&mut stack) current error (if analysis_complete.not (then 1u32) (else graph/error)) declaration))
+			(if
+				(:doc "An explicit selector outcome may distinguish ambiguity or bounded discovery while stale witnesses still suppress all facts.")
+				(status.gtz.and current)
+				(then
+					(if
+						(:doc "An exact-name ambiguity remains distinct from an output/candidate limit.")
+						(status.eq 1u32)
+						(then (set writer (call field_string writer (&mut output) (&mut stack) &status_word &ambiguous_status)))
+						(else (set writer (call field_string writer (&mut output) (&mut stack) &status_word &truncated_status)))))
+				(else (set writer (call write_navigation_status writer (&mut output) (&mut stack) current error (if analysis_complete.not (then 1u32) (else graph/error)) declaration))))
 			(set writer (call field_bool writer (&mut output) (&mut stack) &complete_word (current.and (error.eqz.and (graph/error.eqz.and analysis_complete)))))
 			(if
 				(:doc "The checked response carries its detailed completion and capability status separately.")
@@ -444,7 +522,7 @@
 				(:doc "Only a successfully admitted selected source declaration supplies authored fields.")
 				(declaration.not-ltz.and current)
 				(then (set writer (call write_navigation_declaration writer (&mut output) (&mut stack)
-							&source &nodes file &query_path declaration &arena &files &context presentation)))
+							&source &nodes file &query_path declaration position &arena &files &context presentation)))
 				(else (set writer (call json_null writer (&mut output) (&mut stack)))))
 			(set writer (call json_end_object writer (&mut output) &stack))
 			(return (call json_finish writer))))
@@ -484,10 +562,24 @@
 					(call default_inspect_presentation)))))
 
 	(fn write_navigation_declaration_fields
-		(:doc "Keep existing callers on the concise default without changing authored declaration identity.")
+		(:doc "Keep existing direct callers on the concise default with their selected opening-name identity.")
 		(params (initial JsonWriter) (output (mut []u8)) (stack (mut []u8)) (source &[]u8)
-			(nodes &[]SourceNode) (file i32) (path &[]u8) (declaration i32)) (returns JsonWriter)
-		(body (return (call write_navigation_declaration_fields_with_presentation initial (&mut output) (&mut stack)
-					&source &nodes file &path declaration (call default_inspect_presentation)))))
+			(nodes &[]SourceNode) (file i32) (path &[]u8) (declaration i32) (name_override i32)) (returns JsonWriter)
+		(body
+			(let writer (call write_navigation_declaration_fields_with_presentation initial (&mut output) (&mut stack)
+					&source &nodes file &path declaration name_override (call default_inspect_presentation)))
+			(let node nodes[declaration.to-u32])
+			(let field_owner (call navigation_field_owner &source &nodes declaration.to-u32))
+			(let parts (if field_owner.not-ltz (then (call navigation_field_parts &source &nodes node))
+					(else (call form_parts &source &nodes node))))
+			(let name_index (if name_override.not-ltz (then name_override)
+					(else (if field_owner.not-ltz (then parts/head) (else parts/name)))))
+			(return (call write_navigation_context writer (&mut output) (&mut stack) &source &nodes file declaration
+					nodes[name_index.to-u32]/start (call navigation_lexical_owner &source &nodes declaration.to-u32)))))
+
+	(fn write_snapshot_response_prefix_with_status
+		(:doc "Preserve the existing entry point with default presentation and no additional analysis.")
+		(params (output (mut []u8)) (stack (mut []u8)) (arena &[]u8) (files &[]SuppliedFile) (roots &[][]u8) (graph GraphResult) (config &[]u8) (selection &[]u8) (profile &[]u8) (flags &[]u8) (query_path &[]u8) (position u32) (position_query bool) (declaration i32) (digest &[]u8) (error u32) (start u32) (end u32) (current bool) (query_name &[]u8) (checked bool) (analysis_complete bool) (target_info &InspectTarget) (status u32)) (returns JsonWriter)
+		(body (return (call write_snapshot_response_prefix_with_status_and_presentation (&mut output) (&mut stack) &arena &files &roots graph &config &selection &profile &flags &query_path position position_query declaration &digest error start end current &query_name checked analysis_complete &target_info status (call default_inspect_presentation)))))
 
 )

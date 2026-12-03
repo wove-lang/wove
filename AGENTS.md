@@ -68,6 +68,11 @@ line before each `use` block, named type declaration (`struct`, `type`, or
 `enum`), and function definition, and between constant/data groups and adjacent
 sections.
 
+Prefer supported `wovec inspect` queries for semantic identity, resolved references
+and caller/callee questions. Use `inspect function` for the one-request named-function
+bundle and `inspect module` for selected import relationships. Apply this guidance
+when relevant; it does not require an inspect call before every edit.
+
 In Wove modules under `stage-2/`, document each function, named type
 declaration (`struct`, `type`, or `enum`), and multiline control-flow form.
 Put a `(:doc "...")` entry first in the form's metadata. Explain the form's

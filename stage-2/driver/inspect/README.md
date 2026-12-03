@@ -117,22 +117,57 @@ Invalid invocations/configuration use the existing stderr diagnostics. Output
 write failures return 2. A missing declaration is `null`, never an invented
 empty reference list.
 
-## Minimal agent workflow
-
-Create a saved example whose name starts at byte 17:
+## Symbol discovery and exact names
 
 ```sh
-printf '(module demo (fn answer (params) (returns i32) (body (return 42i32))))\n' > demo.wove
-wovec inspect declaration demo.wove 17 demo.wove
+wovec inspect symbols blake2b
+wovec inspect declaration --name blake2b_mix
+wovec inspect callers --name blake2b_mix
+wovec inspect references --name blake2b_mix --file stage-2/hashing/blake2b.wove
 ```
 
-Read `declaration.name`, `authored_contract`, `documentation`, `expectations`,
-`status` and `semantic_status`. Edit the saved declaration, then run the same
-query again. For example, change `42i32` to `43i32` while keeping the name in place;
-`snapshot` changes even when the name span is unchanged. Recompute the byte
-position when editing earlier bytes. Follow authored links as evidence to check.
-Use the normal compiler checks for type/ownership/body validation; the default authored
-query does not replace them.
+Discovery compares a case-sensitive literal substring of declared names, rather
+than source text or regular expressions. It uses the same active declaration
+vocabulary as saved-position navigation: functions, structs, enums, types,
+module/local values and ordinary struct fields. Indexed iteration patterns retain
+both opening names. Generic instances do not become duplicate authored declarations;
+checked queries retain their existing specialization and role coverage. Imported
+aliases remain distinct spellings of resolved references in those semantic queries.
+
+Name selectors compare exact declared names across the selected root forest.
+`--file` narrows canonical defining-file identity. Normal profile roots apply;
+an optional positional ROOT replaces them. Without configured roots or ROOT,
+`--file` supplies the existing saved-file root fallback. No repository scan or
+persistent index supplies an implicit root.
+
+Multiple matches return `status:"ambiguous"`, `complete:false`, exit status 1, and bounded
+`candidates`; they never select the first declaration. Discovery returns `symbols`
+with defining identities, name/form spans, one-based Unicode scalar line/column,
+nearest named owner and immediate lexical scope. Signature fragments and the first
+direct documentation note are authored source previews, capped at 256 UTF-8 bytes
+per fragment; at most four signature fragments are shown. Each clipped fragment
+retains its complete original span and `truncated:true`.
+
+At most 256 candidates are retained, while `matches` counts every matching admitted
+name. Overflow reports truncation and incomplete status. Stale witnesses suppress
+all candidates. A unique exact selector passes the same admitted declaration and
+saved name position into normal declaration/reference/caller/callee preparation.
+Authored candidate rows and checked canonical rows belong to their respective
+projections. Original file/form/name spans preserve the cross-projection source
+location; join checked caller identities with the checked `function` bundle,
+rather than equating an authored row number with a normalized checked row.
+Discovery performs no body checking; unrelated body failures do not block it.
+Graph admission, cfg, target and later semantic failures retain their normal
+partial/unavailable diagnostics. Existing FILE/BYTE_OFFSET forms remain supported.
+
+## Minimal agent workflow
+
+Locate names with `inspect symbols TEXT`, then use `--name` and optionally
+`--file` to select the declaration. Read its authored contract, documentation and
+expectation links, then ask for checked references or callers as needed. Edit the
+saved file and repeat the same name selector: the snapshot changes without
+recalculating a byte position. Saved FILE/BYTE_OFFSET queries remain available
+for editors and callers that already have exact positions.
 
 Run `make test-native-inspect` to exercise the interface with the final compiler.
 Target-independent controls install a failing Clang trap. Observation-aware
