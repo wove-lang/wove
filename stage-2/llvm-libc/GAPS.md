@@ -2164,3 +2164,34 @@ already present. This batch does not reopen those boundaries or add compiler,
 loader, runtime, native-driver or bridge-verification behavior.
 
 [LLVM terminal checklist](https://libc.llvm.org/headers/termios.html)
+
+
+## Remaining terminal output selectors
+
+The follow-up to #1710 adds the remaining 29 macro names from the
+[finite LLVM terminal checklist](https://libc.llvm.org/headers/termios.html),
+using the existing `TcFlag` identity throughout. Ten selectors (`IXANY`,
+`ONLCR`, `OCRNL`, `ONOCR`, `ONLRET`, `OFILL`, `OFDEL`, `VTDLY`, `VT0`,
+`VT1`) join the core value fixture. The remaining nineteen newline, carriage
+return, horizontal-tab, backspace and form-feed delay masks/selectors have
+an independent grouped fixture and explicit native-visibility cases.
+
+Clang-produced JSON facts for the inspected macOS 27.2 SDK expose all 29
+in C11/C17/C23 under ISO, POSIX, X/Open and extension profiles. Fresh Debian
+glibc 2.41-12+deb13u5 arm64 headers expose the ten core selectors in all
+twelve contexts; the nineteen additional delay names appear only in the
+X/Open/extension contexts. This is native test-input selection, not bridge
+validation. Clang owns actual missing-name errors. No header text is parsed
+and no common numeric encoding or libc-specific compiler rule is added.
+
+Installed bundled and exact-key project fixtures compare each available
+expression with native C, retaining zero-valued selectors and the exact
+unsigned native representation. Each unavailable Linux ISO/POSIX delay has
+its own actual-use Clang failure case in C17, through both providers. The combined provider now declares
+all 99 checklist macro names, without claiming complete header coverage:
+nonstandard baud rates and platform flags, `struct winsize`, and the newer
+`tcgetwinsize`/`tcsetwinsize` functions remain omitted. Native availability
+and exact record/call contracts for that newer interface require their own
+screen; this constant-only change does not add an ioctl adapter or infer
+replacement behavior. Existing retained-storage and lifetime omissions in
+other headers remain unchanged.
