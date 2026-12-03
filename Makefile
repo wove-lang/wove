@@ -282,13 +282,14 @@ test-stage-2-source: export WOVE_TEST_CLANG = $(CLANG)
 test-stage-2-source: export WOVE_TEST_CFLAGS = $(CFLAGS)
 test-stage-2-source: export WOVE_TEST_RUNTIME = $(STAGE1)/runtime.o
 test-stage-2-source: export WOVE_TEST_TRACKED_RUNTIME = $(STAGE1)/runtime.tracked.o
-test-stage-2-source: $(SOURCE_SCAN) test-seed-source-abi $(STAGE1)/runtime.tracked.o $(ARRAY_SYNTAX_HEADS) $(ARRAY_SYNTAX_KEYWORDS) $(STAGE2)/source/array-prefix $(STAGE2)/source/shared-prefix $(STAGE2)/source/shared-value
+test-stage-2-source: $(SOURCE_SCAN) test-seed-source-abi $(STAGE1)/runtime.tracked.o $(ARRAY_SYNTAX_HEADS) $(ARRAY_SYNTAX_KEYWORDS) $(STAGE2)/source/array-prefix $(STAGE2)/source/shared-prefix $(STAGE2)/source/shared-value $(STAGE2)/source/constructors
 	"$(SOURCE_SCAN)"
 	"$(ARRAY_SYNTAX_HEADS)"
 	"$(ARRAY_SYNTAX_KEYWORDS)"
 	"$(STAGE2)/source/array-prefix"
 	"$(STAGE2)/source/shared-prefix"
 	"$(STAGE2)/source/shared-value"
+	"$(STAGE2)/source/constructors"
 	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/support/source_probe/transport.jsonc
 	$(PYTHON) tests/stage-2/check_units.py "$(SOURCE_SCAN)" tests/stage-2/numbered_units/cases.jsonc
 	$(PYTHON) tests/stage-2/check_streams.py "$(SOURCE_SCAN)" \
@@ -989,6 +990,10 @@ $(STAGE2)/source/shared-prefix: tests/stage-2/shared_prefix/structure.wove $(TES
 
 # Check complete compact shared places, their spans and opaque raw formatter payloads.
 $(STAGE2)/source/shared-value: tests/stage-2/shared_value/structure.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	$(call build_unit_program,)
+
+# Check constructor normalization, exact storage preflight and raw formatter preservation.
+$(STAGE2)/source/constructors: tests/stage-2/constructors/structure.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	$(call build_unit_program,)
 
 # Exercise bracket heads, source trees and existing operation IDs through the public compiler.
