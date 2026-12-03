@@ -1006,6 +1006,39 @@ void wvrt_array_store_owned_at_span(wvrt_mut_slice view, uint32_t index, void *s
 	memcpy(destination, slot, view.wvrt_element_size);
 }
 
+// Transfer one live slot without destroying it, allocating storage, or changing any other index.
+void wvrt_array_replace_owned_at_span(wvrt_mut_slice view, uint32_t index, void *incoming,
+	void *previous, void (*drop)(void *), int32_t file, uint32_t start, uint32_t end) {
+	if (index >= view.wvrt_length) { drop(incoming); }
+	size_t offset = wvrt_slice_offset_at_span(view.wvrt_length, index, file, start, end);
+	unsigned char *destination = (unsigned char *)view.wvrt_items + offset * view.wvrt_element_size;
+	if (!*(const bool *)destination) { drop(incoming); }
+	wvrt_array_live_slot(view.wvrt_items, offset, view.wvrt_element_size, file, start, end);
+	memcpy(previous, destination, view.wvrt_element_size);
+	memcpy(destination, incoming, view.wvrt_element_size);
+}
+
+// Copyable elements already have an initialized value throughout the live descriptor extent.
+void wvrt_array_replace_value_at_span(wvrt_mut_slice view, uint32_t index, const void *incoming,
+	void *previous, int32_t file, uint32_t start, uint32_t end) {
+	size_t offset = wvrt_slice_offset_at_span(view.wvrt_length, index, file, start, end);
+	unsigned char *destination = (unsigned char *)view.wvrt_items + offset * view.wvrt_element_size;
+	memcpy(previous, destination, view.wvrt_element_size);
+	memcpy(destination, incoming, view.wvrt_element_size);
+}
+
+// A byte-row exchange preserves its non-null old descriptor and transfers the captured new owner.
+wvrt_array *wvrt_array_replace_row_at_span(wvrt_mut_slice view, uint32_t index, wvrt_array *incoming,
+	int32_t file, uint32_t start, uint32_t end) {
+	if (index >= view.wvrt_length) { wvrt_array_drop(incoming); }
+	size_t offset = wvrt_slice_offset_at_span(view.wvrt_length, index, file, start, end);
+	wvrt_array **items = view.wvrt_items;
+	if (items[offset] == NULL) { wvrt_array_drop(incoming); }
+	wvrt_array *previous = wvrt_array_live_row(items, offset, file, start, end);
+	items[offset] = incoming;
+	return previous;
+}
+
 // Copy measured native bytes into an independent owner, including an empty payload.
 static wvrt_array *wvrt_try_copy_bytes(const char *wvrttext, size_t wvrtlength) {
 	if (wvrtlength > UINT32_MAX) { return NULL; }
