@@ -8,16 +8,18 @@
 
 	(let module_word "module")
 	(let let_word "let")
+	(let decls_word "decls")
+	(let disabled_word "disabled")
 
 	(struct ReceiverContext
 		(:doc "Keep lexical depth and the first initializer boundary without a second tree or any evaluation state.")
-		(fields (depth i32) (head bool) (root u32) (declaration i32) (phase u32)))
+		(fields (depth i32) (head bool) (root u32) (scope i32) (blocked i32) (declaration i32) (phase u32)))
 
 	(fn receiver_context
 		(:doc "Begin outside a named module and outside every initializer.")
 		(params) (returns ReceiverContext)
 		(body (return (ReceiverContext.new (depth 0i32) (head (bool false))
-			(root 0u32) (declaration -1i32) (phase 0u32)))))
+			(root 0u32) (scope -1i32) (blocked -1i32) (declaration -1i32) (phase 0u32)))))
 
 	(fn constant_receiver_context
 		(:doc "The pending or open initializer admits value receivers; its declaration's closer cannot become a value.")
@@ -36,7 +38,7 @@
 			(let-mut next context)
 			(if
 				(:doc "Only complete bare tags and names outside metadata establish declaration roles.")
-				((kind.eq 1u32).and opaque.not)
+				(((kind.eq 1u32).and opaque.not).and context/blocked.ltz)
 				(then
 					(if
 						(:doc "A root module must own its following declaration names.")
@@ -48,14 +50,27 @@
 								(:doc "Require the module's actual unquoted name before admitting its child declarations.")
 								(((context/root.eq 1u32).and (context/depth.eq 1i32)).and
 									(context/head.not.and (call is_c_identifier &source start end)))
-								(then (next/root.set 2u32)))))
+								(then
+									(next/root.set 2u32)
+									(next/scope.set context/depth)))))
 					(if
-						(:doc "Bridge members, local bindings, mutable declarations and nested modules do not establish this role.")
-						(((context/root.eq 2u32).and (context/depth.eq 2i32)).and
-							(context/head.and (call same_bytes &source start end &let_word 0u32 let_word.len)))
+						(:doc "Only transparent declaration groups extend a named module's scope; bridge, function and type children block module initializer roles.")
+						(((context/root.eq 2u32).and context/declaration.ltz).and
+							(context/head.and (context/depth.eq context/scope.inc)))
 						(then
-							(next/declaration.set context/depth)
-							(next/phase.set 0u32)))
+							(if
+								(:doc "An immutable Wove let owns one value initializer, independently of selection or metadata.")
+								(call same_bytes &source start end &let_word 0u32 let_word.len)
+								(then
+									(next/declaration.set context/depth)
+									(next/phase.set 0u32))
+								(else
+									(if
+										(:doc "Groups preserve syntax roles while the existing declaration selector still decides whether their values are active.")
+										((call same_bytes &source start end &decls_word 0u32 decls_word.len).or
+											(call same_bytes &source start end &disabled_word 0u32 disabled_word.len))
+										(then (next/scope.set context/depth))
+										(else (next/blocked.set context/depth)))))))
 					(if
 						(:doc "The declaration name itself remains a raw name, never an expression receiver.")
 						((context/declaration.not-ltz.and (context/depth.eq context/declaration)).and
@@ -85,6 +100,14 @@
 				(kind.eq 41u32)
 				(then
 					(next/depth.set context/depth.dec)
+					(if
+						(:doc "Leaving a nondeclaration child restores its original containing declaration scope without keeping another stack.")
+						(next/depth.lt context/blocked)
+						(then (next/blocked.set -1i32)))
+					(if
+						(:doc "Every entered scope is a direct transparent child, so closing it returns to the preceding declaration depth.")
+						(next/depth.lt context/scope)
+						(then (next/scope.set next/depth)))
 					(if
 						(:doc "No later module declaration inherits the preceding initializer's context.")
 						(next/depth.lt context/declaration)
