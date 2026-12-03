@@ -959,6 +959,20 @@ class FunctionEmitter:
 			raise SourceError(node.line)
 		return binding
 
+	# Normalize only compiler-used binding and field assignment spellings before receiver value lookup.
+	def assignment_form(self, node: Node) -> Node:
+		# Indexed and computed receivers retain their existing canonical place restrictions.
+		if not isinstance(node, Form) or isinstance(node, IndexedReceiver):
+			return node
+		# A second explicit operand belongs to the existing array-element operation.
+		if len(node.operands) != 1 or not node.tag.endswith(".set"):
+			return node
+		place = node.tag[:-4]
+		# Preserve arbitrary words and other operation chains rather than reserving a suffix globally.
+		if not all(IDENTIFIER.fullmatch(part) for part in place.split("/")):
+			return node
+		return replace(node, tag="set", operands=(Atom(place, node.tag_line), *node.operands))
+
 	# Normalize field paths and type-directed receivers to their canonical forms.
 	def access_form(self, node: Node) -> Node:
 		node = shared_borrow_form(node)
@@ -2345,7 +2359,7 @@ class FunctionEmitter:
 
 	# Lower a statement and report whether execution can continue past it.
 	def statement(self, node: Node) -> bool:
-		statement = node = checked_form(self.access_form(node))
+		statement = node = checked_form(self.access_form(self.assignment_form(node)))
 		# Branches emit and join their own lexical scopes.
 		if statement.tag == "if":
 			return self.conditional(statement)
