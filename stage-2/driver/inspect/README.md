@@ -495,3 +495,51 @@ their existing lazy observations and publication boundaries. Checked type object
 separate retained native identity/category and optional payloads from unavailable
 native representation. Authored lifecycle pragmas do not establish native widths
 or signedness.
+
+## Checked expressions and places
+
+`wovec inspect expression FILE BYTE_OFFSET [ROOT]` selects the innermost
+established expression or accepted assignment destination at the saved position.
+It uses the normal checked graph once. An enclosing function never substitutes
+for a missing expression. Metadata, unevaluated heads and unsupported body
+positions return a null expression with explicit unavailable coverage.
+Expression queries require a source position; `--name` is rejected.
+The shared `--file FILE --line LINE --column COLUMN` selector resolves the
+same saved expression once, preserving its requested coordinates separately
+from the mapped byte offset.
+
+`expression.source` preserves the exact original span, a UTF-8-safe preview of
+at most 256 bytes, and readable enclosing function/module identities. It uses
+the shared `--context` control (default two lines, maximum eight), with a
+2048-byte excerpt cap. `--context 0` omits context. `--evidence` adds the
+snapshot-local checked instance identifier without changing semantic facts or
+snapshot identity.
+
+Each `expression.instances` entry carries its exact retained type and static
+role. Types include nominal and concrete generic identities, fixed-array
+extent/element, views, references, owners, options and callable signatures.
+Direct calls/function values retain their selected definition; indirect calls
+make no claim about a runtime target. Multiple generic instances return
+`ambiguous` with their separate signatures and types. Discovery counts every
+match but returns at most 32 instances; exceeding that bound returns
+`truncated`. No first instance's type becomes the selected generic type.
+
+`place` separates the exact original root binding and ordinary field target
+from evaluated receiver/index links. `root_binding.rebindable` concerns the
+binding; `referred_storage` describes its declared view/reference capability.
+Neither establishes writable indexed storage. `place.writable` is null when
+the existing checked place facts do not prove a Boolean answer. Normalized
+paths follow retained links without evaluating receivers or indices again.
+
+`provenance` reports explicit whole-view source bindings and direct borrowed
+result source/scratch actuals only when retained by checking. Null means
+unavailable, not a proof of no loans, aliases or moves. No executed lifetime,
+transitive alias or release timeline is inferred.
+
+A rejected body publishes no expression-array prefix, even from an otherwise
+valid function. Independently committed enclosing signatures and the ordinary
+owned `semantic_diagnostics` remain available. Uninstantiated templates have
+no concrete expression type. Stale source, configuration or native witnesses
+suppress expression and signature results. Pure Wove requests make no native
+calls; native-dependent queries retain the shared lazy observation policy and
+explicit gaps for representation facts that are not retained.
