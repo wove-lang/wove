@@ -427,6 +427,24 @@ $(STAGE2)/inspect/native-retry: tests/stage-2/inspect/native_facts/main.wove $(C
 	@mkdir -p "$(@D)"
 	"$(TEST_COMPILER)" bin "$<" -o "$@"
 
+# Validate declaration allocations independently of any compiler executable or bootstrap path.
+.PHONY: test-expression-kinds
+test-expression-kinds:
+	$(PYTHON) tools/check-expression-kinds.py stage-2/ir/expression/kinds.wove
+	$(PYTHON) tests/stage-2/expression-kinds/check.py tools/check-expression-kinds.py stage-2/ir/expression/kinds.wove
+
+# Preserve encoded operation boundaries and ordinary/deferred lowering through the final compiler.
+test-stage-2-utilities: test-expression-kinds test-expression-kind-operations
+
+.PHONY: test-expression-kind-operations
+test-expression-kind-operations: $(STAGE2)/expression-kinds
+	"$(STAGE2)/expression-kinds"
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" "$(TEST_COMPILER)" tests/stage-2/expression-kinds/runtime.tsv
+
+$(STAGE2)/expression-kinds: tests/stage-2/expression-kinds/main.wove $(COMPILER_BUILD_INPUTS) $(TEST_COMPILER)
+	@mkdir -p "$(@D)"
+	$(call build_unit_program,)
+
 # Project exact ordinary field declarations and sites through the final compiler.
 .PHONY: test-inspect-fields
 test-inspect-fields: $(STAGE2)/inspect/fields
