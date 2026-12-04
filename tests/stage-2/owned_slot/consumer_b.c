@@ -8,3 +8,9 @@ SlotDrop callback_b(void) { return drop_linked; }
 
 // Reuse the exact caller slot across unit boundaries and repeated cleanup.
 void consume_b(Slot *slot) { drop_linked(slot); }
+
+// Resolve the same external nonowning callback identity in every separately compiled consumer.
+SlotDrop borrowed_callback_b(void) { return drop_borrowed; }
+
+// Retire occupancy without reading or destroying the caller's borrowed payload.
+void consume_borrowed_b(ValueSlot *slot) { drop_borrowed(slot); }
