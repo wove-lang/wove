@@ -80,13 +80,12 @@ def check_profile(compiler, clang, runtime, project, templates, members, cases, 
 	required = {name for name, _, availability in members if availability == "required"}
 	assert required <= native_names, (project.name, required - native_names)
 	selected = [(name, kind) for name, kind, _ in members if name in native_names]
-	config = {"profiles": [{"name": "default", "cc": {"cstd": standard},
-		"build": {"default": {"cflags": [*flags, "-I.", "-Wall", "-Wextra", "-Wpedantic", "-Werror"]}}}]}
+	config = {"profiles": [{"name": "default", "build": {"default": {"cstd": standard, "cflags": [*flags, "-I.", "-Wall", "-Wextra", "-Wpedantic", "-Werror"]}}}]}
 	(project / "wovec.jsonc").write_text(json.dumps(config))
 	stage_probe(project, templates, selected)
 
 	env = {**os.environ, "CLANG": clang}
-	built = subprocess.run([compiler, "bin", "main.wove", "-o", "out"],
+	built = subprocess.run([compiler, "build", "main.wove", "-o", "out"],
 		cwd=project, env=env, capture_output=True, timeout=30)
 	assert built.returncode == 0, (project.name, built.stderr)
 	# Every typed comparison against the C oracle must execute successfully.

@@ -12,7 +12,7 @@ cat 'caller helper.c' >>helper.c
 : >empty.s
 printf '%s\n' '-x assembler empty.s -x c helper.c -x none' >mixed.rsp
 : >"$WOVE_CLANG_LOG"
-"$compiler" bin main.wove --clear-cflags --cflag=-Iheaders \
+"$compiler" build main.wove --clear-cflags --cflag=-Iheaders \
 	--define=WOVE_REQUIRED_MACRO=40 --ldflag=-isysroot "--ldflag=$sdk" \
 	--ldflag=@mixed.rsp -o out >mixed.out 2>mixed.err
 test ! -s mixed.out

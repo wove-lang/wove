@@ -5,6 +5,7 @@
 """Record the native driver invocation and optionally fail after writing its stage."""
 
 import json
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -14,6 +15,15 @@ import sys
 
 # Resolve data-declared filesystem operations against complete native argv words.
 def selected_path(rule, arguments):
+	# Parent substitution names only the exact fixture-owned debug namespace under a real cache directory.
+	if 'owned' in rule:
+		assert set(rule) <= {'owned', 'suffix'} and rule['owned'] == '.wovec-cache/debug', rule
+		suffix = rule.get('suffix', '')
+		assert suffix in ('', '.parked'), rule
+		root = Path.cwd().resolve()
+		cache = root / '.wovec-cache'
+		assert not cache.is_symlink() and cache.is_dir() and cache.resolve() == cache, cache
+		return cache / ('debug' + suffix)
 	path = Path(arguments[arguments.index(rule['after']) + 1])
 	for _ in range(rule.get('parents', 0)):
 		path = path.parent
@@ -30,6 +40,22 @@ def selected_path(rule, arguments):
 def after_success(specification, arguments):
 	for operation in specification.get('operations', []):
 		path = selected_path(operation['path'], arguments)
+		# The one owned-namespace mutation cannot replace existing parked data or follow a target outside this project.
+		if 'owned' in operation['path']:
+			assert path == Path.cwd().resolve() / '.wovec-cache/debug', path
+			assert operation['action'] in ('move', 'symlink'), operation
+			# Moving requires the original real directory and an absent sibling destination.
+			if operation['action'] == 'move':
+				assert operation['to'] == {'owned': '.wovec-cache/debug', 'suffix': '.parked'}, operation
+				target = selected_path(operation['to'], arguments)
+				assert not path.is_symlink() and path.is_dir(), path
+				assert not target.exists() and not target.is_symlink(), target
+			# Substitution requires the vacated debug name and the fixture's real outside-sentinel directory.
+			else:
+				assert operation['target'] == 'outside', operation
+				target = Path.cwd().resolve() / 'outside'
+				assert not path.exists() and not path.is_symlink(), path
+				assert not target.is_symlink() and target.is_dir() and target.resolve() == target, target
 		if operation['action'] == 'remove':
 			path.unlink()
 		elif operation['action'] == 'move':
@@ -85,7 +111,7 @@ def main():
 	# Portable cross-target header fixtures record their normalized host frontend too.
 	if arguments[:1] == ["-cc1"] and os.environ.get("WOVE_CLANG_HOST_AST") == "1":
 		from frontend_probe import run_frontend
-		run_frontend(arguments)
+		run_frontend(arguments, Path(__file__).resolve().parent)
 	# Target selection still uses the requested target; only the portable consumer probe uses the host SDK.
 	if "-###" in arguments:
 		# A target-observation fixture can return exact malformed, failed, or bounded-output evidence.
@@ -95,7 +121,7 @@ def main():
 		if "c++" in arguments and os.environ.get("WOVE_CLANG_HOST_AST") == "1":
 			from frontend_probe import record_frontend
 			return record_frontend([arg for arg in arguments if not arg.startswith("--target=")],
-				json.loads(os.environ["WOVE_REAL_CLANG"]), Path(__file__))
+				json.loads(os.environ["WOVE_REAL_CLANG"]), Path(__file__), Path(__file__).resolve().parent)
 		run_clang(arguments)
 	# Scalar classification remains independent of fixture-controlled declaration captures.
 	if any(arg.startswith("-ast-dump-filter=wvpr_native_scalar_types_") for arg in arguments):
@@ -111,13 +137,24 @@ def main():
 	# Cross-target link fixtures check portable public headers with the real host SDK.
 	if "-ast-dump=json" in arguments and os.environ.get("WOVE_CLANG_HOST_AST") == "1":
 		run_clang([argument for argument in arguments if not argument.startswith("--target=")])
-	# Capture the bytes presented to Clang before the driver can clean up its stage.
-	if "WOVE_CLANG_CAPTURE_UNIT" in os.environ and "-o" in arguments:
-		output = Path(arguments[arguments.index("-o") + 1])
-		shutil.copyfile(Path(arguments[arguments.index("-I") + 1]) / "main.c", os.environ["WOVE_CLANG_CAPTURE_UNIT"])
+	# Retain opaque per-child receipts for every manifest-owned prepared input before cleanup.
+	if "WOVE_CLANG_CAPTURE_UNIT" in os.environ and "-I" in arguments:
+		manifest = Path(arguments[arguments.index("-I") + 1]) / "modules.json"
+		if manifest.is_file():
+			document = json.loads(manifest.read_text())
+			receipt = {row["name"]: hashlib.sha256((manifest.parent / row["name"]).read_bytes()).hexdigest()
+				for row in document["files"]}
+			Path(os.environ["WOVE_CLANG_CAPTURE_UNIT"] + "." + str(os.getpid()) + ".json").write_text(json.dumps(receipt))
 	# A fixture can replace the tool with a staged-output and status probe.
 	if "WOVE_CLANG_STATUS" in os.environ:
-		output = Path(arguments[arguments.index("-o") + 1])
+		if "-c" in arguments and "-o" not in arguments:
+			manifest = Path(arguments[arguments.index("-I") + 1]) / "modules.json"
+			for row in json.loads(manifest.read_text())["files"]:
+				if row["input"] and str(manifest.parent / row["name"]) in arguments:
+					(manifest.parent / row["object"]).write_bytes(b"partial native object")
+			output = manifest.parent / next(row["object"] for row in json.loads(manifest.read_text())["files"] if row["input"])
+		else:
+			output = Path(arguments[arguments.index("-o") + 1])
 		# The output entry may be a relative symlink to a real executable in the stage.
 		if "WOVE_CLANG_OUTPUT_DIRECTORY" in os.environ:
 			output.mkdir()
@@ -137,8 +174,9 @@ def main():
 			sys.stdout.write(f'digraph "dependencies" {{\n  header_0 [ shape="box", label={dependency}];\n}}\n')
 		# Compile-side fixture output cannot impersonate a successful link's symbol bundle.
 		if os.environ.get("WOVE_CLANG_PRECREATE_BUNDLE") == "1" and "-c" in arguments:
-			bundle = Path(arguments[arguments.index("-I") + 1]) / "program.dSYM"
-			(bundle / "Contents/Resources/DWARF").mkdir(parents=True)
+			native = Path(arguments[arguments.index("-I") + 1])
+			bundle = (native.parent if (native / "modules.json").exists() else native) / "program.dSYM"
+			(bundle / "Contents/Resources/DWARF").mkdir(parents=True, exist_ok=True)
 			(bundle / "Contents/Resources/DWARF/program").write_bytes(b"not link output")
 			(bundle / "Contents/Info.plist").write_bytes(b"not link output")
 		return int(os.environ["WOVE_CLANG_STATUS"])

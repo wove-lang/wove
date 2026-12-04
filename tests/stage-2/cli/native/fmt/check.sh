@@ -54,7 +54,7 @@ run_fmt() {
 	expected=$1
 	shift
 	status=0
-	PATH="$work/no-tools" CLANG="$work/no-clang" "$installed" fmt "$@" \
+	PATH="$work/no-tools" CLANG="$work/no-clang" "$installed" format "$@" \
 		>"$work/stdout" 2>"$work/stderr" || status=$?
 	test ! -s "$work/stdout"
 	# Successful raw formatting reports a skipped caller refresh; rejected invocations keep their diagnostic.
@@ -64,7 +64,7 @@ run_fmt() {
 		if [ "$expected" = empty ]; then
 			test ! -s "$work/stderr"
 		else
-			printf '%s\n' 'fmt: skipped caller refresh; complete checked project unavailable' > "$work/expected"
+			printf '%s\n' 'format: skipped caller refresh; complete checked project unavailable' > "$work/expected"
 			cmp "$work/expected" "$work/stderr"
 		fi
 	else
@@ -199,4 +199,4 @@ run_fmt success -- "$long_name"
 cmp "$data/formatted.wove" "./$long_name"
 
 test -z "$(find . -name '.wovec-fmt.*' -o -name '.wovec-cache')"
-printf '%s\n' 'installed fmt source, diagnostics, and atomic replacement passed'
+printf '%s\n' 'installed format source, diagnostics, and atomic replacement passed'

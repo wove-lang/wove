@@ -57,8 +57,11 @@ def check(compiler, version):
 		shutil.copyfile(source / "wovec.jsonc", root / "wovec.jsonc")
 		products = ["build/wovec", "products/override"]
 		for mode in ("default", "debug", "release"):
-			products.extend((f"build/.wovec-cache/{mode}/wovec/bin/main.c",
-				f"products/.wovec-cache/{mode}/override/bin/main.c"))
+			# Retain a complete old module generation, including stable debug objects.
+			for output, name in (("build", "wovec"), ("products", "override")):
+				generation = ".wovec-bin.prior/objects" if mode == "debug" else "modules"
+				products.extend(f"{output}/.wovec-cache/{mode}/{name}/bin/{generation}/{artifact}"
+					for artifact in ("prior.c", "prior.h", "prior.o", "modules.json"))
 		for name in products:
 			path = root / name
 			path.parent.mkdir(parents=True, exist_ok=True)
@@ -68,10 +71,10 @@ def check(compiler, version):
 			"WOVE_VERSION_PATH": str(root / "build/version.txt")}
 		before = snapshot(root)
 		commands = [
-			["cc", "--check"],
-			["cc", "--check", "--release"],
-			["cc", "--check", "--debug", "stage-2/wovec.wove"],
-			["cc", "--check", "stage-2/wovec.wove", "-o", "products/override"],
+			["check"],
+			["check", "--release"],
+			["check", "--debug", "stage-2/wovec.wove"],
+			["check", "stage-2/wovec.wove"],
 		]
 		for arguments in commands:
 			result = subprocess.run([str(compiler), *arguments], cwd=root,

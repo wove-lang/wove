@@ -66,14 +66,15 @@ static inline bool fixture_word(const wordexp_t *value, int32_t index,
 #ifdef WOVE_TEST_WORDEXP_MIRROR
 #include <stdlib.h>
 #include <errno.h>
-static int fixture_drop_count;
-static int fixture_live_count;
-static int fixture_call_count;
-static int fixture_attempt_count;
-static int fixture_fail_at;
-static int fixture_exit_calls;
-static int fixture_exit_drops;
-static int fixture_exit_live;
+// One linked fixture owner shares mirror and exit-observer state across native units.
+extern int fixture_drop_count;
+extern int fixture_live_count;
+extern int fixture_call_count;
+extern int fixture_attempt_count;
+extern int fixture_fail_at;
+extern int fixture_exit_calls;
+extern int fixture_exit_drops;
+extern int fixture_exit_live;
 
 // Fail one allocation of this deterministic mirror, without interposing on libc.
 static inline void *fixture_allocate(size_t size, bool clear) {

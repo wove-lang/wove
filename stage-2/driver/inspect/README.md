@@ -23,7 +23,7 @@ profile, including profile inheritance and environment expansion in source
 paths. Their output paths are irrelevant. The optional `ROOT` replaces that
 inventory. Without configured entries, the queried file is the sole root.
 `--profile NAME`, `--define NAME[=VALUE]` and `--clear-defines` use the normal
-profile and `cc.defines` resolution. A definition with `=0` is still present.
+profile and build-mode `defines` resolution. A definition with `=0` is still present.
 Inspect accepts no native build flags. It uses the selected profile's normal
 frontend options for target selection when needed, without compiling native
 code, changing source metadata, or creating a persistent index.

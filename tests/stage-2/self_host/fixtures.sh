@@ -34,7 +34,7 @@ build_fixture() {
 # General final-bin fixtures retain their complete C products in the documented cache.
 live=stage-2/ast/live
 live_import=stage-2/clang/query.wove
-live_unit=stage-2/ast/.wovec-cache/default/live/bin/main.c
+live_unit=stage-2/ast/.wovec-cache/default/live/bin/modules
 products="$live $live_unit"
 build_fixture "$output/$live"
 save_products
@@ -43,7 +43,7 @@ check_unchanged
 sleep 1
 printf '\n' >> "$live_import"
 build_fixture "$output/$live"
-test -n "$(find "$output/$live_unit" -newer "$work/before/$live_unit")"
+"$python" "$retained_checks" newer "$output/$live_unit" "$work/before/$live_unit"
 
 # A newly embedded path is discovered through the normal live source inventory.
 new_asset=stage-2/clang/incremental/nested/probe_header.tmpl.h
@@ -57,7 +57,7 @@ save_products
 sleep 1
 printf '\n' >> "$new_asset"
 build_fixture "$output/$live"
-! cmp -s "$output/$live_unit" "$work/before/$live_unit"
+"$python" "$retained_checks" different "$output/$live_unit" "$work/before/$live_unit"
 
 # Missing source and asset inputs must preserve the executable and full retained C.
 save_products
@@ -83,7 +83,7 @@ mv "$work/live-template" "$new_asset"
 
 # The source transport discovers imports added outside its original file closure.
 scanner="$output/stage-2/source_scan"
-scanner_unit="$output/stage-2/.wovec-cache/default/source_scan/bin/main.c"
+scanner_unit="$output/stage-2/.wovec-cache/default/source_scan/bin/modules"
 scanner_provider='tests/stage-2/new/nested/scanner provider.wove'
 scanner_importer=stage-2/source/expectations.wove
 absolute=$(pwd -P)
@@ -113,13 +113,13 @@ sleep 1
 add_scanner_import "$scanner_provider"
 build_fixture "$scanner"
 "$scanner"
-products="stage-2/source_scan stage-2/.wovec-cache/default/source_scan/bin/main.c"
+products="stage-2/source_scan stage-2/.wovec-cache/default/source_scan/bin/modules"
 save_products
 sleep 1
 cp stage-2/text/boolean.wove "$scanner_provider"
 build_fixture "$scanner"
-test -n "$(find "$scanner_unit" -newer "$work/before/stage-2/.wovec-cache/default/source_scan/bin/main.c")"
-! cmp -s "$scanner_unit" "$work/before/stage-2/.wovec-cache/default/source_scan/bin/main.c"
+"$python" "$retained_checks" newer "$scanner_unit" "$work/before/stage-2/.wovec-cache/default/source_scan/bin/modules"
+"$python" "$retained_checks" different "$scanner_unit" "$work/before/stage-2/.wovec-cache/default/source_scan/bin/modules"
 save_products
 build_fixture "$scanner"
 check_unchanged
@@ -158,8 +158,8 @@ check_unchanged
 # Utility executables keep final-bin source inventory and independent unchanged behavior.
 hash=stage-2/hashing/fnv1a
 json=stage-2/json/utf8
-hash_unit=stage-2/hashing/.wovec-cache/default/fnv1a/bin/main.c
-json_unit=stage-2/json/.wovec-cache/default/utf8/bin/main.c
+hash_unit=stage-2/hashing/.wovec-cache/default/fnv1a/bin/modules
+json_unit=stage-2/json/.wovec-cache/default/utf8/bin/modules
 hash_products="$hash $hash_unit"
 json_products="$json $json_unit"
 products="$hash_products $json_products"
@@ -177,14 +177,14 @@ sed '/(let fnv1a_seed/i\
 ' "$utility_importer" > "$work/utility-importer"
 cp "$work/utility-importer" "$utility_importer"
 build_fixture "$output/$hash" "$output/$json"
-cp -p "$output/$hash_unit" "$work/hash-before.c"
+cp -Rp "$output/$hash_unit" "$work/hash-before"
 sleep 1
 cp stage-2/c/identifiers.wove "$utility_provider"
 build_fixture "$output/$hash" "$output/$json"
-! cmp -s "$output/$hash_unit" "$work/hash-before.c"
+"$python" "$retained_checks" different "$output/$hash_unit" "$work/hash-before"
 # Conservative shared prerequisites may rebuild JSON; its complete products must remain equal.
 for product in $json_products; do
-	cmp "$output/$product" "$work/before/$product"
+	"$python" "$retained_checks" equal "$output/$product" "$work/before/$product"
 done
 products="$hash_products $json_products"
 save_products

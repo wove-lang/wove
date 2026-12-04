@@ -7,6 +7,8 @@
 	output target, and profile to the driver. An optional wovec.jsonc
 	in the current directory contributes the selected project profile.`)
 
+	(use wove-file "./check/entry.wove" (only execute_check))
+
 	(use wove-file "./inspect/command.wove" (only run_inspect_command))
 	(use wove-file "./environment.wove" (only capture_environment))
 	(use wove-file "./diagnostics.wove"
@@ -19,20 +21,17 @@
 	(use wove-file "./version.wove" (only is_version_argument print_version))
 	(use wove-file "./format.wove" (only run_format_command))
 	(use wove-file "./timing.wove" (only (type CommandTiming) begin_command_timing enable_command_timing timing_human time_phase report_timing
-		(value probe_phase) (value load_phase) (value no_phase)))
+		(value load_phase) (value no_phase)))
 	(use wove-file "../cli/timing.wove" (only find_timing_argument skip_timing_argument))
 	(use wove-file "./sources/select.wove" (only select_source_paths))
-	(use wove-file "./inputs.wove" (only command_with_inputs materialize_command_inputs library_command_input))
+	(use wove-file "./inputs.wove" (only command_with_inputs materialize_command_inputs))
 	(use wove-file "./entries/capacity.wove" (only command_input_capacity))
 	(use wove-file "./entries/group.wove" (only execute_build_group))
 	(use wove-file "./entries/paths.wove" (only resolve_build_paths check_command_inputs discard_build_stage))
-	(use wove-file "./protection.wove" (only protect_destinations no_destination_protection (type BuildProtection)))
+	(use wove-file "./protection.wove" (only protect_destinations))
 	(use wove-file "../source/scan.wove" (only source_invalid))
-	(use wove-file "../source/target.wove" (only (value library_mode) (type SelectionContext)))
-	(use wove-file "./source.wove" (only compile_input))
-	(use wove-file "./arguments.wove" (only frontend_capacity write_probe_options))
 	(use wove-file "./target_scope/scope.wove"
-		(only (type TargetScope) create_target_scope select_target target_context complete_target_selection))
+		(only (type TargetScope) create_target_scope))
 	(use wove-file "../text/copy.wove" (only append_bytes))
 	(use wove-file "../io/stdio.wove" (only write_stderr_line))
 	(use wove-file "./bin/build.wove" (only compile_binary compile_tests))
@@ -48,13 +47,13 @@
 
 	(let host_arguments_failed "runtime error: could not capture host arguments")
 	(let no_project_source "")
-	(let explicit_target_required "cc requires at least one source")
-	(let explicit_bin_target "bin requires at least one source")
+	(let explicit_target_required "check requires at least one source")
+	(let explicit_bin_target "build requires at least one source")
 	(let multiple_output_target "one output target requires exactly one source")
 	(let ambiguous_source "source matches multiple configured entries")
 	(let unknown_environment_path "unknown environment variable in configured path")
 	(let empty_build_directory "BUILD_DIR must not be empty")
-	(let explicit_check_source "cc --check requires at least one source")
+	(let explicit_check_source "check requires at least one source")
 	(let explicit_test_source "test requires exactly one explicit source file")
 
 	(fn report_required_target
@@ -75,42 +74,6 @@
 				(then (return (call report_argv 3u32 index &non_utf8_source human))))
 			(return 0i32)))
 
-	(fn execute_cc
-		(:doc "Forward the same resolved probe options to cc and check-only compilation.")
-		(params (first i32) (retained &[]u8) (protection BuildProtection) (target_index i32)
-			(check_only bool) (bytes &[]u8) (config &[]u8) (invocation CommandInvocation)
-			(arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting) (human bool)
-			(timer (mut []CommandTiming)) (environment &[]u8) (targets (mut TargetScope)))
-		(returns i32)
-		(body
-			(let no_stage ([]:alloc u8 0u32))
-			(let capacity (call frontend_capacity bytes.len config.len invocation/rows.to-u32 0u64))
-			(let-mut options ([]:alloc u8 capacity))
-			(let frontend (call write_probe_options &bytes &config
-				invocation &arguments &nodes
-				&settings &no_stage (bool false) (&mut options)))
-			(if
-				(:doc "An unrepresentable definition list must fail before cfg selection.")
-				frontend/valid.not
-				(then (return (call report_native_argument_failure human))))
-			(let end frontend/probe_end)
-			(let flags &(options.range frontend/defines_start frontend/defines_end))
-			(call time_phase (&mut timer) probe_phase)
-			(let selection (call select_target (&mut targets) &(options.range 0u32 end)))
-			(let selected (call target_context &targets selection))
-			(let input arguments[first.to-u32])
-			(let library (call library_command_input input &(bytes.range input/start input/end)
-				&config invocation &arguments &nodes &settings))
-			(let context (SelectionContext.new (mode (if library (then library_mode) (else selected/mode)))
-				(os selected/os) (arch selected/arch) (deployment selected/deployment)))
-			(call time_phase (&mut timer) no_phase)
-			(let emission (call compile_input
-				&(bytes.range input/start input/end)
-				&retained &no_stage &no_stage
-				&(options.range 0u32 end) &no_stage context
-				protection target_index check_only 0i32 human &flags (&mut timer) &environment))
-			(return (call complete_target_selection &targets selection emission/unresolved_selection emission/status human))))
-
 	(fn execute_entry
 		(:doc `Pass the resolved source and profile to checking or compilation.`)
 		(params (first i32) (bytes &[]u8) (config &[]u8)
@@ -124,9 +87,7 @@
 			(let test (command.eq test_command))
 			(let operands invocation/operands)
 			(let rows invocation/rows)
-			(let checked (call first_command_argument &arguments 0i32 rows -5i32))
-			(let check_only ((i32:lt -1i32 checked).and
-				(u32:eq arguments[checked.to-u32]/scalar 1u32)))
+			(let check_only (command.eq 1u32))
 			(if
 				(:doc "Check mode accepts every explicit input and has no publication destination.")
 				check_only
@@ -138,10 +99,7 @@
 					(let input arguments[first.to-u32])
 					(let admitted (call admit_source_path &(bytes.range input/start input/end) input/argv_index human))
 					(if admitted.gtz (then (return admitted)))
-					(let no_output ([]:alloc u8 0u32))
-					(return (call execute_cc first &no_output
-						(call no_destination_protection) -1i32 (bool true)
-						&bytes &config invocation
+					(return (call execute_check first &bytes &config invocation
 						&arguments &nodes &settings human (&mut timer) &environment (&mut targets)))))
 			(if
 				(:doc "Each emitting command requires an effective source file.")
@@ -173,26 +131,10 @@
 			(let guarded (call check_command_inputs protection &bytes
 				&arguments rows human))
 			(if guarded.gtz (then (call discard_build_stage &paths) (return guarded)))
-			(if
-				(:doc `Use the same checked destinations for native compilation and retained C.`)
-				bin
-				(then
-					(let link_conflict (call check_link_inputs &bytes &config
-						invocation &arguments &nodes
-						&settings protection human))
-					(if link_conflict.gtz (then (call discard_build_stage &paths) (return link_conflict)))
-					(return (call compile_binary
-						&(bytes.range path_start path_end)
-						&target &header
-						&retained protection target_index context
-						&bytes &config invocation
-						&arguments &nodes &settings human (&mut timer) &environment &paths/stage))))
-			(let status (call execute_cc first
-				&retained protection target_index (bool false)
-				&bytes &config invocation
-				&arguments &nodes &settings human (&mut timer) &environment (&mut targets)))
-			(call discard_build_stage &paths)
-			(return status)))
+			(let link_conflict (call check_link_inputs &bytes &config invocation &arguments &nodes &settings protection human))
+			(if link_conflict.gtz (then (call discard_build_stage &paths) (return link_conflict)))
+			(return (call compile_binary &path &target &header &retained protection target_index context
+				&bytes &config invocation &arguments &nodes &settings human (&mut timer) &environment &paths/stage))))
 
 	(fn check_discovered_sources
 		(:doc "Check discovered roots through the same single-entry driver without publishing artifacts.")
@@ -248,8 +190,7 @@
 			(let-mut targets (call create_target_scope invocation/operands))
 			(let rows invocation/rows)
 			(let first (call first_command_argument &arguments 0i32 rows -1i32))
-			(let checked (call first_command_argument &arguments 0i32 rows -5i32))
-			(let check_only (checked.not-ltz.and (u32:eq arguments[checked.to-u32]/scalar 1u32)))
+			(let check_only (invocation/command.eq 1u32))
 			(if
 				(:doc "Without explicit or configured roots, check-only commands discover the whole project.")
 				(check_only.and first.ltz)

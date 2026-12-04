@@ -8,7 +8,7 @@
 fail_build() {
 	: >"$WOVE_CLANG_LOG"
 	actual=0
-	WOVE_CLANG_AFTER_SUCCESS="@$fixtures/$1" "$compiler" bin main.wove --debug \
+	WOVE_CLANG_AFTER_SUCCESS="@$fixtures/$1" "$compiler" build main.wove --debug \
 		--clear-cflags --cflag=-g '--cflag=-Iconfigured headers' \
 		--define=WOVE_REQUIRED_MACRO=40 '--link=caller helper.c' -o program \
 		>compile.out 2>compile.err || actual=$?
@@ -19,7 +19,7 @@ fail_build() {
 
 # An absent debug namespace must disappear completely after a failed first compilation.
 "$python" "$actions" --snapshot "$fixtures/snapshot-parents.jsonc" parents-before.json
-fail_build mutate-parents-compile.jsonc
+fail_build mutate-parents-compile.jsonc 17 parents-compile-failure.jsonc
 "$python" "$actions" --calls "$fixtures/calls-parents-compile.jsonc"
 "$python" "$actions" --snapshot "$fixtures/snapshot-parents.jsonc" parents-after.json
 cmp parents-before.json parents-after.json
@@ -28,7 +28,7 @@ cmp parents-before.json parents-after.json
 mkdir .wovec-cache/debug
 printf '%s\n' 'caller-owned debug marker' >.wovec-cache/debug/keep
 "$python" "$actions" --snapshot "$fixtures/snapshot-parents.jsonc" parents-before.json
-fail_build mutate-parents-compile.jsonc
+fail_build mutate-parents-compile.jsonc 17 parents-compile-failure.jsonc
 "$python" "$actions" --snapshot "$fixtures/snapshot-parents.jsonc" parents-after.json
 cmp parents-before.json parents-after.json
 
@@ -40,7 +40,7 @@ cmp parents-before.json parents-after.json
 rm .wovec-cache/debug/keep
 rmdir .wovec-cache/debug
 
-# Substituting an ancestor cannot redirect empty-parent cleanup into an outside directory tree.
+# Substitute the debug namespace after the unique real link and verify cleanup preserves the outside tree.
 mkdir -p outside/program/bin
 printf '%s\n' 'outside sentinel' >outside/keep
 "$python" "$actions" --snapshot "$fixtures/snapshot-parents-outside.jsonc" outside-before.json
@@ -53,7 +53,7 @@ test -z "$(find .wovec-cache/debug.parked -mindepth 1 -print)"
 test -z "$(find . -maxdepth 1 -name '.wovec-bin.*' -print)"
 
 # Repeated retirement under a small descriptor budget proves close-on-exec capture and idempotent close.
-"$compiler" bin "$fixtures/parents-owner.wove" --clear-cflags --cflag=-O1 \
+"$compiler" build "$fixtures/parents-owner.wove" --clear-cflags --cflag=-O1 \
 	--cflag=-fno-inline-functions -o parents-owner
 (ulimit -n 64; run42 ./parents-owner "$PWD/owned/a/b/owner")
 test ! -e owned

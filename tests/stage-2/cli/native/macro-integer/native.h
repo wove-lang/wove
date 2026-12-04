@@ -6,9 +6,9 @@
 
 #include <stdbool.h>
 
-static unsigned int fixture_suffix_calls[5];
-static unsigned int fixture_mix_calls;
-static unsigned int fixture_bounded_calls;
+extern unsigned int fixture_suffix_calls[5];
+extern unsigned int fixture_mix_calls;
+extern unsigned int fixture_bounded_calls;
 
 // Native token pasting distinguishes each required normalized literal spelling.
 #define fixture_suffix_18446744073709551615 (++fixture_suffix_calls[0], 18446744073709551615ULL)

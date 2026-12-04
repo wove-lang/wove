@@ -33,6 +33,7 @@ export CLANG WOVE_CLANG_LOG WOVE_CLANG_CAPTURE_UNIT WOVE_REAL_CLANG
 WOVE_RECIPE_COMPILER=$compiler
 export WOVE_RECIPE_COMPILER
 actions="$fixtures/../host_actions.py"
+receipts="$fixtures/../../../../support/native/debug_receipts.py"
 
 # Compare names, inode identities, and file bytes without directory timestamps.
 snapshot() (
@@ -46,16 +47,8 @@ check_sources() {
 	[ "$(uname -s)" = Darwin ] || return 0
 	binary=$1
 	sources=$2
-	test -s "$(dirname "$sources")/objects/object-0.o"
 	test ! -e "$sources/program.dSYM"
-	# The manifest names the symbols and the source text LLDB must display.
-	while IFS="$tab" read -r symbol source expected; do
-		case "$symbol" in ''|'#'*) continue ;; esac
-		lldb --batch \
-			-o "source list -n $symbol" "$binary" >lldb.out
-		grep -F "File: $sources/$source" lldb.out >/dev/null
-		grep -F "$expected" lldb.out >/dev/null
-	done <"$fixtures/symbols.tsv"
+	"$python" "$receipts" sources "$binary" "$sources"
 }
 
 retained=
@@ -63,11 +56,12 @@ retained=
 while IFS="$tab" read -r label input status diagnostic program publication first second tool dependency; do
 	case "$label" in ''|'#'*) continue ;; esac
 	cp "$fixtures/$input" main.wove
+	rm -f "$WOVE_CLANG_CAPTURE_UNIT".*.json
 	: >"$WOVE_CLANG_LOG"
 	unset WOVE_CLANG_STATUS WOVE_CLANG_DEPENDENCY WOVE_CLANG_LINK_TARGET WOVE_CLANG_STDOUT
 	[ "$tool" = - ] || export WOVE_CLANG_STATUS="$tool"
 	[ "$dependency" = - ] || export WOVE_CLANG_DEPENDENCY="$dependency"
-	set -- "$compiler" bin main.wove --debug -o "$target"
+	set -- "$compiler" build --jobs 1 main.wove --debug -o "$target"
 	# Expand a retained-path operand after observing the previous build directory.
 	for argument in "$first" "$second"; do
 		case "$argument" in
@@ -91,25 +85,15 @@ while IFS="$tab" read -r label input status diagnostic program publication first
 	else
 		tail -n 1 compile.err | "$python" -c 'import json, sys; assert json.load(sys.stdin)["code"] == int(sys.argv[1])' "$diagnostic" || { cat compile.err >&2; exit 1; }
 	fi
-	stage=$("$python" -c '
-import json
-import sys
-from pathlib import Path
-
-calls = [json.loads(line) for line in Path(sys.argv[1]).read_text().splitlines()]
-arguments = [call for call in calls if "-o" in call][-1]
-print(Path(arguments[arguments.index("-o") + 1]).parent)
-' "$WOVE_CLANG_LOG")
+	stage=$("$python" "$receipts" stage "$WOVE_CLANG_LOG")
 	test ! -e "$stage"
 	# A success installs the captured bytes. A failure preserves the complete snapshot.
 	if [ "$publication" = install ]; then
-		retained="$workspace/$cache/$(basename "$stage")/sources"
-		cmp "$WOVE_CLANG_CAPTURE_UNIT" "$retained/main.c"
+		retained=$("$python" "$receipts" retained "$WOVE_CLANG_LOG")
+		"$python" "$receipts" same "$WOVE_CLANG_CAPTURE_UNIT" "$retained"
 		snapshot >before
 	else
-		tail -n +2 "$retained/main.c" >previous-body.c
-		tail -n +2 "$WOVE_CLANG_CAPTURE_UNIT" >rebuilt-body.c
-		! cmp -s previous-body.c rebuilt-body.c
+		"$python" "$receipts" different "$WOVE_CLANG_CAPTURE_UNIT" "$retained"
 		snapshot >after
 		cmp before after
 	fi
@@ -130,7 +114,7 @@ if [ "$(uname -s)" = Darwin ]; then
 	: >"$WOVE_CLANG_LOG"
 	actual=0
 	WOVE_CLANG_STATUS=0 WOVE_CLANG_DEPENDENCY=wove_runtime.h WOVE_CLANG_PRECREATE_BUNDLE=1 \
-		"$compiler" bin main.wove --debug -o "$target" >compile.out 2>compile.err || actual=$?
+		"$compiler" build --jobs 1 main.wove --debug -o "$target" >compile.out 2>compile.err || actual=$?
 	test "$actual" = 1 || { cat compile.err >&2; exit 1; }
 	test ! -s compile.out
 	"$python" "$actions" --json compile.err "$fixtures/precreated-bundle-failure.jsonc"
@@ -153,14 +137,14 @@ if [ "$(uname -s)" = Darwin ]; then
 		esac
 		export WOVE_CLANG_TARGET_OUTPUT
 		: >"$WOVE_CLANG_LOG"
-		"$compiler" bin main.wove --debug -o "guard-$selected" >compile.out 2>compile.err
+		"$compiler" build --jobs 1 main.wove --debug -o "guard-$selected" >compile.out 2>compile.err
 		test ! -s compile.out
 		test ! -s compile.err
 		! grep -F -- '-print-prog-name=dsymutil' "$WOVE_CLANG_LOG"
 	done
 	unset WOVE_CLANG_TARGET_OUTPUT
 	: >"$WOVE_CLANG_LOG"
-	"$compiler" bin main.wove --release -o guard-release >compile.out 2>compile.err
+	"$compiler" build --jobs 1 main.wove --release -o guard-release >compile.out 2>compile.err
 	test ! -s compile.out
 	test ! -s compile.err
 	! grep -F -- '-print-prog-name=dsymutil' "$WOVE_CLANG_LOG"
@@ -168,27 +152,26 @@ fi
 
 # The generated compilation database survives the later object link.
 if [ "$(uname -s)" = Darwin ]; then
-	cp "$fixtures/../protection/clang-deps.rsp" debug-flags.rsp
+	sed "s|caller db.json|$workspace/caller db.json|" "$fixtures/../protection/clang-deps.rsp" >debug-flags.rsp
 	: >"$WOVE_CLANG_LOG"
-	"$compiler" bin main.wove --debug --cflag=-g --cflag=@debug-flags.rsp -o database/program >compile.out 2>compile.err
+	"$compiler" build --jobs 1 main.wove --debug --cflag=-g --cflag=@"$workspace/debug-flags.rsp" -o database/program >compile.out 2>compile.err
 	test ! -s compile.out
 	test ! -s compile.err
-	sed '$ s/,$//' 'caller db.json' >database.json
-	"$python" "$actions" --json database.json "$fixtures/database.jsonc"
-	database_sources=$(find "$workspace/database/.wovec-cache/debug/program/bin" -mindepth 1 -maxdepth 1 -name '.wovec-bin.*' -print)
-	check_sources database/program "$database_sources/sources"
+	database_sources=$("$python" "$receipts" retained "$WOVE_CLANG_LOG")
+	"$python" "$receipts" database 'caller db.json' "$database_sources"
+	check_sources database/program "$database_sources"
 fi
 
 # Both LTO modes retain real linker debug-map objects at their recorded stable paths.
 if [ "$(uname -s)" = Darwin ]; then
 	for lto in thin full; do
 		: >"$WOVE_CLANG_LOG"
-		"$compiler" bin main.wove --debug --lto="$lto" -o "lto-$lto/program" >compile.out 2>compile.err
+		"$compiler" build --jobs 1 main.wove --debug --lto="$lto" -o "lto-$lto/program" >compile.out 2>compile.err
 		test ! -s compile.out
 		test ! -s compile.err
-		lto_sources=$(find "$workspace/lto-$lto/.wovec-cache/debug/program/bin" -mindepth 1 -maxdepth 1 -name '.wovec-bin.*' -print)
-		check_sources "lto-$lto/program" "$lto_sources/sources"
-		case "$lto" in thin) test -d "$lto_sources/objects/link-debug.o" ;; full) test -s "$lto_sources/objects/link-debug.o" ;; esac
+		lto_sources=$("$python" "$receipts" retained "$WOVE_CLANG_LOG")
+		check_sources "lto-$lto/program" "$lto_sources"
+		case "$lto" in thin) test -d "$lto_sources/link-debug.o" ;; full) test -s "$lto_sources/link-debug.o" ;; esac
 		"$python" "$actions" --values lto.json mode "$lto"
 		"$python" "$actions" --calls "$fixtures/lto-calls.jsonc" lto.json
 	done

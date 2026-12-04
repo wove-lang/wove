@@ -12,6 +12,8 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "support"))
 from json_assertions import check_json
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "support" / "native"))
+from artifacts import module_inventory
 
 
 # Substitute platform values or splice the configured compiler argv as whole words.
@@ -53,7 +55,8 @@ def publication_snapshot(path):
 	info = path.stat()
 	# A directory fixture occupies a publication destination and must remain intact.
 	if path.is_dir():
-		return info.st_ino, tuple(sorted(entry.name for entry in path.iterdir()))
+		return info.st_ino, tuple((str(entry.relative_to(path)), publication_snapshot(entry))
+			for entry in sorted(path.iterdir()))
 	return info.st_ino, path.read_bytes()
 
 
@@ -71,7 +74,11 @@ def check_case(fixtures, common, case, variables, tools):
 		for destination, recipe in case.get("generate", {}).items():
 			output = root / destination.format_map(variables)
 			output.parent.mkdir(parents=True, exist_ok=True)
-			data = recipe["text"].encode("utf-8") if "text" in recipe else bytes.fromhex(recipe["hex"])
+			text = recipe.get("text", "")
+			# Explicit templates expand fixture paths before Clang consumes the opaque response file.
+			if recipe.get("expand", False):
+				text = text.format_map(variables)
+			data = text.encode("utf-8") if "text" in recipe else bytes.fromhex(recipe["hex"])
 			output.write_bytes(data * recipe.get("repeat", 1))
 		# Only explicitly marked fixture tools gain executable permissions.
 		for name in case.get("executables", []):
@@ -88,6 +95,13 @@ def check_case(fixtures, common, case, variables, tools):
 			path = root / name.format_map(variables)
 			path.unlink(missing_ok=True)
 			path.mkdir(parents=True)
+		# A regular file blocks replacement of the complete module output directory.
+		for name in case.get("blocked_trees", []):
+			path = root / name.format_map(variables)
+			if path.is_dir():
+				shutil.rmtree(path)
+			path.parent.mkdir(parents=True, exist_ok=True)
+			path.write_bytes(b"blocked module publication\n")
 		paths = [root / name.format_map(variables) for name in case.get("preserve", [])]
 		before = {path: publication_snapshot(path) for path in paths}
 		run_phase(root, case["build"], variables, tools)
@@ -99,7 +113,14 @@ def check_case(fixtures, common, case, variables, tools):
 		for name, expected in case.get("inspect", {}).items():
 			path = root / name.format_map(variables)
 			assert path.is_file(), path
-			text = path.read_text() if any(key in expected for key in ("matches", "omits", "counts")) else ""
+			# A retained generation is validated as a complete source, header and object inventory.
+			if expected.get("module_inventory"):
+				module_inventory(path)
+			text = ""
+			# Regex expectations apply only to structured native journals and AST JSON, never C or headers.
+			if any(key in expected for key in ("matches", "omits", "counts")):
+				assert path.suffix in {".json", ".jsonl"}, path
+				text = path.read_text()
 			if "max_bytes" in expected:
 				assert path.stat().st_size <= expected["max_bytes"], (path, path.stat().st_size)
 			assert all(re.search(pattern, text) for pattern in expected.get("matches", [])), (path, expected)

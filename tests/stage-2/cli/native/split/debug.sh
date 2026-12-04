@@ -6,7 +6,7 @@
 export WOVE_CLANG_LIBRARY_READ_ONLY=1
 
 # A genuine foreign frontend may let Clang provide a complete bundle within its own link.
-"$compiler" bin library.wove --clear-cflags '--cflag=-Iconfigured headers' \
+"$compiler" build library.wove --clear-cflags '--cflag=-Iconfigured headers' \
 	--define=WOVE_REQUIRED_MACRO=40 '--link=caller helper.c' --debug --cflag=-g --lto=thin >compile.out 2>compile.err
 test ! -s compile.out
 test ! -s compile.err
@@ -22,7 +22,7 @@ run42 ./consumer
 
 # Generated-only object links retain local debug objects instead of manufacturing a portable dSYM.
 for mode in default thin full; do
-	set -- "$compiler" bin local-library.wove --debug --cflag=-g
+	set -- "$compiler" build local-library.wove --debug --cflag=-g
 	if [ "$mode" != default ]; then set -- "$@" "--lto=$mode"; fi
 	"$@" >compile.out 2>compile.err
 	test ! -s compile.out
@@ -50,7 +50,7 @@ cp "$owner/objects/object-0.o" outside.dSYM/object-0.o
 : >"$WOVE_CLANG_LOG"
 actual=0
 WOVE_CLANG_AFTER_SUCCESS="@$fixtures/mutate-compile-directory-symlink.jsonc" \
-	"$compiler" bin local-library.wove --debug --cflag=-g >compile.out 2>compile.err || actual=$?
+	"$compiler" build local-library.wove --debug --cflag=-g >compile.out 2>compile.err || actual=$?
 test "$actual" = 1
 test ! -s compile.out
 "$python" "$actions" --json compile.err "$fixtures/../debug/precreated-bundle-failure.jsonc"
@@ -64,7 +64,7 @@ cmp outside-before.json outside-after.json
 for scenario in object-missing object-symlink directory-symlink source-occupied bundle-symlink; do
 	actual=0
 	WOVE_CLANG_AFTER_SUCCESS="@$fixtures/mutate-$scenario.jsonc" \
-		"$compiler" bin local-library.wove --debug --cflag=-g >compile.out 2>compile.err || actual=$?
+		"$compiler" build local-library.wove --debug --cflag=-g >compile.out 2>compile.err || actual=$?
 	test "$actual" = 1
 	test ! -s compile.out
 	"$python" "$actions" --json compile.err "$fixtures/symbol-output-failure.jsonc"
@@ -77,7 +77,7 @@ done
 
 # Existing shared-library publication rejection retains every prior native and source artifact.
 actual=0
-"$compiler" bin local-library.wove --debug --cflag=-g --cflag=-c >compile.out 2>compile.err || actual=$?
+"$compiler" build local-library.wove --debug --cflag=-g --cflag=-c >compile.out 2>compile.err || actual=$?
 test "$actual" = 1
 test ! -s compile.out
 "$python" "$actions" --snapshot "$fixtures/snapshot-local.jsonc" after.json
@@ -91,14 +91,14 @@ cp "$fixtures/group-project.jsonc" group/wovec.jsonc
 cd group
 WOVE_CLANG_LOG="$PWD/clang.jsonl"
 export WOVE_CLANG_LOG
-"$compiler" bin --debug >compile.out 2>compile.err
+"$compiler" build --debug >compile.out 2>compile.err
 test ! -s compile.out
 test ! -s compile.err
 "$python" "$actions" --snapshot "$fixtures/snapshot-group.jsonc" before.json
 cp "$fixtures/group-invalid.wove" second.wove
 : >"$WOVE_CLANG_LOG"
 actual=0
-"$compiler" bin --debug >compile.out 2>compile.err || actual=$?
+"$compiler" build --debug >compile.out 2>compile.err || actual=$?
 test "$actual" != 0
 test ! -s compile.out
 "$python" "$actions" --json compile.err "$fixtures/group-failure.jsonc"
@@ -115,7 +115,7 @@ export WOVE_CLANG_LOG
 : >"$WOVE_CLANG_LOG"
 actual=0
 WOVE_CLANG_AFTER_SUCCESS="@$fixtures/mutate-reservation.jsonc" \
-	"$compiler" bin local-library.wove --debug --cflag=-g >compile.out 2>compile.err || actual=$?
+	"$compiler" build local-library.wove --debug --cflag=-g >compile.out 2>compile.err || actual=$?
 test "$actual" = 1
 test ! -s compile.out
 "$python" "$actions" --json compile.err "$fixtures/reservation-failure.jsonc"

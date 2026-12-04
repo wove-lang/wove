@@ -129,7 +129,7 @@ def check_library(probe, wovec, naming, target, darwin, root, clang, command, fi
 	wrapper.write_text(f'#!/bin/sh\nexec {shlex.join(capture)} "$@"\n')
 	wrapper.chmod(0o755)
 	image_name = case["image"] + (".dylib" if darwin else ".so")
-	subprocess.run([wovec, "bin", entry, "-o", image_name], cwd=root,
+	subprocess.run([wovec, "build", entry, "-o", image_name], cwd=root,
 		env=dict(os.environ, CLANG=str(wrapper)), check=True, timeout=60)
 	public_header = root / (case["image"] + ".h")
 	serial_image = root / image_name

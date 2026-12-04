@@ -252,7 +252,7 @@ retains its mode for signature checking and C emission.
 Wove trusts bundled and user bridge declarations equally. It checks Wove calls,
 types, arity, ownership and lifetimes against those declarations, without
 comparing their native names, prototypes, constants or macro shapes with C
-headers. An unused native selection can pass `cc --check` even when its native
+headers. An unused native selection can pass `check` even when its native
 declaration is hidden. Clang owns native semantics when compiling emitted C.
 
 Native queries supply facts required for lowering: the selected target,
@@ -260,13 +260,11 @@ scalar categories for otherwise unspecified native aliases, and numeric-format
 capabilities. They do not prove bridge compatibility. Native record storage
 uses the emitted C's size, alignment and field-offset operations.
 
-A required fact query uses resolved C flags, definitions and the selected C
-dialect. For a quoted project header, retained-only `cc` also searches the
-directory of the Wove bridge. A binary build probes from its private build
-directory with the same frontend arguments and staged runtime headers used
-for compilation. The query uses preceding C includes in emission order. A
-missing alias needed for scalar classification can therefore fail in Clang
-during `cc --check`; this is a failed lowering observation, not bridge
+A required fact query uses the selected build mode's C flags, definitions and
+C dialect. Native builds probe from their private build directory with the
+same frontend arguments and staged runtime headers used for compilation. The
+query uses preceding C includes in emission order. A missing alias needed for scalar classification can therefore fail in Clang
+during `check`; this is a failed lowering observation, not bridge
 admission. Failures retain the requesting selector or defining source span.
 Dependency and compilation database output options apply to the final build.
 
@@ -330,7 +328,7 @@ originated.
 
 `make` builds `build/wovec` from [the compiler root](wovec.wove). The Python
 seed lowers that entry and its imports directly to C for `build/stage-1/wovec`.
-That compiler runs its native `bin` command on the same entry to build
+That compiler runs its native `build` command on the same entry to build
 `build/stage-2/wovec`, which repeats the process for the final compiler.
 Each generation compiles and links one C translation unit with Clang.
 
@@ -611,26 +609,26 @@ printing the version.
 ## Format a source file
 
 ```sh
-build/wovec fmt input.wove
+build/wovec format input.wove
 ```
 
-`wovec fmt [FILE ...]` formats explicit UTF-8 paths in operand order.
+`wovec format [FILE ...]` formats explicit UTF-8 paths in operand order.
 Without operands it recursively discovers regular `.wove` files below the
 project directory, sorting their path spellings and avoiding directory
 alias cycles. Build entry lists do not narrow formatter discovery.
 `--profile NAME` selects formatter settings and diagnostic style. The
-effective `fmt.skip` list excludes files by identity and directories by
+effective `format.skip` list excludes files by identity and directories by
 complete path components. A named profile replaces that list when it
 supplies one. `--skip PATH` appends an exclusion, and `--clear-skip`
 clears inherited and earlier exclusions.
-Use `wovec fmt -- FILE` for a filename that starts with a dash. The command
+Use `wovec format -- FILE` for a filename that starts with a dash. The command
 validates the whole source tree and preserves inactive forms, unresolved
 import spellings, and raw literal bytes. Formatting needs no Clang.
 With no explicit file operands, the formatter also attempts to refresh
 `:callers` from one checked graph of all discovered roots and their active
-imports. This uses the effective profile's `cc --check` selection: build-mode
-C flags and `cc.defines`, rather than binary build definitions. Calls through
-import aliases identify the defining function. Caller occurrences retain
+imports. This uses the effective profile's `check` selection, including its
+build-mode C flags and definitions. Calls through import aliases identify
+the defining function. Caller occurrences retain
 source order, stale lists are replaced, and uncalled active functions receive
 `(:callers)`. Inactive declarations and unrelated metadata keep their raw
 contents.
@@ -643,14 +641,14 @@ or Clang cannot establish one frontend target. Ordinary native-header graphs
 are supported. Named nulls, byte macros, and fixed native operands use their declared Wove
 contracts. Optional 256-bit integer uses still skip because their capability
 check compiles and links a probe. A skipped refresh prints
-`fmt: skipped caller refresh; complete checked project unavailable` after
+`format: skipped caller refresh; complete checked project unavailable` after
 successful raw formatting. It preserves the ordinary formatter's exit status
 and per-file publication rules. Navigation refresh performs no program C
 emission, object compilation, or linking.
 
 A present `wovec.jsonc` is validated before source processing. The output
 uses the source renderer's layout and ends in one LF. The existing
-`fmt.lineWidth` setting does not yet affect layout, tracked in
+`format.lineWidth` setting does not yet affect layout, tracked in
 [#1065](https://github.com/wove-lang/wove/issues/1065).
 
 The command follows symlinks and atomically replaces changed files on the
@@ -663,12 +661,12 @@ leave the original bytes intact.
 
 Run `make` to build `build/wovec` or `make stage-2` to stop at
 `build/stage-2/wovec`. The repository default profile selects the live
-`stage-2/wovec.wove` graph, so `build/wovec cc --check` sees source edits
-immediately and `build/wovec bin --release` uses the configured final
+`stage-2/wovec.wove` graph, so `build/wovec check` sees source edits
+immediately and `build/wovec build --release` uses the configured final
 output and release flags.
 
 Make compiles the seed and intermediate compiler with `-O1` and
-`-fno-inline-functions`, then runs `build/stage-2/wovec bin --release`
+`-fno-inline-functions`, then runs `build/stage-2/wovec build --release`
 for the final build. `wovec.jsonc` supplies its entry, output, and release
 settings. An explicit `CFLAGS` overrides the native compilation flags,
 including an empty override. `CLANG` selects the toolchain. Custom
@@ -691,44 +689,43 @@ executable reads host arguments, resolves command and project settings, and
 reads source files through explicit checked-in POSIX C-header imports.
 
 ```sh
-build/wovec cc --check input.wove other.wove
-build/wovec cc input.wove -o build/input
-build/wovec bin input.wove -o build/input
+build/wovec check input.wove other.wove
+build/wovec build input.wove -o build/input
 build/input
 ```
 
-After a successful `cc --check`, numeric conversions to the operand's exact
+After a successful `check`, numeric conversions to the operand's exact
 resolved type report warning 1, `conversion.same_type`, on stderr. JSON includes
 `"severity":"warning"` and `resolved_type`; `--human` shows the same source span
 and explanation. Warnings preserve successful status and existing products.
 Each root reports independently, so a shared provider can warn once per root.
-Ordinary `cc` and `bin` keep their existing behavior. No conversion is removed;
-generic definitions and floating casts receive no operand-removal advice.
+These warnings do not remove conversions. Generic definitions and floating
+casts receive no operand-removal advice.
 
 Common options have case-sensitive short spellings with the same values,
 defaults, profile inheritance and diagnostics as their long spellings:
 
 | Short | Long | Commands |
 | --- | --- | --- |
-| `-o` | `--output PATH` | cc, bin |
-| `-p` | `--profile NAME` | cc, bin, test, fmt |
-| `-j` | `--jobs N` | bin, test |
+| `-o` | `--output PATH` | build |
+| `-p` | `--profile NAME` | build, check, test, format |
+| `-j` | `--jobs N` | build, test |
 | `-h` | `--help` | Existing leading or immediately-after-command help positions |
 | `-V` | `--version` | Top-level version invocation |
 | `-t` | `--time` | Global timing control |
-| `-d` | `--debug` | cc, bin, test |
-| `-r` | `--release` | cc, bin, test |
-| `-H` | `--human` | cc, bin, test, fmt, help |
-| `-J` | `--no-human` | cc, bin, test, fmt |
-| `-s` | `--cstd c11\|c17\|c23` | cc, bin, test |
-| `-D` | `--define NAME[=VALUE]` | cc, bin, test; repeatable |
-| `-U` | `--clear-defines` | cc, bin, test; reset |
-| `-f` | `--cflag FLAG` | bin, test; repeatable |
-| `-F` | `--clear-cflags` | bin, test; reset |
-| `-W` | `--ldflag FLAG` | bin, test; repeatable |
-| `-l` | `--ldlib LIBRARY` | bin, test; repeatable |
-| `-i` | `--link PATH` | bin, test; repeatable |
-| `-L` | `--lto off\|thin\|full` | bin, test |
+| `-d` | `--debug` | build, check, test |
+| `-r` | `--release` | build, check, test |
+| `-H` | `--human` | build, check, test, format, help |
+| `-J` | `--no-human` | build, check, test, format |
+| `-s` | `--cstd c11\|c17\|c23` | build, check, test |
+| `-D` | `--define NAME[=VALUE]` | build, check, test; repeatable |
+| `-U` | `--clear-defines` | build, check, test; reset |
+| `-f` | `--cflag FLAG` | build, check, test; repeatable |
+| `-F` | `--clear-cflags` | build, check, test; reset |
+| `-W` | `--ldflag FLAG` | build, test; repeatable |
+| `-l` | `--ldlib LIBRARY` | build, test; repeatable |
+| `-i` | `--link PATH` | build, test; repeatable |
+| `-L` | `--lto off\|thin\|full` | build, test |
 | `-T` | `--list` | test |
 
 Short options take separate operands: `-j 4`, `-p fast`, `-f -O1`.
@@ -738,17 +735,16 @@ The bare `--` keeps all remaining tokens as source paths. A value owned by
 `-f`/`--cflag` or `-W`/`--ldflag` is forwarded literally, including `-t`
 or `-h`; it does not enable Wove timing or help.
 
-Checker-specific `--check`/`--no-check` and formatter-specific `--skip`/
-`--clear-skip` remain long-only. Shared aliases such as `-p` and `-H` still
-apply to `cc --check` and `fmt`. Formatter line width and other config-only
-settings have no new command-line forms; JSONC keys stay descriptive.
+Formatter-specific `--skip`/`--clear-skip` remain long-only. Shared aliases
+such as `-p` and `-H` apply to `check` and `format`. Formatter line width and
+other config-only settings have no new command-line forms; JSONC keys stay descriptive.
 There are no aliases for retired parallel controls or unsupported options.
 Help accepts its existing positive human switch (`--human`/`-H`), without
 adding `--no-human`/`-J` there. Version and help retain their existing entry
 positions rather than becoming options accepted everywhere.
 
-Pass `--time` or `-t` before or after `bin`, `cc`, `fmt`, or `test` and before `--`
-to report monotonic wall-clock durations on stderr. The compiler prints one
+Pass `--time` or `-t` before or after `build`, `check`, `format`, or `test`
+and before `--` to report monotonic wall-clock durations on stderr. The compiler prints one
 report after the command, including after recoverable errors. It lists the
 phases that ran and the invocation total in milliseconds. The default report
 is a JSON object with `kind` set to `timing`. Commands using human diagnostics
@@ -760,12 +756,14 @@ Wove lowering. Wove parses Wove; Clang parses C. Clang JSON and structured tool
 records are decoded as data. Wove does not tokenize C source, headers, or
 preprocessor output, or revalidate a bridge against its header.
 
-The profile's `cc.cstd` selects C11, C17, or C23 for capability queries and the
-native compiler invocation. The default is C11; `--cstd` overrides the profile.
+The selected build mode's `cstd` selects C11, C17, or C23 for capability
+queries and native compilation. Configure it under `build.default`,
+`build.debug`, or `build.release`, alongside `defines` and `cflags`.
+The default is C11; `--cstd` overrides the profile.
 The driver applies the resolved standard after forwarded options at both the
 Clang driver and frontend levels.
 
-Every native `bin` and `test` build emits one complete `main.c` through the
+Every native `build` and `test` invocation emits one complete `main.c` through the
 existing emitter. Each generated native unit is compiled to a private object,
 then one ordered Clang invocation links the objects. This separation also
 applies at `--jobs 1`; the job budget controls live workers independently of
@@ -816,7 +814,7 @@ authority. Terminal publication or discard retires those descriptors once.
 Ordinary
 nondebug object/log cleanup and the seed/intermediate build recipes are unchanged.
 
-Ordinary `cc` and `bin` builds use explicit UTF-8 source paths or, when
+`build` and `check` use explicit UTF-8 source paths or, when
 none are supplied, the effective profile's `entry.bin` and `entry.lib`
 source-to-destination maps. For example:
 
@@ -872,13 +870,14 @@ remain required even when explicit operands replace the root set.
 The repository maps its live compiler source to `$BUILD_DIR/wovec`. Make
 exports the selected directory and the absolute `WOVE_VERSION_PATH` input
 for the compiler's existing environment-backed version embed. The ordinary
-final command is `build/stage-2/wovec bin --release`; custom-directory
+final command is `build/stage-2/wovec build --release`; custom-directory
 builds select their entry and destination through the same configuration.
 A direct invocation with `BUILD_DIR` unset resolves the destination to
-`build/wovec`. `cc --check`, `-o`, and unselected entries do not require
-configured destinations or environment names used only in those destinations.
+`build/wovec`. `check` and unselected entries do not require configured
+destinations or environment names used only in those destinations. An explicit
+`-o` on a build overrides the selected destination.
 
-`cc --check` uses the same entry selection and checks each entry's imports, embeds,
+`check` uses the same entry selection and checks each entry's imports, embeds,
 and required native lowering facts without creating output. It checks entries in operand
 order and continues after an entry fails. Within a disk import graph,
 it reports primary import failures in traversal order and continues
@@ -887,7 +886,7 @@ Files that depend on a failed input are excluded from subsequent
 semantic checks. The command exits successfully only if every entry
 passes. Without explicit or configured entries, checking recursively discovers
 project sources using the formatter exclusions and diagnoses an empty
-selection. A check ignores any supplied `-o`.
+selection. `check` accepts no output override.
 
 Target-dependent source selection uses the frontend target observed from the
 selected Clang and effective profile options. Failed, incomplete, ambiguous,
@@ -898,8 +897,7 @@ host target. Negation preserves unresolved facts. A decisive known operand
 of `all` or `any` can make another target fact unnecessary. Checks of genuinely
 target-independent Wove code remain available when Clang is unavailable.
 
-The `cc` command and ordinary `bin` builds write
-`main.c` below `<target-parent>/.wovec-cache/<profile>/<target-name>/bin/`.
+Native builds retain `main.c` below `<target-parent>/.wovec-cache/<profile>/<target-name>/bin/`.
 To compile retained C manually when it uses runtime operations, use
 `-I runtime` and link `runtime/wove_runtime.c`. The driver reads `wovec.jsonc` from its
 working directory for profile selection. `--profile NAME` selects that
@@ -918,7 +916,7 @@ functions. An unavailable provider reports the original importing use.
 Selected embeds use their defining module's directory. The complete
 graph emits as one retained C translation unit.
 
-`bin` compiles the private generated unit containing the packaged runtime,
+`build` compiles the private generated unit containing the packaged runtime,
 then links its object through Clang with the selected profile's native options.
 It uses `clang` from PATH or the executable named by `CLANG`. After Clang
 succeeds, it checks that the staged output is a regular executable before
@@ -926,7 +924,7 @@ renaming it onto the target. On tool failure it reports the status and
 leaves any previous executable in place. Ordinary builds retain optional
 Clang side outputs beside the retained C when possible.
 
-A debug `bin` build retains its exact Clang input, bundled runtime, and
+A debug `build` invocation retains its exact Clang input, bundled runtime, and
 optional Clang side outputs in `sources/`, beside stable `objects/`, in a
 per-build `.wovec-bin.*` directory under that same `bin/` cache directory.
 The debug line table points to the retained C and runtime sources. LLDB
@@ -937,7 +935,7 @@ Generated-only object links do not automatically provide that bundle.
 A failed rebuild leaves the previous executable and its retained debug
 directory intact.
 
-Both commands check the requested target, retained C, and retained tree
+Native builds check the requested target, retained C, and retained tree
 against the active inputs before publishing. The check follows existing
 file aliases and considers both the original input path and its canonical
 ancestors. It covers the entry, transitive imports, embed requests, project
@@ -975,7 +973,7 @@ certificate or source-inspection override.
 ### Checked native dependency inventory
 
 Set `WOVE_NATIVE_PLAN=1` to inspect a checked source graph. For example,
-`WOVE_NATIVE_PLAN=1 wovec bin main.wove --jobs 4 -o app`
+`WOVE_NATIVE_PLAN=1 wovec build main.wove --jobs 4 -o app`
 prints an inventory on standard error. The build still emits one complete C translation unit and its usual artifacts.
 
 A `body` row gives the checked function row and the unit assigned by the

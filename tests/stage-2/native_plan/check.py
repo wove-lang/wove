@@ -11,6 +11,10 @@ import sys
 from tempfile import TemporaryDirectory
 from typing import NamedTuple
 
+# Consume the owned artifact inventory without interpreting generated native source.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "support/native"))
+from artifacts import module_inventory
+
 
 class Row(NamedTuple):
 	kind: str
@@ -109,16 +113,19 @@ def check_unit_sets(rows, bodies):
 		assert len(widths) == 1 and int(widths[0].spelling) > 0, widths
 
 
-# Inspect the object tool's symbol records, leaving C and inline assembly interpretation to Clang.
-def check_linkage(expect, project, runtime):
-	clang = os.environ.get("CLANG", "clang")
-	retained = project / ".wovec-cache/default" / expect["output"] / "bin/main.c"
-	object_file = project / "linkage.o"
-	subprocess.run([clang, "-std=c11", "-I", str(project), "-I", str(runtime),
-		"-c", retained, "-o", object_file], cwd=project, capture_output=True, timeout=30, check=True)
-	capture = subprocess.run(["nm", "-u", object_file], cwd=project, text=True,
-		capture_output=True, timeout=30, check=True)
-	names = {line.split()[-1].removeprefix("_") for line in capture.stdout.splitlines() if line.split()}
+# Inspect retained native object records, leaving C and inline assembly interpretation to Clang.
+def check_linkage(expect, project):
+	manifest = project / ".wovec-cache/default" / expect["output"] / "bin/modules/modules.json"
+	module_inventory(manifest)
+	document = json.loads(manifest.read_text())
+	names = set()
+	# Only the explicit original object inventory supplies linkage evidence; native support inputs link separately.
+	for row in document["files"]:
+		# Each compiled unit owns its unresolved references before the final link.
+		if row["input"]:
+			capture = subprocess.run(["nm", "-u", manifest.parent / row["object"]], cwd=project,
+				text=True, capture_output=True, timeout=30, check=True)
+			names.update(line.split()[-1].removeprefix("_") for line in capture.stdout.splitlines() if line.split())
 	assert expect["symbol"] in names, names
 	assert names.isdisjoint(expect["absent"]), names
 
@@ -152,7 +159,7 @@ def check_case(case, compiler, fixtures, project, baseline=None):
 	if "retained" in case:
 		assert {bodies[row.body].spelling for row in rows if row.kind == "full-context"} == set(case["retained"])
 	if "linkage" in case:
-		check_linkage(case["linkage"], project, fixtures.parents[2] / "runtime")
+		check_linkage(case["linkage"], project)
 	check_unit_sets(rows, bodies)
 	files = source_paths(rows, project)
 	for expect in case["rows"]:

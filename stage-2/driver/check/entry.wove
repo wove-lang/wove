@@ -1,0 +1,96 @@
+(module native_check_entry
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Own one ephemeral native directory before observing target or source facts for a checked entry.")
+
+	(use wove-file "../arguments.wove" (only frontend_capacity write_probe_options))
+
+	(use wove-file "../bin/build.wove" (only append_path))
+
+	(use wove-file "../diagnostics.wove" (only report_argv report_file report_native_argument_failure (value unreadable_file)))
+
+	(use wove-file "../files.wove" (only canonical_path))
+
+	(use wove-file "../inputs.wove" (only library_command_input))
+
+	(use wove-file "../probe_context.wove" (only fallback_search_options))
+
+	(use wove-file "../protection.wove" (only no_destination_protection))
+
+	(use wove-file "../source.wove" (only compile_input))
+
+	(use wove-file "../target_scope/scope.wove" (only (type TargetScope) select_target_in target_context complete_target_selection))
+
+	(use wove-file "../timing.wove" (only (type CommandTiming) time_phase (value probe_phase) (value no_phase)))
+
+	(use wove-file "../../cli/command/args.wove" (only (type CommandArgument)))
+
+	(use wove-file "../../cli/command/resolve.wove" (only (type CommandInvocation)))
+
+	(use wove-file "../../config/project.wove" (only (type ProjectSetting)))
+
+	(use wove-file "../../io/temporary.wove" (only create_temporary_directory))
+
+	(use wove-file "../../json/reader.wove" (only (type JsonNode)))
+
+	(use wove-file "../../source/target.wove" (only (type SelectionContext) (value library_mode)))
+
+	(use c-header "<unistd.h>" (only rmdir))
+
+	(let temporary_suffix "/wove-check.XXXXXX")
+	(let unit_suffix "/main.c")
+	(let preparation_failure "could not prepare native check workspace")
+
+	(fn check_in_directory
+		(:doc "Use the same native cwd and options for target selection, scalar facts and header observations without emitting or linking.")
+		(params (first i32) (native_directory &[]u8) (bytes &[]u8) (config &[]u8) (invocation CommandInvocation)
+			(arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting) (human bool)
+			(timer (mut []CommandTiming)) (environment &[]u8) (targets (mut TargetScope))) (returns i32)
+		(body
+			(let input arguments[first.to-u32])
+			(let path &(bytes.range input/start input/end))
+			(let canonical (call canonical_path &path))
+			(if canonical.len.eqz (then (return (call report_file &path 64u32 0u32 0u32 &unreadable_file human))))
+			(let capacity (call frontend_capacity bytes.len config.len invocation/rows.to-u32 native_directory.len.to-u64))
+			(let-mut options ([]:alloc u8 capacity))
+			(let frontend (call write_probe_options &bytes &config invocation &arguments &nodes
+				&settings &native_directory (bool false) (&mut options)))
+			(if frontend/valid.not (then (return (call report_native_argument_failure human))))
+			(let end frontend/probe_end)
+			(let flags &(options.range frontend/defines_start frontend/defines_end))
+			(let contextual (call fallback_search_options &(options.range 0u32 end) &canonical))
+			(if contextual.len.eqz (then (return (call report_native_argument_failure human))))
+			(call time_phase (&mut timer) probe_phase)
+			(let selection (call select_target_in (&mut targets) &contextual &native_directory))
+			(let selected (call target_context &targets selection))
+			(let library (call library_command_input input &path &config invocation &arguments &nodes &settings))
+			(let context (SelectionContext.new (mode (if library (then library_mode) (else selected/mode)))
+				(os selected/os) (arch selected/arch) (deployment selected/deployment)))
+			(call time_phase (&mut timer) no_phase)
+			(let planned (call append_path &native_directory &unit_suffix))
+			(let empty ([]:alloc u8 0u32))
+			(let emission (call compile_input &path &empty &planned &empty &contextual &empty context
+				(call no_destination_protection) -1i32 (bool true) 0i32 human &flags (&mut timer) &environment))
+			(return (call complete_target_selection &targets selection emission/unresolved_selection emission/status human))))
+
+	(fn execute_check
+		(:doc "Reserve the native workspace before the first observation and remove it after every returned check outcome.")
+		(params (first i32) (bytes &[]u8) (config &[]u8) (invocation CommandInvocation)
+			(arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting) (human bool)
+			(timer (mut []CommandTiming)) (environment &[]u8) (targets (mut TargetScope))) (returns i32)
+		(body
+			(let directory (call create_temporary_directory &temporary_suffix))
+			(if directory.len.eqz (then (return (call report_argv 69u32 -1i32 &preparation_failure human))))
+			(let absolute (call canonical_path &directory))
+			(if
+				(:doc "A failed canonical lookup still releases the locally owned reservation.")
+				absolute.len.eqz
+				(then
+					(let removed (call rmdir &directory))
+					(return (call report_argv 69u32 -1i32 &preparation_failure human))))
+			(let status (call check_in_directory first &absolute &bytes &config invocation
+				&arguments &nodes &settings human (&mut timer) &environment (&mut targets)))
+			(let removed (call rmdir &directory))
+			(if status.not-eqz (then (return status)))
+			(if removed.not-eqz (then (return (call report_argv 69u32 -1i32 &preparation_failure human))))
+			(return 0i32))))

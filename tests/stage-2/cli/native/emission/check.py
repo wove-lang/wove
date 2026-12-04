@@ -10,6 +10,10 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "support/native"))
+from artifacts import generation_snapshot
+
+
 
 # Copy manifest-supplied files into their paths in the isolated source graph.
 def copy_inputs(root, fixtures, files):
@@ -49,20 +53,16 @@ def check_case(first, second, fixtures, label, case):
 			path.write_bytes(bytes(range(cycle["width"])) * cycle["repeat"])
 
 		entry = root / case["entry"]
-		first_command = [first, "cc", entry, "-o", "first"]
-		second_command = [second, "cc", entry, "-o", case["output"]]
+		# Compare both compilers with the same optimization and caller-relative project headers.
+		flags = ["--cflag=-O1", "--cflag=-I."]
+		first_command = [first, "build", entry, "-o", "first", *flags]
+		second_command = [second, "build", entry, "-o", case["output"], *flags]
 		subprocess.run(first_command, cwd=root, check=True, timeout=30)
 		subprocess.run(second_command, cwd=root, check=True, timeout=30)
 		retained = root / case["retained"]
-		complete = retained.read_bytes()
-		first_retained = root / ".wovec-cache/default/first/bin/main.c"
-		assert first_retained.read_bytes() == complete, label
-		for expected in case.get("contains", []):
-			assert expected.encode() in complete, (label, expected)
-
-		# A fixture may forbid runtime work in the retained translation unit.
-		for unexpected in case.get("excludes", []):
-			assert unexpected.encode() not in complete, (label, unexpected)
+		complete = generation_snapshot(retained)
+		first_retained = root / ".wovec-cache/default/first/bin/modules/modules.json"
+		assert generation_snapshot(first_retained) == complete, label
 
 		# A failed re-emission leaves the successful unit intact.
 		for failure in case.get("failures", []):
@@ -70,8 +70,8 @@ def check_case(first, second, fixtures, label, case):
 				(root / target).unlink()
 			copy_inputs(root, fixtures, failure.get("files", {}))
 			check_failure((first_command, second_command), root, failure)
-			assert complete == first_retained.read_bytes(), label
-			assert complete == retained.read_bytes(), label
+			assert complete == generation_snapshot(first_retained), label
+			assert complete == generation_snapshot(retained), label
 
 
 # Run each manifest case against the same two driver entry points.

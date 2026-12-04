@@ -1,7 +1,7 @@
 // Copyright (c) 2026 wove contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-#include "build/.wovec-cache/default/program/bin/main.c"
+#include WOVE_ALIAS_HEADER
 
 typedef int32_t (*alias_unary_t)(int32_t);
 typedef int32_t (*alias_acceptor_t)(alias_unary_t, int32_t);
