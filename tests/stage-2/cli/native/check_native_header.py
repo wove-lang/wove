@@ -107,6 +107,30 @@ def check_case(compiler, clang, runtime, fixtures, project, header, standard, fl
 	run_program(project, project / "out", project.name, fixtures, {"exit": 42})
 
 
+# Attach declared extra runs to the automatic probe while retaining its default execution.
+def probe_runs(cases, profile_cases):
+	origins = {row[0] for row in cases if len(row) == 2}
+	result = {}
+	# Base extensions must preserve the automatic probe's complete compilation inputs.
+	for row in profile_cases:
+		if len(row) < 10 or row[9] != "base":
+			continue
+		platform, profile, origin, label, source, extra, selection, diagnostic = row[:8]
+		if origin not in origins or source != "probe.wove" or json.loads(extra) or selection != "-" or diagnostic != "-":
+			raise ValueError(f"{label}: base runs require an unchanged automatic probe")
+		runs = json.loads(row[8])
+		if not isinstance(runs, list):
+			raise ValueError(f"{label}: base runs must be a list")
+		standards = json.loads(row[10]) if len(row) > 10 else STANDARDS
+		# Each standard retains its independent public build and feature context.
+		for standard in standards:
+			key = platform, profile, origin, standard
+			if standard not in STANDARDS or key in result:
+				raise ValueError(f"{label}: invalid or duplicate base run context {key}")
+			result[key] = [{"exit": 42}, *runs]
+	return result
+
+
 # Run both fixture origins under all selected standard and feature profiles.
 def main():
 	compiler, runtime, fixtures = (Path(value).resolve() for value in sys.argv[1:4])
@@ -120,6 +144,7 @@ def main():
 	field_cases = list(manifest_rows(field_manifest)) if field_manifest.is_file() else []
 	profile_manifest = fixtures / "profile-cases.tsv"
 	profile_cases = list(manifest_rows(profile_manifest)) if profile_manifest.is_file() else []
+	base_runs = probe_runs(cases, profile_cases)
 	profiles = [(label, json.loads(flags))
 		for label, flags in manifest_rows(fixtures.parent / "header-profiles.tsv")]
 	extra_profiles = fixtures / "extra-profiles.tsv"
@@ -154,7 +179,8 @@ def main():
 						[*flags, *json.loads(extra_flags)], source=source, execute=execute)
 					continue
 			else:
-				check_case(installed, clang, runtime, fixtures, project, header, standard, flags, execute=execute)
+				check_case(installed, clang, runtime, fixtures, project, header, standard, flags, execute=execute,
+					runs=base_runs.get((sys.platform, profile, origin, standard)))
 			# Project and bundled views exercise the same explicit platform and feature profiles.
 			for platform, selected_profile, source, diagnostic in field_cases:
 				# A field case can require an SDK family and a specific feature profile.
@@ -170,6 +196,9 @@ def main():
 					continue
 				# An explicit standard selection preserves the original mode instead of overriding its flags.
 				if runs[2:] and standard not in json.loads(runs[2]):
+					continue
+				# These vectors already ran against the unchanged automatic probe above.
+				if runs[1:2] == ["base"]:
 					continue
 				extension = project.with_name(f"{project.name}-{label}")
 				native_error = diagnostic if runs[1:2] == ["native-error"] else None
