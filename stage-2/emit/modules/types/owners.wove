@@ -1,0 +1,230 @@
+(module type_header_placement
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Assign unique physical type-header owners independently of symbol/helper owners; coalesce only actual complete-declaration cycles and retain structural type identities separately.")
+
+	(use wove-file "../types.wove" (only (type ModuleOwnership) (value layout_entity) (value layout_helper_entity)))
+
+	(use wove-file "../sections.wove" (only (type ModuleSections) absent_owners))
+
+	(use wove-file "./edges.wove" (only (type DeclarationDependencies)))
+
+	(use wove-file "../layouts.wove" (only (value complete_layout)))
+
+	(use wove-file "../rows.wove" (only (type RowSections) prepare_row_sections empty_row_sections))
+
+	(use wove-file "../../prepared/helpers.wove" (only (type PreparedHelpers)))
+
+	(use wove-file "../../prepared/selection.wove" (only value_layout_selection (value descriptor_value_layout)))
+
+	(use wove-file "../../names.wove" (only (value heap_slot_role)))
+
+	(use wove-file "../../../scalar/records.wove" (only (type ScalarRecord)))
+
+	(struct TypeOwnerNode
+		(:doc "A physical owner refers to an existing module or one existing structural layout/slot name; local node indices never become emitted identities.")
+		(fields (module i32) (layout i32) (slot bool)))
+
+	(struct TypeHeaderOwners
+		(:doc "Map checked value and slot rows to physical owners, and owners to their minimum existing representative within each declaration-only strongly connected component.")
+		(fields (types []i32) (slots []i32) (nodes []TypeOwnerNode) (active []u8) (count u32)
+			(components TypeComponents) (edges RowSections) (targets []u32) (members RowSections) (complete bool)))
+
+	(struct TypeVisit
+		(:doc "Keep the next edge position beside one open DFS vertex so dependency depth does not consume the native call stack.")
+		(fields (node u32) (next u32)))
+
+	(struct TypeComponents
+		(:doc "Retain physical owner representatives and dependency-first component order after discarding transient DFS workspace.")
+		(fields (groups []u32) (order []u32) (count u32)))
+
+	(struct TypeSearch
+		(:doc "Keep only scalar DFS cursors together; the bounded work arrays remain independently borrowed local owners.")
+		(fields (stack_end u32) (frame_end u32) (next i32) (group_count u32)))
+
+	(fn empty_type_header_owners
+		(:doc "A malformed checked ownership graph cannot publish partial type headers.")
+		(params) (returns TypeHeaderOwners)
+		(body (return (TypeHeaderOwners.new (types ([]:alloc i32 0u32)) (slots ([]:alloc i32 0u32))
+			(nodes ([]:alloc TypeOwnerNode 0u32)) (active ([]:alloc u8 0u32)) (count 0u32)
+			(components (TypeComponents.new (groups ([]:alloc u32 0u32)) (order ([]:alloc u32 0u32)) (count 0u32))) (edges (call empty_row_sections)) (targets ([]:alloc u32 0u32)) (members (call empty_row_sections)) (complete (bool false))))))
+
+	(fn open_type_visit
+		(:doc "Discover one vertex once and retain the independent DFS and active-component stack positions.")
+		(params (graph &RowSections) (node u32) (indices (mut []i32)) (low (mut []i32))
+			(active (mut []u8)) (stack (mut []u32)) (frames (mut []TypeVisit)) (search (mut TypeSearch))) (returns void)
+		(body
+			(indices.set node search/next) (low.set node search/next) (active.set node 1u8)
+			(search/next.set search/next.inc)
+			(stack.set search/stack_end node) (search/stack_end.set search/stack_end.inc)
+			(let offsets &graph/offsets)
+			(frames.set search/frame_end (TypeVisit.new (node node) (next offsets[node])))
+			(search/frame_end.set search/frame_end.inc)))
+
+	(fn collect_type_components
+		(:doc "Coalesce only cycles of complete C declaration edges; pointer dependencies, calls, imports and helper-definition ownership are absent from this graph.")
+		(params (graph &RowSections) (targets &[]u32) (count u32)) (returns TypeComponents)
+		(body
+			(let-mut indices (call absent_owners count)) (let-mut low ([]:alloc i32 count))
+			(let-mut active ([]:alloc u8 count)) (let-mut stack ([]:alloc u32 count)) (let-mut frames ([]:alloc TypeVisit count))
+			(let-mut groups ([]:alloc u32 count)) (let-mut order ([]:alloc u32 count))
+			(let-mut search (TypeSearch.new (stack_end 0u32) (frame_end 0u32) (next 0i32) (group_count 0u32)))
+			(let offsets &graph/offsets) (let rows &graph/rows)
+			(for
+				(:doc "Every physical owner, including isolated or empty module positions, receives one stable component representative.")
+				(let root) (range 0u32 count)
+				(body
+					(let known indices[root])
+					(if known.not-ltz (then (continue)))
+					(call open_type_visit &graph root (&mut indices) (&mut low) (&mut active) (&mut stack) (&mut frames) (&mut search))
+					(while
+						(:doc "An explicit frame retains a vertex until all of its actual complete-type dependencies have been examined.")
+						search/frame_end.gtz
+						(body
+							(let depth search/frame_end.dec) (let frame frames[depth]) (let node frame/node)
+							(if
+								(:doc "Advance the saved edge before descending, exactly as the recursive Tarjan traversal would.")
+								(frame/next.lt offsets[node.inc])
+								(then
+									(frames.set depth (TypeVisit.new (node node) (next frame/next.inc)))
+									(let target targets[rows[frame/next]])
+									(if
+										(:doc "An unseen dependency opens one bounded DFS frame; an active dependency updates the current component low link.")
+										indices[target].ltz
+										(then (call open_type_visit &graph target (&mut indices) (&mut low) (&mut active) (&mut stack) (&mut frames) (&mut search)))
+										(else
+											(if
+												(:doc "Only vertices still on the active component stack form a back edge.")
+												(bool:and active[target].not-eqz (indices[target].lt low[node]))
+												(then (low.set node indices[target])))))
+									(continue)))
+							(search/frame_end.set depth)
+							(if
+								(:doc "Finishing a DFS child propagates its low-link value to the exact still-open parent frame.")
+								depth.gtz
+								(then
+									(let parent frames[depth.dec]/node)
+									(let child_low low[node])
+									(if (child_low.lt low[parent]) (then (low.set parent child_low)))))
+							(if (low[node].not-eq indices[node]) (then (continue)))
+							(let end search/stack_end) (let-mut representative node)
+							(while
+								(:doc "A completed component ends at its root and chooses the minimum existing owner, preferring ordinary module nodes over structural names.")
+								search/stack_end.gtz
+								(body
+									(search/stack_end.set search/stack_end.dec)
+									(let member stack[search/stack_end]) (active.set member 0u8)
+									(if (member.lt representative) (then (set representative member)))
+									(if (member.eq node) (then (break)))))
+							(for
+								(:doc "The popped stack range remains intact long enough to assign every member the same physical representative.")
+								(let index) (range search/stack_end end)
+								(body (groups.set stack[index] representative)))
+							(order.set search/group_count representative)
+							(search/group_count.set search/group_count.inc)))))
+			(return (TypeComponents.new (groups (move groups)) (order (move order)) (count search/group_count)))))
+
+	(fn prepare_type_component_members
+		(:doc "Index each physical owner under its completed component representative once for dependency and rendering preparation.")
+		(params (components &TypeComponents) (count u32)) (returns RowSections)
+		(body
+			(let groups &components/groups) (let-mut owners ([]:alloc i32 count))
+			(for
+				(:doc "Representatives are existing local owner indices, already checked by the bounded component traversal.")
+				(let node) (range 0u32 count)
+				(body (owners.set node groups[node].to-i32)))
+			(return (call prepare_row_sections &owners count))))
+
+	(fn prepare_type_header_owners
+		(:doc "Keep nominal module grouping, give unrelated structural types their existing individual identities, then collapse only real complete-declaration cycles.")
+		(params (records &[]ScalarRecord) (helpers &PreparedHelpers) (catalog &ModuleOwnership)
+			(sections &ModuleSections) (dependencies &DeclarationDependencies)) (returns TypeHeaderOwners)
+		(body
+			(if (bool:or dependencies/complete.not (bool:or catalog/complete.not sections/complete.not)) (then (return (call empty_type_header_owners))))
+			(let offsets &dependencies/offsets) (let entries &dependencies/entries) (let values &dependencies/slots)
+			(let count offsets.len.dec) (let capacity (sections/count.to-u64.add count.to-u64))
+			(let edge_capacity (entries.len.to-u64.add count.to-u64))
+			(let workspace ((capacity.mul 64u64).add ((count.to-u64.mul 8u64).add (edge_capacity.mul 16u64))))
+			(if
+				(:doc "Bound all owner and graph workspace by the existing one-GiB resource budget before allocating local indices.")
+				(bool:or (capacity.gt 2147483647u64)
+					(workspace.gt 1073741824u64))
+				(then (return (call empty_type_header_owners))))
+			(let-mut types (call absent_owners count)) (let-mut slots (call absent_owners count))
+			(let-mut nodes ([]:alloc TypeOwnerNode capacity.to-u32)) (let-mut active ([]:alloc u8 capacity.to-u32))
+			(let-mut next sections/count) (let facts &catalog/entities) (let flags &helpers/layouts)
+			(for
+				(:doc "Module positions retain the existing worklist identity and never acquire a second hash or generated name.")
+				(let unit) (range 0u32 sections/count)
+				(body (nodes.set unit (TypeOwnerNode.new (module unit.to-i32) (layout -1i32) (slot (bool false))))))
+			(for
+				(:doc "Only actual value typedefs enter type ownership; a descriptor unwrap is a helper function and keeps its existing primary owner.")
+				(let index) (range 0u32 catalog/count)
+				(body
+					(let fact facts[index])
+					(if (fact/kind.not-eq layout_entity) (then (continue)))
+					(let row fact/row.to-u32) (let kind (call value_layout_selection records[row] flags[row]))
+					(if (bool:or kind.eqz (kind.eq descriptor_value_layout)) (then (continue)))
+					(let-mut owner fact/module)
+					(if
+						(:doc "A structural type has no authored module; its already cached C type name supplies its own physical header identity.")
+						owner.ltz
+						(then
+							(set owner next.to-i32) (set next next.inc)
+							(nodes.set owner.to-u32 (TypeOwnerNode.new (module -1i32) (layout fact/row) (slot (bool false))))))
+					(types.set row owner) (active.set owner.to-u32 1u8)))
+			(for
+				(:doc "Occupied-slot typedefs join their value's physical owner when present; callback functions remain at their original logical helper owner.")
+				(let index) (range 0u32 catalog/count)
+				(body
+					(let fact facts[index])
+					(if (bool:not (bool:and (fact/kind.eq layout_helper_entity) (fact/symbol.eq heap_slot_role))) (then (continue)))
+					(let row fact/row.to-u32) (let-mut owner types[row])
+					(if
+						(:doc "A native or descriptor-only slot can have a module owner without defining a second C value type.")
+						owner.ltz
+						(then
+							(set owner fact/module)
+							(if
+								(:doc "Keep unrelated structural slot typedefs separate rather than turning the shared helper unit into a catchall type header.")
+								owner.ltz
+								(then
+									(set owner next.to-i32) (set next next.inc)
+									(nodes.set owner.to-u32 (TypeOwnerNode.new (module -1i32) (layout fact/row) (slot (bool true))))))))
+					(slots.set row owner) (active.set owner.to-u32 1u8)))
+			(let-mut sources ([]:alloc i32 (entries.len.add count)))
+			(let-mut targets ([]:alloc u32 sources.len)) (let-mut edge_count 0u32)
+			(for
+				(:doc "Inline values contribute only their actual complete declaration edges; forward-only types and native declarations never merge physical owners.")
+				(let row) (range 0u32 count)
+				(body
+					(let owner types[row])
+					(if
+						(:doc "Only actual selected value definitions contribute complete declaration edges.")
+						owner.not-ltz
+						(then
+							(for
+								(:doc "Duplicate scalar edges are harmless and preserve linear preparation; no graph-wide matrix or source lookup is needed.")
+								(let index) (range offsets[row] offsets[row.inc])
+								(body
+									(let use entries[index])
+									(if (use/need.not-eq complete_layout) (then (continue)))
+									(let dependency types[use/row.to-u32])
+									(if (bool:or dependency.ltz (dependency.eq owner)) (then (continue)))
+									(sources.set edge_count owner) (targets.set edge_count dependency.to-u32) (set edge_count edge_count.inc)))))
+					(let slot slots[row])
+					(if slot.ltz (then (continue)))
+					(let value values[row])
+					(if value/valid.not (then (return (call empty_type_header_owners))))
+					(if value/row.ltz (then (continue)))
+					(let dependency types[value/row.to-u32])
+					(if (bool:or dependency.ltz (dependency.eq slot)) (then (continue)))
+					(sources.set edge_count slot) (targets.set edge_count dependency.to-u32) (set edge_count edge_count.inc)))
+			(let graph (call prepare_row_sections &(sources.range 0u32 edge_count) next))
+			(if graph/complete.not (then (return (call empty_type_header_owners))))
+			(let components (call collect_type_components &graph &targets next))
+			(let members (call prepare_type_component_members &components next))
+			(if members/complete.not (then (return (call empty_type_header_owners))))
+			(return (TypeHeaderOwners.new (types (move types)) (slots (move slots)) (nodes (move nodes)) (active (move active)) (count next)
+				(components (move components)) (edges (move graph)) (targets (move targets)) (members (move members)) (complete (bool true))))))
+)

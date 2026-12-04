@@ -49,3 +49,20 @@ ownership of generic instances, structural layouts, module storage and worker
 adapters/drops, callback captures, snapshot releases, explicit product roles,
 invalid preparation inputs, and the runtime behavior of the worker input.
 Ownership controls also run under AddressSanitizer and UndefinedBehaviorSanitizer.
+
+`prepare_type_header_plan` in `types/` separates physical C declarations from
+logical function/helper ownership. Each value and occupied-slot typedef is
+written once in a type-only header, named from its existing module token or
+structural C type name. Complete declaration edges come from prepared inline
+fields, fixed elements, optional payloads and occupied-slot values. Descriptor
+operations and function calls do not create layout edges. A cycle between
+module groups coalesces only those physical type owners; definitions retain
+the checked layout order, and functions and callbacks retain their original
+logical owners.
+
+Primary module headers include their required type owners and declare only
+their own functions/helpers. C bodies include the additional type and helper
+interfaces they actually use. Native context follows the physical declaration
+site using the prepared bridge include facts; Clang evaluates native source.
+Preparation finishes before the two pure measurement/writing passes. Temporary
+per-interface coverage is discarded after selecting body additions.

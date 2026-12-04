@@ -3,21 +3,20 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Render one independently compilable C input from a completed module section and immutable prepared facts.")
 
-	(use wove-file "./types.wove" (only (type ModuleOwnership) (value layout_entity) (value layout_helper_entity)))
+	(use wove-file "./types.wove" (only (type ModuleOwnership)))
 
-	(use wove-file "../names.wove" (only (value owner_take_role)))
 
-	(use wove-file "../prepared/selection.wove" (only value_layout_selection))
 
 	(use wove-file "./sections.wove" (only (type ModuleSections)))
 
-	(use wove-file "./interfaces.wove" (only (type UnitLayouts)))
+	(use wove-file "./types/plan.wove" (only (type TypeHeaderPlan)))
+
+	(use wove-file "./types/paths.wove" (only write_type_header_include))
 
 	(use wove-file "./imports.wove" (only (type UnitImports)))
 
 	(use wove-file "./paths.wove" (only write_module_include))
 
-	(use wove-file "./surface.wove" (only write_unit_layout_surface))
 
 	(use wove-file "./drops.wove" (only write_native_drop_slots))
 
@@ -51,47 +50,45 @@
 
 	(use wove-file "../c_vectors.wove" (only write_c_vector_declaration))
 
-	(use wove-file "./includes.wove" (only append_selected_includes (type UnitNativeIncludes)))
+	(use wove-file "./includes.wove" (only append_selected_includes))
 	(use wove-file "../headers.wove" (only (type CInclude)))
 
 	(fn write_module_body
 		(:doc "Own Wove definitions, selected storage and helpers exactly once; include only referenced module interfaces and the body's complete selective layouts.")
 		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (functions &[]ScalarFunction)
 			(parameters &[]ScalarParameter) (statements &[]ScalarStatement) (expressions &[]ScalarExpression)
-			(catalog &ModuleOwnership) (sections &ModuleSections) (layouts &UnitLayouts) (imports &UnitImports)
+			(catalog &ModuleOwnership) (sections &ModuleSections) (plan &TypeHeaderPlan) (imports &UnitImports)
 			(helpers &PreparedHelpers) (names &NamePlan) (unit u32)
-			(include_bytes &[]u8) (headers &[]CInclude) (native &UnitNativeIncludes)
+			(include_bytes &[]u8) (headers &[]CInclude)
 			(output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
-			(if (bool:or imports/complete.not (bool:or layouts/complete.not (bool:or sections/complete.not (unit.not-lt sections/count)))) (then (return (call write_failed))))
+			(if (bool:or imports/complete.not (bool:or plan/complete.not (bool:or sections/complete.not (unit.not-lt sections/count)))) (then (return (call write_failed))))
 			(let-mut cursor (call write_module_include &catalog &sections &names unit (&mut output) offset writing))
-			(let dependencies &imports/units)
+			(let bodies &plan/bodies/units) (let dependencies &bodies[unit]/modules)
 			(for
 				(:doc "C-side calls and stored values select their actual defining module headers; type-only dependencies stay in the selective layout closure.")
 				(let dependency) &dependencies
 				(body (set cursor (call write_module_include &catalog &sections &names dependency (&mut output) cursor writing))))
-			(set cursor (call append_selected_includes &include_bytes &headers &native/body (&mut output) cursor writing))
+			(let type_headers &bodies[unit]/headers)
+			(for
+				(:doc "Body-only representation and slot operations include their actual type owners without cloning their definitions.")
+				(let owner) &type_headers
+				(body (set cursor (call write_type_header_include &source &nodes &records &helpers &catalog &sections &names &plan/owners owner (&mut output) cursor writing))))
+			(set cursor (call append_selected_includes &include_bytes &headers &bodies[unit]/native (&mut output) cursor writing))
 			(let vectors &imports/vectors)
 			(for
 				(:doc "Use the existing generic trusted-bridge declaration writer for selected snapshot globals; this is ordinary binding, independent of any libc name or header.")
 				(let index) (range 0u32 imports/vector_count)
 				(body (set cursor (call write_c_vector_declaration &source nodes[vectors[index]] (&mut output) cursor writing))))
-			(set cursor (call write_unit_layout_surface &source &nodes &records &layouts/body &sections &helpers &names (&mut output) cursor writing))
 			(set cursor (call write_native_drop_slots &source &nodes &catalog &names unit (bool true) (&mut output) cursor writing))
-			(let entities &sections/entities) (let entity_offsets &entities/offsets) (let entity_rows &entities/rows)
-			(let facts &catalog/entities) (let flags &helpers/layouts)
+			(let selected &plan/graph/helpers) (let helper_offsets &selected/offsets) (let helper_rows &selected/rows) (let flags &helpers/layouts)
 			(for
-				(:doc "Each value layout or helper-only ownership row emits its selected helper group once.")
-				(let position) (range entity_offsets[unit] entity_offsets[unit.inc])
+				(:doc "Helper definitions retain their original logical owner and consume already declared unique slot and value types.")
+				(let position) (range helper_offsets[unit] helper_offsets[unit.inc])
 				(body
-					(let fact facts[entity_rows[position]])
-					(if
-						(:doc "The take role stands in for an absent value-layout entity; other helper roles cannot duplicate these definitions.")
-						(bool:or (fact/kind.eq layout_entity)
-						(bool:and (bool:and (fact/kind.eq layout_helper_entity) (fact/symbol.eq owner_take_role))
-							(u8:eqz (call value_layout_selection records[fact/row.to-u32] flags[fact/row.to-u32]))))
-						(then (set cursor (call write_owning_layout_helpers_at &source &nodes &records &helpers/members records[fact/row.to-u32] flags[fact/row.to-u32]
-							external_definition (bool true) (&mut output) cursor &names writing))))))
+					(let row helper_rows[position])
+					(set cursor (call write_owning_layout_helpers_at &source &nodes &records &helpers/members records[row] flags[row]
+						external_definition (bool true) (&mut output) cursor &names writing))))
 			(let storage &sections/storage) (let storage_offsets &storage/offsets) (let storage_rows &storage/rows)
 			(for
 				(:doc "The same checked per-statement writer emits each selected view and its private backing bytes in the defining C input only.")

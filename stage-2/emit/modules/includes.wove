@@ -4,26 +4,27 @@
 	(:doc "Select native headers from each module's declared imports and checked layout closures once for both artifact writer passes.")
 
 	(use wove-file "../prepared/includes.wove" (only (type NativeIncludes)))
-	(use wove-file "../headers.wove" (only (type CInclude) implicit_header_kind append_include_range))
-	(use wove-file "../naming/plan.wove" (only (type NamePlan)))
-	(use wove-file "./types.wove" (only (type ModuleOwnership)))
-	(use wove-file "./interfaces.wove" (only (type UnitLayouts)))
-	(use wove-file "./imports.wove" (only (type UnitImports)))
+	(use wove-file "../headers.wove" (only (type CInclude) append_include_range))
 	(use wove-file "./layouts.wove" (only (type LayoutClosure)))
 	(use wove-file "../../text/write_result.wove" (only (type WriteResult)))
+	(use wove-file "../text.wove" (only c_literal_text))
+
+	(use wove-file "./rows.wove" (only selected_rows))
 
 	(struct UnitNativeIncludes
 		(:doc "Retain native interface includes and additional body-only includes in original binding order, together with the explicit runtime-header selection.")
 		(fields (header []u32) (body []u32) (runtime bool)))
 
-	(struct ModuleNativeIncludes
-		(:doc "Own the complete immutable native include selection for every module and structural artifact pair.")
-		(fields (units []UnitNativeIncludes) (complete bool)))
+	(let runtime_include "#include \"wove_runtime.h\"\n")
 
-	(fn empty_module_includes
-		(:doc "Discard partial native include sets when preparation cannot establish their dimensions.")
-		(params) (returns ModuleNativeIncludes)
-		(body (return (ModuleNativeIncludes.new (units ([]:alloc UnitNativeIncludes 0u32)) (complete (bool false))))))
+	(fn write_native_runtime_prefix
+		(:doc "Emit a physical header's actual native context and common runtime without importing any function or helper interface.")
+		(params (bytes &[]u8) (headers &[]CInclude) (native &UnitNativeIncludes)
+			(output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(body
+			(let cursor (call append_selected_includes &bytes &headers &native/header (&mut output) offset writing))
+			(if native/runtime (then (return cursor)))
+			(return (call c_literal_text &runtime_include (&mut output) cursor writing))))
 
 	(fn select_layout_includes
 		(:doc "Union already checked native type dependencies into one module's native context without resolving source names again.")
@@ -44,84 +45,9 @@
 								(then (selection.set (base.add header) 1u8)))))))))
 
 	(fn selected_include_rows
-		(:doc "Materialize an exact ordered include index list from a completed membership row.")
+		(:doc "Select normalized native include indices through the shared ordered scalar-row collector.")
 		(params (selection &[]u8) (base u32) (count u32)) (returns []u32)
-		(body
-			(let-mut length 0u32)
-			(for
-				(:doc "Only actual selected native headers consume output slots.")
-				(let header) (range 0u32 count)
-				(body (if selection[(base.add header)].not-eqz (then (set length length.inc)))))
-			(let-mut rows ([]:alloc u32 length)) (let-mut index 0u32)
-			(for
-				(:doc "The shared header table retains bridge and prerequisite include order.")
-				(let header) (range 0u32 count)
-				(body
-					(if
-						(:doc "Selected rows retain their existing global include order.")
-						selection[(base.add header)].not-eqz
-						(then (rows.set index header) (set index index.inc)))))
-			(return (move rows))))
-
-	(fn prepare_module_includes
-		(:doc "Prepare all public include sets first, then omit native body dependencies already supplied by an included defining module interface.")
-		(params (facts &NativeIncludes) (catalog &ModuleOwnership) (names &NamePlan)
-			(layouts &[]UnitLayouts) (imports &[]UnitImports) (bytes &[]u8) (headers &[]CInclude)) (returns ModuleNativeIncludes)
-		(body
-			(let size (layouts.len.to-u64.mul facts/count.to-u64))
-			(if
-				(:doc "A failed graph include index or oversized module selection cannot publish partially selected artifacts.")
-				(bool:or facts/complete.not (size.gt 1073741824u64))
-				(then (return (call empty_module_includes))))
-			(let-mut selected ([]:alloc u8 size.to-u32)) (let files &facts/files)
-			(let slots &catalog/work/slots) (let modules &names/modules/rows)
-			(for
-				(:doc "An ordinary module contributes its declared native imports, while structural support starts solely from actual layout dependencies.")
-				(let unit) (range 0u32 layouts.len)
-				(body
-					(let base (unit.mul facts/count))
-					(if
-						(:doc "Structural support has no authored file or direct native imports.")
-						(unit.lt slots.len)
-						(then
-							(let file modules[slots[unit]]/file)
-							(for
-								(:doc "A file's bridge includes were indexed once from the completed graph bindings.")
-								(let header) (range 0u32 facts/count)
-								(body (selected.set (base.add header) files[((file.to-u32.mul facts/count).add header)])))))
-					(call select_layout_includes &facts &layouts[unit]/header (&mut selected) base)))
-			(let-mut units ([]:alloc UnitNativeIncludes layouts.len))
-			(for
-				(:doc "Body-only native types need no public include when its module interface does not expose them.")
-				(let unit) (range 0u32 layouts.len)
-				(body
-					(let base (unit.mul facts/count))
-					(let public (call selected_include_rows &selected base facts/count))
-					(let-mut body ([]:alloc u8 facts/count))
-					(call select_layout_includes &facts &layouts[unit]/body (&mut body) 0u32)
-					(let dependencies &imports[unit]/units)
-					(for
-						(:doc "The C input includes its own header and all selected defining headers before any remaining body-only native headers.")
-						(let header) (range 0u32 facts/count)
-						(body
-							(if selected[(base.add header)].not-eqz (then (body.set header 0u8)))
-							(for
-								(:doc "Reuse the completed interface membership sets; no filesystem or declaration lookup occurs during subtraction.")
-								(let dependency) &dependencies
-								(body (if selected[((dependency.mul facts/count).add header)].not-eqz (then (body.set header 0u8)))))))
-					(let private (call selected_include_rows &body 0u32 facts/count))
-					(let-mut runtime (bool false))
-					(for
-						(:doc "An explicit runtime include keeps its declared position and suppresses only the compiler's duplicate common include.")
-						(let header) &public
-						(body
-							(let row headers[header])
-							(if
-								(:doc "Recognize only the same quoted runtime spelling used by the shared include writer.")
-								(u32:eq 2u32 (call implicit_header_kind &bytes row/start row/end row/delimiter))
-								(then (set runtime (bool true))))))
-					(units.set unit (UnitNativeIncludes.new (header (move public)) (body (move private)) (runtime runtime)))))
-			(return (ModuleNativeIncludes.new (units (move units)) (complete (bool true))))))
+		(body (return (call selected_rows &selection base count))))
 
 	(fn append_selected_includes
 		(:doc "Render the completed include index list identically during measurement and writing.")
