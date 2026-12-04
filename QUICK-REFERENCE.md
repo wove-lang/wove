@@ -102,6 +102,10 @@ Operators use `type:operation`: `(u32:lt width 256u32)` = `(width.lt 256u32)`; `
 
 Counts, capacities, indices, range endpoints and indexed-loop positions are `u32`. Indexing checks bounds; ranges are half-open. [Detailed storage and lifetime rules](docs/language-notes.md#arrays-and-borrows).
 
+A direct array operand literal can omit `u32`: `data[4]`, `&data[0..3]`,
+`([]:alloc u8 4)` and `(data.reserve 8)`. Bindings and computed operands still
+need exact `u32` types; element values and function arguments keep their own typing.
+
 | Type | Meaning |
 | --- | --- |
 | `[]T` = `([] T)` | Growable owner. Prefixes nest: `[][]u8`, `[](& u32)`. |

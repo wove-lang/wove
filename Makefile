@@ -1548,6 +1548,12 @@ test-stage-2-source: $(STAGE2)/source/bracket-ranges
 $(STAGE2)/source/bracket-ranges: tests/stage-2/bracket_ranges/structure.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	$(call build_unit_program,)
 
+# Retain direct literal u32 types and authored byte spans without native observation.
+.PHONY: test-native-contextual-array-u32-inspect
+test-stage-2-native-cli: test-native-contextual-array-u32-inspect
+test-native-contextual-array-u32-inspect: $(TEST_COMPILER)
+	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/contextual-array-u32/inspect.jsonc"
+
 # Retain checked range, borrow and endpoint facts without invoking a native frontend.
 .PHONY: test-native-bracket-ranges-inspect
 test-stage-2-native-cli: test-native-bracket-ranges-inspect
