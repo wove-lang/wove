@@ -226,6 +226,23 @@ element, storage, ownership, permission, and lifetime checks. A shared
 prefix introduces no mutable prefix spelling: `&mutT` names a shared `mutT`,
 not a mutable `T`. Keep metadata on an explicit canonical wrapper.
 
+Array type operations use `:` after the complete receiver type. `([]u8:alloc count)`
+and `(([] u8):alloc count)` spell `([]:alloc u8 count)`; `:try-alloc` keeps
+the existing recoverable result and element restrictions. For fixed storage,
+`(([]u8 4):new a b c d)` and `(([]u8 4u32):repeat value)` retain the declared
+extent and canonical `[]:new`/`[]:repeat` initialization rules. Both explicit
+and compact type grammar work, including named/imported/generic and nested
+elements: `([]ProjectRule:alloc count)` and
+`(([](specialize Box T)):alloc count)`. The ungrouped compound form
+`([](specialize Box T):alloc count)` uses the same complete type.
+
+Only existing array constructors are type operations: growable `alloc` and
+`try-alloc`, and fixed `new` and `repeat`. A fixed receiver cannot allocate,
+and a growable receiver does not infer a fixed extent. Counts and elements
+retain their existing exact types. Initialization order, zero/default values,
+backing, ownership, bounds and cleanup are unchanged. Value operations such
+as `bytes.get` retain `.`, and type-dot constructor aliases are rejected.
+
 `[]` is the public array type head and operation namespace. The obsolete builtins `(array T)` and `array:alloc` are rejected. `array` remains an ordinary user identifier, including in type names and receiver expressions.
 
 The `&` head denotes a shared type in type position and a shared loan in expression position. `shared` remains an ordinary user identifier.

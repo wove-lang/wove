@@ -1522,6 +1522,19 @@ test-seed-source-abi: $(SEED_SOURCE_ABI) tests/stage-2/source_abi_input.wove
 $(STAGE2)/source/expression-receivers: tests/stage-2/expression_receivers/structure.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	$(call build_unit_program,)
 
+# Retain array type constructor structure, guarded capacity, raw formatting and checked source identity.
+.PHONY: test-native-array-type-constructors
+test-stage-2-native-cli: test-native-array-type-constructors
+test-native-array-type-constructors: $(TEST_COMPILER) $(STAGE2)/source/array-type-constructors test-native-array-syntax-ledgers
+	@status=0; "$(STAGE2)/source/array-type-constructors" || status=$$?; test "$$status" -eq 42
+	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/array-type-constructors/inspect.jsonc"
+	$(PYTHON) tests/stage-1/check_strings.py tests/stage-1/array_type_constructors/trees.tsv
+
+$(STAGE2)/source/array-type-constructors: tests/stage-2/array_type_constructors/structure.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
 # Check recursive array prefixes against canonical semantic trees and raw formatter idempotence.
 $(STAGE2)/source/array-prefix: tests/stage-2/array_prefix/structure.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	$(call build_unit_program,)
