@@ -2324,6 +2324,22 @@ No compiler, runtime, seed or new language machinery is added here.
 [Native explicit-locale class contract](https://man7.org/linux/man-pages/man3/wctype.3p.html) ·
 [Native descriptor consumer](https://man7.org/linux/man-pages/man3/iswctype.3p.html)
 
+## Consolidated unistd selector and buffer batch
+
+The pathconf, sysconf, POSIX/XOpen feature, and character-buffer families
+below share one `unistd.h.wove` provider and one provider-path migration.
+Their declarations and native fixtures retain the independently reviewed
+contracts from [#1925](https://github.com/wove-lang/wove/pull/1925),
+[#1929](https://github.com/wove-lang/wove/pull/1929),
+[#1939](https://github.com/wove-lang/wove/pull/1939), and
+[#1951](https://github.com/wove-lang/wove/pull/1951).
+
+The SDK inventory statements retain each original audit's target/profile
+scope. Retained legacy optional annotations do not request a native
+availability audit: unselected trusted declarations are permitted, while
+Clang handles actual calls and unavailable native expressions under the
+effective build settings for bundled and user bridges alike.
+
 ## Path configuration selectors
 
 `unistd.h.wove` adds the eleven remaining pathconf selectors available in the
