@@ -218,6 +218,7 @@ the `WCORE_DUMPED` sketch disabled. Counts below describe the archive.
 | --- | --- | --- |
 | `c-ext-array` · 11 | `dirent.h` `getdirentries{,64}`, `stdio.h` `fgets`, `sys/stat.h` `futimens` and `utimensat`, `unistd.h` `getgroups`, `pipe`, `pipe2`, `confstr`, `gethostname`, and `getlogin_r` | The scalar bridge checks literal and named element counts for shared and mutable slices of built-in and native integers. The native fixture exercises `pipe`. Complete native record slices are verified by the poll fixture. Nullable array arguments still need their own lowering. |
 | `c-ext-bytes` · 8 | `dirent.h` `getdents64`, `stdio.h` `fread`, `fwrite`, and `snprintf`, `unistd.h` `read`, `write`, `pread`, and `pwrite` | The scalar bridge checks byte counts and products for shared and mutable slices, including native integer factors. The native fixtures exercise `fread`, `fwrite`, and bounded `snprintf`, including zero capacity and an oversized count. Guarded declarations also need target selection. |
+| `c-ext-bytes-nonpositive` · 1 | `unistd.h` `swab` | Explicit count-only byte access: nonpositive integer counts check zero accessed bytes; positive counts retain byte bounds. The original signed native count and call effects are preserved. User and bundled bridges share this rule; strict `c-ext-bytes` stays unchanged. |
 | `c-ext-callback` · 2 | `stdlib.h` `atexit` and `at_quick_exit` | Stage 2 passes a direct scalar function reference with executable lifetime and checks the native registration prototype with Clang. The registered function remains valid through the corresponding process exit. |
 | `c-ext-cstr` · 54 | Text inputs in `dirent.h`, `fcntl.h`, `math.h`, `signal.h`, `spawn.h`, `stdio.h`, `stdlib.h`, `sys/stat.h`, and `unistd.h` | Shared and mutable byte slices have checked, call-scoped conversion. Mutable views get full-length copy-back, and borrowed results are copied while that storage is live. |
 | `c-ext-cstr-raw` · 3 | `stdio.h` `fprintf`, `printf`, and `snprintf` | Fixed format arguments use raw, call-scoped conversion that preserves embedded NUL bytes. |
@@ -2489,3 +2490,21 @@ UBSan; separate controls reject byte views and oversized native extents.
 [POSIX confstr](https://pubs.opengroup.org/onlinepubs/9699919799/functions/confstr.html) ·
 [POSIX getlogin](https://pubs.opengroup.org/onlinepubs/9699919799/functions/getlogin.html) ·
 [Linux gethostname](https://man7.org/linux/man-pages/man2/gethostname.2.html)
+
+## Signed byte access and remaining text buffers
+
+`unistd.h` now exposes `swab` through the same explicit
+`c-ext-bytes-nonpositive` contract available to user bridges. A nonpositive
+native `ssize_t` count accesses no bytes, while the original signed count still
+reaches the native call. Positive counts must fit both supplied byte views;
+Wove's ordinary exclusive-loan rule excludes overlapping input/output. Complete
+pairs are swapped, and the unmatched byte for an odd positive count is
+unspecified. The grouped native fixture checks both provider origins, ordinary
+and native-width signed counts, forwarding/evaluation effects, zero/negative
+calls, suffix guards and owner cleanup. [Linux manual](https://man7.org/linux/man-pages/man3/swab.3.html).
+
+`ctermid` belongs to `<stdio.h>`. A private forced-NULL snapshot proof does not
+supply its full caller-buffer interface: that form requires at least native
+`L_ctermid` storage independently of an ordinary count argument. The generic
+native-constant extent requirement remains a gap; no fixed size or NULL-only
+substitute is published as complete support.
