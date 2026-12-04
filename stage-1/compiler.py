@@ -2399,7 +2399,7 @@ class FunctionEmitter:
 				destination = binding.value
 			kind = destination.kind
 			replace_owner = (isinstance(kind, BufferType) and kind.access == OWNED
-				or not projected and isinstance(kind, Record) and owns(kind))
+				or isinstance(kind, Record) and owns(kind) and (not projected or detached_owner_field(kind)))
 			copy_value = kind in SCALAR_TYPES or isinstance(kind, Record) and copyable(kind) or binding.native
 			# Whole owning records reuse their existing slot and recursive cleanup.
 			if not binding.writable or not (copy_value or replace_owner):

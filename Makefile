@@ -1405,6 +1405,11 @@ $(STAGE1)/field_move/terminal: $(OWNERSHIP_TESTS)/field_move/terminal.tracking.c
 	$(OWNERSHIP_TESTS)/field_move/fixture.h tests/support/array_order_tracking.h
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
 
+# Verify nested fact-array replacement preserves detached members and sibling cleanup.
+$(STAGE1)/value_push/field-replacement.tracked: $(OWNERSHIP_TESTS)/value_push/field-replacement.tracking.c \
+	$(STAGE1)/value_push/field-replacement.tracked.o $(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
+
 # Check Boolean field cleanup through the existing allocation ledger.
 $(STAGE1)/owned_bool/claims.tracked: $(OWNERSHIP_TESTS)/owned_bool/claims.tracking.c \
 	$(STAGE1)/owned_bool/claims.tracked.o $(STAGE1)/runtime.tracked.o tests/support/array_tracking.h
