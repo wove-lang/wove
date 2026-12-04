@@ -1,0 +1,110 @@
+(module module_artifact_bodies
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Render one independently compilable C input from a completed module section and immutable prepared facts.")
+
+	(use wove-file "./types.wove" (only (type ModuleOwnership) (value layout_entity) (value layout_helper_entity)))
+
+	(use wove-file "../names.wove" (only (value owner_take_role)))
+
+	(use wove-file "../prepared/selection.wove" (only value_layout_selection))
+
+	(use wove-file "./sections.wove" (only (type ModuleSections)))
+
+	(use wove-file "./interfaces.wove" (only (type UnitLayouts)))
+
+	(use wove-file "./imports.wove" (only (type UnitImports)))
+
+	(use wove-file "./paths.wove" (only write_module_include))
+
+	(use wove-file "./surface.wove" (only write_unit_layout_surface))
+
+	(use wove-file "./drops.wove" (only write_native_drop_slots))
+
+	(use wove-file "./native.wove" (only write_owned_native_slot))
+
+	(use wove-file "./support.wove" (only write_module_adapters))
+
+	(use wove-file "../prepared/helpers.wove" (only (type PreparedHelpers)))
+
+	(use wove-file "../naming/plan.wove" (only (type NamePlan)))
+
+	(use wove-file "../c.wove" (only write_definition))
+
+	(use wove-file "../owned_aggregates.wove" (only write_owning_layout_helpers_at))
+
+	(use wove-file "../linkage.wove" (only (value external_definition)))
+
+	(use wove-file "../bindings.wove" (only write_module_binding_at (value linked_module_bindings)))
+
+	(use wove-file "../../text/write_result.wove" (only (type WriteResult) write_failed))
+
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+
+	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord)))
+
+	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
+
+	(use wove-file "../../scalar/flow.wove" (only (type ScalarStatement)))
+
+	(use wove-file "../../scalar/expression_rows.wove" (only (type ScalarExpression)))
+
+	(use wove-file "../c_vectors.wove" (only write_c_vector_declaration))
+
+	(fn write_module_body
+		(:doc "Own Wove definitions, selected storage and helpers exactly once; include only referenced module interfaces and the body's complete selective layouts.")
+		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (functions &[]ScalarFunction)
+			(parameters &[]ScalarParameter) (statements &[]ScalarStatement) (expressions &[]ScalarExpression)
+			(catalog &ModuleOwnership) (sections &ModuleSections) (layouts &UnitLayouts) (imports &UnitImports)
+			(helpers &PreparedHelpers) (names &NamePlan) (unit u32)
+			(output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(body
+			(if (bool:or imports/complete.not (bool:or layouts/complete.not (bool:or sections/complete.not (unit.not-lt sections/count)))) (then (return (call write_failed))))
+			(let-mut cursor (call write_module_include &catalog &sections &names unit (&mut output) offset writing))
+			(let dependencies &imports/units)
+			(for
+				(:doc "C-side calls and stored values select their actual defining module headers; type-only dependencies stay in the selective layout closure.")
+				(let dependency) &dependencies
+				(body (set cursor (call write_module_include &catalog &sections &names dependency (&mut output) cursor writing))))
+			(let vectors &imports/vectors)
+			(for
+				(:doc "Use the existing generic trusted-bridge declaration writer for selected snapshot globals; this is ordinary binding, independent of any libc name or header.")
+				(let index) (range 0u32 imports/vector_count)
+				(body (set cursor (call write_c_vector_declaration &source nodes[vectors[index]] (&mut output) cursor writing))))
+			(set cursor (call write_unit_layout_surface &source &nodes &records &layouts/body &sections &helpers &names (&mut output) cursor writing))
+			(set cursor (call write_native_drop_slots &source &nodes &catalog &names unit (bool true) (&mut output) cursor writing))
+			(let entities &sections/entities) (let entity_offsets &entities/offsets) (let entity_rows &entities/rows)
+			(let facts &catalog/entities) (let flags &helpers/layouts)
+			(for
+				(:doc "Each value layout or helper-only ownership row emits its selected helper group once.")
+				(let position) (range entity_offsets[unit] entity_offsets[unit.inc])
+				(body
+					(let fact facts[entity_rows[position]])
+					(if
+						(:doc "The take role stands in for an absent value-layout entity; other helper roles cannot duplicate these definitions.")
+						(bool:or (fact/kind.eq layout_entity)
+						(bool:and (bool:and (fact/kind.eq layout_helper_entity) (fact/symbol.eq owner_take_role))
+							(u8:eqz (call value_layout_selection records[fact/row.to-u32] flags[fact/row.to-u32]))))
+						(then (set cursor (call write_owning_layout_helpers_at &source &nodes &records &helpers/members records[fact/row.to-u32] flags[fact/row.to-u32]
+							external_definition (bool true) (&mut output) cursor &names writing))))))
+			(let storage &sections/storage) (let storage_offsets &storage/offsets) (let storage_rows &storage/rows)
+			(for
+				(:doc "The same checked per-statement writer emits each selected view and its private backing bytes in the defining C input only.")
+				(let position) (range storage_offsets[unit] storage_offsets[unit.inc])
+				(body (set cursor (call write_module_binding_at &source &nodes &statements &expressions &records storage_rows[position]
+					linked_module_bindings linked_module_bindings (&mut output) cursor &names writing))))
+			(set cursor (call write_module_adapters &source &nodes &records &functions &parameters &expressions &catalog &sections &helpers &names unit
+				(bool true) (&mut output) cursor writing))
+			(let definitions &sections/functions) (let function_offsets &definitions/offsets) (let function_rows &definitions/rows)
+			(for
+				(:doc "The ordinary function writer retains original checked statements, names and spans without moving Wove bodies into any native support unit.")
+				(let position) (range function_offsets[unit] function_offsets[unit.inc])
+				(body
+					(let function functions[function_rows[position]])
+					(if function/body.ltz
+						(then (set cursor (call write_owned_native_slot &source &nodes function function_rows[position] (bool true) &names (&mut output) cursor writing))))
+					(if function/body.not-ltz
+						(then (set cursor (call write_definition &source &nodes function &functions &parameters &statements &records &helpers/members &expressions
+							(&mut output) cursor (bool false) &names writing))))))
+			(return cursor)))
+)

@@ -1,0 +1,230 @@
+(module module_artifact_fixture
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+
+	(use wove-file "../../../../stage-2/source/bindings.wove" (only binding_view_len))
+
+	(use wove-file "../../../../stage-2/driver/inspect/target/context.wove" (only load_inspect_graph))
+	(use wove-file "../../../../stage-2/driver/inspect/plan.wove" (only check_function_plan_with_scalars))
+	(use wove-file "../../../../stage-2/driver/inspect/native/context.wove" (only create_inspect_scalars))
+	(use wove-file "../../../../stage-2/driver/files.wove" (only canonical_path))
+	(use wove-file "../../../../stage-2/emit/prepared/prepare.wove" (only prepare_helpers))
+	(use wove-file "../../../../stage-2/emit/naming/plan.wove" (only prepare_module_name_plan prepare_name_plan (type NamePlan)))
+	(use wove-file "../../../../stage-2/emit/modules/plan.wove" (only prepare_module_ownership))
+	(use wove-file "../../../../stage-2/emit/modules/types.wove" (only (type ModuleOwnership) (value support_entity) (value structural_support) (value runtime_support)))
+
+	(use wove-file "../../../../stage-2/emit/modules/sections.wove" (only prepare_module_sections))
+
+	(use wove-file "../../../../stage-2/emit/ordinals.wove" (only assign_local_ordinals))
+
+	(use wove-file "../../../../stage-2/emit/modules/interfaces.wove" (only prepare_unit_layouts))
+	(use wove-file "../../../../stage-2/emit/modules/imports.wove" (only prepare_unit_imports))
+
+	(use wove-file "../../../../stage-2/emit/modules/set.wove" (only prepare_module_artifacts write_module_artifact (type ModuleArtifact)))
+	(use wove-file "../../../../stage-2/emit/headers.wove" (only include_capacity prepare_includes (type CInclude)))
+	(use wove-file "../../../../stage-2/emit/text.wove" (only c_literal_text))
+	(use wove-file "../../../../stage-2/text/write_result.wove" (only written_offset))
+	(use wove-file "../../../../stage-2/text/bytes.wove" (only same_bytes))
+	(use wove-file "../../../../stage-2/io/write.wove" (only write_new_file))
+	(use wove-file "../../../../stage-2/io/stdio.wove" (only write_stdout))
+	(use wove-file "../../../../stage-2/json/writer.wove" (only json_writer))
+	(use wove-file "../../../../stage-2/source/paths.wove" (only (type SuppliedFile)))
+	(use wove-file "../../../../stage-2/source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../../../stage-2/scalar/function_rows.wove" (only (type ScalarFunction)))
+
+	(use wove-file "../../../../stage-2/driver/arguments.wove" (only write_plain_argument))
+
+	(use wove-file "../../../../stage-2/emit/naming/preflight.wove" (only check_native_names))
+
+	(use wove-file "../../../../stage-2/emit/modules/product.wove" (only prepare_product_imports))
+	(use wove-file "../../../../stage-2/emit/library.wove" (only check_library_exports write_library_abi))
+	(use wove-file "../../../../stage-2/scalar/tests.wove" (only (type DiscoveredTest) discover_graph_tests))
+
+	(use wove-file "../../../../stage-2/driver/project/snapshot.wove" (only load_project_snapshot))
+	(use wove-file "../../../../stage-2/driver/inspect/target/context.wove" (only (type InspectGraph) (type InspectTarget)))
+	(use wove-file "../../../../stage-2/driver/target_scope/scope.wove" (only create_target_scope select_target target_context))
+	(use wove-file "../../../../stage-2/source/target.wove" (only default_selection (value test_mode)))
+	(use wove-file "../../../../stage-2/driver/bin/test_runtime.wove" (only prepare_test_runtime_source (as test_source dispatcher_source) (as test_header dispatcher_header) (as test_source_name dispatcher_source_name) (as test_header_name dispatcher_header_name)))
+	(use wove-file "../../../../stage-2/driver/output.wove" (only (value native_runtime_header) (value native_runtime_source)))
+
+	(use wove-file "../../../../stage-2/text/decimal_write.wove" (only write_decimal_u32 write_decimal_i32))
+
+	(use wove-file "../../../../stage-2/emit/modules/products.wove" (only prepare_module_products append_support_artifact))
+	(use wove-file "../../../../stage-2/emit/modules/manifest.wove" (only prepare_artifact_manifest))
+	(use wove-file "../../../../stage-2/driver/generation/stage.wove" (only stage_module_set))
+	(use wove-file "../../../../stage-2/io/process.wove" (only copy_argument))
+
+	(use wove-file "../../../../stage-2/driver/generation/manifest.wove" (only read_module_inputs))
+
+	(let plan_failed "plan failure: body/signature/file/start/end/native=")
+	(let separator " ") (let newline "\n")
+
+	(let test_product "test") (let test_source "support-test.c")
+	(let runtime_name "wove_runtime.c") (let runtime_header "wove_runtime.h")
+
+	(fn load_fixture_graph (params (paths &[][]u8) (order &[]i32) (options &[]u8) (flags &[]u8) (test bool)) (returns InspectGraph)
+		(body
+			(if test.not (then (return (call load_inspect_graph &paths &order 1i32 &options &flags))))
+			(let-mut target (InspectTarget.new (scope (call create_target_scope 1i32)) (index -1i32)))
+			(set target/index (call select_target (&mut target/scope) &options))
+			(let-mut context (call target_context &target/scope target/index))
+			(set context/mode test_mode)
+			(let snapshot (call load_project_snapshot &paths &order 1i32 context &flags))
+			(return (InspectGraph.new (snapshot (move snapshot)) (target (move target))))))
+
+	(let module_mode "module") (let library_mode "library")
+	(let library_source "support-library.c") (let library_header "library.h")
+
+	(let main_name "main")
+	(let comment_open "// ")
+
+	(fn verify_origin (params (artifact &ModuleArtifact) (catalog &ModuleOwnership) (names &NamePlan)
+		(source &[]u8) (files &[]SuppliedFile)) (returns bool)
+		(body
+			(if artifact/module.ltz (then (return (bool true))))
+			(let slots &catalog/work/slots) (let module_rows &names/modules/rows)
+			(let file files[module_rows[slots[artifact/module.to-u32]]/file.to-u32])
+			(let bytes &artifact/bytes) (let width (file/path_end.sub file/path_start))
+			(if (bytes.len.lt (width.add 4u32)) (then (return (bool false))))
+			(if (bool:not (call same_bytes &bytes 0u32 3u32 &comment_open 0u32 3u32)) (then (return (bool false))))
+			(if (bool:not (call same_bytes &bytes 3u32 (width.add 3u32) &source file/path_start file/path_end)) (then (return (bool false))))
+			(return (bytes[(width.add 3u32)].eq 10u8))))
+
+	(fn select_fixture_entry (params (source &[]u8) (nodes &[]SourceNode) (functions (mut []ScalarFunction))) (returns void)
+		(body
+			(for (let row) (range 0u32 functions.len)
+				(body
+					(let-mut function functions[row])
+					(if function/name.eqz (then (break)))
+					(if function/body.ltz (then (continue)))
+					(let name nodes[function/name.to-u32])
+					(if (call same_bytes &source name/start name/end &main_name 0u32 main_name.len)
+						(then (set function/entry (bool true)) (functions.set row function)))))))
+
+	(fn main (params (args &[]&[]u8)) (returns i32)
+		(body
+			(if (args.len.lt 4u32) (then (return 1i32)))
+			(let mode &args[3u32])
+			(let library (call same_bytes &mode 0u32 mode.len &library_mode 0u32 library_mode.len))
+			(let test (call same_bytes &mode 0u32 mode.len &test_product 0u32 test_product.len))
+			(if (bool:not (bool:or (library.or test) (call same_bytes &mode 0u32 mode.len &module_mode 0u32 module_mode.len))) (then (return 2i32)))
+			(let entry (call canonical_path &args[1u32])) (let-mut paths ([]:alloc ([] u8) 1u32)) (paths.set 0u32 (move entry))
+			(let order ([]:new ([] i32 1) 0i32)) (let flags ([]:alloc u8 0u32))
+			(let-mut option_size 0u32)
+			(for (let index) (range 4u32 args.len) (body (set option_size (option_size.add args[index].len.inc))))
+			(let-mut options ([]:alloc u8 option_size)) (let-mut option_end (call written_offset 0u32))
+			(for (let index) (range 4u32 args.len)
+				(body (set option_end (call write_plain_argument &args[index] (&mut options) option_end))))
+			(if option_end/complete.not (then (return 2i32)))
+			(let graph (call load_fixture_graph &paths &order &options &flags test)) (let snapshot &graph/snapshot)
+			(let-mut scalars (call create_inspect_scalars))
+			(let-mut checked (call check_function_plan_with_scalars &snapshot &flags (bool true) &options &graph/target (&mut scalars)))
+			(if (checked/signatures_valid.not.or checked/bodies_valid.not)
+				(then
+					(let-mut failure ([]:alloc u8 256u32))
+					(let-mut cursor (call c_literal_text &plan_failed (&mut failure) (call written_offset 0u32) (bool true)))
+					(set cursor (call write_decimal_u32 (&mut failure) cursor checked/bodies/error))
+					(set cursor (call c_literal_text &separator (&mut failure) cursor (bool true)))
+					(set cursor (call write_decimal_u32 (&mut failure) cursor checked/signatures/error))
+					(set cursor (call c_literal_text &separator (&mut failure) cursor (bool true)))
+					(set cursor (call write_decimal_i32 (&mut failure) cursor checked/bodies/file))
+					(set cursor (call c_literal_text &separator (&mut failure) cursor (bool true)))
+					(set cursor (call write_decimal_u32 (&mut failure) cursor checked/bodies/start))
+					(set cursor (call c_literal_text &separator (&mut failure) cursor (bool true)))
+					(set cursor (call write_decimal_u32 (&mut failure) cursor checked/bodies/end))
+					(set cursor (call c_literal_text &separator (&mut failure) cursor (bool true)))
+					(set cursor (call write_decimal_u32 (&mut failure) cursor (if checked/native_facts_missing (then 1u32) (else 0u32))))
+					(set cursor (call c_literal_text &newline (&mut failure) cursor (bool true)))
+					(let reported (call write_stdout &(failure.range 0u32 cursor/next)))
+					(return 3i32)))
+			(call assign_local_ordinals (&mut checked/nodes) &checked/functions)
+			(let storage &(snapshot/workspace.get arena)) (let source &(storage.range 0u32 snapshot/length))
+			(call select_fixture_entry &source &checked/nodes (&mut checked/functions))
+			(if library
+				(then
+					(let exports (call check_library_exports &source &checked/nodes &checked/functions &checked/parameters))
+					(if exports/error.not-eqz (then (return 22i32)))))
+			(let helpers (call prepare_helpers &source &checked/nodes &checked/records &checked/functions
+				&checked/parameters &checked/statements &checked/expressions (&mut checked/bindings)))
+			(let-mut names (call prepare_module_name_plan &source &snapshot/files &checked/trees &checked/nodes
+				&checked/functions &checked/parameters &checked/records &checked/statements &checked/expressions &helpers))
+			(call check_native_names &source &snapshot/files &checked/trees &checked/nodes &checked/bindings &checked/functions
+				&checked/records &checked/statements &checked/expressions &helpers (&mut names) library)
+			(if names/error.not-eqz (then (return 4i32)))
+			(let catalog (call prepare_module_ownership &source &checked/trees &checked/nodes &checked/functions
+				&checked/records &checked/statements &checked/expressions &names &helpers 0i32 test library))
+			(if catalog/complete.not (then (return 5i32)))
+			(let sections (call prepare_module_sections &catalog &checked/nodes &checked/functions &checked/statements &checked/records &helpers))
+			(if sections/complete.not (then (return 10i32)))
+			(let root &args[2u32])
+			(if (bool:or root.len.eqz (u8:not-eq root[root.len.dec] 47u8)) (then (return 11i32)))
+			(let bindings &checked/bindings)
+			(let capacity (call include_capacity &bindings/rows 0i32 (call binding_view_len &bindings).to-i32))
+			(if capacity/valid.not (then (return 12i32)))
+			(let-mut include_bytes ([]:alloc u8 capacity/bytes)) (let-mut headers ([]:alloc CInclude capacity/rows.to-u32))
+			(let includes (call prepare_includes &source &snapshot/files &bindings/rows 0i32 (call binding_view_len &bindings).to-i32 (&mut include_bytes) (&mut headers)))
+			(if includes/error.not-eqz (then (return 13i32)))
+			(let targets &names/native/targets) (let-mut selected_native (bool false))
+			(for (let bit) &targets (body (if bit.not-eqz (then (set selected_native (bool true))))))
+			(if selected_native
+				(then
+					(let combined_names (call prepare_name_plan &source &snapshot/files &checked/trees &checked/nodes
+						&checked/functions &checked/records &checked/statements &checked/expressions &helpers))
+					(let rejected (call prepare_module_artifacts &source &snapshot/files &checked/nodes &checked/records &checked/functions &checked/parameters
+						&checked/statements &checked/expressions &catalog &sections &helpers &combined_names &include_bytes &headers includes))
+					(if rejected/complete (then (return 21i32)))))
+			(let-mut artifacts (call prepare_module_artifacts &source &snapshot/files &checked/nodes &checked/records &checked/functions &checked/parameters
+				&checked/statements &checked/expressions &catalog &sections &helpers &names &include_bytes &headers includes))
+			(if artifacts/complete.not (then (return 14i32)))
+			(let checked_nodes &checked/nodes) (let-mut tests ([]:alloc DiscoveredTest checked_nodes.len)) (let-mut test_count -1i32)
+			(if test
+				(then
+					(let modules &(snapshot/workspace.get modules))
+					(let discovered (call discover_graph_tests &source &snapshot/files &modules snapshot/resolved (&mut tests) &flags))
+					(if (bool:or discovered/error.not-eqz (discovered/count.not-eq 2i32)) (then (return 26i32)))
+					(set test_count discovered/count)))
+			(if (bool:not (call prepare_module_products &source &snapshot/files &checked/nodes &checked/functions &checked/parameters
+				&tests test_count library &catalog &sections &names (&mut artifacts))) (then (return 27i32)))
+			(call append_support_artifact (&mut artifacts) &runtime_header (call copy_argument &native_runtime_header) runtime_support (bool false))
+			(if test
+				(then
+					(call append_support_artifact (&mut artifacts) &runtime_name (call prepare_test_runtime_source) runtime_support (bool true))
+					(call append_support_artifact (&mut artifacts) &dispatcher_source_name (call copy_argument &dispatcher_source) runtime_support (bool false))
+					(call append_support_artifact (&mut artifacts) &dispatcher_header_name (call copy_argument &dispatcher_header) runtime_support (bool false)))
+				(else (call append_support_artifact (&mut artifacts) &runtime_name (call copy_argument &native_runtime_source) runtime_support (bool true))))
+			(let artifact_files &artifacts/files)
+			(for (let artifact_index) (range 0u32 artifact_files.len)
+				(body
+					(if (bool:not (call verify_origin &artifact_files[artifact_index] &catalog &names &source &snapshot/files)) (then (return 40i32)))))
+			(let layouts (call prepare_unit_layouts &source &checked/nodes &checked/records &checked/functions &checked/parameters
+				&checked/statements &checked/expressions &catalog &sections &helpers 0u32))
+			(let imports (call prepare_unit_imports &sections &checked/expressions &checked/statements &checked/records
+				&checked/functions &checked/parameters &catalog &layouts &helpers &names 0u32))
+			(for (let kind) (range 0u32 2u32)
+				(body
+					(let-mut empty ([]:alloc u8 0u32))
+					(let measured (call write_module_artifact &source &snapshot/files &checked/nodes &checked/records &checked/functions &checked/parameters
+						&checked/statements &checked/expressions &catalog &sections &layouts &imports &helpers &names 0u32 kind.eqz
+						&include_bytes &headers includes (&mut empty) (bool false)))
+					(if (measured/complete.not.or measured/next.eqz) (then (return 44i32)))
+					(let-mut output ([]:alloc u8 measured/next))
+					(let exact (call write_module_artifact &source &snapshot/files &checked/nodes &checked/records &checked/functions &checked/parameters
+						&checked/statements &checked/expressions &catalog &sections &layouts &imports &helpers &names 0u32 kind.eqz
+						&include_bytes &headers includes (&mut output) (bool true)))
+					(if (exact/complete.not.or (exact/next.not-eq measured/next)) (then (return 45i32)))
+					(let expected &artifact_files[kind]/bytes)
+					(if (bool:not (call same_bytes &output 0u32 output.len &expected 0u32 expected.len)) (then (return 46i32)))
+					(let short_end output.len.dec)
+					(let short (call write_module_artifact &source &snapshot/files &checked/nodes &checked/records &checked/functions &checked/parameters
+						&checked/statements &checked/expressions &catalog &sections &layouts &imports &helpers &names 0u32 kind.eqz
+						&include_bytes &headers includes (&mut (output.range 0u32 short_end)) (bool true)))
+					(if short/complete (then (return 47i32)))))
+			(let manifest (call prepare_artifact_manifest &artifacts &catalog &names))
+			(if manifest/complete.not (then (return 19i32)))
+			(if (bool:not (call stage_module_set &root &artifacts &manifest)) (then (return 20i32)))
+			(let inputs (call read_module_inputs &root))
+			(if inputs/complete.not (then (return 31i32)))
+			(let manifest_bytes &manifest/bytes)
+			(if (call write_stdout &(manifest_bytes.range 0u32 manifest/length)) (then (return 0i32)))
+			(return 21i32)))
+)

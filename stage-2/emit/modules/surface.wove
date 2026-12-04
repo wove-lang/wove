@@ -1,0 +1,129 @@
+(module module_artifact_surface
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Render one module's guarded selective interface using the existing checked type, signature and binding writers.")
+
+	(use wove-file "./types.wove" (only (type ModuleOwnership)))
+
+	(use wove-file "./sections.wove" (only (type ModuleSections)))
+
+	(use wove-file "./interfaces.wove" (only (type UnitLayouts)))
+
+	(use wove-file "./paths.wove" (only write_module_guard))
+
+	(use wove-file "./drops.wove" (only write_native_drop_slots))
+
+	(use wove-file "./native.wove" (only write_owned_native_slot))
+
+	(use wove-file "./support.wove" (only write_module_adapters))
+
+	(use wove-file "./header.wove" (only write_header_layouts write_header_helpers))
+
+	(use wove-file "./layouts.wove" (only (type LayoutClosure) (value complete_layout)))
+
+	(use wove-file "../prepared/helpers.wove" (only (type PreparedHelpers)))
+
+	(use wove-file "../naming/plan.wove" (only (type NamePlan)))
+
+	(use wove-file "../headers.wove" (only append_includes (type CInclude) (type Includes)))
+
+	(use wove-file "../c.wove" (only write_signature (value c_bitint_check)))
+
+	(use wove-file "../c_init.wove" (only write_init_status_constants))
+
+	(use wove-file "../bindings.wove" (only write_module_binding_at (value declared_module_bindings)))
+
+	(use wove-file "../workers.wove" (only write_worker_drop (value declared_worker_adapters)))
+
+	(use wove-file "../text.wove" (only c_literal_text))
+
+	(use wove-file "../../text/write_result.wove" (only (type WriteResult) write_failed))
+
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+
+	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord)))
+
+	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
+
+	(use wove-file "../../scalar/flow.wove" (only (type ScalarStatement)))
+
+	(use wove-file "../../scalar/expression_rows.wove" (only (type ScalarExpression)))
+
+	(let native_context_open "#ifndef WOVE_MODULE_NATIVE_CONTEXT\n#define WOVE_MODULE_NATIVE_CONTEXT\n")
+
+	(let runtime_include "#include \"wove_runtime.h\"\n")
+	(let scalar_includes "#include <stdint.h>\n#include <stdbool.h>\n")
+	(let declaration_end ";\n") (let guard_end "#endif\n")
+	(let worker_declarations "#ifndef WOVE_RECORD_WORKER_DECLARATIONS\n#define WOVE_RECORD_WORKER_DECLARATIONS\nWVRT_DECLARE_RECORD_WORKERS()\n#endif\n")
+
+	(fn write_unit_native_prefix
+		(:doc "Emit the shared prepared native context once per translation unit even when several selective module interfaces are included; native operands stay verbatim and Clang owns their meaning.")
+		(params (bytes &[]u8) (headers &[]CInclude) (includes Includes) (helpers &PreparedHelpers)
+			(output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(body
+			(if includes/error.not-eqz (then (return (call write_failed))))
+			(let prefix (call c_literal_text &native_context_open (&mut output) offset writing))
+			(let-mut cursor (call append_includes &bytes &headers includes/count (&mut output) prefix writing))
+			(if
+				(:doc "One completed runtime capability selection also covers types appearing only in prototypes.")
+				helpers/runtime/needed
+				(then (if includes/runtime.not (then (set cursor (call c_literal_text &runtime_include (&mut output) cursor writing)))))
+				(else (set cursor (call c_literal_text &scalar_includes (&mut output) cursor writing))))
+			(if helpers/runtime/bit_integer (then (set cursor (call c_literal_text &c_bitint_check (&mut output) cursor writing))))
+			(if helpers/worker_declarations (then (set cursor (call c_literal_text &worker_declarations (&mut output) cursor writing))))
+			(return (call c_literal_text &guard_end (&mut output) cursor writing))))
+
+	(fn write_unit_layout_surface
+		(:doc "Emit only selected complete/forward layouts and their existing helper declarations, including exact selected worker payload destructors.")
+		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (closure &LayoutClosure)
+			(sections &ModuleSections) (helpers &PreparedHelpers) (names &NamePlan)
+			(output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(body
+			(let layouts (call write_header_layouts &source &nodes &records &closure &helpers &names (&mut output) offset writing))
+			(let-mut cursor (call write_header_helpers &source &nodes &records &closure &helpers &names (&mut output) layouts writing))
+			(let entries &closure/entries) (let drops &sections/worker_drops)
+			(for
+				(:doc "Only actual prepared erased callbacks receive declarations; no unused helper role or alternate spelling is invented.")
+				(let entry) &entries
+				(body
+					(if (bool:and (entry/need.eq complete_layout) drops[entry/row].not-eqz)
+						(then (set cursor (call write_worker_drop &source &nodes &records records[entry/row] declared_worker_adapters
+							(&mut output) cursor &names writing))))))
+			(return cursor)))
+
+	(fn write_module_surface
+		(:doc "Render exactly one reached module header, including empty type-only interfaces, without including whole owner headers for interleaved by-value generic dependencies.")
+		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (functions &[]ScalarFunction)
+			(parameters &[]ScalarParameter) (statements &[]ScalarStatement) (expressions &[]ScalarExpression)
+			(catalog &ModuleOwnership) (sections &ModuleSections) (layouts &UnitLayouts) (helpers &PreparedHelpers) (names &NamePlan)
+			(unit u32) (include_bytes &[]u8) (headers &[]CInclude) (includes Includes)
+			(output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(body
+			(if (bool:or layouts/complete.not (bool:or sections/complete.not (unit.not-lt sections/count))) (then (return (call write_failed))))
+			(let guard (call write_module_guard &catalog &sections &names unit (&mut output) offset writing))
+			(let prefix (call write_unit_native_prefix &include_bytes &headers includes &helpers (&mut output) guard writing))
+			(let-mut cursor (call write_unit_layout_surface &source &nodes &records &layouts/header &sections &helpers &names (&mut output) prefix writing))
+			(set cursor (call write_native_drop_slots &source &nodes &catalog &names unit (bool false) (&mut output) cursor writing))
+			(let storage &sections/storage) (let storage_offsets &storage/offsets) (let storage_rows &storage/rows)
+			(for
+				(:doc "Backing bytes stay private to the defining C file; selected shared views and arrays retain their ordinary extern declarations.")
+				(let position) (range storage_offsets[unit] storage_offsets[unit.inc])
+				(body (set cursor (call write_module_binding_at &source &nodes &statements &expressions &records storage_rows[position]
+					declared_module_bindings declared_module_bindings (&mut output) cursor &names writing))))
+			(let definitions &sections/functions) (let function_offsets &definitions/offsets) (let function_rows &definitions/rows)
+			(for
+				(:doc "Only authored Wove bodies need generated prototypes; ordinary foreign declarations come from the supplied native headers.")
+				(let position) (range function_offsets[unit] function_offsets[unit.inc])
+				(body
+					(let function functions[function_rows[position]])
+					(if function/body.not-ltz
+						(then
+							(set cursor (call write_signature &source &nodes function &parameters &records (bool true) (bool false) (&mut output) cursor &names writing))
+							(set cursor (call c_literal_text &declaration_end (&mut output) cursor writing))))
+					(if function/body.ltz
+						(then (set cursor (call write_owned_native_slot &source &nodes function function_rows[position] (bool false) &names (&mut output) cursor writing))))
+					(set cursor (call write_init_status_constants &source &nodes &parameters function (&mut output) cursor writing))))
+			(set cursor (call write_module_adapters &source &nodes &records &functions &parameters &expressions &catalog &sections &helpers &names unit
+				(bool false) (&mut output) cursor writing))
+			(return (call c_literal_text &guard_end (&mut output) cursor writing))))
+)
