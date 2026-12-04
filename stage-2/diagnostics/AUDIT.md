@@ -981,3 +981,23 @@ original order. A genuine underscore variant remains an ordinary case.
 Source78 coverage, integer cases and declaration duplicates remain separate;
 in particular, the early no-arm value-match rejection still precedes subject
 resolution and is not reclassified as proven enum coverage.
+
+## First missing enum match variant
+
+[#1896](https://github.com/wove-lang/wove/issues/1896), under #826, uses reason
+60, `missing_enum_case`, and `match.missing_enum_case`. Only the resolved-enum
+half of the existing final coverage guard records it. Source78 and the original
+whole-match primary remain unchanged through both statement and value transports.
+Integer fallback, unresolved and early no-arm value-match causes are untouched.
+
+A failure-only declaration-order walk compares the checked member chain with
+retained seen bits. It captures one verified original variant head using the
+selected layout's file/source base; arena-wide names differ from file-local
+declaration keys. JSON's singular `first_missing_variant` and the shared message
+never imply a complete list. Its actual variant declaration supplies related
+evidence; optional enum-definition evidence is omitted. Fixed total/covered
+counts reuse the existing expected/supplied pair only under this explicit reason,
+producing `missing_variant_count` rather than call/value-count fields. No owning
+name list, new envelope field, resolver, successful-path scan or policy change is
+added. Names and snapshots are owned before presentation, and unavailable
+optional evidence is omitted without reconstructing provenance.
