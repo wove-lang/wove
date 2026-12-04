@@ -4,7 +4,7 @@
 #define WOVE_NULLABLE_ARRAY_FIXTURE_H
 #include <stdint.h>
 #include <stdio.h>
-enum { FIXTURE_CAPACITY = 2 };
+#include "counts.h"
 static uint32_t fixture_trace;
 // Record each evaluated scalar operand in source order.
 static inline int64_t fixture_mark(int64_t value) { fixture_trace = fixture_trace * 10 + (uint32_t)value; return value; }
