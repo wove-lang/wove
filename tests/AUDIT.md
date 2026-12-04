@@ -13,14 +13,14 @@ define the scheduling inventory. A queued family has not been audited yet.
 | Family | Status |
 | --- | --- |
 | Bootstrap and explicit seed comparisons | Queued |
-| Language, source and supplied graphs | Partial: numbered graph/test-dispatch capacity pass below; broader graph and private-name/partition checks queued |
+| Language, source and supplied graphs | Partial: 15 supplied-graph consumers and numbered graph/test-dispatch capacity pass below; other language/source and private-name/partition checks queued |
 | Utilities, diagnostics, configuration, inspect, hashing and JSON | Queued |
-| Installed native CLI manifests and standalone recipes | Partial: 45 diagnostic manifests in merged #1913 plus three enum manifests below; other consumers queued |
+| Installed native CLI manifests and standalone recipes | Partial: 45 diagnostic manifests in merged #1913, three enum manifests, formatter recipes and fixed-field bounds reuse below; other consumers queued |
 | Bundled headers, feature profiles and header partitions | Queued |
 | Native C interop, numeric facts, libraries and ABI consumers | Partial: numbered library and foreign-unit consumers below; other interop queued |
-| Runtime, ownership, processes, workers and staged publication | Partial: generation policy/layout, faults and preparation below; wider runtime queued |
+| Runtime, ownership, processes, workers and staged publication | Partial: generation policy/layout, faults, preparation and staged-build consumer below; wider runtime queued |
 | Self-host, version and incremental builds | Queued |
-| Shared harnesses, build/support tools, editor checks and CI setup | Partial: the three existing numbered consumers below; other tools and scheduling queued |
+| Shared harnesses, build/support tools, editor checks and CI setup | Partial: existing numbered, graph framing and staged-build consumers below; other tools and scheduling queued |
 
 ## Reviewed cumulative batch
 
@@ -98,6 +98,54 @@ launches and nine duplicate native executions, object compiles and links. Every
 distinct native proof remains with its original flags. Library and foreign-unit
 changes remove incidental filename/source-prefix oracles and retain their
 original launch counts; no speedup is claimed for those changes.
+
+## Consumer contracts and Native CLI setup
+
+The next coherent batch examines 18 additional complete consumers plus the
+bounds-program portion of one Native CLI manifest. Its nine focused changes
+retain original measurements and candidate compiler attribution. The separate
+[merged enum/numbered batch #1960](https://github.com/wove-lang/wove/pull/1960)
+is tracked independently; its groups and costs are not included here.
+
+| Record | Scope |
+| --- | --- |
+| [Staged-build preparation](audit/staged-build.md) | One complete consumer; four unused-budget repeats removed |
+| [Formatter](audit/formatter.md) | Two complete consumers retained unchanged |
+| [Graph enum diagnostics](audit/graph-enum-diagnostics.md) | Three complete manifests; 24 full-contract copies removed |
+| [Graph binding diagnostics](audit/graph-binding-diagnostics.md) | Six complete manifests; nine full-contract copies removed |
+| [Graph emission framing](audit/graph-emission-framing.md) | Sequential framing step over the same unresolved-call group, not another group |
+| [Ownership evidence](audit/graph-ownership-evidence.md) | One complete manifest; both native lifetime proofs retained |
+| [Arithmetic emission](audit/arithmetic-emission.md) | One complete manifest; all 30 native vectors retained |
+| [Integer graph consumers](audit/integer-consumers.md) | Four complete manifests; all 82 native vectors retained |
+| [Native bounds consumer reuse](audit/native-consumer-reuse.md) | Six original runtime vectors share one build; unrelated IR-query rows queued |
+
+The graph overlap pass removes 33 source-probe processes and Clang target
+observations. Staged preparation removes four fixture launches/setups without
+changing launched-work budgets. Native bounds reuse removes five public builds,
+five target queries/object compiles/links and five project setups; all six
+runtime vectors remain. This is a bounded Native CLI improvement, not a claim
+to explain its entire regression.
+
+Generated widths become complete opaque-frame checks with exact authored
+coordinates, nonempty emission and preserved Darwin/Linux guards. One existing
+test-mode case gains a real Clang syntax check in place of include spelling;
+it adds one native invocation/setup. Formatter bytes, caller annotations,
+ownership evidence, ABI, runtime errors and every distinct native vector stay
+exact. No C parser, compiler implementation or new test framework is added.
+
+The existing source probe/final compiler retain genuine actual producer
+`6ea7d5f2a936ff1584b09a49255cd49d2bec3b48`; no merged-master equivalence is
+claimed and no compiler is rebuilt for the audit. Each record reports actual
+launches, wall/CPU/setup work, slower observations, controls and excluded
+attempts. Do not sum the unresolved-call framing step as an independent group.
+These are observed pairs, without statistical speedup claims.
+
+The broader Native CLI pass now prioritizes repeated public builds and setup.
+Reuse requires identical materialized inputs, effective flags, modes, outputs
+and setup plus a review of runtime state. Compiler/codegen speed remains a
+separate lane. The original catalogue and refreshed counts above remain pinned
+to their stated source revisions; later additions and unaudited families remain
+queued.
 
 ## Enum payload type diagnostics
 

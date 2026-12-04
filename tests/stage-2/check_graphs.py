@@ -85,6 +85,16 @@ def read_cases(manifest):
 			stdout, stderr = (json.loads(field).encode("utf-8") for field in fields)
 			status, argv, argv0, _, _ = native[2][-1]
 			native[2][-1] = (status, argv, argv0, stdout, stderr)
+		# Keep authored source coordinates while deriving the opaque emitted byte extent.
+		elif kind in {"expect-emitted", "expect-emitted-on"} and label is not None:
+			if kind == "expect-emitted-on":
+				platform, *fields = fields
+				if platform != sys.platform:
+					continue
+			if len(fields) != 3:
+				raise ValueError("expect-emitted requires file, start and end")
+			prefix = True
+			expected.append("emitted " + " ".join(fields))
 		# A native behavior case may assert just the probe’s leading rows.
 		elif kind in {"expect", "expect-prefix"} and label is not None:
 			prefix = prefix or kind == "expect-prefix"
@@ -105,11 +115,18 @@ def read_cases(manifest):
 		yield label, arguments, expected, prefix, native, assets, environment
 
 
+# Validate the complete byte frame without inspecting its source-language payload.
+def read_emission(output, label):
+	header, separator, source = output.partition("\n")
+	fields = header.split(" ")
+	assert separator and len(fields) == 5 and fields[0] == "ok", (label, header)
+	assert int(fields[1]) == len(source.encode()), (label, header)
+	return fields[2:], source
+
+
 # Compile and run an emitted translation unit with the same compiler settings as the rest of the suite.
 def check_native(probe, label, emitted, fixture_flags, executions, rejection, sources):
-	header, _, source = emitted.partition("\n")
-	count = int(header.split()[1])
-	assert len(source.encode()) == count, (label, header)
+	_, source = read_emission(emitted, label)
 	compiler = [os.environ.get("WOVE_TEST_CLANG", "clang")]
 	flags = shlex.split(os.environ.get("WOVE_TEST_CFLAGS", ""))
 	runtime = os.environ.get("WOVE_TEST_RUNTIME", "runtime/wove_runtime.c")
@@ -169,6 +186,11 @@ def check_manifest(probe, manifest):
 		run = run_graph(probe, arguments, assets, environment)
 		status = int(expected[0].startswith("error "))
 		actual = run.stdout.splitlines()
+		# Successful emission compares authored coordinates after validating every payload byte.
+		if run.returncode == 0 and expected[0].startswith("emitted "):
+			coordinates, source = read_emission(run.stdout, label)
+			assert source, (label, "empty emitted payload")
+			actual[0] = "emitted " + " ".join(coordinates)
 		if prefix:
 			actual = actual[:len(expected)]
 		if run.returncode != status or run.stderr or actual != expected:
