@@ -17,6 +17,13 @@ Authored module pairs are named `<cached-module-id>.c` and
 primary object. Runtime and product files use their explicit support stems.
 These names are independent of execution width, queue slots and future batches.
 
+Both authored artifacts start with a comment naming the defining canonical Wove
+path. Support artifacts retain their existing prefixes. Writer controls compare
+each real module pair with that file metadata and exercise measured exact-size
+and one-byte-short C/header buffers. Separate path controls cover escaped line
+breaks, trailing backslashes, trigraphs, guarded output and unsigned measurement
+overflow; Clang compiles the resulting comment followed by a native entry point.
+
 Cases cover interleaved by-value generic layouts, shared Wove/native storage,
 worker payload owners, generic defining modules, callback captures, snapshot
 release callbacks and blocking shared-context workers. Generated programs run
