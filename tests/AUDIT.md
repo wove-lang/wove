@@ -13,14 +13,14 @@ define the scheduling inventory. A queued family has not been audited yet.
 | Family | Status |
 | --- | --- |
 | Bootstrap and explicit seed comparisons | Queued |
-| Language, source and supplied graphs | Queued |
+| Language, source and supplied graphs | Partial: numbered graph/test-dispatch capacity pass below; broader graph and private-name/partition checks queued |
 | Utilities, diagnostics, configuration, inspect, hashing and JSON | Queued |
-| Installed native CLI manifests and standalone recipes | Partial: 45 diagnostic manifests in the reviewed batch below; other consumers queued |
+| Installed native CLI manifests and standalone recipes | Partial: 45 diagnostic manifests in merged #1913 plus three enum manifests below; other consumers queued |
 | Bundled headers, feature profiles and header partitions | Queued |
-| Native C interop, numeric facts, libraries and ABI consumers | Queued |
+| Native C interop, numeric facts, libraries and ABI consumers | Partial: numbered library and foreign-unit consumers below; other interop queued |
 | Runtime, ownership, processes, workers and staged publication | Partial: generation policy/layout, faults and preparation below; wider runtime queued |
 | Self-host, version and incremental builds | Queued |
-| Shared harnesses, build/support tools, editor checks and CI setup | Queued |
+| Shared harnesses, build/support tools, editor checks and CI setup | Partial: the three existing numbered consumers below; other tools and scheduling queued |
 
 ## Reviewed cumulative batch
 
@@ -67,6 +67,37 @@ query-only fault helper with preparation's inventory-selected source and full
 generation snapshots. Focused combined checks exercise both interacting
 consumers and the real incoming diagnostic rows. Their current fixture results
 are separate from the historical before/after costs.
+
+## Later cumulative batch
+
+Following the actual #1913 merge at
+`1e6f3e4619352babdeab7d9339dc7f7c9519e610`, retain the next focused cleanups
+together. This batch completes five additional manifest groups and a capacity
+pass over two other groups. It does not complete their private-name/partition
+audit or the repository audit.
+
+| Record | Scope |
+| --- | --- |
+| [Enum diagnostic consumers](audit/enum-diagnostic-consumers.md) | Three complete native CLI manifests |
+| [Numbered capacity](audit/numbered-capacity.md) | Capacity pass over source and test-dispatch manifests; other oracles queued |
+| [Numbered library](audit/numbered-library.md) | Complete library consumer and shared helper |
+| [Numbered foreign unit](audit/numbered-foreign.md) | Complete foreign-unit consumer |
+
+These costs retain actual producer
+`6ea7d5f2a936ff1584b09a49255cd49d2bec3b48` and the separate examined baselines
+in each record. They are separate from the earlier 22e5/f479 measurements.
+All complete before/final groups pass. Library and foreign-unit controls accept
+renamed/reordered framed C files while preserving every opaque payload byte and
+all native ABI/failure checks. No compiler is rebuilt for the audit.
+
+The enum manifests share 69 identical materialized contracts, including seven
+native proofs, and batch independent roots using the existing CLI. This saves
+128 final-compiler launches. Removing two surplus-capacity copies of one native
+proof saves four more source-probe calls. The complete batch removes 98 Clang
+launches and nine duplicate native executions, object compiles and links. Every
+distinct native proof remains with its original flags. Library and foreign-unit
+changes remove incidental filename/source-prefix oracles and retain their
+original launch counts; no speedup is claimed for those changes.
 
 ## Enum payload type diagnostics
 
