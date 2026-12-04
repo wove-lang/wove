@@ -60,5 +60,7 @@ that attribution. CPU includes user and system time of waited children.
 
 These are single observed pairs, not statistical speedup estimates. The fault
 cleanup removes process/setup work without changing native work. Preparation
-was checked for the shared helper carry; its separate hardcoded sentinel path
-remains follow-up audit work. Execution/capture consumers remain separate work.
+was checked for the shared helper carry. Its subsequent inventory-selected
+conflict and complete-snapshot cleanup is recorded in
+[preparation-conflict.md](preparation-conflict.md); the table here retains the
+earlier helper-carry measurements. Execution/capture consumers remain queued.

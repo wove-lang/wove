@@ -15,16 +15,62 @@ define the scheduling inventory. A queued family has not been audited yet.
 | Bootstrap and explicit seed comparisons | Queued |
 | Language, source and supplied graphs | Queued |
 | Utilities, diagnostics, configuration, inspect, hashing and JSON | Queued |
-| Installed native CLI manifests and standalone recipes | Partial: enum payload type diagnostics below |
+| Installed native CLI manifests and standalone recipes | Partial: 45 diagnostic manifests in the reviewed batch below; other consumers queued |
 | Bundled headers, feature profiles and header partitions | Queued |
 | Native C interop, numeric facts, libraries and ABI consumers | Queued |
-| Runtime, ownership, processes, workers and staged publication | Queued |
+| Runtime, ownership, processes, workers and staged publication | Partial: generation policy/layout, faults and preparation below; wider runtime queued |
 | Self-host, version and incremental builds | Queued |
 | Shared harnesses, build/support tools, editor checks and CI setup | Queued |
 
+## Reviewed cumulative batch
+
+PR #1913 combines the independently reviewed cleanups below as focused commits.
+The original PRs, heads and receipts remain preserved. The audit is ongoing;
+this batch examines 48 groups, not the entire repository. The original catalogue
+contains 770 concrete Make targets and 327 tagged manifests at f479. A read-only
+refresh at `11d520988e6bf31155d7d27777cbc6887fd31759` contains 782 concrete
+targets and 336 tagged manifests; its additions remain tracked separately.
+
+| Record | Groups | Original review |
+| --- | ---: | --- |
+| Enum payload types below and contribution policy | 1 | #1913 |
+| [Basic diagnostics](audit/basic-diagnostics.md) | 6 | #1917 |
+| [Typed operands](audit/typed-operands.md) | 5 | #1920 |
+| [Bindings and resolution](audit/binding-diagnostics.md) | 6 | #1926 |
+| [Integer diagnostics](audit/integer-diagnostics.md) | 1 | #1931 |
+| [Array diagnostics](audit/array-diagnostics.md) | 7 | #1932 |
+| [Generation policy/layout](audit/generation-plan.md) | 1 | #1937 |
+| [Generation failures](audit/generation-failures.md) | 1 | #1938 |
+| [Preparation conflict](audit/preparation-conflict.md) | 1 | #1942 |
+| [Direct and indirect calls](audit/call-diagnostics.md) | 8 | #1944 |
+| [Frontend diagnostics](audit/frontend-diagnostics.md) | 2 | #1945 |
+| [Expression and callable diagnostics](audit/expression-diagnostics.md) | 9 | #1950 |
+
+The 45 diagnostic manifests remove 273 exact aliases and 134 quiet checks,
+and save another 214 compiler invocations/setups through bounded multi-source
+checks. All 136 native execution proofs, 235 object compiles and 136 links remain.
+Summing the original observed pairs gives compiler invocations/setups
+4856 → 4235 and Clang invocations 5273 → 4858. Wall time totals
+995.94 → 924.11 seconds and user + system CPU 635.14 → 592.20 seconds.
+These are sums of the original measurements, not a new combined run or a
+statistical speedup estimate. Individual records retain slower observed pairs.
+
+All those measurements keep their original actual producer
+`22e5c0ae2ab7e5232a0b5986c6f149089a427273` and examined f479 attribution.
+The separate generation records retain their own costs: failure cleanup removes
+28 baseline Python wrappers; complete preparation snapshots add two observer
+processes and make no speedup claim. Consolidation does not restamp a compiler
+or repeat the historical measurement campaign.
+
+Composition preserves current-base diagnostic expectations and combines the
+query-only fault helper with preparation's inventory-selected source and full
+generation snapshots. Focused combined checks exercise both interacting
+consumers and the real incoming diagnostic rows. Their current fixture results
+are separate from the historical before/after costs.
+
 ## Enum payload type diagnostics
 
-Examined `test-native/enum-payload-type-diagnostics.tsv` on master
+Examined `tests/stage-2/cli/native/enum-payload-type-diagnostics.tsv` on master
 `f479bc1ee248eed03be681a484aa4d899f28ba35`.
 
 The CLI migration left three groups of identical checks:

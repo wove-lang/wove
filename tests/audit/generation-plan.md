@@ -7,8 +7,10 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 Part of [#1911](https://github.com/wove-lang/wove/issues/1911). Examined the
 policy/layout consumer `tests/stage-2/generation/check.py` on
-`f479bc1ee248eed03be681a484aa4d899f28ba35`. The separate generation failure,
-execution and preparation consumers remain separate audit work.
+`f479bc1ee248eed03be681a484aa4d899f28ba35`. The separate failure and preparation
+cleanups are recorded in [generation-failures.md](generation-failures.md) and
+[preparation-conflict.md](preparation-conflict.md). Execution/capture work remains
+queued.
 
 The layout fixture encoded exact function-to-unit assignments as `00010` and
 `01021`. These strings rejected valid unit renumbering. Replace their character
