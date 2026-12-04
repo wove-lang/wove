@@ -928,3 +928,19 @@ magnitude checks and later operand effects keep their existing order.
 Unproved whole results and nominal/native operands remain separate. The
 failure-only indexed projection adds no resolver, walk, storage or successful
 work; both formats share owned two-type facts without invented provenance.
+
+## Exact enum payload types
+
+[#1870](https://github.com/wove-lang/wove/issues/1870), under #826, uses
+centrally reserved reason 57, `enum_payload_type_mismatch`, and public
+`enum.payload_type_mismatch`. Only the direct payload root of a completed
+kind-211 constructor can reuse its original Source24 span, copied declared
+payload type and existing unequal closed scalar proof. Selected enum layout,
+variant bounds and the retained first-value link establish membership without
+member lookup or a sibling walk. Expected type is the selected payload type,
+not a fixed scalar. No variant/declaration labels or argument ordinal are
+inferred from the retained variant number. Nominal/result identity, variant
+lookup, payload arity and later move/loan/literal/nested effects keep their
+existing order; owning, native, nominal and unproved mismatches remain on
+their prior paths. Projection adds no resolver, storage or successful work;
+both formats share the ordinary owned two-type facts.
