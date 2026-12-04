@@ -12,7 +12,9 @@ identities and destruction order; borrowed payloads never destroy their backing.
 The negative pairs keep a captured loan alive through the enclosing block,
 including after the final use. They reject backing mutation, exclusive access,
 move, shorter-lived backing, and movement into an earlier cleanup destination.
-Other controls cover copies, aliases, branches, earlier operands, loop conditions,
+A copied heap element can outlive its source container and does not observe later
+stores into that container; its original backing remains protected. Other
+controls cover copies, aliases, branches, earlier operands, loop conditions,
 continue edges, and later iterations. Mutation before the first capture and after
 the container's block ends remains valid.
 
