@@ -1069,6 +1069,14 @@ test-native-generic-shared-fields-ledgers: $(TEST_COMPILER)
 		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
 		"$(NATIVE_CLI_FIXTURES)/generic-shared-fields/tracked.tsv" "$(STAGE2)/generic-shared-fields-ledgers"
 
+# Check that copied scoped call results retain their original backing without acquiring ownership.
+.PHONY: test-native-scoped-result-storage-ledgers
+test-stage-2-native-cli: test-native-scoped-result-storage-ledgers
+test-native-scoped-result-storage-ledgers: $(TEST_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"$(NATIVE_CLI_FIXTURES)/scoped-result-storage/tracked.tsv" "$(STAGE2)/scoped-result-storage-ledgers"
+
 # Check optional aggregate storage against exact allocation identities and destruction order.
 .PHONY: test-native-optional-storage-ledgers
 test-native-optional-storage-ledgers: $(TEST_COMPILER)
