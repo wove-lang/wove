@@ -12,6 +12,8 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "support"))
 from json_assertions import check_json
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "support" / "native"))
+from artifacts import module_inventory
 
 
 # Substitute platform values or splice the configured compiler argv as whole words.
@@ -111,6 +113,9 @@ def check_case(fixtures, common, case, variables, tools):
 		for name, expected in case.get("inspect", {}).items():
 			path = root / name.format_map(variables)
 			assert path.is_file(), path
+			# A retained generation is validated as a complete source, header and object inventory.
+			if expected.get("module_inventory"):
+				module_inventory(path)
 			text = ""
 			# Regex expectations apply only to structured native journals and AST JSON, never C or headers.
 			if any(key in expected for key in ("matches", "omits", "counts")):
