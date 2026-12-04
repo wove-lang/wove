@@ -382,6 +382,17 @@ planner does not publish a completed call array on failure. Native facts require
 for planning are capability gaps, not invented types or semantic errors. Ordinary
 compiler invocation performs none of the reference projection work.
 
+`inspect references --name SourceNode --file stage-2/source/scan.wove stage-2/wovec.wove`
+projects a partial inventory for ordinary nongeneric Wove structs. It includes
+exact direct identifier operands in committed Wove parameters, returns and
+ordinary fields, preserving canonical targets through imported aliases. Each
+`parameter_type`, `return_type` or `field_type` row has an authored `owner`;
+`span` and `operand_span` cover only the named type. Wrappers, constructors,
+other body occurrences, generics, enum/callable/native types and import-selector
+references remain excluded, so `complete` is false. Body errors preserve
+independently committed signature facts and diagnostics; signature failures
+leave `references` null. Refresh the saved snapshot after edits.
+
 Checked nominal type descriptors include a compact `target` with their canonical
 defining `path`, half-open `name_span` and one-based `location`. Use the returned
 path and name-span start with `inspect declaration FILE BYTE_OFFSET [ROOT]`, or

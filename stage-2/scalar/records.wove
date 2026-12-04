@@ -7,6 +7,8 @@
 	Resolve fields by original spelling and use declaration order for
 	their native ordinals. The record table is a zero-initialized prefix.`)
 
+	(use wove-file "../source/type_uses.wove" (only (type TypeUse) retain_type_use))
+
 	(use wove-file "../source/bindings.wove" (only (type BindingView) binding_view_len binding_view_row find_view_binding_use))
 
 	(use wove-file "../ir/expression/kinds.wove" (only
@@ -107,6 +109,50 @@
 		(fields (context_layout i32) (context_site i32) (name i32) (file i32) (identity u32) (c_name_ordinal i32) (first i32) (count i32) (fixed_extent u32)
 			(declaration i32) (native i32) (source_base u32) (emit_row i32) (owns_arrays bool) (borrows_bytes bool) (nested_borrows bool)
 			(generic i32) (specialization i32) (argument_file i32) (argument_base i32) (argument_source_base u32) (alias_of i32)))
+
+
+	(fn ordinary_nominal_type
+		(:doc "Only an authored nongeneric ordinary Wove struct is a direct nominal reference target in this first subset.")
+		(params (record ScalarRecord)) (returns bool)
+		(body (return (record/name.gtz.and (record/native.eqz.and
+			(record/declaration.not-ltz.and (record/generic.ltz.and record/specialization.ltz)))))))
+
+	(fn type_use_function_owner
+		(:doc "Follow the validated parameter/result parent chain to its actual function, without interpreting a parameter spelling as a declaration.")
+		(params (source &[]u8) (nodes &[]SourceNode) (operand i32) (parents u32)) (returns i32)
+		(body
+			(let-mut owner operand)
+			(for
+				(:doc "The validated direct parameter and result grammars have exactly three and two owner links respectively.")
+				(let depth) (range 0u32 parents)
+				(body
+					(if (owner.ltz.or (owner.to-u32.not-lt nodes.len)) (then (return -1i32)))
+					(owner.set nodes[owner.to-u32]/parent)))
+			(if (owner.ltz.or (owner.to-u32.not-lt nodes.len)) (then (return -1i32)))
+			(let parts (call form_parts &source &nodes nodes[owner.to-u32]))
+			(if ((call entry_keyword &source &nodes parts/head).not-eq 1u32) (then (return -1i32)))
+			(return owner)))
+
+	(fn capture_direct_nominal_use
+		(:doc "Retain the successful type/identifier pair at normal checking time; wrappers, substitutions and unsupported nominal families remain excluded.")
+		(params (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView))
+			(file i32) (source_base u32) (operand i32) (type u32) (owner i32) (role u32)) (returns void)
+		(body
+			(if bindings/type_uses/active.not (then (return)))
+			(if (operand.ltz.or (operand.to-u32.not-lt nodes.len)) (then (bindings/type_uses/error.set 16u32) (return)))
+			(let node nodes[operand.to-u32])
+			(if ((node/kind.not-eq 1u32).or node/generic_kind.not-eqz) (then (return)))
+			(if ((call is_record_type type).not) (then (return)))
+			(let target (call record_index type))
+			(if (target.ltz.or (target.to-u32.not-lt records.len)) (then (bindings/type_uses/error.set 16u32) (return)))
+			(if ((call ordinary_nominal_type records[target.to-u32]).not) (then (return)))
+			(if
+				(:doc "A committed semantic identity cannot manufacture an authored owner or source range.")
+				(file.ltz.or (owner.ltz.or ((node/start.lt source_base).or (node/end.le node/start))))
+				(then (bindings/type_uses/error.set 16u32) (return)))
+			(call retain_type_use (&mut bindings/type_uses) operand.to-u32
+				(TypeUse:new (file file) (owner owner) (target target) (role role)
+					(start (node/start.sub source_base)) (end (node/end.sub source_base))))))
 
 	(fn record_with_c_name_ordinal
 		(:doc "Assign a private C spelling slot while preserving the exact checked record row.")
@@ -3874,6 +3920,12 @@
 						(then
 							(let type (call member_value_type &source &nodes
 								&records (&mut bindings) layout member))
+							(if
+								(:doc "The final ordinary layout validation already owns this exact member type; retain its direct operand without resolving it again.")
+								(call ordinary_nominal_type layout)
+								(then
+									(let parts (call form_parts &source &nodes member))
+									(call capture_direct_nominal_use &nodes &records (&mut bindings) layout/file layout/source_base parts/operands type field 3u32)))
 							(if
 								(:doc "A declared member requires a supported value type.")
 								type.eqz
