@@ -21,7 +21,7 @@ shape, unknown-field, required-field, type, resolution and result checks keep
 their precedence; duplicate rejection does not evaluate later values. Separate
 field declarations, enum declarations and integer matches keep generic33.
 
-The native manifest contains 124 JSON/human, check/cc/bin, poisoned-output and
+The native manifest contains 118 JSON/human, check/build, poisoned-output and
 strict accepted-native rows. The graph manifest contains 45 rejects with
 independently checked reason and original constructor locations. The packet
 unit covers 23 valid/malformed contexts, owned field snapshots, prior-site and
