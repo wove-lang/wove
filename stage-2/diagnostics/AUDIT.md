@@ -911,3 +911,20 @@ later operand effects. Getter, remove, truncate, allocation counts and pushed
 values keep separate contracts. Projection is failure-only and indexed, with
 no storage, resolver, sibling traversal or successful-path work. Both formats
 share the ordinary owned two-type facts without invented provenance.
+
+## Exact truncate lengths and remove indices
+
+[#1865](https://github.com/wove-lang/wove/issues/1865), under #826, uses
+centrally reserved reason 56, `array_truncate_length_type_mismatch`, and
+public `array.truncate_length_type_mismatch` for a truncate length. Remove
+indices reuse reason 36, `array.index_type_mismatch`, through a separate
+kind-262 direct-first branch; ordinary access/replacement receiver/index
+link assumptions are unchanged. Only completed kinds 263/262 with the exact
+direct operand and checked owning receiver can reuse Source24, its original
+span, copied u32 operand seed and captured unequal closed scalar proof.
+Neither the element nor operation result supplies the operand expectation.
+Distinct statement/result admission, earlier receiver/arity/loan errors,
+magnitude checks and later operand effects keep their existing order.
+Unproved whole results and nominal/native operands remain separate. The
+failure-only indexed projection adds no resolver, walk, storage or successful
+work; both formats share owned two-type facts without invented provenance.
