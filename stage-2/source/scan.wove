@@ -22,7 +22,7 @@
 	(use wove-file "./receiver_words.wove" (only has_receiver_separator preceding_receiver_separator ordinary_receiver_rows
 	scan_receiver_word invalid_receiver_word has_implicit_operand receiver_head_kind type_new_separator
 		(type ReceiverWord) (value receiver_chain_head) (value postfix_operation_head)))
-	(use wove-file "./postfix.wove" (only source_bracket_count has_expression_postfix source_open_form_count postfix_name_end attached_bracket_root has_bracket_root (value index_get_head)))
+	(use wove-file "./postfix.wove" (only source_bracket_count has_expression_postfix source_open_form_count postfix_name_end attached_bracket_root has_bracket_root (value index_get_head) (value index_range_head)))
 
 	(use wove-file "./receiver_context.wove" (only receiver_context constant_receiver_context advance_receiver_context))
 
@@ -48,8 +48,8 @@
 		(:doc "Measure the source rows and normalized receiver rows needed to admit one checked form.")
 		(fields (rows u32) (start u32) (end u32) (error u32) (receiver_rows u32) (failure SourceFailure)))
 	(struct IndexRegion
-		(:doc "Keep a bracket's bounds, checked row count, and deferred construction slot.")
-		(fields (start u32) (end u32) (closed bool) (checked FormCheck) (parent i32) (first i32)))
+		(:doc "Cache bracket bounds, aggregate endpoint rows, a range split, pairing depth, and deferred construction slots.")
+		(fields (start u32) (end u32) (closed bool) (checked FormCheck) (split u32) (left_rows u32) (pair_depth i32) (parent i32) (first i32)))
 	(struct OpenSourceForm
 		(:doc "Retain one lexically open form and whether it occupies its parent's head slot; no syntax tree or checker state is duplicated.")
 		(fields (start u32) (head bool)))
@@ -601,6 +601,33 @@
 			(let-mut sentinel ([]:new ([]OpenSourceForm 1) OpenSourceForm:alloc))
 			(return (call link_source_delimiters &source (&mut offsets) (&mut regions) (&mut sentinel) (bool false)))))
 
+	(fn word_range_separator
+		(:doc "Find one half-open range separator in a checked atom; the delimiter walk supplies only atoms at the current bracket's own parenthesis depth.")
+		(params (source &[]u8) (start u32) (end u32) (prior u32)) (returns Token)
+		(body
+			(let-mut cursor start)
+			(let-mut found prior)
+			(let-mut written 0u32)
+			(while
+				(:doc "Two remaining bytes make both dot loads valid; advancing by at most two never crosses the atom's end.")
+				(u32:gt (end.sub cursor) 1u32)
+				(body
+					(if
+						(:doc "A single dot remains part of an ordinary receiver operation or number.")
+						((u8:eq source[cursor] 46u8).and (u8:eq source[cursor.inc] 46u8))
+						(then
+							(let after (cursor.add 2u32))
+							(if
+								(:doc "A repeated separator or third adjacent dot is neither a half-open range nor an ordinary index.")
+								(found.gtz.or ((after.lt end).and (u8:eq source[after] 46u8)))
+								(then (return (call lexical_error 7u32 cursor after))))
+							(found.set cursor)
+							(written.set cursor)
+							(cursor.set after))
+						(else (cursor.set cursor.inc)))))
+			(if written.eqz (then (return (struct:new Token (kind 0u32) (start end) (end end) (error 0u32) (reason 0u32)))))
+			(return (struct:new Token (kind 1u32) (start written) (end (written.add 2u32)) (error 0u32) (reason 0u32)))))
+
 	(fn link_source_delimiters
 		(:doc "Pair bracket and adjacent form-result regions in one lexical walk without rechecking expression bodies.")
 		(params (source &[]u8) (offsets (mut []i32)) (regions (mut []IndexRegion))
@@ -648,7 +675,26 @@
 									(let-mut grouped 0i32)
 									(if form/head (then (grouped.set 1i32)))
 									(regions.set count.to-u32 (IndexRegion:new (start form/start) (end cursor) (closed (bool true))
-										(checked FormCheck:alloc) (parent grouped) (first 0i32)))))))
+										(checked FormCheck:alloc) (split 0u32) (left_rows 0u32) (pair_depth 0i32) (parent grouped) (first 0i32)))))))
+
+					(if
+						(:doc "Cache range punctuation during the existing delimiter walk, outside literals, metadata, nested brackets, and endpoint parentheses.")
+						((open.gtz.and metadata.ltz).and (token/kind.eq 1u32))
+						(then
+							(let region regions[open.to-u32])
+							(if
+								(:doc "Only this bracket's own expression level can separate its two endpoints; the first lexical error keeps precedence.")
+								((region/pair_depth.eq depth).and region/checked/error.eqz)
+								(then
+									(let marker (call word_range_separator &source token/start token/end region/split))
+									(let-mut split region/split)
+									(let-mut checked region/checked)
+									(if marker/error.gtz (then (checked.set (call form_token_failure marker))))
+									(if (marker/kind.eq 1u32) (then (split.set marker/start)))
+									(regions.set open.to-u32 (struct:new IndexRegion
+										(start region/start) (end region/end) (closed region/closed) (checked checked)
+										(split split) (left_rows region/left_rows) (pair_depth region/pair_depth)
+										(parent region/parent) (first region/first)))))))
 					(head.set (token/kind.eq 40u32))
 					(if head (then (depth.set depth.inc)))
 					(if
@@ -664,7 +710,7 @@
 							(count.set count.inc)
 							(offsets.set token/start count)
 							(regions.set count.to-u32 (IndexRegion:new (start token/start) (end 0u32) (closed (bool false))
-								(checked FormCheck:alloc) (parent open) (first 0i32)))
+								(checked FormCheck:alloc) (split 0u32) (left_rows 0u32) (pair_depth depth) (parent open) (first 0i32)))
 							(open.set count)))
 					(if
 						(:doc "A closed pair keeps its original exclusive end.")
@@ -672,30 +718,50 @@
 						(then
 							(let region regions[open.to-u32])
 							(regions.set open.to-u32 (IndexRegion:new (start region/start) (end cursor) (closed (bool true))
-								(checked FormCheck:alloc) (parent 0i32) (first 0i32)))
+								(checked region/checked) (split region/split) (left_rows 0u32) (pair_depth region/pair_depth) (parent 0i32) (first 0i32)))
 							(open.set region/parent)))))
 			(return count)))
 
 	(fn check_index_regions
-		(:doc "Check every bounded index bottom-up, without using the host stack for source nesting.")
-		(params (source &[]u8) (offsets &[]i32)
-			(regions (mut []IndexRegion)) (count i32))
+		(:doc "Check cached index or range endpoints bottom-up without using the host stack for source nesting.")
+		(params (source &[]u8) (offsets &[]i32) (regions (mut []IndexRegion)) (count i32))
 		(returns void)
 		(body
 			(let-mut cursor count)
 			(while
-				(:doc "Opening order ensures every nested index is checked before its containing region.")
+				(:doc "Opening order checks nested postfix regions before either endpoint of their enclosing range.")
 				cursor.gtz
 				(body
 					(let region regions[cursor.to-u32])
 					(if
-						(:doc "Keep unmatched delimiters for the ordinary lexical error path.")
-						(bool:and region/closed (u8:eq source[region/start] 91u8))
+						(:doc "Unmatched delimiters remain on the ordinary lexical error path; cached separator errors retain their authored spans.")
+						((region/closed.and (u8:eq source[region/start] 91u8)).and region/checked/error.eqz)
 						(then
-							(let checked (call check_source_region &source &offsets
-								&regions region/start.inc region/end.dec (bool true)))
-							(regions.set cursor.to-u32 (IndexRegion:new (start region/start) (end region/end) (closed region/closed)
-								(checked checked) (parent 0i32) (first 0i32)))))
+							(let begin region/start.inc)
+							(let end region/end.dec)
+							(let-mut left_end end)
+							(if region/split.gtz (then (left_end.set region/split)))
+							(let left (call check_source_region &source &offsets &regions begin left_end (bool true)))
+							(let-mut checked left)
+							(let-mut left_rows 0u32)
+							(if
+								(:doc "A range requires a second complete ordinary expression after its two dots; endpoints keep their original source order and errors.")
+								(region/split.gtz.and left/error.eqz)
+								(then
+									(let right (call check_source_region &source &offsets &regions (region/split.add 2u32) end (bool true)))
+									(checked.set right)
+									(if
+										(:doc "Both region checks include one virtual root; their aggregate keeps only one, while left_rows reserves the first real subtree.")
+										right/error.eqz
+										(then
+											(left_rows.set (call semantic_tree_rows left).dec)
+											(checked.set (struct:new FormCheck
+												(rows (u32:sub (left/rows.add right/rows) 1u32))
+												(start left/start) (end right/end) (error 0u32)
+												(receiver_rows (left/receiver_rows.add right/receiver_rows)) (failure (call no_source_failure))))))))
+							(regions.set cursor.to-u32 (struct:new IndexRegion
+								(start region/start) (end region/end) (closed region/closed) (checked checked)
+								(split region/split) (left_rows left_rows) (pair_depth region/pair_depth) (parent 0i32) (first 0i32)))))
 					(cursor.set cursor.dec)))))
 
 	(fn bracket_step
@@ -1805,7 +1871,7 @@
 								(((head/kind.eq bare_shared_borrow_head).or
 									((call is_form_head &source
 										identifier_start end entry.not).or
-									((((head/kind.eq index_get_head).or
+									(((((head/kind.eq index_get_head).or (head/kind.eq index_range_head)).or
 										((head/kind.eq postfix_operation_head).or
 											((call expression_suffix_head &source &nodes child).not-ltz))).or
 										((call has_receiver_separator &source start end).or
@@ -2190,7 +2256,13 @@
 					(let field (step/kind.eq 47u32))
 					(let indexed (step/kind.eq 91u32))
 					(if field (then (kind.set field_path_get_head)))
-					(if indexed (then (kind.set index_get_head)))
+					(if
+						(:doc "The cached separator selects the existing canonical range operation; ordinary brackets remain array:get.")
+						indexed
+						(then
+							(kind.set index_get_head)
+							(let region regions[offsets[step/start].to-u32])
+							(if region/split.gtz (then (kind.set index_range_head)))))
 					(if
 						(:doc "A parenthesized head uses its existing outer form.")
 						(bool:not grouped)
@@ -2218,10 +2290,19 @@
 						(then
 							(let key offsets[step/start])
 							(let region regions[key.to-u32])
+							(let-mut left_end step/end.dec)
+							(if region/split.gtz (then (left_end.set region/split)))
 							(call append_source_child (&mut nodes) (&mut tails) form next
-								(call new_source_node 0u32 step/start.inc step/end.dec form))
+								(call new_source_node 0u32 step/start.inc left_end form))
+							(if
+								(:doc "A range reserves a second real subtree after all first-endpoint rows; both stay siblings after the receiver.")
+								region/split.gtz
+								(then
+									(let right (next.add region/left_rows.to-i32))
+									(call append_source_child (&mut nodes) (&mut tails) form right
+										(call new_source_node 0u32 (region/split.add 2u32) step/end.dec form))))
 							(regions.set key.to-u32 (IndexRegion:new (start region/start) (end region/end) (closed region/closed)
-								(checked region/checked) (parent form) (first next)))
+								(checked region/checked) (split region/split) (left_rows region/left_rows) (pair_depth region/pair_depth) (parent form) (first next)))
 							(let rows (call semantic_tree_rows region/checked))
 							(next.set (next.add rows.dec.to-i32))))
 					(if
@@ -2457,7 +2538,7 @@
 															(let receiver (call write_expression_receiver_headers &source (&mut nodes) (&mut tails)
 																parent index start chain head))
 															(regions.set key.to-u32 (IndexRegion:new (start region/start) (end region/end) (closed region/closed)
-																(checked region/checked) (parent parent) (first receiver)))
+																(checked region/checked) (split region/split) (left_rows region/left_rows) (pair_depth region/pair_depth) (parent parent) (first receiver)))
 															(parent.set receiver)
 															(index.set receiver.inc)
 															(continue)))))))
@@ -2603,14 +2684,14 @@
 			(return index)))
 
 	(fn build_index_regions
-		(:doc "Fill reserved index rows in opening order so enclosing forms never require recursive construction.")
+		(:doc "Fill reserved index and range rows in opening order without recursive source construction.")
 		(params (source &[]u8) (offsets &[]i32)
 			(regions (mut []IndexRegion)) (nodes (mut []SourceNode)) (tails (mut []i32)) (count i32))
 		(returns void)
 		(body
 			(let-mut cursor 1i32)
 			(while
-				(:doc "An enclosing region reserves its nested work before the next opening bracket is visited.")
+				(:doc "An enclosing region reserves all nested endpoint work before its next opening bracket is visited.")
 				(cursor.le count)
 				(body
 					(let region regions[cursor.to-u32])
@@ -2622,15 +2703,28 @@
 							(let parent region/parent)
 							(let form nodes[parent.to-u32])
 							(let receiver nodes[form/first_child.to-u32]/next_sibling)
-							(let reserved nodes[first.to-u32])
+							(let-mut left_end region/end.dec)
+							(let-mut last first)
+							(if
+								(:doc "The final placeholder belongs to the right endpoint only when the bracket has a checked separator.")
+								region/split.gtz
+								(then (left_end.set region/split) (last.set (first.add region/left_rows.to-i32))))
+							(let reserved nodes[last.to-u32])
 							(let tail tails[parent.to-u32])
 							(tails.set parent.to-u32 receiver)
-							(let ignored (call build_source_region &source &offsets
+							(let left (call build_source_region &source &offsets
 								(&mut regions) (&mut nodes) (&mut tails) parent first
-								region/start.inc region/end.dec (bool true) (bool true)))
+								region/start.inc left_end (bool true) (bool true)))
+							(if
+								(:doc "Build endpoints in canonical receiver/start/end order using their already reserved independent subtrees.")
+								region/split.gtz
+								(then
+									(let right (call build_source_region &source &offsets
+										(&mut regions) (&mut nodes) (&mut tails) parent last
+										(region/split.add 2u32) region/end.dec (bool true) (bool true)))))
 							(tails.set parent.to-u32 tail)
-							(let operand nodes[first.to-u32])
-							(nodes.set first.to-u32 (call revise_source_node operand operand/end operand/first_child
+							(let operand nodes[last.to-u32])
+							(nodes.set last.to-u32 (call revise_source_node operand operand/end operand/first_child
 								reserved/next_sibling))))
 					(cursor.set cursor.inc)))))
 

@@ -58,7 +58,7 @@ TOKEN = re.compile(
 )
 # The seed only interprets brackets in executable operands.
 BODY_TOKEN = re.compile(TOKEN.pattern.replace(
-	r'(?P<atom>[^\s();"`]+)', r'(?P<atom>(?:\[\]|&)+[^\s();"`\[\]]*|[^\s();"`\[\]]+)|(?P<index_open>\[)|(?P<index_close>\])'
+	r'(?P<atom>[^\s();"`]+)', r'(?P<range_separator>\.\.)|(?P<atom>(?:\[\]|&)+(?:(?!\.\.)[^\s();"`\[\]])*|(?:(?!\.\.)[^\s();"`\[\]])+)|(?P<index_open>\[)|(?P<index_close>\])'
 ))
 INDEX_BASE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:/[A-Za-z_][A-Za-z0-9_]*)*")
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -351,15 +351,29 @@ def parse(source: str) -> Form:
 				shared_indexes.add(len(stack))
 			stack.append((line, [Atom("[]:get", line), receiver]))
 			continue
-		# Complete an index with precisely one parsed expression.
+		# One separator at the bracket's own depth retains both canonical range operands.
+		if kind == "range_separator":
+			depth = len(stack) - 1
+			children = stack[-1][1]
+			# Ordinary forms, omitted starts and repeated separators cannot introduce a range.
+			if (depth not in indexes or len(children) != 3 or children[0].text != "[]:get"
+					or (cursor < len(source) and source[cursor] == ".")):
+				raise SourceError(line)
+			children[0] = Atom("[]:range", children[0].line)
+			continue
+		# Complete an ordinary index or a range with its required canonical operand count.
 		if kind == "index_close":
 			depth = len(stack) - 1
-			# A closer cannot cross an ordinary parenthesis or omit its expression.
-			if depth not in indexes or len(stack[-1][1]) != 3:
+			# A closer cannot cross an ordinary parenthesis.
+			if depth not in indexes:
 				raise SourceError(line)
 			start, children = stack.pop()
+			tag = children[0].text
+			# Both range endpoints are required; the canonical backend still owns their exact types.
+			if len(children) != (4 if tag == "[]:range" else 3):
+				raise SourceError(line)
 			indexes.remove(depth)
-			node = Form("[]:get", tuple(children[1:]), start, tag_line=start)
+			node = Form(tag, tuple(children[1:]), start, tag_line=start)
 			# Preserve a pending loan across another index or field suffix.
 			if depth in shared_indexes:
 				shared_indexes.remove(depth)
