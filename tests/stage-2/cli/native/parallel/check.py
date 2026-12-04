@@ -68,6 +68,7 @@ def check_calls(log, phase, values, groups, before):
 			for a, b in zip(inputs, inputs[1:])), row
 		covered.extend(inputs)
 	assert sorted(covered) == list(range(len(sources))), covered
+	assert all(str(cwd / name) not in link["argv"] and name not in link["argv"] for name in sources), link
 	positions = [link["argv"].index(str(cwd / name)) for name in objects]
 	assert positions == list(range(positions[0], positions[0] + len(objects)))
 	assert positions[0] > link["argv"].index("none")
