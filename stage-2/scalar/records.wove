@@ -36,6 +36,7 @@
 			(type GenericConstant)))
 
 	(use wove-file "../source/enum_forms.wove" (only (value enum_declaration) (value variants_list) (value match_case)))
+	(use wove-file "../source/receiver_words.wove" (only type_receiver_operation type_new_separator (value type_alloc_head)))
 
 	(use wove-file "../source/numeric_ops.wove" (only read_named_conversion integer_byte_width is_integer_byte_encoder receiver_may_encode_bytes))
 
@@ -45,7 +46,7 @@
 
 	(use wove-file "../source/c_records.wove" (only read_c_inline_field))
 
-	(use wove-file "../source/scan.wove" (only is_disabled_form is_metadata_form (type SourceNode)))
+	(use wove-file "../source/scan.wove" (only is_disabled_form is_metadata_form (type SourceNode) new_source_node))
 
 	(use wove-file "../source/module.wove" (only form_parts next_form_operand validate_form_metadata (type SelectedDeclaration)))
 
@@ -1868,6 +1869,32 @@
 				(then (return type)))
 			(return 0u32)))
 
+	(fn type_constructor_conflict
+		(:doc "Reject a colon operation that is also a variant of the already selected enum. Canonical intrinsic heads keep their explicit operands and never collide.")
+		(params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord) (word SourceNode)) (returns EntryRead)
+		(body
+			(if
+				(:doc "Only an actual enum layout and ordered authored word span can have this ambiguity.")
+				(((call is_enum_layout layout).not).or (word/start.gt word/end))
+				(then (return (call entry_at word -1i32 0u32))))
+			(let-mut start word/end)
+			(let constructor (call type_new_separator &source word/start word/end))
+			(if constructor/known (then (start.set constructor/value.inc)))
+			(if
+				(:doc "Allocation uses the same complete nominal colon word, independently of whether it is normalized or retained raw for a signature.")
+				((start.eq word/end).and ((word/end.sub word/start).not-lt 7u32))
+				(then
+					(let separator (word/end.sub 6u32))
+					(if
+						(:doc "The lexical operation reader excludes intrinsic namespaces and requires the exact allocation suffix.")
+						(u32:eq (call type_receiver_operation &source word/start separator word/end) type_alloc_head)
+						(then (start.set separator.inc)))))
+			(if (start.eq word/end) (then (return (call entry_at word -1i32 0u32))))
+			(let operation (call new_source_node 1u32 start word/end word/parent))
+			(let variant (call find_member &source &nodes layout/first layout/count operation))
+			(if variant/ordinal.not-ltz (then (return (call entry_at operation -1i32 24u32))))
+			(return (call entry_at word -1i32 0u32))))
+
 	(fn enum_operand_type
 		(:doc "Resolve the explicit or inline qualifier in the same type namespace.")
 		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
@@ -1919,6 +1946,22 @@
 			(let actual (call enum_operand_type &source &nodes
 				&records (&mut bindings) scope operands))
 			(if (actual.not-eq type) (then (return (call constant_at operands/qualifier 0u32 23u32))))
+			(let parent operands/qualifier/parent)
+			(if
+				(:doc "The generic constant has already proved exact enum identity; its original normalized or raw operation head must also be unambiguous.")
+				(parent.not-ltz.and (parent.to-u32.lt nodes.len))
+				(then
+					(let head nodes[parent.to-u32]/first_child)
+					(if
+						(:doc "Only an existing written head supplies the operation span; canonical enum:new remains explicit and unambiguous.")
+						(head.not-ltz.and (head.to-u32.lt nodes.len))
+						(then
+							(let conflict (call type_constructor_conflict &source &nodes layout nodes[head.to-u32]))
+							(if
+								(:doc "Keep the generic-argument error class while retaining the actual ambiguous operation's authored span.")
+								conflict/error.gtz
+								(then (return (struct:new GenericConstant (value 0u32) (start conflict/start)
+									(end conflict/end) (error 23u32) (literal_reason 0u32)))))))))
 			(let spelling operands/variant)
 			(let extra spelling/next_sibling)
 			(if extra.not-ltz (then (return (call constant_at nodes[extra.to-u32] 0u32 23u32))))
