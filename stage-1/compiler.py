@@ -1001,6 +1001,14 @@ class FunctionEmitter:
 		if is_atom and node.quoted:
 			return node
 		spelling = node.text if is_atom else node.tag
+		line = node.line if is_atom else node.tag_line
+		qualifier, separator, operation = spelling.partition(":")
+		# Nominal operations retain the canonical constructor's existing type lookup and eligibility.
+		if separator and operation in {"new", "alloc"} and IDENTIFIER.fullmatch(qualifier) and qualifier not in {"struct", "enum", "native"}:
+			# Bare allocation and parenthesized construction share the canonical operand shape.
+			if is_atom:
+				node = Form(spelling, (), line, tag_line=line)
+			return replace(node, tag=f"struct:{operation}", operands=(Atom(qualifier, line), *node.operands))
 		name, *operations = spelling.split(".")
 		# Canonical forms and ordinary atoms need no projection.
 		if not operations and (not is_atom or "/" not in name):
@@ -1015,15 +1023,6 @@ class FunctionEmitter:
 			return node
 
 		line = node.line if is_atom else node.tag_line
-		# A bare type qualifier uses the canonical constructor's type namespace.
-		type_constructor = len(operations) == 1 and (
-			operations[0] == "new" or (operations[0] == "alloc" and root in self.records)
-		)
-		if not fields and type_constructor:
-			# A constructor with no written initializers can also be a bare atom.
-			if is_atom:
-				node = Form(spelling, (), line, tag_line=line)
-			return replace(node, tag=f"struct:{operations[0]}", operands=(Atom(root, line), *node.operands))
 		receiver: Node = ReceiverAtom(root, line) if operations and not bound else Atom(root, line)
 		# Each segment projects a field of the preceding value or place.
 		for field in fields:
