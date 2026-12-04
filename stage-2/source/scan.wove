@@ -843,6 +843,10 @@
 					(let step (call postfix_step &source &offsets &regions cursor limit))
 					(if step/error.gtz (then (return (call form_token_failure step))))
 					(if step/kind.eqz (then (break)))
+					(if
+						(:doc "A colon belongs only to a complete parenthesized type receiver; indexed and named value chains keep dot punctuation.")
+						(step/kind.eq 58u32)
+						(then (return (call form_failure 7u32 step/start step/end))))
 					(cursor.set step/end)
 					(steps.set steps.inc)
 					(extra.set (extra.add 2u32))
@@ -2801,6 +2805,45 @@
 				(then (return (call form_failure 11u32 checked/start checked/end))))
 			(return checked)))
 
+	(fn normalize_array_type_heads
+		(:doc "Lift one colon from a complete compact compound element through its existing unary type prefixes. Rotate only linked source rows; no names, types, capabilities or source text are reconstructed.")
+		(params (source &[]u8) (nodes (mut []SourceNode)) (count i32)) (returns void)
+		(body
+			(let-mut index count)
+			(while
+				(:doc "Children precede their enclosing prefix in this reverse pass, so a compound array receiver lifts through every authored [] or shared wrapper without recursive nesting.")
+				index.gtz
+				(body
+					(index.set index.dec)
+					(let node nodes[index.to-u32])
+					(if ((node/kind.not-eq 40u32).or node/first_child.ltz) (then (continue)))
+					(let head_index node/first_child)
+					(let head nodes[head_index.to-u32])
+					(let prefix (((head/kind.eq shared_type_prefix_head).or (head/kind.eq bare_shared_borrow_head)).or
+						(((head/end.sub head/start).eq 2u32).and (call is_array_head &source head/start head/end))))
+					(if prefix.not (then (continue)))
+					(let child_index (call first_ordinary_child &source &nodes head))
+					(if child_index.ltz (then (continue)))
+					(let child nodes[child_index.to-u32])
+					(if ((child/kind.not-eq 40u32).or child/first_child.ltz) (then (continue)))
+					(let operation_index child/first_child)
+					(let operation nodes[operation_index.to-u32])
+					(if (operation/kind.not-eq array_type_operation_head) (then (continue)))
+					(let receiver (call first_ordinary_child &source &nodes operation))
+					(if receiver.ltz (then (continue)))
+					(let terminal nodes[receiver.to-u32])
+					(if
+						(:doc "Only an adjacent operation with its one complete type receiver can lift; a nested constructor with written arguments remains its own value.")
+						terminal/next_sibling.not-ltz
+						(then (continue)))
+					(let tag (call new_source_node array_type_operation_head operation/start operation/end index))
+					(nodes.set head_index.to-u32 (call revise_source_node tag tag/end operation/first_child head/next_sibling))
+					(let type_head (call new_source_node head/kind head/start head/end child_index))
+					(nodes.set operation_index.to-u32 (call revise_source_node type_head type_head/end head/first_child operation/next_sibling))
+					(let type (call new_source_node 40u32 head/start terminal/end index))
+					(nodes.set child_index.to-u32 (call revise_source_node type type/end operation_index child/next_sibling))))
+			(return)))
+
 	(fn build_prepared_tree
 		(:doc `Construct from checked one-shot regions after the caller has checked full node capacity.
 
@@ -2826,6 +2869,10 @@
 				normalize
 				(then (call build_index_regions &source &offsets
 					(&mut regions) (&mut nodes) (&mut tails) linked)))
+			(if
+				(:doc "A colon on a compact compound terminal belongs to the complete existing array type before ordinary type resolution.")
+				normalize
+				(then (call normalize_array_type_heads &source (&mut nodes) count)))
 			(let root nodes[0])
 			(call seal_source_node (&mut nodes) 0i32 root source.len)
 			(if normalize.not (then (return checked)))
