@@ -50,6 +50,14 @@ class SharedTypePrefix(Form):
 	"""Keep compound shared type syntax separate from executable value borrows."""
 
 
+@dataclass(frozen=True)
+class ArrayConstructorHead(Atom):
+	"""Keep a parsed array type attached to its colon operation until call operands attach."""
+
+	receiver: Node | None = None
+	operation: str = ""
+
+
 # A raw literal cannot close on the first byte of a doubled backtick.
 TOKEN = re.compile(
 	r'(?P<space>\s+)|(?P<open>\()|(?P<close>\))|'
@@ -69,6 +77,8 @@ PATH_RECEIVER_HEAD = re.compile(rf"{IDENTIFIER.pattern}(?:/{IDENTIFIER.pattern})
 TAG = re.compile(":?" + WORD.pattern + "|" + QUALIFIED_PART + ":" + QUALIFIED_PART
 	+ rf"(?:\.{QUALIFIED_PART})*"
 	+ r"|\[\](?::" + QUALIFIED_PART + r")?|&(?:mut)?")
+# Only compiler-needed constructor spellings enter the existing array family.
+ARRAY_CONSTRUCTOR_OPERATIONS = frozenset(("new", "repeat", "alloc", "try-alloc"))
 NUL_OR_ESCAPED_BACKSLASH = re.compile(r"\\\\|\\0")
 
 
@@ -196,6 +206,7 @@ def read_form(children: list[Node], line: int, parents: list[tuple[int, list[Nod
 	if not children:
 		raise SourceError(line)
 	head, *children = children
+	array_constructor = head if isinstance(head, ArrayConstructorHead) else None
 	indexed = head if isinstance(head, IndexedReceiver) else None
 	# Only a parsed postfix suffix can introduce this internal receiver head.
 	if indexed is not None:
@@ -259,6 +270,15 @@ def read_form(children: list[Node], line: int, parents: list[tuple[int, list[Nod
 			prefix_open = False
 			operands.append(child)
 	node = Form(tag, tuple(operands), line, tuple(metadata), tuple(names), head.line)
+	# A parsed array type supplies exactly the canonical operation's existing type operand.
+	if array_constructor is not None:
+		receiver = form(array_constructor.receiver, "[]")
+		# Allocation accepts only a growable descriptor and keeps its canonical element argument.
+		if array_constructor.operation in ("alloc", "try-alloc"):
+			element, = form(receiver, arity=1).operands
+		else:
+			element = receiver
+		return replace(node, operands=(element, *node.operands))
 	# Preserve the original index expression while ordinary form metadata and operands attach.
 	if indexed is not None:
 		return replace(indexed, operands=node.operands, line=node.line, metadata=node.metadata,
@@ -380,6 +400,17 @@ def parse(source: str) -> Form:
 				node = Form("&", (node,), start, tag_line=start)
 			stack[-1][1].append(node)
 			continue
+		# A colon after an adjacent complete array type supplies its existing constructor head.
+		if (prior == "close" and kind == "atom" and token.startswith(":") and metadata_depth < 0):
+			operation = token[1:]
+			children = stack[-1][1]
+			# The shared compiler needs only array constructors; arbitrary value postfixes stay unsupported.
+			if operation not in ARRAY_CONSTRUCTOR_OPERATIONS or not children:
+				raise SourceError(line)
+			receiver = form(children.pop(), "[]")
+			children.append(ArrayConstructorHead("[]:" + operation, line, receiver=receiver, operation=operation))
+			previous_kind = "array_constructor"
+			continue
 		# Existing indexed suffixes and adjacent expression-result operations share one typed receiver path.
 		if ((prior == "index_close" and kind in ("atom", "string"))
 				or (prior == "close" and kind == "atom" and token.startswith(".")
@@ -462,6 +493,18 @@ def parse(source: str) -> Form:
 						and open_head(stack[-2][1]) == "fn"
 						and declaration_context(stack[:-2], "fn") == "wove"):
 					body_depth = depth
+			# A complete named array type before a colon uses the same existing prefix grammar.
+			if metadata_depth < 0 and head and token.startswith("[]") and ":" in token:
+				receiver, operation = token.rsplit(":", 1)
+				operators, prefix = type_prefix_parts(receiver)
+				terminal = receiver[prefix:]
+				# Canonical []:operation and unknown operations retain their original tag path.
+				if (operation in ARRAY_CONSTRUCTOR_OPERATIONS and operators
+						and operators[0] == "[]" and IDENTIFIER.fullmatch(terminal)):
+					node = ArrayConstructorHead("[]:" + operation, line,
+						receiver=wrap_type_prefix(Atom(terminal, line), operators, line), operation=operation)
+					stack[-1][1].append(node)
+					continue
 			# An adjacent array element shares the written form's canonical [] head.
 			if metadata_depth < 0 and head and token.startswith("[]") and len(token) > 2:
 				operators, prefix = type_prefix_parts(token)
