@@ -408,6 +408,19 @@ behavior are outside this query.
 
 ## Checked lexical and iteration bindings
 
+When a later body error blocks local checking, select the local's defining name
+with `inspect declaration --checked --name NAME --file FILE [ROOT]`. An exact
+original defining-name position works too; ambiguous names still return
+candidates whose coordinates select the intended shadowed declaration.
+The partial response retains `identity_space:"authored_source"`, the authored
+declaration, enclosing owner, location, bounded context and original contract
+spelling. `semantic_status:"not_analyzed"` and `resolved_signature:null` keep
+that source information distinct from checked types or permissions. References
+remain null, checked-local coverage remains unavailable, and the original body
+diagnostic and snapshot remain intact. Fix and save the body, then repeat the
+query to obtain current committed checked instances. Failed-body uses are not
+resolved by spelling; select the declaration itself for this fallback.
+
 `declaration --checked` and `references` also select the exact defining name or
 supported use of an ordinary lexical `let`/`let-mut`, function parameter, or
 immutable loop counter or admitted array item. Counter declarations have `kind:"loop_counter"` and
@@ -461,10 +474,11 @@ clone-origin mappings make the result partial. `complete` covers only the closed
 roles and checked instances in this saved graph, with type rendering still
 explicitly partial. References retain repeated instances at shared source spans.
 
-After a body error, established formal types remain available, but references are
-null and local declarations are unavailable. Selecting an authored local name at
-that boundary yields a partial null declaration rather than an enclosing-function
-substitute. The compiler's original semantic diagnostic remains unchanged.
+After a body error, established formal types remain available, while checked
+local facts and references are unavailable. An admitted ordinary local's exact
+defining name retains the authored declaration described above; unsupported
+selections still do not substitute an enclosing function. The compiler's original
+semantic diagnostic remains unchanged.
 
 ## Checked struct fields
 
