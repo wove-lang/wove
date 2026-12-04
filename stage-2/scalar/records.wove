@@ -20,6 +20,8 @@
 
 	(use wove-file "./optional/kinds.wove" (only (value optional_record_name)))
 
+	(use wove-file "./fields/shared.wove" (only shared_field_element shared_field_value_type is_shared_byte_field))
+
 	(use wove-file "./descriptor/kinds.wove" (only (value optional_descriptor_name)))
 
 	(use wove-file "../diagnostics/context.wove" (only (type SourceLocation) no_source_location no_call_arity (value invalid_integer_spelling) (value integer_literal_out_of_range) (value struct_field_initializer_value_count)))
@@ -2898,20 +2900,6 @@
 				((i32:lt -1i32 (call owned_element_node &source &nodes nodes[type.to-u32])).or
 					(i32:lt -1i32 (call optional_array_operand &source &nodes nodes[type.to-u32])))))))
 
-	(fn is_shared_byte_field
-		(:doc "Recognize an exact shared byte descriptor member without an extent operand.")
-		(params (source &[]u8) (nodes &[]SourceNode) (member SourceNode))
-		(returns bool)
-		(body
-			(let parts (call form_parts &source &nodes member))
-			(let type parts/operands)
-			(if type.ltz (then (return (bool false))))
-			(let descriptor (call read_type_shape &source &nodes nodes[type.to-u32]))
-			(let element descriptor/element)
-			(return (((call array_view_type &source &nodes nodes[type.to-u32]).eq 34u32).and
-				((i32:lt -1i32 element).and
-					((i32:ltz nodes[element.to-u32]/next_sibling).and
-						((call scalar_type &source &nodes element).eq 10u32)))))))
 
 	(fn generic_parameter_argument
 		(:doc "Find the actual argument of a named parameter. Kind zero matches any declared kind.")
@@ -3110,6 +3098,24 @@
 				(generic template/generic) (specialization use)
 				(argument_file scope/file) (argument_base 0i32) (argument_source_base scope/source_base) (alias_of -1i32) (fixed_extent template/fixed_extent)))))
 
+	(fn shared_member_type
+		(:doc "Resolve a shared field element in its concrete enclosing application before applying the ordinary descriptor field capability.")
+		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
+			(bindings (mut BindingView)) (layout ScalarRecord) (member SourceNode)) (returns u32)
+		(body
+			(if
+				(:doc "Only ordinary Wove structs have the existing shared descriptor field contract; native and enum transports retain their boundary.")
+				layout/native.not-eqz
+				(then (return 0u32)))
+			(let element (call shared_field_element &source &nodes member))
+			(if element.ltz (then (return 0u32)))
+			(let-mut type (call scalar_type &source &nodes element))
+			(if
+				(:doc "A concrete specialization resolves a named element parameter through its existing exact argument environment.")
+				layout/specialization.not-ltz
+				(then (type.set (call substituted_type &source &nodes &records (&mut bindings) layout element))))
+			(return (call shared_field_value_type type))))
+
 	(fn member_value_type
 		(:doc `Resolve a Wove field or payload in the type namespace of its defining layout.`)
 		(:expect (tests "stage-2/cli/native/enum-array-payloads/cases.tsv" "stage-2/owning_enums/tracked.tsv") (issues "gh:wove-lang/wove:1259"))
@@ -3146,11 +3152,11 @@
 						spelling &records (&mut bindings)
 						(call scope_at layout/file layout/source_base)))
 					(if owner.gtz (then (return owner)))))
+			(let shared (call shared_member_type &source &nodes &records (&mut bindings) layout member))
 			(if
-				(:doc "A scoped byte field stores the ordinary shared slice descriptor.")
-				(layout/borrows_bytes.and
-					(call is_shared_byte_field &source &nodes member))
-				(then (return 34u32)))
+				(:doc "An ordinary or concretely substituted shared field retains its existing descriptor identity.")
+				shared.gtz
+				(then (return shared)))
 			(let-mut type 0u32)
 			(if
 				(:doc "A specialized layout checks the original operand in its concrete parameter environment.")
@@ -3422,11 +3428,7 @@
 						(:doc "Malformed member forms retain the offending span.")
 						checked/error.gtz
 						(then (return checked)))
-					(if
-						(:doc "Shared borrowed-byte template fields retain their separate lifetime contract; owned fields are validated after concrete substitution.")
-						((i32:lt -1i32 generic).and
-							(call is_shared_byte_field &source &nodes member))
-						(then (return (call entry_at member -1i32 23u32))))
+
 					(if
 						(:doc "A single payload variant chooses tagged-union storage for the whole enum.")
 						(enumeration.and (i32:lt -1i32 checked/operand))
@@ -3804,6 +3806,10 @@
 									(if (i32:lt -1i32 parts/operands)
 										(then (return (call layout_error &source &nodes
 											layout member 23u32))))))
+							(if
+								(:doc "A shared descriptor member retains its direct borrowing classification after concrete type resolution, including a substituted element.")
+								(call is_readable_slice type)
+								(then (set borrows (bool true))))
 							(if
 								(:doc "A nested scoped member retains its complete transitive borrowing classification before any enclosing value can be treated as origin-free.")
 								(call is_scoped_record &records type)
