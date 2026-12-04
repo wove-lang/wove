@@ -22,7 +22,7 @@ A declared underscore is an ordinary variant. Missing coverage, integer cases,
 enum/ordinary declaration duplicates and existing wildcard rules stay separate.
 No match acceptance or exhaustiveness policy changes.
 
-The native CLI manifest supplies 120 JSON/human, check/cc/bin, poisoned-output
+The native CLI manifest supplies 114 JSON/human, check/build, poisoned-output
 and strict accepted-native rows. The graph manifest supplies 43 rejecting cases
 with context capture. The packet unit checks 15 valid and malformed contexts,
 including stale evidence removal, Source33/reason59 namespace pairing, warning
