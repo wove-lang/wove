@@ -1981,7 +1981,7 @@ source and the coverage sections above identify the contracts already enabled.
 | `sys/wait.h` `WCORE_DUMPED` | Absent from the audited headers. Nullable `wait3` / `wait4` usage is activated by #1239 using closed #686; it is not a remaining compiler contract. |
 | `unistd.h` `execl`, `execle`, and `execlp` | Marshal each variable-length text operand to a call-scoped C string and supply a typed terminating null. `execle` also needs the environment vector after that null. The open scalar tail supplies neither pointer contract. |
 | `unistd.h` text and returned-alias families, `optarg`, and `getopt` | Check native character storage, termination and returned aliases. Track the retained or reordered argv vector and the lifetime of its borrowed text. Wove `(returns T (from parameter))` applies to ordinary Wove functions. Native returned aliases also need a bridge lifetime contract. |
-| `unistd.h` remaining selector catalogs, `vfork`, and deprecated or removed APIs listed in the final note | The inspected pathconf catalog is enabled; `_PC_FALLOC`, `_PC_TEXTDOMAIN_MAX` and `_PC_TIMESTAMP_RESOLUTION` are absent from the audited Darwin/glibc SDKs. Other `_SC_*`, `_CS_*`, `_POSIX_*` and `_XOPEN_*` names retain their separate availability screening. Model the shared-address-space control flow of `vfork` before enabling it or any separately supported extension. |
+| `unistd.h` remaining selector catalogs, `vfork`, and deprecated or removed APIs listed in the final note | The inspected pathconf and sysconf catalogs are enabled; concrete SDK omissions are recorded below. Other `_CS_*`, `_POSIX_*` and `_XOPEN_*` names retain their separate native availability. Model the shared-address-space control flow of `vfork` before enabling it or any separately supported extension. |
 
 Each corpus file can be checked and round-tripped with the existing Stage 2
 source probe. This checks Wove structure and metadata layout independently
@@ -2350,3 +2350,37 @@ descriptor queries, invalid selectors and an invalid descriptor. Setup and
 Wove cleanup own one real directory descriptor; native `fcntl` proves it is
 closed. Address/undefined behavior sanitizer builds exercise these contracts
 without adding a header parser or generated-C representation checks.
+
+## System configuration selectors
+
+`unistd.h.wove` adds 99 `_SC_*` selectors to the eight already provided. The
+LLVM libc checklist names 114 selectors: the audited macOS 27.2 arm64 and
+glibc 2.41-12+deb13u5 aarch64/x86-64 SDK union exposes 107 as C int values.
+The ordinary `i32` declarations consume these native expressions. Existing
+`sysconf` retains the canonical C `Long` result, including indeterminate `-1`
+and values outside narrower builtin integer ranges.
+[LLVM libc unistd checklist](https://libc.llvm.org/headers/unistd.html)
+
+Ninety-one additions are present in all twelve C11/C17/C23 and
+ISO/POSIX/X/Open/extension contexts on all inspected targets. Eight additions
+use the existing `c-ext-optional` contract: `_SC_NPROCESSORS_CONF` and
+`_SC_PHYS_PAGES` vary with the Darwin feature profile; the two
+`_SC_THREAD_ROBUST_PRIO_*` and four `_SC_V7_*` ABI selectors are exposed only
+by the inspected glibc SDKs. Optional metadata permits unselected members;
+using an unavailable selector preserves the native Clang failure. Bundled
+and project declarations have the same behavior.
+
+Both inspected SDK families omit `_SC_DEVICE_CONTROL`, `_SC_NSIG`,
+`_SC_V8_ILP32_OFF32`, `_SC_V8_ILP32_OFFBIG`, `_SC_V8_LP64_OFF64`,
+`_SC_V8_LPBIG_OFFBIG` and `_SC_XOPEN_UUCP`; these names remain disabled for
+that concrete SDK availability reason. No placeholder value is substituted.
+
+The grouped fixture uses one C17 extension-profile executable per provider
+origin and platform. Native arrays compare the entire available added catalog
+plus an existing control. Stable configuration options and limits compare
+exact C long results and errno with independent calls, including the native
+indeterminate-limit and invalid-selector behavior. CPU topology and physical
+page selectors have value checks without assuming that two runtime readings
+cannot change. Two Darwin absence cases per origin preserve target-specific
+and feature-specific Clang diagnostics. Address/undefined behavior sanitizer
+builds use the same public compiler and equivalent project bridge.
