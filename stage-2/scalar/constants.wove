@@ -3,6 +3,8 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Fold exact integer expressions before checking layouts and static initializers.")
 
+	(use wove-file "../source/bindings.wove" (only (type BindingView) binding_view_len binding_view_row find_view_binding_use))
+
 	(use wove-file "../source/array_extent.wove" (only array_extent))
 
 	(use wove-file "../diagnostics/context.wove" (only no_source_location no_call_arity))
@@ -12,7 +14,7 @@
 	(use wove-file "../source/generics.wove" (only read_i32_constant read_u32_constant (value checked_i32_operand) (value checked_u32_operand)))
 	(use wove-file "../source/integer_ops.wove" (only read_integer_operator integer_arithmetic_operation integer_operator is_integer_step))
 	(use wove-file "../source/receiver_words.wove" (only is_receiver_head checked_receiver_separator))
-	(use wove-file "../source/graph.wove" (only find_binding_use binding_with_integer_constant binding_with_array_extent (type GraphBinding)))
+	(use wove-file "../source/graph.wove" (only binding_with_integer_constant binding_with_array_extent (type GraphBinding)))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../text/character.wove" (only decode_character))
 	(use wove-file "./syntax.wove" (only no_builtin_mismatch entry_at (value binding_reference) entry_form entry_operands is_scalar_name (type EntryRead)))
@@ -102,7 +104,7 @@
 
 	(fn published_constant_type
 		(:doc "Select unsigned arithmetic or a published unsigned binding while retaining the signed constant path.")
-		(params (source &[]u8) (nodes &[]SourceNode) (bindings (mut []GraphBinding))
+		(params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView))
 			(node SourceNode) (file i32) (source_base u32)) (returns u32)
 		(body
 			(let-mut value node)
@@ -126,12 +128,17 @@
 						 ((call constant_operation &source &nodes value 11u32).gtz)
 						(then (return 11u32)))
 					(return 5u32)))
-			(let target (call find_binding_use &source &source
+			(let target (call find_view_binding_use &source &source
 				value/start value/end (&mut bindings) file source_base 2u32))
 			(if
 				(:doc "An unsigned binding's count fact was checked in the defining module before static planning.")
-				(target.not-ltz.and bindings[target.to-u32]/extent/known)
-				(then (return 11u32)))
+				target.not-ltz
+				(then
+					(let binding (call binding_view_row &bindings target.to-u32))
+					(if
+						(:doc "The selected row retains its current derived extent fact.")
+						binding/extent/known
+						(then (return 11u32)))))
 			(return 5u32)))
 
 	(fn constant_operands
@@ -215,7 +222,7 @@
 	(fn constant_expression_type
 		(:doc "Find the exact word type of an initializer, following aliases in their defining file before evaluation.")
 		(params (source &[]u8) (nodes &[]SourceNode) (files &[]SuppliedFile)
-			(trees &[]ScalarTree) (bindings (mut []GraphBinding)) (root i32) (file i32) (source_base u32))
+			(trees &[]ScalarTree) (bindings (mut BindingView)) (root i32) (file i32) (source_base u32))
 		(returns u32)
 		(body
 			(let-mut row root)
@@ -247,10 +254,10 @@
 							(return 5u32)))
 					(let-mut base source_base)
 					(if files.len.gtz (then (base.set files[owner.to-u32]/source_start)))
-					(let target (call find_binding_use &source &source
+					(let target (call find_view_binding_use &source &source
 						node/start node/end (&mut bindings) owner base 2u32))
 					(if target.ltz (then (return 5u32)))
-					(let binding bindings[target.to-u32])
+					(let binding (call binding_view_row &bindings target.to-u32))
 					(if ((call module_integer_source binding).not) (then (return 5u32)))
 					(let init (call constant_initializer &source &nodes &trees binding))
 					(if init.ltz (then (return 5u32)))
@@ -292,7 +299,7 @@
 		detection. Later layout and static-value checks read the published
 		results through their existing value bindings.`)
 		(params (source &[]u8) (nodes &[]SourceNode)
-			(files &[]SuppliedFile) (trees &[]ScalarTree) (bindings (mut []GraphBinding))
+			(files &[]SuppliedFile) (trees &[]ScalarTree) (bindings (mut BindingView))
 			(root i32) (file i32) (source_base u32) (type u32) (slots (mut []ConstantSlot)) (stack (mut []ConstantFrame)))
 		(returns ConstantResult)
 		(body
@@ -368,11 +375,11 @@
 												(:doc "Graph lookups rebase names into their defining file's byte range.")
 												files.len.gtz
 												(then (base.set files[owner.to-u32]/source_start)))
-											(let target (call find_binding_use &source &source
+											(let target (call find_view_binding_use &source &source
 												operand/start operand/end
 												(&mut bindings) owner base 2u32))
 											(if target.ltz (then (return (call constant_at_node 0u32 owner operand 24u32))))
-											(let binding bindings[target.to-u32])
+											(let binding (call binding_view_row &bindings target.to-u32))
 											(if
 												(:doc "C values and noninteger Wove values cannot supply an exact word constant.")
 												((call module_integer_source binding).not)
@@ -463,7 +470,7 @@
 
 	(fn fold_word
 		(:doc "Fold one static value using already checked module bindings.")
-		(params (source &[]u8) (nodes &[]SourceNode) (bindings (mut []GraphBinding))
+		(params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView))
 			(root i32) (file i32) (source_base u32) (type u32)) (returns ConstantResult)
 		(body
 			(let empty_files ([]:alloc SuppliedFile 0u32))
@@ -477,29 +484,29 @@
 
 	(fn fold_i32
 		(:doc "Fold an exact signed constant using the existing signed module facts.")
-		(params (source &[]u8) (nodes &[]SourceNode) (bindings (mut []GraphBinding))
+		(params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView))
 			(root i32) (file i32) (source_base u32)) (returns ConstantResult)
 		(body (return (call fold_word &source &nodes (&mut bindings) root file source_base 5u32))))
 
 	(fn fold_u32
 		(:doc "Fold an exact unsigned extent without passing its high bit through a signed payload.")
-		(params (source &[]u8) (nodes &[]SourceNode) (bindings (mut []GraphBinding))
+		(params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView))
 			(root i32) (file i32) (source_base u32)) (returns ConstantResult)
 		(body (return (call fold_word &source &nodes (&mut bindings) root file source_base 11u32))))
 
 	(fn register_integer_constants
 		(:doc `Resolve immutable values before array layouts and publish a result for every local spelling.`)
 		(params (source &[]u8) (nodes &[]SourceNode) (files &[]SuppliedFile)
-			(trees &[]ScalarTree) (bindings (mut []GraphBinding))) (returns ConstantResult)
+			(trees &[]ScalarTree) (bindings (mut BindingView))) (returns ConstantResult)
 		(body
 			(let-mut slots ([]:alloc ConstantSlot nodes.len))
 			(let-mut stack ([]:alloc ConstantFrame nodes.len))
 			(let-mut index 0i32)
 			(while
 				(:doc "Evaluate each computed definition once, allowing dependencies in either file or declaration order.")
-				(index.lt bindings.len.to-i32)
+				(index.lt (call binding_view_len &bindings).to-i32)
 				(body
-					(let binding bindings[index.to-u32])
+					(let binding (call binding_view_row &bindings index.to-u32))
 					(if
 						(:doc "An alias may precede its definition, but both use the defining initializer slot.")
 						(call module_integer_source binding)
@@ -532,9 +539,9 @@
 			(index.set 0i32)
 			(while
 				(:doc "Every alias receives the defining value in its own exact word domain.")
-				(index.lt bindings.len.to-i32)
+				(index.lt (call binding_view_len &bindings).to-i32)
 				(body
-					(let binding bindings[index.to-u32])
+					(let binding (call binding_view_row &bindings index.to-u32))
 					(if
 						(:doc "Only checked Wove word definitions have completed slots.")
 						(call module_integer_source binding)
@@ -548,14 +555,14 @@
 									(if
 										(:doc "Signed constant facts and unsigned array extent facts remain distinct even for equal bit patterns.")
 										(u32:eq slots[init.to-u32]/type 11u32)
-										(then (bindings.set index.to-u32 (call binding_with_array_extent binding (call array_extent bits))))
-										(else (bindings.set index.to-u32 (call binding_with_integer_constant binding bits))))))))
+										(then (bindings/rows.set index.to-u32 (call binding_with_array_extent binding (call array_extent bits))))
+										(else (bindings/rows.set index.to-u32 (call binding_with_integer_constant binding bits))))))))
 					(index.set index.inc)))
 			(return (call constant_result 0u32 0i32 0u32 0u32 0u32))))
 
 	(fn register_standalone_constants
 		(:doc "Use the same defining-row evaluation for the single-source emitter and caller inspection.")
-		(params (source &[]u8) (nodes &[]SourceNode) (bindings (mut []GraphBinding))) (returns EntryRead)
+		(params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView))) (returns EntryRead)
 		(body
 			(let files ([]:alloc SuppliedFile 0u32))
 			(let trees ([]:alloc ScalarTree 0u32))
