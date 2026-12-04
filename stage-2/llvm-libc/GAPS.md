@@ -1993,7 +1993,8 @@ extension actions; cross-target header checks are not runtime proof.
 native `Char` storage and copy the returned NUL-terminated text before the
 borrow ends. A null result remains absent; a present empty string remains
 present, including the native `ctermid` failure representation. These forms
-require a caller buffer and do not accept null input.
+retain caller-buffer bounds. `ctermid` also accepts explicit null and copies
+the native static result; `if_indextoname` requires a caller buffer.
 
 The generic `(c-ext-array buffer COUNT)` contract resolves a non-parameter
 atom through the same selected canonical integer constant machinery as native
@@ -2623,5 +2624,6 @@ calls, suffix guards and owner cleanup. [Linux manual](https://man7.org/linux/ma
 
 `ctermid` belongs to `<stdio.h>` and now uses the selected native `L_ctermid`
 caller-buffer contract described above. The historical forced-NULL proof stays
-NULL-only; it is not qualification of the caller-buffer form. Nullable input
-arrays remain a separate capability.
+NULL-only; it is not qualification of the caller-buffer form. The current
+terminal group qualifies caller storage and the authored nullable input
+contract together.

@@ -469,9 +469,16 @@ is evaluated once by the width-preserving extent check before entering C;
 negative, oversized and insufficient capacities trap without truncation.
 The original pointer and other native operands are unchanged. Shared and
 mutable views retain their element identity and ordinary loan rules.
-This does not make input arrays nullable. Returned `cstr` snapshots can still
-represent null separately from a present empty string and own their copied
-bytes independently of the caller buffer.
+An authored `(c-ext-nullable buffer)` can accompany `c-ext-array` in either
+order on a fixed native function prototype. It accepts the existing explicit
+`null` argument without constructing a view or lending storage. Only that
+absent argument skips its descriptor capacity check; other operands are still
+evaluated once in source order and passed unchanged, with no count-zero rule.
+A present empty or short view retains the ordinary bounds checks and shared
+or mutable loan rules. An absent argument cannot supply a required borrowed
+return source or scratch lender. This adds no optional array value or nullable
+borrowed result transport. Returned `cstr` snapshots still distinguish null
+from a present empty string and own their copies before native backing reuse.
 
 Native inline fields support immediate `len`, `get`, and `set` operations on
 the original record storage. Scalar typedef elements retain their nominal
