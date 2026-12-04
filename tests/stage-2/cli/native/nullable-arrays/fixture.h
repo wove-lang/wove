@@ -35,6 +35,8 @@ static inline int32_t fixture_inout(int32_t *data, uint32_t *count) {
 static inline int32_t fixture_pair(const int32_t *left, const int32_t *right) { return (left ? left[0] : 10) + (right ? right[0] : 20); }
 // Supply an exclusive pair only after Wove proves its ordinary loan rules.
 static inline int32_t fixture_exclusive(int32_t *left, int32_t *right) { return (left ? left[0] : 10) + (right ? right[0] : 20); }
+// Preserve the separate mutable C-string contract boundary.
+static inline int32_t fixture_mutable_string(char *data) { return data ? 1 : 0; }
 // A short present view must trap before this observable native effect.
 static inline int32_t fixture_unreachable(const int32_t *data) { puts("unexpected native entry"); return data ? 0 : 1; }
 #endif
