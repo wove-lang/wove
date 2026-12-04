@@ -882,3 +882,32 @@ layout, enclosing-result, arity, move/loan and nested failures keep their order.
 Repeat's reason52, allocation counts, nominal/native/owning elements and
 unproved results stay separate. Projection adds no storage, resolver or
 successful-path work; both formats share the ordinary owned two-type facts.
+
+## Exact pushed value types
+
+[#1856](https://github.com/wove-lang/wove/issues/1856), under #826, uses
+centrally reserved reason 54, `array_push_value_type_mismatch`, and public
+`array.push_value_type_mismatch`. Completed push261/try-push611 rows already
+retain the exact value in first and checked receiver in projection. The
+original span, copied element seed, canonical receiver slot code and captured
+unequal closed scalar mismatch must agree. No outcome is inspected again;
+shape, receiver permissions/loans, outcome and result admission retain their
+priority. Later value ownership/type checks keep their existing ordering.
+Other growth/count operands, native/nominal/owning values and unproved results
+remain separate. Projection adds no resolver, sibling scan, storage or
+successful-path work; both formats share the ordinary owned two-type facts
+without invented names, declarations or ordinals.
+
+## Exact reserve capacity types
+
+[#1861](https://github.com/wove-lang/wove/issues/1861), under #826, uses
+centrally reserved reason 55, `array_reserve_capacity_type_mismatch`, and
+public `array.reserve_capacity_type_mismatch`. Only the direct capacity root
+of completed reserve/try-reserve kinds 264/265 can reuse its original Source24
+span, copied u32 seed and captured unequal closed scalar proof. The retained
+receiver must be an owning array; its element type does not determine capacity.
+Earlier shape, receiver, loan and result failures retain their order, as do
+later operand effects. Getter, remove, truncate, allocation counts and pushed
+values keep separate contracts. Projection is failure-only and indexed, with
+no storage, resolver, sibling traversal or successful-path work. Both formats
+share the ordinary owned two-type facts without invented provenance.

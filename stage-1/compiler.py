@@ -2055,10 +2055,14 @@ class FunctionEmitter:
 
 		shift = SHIFT_OPS.get(predicate)
 		# Check the exact signed shift count before passing the unsigned word to C.
-		if prefix in (U32, U64) and shift is not None:
+		if (prefix in (U32, U64) or expr.tag == "i32:shl") and shift is not None:
 			left, right = form(expr, arity=2).operands
 			word = self.typed(left, prefix)
 			count = self.typed(right, I32)
+			# Signed left shifts retain the existing runtime's wrapped word and checked count.
+			if prefix == I32:
+				return self.temporary(I32,
+					f"wvrt_i32_shift_at_span({word.c}, {count.c}, false, -1, {node.line}, {node.line})")
 			# Preserve the location-bearing seed helper for 32-bit operations.
 			if prefix == U32:
 				return self.temporary(
