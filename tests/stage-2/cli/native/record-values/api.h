@@ -4,7 +4,24 @@
 #define WOVE_RECORD_VALUE_API_H
 #include "types.h"
 #include <stdlib.h>
+extern ValuePair forbidden;
+// A C record count is a legal value but not a Wove scalar extent operand.
+static inline int record_count(unsigned char *bytes, ValuePair count) { return count.first + (bytes != NULL); }
+// C can copy a pointer field, but Wove must not treat a declared owning field as a plain value.
+static inline int value_owned_field(ValueOwnedField value) { return value.owner ? value.owner->value : 0; }
+// Array snapshots remain a separate native result contract from one by-value parameter.
+static inline ValuePair *value_pair_array(void) {
+ static ValuePair values[1] = {{1,2}};
+ return values;
+}
 static int value_phase;
+static int value_macro_calls;
+#define VALUE_PAIR_SUM(value) ((value).first + (value).second)
+// A macro operand with effects must be captured once before native expansion reads its fields.
+static inline ValuePair value_macro_pair(void) {
+ if (value_macro_calls++ != 0) abort();
+ return (ValuePair){20,22};
+}
 // Return a plain value for subsequent local-copy and parameter tests.
 static inline ValuePair value_pair(int first, int second) { return (ValuePair){first, second}; }
 // Mutate only the callee's copy; the original local must remain unchanged.
