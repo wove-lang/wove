@@ -254,3 +254,26 @@ Both complete runs passed. The cleanup removes six compiler launches, six
 native target observations and six isolated setups. This pair does not show a
 wall-time improvement; no speedup is claimed. The benefit is less duplicate
 work with the same distinct contracts and native proofs.
+
+## Imported production diagnostic spans
+
+The [source-backed span record](audit/source-backed-spans.md) covers two
+selected int256 expectations after the reviewed #1977 repair. Explicit staged
+byte anchors preserve exact file, offending token, span, code, message and
+record order while the fixture-local span remains literal. Missing or ambiguous
+anchors, including overlapping matches, fail before compiler/native launch.
+This does not complete the wider int256 consumer audit.
+
+The focused C11 case, real UTF-8 prefix control, eight wrong-packet controls,
+three invalid-anchor controls and three existing static cases pass. Both
+anchored rows resolve to their complete repaired packets. A read-only check
+preserves 5,831 other eligible static JSON expectation values; it does not
+execute those cases. The original complete Make int256 success retained by
+Extra predates this harness change and is reused with its exact scope.
+No duplicate whole-target qualification or compiler build is performed.
+
+Compiler, target-query, project and install counts remain one each in the
+focused original/revised pair, with no native program execution. The detailed
+record retains wall/CPU observations without claiming a speedup. Qualification
+keeps genuine producer `a078dacf26eae889773730f4c67159b3d9bb7d46` and its actual
+version/tree/hash. The newer carry base is recorded separately.
