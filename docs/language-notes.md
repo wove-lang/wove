@@ -387,10 +387,17 @@ Historical full reference: [native bridge contracts](https://github.com/wove-lan
 ## Native build paths
 
 `build` retains generated C, headers and objects together in a flat `modules`
-directory. Native compilation and toolchain queries run from that owned
-directory. Relative paths in raw Clang flags and response files resolve there.
-Use absolute paths when a native include directory, forced include or response
-file belongs to the project workspace.
+directory. Toolchain queries, header and type probes, compilation and linking
+run from the caller's working directory. Raw relative include paths, forced
+includes, response files and foreign inputs resolve there without rewriting.
+Generated probe sources, compilation-unit sources, objects and output paths
+remain qualified private paths; each compilation receives an explicit `-o`.
+
+The effective jobs count also bounds native compilation units. Each generated
+`unit-N.c` includes its assigned module C files and produces one `unit-N.o`.
+The original module C/header names and Wove declaration ownership stay stable;
+`modules.json` records exact unit membership and object selection. Jobs=1 creates
+one unit, while jobs=0 sizes units automatically, bounded by the input count.
 
 ## Timing
 

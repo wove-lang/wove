@@ -25,6 +25,27 @@ def execute(command, directory, name):
     return result
 
 
+# Retain actual aggregation bytes and grouping while substituting only the independently tracked runtime input.
+def tracked_aggregation(directory, emitted, inventory, runtime_override=None):
+    instrumented = directory / "tracked"
+    instrumented.mkdir()
+    by_name = {row["name"]: row for row in inventory["files"]}
+    runtime_members = [name for unit in inventory["units"] if unit["runtime"]
+                       for name in unit["members"] if by_name[name]["support"] == 3]
+    assert len(runtime_members) == 1, runtime_members
+    runtime_name = runtime_members[0]
+    # All generated module/header and unit bytes remain identical to the published product.
+    for row in inventory["files"]:
+        source = emitted.parent / row["name"]
+        if row["name"] == runtime_name:
+            os.link(source, instrumented / "tracked-runtime-original.c")
+            replacement = Path(runtime_override) if runtime_override is not None else Path(__file__).with_name("runtime.c")
+            shutil.copyfile(replacement, instrumented / runtime_name)
+        else:
+            os.link(source, instrumented / row["name"])
+    return instrumented
+
+
 # Keep runtime interception separate from the probe's calls to the real host allocator.
 def main():
     compiler, manifest, build = (Path(value).resolve() for value in sys.argv[1:])
@@ -74,19 +95,23 @@ def main():
         module_inventory(emitted)
         inventory = json.loads(emitted.read_text())
         objects = []
-        # Compile the actual authored module inputs against the independent tracked runtime below.
+        aggregated = inventory["version"] == 3
+        source_directory = tracked_aggregation(directory, emitted, inventory) if aggregated else emitted.parent
+        tracking_flags = ['-DWOVE_TRACK_RUNTIME="tracked-runtime-original.c"'] if aggregated else []
+        # Compile the actual generated input list; aggregation keeps its original unit bytes and member ordering.
         for row in inventory["files"]:
             if not row["input"] or row["support"] == 3:
                 continue
             obj = directory / row["object"]
             result = execute([*clang, "-std=c11", *flags, "-I", str(root / "runtime"),
-                              "-I", str(manifest.parent), "-Dmain=wove_test_main", "-c",
-                              str(emitted.parent / row["name"]), "-o", str(obj)], directory, row["name"] + ".compile")
+                              "-I", str(manifest.parent), "-Dmain=wove_test_main", *tracking_flags, "-c",
+                              str(source_directory / row["name"]), "-o", str(obj)], directory, row["name"] + ".compile")
             assert result.returncode == 0, (label, result.stderr)
             objects.append(str(obj))
         program = directory / "program"
+        runtime_objects = [] if aggregated else [str(runtime)]
         result = execute([*clang, "-std=c11", *flags, *objects, str(probe_object),
-                          str(runtime), "-o", str(program)], directory, "link")
+                          *runtime_objects, "-o", str(program)], directory, "link")
         assert result.returncode == 0, (label, result.stderr)
         result = execute([str(program)], directory, "run")
         assert result.returncode == int(expected) and not result.stdout and not result.stderr, (label, result)

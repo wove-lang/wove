@@ -161,7 +161,8 @@ NAMING_FACTS := $(STAGE2)/emit/name-facts
 SEED_SOURCE_ABI := $(STAGE1)/source-abi
 SEED_SOURCE_ABI_ROOT := tests/stage-2/source_scan.wove
 SEED_SOURCE_ABI_EMITTER := tests/stage-2/emit_source_probe.py
-UNIT_PROGRAMS := $(HASHING_PROGRAMS) $(CHARACTER_PROGRAM) $(JSON_PROGRAMS) $(BYTE_SPAN_PROGRAMS) $(C_EXT_VOCABULARY_PROGRAM) $(CLI_PROGRAMS) $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTIC_REFERENCE) $(DIAGNOSTIC_CALL_REFERENCE) $(DIAGNOSTIC_ARGUMENT_TYPES) $(DIAGNOSTIC_LEXICAL) $(DIAGNOSTIC_INTEGERS) $(DIAGNOSTIC_DECLARATIONS) $(DIAGNOSTIC_RETURNS) $(DIAGNOSTIC_INITIALIZER_VALUES) $(DIAGNOSTIC_FIELD_REFERENCE) $(DIAGNOSTIC_INDIRECT_ARITY) $(DIAGNOSTIC_RETURN_TYPES) $(DIAGNOSTIC_OPERATOR_TYPES) $(DIAGNOSTIC_ARRAY_INDEX_TYPES) $(DIAGNOSTIC_ARRAY_STORE_TYPES) $(DIAGNOSTIC_STRUCT_FIELD_STORE_TYPES) $(DIAGNOSTIC_CONTROL_CONDITION_TYPES) $(DIAGNOSTIC_STRUCT_FIELD_INITIALIZER_TYPES) $(DIAGNOSTIC_ASSIGNMENT_OWNERSHIP) $(DIAGNOSTIC_LOCAL_ASSIGNMENT_TYPES) $(DIAGNOSTIC_INDIRECT_ARGUMENT_TYPES) $(DIAGNOSTIC_CONVERSION_WARNINGS) $(DIAGNOSTIC_NON_CALLABLE) $(SCALAR_KIND_CHECK) $(BORROWED_TYPE_CHECK) $(DESCRIPTOR_PROVENANCE_CHECK) $(DESCRIPTOR_FORMAL_CHECK) $(NUMERIC_SITE_CHECK) $(DIAGNOSTIC_FUNCTION_REFERENCE) $(DIAGNOSTIC_ASSIGNMENT_TARGET) $(DIAGNOSTIC_ARRAY_RANGE_BOUND_TYPES) $(DIAGNOSTIC_ARRAY_ALLOCATION_COUNT_TYPES) $(DIAGNOSTIC_ARRAY_REPEAT_VALUE_TYPES) $(DIAGNOSTIC_ARRAY_LIST_ELEMENT_TYPES) $(DIAGNOSTIC_ARRAY_PUSH_VALUE_TYPES) $(DIAGNOSTIC_ARRAY_RESERVE_CAPACITY_TYPES) $(DIAGNOSTIC_ARRAY_MUTATION_OPERAND_TYPES) $(DIAGNOSTIC_ENUM_PAYLOAD_TYPES)
+AGGREGATION_CHECK := $(STAGE2)/emit/aggregation/plan
+UNIT_PROGRAMS := $(AGGREGATION_CHECK) $(HASHING_PROGRAMS) $(CHARACTER_PROGRAM) $(JSON_PROGRAMS) $(BYTE_SPAN_PROGRAMS) $(C_EXT_VOCABULARY_PROGRAM) $(CLI_PROGRAMS) $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTIC_REFERENCE) $(DIAGNOSTIC_CALL_REFERENCE) $(DIAGNOSTIC_ARGUMENT_TYPES) $(DIAGNOSTIC_LEXICAL) $(DIAGNOSTIC_INTEGERS) $(DIAGNOSTIC_DECLARATIONS) $(DIAGNOSTIC_RETURNS) $(DIAGNOSTIC_INITIALIZER_VALUES) $(DIAGNOSTIC_FIELD_REFERENCE) $(DIAGNOSTIC_INDIRECT_ARITY) $(DIAGNOSTIC_RETURN_TYPES) $(DIAGNOSTIC_OPERATOR_TYPES) $(DIAGNOSTIC_ARRAY_INDEX_TYPES) $(DIAGNOSTIC_ARRAY_STORE_TYPES) $(DIAGNOSTIC_STRUCT_FIELD_STORE_TYPES) $(DIAGNOSTIC_CONTROL_CONDITION_TYPES) $(DIAGNOSTIC_STRUCT_FIELD_INITIALIZER_TYPES) $(DIAGNOSTIC_ASSIGNMENT_OWNERSHIP) $(DIAGNOSTIC_LOCAL_ASSIGNMENT_TYPES) $(DIAGNOSTIC_INDIRECT_ARGUMENT_TYPES) $(DIAGNOSTIC_CONVERSION_WARNINGS) $(DIAGNOSTIC_NON_CALLABLE) $(SCALAR_KIND_CHECK) $(BORROWED_TYPE_CHECK) $(DESCRIPTOR_PROVENANCE_CHECK) $(DESCRIPTOR_FORMAL_CHECK) $(NUMERIC_SITE_CHECK) $(DIAGNOSTIC_FUNCTION_REFERENCE) $(DIAGNOSTIC_ASSIGNMENT_TARGET) $(DIAGNOSTIC_ARRAY_RANGE_BOUND_TYPES) $(DIAGNOSTIC_ARRAY_ALLOCATION_COUNT_TYPES) $(DIAGNOSTIC_ARRAY_REPEAT_VALUE_TYPES) $(DIAGNOSTIC_ARRAY_LIST_ELEMENT_TYPES) $(DIAGNOSTIC_ARRAY_PUSH_VALUE_TYPES) $(DIAGNOSTIC_ARRAY_RESERVE_CAPACITY_TYPES) $(DIAGNOSTIC_ARRAY_MUTATION_OPERAND_TYPES) $(DIAGNOSTIC_ENUM_PAYLOAD_TYPES)
 NATIVE_FIXTURE_C := $(addsuffix .c,$(TEST_RUNNER))
 SEED_TARGET := stage-1/target.py
 SEED := stage-1/wovec.py stage-1/syntax.py stage-1/compiler.py stage-1/workers.py stage-1/bridge_types.py stage-1/environment.py stage-1/inputs.py stage-1/make_deps.py $(SEED_TARGET)
@@ -811,22 +812,15 @@ test-native/callable_aliases/cases.tsv: NATIVE_QUERY_VALUES = --value emission_f
 test-native/descriptor-provenance/cases.tsv: NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))" --value native_clang "$(CLANG)" --value runtime_include "$(abspath runtime)"
 test-native/descriptor-provenance/cases.tsv: $(EMISSION_FACTS)
 
-WORKER_SCOPE_RUNTIME := $(STAGE2)/workers/scope-runtime.o
 WORKER_SCOPE_OBSERVER := $(STAGE2)/workers/scope.o
 WORKER_SCOPE_FLAGS := -O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer
 WORKER_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))" \
-	--value scope_runtime "$(abspath $(WORKER_SCOPE_RUNTIME))" --value scope_observer "$(abspath $(WORKER_SCOPE_OBSERVER))" \
+	--value scope_builder "$(abspath $(WORKER_FIXTURES)/scope.py)" \
+	--value scope_observer "$(abspath $(WORKER_SCOPE_OBSERVER))" \
 	--value native_clang "$(CLANG)" --value runtime_include "$(abspath runtime)"
 
 test-native/workers/cases.tsv: NATIVE_QUERY_VALUES = $(WORKER_QUERY_VALUES)
-test-native/workers/cases.tsv test-stage-2-workers: $(EMISSION_FACTS) $(WORKER_SCOPE_RUNTIME) $(WORKER_SCOPE_OBSERVER)
-
-# Interpose only the runtime's existing worker hooks for the generated scope-exit controls.
-$(WORKER_SCOPE_RUNTIME): $(RUNTIME) $(RUNTIME_HEADER) Makefile
-	mkdir -p "$(@D)"
-	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(WORKER_SCOPE_FLAGS) -pthread \
-		-Dpthread_create=fixture_worker_create -Dpthread_join=fixture_worker_join \
-		-Dmalloc=fixture_worker_malloc -Dcalloc=fixture_worker_calloc -Dfree=fixture_worker_free -c "$<" -o "$@"
+test-native/workers/cases.tsv test-stage-2-workers: $(EMISSION_FACTS) $(WORKER_SCOPE_OBSERVER)
 
 # Keep the observer on the original allocator and native thread APIs.
 $(WORKER_SCOPE_OBSERVER): $(WORKER_FIXTURES)/scope.c $(RUNTIME_HEADER) Makefile
@@ -880,9 +874,14 @@ test-native-module-interfaces: $(TEST_COMPILER)
 test-native-module-artifacts: $(TEST_COMPILER)
 	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/stage-2/emit/artifacts/cases.jsonc
 
+# Check exact include membership, bounded counts and original artifact preservation in Wove.
+.PHONY: test-native-aggregation
+test-native-aggregation: $(AGGREGATION_CHECK)
+	@status=0; "$(AGGREGATION_CHECK)" || status=$$?; test "$$status" -eq 42
+
 # Verify native compile/link failures and transactional module-tree rollback through the public compiler.
 .PHONY: test-native-module-compilation
-test-native-module-compilation: $(TEST_COMPILER)
+test-native-module-compilation: $(TEST_COMPILER) test-native-aggregation
 	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/stage-2/cli/native/modules/cases.jsonc
 	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/stage-2/cli/native/modules/directory.jsonc
 	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/stage-2/cli/native/modules/context/cases.jsonc

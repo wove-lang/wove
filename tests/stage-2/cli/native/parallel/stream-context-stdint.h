@@ -4,7 +4,9 @@
 #pragma clang system_header
 #include_next <stdint.h>
 
-#if __INCLUDE_LEVEL__ == 3 || defined(STREAM_REBIND_ANY_DEPTH)
+// Rebind only in the authored stream context after its native declarations exist.
+// Independent runtime compilations keep the ordinary stdio declarations.
+#if defined(STREAM_REBIND_ANY_DEPTH) && defined(WOVE_FIXTURE_STREAM_VIEWS_H)
 #undef stdout
 #define stdout stderr
 #endif

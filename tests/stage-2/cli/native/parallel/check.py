@@ -54,8 +54,9 @@ def check_calls(log, phase, values, groups, before):
 	link = linked[0]
 	plan = link["manifest"]
 	assert link["inventory_complete"]
-	assert all(row["manifest"] == plan and row["cwd"] == link["cwd"] for row in native)
-	cwd = Path(link["cwd"])
+	assert all(row["manifest"] == plan and row["manifest_path"] == link["manifest_path"] for row in native)
+	assert all(Path(row["cwd"]) == Path(values["root"]) for row in native)
+	cwd = Path(link["manifest_path"]).parent
 	sources = plan["sources"]
 	objects = [row["object"] for row in plan["files"] if row["input"]]
 	assert len(sources) == len(objects) and sources
@@ -66,6 +67,9 @@ def check_calls(log, phase, values, groups, before):
 		assert inputs and inputs == list(range(inputs[0], inputs[-1] + 1)), row
 		assert all(row["argv"].index(str(cwd / sources[a])) < row["argv"].index(str(cwd / sources[b]))
 			for a, b in zip(inputs, inputs[1:])), row
+		assert len(inputs) == 1, row
+		output_index = max(i for i, word in enumerate(row["argv"]) if word == "-o")
+		assert row["argv"][output_index + 1] == str(cwd / objects[inputs[0]]), row
 		covered.extend(inputs)
 	assert sorted(covered) == list(range(len(sources))), covered
 	assert all(str(cwd / name) not in link["argv"] and name not in link["argv"] for name in sources), link

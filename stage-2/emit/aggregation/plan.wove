@@ -1,0 +1,132 @@
+(module native_aggregation_plan
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Generate bounded include units from prepared filenames without interpreting or transforming generated C.")
+
+	(use wove-file "./types.wove" (only (type AggregationGroup) (type AggregationPlan)))
+
+	(use wove-file "../modules/set.wove" (only (type ModuleArtifacts) (type ModuleArtifact)))
+
+	(use wove-file "../modules/products.wove" (only append_support_artifact))
+
+	(use wove-file "../modules/types.wove" (only (value aggregation_support) (value runtime_support) (value library_support) (value test_support)))
+
+	(use wove-file "../text.wove" (only c_literal_text))
+
+	(use wove-file "../../text/write_result.wove" (only written_offset))
+
+	(use wove-file "../../text/decimal_write.wove" (only write_decimal_u32))
+
+	(use wove-file "../../text/copy.wove" (only append_bytes))
+
+	(let unit_prefix "unit-") (let unit_suffix ".c")
+	(let include_open "#include \"") (let include_close "\"\n")
+	(let source_notice "/* Copyright (c) 2026 wove contributors\n * SPDX-License-Identifier: MIT OR Apache-2.0\n */\n")
+
+	(fn aggregation_filename
+		(:doc "A native grouping ordinal names only its explicit support file, never an authored module or declaration.")
+		(params (index u32)) (returns []u8)
+		(body
+			(let-mut buffer ([]:alloc u8 32u32))
+			(let prefix (call append_bytes &unit_prefix (&mut buffer) 0u32))
+			(let ordinal (call write_decimal_u32 (&mut buffer) (call written_offset prefix) index))
+			(let end (call append_bytes &unit_suffix (&mut buffer) ordinal/next))
+			(let-mut name ([]:alloc u8 end))
+			(let copied (call append_bytes &(buffer.range 0u32 end) (&mut name) 0u32))
+			(return (move name))))
+
+	(fn artifact_primary
+		(:doc "Read the primary flag through the artifact's shared view without copying an owning array element.")
+		(params (artifact &ModuleArtifact)) (returns bool)
+		(body (return artifact/input)))
+
+	(fn artifact_support
+		(:doc "Read original support ownership through a short shared artifact view.")
+		(params (artifact &ModuleArtifact)) (returns u32)
+		(body (return artifact/support)))
+
+	(fn original_input_members
+		(:doc "Index each prepared primary C input exactly once, excluding headers and already included support fragments.")
+		(params (artifacts &ModuleArtifacts)) (returns []u32)
+		(body
+			(let files &artifacts/files) (let-mut count 0u32)
+			(for
+				(:doc "Reserve membership only for actual compilation inputs.")
+				(let index) (range 0u32 files.len)
+				(body (if (call artifact_primary &files[index]) (then (set count count.inc)))))
+			(let-mut members ([]:alloc u32 count)) (let-mut cursor 0u32)
+			(for
+				(:doc "Retain existing manifest order independently of native process completion.")
+				(let index) (range 0u32 files.len)
+				(body (if (call artifact_primary &files[index]) (then (members.set cursor index) (set cursor cursor.inc)))))
+			(return (move members))))
+
+	(fn artifact_count
+		(:doc "End the short artifact-array loan before appending an owning include buffer.")
+		(params (artifacts &ModuleArtifacts)) (returns u32)
+		(body (let files &artifacts/files) (return files.len)))
+
+	(fn group_roles
+		(:doc "Keep runtime and product provenance even when both occupy the same aggregation unit.")
+		(params (artifacts &ModuleArtifacts) (members &[]u32) (first u32) (count u32)) (returns AggregationGroup)
+		(body
+			(let files &artifacts/files) (let-mut runtime (bool false)) (let-mut product (bool false))
+			(for
+				(:doc "Support roles come from the original prepared artifacts, never filename guesses or native source inspection.")
+				(let index) (range first (first.add count))
+				(body
+					(let role (call artifact_support &files[members[index]]))
+					(if (role.eq runtime_support) (then (set runtime (bool true))))
+					(if (bool:or (role.eq library_support) (role.eq test_support)) (then (set product (bool true))))))
+			(return (AggregationGroup.new (first first) (count count) (runtime runtime) (product product)))))
+
+	(fn aggregation_source
+		(:doc "Include complete original files by their prepared flat names. Their bytes, declarations and ownership remain untouched.")
+		(params (artifacts &ModuleArtifacts) (members &[]u32) (group AggregationGroup)) (returns []u8)
+		(body
+			(let files &artifacts/files) (let-mut capacity source_notice.len.to-u64)
+			(for
+				(:doc "Bound the complete include list before allocating or appending any artifact.")
+				(let index) (range group/first (group/first.add group/count))
+				(body (let name &files[members[index]]/name) (set capacity (capacity.add (name.len.to-u64.add 12u64)))))
+			(if (capacity.gt 1073741824u64) (then (return ([]:alloc u8 0u32))))
+			(let-mut bytes ([]:alloc u8 capacity.to-u32))
+			(let-mut cursor (call c_literal_text &source_notice (&mut bytes) (call written_offset 0u32) (bool true)))
+			(for
+				(:doc "Every original C input appears once in its assigned range, with ordinary quoted-include semantics owned by Clang.")
+				(let index) (range group/first (group/first.add group/count))
+				(body
+					(set cursor (call c_literal_text &include_open (&mut bytes) cursor (bool true)))
+					(set cursor (call c_literal_text &files[members[index]]/name (&mut bytes) cursor (bool true)))
+					(set cursor (call c_literal_text &include_close (&mut bytes) cursor (bool true)))))
+			(if cursor/complete.not (then (return ([]:alloc u8 0u32))))
+			(let-mut result ([]:alloc u8 cursor/next))
+			(let copied (call append_bytes &(bytes.range 0u32 cursor/next) (&mut result) 0u32))
+			(return (move result))))
+
+	(fn prepare_aggregation
+		(:doc "Append at most N complete native include units while preserving every original module C/header buffer and semantic owner.")
+		(params (artifacts (mut ModuleArtifacts)) (budget u32)) (returns AggregationPlan)
+		(body
+			(let members (call original_input_members &artifacts))
+			(let-mut count budget)
+			(if count.eqz (then (set count 1u32)))
+			(if (count.gt members.len) (then (set count members.len)))
+			(let first_unit (call artifact_count &artifacts))
+			(let-mut groups ([]:alloc AggregationGroup count)) (let-mut first 0u32)
+			(let-mut complete (artifacts/complete.and count.gtz))
+			(for
+				(:doc "Balanced nonempty ranges consume the original ordered list once; output cardinality is bounded by actual work.")
+				(let index) (range 0u32 count)
+				(body
+					(let-mut width (members.len.div count))
+					(if (index.lt (members.len.rem count)) (then (set width width.inc)))
+					(let group (call group_roles &artifacts &members first width))
+					(let name (call aggregation_filename index))
+					(let bytes (call aggregation_source &artifacts &members group))
+					(if bytes.len.eqz (then (set complete (bool false)) (break)))
+					(call append_support_artifact (&mut artifacts) &name (move bytes) aggregation_support (bool true))
+					(groups.set index group) (set first (first.add width))))
+			(if (first.not-eq members.len) (then (set complete (bool false))))
+			(return (AggregationPlan.new (members (move members)) (groups (move groups)) (first_unit first_unit) (complete complete)))))
+)
