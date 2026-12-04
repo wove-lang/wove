@@ -216,7 +216,7 @@ the `WCORE_DUMPED` sketch disabled. Counts below describe the archive.
 
 | Directive and count | Header and affected declarations | Compiler behavior needed |
 | --- | --- | --- |
-| `c-ext-array` · 8 | `dirent.h` `getdirentries{,64}`, `stdio.h` `fgets`, `sys/stat.h` `futimens` and `utimensat`, `unistd.h` `getgroups`, `pipe`, and `pipe2` | The scalar bridge checks literal and named element counts for shared and mutable slices of built-in and native integers. The native fixture exercises `pipe`. Complete native record slices are verified by the poll fixture. Nullable array arguments still need their own lowering. |
+| `c-ext-array` · 11 | `dirent.h` `getdirentries{,64}`, `stdio.h` `fgets`, `sys/stat.h` `futimens` and `utimensat`, `unistd.h` `getgroups`, `pipe`, `pipe2`, `confstr`, `gethostname`, and `getlogin_r` | The scalar bridge checks literal and named element counts for shared and mutable slices of built-in and native integers. The native fixture exercises `pipe`. Complete native record slices are verified by the poll fixture. Nullable array arguments still need their own lowering. |
 | `c-ext-bytes` · 8 | `dirent.h` `getdents64`, `stdio.h` `fread`, `fwrite`, and `snprintf`, `unistd.h` `read`, `write`, `pread`, and `pwrite` | The scalar bridge checks byte counts and products for shared and mutable slices, including native integer factors. The native fixtures exercise `fread`, `fwrite`, and bounded `snprintf`, including zero capacity and an oversized count. Guarded declarations also need target selection. |
 | `c-ext-callback` · 2 | `stdlib.h` `atexit` and `at_quick_exit` | Stage 2 passes a direct scalar function reference with executable lifetime and checks the native registration prototype with Clang. The registered function remains valid through the corresponding process exit. |
 | `c-ext-cstr` · 54 | Text inputs in `dirent.h`, `fcntl.h`, `math.h`, `signal.h`, `spawn.h`, `stdio.h`, `stdlib.h`, `sys/stat.h`, and `unistd.h` | Shared and mutable byte slices have checked, call-scoped conversion. Mutable views get full-length copy-back, and borrowed results are copied while that storage is live. |
@@ -447,7 +447,7 @@ C11, C17, and C23 on both architectures. On glibc, `O_DIRECTORY`, `O_DIRECT`,
 | `F_SETLKWTIMEOUT`, `F_OFD_SETLKWTIMEOUT`, `flocktimeout` | Darwin's two timed variants take a native `Lock` and the original `<time.h>` `Stamp` by value in `TimedLock`. Separate fixture runs verify contention returns `ETIMEDOUT` and the same command acquires the lock after release. [Nested native records #546](https://github.com/wove-lang/wove/issues/546) |
 | Darwin open, path, allocation, and descriptor commands | The fixture checks 72 Darwin-specific constants and the `F_SETLEASE_ARG` encoder. The provider keeps the native unsigned type of `O_POPUP`. These spellings also appear in the earlier public XNU header. [XNU fcntl.h](https://github.com/apple-oss-distributions/xnu/blob/xnu-11215.1.10/bsd/sys/fcntl.h) |
 | `AT_NODELETEBUSY`, `AT_RESOLVE_BENEATH`, `AT_UNIQUE`, `F_DUPFD_CLOFORK`, `F_RDADVISEV`, `F_RDADVISEV_NOAGE`, `O_RESOLVE_BENEATH`, `O_UNIQUE` | All eight constants are exposed as optional `i32` on Darwin. macOS SDK 27.2 supplies each in C11, C17, and C23 on both architectures. The fixture checks each native value and the import diagnostic on SDKs without the definition. [Compiler prerequisite #539](https://github.com/wove-lang/wove/issues/539) |
-| glibc path, directory notification, allocation, seal, descriptor, and splice flags | The fixture checks 73 constants, including unsigned `DN_MULTISHOT` and the architecture-specific values of `O_DIRECT` and `O_TMPFILE`. The glibc re-exports `F_OK`, `R_OK`, `W_OK`, and `X_OK` are provided by `unistd.wove`. [glibc fcntl constants](https://github.com/bminor/glibc/blob/glibc-2.39/sysdeps/unix/sysv/linux/bits/fcntl-linux.h) · [Linux allocation flags](https://github.com/torvalds/linux/blob/v6.8/include/uapi/linux/falloc.h) |
+| glibc path, directory notification, allocation, seal, descriptor, and splice flags | The fixture checks 73 constants, including unsigned `DN_MULTISHOT` and the architecture-specific values of `O_DIRECT` and `O_TMPFILE`. The glibc re-exports `F_OK`, `R_OK`, `W_OK`, and `X_OK` are provided by `unistd.h.wove`. [glibc fcntl constants](https://github.com/bminor/glibc/blob/glibc-2.39/sysdeps/unix/sysv/linux/bits/fcntl-linux.h) · [Linux allocation flags](https://github.com/torvalds/linux/blob/v6.8/include/uapi/linux/falloc.h) |
 | `F_CREATED_QUERY`, `F_DUPFD_QUERY` | Exposed as optional `i32` on Linux. Debian glibc 2.41 declares both query command macros in C11, C17, and C23 on both architectures. [Compiler prerequisite #539](https://github.com/wove-lang/wove/issues/539) |
 | `FALLOC_FL_ALLOCATE_RANGE` | Exposed as optional `i32` on Linux. Debian glibc 2.41 includes Linux UAPI `<linux/falloc.h>` with GNU features. The audited UAPI 6.12.118 headers provide the zero-valued flag in all three C modes on both architectures. [Compiler prerequisite #539](https://github.com/wove-lang/wove/issues/539) |
 | `fcntl_get_seals`, `fcntl_add_seals` | Linux fixed-command bindings preserve the native `int` mask, status and errno. The descriptor stays caller-owned and duplicate/read-only descriptors observe the same inode seals. The grouped private-memfd controls cover exact masks, rejected descriptors/masks, irreversible seal sets, growth/shrink/write enforcement, writable-mapping conflicts and exactly-once cleanup on normal and early returns. The calls use existing native command/tail contracts; GNU header visibility remains Clang's responsibility. [Linux seal operations](https://man7.org/linux/man-pages/man2/F_GET_SEALS.2const.html) · [#1473](https://github.com/wove-lang/wove/issues/1473) |
@@ -1980,7 +1980,7 @@ source and the coverage sections above identify the contracts already enabled.
 | `sys/stat.h` timestamp aliases and host extensions | Represent overlapping timestamp aliases and add separate availability, ownership, and record contracts for host extensions. |
 | `sys/wait.h` `WCORE_DUMPED` | Absent from the audited headers. Nullable `wait3` / `wait4` usage is activated by #1239 using closed #686; it is not a remaining compiler contract. |
 | `unistd.h` `execl`, `execle`, and `execlp` | Marshal each variable-length text operand to a call-scoped C string and supply a typed terminating null. `execle` also needs the environment vector after that null. The open scalar tail supplies neither pointer contract. |
-| `unistd.h` text and returned-alias families, `optarg`, and `getopt` | Check native character storage, termination and returned aliases. Track the retained or reordered argv vector and the lifetime of its borrowed text. Wove `(returns T (from parameter))` applies to ordinary Wove functions. Native returned aliases also need a bridge lifetime contract. |
+| Remaining `unistd.h` text and returned-alias families, `optarg`, and `getopt` | `confstr`, `gethostname`, and `getlogin_r` now use counted native `Char` storage. Other members still need termination, byte-count and returned-alias contracts. Track the retained or reordered argv vector and the lifetime of its borrowed text. Wove `(returns T (from parameter))` applies to ordinary Wove functions. Native returned aliases also need a bridge lifetime contract. |
 | `unistd.h` selector catalogs, `vfork`, and deprecated or removed APIs listed in the final note | Select host and header feature catalogs. Model the shared-address-space control flow of `vfork` before enabling it or any separately supported extension. |
 
 Each corpus file can be checked and round-tripped with the existing Stage 2
@@ -2323,3 +2323,49 @@ No compiler, runtime, seed or new language machinery is added here.
 [LLVM wctype checklist](https://libc.llvm.org/headers/wctype.html) ·
 [Native explicit-locale class contract](https://man7.org/linux/man-pages/man3/wctype.3p.html) ·
 [Native descriptor consumer](https://man7.org/linux/man-pages/man3/iswctype.3p.html)
+
+## Unistd character-buffer queries
+
+The installed `unistd.h.wove` provider and equivalent project bridge expose
+`confstr`, `gethostname`, and `getlogin_r` with mutable native `Char` storage
+and canonical `Size` (`size_t`) capacities. The existing `c-ext-array`
+contract checks the requested extent against the live view and retains its
+exclusive loan through the call. These calls preserve native scalar results
+and `errno`; they do not produce a Wove string or a returned alias.
+
+Use a live buffer and positive capacity. `confstr` returns the full required
+size including NUL, terminates a truncated positive-capacity result, and
+returns zero on an invalid or undefined variable with native `errno` rules.
+Its portable NULL-buffer/zero-size sizing query still needs nullable-array
+lowering. `gethostname` preserves native truncation behavior, which need not
+terminate a short buffer. `getlogin_r` returns zero or a native error number;
+only success supplies a readable terminated name. A missing login session is
+a legitimate error, not an empty name.
+
+Clang JSON facts covered macOS 27.2 and Debian glibc 2.41 headers on arm64
+and x86-64, in C11, C17 and C23 with strict ISO, POSIX, X/Open and extension
+profiles. Darwin declares all three in the tested profiles; glibc requires
+the tested POSIX/X/Open/extension selection. These are native SDK facts,
+not a compiler availability guarantee: Clang processes actual calls and
+reports declarations hidden by the selected C settings.
+
+`_CS_PATH` is a native `int` on all audited targets. The sixteen LLVM
+checklist V8 selectors are absent in both SDKs: the CFLAGS/LDFLAGS/LIBS
+triplets for `_CS_POSIX_V8_ILP32_OFF32`, `_CS_POSIX_V8_ILP32_OFFBIG`,
+`_CS_POSIX_V8_LP64_OFF64`, and `_CS_POSIX_V8_LPBIG_OFFBIG`, plus
+`_CS_POSIX_V8_THREADS_CFLAGS`, `_CS_POSIX_V8_THREADS_LDFLAGS`,
+`_CS_POSIX_V8_WIDTH_RESTRICTED_ENVS`, and `_CS_V8_ENV`.
+
+The grouped native fixture compares all three calls with independently
+loaded C function pointers for one-byte and 1024-byte capacities. It checks
+required sizes, raw statuses, captured `errno`, defined output, termination
+where promised, and the complete suffix outside the supplied capacity.
+Invalid configuration selectors preserve the native failure. The login
+checks accept the real session's native success or failure without creating
+or changing login state. Both bundled and project origins run with ASan and
+UBSan; separate controls reject byte views and oversized native extents.
+
+[LLVM libc unistd checklist](https://libc.llvm.org/headers/unistd.html) ·
+[POSIX confstr](https://pubs.opengroup.org/onlinepubs/9699919799/functions/confstr.html) ·
+[POSIX getlogin](https://pubs.opengroup.org/onlinepubs/9699919799/functions/getlogin.html) ·
+[Linux gethostname](https://man7.org/linux/man-pages/man2/gethostname.2.html)
