@@ -13,8 +13,13 @@ run42 ./response-cli
 "$python" "$actions" --calls "$fixtures/calls-response.jsonc"
 "$python" "$actions" --calls "$fixtures/calls-response-target.jsonc" host.json
 "$python" "$actions" --calls "$fixtures/calls-response-context.jsonc"
-sed '$ s/,$//' 'response db.json' >response-db.json
-"$python" "$actions" --json response-db.json "$fixtures/response-database.jsonc"
+# Clang emits one comma-terminated JSON fragment per generated compilation.
+sed 's/,$//' 'response db.json' >response-db.jsonl
+test -s response-db.jsonl
+while IFS= read -r record; do
+	printf '%s\n' "$record" >response-db.json
+	"$python" "$actions" --json response-db.json "$fixtures/response-database.jsonc"
+done <response-db.jsonl
 
 # A caller-supplied mixed assembly/C response cannot make its first input stand in for the generated C context.
 if [ "$(uname -s)" = Linux ]; then
@@ -30,8 +35,13 @@ if [ -s mixed.err ]; then
 fi
 run42 ./response-mixed
 "$python" "$actions" --calls "$fixtures/calls-response-mixed.jsonc"
-sed '$ s/,$//' 'response db.json' >response-db.json
-"$python" "$actions" --json response-db.json "$fixtures/response-database.jsonc"
+# Clang emits one comma-terminated JSON fragment per generated compilation.
+sed 's/,$//' 'response db.json' >response-db.jsonl
+test -s response-db.jsonl
+while IFS= read -r record; do
+	printf '%s\n' "$record" >response-db.json
+	"$python" "$actions" --json response-db.json "$fixtures/response-database.jsonc"
+done <response-db.jsonl
 
 # Only Clang expands the target/SDK response; its effective generated frontend context remains explicit.
 head -n 1 "$fixtures/foreign.rsp" >target.rsp
