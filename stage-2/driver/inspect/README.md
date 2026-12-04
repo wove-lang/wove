@@ -382,6 +382,21 @@ planner does not publish a completed call array on failure. Native facts require
 for planning are capability gaps, not invented types or semantic errors. Ordinary
 compiler invocation performs none of the reference projection work.
 
+Checked nominal type descriptors include a compact `target` with their canonical
+defining `path`, half-open `name_span` and one-based `location`. Use the returned
+path and name-span start with `inspect declaration FILE BYTE_OFFSET [ROOT]`, or
+pass its line/column through the existing coordinate selector. Keep the same root
+and selection context; no spelling-discovery query is needed. Targets belong to
+the enclosing response's saved snapshot. Refresh after source edits, and do not
+assume separate query kinds have identical snapshot fingerprints.
+
+Nested parameter, result, element and optional types share this target
+projection. Callable signatures retain their existing scalar-only operand
+boundary. A generic instance points to its authored generic definition while
+its existing `specialization` stays separate. `target:null` means the checked
+descriptor has no available authored origin; no location is inferred from a use
+or a failed body. Targets add no type-use analysis or native work.
+
 ## Checked callable aliases
 
 `inspect declaration --checked` selects callable-alias definitions and either
