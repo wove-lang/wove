@@ -54,3 +54,8 @@ remain inside the borrow; type prefixes and metadata retain their own roles.
 Compact array heads such as `([]i32 2)` normalize to `([] i32 2)` in the
 compiler-needed subset. The extent remains an explicit ordinary operand,
 and the seed retains its existing element and storage capabilities.
+
+Bracket ranges in function bodies normalize `data[start..end]` to the existing
+`([]:range data start end)`, including `&data[start..end]`. Both `u32` endpoints
+are required. The seed retains its named-source subset and canonical range
+backing, permission, bounds and loan checks; ordinary indexing is unchanged.

@@ -17,6 +17,13 @@ source trees retain the original token spelling for formatting and spans;
 element identity, extent validation and storage admission remain with the
 ordinary type readers.
 
+Bracket ranges such as `bytes[start..end]` normalize to the existing
+`[]:range` operation with receiver, start and end operands in source order.
+The delimiter cache reserves both endpoint subtrees before construction;
+quoted text, metadata and nested endpoint delimiters retain their own roles.
+Raw trees and formatting keep the authored bracket spelling. Scalar planning
+retains the canonical `u32`, backing, bounds, permission and lifetime rules.
+
 Call `source_diagnostic` once on the shared byte slice before tokenization.
 The admission check covers the entire view, including bytes in quoted metadata.
 Pass the same bytes to `scan_token` after a successful check.
