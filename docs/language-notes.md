@@ -7,7 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 Expanded rules and current limitations. Start with the [quick reference](../QUICK-REFERENCE.md) for syntax and common operations.
 
-[Function values](#function-values) · [Generic struct fields](#generic-struct-fields) · [Integer bounds](#integer-bounds) · [Arrays and borrows](#arrays-and-borrows) · [Record options](#record-options) · [Worker pools](#worker-pools) · [C interop](#c-interop) · [Timing](#timing)
+[Function values](#function-values) · [Generic operations](#generic-operations) · [Generic struct fields](#generic-struct-fields) · [Integer bounds](#integer-bounds) · [Arrays and borrows](#arrays-and-borrows) · [Record options](#record-options) · [Worker pools](#worker-pools) · [C interop](#c-interop) · [Timing](#timing)
 
 ## Function values
 
@@ -43,6 +43,41 @@ This preserves the contained value's ordinary move, borrowing, layout and
 cleanup requirements. It adds no constructor, borrowed transport or recursive
 layout permission. Invalid argument kinds, distinct nominal types and infinite
 inline layouts remain errors.
+
+## Generic operations
+
+A compile-time operation parameter may be untyped, `(fn Before)`, or require
+an exact signature, `(fn Before (fn-type (params T T) (returns bool)))`.
+The requirement can use the enclosing generic types and constants. For example,
+`(fn Read (fn-type (params (& ([] T N))) (returns u32)))` requires the exact
+view element, access and extent after `T` and `N` are substituted.
+
+Every typed operation is checked against its supplied concrete Wove function
+when the enclosing function is specialized, including operations its body does
+not call. Ordered parameter types, arity, nominal identity, ownership, access,
+extents and result contracts must agree. Imported aliases retain the defining
+identity. Forwarding an operation into another generic preserves that identity;
+repeated applications keep the existing specialization reuse rules. Untyped
+operations retain their existing checks where the generic body calls them.
+
+This requirement describes a direct Wove function. It uses the direct signature
+type rules, including supported records and array owners; it does not broaden
+the scalar ABI of stored function values. Existing restrictions on generic type
+arguments and optional substitutions still apply.
+
+The `fn-type` parameters are unnamed. They introduce no `from` syntax or new
+return-transport contract. A supplied function's paired parameter lender or
+result provenance cannot be discarded to satisfy a requirement. Such functions
+remain usable through the existing untyped operation path when its ordinary
+body checks succeed. The annotation's fields and single-result grammar are checked even if the
+generic is never instantiated; type resolution still occurs on specialization.
+
+A resolved mismatch reports `generic.operation_signature_mismatch` at the
+supplied operation, with its concrete declaration and required signature as
+related evidence. Expected and supplied signatures retain exact checked types;
+nominal text includes its defining path and original name offset to distinguish
+same-spelled declarations. Access, exact extents and zero-based lender/scratch
+formal positions are retained in the diagnostic text.
 
 ## Integer bounds
 
