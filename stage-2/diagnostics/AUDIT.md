@@ -853,3 +853,17 @@ fixed extent and element initializer and standalone Type.alloc have separate
 roles, not runtime count operands. Names, calls, moves, loans, malformed
 forms, literal magnitude priority and unproved results keep their contracts.
 Both output formats share the same owned message and canonical type names.
+
+## Exact repeated element value types
+
+[#1842](https://github.com/wove-lang/wove/issues/1842), under #826, uses
+centrally reserved reason 52, `array_repeat_value_type_mismatch`, and public
+`array.repeat_value_type_mismatch`. Only the single direct value root of a
+completed kind-72 repeat can project its existing Source24 mismatch. The
+original span, copied exact element seed and selected fixed layout's closed
+builtin element code must agree with the captured unequal scalar proof.
+Extent, enclosing-result, owning-repeat, arity and earlier failures retain
+priority. Fixed lists, runtime allocation counts and unproved results keep
+their separate contracts. Projection is failure-only and uses indexed retained
+rows; no storage, resolver or traversal is added. Both renderers share the
+ordinary owned two-type message without invented ordinals or provenance.
