@@ -7,6 +7,7 @@
 #define OPTIONAL_SAMPLE(value) ((float)(value))
 #elif defined(ENABLE_OPTIONAL_VALUE)
 static int reads;
+static int named_reads;
 
 // Reading the live expression evaluates the native call once.
 static inline float sample_value(void) {
@@ -14,9 +15,9 @@ static inline float sample_value(void) {
 	return 42.0f;
 }
 
-// Expose the count without changing it.
-static inline int sample_reads(void) { return reads; }
+// Observe the named macro identity and its underlying live expression together.
+static inline int sample_reads(void) { return named_reads == reads ? reads : -1; }
 
 #define OPTIONAL_SAMPLE_BASE (sample_value())
-#define OPTIONAL_SAMPLE OPTIONAL_SAMPLE_BASE
+#define OPTIONAL_SAMPLE (++named_reads, OPTIONAL_SAMPLE_BASE)
 #endif
