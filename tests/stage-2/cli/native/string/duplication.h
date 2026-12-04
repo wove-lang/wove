@@ -8,12 +8,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-static uint32_t fixture_dup_calls;
-static uint32_t fixture_dup_releases;
-static uint32_t fixture_dup_failures;
-static int fixture_dup_fail;
-static int fixture_dup_seed;
-static void *fixture_dup_pending;
+// One linked fixture owner shares tracking across the generated native units.
+extern uint32_t fixture_dup_calls;
+extern uint32_t fixture_dup_releases;
+extern uint32_t fixture_dup_failures;
+extern int fixture_dup_fail;
+extern int fixture_dup_seed;
+extern void *fixture_dup_pending;
 
 // Invoke the native allocation independently of the controlled public-call aliases below.
 static inline char *fixture_dup_reference(const char *text, size_t maximum, int bounded)
