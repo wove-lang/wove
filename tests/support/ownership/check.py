@@ -26,7 +26,7 @@ def execute(command, directory, name):
 
 
 # Retain actual aggregation bytes and grouping while substituting only the independently tracked runtime input.
-def tracked_aggregation(directory, emitted, inventory):
+def tracked_aggregation(directory, emitted, inventory, runtime_override=None):
     instrumented = directory / "tracked"
     instrumented.mkdir()
     by_name = {row["name"]: row for row in inventory["files"]}
@@ -39,7 +39,8 @@ def tracked_aggregation(directory, emitted, inventory):
         source = emitted.parent / row["name"]
         if row["name"] == runtime_name:
             os.link(source, instrumented / "tracked-runtime-original.c")
-            shutil.copyfile(Path(__file__).with_name("runtime.c"), instrumented / runtime_name)
+            replacement = Path(runtime_override) if runtime_override is not None else Path(__file__).with_name("runtime.c")
+            shutil.copyfile(replacement, instrumented / runtime_name)
         else:
             os.link(source, instrumented / row["name"])
     return instrumented
