@@ -514,7 +514,7 @@ checked generic instances that share one authored span.
 
 `coverage.uses` is `checked_function_bodies`. Module initializers, import-selector
 mentions, compile-time/type/metadata uses and native values are outside this
-inventory. Unchecked template bodies keep the result partial. Unavailable or
+inventory. Unchecked template bodies and unproven source origins keep the result partial. Unavailable or
 failed body facts yield `references:null`, preserving the original diagnostic;
 they never become a complete empty read set. Checked declaration queries expose
 the same canonical definition without requesting the reference array.
