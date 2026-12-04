@@ -19,7 +19,9 @@ All rejecting packets remain byte-identical.
 The existing graph consumer gains an `expect-emitted` record containing those
 three source-coordinate fields. Its shared emission reader validates the full
 existing `ok BYTE_COUNT FILE START END` frame and requires BYTE_COUNT to equal
-the complete UTF-8 payload extent. It compares all three authored coordinates
+the complete UTF-8 payload extent. The configured emission record also requires
+a nonempty payload, preserving the old requirement for an emitted payload.
+It compares all three authored coordinates
 exactly. The native compilation path reuses that same byte-frame reader.
 No C syntax, declaration or compatibility is interpreted, and no new framework,
 compiler checker or product feature is added.
@@ -29,6 +31,8 @@ that the shared reader still feeds real native compilation/linking and its
 expected exit-42 execution. Four mutations of its real opaque packet reject a
 wrong reported width, truncated payload, extra payload and missing origin field.
 A self-consistent changed payload width is accepted with unchanged coordinates.
+A separate packet-consumer control rejects a consistently empty frame under
+`expect-emitted`, while the generic reader retains valid empty-frame support.
 These focused controls are retained evidence, not additional permanent cases or
 part of the measured group costs.
 
@@ -44,11 +48,13 @@ compiler or fixture is built. CPU includes the runner and waited children.
 | --- | ---: | ---: |
 | Source-probe invocations | 26 | 26 |
 | Object / link / native execution / host setups | 0 | 0 |
-| Wall seconds | 2.38 | 3.16 |
-| User + system CPU seconds | 2.15 | 2.20 |
+| Wall seconds | 2.38 | 4.11 |
+| User + system CPU seconds | 2.15 | 2.34 |
 
 The final native log contains 26 Clang target observations; the manifest's
 command argv and probe invocation count are unchanged. This pass removes
 incidental width goldens and strengthens complete-frame validation. It does not
-reduce launches or claim a speedup. These costs describe the step after the
+reduce launches or claim a speedup. An earlier passing candidate was retained
+separately before the explicit nonempty guard; final affected groups were
+qualified again on the frozen final consumer. These costs describe the step after the
 overlap pass and must not be added as another independent group to its totals.

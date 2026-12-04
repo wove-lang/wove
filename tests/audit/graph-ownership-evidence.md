@@ -38,8 +38,8 @@ runner and waited children.
 | Source-probe invocations | 8 | 8 |
 | Native compiler/link invocations | 2 | 2 |
 | Native executions / native directory setups | 2 / 2 | 2 / 2 |
-| Wall seconds | 3.93 | 1.60 |
-| User + system CPU seconds | 0.88 | 0.91 |
+| Wall seconds | 3.93 | 2.29 |
+| User + system CPU seconds | 0.88 | 0.88 |
 
 This removes width goldens without reducing launches or claiming a speedup.
 The timings are one observed pair. These were the last two fixed success-width

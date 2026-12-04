@@ -184,7 +184,8 @@ def check_manifest(probe, manifest):
 		actual = run.stdout.splitlines()
 		# Successful emission compares authored coordinates after validating every payload byte.
 		if run.returncode == 0 and expected[0].startswith("emitted "):
-			coordinates, _ = read_emission(run.stdout, label)
+			coordinates, source = read_emission(run.stdout, label)
+			assert source, (label, "empty emitted payload")
 			actual[0] = "emitted " + " ".join(coordinates)
 		if prefix:
 			actual = actual[:len(expected)]
