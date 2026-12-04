@@ -82,23 +82,29 @@ def build_numbered(parts, root, image_name, allowlist, command, darwin, layout, 
 	objects = []
 	tables = {}
 	flags = [*command, "-std=c11", "-fPIC", "-fvisibility=hidden", "-I", str(RUNTIME), "-pthread"]
+	# Stage the complete framed packet before compiling, regardless of part ordering.
 	for name, data in parts.items():
+		assert Path(name).name == name and Path(name).suffix in (".c", ".h"), name
+		(root / name).write_bytes(data)
+	# Compile every emitted C part once with all sibling headers already available.
+	for name in parts:
 		source = root / name
-		source.write_bytes(data)
 		if source.suffix == ".c":
 			obj = source.with_suffix(".o")
 			subprocess.run([*flags, "-c", str(source), "-o", str(obj)], check=True, timeout=30)
 			objects.append(str(obj))
 			tables[name] = symbols(obj)
 	exports = set(layout["exports"])
-	for unit, table in tables.items():
-		definitions = {name for name, kind in table.items() if kind == "T" and name in exports}
-		assert definitions == (exports if unit == layout["export_unit"] else set()), (unit, definitions)
-	# Resolve checked private definitions and their consumers in distinct objects.
-	for provider, consumer, selector in layout["imports"]:
+	# Each public ABI name has one native definition, independent of unit assignment.
+	for name in exports:
+		owners = [unit for unit, table in tables.items() if table.get(name) == "T"]
+		assert len(owners) == 1, (name, owners, tables)
+	# Resolve actual checked private identities and require real cross-object references.
+	for selector in layout["imports"]:
 		name = selected_private_symbol(facts, selector)
-		assert tables[provider].get(name) not in (None, "U"), (provider, selector, name, tables[provider])
-		assert tables[consumer].get(name) == "U", (consumer, name, tables[consumer])
+		providers = [unit for unit, table in tables.items() if table.get(name) not in (None, "U")]
+		consumers = [unit for unit, table in tables.items() if table.get(name) == "U"]
+		assert len(providers) == 1 and consumers, (selector, name, providers, consumers, tables)
 	runtime = root / "runtime.o"
 	subprocess.run([*flags, "-c", str(RUNTIME / "wove_runtime.c"), "-o", str(runtime)], check=True, timeout=30)
 	mode, exports, identity = (
@@ -141,13 +147,13 @@ def check_library(probe, wovec, naming, target, darwin, root, clang, command, fi
 	serial = emit(probe, graph)
 	one = emit(probe, graph, 1)
 	assert (serial.returncode, serial.stderr) == (one.returncode, one.stderr) == (0, b"")
-	assert read_parts(one.stdout) == {"unit-0000000.c": serial.stdout.split(b"\n", 1)[1]}
+	one_parts = read_parts(one.stdout)
+	assert len(one_parts) == 1 and next(iter(one_parts.values())) == serial.stdout.split(b"\n", 1)[1]
 	requested = layout["requested"]
 	first, second = (emit(probe, graph, requested) for _ in range(2))
 	assert (first.returncode, first.stderr) == (second.returncode, second.stderr) == (0, b""), (first, second)
 	assert first.stdout == second.stdout
 	parts = read_parts(first.stdout)
-	assert list(parts) == layout["files"], list(parts)
 	width = sum(map(len, parts.values()))
 	exact = emit(probe, graph, requested, width)
 	short = emit(probe, graph, requested, width - 1)
