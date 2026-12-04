@@ -11,7 +11,8 @@ native argument forwarding, native entry effects, suffix guards and normal
 plus early owned-context destruction. The odd unmatched swab byte is unread.
 
 One fatal-control executable per origin isolates input/output positive bounds
-and strict unannotated negative-count rejection. Check-only controls preserve
-ordinary element types, explicit null exclusion, exclusive-loan overlap and
+and strict `c-ext-bytes` negative-count rejection, including positive native-width
+overflow and built-in signed bounds. Check-only controls preserve
+ordinary element types, writable output, explicit null exclusion, exclusive-loan overlap and
 the count-only policy's declared arity. No resource/session state or alternate
 compiler runner is needed.

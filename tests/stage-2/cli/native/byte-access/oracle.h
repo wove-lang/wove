@@ -11,6 +11,7 @@
 typedef struct byte_context { int observations; } byte_context;
 static int byte_live, byte_drops, byte_phase, byte_errors;
 static ssize_t byte_expected_count;
+static uintptr_t byte_input_address, byte_output_address;
 static void (*volatile byte_native_swab)(const void *, void *, ssize_t) = swab;
 // Release only this fixture's owner and count exactly one destruction per scope.
 static inline void bytes_drop(byte_context *context) {
@@ -29,8 +30,11 @@ static inline byte_context *bytes_new(void) {
 static inline void bytes_fill(void *output, size_t capacity) { memset(output, 0x5a, capacity); }
 // Supply a native-width negative extreme without narrowing through Wove i32.
 static inline ssize_t bytes_min_count(void) { return -SSIZE_MAX - 1; }
+// Supply a large positive native count that cannot fit a Wove view.
+static inline ssize_t bytes_max_count(void) { return SSIZE_MAX; }
 // Begin a fresh argument-evaluation observation without borrowing the live owner.
 static inline int bytes_ticket(void) {
+ if (byte_phase != 0 && byte_phase != 3) ++byte_errors;
  byte_phase = 1;
  return 17;
 }
@@ -41,9 +45,16 @@ static inline ssize_t bytes_count(ssize_t count) {
  byte_expected_count = count;
  return count;
 }
+// Remember only numeric addresses, without retaining a dereferenceable loan.
+static inline void bytes_remember(const void *input, const void *output, size_t input_size, size_t output_size) {
+ (void)input_size;
+ (void)output_size;
+ byte_input_address = (uintptr_t)input;
+ byte_output_address = (uintptr_t)output;
+}
 // Record native entry even for nonpositive counts and copy only the promised access extent.
 static inline void bytes_forward(byte_context *context, int ticket, const void *input, void *output, ssize_t count) {
- if (byte_phase != 2 || ticket != 17 || count != byte_expected_count || input == NULL || output == NULL) ++byte_errors;
+ if (byte_phase != 2 || ticket != 17 || count != byte_expected_count || input == NULL || output == NULL || (uintptr_t)input != byte_input_address || (uintptr_t)output != byte_output_address) ++byte_errors;
  byte_phase = 3;
  ++context->observations;
  if (count > 0) memcpy(output, input, (size_t)count);
