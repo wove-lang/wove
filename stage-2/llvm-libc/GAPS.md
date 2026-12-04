@@ -1981,7 +1981,7 @@ source and the coverage sections above identify the contracts already enabled.
 | `sys/wait.h` `WCORE_DUMPED` | Absent from the audited headers. Nullable `wait3` / `wait4` usage is activated by #1239 using closed #686; it is not a remaining compiler contract. |
 | `unistd.h` `execl`, `execle`, and `execlp` | Marshal each variable-length text operand to a call-scoped C string and supply a typed terminating null. `execle` also needs the environment vector after that null. The open scalar tail supplies neither pointer contract. |
 | `unistd.h` text and returned-alias families, `optarg`, and `getopt` | Check native character storage, termination and returned aliases. Track the retained or reordered argv vector and the lifetime of its borrowed text. Wove `(returns T (from parameter))` applies to ordinary Wove functions. Native returned aliases also need a bridge lifetime contract. |
-| `unistd.h` remaining selector catalogs, `vfork`, and deprecated or removed APIs listed in the final note | The inspected pathconf and sysconf catalogs are enabled; concrete SDK omissions are recorded below. Other `_CS_*`, `_POSIX_*` and `_XOPEN_*` names retain their separate native availability. Model the shared-address-space control flow of `vfork` before enabling it or any separately supported extension. |
+| `unistd.h` remaining selector catalogs, `vfork`, and deprecated or removed APIs listed in the final note | The inspected pathconf, sysconf, POSIX and X/Open catalogs are enabled with native scalar types; their concrete SDK omissions are recorded below. `_CS_*` selectors retain their separate native availability. Model the shared-address-space control flow of `vfork` before enabling it or any separately supported extension. |
 
 Each corpus file can be checked and round-tripped with the existing Stage 2
 source probe. This checks Wove structure and metadata layout independently
@@ -2384,3 +2384,46 @@ page selectors have value checks without assuming that two runtime readings
 cannot change. Two Darwin absence cases per origin preserve target-specific
 and feature-specific Clang diagnostics. Address/undefined behavior sanitizer
 builds use the same public compiler and equivalent project bridge.
+
+## POSIX and X/Open feature constants
+
+`unistd.h.wove` exposes 67 additional POSIX and X/Open feature/version
+constants from the LLVM libc unistd checklist using existing scalar, target
+and optional contracts. Clang structured declarations and computed values
+cover C11, C17 and C23 under ISO, POSIX.1-2008, X/Open and extension profiles
+on macOS 27.2 arm64/x86-64 and glibc 2.41-12+deb13u5 aarch64/x86-64 SDKs.
+[LLVM libc unistd checklist](https://libc.llvm.org/headers/unistd.html)
+
+| Native expression type | Wove declaration type |
+| --- | --- |
+| `int` | `i32` |
+| `long` | Canonical `Long` already provided by unistd |
+| `unsigned char` | `u8` |
+
+Twenty-seven names have different native types on Darwin and glibc.
+Ordinary conditional declarations preserve that distinction. For example,
+`_POSIX_TIMERS` has type `i32` on the inspected Darwin SDK and `Long` on
+glibc. `_POSIX_VDISABLE` retains Darwin's unsigned byte and glibc's integer.
+Callers can use explicit integer conversion when combining these target-native
+values with other scalar types. Zero, negative and version-coded values are
+preserved as header expressions.
+
+Ten names use existing optional metadata: the Darwin-only `_POSIX2_FORT_RUN`,
+`_POSIX2_UPE` and `_XOPEN_CRYPT`; glibc's `_POSIX_ASYNC_IO` and the two
+`_POSIX_THREAD_ROBUST_PRIO_*` declarations; and the four `_POSIX_V7_*` ABI
+constants whose exposure varies with the glibc architecture/profile. Using an
+unavailable constant preserves the native Clang failure. Equivalent project
+bridges use the same declarations, target selection and effective C settings.
+
+Both inspected SDK families omit `_POSIX2_SYMLINKS`, `_POSIX_DEVICE_CONTROL`,
+`_POSIX_FALLOC`, `_POSIX_PRIO_IO`, `_POSIX_SUBPROFILE`, `_POSIX_SYNC_IO`,
+`_POSIX_TIMESTAMP_RESOLUTION`, the four `_POSIX_V8_*` ABI constants and
+`_XOPEN_UUCP`. These names remain disabled for that concrete SDK availability
+reason; activation needs native declarations and type/value evidence.
+
+The grouped fixture uses one C17 extension-profile native process per
+provider origin and platform. Independent typed C arrays and `_Generic`
+assertions verify every available constant and its native type under address
+and undefined behavior sanitizers. Bounded target/profile absence cases
+retain Clang diagnostics. The fixture follows native architecture-dependent
+availability without per-member process setup or new compiler support.
