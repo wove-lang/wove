@@ -16,7 +16,7 @@ metadata; owning and native aliases; generic and imported origins; UTF8/CRLF;
 and valid constructions. Unknown types/variants, incompatible results, malformed
 metadata and missing ownership moves retain their earlier diagnostic and span.
 
-The native CLI manifest adds JSON/human checks, selected check/cc/bin failures,
+The native CLI manifest adds JSON/human checks, selected check/build failures,
 poisoned output preservation and five strict accepted native runs. The graph
 manifest checks 31 rejecting programs with context capture. Native aliases need
 facts absent from the lightweight graph probe and are covered by the public CLI.
