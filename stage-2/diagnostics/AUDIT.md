@@ -1001,3 +1001,26 @@ producing `missing_variant_count` rather than call/value-count fields. No owning
 name list, new envelope field, resolver, successful-path scan or policy change is
 added. Names and snapshots are owned before presentation, and unavailable
 optional evidence is omitted without reconstructing provenance.
+
+## Duplicate struct field initializers
+
+[#1902](https://github.com/wove-lang/wove/issues/1902), under #826, uses reason
+61, `duplicate_struct_field_initializer`, and `struct.duplicate_field_initializer`.
+Only the existing constructor target-equality guard sets it. Source33 and the
+later authored field-token primary remain unchanged. The guard already has the
+first matching initializer row, so no search, successful-path traversal, count
+or owner collection is added. The related span is that entire first authored
+initializer form in the constructor/caller file, never the selected layout's
+field-definition namespace. Invalid optional raw-row/source evidence is omitted.
+
+The existing fixed original-location slot carries this reason-scoped prior site.
+Ordinary expression transport and admitted typed constant-table forwarding retain
+it; direct global constructor forms retain their earlier admission errors. Both
+renderers share an owned primary field spelling, a precise message and the actual
+first-initializer label. Only non-warning Source33 with a source primary accepts
+this cause; unrelated facts and invalid/foreign/nonpreceding locations are dropped.
+Existing reasons32/42/43, result/layout/scoped admission, shape/lookup order and
+duplicate-before-unevaluated-value precedence remain unchanged. The admitted
+project-native guard shares these Wove initializer checks without revalidating C,
+adding admission or changing required native facts/error72. Missing fields and
+broader type explanations remain separate.
