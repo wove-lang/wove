@@ -152,7 +152,7 @@ def prepare_tool(root, clang, options, target):
 
 
 # Check header queries and the optional compiler launch in their original order.
-def check_tool_calls(root, options, fixtures):
+def check_tool_calls(root, options, fixtures, retained=None):
 	log = root / "clang.jsonl"
 	calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 	# External host recipes may select native argv by complete words, preserving the original journal.
@@ -189,7 +189,13 @@ def check_tool_calls(root, options, fixtures):
 			expected.append(builds)
 	# Cost fixtures count selected invocation shapes without fixing unrelated frontend queries.
 	if "counts" in options:
+		patterns = {}
+		if any("{source}" in pattern or "{object}" in pattern for pattern in options["counts"]):
+			from generation_calls import generation_patterns
+			patterns = generation_patterns(root / artifact_path(root, retained), calls)
 		for pattern, count in options["counts"].items():
+			from tool_calls import text
+			pattern = text(pattern, patterns)
 			actual = sum(bool(re.search(pattern, json.dumps(arguments))) for arguments in calls)
 			assert actual == count, (pattern, actual, count, calls)
 		# Exact call ordering remains available when the manifest also declares it.
@@ -383,7 +389,7 @@ def check_case(compiler, clang, runtime, fixtures, row, values=None):
 		assert all(path.read_bytes() == original for path, original in preserved.items()), label
 		# Check optional probes before inspecting published artifacts.
 		if tool:
-			check_tool_calls(root, tool, fixtures)
+			check_tool_calls(root, tool, fixtures, retained)
 		# Check-only runs and rejected publication preserve the existing entries and their contents.
 		if preserve:
 			after = publication_snapshot(root)
