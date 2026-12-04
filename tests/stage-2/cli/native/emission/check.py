@@ -53,8 +53,10 @@ def check_case(first, second, fixtures, label, case):
 			path.write_bytes(bytes(range(cycle["width"])) * cycle["repeat"])
 
 		entry = root / case["entry"]
-		first_command = [first, "build", entry, "-o", "first"]
-		second_command = [second, "build", entry, "-o", case["output"]]
+		# Compare both compilers with the same optimization and caller-relative project headers.
+		flags = ["--cflag=-O1", "--cflag=-I."]
+		first_command = [first, "build", entry, "-o", "first", *flags]
+		second_command = [second, "build", entry, "-o", case["output"], *flags]
 		subprocess.run(first_command, cwd=root, check=True, timeout=30)
 		subprocess.run(second_command, cwd=root, check=True, timeout=30)
 		retained = root / case["retained"]
