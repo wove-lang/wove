@@ -146,23 +146,30 @@ def check_native(probe, case, layout, parts):
 # Verify determinism, one-unit compatibility, real linkage, and atomic output on rejection.
 def check_case(probe, case):
 	baseline = None
+	widths = {}
 	# Rejected graphs exercise the private gate and canary checks without compiling units.
 	if "layouts" in case:
 		baseline = emit(probe, case)
 		assert baseline.returncode == 0 and not baseline.stderr, (case["name"], baseline)
 	for layout in case.get("layouts", []):
 		first = emit(probe, case, layout["requested"], layout.get("capacity"))
-		second = emit(probe, case, layout["requested"], layout.get("capacity"))
-		assert (first.returncode, first.stderr) == (second.returncode, second.stderr) == (0, b""), (case["name"], first, second)
-		assert first.stdout == second.stdout, (case["name"], layout["requested"])
+		assert (first.returncode, first.stderr) == (0, b""), (case["name"], first)
 		parts = read_parts(first.stdout)
+		widths[layout["requested"]] = sum(map(len, parts.values()))
+		# Exact-fit checks derive only the framed byte extent, leaving emitted C opaque.
+		capacity = widths[layout["requested"]] if layout.get("boundary") else layout.get("capacity")
+		second = emit(probe, case, layout["requested"], capacity)
+		assert (second.returncode, second.stderr) == (0, b""), (case["name"], second)
+		assert first.stdout == second.stdout, (case["name"], layout["requested"])
 		assert list(parts) == layout["files"], (case["name"], list(parts), layout["files"])
 		# One effective unit must retain every byte of the default serial emission.
 		if len(parts) == 1:
 			assert next(iter(parts.values())) == baseline.stdout.split(b"\n", 1)[1], case["name"]
 		check_native(probe, case, layout, parts)
 	for rejected in case.get("rejected", []):
-		result = emit(probe, case, rejected["requested"], rejected.get("capacity"))
+		# A short-buffer row uses the successful packet for the same requested width.
+		capacity = widths[rejected["requested"]] - 1 if rejected.get("short") else rejected.get("capacity")
+		result = emit(probe, case, rejected["requested"], capacity)
 		assert result.returncode == 1 and not result.stderr and result.stdout.decode() == rejected["stdout"], (case["name"], result)
 
 
