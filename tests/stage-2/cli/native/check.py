@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 
 # Keep sibling helpers available when controls load this runner through importlib.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from host_recipe import check_step, read_recipe, snapshot
+from host_recipe import check_step, read_recipe, snapshot, resolve
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "support/native"))
 from artifacts import module_inventory
 
@@ -78,6 +78,29 @@ def check_timing(label, stderr, expected):
 	return b"".join(lines[:-1])
 
 
+# Resolve explicit source-bound anchors from staged bytes before the command can touch inputs.
+def diagnostic_expectation(diagnostic, root, compiler, values):
+	if diagnostic == "-":
+		return diagnostic
+	records = json.loads(diagnostic)
+	# Every unanchored packet field remains an exact part of the existing comparison.
+	for record in records if isinstance(records, list) else [records]:
+		location = record.get("location", {})
+		# Only the primary source bounds opt into the existing byte-anchor vocabulary.
+		for bound in ("start", "end"):
+			value = location.get(bound)
+			if not isinstance(value, dict) or set(value) != {"offset"}:
+				continue
+			anchor = value["offset"]
+			needle = resolve(anchor["needle"], root, str(compiler), values or {}).encode()
+			data = (root / anchor["file"]).read_bytes()
+			first = data.find(needle)
+			if not needle or first < 0 or data.find(needle, first + 1) >= 0:
+				raise ValueError(f"source-bound anchor must occur exactly once: {anchor}")
+			location[bound] = resolve(value, root, str(compiler), values or {})
+	return records
+
+
 # Check statuses and streams independently for compilation and execution.
 def check_phase(label, phase, result, expected, fixtures, diagnostic="-"):
 	assert result.returncode == int(expected["exit"]), (label, phase, result)
@@ -85,7 +108,7 @@ def check_phase(label, phase, result, expected, fixtures, diagnostic="-"):
 	stderr = check_timing(label, result.stderr, expected["timing"]) if "timing" in expected else result.stderr
 	# Compare one compact JSON record per line, retaining the order of check entries.
 	if diagnostic != "-":
-		records = json.loads(diagnostic)
+		records = json.loads(diagnostic) if isinstance(diagnostic, str) else diagnostic
 		if not isinstance(records, list):
 			records = [records]
 		assert stderr.count(b"\n") == len(records), (label, phase, stderr)
@@ -359,6 +382,7 @@ def check_case(compiler, clang, runtime, fixtures, row, values=None):
 				os.link(root / source["hardlink"], root / destination)
 			elif isinstance(source, dict) and "symlink" in source:
 				(root / destination).symlink_to(source["symlink"])
+		diagnostic = diagnostic_expectation(diagnostic, root, compiler, values)
 		query_before = {name: snapshot(root / name) for name in entries} if queries else {}
 		# Existing C paths can also be Wove inputs. A failed command must preserve their bytes.
 		existing_c = {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*.c") if path.is_file()}
