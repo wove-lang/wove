@@ -133,21 +133,26 @@ Counts, capacities, indices, range endpoints and indexed-loop positions are `u32
 ```lisp
 (struct Header (fields (size i32)))
 (enum Status (variants (Ok) (Failed i32)))
-(let-mut header (Header.new (size 0i32)))
+(let-mut header (Header:new (size 0i32)))
 (set header/size 42i32)
 (let result (Status:Failed header/size))
 ```
 
 | Use | Write / rule |
 | --- | --- |
-| Construct a struct | `(Header.new (size 0i32))` = `(struct:new Header (size 0i32))`; each field once. |
+| Construct a struct | `(Header:new (size 0i32))` = `(struct:new Header (size 0i32))`; each field once. |
 | Read / write a field | `header/size` = `(struct:get header size)`; `(header/size.set 42i32)` = `(set header/size 42i32)`. |
 | Lend a struct | `&header` / `(&mut header)` for `&Header` / `(mut Header)`. |
-| Allocate a struct | `Header.alloc` = `(struct:alloc Header)`; copyable fields zeroed, owning locals unfilled. |
-| Construct an enum | `Status:Ok`, `(Status:Failed 7i32)`; canonical `(enum:new Status Failed 7i32)`. |
-| Default a copyable enum | `Status.alloc`: first variant, zeroed payload. |
+| Allocate a struct | `Header:alloc` = `(struct:alloc Header)`; copyable fields zeroed, owning locals unfilled. |
+| Construct an enum | `(Status:new Failed 7i32)`, `Status:Ok`, `(Status:Failed 7i32)`; canonical `(enum:new Status Failed 7i32)`. |
+| Default a copyable enum | `Status:alloc`: first variant, zeroed payload. |
 | Chain reads | `rows[i]/header/size.gtz`: index, field path, typed operation. |
 | Checked field bound | `(size (:invariant (min-val 0i32)) i32)`; `check` reports provable violations. |
+
+Use `:` for operations on a type and `.` for operations on a value. Type `.new` and
+`.alloc` are rejected. If an enum declares a variant named `new` or `alloc`, the
+matching colon shorthand is ambiguous; use explicit `(enum:new Status new)` or
+`(enum:alloc Status)` to select the intended canonical operation.
 
 ## Control flow
 

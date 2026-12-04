@@ -1085,6 +1085,19 @@ test-native-dependent-generic-fields: $(TEST_COMPILER) $(STAGE2)/generics/field-
 $(STAGE2)/generics/field-frontier: tests/stage-2/generics/field_frontier.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
 	$(call build_unit_program)
 
+# Check colon type constructors through the shared semantic tree and public inspection contract.
+.PHONY: test-native-type-receiver-colon
+test-stage-2-native-cli: test-native-type-receiver-colon
+test-native-type-receiver-colon: $(TEST_COMPILER) $(STAGE2)/source/type-receivers
+	@status=0; "$(STAGE2)/source/type-receivers" || status=$$?; test "$$status" -eq 42
+	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/type-receiver-colon/inspect.jsonc"
+
+$(STAGE2)/source/type-receivers: tests/stage-2/type_receivers/structure.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
 # Check that generic shared descriptors preserve their backing without taking ownership of it.
 .PHONY: test-native-generic-shared-fields-ledgers
 test-stage-2-native-cli: test-native-generic-shared-fields-ledgers

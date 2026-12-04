@@ -79,6 +79,24 @@ nominal text includes its defining path and original name offset to distinguish
 same-spelled declarations. Access, exact extents and zero-based lender/scratch
 formal positions are retained in the diagnostic text.
 
+
+## Nominal type operations
+
+Nominal type operations use colon punctuation: `(Header:new (size 0u32))`,
+`Header:alloc`, `(Status:new Failed 7i32)` and `Status:alloc`. Value operations
+retain dots. The type qualifier is resolved through the ordinary defining-file
+type namespace, including imports and checked specializations; capitalization
+does not select the operation. Canonical `struct:new`, `struct:alloc`, `enum:new`
+and `enum:alloc` keep their existing explicit operands and representation.
+
+Enum variant shorthand such as `Status:Ok` and `(Status:Failed value)` remains.
+When the selected enum declares a variant named `new` or `alloc`, the matching
+colon constructor shorthand is ambiguous and rejects at that operation name.
+Explicit `(enum:new Status new)` and `(enum:alloc Status)` stay unambiguous.
+The obsolete type-dot constructor aliases are rejected; this spelling alignment
+adds no storage, ownership, initialization or borrowing capability.
+
+
 ## Integer bounds
 
 Each primitive integer type provides case-sensitive `TYPE:MIN` and `TYPE:MAX`
