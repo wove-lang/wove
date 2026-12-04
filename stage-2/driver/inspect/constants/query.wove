@@ -1,0 +1,95 @@
+(module inspect_constant_query
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Keep module-value reference coverage explicitly scoped to successfully checked function bodies in the saved graph.")
+
+	(use wove-file "./facts.wove" (only (type ModuleConstant) (type ConstantReferences)))
+	(use wove-file "./render.wove" (only write_constant_declaration write_constant_references))
+	(use wove-file "../plan.wove" (only (type FunctionPlan)))
+	(use wove-file "../position.wove" (only (type InspectPosition)))
+	(use wove-file "../presentation.wove" (only (type InspectPresentation)))
+	(use wove-file "../context/index.wove" (only (type InspectContext)))
+	(use wove-file "../native/context.wove" (only (type InspectScalars)))
+	(use wove-file "../native/render.wove" (only write_inspect_scalars_with_presentation))
+	(use wove-file "../target/context.wove" (only (type InspectTarget)))
+	(use wove-file "../render.wove" (only write_snapshot_response_prefix_with_presentation write_navigation_span))
+	(use wove-file "../fields.wove" (only field_string field_bool field_i32 field_u32))
+	(use wove-file "../../project/snapshot.wove" (only (type ProjectSnapshot)))
+	(use wove-file "../../../json/writer.wove" (only (type JsonWriter) json_begin_object json_end_object json_begin_array json_end_array json_key json_null json_finish))
+
+	(let identity_key "identity_space") (let checked_word "checked_source") (let declaration_key "declaration") (let references_key "references")
+	(let coverage_key "coverage") (let symbols_key "symbols") (let symbols_word "ordinary_module_constants")
+	(let roles_key "roles") (let roles_word "definition, read") (let uses_key "uses") (let bodies_word "checked_function_bodies")
+	(let excluded_key "excluded")
+	(let excluded_word "module initializers, import selector mentions, compile-time/type/metadata uses, native values, unchecked template bodies, executed paths")
+	(let bodies_key "bodies_checked") (let available_key "references_available") (let templates_key "unchecked_templates")
+	(let origin_key "origin_gap") (let ambiguous_key "ambiguous") (let projection_key "projection_error") (let native_key "native_facts_missing")
+	(let diagnostics_key "semantic_diagnostics") (let code_key "code") (let file_key "file") (let span_key "span")
+
+	(fn constant_query_complete
+		(:doc "A selected constant has a complete checked-body read set only after successful publication with no unknown template, origin or capacity coverage.")
+		(params (plan &FunctionPlan) (selected ModuleConstant) (uses &ConstantReferences) (templates bool)) (returns bool)
+		(body (return (selected/file.not-ltz.and (selected/ambiguous.not.and
+			(uses/available.and (uses/origin_gap.not.and (uses/error.eqz.and (templates.not.and plan/native_facts_missing.not)))))))))
+
+	(fn write_constant_response
+		(:doc "Reuse the existing saved-source envelope while withholding stale or failed-body use arrays and preserving the original diagnostic.")
+		(params (output (mut []u8)) (arena &[]u8) (snapshot &ProjectSnapshot) (roots &[][]u8)
+			(config &[]u8) (options &[]u8) (profile &[]u8) (flags &[]u8) (path &[]u8) (position InspectPosition)
+			(digest &[]u8) (error u32) (start u32) (end u32) (current bool) (plan &FunctionPlan)
+			(selected ModuleConstant) (uses &ConstantReferences) (templates bool) (query u32) (query_name &[]u8)
+			(target_info &InspectTarget) (scalars &InspectScalars) (context &InspectContext) (presentation InspectPresentation)) (returns JsonWriter)
+		(body
+			(let files &snapshot/files) (let-mut stack ([]:alloc u8 96u32))
+			(let complete (call constant_query_complete &plan selected &uses templates))
+			(let-mut writer (call write_snapshot_response_prefix_with_presentation (&mut output) (&mut stack) &arena &files &roots
+				snapshot/resolved &config &options &profile &flags &path position (bool true) selected/declaration &digest
+				error start end current &query_name (bool true) complete &target_info presentation))
+			(writer.set (call write_inspect_scalars_with_presentation writer (&mut output) (&mut stack) &scalars presentation))
+			(writer.set (call field_string writer (&mut output) (&mut stack) &identity_key &checked_word))
+			(writer.set (call json_key writer (&mut output) (&mut stack) &declaration_key))
+			(if
+				(:doc "The saved-source witnesses authorize both canonical definition and original use coordinates.")
+				current
+				(then (writer.set (call write_constant_declaration writer (&mut output) (&mut stack) &arena &files &plan selected &context presentation)))
+				(else (writer.set (call json_null writer (&mut output) (&mut stack)))))
+			(if
+				(:doc "Declaration queries share the canonical target; only references queries request the checked read inventory.")
+				(query.eq 1u32)
+				(then
+					(writer.set (call json_key writer (&mut output) (&mut stack) &references_key))
+					(if
+						(:doc "A stale saved graph cannot publish checked source-linked reads.")
+						current
+						(then (writer.set (call write_constant_references writer (&mut output) (&mut stack) &arena &files &plan selected &uses &context presentation)))
+						(else (writer.set (call json_null writer (&mut output) (&mut stack)))))))
+			(writer.set (call json_key writer (&mut output) (&mut stack) &coverage_key))
+			(writer.set (call json_begin_object writer (&mut output) (&mut stack)))
+			(writer.set (call field_string writer (&mut output) (&mut stack) &symbols_key &symbols_word))
+			(writer.set (call field_string writer (&mut output) (&mut stack) &roles_key &roles_word))
+			(writer.set (call field_string writer (&mut output) (&mut stack) &uses_key &bodies_word))
+			(writer.set (call field_string writer (&mut output) (&mut stack) &excluded_key &excluded_word))
+			(writer.set (call field_bool writer (&mut output) (&mut stack) &bodies_key plan/bodies_valid))
+			(writer.set (call field_bool writer (&mut output) (&mut stack) &available_key uses/available))
+			(writer.set (call field_bool writer (&mut output) (&mut stack) &templates_key templates))
+			(writer.set (call field_bool writer (&mut output) (&mut stack) &origin_key uses/origin_gap))
+			(writer.set (call field_bool writer (&mut output) (&mut stack) &ambiguous_key selected/ambiguous))
+			(writer.set (call field_u32 writer (&mut output) (&mut stack) &projection_key uses/error))
+			(writer.set (call field_bool writer (&mut output) (&mut stack) &native_key plan/native_facts_missing))
+			(writer.set (call json_end_object writer (&mut output) &stack))
+			(writer.set (call json_key writer (&mut output) (&mut stack) &diagnostics_key))
+			(writer.set (call json_begin_array writer (&mut output) (&mut stack)))
+			(if
+				(:doc "A failed body retains its original compiler reason and file-relative span without harvesting a partial expression prefix.")
+				plan/bodies/error.gtz
+				(then
+					(writer.set (call json_begin_object writer (&mut output) (&mut stack)))
+					(writer.set (call field_u32 writer (&mut output) (&mut stack) &code_key plan/bodies/error))
+					(writer.set (call field_i32 writer (&mut output) (&mut stack) &file_key plan/bodies/file))
+					(writer.set (call json_key writer (&mut output) (&mut stack) &span_key))
+					(writer.set (call write_navigation_span writer (&mut output) (&mut stack) plan/bodies/start plan/bodies/end))
+					(writer.set (call json_end_object writer (&mut output) &stack))))
+			(writer.set (call json_end_array writer (&mut output) &stack))
+			(writer.set (call json_end_object writer (&mut output) &stack))
+			(return (call json_finish writer))))
+)
