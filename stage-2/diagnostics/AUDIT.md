@@ -833,3 +833,23 @@ and store diagnostics, unresolved names, moved/borrowed sources, malformed
 range shapes, literal range failures, and whole operator/call results without
 a retained mismatch keep their contracts. Both renderers use the same owned
 message and canonical type names.
+
+## Exact runtime allocation count types
+
+[#1838](https://github.com/wove-lang/wove/issues/1838), under #826, uses
+centrally reserved reason50, `array_allocation_count_type_mismatch`, and
+public `array.allocation_count_type_mismatch`. Only an existing Source24
+mismatch at a checked alloc/try-alloc row's exact retained count root can
+supply this role. The original source span, copied u32 seed and captured
+expected key must agree, with an unequal closed actual scalar. The parent
+publishes its count link after shape, element layout, owning-element and
+result compatibility checks; those checks retain their original priority.
+
+Reuse two-type facts at index zero with no parameter identity. No record
+grows and no ordinal, declaration, native/nominal representation, cast or
+repair is inferred. Projection runs only after earlier failed-path contexts;
+there is no new check, lookup or successful-path walk. Repeat's compiletime
+fixed extent and element initializer and standalone Type.alloc have separate
+roles, not runtime count operands. Names, calls, moves, loans, malformed
+forms, literal magnitude priority and unproved results keep their contracts.
+Both output formats share the same owned message and canonical type names.
