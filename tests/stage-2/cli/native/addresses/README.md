@@ -20,3 +20,9 @@ bounds and embedded-NUL input. Check-only controls retain exact native family
 identity despite void-pointer lowering, native Char elements, writable parse
 output and explicit null exclusion. Existing infrastructure stages every case;
 there are no header/prototype audits or per-function native setup processes.
+
+The native record-value extension adds the legacy IPv4 by-value consumers to
+the existing conversion aggregate. It compares classful scalar results and
+reconstructed native records, then proves inet_ntoa snapshots survive an
+independent later native call overwriting its static text. Both local native
+values and freshly returned record expressions use the same direct C ABI.

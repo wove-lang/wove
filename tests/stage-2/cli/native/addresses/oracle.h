@@ -12,6 +12,20 @@ static const char *(*volatile addr_native_format)(int, const void *, char *, soc
 static int (*volatile addr_native_aton)(const char *, struct in_addr *) = inet_aton;
 static in_addr_t (*volatile addr_native_network)(const char *) = inet_network;
 static struct in_addr (*volatile addr_native_makeaddr)(in_addr_t, in_addr_t) = inet_makeaddr;
+static char *(*volatile addr_native_ntoa)(struct in_addr) = inet_ntoa;
+static in_addr_t (*volatile addr_native_netof)(struct in_addr) = inet_netof;
+static in_addr_t (*volatile addr_native_lnaof)(struct in_addr) = inet_lnaof;
+// Compare legacy native value arguments/results without substituting a pointer ABI.
+static inline bool addr_classful(const struct in_addr *address, in_addr_t network, in_addr_t host, const struct in_addr *rebuilt) {
+ struct in_addr expected = addr_native_makeaddr(addr_native_netof(*address), addr_native_lnaof(*address));
+ return network == addr_native_netof(*address) && host == addr_native_lnaof(*address) && rebuilt->s_addr == expected.s_addr;
+}
+// Deliberately reuse static native text; the Wove snapshot must already be independent.
+static inline bool addr_ntoa_overwrite(void) {
+ struct in_addr different;
+ if (addr_native_parse(AF_INET, "203.0.113.99", &different) != 1) return false;
+ return addr_native_ntoa(different) != NULL;
+}
 // Initialize the live native Char view including its suffix guard.
 static inline void addr_fill(char *output, uint32_t count) { memset(output, 0x5a, count); }
 // Read only the suffix excluded by the supplied native capacity.

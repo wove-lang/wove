@@ -464,6 +464,16 @@ an escaping borrow. Argument expressions are captured once in their existing
 order. The policy applies equally to project and bundled bridges and may
 compose with `c-ext-void-ptr`; it does not apply to a size/count product.
 
+A bridge parameter may name a complete non-owning native `struct` directly.
+The argument retains its canonical declared C type, including imports and
+renamed selectors. Wove evaluates it once in the existing argument order and
+passes its captured value; Clang applies the native aggregate ABI. Native
+callees may modify their local copy without changing the caller's record.
+Ordinary type, value and loan checks still apply. An owner, owning field or
+caller-backed borrowed descriptor does not become an implicitly copyable
+native record. Native record globals and unrelated pointer/array contracts
+retain their existing admission rules; a record is never an integer extent.
+
 Native owner parameters borrow the caller's resource for the call. Shared loans
 permit reads; mutable loans require writable ownership and exclude overlapping
 loans. The same rules apply to managed native storage: helpers borrow the active
