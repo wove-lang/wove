@@ -46,6 +46,6 @@ observations from one pair, not a statistical speedup estimate.
 
 All twelve full group runs passed. Isolated case setups fall from 207 to 181;
 installed compiler copies remain one per group. Eight native program runs,
-eight native object compiles and eight links remain on both sides. The
+17 native object compiles and eight links remain on both sides. The
 deterministic benefit is 26 fewer compiler launches, native target observations
 and isolated setups, without dropping a distinct diagnostic or native proof.
