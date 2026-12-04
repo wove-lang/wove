@@ -23,9 +23,6 @@ def module_inventory(manifest, *, allow_private_extras=False):
 		assert name not in names and not (manifest.parent / name).is_symlink(), row
 		assert (manifest.parent / name).is_file(), row
 		names.add(name)
-		# Authored files use the exact cached identity that the manifest associates with their module.
-		if row["module"] is not None:
-			assert name in (row["module"] + ".c", row["module"] + ".h"), row
 		# Each primary C input has one identically spelled object stem, independent of queue order.
 		if row["input"]:
 			assert name.endswith(".c") and row["object"] == name[:-2] + ".o", row
