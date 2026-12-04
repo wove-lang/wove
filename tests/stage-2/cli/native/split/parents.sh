@@ -19,7 +19,7 @@ fail_build() {
 
 # An absent debug namespace must disappear completely after a failed first compilation.
 "$python" "$actions" --snapshot "$fixtures/snapshot-parents.jsonc" parents-before.json
-fail_build mutate-parents-compile.jsonc
+fail_build mutate-parents-compile.jsonc 17 parents-compile-failure.jsonc
 "$python" "$actions" --calls "$fixtures/calls-parents-compile.jsonc"
 "$python" "$actions" --snapshot "$fixtures/snapshot-parents.jsonc" parents-after.json
 cmp parents-before.json parents-after.json
@@ -28,7 +28,7 @@ cmp parents-before.json parents-after.json
 mkdir .wovec-cache/debug
 printf '%s\n' 'caller-owned debug marker' >.wovec-cache/debug/keep
 "$python" "$actions" --snapshot "$fixtures/snapshot-parents.jsonc" parents-before.json
-fail_build mutate-parents-compile.jsonc
+fail_build mutate-parents-compile.jsonc 17 parents-compile-failure.jsonc
 "$python" "$actions" --snapshot "$fixtures/snapshot-parents.jsonc" parents-after.json
 cmp parents-before.json parents-after.json
 
