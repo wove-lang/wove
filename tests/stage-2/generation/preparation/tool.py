@@ -24,7 +24,8 @@ def main():
 			continue
 		path = Path(arguments[index + 1])
 		# An occupied canonical directory blocks publication before any native compilation can start.
-		if path.is_dir() and path.match(rules["parent"]) and path.resolve().parent == root:
+		if (path.is_dir() and path.name == "modules"
+			and path.parent.match(rules["parent"]) and path.resolve().parent.parent == root):
 			output = path / rules["output"]
 			output.mkdir()
 			(output / rules["marker"]).write_bytes(rules["bytes"].encode())
