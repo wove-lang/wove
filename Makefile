@@ -50,7 +50,7 @@ JSON_FIXTURES := tests/stage-2/json
 JSON_CASES := $(JSON_FIXTURES)/cases.tsv
 JSON_PROGRAMS := $(addprefix $(STAGE2)/json/,writer writer_errors control_escapes reader reader_errors utf8 frame)
 BYTE_SPAN_FIXTURES := tests/stage-2/byte_spans
-BYTE_SPAN_PROGRAMS := $(addprefix $(STAGE2)/byte_spans/,writer c_writer capacity diagnostic tree preparation selection binding_interval template_candidates summaries probe_context equality heads comparison_faults coordinates)
+BYTE_SPAN_PROGRAMS := $(addprefix $(STAGE2)/byte_spans/,writer c_writer capacity diagnostic tree preparation selection binding_interval binding_view template_candidates summaries probe_context equality heads comparison_faults coordinates)
 BYTE_SPAN_RUNTIME := $(STAGE2)/byte_spans/runtime
 BYTE_SPAN_MACROS := $(STAGE2)/byte_spans/runtime_macros.o
 C_EXT_VOCABULARY_FIXTURES := tests/stage-2/c_ext_vocabulary
@@ -175,7 +175,7 @@ OWNERSHIP_TESTS := tests/stage-1
 OWNERSHIP_CASES := $(OWNERSHIP_TESTS)/cases.tsv
 
 # Build native programs for executable cases. The runner handles compile-only rejections.
-TEST_PROGRAMS := $(shell awk '$$1 ~ /^(run|run-argv|tracked|bounds-trap|conversion-trap|range-trap|shift-trap|shift-span-trap|division-trap|division-span-trap|arithmetic-trap|byte-width-trap)$$/ { \
+TEST_PROGRAMS := $(shell awk '$$1 ~ /^(run|run-argv|tracked|bounds-trap|conversion-trap|range-trap|shift-trap|shift-span-trap|division-trap|division-span-trap|arithmetic-trap|byte-width-trap|truncate-span-trap)$$/ { \
 	name = $$2; sub(/\.wove$$/, "", name); print name; \
 	if ($$1 == "tracked") print name ".tracked" \
 	}' "$(OWNERSHIP_CASES)")

@@ -172,6 +172,11 @@ while read -r mode source expected origin extra <&3 || [ -n "${mode:-}" ]; do
 		division-span-trap)
 			check_span_trap "$expected" "$program" "division by zero"
 			;;
+		# Growth is invalid for truncation and retains the seed operation's exact span.
+		truncate-span-trap)
+			check_span_trap "$expected" "$program" "array truncation out of bounds"
+			;;
+
 		# Exact integer byte views reject both short and overlong descriptors.
 		byte-width-trap)
 			check_span_trap "$expected" "$program" "integer byte width mismatch"

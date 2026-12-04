@@ -109,6 +109,7 @@ BINARY_OPS = {
 	"i32:gt": (I32, BOOL, ">"),
 	"i32:ge": (I32, BOOL, ">="),
 	"i32:mul": (I32, I32, "*"),
+	"i32:and": (I32, I32, "&"),
 	"i32:div": (I32, I32, "/"),
 	"i32:rem": (I32, I32, "%"),
 	"i32:or": (I32, I32, "|"),
@@ -2458,6 +2459,20 @@ class FunctionEmitter:
 			# Plain values and byte rows share their existing raw-array append ABI.
 			else:
 				self.emit_line(f"wvrt_array_push_at_span({owner.c}, &{value.c}, -1, {node.line}, {node.line});")
+			return True
+
+		# Truncate the copyable record owners used by the shared compiler's binding view.
+		if statement.tag == "[]:truncate":
+			target, count = form(statement, arity=2).operands
+			binding, owner = self.project(target, named=True)
+			kind = owner.kind
+			# Keep bootstrap admission to the actual binding-row representation, without views or owning tails.
+			if (not binding.writable or not isinstance(kind, BufferType) or kind.access != OWNED
+					or not isinstance(kind.element, Record) or not copyable(kind.element)):
+				raise SourceError(target.line)
+			captured = self.temporary(kind, owner.c)
+			length = self.typed(count, U32)
+			self.emit_line(f"wvrt_array_truncate_at_span({captured.c}, {length.c}, -1, {node.line}, {node.line});")
 			return True
 
 		# Store directly into the backing storage of a mutable owner or view.
