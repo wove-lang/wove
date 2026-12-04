@@ -495,6 +495,30 @@ defining name retains the authored declaration described above; unsupported
 selections still do not substitute an enclosing function. The compiler's original
 semantic diagnostic remains unchanged.
 
+## Module constant reads
+
+```sh
+wovec inspect references --name private_function_prefix --file stage-2/emit/c.wove stage-2/wovec.wove
+```
+
+Ordinary module-level `let` definitions expose `definition` and checked `read`
+references. Use the declared name and canonical defining file. A returned read
+location, or an exact published import token, also selects that canonical
+constant when the source uses a renamed import. Same-spelled locals remain their
+own bindings; documentation and string contents are not value reads.
+
+Each reference has the canonical definition in `target`. Read spans identify the
+retained value expression, including an explicit borrowed spelling, and `caller`
+identifies its containing function. `caller_instance` distinguishes concrete
+checked generic instances that share one authored span.
+
+`coverage.uses` is `checked_function_bodies`. Module initializers, import-selector
+mentions, compile-time/type/metadata uses and native values are outside this
+inventory. Unchecked template bodies and unproven source origins keep the result partial. Unavailable or
+failed body facts yield `references:null`, preserving the original diagnostic;
+they never become a complete empty read set. Checked declaration queries expose
+the same canonical definition without requesting the reference array.
+
 ## Checked struct fields
 
 Ordinary struct field declarations are selectable in authored queries, including

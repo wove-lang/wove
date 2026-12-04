@@ -231,7 +231,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | `wovec inspect function --name answer --file hello.wove` | One checked contract/reference/call bundle by declared name and defining file. |
 | `wovec inspect symbols answer hello.wove` | Discover names and follow the returned locations when selection is ambiguous. |
 | `wovec inspect declaration --name answer --file hello.wove` | Authored declaration; `--checked` adds supported checked facts. |
-| `wovec inspect references --name answer --file hello.wove` | Resolved references; the same selector supports `callers` and `callees`. [Queries](stage-2/driver/inspect/README.md). |
+| `wovec inspect references --name answer --file hello.wove` | Checked function/local references and ordinary module-constant reads; `callers` and `callees` select functions. [Queries](stage-2/driver/inspect/README.md). |
 | `wovec inspect expression --file hello.wove --line 6 --column 5` | Exact checked expression/place facts at a saved line and Unicode-scalar column; byte positions remain supported. |
 | `wovec help`, `wovec help build` | Commands / command-specific options. |
 | `--time` | Phase and total wall time on stderr; also profile `"time": true`. [Details](docs/language-notes.md#timing). |
