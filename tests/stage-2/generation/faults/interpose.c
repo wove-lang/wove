@@ -12,11 +12,10 @@
 #include <string.h>
 #include <unistd.h>
 
-static int rename_failed;
 static int write_failed;
 static int unlink_failed;
-static int canonical_descriptor = -1;
-static char canonical_sibling[PATH_MAX];
+static int output_descriptor = -1;
+static char output_path[PATH_MAX];
 
 // Restrict interposition to the direct compiler child and its own reserved project stage.
 static int selected_stage(const char *path) {
@@ -31,25 +30,6 @@ static int selected_stage(const char *path) {
 static int selected(const char *path, const char *name) {
 	const char *base = strrchr(path, '/');
 	return selected_stage(path) && base && strcmp(base + 1, name) == 0;
-}
-
-// Canonical siblings encode six Base62 digits, escaping uppercase digits with underscore and lowercase.
-static int selected_sibling(const char *path) {
-	const char *base = strrchr(path, '/');
-	if (!selected_stage(path) || !base || strncmp(base + 1, "main.c.", 7) != 0) return 0;
-	const char *cursor = base + 8;
-	int digits = 0;
-	// Count logical digits so case-safe escaping does not weaken the selected filename boundary.
-	while (*cursor) {
-		char byte = *cursor++;
-		// An underscore escapes exactly one uppercase Base62 letter.
-		if (byte == '_') {
-			byte = *cursor++;
-			if (byte < 'a' || byte > 'z') return 0;
-		} else if (!((byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'z'))) return 0;
-		++digits;
-	}
-	return digits == 6;
 }
 
 // Keep each intercepted failure in a separate observation file, never in compiler diagnostics.
@@ -69,26 +49,7 @@ static int requested(const char *name) {
 	return mode && strcmp(mode, name) == 0;
 }
 
-// A runtime-header rename and canonical rename remain real publication boundaries.
-static int fault_rename(const char *from, const char *to) {
-	int chosen = (requested("header-write") && selected(to, "wove_runtime.h"))
-		|| ((requested("reference-write") || requested("reference-remove")) && selected(to, "main.c"));
-	// A failed canonical rename initiates the discard scenario before any native build.
-	if (!rename_failed && chosen) {
-		rename_failed = 1;
-		event("rename", to);
-		errno = EIO;
-		return -1;
-	}
-#ifdef __APPLE__
-	return rename(from, to);
-#else
-	int (*original)(const char *, const char *) = dlsym(RTLD_NEXT, "rename");
-	return original(from, to);
-#endif
-}
-
-// Observe the actual canonical sibling descriptor before injecting a partial-write failure.
+// Track the exclusive file creation used by module staging before its first write.
 static int fault_open(const char *path, int flags, ...) {
 	mode_t mode = 0;
 	int has_mode = flags & O_CREAT;
@@ -108,20 +69,24 @@ static int fault_open(const char *path, int flags, ...) {
 	int (*original)(const char *, int, ...) = dlsym(RTLD_NEXT, "open");
 	int descriptor = original(path, flags, mode);
 #endif
-	// Only this scenario tracks a descriptor, and only the exclusive private output qualifies.
-	if (descriptor >= 0 && requested("unit-discard") && (flags & O_EXCL) && selected_sibling(path)) {
-		canonical_descriptor = descriptor;
-		snprintf(canonical_sibling, sizeof canonical_sibling, "%s", path);
+	// Each scenario selects one real staged artifact without examining its contents.
+	int chosen = (requested("header-write") && selected(path, "wove_runtime.h"))
+		|| ((requested("reference-write") || requested("reference-remove")) && selected(path, "modules.json"))
+		|| (requested("unit-discard") && selected(path, "unit-0.c"));
+	// Only exclusive creation in the direct compiler child can arm the write failure.
+	if (descriptor >= 0 && (flags & O_EXCL) && chosen) {
+		output_descriptor = descriptor;
+		snprintf(output_path, sizeof output_path, "%s", path);
 	}
 	return descriptor;
 }
 
-// Make canonical generation terminal before its first byte, leaving a real incomplete sibling to discard.
+// Make generation terminal before its first byte, leaving a real incomplete file to discard.
 static ssize_t fault_write(int descriptor, const void *bytes, size_t count) {
 	// The descriptor was selected from a path in this compiler's reserved stage.
-	if (!write_failed && canonical_descriptor >= 0 && descriptor == canonical_descriptor && requested("unit-discard")) {
+	if (!write_failed && output_descriptor >= 0 && descriptor == output_descriptor) {
 		write_failed = 1;
-		event("write", canonical_sibling);
+		event("write", output_path);
 		errno = EIO;
 		return -1;
 	}
@@ -135,10 +100,10 @@ static ssize_t fault_write(int descriptor, const void *bytes, size_t count) {
 
 // Fail the first explicit discard; the existing descriptor-relative recursive cleanup must recover.
 static int fault_unlink(const char *path) {
-	int selected = (requested("reference-remove") && rename_failed && selected_sibling(path))
-		|| (requested("unit-discard") && write_failed && strcmp(path, canonical_sibling) == 0);
-	// Both discard scenarios retain their original terminal write or rename failure.
-	if (!unlink_failed && selected) {
+	int chosen = (requested("reference-remove") || requested("unit-discard"))
+		&& write_failed && strcmp(path, output_path) == 0;
+	// Both discard scenarios retain their original terminal write failure.
+	if (!unlink_failed && chosen) {
 		unlink_failed = 1;
 		event("unlink", path);
 		errno = EIO;
@@ -158,7 +123,6 @@ __attribute__((used)) static const struct {
 	const void *replacement;
 	const void *original;
 } replacements[] __attribute__((section("__DATA,__interpose"))) = {
-	{(const void *)(uintptr_t)&fault_rename, (const void *)(uintptr_t)&rename},
 	{(const void *)(uintptr_t)&fault_unlink, (const void *)(uintptr_t)&unlink},
 	{(const void *)(uintptr_t)&fault_open, (const void *)(uintptr_t)&open},
 	{(const void *)(uintptr_t)&fault_write, (const void *)(uintptr_t)&write}
@@ -180,8 +144,6 @@ int open(const char *path, int flags, ...) {
 	}
 	return fault_open(path, flags, mode);
 }
-// Keep the ordinary native rename signature.
-int rename(const char *from, const char *to) { return fault_rename(from, to); }
 // Keep the ordinary native unlink signature.
 int unlink(const char *path) { return fault_unlink(path); }
 // Keep the ordinary native write signature.
