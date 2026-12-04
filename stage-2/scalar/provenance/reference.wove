@@ -1,0 +1,88 @@
+(module scalar_provenance_reference
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Represent a checked shared indexed reference as its exact reference type, original receiver lease and typed payload snapshot. A reference can never masquerade as an ordinary record value.")
+
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_place_reference is_mutable_place_reference place_reference_target))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression) is_indexed_record_place))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value fixed_subarray_place) (value indexed_record_loan)))
+	(use wove-file "../places.wove" (only loan_place_origin))
+	(use wove-file "../loans.wove" (only indexed_array_origin))
+	(use wove-file "./context.wove" (only (type ProvenanceContext)))
+	(use wove-file "./evaluation.wove" (only evaluated_provenance))
+	(use wove-file "./values.wove" (only (type LoanOrigins) (type ValueComponent) provenance_value provenance_component
+		intern_provenance_value retain_checked_shape))
+	(use wove-file "./sets.wove" (only singleton_origin_set join_origin_sets))
+	(use wove-file "./loans.wove" (only register_provenance_loan))
+	(use wove-file "./capture.wove" (only attach_value_obligations))
+	(use wove-file "./leaf.wove" (only (type ProvenanceTransfer) known_origin_transfer unknown_provenance_transfer))
+	(use wove-file "./array.wove" (only checked_array_element_provenance))
+
+	(fn checked_indexed_reference_provenance
+		(:doc "Select the current exact element after receiver/index evaluation, preserving no-normal guarded loads and the original conservative array lease. Mutable references require their separate write-through authority and stay closed.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
+			(site i32)) (returns ProvenanceTransfer)
+		(body
+			(let row expressions[site.to-u32])
+			(if
+				(:doc "Only an existing shared reference operation supplies a typed wrapper; no numeric or ordinary value may acquire reference permission here.")
+				(bool:or (bool:not (call is_place_reference row/type)) (call is_mutable_place_reference row/type))
+				(then (return (call unknown_provenance_transfer))))
+			(let receiver (call evaluated_provenance &context/evaluation row/first))
+			(let array (call provenance_value &context/values receiver))
+			(if
+				(:doc "An explicit indexed loan wraps an already evaluated exact reference. Its immutable lease and payload must be forwarded rather than interpreted as another array.")
+				(row/kind.eq indexed_record_loan)
+				(then
+					(if (array/type.eq row/type) (then (return (call known_origin_transfer &context receiver))))
+					(return (call unknown_provenance_transfer))))
+			(if
+				(:doc "Both heap and fixed indexed addresses use their existing canonical checked access kinds.")
+				(bool:not (bool:or (row/kind.eq 37u32) (row/kind.eq fixed_subarray_place)))
+				(then (return (call unknown_provenance_transfer))))
+			(let target (call place_reference_target &records row/type))
+			(let selected (call checked_array_element_provenance (&mut context) receiver array/type target
+				array/direct_loans array/direct_storage))
+			(if (selected/normal.not.or selected/known.not) (then (return selected)))
+			(let-mut origin (call indexed_array_origin &expressions row/first))
+			(if
+				(:doc "An annotated indexed subobject already owns its normalized parent namespace and static overlap boundary, independently of runtime source-file fields.")
+				(call is_indexed_record_place row)
+				(then (set origin (call loan_place_origin row row/projection))))
+			(let-mut loans array/direct_loans/identity)
+			(if
+				(:doc "Static storage needs no local lease. Every genuine local/formal receiver keeps the existing exact normalized place and conservative index overlap rule.")
+				origin/target.not-ltz
+				(then
+					(let identity site.to-u32.inc)
+					(let registered (call register_provenance_loan (&mut context/loans) identity site origin (bool false)))
+					(if registered.not (then (return (call unknown_provenance_transfer))))
+					(let lease (call singleton_origin_set (&mut context/values/loan_sets) identity))
+					(set loans (call join_origin_sets (&mut context/values/loan_sets) loans lease))))
+			(let payload ([]:new ([] ValueComponent 1) (ValueComponent.new (key 0i32) (value selected/value))))
+			(let wrapped (call intern_provenance_value (&mut context/values) row/type
+				(LoanOrigins.new (identity loans)) array/direct_storage &payload))
+			(let child (call provenance_value &context/values selected/value))
+			(let checked (call retain_checked_shape (&mut context/values) wrapped (array/checked_shape.and child/checked_shape)))
+			(return (call known_origin_transfer &context checked))))
+
+	(fn checked_reference_payload
+		(:doc "Unwrap only one complete exact shared-reference wrapper, retaining its original receiver/place obligations on the typed payload before field extraction. Raw known or mismatched wrappers remain unknown.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (identity u32)) (returns ProvenanceTransfer)
+		(body
+			(let row (call provenance_value &context/values identity))
+			(if (bool:not (call is_place_reference row/type)) (then (return (call known_origin_transfer &context identity))))
+			(if
+				(:doc "The wrapper must represent exactly one typed payload under its original reference permission, never a sparse record or an exclusive alias.")
+				(bool:or (call is_mutable_place_reference row/type) (row/checked_shape.not.or (row/count.not-eq 1u32)))
+				(then (return (call unknown_provenance_transfer))))
+			(let component (call provenance_component &context/values row/first))
+			(let child (call provenance_value &context/values component/value))
+			(if
+				(:doc "Canonical reference target identity and the complete checked child must agree exactly.")
+				(bool:or component/key.not-eqz (bool:or child/checked_shape.not
+					(u32:not-eq child/type (call place_reference_target &records row/type))))
+				(then (return (call unknown_provenance_transfer))))
+			(let payload (call attach_value_obligations (&mut context/values) component/value row/direct_loans row/direct_storage))
+			(return (call known_origin_transfer &context payload))))
+)

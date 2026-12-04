@@ -448,6 +448,33 @@ void wvrt_array_remove_owned_at_span(wvrt_array *owner, uint32_t index, void *sl
 #define WVRT_DEFINE_LINKED_OWNED_SLOT_BODY(type, slot, drop, destroy) \
 	WVRT_DEFINE_OWNED_SLOT_BODY(type, slot, drop, destroy, )
 
+// Declare initialized nonowning values with the existing occupied-slot codec.
+#define WVRT_DECLARE_VALUE_SLOT(type, slot) WVRT_DECLARE_OWNED_SLOT(type, slot)
+
+// Clear occupancy without reading or destroying any borrowed payload fields.
+#define WVRT_DEFINE_VALUE_SLOT_BODY(type, slot, drop, linkage) \
+	linkage void drop(void *wvrt_item) { \
+		slot *wvrt_slot = wvrt_item; \
+		wvrt_slot->wvrt_live = false; \
+	}
+
+// Share one layout between the local and externally linked callback forms.
+#define WVRT_DEFINE_VALUE_SLOT_LINKAGE(type, slot, drop, linkage) \
+	WVRT_DECLARE_VALUE_SLOT(type, slot); \
+	WVRT_DEFINE_VALUE_SLOT_BODY(type, slot, drop, linkage)
+
+// Keep a private callback for ordinary one-unit output.
+#define WVRT_DEFINE_VALUE_SLOT(type, slot, drop) \
+	WVRT_DEFINE_VALUE_SLOT_LINKAGE(type, slot, drop, static inline __attribute__((unused)))
+
+// Define the callback once when separate native units share its address.
+#define WVRT_DEFINE_LINKED_VALUE_SLOT(type, slot, drop) \
+	WVRT_DEFINE_VALUE_SLOT_LINKAGE(type, slot, drop, )
+
+// Retain the same shared-header/body split as existing occupied owner slots.
+#define WVRT_DEFINE_LINKED_VALUE_SLOT_BODY(type, slot, drop) \
+	WVRT_DEFINE_VALUE_SLOT_BODY(type, slot, drop, )
+
 // Use the slot layout and its exact destructor for the owning descriptor.
 #define wvrt_owned_array_new(slot, drop, count, file, start, end) \
 	wvrt_array_new_owned_at_span((count), sizeof(slot), _Alignof(slot), (drop), (file), (start), (end))

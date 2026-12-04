@@ -210,7 +210,7 @@ NATIVE_INTEROP_CHECKS := $(NATIVE_INTEROP_TESTS) test-native-numeric test-native
 	test-native-optional-array-fields-ledgers test-native-record-options-ledgers test-native-optional-storage-ledgers test-native-array-syntax-ledgers \
 	test-native-enum-array-payloads-ledgers \
 	test-native-enum-fixed-ledgers test-native-shared-index-ledgers test-native-indexed-field-ledgers test-native-record-push-ledgers \
-	test-native-byte-parameter-ledgers test-native-named-record-ledgers test-native-owned-field-store-contracts
+	test-native-byte-parameter-ledgers test-native-named-record-ledgers test-native-aggregate-provenance-ledgers test-native-owned-field-store-contracts
 
 .PHONY: all clean stage-1 stage-2 self-host test test-stage-2 test-stage-2-json test-stage-2-cli test-stage-2-config test-stage-2-clang test-stage-2-diagnostics
 .PHONY: test-stage-2-hashing test-stage-2-blake2b test-stage-2-native test-stage-2-f80 test-stage-2-workers test-stage-2-process test-stage-2-version force-build-info
@@ -291,6 +291,168 @@ $(STAGE2)/generics/native-keys: tests/stage-2/generics/native_keys.wove $(TEST_C
 test-stage-2-utilities: test-stage-2-callable-storage-keys
 test-stage-2-callable-storage-keys: $(STAGE2)/generics/callable-keys
 	@status=0; "$(STAGE2)/generics/callable-keys" "$(NATIVE_CLI_FIXTURES)/callable-storage/generic.wove" || status=$$?; test "$$status" -eq 42
+
+# Check exact immutable provenance unions, unknown facts, hash collisions, and finite convergence.
+.PHONY: test-stage-2-provenance-sets
+test-stage-2-language: test-stage-2-provenance-sets
+test-stage-2-provenance-sets: $(STAGE2)/provenance/sets $(STAGE2)/provenance/values \
+	$(STAGE2)/provenance/flow $(STAGE2)/provenance/scope $(STAGE2)/provenance/capture \
+	$(STAGE2)/provenance/loans $(STAGE2)/provenance/context $(STAGE2)/provenance/evaluation \
+	$(STAGE2)/provenance/leaf $(STAGE2)/provenance/record $(STAGE2)/provenance/inline $(STAGE2)/provenance/array $(STAGE2)/provenance/order \
+	$(STAGE2)/provenance/complete $(STAGE2)/provenance/walk $(STAGE2)/provenance/lifetime \
+	$(STAGE2)/provenance/effects $(STAGE2)/provenance/blocks $(STAGE2)/provenance/reference
+	@status=0; "$(STAGE2)/provenance/sets" || status=$$?; test "$$status" -eq 42
+	@status=0; "$(STAGE2)/provenance/values" || status=$$?; test "$$status" -eq 42
+	@status=0; "$(STAGE2)/provenance/flow" || status=$$?; test "$$status" -eq 42
+	@status=0; "$(STAGE2)/provenance/scope" || status=$$?; test "$$status" -eq 42
+	@status=0; "$(STAGE2)/provenance/capture" || status=$$?; test "$$status" -eq 42
+	@status=0; "$(STAGE2)/provenance/loans" || status=$$?; test "$$status" -eq 42
+	@status=0; "$(STAGE2)/provenance/context" || status=$$?; test "$$status" -eq 42
+	@status=0; "$(STAGE2)/provenance/evaluation" || status=$$?; test "$$status" -eq 42
+	@status=0; "$(STAGE2)/provenance/leaf" || status=$$?; test "$$status" -eq 42
+	@status=0; "$(STAGE2)/provenance/record" || status=$$?; test "$$status" -eq 42
+	@status=0; "$(STAGE2)/provenance/inline" || status=$$?; test "$$status" -eq 42
+	@status=0; "$(STAGE2)/provenance/array" || status=$$?; test "$$status" -eq 42
+	@status=0; "$(STAGE2)/provenance/order" || status=$$?; test "$$status" -eq 42
+	@status=0; "$(STAGE2)/provenance/complete" || status=$$?; test "$$status" -eq 42
+	@status=0; "$(STAGE2)/provenance/walk" || status=$$?; test "$$status" -eq 42
+	@status=0; "$(STAGE2)/provenance/lifetime" || status=$$?; test "$$status" -eq 42
+	@status=0; "$(STAGE2)/provenance/effects" || status=$$?; test "$$status" -eq 42
+	@status=0; "$(STAGE2)/provenance/blocks" || status=$$?; test "$$status" -eq 42
+	@status=0; "$(STAGE2)/provenance/reference" || status=$$?; test "$$status" -eq 42
+
+# Build the shared carrier primitive through the final public compiler with native sanitizer checks.
+$(STAGE2)/provenance/sets: tests/stage-2/provenance_sets/main.wove stage-2/scalar/provenance/sets.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
+# Check exact component extraction, immutable copies, distinct storage identities, and incomplete facts.
+$(STAGE2)/provenance/values: tests/stage-2/provenance_sets/values.wove stage-2/scalar/provenance/values.wove stage-2/scalar/provenance/sets.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
+# Keep branch maps, live heap captures, initialization summaries and lexical history independent.
+$(STAGE2)/provenance/flow: tests/stage-2/provenance_sets/flow.wove stage-2/scalar/provenance/flow.wove stage-2/scalar/provenance/values.wove stage-2/scalar/provenance/sets.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
+# Retire checked scope facts while preserving transitive heap captures and unknown live references.
+$(STAGE2)/provenance/scope: tests/stage-2/provenance_sets/scope.wove stage-2/scalar/provenance/scope.wove stage-2/scalar/provenance/flow.wove stage-2/scalar/provenance/values.wove stage-2/scalar/provenance/sets.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
+# Resolve current transitive heap captures without changing prior immutable snapshots or unrelated values.
+$(STAGE2)/provenance/capture: tests/stage-2/provenance_sets/capture.wove stage-2/scalar/provenance/capture.wove stage-2/scalar/provenance/scope.wove stage-2/scalar/provenance/flow.wove stage-2/scalar/provenance/values.wove stage-2/scalar/provenance/sets.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
+# Reuse authoritative binding/path overlap for stable captured loans and reject missing or inconsistent origins.
+$(STAGE2)/provenance/loans: tests/stage-2/provenance_sets/loans.wove stage-2/scalar/provenance/loans.wove stage-2/scalar/provenance/values.wove stage-2/scalar/provenance/sets.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
+# Exercise captured histories and live heap updates through the existing authoritative loan-query entry point.
+$(STAGE2)/provenance/context: tests/stage-2/provenance_sets/context.wove stage-2/scalar/provenance/context.wove stage-2/scalar/loans.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
+# Keep evaluation snapshots fresh per replay and release nested consumer arguments independently of retained results.
+$(STAGE2)/provenance/evaluation: tests/stage-2/provenance_sets/evaluation.wove stage-2/scalar/provenance/evaluation.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
+# Read finalized scalar/view rows without re-planning syntax, fabricating unknown origins or copying exclusive capabilities.
+$(STAGE2)/provenance/leaf: tests/stage-2/provenance_sets/leaf.wove stage-2/scalar/provenance/leaf.wove stage-2/scalar/provenance/types.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
+# Assemble checked nominal fields from current operand snapshots and reject incomplete receiver extraction.
+$(STAGE2)/provenance/record: tests/stage-2/provenance_sets/record.wove stage-2/scalar/provenance/record.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
+# Distinguish no inline elements from unknown and preserve weak summaries alongside live heap alternatives.
+$(STAGE2)/provenance/inline: tests/stage-2/provenance_sets/inline.wove stage-2/scalar/provenance/values.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
+# Read live heap and inline alternatives without laundering unknown, vacant or nominally mismatched elements.
+$(STAGE2)/provenance/array: tests/stage-2/provenance_sets/array.wove stage-2/scalar/provenance/array.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
+# Recognize linked subtree completion independently of normalized receiver byte spans.
+$(STAGE2)/provenance/order: tests/stage-2/provenance_sets/order.wove stage-2/scalar/provenance/order.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
+# Preserve checked fixed/record operand snapshots and live allocation identities at completion.
+$(STAGE2)/provenance/complete: tests/stage-2/provenance_sets/complete.wove stage-2/scalar/provenance/complete.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
+# Check actual ordered conflicts, nested consumer release, repeated scratch and disjoint expression branches.
+$(STAGE2)/provenance/walk: tests/stage-2/provenance_sets/walk.wove stage-2/scalar/provenance/walk.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
+# Prove lexical backing containment and reverse cleanup order independently of source offsets.
+$(STAGE2)/provenance/lifetime: tests/stage-2/provenance_sets/lifetime.wove stage-2/scalar/provenance/lifetime.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
+# Freeze retired holders and prove current transitive heap destinations before committing stores.
+$(STAGE2)/provenance/effects: tests/stage-2/provenance_sets/effects.wove stage-2/scalar/provenance/effects.wove stage-2/scalar/provenance/store.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
+# Converge checked loops beyond two passes and preserve break, continue, range and match edges.
+$(STAGE2)/provenance/blocks: tests/stage-2/provenance_sets/blocks.wove stage-2/scalar/provenance/blocks.wove stage-2/scalar/provenance/statement.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
+# Preserve exact indexed reference payloads, receiver leases, nominal identity and occupied-state failures.
+$(STAGE2)/provenance/reference: tests/stage-2/provenance_sets/reference.wove stage-2/scalar/provenance/reference.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
 
 # Build the retained-signature fixture through the public compiler with native sanitizer checks.
 $(STAGE2)/generics/callable-keys: tests/stage-2/generics/callable_keys.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
@@ -866,6 +1028,13 @@ test-native-named-record-ledgers: $(TEST_COMPILER)
 	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS)) \
 		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
 		"$(NATIVE_CLI_FIXTURES)/named-record-loans/tracked.tsv" "$(STAGE2)/named-record-ledgers"
+
+# Verify nonowning nested payloads preserve their backing and reverse owner cleanup.
+.PHONY: test-native-aggregate-provenance-ledgers
+test-native-aggregate-provenance-ledgers: $(TEST_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"$(NATIVE_CLI_FIXTURES)/aggregate-provenance/tracked.tsv" "$(STAGE2)/aggregate-provenance-ledgers"
 
 test-native-macro-modes:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check_macro_modes.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/macro-modes.tsv" --value emission_facts "$(abspath $(EMISSION_FACTS))"
