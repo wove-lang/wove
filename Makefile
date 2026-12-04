@@ -1,6 +1,11 @@
 # Copyright (c) 2026 wove contributors
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
+# Finish independent test targets after a failure, including recursive Make groups.
+ifneq ($(filter test test-%,$(MAKECMDGOALS)),)
+MAKEFLAGS += --keep-going
+endif
+
 PYTHON ?= python3
 CLANG ?= clang
 CFLAGS ?= -O1 -fno-inline-functions
