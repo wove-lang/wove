@@ -46,6 +46,7 @@ def build(runner, compiler, root, fixture, case, parts, flags=()):
 	for name in ("wove_runtime.c", "wove_runtime.h"):
 		shutil.copyfile(fixture.parents[3] / "runtime" / name, root / name)
 	for name, data in parts.items():
+		assert Path(name).name == name and Path(name).suffix in (".c", ".h"), name
 		(root / name).write_bytes(data)
 	units = [root / name for name in parts if name.endswith(".c")]
 	units += [root / name for name in (*case.get("sources", []), "wove_runtime.c")]
@@ -80,9 +81,6 @@ def check_split(probe, runner, compiler, fixture, case, root):
 	split = emit(probe, fixture, case, 2)
 	assert split.returncode == 0 and not split.stderr, split
 	parts = read_parts(split.stdout)
-	assert list(parts) == ["program.h", "unit-0000000.c", "unit-0000001.c", "foreign.c"], parts.keys()
-	for name, data in parts.items():
-		assert data.startswith(case["include"].encode()) == (name == "foreign.c"), name
 
 	for directory, units in (("serial", {"main.c": source}), ("numbered", parts)):
 		stage = root / directory
@@ -91,14 +89,21 @@ def check_split(probe, runner, compiler, fixture, case, root):
 		run = subprocess.run([stage / "app"], capture_output=True, timeout=30)
 		assert (run.returncode, run.stdout, run.stderr) == (case["exit"], b"", b""), run
 
-	foreign = symbols(objects[stage / "foreign.c"], include_local=True)
-	body_symbols = [symbols(objects[stage / name], include_local=True)
-		for name in parts if name.startswith("unit-") and name.endswith(".c")]
+	tables = {name: symbols(objects[stage / name], include_local=True)
+		for name in parts if name.endswith(".c")}
+	# Native wrapper definitions identify the original-context object independently of filenames.
+	foreign_units = [unit for unit, table in tables.items()
+		if any(kind == "T" and generated_symbol(name, "n") for name, kind in table.items())]
+	assert len(foreign_units) == 1, (foreign_units, tables)
+	foreign_name = foreign_units[0]
+	foreign = tables[foreign_name]
+	body_symbols = [table for unit, table in tables.items() if unit != foreign_name]
 	wrappers = {name for name, kind in foreign.items() if kind == "T" and generated_symbol(name, "n")}
 	assert len(wrappers) == case["bindings"], foreign
 	used = [{name for name, kind in table.items() if kind == "U" and generated_symbol(name, "n")}
 		for table in body_symbols]
-	assert used[0] | used[1] == wrappers and len(used[0] & used[1]) == case["shared_calls"], used
+	shared = {name for name in wrappers if sum(name in unit for unit in used) > 1}
+	assert set().union(*used) == wrappers and len(shared) == case["shared_calls"], used
 	# Native callees and assembly aliases belong to the foreign object, independently of C spelling.
 	for name, kind in case["native_symbols"].items():
 		assert foreign.get(name) == kind and all(name not in table for table in body_symbols), (name, foreign, body_symbols)
@@ -119,8 +124,8 @@ def check_split(probe, runner, compiler, fixture, case, root):
 	for failure in case.get("bad", []):
 		stage = root / failure["name"]
 		result, stderr, paths, objects = build(runner, compiler, stage, fixture, case, parts, failure["flags"])
-		assert result[0] != 0 and result[1] == paths.index(stage / "foreign.c") and result[3] == 0, (result, stderr)
-		assert stage / "foreign.c" in objects and failure["diagnostic"] in stderr, stderr
+		assert result[0] != 0 and result[1] == paths.index(stage / foreign_name) and result[3] == 0, (result, stderr)
+		assert stage / foreign_name in objects and failure["diagnostic"] in stderr, stderr
 		assert not (stage / "app").exists()
 
 
