@@ -1077,6 +1077,14 @@ test-native-scoped-result-storage-ledgers: $(TEST_COMPILER)
 		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
 		"$(NATIVE_CLI_FIXTURES)/scoped-result-storage/tracked.tsv" "$(STAGE2)/scoped-result-storage-ledgers"
 
+# Check that inline scoped call elements preserve ordered captures and exact backing cleanup.
+.PHONY: test-native-inline-scoped-elements-ledgers
+test-stage-2-native-cli: test-native-inline-scoped-elements-ledgers
+test-native-inline-scoped-elements-ledgers: $(TEST_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"$(NATIVE_CLI_FIXTURES)/inline-scoped-elements/tracked.tsv" "$(STAGE2)/inline-scoped-elements-ledgers"
+
 # Check optional aggregate storage against exact allocation identities and destruction order.
 .PHONY: test-native-optional-storage-ledgers
 test-native-optional-storage-ledgers: $(TEST_COMPILER)
