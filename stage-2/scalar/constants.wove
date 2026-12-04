@@ -10,11 +10,12 @@
 	(use wove-file "../source/scan.wove" (only (type SourceNode) (value character_token)))
 	(use wove-file "../source/module.wove" (only form_parts))
 	(use wove-file "../source/generics.wove" (only read_i32_constant read_u32_constant (value checked_i32_operand) (value checked_u32_operand)))
-	(use wove-file "../source/integer_ops.wove" (only read_integer_operator integer_operator is_integer_step))
+	(use wove-file "../source/integer_ops.wove" (only read_integer_operator integer_arithmetic_operation integer_operator is_integer_step))
+	(use wove-file "../source/receiver_words.wove" (only is_receiver_head checked_receiver_separator))
 	(use wove-file "../source/graph.wove" (only find_binding_use binding_with_integer_constant binding_with_array_extent (type GraphBinding)))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../text/character.wove" (only decode_character))
-	(use wove-file "./syntax.wove" (only no_builtin_mismatch entry_at (value binding_reference) entry_form is_scalar_name (type EntryRead)))
+	(use wove-file "./syntax.wove" (only no_builtin_mismatch entry_at (value binding_reference) entry_form entry_operands is_scalar_name (type EntryRead)))
 	(use wove-file "./trees.wove" (only (type ScalarTree)))
 	(use wove-file "./generics/workspace.wove" (only subtree_limit))
 	(use wove-file "./constant_arithmetic.wove" (only apply_word_constant_operation))
@@ -68,6 +69,14 @@
 			(let index node/first_child)
 			(if index.ltz (then (return 0u32)))
 			(let head nodes[index.to-u32])
+			(if
+				(:doc "A normalized receiver selects only the same exact word arithmetic already admitted by canonical constant heads.")
+				(call is_receiver_head head/kind)
+				(then
+					(if ((type.not-eq 5u32).and (type.not-eq 11u32)) (then (return 0u32)))
+					(let separator (call checked_receiver_separator &source head/start head/end head/kind))
+					(if separator/known.not (then (return 0u32)))
+					(return (call integer_arithmetic_operation &source separator/value.inc head/end type))))
 			(let operation (call read_integer_operator &source
 				head/start head/end))
 			(if
@@ -81,22 +90,44 @@
 					(return 0u32)))
 			(return 0u32)))
 
+	(fn constant_receiver_operand
+		(:doc "Follow the original implicit first operand of a normalized receiver without evaluating or resolving it.")
+		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns i32)
+		(body
+			(let head node/first_child)
+			(if head.ltz (then (return -1i32)))
+			(if ((call is_receiver_head nodes[head.to-u32]/kind).not) (then (return -1i32)))
+			(let parts (call form_parts &source &nodes node))
+			(return parts/operands)))
+
 	(fn published_constant_type
 		(:doc "Select unsigned arithmetic or a published unsigned binding while retaining the signed constant path.")
 		(params (source &[]u8) (nodes &[]SourceNode) (bindings (mut []GraphBinding))
 			(node SourceNode) (file i32) (source_base u32)) (returns u32)
 		(body
+			(let-mut value node)
+			(let-mut remaining nodes.len)
+			(while
+				(:doc "The receiver's exact word type comes from its original value, not from guessing an unsigned suffix.")
+				remaining.gtz
+				(body
+					(remaining.set remaining.dec)
+					(let receiver (call constant_receiver_operand &source &nodes value))
+					(if receiver.ltz (then (break)))
+					(value.set nodes[receiver.to-u32])))
 			(if
 				(:doc "An arithmetic head declares its operand type without resolving a name.")
-				((call is_scalar_name &source node).not)
+				((call is_scalar_name &source value).not)
 				(then
+					(let literal (call read_u32_constant &source &nodes value (bool false)))
+					(if literal/error.eqz (then (return 11u32)))
 					(if
 						(:doc "An unsigned arithmetic head supplies the exact word type before any value is folded.")
-						 ((call constant_operation &source &nodes node 11u32).gtz)
+						 ((call constant_operation &source &nodes value 11u32).gtz)
 						(then (return 11u32)))
 					(return 5u32)))
 			(let target (call find_binding_use &source &source
-				node/start node/end (&mut bindings) file source_base 2u32))
+				value/start value/end (&mut bindings) file source_base 2u32))
 			(if
 				(:doc "An unsigned binding's count fact was checked in the defining module before static planning.")
 				(target.not-ltz.and bindings[target.to-u32]/extent/known)
@@ -109,6 +140,12 @@
 			(node SourceNode) (row i32) (operation u32)) (returns EntryRead)
 		(body
 			(if (operation.eq binding_reference) (then (return (call entry_at node row 0u32))))
+			(if
+				(:doc "The exact arithmetic suffix is already selected; retain the shared metadata reader and the evaluator's existing arity checks.")
+				((call constant_receiver_operand &source &nodes node).not-ltz)
+				(then
+					(let parts (call form_parts &source &nodes node))
+					(return (call entry_operands &source &nodes node parts))))
 			(return (call entry_form &source &nodes node operation 24u32))))
 
 	(fn constant_character
@@ -190,6 +227,13 @@
 				(body
 					(remaining.set remaining.dec)
 					(let node nodes[row.to-u32])
+					(let receiver (call constant_receiver_operand &source &nodes node))
+					(if
+						(:doc "Receiver wrappers retain their first operand's type and defining-file namespace before ordinary alias traversal.")
+						receiver.not-ltz
+						(then
+							(row.set receiver)
+							(continue)))
 					(if
 						(:doc "A non-reference has an explicit unsigned literal or unsigned operation head, otherwise the existing signed path applies.")
 						((call is_scalar_name &source node).not)
