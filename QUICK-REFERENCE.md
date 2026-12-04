@@ -143,6 +143,7 @@ Counts, capacities, indices, range endpoints and indexed-loop positions are `u32
 | Construct a struct | `(Header:new (size 0i32))` = `(struct:new Header (size 0i32))`; each field once. |
 | Read / write a field | `header/size` = `(struct:get header size)`; `(header/size.set 42i32)` = `(set header/size 42i32)`. |
 | Lend a struct | `&header` / `(&mut header)` for `&Header` / `(mut Header)`. |
+| Retain a shared struct reference | `(struct Holder (fields (link &Leaf)))`; initialize explicitly. Copies retain the referent loan; the shared pointee stays readonly. |
 | Allocate a struct | `Header:alloc` = `(struct:alloc Header)`; copyable fields zeroed, owning locals unfilled. |
 | Construct an enum | `(Status:new Failed 7i32)`, `Status:Ok`, `(Status:Failed 7i32)`; canonical `(enum:new Status Failed 7i32)`. |
 | Default a copyable enum | `Status:alloc`: first variant, zeroed payload. |
