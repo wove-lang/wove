@@ -356,6 +356,30 @@ planner does not publish a completed call array on failure. Native facts require
 for planning are capability gaps, not invented types or semantic errors. Ordinary
 compiler invocation performs none of the reference projection work.
 
+## Checked callable aliases
+
+`inspect declaration --checked` selects callable-alias definitions and either
+spelling of a published renamed type import. Byte, coordinate and exact-name
+selectors share the existing source graph and ambiguity rules. The declaration
+keeps its own authored type name, defining span, documentation and `namespace:"type"`;
+`checked_type` exposes the normal planner's canonical callable signature.
+Same-spelled functions remain distinct declarations.
+
+`selected_binding` describes a selected published type binding. `alias_target`
+identifies its actual original provider declaration when that binding proves an
+import relation. Inline `fn-type` aliases have `alias_target:null`: sharing an
+interned callable signature with another alias or function does not establish a
+named target. Arbitrary type-use tokens and unsupported named-alias/re-export
+chains receive no additional resolution.
+
+A failed body preserves an established alias signature while making the overall
+checked response partial. Failed signature preparation withholds `checked_type`;
+independently admitted authored declarations and completed source-graph bindings
+can remain available. Each identity states its row domain (`checked_source`,
+`authored_source` or `source_graph`). Stale witnesses suppress all source-linked
+alias, selected-binding and target facts. Native ABI, emitted names and runtime
+behavior are outside this query.
+
 ## Checked lexical and iteration bindings
 
 `declaration --checked` and `references` also select the exact defining name or
@@ -495,3 +519,51 @@ their existing lazy observations and publication boundaries. Checked type object
 separate retained native identity/category and optional payloads from unavailable
 native representation. Authored lifecycle pragmas do not establish native widths
 or signedness.
+
+## Checked expressions and places
+
+`wovec inspect expression FILE BYTE_OFFSET [ROOT]` selects the innermost
+established expression or accepted assignment destination at the saved position.
+It uses the normal checked graph once. An enclosing function never substitutes
+for a missing expression. Metadata, unevaluated heads and unsupported body
+positions return a null expression with explicit unavailable coverage.
+Expression queries require a source position; `--name` is rejected.
+The shared `--file FILE --line LINE --column COLUMN` selector resolves the
+same saved expression once, preserving its requested coordinates separately
+from the mapped byte offset.
+
+`expression.source` preserves the exact original span, a UTF-8-safe preview of
+at most 256 bytes, and readable enclosing function/module identities. It uses
+the shared `--context` control (default two lines, maximum eight), with a
+2048-byte excerpt cap. `--context 0` omits context. `--evidence` adds the
+snapshot-local checked instance identifier without changing semantic facts or
+snapshot identity.
+
+Each `expression.instances` entry carries its exact retained type and static
+role. Types include nominal and concrete generic identities, fixed-array
+extent/element, views, references, owners, options and callable signatures.
+Direct calls/function values retain their selected definition; indirect calls
+make no claim about a runtime target. Multiple generic instances return
+`ambiguous` with their separate signatures and types. Discovery counts every
+match but returns at most 32 instances; exceeding that bound returns
+`truncated`. No first instance's type becomes the selected generic type.
+
+`place` separates the exact original root binding and ordinary field target
+from evaluated receiver/index links. `root_binding.rebindable` concerns the
+binding; `referred_storage` describes its declared view/reference capability.
+Neither establishes writable indexed storage. `place.writable` is null when
+the existing checked place facts do not prove a Boolean answer. Normalized
+paths follow retained links without evaluating receivers or indices again.
+
+`provenance` reports explicit whole-view source bindings and direct borrowed
+result source/scratch actuals only when retained by checking. Null means
+unavailable, not a proof of no loans, aliases or moves. No executed lifetime,
+transitive alias or release timeline is inferred.
+
+A rejected body publishes no expression-array prefix, even from an otherwise
+valid function. Independently committed enclosing signatures and the ordinary
+owned `semantic_diagnostics` remain available. Uninstantiated templates have
+no concrete expression type. Stale source, configuration or native witnesses
+suppress expression and signature results. Pure Wove requests make no native
+calls; native-dependent queries retain the shared lazy observation policy and
+explicit gaps for representation facts that are not retained.

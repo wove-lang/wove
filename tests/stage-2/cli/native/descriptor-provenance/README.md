@@ -45,3 +45,13 @@ cannot identify an exact Owner relationship. Imported-helper JSON and human
 cases retain the actual parameter and loan spans without claiming a particular
 source was borrowed. Proved origins retain ordinary named or operand reasons;
 unknown normalization is still rejected at the existing provenance obligation.
+
+The imported locale cases retain one canonical Class across defining, forwarded,
+renamed and consumer-only bridge scopes. C11/C17/C23 sanitizer runs check real
+locale descriptors; mismatch, owner move, escape, nullable input, optional payload
+and forged values keep their original source checks. Private prerequisite links
+are resolved in the defining provider before consumer type checking.
+The native include-order control requires each authored header to follow its
+own prerequisite and precede the next header's prerequisite. A malformed
+imported owner is diagnosed at its defining declaration, and missing/absent
+runtime controls fail before an invalid descriptor reaches libc.

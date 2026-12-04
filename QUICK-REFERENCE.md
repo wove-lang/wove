@@ -60,7 +60,7 @@ One named `module` per UTF-8 file. Names are case-sensitive C identifiers. Put n
 | Write | Rule |
 | --- | --- |
 | `(let count 3i32)`, `(let-mut count 3i32)` | Immutable or writable local; module `let` is an immutable constant/static byte view. |
-| `count`, `(set count 4i32)` | Read the nearest binding; replace writable storage with the same type. Scope starts after the initializer. |
+| `count`, `(count.set 4i32)` = `(set count 4i32)` | Read the nearest binding; replace writable storage with the same type. Scope starts after the initializer. |
 | `(fn name (params ...) (returns T) (body ...))` | Each signature/body form exactly once; keep `(params)` when empty. |
 | `(call twice 21i32)`, `(return value)`, `(return)` | Exact argument/result types; a non-void result needs a value context. |
 | `(type Unary (fn-type (params i32) (returns i32)))` | Callable type alias; named and inline types work in parameters, fields, and arrays. |
@@ -77,6 +77,7 @@ Operators use `type:operation`: `(u32:lt width 256u32)` = `(width.lt 256u32)`; `
 | Typed literals | `-3i32`, `0xffu8`, `0b1100_0011u8`, `1_000u64`, `1.5f32`; canonical `(i32 -3)`. |
 | Bounds | `u32:MIN`, `u32:MAX`, `i32:MIN`, `i32:MAX`: constants of exactly the named type. |
 | Another type's maximum | `u64:MAX-U32`, `u32:MAX-I32`. Uppercase bound type; its entire maximum must fit the result type. |
+| Expression receiver | `((a.add b).add c)`, `(call next).inc.to-u32`; the dot touches the closing `)`. |
 | Wrapping arithmetic | `add`, `sub`, `mul`, `inc`, `dec`. |
 | Checked arithmetic | `add-checked`, `sub-checked`, `mul-checked` trap on overflow; `div`, `rem` trap on zero divisors. |
 | Recoverable arithmetic | `(u32:try_add a b (&mut out))` returns `bool`; also `try_sub`, `try_mul`, `try_div`, `try_rem`. Failure preserves `out`. |
@@ -140,7 +141,7 @@ Counts, capacities, indices, range endpoints and indexed-loop positions are `u32
 | Use | Write / rule |
 | --- | --- |
 | Construct a struct | `(Header.new (size 0i32))` = `(struct:new Header (size 0i32))`; each field once. |
-| Read / write a field | `header/size` = `(struct:get header size)`; `(set header/size 42i32)`. |
+| Read / write a field | `header/size` = `(struct:get header size)`; `(header/size.set 42i32)` = `(set header/size 42i32)`. |
 | Lend a struct | `&header` / `(&mut header)` for `&Header` / `(mut Header)`. |
 | Allocate a struct | `Header.alloc` = `(struct:alloc Header)`; copyable fields zeroed, owning locals unfilled. |
 | Construct an enum | `Status:Ok`, `(Status:Failed 7i32)`; canonical `(enum:new Status Failed 7i32)`. |
@@ -223,8 +224,9 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | `wovec test checks.wove`, `wovec test checks.wove --list` | Run / list inline tests in reachable modules. |
 | `wovec inspect symbols answer hello.wove` | Discover active declared names; select exactly with `inspect declaration --name answer hello.wove`. |
 | `wovec inspect function --file hello.wove --line 6 --column 5` | Query saved source at a one-based line and Unicode-scalar column. |
-| `wovec inspect declaration hello.wove 18` | JSON query at a UTF-8 byte position; `--checked` adds checked signatures. |
+| `wovec inspect declaration hello.wove 18` | JSON query at a UTF-8 byte position; `--checked` adds checked function signatures and callable-alias types. |
 | `wovec inspect references hello.wove 18` | Named-function references; also `callers`, `callees`. [Queries](stage-2/driver/inspect/README.md). |
+| `wovec inspect expression hello.wove 18` | Exact checked expression type, selected place and retained immediate provenance. |
 | `wovec help`, `wovec help bin` | Commands / command-specific options. |
 | `--time` | Phase and total wall time on stderr; also profile `"time": true`. [Details](docs/language-notes.md#timing). |
 

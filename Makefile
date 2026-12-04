@@ -48,7 +48,7 @@ CACHE_FIXTURES := tests/stage-2/cache
 CACHE_PROGRAMS := $(addprefix $(STAGE2)/cache/,format context store)
 JSON_FIXTURES := tests/stage-2/json
 JSON_CASES := $(JSON_FIXTURES)/cases.tsv
-JSON_PROGRAMS := $(addprefix $(STAGE2)/json/,writer writer_errors reader reader_errors utf8 frame)
+JSON_PROGRAMS := $(addprefix $(STAGE2)/json/,writer writer_errors control_escapes reader reader_errors utf8 frame)
 BYTE_SPAN_FIXTURES := tests/stage-2/byte_spans
 BYTE_SPAN_PROGRAMS := $(addprefix $(STAGE2)/byte_spans/,writer c_writer capacity diagnostic tree preparation selection binding_interval template_candidates summaries probe_context equality heads comparison_faults coordinates)
 BYTE_SPAN_RUNTIME := $(STAGE2)/byte_spans/runtime
@@ -59,6 +59,8 @@ DIAGNOSTIC_FIXTURES := tests/stage-2/diagnostics
 DIAGNOSTIC_PROGRAM := $(STAGE2)/diagnostics/json
 DIAGNOSTIC_PACKET := $(STAGE2)/diagnostics/packet
 DIAGNOSTIC_REFERENCE := $(STAGE2)/diagnostics/reference
+DIAGNOSTIC_FUNCTION_REFERENCE := $(STAGE2)/diagnostics/function_reference
+DIAGNOSTIC_ASSIGNMENT_TARGET := $(STAGE2)/diagnostics/assignment_target
 DIAGNOSTIC_CALL_REFERENCE := $(STAGE2)/diagnostics/call_reference
 DIAGNOSTIC_ARGUMENT_TYPES := $(STAGE2)/diagnostics/argument_types
 DIAGNOSTIC_LEXICAL := $(STAGE2)/diagnostics/lexical
@@ -73,6 +75,7 @@ DIAGNOSTIC_STRUCT_FIELD_STORE_TYPES := $(STAGE2)/diagnostics/struct_field_store_
 DIAGNOSTIC_CONTROL_CONDITION_TYPES := $(STAGE2)/diagnostics/control_condition_types
 DIAGNOSTIC_STRUCT_FIELD_INITIALIZER_TYPES := $(STAGE2)/diagnostics/struct_field_initializer_types
 DIAGNOSTIC_ASSIGNMENT_OWNERSHIP := $(STAGE2)/diagnostics/assignment_ownership
+DIAGNOSTIC_NON_CALLABLE := $(STAGE2)/diagnostics/non_callable
 DIAGNOSTIC_INDIRECT_ARGUMENT_TYPES := $(STAGE2)/diagnostics/indirect_argument_types
 DIAGNOSTIC_LOCAL_ASSIGNMENT_TYPES := $(STAGE2)/diagnostics/local_assignment_types
 DIAGNOSTIC_ARRAY_INDEX_TYPES := $(STAGE2)/diagnostics/array_index_types
@@ -149,7 +152,7 @@ NAMING_FACTS := $(STAGE2)/emit/name-facts
 SEED_SOURCE_ABI := $(STAGE1)/source-abi
 SEED_SOURCE_ABI_ROOT := tests/stage-2/source_scan.wove
 SEED_SOURCE_ABI_EMITTER := tests/stage-2/emit_source_probe.py
-UNIT_PROGRAMS := $(HASHING_PROGRAMS) $(JSON_PROGRAMS) $(BYTE_SPAN_PROGRAMS) $(C_EXT_VOCABULARY_PROGRAM) $(CLI_PROGRAMS) $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTIC_REFERENCE) $(DIAGNOSTIC_CALL_REFERENCE) $(DIAGNOSTIC_ARGUMENT_TYPES) $(DIAGNOSTIC_LEXICAL) $(DIAGNOSTIC_INTEGERS) $(DIAGNOSTIC_DECLARATIONS) $(DIAGNOSTIC_RETURNS) $(DIAGNOSTIC_INITIALIZER_VALUES) $(DIAGNOSTIC_FIELD_REFERENCE) $(DIAGNOSTIC_INDIRECT_ARITY) $(DIAGNOSTIC_RETURN_TYPES) $(DIAGNOSTIC_OPERATOR_TYPES) $(DIAGNOSTIC_ARRAY_INDEX_TYPES) $(DIAGNOSTIC_ARRAY_STORE_TYPES) $(DIAGNOSTIC_STRUCT_FIELD_STORE_TYPES) $(DIAGNOSTIC_CONTROL_CONDITION_TYPES) $(DIAGNOSTIC_STRUCT_FIELD_INITIALIZER_TYPES) $(DIAGNOSTIC_ASSIGNMENT_OWNERSHIP) $(DIAGNOSTIC_LOCAL_ASSIGNMENT_TYPES) $(DIAGNOSTIC_INDIRECT_ARGUMENT_TYPES) $(DIAGNOSTIC_CONVERSION_WARNINGS) $(SCALAR_KIND_CHECK) $(BORROWED_TYPE_CHECK) $(DESCRIPTOR_PROVENANCE_CHECK) $(DESCRIPTOR_FORMAL_CHECK) $(NUMERIC_SITE_CHECK)
+UNIT_PROGRAMS := $(HASHING_PROGRAMS) $(JSON_PROGRAMS) $(BYTE_SPAN_PROGRAMS) $(C_EXT_VOCABULARY_PROGRAM) $(CLI_PROGRAMS) $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTIC_REFERENCE) $(DIAGNOSTIC_CALL_REFERENCE) $(DIAGNOSTIC_ARGUMENT_TYPES) $(DIAGNOSTIC_LEXICAL) $(DIAGNOSTIC_INTEGERS) $(DIAGNOSTIC_DECLARATIONS) $(DIAGNOSTIC_RETURNS) $(DIAGNOSTIC_INITIALIZER_VALUES) $(DIAGNOSTIC_FIELD_REFERENCE) $(DIAGNOSTIC_INDIRECT_ARITY) $(DIAGNOSTIC_RETURN_TYPES) $(DIAGNOSTIC_OPERATOR_TYPES) $(DIAGNOSTIC_ARRAY_INDEX_TYPES) $(DIAGNOSTIC_ARRAY_STORE_TYPES) $(DIAGNOSTIC_STRUCT_FIELD_STORE_TYPES) $(DIAGNOSTIC_CONTROL_CONDITION_TYPES) $(DIAGNOSTIC_STRUCT_FIELD_INITIALIZER_TYPES) $(DIAGNOSTIC_ASSIGNMENT_OWNERSHIP) $(DIAGNOSTIC_LOCAL_ASSIGNMENT_TYPES) $(DIAGNOSTIC_INDIRECT_ARGUMENT_TYPES) $(DIAGNOSTIC_CONVERSION_WARNINGS) $(DIAGNOSTIC_NON_CALLABLE) $(SCALAR_KIND_CHECK) $(BORROWED_TYPE_CHECK) $(DESCRIPTOR_PROVENANCE_CHECK) $(DESCRIPTOR_FORMAL_CHECK) $(NUMERIC_SITE_CHECK) $(DIAGNOSTIC_FUNCTION_REFERENCE) $(DIAGNOSTIC_ASSIGNMENT_TARGET)
 NATIVE_FIXTURE_C := $(addsuffix .c,$(TEST_RUNNER))
 SEED_TARGET := stage-1/target.py
 SEED := stage-1/wovec.py stage-1/syntax.py stage-1/compiler.py stage-1/workers.py stage-1/bridge_types.py stage-1/environment.py stage-1/inputs.py stage-1/make_deps.py $(SEED_TARGET)
@@ -203,7 +206,7 @@ NATIVE_INTEROP_CHECKS := $(NATIVE_INTEROP_TESTS) test-native-numeric test-native
 	test-native-optional-array-fields-ledgers test-native-record-options-ledgers test-native-optional-storage-ledgers test-native-array-syntax-ledgers \
 	test-native-enum-array-payloads-ledgers \
 	test-native-enum-fixed-ledgers test-native-shared-index-ledgers test-native-indexed-field-ledgers test-native-record-push-ledgers \
-	test-native-byte-parameter-ledgers test-native-named-record-ledgers test-native-aggregate-provenance-ledgers
+	test-native-byte-parameter-ledgers test-native-named-record-ledgers test-native-aggregate-provenance-ledgers test-native-owned-field-store-contracts
 
 .PHONY: all clean stage-1 stage-2 self-host test test-stage-2 test-stage-2-json test-stage-2-cli test-stage-2-config test-stage-2-clang test-stage-2-diagnostics
 .PHONY: test-stage-2-hashing test-stage-2-blake2b test-stage-2-native test-stage-2-f80 test-stage-2-workers test-stage-2-process test-stage-2-version force-build-info
@@ -255,7 +258,7 @@ test: test-stage-1 test-stage-2
 test-stage-2: $(TEST_COMPILER) test-stage-2-language test-stage-2-utilities test-stage-2-native-cli \
 	test-stage-2-interop test-stage-2-runtime test-stage-2-version
 test-stage-2-language: test-stage-2-source test-stage-2-c-ext-vocabulary $(GRAPH_LANGUAGE_TESTS) $(GRAPH_TRACKED_TESTS)
-test-stage-2-utilities: test-inspect-context test-inspect-modules test-inspect-fields test-inspect-native-retry test-inspect-plan test-inspect-bindings test-native-scalar-observation test-native-owned-u32 test-native-owned-bool test-native-record-field-move test-native-inspect test-stage-2-hashing test-stage-2-json test-stage-2-cli test-stage-2-config \
+test-stage-2-utilities: test-inspect-expressions test-inspect-context test-inspect-modules test-inspect-fields test-inspect-native-retry test-inspect-plan test-inspect-bindings test-native-scalar-observation test-native-owned-u32 test-native-owned-bool test-native-record-field-move test-native-inspect test-stage-2-hashing test-stage-2-json test-stage-2-cli test-stage-2-config \
 	test-stage-2-diagnostics test-stage-2-blake2b test-stage-2-cache test-stage-2-byte-spans
 test-stage-2-interop: test-stage-2-interop-headers test-stage-2-interop-native
 test-stage-2-interop-headers: $(NATIVE_HEADER_WORK)
@@ -473,7 +476,7 @@ test-stage-2-source: export WOVE_TEST_CLANG = $(CLANG)
 test-stage-2-source: export WOVE_TEST_CFLAGS = $(CFLAGS)
 test-stage-2-source: export WOVE_TEST_RUNTIME = $(STAGE1)/runtime.o
 test-stage-2-source: export WOVE_TEST_TRACKED_RUNTIME = $(STAGE1)/runtime.tracked.o
-test-stage-2-source: $(SOURCE_SCAN) test-seed-source-abi $(STAGE1)/runtime.tracked.o $(ARRAY_SYNTAX_HEADS) $(ARRAY_SYNTAX_KEYWORDS) $(STAGE2)/source/array-prefix $(STAGE2)/source/shared-prefix $(STAGE2)/source/shared-value $(STAGE2)/source/constructors
+test-stage-2-source: $(SOURCE_SCAN) test-seed-source-abi $(STAGE1)/runtime.tracked.o $(ARRAY_SYNTAX_HEADS) $(ARRAY_SYNTAX_KEYWORDS) $(STAGE2)/source/array-prefix $(STAGE2)/source/shared-prefix $(STAGE2)/source/shared-value $(STAGE2)/source/constructors $(STAGE2)/source/expression-receivers
 	"$(SOURCE_SCAN)"
 	"$(ARRAY_SYNTAX_HEADS)"
 	"$(ARRAY_SYNTAX_KEYWORDS)"
@@ -481,6 +484,7 @@ test-stage-2-source: $(SOURCE_SCAN) test-seed-source-abi $(STAGE1)/runtime.track
 	"$(STAGE2)/source/shared-prefix"
 	"$(STAGE2)/source/shared-value"
 	"$(STAGE2)/source/constructors"
+	"$(STAGE2)/source/expression-receivers"
 	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/support/source_probe/transport.jsonc
 	$(PYTHON) tests/stage-2/check_units.py "$(SOURCE_SCAN)" tests/stage-2/numbered_units/cases.jsonc
 	$(PYTHON) tests/stage-2/check_streams.py "$(SOURCE_SCAN)" \
@@ -535,12 +539,16 @@ $(BYTE_SPAN_MACROS): $(BYTE_SPAN_FIXTURES)/runtime_macros.c runtime/wove_runtime
 	$(CLANG) -std=c11 $(CFLAGS) -D_XOPEN_SOURCE=700 -D_DARWIN_C_SOURCE -D_GNU_SOURCE -pthread -I runtime -c "$<" -o "$@"
 
 # Check the standalone diagnostic serializer and JSON reader together.
-test-stage-2-diagnostics: $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTIC_REFERENCE) $(DIAGNOSTIC_CALL_REFERENCE) $(DIAGNOSTIC_ARGUMENT_TYPES) $(DIAGNOSTIC_LEXICAL) $(DIAGNOSTIC_INTEGERS) $(DIAGNOSTIC_DECLARATIONS) $(DIAGNOSTIC_RETURNS) $(DIAGNOSTIC_INITIALIZER_VALUES) $(DIAGNOSTIC_FIELD_REFERENCE) $(DIAGNOSTIC_INDIRECT_ARITY) $(DIAGNOSTIC_RETURN_TYPES) $(DIAGNOSTIC_OPERATOR_TYPES) $(DIAGNOSTIC_ARRAY_INDEX_TYPES) $(DIAGNOSTIC_ARRAY_STORE_TYPES) $(DIAGNOSTIC_STRUCT_FIELD_STORE_TYPES) $(DIAGNOSTIC_CONTROL_CONDITION_TYPES) $(DIAGNOSTIC_STRUCT_FIELD_INITIALIZER_TYPES) $(DIAGNOSTIC_ASSIGNMENT_OWNERSHIP) $(DIAGNOSTIC_LOCAL_ASSIGNMENT_TYPES) $(DIAGNOSTIC_INDIRECT_ARGUMENT_TYPES) $(DIAGNOSTIC_CONVERSION_WARNINGS)
+test-stage-2-diagnostics: $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTIC_REFERENCE) $(DIAGNOSTIC_CALL_REFERENCE) $(DIAGNOSTIC_ARGUMENT_TYPES) $(DIAGNOSTIC_LEXICAL) $(DIAGNOSTIC_INTEGERS) $(DIAGNOSTIC_DECLARATIONS) $(DIAGNOSTIC_RETURNS) $(DIAGNOSTIC_INITIALIZER_VALUES) $(DIAGNOSTIC_FIELD_REFERENCE) $(DIAGNOSTIC_INDIRECT_ARITY) $(DIAGNOSTIC_RETURN_TYPES) $(DIAGNOSTIC_OPERATOR_TYPES) $(DIAGNOSTIC_ARRAY_INDEX_TYPES) $(DIAGNOSTIC_ARRAY_STORE_TYPES) $(DIAGNOSTIC_STRUCT_FIELD_STORE_TYPES) $(DIAGNOSTIC_CONTROL_CONDITION_TYPES) $(DIAGNOSTIC_STRUCT_FIELD_INITIALIZER_TYPES) $(DIAGNOSTIC_ASSIGNMENT_OWNERSHIP) $(DIAGNOSTIC_LOCAL_ASSIGNMENT_TYPES) $(DIAGNOSTIC_INDIRECT_ARGUMENT_TYPES) $(DIAGNOSTIC_CONVERSION_WARNINGS) $(DIAGNOSTIC_NON_CALLABLE) $(DIAGNOSTIC_FUNCTION_REFERENCE) $(DIAGNOSTIC_ASSIGNMENT_TARGET)
 	sh tests/stage-1/check.sh "$(PYTHON)" "$(STAGE2)/diagnostics" "$(DIAGNOSTIC_FIXTURES)/cases.tsv"
 
 # Exercise target-independent navigation with a trap and conditional graphs with one observed tool context.
 .PHONY: test-native-inspect
 test-native-inspect: $(TEST_COMPILER)
+	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" tests/stage-2/cli/native/inspect/aliases/cases.jsonc
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" tests/stage-2/inspect/aliases/native-cases.jsonc
+	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" tests/stage-2/inspect/expressions/cli.jsonc
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" tests/stage-2/inspect/expressions/native-cases.jsonc
 	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" tests/stage-2/cli/native/inspect/presentation/cases.jsonc
 	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" tests/stage-2/cli/native/inspect/coordinates/cases.jsonc
 	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" tests/stage-2/cli/native/inspect/symbols/cases.jsonc
@@ -560,6 +568,15 @@ test-native-inspect: $(TEST_COMPILER)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" tests/stage-2/cli/native/inspect/types/native-cases.jsonc
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" tests/stage-2/cli/native/inspect/target/cases.jsonc
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" tests/stage-2/cli/native/inspect/scalars/cases.jsonc
+
+# Verify selected committed expression facts independently of CLI presentation.
+.PHONY: test-inspect-expressions
+test-inspect-expressions: $(STAGE2)/inspect/expressions
+	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(STAGE2)/inspect/expressions" tests/stage-2/inspect/expressions/cases.jsonc
+
+$(STAGE2)/inspect/expressions: tests/stage-2/inspect/expressions/main.wove $(COMPILER_BUILD_INPUTS) $(TEST_COMPILER)
+	@mkdir -p "$(@D)"
+	$(call build_unit_program)
 
 # Verify module insertion intervals, initialized edge prefixes and shared stale publication without semantic planning.
 .PHONY: test-inspect-modules
@@ -588,6 +605,35 @@ test-inspect-native-retry: $(STAGE2)/inspect/native-retry
 $(STAGE2)/inspect/native-retry: tests/stage-2/inspect/native_facts/main.wove $(COMPILER_BUILD_INPUTS) $(TEST_COMPILER)
 	@mkdir -p "$(@D)"
 	"$(TEST_COMPILER)" bin "$<" -o "$@"
+
+# Validate declaration allocations independently of any compiler executable or bootstrap path.
+.PHONY: test-expression-kinds
+test-expression-kinds:
+	$(PYTHON) tools/check-expression-kinds.py stage-2/ir/expression/kinds.wove
+	$(PYTHON) tests/stage-2/expression-kinds/check.py tools/check-expression-kinds.py stage-2/ir/expression/kinds.wove tests/stage-2/expression-kinds/cases.jsonc
+
+# Preserve encoded operation boundaries and ordinary/deferred lowering through the final compiler.
+test-stage-2-utilities: test-expression-kinds test-expression-kind-operations
+
+.PHONY: test-expression-kind-operations
+test-expression-kind-operations: $(STAGE2)/expression-kinds
+	"$(STAGE2)/expression-kinds"
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" "$(TEST_COMPILER)" tests/stage-2/expression-kinds/runtime.tsv
+
+$(STAGE2)/expression-kinds: tests/stage-2/expression-kinds/main.wove $(COMPILER_BUILD_INPUTS) $(TEST_COMPILER)
+	@mkdir -p "$(@D)"
+	$(call build_unit_program,)
+
+# Project retained callable-alias identities and import targets through the final compiler.
+test-stage-2-utilities: test-inspect-aliases
+
+.PHONY: test-inspect-aliases
+test-inspect-aliases: $(STAGE2)/inspect/aliases
+	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(STAGE2)/inspect/aliases" tests/stage-2/inspect/aliases/cases.jsonc
+
+$(STAGE2)/inspect/aliases: tests/stage-2/inspect/aliases/main.wove $(COMPILER_BUILD_INPUTS) $(TEST_COMPILER)
+	@mkdir -p "$(@D)"
+	$(call build_unit_program,)
 
 # Project exact ordinary field declarations and sites through the final compiler.
 .PHONY: test-inspect-fields
@@ -672,7 +718,7 @@ $(SEED_CLI_ENTRY): $(SEED_CLI_ENTRY).c $(STAGE1)/runtime.o
 # Keep the aggregate entry point for installed-compiler and worker checks.
 test-stage-2-native: test-stage-2-native-cli test-stage-2-native-interop test-stage-2-f80 test-stage-2-workers
 
-test-stage-2-native-cli: test-native-parallel $(NATIVE_CLI_TESTS) test-native-discovery test-native-debug test-native-fmt test-native-dependency-plan test-native-emission-metadata test-native-generation-plan
+test-stage-2-native-cli: test-native-parallel $(NATIVE_CLI_TESTS) test-native-discovery test-native-debug test-native-fmt test-native-dependency-plan test-native-emission-metadata test-native-generation-plan test-native-place-set-contracts test-native-expression-receiver-contracts
 
 # Keep the pure generation policy's host and original-role oracles independent of actual runner scheduling.
 .PHONY: test-native-generation-plan
@@ -867,6 +913,32 @@ test-native-library-units: $(SOURCE_SCAN) $(NAMING_FACTS)
 
 test-native-emission:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/emission/check.py" "$(BOOTSTRAP_COMPILER)" "$(NATIVE_COMPILER)" "$(NATIVE_CLI_FIXTURES)/emission/cases.tsv"
+
+# Verify place assignment cleanup, authored reference spans and formatter stability.
+.PHONY: test-native-place-set-contracts
+test-native-place-set-contracts: $(TEST_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS)) \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"$(NATIVE_CLI_FIXTURES)/place-set/tracked.tsv" "$(STAGE2)/place-set-ledgers"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/inspect/check.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/place-set/inspect.jsonc"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/place-set/fmt.jsonc"
+
+# Verify direct owned-field stores retain original storage, cleanup and checked identities.
+.PHONY: test-native-owned-field-store-contracts
+test-native-owned-field-store-contracts: $(TEST_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS)) \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"$(NATIVE_CLI_FIXTURES)/owned-array-field-stores/tracked.tsv" "$(STAGE2)/owned-field-store-ledgers"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/inspect/check.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/owned-array-field-stores/inspect.jsonc"
+
+# Verify computed receivers retain exactly-once calls, ownership transfer and normal or early cleanup.
+.PHONY: test-native-expression-receiver-contracts
+test-native-expression-receiver-contracts: $(TEST_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS)) \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"$(NATIVE_CLI_FIXTURES)/expression-receiver/tracked.tsv" "$(STAGE2)/expression-receiver-ledgers"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/inspect/check.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/expression-receiver/inspect.jsonc"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/expression-receiver/fmt.jsonc"
 
 # Verify optional field cleanup through public C emission and independent allocation ledgers.
 .PHONY: test-native-optional-array-fields-ledgers
@@ -1298,6 +1370,10 @@ $(SEED_SOURCE_ABI): tests/stage-2/source_scan.probe.c $(SEED_SOURCE_ABI).c $(STA
 .PHONY: test-seed-source-abi
 test-seed-source-abi: $(SEED_SOURCE_ABI) tests/stage-2/source_abi_input.wove
 	"$(SEED_SOURCE_ABI)" tests/stage-2/source_abi_input.wove
+
+# Check expression suffix tree shape, capacity failure, and delimiter-adjacent rendering.
+$(STAGE2)/source/expression-receivers: tests/stage-2/expression_receivers/structure.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	$(call build_unit_program,)
 
 # Check recursive array prefixes against canonical semantic trees and raw formatter idempotence.
 $(STAGE2)/source/array-prefix: tests/stage-2/array_prefix/structure.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile

@@ -756,3 +756,60 @@ proofs remain first. Native, indirect, owning, provenance-bearing, substituted
 and unproven categories keep their established paths. No binding/type lookup,
 second resolver or role scan repeats; result-before-argument precedence, Source
 24, original byte spans, accepted programs and emitted C stay unchanged.
+
+## Resolved non-callable bindings
+
+[#1822](https://github.com/wove-lang/wove/issues/1822), under #826, uses
+centrally reserved reason 46, `non_callable_binding`, and public
+`call.non_callable_binding`. The public rejection remains Source24 at the
+actual written target. Only the existing local non-callable check and the
+indirect target check reached after a successful bare value read capture it.
+The local gate deliberately precedes availability checking, including a moved
+non-callable shadow. The explanation asserts no availability. Earlier read,
+loan, native or move failures and exhausted value/function fallback retain
+their original contracts; inline targets do not gain this reason.
+
+The checker copies an optional closed scalar name and exact retained local
+or parameter declaration. Module/provider declarations are omitted when
+source identity is not retained. Existing mismatch storage carries only an
+optional actual-name key; no record grows and no argument ordinal, expected
+type, signature provider, hidden function, import or repair is inferred.
+Both presentations use the same owned message and snapshots.
+
+## Unresolved explicit function references
+
+[#1825](https://github.com/wove-lang/wove/issues/1825), under #826, uses
+centrally reserved reason47 `unresolved_function_reference` and public
+`name.unresolved_function_reference`. Only `read_function_reference`'s
+completed bare-name concrete-function lookup failure captures it. The
+original Source34 and target span remain unchanged. A selected unapplied
+generic can have a binding without a concrete function row; the explanation
+therefore claims no missing function or import. The actual primary token
+supplies optional owned reference text and the `function` namespace.
+
+No declaration, type, count, help or repair is inferred, and no record grows.
+The registration prepass still ignores failure records and leaves diagnosis
+in body order. Malformed/extra/inline operands, operation substitutions,
+ABI/signature rejection, earlier specialization/type-template failures and
+earlier body errors retain their contracts. Plain standalone Source34 stays
+generic. Shared reference namespace writing preserves existing value, call
+and field meanings independently of numeric source-code overlaps.
+
+## Unresolved ordinary assignment targets
+
+[#1830](https://github.com/wove-lang/wove/issues/1830), under #826, uses
+centrally reserved reason48 `unresolved_assignment_target` and public
+`name.unresolved_assignment_target`. Capture only the assigning
+`module_binding.ltz` failure after existing shape/name/local/formal/constant
+checks. Canonical `set` and exactly-one-RHS receiver `.set` use the same
+ordinary assignment gate. Source34 and the precise destination token remain
+unchanged, with destination failure before RHS planning.
+
+The original name and `value` lookup namespace are owned through existing
+reference fields; no record grows. Functions/types are separate namespaces,
+later locals are not visible, and the message claims no absent name/import.
+No declaration, type, count, help, repair or second lookup is added. Only the
+explicit captured reason survives existing statement-target normalization.
+Immutable/formal/module destinations, field/path failures, malformed forms,
+multioperand receiver dispatch and earlier errors keep their own contracts.
+Plain standalone Source34 stays generic.

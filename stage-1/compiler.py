@@ -93,6 +93,7 @@ WRAPPING_OPS = {
 STEP_OPS = {"inc": "add", "dec": "sub"}
 BINARY_OPS = {
 	"u8:add": (U8, U8, "+"),
+	"u8:sub": (U8, U8, "-"),
 	"u8:eq": (U8, BOOL, "=="),
 	"u8:not-eq": (U8, BOOL, "!="),
 	"u8:lt": (U8, BOOL, "<"),
@@ -958,6 +959,20 @@ class FunctionEmitter:
 		if binding is None or binding in self.moved or (binding.snapshot_vector and not read):
 			raise SourceError(node.line)
 		return binding
+
+	# Normalize only compiler-used binding and field assignment spellings before receiver value lookup.
+	def assignment_form(self, node: Node) -> Node:
+		# Indexed and computed receivers retain their existing canonical place restrictions.
+		if not isinstance(node, Form) or isinstance(node, IndexedReceiver):
+			return node
+		# A second explicit operand belongs to the existing array-element operation.
+		if len(node.operands) != 1 or not node.tag.endswith(".set"):
+			return node
+		place = node.tag[:-4]
+		# Preserve arbitrary words and other operation chains rather than reserving a suffix globally.
+		if not all(IDENTIFIER.fullmatch(part) for part in place.split("/")):
+			return node
+		return replace(node, tag="set", operands=(Atom(place, node.tag_line), *node.operands))
 
 	# Normalize field paths and type-directed receivers to their canonical forms.
 	def access_form(self, node: Node) -> Node:
@@ -1999,9 +2014,9 @@ class FunctionEmitter:
 			left, right = form(expr, arity=2).operands
 			first = self.typed(left, kind)
 			second = self.typed(right, kind)
-			# Promoted u8 addition fits int; explicitly retain its modulo-256 result.
-			if expr.tag == "u8:add":
-				return self.temporary(U8, f"(uint8_t)({first.c} + {second.c})")
+			# Promoted byte addition and subtraction fit int; retain their modulo-256 result.
+			if kind == result == U8:
+				return self.temporary(U8, f"(uint8_t)({first.c} {operator} {second.c})")
 			# Keep the full unsigned product before reducing it to the low word.
 			if expr.tag == "u32:mul":
 				return self.temporary(U32, f"(uint32_t)((uint64_t){first.c} * {second.c})")
@@ -2345,7 +2360,7 @@ class FunctionEmitter:
 
 	# Lower a statement and report whether execution can continue past it.
 	def statement(self, node: Node) -> bool:
-		statement = node = checked_form(self.access_form(node))
+		statement = node = checked_form(self.access_form(self.assignment_form(node)))
 		# Branches emit and join their own lexical scopes.
 		if statement.tag == "if":
 			return self.conditional(statement)

@@ -47,6 +47,26 @@ the direct result type, such as `u64:MAX-U32`, when a bound would otherwise
 need widening. Existing target and C dialect requirements still apply to the
 result type. Floats and native aliases do not provide these bounds.
 
+## Expression receivers
+
+An adjacent `.operation` can use a complete parenthesized value expression:
+`((a.add b).add c)` means the same operation as `(u32:add (a.add b) c)`
+when the receiver has type `u32`. The receiver is evaluated once, before the
+remaining operands. Each following suffix uses the preceding result's exact
+type; all but the final suffix are zero-argument operations. For example,
+`(call next).inc.to-u32` applies `inc`, then converts that result to `u32`.
+A parenthesized outer operation takes its written arguments after the suffix.
+
+The dot must touch `)`, and its operation name must touch the dot. Whitespace
+separates expressions: `((call next) .inc)` is invalid. The receiver must already
+be a valid expression; `(value)` and extra parentheses do not introduce grouping.
+Canonical typed operations remain supported. Existing type, arity, move, loan,
+place, temporary and cleanup rules still apply. In particular, suffix syntax
+does not make a temporary writable, borrowable or able to escape. Brackets and
+slash fields do not gain expression-result syntax through this extension.
+Expression receivers are accepted in executable function bodies; module
+initializers retain their existing constant-expression forms.
+
 ## Arrays and borrows
 
 Array lengths, capacities, allocation and growth counts, indices, and array range endpoints are exactly `u32`. Indexed array loops also bind a `u32` index. Ranges are half-open and indexing checks bounds; signed or wider operands require an explicit checked conversion. Every count from zero through `4294967295u32` is valid in the type domain, subject to storage and address-space limits.
@@ -94,6 +114,14 @@ The `&` head denotes a shared type in type position and a shared loan in express
 `[]:try-slice` takes an exact `u32` offset and length, including a runtime length. Its optional result carries presence separately from the view count, so a present empty view remains distinct from absence and no count is reserved as a failure sentinel. The receiver is borrowed before the offset and length are evaluated.
 
 A writable view of owning elements accepts a fresh result or an explicit move of the exact element type, such as `(rows.set 0u32 (move child))`. Replacing a populated slot drops its previous owner. A conditional store transfers the local only on the path where the store runs.
+
+An owned array field can be an element-store receiver directly, for example
+`(state/items.set 0u32 value)` or `([]:set state/items 0u32 value)`, when its
+original record place is writable. The operation borrows that field before
+evaluating the index and value, preserving their order, exact element type,
+bounds checks, and owner cleanup. Shared, immutable, moved, or conflicting
+borrowed places stay invalid; a plain field read still cannot copy its owner.
+Nested field paths and mutable record references use the same place rules.
 
 `(data.replace index value)` (or `([]:replace data index value)`) writes the
 exact element type and returns the previous value. The receiver must be
@@ -158,6 +186,17 @@ its shared loan until the block ends. Reads and disjoint field updates can
 coexist; moving or mutating the borrowed place or an enclosing owner conflicts
 with the live loan. The binding cannot escape its lexical scope or store the
 reference through `let-mut`.
+
+In statement position, `(place.set value)` assigns to the same writable place as
+`(set place value)`. This includes scalar bindings, whole owning bindings and
+supported field paths or mutable references. The receiver is the original place;
+it is not read as a value before assignment. Existing type, loan, move,
+initialization and cleanup rules still apply. The form produces no value.
+
+One explicit value selects place assignment. Two explicit operands retain array
+element assignment: `(data.set index value)`. Attached metadata does not count
+as an operand. Immutable/shared places, temporary values and unsupported indexed
+assignment targets remain invalid.
 
 ## Record options
 

@@ -1732,8 +1732,9 @@ returns a locale table address cast to `wctype_t`. The
 also restricts use by `LC_CTYPE`; changing the current category can
 invalidate an ordinary `wctype` descriptor. A locale loan during the
 producer call alone does not retain that association in the returned
-integer. These descriptor bindings remain unexposed pending a generic
-result-provenance/lifetime design and corresponding fixtures.
+integer. That historical screen predates the generic borrowed-descriptor result and
+paired-owner contracts. The explicit-locale Class section below records their
+bounded Linux activation; global-locale invalidation stays separate.
 
 ### Bounded wide-buffer scalar operations
 
@@ -1898,7 +1899,7 @@ the glibc checks compiled headers and did not execute Linux code.
 | Nullable `wait3` / `wait4` usage | Both functions are bundled, but their usage slots require a live `ResourceUsage`. A project provider adding `c-ext-nullable usage` reaped real children with null usage, null status, both null, and a present usage loan. Removing the opt-in retained E24 for null usage. | Ready for the opt-in and focused provider fixtures with existing contracts. Keep feature-profile availability checks. |
 | Signal scalar aliases | The four aliases above remain unexposed. A project provider selected all four through `c-ext-optional` and compared their values with native C on Darwin. Retained glibc evidence supplies `SIGIO`, `SIGIOT`, and `SIGSYS`, but not `CLD_NOOP`. | Ready for optional scalar declarations and per-member profile/value fixtures. This does not enable signal callbacks, stacks, or union payloads. |
 | Ordinary spawn file actions | The extension names remain unexposed. A project provider initialized owned action storage, added Darwin `addchdir`, changed its source byte buffer, and spawned a child in the original directory. Separate `addfchdir` / `addinherit_np` actions worked with the descriptor kept open through spawning. Explicit destruction succeeded; later use retained E39. The C17 header checks accepted glibc `addchdir_np`, `addfchdir_np`, and `addclosefrom_np` in GNU mode and rejected them in the POSIX-only profile. Darwin's unsuffixed chdir calls require deployment 26; the `_np` spellings are deprecated aliases there. | Ready for individual activation and controlled child/cleanup/error fixtures using owned `Actions`, exclusive loans, and checked call-scoped strings. Preserve native descriptor validity through the later spawn and select the actual SDK spelling/deployment. Scheduling and Darwin architecture/port extensions need separate screening. |
-| Integer `wctype_t` descriptors | None of `wctype`, `iswctype`, or their descriptor `_l` variants is exposed. Native typedef/prototype checks and a project-provider run confirmed scalar ABI passage, an unknown-name zero result, and valid classification with an unchanged live locale. A check-only project could also return a `wctype_l` descriptor after its local `Locale` owner dropped; this case was not executed. | ABI support exists, but the integer result does not carry a locale loan. Establish generic descriptor provenance, locale association and invalidation rules before activation. Do not treat this positive call test as lifecycle proof. |
+| Integer `wctype_t` descriptors | The earlier ABI-only screen admitted a local-locale escape and did not execute it. The later explicit-locale Class slice uses the existing generic descriptor contracts and rejects that escape; Linux and Darwin `wctype_l`/`iswctype_l` are covered below. | Ordinary `wctype`/`iswctype` still need global LC_CTYPE invalidation. Darwin and user bridges import the canonical Class using the generic resolution landed in #1803. The original positive ABI test was not lifecycle proof. |
 | `wctrans_t` descriptors | Still unexposed. The focused headers use C `int` on Darwin and `const int32_t *` on glibc; a scalar integer alias cannot preserve that cross-target pointer contract. | Keep borrowed-pointer representation and locale lifetime work distinct from integer `wctype_t`, and from wide buffers/stateful conversion. |
 
 The ready activation list after the source migration is therefore nullable
@@ -1942,7 +1943,7 @@ extension actions; cross-target header checks are not runtime proof.
 | Header | Native contract that needs more work |
 | --- | --- |
 | `<wordexp.h>` | The fresh fixed-`WRDE_DOOFFS` binding manages complete and `WRDE_NOSPACE` partial results. Arbitrary flags, append/reuse and additional combinations remain disabled pending their offset and ownership-transition contracts. |
-| `<wctype.h>` integer `wctype_t` descriptors | Descriptor validity remains tied to `LC_CTYPE` and can refer to locale storage. The earlier ABI-only result predates the current generic `c-ext-borrowed` and `(from owner)` contracts. Reconcile explicit-locale factories/consumers against those existing contracts in a focused native lifecycle audit; implicit global-locale invalidation remains separate. This clock-control screen does not claim that integer provenance is still a language blocker. |
+| `<wctype.h>` integer `wctype_t` descriptors | Linux and Darwin explicit-locale Class descriptors retain provenance through existing generic contracts. Cross-header imports preserve the canonical declaration and owner. Global-locale invalidation stays separate; see the focused Class section below. |
 | `<wctype.h>` `wctrans_t` descriptors | Preserve the borrowed pointer representation on glibc, the integer representation on Darwin, and the locale association/lifetime on both. |
 | `<wchar.h>` and `<uchar.h>` | Wide text and stateful conversion need wide string representation and exact nullable buffer and state contracts. Wide formatted I/O also uses `va_list`. |
 | `<utmpx.h>` and `<libgen.h>` | The libc-returned records or strings have storage lifetimes tied to iteration, locale, or subsequent calls. `basename` and `dirname` can also return aliases into the caller's mutable path. |
@@ -2282,3 +2283,43 @@ clock-only batch.
 [LLVM time checklist](https://libc.llvm.org/headers/time.html) ·
 [Native resolution and setting](https://man7.org/linux/man-pages/man2/clock_getres.2.html) ·
 [Native selected-clock sleeping](https://man7.org/linux/man-pages/man2/clock_nanosleep.2.html)
+
+## Explicit-locale integer classification descriptors
+
+The bounded addition exposes canonical `Class` (`wctype_t`) through
+`<wctype.h>` on Linux and Darwin. Linux provides `wctype_l` and `iswctype_l`
+through that header; Darwin's `<xlocale.h>` imports the same Class for those
+functions. Existing `c-ext-borrowed`, optional-result and paired-owner contracts
+apply identically to user bridges. A descriptor retains the originating managed
+`Locale` loan; the consumer requires that same owner. Copying, forwarding and
+unwrapping keep provenance. The native zero result becomes none. No integer
+conversion manufactures a descriptor, and a live descriptor prevents moving
+its locale. Property strings use the ordinary checked C-string adapter.
+Inputs remain WEOF or wide characters valid for that locale's LC_CTYPE.
+
+Each of the twelve standard classes is consumed over ASCII and WEOF and
+compared with an independent native producer/consumer. Unknown property names,
+missing locale handles, embedded NUL, absent unwrap, owner mismatch, local-owner
+escape, owner move, wrong scalar operands and forged descriptors have separate
+controls. Both bundled and project-provider runtime fixtures exercise Darwin's
+canonical Class, including producing through one origin and consuming through
+the other over the complete class/input matrix. Linux native objects and
+runtime CI remain separately attributed. Fixtures retain C11/C17/C23 and
+ISO/POSIX/X/Open/extension contexts without interpreting native headers or
+querying declaration availability.
+
+The generic resolution fix in [#1803](https://github.com/wove-lang/wove/pull/1803)
+resolves the defining Class and Locale dependencies before checking an imported
+descriptor. The earlier cross-header E23 control is retained with that compiler
+change. Neither the Darwin provider nor its equivalent user bridge redeclares
+Class or receives special compiler treatment. Strict ISO and older glibc
+profiles that hide locale types remain native failures.
+
+Ordinary `wctype`/`iswctype` keep their process-global LC_CTYPE invalidation gap.
+`wctrans_t`/`wctrans`/`towctrans` still need their target-dependent pointer/integer
+representation and locale contract, and Darwin `nextwctype` remains separate.
+No compiler, runtime, seed or new language machinery is added here.
+
+[LLVM wctype checklist](https://libc.llvm.org/headers/wctype.html) ·
+[Native explicit-locale class contract](https://man7.org/linux/man-pages/man3/wctype.3p.html) ·
+[Native descriptor consumer](https://man7.org/linux/man-pages/man3/iswctype.3p.html)

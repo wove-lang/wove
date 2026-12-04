@@ -1,0 +1,101 @@
+(module inspect_expression_roles
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Describe selected committed operation roles without an executed-path, loan-duration or alias timeline.")
+
+	(use wove-file "../../../ir/expression/kinds.wove" (only
+		(value owned_field_view_kind)
+		(value fixed_mut_loan)
+		(value fixed_owner_take)
+		(value fixed_owner_transfer)
+		(value fixed_shared_loan)
+		(value fn_ref_kind)
+		(value indirect_call_kind)))
+
+	(use wove-file "../plan.wove" (only (type FunctionPlan)))
+
+	(use wove-file "../bindings/uses.wove" (only checked_transfer_role (value move_role) (value shared_role) (value mutable_role)))
+
+	(use wove-file "../../../source/module.wove" (only form_parts))
+
+	(use wove-file "../../../scalar/syntax.wove" (only entry_keyword is_direct_call is_worker_launch
+		   ))
+
+	(use wove-file "../../../scalar/flow.wove" (only  ))
+
+	(use wove-file "../../../scalar/owners.wove" (only is_owner_take))
+
+	(let expression_value_role 1u32)
+	(let expression_read_role 2u32)
+	(let expression_shared_role 3u32)
+	(let expression_mutable_role 4u32)
+	(let expression_move_role 5u32)
+	(let expression_call_role 6u32)
+	(let expression_indirect_role 7u32)
+	(let expression_function_role 8u32)
+	(let expression_field_role 9u32)
+	(let expression_field_write_role 10u32)
+	(let expression_write_role 11u32)
+	(let expression_worker_role 12u32)
+
+	(fn expression_role
+		(:doc "Use the checked operation discriminator and exact assignment destination link; source structure only locates an already admitted explicit transfer.")
+		(params (arena &[]u8) (plan &FunctionPlan) (row i32)) (returns u32)
+		(body
+			(if plan/bodies_valid.not (then (return 0u32)))
+			(let expressions &plan/expressions) (let statements &plan/statements) (let nodes &plan/nodes)
+			(let expression expressions[row.to-u32])
+			(let node nodes[row.to-u32])
+			(if expression/kind.eqz (then (return 0u32)))
+			(if (expression/kind.eq owned_field_view_kind) (then (return expression_mutable_role)))
+			(if ((expression/kind.eq 35u32).or (expression/kind.eq fixed_shared_loan)) (then (return expression_shared_role)))
+			(if ((expression/kind.eq 39u32).or (expression/kind.eq fixed_mut_loan)) (then (return expression_mutable_role)))
+			(if ((expression/kind.eq fixed_owner_take).or (expression/kind.eq fixed_owner_transfer)) (then (return expression_move_role)))
+			(if (call is_owner_take expression/kind) (then (return expression_move_role)))
+			(if
+				(:doc "The existing transfer classifier requires both the explicit move operation and its supported checked ownership/type payload.")
+				(node/kind.eq 40u32)
+				(then
+					(let form (call form_parts &arena &nodes node))
+					(let tag (call entry_keyword &arena &nodes form/head))
+					(if
+						(:doc "The admitted explicit loan/move head and existing checked payload jointly establish the static transfer role.")
+						((tag.eq 43u32).or ((tag.eq 35u32).or (tag.eq 39u32)))
+						(then
+							(let transfer (call checked_transfer_role &plan expression expression/type tag))
+							(if (transfer.eq move_role) (then (return expression_move_role)))
+							(if (transfer.eq shared_role) (then (return expression_shared_role)))
+							(if (transfer.eq mutable_role) (then (return expression_mutable_role)))))))
+			(if
+				(:doc "A scalar-reference destination retains its exact accepted parameter-place row rather than an incidental value read.")
+				node/parent.not-ltz
+				(then
+					(let parent statements[node/parent.to-u32])
+					(if ((parent/kind.eq 170u32).and (parent/target.eq row)) (then (return expression_write_role)))))
+			(if (call is_worker_launch expression/kind) (then (return expression_worker_role)))
+			(if (call is_direct_call expression/kind) (then (return expression_call_role)))
+			(if (expression/kind.eq indirect_call_kind) (then (return expression_indirect_role)))
+			(if (expression/kind.eq fn_ref_kind) (then (return expression_function_role)))
+			(if
+				(:doc "Only the retained final field destination denotes a whole-field write; an indexed field receiver is not relabeled as an assignment.")
+				(expression/kind.eq 52u32)
+				(then
+					(let-mut parent node/parent)
+					(while
+						(:doc "Walk source ancestors of this selected operation only, never scan another body or infer a matching target by spelling.")
+						parent.not-ltz
+						(body
+							(let statement statements[parent.to-u32])
+							(if
+								(:doc "The normal assignment row carries both its precise selected destination and the established write category.")
+								((statement/target.eq row).and ((statement/kind.eq 97u32).or (statement/kind.eq 605u32)))
+								(then (return expression_field_write_role)))
+							(set parent nodes[parent.to-u32]/parent)))
+					(return expression_field_role)))
+			(if
+				(:doc "Ordinary local/formal and named-view operations establish value reads without claiming whether the containing path executes.")
+				((expression/kind.eq 2u32).or ((expression/kind.eq 6u32).or
+					((expression/kind.eq 146u32).or (expression/kind.eq 147u32))))
+				(then (return expression_read_role)))
+			(return expression_value_role)))
+)
