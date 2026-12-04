@@ -1095,6 +1095,22 @@ test-native-scoped-result-storage-ledgers: $(TEST_COMPILER)
 		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
 		"$(NATIVE_CLI_FIXTURES)/scoped-result-storage/tracked.tsv" "$(STAGE2)/scoped-result-storage-ledgers"
 
+# Check scoped copy returns through public native, inspection, backing and complete-shape boundaries.
+.PHONY: test-native-scoped-copy-returns
+test-stage-2-native-cli: test-native-scoped-copy-returns
+test-native-scoped-copy-returns: $(TEST_COMPILER) $(STAGE2)/provenance/returns
+	@status=0; "$(STAGE2)/provenance/returns" || status=$$?; test "$$status" -eq 42
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"$(NATIVE_CLI_FIXTURES)/scoped-copy-returns/tracked.tsv" "$(STAGE2)/scoped-copy-returns-ledgers"
+	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/scoped-copy-returns/inspect.jsonc"
+
+$(STAGE2)/provenance/returns: tests/stage-2/provenance_sets/returns.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
 # Check that inline scoped call elements preserve ordered captures and exact backing cleanup.
 .PHONY: test-native-inline-scoped-elements-ledgers
 test-stage-2-native-cli: test-native-inline-scoped-elements-ledgers
