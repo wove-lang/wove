@@ -867,3 +867,18 @@ priority. Fixed lists, runtime allocation counts and unproved results keep
 their separate contracts. Projection is failure-only and uses indexed retained
 rows; no storage, resolver or traversal is added. Both renderers share the
 ordinary owned two-type message without invented ordinals or provenance.
+
+## Exact fixed-list element value types
+
+[#1845](https://github.com/wove-lang/wove/issues/1845), under #826, uses
+centrally reserved reason 53, `array_list_element_type_mismatch`, and public
+`array.list_element_type_mismatch`. Only a direct value root of a completed
+kind-71 list can project its existing Source24 mismatch. The direct parent,
+retained first-value boundary, copied element seed and selected fixed layout's
+closed builtin slot code must agree with the captured unequal scalar proof
+and original span. Preorder and generic-clone link rebasing preserve direct
+membership without a sibling scan or ordinal reconstruction. Earlier extent,
+layout, enclosing-result, arity, move/loan and nested failures keep their order.
+Repeat's reason52, allocation counts, nominal/native/owning elements and
+unproved results stay separate. Projection adds no storage, resolver or
+successful-path work; both formats share the ordinary owned two-type facts.
