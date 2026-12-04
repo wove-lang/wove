@@ -27,29 +27,31 @@
 		(:doc "Summarize the selected include prefixes and whether generated C needs the runtime or stdint header.")
 		(fields (count i32) (length u32) (file i32) (start u32) (end u32) (error u32) (stdint bool) (runtime bool)))
 
-	(fn first_header_binding
-		(:doc `Identify the first binding in the requested range that selects a bridge header literal.`)
-		(params (bindings &[]GraphBinding) (first i32) (index i32) (binding GraphBinding))
-		(returns bool)
+	(struct IncludeAddition
+		(:doc "Keep the normalized header index alongside the resulting include prefix, including deduplicated spellings.")
+		(fields (plan Includes) (row i32)))
+
+	(fn first_header_index
+		(:doc "Find the first binding of a declaring header literal without decoding the literal again.")
+		(params (bindings &[]GraphBinding) (first i32) (index i32) (binding GraphBinding)) (returns i32)
 		(body
-			(if
-				(:doc "Only C header bindings contribute include operands.")
-				((call includes_c_header binding).not)
-				(then (return (bool false))))
-			(let-mut previous first)
-			(while
-				(:doc "Aliases and functions from the same bridge share one header literal.")
-				(previous.lt index)
+			(for
+				(:doc "A literal is identified by its defining file and original source offset.")
+				(let previous) (range first index)
 				(body
 					(let earlier bindings[previous.to-u32])
 					(if
-						(:doc "Use the defining file and its original literal offset.")
-						((call includes_c_header earlier).and
-							((earlier/header_file.eq binding/header_file).and
-								(earlier/header_start.eq binding/header_start)))
-						(then (return (bool false))))
-					(previous.set previous.inc)))
-			(return (bool true))))
+						(:doc "Aliases of the same original literal share its decoded include index.")
+						(bool:and (call includes_c_header earlier)
+						(bool:and (earlier/header_file.eq binding/header_file) (earlier/header_start.eq binding/header_start)))
+						(then (return previous)))))
+			(return index)))
+
+	(fn first_header_binding
+		(:doc "Identify the first binding selecting a bridge header literal within the requested range.")
+		(params (bindings &[]GraphBinding) (first i32) (index i32) (binding GraphBinding)) (returns bool)
+		(body (return (bool:and (call includes_c_header binding)
+			(i32:eq index (call first_header_index &bindings first index binding))))))
 
 	(fn include_capacity
 		(:doc `Size the includes for a binding range and bound decoded storage by the original literal widths.`)
@@ -108,7 +110,7 @@
 		(:doc `Add a checked include operand, combining equivalent bare and quoted project paths.`)
 		(params (path &[]u8) (start u32) (end u32) (delimiter u8) (previous Includes)
 			(bytes (mut []u8)) (headers (mut []CInclude)))
-		(returns Includes)
+		(returns IncludeAddition)
 		(body
 			(let count previous/count)
 			(let-mut index 0i32)
@@ -123,7 +125,7 @@
 							(call same_bytes &bytes
 								prior/start prior/end
 								&path start end))
-						(then (return previous)))
+						(then (return (IncludeAddition.new (plan previous) (row index)))))
 					(index.set index.inc)))
 			(let offset previous/length)
 			(let limit (call c_span &path start end
@@ -131,32 +133,32 @@
 			(if
 				(:doc "A failed header copy never publishes an incomplete include range.")
 				limit/complete.not
-				(then (return (Includes.new (count 0i32) (length 0u32)
+				(then (return (IncludeAddition.new (plan (Includes.new (count 0i32) (length 0u32)
 					(file -1i32) (start 0u32) (end 0u32) (error 16u32)
-					(stdint (bool false)) (runtime (bool false))))))
+					(stdint (bool false)) (runtime (bool false)))) (row -1i32)))))
 			(let length limit/next)
 			(headers.set count.to-u32
 				(CInclude.new (start offset) (end length) (delimiter delimiter)))
 			(let implicit (call implicit_header_kind &path start end delimiter))
-			(return (Includes.new (count count.inc) (length length)
+			(return (IncludeAddition.new (plan (Includes.new (count count.inc) (length length)
 				(file -1i32) (start 0u32) (end 0u32) (error 0u32)
 				(stdint (previous/stdint.or (implicit.eq 1u32)))
-				(runtime (previous/runtime.or (implicit.eq 2u32)))))))
+				(runtime (previous/runtime.or (implicit.eq 2u32))))) (row count)))))
 
 	(fn add_decoded_include
 		(:doc `Check and trim the delimiters off a decoded header before recording its path.`)
 		(params (path &[]u8) (binding GraphBinding) (previous Includes)
 			(bytes (mut []u8)) (headers (mut []CInclude)))
-		(returns Includes)
+		(returns IncludeAddition)
 		(body
 			(let form (call c_header_form &path))
 			(if
 				(:doc "A malformed operand points at the original declaring literal.")
 				form.eqz
-				(then (return (Includes.new (count 0i32) (length 0u32)
+				(then (return (IncludeAddition.new (plan (Includes.new (count 0i32) (length 0u32)
 					(file binding/header_file) (start binding/header_start)
 					(end binding/header_end) (error 26u32)
-					(stdint (bool false)) (runtime (bool false))))))
+					(stdint (bool false)) (runtime (bool false)))) (row -1i32)))))
 			(let-mut start 0u32)
 			(let-mut end path.len)
 			(let-mut delimiter 34u8)
@@ -181,10 +183,10 @@
 			(return (Includes.new (count count) (length length) (file -1i32)
 				(start 0u32) (end 0u32) (error 0u32) (stdint stdint) (runtime runtime)))))
 
-	(fn prepare_includes
+	(fn prepare_includes_indexed
 		(:doc `Prepare and validate one include per selected header in a binding range.`)
 		(params (arena &[]u8) (files &[]SuppliedFile) (bindings &[]GraphBinding)
-			(first i32) (limit i32) (bytes (mut []u8)) (headers (mut []CInclude)))
+			(first i32) (limit i32) (bytes (mut []u8)) (headers (mut []CInclude)) (indices (mut []i32)))
 		(returns Includes)
 		(body
 			(let-mut count 0i32)
@@ -197,9 +199,15 @@
 				(index.lt limit)
 				(body
 					(let row bindings[index.to-u32])
+					(if (indices.len.gtz) (then (indices.set index.to-u32 -1i32)))
+					(if
+						(:doc "Ordinary Wove bindings never search the native-literal index.")
+						((call includes_c_header row).not)
+						(then (set index index.inc) (continue)))
+					(let prior (call first_header_index &bindings first index row))
 					(if
 						(:doc "Use the key in the defining file, independent of import and alias spelling.")
-						(call first_header_binding &bindings first index row)
+						(prior.eq index)
 						(then
 							(let base files[row/header_file.to-u32]/source_start)
 							(let start (base.add row/header_start))
@@ -209,9 +217,11 @@
 								(Token.new (kind 2u32) (start start) (end end) (error 0u32) (reason 0u32))
 								(&mut path)))
 							(let previous (call include_plan count length stdint runtime))
-							(let plan (call add_decoded_include
+							(let added (call add_decoded_include
 								&(path.range 0u32 decoded/written)
 								row previous (&mut bytes) (&mut headers)))
+							(let plan added/plan)
+							(if (indices.len.gtz) (then (indices.set index.to-u32 added/row)))
 							(if
 								(:doc "Propagate an invalid header operand without exposing partial C.")
 								plan/error.gtz
@@ -219,9 +229,22 @@
 							(count.set plan/count)
 							(length.set plan/length)
 							(stdint.set plan/stdint)
-							(runtime.set plan/runtime)))
+							(runtime.set plan/runtime))
+						(else
+							(if
+								(:doc "Aliases reuse the cached normalized operand index of their first literal binding.")
+								indices.len.gtz
+								(then (indices.set index.to-u32 indices[prior.to-u32])))))
 					(index.set index.inc)))
 			(return (call include_plan count length stdint runtime))))
+
+	(fn prepare_includes
+		(:doc "Preserve the combined emitter's ordered include API without retaining a binding index.")
+		(params (arena &[]u8) (files &[]SuppliedFile) (bindings &[]GraphBinding)
+			(first i32) (limit i32) (bytes (mut []u8)) (headers (mut []CInclude))) (returns Includes)
+		(body
+			(let-mut indices ([]:alloc i32 0u32))
+			(return (call prepare_includes_indexed &arena &files &bindings first limit (&mut bytes) (&mut headers) (&mut indices)))))
 
 	(fn include_position
 		(:doc "Find the emitted position of a fully delimited header, including equivalent project spellings.")

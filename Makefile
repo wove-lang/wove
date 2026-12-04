@@ -912,6 +912,7 @@ test-native-module-interface-storage: $(TEST_COMPILER)
 .PHONY: test-native-module-artifacts
 test-native-module-artifacts: $(TEST_COMPILER)
 	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/stage-2/emit/artifacts/cases.jsonc
+	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/stage-2/emit/artifacts/native-includes/cases.jsonc
 
 # Check exact include membership, bounded counts and original artifact preservation in Wove.
 .PHONY: test-native-aggregation
