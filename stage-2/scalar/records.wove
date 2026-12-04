@@ -2419,6 +2419,18 @@
 				(then (return 0u32)))
 			(return type)))
 
+	(fn independent_array_element
+		(:doc "Use the ordinary array element capabilities after type substitution; a scoped value cannot become independent merely by naming it as a generic argument.")
+		(params (records &[]ScalarRecord) (type u32)) (returns bool)
+		(body
+			(if (call is_scoped_record &records type) (then (return (bool false))))
+			(return ((call is_array_owner type).or
+				((call is_owning_array_element &records type).or
+					((call is_storage_scalar_type type).or
+						((call is_record_type type).and
+							(records[(u32:from-i32 (call record_index type))]/native.eqz.or
+								(call is_enum_layout records[(u32:from-i32 (call record_index type))])))))))))
+
 	(fn read_owned_array_type
 		(:doc "Resolve a nested array descriptor from its leaf type and registered owner layers.")
 		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)
@@ -2443,11 +2455,7 @@
 				scope/source_base leaf))
 			(if
 				(:doc "Declared owners retain the same scalar and Wove value layouts as array allocations; the shared leaf reader has already rejected scoped or unsupported owning elements.")
-				(((call is_owning_array_element &records type).or
-					((call is_storage_scalar_type type).or
-					((call is_record_type type).and
-						((i32:eqz records[(u32:from-i32 (call record_index type))]/native).or
-							(call is_enum_layout records[(u32:from-i32 (call record_index type))]))))).not)
+				((call independent_array_element &records type).not)
 				(then (return 0u32)))
 			(while
 				(:doc "Recover the canonical ownership layer for each written descriptor.")
@@ -2456,6 +2464,23 @@
 					(type.set (call owning_array_type &records type))
 					(depth.set depth.dec)))
 			(return type)))
+
+	(fn intern_owned_row_type
+		(:doc "Intern one exact concrete owner or optional-owner slot through the same structural row representation for ordinary spellings and specialized fields.")
+		(params (type u32) (records (mut []ScalarRecord)) (next i32)) (returns i32)
+		(body
+			(if
+				(:doc "Unknown and already represented identities cannot append a duplicate structural row.")
+				(type.eqz.or ((call owned_row_code &records type).not-eqz))
+				(then (return next)))
+			(if (next.not-lt records.len.to-i32) (then (return -1i32)))
+			(records.set next.to-u32
+				(ScalarRecord.new (c_name_ordinal 0i32) (name -3i32) (file -1i32) (identity 0u32)
+					(first (i32:from-u32 (if (call is_optional_owner type) (then (call optional_owner_payload type)) (else type))))
+					(count (if (call is_optional_owner type) (then 1i32) (else 0i32))) (declaration -1i32) (native 0i32)
+					(source_base 0u32) (emit_row next) (owns_arrays (bool false)) (borrows_bytes (bool false)) (nested_borrows (bool false))
+					(generic -1i32) (specialization -1i32) (argument_file -1i32) (argument_base 0i32) (argument_source_base 0u32) (alias_of -1i32) (fixed_extent 0u32)))
+			(return next.inc)))
 
 	(fn register_owned_rows
 		(:doc "Intern row identities inside out before any body or signature needs them.")
@@ -2490,15 +2515,8 @@
 								(type.gtz.and
 									((call owned_row_code &records type).eqz))
 								(then
-									(if (count.not-lt records.len.to-i32)
-										(then (return (call entry_at node -1i32 16u32))))
-									(records.set count.to-u32
-										(ScalarRecord.new (c_name_ordinal 0i32) (name -3i32) (file -1i32) (identity 0u32)
-											(first (i32:from-u32 (if (call is_optional_owner type) (then (call optional_owner_payload type)) (else type))))
-											(count (if (call is_optional_owner type) (then 1i32) (else 0i32))) (declaration -1i32) (native 0i32)
-											(source_base 0u32) (emit_row count) (owns_arrays (bool false)) (borrows_bytes (bool false)) (nested_borrows (bool false))
-											(generic -1i32) (specialization -1i32) (argument_file -1i32) (argument_base 0i32) (argument_source_base 0u32) (alias_of -1i32) (fixed_extent 0u32)))
-									(count.set count.inc)))))))
+									(count.set (call intern_owned_row_type type (&mut records) count))
+									(if count.ltz (then (return (call entry_at node -1i32 16u32))))))))))
 			(return (EntryRead.new (operand count) (start 0u32) (end 0u32)
 				(error 0u32) (related -1i32) (reason 0u32) (binding -1i32) (arity (call no_call_arity)) (mismatch (call no_builtin_mismatch)) (integer_type 0u32) (declaration_location (call no_source_location))))))
 
@@ -2935,62 +2953,80 @@
 			(return (struct:get (call check_array_extent &source &nodes
 				(&mut bindings) index layout/file layout/source_base) extent))))
 
-	(fn specialized_field_array
-		(:doc "Read one inline array shape in the template's substituted namespace.")
+	(fn specialized_storage_type
+		(:doc "Resolve a field type recursively in its concrete application, preserving ordinary element eligibility, exact nominal identity and the existing extent reader at every array layer.")
 		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(bindings (mut BindingView)) (layout ScalarRecord) (type SourceNode)) (returns FixedArrayShape)
+			(bindings (mut BindingView)) (layout ScalarRecord) (operand i32)) (returns u32)
 		(body
-			(let element (call fixed_element_operand &source &nodes type))
-			(let invalid (FixedArrayShape.new (element 0u32) (extent (call no_array_extent))))
-			(if element.ltz (then (return invalid)))
-			(let extent (call array_extent_operand &nodes element))
-			(if extent.ltz (then (return invalid)))
-			(let child nodes[element.to-u32])
-			(let-mut resolved 0u32)
+			(let node nodes[operand.to-u32])
+			(let owner (call owned_element_node &source &nodes node))
 			(if
-				(:doc "Nested types use the same template substitution at every level.")
-				(call is_member_array &source &nodes child)
-				(then (resolved.set (call find_fixed_array_type &records
-					(call specialized_field_array &source &nodes
-						&records (&mut bindings) layout child))))
-				(else (resolved.set (call substituted_type &source &nodes
-					&records (&mut bindings) layout element))))
-
-			(if
-				(:doc "Substituted inline elements retain the same exact layout and ownership capabilities as named elements.")
-				(bool:not (bool:or (call is_fixed_value_element &records resolved) (call is_scoped_storage_value &records resolved)))
-				(then (return invalid)))
-			(return (FixedArrayShape.new (element resolved)
-				(extent (call substituted_extent &source &nodes
-					(&mut bindings) layout extent))))))
-
-	(fn register_specialized_arrays
-		(:doc "Intern fixed field layers using the concrete types and extents of one specialization.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records (mut []ScalarRecord))
-			(bindings (mut BindingView)) (layout ScalarRecord) (type SourceNode) (start i32))
-		(returns EntryRead)
-		(body
-			(let element (call fixed_element_operand &source &nodes type))
-			(if element.ltz (then (return (call entry_at type -1i32 23u32))))
-			(let child nodes[element.to-u32])
-			(let-mut next start)
-			(if
-				(:doc "An inner layer is a dependency of the concrete outer layout.")
-				(call is_member_array &source &nodes child)
+				(:doc "A written descriptor wraps its fully substituted immediate element, including a fixed layout or another descriptor.")
+				owner.not-ltz
 				(then
-					(let nested (call register_specialized_arrays &source &nodes
-						(&mut records) (&mut bindings) layout child next))
-					(if nested/error.gtz (then (return nested)))
-					(next.set nested/operand)))
-			(let shape (call specialized_field_array &source &nodes
-				&records (&mut bindings) layout type))
+					(let element (call specialized_storage_type &source &nodes &records (&mut bindings) layout owner))
+					(if ((call independent_array_element &records element).not) (then (return 0u32)))
+					(return (call owning_array_type &records element))))
+			(let optional (call optional_array_operand &source &nodes node))
 			(if
-				(:doc "Reject invalid substituted types and extents before publishing a layout.")
-				(shape/element.eqz.or shape/extent/known.not)
-				(then (return (call entry_at type -1i32 23u32))))
-			(next.set (call intern_fixed_array shape (&mut records) next))
-			(if next.ltz (then (return (call entry_at type -1i32 16u32))))
-			(return (call entry_at type next 0u32))))
+				(:doc "Existing optional-array field presence wraps the same substituted owner; this does not add new optional generic arguments.")
+				optional.not-ltz
+				(then
+					(let payload (call specialized_storage_type &source &nodes &records (&mut bindings) layout optional))
+					(if ((call is_array_owner payload).not) (then (return 0u32)))
+					(return (call optional_owner_type payload))))
+			(if
+				(:doc "An inline layout uses the same canonical element and substituted u32 extent as an ordinary fixed field.")
+				(call is_member_array &source &nodes node)
+				(then
+					(let child (call fixed_element_operand &source &nodes node))
+					(let element (call specialized_storage_type &source &nodes &records (&mut bindings) layout child))
+					(if (bool:not (bool:or (call is_fixed_value_element &records element) (call is_scoped_storage_value &records element))) (then (return 0u32)))
+					(let extent (call array_extent_operand &nodes child))
+					(if extent.ltz (then (return 0u32)))
+					(return (call find_fixed_array_type &records (FixedArrayShape.new (element element)
+						(extent (call substituted_extent &source &nodes (&mut bindings) layout extent)))))))
+			(return (call substituted_type &source &nodes &records (&mut bindings) layout operand))))
+
+	(fn register_specialized_storage
+		(:doc "Intern concrete fixed and owned field layers inside out before any consumer resolves their exact substituted type. The original source and application identity remain unchanged.")
+		(params (source &[]u8) (nodes &[]SourceNode) (records (mut []ScalarRecord))
+			(bindings (mut BindingView)) (layout ScalarRecord) (operand i32) (start i32)) (returns EntryRead)
+		(body
+			(let node nodes[operand.to-u32])
+			(let fixed (call is_member_array &source &nodes node))
+			(let owner (call owned_element_node &source &nodes node))
+			(let optional (call optional_array_operand &source &nodes node))
+			(let-mut child owner)
+			(if fixed (then (set child (call fixed_element_operand &source &nodes node))))
+			(if optional.not-ltz (then (set child optional)))
+			(if child.ltz (then (return (call entry_at node start 0u32))))
+			(let nested (call register_specialized_storage &source &nodes (&mut records) (&mut bindings) layout child start))
+			(if nested/error.gtz (then (return nested)))
+			(let-mut next nested/operand)
+			(let element (call specialized_storage_type &source &nodes &records (&mut bindings) layout child))
+			(if
+				(:doc "A concrete type argument can itself be an owner. Intern its exact slot identity before a new fixed or heap wrapper consumes it, just as a written inner owner is interned before its parent.")
+				((call is_array_owner element).or (call is_optional_owner element))
+				(then
+					(set next (call intern_owned_row_type element (&mut records) next))
+					(if next.ltz (then (return (call entry_at node -1i32 16u32))))))
+			(if
+				(:doc "Publish an inline shape only after its complete element and extent pass the ordinary capability check.")
+				fixed
+				(then
+					(let extent (call array_extent_operand &nodes child))
+					(if (extent.ltz.or (bool:not (bool:or (call is_fixed_value_element &records element) (call is_scoped_storage_value &records element)))) (then (return (call entry_at node -1i32 23u32))))
+					(let shape (FixedArrayShape.new (element element)
+						(extent (call substituted_extent &source &nodes (&mut bindings) layout extent))))
+					(if shape/extent/known.not (then (return (call entry_at node -1i32 23u32))))
+					(set next (call intern_fixed_array shape (&mut records) next)))
+				(else
+					(let type (call specialized_storage_type &source &nodes &records (&mut bindings) layout operand))
+					(if type.eqz (then (return (call entry_at node -1i32 23u32))))
+					(set next (call intern_owned_row_type type (&mut records) next))))
+			(if next.ltz (then (return (call entry_at node -1i32 16u32))))
+			(return (call entry_at node next 0u32))))
 
 	(fn specialization_layout
 		(:doc "Retain the defining template and the originating source environment of a concrete layout.")
@@ -3029,7 +3065,7 @@
 					(if owner.not-ltz (then (return (call native_owner_type owner))))))
 			(if
 				(:doc "Struct fields and enum payloads use the same canonical array owner identity in their defining module.")
-				layout/owns_arrays
+				(layout/owns_arrays.and layout/specialization.ltz)
 				(then
 					(let optional (call optional_array_operand &source &nodes spelling))
 					(if
@@ -3051,14 +3087,8 @@
 				(:doc "A specialized layout checks the original operand in its concrete parameter environment.")
 				(i32:lt -1i32 layout/specialization)
 				(then
-					(if
-						(:doc "The specialization pass has already interned any substituted inline array shape.")
-						(call is_member_array &source &nodes spelling)
-						(then (type.set (call find_fixed_array_type &records
-							(call specialized_field_array &source &nodes
-								&records (&mut bindings) layout spelling))))
-						(else (type.set (call substituted_type &source &nodes
-							&records (&mut bindings) layout operand)))))
+					(type.set (call specialized_storage_type &source &nodes
+						&records (&mut bindings) layout operand)))
 				(else (type.set (call storage_value_type &source &nodes
 					&records (&mut bindings)
 					layout/file layout/source_base operand))))
@@ -3324,10 +3354,9 @@
 						checked/error.gtz
 						(then (return checked)))
 					(if
-						(:doc "Template fields require copyable storage.")
+						(:doc "Shared borrowed-byte template fields retain their separate lifetime contract; owned fields are validated after concrete substitution.")
 						((i32:lt -1i32 generic).and
-							((call is_owned_array_field &source &nodes member).or
-								(call is_shared_byte_field &source &nodes member)))
+							(call is_shared_byte_field &source &nodes member))
 						(then (return (call entry_at member -1i32 23u32))))
 					(if
 						(:doc "A single payload variant chooses tagged-union storage for the whole enum.")
@@ -3620,9 +3649,10 @@
 				(body
 					(let layout records[row.to-u32])
 					(if
-						(:doc "Wove structs and payload enums defer exact array owner resolution until row interning is complete.")
-						(layout/name.gtz.and
-							((layout/native.eqz.or (call is_payload_enum layout)).and layout/owns_arrays))
+						(:doc "Concrete Wove structs and payload enums defer exact array resolution until row interning is complete. Unapplied templates have no concrete element; aliases reuse their checked canonical instance.")
+						((layout/name.gtz.and
+							((layout/native.eqz.or (call is_payload_enum layout)).and layout/owns_arrays)).and
+							((call is_generic_template layout).not.and (call is_specialization_alias layout).not))
 						(then
 							(let-mut field layout/first)
 							(while

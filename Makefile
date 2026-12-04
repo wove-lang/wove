@@ -994,6 +994,14 @@ test-native-owning-enum-storage-ledgers: $(TEST_COMPILER)
 		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
 		"$(NATIVE_CLI_FIXTURES)/owning-enum-storage/tracked.tsv" "$(STAGE2)/owning-enum-storage-ledgers"
 
+# Check exact recursive cleanup of concretely substituted generic owner fields.
+.PHONY: test-native-generic-owned-fields-ledgers
+test-stage-2-native-cli: test-native-generic-owned-fields-ledgers
+test-native-generic-owned-fields-ledgers: $(TEST_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"$(NATIVE_CLI_FIXTURES)/generic-owned-fields/tracked.tsv" "$(STAGE2)/generic-owned-fields-ledgers"
+
 # Check optional aggregate storage against exact allocation identities and destruction order.
 .PHONY: test-native-optional-storage-ledgers
 test-native-optional-storage-ledgers: $(TEST_COMPILER)
