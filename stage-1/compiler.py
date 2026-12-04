@@ -1004,7 +1004,7 @@ class FunctionEmitter:
 		line = node.line if is_atom else node.tag_line
 		qualifier, separator, operation = spelling.partition(":")
 		# Nominal operations retain the canonical constructor's existing type lookup and eligibility.
-		if separator and operation in {"new", "alloc"} and IDENTIFIER.fullmatch(qualifier) and qualifier not in {"struct", "enum", "native"}:
+		if separator and operation in {"new", "alloc"} and IDENTIFIER.fullmatch(qualifier) and qualifier not in {"struct", "enum"} and (qualifier, operation) != ("native", "alloc"):
 			# Bare allocation and parenthesized construction share the canonical operand shape.
 			if is_atom:
 				node = Form(spelling, (), line, tag_line=line)
