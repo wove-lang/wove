@@ -8,6 +8,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 - Use `master` as the default branch and the base for pull requests.
 - Use Conventional Commits for every commit subject and pull request title. Use `type: description` or `type(scope): description`, for example `docs: define repository workflow`.
 - After the initial commit, make all changes on a separate branch and submit them through a pull request. Never push directly to `master`.
+- When changing workflow action dependencies, regenerate `.github/workflows/actions.lock` with `gh actions-lock` and validate it with `gh actions-lock --verify`. Keep the lockfile machine-generated.
 
 ## Implementation notes
 
