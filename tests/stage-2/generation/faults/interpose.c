@@ -32,6 +32,21 @@ static int selected(const char *path, const char *name) {
 	return selected_stage(path) && base && strcmp(base + 1, name) == 0;
 }
 
+// Select the source identity recorded from this fixture's validated baseline inventory.
+static int selected_source(const char *path) {
+	const char *record = getenv("WOVE_STAGE_SELECTED_SOURCE");
+	if (!record || !selected_stage(path)) return 0;
+	FILE *input = fopen(record, "rb");
+	if (!input) return 0;
+	char name[NAME_MAX + 1];
+	size_t length = fread(name, 1, sizeof name, input);
+	int extra = fgetc(input);
+	fclose(input);
+	if (!length || length >= sizeof name || extra != EOF || memchr(name, 0, length)) return 0;
+	name[length] = 0;
+	return selected(path, name);
+}
+
 // Keep each intercepted failure in a separate observation file, never in compiler diagnostics.
 static void event(const char *operation, const char *path) {
 	const char *log = getenv("WOVE_STAGE_FAULT_LOG");
@@ -72,7 +87,7 @@ static int fault_open(const char *path, int flags, ...) {
 	// Each scenario selects one real staged artifact without examining its contents.
 	int chosen = (requested("header-write") && selected(path, "wove_runtime.h"))
 		|| ((requested("reference-write") || requested("reference-remove")) && selected(path, "modules.json"))
-		|| (requested("unit-discard") && selected(path, "unit-0.c"));
+		|| (requested("unit-discard") && selected_source(path));
 	// Only exclusive creation in the direct compiler child can arm the write failure.
 	if (descriptor >= 0 && (flags & O_EXCL) && chosen) {
 		output_descriptor = descriptor;
