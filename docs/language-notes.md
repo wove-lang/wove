@@ -64,8 +64,14 @@ Canonical typed operations remain supported. Existing type, arity, move, loan,
 place, temporary and cleanup rules still apply. In particular, suffix syntax
 does not make a temporary writable, borrowable or able to escape. Brackets and
 slash fields do not gain expression-result syntax through this extension.
-Expression receivers are accepted in executable function bodies; module
-initializers retain their existing constant-expression forms.
+Expression receivers are accepted in executable function bodies. Immutable module
+integer initializers also accept named and parenthesized receivers for the
+existing exact `i32` and `u32` constant arithmetic: wrapping or checked
+add/subtract/multiply, increment/decrement, division and remainder. Imported
+aliases, forward references, nested operations and zero-argument suffix chains
+use the same compile-time dependency and range checks as canonical typed forms.
+This does not admit runtime calls, conversions, borrowing or arbitrary grouping
+in module constants.
 
 ## Arrays and borrows
 
