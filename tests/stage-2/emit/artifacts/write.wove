@@ -17,11 +17,11 @@
 
 	(use wove-file "../../../../stage-2/emit/ordinals.wove" (only assign_local_ordinals))
 
-	(use wove-file "../../../../stage-2/emit/modules/interfaces.wove" (only prepare_unit_layouts))
-	(use wove-file "../../../../stage-2/emit/modules/imports.wove" (only prepare_unit_imports))
+	(use wove-file "../../../../stage-2/emit/modules/interfaces.wove" (only prepare_unit_layouts (type UnitLayouts)))
+	(use wove-file "../../../../stage-2/emit/modules/imports.wove" (only prepare_unit_imports (type UnitImports)))
 
 	(use wove-file "../../../../stage-2/emit/modules/set.wove" (only prepare_module_artifacts write_module_artifact (type ModuleArtifact)))
-	(use wove-file "../../../../stage-2/emit/headers.wove" (only include_capacity prepare_includes (type CInclude)))
+	(use wove-file "../../../../stage-2/emit/headers.wove" (only include_capacity prepare_includes_indexed (type CInclude)))
 	(use wove-file "../../../../stage-2/emit/text.wove" (only c_literal_text))
 	(use wove-file "../../../../stage-2/text/write_result.wove" (only written_offset))
 	(use wove-file "../../../../stage-2/text/bytes.wove" (only same_bytes))
@@ -61,6 +61,10 @@
 
 	(let test_product "test") (let test_source "support-test.c")
 	(let runtime_name "wove_runtime.c") (let runtime_header "wove_runtime.h")
+
+	(use wove-file "../../../../stage-2/emit/prepared/includes.wove" (only prepare_native_includes))
+
+	(use wove-file "../../../../stage-2/emit/modules/includes.wove" (only prepare_module_includes))
 
 	(fn load_fixture_graph (params (paths &[][]u8) (order &[]i32) (options &[]u8) (flags &[]u8) (test bool)) (returns InspectGraph)
 		(body
@@ -162,8 +166,10 @@
 			(let capacity (call include_capacity &bindings/rows 0i32 (call binding_view_len &bindings).to-i32))
 			(if capacity/valid.not (then (return 12i32)))
 			(let-mut include_bytes ([]:alloc u8 capacity/bytes)) (let-mut headers ([]:alloc CInclude capacity/rows.to-u32))
-			(let includes (call prepare_includes &source &snapshot/files &bindings/rows 0i32 (call binding_view_len &bindings).to-i32 (&mut include_bytes) (&mut headers)))
+			(let-mut indices ([]:alloc i32 (call binding_view_len &bindings)))
+			(let includes (call prepare_includes_indexed &source &snapshot/files &bindings/rows 0i32 (call binding_view_len &bindings).to-i32 (&mut include_bytes) (&mut headers) (&mut indices)))
 			(if includes/error.not-eqz (then (return 13i32)))
+			(let native (call prepare_native_includes &bindings/rows &indices &checked/trees &checked/nodes &checked/records includes/count.to-u32))
 			(let targets &names/native/targets) (let-mut selected_native (bool false))
 			(for (let bit) &targets (body (if bit.not-eqz (then (set selected_native (bool true))))))
 			(if selected_native
@@ -171,10 +177,10 @@
 					(let combined_names (call prepare_name_plan &source &snapshot/files &checked/trees &checked/nodes
 						&checked/functions &checked/records &checked/statements &checked/expressions &helpers))
 					(let rejected (call prepare_module_artifacts &source &snapshot/files &checked/nodes &checked/records &checked/functions &checked/parameters
-						&checked/statements &checked/expressions &catalog &sections &helpers &combined_names &include_bytes &headers includes))
+						&checked/statements &checked/expressions &catalog &sections &helpers &combined_names &include_bytes &headers includes &native))
 					(if rejected/complete (then (return 21i32)))))
 			(let-mut artifacts (call prepare_module_artifacts &source &snapshot/files &checked/nodes &checked/records &checked/functions &checked/parameters
-				&checked/statements &checked/expressions &catalog &sections &helpers &names &include_bytes &headers includes))
+				&checked/statements &checked/expressions &catalog &sections &helpers &names &include_bytes &headers includes &native))
 			(if artifacts/complete.not (then (return 14i32)))
 			(let checked_nodes &checked/nodes) (let-mut tests ([]:alloc DiscoveredTest checked_nodes.len)) (let-mut test_count -1i32)
 			(if test
@@ -196,28 +202,36 @@
 			(for (let artifact_index) (range 0u32 artifact_files.len)
 				(body
 					(if (bool:not (call verify_origin &artifact_files[artifact_index] &catalog &names &source &snapshot/files)) (then (return 40i32)))))
-			(let layouts (call prepare_unit_layouts &source &checked/nodes &checked/records &checked/functions &checked/parameters
-				&checked/statements &checked/expressions &catalog &sections &helpers 0u32))
-			(let imports (call prepare_unit_imports &sections &checked/expressions &checked/statements &checked/records
-				&checked/functions &checked/parameters &catalog &layouts &helpers &names 0u32))
+			(let-mut all_layouts ([]:alloc UnitLayouts sections/count))
+			(let-mut all_imports ([]:alloc UnitImports sections/count))
+			(for (let unit) (range 0u32 sections/count)
+				(body
+					(let layouts (call prepare_unit_layouts &source &checked/nodes &checked/records &checked/functions &checked/parameters
+						&checked/statements &checked/expressions &catalog &sections &helpers unit))
+					(let imports (call prepare_unit_imports &sections &checked/expressions &checked/statements &checked/records
+						&checked/functions &checked/parameters &catalog &layouts &helpers &names unit))
+					(all_layouts.set unit (move layouts)) (all_imports.set unit (move imports))))
+			(let native_sets (call prepare_module_includes &native &catalog &names &all_layouts &all_imports &include_bytes &headers))
+			(if native_sets/complete.not (then (return 48i32)))
+			(let layout_rows &all_layouts) (let import_rows &all_imports) (let selections &native_sets/units)
 			(for (let kind) (range 0u32 2u32)
 				(body
 					(let-mut empty ([]:alloc u8 0u32))
 					(let measured (call write_module_artifact &source &snapshot/files &checked/nodes &checked/records &checked/functions &checked/parameters
-						&checked/statements &checked/expressions &catalog &sections &layouts &imports &helpers &names 0u32 kind.eqz
-						&include_bytes &headers includes (&mut empty) (bool false)))
+						&checked/statements &checked/expressions &catalog &sections &layout_rows[0u32] &import_rows[0u32] &helpers &names 0u32 kind.eqz
+						&include_bytes &headers includes &selections[0u32] (&mut empty) (bool false)))
 					(if (measured/complete.not.or measured/next.eqz) (then (return 44i32)))
 					(let-mut output ([]:alloc u8 measured/next))
 					(let exact (call write_module_artifact &source &snapshot/files &checked/nodes &checked/records &checked/functions &checked/parameters
-						&checked/statements &checked/expressions &catalog &sections &layouts &imports &helpers &names 0u32 kind.eqz
-						&include_bytes &headers includes (&mut output) (bool true)))
+						&checked/statements &checked/expressions &catalog &sections &layout_rows[0u32] &import_rows[0u32] &helpers &names 0u32 kind.eqz
+						&include_bytes &headers includes &selections[0u32] (&mut output) (bool true)))
 					(if (exact/complete.not.or (exact/next.not-eq measured/next)) (then (return 45i32)))
 					(let expected &artifact_files[kind]/bytes)
 					(if (bool:not (call same_bytes &output 0u32 output.len &expected 0u32 expected.len)) (then (return 46i32)))
 					(let short_end output.len.dec)
 					(let short (call write_module_artifact &source &snapshot/files &checked/nodes &checked/records &checked/functions &checked/parameters
-						&checked/statements &checked/expressions &catalog &sections &layouts &imports &helpers &names 0u32 kind.eqz
-						&include_bytes &headers includes (&mut (output.range 0u32 short_end)) (bool true)))
+						&checked/statements &checked/expressions &catalog &sections &layout_rows[0u32] &import_rows[0u32] &helpers &names 0u32 kind.eqz
+						&include_bytes &headers includes &selections[0u32] (&mut (output.range 0u32 short_end)) (bool true)))
 					(if short/complete (then (return 47i32)))))
 			(let manifest (call prepare_artifact_manifest &artifacts &catalog &names))
 			(if manifest/complete.not (then (return 19i32)))

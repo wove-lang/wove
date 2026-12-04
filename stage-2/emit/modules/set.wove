@@ -39,6 +39,10 @@
 
 	(use wove-file "../../scalar/expression_rows.wove" (only (type ScalarExpression)))
 
+	(use wove-file "../prepared/includes.wove" (only (type NativeIncludes)))
+
+	(use wove-file "./includes.wove" (only prepare_module_includes (type UnitNativeIncludes)))
+
 	(struct ModuleArtifact
 		(:doc "Own one complete generated filename and byte buffer. Module identifies the existing authored owner, or is explicitly absent for structural/product support; neither position nor role invents a module identity.")
 		(fields (module i32) (support u32) (input bool) (name []u8) (bytes []u8)))
@@ -58,7 +62,7 @@
 			(parameters &[]ScalarParameter) (statements &[]ScalarStatement) (expressions &[]ScalarExpression)
 			(catalog &ModuleOwnership) (sections &ModuleSections) (layouts &UnitLayouts) (imports &UnitImports)
 			(helpers &PreparedHelpers) (names &NamePlan) (unit u32) (header bool)
-			(include_bytes &[]u8) (headers &[]CInclude) (includes Includes) (output (mut []u8)) (writing bool)) (returns WriteResult)
+			(include_bytes &[]u8) (headers &[]CInclude) (includes Includes) (native &UnitNativeIncludes) (output (mut []u8)) (writing bool)) (returns WriteResult)
 		(body
 			(let origin (call write_module_origin &source &source_files &catalog &sections &names unit
 				(&mut output) (call written_offset 0u32) writing))
@@ -66,16 +70,16 @@
 				(:doc "Header and body writers consume the same checked rows, selected layouts and retained names.")
 				header
 				(then (return (call write_module_surface &source &nodes &records &functions &parameters &statements &expressions
-					&catalog &sections &layouts &helpers &names unit &include_bytes &headers includes (&mut output) origin writing))))
+					&catalog &sections &layouts &helpers &names unit &include_bytes &headers includes &native (&mut output) origin writing))))
 			(return (call write_module_body &source &nodes &records &functions &parameters &statements &expressions
-				&catalog &sections &layouts &imports &helpers &names unit (&mut output) origin writing))))
+				&catalog &sections &layouts &imports &helpers &names unit &include_bytes &headers &native (&mut output) origin writing))))
 
 	(fn prepare_module_artifacts
 		(:doc "Finish each module pair with one type/import preparation and two pure writer passes; publication never receives incomplete bytes or invented fallback C.")
 		(params (source &[]u8) (source_files &[]SuppliedFile) (nodes &[]SourceNode) (records &[]ScalarRecord) (functions &[]ScalarFunction)
 			(parameters &[]ScalarParameter) (statements &[]ScalarStatement) (expressions &[]ScalarExpression)
 			(catalog &ModuleOwnership) (sections &ModuleSections) (helpers &PreparedHelpers) (names &NamePlan)
-			(include_bytes &[]u8) (headers &[]CInclude) (includes Includes)) (returns ModuleArtifacts)
+			(include_bytes &[]u8) (headers &[]CInclude) (includes Includes) (native &NativeIncludes)) (returns ModuleArtifacts)
 		(body
 			(if (bool:or names/native/complete.not (bool:or names/error.not-eqz (bool:or sections/complete.not (bool:or catalog/complete.not (sections/count.gt (u32:MAX.shr 1i32)))))) (then (return (call empty_module_artifacts))))
 			(let sites &names/native/sites) (let targets &names/native/targets)
@@ -83,23 +87,34 @@
 				(:doc "A combined-unit or mismatched name plan cannot silently fall back to per-input native identities during module publication.")
 				(bool:or (sites.len.not-eq expressions.len) (targets.len.not-eq functions.len))
 				(then (return (call empty_module_artifacts))))
+			(let-mut all_layouts ([]:alloc UnitLayouts sections/count))
+			(let-mut all_imports ([]:alloc UnitImports sections/count))
+			(for
+				(:doc "Retain each checked layout and import closure once so native interface dependencies are available before selecting body-only additions.")
+				(let unit) (range 0u32 sections/count)
+				(body
+					(let layouts (call prepare_unit_layouts &source &nodes &records &functions &parameters &statements &expressions &catalog &sections &helpers unit))
+					(let imports (call prepare_unit_imports &sections &expressions &statements &records &functions &parameters &catalog &layouts &helpers &names unit))
+					(if (bool:or layouts/complete.not imports/complete.not) (then (return (call empty_module_artifacts))))
+					(all_layouts.set unit (move layouts)) (all_imports.set unit (move imports))))
+			(let native_sets (call prepare_module_includes &native &catalog &names &all_layouts &all_imports &include_bytes &headers))
+			(if native_sets/complete.not (then (return (call empty_module_artifacts))))
+			(let selections &native_sets/units)
+			(let layout_rows &all_layouts) (let import_rows &all_imports)
 			(let-mut files ([]:alloc ModuleArtifact (sections/count.mul 2u32)))
 			(let-mut total 0u64)
 			(for
 				(:doc "Every reached module, including a type-only module, owns exactly one C/header pair; explicit structural support retains a separate section when needed.")
 				(let unit) (range 0u32 sections/count)
 				(body
-					(let layouts (call prepare_unit_layouts &source &nodes &records &functions &parameters &statements &expressions &catalog &sections &helpers unit))
-					(let imports (call prepare_unit_imports &sections &expressions &statements &records &functions &parameters &catalog &layouts &helpers &names unit))
-					(if (bool:or layouts/complete.not imports/complete.not) (then (return (call empty_module_artifacts))))
 					(for
 						(:doc "Measure each filename and output once, allocate exact owners, and verify that the writing pass agrees before retaining either.")
 						(let kind) (range 0u32 2u32)
 						(body
 							(let header kind.eqz) (let-mut empty ([]:alloc u8 0u32))
 							(let name_size (call write_module_filename &catalog &sections &names unit header (&mut empty) (call written_offset 0u32) (bool false)))
-							(let size (call write_module_artifact &source &source_files &nodes &records &functions &parameters &statements &expressions &catalog &sections &layouts &imports
-								&helpers &names unit header &include_bytes &headers includes (&mut empty) (bool false)))
+							(let size (call write_module_artifact &source &source_files &nodes &records &functions &parameters &statements &expressions &catalog &sections &layout_rows[unit] &import_rows[unit]
+								&helpers &names unit header &include_bytes &headers includes &selections[unit] (&mut empty) (bool false)))
 							(if (bool:or name_size/complete.not size/complete.not) (then (return (call empty_module_artifacts))))
 							(set total (total.add size/next.to-u64))
 							(if
@@ -109,8 +124,8 @@
 							(let-mut name ([]:alloc u8 name_size/next))
 							(let named (call write_module_filename &catalog &sections &names unit header (&mut name) (call written_offset 0u32) (bool true)))
 							(let-mut output ([]:alloc u8 size/next))
-							(let written (call write_module_artifact &source &source_files &nodes &records &functions &parameters &statements &expressions &catalog &sections &layouts &imports
-								&helpers &names unit header &include_bytes &headers includes (&mut output) (bool true)))
+							(let written (call write_module_artifact &source &source_files &nodes &records &functions &parameters &statements &expressions &catalog &sections &layout_rows[unit] &import_rows[unit]
+								&helpers &names unit header &include_bytes &headers includes &selections[unit] (&mut output) (bool true)))
 							(if (bool:or (bool:or named/complete.not written/complete.not)
 								(bool:or (named/next.not-eq name_size/next) (written/next.not-eq size/next))) (then (return (call empty_module_artifacts))))
 							(files.set (u32:add (unit.mul 2u32) kind) (ModuleArtifact.new (module (if (unit.to-i32.eq sections/structural) (then -1i32) (else unit.to-i32)))

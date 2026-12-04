@@ -28,6 +28,25 @@ def main():
 	objects_by_source = {item["name"]: item["object"] for item in manifest["files"] if item["input"]}
 	objects = [objects_directory / objects_by_source[name] for name in manifest["sources"]]
 	objects.extend(objects_directory / Path(name).with_suffix(".o").name for name in options.input)
+	header_receipts = []
+	# Each published interface must stand alone with its declared native context.
+	for item in manifest["files"]:
+		# Manifest filenames select header inputs without reading or interpreting C.
+		if not item["name"].endswith(".h"):
+			continue
+		probe = output.parent / f"{output.name}.header-probe.c"
+		probe.write_text(f'#include "{item["name"]}"\n')
+		command = [clang, "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+			"-D_GNU_SOURCE", "-D_DARWIN_C_SOURCE", f"-I{output.parent}", *extra,
+			"-x", "c", "-fsyntax-only", str(probe)]
+		result = subprocess.run(command, cwd=working_directory, check=False)
+		header_receipts.append({"argv": command, "cwd": str(working_directory),
+			"returncode": result.returncode})
+		(output.parent / f"{output.name}.headers.json").write_text(
+			json.dumps(header_receipts, indent=2) + "\n")
+		# Native errors retain Clang's original status and diagnostics.
+		if result.returncode:
+			return result.returncode
 	compile_receipts = []
 	# Explicit private outputs avoid basename collisions and preserve original-cwd flags.
 	for source, object_path in zip(sources, objects):
