@@ -813,3 +813,23 @@ explicit captured reason survives existing statement-target normalization.
 Immutable/formal/module destinations, field/path failures, malformed forms,
 multioperand receiver dispatch and earlier errors keep their own contracts.
 Plain standalone Source34 stays generic.
+
+## Exact array range endpoint types
+
+[#1833](https://github.com/wove-lang/wove/issues/1833), under #826, uses
+centrally reserved reason 49, `array_range_bound_type_mismatch`, and public
+`array.range_bound_type_mismatch`. Only an existing Source24 mismatch at the
+actual start or end root of a checked range can supply this role. The row
+retains its receiver and the two endpoint sibling links; the precheck seed
+and captured expected key must both be exact builtin u32, with an unequal
+closed actual scalar. Canonical and existing receiver syntax keep their
+original endpoint spans and first-failure order.
+
+Existing two-type facts have index zero and no parameter identity. No record
+grows, and no ordinal, declaration, native/nominal representation, cast or
+repair is inferred. Projection runs only after earlier failed-path contexts;
+there is no new check, lookup or successful-path traversal. Existing index
+and store diagnostics, unresolved names, moved/borrowed sources, malformed
+range shapes, literal range failures, and whole operator/call results without
+a retained mismatch keep their contracts. Both renderers use the same owned
+message and canonical type names.
