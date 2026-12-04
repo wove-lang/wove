@@ -897,3 +897,17 @@ Other growth/count operands, native/nominal/owning values and unproved results
 remain separate. Projection adds no resolver, sibling scan, storage or
 successful-path work; both formats share the ordinary owned two-type facts
 without invented names, declarations or ordinals.
+
+## Exact reserve capacity types
+
+[#1861](https://github.com/wove-lang/wove/issues/1861), under #826, uses
+centrally reserved reason 55, `array_reserve_capacity_type_mismatch`, and
+public `array.reserve_capacity_type_mismatch`. Only the direct capacity root
+of completed reserve/try-reserve kinds 264/265 can reuse its original Source24
+span, copied u32 seed and captured unequal closed scalar proof. The retained
+receiver must be an owning array; its element type does not determine capacity.
+Earlier shape, receiver, loan and result failures retain their order, as do
+later operand effects. Getter, remove, truncate, allocation counts and pushed
+values keep separate contracts. Projection is failure-only and indexed, with
+no storage, resolver, sibling traversal or successful-path work. Both formats
+share the ordinary owned two-type facts without invented provenance.
