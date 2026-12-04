@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 # Validate declared flat filenames and object pairs without reading C or header contents.
-def module_inventory(manifest):
+def module_inventory(manifest, *, allow_private_extras=False):
 	document = json.loads(manifest.read_text())
 	assert document.keys() == {"version", "files", "sources"} and document["version"] == 2, manifest
 	names = set()
@@ -39,7 +39,12 @@ def module_inventory(manifest):
 	# Darwin may also retain the exact linker-owned LTO object reserved by native debug work.
 	if (manifest.parent / "link-debug.o").exists():
 		expected.add("link-debug.o")
-	assert {entry.name for entry in manifest.parent.iterdir()} == expected, manifest
+	present = {entry.name for entry in manifest.parent.iterdir()}
+	# Tool-owned side files may exist before publication; retained generations must match exactly.
+	if allow_private_extras:
+		assert expected <= present, manifest
+	else:
+		assert present == expected, manifest
 	return {manifest.parent / name for name in names if name.endswith(".c")}
 
 
@@ -48,3 +53,11 @@ def generation_snapshot(manifest):
 	module_inventory(manifest)
 	document = json.loads(manifest.read_text())
 	return {name: (manifest.parent / name).read_bytes() for name in [manifest.name, *(row["name"] for row in document["files"])]}
+
+
+# Compare every original module and fixed support artifact while keeping physical aggregation rows separate.
+def original_snapshot(manifest):
+	module_inventory(manifest)
+	document = json.loads(manifest.read_text())
+	return {row["name"]: (row["module"], row["support"], (manifest.parent / row["name"]).read_bytes())
+		for row in document["files"] if row["support"] != 7}

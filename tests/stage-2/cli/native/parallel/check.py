@@ -14,6 +14,9 @@ from tempfile import TemporaryDirectory
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from check import entry_snapshot, run_program
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "support/native"))
+from artifacts import module_inventory, original_snapshot
+
 
 # Expand exact data, resolving paths chosen by the harness and splicing argv groups.
 def words(items, values, groups):
@@ -40,35 +43,76 @@ def copy_fixture(source, destination, replacements, repetitions):
 	destination.write_bytes(content * repetitions)
 
 
-# Require one generated compile followed by its ordered link at every independent worker width.
-def check_calls(log, phase, values, groups):
-	calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
-	native = [args for args in calls if "-o" in args and "-###" not in args]
-	assert len(native) == 2, (phase["argv"], native)
-	compiled, linked = native
-	assert "-c" in compiled and "-c" not in linked, native
-	assert all("-ffreestanding" not in command for command in native), native
-	object_path = Path(compiled[compiled.index("-o") + 1])
-	assert object_path.name == "object-0.o", compiled
-	assert str(object_path.with_name("main.c")) in compiled, compiled
-	assert str(object_path.with_name("main.c")) not in linked, linked
-	assert str(object_path) in linked, linked
-	assert Path(linked[linked.index("-o") + 1]).name == "program", linked
-	assert linked.index(str(object_path)) > linked.index("none"), linked
+# Validate exact manifest inputs and objects independently of worker arrival order or aggregation width.
+def check_calls(log, phase, values, groups, before):
+	rows = [json.loads(line) for line in log.read_text().splitlines()]
+	calls = [row["argv"] for row in rows]
+	native = [row for row in rows if row["manifest"] is not None]
+	compiled = [row for row in native if "-c" in row["argv"]]
+	linked = [row for row in native if "-c" not in row["argv"]]
+	assert compiled and len(linked) == 1, (phase["argv"], native)
+	link = linked[0]
+	plan = link["manifest"]
+	assert link["inventory_complete"]
+	assert all(row["manifest"] == plan and row["cwd"] == link["cwd"] for row in native)
+	cwd = Path(link["cwd"])
+	sources = plan["sources"]
+	objects = [row["object"] for row in plan["files"] if row["input"]]
+	assert len(sources) == len(objects) and sources
+	covered = []
+	# A child owns one exact contiguous input range; concurrent journal order need not be manifest order.
+	for row in compiled:
+		inputs = [index for index, source in enumerate(sources) if str(cwd / source) in row["argv"]]
+		assert inputs and inputs == list(range(inputs[0], inputs[-1] + 1)), row
+		assert all(row["argv"].index(str(cwd / sources[a])) < row["argv"].index(str(cwd / sources[b]))
+			for a, b in zip(inputs, inputs[1:])), row
+		covered.extend(inputs)
+	assert sorted(covered) == list(range(len(sources))), covered
+	assert all(str(cwd / name) not in link["argv"] and name not in link["argv"] for name in sources), link
+	positions = [link["argv"].index(str(cwd / name)) for name in objects]
+	assert positions == list(range(positions[0], positions[0] + len(objects)))
+	assert positions[0] > link["argv"].index("none")
+	assert Path(link["argv"][link["argv"].index("-o") + 1]).name == "program"
+	assert rows.index(link) > max(rows.index(row) for row in compiled)
 	argv = words(phase["argv"], values, groups)
 	flags = []
-	# Explicit flags remain ordered through the public command parser in both native actions.
+	budget = 0
+	# Check the fixture's explicit argv words without reinterpreting or rewriting any native flag.
 	for index, arg in enumerate(argv):
 		if arg.startswith("--cflag="):
 			flags.append(arg.partition("=")[2])
 		elif arg == "--cflag":
 			flags.append(argv[index + 1])
-	for command in native:
+		elif arg.startswith("--jobs="):
+			budget = int(arg.partition("=")[2])
+		elif arg == "--jobs":
+			budget = int(argv[index + 1])
+	assert len(compiled) <= min(budget or len(sources), len(sources))
+	# Each compile and the ordered link retain all original explicit native option words.
+	for row in native:
+		command = row["argv"]
+		assert "-ffreestanding" not in command
 		cursor = 0
 		for flag in flags:
 			cursor = command.index(flag, cursor) + 1
-	# The retired preprocessor/certifier never runs in this product path.
 	assert all("-E" not in args for args in calls), calls
+	root = Path(values["root"])
+	after = generation_stamps(root)
+	changed = [path for path, stamp in after.items() if before.get(path) != stamp]
+	# Ephemeral tests retain their link-side inventory proof; every published generation is checked strictly.
+	if changed:
+		assert len(changed) == 1, changed
+		manifest = changed[0]
+		module_inventory(manifest)
+		assert json.loads(manifest.read_text()) == plan, manifest
+	else:
+		assert argv[0] == "test", phase
+
+
+# Record only retained manifest freshness so equal-byte rebuilds still identify their newly published generation.
+def generation_stamps(root):
+	return {path: (path.stat().st_dev, path.stat().st_ino, path.stat().st_mtime_ns)
+		for path in root.rglob("modules.json")}
 
 
 # Build with a copied compiler from an isolated project and check the staged/public files.
@@ -93,6 +137,7 @@ def check_phase(phase, compiler, clang, root, manifest, values, groups):
 			python.symlink_to(sys.executable)
 		env["WOVE_FIXTURE_TOOL_PATH"] = env.get("PATH", os.defpath)
 		env["PATH"] = str(minimal)
+	before = generation_stamps(root)
 	result = subprocess.run([compiler, *words(phase["argv"], values, groups)], cwd=root, env=env,
 		capture_output=True, timeout=30)
 	assert result.returncode == phase.get("exit", 0), result
@@ -111,7 +156,7 @@ def check_phase(phase, compiler, clang, root, manifest, values, groups):
 			assert record.get(key) == diagnostic[key], record
 		stderr = prefix + "\n" if prefix else ""
 	assert stderr == phase.get("stderr", ""), result
-	check_calls(log, phase, values, groups)
+	check_calls(log, phase, values, groups, before)
 	for path, old in preserved.items():
 		assert entry_snapshot(root / path) == old, path
 	assert all((root / path).is_file() for path in phase.get("present", [])), phase
@@ -119,9 +164,9 @@ def check_phase(phase, compiler, clang, root, manifest, values, groups):
 	assert not list(root.rglob(".wovec-bin.*")), phase
 	if "run" in phase:
 		run_program(root, root / phase["run"]["path"], phase["argv"], manifest, phase["run"])
-	for path in phase.get("same_c", []):
+	for path in phase.get("same_modules", []):
 		left, right = path
-		assert (root / left).read_bytes() == (root / right).read_bytes(), path
+		assert original_snapshot(root / left) == original_snapshot(root / right), path
 	for consumer in phase.get("consumers", []):
 		args = [*clang, *words(consumer["compile"], values, groups)]
 		subprocess.run(args, cwd=root, check=True, timeout=30, capture_output=True)

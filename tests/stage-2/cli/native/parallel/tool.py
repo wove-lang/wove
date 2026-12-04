@@ -56,7 +56,21 @@ def await_marker(path):
 def main(arguments):
 	fd = os.open(os.environ["WOVE_PARALLEL_LOG"], os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
 	try:
-		os.write(fd, (json.dumps(arguments) + "\n").encode())
+		plan = None
+		checked = False
+		query = "-###" in arguments or "-fsyntax-only" in arguments
+		native = not query and ("-c" in arguments or "-o" in arguments)
+		# Native input and object identities come from the compiler's declared manifest, never C text.
+		if native:
+			manifest = Path.cwd() / "modules.json"
+			plan = json.loads(manifest.read_text())
+			# All declared objects must exist before a successful build or ephemeral test can link.
+			if "-c" not in arguments:
+				from artifacts import module_inventory
+				module_inventory(manifest, allow_private_extras=True)
+				checked = True
+		os.write(fd, (json.dumps({"argv": arguments, "cwd": str(Path.cwd()),
+			"manifest": plan, "inventory_complete": checked}) + "\n").encode())
 	finally:
 		os.close(fd)
 	# Restore normal toolchain lookup inside the fixture process, after Wove launched it.
