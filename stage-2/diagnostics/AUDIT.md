@@ -960,3 +960,24 @@ precedence. No lookup, member walk, operand scan, record/storage or success
 work is added; payload type diagnostics remain a separate failure contract.
 Both renderers share the owned categorical message and reject malformed
 expected/supplied packets rather than presenting a count as exact.
+
+## Duplicate enum match cases
+
+[#1888](https://github.com/wove-lang/wove/issues/1888), under #826, uses
+centrally reserved reason 59, `duplicate_enum_case`, and public
+`match.duplicate_enum_case`. Only the ordinary enum branch's existing
+`seen[ordinal] == 1` rejection sets the cause after subject type and actual
+variant resolution. Source33 and the later authored pattern's byte span stay
+unchanged. Both statement and value transports retain that explicit cause;
+renderers accept only non-warning Source33 with a source primary and share the
+owned categorical message `enum variant already has a case`. Stale type,
+count, name, help and related-location evidence is discarded.
+
+The seen table retains a bit, not an earlier arm span. No previous-arm search,
+variant-declaration label, count, missing-name list, member walk or extra
+resolver is added. Successful matching and its policy are unchanged. Scrutinee,
+result, variant lookup, arm/binder shape and ownership checks keep their
+original order. A genuine underscore variant remains an ordinary case.
+Source78 coverage, integer cases and declaration duplicates remain separate;
+in particular, the early no-arm value-match rejection still precedes subject
+resolution and is not reclassified as proven enum coverage.
