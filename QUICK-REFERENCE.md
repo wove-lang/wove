@@ -221,11 +221,11 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | `wovec check --human hello.wove` | Check sources; terminal diagnostics. Default: JSON Lines. |
 | `wovec format hello.wove` | Format in place. |
 | `wovec test checks.wove`, `wovec test checks.wove --list` | Run / list inline tests in reachable modules. |
-| `wovec inspect symbols answer hello.wove` | Discover active declared names; select exactly with `inspect declaration --name answer hello.wove`. |
-| `wovec inspect function --file hello.wove --line 6 --column 5` | Query saved source at a one-based line and Unicode-scalar column. |
-| `wovec inspect declaration hello.wove 18` | JSON query at a UTF-8 byte position; `--checked` adds checked function signatures and callable-alias types. |
-| `wovec inspect references hello.wove 18` | Named-function references; also `callers`, `callees`. [Queries](stage-2/driver/inspect/README.md). |
-| `wovec inspect expression hello.wove 18` | Exact checked expression type, selected place and retained immediate provenance. |
+| `wovec inspect function --name answer --file hello.wove` | One checked contract/reference/call bundle by declared name and defining file. |
+| `wovec inspect symbols answer hello.wove` | Discover names and follow the returned locations when selection is ambiguous. |
+| `wovec inspect declaration --name answer --file hello.wove` | Authored declaration; `--checked` adds supported checked facts. |
+| `wovec inspect references --name answer --file hello.wove` | Resolved references; the same selector supports `callers` and `callees`. [Queries](stage-2/driver/inspect/README.md). |
+| `wovec inspect expression --file hello.wove --line 6 --column 5` | Exact checked expression/place facts at a saved line and Unicode-scalar column; byte positions remain supported. |
 | `wovec help`, `wovec help build` | Commands / command-specific options. |
 | `--time` | Phase and total wall time on stderr; also profile `"time": true`. [Details](docs/language-notes.md#timing). |
 
