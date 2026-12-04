@@ -1087,6 +1087,13 @@ class FunctionEmitter:
 		probe.receiver_values = {}
 		return probe
 
+	# Contextualize only a direct integer at the seed's existing array u32 operand sites.
+	def array_u32(self, node: Node) -> Value:
+		# Reuse the seed's exact literal grammar and range checker without typing names or nested expressions.
+		if isinstance(node, Atom) and not node.quoted and INTEGER_LITERAL.fullmatch(node.text):
+			node = Form(U32, (node,), node.line, tag_line=node.line)
+		return self.typed(node, U32)
+
 	# Require the exact result type at the operation that consumes it.
 	def typed(self, node: Node, kind: Type) -> Value:
 		value = self.expression(node)
@@ -1154,7 +1161,7 @@ class FunctionEmitter:
 			# Only the supported row descriptors have a lowered borrowed representation.
 			if rows.element not in (_BYTE_VIEW, _OWNED_BYTE_ROW):
 				raise SourceError(target.line)
-			index = self.typed(subscript, U32)
+			index = self.array_u32(subscript)
 			# The host already provides a descriptor per argument.
 			if rows.element == _BYTE_VIEW:
 				return self.temporary(_BYTE_VIEW, self.typed_element(fields, _BYTE_VIEW, index, target.line))
@@ -1217,8 +1224,8 @@ class FunctionEmitter:
 
 		# Evaluate both endpoints in source order before selecting the checked runtime helper.
 		if range_bounds is not None:
-			start = self.typed(range_bounds[0], U32)
-			end = self.typed(range_bounds[1], U32)
+			start = self.array_u32(range_bounds[0])
+			end = self.array_u32(range_bounds[1])
 			# The byte helper keeps the seed's path-and-line runtime diagnostic.
 			if kind.element == U8:
 				helper = "wvrt_mut_slice_range_u8" if exclusive else "wvrt_slice_range_u8"
@@ -1256,7 +1263,7 @@ class FunctionEmitter:
 		# The exact record identity determines the element layout.
 		if rows.element is not kind.record:
 			raise SourceError(target.line)
-		index = self.typed(subscript, U32)
+		index = self.array_u32(subscript)
 		# An owning record occupies a slot that may still be uninitialized.
 		if owns(kind.record):
 			self.owned_slots.add(kind.record)
@@ -1820,7 +1827,7 @@ class FunctionEmitter:
 		if expr.tag == "[]:alloc":
 			element_node, length = form(expr, arity=2).operands
 			element = read_owned_element(element_node, self.records)
-			size = self.typed(length, U32)
+			size = self.array_u32(length)
 			kind = BufferType(OWNED, element)
 			# Byte rows already have a runtime element destructor.
 			if element == _OWNED_BYTE_ROW:
@@ -1845,7 +1852,7 @@ class FunctionEmitter:
 			# Views cannot replace backing storage; the existing owner must be writable.
 			if not binding.writable or not isinstance(kind, BufferType) or kind.access != OWNED:
 				raise SourceError(target.line)
-			requested = self.typed(capacity, U32)
+			requested = self.array_u32(capacity)
 			return self.temporary(BOOL, f"wvrt_array_try_reserve({owner.c}, {requested.c})")
 
 		# A fallible allocation uses the native layout of a copyable element.
@@ -1855,7 +1862,7 @@ class FunctionEmitter:
 			# Owning elements require an initialized-slot allocator.
 			if not copyable(element):
 				raise SourceError(element_node.line)
-			size = self.typed(length, U32)
+			size = self.array_u32(length)
 			native = c_type(element)
 			kind = OptionalOwner(BufferType(OWNED, element))
 			return self.temporary(kind, f"wvrt_array_try_new({size.c}, sizeof({native}), _Alignof({native}))")
@@ -1895,7 +1902,7 @@ class FunctionEmitter:
 			# Capture the original descriptor before evaluating either later operand.
 			view = self.temporary(BufferType(MUT, element), array_view(fields, MUT))
 			# The seed reuses only the element representations already accepted by array stores.
-			index = self.typed(subscript, U32)
+			index = self.array_u32(subscript)
 			value = self.typed(operand, element)
 			# Exact owning records transfer through their existing occupancy-aware slot ABI.
 			if isinstance(element, Record) and owns(element):
@@ -1924,7 +1931,7 @@ class FunctionEmitter:
 			# Only the loader's ordinary owning record queue needs this transfer in the seed.
 			if kind.access != OWNED or not isinstance(element, Record) or element.native or not owns(element):
 				raise SourceError(target.line)
-			index = self.typed(subscript, U32)
+			index = self.array_u32(subscript)
 			self.owned_slots.add(element)
 			return self.temporary(element,
 				f"wvrt_owned_array_remove({element.c_name}_slot, {owner.c}, {index.c}, -1, {node.line}, {node.line})")
@@ -1943,7 +1950,7 @@ class FunctionEmitter:
 			# A slot with ownership must be loaned or transferred explicitly.
 			if owns(element):
 				raise SourceError(node.line)
-			index = self.typed(subscript, U32)
+			index = self.array_u32(subscript)
 			# A typed access copies a record value or a shared row descriptor.
 			if element != U8:
 				return self.temporary(element, self.typed_element(fields, element, index, node.line))
@@ -2471,7 +2478,7 @@ class FunctionEmitter:
 					or not isinstance(kind.element, Record) or not copyable(kind.element)):
 				raise SourceError(target.line)
 			captured = self.temporary(kind, owner.c)
-			length = self.typed(count, U32)
+			length = self.array_u32(count)
 			self.emit_line(f"wvrt_array_truncate_at_span({captured.c}, {length.c}, -1, {node.line}, {node.line});")
 			return True
 
@@ -2482,7 +2489,7 @@ class FunctionEmitter:
 			element = kind.element
 			owning_record = isinstance(element, Record) and owns(element)
 			# Capture the index before the incoming value, preserving source evaluation order.
-			index = self.typed(subscript, U32)
+			index = self.array_u32(subscript)
 			value = self.typed(operand, element)
 			# Storing an owning record transfers its fields and retires the previous slot.
 			if owning_record:
