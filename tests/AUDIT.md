@@ -15,7 +15,7 @@ define the scheduling inventory. A queued family has not been audited yet.
 | Bootstrap and explicit seed comparisons | Queued |
 | Language, source and supplied graphs | Partial: 15 supplied-graph consumers and numbered graph/test-dispatch capacity pass below; other language/source and private-name/partition checks queued |
 | Utilities, diagnostics, configuration, inspect, hashing and JSON | Queued |
-| Installed native CLI manifests and standalone recipes | Partial: 45 diagnostic manifests in merged #1913, three enum manifests, formatter recipes, fixed-field bounds reuse, four complete build/runtime consumers and selected root vectors below; other consumers queued |
+| Installed native CLI manifests and standalone recipes | Partial: 45 diagnostic manifests in merged #1913, three enum manifests, formatter recipes, fixed-field bounds reuse, four complete build/runtime consumers and selected root vectors, dependency recovery and selected root state cases below; other consumers queued |
 | Bundled headers, feature profiles and header partitions | Queued |
 | Native C interop, numeric facts, libraries and ABI consumers | Partial: numbered library and foreign-unit consumers below; other interop queued |
 | Runtime, ownership, processes, workers and staged publication | Partial: generation policy/layout, faults, preparation and staged-build consumer below; wider runtime queued |
@@ -179,6 +179,39 @@ The two focused commits replay unchanged onto actual master
 `038e8fd9c776d30bd85128451979c4f8c0151445`. All seven qualified owned blobs,
 121 referenced fixture inputs and fourteen recorded stock helper blobs remain
 identical across that carry. The ledger is added afterward.
+
+## Native CLI state isolation
+
+The [state-isolation record](audit/native-cli-state-isolation.md) completes the
+dependency-recovery consumer audit and examines fifteen additional root vectors
+plus seven retained mutable rows. Six builds keep all fifteen distinct state,
+lock, ACL, handle and query executions. Three complete Linux-guarded recovery
+aliases are removed while exact packets, streams and guards remain. Both full
+recovery manifest invocations pass on Darwin with ten active rows unchanged;
+Linux native execution is not claimed.
+
+The comparable revised selections pass: compiler invocations/project setups
+25 → 16, Clang calls 170 → 80, sixteen native executions and two installed
+copies unchanged. Observed wall time is 18.53 → 9.32 seconds and runner plus
+waited-child CPU is 22.49 → 10.55 seconds. Seven mutable rows retain independent
+initial files/allocation state; their separate unchanged observation is recorded
+without a before/after speedup claim. All these counts remain separate from
+PR #1975's consumer and root-vector batch.
+
+The original inventory's 29 matching Native CLI setup groups have explicit
+dispositions across the audit records; six potential repeated builds are kept
+for native fixture-state isolation. This does not complete the wider root
+manifest, standalone recipes or repository audit.
+
+Qualification keeps the genuine existing producer
+`6ea7d5f2a936ff1584b09a49255cd49d2bec3b48`. Carry onto actual master
+`3e32f00a8e0e6350fa0d2219fb7004309e2cc15e` preserves the six complete qualified
+primary rows, all 43 referenced inputs and fourteen recorded stock helpers.
+Only the nine intended root rows are removed; all 196 unrelated current-base
+rows remain byte-identical. The whole root file intentionally differs from the
+qualified source by unrelated PR #1975 rows, which are kept independent.
+No compiler is rebuilt or relabelled and no qualification is repeated merely
+for attribution.
 
 ## Enum payload type diagnostics
 
