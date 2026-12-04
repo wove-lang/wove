@@ -331,7 +331,8 @@ originated.
 seed lowers that entry and its imports directly to C for `build/stage-1/wovec`.
 That compiler runs its native `build` command on the same entry to build
 `build/stage-2/wovec`, which repeats the process for the final compiler.
-Each generation compiles and links one C translation unit with Clang.
+The Python seed compiles one C translation unit with Clang. The native
+generations compile their prepared include units and link the ordered objects.
 
 Native compiler build commands enable the public `--time` report on stderr,
 including `make stage-2` in CI / Zero. The report separates source loading,
@@ -978,14 +979,16 @@ The probe reports the defining span when a variadic call, macro call,
 adapted ABI, C type or value selection, optional binding, or native address
 needs the original context. The supplied-graph test stages the emitted units through the generic object
 runner and compares them with the complete C output. This is an explicit IR
-fixture, outside the installed single-C product path. There is no C-context
+fixture, separate from the installed module/include-unit build path. There is no C-context
 certificate or source-inspection override.
 
 ### Checked native dependency inventory
 
 Set `WOVE_NATIVE_PLAN=1` to inspect a checked source graph. For example,
 `WOVE_NATIVE_PLAN=1 wovec build main.wove --jobs 4 -o app`
-prints an inventory on standard error. The build still emits one complete C translation unit and its usual artifacts.
+prints a checked dependency inventory on standard error. It does not change
+the module C/header inventory, native include units or normal artifacts;
+`modules.json` records physical compilation-unit and object membership.
 
 A `body` row gives the checked function row and the unit assigned by the
 existing balance planner. A `unit` row reports the total number of bodies
@@ -1002,8 +1005,7 @@ checked adapter, or a generated release. Each `header-context` row
 associates the original header spelling with an operation in the graph.
 The inventory retains the resolved Wove declaration and its selected C
 spelling. It does not validate bridge declarations. Clang processes the
-actual calls and native layout in the complete emitted translation unit,
-including headers that depend on the translation-unit filename.
+emitted native calls and layouts in their actual compilation-unit contexts.
 
 Rows start with `native-plan`, the row kind and the body index, followed by
 the use and declaration locations. A location is a file index and two
