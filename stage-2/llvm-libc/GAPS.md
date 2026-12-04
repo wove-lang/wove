@@ -216,7 +216,7 @@ the `WCORE_DUMPED` sketch disabled. Counts below describe the archive.
 
 | Directive and count | Header and affected declarations | Compiler behavior needed |
 | --- | --- | --- |
-| `c-ext-array` · 8 | `dirent.h` `getdirentries{,64}`, `stdio.h` `fgets`, `sys/stat.h` `futimens` and `utimensat`, `unistd.h` `getgroups`, `pipe`, and `pipe2` | The scalar bridge checks literal and named element counts for shared and mutable slices of built-in and native integers. The native fixture exercises `pipe`. Complete native record slices are verified by the poll fixture. Nullable array arguments still need their own lowering. |
+| `c-ext-array` · 11 | `dirent.h` `getdirentries{,64}`, `stdio.h` `fgets`, `sys/stat.h` `futimens` and `utimensat`, `unistd.h` `getgroups`, `pipe`, `pipe2`, `confstr`, `gethostname`, and `getlogin_r` | The scalar bridge checks literal and named element counts for shared and mutable slices of built-in and native integers. The native fixture exercises `pipe`. Complete native record slices are verified by the poll fixture. Nullable array arguments still need their own lowering. |
 | `c-ext-bytes` · 8 | `dirent.h` `getdents64`, `stdio.h` `fread`, `fwrite`, and `snprintf`, `unistd.h` `read`, `write`, `pread`, and `pwrite` | The scalar bridge checks byte counts and products for shared and mutable slices, including native integer factors. The native fixtures exercise `fread`, `fwrite`, and bounded `snprintf`, including zero capacity and an oversized count. Guarded declarations also need target selection. |
 | `c-ext-callback` · 2 | `stdlib.h` `atexit` and `at_quick_exit` | Stage 2 passes a direct scalar function reference with executable lifetime and checks the native registration prototype with Clang. The registered function remains valid through the corresponding process exit. |
 | `c-ext-cstr` · 54 | Text inputs in `dirent.h`, `fcntl.h`, `math.h`, `signal.h`, `spawn.h`, `stdio.h`, `stdlib.h`, `sys/stat.h`, and `unistd.h` | Shared and mutable byte slices have checked, call-scoped conversion. Mutable views get full-length copy-back, and borrowed results are copied while that storage is live. |
@@ -1980,8 +1980,8 @@ source and the coverage sections above identify the contracts already enabled.
 | `sys/stat.h` timestamp aliases and host extensions | Represent overlapping timestamp aliases and add separate availability, ownership, and record contracts for host extensions. |
 | `sys/wait.h` `WCORE_DUMPED` | Absent from the audited headers. Nullable `wait3` / `wait4` usage is activated by #1239 using closed #686; it is not a remaining compiler contract. |
 | `unistd.h` `execl`, `execle`, and `execlp` | Marshal each variable-length text operand to a call-scoped C string and supply a typed terminating null. `execle` also needs the environment vector after that null. The open scalar tail supplies neither pointer contract. |
-| `unistd.h` text and returned-alias families, `optarg`, and `getopt` | Check native character storage, termination and returned aliases. Track the retained or reordered argv vector and the lifetime of its borrowed text. Wove `(returns T (from parameter))` applies to ordinary Wove functions. Native returned aliases also need a bridge lifetime contract. |
-| `unistd.h` remaining selector catalogs, `vfork`, and deprecated or removed APIs listed in the final note | The inspected pathconf, sysconf, POSIX and X/Open catalogs are enabled with native scalar types; their concrete SDK omissions are recorded below. `_CS_*` selectors retain their separate native availability. Model the shared-address-space control flow of `vfork` before enabling it or any separately supported extension. |
+| Remaining `unistd.h` text and returned-alias families, `optarg`, and `getopt` | `confstr`, `gethostname`, and `getlogin_r` now use counted native `Char` storage. Other members still need termination, byte-count and returned-alias contracts. Track the retained or reordered argv vector and the lifetime of its borrowed text. Wove `(returns T (from parameter))` applies to ordinary Wove functions. Native returned aliases also need a bridge lifetime contract. |
+| `unistd.h` remaining selector catalogs, `vfork`, and deprecated or removed APIs listed in the final note | The inspected pathconf, sysconf, POSIX/XOpen and `_CS_PATH` catalogs are enabled with native scalar types; their concrete SDK omissions are recorded below. Model the shared-address-space control flow of `vfork` before enabling it or any separately supported extension. |
 
 Each corpus file can be checked and round-tripped with the existing Stage 2
 source probe. This checks Wove structure and metadata layout independently
@@ -2427,3 +2427,49 @@ assertions verify every available constant and its native type under address
 and undefined behavior sanitizers. Bounded target/profile absence cases
 retain Clang diagnostics. The fixture follows native architecture-dependent
 availability without per-member process setup or new compiler support.
+
+## Unistd character-buffer queries
+
+The installed `unistd.h.wove` provider and equivalent project bridge expose
+`confstr`, `gethostname`, and `getlogin_r` with mutable native `Char` storage
+and canonical `Size` (`size_t`) capacities. The existing `c-ext-array`
+contract checks the requested extent against the live view and retains its
+exclusive loan through the call. These calls preserve native scalar results
+and `errno`; they do not produce a Wove string or a returned alias.
+
+Use a live buffer and positive capacity. `confstr` returns the full required
+size including NUL, terminates a truncated positive-capacity result, and
+returns zero on an invalid or undefined variable with native `errno` rules.
+Its portable NULL-buffer/zero-size sizing query still needs nullable-array
+lowering. `gethostname` preserves native truncation behavior, which need not
+terminate a short buffer. `getlogin_r` returns zero or a native error number;
+only success supplies a readable terminated name. A missing login session is
+a legitimate error, not an empty name.
+
+Clang JSON facts covered macOS 27.2 and Debian glibc 2.41 headers on arm64
+and x86-64, in C11, C17 and C23 with strict ISO, POSIX, X/Open and extension
+profiles. Darwin declares all three in the tested profiles; glibc requires
+the tested POSIX/X/Open/extension selection. These are native SDK facts,
+not a compiler availability guarantee: Clang processes actual calls and
+reports declarations hidden by the selected C settings.
+
+`_CS_PATH` is a native `int` on all audited targets. The sixteen LLVM
+checklist V8 selectors are absent in both SDKs: the CFLAGS/LDFLAGS/LIBS
+triplets for `_CS_POSIX_V8_ILP32_OFF32`, `_CS_POSIX_V8_ILP32_OFFBIG`,
+`_CS_POSIX_V8_LP64_OFF64`, and `_CS_POSIX_V8_LPBIG_OFFBIG`, plus
+`_CS_POSIX_V8_THREADS_CFLAGS`, `_CS_POSIX_V8_THREADS_LDFLAGS`,
+`_CS_POSIX_V8_WIDTH_RESTRICTED_ENVS`, and `_CS_V8_ENV`.
+
+The grouped native fixture compares all three calls with independently
+loaded C function pointers for one-byte and 1024-byte capacities. It checks
+required sizes, raw statuses, captured `errno`, defined output, termination
+where promised, and the complete suffix outside the supplied capacity.
+Invalid configuration selectors preserve the native failure. The login
+checks accept the real session's native success or failure without creating
+or changing login state. Both bundled and project origins run with ASan and
+UBSan; separate controls reject byte views and oversized native extents.
+
+[LLVM libc unistd checklist](https://libc.llvm.org/headers/unistd.html) ·
+[POSIX confstr](https://pubs.opengroup.org/onlinepubs/9699919799/functions/confstr.html) ·
+[POSIX getlogin](https://pubs.opengroup.org/onlinepubs/9699919799/functions/getlogin.html) ·
+[Linux gethostname](https://man7.org/linux/man-pages/man2/gethostname.2.html)
