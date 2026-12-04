@@ -103,11 +103,11 @@ local declarations and broader fallback expressions remain outside the seed's
 compiler-required subset.
 
 A named `struct` has scalar fields or nested Wove records, including
-records selected through imports. Use `struct:new` or `Type.new` to supply every
+records selected through imports. Use `struct:new` or `Type:new` to supply every
 field exactly once, including in eligible static fixed-array initializers, and
 `struct:get` to read fields. Copyable records keep their
 defining identity, including through import aliases. Default allocation
-through `struct:alloc` or `Type.alloc` zeroes copyable fields using the
+through `struct:alloc` or `Type:alloc` zeroes copyable fields using the
 same layout rules as `[]:alloc`.
 
 Records can own byte arrays, `i32` arrays, and arrays of owned byte rows.
@@ -190,8 +190,8 @@ owns a payload drops it at scope exit.
 
 Ordinary Wove structs can store `(optional ([] T))` fields. Their
 containing structs own those fields and release live payloads in reverse
-field order. Supply every `.new` field explicitly, including `optional:none`
-for an absent value; an unfilled owning `.alloc` is not a readable absent
+field order. Supply every `:new` field explicitly, including `optional:none`
+for an absent value; an unfilled owning `:alloc` is not a readable absent
 value. Inspect a field with `owner:is-null`, transfer it with an explicit
 `move`, or consume its payload with `(move (optional:unwrap holder/field))`.
 A field replacement evaluates its RHS before retiring the previous value.
@@ -334,7 +334,7 @@ existing cleanup rules; cases do not fall through. This fixed source slice
 does not add an exhaustiveness or duplicate-pattern checker.
 
 The bundled `<termios.h>` provider exposes a non-owning `Termios` view and
-the exact native `Speed`, `TcFlag` and `Cc` scalar aliases. `(Termios.new)`
+the exact native `Speed`, `TcFlag` and `Cc` scalar aliases. `(Termios:new)`
 provides complete writable native storage. Read or modify its settings
 after a successful `tcgetattr`, or copy an already initialized record.
 Shared getters and mutable setters can be forwarded through ordinary Wove

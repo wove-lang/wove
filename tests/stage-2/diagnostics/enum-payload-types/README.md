@@ -11,7 +11,7 @@ retained unequal closed scalar mismatch, with the original Source24 span.
 Selected enum layout, ordinal bounds and direct-first link establish the role;
 no variant/declaration label or argument number is reconstructed.
 
-The 61 paired programs cover canonical, Type.new and short variant forms,
+The 61 paired programs cover canonical, Type:new and short variant forms,
 all 18 closed scalar names as both expected and actual, selected later variants,
 locals, formals, generic/imported origins, metadata and UTF8/CRLF. A mixed
 owning layout confirms that the selected closed payload controls the expected
