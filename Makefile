@@ -253,11 +253,11 @@ stage-1: $(BOOTSTRAP_COMPILER)
 
 stage-2: $(NATIVE_COMPILER)
 
-# Compare all native emissions from the same graph and exercise the final executable.
+# Compare complete module inventories from the same graph and exercise the final executable.
 self-host: $(FINAL_COMPILER)
-	"$(FINAL_COMPILER)" cc --release "$(COMPILER_ROOT)" -o "$(SELF_HOST_VERIFIED)"
-	cmp "$(STAGE2)/.wovec-cache/default/wovec/bin/main.c" "$(BUILD_DIR)/.wovec-cache/release/wovec/bin/main.c"
-	cmp "$(STAGE2)/.wovec-cache/default/wovec/bin/main.c" "$(STAGE2)/.wovec-cache/release/wovec-self-hosted/bin/main.c"
+	"$(FINAL_COMPILER)" bin --release "$(COMPILER_ROOT)" -o "$(SELF_HOST_VERIFIED)"
+	diff -qr "$(STAGE2)/.wovec-cache/default/wovec/bin/modules" "$(BUILD_DIR)/.wovec-cache/release/wovec/bin/modules"
+	diff -qr "$(STAGE2)/.wovec-cache/default/wovec/bin/modules" "$(STAGE2)/.wovec-cache/release/wovec-self-hosted/bin/modules"
 	"$(FINAL_COMPILER)" bin "$(NATIVE_CLI_FIXTURES)/input.wove" -o "$(SELF_HOST_SMOKE)"
 	@status=0; "$(SELF_HOST_SMOKE)" || status=$$?; test "$$status" -eq 42
 	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) "$(SELF_HOST_FIXTURES)/check_only.py" "$(FINAL_COMPILER)" "$(BUILD_VERSION)"
@@ -879,6 +879,13 @@ test-native-module-interfaces: $(TEST_COMPILER)
 .PHONY: test-native-module-artifacts
 test-native-module-artifacts: $(TEST_COMPILER)
 	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/stage-2/emit/artifacts/cases.jsonc
+
+# Verify native compile/link failures and transactional module-tree rollback through the public compiler.
+.PHONY: test-native-module-compilation
+test-native-module-compilation: $(TEST_COMPILER)
+	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/stage-2/cli/native/modules/cases.jsonc
+	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/stage-2/cli/native/modules/directory.jsonc
+	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/stage-2/cli/native/modules/context/cases.jsonc
 
 # Check command-scoped target queries through public roots and independent mutation fixtures.
 test-native-target-scope: $(STAGE2)/target-scope-controls
@@ -1518,6 +1525,8 @@ $(STAGE1)/bridge_types/vectors.c: $(OWNERSHIP_TESTS)/bridge_types/vectors.h
 # Native layout fixture changes must rebuild the generated unit and its header checks.
 $(STAGE1)/native_imports/selected.c: $(addprefix $(OWNERSHIP_TESTS)/native_imports/,point.h envelope.h route.h other.h)
 $(STAGE1)/native_imports/same_header.c: $(addprefix $(OWNERSHIP_TESTS)/native_imports/,point.h envelope.h)
+# This extension fixture needs the same explicit feature settings during emission and compilation.
+$(addprefix $(STAGE1)/native_imports/spawn_directory,.c .fixture.o): override CFLAGS := $(CFLAGS) -D_GNU_SOURCE -D_DARWIN_C_SOURCE
 $(STAGE1)/native_integer/predicates.c: $(OWNERSHIP_TESTS)/native_integer/fixture.h
 C_HEADER_PROJECT_HEADERS := $(addprefix $(OWNERSHIP_TESTS)/imports/c_headers/,project.h link lookup.h tree/lookup.h tree/leaf/value.h)
 $(STAGE1)/imports.c_headers.c: $(C_HEADER_PROJECT_HEADERS)

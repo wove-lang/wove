@@ -6,8 +6,16 @@ commands and stream paths, environments, configured `argv[0]`, working
 directory, image path, and retained-C path. `NativePreparation` keeps that owner
 and its real process receipts alive until publication or stage cleanup.
 
-Production prepares one complete compile/link command for the canonical
-`main.c`. The existing `ObjectJob` launch, poll, and drain engine executes it.
+Production consumes the explicit module manifest and prepares one serial command
+per primary C input plus one ordered link. Cached-ID `.c`, `.h`, and `.o` files
+share one flat directory. The existing `ObjectJob` launch, poll, and drain engine
+executes the prepared commands in the original working directory.
+
+Ordinary objects remain in the owned module tree through publication. Debug
+objects occupy their exclusive final directory before compilation. After native
+header checking and linking, the prepared C/header inventory moves beside those
+objects, with its manifest marker last. Darwin object references stay stable
+through image publication. No C/header copies or object-name reconstruction are needed.
 The full unsigned worker budget bounds live slots; allocation depends on actual
 work. Generic object jobs and ordered links remain available to their standalone
 runner fixtures, with original IDs and explicit product owners.

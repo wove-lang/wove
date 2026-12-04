@@ -12,6 +12,23 @@ from tempfile import TemporaryDirectory
 from check_units import generated_symbol, read_parts, symbols
 
 
+# Associate each attempted input with its actual Clang output without assuming object names.
+def compiled_objects(root, units):
+	objects = {}
+	for line in (root / "tool/calls.jsonl").read_text().splitlines():
+		arguments = json.loads(line)
+		if "-c" not in arguments:
+			continue
+		sources = [source for source in units if str(source) in arguments]
+		assert len(sources) == 1 and arguments.count("-o") == 1, arguments
+		source = sources[0]
+		output = Path(arguments[arguments.index("-o") + 1])
+		assert source not in objects, (source, arguments)
+		objects[source] = output if output.is_absolute() else root / output
+	assert len(set(objects.values())) == len(objects), objects
+	return objects
+
+
 # Pass the same supplied file identities to both graph emission modes.
 def emit(probe, fixture, case, width=None):
 	files = [str(value) for identity, path, source in case["files"]
@@ -32,12 +49,26 @@ def build(runner, compiler, root, fixture, case, parts, flags=()):
 		(root / name).write_bytes(data)
 	units = [root / name for name in parts if name.endswith(".c")]
 	units += [root / name for name in (*case.get("sources", []), "wove_runtime.c")]
+	# Reuse the transparent native observer to record real source-to-object commands.
+	tool = root / "tool"
+	tool.mkdir()
+	program = shutil.which(compiler)
+	assert program is not None, compiler
+	(tool / "tool.json").write_text(json.dumps({"program": program}))
+	observer = tool / "clang"
+	shutil.copyfile(Path(__file__).parent / "cli/native/recipe_tool.py", observer)
+	observer.chmod(0o755)
 	target = root / "app"
-	run = subprocess.run([runner, compiler, root / "image", target, sys.platform,
+	run = subprocess.run([runner, observer, root / "image", target, sys.platform,
 		"", "", "4", str(len(units)), *units, "bin", "unused.wove", "-o", target,
 		"--cstd=c11", "--cflag=-O0", "--cflag=-fno-builtin", "--cflag=-I.", *(f"--cflag={flag}" for flag in flags)],
 		cwd=root, text=True, capture_output=True, check=True, timeout=60)
-	return tuple(map(int, run.stdout.split())), run.stderr, units
+	result = tuple(map(int, run.stdout.split()))
+	objects = compiled_objects(root, units)
+	assert len(objects) == result[2], (result, objects)
+	if result[0] == 0:
+		assert objects.keys() == set(units) and all(path.is_file() for path in objects.values()), objects
+	return result, run.stderr, units, objects
 
 
 # Inspect physical units, symbol ownership and native linkage before comparing execution.
@@ -55,13 +86,14 @@ def check_split(probe, runner, compiler, fixture, case, root):
 
 	for directory, units in (("serial", {"main.c": source}), ("numbered", parts)):
 		stage = root / directory
-		result, stderr, paths = build(runner, compiler, stage, fixture, case, units)
+		result, stderr, paths, objects = build(runner, compiler, stage, fixture, case, units)
 		assert result == (0, -1, len(paths), 1) and not stderr, (result, stderr)
 		run = subprocess.run([stage / "app"], capture_output=True, timeout=30)
 		assert (run.returncode, run.stdout, run.stderr) == (case["exit"], b"", b""), run
 
-	foreign = symbols(root / "numbered/object-2.o", include_local=True)
-	body_symbols = [symbols(root / f"numbered/object-{index}.o", include_local=True) for index in range(2)]
+	foreign = symbols(objects[stage / "foreign.c"], include_local=True)
+	body_symbols = [symbols(objects[stage / name], include_local=True)
+		for name in parts if name.startswith("unit-") and name.endswith(".c")]
 	wrappers = {name for name, kind in foreign.items() if kind == "T" and generated_symbol(name, "n")}
 	assert len(wrappers) == case["bindings"], foreign
 	used = [{name for name, kind in table.items() if kind == "U" and generated_symbol(name, "n")}
@@ -75,7 +107,7 @@ def check_split(probe, runner, compiler, fixture, case, root):
 		# Each variant uses the same native flags and input sources in both output shapes.
 		for directory, units in (("serial", {"main.c": source}), ("numbered", parts)):
 			stage = root / (variant["name"] + "-" + directory)
-			result, stderr, paths = build(runner, compiler, stage, fixture, case, units, variant["flags"])
+			result, stderr, paths, _ = build(runner, compiler, stage, fixture, case, units, variant["flags"])
 			assert result == (0, -1, len(paths), 1), (variant, result, stderr)
 			# Clang's declared legacy-prototype warning remains observable on the accepted C call.
 			if "warning" in variant:
@@ -86,10 +118,9 @@ def check_split(probe, runner, compiler, fixture, case, root):
 			assert (run.returncode, run.stdout, run.stderr) == (variant["exit"], b"", b""), (variant, run)
 	for failure in case.get("bad", []):
 		stage = root / failure["name"]
-		result, stderr, _ = build(runner, compiler, stage, fixture, case, parts, failure["flags"])
-		assert result[0] != 0 and result[1] == 2 and result[3] == 0, (result, stderr)
-		diagnostic = (stage / "object-2.stderr").read_text()
-		assert failure["diagnostic"] in diagnostic, diagnostic
+		result, stderr, paths, objects = build(runner, compiler, stage, fixture, case, parts, failure["flags"])
+		assert result[0] != 0 and result[1] == paths.index(stage / "foreign.c") and result[3] == 0, (result, stderr)
+		assert stage / "foreign.c" in objects and failure["diagnostic"] in stderr, stderr
 		assert not (stage / "app").exists()
 
 

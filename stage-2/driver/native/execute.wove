@@ -4,7 +4,13 @@
 	(:doc "Execute prepared object and ordered link commands with one bounded launch/wait/drain engine and retain their real receipts.")
 
 	(use wove-file "./debug.wove" (only debug_owner_unchanged))
-	(use wove-file "./work.wove" (only native_work_unchanged native_original_id (type NativeUnit) (type NativeWork) (type NativeReceipt)))
+	(use wove-file "./work.wove" (only native_work_unchanged native_original_id native_produced_object native_batch_failure (type NativeWork) (type NativeReceipt)))
+	(use wove-file "./batches.wove" (only (type NativeBatch)))
+
+	(use wove-file "../generation/plan.wove" (only (value module_layout)))
+
+	(use c-header "<stdio.h>" (only rename))
+
 	(use wove-file "./options.wove" (only regular_output vacant_output symbol_bundle_path))
 	(use wove-file "../bin/object_jobs.wove" (only empty_object_receipt run_object_jobs_at (type ObjectJob) (type ObjectJobsResult)))
 	(use wove-file "../bin/dependencies.wove" (only check_resolved_headers))
@@ -40,11 +46,11 @@
 
 	(fn check_native_trace
 		(:doc "Replay a captured original unit's diagnostics even after earlier dependency rejection; inherited stderr needs no relay.")
-		(params (unit &NativeUnit) (job &ObjectJob) (status i32) (checked i32)
+		(params (batch &NativeBatch) (job &ObjectJob) (status i32) (checked i32)
 			(protection BuildProtection) (target_index i32) (human bool)) (returns i32)
 		(body
 			(let errors &job/stderr_path)
-			(let observed &unit/jobs_path)
+			(let observed &batch/jobs_path)
 			(if errors.len.gtz (then (call replay_log &errors 2i32)))
 			(if
 				(:doc "Only an observed frontend without a prior dependency error needs its resolved headers checked.")
@@ -52,7 +58,7 @@
 				(then
 					(let root (call read_job_sysroot &observed))
 					(return (call check_resolved_headers &job/stdout_path &root
-						protection status (bool true) target_index human))))
+						protection status (bool true) target_index human &job/working_directory))))
 			(return checked)))
 
 	(fn replay_native_link
@@ -76,7 +82,7 @@
 			(let root (call read_job_sysroot &observed))
 			(let required (call read_job_frontend &observed))
 			(let result (call check_resolved_headers &job/stdout_path &root
-				protection status required target_index human))
+				protection status required target_index human &job/working_directory))
 			(if checked.gtz (then (return checked)))
 			(return result)))
 
@@ -85,7 +91,7 @@
 		(params (work &NativeWork) (compiled &ObjectJobsResult) (linked &ObjectJobsResult)
 			(status i32) (protection BuildProtection) (target_index i32) (human bool)) (returns i32)
 		(body
-			(let units &work/units)
+			(let batches &work/batches)
 			(let jobs &work/jobs)
 			(let link_jobs &work/link_jobs)
 
@@ -95,7 +101,7 @@
 				(:doc "Each attempted job owns its stream transport and original-source dependency observation. Captured stderr is replayed even after an earlier dependency failure.")
 				(let index) (range 0i32 compiled/attempted)
 				(body
-					(checked.set (call check_native_trace &units[index.to-u32] &jobs[index.to-u32]
+					(checked.set (call check_native_trace &batches[index.to-u32] &jobs[index.to-u32]
 						statuses[index.to-u32] checked protection target_index human))))
 			(if
 				(:doc "Keep dependency diagnostic precedence while rejecting a changed prepared working directory.")
@@ -126,6 +132,7 @@
 			(let-mut status work/status)
 			(let-mut failed work/failed_unit)
 			(let units &work/units)
+			(let debug &work/debug_owner)
 			(let none (call empty_object_receipt))
 			(if
 				(:doc "A changed retained owner cannot authorize even the first native child.")
@@ -150,9 +157,11 @@
 			(call time_phase (&mut timer) no_phase)
 			(status.set compiled/status)
 			(if
-				(:doc "Translate a failing compile slot to its original unit; ordered link failures have no individual compile owner.")
+				(:doc "Only a one-input failed batch identifies an original unit; larger batches preserve Clang diagnostics without inventing a module owner.")
 				(compiled/failed_job.not-ltz)
-				(then (failed.set (call native_original_id &units[compiled/failed_job.to-u32]))))
+				(then
+					(let batches &work/batches) (let index compiled/failed_job.to-u32)
+					(failed.set (call native_batch_failure &batches[index] &units))))
 
 			(let checked (call check_native_receipts &work &compiled &none status protection target_index human))
 
@@ -168,10 +177,30 @@
 						(:doc "Check the complete original object list independently of completion order or future cache disposition.")
 						(let index) (range 0i32 units.len.to-i32)
 						(body
+							(let produced (call native_produced_object &units[index.to-u32] (work/plan/layout.eq module_layout)))
 							(if
 								(:doc "The first missing original object owns the output failure.")
-								(bool:and status.eqz ((call regular_output &units[index.to-u32]/object).not))
+								(bool:and status.eqz ((call regular_output &produced).not))
 								(then (status.set -3i32) (failed.set (call native_original_id &units[index.to-u32]))))))
+					(if
+						(:doc "After all compile outputs and native header traces are checked, place debug objects at their reserved stable paths before the single ordered link.")
+						(bool:and status.eqz (bool:and checked.eqz (bool:and (work/plan/layout.eq module_layout) debug.len.gtz)))
+						(then
+							(for
+								(:doc "Every final slot must still be vacant before any object moves into the captured debug directory.")
+								(let index) (range 0u32 units.len)
+								(body (if (bool:and status.eqz (bool:not (call vacant_output &units[index]/object))) (then (status.set -3i32) (failed.set index.to-i32)))))
+							(for
+								(:doc "Only complete checked objects move, without copying bytes or changing their cached-ID basenames.")
+								(let index) (range 0u32 units.len)
+								(body
+									(if
+										(:doc "Stop object handoff after its first failed move so the reserved-owner cleanup remains authoritative.")
+										status.eqz
+										(then
+											(let produced (call native_produced_object &units[index] (bool true)))
+											(if (i32:not-eqz (call rename &produced &units[index]/object)) (then (status.set -3i32) (failed.set index.to-i32)))))))))
+
 					(let debug_objects &work/debug_objects)
 					(let bundle (call symbol_bundle_path &work/binary))
 					(if
