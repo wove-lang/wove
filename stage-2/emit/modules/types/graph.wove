@@ -19,7 +19,7 @@
 
 	(use wove-file "../../prepared/helpers.wove" (only (type PreparedHelpers)))
 
-	(use wove-file "../../prepared/selection.wove" (only value_layout_selection (value descriptor_value_layout)))
+	(use wove-file "../../prepared/selection.wove" (only value_layout_selection (value descriptor_value_layout) (value no_value_layout)))
 
 	(use wove-file "../../headers.wove" (only (type CInclude) implicit_header_kind))
 
@@ -27,7 +27,7 @@
 
 	(struct TypeHeaderGraph
 		(:doc "Own checked-order definitions and slots, unchanged logical helper ownership, and one prepared native context per physical type owner.")
-		(fields (definitions RowSections) (slots RowSections) (helpers RowSections) (helper_owner []i32)
+		(fields (definitions RowSections) (native RowSections) (slots RowSections) (helpers RowSections) (helper_owner []i32)
 			(dependencies RowSections) (context TypeNativeContexts) (complete bool)))
 
 	(struct TypeNativeContexts
@@ -43,7 +43,7 @@
 	(fn empty_type_header_graph
 		(:doc "No partially selected definitions or includes may reach the artifact writers.")
 		(params) (returns TypeHeaderGraph)
-		(body (return (TypeHeaderGraph.new (definitions (call empty_row_sections)) (slots (call empty_row_sections))
+		(body (return (TypeHeaderGraph.new (definitions (call empty_row_sections)) (native (call empty_row_sections)) (slots (call empty_row_sections))
 			(helpers (call empty_row_sections)) (helper_owner ([]:alloc i32 0u32)) (dependencies (call empty_row_sections))
 			(context (call empty_type_native_contexts)) (complete (bool false))))))
 
@@ -131,7 +131,7 @@
 							(if (bool:and previous.not-ltz (previous.to-u32.not-eq unit)) (then (return (call empty_type_header_graph))))
 							(helper_owner.set row unit.to-i32)))))
 			(let-mut order ([]:alloc u32 count))
-			(let-mut definition_owners (call absent_owners count)) (let-mut slot_owners (call absent_owners count)) (let-mut helper_owners (call absent_owners count))
+			(let-mut native_owners (call absent_owners count)) (let-mut definition_owners (call absent_owners count)) (let-mut slot_owners (call absent_owners count)) (let-mut helper_owners (call absent_owners count))
 			(for
 				(:doc "Use the existing checked definition order for all complete types and occupancy slots; no new source resolution or ordering heuristic is introduced.")
 				(let position) (range 0u32 count)
@@ -139,27 +139,36 @@
 					(let row records[position]/emit_row.to-u32)
 					(if (row.not-lt count) (then (return (call empty_type_header_graph))))
 					(order.set position row)
-					(if type_nodes[row].not-ltz (then (definition_owners.set position groups[type_nodes[row].to-u32].to-i32)))
+					(if
+						(:doc "Native declarations contribute context rows rather than a second value definition; generated values retain their checked definition order.")
+						type_nodes[row].not-ltz
+						(then
+							(let owner groups[type_nodes[row].to-u32].to-i32)
+							(let kind (call value_layout_selection records[row] flags[row]))
+							(if (bool:or kind.eqz (kind.eq descriptor_value_layout))
+								(then (native_owners.set position owner))
+								(else (definition_owners.set position owner)))))
 					(if slot_nodes[row].not-ltz (then (slot_owners.set position groups[slot_nodes[row].to-u32].to-i32)))
 					(helper_owners.set position helper_owner[row])))
+			(let native_rows (call prepare_grouped_rows &native_owners &order owners/count))
 			(let definitions (call prepare_grouped_rows &definition_owners &order owners/count))
 			(let slots (call prepare_grouped_rows &slot_owners &order owners/count))
 			(let selected_helpers (call prepare_grouped_rows &helper_owners &order sections/count))
 			(let dependencies (call prepare_type_group_dependencies &owners))
 			(if
 				(:doc "All ordered row partitions must finish before the native contexts can consume their owner ranges.")
-				(bool:or (bool:or definitions/complete.not slots/complete.not)
+				(bool:or (bool:or native_rows/complete.not (bool:or definitions/complete.not slots/complete.not))
 				(bool:or selected_helpers/complete.not dependencies/complete.not)) (then (return (call empty_type_header_graph))))
-			(let context (call prepare_type_native_contexts &declarations &owners &facts &bytes &headers &definitions &slots &dependencies))
+			(let context (call prepare_type_native_contexts &declarations &owners &facts &bytes &headers &definitions &native_rows &slots &dependencies))
 			(if context/complete.not (then (return (call empty_type_header_graph))))
-			(return (TypeHeaderGraph.new (definitions (move definitions)) (slots (move slots))
+			(return (TypeHeaderGraph.new (definitions (move definitions)) (native (move native_rows)) (slots (move slots))
 				(helpers (move selected_helpers)) (helper_owner (move helper_owner)) (dependencies (move dependencies))
 				(context (move context)) (complete (bool true))))))
 
 	(fn prepare_type_native_contexts
 		(:doc "End all partition loans inside native-context preparation before the caller transfers the completed graph owners.")
 		(params (declarations &DeclarationDependencies) (owners &TypeHeaderOwners) (facts &NativeIncludes)
-			(bytes &[]u8) (headers &[]CInclude) (definitions &RowSections) (slots &RowSections) (dependencies &RowSections)) (returns TypeNativeContexts)
+			(bytes &[]u8) (headers &[]CInclude) (definitions &RowSections) (native_rows &RowSections) (slots &RowSections) (dependencies &RowSections)) (returns TypeNativeContexts)
 		(body
 			(let native_size (owners/count.to-u64.mul facts/count.to-u64))
 			(if
@@ -167,6 +176,7 @@
 				((native_size.mul 3u64).gt 1073741824u64)
 				(then (return (call empty_type_native_contexts))))
 			(let definition_offsets &definitions/offsets) (let definition_rows &definitions/rows)
+			(let native_offsets &native_rows/offsets) (let native_entries &native_rows/rows)
 			(let slot_offsets &slots/offsets) (let slot_rows &slots/rows)
 			(let declaration_offsets &declarations/offsets) (let declaration_rows &declarations/entries) (let values &declarations/slots)
 			(let-mut active ([]:alloc u8 owners/count)) (let-mut native ([]:alloc u8 native_size.to-u32))
@@ -174,8 +184,12 @@
 				(:doc "Only actual type/slot declarations create a header; empty modules retain only their ordinary primary interface.")
 				(let group) (range 0u32 owners/count)
 				(body
-					(if (bool:and (definition_offsets[group].eq definition_offsets[group.inc]) (slot_offsets[group].eq slot_offsets[group.inc])) (then (continue)))
+					(if (bool:and (native_offsets[group].eq native_offsets[group.inc]) (bool:and (definition_offsets[group].eq definition_offsets[group.inc]) (slot_offsets[group].eq slot_offsets[group.inc]))) (then (continue)))
 					(active.set group 1u8) (let base (group.mul facts/count))
+					(for
+						(:doc "The physical native declaration owner supplies each selected bridge context once, even when several fixed or optional wrappers use that alias.")
+						(let position) (range native_offsets[group] native_offsets[group.inc])
+						(body (call add_native_type_headers &facts native_entries[position] (&mut native) base)))
 					(for
 						(:doc "Native membership comes from the actual inline declaration edges, excluding descriptor elements that are used only by operations.")
 						(let position) (range definition_offsets[group] definition_offsets[group.inc])
