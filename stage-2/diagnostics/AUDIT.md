@@ -944,3 +944,19 @@ lookup, payload arity and later move/loan/literal/nested effects keep their
 existing order; owning, native, nominal and unproved mismatches remain on
 their prior paths. Projection adds no resolver, storage or successful work;
 both formats share the ordinary owned two-type facts.
+
+## Selected enum payload arity
+
+[#1876](https://github.com/wove-lang/wove/issues/1876), under #826, uses
+centrally reserved reason 58, `enum_payload_arity_mismatch`, and public
+`enum.payload_arity_mismatch`. The existing selected-variant rejection sites
+capture only expected shape zero or one in the cause/counts envelope, with
+supplied always -1 (unavailable). A unit surplus proves at least one value;
+a payload surplus proves at least two, neither an exact total. Messages state
+only no payload or exactly one payload. No total, variant label, declaration
+or ordinal is reconstructed. The whole-form missing/unit primary and first
+excess-operand primary remain unchanged after existing result/type/variant
+precedence. No lookup, member walk, operand scan, record/storage or success
+work is added; payload type diagnostics remain a separate failure contract.
+Both renderers share the owned categorical message and reject malformed
+expected/supplied packets rather than presenting a count as exact.
