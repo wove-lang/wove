@@ -7,7 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 Expanded rules and current limitations. Start with the [quick reference](../QUICK-REFERENCE.md) for syntax and common operations.
 
-[Function values](#function-values) · [Integer bounds](#integer-bounds) · [Arrays and borrows](#arrays-and-borrows) · [Record options](#record-options) · [Worker pools](#worker-pools) · [C interop](#c-interop) · [Timing](#timing)
+[Function values](#function-values) · [Generic struct fields](#generic-struct-fields) · [Integer bounds](#integer-bounds) · [Arrays and borrows](#arrays-and-borrows) · [Record options](#record-options) · [Worker pools](#worker-pools) · [C interop](#c-interop) · [Timing](#timing)
 
 ## Function values
 
@@ -27,6 +27,22 @@ rules. Exact parameter order, arity and result types distinguish signatures;
 equivalent aliases share their signature, including in generic storage. The
 existing signature grammar accepts builtin scalar parameters and a builtin
 scalar or `void` result. Function references do not capture local state.
+
+## Generic struct fields
+
+A field application can use the enclosing struct's generic parameters. For
+example, `(struct Outer (generic (type T)) (fields (item (specialize Cell T))))`
+keeps the same field type as a concrete `Cell` application with the chosen
+argument. Different outer specializations keep their own exact contained types;
+repeated applications reuse the same nominal type. Imported names resolve in
+the field's defining module, while forwarded parameters retain their checked
+arguments from the use site. Constant parameters and existing fixed and owned
+storage follow the same substitution rule.
+
+This preserves the contained value's ordinary move, borrowing, layout and
+cleanup requirements. It adds no constructor, borrowed transport or recursive
+layout permission. Invalid argument kinds, distinct nominal types and infinite
+inline layouts remain errors.
 
 ## Integer bounds
 

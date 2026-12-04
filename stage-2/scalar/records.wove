@@ -97,8 +97,11 @@
 		first, explicit presence in C storage, and ownership inherited from its payload.
 		It is appended after dependency ordering and has no source field chain.
 		A callable alias has name -5, the defining type form in first, and
-		the canonical type code in alias_of.`)
-		(fields (name i32) (file i32) (identity u32) (c_name_ordinal i32) (first i32) (count i32) (fixed_extent u32)
+		the canonical type code in alias_of. Contextual application aliases have name -8,
+		canonical enclosing row/authored site in context_layout/context_site,
+		immutable carrier in specialization and canonical target in alias_of.
+		They are not value layouts; ordinary rows initialize context fields to -1.`)
+		(fields (context_layout i32) (context_site i32) (name i32) (file i32) (identity u32) (c_name_ordinal i32) (first i32) (count i32) (fixed_extent u32)
 			(declaration i32) (native i32) (source_base u32) (emit_row i32) (owns_arrays bool) (borrows_bytes bool) (nested_borrows bool)
 			(generic i32) (specialization i32) (argument_file i32) (argument_base i32) (argument_source_base u32) (alias_of i32)))
 
@@ -106,7 +109,7 @@
 		(:doc "Assign a private C spelling slot while preserving the exact checked record row.")
 		(params (entry ScalarRecord) (slot i32)) (returns ScalarRecord)
 		(body
-			(return (ScalarRecord.new (name entry/name) (file entry/file)
+			(return (ScalarRecord.new (context_layout entry/context_layout) (context_site entry/context_site) (name entry/name) (file entry/file)
 				(identity entry/identity) (c_name_ordinal slot)
 				(first entry/first) (count entry/count)
 				(declaration entry/declaration) (native entry/native)
@@ -124,7 +127,7 @@
 				(:doc "A carrier observation cannot turn a borrowed descriptor into an ordinary integer.")
 				(call is_borrowed_descriptor_layout entry)
 				(then (return entry)))
-			(return (ScalarRecord.new (name entry/name) (file entry/file)
+			(return (ScalarRecord.new (context_layout entry/context_layout) (context_site entry/context_site) (name entry/name) (file entry/file)
 				(identity entry/identity) (c_name_ordinal entry/c_name_ordinal)
 				(first entry/first) (count (call native_scalar_category category))
 				(declaration entry/declaration) (native entry/native)
@@ -283,7 +286,7 @@
 			(let-mut named 0i32)
 			(if shape/named (then (named.set 1i32)))
 			(records.set next.to-u32
-				(ScalarRecord.new (c_name_ordinal 0i32) (name callable_layout_name) (file -1i32)
+				(ScalarRecord.new (context_layout -1i32) (context_site -1i32) (c_name_ordinal 0i32) (name callable_layout_name) (file -1i32)
 					(identity (call callable_identity &source &nodes shape))
 					(first shape/first) (count 0i32)
 					(declaration -1i32) (native -3i32) (source_base 0u32) (emit_row next)
@@ -903,7 +906,7 @@
 			(let code (call array_element_code &records element))
 			(if code.eqz (then (return next)))
 			(records.set next.to-u32
-				(ScalarRecord.new (c_name_ordinal 0i32) (name -1i32) (file -1i32)
+				(ScalarRecord.new (context_layout -1i32) (context_site -1i32) (c_name_ordinal 0i32) (name -1i32) (file -1i32)
 					(identity identity) (first code.to-i32)
 					(count 0i32) (declaration -1i32) (native 0i32)
 					(source_base 0u32) (emit_row 0i32) (owns_arrays (bool false)) (borrows_bytes borrows) (nested_borrows borrows)
@@ -1986,6 +1989,10 @@
 					((call owned_element_node &source &nodes node).not-ltz))
 				(then (return (call check_generic_owner_argument &source &nodes
 					&records (&mut bindings) scope node))))
+			(if
+				(:doc "An enclosing record may forward an already checked owned-array argument through a bare parameter, retaining the same record-only owner capability.")
+				((record_arguments.and (node/generic_kind.eq checked_type_operand)).and (call is_array_owner node/generic_type))
+				(then (return (call check_generic_owner_value &records node node/generic_type))))
 			(let-mut type 0u32)
 			(if
 				(:doc "Type arguments are named Wove types or explicit record applications.")
@@ -2012,6 +2019,12 @@
 		(body
 			(let type (call read_owned_array_type &source &nodes node
 				&records (&mut bindings) scope))
+			(return (call check_generic_owner_value &records node type))))
+
+	(fn check_generic_owner_value
+		(:doc "Apply the same owner-argument leaf eligibility to written and retained checked descriptor types.")
+		(params (records &[]ScalarRecord) (node SourceNode) (type u32)) (returns GenericConstant)
+		(body
 			(let leaf (call generic_owner_leaf &records type))
 			(if
 				(:doc "Only existing stable Wove leaves and independently storable native pointer owners can supply the argument leaf; anonymous fixed layouts and foreign value views stay closed.")
@@ -2184,9 +2197,9 @@
 					(let parameter nodes[formal.to-u32])
 					(let argument nodes[actual.to-u32])
 					(if
-						(:doc "Only closed field applications can share a mapping keyed by their source row.")
-						(call names_enclosing_parameter &source &nodes
-							&records enclosing actual)
+						(:doc "Only immutable checked carriers may forward enclosing parameters; authored dependent nodes cannot share a global source-row mapping.")
+						(argument/generic_kind.eqz.and (call names_enclosing_parameter &source &nodes
+							&records enclosing actual))
 						(then (return (call specialization_at argument -1i32 0u32 23u32))))
 					(let kind (call resolved_generic_kind &source &nodes
 						&records (&mut bindings) definition_scope parameter))
@@ -2320,15 +2333,50 @@
 			(return -1i32)))
 
 	(fn is_specialization_alias
-		(:doc "Identify a checked application site that reuses a preceding concrete layout.")
+		(:doc "Identify a nonemitting application alias, including context-qualified field uses.")
 		(params (layout ScalarRecord)) (returns bool)
-		(body (return (layout/name.eq -2i32))))
+		(body (return ((layout/name.eq -2i32).or (call is_context_application layout)))))
+
+	(fn is_context_application
+		(:doc "Recognize a nonemitting application mapping whose canonical enclosing layout belongs to lookup, never nominal identity.")
+		(params (layout ScalarRecord)) (returns bool)
+		(body (return (layout/name.eq -8i32))))
+
+	(fn context_application
+		(:doc "Retain a checked field application's canonical context, authored site, immutable carrier and canonical target.")
+		(params (enclosing i32) (site i32) (carrier i32) (target i32)) (returns ScalarRecord)
+		(body
+			(return (ScalarRecord.new (context_layout enclosing) (context_site site)
+				(name -8i32) (file -1i32) (identity 0u32) (c_name_ordinal 0i32)
+				(first -1i32) (count 0i32) (fixed_extent 0u32) (declaration -1i32) (native 0i32)
+				(source_base 0u32) (emit_row 0i32) (owns_arrays (bool false)) (borrows_bytes (bool false)) (nested_borrows (bool false))
+				(generic -1i32) (specialization carrier) (argument_file -1i32) (argument_base 0i32) (argument_source_base 0u32) (alias_of target)))))
+
+	(fn contextual_specialization_type
+		(:doc "Read only the committed field mapping in this same canonical enclosing layout; never normalize or reuse another context.")
+		(:expect (tests "stage-2/cli/native/dependent-generic-fields/cases.tsv" "stage-2/cli/native/dependent-generic-fields/inspect.jsonc") (issues "gh:wove-lang/wove:1883"))
+		(params (records &[]ScalarRecord) (enclosing ScalarRecord) (site i32)) (returns u32)
+		(body
+			(for
+				(:doc "Only explicitly tagged contextual rows may supply a context-qualified result.")
+				(let row) &records
+				(body
+					(if row/name.eqz (then (return 0u32)))
+					(if
+						(:doc "A canonical parent's checked application representative remains immutable through layout ordering.")
+						((call is_context_application row).and (row/context_site.eq site))
+						(then
+							(if
+								(:doc "The tagged row owns a valid canonical context index; ordinary layouts have no context index to dereference.")
+								(records[row/context_layout.to-u32]/specialization.eq enclosing/specialization)
+								(then (return (call record_type row/alias_of))))))))
+			(return 0u32)))
 
 	(fn specialization_alias
 		(:doc "Keep a second checked source occurrence mapped to the original concrete record.")
 		(params (site i32) (definition i32)) (returns ScalarRecord)
 		(body
-			(return (ScalarRecord.new (c_name_ordinal 0i32) (name -2i32) (file -1i32) (identity 0u32)
+			(return (ScalarRecord.new (context_layout -1i32) (context_site -1i32) (c_name_ordinal 0i32) (name -2i32) (file -1i32) (identity 0u32)
 				(first -1i32) (count 0i32) (declaration -1i32) (native 0i32)
 				(source_base 0u32) (emit_row 0i32) (owns_arrays (bool false)) (borrows_bytes (bool false)) (nested_borrows (bool false))
 				(generic -1i32) (specialization site) (argument_file -1i32) (argument_base 0i32) (argument_source_base 0u32)
@@ -2347,7 +2395,7 @@
 					(if layout/name.eqz (then (return 0u32)))
 					(if
 						(:doc "Follow the repeated application's link directly to its defining specialization.")
-						(layout/specialization.eq site)
+						((layout/specialization.eq site).and ((call is_context_application layout).not))
 						(then
 							(if
 								(:doc "Only the canonical row is a value type.")
@@ -2490,7 +2538,7 @@
 				(then (return next)))
 			(if (next.not-lt records.len.to-i32) (then (return -1i32)))
 			(records.set next.to-u32
-				(ScalarRecord.new (c_name_ordinal 0i32) (name -3i32) (file -1i32) (identity 0u32)
+				(ScalarRecord.new (context_layout -1i32) (context_site -1i32) (c_name_ordinal 0i32) (name -3i32) (file -1i32) (identity 0u32)
 					(first (i32:from-u32 (if (call is_optional_owner type) (then (call optional_owner_payload type)) (else type))))
 					(count (if (call is_optional_owner type) (then 1i32) (else 0i32))) (declaration -1i32) (native 0i32)
 					(source_base 0u32) (emit_row next) (owns_arrays (bool false)) (borrows_bytes (bool false)) (nested_borrows (bool false))
@@ -2945,6 +2993,12 @@
 				(i32:lt -1i32 argument)
 				(then (return (struct:get (call check_generic_argument &source &nodes
 					&records (&mut bindings) (call use_scope layout) argument 1u32 (bool true)) value))))
+			(if
+				(:doc "Dependent applications consume the committed mapping before genuinely closed source-site lookup.")
+				(call has_specialization_head &source &nodes node)
+				(then
+					(let concrete (call contextual_specialization_type &records layout index))
+					(if concrete.gtz (then (return concrete)))))
 			(return (call value_type &source &nodes
 				&records (&mut bindings)
 				layout/file layout/source_base index))))
@@ -3047,7 +3101,7 @@
 		(:doc "Retain the defining template and the originating source environment of a concrete layout.")
 		(params (template ScalarRecord) (key SpecializationKey) (use i32) (scope TypeScope)) (returns ScalarRecord)
 		(body
-			(return (ScalarRecord.new (c_name_ordinal 0i32) (name template/name)
+			(return (ScalarRecord.new (context_layout -1i32) (context_site -1i32) (c_name_ordinal 0i32) (name template/name)
 				(file template/file) (identity key/identity)
 				(first template/first) (count template/count)
 				(declaration template/declaration) (native 0i32)
@@ -3396,7 +3450,7 @@
 					(count.set count.inc)
 					(field.set member/next_sibling)))
 			(records.set index.to-u32
-				(ScalarRecord.new (c_name_ordinal 0i32) (name name) (file file) (identity identity)
+				(ScalarRecord.new (context_layout -1i32) (context_site -1i32) (c_name_ordinal 0i32) (name name) (file file) (identity identity)
 					(first first) (count count) (declaration (declaration.sub base))
 					(native native) (source_base source_base) (emit_row 0i32) (owns_arrays owns_arrays) (borrows_bytes borrows_bytes) (nested_borrows (bool false))
 					(generic generic) (specialization -1i32) (argument_file -1i32) (argument_base 0i32) (argument_source_base 0u32) (alias_of -1i32) (fixed_extent 0u32)))
@@ -3438,7 +3492,7 @@
 			(let type (call find_callable_type &source &nodes
 				&records shape))
 			(records.set next.to-u32
-				(ScalarRecord.new (c_name_ordinal 0i32) (name callable_alias_name) (file file) (identity 0u32)
+				(ScalarRecord.new (context_layout -1i32) (context_site -1i32) (c_name_ordinal 0i32) (name callable_alias_name) (file file) (identity 0u32)
 					(first first) (count 0i32) (declaration (declaration.sub base))
 					(native -4i32) (source_base 0u32) (emit_row next) (owns_arrays (bool false)) (borrows_bytes (bool false)) (nested_borrows (bool false))
 					(generic -1i32) (specialization -1i32) (argument_file -1i32) (argument_base 0i32) (argument_source_base 0u32) (alias_of type.to-i32) (fixed_extent 0u32)))
@@ -3622,7 +3676,7 @@
 		(params (entry ScalarRecord) (emitted i32) (owns bool))
 		(returns ScalarRecord)
 		(body
-			(return (ScalarRecord.new (c_name_ordinal entry/c_name_ordinal) (name entry/name) (file entry/file)
+			(return (ScalarRecord.new (context_layout entry/context_layout) (context_site entry/context_site) (c_name_ordinal entry/c_name_ordinal) (name entry/name) (file entry/file)
 				(identity entry/identity) (first entry/first)
 				(count entry/count) (declaration entry/declaration)
 				(native entry/native) (source_base entry/source_base)

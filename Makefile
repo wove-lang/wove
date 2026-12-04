@@ -1046,6 +1046,19 @@ test-native-generic-owned-fields-ledgers: $(TEST_COMPILER)
 		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
 		"$(NATIVE_CLI_FIXTURES)/generic-owned-fields/tracked.tsv" "$(STAGE2)/generic-owned-fields-ledgers"
 
+# Check dependent generic field cleanup and authored field/type identity with the normal final compiler.
+.PHONY: test-native-dependent-generic-fields
+test-stage-2-native-cli: test-native-dependent-generic-fields
+test-native-dependent-generic-fields: $(TEST_COMPILER) $(STAGE2)/generics/field-frontier
+	@status=0; "$(STAGE2)/generics/field-frontier" || status=$$?; test "$$status" -eq 42
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"$(NATIVE_CLI_FIXTURES)/dependent-generic-fields/tracked.tsv" "$(STAGE2)/dependent-generic-fields-ledgers"
+	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/dependent-generic-fields/inspect.jsonc"
+
+$(STAGE2)/generics/field-frontier: tests/stage-2/generics/field_frontier.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
+	$(call build_unit_program)
+
 # Check optional aggregate storage against exact allocation identities and destruction order.
 .PHONY: test-native-optional-storage-ledgers
 test-native-optional-storage-ledgers: $(TEST_COMPILER)

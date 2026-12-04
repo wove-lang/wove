@@ -18,11 +18,12 @@
 
 	(use wove-file "../source/enum_forms.wove" (only (value variants_list) (value enum_declaration)))
 	(use wove-file "./generics/workspace.wove" (only is_function_request))
+	(use wove-file "./generics/carriers.wove" (only private_field_operand advance_instantiation_records (type InstantiationCursor)))
 	(use wove-file "./syntax.wove" (only no_builtin_mismatch entry_at entry_keyword (type EntryRead)))
 	(use wove-file "./records.wove" (only declaration_kind declaration_generic_list read_specialization_key find_specialization
 		specialization_alias specialization_layout specialization_type is_specialization_alias register_specialized_storage
 		register_fixed_arrays register_owned_rows owned_array_leaf_node specialization_first scope_at use_scope
-		is_disabled_statement is_generic_template validate_template_constants (type TypeScope) (type ScalarRecord)))
+		context_application record_index is_disabled_statement is_generic_template validate_template_constants (type TypeScope) (type ScalarRecord)))
 
 	(struct SpecializationRead
 		(:doc "Advance specialization collection or return the defining span that stopped it.")
@@ -207,7 +208,7 @@
 	(fn register_specialization_members
 		(:doc "Discover each requested record's closed field applications in the template's own namespace.")
 		(params (source &[]u8) (nodes (mut []SourceNode)) (records (mut []ScalarRecord))
-			(bindings (mut BindingView)) (instance i32) (start i32)) (returns SpecializationRead)
+			(bindings (mut BindingView)) (instance i32) (start i32) (cursor (mut []InstantiationCursor))) (returns SpecializationRead)
 		(body
 			(let layout records[instance.to-u32])
 			(let scope (call scope_at layout/file layout/source_base))
@@ -221,13 +222,40 @@
 					(let member nodes[field.to-u32])
 					(let parts (call form_parts &source &nodes member))
 					(let operand parts/operands)
+					(let carrier (call private_field_operand &source (&mut nodes) &records
+						(&mut bindings) instance operand (&mut cursor)))
+					(if
+						(:doc "A carrier shortage retains the original member operand span for the bounded attempt retry.")
+						carrier/error.gtz
+						(then (return (call specialization_failure scope (call entry_at nodes[operand.to-u32] -1i32 carrier/error)))))
 					(let checked (call instantiate_type_applications &source (&mut nodes)
-						(&mut records) (&mut bindings) scope operand instance next))
+						(&mut records) (&mut bindings) scope carrier/site instance next))
 					(if
 						(:doc "A closed field application is spelled in the defining file.")
 						checked/error.gtz
 						(then (return (call specialization_failure scope checked))))
 					(next.set checked/operand)
+					(if
+						(:doc "Only private operands publish context-qualified aliases; an existing canonical child keeps its earlier immutable representative.")
+						(carrier/site.not-eq operand)
+						(then
+							(let delta (carrier/site.sub operand))
+							(for
+								(:doc "Map every nested application in the operand to the canonical target already interned bottom-up.")
+								(let original) (range operand carrier/end)
+								(body
+									(if
+										(:doc "Field labels and nonapplication syntax do not introduce a type-use mapping.")
+										(call is_application &source &nodes nodes[original.to-u32] original)
+										(then
+											(if (next.eq records.len.to-i32) (then (return (call specialization_failure scope (call entry_at member -1i32 16u32)))))
+											(let site (original.add delta))
+											(let type (call specialization_type &records site))
+											(if type.eqz (then (return (call specialization_failure scope (call entry_at nodes[original.to-u32] -1i32 23u32)))))
+											(let target (call record_index type))
+											(records.set next.to-u32 (call context_application instance original site target))
+											(next.set next.inc)))))))
+					(call advance_instantiation_records (&mut cursor) next)
 					(let arrays (call register_specialized_storage &source &nodes
 						(&mut records) (&mut bindings) layout operand next))
 					(if
@@ -237,13 +265,15 @@
 							(call entry_at site -1i32 arrays/error)))))
 					(next.set arrays/operand)
 					(field.set member/next_sibling)))
+			(call advance_instantiation_records (&mut cursor) next)
 			(return (call specialization_progress next))))
 
 	(fn register_requested_members
 		(:doc "Use the populated layout prefix to visit each newly requested record once, including transitive field requests.")
 		(params (source &[]u8) (nodes (mut []SourceNode)) (records (mut []ScalarRecord))
-			(bindings (mut BindingView)) (start i32) (end i32)) (returns SpecializationRead)
+			(bindings (mut BindingView)) (start i32) (end i32) (cursor (mut []InstantiationCursor))) (returns SpecializationRead)
 		(body
+			(call advance_instantiation_records (&mut cursor) end)
 			(let-mut row start)
 			(let-mut next end)
 			(while
@@ -257,16 +287,17 @@
 							((call is_specialization_alias layout).not))
 						(then
 							(let checked (call register_specialization_members &source (&mut nodes)
-								(&mut records) (&mut bindings) row next))
+								(&mut records) (&mut bindings) row next (&mut cursor)))
 							(if checked/error.gtz (then (return checked)))
 							(next.set checked/next)))
 					(row.set row.inc)))
+			(call advance_instantiation_records (&mut cursor) next)
 			(return (call specialization_progress next))))
 
 	(fn register_clone_type_layouts
 		(:doc "Check concrete record and array types in a cloned function before reading its signature.")
 		(params (source &[]u8) (nodes (mut []SourceNode)) (records (mut []ScalarRecord))
-			(bindings (mut BindingView)) (scope TypeScope) (declaration i32) (start i32)) (returns SpecializationRead)
+			(bindings (mut BindingView)) (scope TypeScope) (declaration i32) (start i32) (cursor (mut []InstantiationCursor))) (returns SpecializationRead)
 		(body
 			(let scalar (call register_fixed_arrays &source &nodes
 				declaration (&mut records) start (&mut bindings)
@@ -277,12 +308,13 @@
 				(&mut records) (&mut bindings) scope declaration -1i32 initial))
 			(if checked/error.gtz (then (return (call specialization_failure scope checked))))
 			(let closed (call register_requested_members &source (&mut nodes)
-				(&mut records) (&mut bindings) initial checked/operand))
+				(&mut records) (&mut bindings) initial checked/operand (&mut cursor)))
 			(if closed/error.gtz (then (return closed)))
 			(let arrays (call register_fixed_arrays &source &nodes
 				declaration (&mut records) closed/next (&mut bindings)
 				scope/file scope/source_base (bool true)))
 			(if arrays/error.gtz (then (return (call specialization_failure scope arrays))))
+			(call advance_instantiation_records (&mut cursor) arrays/operand)
 			(return (call specialization_progress arrays/operand))))
 
 	(fn validate_record_template_constants
@@ -312,7 +344,7 @@
 		(:doc "Register applications from active declarations and the fields of requested templates.")
 		(params (source &[]u8) (nodes (mut []SourceNode)) (declarations &[]SelectedDeclaration)
 			(count i32) (base i32) (scope TypeScope) (bindings (mut BindingView))
-			(records (mut []ScalarRecord)) (start i32)) (returns SpecializationRead)
+			(records (mut []ScalarRecord)) (start i32) (cursor (mut []InstantiationCursor))) (returns SpecializationRead)
 		(body
 			(let-mut index 0i32)
 			(let-mut next start)
@@ -340,5 +372,5 @@
 							(next.set checked/operand)))
 					(index.set index.inc)))
 			(return (call register_requested_members &source (&mut nodes)
-				(&mut records) (&mut bindings) start next))))
+				(&mut records) (&mut bindings) start next (&mut cursor)))))
 )

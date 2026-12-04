@@ -19,8 +19,9 @@
 		(only scope_at declaration_kind read_checked_template_parameters next_layout_node is_disabled_statement
 			read_specialization_arguments same_specialization_arguments (type ScalarRecord) (type TypeScope)))
 	(use wove-file "../specializations.wove" (only register_clone_type_layouts))
-	(use wove-file "./workspace.wove" (only subtree_limit is_function_request original_tree_rows (value function_workspace_full)))
+	(use wove-file "./workspace.wove" (only subtree_limit is_function_request (value function_workspace_full)))
 	(use wove-file "./clone.wove" (only generic_parameter_count collect_concrete_operands clone_function_nodes (type ConcreteOperand)))
+	(use wove-file "./carriers.wove" (only advance_instantiation_nodes advance_instantiation_records (type InstantiationCursor)))
 	(use wove-file "./operations.wove" (only resolve_function_operations))
 
 	(struct FunctionInstance
@@ -91,7 +92,7 @@
 		(params (arena &[]u8) (nodes (mut []SourceNode)) (records (mut []ScalarRecord))
 			(bindings (mut BindingView)) (files &[]SuppliedFile) (trees &[]ScalarTree)
 			(views &[]ModuleRead) (entry_file i32) (scope TypeScope) (site i32) (instances (mut []FunctionInstance))
-			(previous FunctionExpansion)) (returns FunctionExpansion)
+			(previous FunctionExpansion) (instantiation (mut []InstantiationCursor))) (returns FunctionExpansion)
 		(body
 			(let node nodes[site.to-u32])
 			(let parts (call form_parts &arena &nodes node))
@@ -163,7 +164,7 @@
 			(let end (call subtree_limit &nodes decl
 				(tree/base.add tree/rows)))
 			(let size (end.sub decl))
-			(let cursor previous/rows)
+			(let cursor instantiation[0u32]/next_node)
 			(if
 				(:doc "A clone is published only when the workspace can hold its entire subtree and signature.")
 				((count.eq instances.len.to-i32).or
@@ -171,30 +172,33 @@
 				(then (return (call application_failure scope node function_workspace_full))))
 			(let-mut arguments ([]:alloc ConcreteOperand (u32:from-i32 (call generic_parameter_count &nodes formal))))
 			(call collect_concrete_operands &arena &nodes &records
-				(&mut bindings) scope site formal definition_scope (&mut arguments))
+				(&mut bindings) scope site formal definition_scope (&mut arguments) (bool false))
 			(call clone_function_nodes &arena (&mut nodes) decl end
 				generic cursor &arguments)
 			(let limit (cursor.add size))
+			(call advance_instantiation_nodes (&mut instantiation) limit)
+			(call advance_instantiation_records (&mut instantiation) previous/records)
 			(instances.set count.to-u32 (FunctionInstance.new (original decl)
 				(declaration cursor) (end limit) (file file)
 				(site site) (site_file scope/file) (site_base scope/source_base) (identity id)))
 			(call mark_application_target (&mut nodes) site cursor)
 			(let layouts (call register_clone_type_layouts &arena (&mut nodes)
-				(&mut records) (&mut bindings) definition_scope cursor previous/records))
+				(&mut records) (&mut bindings) definition_scope cursor previous/records (&mut instantiation)))
 			(if
 				(:doc "Instantiated record and array types keep their original definition or operand span.")
 				layouts/error.gtz
 				(then (return (FunctionExpansion.new (rows 0i32) (count 0i32) (records 0i32)
 					(file layouts/file) (start layouts/start)
 					(end layouts/end) (error layouts/error) (literal_reason layouts/literal_reason) (integer_type layouts/integer_type) (declaration_location layouts/declaration_location)))))
-			(return (call expansion_progress limit count.inc layouts/next))))
+			(call advance_instantiation_records (&mut instantiation) layouts/next)
+			(return (call expansion_progress instantiation[0u32]/next_node count.inc layouts/next))))
 
 	(fn request_function_subtree
 		(:doc "Visit call targets in a selected function or clone without treating opaque syntax as executable.")
 		(params (arena &[]u8) (nodes (mut []SourceNode)) (records (mut []ScalarRecord))
 			(bindings (mut BindingView)) (files &[]SuppliedFile) (trees &[]ScalarTree)
 			(views &[]ModuleRead) (entry_file i32) (scope TypeScope) (root i32) (instances (mut []FunctionInstance))
-			(initial FunctionExpansion)) (returns FunctionExpansion)
+			(initial FunctionExpansion) (instantiation (mut []InstantiationCursor))) (returns FunctionExpansion)
 		(body
 			(let-mut next_row initial/rows)
 			(let-mut next_function initial/count)
@@ -212,7 +216,7 @@
 							(let checked (call request_function &arena (&mut nodes) (&mut records)
 								(&mut bindings) &files &trees &views
 								entry_file scope index (&mut instances)
-								(call expansion_progress next_row next_function next_record)))
+								(call expansion_progress next_row next_function next_record) (&mut instantiation)))
 							(if checked/error.gtz (then (return checked)))
 							(next_row.set checked/rows)
 							(next_function.set checked/count)
@@ -227,9 +231,9 @@
 		(params (arena &[]u8) (nodes (mut []SourceNode)) (records (mut []ScalarRecord))
 			(bindings (mut BindingView)) (files &[]SuppliedFile) (trees &[]ScalarTree)
 			(modules &[]GraphModule) (views &[]ModuleRead) (selected &[]SelectedDeclaration) (entry_file i32)
-			(instances (mut []FunctionInstance)) (start_record i32)) (returns FunctionExpansion)
+			(instances (mut []FunctionInstance)) (start_record i32) (instantiation (mut []InstantiationCursor))) (returns FunctionExpansion)
 		(body
-			(let-mut next_row (call original_tree_rows &trees))
+			(let-mut next_row instantiation[0u32]/next_node)
 			(let-mut next_function 0i32)
 			(let-mut next_record start_record)
 			(let-mut file 0i32)
@@ -259,7 +263,7 @@
 											(let checked (call request_function_subtree &arena (&mut nodes) (&mut records)
 												(&mut bindings) &files &trees &views
 												entry_file scope decl (&mut instances)
-												(call expansion_progress next_row next_function next_record)))
+												(call expansion_progress next_row next_function next_record) (&mut instantiation)))
 											(if checked/error.gtz (then (return checked)))
 											(next_row.set checked/rows)
 											(next_function.set checked/count)
@@ -277,7 +281,7 @@
 					(let checked (call request_function_subtree &arena (&mut nodes) (&mut records)
 						(&mut bindings) &files &trees &views
 						entry_file scope instance/declaration (&mut instances)
-						(call expansion_progress next_row next_function next_record)))
+						(call expansion_progress next_row next_function next_record) (&mut instantiation)))
 					(if checked/error.gtz (then (return checked)))
 					(next_row.set checked/rows)
 					(next_function.set checked/count)
