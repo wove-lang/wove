@@ -60,4 +60,21 @@ static inline int32_t fixture_probe(const fixture_key *key, const struct fixture
 	return (key != NULL) + 2 * (input != NULL) + 4 * (output != NULL);
 }
 
+static unsigned int fixture_typed_calls;
+
+// Type-check each original argument before the function parameter converts it.
+#define FIXTURE_EXACT_POINTER(value, type) \
+    ((void)sizeof(char[_Generic((value), type: 1, default: -1)]))
+#define fixture_probe(key, input, output) \
+    (++fixture_typed_calls, FIXTURE_EXACT_POINTER(key, const fixture_key *), \
+        FIXTURE_EXACT_POINTER(input, const struct fixture_pair *), \
+        FIXTURE_EXACT_POINTER(output, struct fixture_pair *), \
+        (fixture_probe)((key), (input), (output)))
+
+// Require the oracle to observe all eight nullable combinations.
+static inline int32_t fixture_typed_complete(void)
+{
+    return fixture_typed_calls == 8;
+}
+
 #endif
