@@ -105,7 +105,7 @@ Counts, capacities, indices, range endpoints and indexed-loop positions are `u32
 | Type | Meaning |
 | --- | --- |
 | `[]T` = `([] T)` | Growable owner. Prefixes nest: `[][]u8`, `[](& u32)`. |
-| `([] T N)` | Inline fixed layout; exact `u32` extent or generic constant. |
+| `([]T N)` = `([] T N)` | Inline fixed layout; exact `u32` extent or generic constant. |
 | `&T` = `(& T)` | Shared reference/view: `&Header`, `&[]u8`, `&([] u8 4u32)`. |
 | `(mut T)` | Exclusive reference/view: `(mut Header)`, `(mut []u8)`. |
 | `&[]&[]u8` | Shared array of shared byte views; the entry argument type. |
