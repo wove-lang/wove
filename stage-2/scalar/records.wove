@@ -507,16 +507,23 @@
 			(if (bool:and view/error.eqz (call is_scoped_storage_value &records view/type)) (then (return view/type)))
 			(return 0u32)))
 
+	(fn storage_operand_type
+		(:doc "Resolve the existing stored value vocabulary or the exact declared pointer-owner identity before each consumer applies its own eligibility rules. Native storage references and borrowed contracts remain separate.")
+		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
+			(bindings (mut BindingView)) (file i32) (source_base u32) (index i32)) (returns u32)
+		(body
+			(let owner (call pointer_owner_definition &source &nodes &records (&mut bindings)
+				file source_base nodes[index.to-u32]))
+			(if owner.not-ltz (then (return (call native_owner_type owner))))
+			(return (call storage_value_type &source &nodes &records (&mut bindings) file source_base index))))
+
 	(fn owned_array_leaf_type
 		(:doc "Resolve an array element through its existing independent ownership capability.")
 		(params (source &[]u8) (nodes &[]SourceNode)
 			(records &[]ScalarRecord) (bindings (mut BindingView)) (file i32) (source_base u32) (index i32))
 		(returns u32)
 		(body
-			(let owner (call pointer_owner_definition &source &nodes &records (&mut bindings)
-				file source_base nodes[index.to-u32]))
-			(if owner.not-ltz (then (return (call native_owner_type owner))))
-			(let type (call storage_value_type &source &nodes
+			(let type (call storage_operand_type &source &nodes
 				&records (&mut bindings) file source_base index))
 			(if
 				(:doc "An owning value can move between slots only when its lifetime is independent.")
@@ -1921,7 +1928,7 @@
 
 	(fn check_generic_argument
 		(:doc "Normalize a constant or resolve a concrete type in the application's namespace.")
-		(:expect (tests "stage-2/cli/native/generic-native-integers/cases.tsv") (issues "gh:wove-lang/wove:1401"))
+		(:expect (tests "stage-2/cli/native/generic-native-integers/cases.tsv" "stage-2/cli/native/generic-native-owners/cases.tsv") (issues "gh:wove-lang/wove:1401" "gh:wove-lang/wove:1863"))
 		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
 			(bindings (mut BindingView)) (scope TypeScope) (argument i32) (kind u32) (record_arguments bool)) (returns GenericConstant)
 		(body
@@ -1974,7 +1981,7 @@
 					&records (&mut bindings) scope node kind))))
 			(if (kind.not-eq 1u32) (then (return (call constant_at node 0u32 23u32))))
 			(if
-				(:doc "Record type arguments may be heap array owners over a built-in or named Wove leaf.")
+				(:doc "Record type arguments retain exact ownership layers over independently storable native pointer owners or existing built-in and named Wove leaves.")
 				(record_arguments.and
 					((call owned_element_node &source &nodes node).not-ltz))
 				(then (return (call check_generic_owner_argument &source &nodes
@@ -1984,13 +1991,14 @@
 				(:doc "Type arguments are named Wove types or explicit record applications.")
 				((call is_scalar_name &source node).or
 					(call has_specialization_head &source &nodes node))
-				(then (type.set (call value_type &source &nodes
+				(then (type.set (call storage_operand_type &source &nodes
 					&records (&mut bindings)
 					scope/file scope/source_base argument))))
 			(let-mut error 0u32)
 			(if
-				(:doc "The shared scalar capability retains builtin, native integer and concrete callable arguments; foreign record views retain their separate contracts.")
-				((((call is_storage_scalar_type type).or (call is_record_type type)).not).or
+				(:doc "Scalar, Wove record and independently storable native pointer owners retain their exact checked type identities; foreign record views and storage references keep their separate contracts.")
+				((bool:not (bool:or (bool:or (call is_storage_scalar_type type) (call is_record_type type))
+					(bool:and (call is_native_owner type) (call is_owning_array_element &records type)))).or
 					((call is_record_type type).and
 						(call is_native_record records[(u32:from-i32 (call record_index type))])))
 				(then (error.set 23u32)))
@@ -1998,7 +2006,7 @@
 				(end node/end) (error error) (literal_reason 0u32)))))
 
 	(fn check_generic_owner_argument
-		(:doc "Resolve an owning descriptor whose leaf has a stable built-in or named Wove identity.")
+		(:doc "Resolve an owning descriptor whose leaf has an existing stable scalar, named Wove or declared native pointer-owner identity.")
 		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
 			(bindings (mut BindingView)) (scope TypeScope) (node SourceNode)) (returns GenericConstant)
 		(body
@@ -2006,10 +2014,11 @@
 				&records (&mut bindings) scope))
 			(let leaf (call generic_owner_leaf &records type))
 			(if
-				(:doc "An anonymous fixed layout or foreign alias cannot serve as the leaf of this argument.")
-				(((call is_builtin_scalar leaf).or (call is_callable_type leaf)).or
-					((call is_record_type leaf).and
-						(i32:gtz records[(u32:from-i32 (call record_index leaf))]/name)))
+				(:doc "Only existing stable Wove leaves and independently storable native pointer owners can supply the argument leaf; anonymous fixed layouts and foreign value views stay closed.")
+				(bool:or (bool:and (call is_native_owner leaf) (call is_owning_array_element &records leaf))
+					(((call is_builtin_scalar leaf).or (call is_callable_type leaf)).or
+						((call is_record_type leaf).and
+							(i32:gtz records[(u32:from-i32 (call record_index leaf))]/name))))
 				(then (return (call constant_at node type 0u32))))
 			(return (call constant_at node 0u32 23u32))))
 
@@ -2093,7 +2102,7 @@
 
 	(fn hash_generic_type
 		(:doc "Hash ownership depth, then use the ordinary scalar or nominal identity for the leaf.")
-		(:expect (tests "stage-2/cli/native/generic-native-integers/facts.jsonc") (issues "gh:wove-lang/wove:1401"))
+		(:expect (tests "stage-2/cli/native/generic-native-integers/facts.jsonc" "stage-2/cli/native/generic-native-owners/facts.jsonc") (issues "gh:wove-lang/wove:1401" "gh:wove-lang/wove:1863"))
 		(params (records &[]ScalarRecord) (prefix u32) (type u32)) (returns u32)
 		(body
 			(let-mut hash prefix)
@@ -2114,6 +2123,12 @@
 				(call is_callable_type element)
 				(then (return (call fnv1a_u32_le (call fnv1a_u32_le hash 4u32)
 					records[(u32:from-i32 (call callable_index element))]/identity))))
+			(if
+				(:doc "A storable native pointer owner hashes its authoritative nominal lifecycle row in a separate domain, never a flattened declaration ordinal or C spelling.")
+				(call is_native_owner element)
+				(then (return (call fnv1a_u32_le (call fnv1a_u32_le hash 5u32)
+					records[(u32:from-i32 (call owning_element_index &records element))]/identity))))
+
 			(if
 				(:doc "A named leaf uses its defining record's stable identity.")
 				(call is_record_type element)

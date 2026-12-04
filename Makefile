@@ -292,6 +292,19 @@ $(STAGE2)/generics/native-keys: tests/stage-2/generics/native_keys.wove $(TEST_C
 		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
 		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
 
+# Check native owner nominal keys, graph renumbering and exact collision rejection through checked Wove facts.
+.PHONY: test-native-generic-owner-facts
+test-stage-2-interop-native: test-native-generic-owner-facts
+test-native-generic-owner-facts: $(TEST_COMPILER) $(STAGE2)/generics/owner-keys
+	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/generic-native-owners/facts.jsonc" --value keys "$(abspath $(STAGE2)/generics/owner-keys)"
+
+# Build the native owner key control with the final compiler and strict sanitizer checks.
+$(STAGE2)/generics/owner-keys: tests/stage-2/generics/owner_keys.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
 # Check exact callable keys after changing their storage and generic admission boundary.
 .PHONY: test-stage-2-callable-storage-keys
 test-stage-2-utilities: test-stage-2-callable-storage-keys
