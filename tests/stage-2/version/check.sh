@@ -9,7 +9,9 @@ build=$2
 compiler=$3
 version=$4
 manifest=$5
+python=${6:-python3}
 generator=tools/build-info.sh
+retained=tests/support/native/retained.py
 work=$(mktemp -d "$build/version-check.XXXXXX")
 trap 'rm -rf -- "$work"' 0
 trap 'exit 1' HUP INT TERM
@@ -45,27 +47,43 @@ build_compiler() {
 	"$make" -s stage-2 "BUILD_DIR=$work/native" "WOVEC_BUILD_VERSION=$1"
 }
 
+# Check the published inventory without interpreting any generated C or header bytes.
+check_generation() {
+	"$python" - "$emitted/modules.json" <<'PYTHON'
+from pathlib import Path
+import sys
+
+sys.path.insert(0, "tests/support/native")
+from artifacts import module_inventory
+
+module_inventory(Path(sys.argv[1]))
+PYTHON
+}
+
 # Change only the version and exercise the real Make targets under equal timestamps.
 check_rebuild() {
 	native="$work/native/stage-2/wovec"
-	emitted="$work/native/stage-2/.wovec-cache/default/wovec/bin/main.c"
+	emitted="$work/native/stage-2/.wovec-cache/default/wovec/bin/modules"
 	native_asset="$work/native/version.txt"
 	build_compiler "$1"
 	check_compiler "$native" "$1"
+	check_generation
 
 	touch -t 200001010000 "$native_asset"
 	cp -p "$native_asset" "$work/asset-before"
-	cp -p "$emitted" "$work/source-before"
+	cp -Rp "$emitted" "$work/source-before"
 	cp -p "$native" "$work/compiler-before"
 	build_compiler "$1"
 	same_timestamp "$native_asset" "$work/asset-before"
-	same_timestamp "$emitted" "$work/source-before"
+	"$python" "$retained" same "$emitted" "$work/source-before"
 	same_timestamp "$native" "$work/compiler-before"
 
 	WOVEC_BUILD_VERSION=$2 sh "$generator" "$native_asset"
-	touch -r "$native" "$native_asset" "$emitted"
+	touch -r "$native" "$native_asset"
+	find "$emitted" -type f -exec touch -r "$native" {} +
 	build_compiler "$2"
 	check_compiler "$native" "$2"
+	check_generation
 
 	mv "$native_asset" "$work/version.moved"
 	test ! -e "$native_asset"

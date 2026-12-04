@@ -1209,7 +1209,7 @@ $(PACKED_SNAPSHOT_PROBE): $(PACKED_SNAPSHOT_PROBE).c $(SNAPSHOT_PROBE_RUNTIME) $
 # Check generated metadata and version invalidation in an isolated build.
 test-stage-2-version: $(NATIVE_COMPILER) $(BUILD_VERSION)
 	+sh "$(VERSION_FIXTURES)/check.sh" "$(MAKE)" "$(abspath $(BUILD_DIR))" "$(NATIVE_COMPILER)" "$(BUILD_VERSION)" \
-		"$(VERSION_FIXTURES)/cases.tsv"
+		"$(VERSION_FIXTURES)/cases.tsv" "$(PYTHON)"
 
 # Exercise the project loader with the checked-in config and standalone cases.
 test-stage-2-config: $(CONFIG_PROGRAM) $(STAGE2)/config/paths
