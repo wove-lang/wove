@@ -301,7 +301,7 @@ test-native-generic-owner-facts: $(TEST_COMPILER) $(STAGE2)/generics/owner-keys
 # Build the native owner key control with the final compiler and strict sanitizer checks.
 $(STAGE2)/generics/owner-keys: tests/stage-2/generics/owner_keys.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	mkdir -p "$(@D)"
-	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" bin "$<" --jobs 1 --clear-cflags \
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags \
 		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
 		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
 
