@@ -1,0 +1,102 @@
+(module operation_signature_capture
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Prepare complete signature text from checked operation facts before their semantic workspace is released.")
+
+	(use wove-file "./requirements.wove" (only (type OperationParameter) (type OperationRequirementRead)))
+
+	(use wove-file "../calls/type_names.wove" (only builtin_name_key))
+
+	(use wove-file "../../diagnostics/captured.wove" (only (type CapturedDiagnosticFacts) no_captured_diagnostic_facts))
+
+	(use wove-file "../../diagnostics/context.wove" (only (value generic_operation_signature_mismatch)))
+
+	(use wove-file "../../diagnostics/record.wove" (only diagnostic_text_range))
+
+	(use wove-file "../../diagnostics/scalars.wove" (only scalar_name_width write_scalar_name))
+
+	(use wove-file "../../source/types.wove" (only void_type))
+
+	(use wove-file "../../text/copy.wove" (only write_bytes))
+
+	(use wove-file "../../text/write_result.wove" (only (type WriteResult) written_offset write_failed))
+
+	(let signature_prefix "(fn-type (params")
+	(let result_prefix ") (returns ")
+	(let signature_end "))")
+	(let separator " ")
+	(let void_word "void")
+
+	(fn signature_type_width
+		(:doc "Measure only a complete known type spelling; unsupported text capture never changes the already checked type contract.")
+		(params (type u32)) (returns u32)
+		(body
+			(if (type.eq (call void_type)) (then (return void_word.len)))
+			(return (call scalar_name_width (call builtin_name_key type)))))
+
+	(fn signature_text_width
+		(:doc "Use a wide sum and reject an unrepresented permission, extent or provenance instead of silently omitting it from a concrete signature.")
+		(params (parameters &[]OperationParameter) (first u32) (count u32) (result u32)
+			(return_source i32) (return_scratch i32)) (returns u64)
+		(body
+			(if ((first.gt parameters.len).or (count.gt (parameters.len.sub first))) (then (return 0u64)))
+			(if (return_source.not-ltz.or return_scratch.not-ltz) (then (return 0u64)))
+			(let returned (call signature_type_width result))
+			(if returned.eqz (then (return 0u64)))
+			(let-mut width (signature_prefix.len.to-u64.add (result_prefix.len.to-u64.add (returned.to-u64.add signature_end.len.to-u64))))
+			(for
+				(:doc "Each checked position contributes its complete type or makes this optional text capture unavailable.")
+				(let index) (range 0u32 count)
+				(body
+					(let parameter parameters[(first.add index)])
+					(if ((parameter/mode.not-eqz.or parameter/extent/known).or parameter/borrowed_from.not-ltz) (then (return 0u64)))
+					(let type_width (call signature_type_width parameter/type))
+					(if type_width.eqz (then (return 0u64)))
+					(width.set (width.add (separator.len.to-u64.add type_width.to-u64)))))
+			(return width)))
+
+	(fn write_signature_type
+		(:doc "Write exactly the closed spelling accepted by measurement, without resolving aliases or reading released tables.")
+		(params (type u32) (output (mut []u8)) (offset WriteResult)) (returns WriteResult)
+		(body
+			(if (type.eq (call void_type)) (then (return (call write_bytes &void_word (&mut output) offset))))
+			(let key (call builtin_name_key type))
+			(if key.eqz (then (return (call write_failed))))
+			(return (call write_scalar_name key (&mut output) offset))))
+
+	(fn write_signature_text
+		(:doc "Preserve parameter order and result identity inside one pre-sized owner, retaining every writer failure.")
+		(params (parameters &[]OperationParameter) (first u32) (count u32) (result u32)
+			(output (mut []u8)) (offset WriteResult)) (returns WriteResult)
+		(body
+			(let-mut cursor (call write_bytes &signature_prefix (&mut output) offset))
+			(for
+				(:doc "The caller's complete measurement admitted every exact parameter spelling in this range.")
+				(let index) (range 0u32 count)
+				(body
+					(cursor.set (call write_bytes &separator (&mut output) cursor))
+					(cursor.set (call write_signature_type parameters[(first.add index)]/type (&mut output) cursor))))
+			(cursor.set (call write_bytes &result_prefix (&mut output) cursor))
+			(cursor.set (call write_signature_type result (&mut output) cursor))
+			(return (call write_bytes &signature_end (&mut output) cursor))))
+
+	(fn capture_operation_signatures
+		(:doc "Own both complete signatures for a resolved mismatch, or retain the truthful generic diagnostic when text capture is unavailable.")
+		(params (facts &OperationRequirementRead)) (returns CapturedDiagnosticFacts)
+		(body
+			(if (facts/actual_known.not.or (facts/error.not-eq 24u32)) (then (return (call no_captured_diagnostic_facts))))
+			(let expected (call signature_text_width &facts/parameters 0u32 facts/expected_count facts/expected_result -1i32 -1i32))
+			(let actual (call signature_text_width &facts/parameters facts/expected_count facts/actual_count facts/actual_result facts/actual_return_source facts/actual_return_scratch))
+			(let length (expected.add actual))
+			(if ((expected.eqz.or actual.eqz).or (length.gt u64:MAX-U32)) (then (return (call no_captured_diagnostic_facts))))
+			(let-mut bytes ([]:alloc u8 length.to-u32))
+			(let first (call write_signature_text &facts/parameters 0u32 facts/expected_count facts/expected_result (&mut bytes) (call written_offset 0u32)))
+			(let second (call write_signature_text &facts/parameters facts/expected_count facts/actual_count facts/actual_result (&mut bytes) first))
+			(if
+				(:doc "A partial writer cannot publish type ranges even if its measured width was valid.")
+				((first/complete.not.or second/complete.not).or ((first/next.not-eq expected.to-u32).or (second/next.not-eq length.to-u32)))
+				(then (return (call no_captured_diagnostic_facts))))
+			(return (CapturedDiagnosticFacts.new (reason generic_operation_signature_mismatch)
+				(expected (call diagnostic_text_range 0u32 first/next))
+				(actual (call diagnostic_text_range first/next second/next)) (bytes (move bytes))))))
+)

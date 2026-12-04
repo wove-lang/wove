@@ -1024,3 +1024,21 @@ duplicate-before-unevaluated-value precedence remain unchanged. The admitted
 project-native guard shares these Wove initializer checks without revalidating C,
 adding admission or changing required native facts/error72. Missing fields and
 broader type explanations remain separate.
+
+## Generic operation signature evidence (reason 51)
+
+`generic_operation_signature_mismatch` uses Source24 and public reason
+`generic.operation_signature_mismatch`. The primary is the supplied operation
+operand; binding and related evidence retain the concrete function declaration
+and required signature respectively. It carries no runtime argument index,
+parameter name or builtin-scalar mismatch facts.
+
+Complete expected/actual signature text is captured while semantic tables remain
+live, then copied with source snapshots into the ordinary owned diagnostic
+packet. JSON and human rendering consume that same message. The separate
+captured owner stores only byte ranges and owned text, never layout IDs or
+source-table borrows. Malformed, incomplete or unrelated captured ranges retain
+a truthful generic signature-mismatch explanation without invented type fields.
+Wrong codes, argv diagnostics and warnings retain the ordinary fallback.
+Existing u64 packet sizing, complete-write checks and short-output behavior
+remain in force; allocation retains its existing runtime policy.
