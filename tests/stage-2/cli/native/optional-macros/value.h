@@ -6,8 +6,8 @@
 #if defined(WRONG_OPTIONAL_KIND)
 #define OPTIONAL_SAMPLE(value) ((float)(value))
 #elif defined(ENABLE_OPTIONAL_VALUE)
-static int reads;
-static int named_reads;
+extern int reads;
+extern int named_reads;
 
 // Reading the live expression evaluates the native call once.
 static inline float sample_value(void) {
