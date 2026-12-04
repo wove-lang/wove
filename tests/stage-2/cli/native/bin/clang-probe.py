@@ -86,7 +86,7 @@ def main():
 	# Portable cross-target header fixtures record their normalized host frontend too.
 	if arguments[:1] == ["-cc1"] and os.environ.get("WOVE_CLANG_HOST_AST") == "1":
 		from frontend_probe import run_frontend
-		run_frontend(arguments)
+		run_frontend(arguments, Path(__file__).resolve().parent)
 	# Target selection still uses the requested target; only the portable consumer probe uses the host SDK.
 	if "-###" in arguments:
 		# A target-observation fixture can return exact malformed, failed, or bounded-output evidence.
@@ -96,7 +96,7 @@ def main():
 		if "c++" in arguments and os.environ.get("WOVE_CLANG_HOST_AST") == "1":
 			from frontend_probe import record_frontend
 			return record_frontend([arg for arg in arguments if not arg.startswith("--target=")],
-				json.loads(os.environ["WOVE_REAL_CLANG"]), Path(__file__))
+				json.loads(os.environ["WOVE_REAL_CLANG"]), Path(__file__), Path(__file__).resolve().parent)
 		run_clang(arguments)
 	# Scalar classification remains independent of fixture-controlled declaration captures.
 	if any(arg.startswith("-ast-dump-filter=wvpr_native_scalar_types_") for arg in arguments):

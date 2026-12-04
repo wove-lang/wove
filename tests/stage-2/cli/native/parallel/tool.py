@@ -36,10 +36,10 @@ def run_public_header(action, clang, arguments):
 		output.write(json.dumps({"action": action, "arguments": arguments}) + "\n")
 	if action == "cpp-normalize":
 		from frontend_probe import record_frontend
-		return record_frontend(arguments, clang, Path(__file__))
+		return record_frontend(arguments, clang, Path(__file__), Path(__file__).resolve().parent)
 	if action == "cpp-ast":
 		from frontend_probe import run_frontend
-		run_frontend(arguments)
+		run_frontend(arguments, Path(__file__).resolve().parent)
 	os.execvp(clang[0], [*clang, *arguments])
 
 
