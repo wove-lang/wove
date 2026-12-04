@@ -23,16 +23,19 @@ struct wove_words {
 };
 
 static int32_t calls;
+static int32_t word_calls;
+static int32_t number_calls;
 
 // Return the next observable value through the declared native alias.
-static inline wove_word next_word(void) { return ++calls * 11; }
+static inline wove_word next_word(void) { ++word_calls; return ++calls * 11; }
 
 // Return the next value through the built-in Wove integer type.
-static inline int32_t next_number(void) { return ++calls * 11; }
+static inline int32_t next_number(void) { ++number_calls; return ++calls * 11; }
 
 // Check the initialized fields and the native members outside the initializer list.
 static inline int32_t verify_words(const struct wove_words *words) {
-	return calls == 2 && words->first == 22 && words->second == 11 &&
+	return calls == 2 && word_calls == 1 && number_calls == 1 &&
+		words->first == 22 && words->second == 11 &&
 		words->visible_zero == 0 && words->nested.marker == 0 && words->hidden == NULL ? 42 : 1;
 }
 
