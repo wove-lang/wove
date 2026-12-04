@@ -3,6 +3,7 @@
 
 """Preserve a validated published generation as opaque bytes and file identities."""
 
+import json
 from pathlib import Path
 import sys
 
@@ -18,8 +19,11 @@ def field(value):
 
 # Bind directory and file identities as well as every published C, header and object byte.
 def main():
-	manifest, prefix = map(Path, sys.argv[1:])
+	manifest, prefix = map(Path, sys.argv[1:3])
 	module_inventory(manifest)
+	# Record one validated input identity for a later fixture-owned fault, without reading its source.
+	if len(sys.argv) == 4:
+		Path(sys.argv[3]).write_text(json.loads(manifest.read_text())["sources"][0])
 	directory = manifest.parent
 	identity = directory.stat()
 	Path(str(prefix) + ".stat").write_text(f"{identity.st_dev}\0{identity.st_ino}\0{identity.st_mode}\0")
