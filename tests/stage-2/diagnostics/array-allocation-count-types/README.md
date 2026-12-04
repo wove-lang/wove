@@ -49,3 +49,6 @@ original exact output, since their protocol does not request context rows.
 Two old case descriptions are corrected from i32 to their existing u32
 requirement; executable records are unchanged. Other receiver, ownership,
 result, malformed and retired-syntax failures keep their contracts.
+
+The range control adopts the separately landed reason 49 on current master;
+its endpoint remains a range bound and never becomes an allocation count.
