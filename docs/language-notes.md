@@ -168,6 +168,13 @@ named record field. The index is evaluated once with its original bounds check,
 and the loan keeps the parent array alive. Unknown indices conservatively
 overlap the parent array for mutation and ownership checks.
 
+A declared native pointer owner that can occupy an ordinary struct field can
+also be a generic type argument. Substitution retains the exact defining Wove
+type and its declared move and destructor contract, including through renamed
+imports and owning array arguments. Two declarations remain distinct even when
+they spell the same C pointer type. Borrowed native descriptors, foreign record
+views and native storage references keep their existing storage contracts.
+
 Copyable enum values can be fixed array elements, including through imported
 names and generic struct fields. A fixed array copies its elements by value;
 changing a copied array leaves the original unchanged. Nested fixed layouts
