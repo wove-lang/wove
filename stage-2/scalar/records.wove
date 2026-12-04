@@ -98,7 +98,7 @@
 		A callable alias has name -5, the defining type form in first, and
 		the canonical type code in alias_of.`)
 		(fields (name i32) (file i32) (identity u32) (c_name_ordinal i32) (first i32) (count i32) (fixed_extent u32)
-			(declaration i32) (native i32) (source_base u32) (emit_row i32) (owns_arrays bool) (borrows_bytes bool)
+			(declaration i32) (native i32) (source_base u32) (emit_row i32) (owns_arrays bool) (borrows_bytes bool) (nested_borrows bool)
 			(generic i32) (specialization i32) (argument_file i32) (argument_base i32) (argument_source_base u32) (alias_of i32)))
 
 	(fn record_with_c_name_ordinal
@@ -110,7 +110,7 @@
 				(first entry/first) (count entry/count)
 				(declaration entry/declaration) (native entry/native)
 				(source_base entry/source_base) (emit_row entry/emit_row)
-				(owns_arrays entry/owns_arrays) (borrows_bytes entry/borrows_bytes)
+				(owns_arrays entry/owns_arrays) (borrows_bytes entry/borrows_bytes) (nested_borrows entry/nested_borrows)
 				(generic entry/generic) (specialization entry/specialization)
 				(argument_file entry/argument_file) (argument_base entry/argument_base) (argument_source_base entry/argument_source_base)
 				(alias_of entry/alias_of) (fixed_extent entry/fixed_extent)))))
@@ -128,7 +128,7 @@
 				(first entry/first) (count (call native_scalar_category category))
 				(declaration entry/declaration) (native entry/native)
 				(source_base entry/source_base) (emit_row entry/emit_row)
-				(owns_arrays entry/owns_arrays) (borrows_bytes entry/borrows_bytes)
+				(owns_arrays entry/owns_arrays) (borrows_bytes entry/borrows_bytes) (nested_borrows entry/nested_borrows)
 				(generic entry/generic) (specialization entry/specialization)
 				(argument_file entry/argument_file) (argument_base entry/argument_base) (argument_source_base entry/argument_source_base)
 				(alias_of entry/alias_of) (fixed_extent entry/fixed_extent)))))
@@ -286,7 +286,7 @@
 					(identity (call callable_identity &source &nodes shape))
 					(first shape/first) (count 0i32)
 					(declaration -1i32) (native -3i32) (source_base 0u32) (emit_row next)
-					(owns_arrays (bool false)) (borrows_bytes (bool false)) (generic -1i32) (specialization -1i32)
+					(owns_arrays (bool false)) (borrows_bytes (bool false)) (nested_borrows (bool false)) (generic -1i32) (specialization -1i32)
 					(argument_file shape/result.to-i32) (argument_base named) (argument_source_base 0u32) (alias_of -1i32) (fixed_extent 0u32)))
 			(return next.inc)))
 
@@ -350,6 +350,12 @@
 		(body
 			(return ((call is_record_type type).and
 				records[(u32:from-i32 (call record_index type))]/borrows_bytes))))
+
+	(fn is_nested_scoped_record
+		(:doc "Identify a complete layout with nested shared captures. This static capability requires ordered local proof and does not widen parameter, return, native or worker transport contracts.")
+		(params (records &[]ScalarRecord) (type u32)) (returns bool)
+		(body (return (bool:and (call is_record_type type)
+			records[(u32:from-i32 (call record_index type))]/nested_borrows))))
 
 	(fn is_owning_named_value
 		(:doc "Identify a named owning Wove value with no borrowed storage.")
@@ -417,6 +423,22 @@
 							((call is_owning_record &records type).and
 								(i32:eq records[(u32:from-i32 (call record_index type))]/name optional_record_name)))))))))
 
+	(fn is_initialized_value_layout
+		(:doc "Select occupied slots for complete concrete nonowning Wove aggregates that retain shared captures. This representation predicate grants no ownership, destructor or exclusive-copy capability.")
+		(params (layout ScalarRecord)) (returns bool)
+		(body (return (bool:and (bool:and layout/native.eqz layout/count.not-ltz)
+			(bool:and (layout/borrows_bytes.and layout/owns_arrays.not)
+				(bool:and (bool:or layout/name.gtz (call is_fixed_array layout))
+					(bool:not (bool:or (call is_generic_template layout) (call is_specialization_alias layout)))))))))
+
+	(fn is_initialized_array_element
+		(:doc "Keep existing owner-slot representations and new nonowning occupied-value slots under one codec selector, independently of by-value copy and cleanup eligibility.")
+		(params (records &[]ScalarRecord) (type u32)) (returns bool)
+		(body
+			(if (call is_owning_array_element &records type) (then (return (bool true))))
+			(return (bool:and (call is_record_type type)
+				(call is_initialized_value_layout records[(u32:from-i32 (call record_index type))])))))
+
 	(fn has_default_allocation
 		(:doc "Keep existing zero defaults and unfilled plain aggregate layouts separate from the ability to move a value between container slots.")
 		(params (records &[]ScalarRecord) (type u32)) (returns bool)
@@ -464,6 +486,25 @@
 				(then (return 0u32)))
 			(return (call record_option_type &records (call value_type &source &nodes &records
 				(&mut bindings) file source_base payload)))))
+
+	(fn is_scoped_storage_value
+		(:doc "Recognize the bounded nonowning shared value representations that may be provisionally stored locally with a complete checked provenance and lifetime proof. This grants no ownership, exclusive copy or transport contract.")
+		(params (records &[]ScalarRecord) (type u32)) (returns bool)
+		(body
+			(if (call is_readable_slice type) (then (return (bool:not (call is_writable_slice type)))))
+			(if (bool:not (call is_record_type type)) (then (return (bool false))))
+			(return (call is_initialized_value_layout records[(u32:from-i32 (call record_index type))]))))
+
+	(fn scoped_storage_type
+		(:doc "Resolve a provisional shared value only in a local storage role. Existing independent owner/signature readers remain unchanged, and the original function planner must record the resulting ordered obligation.")
+		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
+			(bindings (mut []GraphBinding)) (file i32) (source_base u32) (index i32)) (returns u32)
+		(body
+			(let type (call storage_value_type &source &nodes &records (&mut bindings) file source_base index))
+			(if (call is_scoped_storage_value &records type) (then (return type)))
+			(let view (call read_parameter_type &source &nodes &records (&mut bindings) file source_base index (bool true)))
+			(if (bool:and view/error.eqz (call is_scoped_storage_value &records view/type)) (then (return view/type)))
+			(return 0u32)))
 
 	(fn owned_array_leaf_type
 		(:doc "Resolve an array element through its existing independent ownership capability.")
@@ -654,11 +695,15 @@
 			(bindings (mut []GraphBinding)) (file i32) (source_base u32) (index i32))
 		(returns u32)
 		(body
-			(let type (call owned_array_leaf_type &source &nodes
+			(let-mut type (call owned_array_leaf_type &source &nodes
 				&records (&mut bindings) file source_base index))
 			(if
+				(:doc "Shared retaining elements remain provisional in local inline constructors; their complete layout flags later keep static and transport roles closed.")
+				type.eqz
+				(then (set type (call scoped_storage_type &source &nodes &records (&mut bindings) file source_base index))))
+			(if
 				(:doc "Named and generic elements obey one layout capability check, independent of their spelling.")
-				((call is_fixed_value_element &records type).not)
+				(bool:not (bool:or (call is_fixed_value_element &records type) (call is_scoped_storage_value &records type)))
 				(then (return 0u32)))
 			(return type)))
 
@@ -845,13 +890,14 @@
 				(then (return next)))
 			(if (next.eq records.len.to-i32) (then (return -1i32)))
 			(let identity (call fixed_array_identity &records shape))
+			(let borrows (bool:or (call is_readable_slice element) (call is_scoped_record &records element)))
 			(let code (call array_element_code &records element))
 			(if code.eqz (then (return next)))
 			(records.set next.to-u32
 				(ScalarRecord.new (c_name_ordinal 0i32) (name -1i32) (file -1i32)
 					(identity identity) (first code.to-i32)
 					(count 0i32) (declaration -1i32) (native 0i32)
-					(source_base 0u32) (emit_row 0i32) (owns_arrays (bool false)) (borrows_bytes (bool false))
+					(source_base 0u32) (emit_row 0i32) (owns_arrays (bool false)) (borrows_bytes borrows) (nested_borrows borrows)
 					(generic -1i32) (specialization -1i32) (argument_file -1i32) (argument_base 0i32) (argument_source_base 0u32) (alias_of -1i32) (fixed_extent shape/extent/value)))
 			(return next.inc)))
 
@@ -922,9 +968,9 @@
 			(if
 				(:doc "The later pass adds shapes that need registered nominal types or owner layouts.")
 				(element.gtz.and
-					(scalar_elements.or ((call is_owning_array_element &records element).or
-						((call is_storage_scalar_type element).or
-							((call is_record_type element).or (call is_array_storage_owner element))))))
+					(scalar_elements.or (bool:or (call is_owning_array_element &records element)
+						(bool:or (call is_storage_scalar_type element)
+							(bool:or (call is_scoped_storage_value &records element) (bool:or (call is_record_type element) (call is_array_storage_owner element)))))))
 				(then
 					(if
 						(:doc "An invalid extent name points at the original identifier.")
@@ -2267,7 +2313,7 @@
 		(body
 			(return (ScalarRecord.new (c_name_ordinal 0i32) (name -2i32) (file -1i32) (identity 0u32)
 				(first -1i32) (count 0i32) (declaration -1i32) (native 0i32)
-				(source_base 0u32) (emit_row 0i32) (owns_arrays (bool false)) (borrows_bytes (bool false))
+				(source_base 0u32) (emit_row 0i32) (owns_arrays (bool false)) (borrows_bytes (bool false)) (nested_borrows (bool false))
 				(generic -1i32) (specialization site) (argument_file -1i32) (argument_base 0i32) (argument_source_base 0u32)
 				(alias_of definition) (fixed_extent 0u32)))))
 
@@ -2448,7 +2494,7 @@
 										(ScalarRecord.new (c_name_ordinal 0i32) (name -3i32) (file -1i32) (identity 0u32)
 											(first (i32:from-u32 (if (call is_optional_owner type) (then (call optional_owner_payload type)) (else type))))
 											(count (if (call is_optional_owner type) (then 1i32) (else 0i32))) (declaration -1i32) (native 0i32)
-											(source_base 0u32) (emit_row count) (owns_arrays (bool false)) (borrows_bytes (bool false))
+											(source_base 0u32) (emit_row count) (owns_arrays (bool false)) (borrows_bytes (bool false)) (nested_borrows (bool false))
 											(generic -1i32) (specialization -1i32) (argument_file -1i32) (argument_base 0i32) (argument_source_base 0u32) (alias_of -1i32) (fixed_extent 0u32)))
 									(count.set count.inc)))))))
 			(return (EntryRead.new (operand count) (start 0u32) (end 0u32)
@@ -2492,6 +2538,10 @@
 					(call native_owner_type records[owner.to-u32]/first) mode))))
 			(let type (call value_type &source &nodes
 				&records (&mut bindings) file source_base element))
+			(if
+				(:doc "Local nested-capture support grants no new reference-formal contract or retained caller payload transport.")
+				(call is_nested_scoped_record &records type)
+				(then (return (call parameter_type_at element_node 0u32 23u32))))
 			(let mutable (mode.eq 2u32))
 			(if
 				(:doc "An exclusive scalar parameter keeps its exact primitive type behind the reference.")
@@ -2906,7 +2956,7 @@
 
 			(if
 				(:doc "Substituted inline elements retain the same exact layout and ownership capabilities as named elements.")
-				((call is_fixed_value_element &records resolved).not)
+				(bool:not (bool:or (call is_fixed_value_element &records resolved) (call is_scoped_storage_value &records resolved)))
 				(then (return invalid)))
 			(return (FixedArrayShape.new (element resolved)
 				(extent (call substituted_extent &source &nodes
@@ -2949,7 +2999,7 @@
 				(first template/first) (count template/count)
 				(declaration template/declaration) (native 0i32)
 				(source_base template/source_base) (emit_row 0i32)
-				(owns_arrays template/owns_arrays) (borrows_bytes template/borrows_bytes)
+				(owns_arrays template/owns_arrays) (borrows_bytes template/borrows_bytes) (nested_borrows template/nested_borrows)
 				(generic template/generic) (specialization use)
 				(argument_file scope/file) (argument_base 0i32) (argument_source_base scope/source_base) (alias_of -1i32) (fixed_extent template/fixed_extent)))))
 
@@ -3011,8 +3061,10 @@
 					&records (&mut bindings)
 					layout/file layout/source_base operand))))
 			(if
-				(:doc "Nested values cannot carry a scoped record outside the binding that owns its loans.")
-				(call is_scoped_record &records type)
+				(:doc "Only an ordinary nonowning Wove field may provisionally retain another nonowning scoped value. Enum, native and owning transports keep their existing closed boundary; runtime constructors must discharge ordered lifetime obligations.")
+				(bool:and (call is_scoped_record &records type)
+					(bool:or (payload.or layout/native.not-eqz)
+						(bool:or layout/owns_arrays (call is_owning_record &records type))))
 				(then (return 0u32)))
 			(if
 				(:doc "Native integer aliases keep their exact scalar identity in Wove fields; native record views retain their separate storage contracts.")
@@ -3300,7 +3352,7 @@
 			(records.set index.to-u32
 				(ScalarRecord.new (c_name_ordinal 0i32) (name name) (file file) (identity identity)
 					(first first) (count count) (declaration (declaration.sub base))
-					(native native) (source_base source_base) (emit_row 0i32) (owns_arrays owns_arrays) (borrows_bytes borrows_bytes)
+					(native native) (source_base source_base) (emit_row 0i32) (owns_arrays owns_arrays) (borrows_bytes borrows_bytes) (nested_borrows (bool false))
 					(generic generic) (specialization -1i32) (argument_file -1i32) (argument_base 0i32) (argument_source_base 0u32) (alias_of -1i32) (fixed_extent 0u32)))
 			(return (call entry_at node index.inc 0u32))))
 
@@ -3342,7 +3394,7 @@
 			(records.set next.to-u32
 				(ScalarRecord.new (c_name_ordinal 0i32) (name callable_alias_name) (file file) (identity 0u32)
 					(first first) (count 0i32) (declaration (declaration.sub base))
-					(native -4i32) (source_base 0u32) (emit_row next) (owns_arrays (bool false)) (borrows_bytes (bool false))
+					(native -4i32) (source_base 0u32) (emit_row next) (owns_arrays (bool false)) (borrows_bytes (bool false)) (nested_borrows (bool false))
 					(generic -1i32) (specialization -1i32) (argument_file -1i32) (argument_base 0i32) (argument_source_base 0u32) (alias_of type.to-i32) (fixed_extent 0u32)))
 			(return (call entry_at node next.inc 0u32))))
 
@@ -3470,7 +3522,7 @@
 					node (&mut bindings) file source_base))))
 			(if
 				(:doc "Immutable module tables cannot be the defining storage of an owner.")
-				(call fixed_array_owns &records type)
+				(bool:or (call fixed_array_owns &records type) (call is_scoped_record &records type))
 				(then (return (call entry_at node -1i32 23u32))))
 			(let-mut row next)
 			(while
@@ -3528,7 +3580,7 @@
 				(identity entry/identity) (first entry/first)
 				(count entry/count) (declaration entry/declaration)
 				(native entry/native) (source_base entry/source_base)
-				(emit_row emitted) (owns_arrays owns) (borrows_bytes entry/borrows_bytes)
+				(emit_row emitted) (owns_arrays owns) (borrows_bytes entry/borrows_bytes) (nested_borrows entry/nested_borrows)
 				(generic entry/generic) (specialization entry/specialization)
 				(argument_file entry/argument_file) (argument_base entry/argument_base) (argument_source_base entry/argument_source_base) (alias_of entry/alias_of) (fixed_extent entry/fixed_extent)))))
 
@@ -3599,8 +3651,11 @@
 				(:doc "A record option inherits cleanup only after its exact payload dependency is complete.")
 				(layout/name.eq optional_record_name)
 				(then
-					(records.set row.to-u32 (call layout_state layout layout/emit_row
+					(let-mut updated (call layout_state layout layout/emit_row
 						(call is_owning_record &records layout/first.to-u32)))
+					(set updated/borrows_bytes (call is_scoped_record &records layout/first.to-u32))
+					(set updated/nested_borrows updated/borrows_bytes)
+					(records.set row.to-u32 updated)
 					(return ok)))
 			(if
 				(:doc "A nonowning descriptor option refers to its payload type rather than declaration members and never acquires cleanup.")
@@ -3611,9 +3666,12 @@
 				(call is_fixed_array layout)
 				(then
 					(let element (call fixed_array_element &records layout))
-					(let owns ((call is_native_owner element).or
-						((call is_array_storage_owner element).or (call is_owning_record &records element))))
-					(records.set row.to-u32 (call layout_state layout layout/emit_row owns))
+					(let owns (bool:or (call is_native_owner element)
+						(bool:or (call is_array_storage_owner element) (call is_owning_record &records element))))
+					(let-mut updated (call layout_state layout layout/emit_row owns))
+					(set updated/borrows_bytes (bool:or (call is_readable_slice element) (call is_scoped_record &records element)))
+					(set updated/nested_borrows updated/borrows_bytes)
+					(records.set row.to-u32 updated)
 					(return ok)))
 			(if
 				(:doc "Only ordinary Wove records and payload enums have typed value members.")
@@ -3622,6 +3680,8 @@
 					((layout/native.eqz.or (call is_payload_enum layout)).not))
 				(then (return ok)))
 			(let-mut owns layout/owns_arrays)
+			(let-mut borrows layout/borrows_bytes)
+			(let-mut nested layout/nested_borrows)
 			(let-mut field layout/first)
 			(while
 				(:doc "Ownership of an inline dependency is known when the parent finishes.")
@@ -3644,14 +3704,20 @@
 										(then (return (call layout_error &source &nodes
 											layout member 23u32))))))
 							(if
+								(:doc "A nested scoped member retains its complete transitive borrowing classification before any enclosing value can be treated as origin-free.")
+								(call is_scoped_record &records type)
+								(then (set borrows (bool true)) (set nested (bool true))))
+							(if
 								(:doc "Any owning member gives the enclosing aggregate lexical cleanup.")
 								((call is_native_owner type).or
 									((call is_array_owner type).or
 										(call is_owning_record &records type)))
-								(then (owns.set (bool true))))))
-					(field.set member/next_sibling)))
-			(records.set row.to-u32
-				(call layout_state layout layout/emit_row owns))
+								(then (set owns (bool true))))))
+					(set field member/next_sibling)))
+			(let-mut updated (call layout_state layout layout/emit_row owns))
+			(set updated/borrows_bytes borrows)
+			(set updated/nested_borrows nested)
+			(records.set row.to-u32 updated)
 			(return ok)))
 
 	(fn walk_record_layouts

@@ -3,6 +3,8 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Check fixed-array initializers, loans, and indexed access to inline storage.")
 
+	(use wove-file "./provenance/context.wove" (only (type ProvenanceContext)))
+
 	(use wove-file "../ir/expression/kinds.wove" (only
 		(value array_length_kind)
 		(value array_replace_kind)
@@ -44,8 +46,7 @@
 	(use wove-file "./places.wove" (only loan_place_origin loan_place_operand))
 
 	(use wove-file "./array/types.wove" (only is_array_owner array_owner_type))
-
-	(use wove-file "./records.wove" (only fixed_array_element (type ScalarRecord) fixed_array_type invalid_array_type
+	(use wove-file "./records.wove" (only fixed_array_element is_scoped_storage_value (type ScalarRecord) fixed_array_type invalid_array_type
 		record_index is_fixed_array is_record_type record_receiver_type is_place_reference shared_record_reference_type is_shared_record_reference_to
 		place_reference_type place_reference_target is_readable_slice is_writable_slice slice_element_type encode_place_type owner_view_type))
 
@@ -106,7 +107,7 @@
 		(:doc `Lend a fixed array in its original local or projected storage.`)
 		(params (nodes &[]SourceNode) (reference SourceNode) (index i32) (statement i32)
 			(expected u32) (array_type u32) (binding ScalarExpression) (place i32)
-			(records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (parameters &[]ScalarParameter))
+			(records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (parameters &[]ScalarParameter) (loan_context (mut ProvenanceContext)))
 		(returns EntryRead)
 		(body
 			(if
@@ -130,7 +131,7 @@
 			(let target origin/target)
 			(let local_binding origin/local)
 			(let conflict (call find_conflicting_loan &nodes &expressions &statements
-					index statement target local_binding origin/path writable &records &parameters))
+					index statement target local_binding origin/path writable &records &parameters (&mut loan_context)))
 			(if
 				(:doc "Earlier arguments retain their overlapping loans until the call returns.")
 				conflict/present
@@ -201,13 +202,15 @@
 							(let form (call form_parts &source &nodes child))
 							(if
 								(:doc "Explicit moves use the ordinary evaluating transfer checks.")
-								((call entry_keyword &source &nodes
-									form/head).eq 43u32)
-								(then (operand_kind.set pending_exact_move)))))
+								(u32:eq (call entry_keyword &source &nodes
+									form/head) 43u32)
+								(then (set operand_kind pending_exact_move)))))
+					(let-mut incoming_type element)
+					(if (element.eq 34u32) (then (set incoming_type 35u32)))
 					(expressions.set operand.to-u32
-						(call expression_row operand_kind element -1i32 -1i32 0u32 0u32 (bool false)))
-					(operand.set nodes[operand.to-u32]/next_sibling)
-					(remaining.set remaining.dec)))
+						(call expression_row operand_kind incoming_type -1i32 -1i32 0u32 0u32 (bool false)))
+					(set operand nodes[operand.to-u32]/next_sibling)
+					(set remaining remaining.dec)))
 			(if
 				(:doc "Report a list length mismatch or extra repeat operand at the initializer.")
 				(remaining.gtz.or (i32:lt -1i32 operand))
@@ -251,7 +254,7 @@
 		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (reference SourceNode)
 			(caller ScalarFunction) (receiver i32) (value i32) (index i32) (kind u32) (expected u32) (writable bool)
 			(statement i32) (view_start u32) (layout ScalarRecord) (records &[]ScalarRecord)
-			(statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (parameters &[]ScalarParameter))
+			(statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (parameters &[]ScalarParameter) (loan_context (mut ProvenanceContext)))
 		(returns EntryRead)
 		(body
 			(let base (call fixed_access_base &expressions receiver))
@@ -288,7 +291,7 @@
 				(then (return (call entry_at reference -1i32 24u32))))
 			(let conflict (call find_conflicting_loan &nodes &expressions
 					&statements receiver statement
-					binding/target local_binding path writable &records &parameters))
+					binding/target local_binding path writable &records &parameters (&mut loan_context)))
 			(if
 				(:doc "After shape and permission checks, preserve the exact conflicting loan.")
 				conflict/present
@@ -367,6 +370,16 @@
 					fixed_owner_borrow expected view_start (&mut expressions)))))
 			(return (call entry_at node -1i32 24u32))))
 
+	(fn fixed_shared_element_context
+		(:doc "Match the existing shared-row contexts for a shared descriptor stored inline: an explicit shared loan or a direct immutable local initializer. Mutable descriptor locals remain excluded by result type.")
+		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (expected u32)) (returns bool)
+		(body
+			(if (expected.eq 35u32) (then (return (bool true))))
+			(if (bool:or (expected.not-eq 42u32) (node/parent.ltz.or (node/parent.to-u32.not-lt nodes.len)))
+				(then (return (bool false))))
+			(let parent (call form_parts &source &nodes nodes[node/parent.to-u32]))
+			(return (u32:eq (call entry_keyword &source &nodes parent/head) 15u32))))
+
 	(fn finish_fixed_access
 		(:doc `Complete an access to checked inline storage, retaining writable places for stores.`)
 		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (reference SourceNode) (caller ScalarFunction)
@@ -400,6 +413,10 @@
 			(if store (then (lowered.set fixed_store_kind)))
 			(if replace (then (lowered.set fixed_replace_kind)))
 			(let element (call fixed_array_element &records layout))
+			(if
+				(:doc "A retaining inline exchange remains closed until its old-value snapshot and new capture are represented together at the commit boundary.")
+				(bool:and replace (call is_scoped_storage_value &records element))
+				(then (return (call entry_at node -1i32 24u32))))
 			(let-mut reference_type expected)
 			(if
 				(:doc "A field path requests the same shared indexed reference as an explicit whole-element helper loan.")
@@ -454,8 +471,10 @@
 							(lowered.set fixed_subarray_place)
 							(result.set (call place_reference_type element (bool true))))
 						(else
+							(let-mut incoming_type element)
+							(if (element.eq 34u32) (then (set incoming_type 35u32)))
 							(expressions.set value.to-u32
-								(call expression_row unvisited_expression_kind element -1i32 -1i32 0u32 0u32 (bool false)))
+								(call expression_row unvisited_expression_kind incoming_type -1i32 -1i32 0u32 0u32 (bool false)))
 							(if
 								(:doc "An exchange checks its returned element against the surrounding value context.")
 								replace
@@ -468,7 +487,8 @@
 				(else
 					(if
 						(:doc "A load must provide the element type required by its enclosing expression.")
-						((call value_matches_type expected element).not)
+						(bool:not (bool:or (call value_matches_type expected element)
+							(bool:and (element.eq 34u32) (call fixed_shared_element_context &source &nodes node expected))))
 						(then (return (call entry_at node -1i32 24u32))))))
 			(expressions.set index.to-u32
 				(call runtime_expression lowered result node receiver caller view_start))

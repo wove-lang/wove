@@ -44,3 +44,23 @@ void exercise_combined(void) {
 
 // Expose an exact cleanup count without exposing object representation.
 uint32_t drop_count(void) { return total; }
+
+// Define the shared nonowning callback after its sole exact header declaration.
+WVRT_DEFINE_LINKED_VALUE_SLOT_BODY(Borrowed, ValueSlot, drop_borrowed)
+WVRT_DEFINE_VALUE_SLOT(Borrowed, PrivateValueSlot, drop_private_value)
+WVRT_DEFINE_LINKED_VALUE_SLOT(Borrowed, CombinedValueSlot, drop_combined_value)
+
+// Empty payload fields remain unread; populated borrowed pointers survive repeated callback retirement.
+void exercise_borrowed_combined(const int *backing) {
+	PrivateValueSlot empty;
+	empty.wvrt_live = false;
+	drop_private_value(&empty);
+	PrivateValueSlot first = {true, {backing}};
+	CombinedValueSlot second = {true, {backing}};
+	drop_private_value(&first);
+	drop_private_value(&first);
+	drop_combined_value(&second);
+	drop_combined_value(&second);
+	if (empty.wvrt_live || first.wvrt_live || second.wvrt_live ||
+		first.wvrt_value.bytes != backing || second.wvrt_value.bytes != backing) { abort(); }
+}

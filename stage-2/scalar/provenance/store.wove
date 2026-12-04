@@ -1,0 +1,148 @@
+(module scalar_provenance_store
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Apply already checked aggregate writes to current flow after ordered operand evaluation, preserving all transitive heap holders and block-duration backing obligations.")
+
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../flow.wove" (only (type ScalarStatement)))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../syntax.wove" (only (type EntryRead) entry_at))
+	(use wove-file "./context.wove" (only (type ProvenanceContext)))
+	(use wove-file "./values.wove" (only (type LoanOrigins) provenance_value lookup_component_value
+		replace_component_value weak_inline_array_value))
+	(use wove-file "./sets.wove" (only known_origin_set origin_set_row origin_set_member))
+	(use wove-file "./flow.wove" (only provenance_binding provenance_storage weak_store_provenance))
+	(use wove-file "./capture.wove" (only capture_value_loans))
+	(use wove-file "./leaf.wove" (only known_origin_transfer))
+	(use wove-file "./effects.wove" (only heap_capture_lifetime replace_binding_provenance))
+	(use wove-file "./lifetime.wove" (only loans_outlive_local))
+
+	(fn current_local_place_value
+		(:doc "Read current exact named/field contents at commit time, so a later operand's disjoint field update is preserved. The canonical path identity was captured earlier; no source or type lookup is replayed.")
+		(params (context &ProvenanceContext) (expressions &[]ScalarExpression) (place i32) (remaining u32)) (returns u32)
+		(body
+			(if
+				(:doc "Unknown or cyclic canonical paths cannot stand in for a checked current value.")
+				(bool:or remaining.eqz (place.ltz.or (place.to-u32.not-lt expressions.len)))
+				(then (return 0u32)))
+			(let row expressions[place.to-u32])
+			(let-mut value 0u32)
+			(if
+				(:doc "An ordinary named place reads its current binding fact rather than its original initializer snapshot.")
+				(row/kind.eq 6u32)
+				(then
+					(if row/target.ltz (then (return 0u32)))
+					(let binding (call provenance_binding &context/flow row/target.to-u32.inc))
+					(if binding/has_value.not (then (return 0u32)))
+					(set value binding/value))
+				(else
+					(if
+						(:doc "Only an already checked static field path may extract a current component; index/foreign/reference paths retain dedicated transfer boundaries.")
+						(row/kind.eq 52u32)
+						(then
+							(let parent (call current_local_place_value &context &expressions row/first remaining.dec))
+							(set value (call lookup_component_value &context/values parent row/target)))
+						(else (return 0u32)))))
+			(let fact (call provenance_value &context/values value))
+			(if (fact/type.not-eq row/type) (then (return 0u32)))
+			(return value)))
+
+	(fn replace_current_local_place
+		(:doc "Strongly replace the selected static component while reconstructing parents from their current contents, preserving disjoint updates and freezing the root's previously held heap captures.")
+		(params (context (mut ProvenanceContext)) (expressions &[]ScalarExpression)
+			(place i32) (incoming u32) (remaining u32)) (returns bool)
+		(body
+			(if
+				(:doc "Only an existing acyclic checked place and exact new value may update a current binding.")
+				(bool:or remaining.eqz (place.ltz.or (place.to-u32.not-lt expressions.len)))
+				(then (return (bool false))))
+			(let row expressions[place.to-u32])
+			(let value (call provenance_value &context/values incoming))
+			(if (value/type.not-eq row/type) (then (return (bool false))))
+			(if
+				(:doc "The current root's concrete captures must be frozen before its live references are replaced.")
+				(row/kind.eq 6u32)
+				(then (return (call replace_binding_provenance (&mut context) row/target.to-u32.inc incoming))))
+			(if (row/kind.not-eq 52u32) (then (return (bool false))))
+			(let parent (call current_local_place_value &context &expressions row/first remaining.dec))
+			(let updated (call replace_component_value (&mut context/values) parent row/target incoming))
+			(if updated.eqz (then (return (bool false))))
+			(return (call replace_current_local_place (&mut context) &expressions row/first updated remaining.dec))))
+
+	(fn checked_heap_store_provenance
+		(:doc "After the checked exclusive receiver capture and all value/index effects, validate every possible destination backing and its holders before weakly recording the incoming immutable value.")
+		(params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (statements &[]ScalarStatement)
+			(function_body i32) (site i32) (receiver u32) (incoming u32)) (returns EntryRead)
+		(body
+			(let node nodes[site.to-u32])
+			(let array (call provenance_value &context/values receiver))
+			(let receiver_proof (call known_origin_transfer &context receiver))
+			(let value (call known_origin_transfer &context incoming))
+			(let fact (call provenance_value &context/values incoming))
+			(if
+				(:doc "Unsupported contents, unknown backing references and mismatched canonical element types never produce an empty successful store proof.")
+				(bool:or (receiver_proof/known.not.or value/known.not) (bool:or (array/element.not-eq fact/type)
+					(bool:not (call known_origin_set &context/values/storage_sets array/direct_storage/identity))))
+				(then (return (call entry_at node -1i32 24u32))))
+			(if
+				(:doc "A known origin summary is not a storage capability. Both the exact descriptor and incoming element need their independent checked type-shape proofs before any live backing can change.")
+				(array/checked_shape.not.or fact/checked_shape.not)
+				(then (return (call entry_at node -1i32 24u32))))
+			(let roots (call origin_set_row &context/values/storage_sets array/direct_storage/identity))
+			(if roots/count.eqz (then (return (call entry_at node -1i32 24u32))))
+			(let captured (call capture_value_loans (&mut context/values) &context/flow incoming (LoanOrigins.new (identity 0u32))))
+			(for
+				(:doc "Discharge all lifetime and exact element obligations against the pre-write flow before changing any possible backing entry.")
+				(let index) (range 0u32 roots/count)
+				(body
+					(let identity (call origin_set_member &context/values/storage_sets (roots/first.add index)))
+					(let old (call provenance_storage &context/flow identity))
+					(if (old/identity.eqz.or (old/element.not-eq fact/type)) (then (return (call entry_at node -1i32 24u32))))
+					(let lifetime (call heap_capture_lifetime (&mut context) &nodes &statements function_body identity captured))
+					(if lifetime/valid.not (then (return (call entry_at node -1i32 24u32))))))
+			(for
+				(:doc "Each genuine possible heap reference sees the same checked store; weak joins preserve earlier elements, aliases, captures and escaped loop instances.")
+				(let index) (range 0u32 roots/count)
+				(body
+					(let identity (call origin_set_member &context/values/storage_sets (roots/first.add index)))
+					(let stored (call weak_store_provenance (&mut context/flow) (&mut context/values) identity incoming captured))
+					(if stored.not (then (return (call entry_at node -1i32 24u32))))))
+			(return (call entry_at node site 0u32))))
+
+	(fn checked_fixed_store_provenance
+		(:doc "Update a supported current inline place after its checked access and RHS evaluation, retaining all prior possible element origins and proving the root container's actual cleanup lifetime.")
+		(params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (statements &[]ScalarStatement)
+			(expressions &[]ScalarExpression) (function_body i32) (site i32) (receiver i32) (incoming u32)) (returns EntryRead)
+		(body
+			(let node nodes[site.to-u32])
+			(let current (call current_local_place_value &context &expressions receiver expressions.len))
+			(let array (call provenance_value &context/values current))
+			(let value (call known_origin_transfer &context incoming))
+			(let fact (call provenance_value &context/values incoming))
+			(if (value/known.not.or (array/element.not-eq fact/type)) (then (return (call entry_at node -1i32 24u32))))
+			(if
+				(:doc "An inline update likewise requires checked initialized value shape, independently of its known loan set and destination lifetime.")
+				(array/checked_shape.not.or fact/checked_shape.not)
+				(then (return (call entry_at node -1i32 24u32))))
+			(let-mut root receiver)
+			(let-mut remaining expressions.len)
+			(while
+				(:doc "Canonical static field links identify the actual root destination without re-reading source names or inferring index disjointness.")
+				(bool:and remaining.not-eqz (root.not-ltz.and (root.to-u32.lt expressions.len)))
+				(body
+					(if (expressions[root.to-u32]/kind.not-eq 52u32) (then (break)))
+					(set root expressions[root.to-u32]/first)
+					(set remaining remaining.dec)))
+			(if
+				(:doc "Unrepresented indexed/reference paths cannot acquire a local lifetime through a coincidental source row.")
+				(bool:or remaining.eqz (bool:or root.ltz (bool:or (root.to-u32.not-lt expressions.len) (expressions[root.to-u32]/kind.not-eq 6u32))))
+				(then (return (call entry_at node -1i32 24u32))))
+			(let captured (call capture_value_loans (&mut context/values) &context/flow incoming (LoanOrigins.new (identity 0u32))))
+			(let lifetime (call loans_outlive_local &context &nodes &statements function_body expressions[root.to-u32]/target captured))
+			(if lifetime/valid.not (then (return (call entry_at node -1i32 24u32))))
+			(let updated (call weak_inline_array_value (&mut context/values) current incoming))
+			(if updated.eqz (then (return (call entry_at node -1i32 24u32))))
+			(let stored (call replace_current_local_place (&mut context) &expressions receiver updated expressions.len))
+			(if stored.not (then (return (call entry_at node -1i32 24u32))))
+			(return (call entry_at node site 0u32))))
+)

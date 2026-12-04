@@ -104,6 +104,7 @@ BINARY_OPS = {
 	"i32:not-eq": (I32, BOOL, "!="),
 	"i32:lt": (I32, BOOL, "<"),
 	"i32:not-lt": (I32, BOOL, ">="),
+	"i32:not-gt": (I32, BOOL, "<="),
 	"i32:le": (I32, BOOL, "<="),
 	"i32:gt": (I32, BOOL, ">"),
 	"i32:ge": (I32, BOOL, ">="),
@@ -123,6 +124,7 @@ BINARY_OPS = {
 	"u32:not-eq": (U32, BOOL, "!="),
 	"u32:lt": (U32, BOOL, "<"),
 	"u32:not-lt": (U32, BOOL, ">="),
+	"u32:not-gt": (U32, BOOL, "<="),
 	"u32:le": (U32, BOOL, "<="),
 	"u32:ge": (U32, BOOL, ">="),
 	"u32:gt": (U32, BOOL, ">"),
@@ -2408,7 +2410,7 @@ class FunctionEmitter:
 				destination = binding.value
 			kind = destination.kind
 			replace_owner = (isinstance(kind, BufferType) and kind.access == OWNED
-				or not projected and isinstance(kind, Record) and owns(kind))
+				or isinstance(kind, Record) and owns(kind) and (not projected or detached_owner_field(kind)))
 			copy_value = kind in SCALAR_TYPES or isinstance(kind, Record) and copyable(kind) or binding.native
 			# Whole owning records reuse their existing slot and recursive cleanup.
 			if not binding.writable or not (copy_value or replace_owner):
@@ -2430,27 +2432,30 @@ class FunctionEmitter:
 			self.emit_return(statement)
 			return False
 
-		# Append one captured owner through the array's existing element representation.
+		# Append one captured element through the array's existing representation.
 		if statement.tag == "[]:push":
 			target, operand = form(statement, arity=2).operands
 			binding, owner = self.project(target, named=True)
 			kind = owner.kind
 			element = kind.element if isinstance(kind, BufferType) and kind.access == OWNED else None
 			owning_record = isinstance(element, Record) and not element.native and owns(element)
+			plain_value = copyable(element) and clearable_byte_record(element)
 			# Named mutable fields and whole bindings retain their actual owned-array storage.
-			if not binding.writable or not (element in (U8, _OWNED_BYTE_ROW) or owning_record):
+			if not binding.writable or not (plain_value or element == _OWNED_BYTE_ROW or owning_record):
 				raise SourceError(target.line)
+			# Capture the original descriptor before evaluating an incoming value or growing its backing.
+			owner = self.temporary(kind, owner.c)
 			# Evaluate the incoming value once before growth can replace the backing storage.
 			value = self.typed(operand, element)
-			# The naming builder appends scalar bytes, whose literal or field expression needs an addressable once-only capture.
-			if element == U8:
-				value = self.temporary(U8, value.c)
+			# Copy an addressable scalar or borrow-free record before a self-aliased source can be invalidated.
+			if plain_value:
+				value = self.temporary(element, value.c)
 			# The owning slot helper transfers the record and retires it if growth traps.
 			if owning_record:
 				self.owned_slots.add(element)
 				slot = f"{element.c_name}_slot"
 				self.emit_line(f"wvrt_owned_array_push({slot}, {owner.c}, {value.c}, -1, {node.line}, {node.line});")
-			# Byte rows retain their original pointer-valued append ABI.
+			# Plain values and byte rows share their existing raw-array append ABI.
 			else:
 				self.emit_line(f"wvrt_array_push_at_span({owner.c}, &{value.c}, -1, {node.line}, {node.line});")
 			return True

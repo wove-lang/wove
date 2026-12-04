@@ -1,0 +1,151 @@
+(module scalar_provenance_sets
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Intern immutable sets of stable checked identities; equality denotes equal members rather than a newly allocated union node.")
+
+	(use wove-file "../../hashing/fnv1a.wove" (only (value fnv1a_seed) fnv1a_u32_le))
+
+	(let unknown_origin_set u32:MAX)
+
+	(struct OriginSet
+		(:doc "A canonical sorted member interval remains immutable after its row is published.")
+		(fields (first u32) (count u32) (hash u32)))
+
+	(struct OriginSets
+		(:doc "Own function-local immutable set rows and members. Row zero proves emptiness; the separate unknown sentinel proves nothing.")
+		(fields (rows ([] OriginSet)) (members ([] u32))))
+
+	(fn new_origin_sets
+		(:doc "Publish the unique empty set before any stable loan or storage identity is interned.")
+		(params) (returns OriginSets)
+		(body
+			(let-mut rows ([]:alloc OriginSet 0u32))
+			(rows.push (OriginSet.new (first 0u32) (count 0u32) (hash fnv1a_seed)))
+			(return (OriginSets.new (rows (move rows)) (members ([]:alloc u32 0u32))))))
+
+	(fn origin_set_rows
+		(:doc "Finish the row owner's shared loan before interning may grow its backing.")
+		(params (sets &OriginSets)) (returns u32)
+		(body (let rows &sets/rows) (return rows.len)))
+
+	(fn known_origin_set
+		(:doc "An unknown or out-of-range identity can never be interpreted as the empty set.")
+		(params (sets &OriginSets) (identity u32)) (returns bool)
+		(body (return (identity.lt (call origin_set_rows &sets)))))
+
+	(fn origin_set_row
+		(:doc "Copy one already validated immutable header without retaining a field loan across later growth.")
+		(params (sets &OriginSets) (identity u32)) (returns OriginSet)
+		(body (let rows &sets/rows) (return rows[identity])))
+
+	(fn origin_set_member
+		(:doc "Copy one member from an already validated header interval.")
+		(params (sets &OriginSets) (position u32)) (returns u32)
+		(body (let members &sets/members) (return members[position])))
+
+	(fn equal_origin_members
+		(:doc "Hash equality only narrows candidates; exact members establish canonical set identity.")
+		(params (sets &OriginSets) (row OriginSet) (members &[]u32)) (returns bool)
+		(body
+			(if (row/count.not-eq members.len) (then (return (bool false))))
+			(for
+				(:doc "Equal sorted intervals have equal stable checked identities in every position.")
+				(let index) (range 0u32 row/count)
+				(body
+					(if
+						(:doc "A single different member distinguishes sets even when their hash and width collide.")
+						(u32:not-eq (call origin_set_member &sets (row/first.add index)) members[index])
+						(then (return (bool false))))))
+			(return (bool true))))
+
+	(fn intern_origin_members
+		(:doc "Canonicalize a sorted unique interval. Invalid member ordering or identity zero remains unknown instead of laundering an incomplete fact.")
+		(params (sets (mut OriginSets)) (members &[]u32)) (returns u32)
+		(body
+			(if members.len.eqz (then (return 0u32)))
+			(let-mut previous 0u32)
+			(let-mut hash fnv1a_seed)
+			(for
+				(:doc "Stable source identities start at one and must already be sorted and unique.")
+				(let index) (range 0u32 members.len)
+				(body
+					(let member members[index])
+					(if (member.not-gt previous) (then (return unknown_origin_set)))
+					(set previous member)
+					(set hash (call fnv1a_u32_le hash member))))
+			(let count (call origin_set_rows &sets))
+			(for
+				(:doc "Only complete exact equality reuses an existing immutable row; collisions retain distinct sets.")
+				(let identity) (range 1u32 count)
+				(body
+					(let row (call origin_set_row &sets identity))
+					(if
+						(:doc "Only identical complete members permit the existing row to be reused.")
+						(bool:and (row/hash.eq hash) (call equal_origin_members &sets row &members))
+						(then (return identity)))))
+			(let first (call origin_member_count &sets))
+			(for
+				(:doc "The caller's scratch interval is separate from the store that may grow.")
+				(let index) (range 0u32 members.len)
+				(body (sets/members.push members[index])))
+			(sets/rows.push (OriginSet.new (first first) (count members.len) (hash hash)))
+			(return count)))
+
+	(fn origin_member_count
+		(:doc "End the member owner's field loan before appending a new immutable interval.")
+		(params (sets &OriginSets)) (returns u32)
+		(body (let members &sets/members) (return members.len)))
+
+	(fn singleton_origin_set
+		(:doc "Intern one stable loan or storage identity in its own caller-selected identity domain.")
+		(params (sets (mut OriginSets)) (member u32)) (returns u32)
+		(body
+			(let members ([]:new ([] u32 1) member))
+			(return (call intern_origin_members (&mut sets) &members))))
+
+	(fn join_origin_sets
+		(:doc "Use an idempotent exact union for control-flow joins; repeated evaluation of unchanged facts returns the same set identity.")
+		(params (sets (mut OriginSets)) (left u32) (right u32)) (returns u32)
+		(body
+			(if
+				(:doc "Unknown state remains unknown even when joined with proven emptiness.")
+				(bool:not (bool:and (call known_origin_set &sets left) (call known_origin_set &sets right)))
+				(then (return unknown_origin_set)))
+			(if (left.eq right) (then (return left)))
+			(if left.eqz (then (return right)))
+			(if right.eqz (then (return left)))
+			(let a (call origin_set_row &sets left))
+			(let b (call origin_set_row &sets right))
+			(let-mut first 0u32)
+			(let-mut second 0u32)
+			(let-mut merged ([]:alloc u32 0u32))
+			(while
+				(:doc "Merge sorted immutable intervals once, retaining a duplicate identity only once.")
+				(bool:or (first.lt a/count) (second.lt b/count))
+				(body
+					(let-mut take_first (first.lt a/count))
+					(let-mut take_second (second.lt b/count))
+					(let-mut value 0u32)
+					(if
+						(:doc "When both intervals remain, compare their next stable identities before advancing either cursor.")
+						(take_first.and take_second)
+						(then
+							(let x (call origin_set_member &sets (a/first.add first)))
+							(let y (call origin_set_member &sets (b/first.add second)))
+							(set take_first (x.not-gt y))
+							(set take_second (y.not-gt x))))
+					(if
+						(:doc "A selected left member may also equal the right member.")
+						take_first
+						(then
+							(set value (call origin_set_member &sets (a/first.add first)))
+							(set first first.inc)))
+					(if
+						(:doc "Equal members advance both cursors while producing only one merged member.")
+						take_second
+						(then
+							(set value (call origin_set_member &sets (b/first.add second)))
+							(set second second.inc)))
+					(merged.push value)))
+			(return (call intern_origin_members (&mut sets) &merged))))
+)
