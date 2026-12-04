@@ -25,5 +25,10 @@ ledgers use O3, strict warnings, ASan and UBSan. No emitted C spelling is an
 oracle. Existing `owned_records`, `optional-array-fields`, `owning-enum-storage`
 and `generic-native-integers` catalogs retain their broader concrete contracts.
 
+`fixed-arguments.wove` substitutes complete fixed-array types for the mixed
+container's generic arguments, then forwards its owning fixed field through a
+generic helper before extracting the same children. It reuses `mixed.probe.c`
+and its exact original allocation/destruction contract.
+
 Run `make test-native/generic-owned-fields/cases.tsv test-native-generic-owned-fields-ledgers`.
 This focused support leaves the broader composition audit in #1357 open.
