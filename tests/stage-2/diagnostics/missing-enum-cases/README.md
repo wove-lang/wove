@@ -20,7 +20,7 @@ metadata and real UTF8/CRLF preserve their actual origins. Integer fallback,
 unresolved subjects, early no-arm value matches, empty declarations, malformed
 arms/binders, ownership, duplicate and result checks keep their precedence.
 
-The native manifest contains 124 JSON/human, check/cc/bin, poisoned-output and
+The native manifest contains 118 JSON/human, check/build, poisoned-output and
 strict accepted-native rows. The graph manifest contains 45 rejects with
 independently authored reason and exact original variant locations. The packet
 unit covers 21 valid/malformed contexts, counts including the largest fixed
