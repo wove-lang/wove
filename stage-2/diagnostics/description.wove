@@ -15,7 +15,7 @@
 	(use wove-file "./source.wove" (only is_source_reason write_source_message write_source_reason write_source_expected))
 
 	(use wove-file "./record.wove"
-		(only (type Diagnostic) (type DiagnosticDescription) (type DiagnosticPacket) diagnostic_text_range diagnostic_with_context))
+		(only (type Diagnostic) (type DiagnosticTextRange) (type DiagnosticDescription) (type DiagnosticPacket) diagnostic_text_range diagnostic_with_context))
 	(use wove-file "./context.wove"
 		(only (value use_after_move) (value named_loan_conflict) (value temporary_loan_conflict)
 			(value uninitialized_owner) (value consumed_owner) (value iteration_loan_conflict) (value possible_loan_conflict)
@@ -65,6 +65,12 @@
 	(use wove-file "../text/copy.wove" (only append_bytes write_bytes))
 	(use wove-file "../text/decimal_write.wove" (only write_decimal_i32))
 
+	(use wove-file "./captured.wove" (only (type CapturedDiagnosticFacts) valid_captured_type_ranges))
+
+	(use wove-file "./operation_signatures.wove" (only write_operation_signature_message))
+
+	(use wove-file "./context.wove" (only (value generic_operation_signature_mismatch)))
+
 	(use wove-file "./context.wove" (only (value non_callable_binding)))
 	(use wove-file "./non_callable.wove" (only write_non_callable_message))
 	(let non_callable_reason "call.non_callable_binding")
@@ -76,6 +82,10 @@
 	(let field_namespace "field")
 	(let struct_label "struct declared here")
 	(let field_help "Inspect the fields declared by this struct.")
+	(let operation_signature_reason "generic.operation_signature_mismatch")
+	(let operation_signature_label "required operation signature declared here")
+	(let operation_declaration_label "supplied operation declared here")
+	(let operation_signature_help "Supply a concrete operation with the exact required parameter and result contracts.")
 	(let empty "")
 	(let name_open " '")
 	(let name_close "'")
@@ -298,7 +308,8 @@
 
 	(fn write_message
 		(:doc "Choose the primary explanation from the checker's explicit semantic reason.")
-		(params (reason u32) (counts ArgumentCounts) (actual u32) (name &[]u8) (reference &[]u8) (fallback &[]u8) (output (mut []u8))) (returns WriteResult)
+		(params (reason u32) (counts ArgumentCounts) (actual u32) (name &[]u8) (reference &[]u8) (fallback &[]u8)
+			(expected_signature &[]u8) (actual_signature &[]u8) (output (mut []u8))) (returns WriteResult)
 		(body
 			(if (call is_emission_name_reason reason) (then (return (call write_emission_name_message reason (&mut output) (call written_offset 0u32)))))
 			(if (call is_source_reason reason) (then (return (call write_source_message reason (&mut output) (call written_offset 0u32)))))
@@ -307,6 +318,7 @@
 				(reason.eq enum_payload_arity_mismatch)
 				(then (return (call write_enum_payload_arity_message counts (&mut output)))))
 			(if (reason.eq duplicate_enum_case) (then (return (call write_bytes &duplicate_enum_case_message (&mut output) (call written_offset 0u32)))))
+			(if (reason.eq generic_operation_signature_mismatch) (then (return (call write_operation_signature_message &expected_signature &actual_signature (&mut output)))))
 			(if (reason.eq struct_field_initializer_value_count) (then (return (call write_bytes &initializer_value_count_message (&mut output) (call written_offset 0u32)))))
 			(if (reason.eq return_value_count) (then (return (call write_return_value_message counts (&mut output)))))
 			(if (reason.eq fixed_call_arity) (then (return (call write_arity_message &function_message &name counts (&mut output)))))
@@ -341,6 +353,7 @@
 		(:doc "Write the stable semantic reason independently of the numeric public error code.")
 		(params (reason u32) (output (mut []u8)) (offset WriteResult)) (returns WriteResult)
 		(body
+			(if (reason.eq generic_operation_signature_mismatch) (then (return (call write_bytes &operation_signature_reason (&mut output) offset))))
 			(if (call is_emission_name_reason reason) (then (return (call write_emission_name_reason reason (&mut output) offset))))
 			(if (call is_source_reason reason) (then (return (call write_source_reason reason (&mut output) offset))))
 			(if (reason.eq use_after_move) (then (return (call write_bytes &moved_reason (&mut output) offset))))
@@ -390,6 +403,7 @@
 		(:doc "Label the recorded cause without interpreting rendered text or searching compiler state.")
 		(params (reason u32) (output (mut []u8)) (offset WriteResult)) (returns WriteResult)
 		(body
+			(if (reason.eq generic_operation_signature_mismatch) (then (return (call write_bytes &operation_signature_label (&mut output) offset))))
 			(if (call is_source_reason reason) (then (return (call write_bytes &opener_label (&mut output) offset))))
 			(if (reason.eq unresolved_struct_field) (then (return (call write_bytes &struct_label (&mut output) offset))))
 			(if (reason.eq non_callable_binding) (then (return (call write_bytes &non_callable_label (&mut output) offset))))
@@ -419,6 +433,7 @@
 		(:doc "Describe only supported forms selected by the checker's retained reason and facts.")
 		(params (reason u32) (counts ArgumentCounts) (boolean_operator u32) (output (mut []u8)) (offset WriteResult)) (returns WriteResult)
 		(body
+			(if (reason.eq generic_operation_signature_mismatch) (then (return (call write_bytes &operation_signature_help (&mut output) offset))))
 			(if
 				(:doc "The prepared closed Boolean identity selects safe expression guidance, never a guessed conversion.")
 				((reason.eq scalar_operator_operand_type_mismatch).and boolean_operator.gtz)
@@ -442,14 +457,52 @@
 			(description DiagnosticDescription.alloc) (bytes ([]:alloc u8 0u32))))))
 
 	(fn describe_diagnostic
+		(:doc "Use the ordinary owned packet path without allocating a placeholder facts owner.")
+		(params (diagnostic Diagnostic) (fallback &[]u8)
+			(file &[]u8) (source &[]u8) (available bool)
+			(binding_file &[]u8) (binding_source &[]u8) (binding_available bool)
+			(related_file &[]u8) (related_source &[]u8) (related_available bool)) (returns DiagnosticPacket)
+		(body
+			(return (call describe_captured_diagnostic diagnostic &fallback 0u32
+				(call diagnostic_text_range 0u32 0u32) (call diagnostic_text_range 0u32 0u32) &empty
+				&file &source available &binding_file &binding_source binding_available
+				&related_file &related_source related_available))))
+
+	(fn describe_diagnostic_with_facts
+		(:doc "Borrow one captured facts owner only while the ordinary packet builder copies every retained byte.")
+		(params (diagnostic Diagnostic) (fallback &[]u8) (facts &CapturedDiagnosticFacts)
+			(file &[]u8) (source &[]u8) (available bool)
+			(binding_file &[]u8) (binding_source &[]u8) (binding_available bool)
+			(related_file &[]u8) (related_source &[]u8) (related_available bool)) (returns DiagnosticPacket)
+		(body
+			(return (call describe_captured_diagnostic diagnostic &fallback facts/reason facts/expected facts/actual &facts/bytes
+				&file &source available &binding_file &binding_source binding_available
+				&related_file &related_source related_available))))
+
+	(fn describe_captured_diagnostic
 		(:doc "Own the shared description and exact original snapshots before any compiler workspace can be released.")
 		(params (diagnostic Diagnostic) (fallback &[]u8)
+			(captured_reason u32) (captured_expected DiagnosticTextRange) (captured_actual DiagnosticTextRange) (captured_bytes &[]u8)
 			(file &[]u8) (source &[]u8) (available bool)
 			(binding_file &[]u8) (binding_source &[]u8) (binding_available bool)
 			(related_file &[]u8) (related_source &[]u8) (related_available bool))
 		(returns DiagnosticPacket)
 		(body
 			(let-mut context diagnostic/context)
+			(if
+				(:doc "An operation mismatch preserves only its source primary and the two already checked declaration locations.")
+				(context/reason.eq generic_operation_signature_mismatch)
+				(then
+					(let binding context/binding)
+					(let required context/related)
+					(context.set (call no_diagnostic_context))
+					(if
+						(:doc "Unrelated codes, argv packets and warnings retain their ordinary fallback without signature facts.")
+						(diagnostic/warning.not.and ((diagnostic/code.eq 24u32).and (diagnostic/location.eq 1u32)))
+						(then
+							(context/reason.set generic_operation_signature_mismatch)
+							(context/binding.set binding)
+							(context/related.set required)))))
 			(if
 				(:doc "The binding reason belongs solely to non-warning Source24; normalize its optional type and discard unrelated arity, mismatch and availability fields.")
 				(context/reason.eq non_callable_binding)
@@ -813,6 +866,21 @@
 									((first/start.lt first/end).and (diagnostic/start.not-lt first/end))))
 								(then (context/related.set first)))))))
 			(let non_callable (context/reason.eq non_callable_binding))
+			(let signature_facts ((context/reason.eq generic_operation_signature_mismatch).and
+				(call valid_captured_type_ranges captured_reason generic_operation_signature_mismatch
+					captured_bytes.len captured_expected captured_actual)))
+			(let-mut expected_first 0u32)
+			(let-mut expected_last 0u32)
+			(let-mut actual_first 0u32)
+			(let-mut actual_last 0u32)
+			(if
+				(:doc "Only validated complete payload ranges can form borrowed views while the packet copies their bytes.")
+				signature_facts
+				(then
+					(expected_first.set captured_expected/start) (expected_last.set captured_expected/end)
+					(actual_first.set captured_actual/start) (actual_last.set captured_actual/end)))
+			(let expected_signature &(captured_bytes.range expected_first expected_last))
+			(let actual_signature &(captured_bytes.range actual_first actual_last))
 			(let typed ((call has_local_assignment_type_facts context).or ((call has_struct_field_initializer_type_facts context).or ((call has_control_condition_type_facts context).or ((call has_struct_field_store_value_type_facts context).or ((call has_array_store_value_type_facts context).or (((call has_array_index_type_facts context).or ((call has_array_range_bound_type_facts context).or ((call has_array_allocation_count_type_facts context).or ((((((call has_array_repeat_value_type_facts context).or (call has_array_push_value_type_facts context)).or (call has_array_reserve_capacity_type_facts context)).or (call has_array_truncate_length_type_facts context)).or (call has_enum_payload_type_facts context)).or (call has_array_list_element_type_facts context))))).or
 				((call has_operator_type_facts context).or ((call has_argument_type_facts context).or (call has_return_type_facts context))))))))))
 			(let source_reason (call is_source_reason context/reason))
@@ -899,7 +967,8 @@
 			(let actual_width (call scalar_name_width context/argument_types/actual))
 			(let scalar_width (expected_width.add actual_width))
 			(let extra_types (scalar_width.to-u64.add scalar_width.to-u64))
-			(let extra (extra_types.add (parameter.len.to-u64.add 10u64)))
+			(let signature_width (expected_signature.len.to-u64.add actual_signature.len.to-u64))
+			(let extra (extra_types.add ((signature_width.add signature_width).add (parameter.len.to-u64.add 10u64))))
 			(let required (u64:add 2048u64 (extra.add (names.add (sources.add (fallback.len.to-u64.add name_bytes))))))
 			(let fits ((u64:MAX-U32.lt required).not))
 			(let-mut capacity 0u32)
@@ -941,7 +1010,7 @@
 										(:doc "The repeated name and namespace supply the same owned duplicate explanation to both renderers.")
 										duplicate
 										(then (let packet_write_2 (call write_duplicate_declaration_message context/declaration_kind &declaration_name (&mut bytes))) (if packet_write_2/complete.not (then (return (call empty_packet_bytes (call diagnostic_with_context diagnostic diagnostic/file context))))) (message_end.set packet_write_2/next))
-										(else (let packet_write_3 (call write_message context/reason context/arguments context/argument_types/actual &name &reference &fallback (&mut bytes))) (if packet_write_3/complete.not (then (return (call empty_packet_bytes (call diagnostic_with_context diagnostic diagnostic/file context))))) (message_end.set packet_write_3/next)))))))
+										(else (let packet_write_3 (call write_message context/reason context/arguments context/argument_types/actual &name &reference &fallback &expected_signature &actual_signature (&mut bytes))) (if packet_write_3/complete.not (then (return (call empty_packet_bytes (call diagnostic_with_context diagnostic diagnostic/file context))))) (message_end.set packet_write_3/next)))))))
 					(if
 						(:doc "Only complete integer facts publish a literal reason; generic numeric-code overlaps remain unchanged.")
 						integer_literal
@@ -968,7 +1037,12 @@
 												(:doc "An indirect call identifies its written binding without claiming it is a named function declaration.")
 												(bool:or non_callable (bool:or (context/reason.eq indirect_call_arity) (context/reason.eq indirect_argument_type_mismatch)))
 												(then (binding_label_end.set (call append_bytes &indirect_called_label (&mut bytes) name_end)))
-												(else (binding_label_end.set (call append_bytes &binding_label (&mut bytes) name_end))))))))))
+												(else
+											(if
+												(:doc "The operation subject is its resolved concrete declaration rather than a runtime call target.")
+												(context/reason.eq generic_operation_signature_mismatch)
+												(then (binding_label_end.set (call append_bytes &operation_declaration_label (&mut bytes) name_end)))
+												(else (binding_label_end.set (call append_bytes &binding_label (&mut bytes) name_end))))))))))))
 					(let packet_write_7 (call write_related_label context/reason (&mut bytes) (call written_offset binding_label_end))) (if packet_write_7/complete.not (then (return (call empty_packet_bytes (call diagnostic_with_context diagnostic diagnostic/file context))))) (related_label_end.set packet_write_7/next)
 					(file_end.set (call append_bytes &file (&mut bytes) related_label_end))
 					(source_end.set (call append_bytes &source (&mut bytes) file_end))
@@ -1009,6 +1083,16 @@
 					(let actual (call write_scalar_name context/argument_types/actual (&mut bytes) (call written_offset reference_namespace_end)))
 					(if actual/complete.not (then (return (call empty_packet_bytes (call diagnostic_with_context diagnostic diagnostic/file context)))))
 					(actual_type_end.set actual/next)))
+
+			(if
+				(:doc "The complete operation contract text is copied into the same owned packet as its message and source snapshots.")
+				(fits.and signature_facts)
+				(then
+					(let expected_write (call write_bytes &expected_signature (&mut bytes) (call written_offset reference_namespace_end)))
+					(let actual_write (call write_bytes &actual_signature (&mut bytes) expected_write))
+					(if actual_write/complete.not (then (return (call empty_packet_bytes (call diagnostic_with_context diagnostic diagnostic/file context)))))
+					(expected_type_end.set expected_write/next)
+					(actual_type_end.set actual_write/next)))
 
 			(let-mut source_expected_end actual_type_end)
 			(if

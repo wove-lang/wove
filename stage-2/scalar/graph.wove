@@ -21,7 +21,9 @@
 
 	(use wove-file "./descriptor/types.wove" (only intern_optional_descriptor optional_descriptor_type descriptor_payload descriptor_owner_type))
 
-	(use wove-file "../diagnostics/context.wove" (only (type SourceLocation) no_source_location no_call_arity (value duplicate_struct_field_initializer)))
+	(use wove-file "../diagnostics/captured.wove" (only (type CapturedDiagnosticFacts) no_captured_diagnostic_facts clear_captured_diagnostic_facts store_captured_diagnostic_facts))
+
+	(use wove-file "../diagnostics/context.wove" (only (type SourceLocation) (type DiagnosticContext) no_source_location no_call_arity no_diagnostic_context (value generic_operation_signature_mismatch) (value duplicate_struct_field_initializer)))
 
 	(use wove-file "../source/scan.wove" (only check_source_form semantic_tree_rows build_semantic_tree (type FormCheck) (type SourceNode)))
 
@@ -83,11 +85,15 @@
 	(use wove-file "./generics/workspace.wove" (only original_tree_rows))
 	(use wove-file "./generics/functions.wove" (only expand_graph_functions (type FunctionInstance)))
 
+	(use wove-file "./generics/diagnostics.wove" (only capture_operation_signatures))
+
+	(use wove-file "./generics/requirements.wove" (only operation_requirement check_operation_requirement))
+
 	(use wove-file "./generics/selector_uses.wove" (only defer_uninstantiated_selectors))
 
 	(use wove-file "./specializations.wove" (only register_module_specializations validate_record_template_constants))
 
-	(use wove-file "./records.wove" (only scope_at read_checked_template_parameters register_module_records register_module_record_arrays register_owned_rows order_record_layouts validate_record_array_fields declaration_kind find_native_node find_native_definition native_value_type is_borrowed_descriptor_layout is_native_integer native_exact_scalar_type is_native_record is_record_type record_type record_index buffered_record_type optional_record_borrow_type is_place_reference is_mutable_place_reference place_reference_target byte_rows_owner_type slice_element_type is_callable_type check_array_extent intern_fixed_array find_fixed_array_type (type ScalarRecord)))
+	(use wove-file "./records.wove" (only scope_at specialization_first read_checked_template_parameters register_module_records register_module_record_arrays register_owned_rows order_record_layouts validate_record_array_fields declaration_kind find_native_node find_native_definition native_value_type is_borrowed_descriptor_layout is_native_integer native_exact_scalar_type is_native_record is_record_type record_type record_index buffered_record_type optional_record_borrow_type is_place_reference is_mutable_place_reference place_reference_target byte_rows_owner_type slice_element_type is_callable_type check_array_extent intern_fixed_array find_fixed_array_type (type ScalarRecord)))
 
 	(use wove-file "./optional/types.wove" (only register_optional_records))
 
@@ -103,7 +109,7 @@
 
 	(use wove-file "./plan.wove" (only register_function register_concrete_function read_parameters register_module_bindings (type FunctionScope)))
 
-	(use wove-file "./function_rows.wove" (only find_parameter function_with_specialization (type ScalarFunction) (type ScalarParameter)))
+	(use wove-file "./function_rows.wove" (only find_function_instance find_parameter function_with_specialization (type ScalarFunction) (type ScalarParameter)))
 
 	(use wove-file "./flow.wove" (only block_statement (type ScalarStatement)
 			(value c_constant_binding) (value c_readonly_binding) (value c_writable_binding) (value c_macro_binding) (value c_lossless_macro_binding) (value c_null_value_binding)))
@@ -115,7 +121,7 @@
 		(fields (rows i32) (file i32) (start u32) (end u32) (error u32)))
 	(struct GraphSignatures
 		(:doc "Report the checked definition counts and selected entry point before planning graph bodies.")
-		(fields (functions i32) (params i32) (records i32) (entry i32) (file i32) (start u32) (end u32) (error u32) (literal_reason u32) (integer_type u32) (declaration_location SourceLocation)))
+		(fields (functions i32) (params i32) (records i32) (entry i32) (file i32) (start u32) (end u32) (error u32) (literal_reason u32) (integer_type u32) (declaration_location SourceLocation) (context DiagnosticContext)))
 
 	(fn graph_form_matches
 		(:doc "Accept only resolver-produced facts for the same canonical source range and target context in the live CLI snapshot.")
@@ -285,7 +291,7 @@
 		(returns GraphSignatures)
 		(body
 			(return (GraphSignatures.new (functions functions) (params params) (records records)
-				(entry entry) (file file) (start start) (end end) (error error) (literal_reason 0u32) (integer_type 0u32) (declaration_location (call no_source_location))))))
+				(entry entry) (file file) (start start) (end end) (error error) (literal_reason 0u32) (integer_type 0u32) (declaration_location (call no_source_location)) (context (call no_diagnostic_context))))))
 
 	(fn register_file_signatures
 		(:doc `Check this file's active signatures with the complete graph type table.`)
@@ -1603,16 +1609,30 @@
 			(return (call signatures_result 0i32 0i32 views_checked/records -1i32 0i32 0u32 0u32 0u32))))
 
 	(fn prepare_graph_signatures
+		(:doc "Keep standalone checked-table callers on the same signature implementation without retaining unused diagnostic text.")
+		(params (arena &[]u8) (files &[]SuppliedFile) (modules &[]GraphModule)
+			(trees (mut []ScalarTree)) (bindings (mut BindingView)) (root i32) (context SelectionContext) (nodes (mut []SourceNode))
+			(functions (mut []ScalarFunction)) (parameters (mut []ScalarParameter)) (records (mut []ScalarRecord))
+			(statements (mut []ScalarStatement)) (expressions (mut []ScalarExpression)) (selected &[]SelectedDeclaration) (views &[]ModuleRead) (count i32)
+			(flags &[]u8)) (returns GraphSignatures)
+		(body
+			(let-mut captured (call no_captured_diagnostic_facts))
+			(return (call prepare_graph_signatures_with_facts &arena &files &modules (&mut trees) (&mut bindings) root context
+				(&mut nodes) (&mut functions) (&mut parameters) (&mut records) (&mut statements) (&mut expressions)
+				&selected &views count &flags (&mut captured)))))
+
+	(fn prepare_graph_signatures_with_facts
 		(:doc `Register values and signatures after native scalar categories are established.`)
 		(params (arena &[]u8) (files &[]SuppliedFile) (modules &[]GraphModule)
 			(trees (mut []ScalarTree)) (bindings (mut BindingView)) (root i32) (context SelectionContext) (nodes (mut []SourceNode))
 			(functions (mut []ScalarFunction)) (parameters (mut []ScalarParameter)) (records (mut []ScalarRecord))
 			(statements (mut []ScalarStatement)) (expressions (mut []ScalarExpression)) (selected &[]SelectedDeclaration) (views &[]ModuleRead) (count i32)
-			(flags &[]u8))
+			(flags &[]u8) (captured (mut CapturedDiagnosticFacts)))
 		(returns GraphSignatures)
 		(body
 			(let-mut instantiation ([]:alloc InstantiationCursor 1u32))
 			(instantiation.set 0u32 (InstantiationCursor.new (next_node (call original_tree_rows &trees)) (next_record count)))
+			(call clear_captured_diagnostic_facts (&mut captured))
 			(let-mut next_record count)
 			(let templates (call validate_record_template_constants &arena &nodes
 				&records (&mut bindings) count))
@@ -1735,6 +1755,57 @@
 				(:doc "Finish all instantiated Wove signatures before registering native calls.")
 				specialized/error.gtz
 				(then (return specialized)))
+			(let-mut instance_index 0i32)
+			(while
+				(:doc "Every explicit operation requirement is checked after concrete signatures exist, independently of whether a body calls it.")
+				(instance_index.lt function_count)
+				(body
+					(let instance function_instances[instance_index.to-u32])
+					(let template nodes[instance/original.to-u32])
+					(let generic (call function_generic_list &arena &nodes template))
+					(let generic_parts (call form_parts &arena &nodes nodes[generic.to-u32]))
+					(let-mut formal generic_parts/operands)
+					(let-mut actual (call specialization_first &arena &nodes instance/site))
+					(while
+						(:doc "Validated argument kinds and order already belong to this specialization's stable identity.")
+						formal.not-ltz
+						(body
+							(let parameter nodes[formal.to-u32])
+							(let required (call operation_requirement &arena &nodes parameter))
+							(if
+								(:doc "Untyped operation parameters keep their existing body-based checks and incur no signature-fact allocation.")
+								required.not-ltz
+								(then
+									(let argument nodes[actual.to-u32])
+									(let target (call find_function_instance &functions argument/generic_value.to-i32))
+									(if
+										(:doc "Only an already registered concrete Wove function supplies an actual signature.")
+										target.ltz
+										(then (return (call signatures_result specialized/functions specialized/params specialized/records
+											specialized/entry instance/site_file (argument/start.sub instance/site_base)
+											(argument/end.sub instance/site_base) 23u32))))
+									(let checked (call check_operation_requirement &arena &nodes &records (&mut bindings)
+										(call scope_at instance/file files[instance/file.to-u32]/source_start)
+										(required.add (instance/declaration.sub instance/original))
+										(call scope_at instance/site_file instance/site_base) actual functions[target.to-u32] &parameters))
+									(if
+										(:doc "Keep the checker's original argument or requirement range before any generic body is planned.")
+										checked/error.gtz
+										(then
+											(let-mut rejected (call signatures_result specialized/functions specialized/params specialized/records
+												specialized/entry checked/file checked/start checked/end checked/error))
+											(if
+												(:doc "Only two resolved but unequal signatures select the operation-mismatch reason; malformed requirements keep their own reader diagnostic.")
+												(checked/actual_known.and (checked/error.eq 24u32))
+												(then
+													(call store_captured_diagnostic_facts (&mut captured) (call capture_operation_signatures &checked &arena &nodes &records &files))
+													(rejected/context/reason.set generic_operation_signature_mismatch)
+													(rejected/context/binding.set checked/declaration)
+													(rejected/context/related.set checked/required)))
+											(return rejected)))))
+							(actual.set nodes[actual.to-u32]/next_sibling)
+							(formal.set parameter/next_sibling)))
+					(instance_index.set instance_index.inc)))
 			(let native (call register_graph_bridges &arena &files
 				&trees &nodes (&mut bindings)
 				(&mut functions) (&mut parameters) &records specialized context &flags))
