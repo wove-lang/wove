@@ -79,6 +79,15 @@ Array lengths, capacities, allocation and growth counts, indices, and array rang
 
 `([] T)` owns growable storage; `([] T N)` is an inline fixed layout. Borrow permissions wrap the referred-to type: `(& ([] T))`, `(mut ([] T))`, `(& Header)`, or `(mut i32)`. An exact view keeps its extent inside the array form, such as `(& ([] u8 4))`. A fixed or exact extent can be a bare nonnegative decimal, an exact `u32` constant or expression, or a `u32` generic constant. The entry argument type is `(& ([] (& ([] u8))))`; its rows are shared byte descriptors, distinct from a view of owning byte arrays `(& ([] ([] u8)))`. These forms preserve the same element, lifetime, and mutability checks.
 
+A generic struct can declare an owned-array field such as
+`(struct Buffer (generic (type T)) (fields (items ([] T))))`.
+Each application uses its exact concrete element type, including through mixed
+fixed and owned array layers. For example, `([] ([] T N))` and `([] ([] T) N)`
+keep their different layouts and ownership. These fields follow the same
+construction, mutation, move and recursive cleanup rules as their concrete
+counterparts. The containing owner remains noncopyable; existing type-argument,
+layout and loan requirements still apply.
+
 An enum with an owning payload can be stored in a struct field, fixed array,
 or heap array. Initialize it from a fresh value or an explicit move; owning
 enums remain noncopyable. A consuming match extracts the active payload. A
