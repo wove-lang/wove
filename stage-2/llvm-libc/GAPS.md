@@ -1986,6 +1986,28 @@ normal Actions destruction, and checked strings retain their embedded-NUL guard.
 The same fixtures supply bounded native Linux runtime controls for its
 extension actions; cross-target header checks are not runtime proof.
 
+## Native constant caller-buffer extents
+
+`ctermid` uses the selected `<stdio.h>` `L_ctermid` capacity and
+`if_indextoname` uses `<net/if.h>` `IF_NAMESIZE`. Both accept caller-owned
+native `Char` storage and copy the returned NUL-terminated text before the
+borrow ends. A null result remains absent; a present empty string remains
+present, including the native `ctermid` failure representation. These forms
+require a caller buffer and do not accept null input.
+
+The generic `(c-ext-array buffer COUNT)` contract resolves a non-parameter
+atom through the same selected canonical integer constant machinery as native
+inline fields. Local constants and imported/renamed constants retain their
+original C spelling. Count parameters take precedence. Existing native integer
+extent checks reject negative, oversized or insufficient bounds before the
+native call, without narrowing or changing its arguments. Shared and writable
+loans retain their ordinary element and lifetime rules. Clang remains the
+native declaration and expression authority.
+
+`tmpnam` has the analogous `L_tmpnam` capacity but remains deliberately unbound:
+it is obsolescent, and its result does not reserve the generated pathname.
+This limitation is no longer a missing constant-extent or snapshot contract.
+
 ## Remaining contracts from this screening
 
 | Header | Native contract that needs more work |
@@ -2021,7 +2043,7 @@ source and the coverage sections above identify the contracts already enabled.
 | `signal.h` `pthread_kill` and the deprecated XSI/BSD group | Use an explicit native pthread handle contract and select supported legacy declarations and callback records by target. |
 | `spawn.h` extensions in the disabled note | The ordinary directory, closefrom and inherited-descriptor actions are exposed by #1239 using existing contracts and actual header availability. Screen scheduling separately. Darwin architecture/port APIs still need their native types, output arrays and retained exception-port contracts; those requirements do not apply to ordinary file actions. |
 | `stdio.h` `NULL` | Bind a pointer-valued header constant with an explicit nullable native pointer contract. |
-| `stdio.h` `tmpnam` | Check caller storage against the actual header's `L_tmpnam` extent and track any result alias. |
+| `stdio.h` `tmpnam` | Native constant caller-buffer extents and owned result snapshots are supported. This obsolescent name generator remains unbound; generating a name does not reserve a file. Prefer `tmpfile`, `mkstemp`, or `mkdtemp`. |
 | `stdio.h` `setbuf`, `setvbuf` | Track buffer storage retained until the stream closes. |
 | `stdio.h` `sprintf`, `fscanf`, `scanf`, and `sscanf` | Bound the unbounded output of `sprintf` and model format-directed writable tail arguments for the scanning functions. |
 | `stdio.h` `vfprintf`, `vprintf`, `vsprintf`, `vsnprintf`, `vfscanf`, `vscanf`, and `vsscanf` | Represent native `va_list` storage and `va_copy` or `va_end` lifetime rules alongside the format contracts. |
@@ -2599,8 +2621,7 @@ unspecified. The grouped native fixture checks both provider origins, ordinary
 and native-width signed counts, forwarding/evaluation effects, zero/negative
 calls, suffix guards and owner cleanup. [Linux manual](https://man7.org/linux/man-pages/man3/swab.3.html).
 
-`ctermid` belongs to `<stdio.h>`. A private forced-NULL snapshot proof does not
-supply its full caller-buffer interface: that form requires at least native
-`L_ctermid` storage independently of an ordinary count argument. The generic
-native-constant extent requirement remains a gap; no fixed size or NULL-only
-substitute is published as complete support.
+`ctermid` belongs to `<stdio.h>` and now uses the selected native `L_ctermid`
+caller-buffer contract described above. The historical forced-NULL proof stays
+NULL-only; it is not qualification of the caller-buffer form. Nullable input
+arrays remain a separate capability.

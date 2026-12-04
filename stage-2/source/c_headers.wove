@@ -21,7 +21,7 @@
 	(use wove-file "./c_scope.wove" (only read_bridge_policy project_bridge declaring_c_bridge))
 	(use wove-file "./c_dependencies.wove" (only find_bridge_dependency))
 	(use wove-file "./c_markers.wove" (only read_c_optional read_c_null_value read_c_value_macro read_c_lossless_macro read_c_macro_discard read_c_macro_integer_literal read_c_static_mut_cstr (type CMarker)))
-	(use wove-file "../c/arguments.wove" (only (value c_open_variadic_tail)))
+	(use wove-file "../c/arguments.wove" (only (value c_open_variadic_tail) (value c_constant_array_count)))
 	(use wove-file "./c_formals.wove" (only is_c_fixed_formal read_c_fixed_formal c_formal_name next_c_value_formal find_c_fixed_formal))
 	(use wove-file "./functions.wove" (only read_return_origin))
 	(use wove-file "./c_tokens.wove" (only c_macro_token_mode))
@@ -886,6 +886,11 @@
 				contracts/error.gtz
 				(then (return (call c_member_error contracts/start contracts/end
 					contracts/error))))
+			(let extents (call read_c_array_constants &source &nodes (&mut arguments) bridge context &flags))
+			(if
+				(:doc "Native extent names use the same selected constant contract as native inline fields.")
+				extents/error.gtz
+				(then (return extents)))
 			(if
 				(:doc "A local snapshot names one source and has no separate native callee contract.")
 				snapshot/from.not-ltz
@@ -1427,6 +1432,73 @@
 				(native_type declaration) (drop_start drop_start) (drop_end drop_end)
 				(type_start native/start) (type_end native/end) (namespace 1u32) (optional optional)
 				(scalar_typedef (optional.and scalar)) (value_macro (bool false)) (value_lossless (bool false)) (null_value (bool false)) (wove_result_layout (bool false)) (macro_arity -1i32) (native_known (bool true)) (signature_known (bool true)) (drop_known drop_known) (type_known (bool true))))))
+
+	(fn read_c_extent
+		(:doc "Resolve a native integer constant in its defining selected bridge without inventing or narrowing its C value.")
+		(params (source &[]u8) (nodes &[]SourceNode) (extent i32) (bridge i32)
+			(context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+		(body
+			(let node nodes[extent.to-u32])
+			(let-mut constant (call find_c_declaration &source &nodes bridge
+				&source node/start node/end 2u32 context &flags))
+			(if
+				(:doc "A private bridge alias follows its original value declaration; local declarations retain their existing precedence.")
+				(constant/error.eqz.and constant/declaration.ltz)
+				(then
+					(let dependency (call find_bridge_dependency &source &nodes bridge node/start node/end 2u32))
+					(if
+						(:doc "Different canonical imports cannot silently share one extent spelling.")
+						dependency/duplicate.not-ltz
+						(then (return (call c_member_error node/start node/end 30u32))))
+					(if
+						(:doc "Retain the defining scope for a native integer alias and every authored constant property.")
+						dependency/declaration.not-ltz
+						(then
+							(let definition dependency/declaration)
+							(let original nodes[definition.to-u32])
+							(let parts (call form_parts &source &nodes original))
+							(constant.set (call read_c_value &source &nodes definition
+								(call import_keyword &source nodes[parts/head.to-u32]) original parts
+								(call declaring_c_bridge &source &nodes original) context &flags))))))
+			(if
+				(:doc "Missing, inactive and malformed constant contracts retain the authored extent's location.")
+				(constant/error.gtz.or constant/declaration.ltz)
+				(then (return (call c_member_error node/start node/end 23u32))))
+			(let parts (call form_parts &source &nodes nodes[constant/declaration.to-u32]))
+			(if
+				(:doc "Storage bindings and string or null constants cannot describe an integer constant extent.")
+				(((call import_keyword &source nodes[parts/head.to-u32]).not-eq 14u32).or
+					(bool:or constant/null_value
+						(bool:and constant/native_type.not-gtz
+							((call is_builtin_integer
+								(call source_builtin_type &source nodes[parts/operands.to-u32])).not))))
+				(then (return (call c_member_error node/start node/end 23u32))))
+			(return constant)))
+
+	(fn read_c_array_constants
+		(:doc "Replace each non-formal array extent atom with the shared resolver's canonical native constant declaration.")
+		(params (source &[]u8) (nodes &[]SourceNode) (arguments (mut []CArgument)) (bridge i32)
+			(context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+		(body
+			(let-mut index 0u32)
+			(while
+				(:doc "Literal and formal counts retain their original representation and precedence.")
+				(index.lt arguments.len)
+				(body
+					(let argument arguments[index])
+					(if
+						(:doc "Only the symbolic array sentinel requests canonical native constant resolution.")
+						(argument/count.eq c_constant_array_count)
+						(then
+							(let constant (call read_c_extent &source &nodes argument/size bridge context &flags))
+							(if constant/error.gtz (then (return constant)))
+							(arguments.set index (CArgument:new (mode argument/mode)
+								(size constant/declaration) (count argument/count) (literal_count argument/literal_count)
+								(init_statuses argument/init_statuses) (integer argument/integer) (scalar_ref argument/scalar_ref)
+								(record_reference argument/record_reference) (nullable_reference argument/nullable_reference)
+								(owner_mode argument/owner_mode) (nullable argument/nullable)))))
+					(index.set index.inc)))
+			(return (call c_member_error 0u32 0u32 0u32))))
 
 	(fn find_c_declaration
 		(:doc `Resolve and check a C header's selected function, type, or value.`)
