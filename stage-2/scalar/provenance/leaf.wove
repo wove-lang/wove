@@ -64,6 +64,33 @@
 				(LoanOrigins.new (identity loans)) old/direct_storage &components))
 			(return (call retain_checked_shape (&mut context/values) projected old/checked_shape))))
 
+
+	(fn checked_formal_view_shape
+		(:doc "Represent the already checked shared formal's descriptor layers under the same caller loan. Only origin-free leaves and read-only views have a complete shape; no local heap, scoped record or mutable descriptor is invented.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (type u32)
+			(loans LoanOrigins)) (returns u32)
+		(body
+			(if
+				(:doc "A scalar or other checked origin-free leaf carries no backing of its own.")
+				(call origin_free_value_type &records type)
+				(then
+					(let value (call proven_leaf_value (&mut context/values) type))
+					(return (call retain_checked_shape (&mut context/values) value (bool true)))))
+			(if
+				(:doc "The existing formal contract can describe shared nested views without granting exclusive or unrepresented retaining payloads a new proof.")
+				(bool:or (bool:not (call is_readable_slice type)) (call is_writable_slice type))
+				(then (return 0u32)))
+			(let element (call slice_element_type &records type))
+			(if
+				(:doc "Every recursive shared descriptor code strictly decreases, so malformed recursive encodings cannot produce an unbounded or cyclic shape proof.")
+				(element.eqz.or (element.not-lt type))
+				(then (return 0u32)))
+			(let summary (call checked_formal_view_shape (&mut context) &records element loans))
+			(if summary.eqz (then (return 0u32)))
+			(let value (call intern_array_provenance_value (&mut context/values) type element some_inline_elements
+				loans (StorageOrigins.new (identity 0u32)) summary))
+			(return (call retain_checked_shape (&mut context/values) value (bool true)))))
+
 	(fn checked_leaf_provenance
 		(:doc "Transfer one finalized checked row in its actual evaluation order. The caller retains the result before releasing operand temporaries and separately validates access, copyability, shape and destination lifetime.")
 		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord)
@@ -122,6 +149,20 @@
 									(return (call known_origin_transfer &context projected))))
 							(return (call unknown_provenance_transfer))))
 					(return (call known_origin_transfer &context binding/value))))
+
+			(if
+				(:doc "A canonical shared formal can contain shared descriptors, as argv does. Every nested descriptor keeps that exact formal's caller-backed loan rather than becoming an unknown or loan-free child.")
+				(bool:and (bool:or (row/kind.eq 2u32) (bool:and (row/kind.eq 35u32) row/borrowed_owner.not))
+					(row/target.not-ltz.and (bool:not (call is_writable_slice row/type))))
+				(then
+					(let identity site.to-u32.inc)
+					(let registered (call register_provenance_loan (&mut context/loans) identity site
+						(PlaceOrigin.new (target row/target) (local (bool false)) (path row/projection)) (bool false)))
+					(if registered.not (then (return (call unknown_provenance_transfer))))
+					(let loans (call singleton_origin_set (&mut context/values/loan_sets) identity))
+					(let value (call checked_formal_view_shape (&mut context) &records row/type (LoanOrigins.new (identity loans))))
+					(return (call known_origin_transfer &context value))))
+
 			(if
 				(:doc "Direct owner, formal and fixed-storage loans use existing checked origin metadata; retaining element shapes require the later storage transfer, never a fabricated empty payload.")
 				(bool:and (row/target.not-ltz.and
