@@ -423,6 +423,20 @@ Clang enforces the actual member's qualifiers and addressability, including
 replacement, unions and additional escaping reference lifetimes are outside
 this scalar-store rule.
 
+`c-ext-bytes buffer count` checks a byte view against its captured integer
+count; `c-ext-bytes buffer size count` checks the product. Negative factors
+are errors even when another factor is zero.
+
+A bridge may explicitly declare `(c-ext-bytes-nonpositive buffer count)` when
+the native function accesses no buffer bytes for a nonpositive count. Positive
+counts retain the ordinary byte bounds check. This count-only policy changes
+the access extent used for checking, never the original native-typed argument:
+the call still runs with that value and preserves its other effects. It does
+not allow null, overlapping exclusive loans, an incompatible element type or
+an escaping borrow. Argument expressions are captured once in their existing
+order. The policy applies equally to project and bundled bridges and may
+compose with `c-ext-void-ptr`; it does not apply to a size/count product.
+
 Native owner parameters borrow the caller's resource for the call. Shared loans
 permit reads; mutable loans require writable ownership and exclude overlapping
 loans. The same rules apply to managed native storage: helpers borrow the active
