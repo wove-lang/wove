@@ -277,3 +277,26 @@ focused original/revised pair, with no native program execution. The detailed
 record retains wall/CPU observations without claiming a speedup. Qualification
 keeps genuine producer `a078dacf26eae889773730f4c67159b3d9bb7d46` and its actual
 version/tree/hash. The newer carry base is recorded separately.
+
+## Header normal and early probe reuse
+
+The [header consumer record](audit/header-consumer-reuse.md) covers the selected
+normal/early probes in termios and termios-settings. It preserves 24 independent
+origin/standard/profile contexts per family and every runtime vector, with
+48 compiler/project setups replacing 96 and 372 Clang calls replacing 744.
+All 96 native executions and two installed copies remain. The observed pair
+totals 125.11 → 74.59 seconds wall and 106.80 → 52.04 seconds CPU, without a
+statistical speedup claim.
+
+All four selected original/revised consumers pass; all 192 runtime workspace
+snapshots are unchanged. Complete source projections preserve diagnostics,
+build contracts, runtime vectors and unmapped-platform defaults. The existing
+66-group source-only shard checker and focused configuration/disarm controls
+pass. These source observations do not claim native execution of other profile
+cases or other platforms. Wider termios/header fixture audits remain queued.
+The shared runner reuses its existing `runs` interface; only 32 fixture mode
+cells change. Genuine producer `a078dacf26eae889773730f4c67159b3d9bb7d46`
+retains its actual attribution, with no compiler build or broad CI retry.
+A separate verified `131a47c` final passes the bounded per-module-include
+control: four C11 ISO builds, eight original normal/early executions and eight
+unchanged runtime workspaces across both origins and both families.
