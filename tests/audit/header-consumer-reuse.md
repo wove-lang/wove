@@ -69,3 +69,14 @@ with its actual version/source attribution. No current-master equivalence,
 compiler build or broad CI retry is claimed. Spawn's conditional availability
 and the other matching families remain separate follow-ups. Urgent resource
 and wordexp interposition contexts are outside this change.
+
+A separate bounded final control uses preserved normal final
+`131a47c2267b05e8f50ebd385d8cc6a7051c3ea9`, version
+`wovec 0.0.261204.2045-131a47c`, verified SHA-256
+`4ab1f9899fedad1111e658fb0bcb81faabaf1c7016dc4a33c2217c8867339a2e`.
+Its compiler/build inputs match the landed per-module include implementation;
+the producer's test-only resource/wordexp differences are recorded separately.
+Four C11 ISO builds across both origins and both families pass all eight
+normal/early executions, with all eight workspace states unchanged. This
+control retains the new include behavior without restamping or repeating the
+historical pair. No compiler is built.
