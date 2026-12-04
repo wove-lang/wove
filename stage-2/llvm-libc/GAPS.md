@@ -447,7 +447,7 @@ C11, C17, and C23 on both architectures. On glibc, `O_DIRECTORY`, `O_DIRECT`,
 | `F_SETLKWTIMEOUT`, `F_OFD_SETLKWTIMEOUT`, `flocktimeout` | Darwin's two timed variants take a native `Lock` and the original `<time.h>` `Stamp` by value in `TimedLock`. Separate fixture runs verify contention returns `ETIMEDOUT` and the same command acquires the lock after release. [Nested native records #546](https://github.com/wove-lang/wove/issues/546) |
 | Darwin open, path, allocation, and descriptor commands | The fixture checks 72 Darwin-specific constants and the `F_SETLEASE_ARG` encoder. The provider keeps the native unsigned type of `O_POPUP`. These spellings also appear in the earlier public XNU header. [XNU fcntl.h](https://github.com/apple-oss-distributions/xnu/blob/xnu-11215.1.10/bsd/sys/fcntl.h) |
 | `AT_NODELETEBUSY`, `AT_RESOLVE_BENEATH`, `AT_UNIQUE`, `F_DUPFD_CLOFORK`, `F_RDADVISEV`, `F_RDADVISEV_NOAGE`, `O_RESOLVE_BENEATH`, `O_UNIQUE` | All eight constants are exposed as optional `i32` on Darwin. macOS SDK 27.2 supplies each in C11, C17, and C23 on both architectures. The fixture checks each native value and the import diagnostic on SDKs without the definition. [Compiler prerequisite #539](https://github.com/wove-lang/wove/issues/539) |
-| glibc path, directory notification, allocation, seal, descriptor, and splice flags | The fixture checks 73 constants, including unsigned `DN_MULTISHOT` and the architecture-specific values of `O_DIRECT` and `O_TMPFILE`. The glibc re-exports `F_OK`, `R_OK`, `W_OK`, and `X_OK` are provided by `unistd.wove`. [glibc fcntl constants](https://github.com/bminor/glibc/blob/glibc-2.39/sysdeps/unix/sysv/linux/bits/fcntl-linux.h) · [Linux allocation flags](https://github.com/torvalds/linux/blob/v6.8/include/uapi/linux/falloc.h) |
+| glibc path, directory notification, allocation, seal, descriptor, and splice flags | The fixture checks 73 constants, including unsigned `DN_MULTISHOT` and the architecture-specific values of `O_DIRECT` and `O_TMPFILE`. The glibc re-exports `F_OK`, `R_OK`, `W_OK`, and `X_OK` are provided by `unistd.h.wove`. [glibc fcntl constants](https://github.com/bminor/glibc/blob/glibc-2.39/sysdeps/unix/sysv/linux/bits/fcntl-linux.h) · [Linux allocation flags](https://github.com/torvalds/linux/blob/v6.8/include/uapi/linux/falloc.h) |
 | `F_CREATED_QUERY`, `F_DUPFD_QUERY` | Exposed as optional `i32` on Linux. Debian glibc 2.41 declares both query command macros in C11, C17, and C23 on both architectures. [Compiler prerequisite #539](https://github.com/wove-lang/wove/issues/539) |
 | `FALLOC_FL_ALLOCATE_RANGE` | Exposed as optional `i32` on Linux. Debian glibc 2.41 includes Linux UAPI `<linux/falloc.h>` with GNU features. The audited UAPI 6.12.118 headers provide the zero-valued flag in all three C modes on both architectures. [Compiler prerequisite #539](https://github.com/wove-lang/wove/issues/539) |
 | `fcntl_get_seals`, `fcntl_add_seals` | Linux fixed-command bindings preserve the native `int` mask, status and errno. The descriptor stays caller-owned and duplicate/read-only descriptors observe the same inode seals. The grouped private-memfd controls cover exact masks, rejected descriptors/masks, irreversible seal sets, growth/shrink/write enforcement, writable-mapping conflicts and exactly-once cleanup on normal and early returns. The calls use existing native command/tail contracts; GNU header visibility remains Clang's responsibility. [Linux seal operations](https://man7.org/linux/man-pages/man2/F_GET_SEALS.2const.html) · [#1473](https://github.com/wove-lang/wove/issues/1473) |
@@ -1981,7 +1981,7 @@ source and the coverage sections above identify the contracts already enabled.
 | `sys/wait.h` `WCORE_DUMPED` | Absent from the audited headers. Nullable `wait3` / `wait4` usage is activated by #1239 using closed #686; it is not a remaining compiler contract. |
 | `unistd.h` `execl`, `execle`, and `execlp` | Marshal each variable-length text operand to a call-scoped C string and supply a typed terminating null. `execle` also needs the environment vector after that null. The open scalar tail supplies neither pointer contract. |
 | `unistd.h` text and returned-alias families, `optarg`, and `getopt` | Check native character storage, termination and returned aliases. Track the retained or reordered argv vector and the lifetime of its borrowed text. Wove `(returns T (from parameter))` applies to ordinary Wove functions. Native returned aliases also need a bridge lifetime contract. |
-| `unistd.h` selector catalogs, `vfork`, and deprecated or removed APIs listed in the final note | Select host and header feature catalogs. Model the shared-address-space control flow of `vfork` before enabling it or any separately supported extension. |
+| `unistd.h` remaining selector catalogs, `vfork`, and deprecated or removed APIs listed in the final note | The inspected sysconf catalog is enabled, with seven concrete names absent from the audited SDKs as recorded below. Other `_PC_*`, `_CS_*`, `_POSIX_*` and `_XOPEN_*` names retain their separate availability screening. Model the shared-address-space control flow of `vfork` before enabling it or any separately supported extension. |
 
 Each corpus file can be checked and round-tripped with the existing Stage 2
 source probe. This checks Wove structure and metadata layout independently
@@ -2323,3 +2323,37 @@ No compiler, runtime, seed or new language machinery is added here.
 [LLVM wctype checklist](https://libc.llvm.org/headers/wctype.html) ·
 [Native explicit-locale class contract](https://man7.org/linux/man-pages/man3/wctype.3p.html) ·
 [Native descriptor consumer](https://man7.org/linux/man-pages/man3/iswctype.3p.html)
+
+## System configuration selectors
+
+`unistd.h.wove` adds 99 `_SC_*` selectors to the eight already provided. The
+LLVM libc checklist names 114 selectors: the audited macOS 27.2 arm64 and
+glibc 2.41-12+deb13u5 aarch64/x86-64 SDK union exposes 107 as C int values.
+The ordinary `i32` declarations consume these native expressions. Existing
+`sysconf` retains the canonical C `Long` result, including indeterminate `-1`
+and values outside narrower builtin integer ranges.
+[LLVM libc unistd checklist](https://libc.llvm.org/headers/unistd.html)
+
+Ninety-one additions are present in all twelve C11/C17/C23 and
+ISO/POSIX/X/Open/extension contexts on all inspected targets. Eight additions
+use the existing `c-ext-optional` contract: `_SC_NPROCESSORS_CONF` and
+`_SC_PHYS_PAGES` vary with the Darwin feature profile; the two
+`_SC_THREAD_ROBUST_PRIO_*` and four `_SC_V7_*` ABI selectors are exposed only
+by the inspected glibc SDKs. Optional metadata permits unselected members;
+using an unavailable selector preserves the native Clang failure. Bundled
+and project declarations have the same behavior.
+
+Both inspected SDK families omit `_SC_DEVICE_CONTROL`, `_SC_NSIG`,
+`_SC_V8_ILP32_OFF32`, `_SC_V8_ILP32_OFFBIG`, `_SC_V8_LP64_OFF64`,
+`_SC_V8_LPBIG_OFFBIG` and `_SC_XOPEN_UUCP`; these names remain disabled for
+that concrete SDK availability reason. No placeholder value is substituted.
+
+The grouped fixture uses one C17 extension-profile executable per provider
+origin and platform. Native arrays compare the entire available added catalog
+plus an existing control. Stable configuration options and limits compare
+exact C long results and errno with independent calls, including the native
+indeterminate-limit and invalid-selector behavior. CPU topology and physical
+page selectors have value checks without assuming that two runtime readings
+cannot change. Two Darwin absence cases per origin preserve target-specific
+and feature-specific Clang diagnostics. Address/undefined behavior sanitizer
+builds use the same public compiler and equivalent project bridge.
