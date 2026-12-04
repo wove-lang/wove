@@ -17,6 +17,7 @@ def main():
 	parser = argparse.ArgumentParser()
 	parser.add_argument("--link", action="append", default=[])
 	parser.add_argument("--input", action="append", default=[])
+	parser.add_argument("--headers")
 	options, extra = parser.parse_known_args(tail)
 	manifest = json.loads(Path(manifest_name).read_text())
 	output = Path(output_name).resolve()
@@ -29,13 +30,22 @@ def main():
 	objects = [objects_directory / objects_by_source[name] for name in manifest["sources"]]
 	objects.extend(objects_directory / Path(name).with_suffix(".o").name for name in options.input)
 	header_receipts = []
+	header_names = [item["name"] for item in manifest["files"] if item["name"].endswith(".h")]
+	probes = []
 	# Each published interface must stand alone with its declared native context.
-	for item in manifest["files"]:
-		# Manifest filenames select header inputs without reading or interpreting C.
-		if not item["name"].endswith(".h"):
-			continue
-		probe = output.parent / f"{output.name}.header-probe.c"
-		probe.write_text(f'#include "{item["name"]}"\n')
+	for index, name in enumerate(header_names):
+		probe = output.parent / f"{output.name}.header-probe-{index}.c"
+		probe.write_text(f'#include "{name}"\n#include "{name}"\n')
+		probes.append(probe)
+	# Both include orders must compose without repeated value or slot definitions.
+	for label, names in [("forward", header_names), ("reverse", list(reversed(header_names)))]:
+		probe = output.parent / f"{output.name}.headers-{label}.c"
+		probe.write_text("".join(f'#include "{name}"\n' for name in names))
+		probes.append(probe)
+	# Wove generates assertions about effective native context; Clang evaluates them.
+	if options.headers:
+		probes.extend(Path(name.decode()) for name in Path(options.headers).read_bytes().split(b"\0") if name)
+	for probe in probes:
 		command = [clang, "-std=gnu11", "-Wall", "-Wextra", "-Werror",
 			"-D_GNU_SOURCE", "-D_DARWIN_C_SOURCE", f"-I{output.parent}", *extra,
 			"-x", "c", "-fsyntax-only", str(probe)]

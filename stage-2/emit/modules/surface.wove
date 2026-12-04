@@ -7,7 +7,9 @@
 
 	(use wove-file "./sections.wove" (only (type ModuleSections)))
 
-	(use wove-file "./interfaces.wove" (only (type UnitLayouts)))
+	(use wove-file "./types/plan.wove" (only (type TypeHeaderPlan)))
+
+	(use wove-file "./types/paths.wove" (only write_type_header_include))
 
 	(use wove-file "./paths.wove" (only write_module_guard))
 
@@ -17,9 +19,8 @@
 
 	(use wove-file "./support.wove" (only write_module_adapters))
 
-	(use wove-file "./header.wove" (only write_header_layouts write_header_helpers))
+	(use wove-file "./header.wove" (only write_owned_helpers))
 
-	(use wove-file "./layouts.wove" (only (type LayoutClosure) (value complete_layout)))
 
 	(use wove-file "../prepared/helpers.wove" (only (type PreparedHelpers)))
 
@@ -33,7 +34,6 @@
 
 	(use wove-file "../bindings.wove" (only write_module_binding_at (value declared_module_bindings)))
 
-	(use wove-file "../workers.wove" (only write_worker_drop (value declared_worker_adapters)))
 
 	(use wove-file "../text.wove" (only c_literal_text))
 
@@ -49,9 +49,8 @@
 
 	(use wove-file "../../scalar/expression_rows.wove" (only (type ScalarExpression)))
 
-	(use wove-file "./includes.wove" (only append_selected_includes (type UnitNativeIncludes)))
+	(use wove-file "./includes.wove" (only write_native_runtime_prefix (type UnitNativeIncludes)))
 
-	(let runtime_include "#include \"wove_runtime.h\"\n")
 	(let declaration_end ";\n") (let guard_end "#endif\n")
 	(let worker_declarations "#ifndef WOVE_RECORD_WORKER_DECLARATIONS\n#define WOVE_RECORD_WORKER_DECLARATIONS\nWVRT_DECLARE_RECORD_WORKERS()\n#endif\n")
 
@@ -61,45 +60,30 @@
 			(output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
 			(if includes/error.not-eqz (then (return (call write_failed))))
-			(let-mut cursor (call append_selected_includes &bytes &headers &native/header (&mut output) offset writing))
-			(if
-				(:doc "Every generated module shares the runtime header; its own guard handles repeated includes across aggregation units.")
-				native/runtime.not
-				(then (set cursor (call c_literal_text &runtime_include (&mut output) cursor writing))))
+			(let-mut cursor (call write_native_runtime_prefix &bytes &headers &native (&mut output) offset writing))
 			(if helpers/runtime/bit_integer (then (set cursor (call c_literal_text &c_bitint_check (&mut output) cursor writing))))
 			(if helpers/worker_declarations (then (set cursor (call c_literal_text &worker_declarations (&mut output) cursor writing))))
 			(return cursor)))
 
-	(fn write_unit_layout_surface
-		(:doc "Emit only selected complete/forward layouts and their existing helper declarations, including exact selected worker payload destructors.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (closure &LayoutClosure)
-			(sections &ModuleSections) (helpers &PreparedHelpers) (names &NamePlan)
-			(output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
-		(body
-			(let layouts (call write_header_layouts &source &nodes &records &closure &helpers &names (&mut output) offset writing))
-			(let-mut cursor (call write_header_helpers &source &nodes &records &closure &helpers &names (&mut output) layouts writing))
-			(let entries &closure/entries) (let drops &sections/worker_drops)
-			(for
-				(:doc "Only actual prepared erased callbacks receive declarations; no unused helper role or alternate spelling is invented.")
-				(let entry) &entries
-				(body
-					(if (bool:and (entry/need.eq complete_layout) drops[entry/row].not-eqz)
-						(then (set cursor (call write_worker_drop &source &nodes &records records[entry/row] declared_worker_adapters
-							(&mut output) cursor &names writing))))))
-			(return cursor)))
-
 	(fn write_module_surface
-		(:doc "Render exactly one reached module header, including empty type-only interfaces, without including whole owner headers for interleaved by-value generic dependencies.")
+		(:doc "Render one ordinary module interface using the prepared physical type owners; functions and helper prototypes retain their existing logical owners.")
 		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (functions &[]ScalarFunction)
 			(parameters &[]ScalarParameter) (statements &[]ScalarStatement) (expressions &[]ScalarExpression)
-			(catalog &ModuleOwnership) (sections &ModuleSections) (layouts &UnitLayouts) (helpers &PreparedHelpers) (names &NamePlan)
-			(unit u32) (include_bytes &[]u8) (headers &[]CInclude) (includes Includes) (native &UnitNativeIncludes)
+			(catalog &ModuleOwnership) (sections &ModuleSections) (plan &TypeHeaderPlan) (helpers &PreparedHelpers) (names &NamePlan)
+			(unit u32) (include_bytes &[]u8) (headers &[]CInclude) (includes Includes)
 			(output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
-			(if (bool:or layouts/complete.not (bool:or sections/complete.not (unit.not-lt sections/count))) (then (return (call write_failed))))
+			(if (bool:or plan/complete.not (bool:or sections/complete.not (unit.not-lt sections/count))) (then (return (call write_failed))))
 			(let guard (call write_module_guard &catalog &sections &names unit (&mut output) offset writing))
-			(let prefix (call write_unit_native_prefix &include_bytes &headers includes &native &helpers (&mut output) guard writing))
-			(let-mut cursor (call write_unit_layout_surface &source &nodes &records &layouts/header &sections &helpers &names (&mut output) prefix writing))
+			(let-mut cursor guard)
+			(let type_headers &plan/interfaces/headers) (let native &plan/interfaces/native)
+			(let selected &type_headers[unit]/rows)
+			(for
+				(:doc "Ordinary primary interfaces include actual complete type owners before printing prototypes and contain no type definitions themselves.")
+				(let owner) &selected
+				(body (set cursor (call write_type_header_include &source &nodes &records &helpers &catalog &sections &names &plan/owners owner (&mut output) cursor writing))))
+			(set cursor (call write_unit_native_prefix &include_bytes &headers includes &native[unit] &helpers (&mut output) cursor writing))
+			(set cursor (call write_owned_helpers &source &nodes &records &plan &helpers &names unit (&mut output) cursor writing))
 			(set cursor (call write_native_drop_slots &source &nodes &catalog &names unit (bool false) (&mut output) cursor writing))
 			(let storage &sections/storage) (let storage_offsets &storage/offsets) (let storage_rows &storage/rows)
 			(for
