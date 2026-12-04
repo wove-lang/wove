@@ -5,6 +5,30 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Saved declaration queries
 
+For a known declaration, select its exact name and defining file:
+
+```sh
+wovec inspect function --name decode_character --file stage-2/text/character.wove stage-2/wovec.wove
+wovec inspect declaration --name NAME --file FILE [ROOT]
+wovec inspect callers --name NAME --file FILE [ROOT]
+wovec inspect references --name NAME --file FILE [ROOT]
+```
+
+`function` returns the checked contract, references and call edges in one request.
+`--file` narrows the canonical defining file. Use the declared name there;
+renamed imports appear as resolved reference spellings. Normal profile roots
+apply, or supply `ROOT` explicitly. With no configured roots, `--file` supplies
+the saved-file root. Use `inspect symbols TEXT [ROOT]` when the name is unknown.
+
+Multiple matches return explicit ambiguity and candidates with file, name span
+and line/column locations. Reuse a returned location for a shadowed local or
+other ambiguous declaration. Precise expression queries use a saved source
+position, such as `inspect expression --file FILE --line LINE --column COLUMN`.
+See [symbol discovery and exact names](#symbol-discovery-and-exact-names) and
+[saved-source coordinates](#saved-source-coordinates) for the selector details.
+
+Callers that already have a byte position can use:
+
 ```sh
 wovec inspect declaration [OPTIONS] FILE BYTE_OFFSET [ROOT]
 ```
@@ -198,9 +222,11 @@ partial/unavailable diagnostics. Existing FILE/BYTE_OFFSET forms remain supporte
 
 ## Minimal agent workflow
 
-Locate names with `inspect symbols TEXT`, then use `--name` and optionally
-`--file` to select the declaration. Read its authored contract, documentation and
-expectation links, then ask for checked references or callers as needed. Edit the
+Start with `inspect function --name NAME --file FILE [ROOT]` for a known
+function: its contract, references and call edges share one checked request.
+Use `inspect symbols TEXT` to discover an unknown name, then select the exact
+declaration with `--name` and optionally `--file`. Individual declaration,
+reference and caller queries accept the same selector. Edit the
 saved file and repeat the same name selector: the snapshot changes without
 recalculating a byte position. Use `--file FILE --line LINE --column COLUMN` for a location supplied by an editor
 or diagnostic in the saved file. Saved FILE/BYTE_OFFSET queries remain available

@@ -69,9 +69,17 @@ line before each `use` block, named type declaration (`struct`, `type`, or
 sections.
 
 Prefer supported `wovec inspect` queries for semantic identity, resolved references
-and caller/callee questions. Use `inspect function` for the one-request named-function
-bundle and `inspect module` for selected import relationships. Apply this guidance
-when relevant; it does not require an inspect call before every edit.
+and caller/callee questions. For a known symbol, start with
+`wovec inspect function --name NAME --file FILE [ROOT]` to obtain its contract,
+references and call edges in one request. Use the same `--name`/`--file` selector
+with `declaration`, `references`, `callers` or `callees` for individual queries.
+Use `inspect symbols TEXT [ROOT]` to discover names. `--file` identifies the
+canonical defining file; imported aliases remain reference spellings. Ambiguous
+names return candidates with locations: use a returned line/column or name-span
+start for shadowed locals. Expression queries use a precise source position,
+including `--file FILE --line LINE --column COLUMN`. Use `inspect module` for
+selected import relationships. Apply this guidance when relevant; it does not
+require an inspect call before every edit.
 
 In Wove modules under `stage-2/`, document each function, named type
 declaration (`struct`, `type`, or `enum`), and multiline control-flow form.
