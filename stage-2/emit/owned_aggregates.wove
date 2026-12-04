@@ -13,6 +13,11 @@
 		(value fixed_owner_take)
 		(value fixed_subarray_place)))
 
+	(use wove-file "./prepared/members.wove" (only (type PreparedMemberTypes) prepared_member_type))
+
+	(use wove-file "./linkage.wove" (only write_helper_linkage write_void_helper_linkage
+		(value private_definition) (value external_declaration) (value external_definition) (value declaration_end)))
+
 	(use wove-file "./prepared/selection.wove" (only owning_layout_selected slot_helpers_selected owner_check_selected))
 
 	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
@@ -28,7 +33,7 @@
 
 	(use wove-file "../scalar/array/types.wove" (only is_array_storage_owner is_array_owner is_optional_owner))
 	(use wove-file "../scalar/records.wove" (only owning_element_index is_owned_row_layout fixed_array_element is_fixed_array is_payload_enum is_owning_record is_initialized_array_element is_initialized_value_layout array_owner_element slice_element_type record_index
-		member_value_type is_native_pointer_owner_layout (type ScalarRecord)))
+		is_native_pointer_owner_layout (type ScalarRecord)))
 
 	(use wove-file "./enums.wove" (only write_enum_ordinal))
 
@@ -39,9 +44,7 @@
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarParameter)))
 
 	(use wove-file "../scalar/native_owner_types.wove" (only is_native_owner native_owner_type))
-
-	(use wove-file "./owner_checks.wove" (only mark_owner_check write_owner_check))
-
+	(use wove-file "./owner_checks.wove" (only mark_owner_check write_owner_check_mode))
 	(use wove-file "./owners.wove" (only write_native_destructor write_bridge_result_type))
 
 	(use wove-file "./owned_fields.wove" (only write_owner_slot))
@@ -57,9 +60,7 @@
 
 	(use wove-file "./text.wove" (only c_byte c_literal_text c_type_text write_local_name))
 
-	(let c_static_inline "static inline __attribute__((unused)) ")
-	(let c_static_drop "static inline __attribute__((unused)) void ")
-	(let c_owner_param "*wvrt_value){")
+	(let c_owner_param "*wvrt_value)")
 	(let c_capture " wvrt_taken=*wvrt_value;")
 	(let c_clear_enum "wvrt_value->wvrt_tag=-1;")
 	(let c_clear_record "*wvrt_value=(")
@@ -160,7 +161,7 @@
 			(let discard (call c_literal_text &c_native_member_close
 				(&mut output) condition writing))
 			(let drop (call write_native_destructor &source &nodes type
-				(&mut output) discard writing))
+				(&mut output) discard &name_plan writing))
 			(let open_arg (call c_literal_text &c_native_member_arg
 				(&mut output) drop writing))
 			(let member (call write_member &source name
@@ -204,7 +205,7 @@
 	(fn write_record_destructor_body
 		(:doc "Drop the remaining array owners and owning structs in reverse field declaration order.")
 		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(bindings (mut BindingView)) (layout ScalarRecord)
+			(members &PreparedMemberTypes) (layout ScalarRecord)
 			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
@@ -216,8 +217,7 @@
 				field.not-ltz
 				(body
 					(let member nodes[field.to-u32])
-					(let type (call member_value_type &source &nodes
-						&records (&mut bindings) layout member))
+					(let type (call prepared_member_type &members layout member))
 					(if
 						(:doc "Copyable fields have no cleanup operation.")
 						((call is_native_owner type).or
@@ -244,7 +244,7 @@
 	(fn write_enum_destructor_body
 		(:doc "Dispatch cleanup on the active owning variant and leave all other union members untouched.")
 		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(bindings (mut BindingView)) (layout ScalarRecord)
+			(members &PreparedMemberTypes) (layout ScalarRecord)
 			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
@@ -257,8 +257,7 @@
 				(i32:lt -1i32 member)
 				(body
 					(let variant nodes[member.to-u32])
-					(let type (call member_value_type &source &nodes
-						&records (&mut bindings) layout variant))
+					(let type (call prepared_member_type &members layout variant))
 					(if
 						(:doc "Only an active owner can name a member of the union.")
 						((call is_array_owner type).or (call is_owning_record &records type))
@@ -284,7 +283,14 @@
 			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
-			(let prefix (call c_literal_text &c_static_inline (&mut output) offset writing))
+			(return (call write_take_helper_mode &source &nodes layout private_definition (&mut output) offset &name_plan writing))))
+
+	(fn write_take_helper_mode
+		(:doc "Reuse one checked transfer signature for an internal declaration or its private or uniquely owned definition.")
+		(params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord) (mode u8)
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(body
+			(let prefix (call write_helper_linkage mode (&mut output) offset writing))
 			(let result (call write_owner_layout_type &source &nodes layout
 				(&mut output) prefix &name_plan writing))
 			(let space (call c_byte (&mut output) result 32u8 writing))
@@ -292,7 +298,9 @@
 				(bool true) (&mut output) space &name_plan writing))
 			(let argument (call write_owner_layout_type &source &nodes layout
 				(&mut output) open &name_plan writing))
-			(let body (call c_literal_text &c_owner_param (&mut output) argument writing))
+			(let signature (call c_literal_text &c_owner_param (&mut output) argument writing))
+			(if (mode.eq external_declaration) (then (return (call c_literal_text &declaration_end (&mut output) signature writing))))
+			(let body (call c_byte (&mut output) signature 123u8 writing))
 			(let type (call write_owner_layout_type &source &nodes layout
 				(&mut output) body &name_plan writing))
 			(let-mut cursor (call c_literal_text &c_capture (&mut output) type writing))
@@ -365,18 +373,27 @@
 	(fn write_drop_helper
 		(:doc "Define the nominal destructor over the actual record fields or tagged union.")
 		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(bindings (mut BindingView)) (layout ScalarRecord)
+			(members &PreparedMemberTypes) (layout ScalarRecord)
 			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
-			(let declaration (call c_literal_text &c_static_drop
-				(&mut output) offset writing))
+			(return (call write_drop_helper_mode &source &nodes &records &members layout private_definition
+				(&mut output) offset &name_plan writing))))
+
+	(fn write_drop_helper_mode
+		(:doc "Reuse the existing destructor body only in its defining unit; internal interfaces emit its exact signature.")
+		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
+			(members &PreparedMemberTypes) (layout ScalarRecord) (mode u8)
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(body
+			(let declaration (call write_void_helper_linkage mode (&mut output) offset writing))
 			(let open (call open_owner_helper &source &nodes layout
 				(bool false) (&mut output) declaration &name_plan writing))
 			(let type (call write_owner_layout_type &source &nodes layout
 				(&mut output) open &name_plan writing))
-			(let-mut cursor (call c_literal_text &c_owner_param
-				(&mut output) type writing))
+			(let signature (call c_literal_text &c_owner_param (&mut output) type writing))
+			(if (mode.eq external_declaration) (then (return (call c_literal_text &declaration_end (&mut output) signature writing))))
+			(let-mut cursor (call c_byte (&mut output) signature 123u8 writing))
 			(if
 				(:doc "An initialized none remains a live slot; its null payload and any taken payload both use the existing null-safe array cleanup.")
 				((call is_owned_row_layout layout).and (layout/count.eq 1i32))
@@ -390,7 +407,7 @@
 				(then
 					(cursor.set (call c_literal_text &pointer_drop_begin (&mut output) cursor writing))
 					(cursor.set (call write_native_destructor &source &nodes (call native_owner_type layout/first)
-						(&mut output) cursor writing))
+						(&mut output) cursor &name_plan writing))
 					(cursor.set (call c_literal_text &pointer_drop_end (&mut output) cursor writing))
 					(return (call c_literal_text &c_owner_close (&mut output) cursor writing))))
 			(if
@@ -412,18 +429,20 @@
 				(:doc "Only a tagged layout needs to branch before accessing owning storage.")
 				(call is_payload_enum layout)
 				(then (cursor.set (call write_enum_destructor_body &source &nodes
-					&records (&mut bindings) layout
+					&records &members layout
 					(&mut output) cursor &name_plan writing)))
 				(else (cursor.set (call write_record_destructor_body &source &nodes
-					&records (&mut bindings) layout (&mut output) cursor &name_plan writing))))
+					&records &members layout (&mut output) cursor &name_plan writing))))
 			(return (call c_literal_text &c_owner_close
 				(&mut output) cursor writing))))
 
 	(let slot_definition "WVRT_DEFINE_OWNED_SLOT(")
 	(let value_slot_definition "WVRT_DEFINE_VALUE_SLOT(")
 	(let linked_value_slot_definition "WVRT_DEFINE_LINKED_VALUE_SLOT(")
+	(let linked_value_slot_body "WVRT_DEFINE_LINKED_VALUE_SLOT_BODY(")
 	(let value_slot_declaration "WVRT_DECLARE_VALUE_SLOT(")
 	(let linked_slot_definition "WVRT_DEFINE_LINKED_OWNED_SLOT(")
+	(let linked_slot_body "WVRT_DEFINE_LINKED_OWNED_SLOT_BODY(")
 	(let slot_declaration "WVRT_DECLARE_OWNED_SLOT(")
 	(let slot_declaration_end ");\nextern void ")
 	(let drop_declaration_end "(void*);\n")
@@ -583,69 +602,82 @@
 	(fn write_owning_layout_helpers
 		(:doc "Emit ownership helpers after the layouts in dependency order so nested destructors are defined first.")
 		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(bindings (mut BindingView)) (used &[]u8)
+			(members &PreparedMemberTypes) (used &[]u8)
 			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(return (call write_owning_layout_helpers_mode &source &nodes
-					&records (&mut bindings) &used (bool false)
+					&records &members &used (bool false)
 					(&mut output) offset &name_plan writing))))
 
-	(fn write_owning_layout_helpers_mode
-		(:doc "Reuse checked layout membership and operation flags, with an internal option for unique externally declared slot callbacks.")
+	(fn write_owning_layout_helpers_at
+		(:doc "Select one checked layout's existing helper roles once for a declaration or its uniquely owned definitions.")
 		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(bindings (mut BindingView)) (used &[]u8) (linked_slots bool)
-			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
-		(returns WriteResult)
+			(members &PreparedMemberTypes) (layout ScalarRecord) (flags u8) (mode u8) (linked_slots bool)
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
-			(let-mut cursor offset)
-			(let-mut position 0i32)
-			(while
-				(:doc "The zeroed record table tail ends its checked emission order.")
-				(position.lt records.len.to-i32)
-				(body
-					(let row records[position.to-u32])
-					(if row/name.eqz (then (return cursor)))
-					(let layout records[row/emit_row.to-u32])
-					(let flags used[row/emit_row.to-u32])
-					(position.set position.inc)
+			(if
+				(:doc "A selected initialized value retains its exact nonowning slot and single no-op callback without acquiring owning take or drop helpers.")
+				(bool:and (call is_initialized_value_layout layout) (call slot_helpers_selected layout flags))
+				(then
 					(if
-						(:doc "A selected nonowning occupied value has only its exact slot and no-op payload callback; its record never acquires owner take/drop helpers.")
-						(bool:and (call is_initialized_value_layout layout) (call slot_helpers_selected layout flags))
-						(then
-							(if
-								(:doc "Retain the original context's unique callback linkage, matching existing multi-unit occupied-slot calls.")
-								linked_slots
-								(then (set cursor (call write_value_slot_definition &source &nodes layout &linked_value_slot_definition
-									(&mut output) cursor &name_plan writing)))
-								(else (set cursor (call write_value_slot_definition &source &nodes layout &value_slot_definition
-									(&mut output) cursor &name_plan writing))))))
+						(:doc "Shared interfaces declare the occupied-value layout and its callback without defining storage.")
+						(mode.eq external_declaration)
+						(then (return (call write_slot_declaration &source &nodes layout (&mut output) offset &name_plan writing))))
 					(if
-						(:doc "Copyable layouts need no ownership helpers.")
-						(call owning_layout_selected layout flags)
-						(then
-							(let take (call write_take_helper &source &nodes layout
-								(&mut output) cursor &name_plan writing))
-							(cursor.set (call write_drop_helper &source &nodes
-								&records (&mut bindings) layout
-								(&mut output) take &name_plan writing))
+						(:doc "The defining module reuses its interface's slot layout and defines only the nonowning callback body.")
+						(mode.eq external_definition)
+						(then (return (call write_value_slot_definition &source &nodes layout &linked_value_slot_body
+							(&mut output) offset &name_plan writing))))
+					(if
+						(:doc "The original combined linked context still defines both the slot layout and its unique callback.")
+						linked_slots
+						(then (return (call write_value_slot_definition &source &nodes layout &linked_value_slot_definition
+							(&mut output) offset &name_plan writing))))
+					(return (call write_value_slot_definition &source &nodes layout &value_slot_definition
+						(&mut output) offset &name_plan writing))))
+			(if (bool:not (call owning_layout_selected layout flags)) (then (return offset)))
+			(let take (call write_take_helper_mode &source &nodes layout mode (&mut output) offset &name_plan writing))
+			(let-mut cursor (call write_drop_helper_mode &source &nodes &records &members layout mode (&mut output) take &name_plan writing))
+			(if
+				(:doc "Heap-slot declarations and their erased callback follow the existing retained use bit.")
+				(call slot_helpers_selected layout flags)
+				(then
+					(if
+						(:doc "An internal interface declares the shared slot and callback without defining the callback.")
+						(mode.eq external_declaration)
+						(then (set cursor (call write_slot_declaration &source &nodes layout (&mut output) cursor &name_plan writing)))
+						(else
 							(if
-								(:doc "Emit a slot wrapper only for a record used by a lowered array operation.")
-								(call slot_helpers_selected layout flags)
+								(:doc "The owning module or existing linked-slot caller provides the single callback address.")
+								(bool:or (mode.eq external_definition) linked_slots)
 								(then
 									(if
-										(:doc "Only the original native context defines a linked callback address.")
-										linked_slots
-										(then (cursor.set (call write_slot_definition_prefix &source
-													&nodes layout &linked_slot_definition
-													(&mut output) cursor &name_plan writing)))
-										(else (cursor.set (call write_slot_definition &source
-									&nodes layout (&mut output)
-													cursor &name_plan writing))))))
-							(if
-								(:doc "Only layouts used by a guarded argument need completeness checks.")
-								(call owner_check_selected layout flags)
-								(then (cursor.set (call write_owner_check &source &nodes
-									&records (&mut bindings) layout
-									(&mut output) cursor &name_plan writing))))))))
-			(return cursor))))
+										(:doc "The module interface already declares the slot layout; existing combined callers still define both layout and callback.")
+										(mode.eq external_definition)
+										(then (set cursor (call write_slot_definition_prefix &source &nodes layout &linked_slot_body (&mut output) cursor &name_plan writing)))
+										(else (set cursor (call write_slot_definition_prefix &source &nodes layout &linked_slot_definition (&mut output) cursor &name_plan writing)))))
+								(else (set cursor (call write_slot_definition &source &nodes layout (&mut output) cursor &name_plan writing))))))))
+			(if
+				(:doc "Only the retained completeness bit requests the existing validation helper.")
+				(call owner_check_selected layout flags)
+				(then (set cursor (call write_owner_check_mode &source &nodes &records &members layout mode (&mut output) cursor &name_plan writing))))
+			(return cursor)))
+
+	(fn write_owning_layout_helpers_mode
+		(:doc "Retain the existing whole-plan helper path while sharing exact row selection with internal module declarations and owned definitions.")
+		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
+			(members &PreparedMemberTypes) (used &[]u8) (linked_slots bool)
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(body
+			(let-mut cursor offset)
+			(for
+				(:doc "The original checked dependency order defines child helpers before their owning aggregates.")
+				(let row) &records
+				(body
+					(if row/name.eqz (then (break)))
+					(let layout records[row/emit_row.to-u32])
+					(cursor.set (call write_owning_layout_helpers_at &source &nodes &records &members layout used[row/emit_row.to-u32]
+						private_definition linked_slots (&mut output) cursor &name_plan writing))))
+			(return cursor)))
+)

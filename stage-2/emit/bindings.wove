@@ -8,7 +8,7 @@
 
 	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
 
-	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult) write_failed))
 
 	(use wove-file "./c_constant_text.wove" (only write_c_value_name))
 
@@ -126,12 +126,29 @@
 			(cursor.set (call c_byte (&mut output) cursor 59u8 writing))
 			(return (call c_byte (&mut output) cursor 10u8 writing))))
 
+	(fn write_c_string_view_name
+		(:doc "Give an existing native string view matching declaration/definition linkage while retaining its private literal backing.")
+		(params (source &[]u8) (nodes &[]SourceNode) (name i32) (key ScalarExpression) (mode u8)
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(body
+			(let prefix (call open_binding_storage mode (&mut output) offset writing))
+			(let type (call c_type_text (&mut output) prefix 34u32 writing))
+			(let space (call c_byte (&mut output) type 32u8 writing))
+			(return (call write_binding_name &source &nodes name key (bool false) (&mut output) space &name_plan writing))))
+
 	(fn write_c_string_binding
-		(:doc "Initialize private static bytes from one expansion of the C string literal. Compute the view length from those same bytes.")
-		(params (source &[]u8) (nodes &[]SourceNode) (name i32) (key ScalarExpression) (used bool)
+		(:doc "The defining unit expands a literal once into private backing; other units declare only the immutable shared view.")
+		(params (source &[]u8) (nodes &[]SourceNode) (name i32) (key ScalarExpression) (used bool) (mode u8)
 			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
+			(if
+				(:doc "A header needs neither the native literal expansion nor a second backing object.")
+				(mode.eq declared_module_bindings)
+				(then
+					(if used.not (then (return offset)))
+					(let declared (call write_c_string_view_name &source &nodes name key mode (&mut output) offset &name_plan writing))
+					(return (call c_literal_text &c_binding_end (&mut output) declared writing))))
 			(let literal nodes[name.to-u32])
 			(let-mut cursor (call c_literal_text &c_string_backing (&mut output) offset writing))
 			(cursor.set (call write_binding_name &source &nodes
@@ -147,9 +164,7 @@
 				(:doc "Check all selected literals. Only referenced bindings need a Wove slice descriptor.")
 				used.not
 				(then (return cursor)))
-			(cursor.set (call open_static_value (&mut output) cursor 34u32 writing))
-			(cursor.set (call write_binding_name &source &nodes
-				name key (bool false) (&mut output) cursor &name_plan writing))
+			(cursor.set (call write_c_string_view_name &source &nodes name key mode (&mut output) cursor &name_plan writing))
 			(cursor.set (call c_byte (&mut output) cursor 61u8 writing))
 			(cursor.set (call c_byte (&mut output) cursor 123u8 writing))
 			(cursor.set (call write_binding_name &source &nodes
@@ -244,6 +259,56 @@
 					&statements &expressions &records mode mode
 					(&mut output) offset &name_plan writing))))
 
+	(fn write_module_binding_at
+		(:doc "Render one original checked statement row through the same native/storage decisions used by the complete binding writer.")
+		(params (source &[]u8) (nodes &[]SourceNode)
+			(statements &[]ScalarStatement) (expressions &[]ScalarExpression) (records &[]ScalarRecord)
+			(index u32) (mode u8) (storage_mode u8)
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(body
+			(if (bool:or (index.not-lt statements.len) (index.not-lt expressions.len)) (then (return (call write_failed))))
+			(let-mut cursor offset)
+			(let row statements[index])
+			(let native_string ((row/kind.eq c_constant_binding).and (row/type.eq 34u32)))
+			(if
+				(:doc "The native bridge supplies values and objects without allocating Wove storage.")
+				(native_string.or
+					(((mode.eq static_module_bindings).and
+						(call is_c_value_binding row/kind)).or
+						((mode.eq declared_module_bindings).and
+							((call is_borrowed_c_value row).or
+								((call is_c_integer_constant row).or (call is_writable_c_integer row))))))
+				(then
+
+					(if
+						(:doc "Native byte strings need one immutable view shared by every Wove alias.")
+						native_string
+						(then (cursor.set (call write_c_string_binding &source &nodes
+							row/target expressions[row/target.to-u32]
+							(u32:eq expressions[index]/kind 62u32) mode
+							(&mut output) cursor &name_plan writing)))
+						(else (cursor.set (call write_c_value_declaration &source &nodes
+							&records row
+							(&mut output) cursor &name_plan writing))))))
+			(if
+				(:doc "Unused immutable storage has no generated references or side effects.")
+				(call emits_module_storage row expressions[index])
+				(then
+					(let name row/target)
+					(let value expressions[row/value.to-u32])
+					(let type value/type)
+					(if
+						(:doc "Only the defining unit decodes and emits the backing payload for byte views.")
+						((type.eq 34u32).and
+							(storage_mode.not-eq declared_module_bindings))
+						(then (cursor.set (call write_binding_view &source
+									&nodes name expressions[name.to-u32] value storage_mode
+							(&mut output) cursor &name_plan writing)))
+						(else (cursor.set (call write_typed_binding &source &nodes
+									name expressions[name.to-u32] row/value &expressions &records storage_mode
+							(&mut output) cursor &name_plan writing))))))
+			(return cursor)))
+
 	(fn write_module_binding_modes
 		(:doc "Select Wove storage linkage independently of native value contracts in the original context.")
 		(params (source &[]u8) (nodes &[]SourceNode)
@@ -258,42 +323,7 @@
 				(:doc "The checked declaration row and its use mark select the only C definition.")
 				(index.lt statements.len.to-i32)
 				(body
-					(let row statements[index.to-u32])
-					(if
-						(:doc "The native bridge supplies values and objects without allocating Wove storage.")
-						(((mode.eq static_module_bindings).and
-							(call is_c_value_binding row/kind)).or
-							((mode.eq declared_module_bindings).and
-								((call is_borrowed_c_value row).or
-									((call is_c_integer_constant row).or (call is_writable_c_integer row)))))
-						(then
-
-							(if
-								(:doc "Native byte strings need one immutable view shared by every Wove alias.")
-								((row/kind.eq c_constant_binding).and (row/type.eq 34u32))
-								(then (cursor.set (call write_c_string_binding &source &nodes
-									row/target expressions[row/target.to-u32]
-									(u32:eq expressions[index.to-u32]/kind 62u32)
-									(&mut output) cursor &name_plan writing)))
-								(else (cursor.set (call write_c_value_declaration &source &nodes
-									&records row
-									(&mut output) cursor &name_plan writing))))))
-					(if
-						(:doc "Unused immutable storage has no generated references or side effects.")
-						(call emits_module_storage row expressions[index.to-u32])
-						(then
-							(let name row/target)
-							(let value expressions[row/value.to-u32])
-							(let type value/type)
-							(if
-								(:doc "Only the defining unit decodes and emits the backing payload for byte views.")
-								((type.eq 34u32).and
-									(storage_mode.not-eq declared_module_bindings))
-								(then (cursor.set (call write_binding_view &source
-											&nodes name expressions[name.to-u32] value storage_mode
-									(&mut output) cursor &name_plan writing)))
-								(else (cursor.set (call write_typed_binding &source &nodes
-											name expressions[name.to-u32] row/value &expressions &records storage_mode
-									(&mut output) cursor &name_plan writing))))))
+					(cursor.set (call write_module_binding_at &source &nodes &statements &expressions &records
+						index.to-u32 mode storage_mode (&mut output) cursor &name_plan writing))
 					(index.set index.inc)))
 			(return cursor))))

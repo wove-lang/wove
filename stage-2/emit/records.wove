@@ -6,7 +6,7 @@
 	Definitions and member accesses share the native field ordinal.
 	Type names keep the defining declaration identity across source layouts.`)
 
-	(use wove-file "../source/bindings.wove" (only (type BindingView)))
+	(use wove-file "./prepared/members.wove" (only (type PreparedMemberTypes) prepared_member_type))
 
 	(use wove-file "./prepared/selection.wove" (only value_layout_selection
 		(value no_value_layout) (value callable_value_layout) (value fixed_value_layout)
@@ -24,10 +24,11 @@
 	(use wove-file "../source/slice_options.wove" (only (value optional_view_type)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 
+
 	(use wove-file "../source/types.wove" (only is_builtin_scalar (value worker_receipt_type) (value worker_queue_type) (value worker_pool_type) (value worker_permit_type)))
 	(use wove-file "../scalar/array/types.wove" (only is_optional_owner is_array_owner))
 	(use wove-file "../scalar/native_owner_types.wove" (only is_native_owner))
-	(use wove-file "../scalar/records.wove" (only is_owned_row_layout fixed_array_element is_callable_type callable_index record_index record_receiver_type member_value_type is_record_type is_native_integer native_integer_index is_typed_slice is_writable_slice
+	(use wove-file "../scalar/records.wove" (only is_owned_row_layout fixed_array_element is_callable_type callable_index record_index record_receiver_type is_record_type is_native_integer native_integer_index is_typed_slice is_writable_slice
 			is_fixed_array is_optional_buffered_record is_buffered_record is_optional_record_borrow optional_record_borrow_reference is_native_record native_exact_scalar_layout is_place_reference is_mutable_place_reference place_reference_target is_worker_pool_reference (type ScalarRecord)))
 	(use wove-file "../scalar/loans.wove" (only (value indirect_local_place)))
 
@@ -48,9 +49,9 @@
 	(let c_optional_view "wvrt_optional_slice")
 	(let c_const "const ")
 	(let c_enum_open "typedef int32_t ")
-	(let c_payload_enum_open "typedef struct{int32_t wvrt_tag;union{")
+	(let c_payload_enum_open "int32_t wvrt_tag;union{")
 	(let c_payload_enum_close "} wvrt_payload;} ")
-	(let c_array_open "typedef struct{")
+	(let c_struct_open "typedef struct ")
 	(let c_array_items " wvrt_items[")
 	(let c_array_close "];}")
 	(let c_alignas "_Alignas(")
@@ -420,28 +421,22 @@
 				(&mut output) space &name_plan writing))
 			(return (call c_byte (&mut output) name_end 59u8 writing))))
 
+	(fn open_value_struct
+		(:doc "Give complete Wove storage a stable struct tag so internal headers can forward-declare the same checked type.")
+		(params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord)
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(body
+			(let open (call c_literal_text &c_struct_open (&mut output) offset writing))
+			(let name (call write_record_name &source &nodes layout (&mut output) open &name_plan writing))
+			(return (call c_byte (&mut output) name 123u8 writing))))
+
 	(fn write_record_layout
 		(:doc `Write a complete record typedef with fields in declaration order.`)
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (record ScalarRecord)
+		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (members &PreparedMemberTypes) (record ScalarRecord)
 			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
-			(let-mut cursor offset)
-			(cursor.set (call c_byte (&mut output) cursor 116u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 121u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 112u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 101u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 100u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 101u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 102u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 32u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 115u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 116u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 114u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 117u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 99u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 116u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 123u8 writing))
+			(let-mut cursor (call open_value_struct &source &nodes record (&mut output) offset &name_plan writing))
 			(let count record/count)
 			(let-mut field record/first)
 			(let-mut ordinal 0i32)
@@ -456,8 +451,7 @@
 				(ordinal.lt count)
 				(body
 					(let node nodes[field.to-u32])
-					(let type (call member_value_type &source &nodes
-						&records (&mut bindings) record node))
+					(let type (call prepared_member_type &members record node))
 					(cursor.set (call write_member_declaration &source
 						&nodes &records
 						type (call named_member record nodes[node/first_child.to-u32])
@@ -533,8 +527,7 @@
 						layout (&mut output) cursor &name_plan writing))
 					(cursor.set (call c_literal_text &c_layout_end
 						(&mut output) cursor writing))))
-			(cursor.set (call c_literal_text &c_array_open
-				(&mut output) cursor writing))
+			(cursor.set (call open_value_struct &source &nodes layout (&mut output) cursor &name_plan writing))
 			(if
 				(:doc "Keep empty arrays aligned without declaring a zero-length C array.")
 				extent.eqz
@@ -569,12 +562,12 @@
 	(fn write_payload_enum_layout
 		(:doc `Emit one discriminant and a union of the variant payloads in nominal order.`)
 		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(bindings (mut BindingView)) (layout ScalarRecord)
+			(members &PreparedMemberTypes) (layout ScalarRecord)
 			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
-			(let-mut cursor (call c_literal_text &c_payload_enum_open
-				(&mut output) offset writing))
+			(let open (call open_value_struct &source &nodes layout (&mut output) offset &name_plan writing))
+			(let-mut cursor (call c_literal_text &c_payload_enum_open (&mut output) open writing))
 			(let-mut variant layout/first)
 			(let-mut ordinal 0i32)
 			(while
@@ -582,8 +575,7 @@
 				(ordinal.lt layout/count)
 				(body
 					(let member nodes[variant.to-u32])
-					(let type (call member_value_type &source &nodes
-						&records (&mut bindings) layout member))
+					(let type (call prepared_member_type &members layout member))
 					(if
 						(:doc "The payload's defining layout precedes this enum in the emitted unit.")
 						type.gtz
@@ -623,7 +615,7 @@
 			(cursor.set (call write_native_type &source nodes[layout/native.to-u32] (&mut output) cursor writing))
 			(return (call c_literal_text &descriptor_helper_close (&mut output) cursor writing))))
 
-	(let c_optional_open "typedef struct{_Bool wvrt_present;")
+	(let c_optional_open "_Bool wvrt_present;")
 	(let c_optional_value " wvrt_value;} ")
 
 	(fn write_optional_record_layout
@@ -632,7 +624,8 @@
 			(layout ScalarRecord) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
-			(let open (call c_literal_text &c_optional_open (&mut output) offset writing))
+			(let tagged (call open_value_struct &source &nodes layout (&mut output) offset &name_plan writing))
+			(let open (call c_literal_text &c_optional_open (&mut output) tagged writing))
 			(let payload (call write_value_type &source &nodes &records layout/first.to-u32
 				(&mut output) open &name_plan writing))
 			(let value (call c_literal_text &c_optional_value (&mut output) payload writing))
@@ -641,8 +634,8 @@
 
 	(fn write_value_layout
 		(:doc `Emit one complete Wove value layout or native ABI assertion.`)
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView))
-			(layout ScalarRecord) (kind u8) (used &[]u8) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
+		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (members &PreparedMemberTypes)
+			(layout ScalarRecord) (kind u8) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(if
@@ -659,7 +652,7 @@
 				(:doc "A payload enum stores the discriminant and the active union member by value.")
 				(kind.eq payload_value_layout)
 				(then (return (call write_payload_enum_layout &source &nodes
-					&records (&mut bindings) layout
+					&records &members layout
 					(&mut output) offset &name_plan writing))))
 			(if
 				(:doc "Enum layouts store exactly one signed ordinal with a named C typedef.")
@@ -680,7 +673,7 @@
 				(:doc "Named Wove records define their complete layout here.")
 				(kind.eq record_value_layout)
 				(then (return (call write_record_layout &source &nodes
-					&records (&mut bindings) layout
+					&records &members layout
 					(&mut output) offset &name_plan writing))))
 			(if
 				(:doc "The declared native carrier keeps its representation in the typed presence helper.")
@@ -691,8 +684,8 @@
 
 	(fn write_record_layouts
 		(:doc "Emit checked layouts in dependency order, omitting only synthetic options absent from the shared usage table.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView))
-			(used &[]u8) (layouts &[]u8) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
+		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (members &PreparedMemberTypes)
+			(layouts &[]u8) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
 			(let-mut index 0i32)
@@ -711,6 +704,6 @@
 						(kind.eq no_value_layout)
 						(then (continue)))
 					(cursor.set (call write_value_layout &source &nodes
-						&records (&mut bindings) layout kind
-						&used (&mut output) cursor &name_plan writing))))
+						&records &members layout kind
+						(&mut output) cursor &name_plan writing))))
 			(return cursor))))

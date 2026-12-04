@@ -1,0 +1,120 @@
+(module selected_layout_headers
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Render selective checked layout closures with ordinary C guards, reusing cached type names and the existing definition writers.")
+
+	(use wove-file "./layouts.wove" (only (type LayoutClosure) (value complete_layout)))
+	(use wove-file "../prepared/helpers.wove" (only (type PreparedHelpers)))
+	(use wove-file "../prepared/selection.wove" (only value_layout_selection value_layout_role
+		(value no_value_layout) (value callable_value_layout) (value record_value_layout)
+		(value payload_value_layout) (value fixed_value_layout) (value optional_value_layout)))
+	(use wove-file "../naming/plan.wove" (only (type NamePlan)))
+	(use wove-file "../records.wove" (only write_value_layout write_record_name write_layout_role_name))
+	(use wove-file "../callable_types.wove" (only write_callable_name))
+	(use wove-file "../owned_aggregates.wove" (only write_owning_layout_helpers_at))
+	(use wove-file "../linkage.wove" (only (value external_declaration)))
+	(use wove-file "../text.wove" (only c_literal_text c_byte))
+	(use wove-file "../../text/write_result.wove" (only (type WriteResult) write_failed))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord)))
+
+	(let guard_open "#ifndef ") (let guard_define "\n#define ") (let guard_end "#endif\n")
+	(let forward_prefix "WOVE_FORWARD_") (let layout_prefix "WOVE_LAYOUT_")
+	(let helper_prefix "WOVE_HELPERS_")
+	(let forward_open "typedef struct ") (let declaration_end ";\n")
+
+	(fn write_guard_name
+		(:doc "Use the existing complete type/helper symbol for the guard suffix, without another hash, encoding or type identity.")
+		(params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord) (kind u8)
+			(prefix &[]u8) (output (mut []u8)) (offset WriteResult) (names &NamePlan) (writing bool)) (returns WriteResult)
+		(body
+			(let cursor (call c_literal_text &prefix (&mut output) offset writing))
+			(if
+				(:doc "Structural callable names already have a dedicated spelling writer.")
+				(kind.eq callable_value_layout)
+				(then (return (call write_callable_name &source layout (&mut output) cursor &names writing))))
+			(return (call write_layout_role_name &source &nodes layout (call value_layout_role kind)
+				(&mut output) cursor &names writing))))
+
+	(fn write_guard_open
+		(:doc "Open one fixed guard domain around an existing cached declaration name.")
+		(params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord) (kind u8)
+			(prefix &[]u8) (output (mut []u8)) (offset WriteResult) (names &NamePlan) (writing bool)) (returns WriteResult)
+		(body
+			(let open (call c_literal_text &guard_open (&mut output) offset writing))
+			(let name (call write_guard_name &source &nodes layout kind &prefix (&mut output) open &names writing))
+			(let define (call c_literal_text &guard_define (&mut output) name writing))
+			(let repeated (call write_guard_name &source &nodes layout kind &prefix (&mut output) define &names writing))
+			(return (call c_byte (&mut output) repeated 10u8 writing))))
+
+	(fn has_struct_tag
+		(:doc "Only actual struct representations admit a C forward declaration; scalar enum aliases and callable typedefs keep their existing declarations.")
+		(params (kind u8)) (returns bool)
+		(body (return (bool:or (bool:or (kind.eq record_value_layout) (kind.eq payload_value_layout))
+			(bool:or (kind.eq fixed_value_layout) (kind.eq optional_value_layout))))))
+
+	(fn write_layout_forward
+		(:doc "Declare the exact generated typedef and matching struct tag before any complete layout that refers to it.")
+		(params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord) (kind u8)
+			(output (mut []u8)) (offset WriteResult) (names &NamePlan) (writing bool)) (returns WriteResult)
+		(body
+			(let guard (call write_guard_open &source &nodes layout kind &forward_prefix (&mut output) offset &names writing))
+			(let open (call c_literal_text &forward_open (&mut output) guard writing))
+			(let tag (call write_record_name &source &nodes layout (&mut output) open &names writing))
+			(let space (call c_byte (&mut output) tag 32u8 writing))
+			(let name (call write_record_name &source &nodes layout (&mut output) space &names writing))
+			(let end (call c_literal_text &declaration_end (&mut output) name writing))
+			(return (call c_literal_text &guard_end (&mut output) end writing))))
+
+	(fn write_header_layouts
+		(:doc "Headers can share selective complete layouts without whole-owner include cycles or a universal generated header. The caller supplies the required native/runtime include context.")
+		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
+			(closure &LayoutClosure) (helpers &PreparedHelpers) (names &NamePlan)
+			(output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(body
+			(if (bool:or closure/complete.not helpers/members/complete.not) (then (return (call write_failed))))
+			(let entries &closure/entries) (let flags &helpers/layouts)
+			(let-mut cursor offset)
+			(for
+				(:doc "Forward declarations precede all complete definitions, including references between selected layouts.")
+				(let entry) &entries
+				(body
+					(let layout records[entry/row]) (let kind (call value_layout_selection layout flags[entry/row]))
+					(if
+						(:doc "Native types remain supplied by their authored headers, and typedef-only representations cannot use struct tags.")
+						(call has_struct_tag kind)
+						(then (set cursor (call write_layout_forward &source &nodes layout kind (&mut output) cursor &names writing))))))
+			(for
+				(:doc "Complete by-value dependencies retain the original checked layout order and reuse the ordinary definition writer.")
+				(let entry) &entries
+				(body
+					(if (entry/need.not-eq complete_layout) (then (continue)))
+					(let layout records[entry/row]) (let kind (call value_layout_selection layout flags[entry/row]))
+					(if (kind.eq no_value_layout) (then (continue)))
+					(set cursor (call write_guard_open &source &nodes layout kind &layout_prefix (&mut output) cursor &names writing))
+					(set cursor (call write_value_layout &source &nodes &records &helpers/members layout kind
+						(&mut output) cursor &names writing))
+					(set cursor (call c_literal_text &guard_end (&mut output) cursor writing))))
+			(return cursor)))
+
+	(fn write_header_helpers
+		(:doc "Declare only helpers for this header's complete selected layouts; definitions remain with their explicit owners.")
+		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
+			(closure &LayoutClosure) (helpers &PreparedHelpers) (names &NamePlan)
+			(output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(body
+			(if (bool:or closure/complete.not helpers/members/complete.not) (then (return (call write_failed))))
+			(let entries &closure/entries) (let flags &helpers/layouts) (let-mut cursor offset)
+			(for
+				(:doc "The fixed guard domain allows overlapping selective headers to share compatible helper and slot declarations.")
+				(let entry) &entries
+				(body
+					(if (entry/need.not-eq complete_layout) (then (continue)))
+					(let layout records[entry/row]) (let kind (call value_layout_selection layout flags[entry/row]))
+					(if (kind.eq no_value_layout) (then (continue)))
+					(set cursor (call write_guard_open &source &nodes layout kind &helper_prefix (&mut output) cursor &names writing))
+					(set cursor (call write_owning_layout_helpers_at &source &nodes &records &helpers/members layout flags[entry/row]
+						external_declaration (bool false) (&mut output) cursor &names writing))
+					(set cursor (call c_literal_text &guard_end (&mut output) cursor writing))))
+			(return cursor)))
+)
