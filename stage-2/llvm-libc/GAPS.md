@@ -216,11 +216,11 @@ the `WCORE_DUMPED` sketch disabled. Counts below describe the archive.
 
 | Directive and count | Header and affected declarations | Compiler behavior needed |
 | --- | --- | --- |
-| `c-ext-array` · 11 | `dirent.h` `getdirentries{,64}`, `stdio.h` `fgets`, `sys/stat.h` `futimens` and `utimensat`, `unistd.h` `getgroups`, `pipe`, `pipe2`, `confstr`, `gethostname`, and `getlogin_r` | The scalar bridge checks literal and named element counts for shared and mutable slices of built-in and native integers. The native fixture exercises `pipe`. Complete native record slices are verified by the poll fixture. Nullable array arguments still need their own lowering. |
+| `c-ext-array` · 15 | `dirent.h` `getdirentries{,64}`, `stdio.h` `fgets`, `sys/stat.h` `futimens` and `utimensat`, `unistd.h` `getgroups`, `pipe`, `pipe2`, `confstr`, `gethostname`, `getlogin_r`, `readlink{,at}`, `getcwd`, and `ttyname_r` | The scalar bridge checks literal and named element counts for shared and mutable slices of built-in and native integers. The native fixture exercises `pipe`. Complete native record slices are verified by the poll fixture. Nullable array arguments still need their own lowering. |
 | `c-ext-bytes` · 8 | `dirent.h` `getdents64`, `stdio.h` `fread`, `fwrite`, and `snprintf`, `unistd.h` `read`, `write`, `pread`, and `pwrite` | The scalar bridge checks byte counts and products for shared and mutable slices, including native integer factors. The native fixtures exercise `fread`, `fwrite`, and bounded `snprintf`, including zero capacity and an oversized count. Guarded declarations also need target selection. |
 | `c-ext-bytes-nonpositive` · 1 | `unistd.h` `swab` | Explicit count-only byte access: nonpositive integer counts check zero accessed bytes; positive counts retain byte bounds. The original signed native count and call effects are preserved. User and bundled bridges share this rule; strict `c-ext-bytes` stays unchanged. |
 | `c-ext-callback` · 2 | `stdlib.h` `atexit` and `at_quick_exit` | Stage 2 passes a direct scalar function reference with executable lifetime and checks the native registration prototype with Clang. The registered function remains valid through the corresponding process exit. |
-| `c-ext-cstr` · 54 | Text inputs in `dirent.h`, `fcntl.h`, `math.h`, `signal.h`, `spawn.h`, `stdio.h`, `stdlib.h`, `sys/stat.h`, and `unistd.h` | Shared and mutable byte slices have checked, call-scoped conversion. Mutable views get full-length copy-back, and borrowed results are copied while that storage is live. |
+| `c-ext-cstr` · 56 | Text inputs in `dirent.h`, `fcntl.h`, `math.h`, `signal.h`, `spawn.h`, `stdio.h`, `stdlib.h`, `sys/stat.h`, and `unistd.h` | Shared and mutable byte slices have checked, call-scoped conversion. Mutable views get full-length copy-back, and borrowed results are copied while that storage is live. |
 | `c-ext-cstr-raw` · 3 | `stdio.h` `fprintf`, `printf`, and `snprintf` | Fixed format arguments use raw, call-scoped conversion that preserves embedded NUL bytes. |
 | `c-ext-cstrs` · 6 | `spawn.h` `posix_spawn` and `posix_spawnp`, `unistd.h` `execv`, `execve`, `execvp`, and `fexecve` | The scalar bridge copies shared owned-byte rows to a terminated native table. The bundled `posix_spawnp` fixture verifies argument boundaries, empty rows, and environment transfer. |
 | `c-ext-init` · 2 | `spawn.h` `posix_spawn_file_actions_init` and `posix_spawnattr_init` | A mutable loan of inactive caller-owned storage activates destruction on a zero i32 status. The bundled spawn file-action fixture exercises initialization, use, and cleanup. |
@@ -229,7 +229,7 @@ the `WCORE_DUMPED` sketch disabled. Counts below describe the archive.
 | `c-ext-nullable` · 12 | `signal.h` `sigprocmask`, `pthread_sigmask`, `psignal`, `spawn.h` `posix_spawn{,p}`, `stdio.h` `freopen`, `fflush`, `perror`, `sys/stat.h` `futimens`, `utimensat`, `sys/wait.h` `wait`, `waitpid` | Native mutable scalar loans, shared native scalar aliases, shared or mutable complete native records, checked shared C strings, and synchronous C callbacks accept explicit null. Native handle references and nullable array descriptors still need their own contracts. |
 | `c-ext-optional` · 289 | `math.h` optional functions, constants, and globals. The `fromfp`, `ufromfp`, `fromfpx`, and `ufromfpx` families use `__STDC_VERSION_MATH_H__`. The `totalorder` and `totalordermag` families combine optional selection with the exact prototype contract. | Optional function markers probe the selected native name. With `c-ext-prototype`, incompatible declarations also report the import selector. Qualified feature markers still need feature-macro queries. Optional constants and global values need their own availability checks. |
 | `c-ext-owned` · 4 | `dirent.h` `Directory`, `stdio.h` `File`, `spawn.h` `Actions` and `Attributes` | The `c-header` provider supports pointer results as local owners with null preservation and lexical destruction. A `(& T)` or `(mut T)` parameter can lend a present owned pointer for a call, with exclusive access for the mutable loan. A bare owner parameter consumes an explicit move. Storage owners allocate the exact C representation and track activation separately from the allocation. Nullable storage borrows and integer handles need further lowering. |
-| `c-ext-snapshot` · 9 | `dirent.h` `readdir{,64}`, `stdio.h` `fgets`, `stdlib.h` `getenv`, `mkdtemp`, `realpath`, `string.h` `strerror`, `unistd.h` `mkdtemp` and `environ` | Stage 2 copies borrowed and allocating `cstr` function results and `cstrs` globals such as `environ`. Stage 2 also copies fixed inline `char` fields within their declared extent. The bundled `readdir` snapshots the terminated name returned by the native API, including extended entries. The Linux `readdir64` binding snapshots the name using the same field-and-extent contract. |
+| `c-ext-snapshot` · 12 | `dirent.h` `readdir{,64}`, `stdio.h` `fgets`, `stdlib.h` `getenv`, `mkdtemp`, `realpath`, `string.h` `strerror`, `unistd.h` `mkdtemp`, `environ`, `getcwd`, `getlogin`, and `ttyname` | Stage 2 copies borrowed and allocating `cstr` function results and `cstrs` globals such as `environ`. Stage 2 also copies fixed inline `char` fields within their declared extent. The bundled `readdir` snapshots the terminated name returned by the native API, including extended entries. The Linux `readdir64` binding snapshots the name using the same field-and-extent contract. |
 | `c-ext-variadic` · 16 | `fcntl.h` `open`, `openat`, and `fcntl_*`, `stdio.h` `fprintf`, `printf`, and `snprintf` | Named and open tails verify the fixed prefix and result against the header and use native default promotions. The fixed-command `fcntl_getfd`, `fcntl_getfl`, and `fcntl_getown` queries use an empty tail. Fixtures cover those queries, typed `fcntl` updates and opening modes, and the three open stdio bindings. |
 
 ## Native owner composition
@@ -1981,7 +1981,7 @@ source and the coverage sections above identify the contracts already enabled.
 | `sys/stat.h` timestamp aliases and host extensions | Represent overlapping timestamp aliases and add separate availability, ownership, and record contracts for host extensions. |
 | `sys/wait.h` `WCORE_DUMPED` | Absent from the audited headers. Nullable `wait3` / `wait4` usage is activated by #1239 using closed #686; it is not a remaining compiler contract. |
 | `unistd.h` `execl`, `execle`, and `execlp` | Marshal each variable-length text operand to a call-scoped C string and supply a typed terminating null. `execle` also needs the environment vector after that null. The open scalar tail supplies neither pointer contract. |
-| Remaining `unistd.h` text and returned-alias families, `optarg`, and `getopt` | `confstr`, `gethostname`, and `getlogin_r` now use counted native `Char` storage. Other members still need termination, byte-count and returned-alias contracts. Track the retained or reordered argv vector and the lifetime of its borrowed text. Wove `(returns T (from parameter))` applies to ordinary Wove functions. Native returned aliases also need a bridge lifetime contract. |
+| Remaining `unistd.h` text and returned-alias families, `optarg`, and `getopt` | Counted native `Char` storage now covers `confstr`, `gethostname`, `getlogin_r`, `readlink{,at}`, `getcwd` and `ttyname_r`; `getcwd`, `getlogin` and `ttyname` use independent owned string snapshots. `ctermid`, `crypt` and `encrypt` retain their specific fixed-extent, nullable-output, native availability or byte-count requirements. Track the retained or reordered argv vector and the lifetime of its borrowed text. Wove `(returns T (from parameter))` applies to ordinary Wove functions. Native returned aliases also need a bridge lifetime contract. |
 | `unistd.h` remaining selector catalogs, `vfork`, and deprecated or removed APIs listed in the final note | The inspected pathconf, sysconf, POSIX/XOpen and `_CS_PATH` catalogs are enabled with native scalar types; their concrete SDK omissions are recorded below. Model the shared-address-space control flow of `vfork` before enabling it or any separately supported extension. |
 
 Each corpus file can be checked and round-tripped with the existing Stage 2
@@ -2444,6 +2444,55 @@ assertions verify every available constant and its native type under address
 and undefined behavior sanitizers. Bounded target/profile absence cases
 retain Clang diagnostics. The fixture follows native architecture-dependent
 availability without per-member process setup or new compiler support.
+
+## Unistd link output and owned text snapshots
+
+`readlink` and `readlinkat` lend a mutable native `Char` view with canonical
+`Size` capacity and preserve the canonical signed `SignedSize` byte count,
+including native `-1`/errno failures. No NUL is appended. A returned count
+equal to capacity may mean truncation; callers must retain the actual
+length instead of treating raw output as a C string. Paths use the existing
+call-scoped C-string conversion, and the directory descriptor is not consumed.
+
+`getcwd` combines the existing counted `Char` view and owned `cstr` snapshot
+contracts. A successful result is copied before caller backing can be reused;
+absence preserves native errors and grants no promise about failed buffer
+contents. Only the live positive-capacity buffer form is exposed: the
+allocating NULL-buffer extension needs a separate nullable/owning contract.
+
+`getlogin` and `ttyname` immediately snapshot borrowed library strings into
+independent optional byte owners. Those copied bytes remain valid when subsequent library calls reuse native
+storage. Login absence and invalid/non-terminal descriptors
+retain native absence/errno semantics. `ttyname_r` uses positive-capacity
+caller storage and keeps zero or the native error number; text is read only
+on success. None of these declarations establishes a login session or takes
+ownership of a supplied descriptor.
+
+Clang structured C17 facts cover macOS 27.2 and glibc 2.41 on arm64 and
+x86-64 under ISO and POSIX profiles. All six declarations have the expected
+native pointer/count/result shapes under POSIX. The inspected glibc ISO
+profile hides `readlink` and `readlinkat`; the other four remain declared.
+Darwin's `readlinkat` availability annotation remains native Clang's concern
+under the effective deployment settings. These SDK facts do not create an
+additional compiler header audit or availability guarantee.
+
+The grouped installed fixture uses one C17 extension-profile executable per
+bundled/project origin, with ASan/UBSan full and early-return invocations.
+One scoped owner acquires a private symlink directory, one PTY pair and one
+non-terminal descriptor for all six functions. The fixture never changes a
+controlling terminal, process session or login state. Independent native
+function pointers compare raw results and errno, raw link prefixes/no-NUL
+behavior, readable successful output and every trailing guard. Native PTY
+success is required; legitimate login failure is compared without inventing
+login state. Erasing cwd backing and reusing library static results verifies
+independent snapshots. Constructor-failure and scope-exit controls verify
+owned cleanup and closed descriptors. Focused element-type/extent rejections
+use the unchanged header runner; no new parser or test framework is added.
+
+[Linux readlink](https://man7.org/linux/man-pages/man2/readlink.2.html) ·
+[Linux getcwd](https://man7.org/linux/man-pages/man3/getcwd.3.html) ·
+[POSIX getlogin](https://pubs.opengroup.org/onlinepubs/9699919799/functions/getlogin.html) ·
+[Linux ttyname](https://man7.org/linux/man-pages/man3/ttyname.3.html)
 
 ## Unistd character-buffer queries
 
