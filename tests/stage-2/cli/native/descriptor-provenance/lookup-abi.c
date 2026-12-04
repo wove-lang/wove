@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 #include "fixture.h"
-#include ".wovec-cache/default/out/bin/main.c"
+#include WOVE_LOOKUP_HEADER
 
 _Static_assert(_Generic(&WOVE_LOOKUP_SYMBOL,
 	fixture_descriptor_t (*)(fixture_owner_t): 1,
