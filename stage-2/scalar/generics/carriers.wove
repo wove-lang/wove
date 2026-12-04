@@ -1,0 +1,108 @@
+(module checked_application_carriers
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Own private checked application operands in the same populated node frontier as function clones, preserving authored members.")
+
+	(use wove-file "../../source/bindings.wove" (only (type BindingView)))
+	(use wove-file "../../source/generics.wove" (only has_specialization_head with_checked_generic_argument))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../records.wove" (only names_enclosing_parameter next_layout_node scope_at use_scope (type ScalarRecord)))
+	(use wove-file "./clone.wove" (only generic_parameter_count collect_concrete_operands annotate_concrete_operand clone_link (type ConcreteOperand)))
+	(use wove-file "./traversal.wove" (only type_application_descends next_type_application_node))
+	(use wove-file "./workspace.wove" (only (value function_workspace_full)))
+
+	(struct InstantiationCursor
+		(:doc "One attempt owns the populated node and record prefixes across record carriers and function clones.")
+		(fields (next_node i32) (next_record i32)))
+
+	(struct CarrierRead
+		(:doc "Identify a complete immutable operand carrier or the original operand when no dependent application needs isolation.")
+		(fields (site i32) (end i32) (error u32)))
+
+	(fn advance_instantiation_nodes
+		(:doc "Commit a reserved complete node interval without resetting the existing record prefix.")
+		(params (cursor (mut []InstantiationCursor)) (next i32)) (returns void)
+		(body (cursor.set 0u32 (InstantiationCursor.new (next_node next) (next_record cursor[0u32]/next_record)))))
+
+	(fn advance_instantiation_records
+		(:doc "Keep the same attempt's registered record prefix alongside its immutable node frontier.")
+		(params (cursor (mut []InstantiationCursor)) (next i32)) (returns void)
+		(body (cursor.set 0u32 (InstantiationCursor.new (next_node cursor[0u32]/next_node) (next_record next)))))
+
+	(fn operand_subtree_end
+		(:doc "Measure only the operand's linked subtree, even when it is the last form of an imported file in a larger flattened graph.")
+		(params (nodes &[]SourceNode) (root i32)) (returns i32)
+		(body
+			(let-mut index root)
+			(let-mut end root.inc)
+			(while
+				(:doc "The existing semantic-tree walker stops at this root rather than crossing into the next source file.")
+				index.not-ltz
+				(body
+					(if (end.not-gt index) (then (end.set index.inc)))
+					(index.set (call next_layout_node &nodes index root (bool true)))))
+			(return end)))
+
+	(fn private_field_operand
+		(:doc "Isolate only a dependent type operand, keeping original field/name rows and all source spans intact. Capacity is checked before any carrier node is written.")
+		(params (source &[]u8) (nodes (mut []SourceNode)) (records &[]ScalarRecord)
+			(bindings (mut BindingView)) (enclosing i32) (operand i32) (cursor (mut []InstantiationCursor)))
+		(returns CarrierRead)
+		(body
+			(let end (call operand_subtree_end &nodes operand))
+			(let-mut dependent (bool false))
+			(let-mut application (bool false))
+			(let-mut semantic operand)
+			(while
+				(:doc "Only semantic applications and parameter operands create a private context; opaque payload spellings do not.")
+				semantic.not-ltz
+				(body
+					(if
+						(:doc "Opaque metadata and disabled forms do not establish checked dependencies.")
+						(call type_application_descends &source &nodes nodes[semantic.to-u32])
+						(then
+							(if (call names_enclosing_parameter &source &nodes &records enclosing semantic) (then (dependent.set (bool true))))
+							(if (call has_specialization_head &source &nodes nodes[semantic.to-u32]) (then (application.set (bool true))))))
+					(semantic.set (call next_type_application_node &source &nodes semantic operand))))
+			(if ((dependent.and application).not) (then (return (CarrierRead.new (site operand) (end end) (error 0u32)))))
+			(let first cursor[0u32]/next_node)
+			(let size (end.sub operand))
+			(if
+				(:doc "A shortage aborts this private attempt before a partial carrier or mapping can be published.")
+				((nodes.len.to-i32.sub first).lt size)
+				(then (return (CarrierRead.new (site -1i32) (end end) (error function_workspace_full)))))
+			(let layout records[enclosing.to-u32])
+			(let-mut arguments ([]:alloc ConcreteOperand (u32:from-i32 (call generic_parameter_count &nodes layout/generic))))
+			(call collect_concrete_operands &source &nodes &records (&mut bindings)
+				(call use_scope layout) layout/specialization layout/generic
+				(call scope_at layout/file layout/source_base) (&mut arguments) (bool true))
+			(let delta (first.sub operand))
+			(for
+				(:doc "Private application nodes retain original lexical parents and byte spans while concrete arguments carry the already checked outer facts.")
+				(let index) (range operand end)
+				(body
+					(let node nodes[index.to-u32])
+					(let sibling (if (index.eq operand) (then -1i32) (else (call clone_link node/next_sibling operand delta))))
+					(nodes.set (u32:from-i32 (index.add delta))
+						(SourceNode.new (kind node/kind) (start node/start) (end node/end)
+							(parent (call clone_link node/parent operand delta))
+							(first_child (call clone_link node/first_child operand delta)) (next_sibling sibling)
+							(bridge_project node/bridge_project) (bridge_default node/bridge_default)
+							(generic_kind node/generic_kind) (generic_value node/generic_value) (generic_type node/generic_type) (c_ordinal node/c_ordinal)))))
+			(semantic.set operand)
+			(while
+				(:doc "Attach checked facts only to semantic operands after copying the complete physical subtree, leaving opaque payload facts untouched.")
+				semantic.not-ltz
+				(body
+					(if
+						(:doc "Original metadata/disabled nodes remain copied syntax, never substituted checked operands.")
+						(call type_application_descends &source &nodes nodes[semantic.to-u32])
+						(then
+							(let checked (call annotate_concrete_operand &source &nodes semantic &arguments))
+							(let target (semantic.add delta).to-u32)
+							(nodes.set target (call with_checked_generic_argument nodes[target]
+								checked/generic_kind checked/generic_type checked/generic_value))))
+					(semantic.set (call next_type_application_node &source &nodes semantic operand))))
+			(call advance_instantiation_nodes (&mut cursor) (first.add size))
+			(return (CarrierRead.new (site first) (end end) (error 0u32)))))
+)

@@ -15,8 +15,8 @@
 	(use wove-file "../trees.wove" (only (type ScalarTree)))
 
 	(struct FunctionFootprint
-		(:doc "Measure the largest clonable function subtree and the number of specialization requests.")
-		(fields (largest i32) (requests i32)))
+		(:doc "Measure function clones and initial application-carrier capacity; negative carrier_rows reports an unrepresentable reservation.")
+		(fields (largest i32) (requests i32) (carrier_rows i32)))
 	(struct FunctionWorkspace
 		(:doc "Bound the node and function storage needed to instantiate the graph's generic functions.")
 		(fields (rows i32) (functions i32) (error u32)))
@@ -128,6 +128,7 @@
 		(body
 			(let-mut largest 0i32)
 			(let-mut requests 0i32)
+			(let-mut carrier_rows 0i32)
 			(let-mut index 0i32)
 			(while
 				(:doc "Every request occupies a unique original source row.")
@@ -149,9 +150,19 @@
 							(if
 								(:doc "A closed site can request at most one new concrete signature.")
 								(call is_function_request &source &nodes node index)
-								(then (requests.set requests.inc)))))
+								(then (requests.set requests.inc)))
+							(if
+								(:doc "Record-only graphs reserve their own private operand capacity instead of relying on spare function clone rows. Transitive contexts retain the same bounded retry protocol.")
+								((call has_specialization_head &source &nodes node).and ((call is_function_request &source &nodes node index).not))
+								(then
+									(let size ((call subtree_limit &nodes index nodes.len.to-i32).sub index))
+									(if
+										(:doc "An overflowing estimate cannot become a negative or silently truncated arena size.")
+										((i32:sub 268435392i32 carrier_rows).lt size)
+										(then (return (FunctionFootprint.new (largest largest) (requests requests) (carrier_rows -1i32)))))
+									(carrier_rows.set (carrier_rows.add size))))))
 					(index.set index.inc)))
-			(return (FunctionFootprint.new (largest largest) (requests requests)))))
+			(return (FunctionFootprint.new (largest largest) (requests requests) (carrier_rows carrier_rows)))))
 
 	(fn might_use_generic_functions
 		(:doc "Avoid an extra parse for sources without a generic declaration or application spelling.")
@@ -200,17 +211,21 @@
 
 	(fn function_workspace
 		(:doc "Bound the reserved clones using measured application sites and the largest template subtree.")
-		(params (rows i32) (functions i32) (largest i32) (requests i32)) (returns FunctionWorkspace)
+		(params (rows i32) (functions i32) (largest i32) (requests i32) (carrier_rows i32)) (returns FunctionWorkspace)
 		(body
 			(if
 				(:doc "Ordinary compilation keeps the original table capacities.")
-				requests.eqz
+				(requests.eqz.and carrier_rows.eqz)
 				(then (return (FunctionWorkspace.new (rows rows) (functions functions) (error 0u32)))))
 			(if
 				(:doc "Leave space for one signature per explicit application, including a target that later fails checking.")
 				((i32:MAX.sub functions).lt requests)
 				(then (return (FunctionWorkspace.new (rows 0i32) (functions 0i32) (error 16u32)))))
-			(let-mut size rows)
+			(if
+				(:doc "Application carriers have a checked reservation even when no generic function is present.")
+				(carrier_rows.ltz.or ((i32:sub 268435392i32 rows).lt carrier_rows))
+				(then (return (FunctionWorkspace.new (rows 0i32) (functions 0i32) (error 16u32)))))
+			(let-mut size (rows.add carrier_rows))
 			(let-mut request 0i32)
 			(while
 				(:doc "Check every reservation before adding it to the positive signed row arena.")
@@ -225,12 +240,13 @@
 			(return (FunctionWorkspace.new (rows size) (functions (functions.add requests)) (error 0u32)))))
 
 	(fn graph_function_workspace
-		(:doc "Preserve original graph sizes and reserve contiguous storage for function clones when requested.")
+		(:doc "Reserve private record application carriers and function clones from the same bounded graph arena.")
 		(params (arena &[]u8) (files &[]SuppliedFile) (trees &[]ScalarTree)
 			(rows i32) (functions i32)) (returns FunctionWorkspace)
 		(body
 			(let-mut largest 0i32)
 			(let-mut requests 0i32)
+			(let-mut carrier_rows 0i32)
 			(let-mut file 0i32)
 			(while
 				(:doc "Only original, reserved source views contribute function templates and requests.")
@@ -245,9 +261,14 @@
 							(let footprint (call measure_function_source
 								&(arena.range input/source_start input/source_end)
 								tree))
+							(if
+								(:doc "Each file's measured carrier reservation contributes once within the same representable graph arena.")
+								(footprint/carrier_rows.ltz.or ((i32:sub 268435392i32 carrier_rows).lt footprint/carrier_rows))
+								(then (return (FunctionWorkspace.new (rows 0i32) (functions 0i32) (error 16u32)))))
+							(carrier_rows.set (carrier_rows.add footprint/carrier_rows))
 							(let size footprint/largest)
 							(if (largest.lt size) (then (largest.set size)))
 							(requests.set (requests.add footprint/requests))))
 					(file.set file.inc)))
-			(return (call function_workspace rows functions largest requests))))
+			(return (call function_workspace rows functions largest requests carrier_rows))))
 )
