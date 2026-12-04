@@ -1487,6 +1487,12 @@ $(STAGE2)/source/expression-receivers: tests/stage-2/expression_receivers/struct
 $(STAGE2)/source/array-prefix: tests/stage-2/array_prefix/structure.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	$(call build_unit_program,)
 
+# Retain compact fixed-array contracts and authored spans in checked declaration inspection.
+.PHONY: test-native-compact-fixed-arrays-inspect
+test-stage-2-native-cli: test-native-compact-fixed-arrays-inspect
+test-native-compact-fixed-arrays-inspect: $(TEST_COMPILER)
+	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/compact-fixed-arrays/inspect.jsonc"
+
 # Check recursive shared type prefixes against canonical type trees.
 $(STAGE2)/source/shared-prefix: tests/stage-2/shared_prefix/structure.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	$(call build_unit_program,)
