@@ -59,3 +59,8 @@ Bracket ranges in function bodies normalize `data[start..end]` to the existing
 `([]:range data start end)`, including `&data[start..end]`. Both `u32` endpoints
 are required. The seed retains its named-source subset and canonical range
 backing, permission, bounds and loan checks; ordinary indexing is unchanged.
+
+Direct mutable call ranges of ordinary copyable Wove records use the existing
+strided view helper, including forwarding from a mutable slice parameter.
+The seed preserves endpoint evaluation and runtime bounds checks; Stage 2
+owns the loan checks.

@@ -152,6 +152,10 @@ while read -r mode source expected origin extra <&3 || [ -n "${mode:-}" ]; do
 		range-trap)
 			check_trap "$location" "$expected" "$program" "slice range out of bounds"
 			;;
+		# Typed ranges retain the shared runtime helper's original source span.
+		range-span-trap)
+			check_span_trap "$expected" "$program" "slice range out of bounds"
+			;;
 		# Invalid shift counts report the shift operation's original line.
 		shift-trap)
 			check_trap "$location" "$expected" "$program" "shift count out of range"

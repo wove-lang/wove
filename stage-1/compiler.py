@@ -1165,12 +1165,12 @@ class FunctionEmitter:
 		range_bounds = None
 		# A range projects a half-open part of the named source.
 		if isinstance(target, Form) and target.tag == "[]:range":
-			# Shared plain-record call ranges reuse the existing typed descriptor path.
+			# Plain-record call ranges reuse the existing strided descriptor path.
 			if kind is not None and kind.element != U8:
 				element = kind.element
 				plain_record = isinstance(element, Record) and not element.native and copyable(element)
 				# Other nonbyte call ranges retain their existing bootstrap boundary.
-				if exclusive or not plain_record:
+				if not plain_record:
 					raise SourceError(node.line)
 			source, start, end = form(target, arity=3).operands
 			range_bounds = (start, end)
@@ -1228,8 +1228,9 @@ class FunctionEmitter:
 				)
 			# The typed helper advances by each element's descriptor stride.
 			else:
-				view = array_view(fields, SHARED)
-				expression = f"wvrt_slice_range_at_span({view}, {start.c}, {end.c}, -1, {target.line}, {target.line})"
+				view = array_view(fields, MUT if exclusive else SHARED)
+				helper = "wvrt_mut_slice_range_at_span" if exclusive else "wvrt_slice_range_at_span"
+				expression = f"{helper}({view}, {start.c}, {end.c}, -1, {target.line}, {target.line})"
 		# A whole-place borrow keeps the original pointer and extent.
 		else:
 			expression = (
