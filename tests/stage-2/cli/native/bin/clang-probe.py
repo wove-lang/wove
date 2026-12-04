@@ -15,6 +15,15 @@ import sys
 
 # Resolve data-declared filesystem operations against complete native argv words.
 def selected_path(rule, arguments):
+	# Parent substitution names only the exact fixture-owned debug namespace under a real cache directory.
+	if 'owned' in rule:
+		assert set(rule) <= {'owned', 'suffix'} and rule['owned'] == '.wovec-cache/debug', rule
+		suffix = rule.get('suffix', '')
+		assert suffix in ('', '.parked'), rule
+		root = Path.cwd().resolve()
+		cache = root / '.wovec-cache'
+		assert not cache.is_symlink() and cache.is_dir() and cache.resolve() == cache, cache
+		return cache / ('debug' + suffix)
 	path = Path(arguments[arguments.index(rule['after']) + 1])
 	for _ in range(rule.get('parents', 0)):
 		path = path.parent
@@ -31,6 +40,22 @@ def selected_path(rule, arguments):
 def after_success(specification, arguments):
 	for operation in specification.get('operations', []):
 		path = selected_path(operation['path'], arguments)
+		# The one owned-namespace mutation cannot replace existing parked data or follow a target outside this project.
+		if 'owned' in operation['path']:
+			assert path == Path.cwd().resolve() / '.wovec-cache/debug', path
+			assert operation['action'] in ('move', 'symlink'), operation
+			# Moving requires the original real directory and an absent sibling destination.
+			if operation['action'] == 'move':
+				assert operation['to'] == {'owned': '.wovec-cache/debug', 'suffix': '.parked'}, operation
+				target = selected_path(operation['to'], arguments)
+				assert not path.is_symlink() and path.is_dir(), path
+				assert not target.exists() and not target.is_symlink(), target
+			# Substitution requires the vacated debug name and the fixture's real outside-sentinel directory.
+			else:
+				assert operation['target'] == 'outside', operation
+				target = Path.cwd().resolve() / 'outside'
+				assert not path.exists() and not path.is_symlink(), path
+				assert not target.is_symlink() and target.is_dir() and target.resolve() == target, target
 		if operation['action'] == 'remove':
 			path.unlink()
 		elif operation['action'] == 'move':

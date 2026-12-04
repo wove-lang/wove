@@ -40,7 +40,7 @@ cmp parents-before.json parents-after.json
 rm .wovec-cache/debug/keep
 rmdir .wovec-cache/debug
 
-# Substituting an ancestor cannot redirect empty-parent cleanup into an outside directory tree.
+# Substitute the debug namespace after the unique real link and verify cleanup preserves the outside tree.
 mkdir -p outside/program/bin
 printf '%s\n' 'outside sentinel' >outside/keep
 "$python" "$actions" --snapshot "$fixtures/snapshot-parents-outside.jsonc" outside-before.json
