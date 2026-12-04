@@ -261,9 +261,10 @@ capabilities. They do not prove bridge compatibility. Native record storage
 uses the emitted C's size, alignment and field-offset operations.
 
 A required fact query uses the selected build mode's C flags, definitions and
-C dialect. Native builds probe from their private build directory with the
-same frontend arguments and staged runtime headers used for compilation. The
-query uses preceding C includes in emission order. A missing alias needed for scalar classification can therefore fail in Clang
+C dialect. Native builds run fact queries from the caller working directory
+with the same frontend arguments and staged runtime headers used for
+compilation. Probe sources and captures stay private, and queries use preceding
+C includes in emission order. A missing alias needed for scalar classification can therefore fail in Clang
 during `check`; this is a failed lowering observation, not bridge
 admission. Failures retain the requesting selector or defining source span.
 Dependency and compilation database output options apply to the final build.
@@ -763,14 +764,18 @@ The default is C11; `--cstd` overrides the profile.
 The driver applies the resolved standard after forwarded options at both the
 Clang driver and frontend levels.
 
-Every native `build` and `test` invocation emits one complete `main.c` through the
-existing emitter. Each generated native unit is compiled to a private object,
-then one ordered Clang invocation links the objects. This separation also
-applies at `--jobs 1`; the job budget controls live workers independently of
-source layout. No generated C parser, context certifier, or compilation cache
-is involved. A failed compile prevents linking, and every started child is
-drained before publication. Ordinary builds remove driver-owned objects and logs;
-debug builds retain their objects as described below.
+Every native `build` and `test` invocation emits cached-ID module C/header
+files and an explicit `modules.json` inventory. Up to the effective jobs budget
+of `unit-N.c` include files cover the original module and support C inputs
+exactly once; each compilation produces one `unit-N.o`. One ordered Clang
+invocation then links the complete object list. Jobs=1 creates one include unit;
+jobs=0 selects automatic sizing. Queries, compilation and linking keep the
+caller working directory, qualified private source/object paths and explicit
+compile outputs. Raw relative native arguments retain their caller-relative
+meaning. No generated C parser, context certifier, or compilation cache is
+involved. A failed compile prevents linking, and every started child is drained
+before publication. Ordinary objects remain with the retained module inventory;
+debug objects use the stable paths described below.
 
 Timing reports name the actual `compile` and `link` invocations separately.
 The link invocation may include LTO and compilation of caller-owned native
@@ -791,9 +796,11 @@ inputs remain at the ordered link. Compiler response files retain their
 original words and side outputs; the final link retains its original opaque
 response references. Wove does not read or expand response-file syntax.
 Debug executables and libraries retain a unique build directory containing
-`objects/` and `sources/`. Generated objects and Darwin LTO debug-map objects
-are written directly to their final absolute paths. Sources move beside them
-before the executable or library/header transaction commits. LLDB can read
+`objects/` and `sources/`. Generated objects compile into source-adjacent
+private slots, then move into their reserved final absolute paths before linking.
+Darwin LTO debug-map objects also have reserved final paths. The complete flat
+C/header inventory and manifest move into `sources/` before the executable or
+library/header transaction commits. LLDB can read
 local function, line and source information through those retained objects;
 keep the complete build directory while debugging that image. Older build
 directories remain available to previously copied executables and libraries.
@@ -897,10 +904,11 @@ host target. Negation preserves unresolved facts. A decisive known operand
 of `all` or `any` can make another target fact unnecessary. Checks of genuinely
 target-independent Wove code remain available when Clang is unavailable.
 
-Native builds retain `main.c` below `<target-parent>/.wovec-cache/<profile>/<target-name>/bin/`.
-To compile retained C manually when it uses runtime operations, use
-`-I runtime` and link `runtime/wove_runtime.c`. The driver reads `wovec.jsonc` from its
-working directory for profile selection. `--profile NAME` selects that
+Ordinary native builds retain their module C/header files, include units,
+objects, runtime/support inputs and `modules.json` under
+`<target-parent>/.wovec-cache/<profile>/<target-name>/bin/modules/`. The manifest
+records original source membership and the exact native unit/object inventory.
+The driver reads `wovec.jsonc` from its working directory for profile selection. `--profile NAME` selects that
 profile and uses its name in the retained path. Diagnostics go to stderr
 as one JSON object per line by default. Use `--human` or set `human` in
 the selected profile to show the path, one-based line and column, and a
@@ -913,19 +921,22 @@ Relative paths resolve from the canonical importing file's directory.
 The loader reads a regular file once per device and inode, so diamond,
 symlink, and hard-link paths share the same defining source and emitted
 functions. An unavailable provider reports the original importing use.
-Selected embeds use their defining module's directory. The complete
-graph emits as one retained C translation unit.
+Selected embeds use their defining module's directory. Each selected defining
+module keeps its own C/header artifacts; native include-unit membership is
+recorded separately in the manifest.
 
-`build` compiles the private generated unit containing the packaged runtime,
-then links its object through Clang with the selected profile's native options.
+`build` compiles the prepared include units, including the packaged runtime
+and support inputs exactly once, then links their ordered objects through
+Clang with the selected profile's native options.
 It uses `clang` from PATH or the executable named by `CLANG`. After Clang
 succeeds, it checks that the staged output is a regular executable before
 renaming it onto the target. On tool failure it reports the status and
 leaves any previous executable in place. Ordinary builds retain optional
 Clang side outputs beside the retained C when possible.
 
-A debug `build` invocation retains its exact Clang input, bundled runtime, and
-optional Clang side outputs in `sources/`, beside stable `objects/`, in a
+A debug `build` invocation retains its complete C/header and manifest inventory,
+bundled runtime/support inputs and owned Clang side outputs in `sources/`,
+beside stable `objects/`, in a
 per-build `.wovec-bin.*` directory under that same `bin/` cache directory.
 The debug line table points to the retained C and runtime sources. LLDB
 loads local function and line information through those retained objects.
