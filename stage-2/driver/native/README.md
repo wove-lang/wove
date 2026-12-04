@@ -15,7 +15,9 @@ exact include membership and runtime/product provenance. One ordered link uses
 only the prepared unit objects and existing external inputs.
 
 The existing `ObjectJob` launch, poll, and drain engine executes these ordinary
-compiler processes in the caller's working directory. Every compile receives
+compiler processes in the caller's working directory. Target selection, header
+AST probes and scalar-type prefix observations use that same execution cwd;
+their source and capture locations stay in the private output tree. Every compile receives
 absolute generated source and object paths with an explicit `-o`; the ordered
 link also receives absolute generated objects and output. Caller-relative
 include paths, response files, depfiles and foreign inputs retain their original
