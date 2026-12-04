@@ -11,6 +11,12 @@ application code, use the [Wove quick reference](../QUICK-REFERENCE.md).
 
 ## Source scanner, tree reader, and renderer
 
+The semantic tree normalizes compact fixed-array types such as `([]u64 4)`
+to the existing `([] u64 4)` form, including nested element prefixes. Raw
+source trees retain the original token spelling for formatting and spans;
+element identity, extent validation and storage admission remain with the
+ordinary type readers.
+
 Call `source_diagnostic` once on the shared byte slice before tokenization.
 The admission check covers the entire view, including bytes in quoted metadata.
 Pass the same bytes to `scan_token` after a successful check.

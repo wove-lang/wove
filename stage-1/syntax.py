@@ -448,7 +448,17 @@ def parse(source: str) -> Form:
 						and open_head(stack[-2][1]) == "fn"
 						and declaration_context(stack[:-2], "fn") == "wove"):
 					body_depth = depth
-			# Prefix types are operands only; metadata and form heads keep their written grammar.
+			# An adjacent array element shares the written form's canonical [] head.
+			if metadata_depth < 0 and head and token.startswith("[]") and len(token) > 2:
+				operators, prefix = type_prefix_parts(token)
+				element = token[prefix:]
+				# Split only a complete named or adjacent compound element; array operations keep their tags.
+				if IDENTIFIER.fullmatch(element) or (not element and cursor < len(source) and source[cursor] == "("):
+					stack[-1][1].append(Atom("[]", line))
+					token = token[2:]
+					node = Atom(token, line)
+					head = False
+			# Type operands share canonical wrappers while metadata keeps its written grammar.
 			if metadata_depth < 0 and not head:
 				operators, prefix = type_prefix_parts(token)
 				element = token[prefix:]

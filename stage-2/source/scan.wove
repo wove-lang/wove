@@ -27,7 +27,7 @@
 	(use wove-file "./receiver_context.wove" (only receiver_context constant_receiver_context advance_receiver_context))
 
 	(use wove-file "./array_heads.wove" (only is_array_head))
-	(use wove-file "./type_prefix.wove" (only type_prefix_end type_operand_prefix type_prefix_rows))
+	(use wove-file "./type_prefix.wove" (only type_prefix_end type_operand_prefix type_prefix_rows array_type_head_start))
 	(use wove-file "./field_paths.wove" (only preceding_field_separator (value field_path_get_head)))
 	(use wove-file "./borrows.wove" (only read_borrow_head is_bare_shared_borrow shared_value_start (value bare_shared_borrow_head) (value shared_type_prefix_head)))
 
@@ -898,21 +898,27 @@
 										(needs_tag.and (u8:eq source[start] 58u8))
 										(then (metadata_depth.set depth))
 										(else
+											(let type_start (if needs_tag (then (call array_type_head_start &source start end length)) (else start)))
+											(let type_head (type_start.gt start))
+											(if
+												(:doc "Splitting one compact array head adds its element operand without changing raw source rows.")
+												type_head
+												(then (receiver_rows.set receiver_rows.inc)))
 											(if
 												(:doc "Each unary type prefix reserves a form and head; a parenthesized terminal already owns its row.")
-												needs_tag.not
+												(needs_tag.not.or type_head)
 												(then
-													(let prefix (call type_operand_prefix &source start end length))
+													(let prefix (call type_operand_prefix &source type_start end length))
 													(if
 														(:doc "Only complete prefixes outside opaque metadata contribute semantic storage.")
-														(prefix.gt start)
+														(prefix.gt type_start)
 														(then
-															(let-mut extra (call type_prefix_rows &source start prefix))
+															(let-mut extra (call type_prefix_rows &source type_start prefix))
 															(if (prefix.eq end) (then (extra.set extra.dec)))
 															(receiver_rows.set (receiver_rows.add extra))))))
 											(if
 												(:doc "A compact binding borrow reserves its canonical head and storage operand outside opaque metadata.")
-												(needs_tag.not.and (call is_bare_shared_borrow &source start end))
+												((needs_tag.not.or type_head).and (call is_bare_shared_borrow &source type_start end))
 												(then (receiver_rows.set (receiver_rows.add 2u32))))
 											(if
 												(:doc "Value receivers use executable or immutable module initializer roles; constructors also retain their static type operand.")
@@ -2391,7 +2397,7 @@
 				(body
 					(let token (call scan_token_range &source cursor length (body.not-ltz.and metadata.ltz)))
 					(let kind token/kind)
-					(let start token/start)
+					(let-mut start token/start)
 					(let-mut end token/end)
 					(let value_context (body.not-ltz.or (call constant_receiver_context constant_context kind)))
 					(constant_context.set (call advance_receiver_context &source constant_context
@@ -2436,7 +2442,7 @@
 								kind.gtz
 								(then
 									(let container nodes[parent.to-u32])
-									(let head container/first_child.ltz)
+									(let-mut head container/first_child.ltz)
 									(if
 										(:doc "Only admitted nonmetadata value roles can supply an adjacent result receiver.")
 										((kind.eq 40u32).and (value_context.and metadata.ltz))
@@ -2518,7 +2524,21 @@
 																			(continue)))
 																	(word.set (call scan_receiver_word &source start end))))))))))))
 									(if
-										(:doc "Unary type wrappers are compiler-only operands; form heads and metadata keep their grammar.")
+										(:doc "A compact array form reuses its written container and canonical head, then normalizes the attached element as an ordinary operand.")
+										((normalize.and metadata.ltz).and (head.and (kind.eq 1u32)))
+										(then
+											(let element (call array_type_head_start &source start end length))
+											(if
+												(:doc "The split retains separate authored spans for [] and its complete following element.")
+												(element.gt start)
+												(then
+													(call append_source_child (&mut nodes) (&mut tails) parent index
+														(call new_source_node 1u32 start element parent))
+													(index.set index.inc)
+													(start.set element)
+													(head.set (bool false))))))
+									(if
+										(:doc "Unary element prefixes use the existing compiler-only wrappers; raw source and metadata retain their written grammar.")
 										((normalize.and metadata.ltz).and (head.not.and (kind.eq 1u32)))
 										(then
 											(let prefix (call type_operand_prefix &source start end length))

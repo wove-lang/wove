@@ -164,7 +164,13 @@ A local fixed array can lend its original inline storage when its elements are c
 complete type expression: `[][]u8`, `[]([] u32)`, `[](& u32)`, and
 `[][](& u32)` reuse the corresponding nested canonical types. Parenthesized
 and prefix spellings can mix, including `(& []u8)`, `(mut []Header)`,
-`[](specialize Box T)`, and fixed `([] []u8 4u32)`. The prefix does not change
+`[](specialize Box T)`, and fixed `([] []u8 4u32)`. Inside an array form, the
+element can also touch its head: `([]u64 4)` is `([] u64 4)`, and
+`([][]u8 4u32)` is `([] ([] u8) 4u32)`. Nested named and compound elements
+use the same rule, such as `([]Header N)` and `([](specialize Box T) N)`.
+The extent stays an ordinary operand; no extent is inferred. These spellings
+are accepted in every existing type position where their canonical forms are valid.
+The prefix does not change
 which element types, ownership, permissions, or lifetimes are supported.
 It must touch its element; detached `[] T`, suffix `T[]`, and fixed prefix `[N]T`
 are not introduced. Canonical `([] T)` and `([] T N)` remain accepted.

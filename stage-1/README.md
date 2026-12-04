@@ -50,3 +50,7 @@ Shared value prefixes reuse canonical borrow checking: `&row/field`,
 `&rows[index]`, `&rows[index]/field`, and `&(expression)` preserve the
 seed's existing supported place and view capabilities. Attached suffixes
 remain inside the borrow; type prefixes and metadata retain their own roles.
+
+Compact array heads such as `([]i32 2)` normalize to `([] i32 2)` in the
+compiler-needed subset. The extent remains an explicit ordinary operand,
+and the seed retains its existing element and storage capabilities.
