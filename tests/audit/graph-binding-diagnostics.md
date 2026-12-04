@@ -10,7 +10,9 @@ assignment-ownership, function-reference, local-assignment-type, non-callable,
 unresolved and unresolved-call manifests on
 `1e6f3e4619352babdeab7d9339dc7f7c9519e610`. The first five rejecting-only groups
 have no remaining exact aliases. The unresolved-call overlap pass is complete;
-its seven accepted generated-C width headers remain queued for framing audit.
+its seven accepted generated-C width headers were queued at that step. The
+separate [framing pass](graph-emission-framing.md) completes them while keeping
+all seven success controls.
 
 A read-only structural inventory of 45 graph diagnostic manifests, after the
 enum cleanup, covers 1507 cases and finds nine further full-contract overlaps.
