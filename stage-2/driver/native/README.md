@@ -15,12 +15,17 @@ exact include membership and runtime/product provenance. One ordered link uses
 only the prepared unit objects and existing external inputs.
 
 The existing `ObjectJob` launch, poll, and drain engine executes these ordinary
-compiler processes in the owned native directory. Jobs=1 uses one include unit;
-jobs=0 resolves automatic sizing once before generation and execution.
+compiler processes in the caller's working directory. Every compile receives
+absolute generated source and object paths with an explicit `-o`; the ordered
+link also receives absolute generated objects and output. Caller-relative
+include paths, response files, depfiles and foreign inputs retain their original
+meaning. Generated asset search paths remain separate and absolute. Jobs=1 uses
+one include unit; jobs=0 resolves automatic sizing before generation and execution.
 
 Ordinary objects remain in the owned module tree through publication. Debug
-objects occupy their exclusive final directory before compilation. After native
-header checking and linking, the prepared C/header inventory moves beside those
+objects compile into their explicit source-adjacent slots. After all objects and
+native header traces are checked, they move into their exclusive reserved final
+slots before linking. The prepared C/header inventory then moves beside those
 objects, with its manifest marker last. Darwin object references stay stable
 through image publication. No C/header copies or object-name reconstruction are needed.
 The full unsigned worker budget bounds live slots; allocation depends on actual

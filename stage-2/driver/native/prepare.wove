@@ -6,14 +6,14 @@
 	(use wove-file "../../text/write_result.wove" (only written_offset))
 	(use wove-file "./debug.wove" (only debug_root debug_path reserve_debug_owner (value objects_suffix) (value object_anchor_suffix)))
 	(use wove-file "./parents.wove" (only empty_debug_parents prepare_debug_parents discard_debug_parents close_debug_parents))
-	(use wove-file "./batches.wove" (only (type NativeBatch) native_batch_count native_batch_width))
+	(use wove-file "./batches.wove" (only (type NativeBatch)))
 
 	(use wove-file "../tool/tool.wove" (only selected_context_tool))
 
-	(use wove-file "./work.wove" (only (type NativeWork) (type NativeUnit)))
+	(use wove-file "./work.wove" (only (type NativeWork) (type NativeUnit) native_produced_object))
 
 	(use wove-file "./path.wove" (only native_directory_path))
-	(use wove-file "./options.wove" (only indexed_object_path vacant_image vacant_output pack_object_arguments pack_batch_arguments write_objects write_debug_objects symbol_bundle_path
+	(use wove-file "./options.wove" (only indexed_object_path vacant_image vacant_output pack_object_arguments write_objects write_debug_objects symbol_bundle_path
 		(value debug_object_name) (value stdout_suffix) (value stderr_suffix) (value jobs_suffix) (value linker_stdout) (value linker_stderr) (value linker_jobs)))
 	(use wove-file "../generation/plan.wove" (only generation_unit_roles (type GenerationPlan) (value numbered_layout) (value module_layout)))
 	(use wove-file "../bin/units.wove" (only staged_unit_path))
@@ -29,6 +29,8 @@
 	(use wove-file "../../config/project.wove" (only (type ProjectSetting)))
 	(use wove-file "../../json/reader.wove" (only (type JsonNode)))
 	(use c-header "<unistd.h>" (only environ))
+
+	(let inherited_directory "")
 
 	(fn generation_sources
 		(:doc "Resolve source paths once from the admitted layout. Original native context stays main.c and original body ordinals keep their staged names.")
@@ -98,11 +100,11 @@
 		(params (program &[]u8) (sources &[][]u8) (object_names &[][]u8) (binary &[]u8) (canonical &[]u8)
 			(plan GenerationPlan) (traced bool) (darwin_debug bool) (debug &[]u8) (object_options &[]u8) (os u8) (library bool) (exports &[]u8) (name &[]u8)
 			(bytes &[]u8) (config &[]u8) (invocation CommandInvocation)
-			(arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting) (native_directory &[]u8) (budget u32))
+			(arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting) (native_directory &[]u8))
 		(returns NativeWork)
 		(body
 			(let-mut executable (call copy_argument &program))
-			(let working_directory (call native_directory_path &native_directory))
+			(let working_directory (call native_directory_path &inherited_directory))
 
 
 			(let count sources.len)
@@ -156,7 +158,7 @@
 			(let capacity (call frontend_capacity bytes.len config.len
 				invocation/rows.to-u32 paths))
 			(let-mut options ([]:alloc u8 capacity))
-			(let probe_directory (call object_probe_directory &binary directory plan &working_directory))
+			(let probe_directory (call object_probe_directory &binary directory plan &native_directory))
 			(let frontend (call write_probe_options &bytes &config
 				invocation &arguments &nodes &settings
 				&probe_directory (bool false) (&mut options)))
@@ -166,14 +168,12 @@
 				frontend/valid.not
 				(then (return (call failed_object_work -1i32 -1i32 plan &program &executable
 							&working_directory &sources &binary &canonical))))
-			(let-mut job_count count)
-			(if (plan/layout.eq module_layout) (then (set job_count (call native_batch_count count budget))))
-			(let-mut jobs ([]:alloc ObjectJob job_count))
-			(let-mut batches ([]:alloc NativeBatch job_count))
+			(let-mut jobs ([]:alloc ObjectJob count))
+			(let-mut batches ([]:alloc NativeBatch count))
 			(let-mut units ([]:alloc NativeUnit count))
 			(let-mut objects ([]:alloc []u8 count))
 			(for
-				(:doc "Prepare all jobs and validate argument packing before starting any child.")
+				(:doc "Each prepared compilation unit has one explicit object output; the executor alone limits concurrent children.")
 				(let index) (range 0i32 count.to-i32)
 				(body
 					(let unit &sources[index.to-u32])
@@ -181,77 +181,44 @@
 					(let object (call selected_object_path &unit &object_anchor &object_names[index.to-u32]
 						(plan/layout.eq module_layout) owner.len.gtz))
 					(if
-						(:doc "An input or reserved private object path cannot be silently interpreted as another option or overwritten.")
+						(:doc "Absolute generated inputs and outputs remain independent of caller-relative native options and cannot replace an existing object.")
 						(((call valid_program &unit).not).or
 							((u8:not-eq unit[0u32] 47u8).or
 								(object.len.eqz.or ((call vacant_output &object).not))))
 						(then (return (call failed_object_work -1i32 index plan &program &executable
-									&working_directory &sources &binary &canonical))))
-					(let-mut jobs_path ([]:alloc u8 0u32))
-					(if
-						(:doc "Standalone object-work controls keep their explicit per-input commands; production module work prepares disjoint batches below, independent of raw flags.")
-						(plan/layout.not-eq module_layout)
-						(then
-						(let-mut packed ([]:alloc u8 0u32))
-						(if
-							(:doc "Opaque link responses use Clang's observed generated-input context; ordinary commands retain their exact existing prefix.")
-							object_options.len.gtz
-							(then (packed.set (call pack_object_arguments &object_options &unit &object library traced (bool false))))
-							(else (packed.set (call pack_object_arguments &(options.range 0u32 frontend/probe_end)
-								&unit &object library traced (bool false)))))
-						(if
-							(:doc "Unrepresentable argv keeps the original unit identity and already-admitted evidence without launching partial work.")
-							packed.len.eqz
-							(then (return (call failed_object_work -1i32 index plan &program &executable
-										&working_directory &sources &binary &canonical))))
-						(let-mut environment environ)
-						(if
-							(:doc "Each generated compile has its own frontend sysroot observation.")
-							traced
-							(then
-								(let log (call indexed_object_path &binary index &jobs_suffix))
-								(jobs_path.set (move log))
-								(environment.set (call clang_trace_environment &jobs_path))))
-						(batches.set index.to-u32 (NativeBatch.new (first index.to-u32) (count 1u32) (jobs_path (move jobs_path))))
-						(jobs.set index.to-u32 (ObjectJob.new (working_directory ([]:alloc u8 0u32)) (arguments (move packed))
-							(stdout_path (call indexed_object_path &binary index &stdout_suffix))
-							(stderr_path (call indexed_object_path &binary index &stderr_suffix))
-							(environment (move environment))))))
-					(units.set index.to-u32 (NativeUnit.new (original_id index) (roles roles)
+							&working_directory &sources &binary &canonical))))
+					(let native_unit (NativeUnit.new (original_id index) (roles roles)
 						(source (call copy_argument &unit)) (object (call copy_argument &object))))
+					(let produced (call native_produced_object &native_unit (plan/layout.eq module_layout)))
+					(let-mut packed ([]:alloc u8 0u32))
+					(if
+						(:doc "Clang's existing observed context handles opaque link responses; ordinary user flags stay untouched and in order.")
+						object_options.len.gtz
+						(then (packed.set (call pack_object_arguments &object_options &unit &produced library traced (bool false))))
+						(else (packed.set (call pack_object_arguments &(options.range 0u32 frontend/probe_end)
+							&unit &produced library traced (bool false)))))
+					(if packed.len.eqz (then (return (call failed_object_work -1i32 index plan &program &executable
+						&working_directory &sources &binary &canonical))))
+					(let-mut environment environ) (let-mut observed ([]:alloc u8 0u32))
+					(if
+						(:doc "Each unit retains its own frontend observation while running with the same caller cwd as its raw options.")
+						traced
+						(then
+							(set observed (call indexed_object_path &binary index &jobs_suffix))
+							(set environment (call clang_trace_environment &observed))))
+					(batches.set index.to-u32 (NativeBatch.new (first index.to-u32) (count 1u32) (jobs_path (move observed))))
+					(jobs.set index.to-u32 (ObjectJob.new (working_directory (call copy_argument &working_directory)) (arguments (move packed))
+						(stdout_path (call indexed_object_path &binary index &stdout_suffix))
+						(stderr_path (call indexed_object_path &binary index &stderr_suffix)) (environment (move environment))))
+					(units.set index.to-u32 (move native_unit))
 					(objects.set index.to-u32 (move object))))
-
-			(let-mut child_directory ([]:alloc u8 0u32))
 			(if
-				(:doc "Ordinary compiler children receive disjoint contiguous lists and write matching objects into the same owned native directory.")
+				(:doc "Bind the configured module compiler image before launching the prepared parallel work.")
 				(plan/layout.eq module_layout)
 				(then
-					(set child_directory (call copy_argument &working_directory))
 					(let tool (call selected_context_tool &program))
 					(if tool/facts/available.not (then (return (call failed_object_work -1i32 -1i32 plan &program &executable &working_directory &sources &binary &canonical))))
-					(set executable (move tool/path))
-					(let-mut first 0u32)
-					(for
-						(:doc "Each nonempty range advances the original manifest cursor exactly once, with at most one extra input in earlier batches.")
-						(let batch) (range 0u32 job_count)
-						(body
-							(let width (call native_batch_width count job_count batch))
-							(let-mut packed (call pack_batch_arguments &(options.range 0u32 frontend/probe_end) &sources first width library traced))
-							(if object_options.len.gtz (then (set packed (call pack_batch_arguments &object_options &sources first width library traced))))
-							(if packed.len.eqz (then (return (call failed_object_work -1i32 -1i32 plan &program &executable &working_directory &sources &binary &canonical))))
-							(let-mut environment environ) (let-mut observed ([]:alloc u8 0u32))
-							(if
-								(:doc "Each real batch owns one option log and every native header graph produced by its inputs.")
-								traced
-								(then
-									(set observed (call indexed_object_path &binary batch.to-i32 &jobs_suffix))
-									(set environment (call clang_trace_environment &observed))))
-							(batches.set batch (NativeBatch.new (first first) (count width) (jobs_path (move observed))))
-							(jobs.set batch (ObjectJob.new (working_directory (call copy_argument &child_directory)) (arguments (move packed))
-								(stdout_path (call indexed_object_path &binary batch.to-i32 &stdout_suffix))
-								(stderr_path (call indexed_object_path &binary batch.to-i32 &stderr_suffix)) (environment (move environment))))
-							(set first (first.add width))))))
-
+					(set executable (move tool/path))))
 
 			(let retained (call write_debug_objects &debug_objects (&mut options) (call written_offset common)))
 			(let inputs (call write_objects &objects (&mut options) retained))
@@ -284,7 +251,7 @@
 					(link_jobs_path.set (call join_file_path &binary &linker_jobs))
 					(environment.set (call clang_trace_environment &link_jobs_path))))
 			(let-mut link_jobs ([]:alloc ObjectJob 1u32))
-			(link_jobs.set 0u32 (ObjectJob.new (working_directory (move child_directory)) (arguments (call copy_argument &(options.range 0u32 end/next)))
+			(link_jobs.set 0u32 (ObjectJob.new (working_directory (call copy_argument &working_directory)) (arguments (call copy_argument &(options.range 0u32 end/next)))
 				(stdout_path (call join_file_path &binary &linker_stdout))
 				(stderr_path (call join_file_path &binary &linker_stderr)) (environment (move environment))))
 			(let-mut debug_identity FileIdentity.alloc)
