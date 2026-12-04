@@ -21,7 +21,7 @@ Hyphenated C interop heads such as `(:pragma (c-ext-cstr path))` and
 `(:pragma (c-ext-owned (drop fclose)))` use the ordinary form-head highlighting.
 The compiler rejects retired contract heads with replacement guidance; an
 ordinary identifier such as `c_owned` remains valid.
-It recognizes qualified constructors such as `Point.new`, `Point.alloc`, and
+It recognizes qualified constructors such as `Point:new`, `Point:alloc`, and
 `Status:Ok`.
 Conversion operations such as `i32:to-u32` and `index.to-u32` use the
 same operation highlighting as other qualified or receiver forms.

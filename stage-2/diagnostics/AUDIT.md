@@ -849,7 +849,7 @@ Reuse two-type facts at index zero with no parameter identity. No record
 grows and no ordinal, declaration, native/nominal representation, cast or
 repair is inferred. Projection runs only after earlier failed-path contexts;
 there is no new check, lookup or successful-path walk. Repeat's compiletime
-fixed extent and element initializer and standalone Type.alloc have separate
+fixed extent and element initializer and standalone Type:alloc have separate
 roles, not runtime count operands. Names, calls, moves, loans, malformed
 forms, literal magnitude priority and unproved results keep their contracts.
 Both output formats share the same owned message and canonical type names.
