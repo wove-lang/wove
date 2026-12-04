@@ -81,6 +81,10 @@ including `--file FILE --line LINE --column COLUMN`. Use `inspect module` for
 selected import relationships. Apply this guidance when relevant; it does not
 require an inspect call before every edit.
 
+Inspect results cover the selected source graph. When changing a helper interface,
+search repository-wide for its names and imports, and update and validate callers
+in standalone test, benchmark and tool roots outside `stage-2/wovec.wove`.
+
 In Wove modules under `stage-2/`, document each function, named type
 declaration (`struct`, `type`, or `enum`), and multiline control-flow form.
 Put a `(:doc "...")` entry first in the form's metadata. Explain the form's
