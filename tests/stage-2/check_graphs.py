@@ -86,7 +86,11 @@ def read_cases(manifest):
 			status, argv, argv0, _, _ = native[2][-1]
 			native[2][-1] = (status, argv, argv0, stdout, stderr)
 		# Keep authored source coordinates while deriving the opaque emitted byte extent.
-		elif kind == "expect-emitted" and label is not None:
+		elif kind in {"expect-emitted", "expect-emitted-on"} and label is not None:
+			if kind == "expect-emitted-on":
+				platform, *fields = fields
+				if platform != sys.platform:
+					continue
 			if len(fields) != 3:
 				raise ValueError("expect-emitted requires file, start and end")
 			prefix = True

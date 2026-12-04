@@ -23,7 +23,9 @@ the complete UTF-8 payload extent. The configured emission record also requires
 a nonempty payload, preserving the old requirement for an emitted payload.
 It compares all three authored coordinates
 exactly. The native compilation path reuses that same byte-frame reader.
-No C syntax, declaration or compatibility is interpreted, and no new framework,
+The conditional `expect-emitted-on PLATFORM FILE START END` form preserves
+authored host guards; other reader outputs and runtime consumer functions stay
+unchanged. No C syntax, declaration or compatibility is interpreted, and no new framework,
 compiler checker or product feature is added.
 
 The complete 26-case group passes. One existing arithmetic order case verifies
