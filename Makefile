@@ -1060,6 +1060,14 @@ test-native-dependent-generic-fields: $(TEST_COMPILER) $(STAGE2)/generics/field-
 $(STAGE2)/generics/field-frontier: tests/stage-2/generics/field_frontier.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
 	$(call build_unit_program)
 
+# Check that generic shared descriptors preserve their backing without taking ownership of it.
+.PHONY: test-native-generic-shared-fields-ledgers
+test-stage-2-native-cli: test-native-generic-shared-fields-ledgers
+test-native-generic-shared-fields-ledgers: $(TEST_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"$(NATIVE_CLI_FIXTURES)/generic-shared-fields/tracked.tsv" "$(STAGE2)/generic-shared-fields-ledgers"
+
 # Check optional aggregate storage against exact allocation identities and destruction order.
 .PHONY: test-native-optional-storage-ledgers
 test-native-optional-storage-ledgers: $(TEST_COMPILER)

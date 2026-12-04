@@ -104,6 +104,15 @@ construction, mutation, move and recursive cleanup rules as their concrete
 counterparts. The containing owner remains noncopyable; existing type-argument,
 layout and loan requirements still apply.
 
+A supported shared field also keeps its concrete storage and lifetime rules in a
+generic struct. For example, `(struct View (generic (type T)) (fields (bytes (& []T))))`
+with `T = u8` retains the ordinary shared byte descriptor and its original backing.
+An unrelated generic parameter does not invalidate a concrete `(& []u8)` field.
+Copies of the record keep the same loan; they do not own or copy the backing.
+Supported helper results retain their declared `from` origin, and mutation or
+movement of a live borrowed source remains invalid. Element substitution does not
+add a borrowed type-argument or native/enum transport capability.
+
 An enum with an owning payload can be stored in a struct field, fixed array,
 or heap array. Initialize it from a fresh value or an explicit move; owning
 enums remain noncopyable. A consuming match extracts the active payload. A
