@@ -8,7 +8,7 @@
 fail_build() {
 	: >"$WOVE_CLANG_LOG"
 	actual=0
-	WOVE_CLANG_AFTER_SUCCESS="@$fixtures/$1" "$compiler" bin main.wove --debug \
+	WOVE_CLANG_AFTER_SUCCESS="@$fixtures/$1" "$compiler" build main.wove --debug \
 		--clear-cflags --cflag=-g '--cflag=-Iconfigured headers' \
 		--define=WOVE_REQUIRED_MACRO=40 '--link=caller helper.c' -o program \
 		>compile.out 2>compile.err || actual=$?
@@ -53,7 +53,7 @@ test -z "$(find .wovec-cache/debug.parked -mindepth 1 -print)"
 test -z "$(find . -maxdepth 1 -name '.wovec-bin.*' -print)"
 
 # Repeated retirement under a small descriptor budget proves close-on-exec capture and idempotent close.
-"$compiler" bin "$fixtures/parents-owner.wove" --clear-cflags --cflag=-O1 \
+"$compiler" build "$fixtures/parents-owner.wove" --clear-cflags --cflag=-O1 \
 	--cflag=-fno-inline-functions -o parents-owner
 (ulimit -n 64; run42 ./parents-owner "$PWD/owned/a/b/owner")
 test ! -e owned
