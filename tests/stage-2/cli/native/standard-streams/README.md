@@ -26,3 +26,7 @@ The six lock aliases use the existing fixed native function-operand contract,
 the same mechanism as the default floating-point environment aliases. The
 unlocked byte functions use the existing macro-invocation contract. This fixture
 introduces no Wove File owner, retained Wove pointer or native handle return.
+
+Separate check-only cases reject an unsigned character value and an extra Wove
+argument at a fixed native stream operand. Both origins retain exact diagnostic
+reasons and authored spans. These rejected cases execute no native operation.
