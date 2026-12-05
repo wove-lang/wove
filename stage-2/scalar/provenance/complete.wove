@@ -7,9 +7,9 @@
 	(use wove-file "../../ir/expression/kinds.wove" (only (value array_remove_kind)))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression) returned_call_argument))
 	(use wove-file "../records.wove" (only (type ScalarRecord) is_record_type record_index is_fixed_array
-		fixed_array_element is_place_reference is_readable_slice slice_element_type array_owner_element is_writable_slice is_initialized_array_element))
+		fixed_array_element is_place_reference is_readable_slice slice_element_type array_owner_element is_writable_slice is_initialized_array_element is_shared_wove_reference))
 	(use wove-file "../array/types.wove" (only is_array_owner))
-	(use wove-file "../owners.wove" (only is_owner_take))
+	(use wove-file "../owners.wove" (only is_owner_take owned_field_loan_kind))
 	(use wove-file "../places.wove" (only (type PlaceOrigin)))
 	(use wove-file "./context.wove" (only (type ProvenanceContext)))
 	(use wove-file "./types.wove" (only origin_free_value_type))
@@ -28,7 +28,7 @@
 	(use wove-file "./call.wove" (only completed_call_result_provenance))
 	(use wove-file "./array.wove" (only checked_array_element_provenance))
 	(use wove-file "./place.wove" (only checked_local_place_provenance))
-	(use wove-file "./reference.wove" (only checked_indexed_reference_provenance checked_reference_payload))
+	(use wove-file "./reference.wove" (only checked_indexed_reference_provenance checked_named_reference_provenance checked_reference_payload))
 
 	(fn completed_fixed_provenance
 		(:doc "Join only actually evaluated list/repeat operand snapshots into an immutable inline summary. No initialized elements and an unknown initialized child remain different facts.")
@@ -168,41 +168,7 @@
 					(let fact (call provenance_value &context/values value))
 					(if (fact/type.eq row/type) (then (return (call known_origin_transfer &context value))))))
 			(if
-				(:doc "An indexed reference keeps an exact reference wrapper and current payload, rather than relabelling a record fact under an incompatible reference type.")
-				(call is_place_reference row/type)
-				(then (return (call checked_indexed_reference_provenance (&mut context) &records &expressions site))))
-			(if
-				(:doc "Removal returns the current detached element after all operands and its existing occupancy guard. Retained block histories and weak remaining-element summaries are not erased by removing one unknown index.")
-				(row/kind.eq array_remove_kind)
-				(then
-					(let receiver (call evaluated_provenance &context/evaluation row/projection))
-					(let fact (call provenance_value &context/values receiver))
-					(return (call checked_array_element_provenance (&mut context) receiver fact/type row/type
-						(LoanOrigins:new (identity 0u32)) (StorageOrigins:new (identity 0u32))))))
-			(if (row/kind.eq 50u32) (then (return (call checked_record_provenance (&mut context) &nodes &records &expressions site))))
-			(if
-				(:doc "List and repeat constructors carry inline snapshots rather than an origin-free scalar placeholder.")
-				(bool:or (row/kind.eq 71u32) (row/kind.eq 72u32))
-				(then (return (call completed_fixed_provenance (&mut context) &nodes &records &expressions site))))
-			(if
-				(:doc "A direct heap loan retains genuine live allocation identities, so a descriptor created before a later element store observes that store's captures.")
-				(bool:and row/borrowed_owner (bool:or (row/kind.eq 35u32) (row/kind.eq 39u32)))
-				(then
-					(let view (call completed_owner_view_provenance (&mut context) &records row site))
-					(if view/known (then (return view)))))
-			(if
-				(:doc "A checked by-value load combines current heap alternatives and immutable inline snapshots only after its index has evaluated. Explicit access eligibility remains the original checker's obligation.")
-				(bool:or (row/kind.eq 37u32) (row/kind.eq 73u32))
-				(then
-					(let receiver (call evaluated_provenance &context/evaluation row/first))
-					(let fact (call provenance_value &context/values receiver))
-					(if
-						(:doc "Only represented checked array shape supplies an element extraction proof.")
-						fact/element.not-eqz
-						(then (return (call checked_array_element_provenance (&mut context) receiver fact/type row/type
-							(LoanOrigins:new (identity 0u32)) (StorageOrigins:new (identity 0u32))))))))
-			(if
-				(:doc "A by-value checked field read uses its captured receiver snapshot and original lease. The child retains its own genuine backings; the containing record's storage must not become the backing of a copied array descriptor.")
+				(:doc "A by-value checked field read uses its captured receiver snapshot and original lease. The child retains its own genuine backings. A copied pointer field retains its already checked referent lease, without adding the containing record-address lease.")
 				(row/kind.eq 52u32)
 				(then
 					(let captured (call evaluated_provenance &context/evaluation row/first))
@@ -223,7 +189,9 @@
 										(:doc "Only complete ordinary Wove layouts use ordinal component extraction.")
 										(layout/name.gtz.and (layout/native.eqz.and layout/count.not-ltz))
 										(then (return (call checked_component_provenance (&mut context) receiver fact/type
-											layout/count.to-u32 row/target row/type fact/direct_loans (StorageOrigins:new (identity 0u32))))))))))))
+											layout/count.to-u32 row/target row/type
+											(if (call is_shared_wove_reference &records row/type) (then (LoanOrigins:new (identity 0u32))) (else fact/direct_loans))
+											(StorageOrigins:new (identity 0u32))))))))))))
 			(if
 				(:doc "A finalized same-type borrowed result reuses its lending snapshot; an ordinary record result requires its captured canonical field schema.")
 				(row/kind.eq 3u32)
@@ -237,6 +205,48 @@
 							(let fact (call provenance_value &context/values value))
 							(if (fact/type.eq row/type) (then (return (call known_origin_transfer &context value))))))
 					(return (call completed_call_result_provenance (&mut context) &records row site))))
+			(if
+				(:doc "An indexed reference keeps an exact reference wrapper and current payload, rather than relabelling a record fact under an incompatible reference type.")
+				(call is_place_reference row/type)
+				(then
+					(let direct (call checked_named_reference_provenance (&mut context) &records &expressions site))
+					(if direct/known (then (return direct)))
+					(return (call checked_indexed_reference_provenance (&mut context) &records &expressions site))))
+			(if
+				(:doc "Removal returns the current detached element after all operands and its existing occupancy guard. Retained block histories and weak remaining-element summaries are not erased by removing one unknown index.")
+				(row/kind.eq array_remove_kind)
+				(then
+					(let receiver (call evaluated_provenance &context/evaluation row/projection))
+					(let fact (call provenance_value &context/values receiver))
+					(return (call checked_array_element_provenance (&mut context) receiver fact/type row/type
+						(LoanOrigins:new (identity 0u32)) (StorageOrigins:new (identity 0u32))))))
+			(if (row/kind.eq 50u32) (then (return (call checked_record_provenance (&mut context) &nodes &records &expressions site))))
+			(if
+				(:doc "List and repeat constructors carry inline snapshots rather than an origin-free scalar placeholder.")
+				(bool:or (row/kind.eq 71u32) (row/kind.eq 72u32))
+				(then (return (call completed_fixed_provenance (&mut context) &nodes &records &expressions site))))
+			(if
+				(:doc "An explicit existing owner-field loan selects its represented descriptor before applying the same checked view retagging as a named owner.")
+				(row/kind.eq (call owned_field_loan_kind))
+				(then (return (call completed_owner_field_provenance (&mut context) &records &expressions row site))))
+			(if
+				(:doc "A direct heap loan retains genuine live allocation identities, so a descriptor created before a later element store observes that store's captures.")
+				(bool:and row/borrowed_owner (bool:or (row/kind.eq 35u32) (row/kind.eq 39u32)))
+				(then
+					(let view (call completed_owner_view_provenance (&mut context) &records row site))
+					(if view/known (then (return view)))))
+			(if
+				(:doc "A checked by-value load combines current heap alternatives and immutable inline snapshots only after its index has evaluated. Explicit access eligibility remains the original checker's obligation.")
+				(bool:or (row/kind.eq 37u32) (row/kind.eq 73u32))
+				(then
+					(let receiver (call evaluated_provenance &context/evaluation row/first))
+					(let fact (call provenance_value &context/values receiver))
+					(if
+						(:doc "Only represented checked array shape supplies an element extraction proof.")
+						fact/element.not-eqz
+						(then (return (call checked_array_element_provenance (&mut context) receiver fact/type row/type
+							(LoanOrigins:new (identity 0u32)) (StorageOrigins:new (identity 0u32))))))))
+
 			(return (call checked_leaf_provenance (&mut context) &records &expressions site))))
 
 	(fn completed_owner_view_provenance
@@ -247,17 +257,54 @@
 			(if (row/target.ltz.or (bool:not (call is_readable_slice row/type))) (then (return (call unknown_provenance_transfer))))
 			(let binding (call provenance_binding &context/flow row/target.to-u32.inc))
 			(if binding/has_value.not (then (return (call unknown_provenance_transfer))))
-			(let fact (call provenance_value &context/values binding/value))
+			(return (call checked_owner_view_provenance (&mut context) &records row site binding/value (bool true)))))
+
+	(fn completed_owner_field_provenance
+		(:doc "Read an explicit checked owner-field loan from its actual represented payload. A pointer hop retains the proven referent lease instead of borrowing the Holder slot.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
+			(row ScalarExpression) (site i32)) (returns ProvenanceTransfer)
+		(body
+			(let source (call checked_local_place_provenance (&mut context) &records &expressions row/projection expressions.len))
+			(if source/known.not (then (return source)))
+			(let-mut place row/projection)
+			(let-mut remaining expressions.len)
+			(let-mut slot (bool true))
+			(while
+				(:doc "Only finalized static field links can distinguish an original record slot from a proven pointer hop; this grants no indexed or mutable-pointee permission.")
+				(place.not-ltz.and remaining.not-eqz)
+				(body
+					(let field expressions[place.to-u32])
+					(if (field/kind.not-eq 52u32) (then (break)))
+					(set place field/first)
+					(if (call is_place_reference expressions[place.to-u32]/type) (then (set slot (bool false))))
+					(set remaining remaining.dec)))
+			(if remaining.eqz (then (return (call unknown_provenance_transfer))))
+			(return (call checked_owner_view_provenance (&mut context) &records row site source/value slot))))
+
+	(fn checked_owner_view_provenance
+		(:doc "Retag only an existing exact checked owner descriptor, preserving its actual immutable contents and live backing. A reference payload already carries its own referent root; an ordinary record or owner slot supplies a canonical additional lease.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (row ScalarExpression)
+			(site i32) (source u32) (slot bool)) (returns ProvenanceTransfer)
+		(body
+			(let fact (call provenance_value &context/values source))
 			(let element (call slice_element_type &records row/type))
 			(if
 				(:doc "A local heap owner must supply the complete canonical descriptor shape; a coincidental element type never turns an inline or unknown value into a live heap reference.")
 				(bool:or (bool:not (call is_array_owner fact/type)) (fact/element.not-eq element))
 				(then (return (call unknown_provenance_transfer))))
-			(let identity site.to-u32.inc)
-			(let registered (call register_provenance_loan (&mut context/loans) identity site
-				(PlaceOrigin:new (target row/target) (local (bool true)) (path row/projection)) (row/kind.eq 39u32)))
-			(if registered.not (then (return (call unknown_provenance_transfer))))
-			(let lease (call singleton_origin_set (&mut context/values/loan_sets) identity))
+			(if fact/checked_shape.not (then (return (call unknown_provenance_transfer))))
+			(let-mut lease 0u32)
+			(if
+				(:doc "Only an original checked owner or by-value record slot adds its lexical lease. A pointer payload must already retain a genuine referent obligation.")
+				slot
+				(then
+					(let identity site.to-u32.inc)
+					(let registered (call register_provenance_loan (&mut context/loans) identity site
+						(PlaceOrigin:new (target row/target) (local row/borrowed_owner) (path row/projection)) (row/kind.eq 39u32)))
+					(if registered.not (then (return (call unknown_provenance_transfer))))
+					(set lease (call singleton_origin_set (&mut context/values/loan_sets) identity)))
+				(else
+					(if fact/loans/identity.eqz (then (return (call unknown_provenance_transfer))))))
 			(let loans (call join_origin_sets (&mut context/values/loan_sets) fact/direct_loans/identity lease))
 			(let-mut components ([]:alloc ValueComponent 0u32))
 			(for

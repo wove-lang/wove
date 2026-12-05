@@ -1,22 +1,169 @@
 (module scalar_provenance_reference
 	(:copyright "Copyright (c) 2026 wove contributors")
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(:doc "Represent a checked shared indexed reference as its exact reference type, original receiver lease and typed payload snapshot. A reference can never masquerade as an ordinary record value.")
+	(:doc "Represent checked shared references with exact pointer identity, original referent obligations and available typed pointee snapshots. Opaque pointees remain distinct from complete by-value records.")
 
-	(use wove-file "../records.wove" (only (type ScalarRecord) is_place_reference is_mutable_place_reference place_reference_target))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_place_reference is_mutable_place_reference place_reference_target place_borrow_kind is_record_reference_layout record_index))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression) is_indexed_record_place))
 	(use wove-file "../../ir/expression/kinds.wove" (only (value fixed_subarray_place) (value indexed_record_loan)))
-	(use wove-file "../places.wove" (only loan_place_origin))
-	(use wove-file "../loans.wove" (only indexed_array_origin))
+	(use wove-file "../places.wove" (only loan_place_origin (type PlaceOrigin)))
+	(use wove-file "../loans.wove" (only indexed_array_origin (value indirect_local_place)))
 	(use wove-file "./context.wove" (only (type ProvenanceContext)))
 	(use wove-file "./evaluation.wove" (only evaluated_provenance))
 	(use wove-file "./values.wove" (only (type LoanOrigins) (type ValueComponent) provenance_value provenance_component
-		intern_provenance_value retain_checked_shape))
-	(use wove-file "./sets.wove" (only singleton_origin_set join_origin_sets))
+		intern_provenance_value retain_checked_shape lookup_component_value (type StorageOrigins)))
+	(use wove-file "./sets.wove" (only singleton_origin_set join_origin_sets known_origin_set))
 	(use wove-file "./loans.wove" (only register_provenance_loan))
 	(use wove-file "./capture.wove" (only attach_value_obligations))
 	(use wove-file "./leaf.wove" (only (type ProvenanceTransfer) known_origin_transfer unknown_provenance_transfer))
+	(use wove-file "./flow.wove" (only provenance_binding))
+
 	(use wove-file "./array.wove" (only checked_array_element_provenance))
+
+	(fn checked_shared_reference_value
+		(:doc "Retain one canonically initialized shared pointer with its exact type and proven root obligations. Missing pointee facts remain opaque rather than becoming an invented by-value record.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (type u32)
+			(loans LoanOrigins) (storage StorageOrigins) (payload u32)) (returns u32)
+		(body
+			(if (bool:or (bool:not (call is_place_reference type)) (call is_mutable_place_reference type)) (then (return 0u32)))
+			(if
+				(:doc "Every initialized borrowed pointer retains a known nonempty referent lease; neither an unknown origin nor an empty default can construct a pointer fact.")
+				(bool:or loans/identity.eqz (bool:not (call known_origin_set &context/values/loan_sets loans/identity)))
+				(then (return 0u32)))
+			(let target (call place_reference_target &records type))
+			(if (bool:not (call is_record_reference_layout &records target)) (then (return 0u32)))
+			(if records[(u32:from-i32 (call record_index target))]/native.not-eqz (then (return 0u32)))
+			(let-mut children ([]:alloc ValueComponent 0u32))
+			(let value (call provenance_value &context/values payload))
+			(if
+				(:doc "Forward an existing complete exact payload only; declared target identity alone proves no pointee components or retaining contents.")
+				(value/checked_shape.and (value/type.eq target))
+				(then (children.push (ValueComponent:new (key 0i32) (value payload)))))
+			(let pointer (call intern_provenance_value (&mut context/values) type loans storage &children))
+			(return (call retain_checked_shape (&mut context/values) pointer (bool true)))))
+
+	(fn reference_place_payload
+		(:doc "Select only already represented checked field components along a canonical local projection. Pure or opaque pointees stay unknown without source-name reconstruction.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
+			(site i32) (binding u32) (remaining u32)) (returns u32)
+		(body
+			(if (remaining.eqz.or site.ltz) (then (return 0u32)))
+			(if (site.to-u32.not-lt expressions.len) (then (return 0u32)))
+			(let row expressions[site.to-u32])
+			(if (row/kind.not-eq 52u32) (then (return binding)))
+			(let parent (call reference_place_payload (&mut context) &records &expressions row/first binding remaining.dec))
+			(let unwrapped (call checked_reference_payload (&mut context) &records parent))
+			(if unwrapped/known.not (then (return 0u32)))
+			(let child (call lookup_component_value &context/values unwrapped/value row/target))
+			(let fact (call provenance_value &context/values child))
+			(if (fact/type.not-eq row/type) (then (return 0u32)))
+			(return child)))
+
+	(fn checked_named_reference_provenance
+		(:doc "Transfer an original checked local, projected or formal shared place loan. Aliases forward their real pointee obligations rather than lending their pointer variable slot.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
+			(site i32)) (returns ProvenanceTransfer)
+		(body
+			(let row expressions[site.to-u32])
+			(if
+				(:doc "Only an existing exact shared pointer can retain a checked reference carrier.")
+				(bool:or (bool:not (call is_place_reference row/type)) (call is_mutable_place_reference row/type))
+				(then (return (call unknown_provenance_transfer))))
+			(if
+				(:doc "Only finalized shared formals and canonical place-borrow rows carry this root authority; field extraction and indexed addresses have separate transfers.")
+				(bool:not (bool:or (row/kind.eq 2u32) (row/kind.eq (call place_borrow_kind))))
+				(then (return (call unknown_provenance_transfer))))
+			(if row/target.ltz (then (return (call unknown_provenance_transfer))))
+			(let local (row/borrowed_owner.and (row/kind.not-eq 2u32)))
+			(if
+				(:doc "An opaque formal record cannot supply the actual stored pointer of a retained reference field. Its containing record's root is not the selected field's pointee.")
+				(bool:and local.not (row/projection.not-ltz.and (expressions[row/projection.to-u32]/type.eq row/type)))
+				(then (return (call unknown_provenance_transfer))))
+			(let-mut part row/projection)
+			(let-mut remaining expressions.len)
+			(while
+				(:doc "A derived address through a stored pointer retains the nearest already checked pointer's actual referent lease. The containing Holder slot never substitutes for that root; unavailable pointer components stay closed.")
+				(bool:and remaining.not-eqz (part.not-ltz.and (expressions[row/projection.to-u32]/type.not-eq row/type)))
+				(body
+					(let field expressions[part.to-u32])
+					(if (field/kind.not-eq 52u32) (then (break)))
+					(let receiver field/first)
+					(if receiver.ltz (then (return (call unknown_provenance_transfer))))
+					(if
+						(:doc "Only an original typed pointer hop changes the referent root; ordinary inline fields retain their original canonical static path.")
+						(call is_place_reference expressions[receiver.to-u32]/type)
+						(then
+							(let-mut selected 0u32)
+							(let-mut payload 0u32)
+							(if
+								(:doc "A local binding can supply the actual stored pointer and any represented selected pointee payload, including through a reference alias.")
+								local
+								(then
+									(let binding (call provenance_binding &context/flow row/target.to-u32.inc))
+									(if binding/has_value.not (then (return (call unknown_provenance_transfer))))
+									(set selected (call reference_place_payload (&mut context) &records &expressions receiver binding/value expressions.len))
+									(set payload (call reference_place_payload (&mut context) &records &expressions row/projection binding/value expressions.len)))
+								(else
+									(if
+										(:doc "An original formal pointer supplies its own caller-backed lease. An opaque formal's stored pointer field cannot supply a different pointee lease.")
+										(expressions[receiver.to-u32]/kind.eq 2u32)
+										(then (set selected (struct:get (call checked_named_reference_provenance (&mut context) &records &expressions receiver) value))))))
+							(let fact (call provenance_value &context/values selected))
+							(if (fact/type.not-eq expressions[receiver.to-u32]/type) (then (return (call unknown_provenance_transfer))))
+							(if fact/checked_shape.not (then (return (call unknown_provenance_transfer))))
+							(let pointer (call checked_shared_reference_value (&mut context) &records row/type fact/loans fact/storage payload))
+							(return (call known_origin_transfer &context pointer))))
+					(set part receiver)
+					(set remaining remaining.dec)))
+			(if remaining.eqz (then (return (call unknown_provenance_transfer))))
+			(let-mut payload 0u32)
+			(let storage (StorageOrigins:new (identity 0u32)))
+			(if
+				(:doc "A local can supply actual immutable payload facts; a shared formal proves only its caller root unless additional facts already exist.")
+				local
+				(then
+					(let binding (call provenance_binding &context/flow row/target.to-u32.inc))
+					(if binding/has_value.not (then (return (call unknown_provenance_transfer))))
+					(let fact (call provenance_value &context/values binding/value))
+					(if
+						(:doc "A named pointer reborrow retains its existing pointee lease. It must not be registered as a fresh loan of the local alias slot.")
+						(call is_place_reference binding/type)
+						(then
+							(if (fact/checked_shape.not.or (call is_mutable_place_reference binding/type)) (then (return (call unknown_provenance_transfer))))
+							(if ((row/type.eq binding/type).and row/projection.ltz) (then (return (call known_origin_transfer &context binding/value))))
+							(let selected (call reference_place_payload (&mut context) &records &expressions row/projection binding/value expressions.len))
+							(if
+								(:doc "A field containing a reference copies that exact pointer fact, whose referent differs from the containing record slot.")
+								(row/projection.not-ltz.and (expressions[row/projection.to-u32]/type.eq row/type))
+								(then
+									(let copied (call provenance_value &context/values selected))
+									(if (copied/type.eq row/type) (then (return (call known_origin_transfer &context selected))))
+									(return (call unknown_provenance_transfer))))
+							(let pointer (call checked_shared_reference_value (&mut context) &records row/type fact/loans fact/storage selected))
+							(return (call known_origin_transfer &context pointer))))
+					(set payload binding/value)
+					(if
+						(:doc "A projected reference captures the actual field payload when known, while its root lease uses the original checked static path.")
+						row/projection.not-ltz
+						(then
+							(set payload (call reference_place_payload (&mut context) &records &expressions row/projection binding/value expressions.len))
+							(if
+								(:doc "Reading a retained reference field forwards its proven pointee lease rather than borrowing the current Holder slot.")
+								(expressions[row/projection.to-u32]/type.eq row/type)
+								(then
+									(let copied (call provenance_value &context/values payload))
+									(if (copied/type.eq row/type) (then (return (call known_origin_transfer &context payload))))
+									(return (call unknown_provenance_transfer))))))))
+			(let path row/projection)
+			(if (path.eq indirect_local_place) (then (return (call unknown_provenance_transfer))))
+			(let identity site.to-u32.inc)
+			(let registered (call register_provenance_loan (&mut context/loans) identity site
+				(PlaceOrigin:new (target row/target) (local local) (path path)) (bool false)))
+			(if registered.not (then (return (call unknown_provenance_transfer))))
+			(let lease (call singleton_origin_set (&mut context/values/loan_sets) identity))
+			(let pointer (call checked_shared_reference_value (&mut context) &records row/type
+				(LoanOrigins:new (identity lease)) storage payload))
+			(return (call known_origin_transfer &context pointer))))
 
 	(fn checked_indexed_reference_provenance
 		(:doc "Select the current exact element after receiver/index evaluation, preserving no-normal guarded loads and the original conservative array lease. Mutable references require their separate write-through authority and stay closed.")

@@ -20,7 +20,7 @@
 
 	(use wove-file "./optional/kinds.wove" (only (value optional_record_name)))
 
-	(use wove-file "./fields/shared.wove" (only shared_field_element shared_field_value_type is_shared_byte_field))
+	(use wove-file "./fields/shared.wove" (only shared_field_element shared_field_value_type is_shared_byte_field shared_nominal_field_target))
 
 	(use wove-file "./descriptor/kinds.wove" (only (value optional_descriptor_name)))
 
@@ -192,6 +192,16 @@
 		(body
 			(if ((call is_record_reference_layout &records type).not) (then (return 0u32)))
 			(return (call place_reference_type type (bool false)))))
+
+	(fn is_shared_wove_reference
+		(:doc "Recognize an exact readonly pointer to an ordinary concrete Wove record. Native, mutable and synthetic transports keep their separate contracts.")
+		(params (records &[]ScalarRecord) (type u32)) (returns bool)
+		(body
+			(if (bool:or (bool:not (call is_place_reference type)) (call is_mutable_place_reference type)) (then (return (bool false))))
+			(let target (call place_reference_target &records type))
+			(if (bool:not (call is_record_reference_layout &records target)) (then (return (bool false))))
+			(let layout records[(call record_index target).to-u32])
+			(return (layout/native.eqz.and (layout/name.gtz.and (bool:not (call is_generic_template layout)))))))
 
 	(fn is_shared_record_reference_to
 		(:doc "Match the exact registered element identity without introducing mutable indexed references.")
@@ -3155,6 +3165,22 @@
 				(:doc "Only ordinary Wove structs have the existing shared descriptor field contract; native and enum transports retain their boundary.")
 				layout/native.not-eqz
 				(then (return 0u32)))
+			(let referent (call shared_nominal_field_target &source &nodes member))
+			(if
+				(:doc "A nominal pointer resolves through the defining layout's exact concrete argument environment, preserving imported and generic identities.")
+				referent.not-ltz
+				(then
+					(let-mut target (call value_type &source &nodes &records (&mut bindings) layout/file layout/source_base referent))
+					(if
+						(:doc "Only a concrete application has an enclosing parameter environment; closed declarations resolve solely in their defining file.")
+						layout/specialization.not-ltz
+						(then (set target (call substituted_type &source &nodes &records (&mut bindings) layout referent))))
+					(let reference (call shared_record_reference_type &records target))
+					(if
+						(:doc "Only ordinary readonly Wove pointers enter field storage; existing native, mutable and nested formal boundaries stay closed.")
+						(bool:and (call is_shared_wove_reference &records reference) (bool:not (call is_nested_scoped_record &records target)))
+						(then (return reference)))
+					(return 0u32)))
 			(let element (call shared_field_element &source &nodes member))
 			(if element.ltz (then (return 0u32)))
 			(let-mut type (call scalar_type &source &nodes element))
@@ -3486,9 +3512,10 @@
 						(call is_owned_array_field &source &nodes member)
 						(then (owns_arrays.set (bool true))))
 					(if
-						(:doc "A direct shared byte field marks the record as scoped.")
+						(:doc "Every shared nominal pointer marks its holder as borrowing, even when its pointee contains no borrowed fields.")
 						(enumeration.not.and
-							(call is_shared_byte_field &source &nodes member))
+							(bool:or (call is_shared_byte_field &source &nodes member)
+								(call shared_nominal_field_target &source &nodes member).not-ltz))
 						(then (borrows_bytes.set (bool true))))
 					(let field_name nodes[member/first_child.to-u32])
 					(let prior (call find_member &source &nodes
@@ -3855,8 +3882,8 @@
 										(then (return (call layout_error &source &nodes
 											layout member 23u32))))))
 							(if
-								(:doc "A shared descriptor member retains its direct borrowing classification after concrete type resolution, including a substituted element.")
-								(call is_readable_slice type)
+								(:doc "A shared descriptor or nominal pointer retains its direct borrowing classification after exact concrete type resolution.")
+								(bool:or (call is_readable_slice type) (call is_shared_wove_reference &records type))
 								(then (set borrows (bool true))))
 							(if
 								(:doc "A nested scoped member retains its complete transitive borrowing classification before any enclosing value can be treated as origin-free.")

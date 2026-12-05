@@ -29,7 +29,7 @@
 
 	(use wove-file "./owners.wove" (only owned_field_loan_kind))
 
-	(use wove-file "./records.wove" (only is_readable_slice read_parameter_type shared_byte_rows_type (type ScalarRecord)))
+	(use wove-file "./records.wove" (only is_readable_slice is_place_reference is_mutable_place_reference place_borrow_kind read_parameter_type shared_byte_rows_type (type ScalarRecord)))
 
 	(use wove-file "./syntax.wove" (only entry_keyword is_reborrow_keyword))
 
@@ -93,6 +93,55 @@
 					(field.set nodes[field.to-u32]/next_sibling)))
 			(return -1i32)))
 
+	(fn reference_from_parameter
+		(:doc "Trace only checked shared pointer roots through earlier reference aliases and concrete field snapshots. A local by-value record slot cannot escape by following its contents.")
+		(params (nodes &[]SourceNode) (statements &[]ScalarStatement)
+			(expressions &[]ScalarExpression) (value i32) (parameter i32)) (returns bool)
+		(body
+			(let-mut current value)
+			(let-mut remaining expressions.len)
+			(while
+				(:doc "Every alias or constructor edge is bounded by the finalized expression table; unknown or cyclic shapes do not prove a formal source.")
+				(current.not-ltz.and remaining.not-eqz)
+				(body
+					(if (current.to-u32.not-lt expressions.len) (then (return (bool false))))
+					(let row expressions[current.to-u32])
+					(if
+						(:doc "Only a canonical shared pointer can prove this reference source contract.")
+						(bool:or (bool:not (call is_place_reference row/type)) (call is_mutable_place_reference row/type))
+						(then (return (bool false))))
+					(if (row/kind.eq 2u32) (then (return (row/target.eq parameter))))
+					(if
+						(:doc "A field extraction follows its actual checked constructor or call source, never the temporary Holder slot.")
+						(row/kind.eq 52u32)
+						(then
+							(let-mut receiver row/first)
+							(if receiver.ltz (then (return (bool false))))
+							(let source expressions[receiver.to-u32])
+							(if
+								(:doc "A local receiver follows its original checked initializer before selecting the retained pointer field.")
+								(source/kind.eq 6u32)
+								(then (set receiver (call binding_initializer &nodes &statements source/target receiver))))
+							(if receiver.ltz (then (return (bool false))))
+							(set current (call projected_view_origin &nodes &expressions receiver row/target)))
+						(else
+							(if
+								(:doc "Only an original checked place loan can identify a direct local or formal pointer root.")
+								(row/kind.eq (call place_borrow_kind))
+								(then
+									(if
+										(:doc "A retained pointer field follows its checked field value instead of treating its containing formal or local record as the pointee root.")
+										(row/projection.not-ltz.and (expressions[row/projection.to-u32]/type.eq row/type))
+										(then (set current row/projection))
+										(else
+											(if row/borrowed_owner.not (then (return (row/target.eq parameter))))
+											(set current (call binding_initializer &nodes &statements row/target current)))))
+								(else
+									(if (row/kind.not-eq 6u32) (then (return (bool false))))
+									(set current (call binding_initializer &nodes &statements row/target current))))))
+					(set remaining remaining.dec)))
+			(return (bool false))))
+
 	(fn view_from_parameter
 		(:doc "Trace a descriptor to a formal through explicit loans, scoped bindings, and checked Wove calls.")
 		(params (nodes &[]SourceNode) (statements &[]ScalarStatement)
@@ -106,6 +155,10 @@
 				(body
 					(let view expressions[index.to-u32])
 					(let kind view/kind)
+					(if
+						(:doc "A nominal pointer keeps its actual record-slot lifetime instead of borrowing the lifetime of that record's contents.")
+						(call is_place_reference view/type)
+						(then (return (call reference_from_parameter &nodes &statements &expressions index parameter))))
 					(let-mut argument (call returned_call_argument view))
 					(let rows (call shared_byte_row_source &expressions view))
 					(if
@@ -214,7 +267,7 @@
 							(let view member/first)
 							(if
 								(:doc "Scalar fields carry no lifetime requirement.")
-								((call is_readable_slice expressions[view.to-u32]/type).and
+								((bool:or (call is_readable_slice expressions[view.to-u32]/type) (call is_place_reference expressions[view.to-u32]/type)).and
 									((call view_from_parameter &nodes
 										&statements &expressions view parameter).not))
 								(then (return view)))

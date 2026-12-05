@@ -262,6 +262,23 @@ named record field. The index is evaluated once with its original bounds check,
 and the loan keeps the parent array alive. Unknown indices conservatively
 overlap the parent array for mutation and ownership checks.
 
+An ordinary Wove struct field can retain an initialized shared reference to
+an eligible Wove struct, such as `(struct Holder (fields (link &Leaf)))`.
+Imported names and generic fields retain the exact pointee identity.
+Construction requires every field; copying a holder copies its pointer and
+keeps the original referent borrowed for the holder's block. A copy can outlive
+another holder slot when the referent still outlives the copy. Replacing a
+pointer field keeps surviving copies and the existing conservative loan
+history. Making the holder mutable does not make its shared pointee writable.
+
+A scoped result still needs an explicit `(from parameter)` contract. A shared
+Wove reference formal can supply that source; a local referent cannot escape.
+The contract preserves the actual lender obligations, but does not identify a
+callee-selected pointer solely from its nominal type. Operations needing
+unavailable retaining pointee facts remain rejected. Mutable reference fields,
+native reference fields and default/null reference values are not introduced.
+An unfilled array slot retains its existing initialization guard.
+
 A declared native pointer owner that can occupy an ordinary struct field can
 also be a generic type argument. Substitution retains the exact defining Wove
 type and its declared move and destructor contract, including through renamed

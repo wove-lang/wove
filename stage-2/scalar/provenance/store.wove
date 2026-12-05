@@ -7,9 +7,12 @@
 	(use wove-file "../flow.wove" (only (type ScalarStatement)))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../syntax.wove" (only (type EntryRead) entry_at))
+	(use wove-file "../records.wove" (only (type ScalarRecord)))
+	(use wove-file "./types.wove" (only origin_free_value_type))
+
 	(use wove-file "./context.wove" (only (type ProvenanceContext)))
 	(use wove-file "./values.wove" (only (type LoanOrigins) provenance_value lookup_component_value
-		replace_component_value weak_inline_array_value))
+		replace_component_value weak_inline_array_value proven_leaf_value retain_checked_shape))
 	(use wove-file "./sets.wove" (only known_origin_set origin_set_row origin_set_member))
 	(use wove-file "./flow.wove" (only provenance_binding provenance_storage weak_store_provenance))
 	(use wove-file "./capture.wove" (only capture_value_loans))
@@ -19,7 +22,7 @@
 
 	(fn current_local_place_value
 		(:doc "Read current exact named/field contents at commit time, so a later operand's disjoint field update is preserved. The canonical path identity was captured earlier; no source or type lookup is replayed.")
-		(params (context &ProvenanceContext) (expressions &[]ScalarExpression) (place i32) (remaining u32)) (returns u32)
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (place i32) (remaining u32)) (returns u32)
 		(body
 			(if
 				(:doc "Unknown or cyclic canonical paths cannot stand in for a checked current value.")
@@ -40,8 +43,16 @@
 						(:doc "Only an already checked static field path may extract a current component; index/foreign/reference paths retain dedicated transfer boundaries.")
 						(row/kind.eq 52u32)
 						(then
-							(let parent (call current_local_place_value &context &expressions row/first remaining.dec))
-							(set value (call lookup_component_value &context/values parent row/target)))
+							(let parent (call current_local_place_value (&mut context) &records &expressions row/first remaining.dec))
+							(let fact (call provenance_value &context/values parent))
+							(if
+								(:doc "A checked origin-free parent already proves every canonical by-value field origin-free. No scalar interpretation or retaining pointee facts are introduced for its exact pure child.")
+								(bool:and (fact/type.eq expressions[row/first.to-u32]/type)
+									(bool:and fact/checked_shape (bool:and (call origin_free_value_type &records fact/type) (call origin_free_value_type &records row/type))))
+								(then
+									(let free (call proven_leaf_value (&mut context/values) row/type))
+									(set value (call retain_checked_shape (&mut context/values) free (bool true))))
+								(else (set value (call lookup_component_value &context/values parent row/target)))))
 						(else (return 0u32)))))
 			(let fact (call provenance_value &context/values value))
 			(if (fact/type.not-eq row/type) (then (return 0u32)))
@@ -49,7 +60,7 @@
 
 	(fn replace_current_local_place
 		(:doc "Strongly replace the selected static component while reconstructing parents from their current contents, preserving disjoint updates and freezing the root's previously held heap captures.")
-		(params (context (mut ProvenanceContext)) (expressions &[]ScalarExpression)
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
 			(place i32) (incoming u32) (remaining u32)) (returns bool)
 		(body
 			(if
@@ -64,10 +75,16 @@
 				(row/kind.eq 6u32)
 				(then (return (call replace_binding_provenance (&mut context) row/target.to-u32.inc incoming))))
 			(if (row/kind.not-eq 52u32) (then (return (bool false))))
-			(let parent (call current_local_place_value &context &expressions row/first remaining.dec))
+			(let parent (call current_local_place_value (&mut context) &records &expressions row/first remaining.dec))
+			(let fact (call provenance_value &context/values parent))
+			(if
+				(:doc "An exact checked origin-free parent has no tracked numeric contents or retained components to change. Its original canonical write checks still own permission and access.")
+				(bool:and (fact/type.eq expressions[row/first.to-u32]/type)
+					(bool:and fact/checked_shape (call origin_free_value_type &records fact/type)))
+				(then (return (bool true))))
 			(let updated (call replace_component_value (&mut context/values) parent row/target incoming))
 			(if updated.eqz (then (return (bool false))))
-			(return (call replace_current_local_place (&mut context) &expressions row/first updated remaining.dec))))
+			(return (call replace_current_local_place (&mut context) &records &expressions row/first updated remaining.dec))))
 
 	(fn checked_heap_store_provenance
 		(:doc "After the checked exclusive receiver capture and all value/index effects, validate every possible destination backing and its holders before weakly recording the incoming immutable value.")
@@ -111,11 +128,11 @@
 
 	(fn checked_fixed_store_provenance
 		(:doc "Update a supported current inline place after its checked access and RHS evaluation, retaining all prior possible element origins and proving the root container's actual cleanup lifetime.")
-		(params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (statements &[]ScalarStatement)
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (nodes &[]SourceNode) (statements &[]ScalarStatement)
 			(expressions &[]ScalarExpression) (function_body i32) (site i32) (receiver i32) (incoming u32)) (returns EntryRead)
 		(body
 			(let node nodes[site.to-u32])
-			(let current (call current_local_place_value &context &expressions receiver expressions.len))
+			(let current (call current_local_place_value (&mut context) &records &expressions receiver expressions.len))
 			(let array (call provenance_value &context/values current))
 			(let value (call known_origin_transfer &context incoming))
 			(let fact (call provenance_value &context/values incoming))
@@ -142,7 +159,7 @@
 			(if lifetime/valid.not (then (return (call entry_at node -1i32 24u32))))
 			(let updated (call weak_inline_array_value (&mut context/values) current incoming))
 			(if updated.eqz (then (return (call entry_at node -1i32 24u32))))
-			(let stored (call replace_current_local_place (&mut context) &expressions receiver updated expressions.len))
+			(let stored (call replace_current_local_place (&mut context) &records &expressions receiver updated expressions.len))
 			(if stored.not (then (return (call entry_at node -1i32 24u32))))
 			(return (call entry_at node site 0u32))))
 )
