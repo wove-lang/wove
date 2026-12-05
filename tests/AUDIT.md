@@ -13,7 +13,7 @@ define the scheduling inventory. A queued family has not been audited yet.
 | Family | Status |
 | --- | --- |
 | Bootstrap and explicit seed comparisons | Queued |
-| Language, source and supplied graphs | Partial: supplied-graph, source-compilation, numbered capacity, control-flow, array/aggregate, emission/source, native ownership, value construction/access and callback adapter consumers below; other language/source and private-name/partition checks queued |
+| Language, source and supplied graphs | Partial: supplied-graph, source-compilation, numbered capacity, control-flow, array/aggregate, emission/source, native ownership, value construction/access, callback adapter and borrowed-result/optional-owner consumers below; other language/source and private-name/partition checks queued |
 | Utilities, diagnostics, configuration, inspect, hashing and JSON | Queued |
 | Installed native CLI manifests and standalone recipes | Partial: 45 diagnostic manifests in merged #1913, three enum manifests, formatter recipes, fixed-field bounds reuse, four complete build/runtime consumers and selected root vectors, dependency recovery and selected root state cases below; other consumers queued |
 | Bundled headers, feature profiles and header partitions | Partial: selected termios and termios-settings normal/early contexts below; wider header/profile consumers queued |
@@ -135,6 +135,25 @@ two driver-observed native compiles, six runs and two workspaces; helper-interna
 toolchain children are outside those counts. Observed wall time is 0.72 → 0.50 seconds and CPU 0.32 → 0.32 seconds. Normal host caches remain uncontrolled,
 and no launch reduction or statistical speedup is claimed. Native execution is
 Darwin arm64 only; the wider audit remains ongoing.
+
+## Borrowed-result and optional-owner consumer batch
+
+The four complete [borrowed/optional consumers](audit/borrowed-optional-consumers.md)
+retain all 17 cases, five native runs, twelve exact negative packets and the
+fixture-local absent-unwrap trap. Five incidental successful byte counts use
+the existing complete frame. Relative mutable ranges, precise returned loans,
+static provenance collisions, cursor projections and optional transfer/drop
+retain native and exact source-diagnostic oracles. Both tracked runtime choices,
+opaque native probes, capacities, flags and fixture bytes remain unchanged.
+
+Both complete passes preserve all 22 probe/native status/full-stream hash pairs,
+ten within-run native state pairs and 24 explicit fixture/support hashes. Reuse
+the current ordinary SourceProbe/runtime and build only the missing ordinary
+tracked-runtime object once, with exact attribution retained. Each pass still
+has 17 probes, five driver-observed native compiles/runs and five workspaces.
+Observed wall is 2.154 → 1.585 seconds and CPU 1.046 → 1.097 seconds; CPU rose,
+normal caches are uncontrolled, and no statistical speedup or launch reduction
+is claimed. Native execution is Darwin arm64; the wider audit remains ongoing.
 
 ## Consolidated approved consumer batch
 
