@@ -49,7 +49,10 @@
 
 	(use wove-file "./c_record_inputs.wove" (only check_record_input))
 
-	(use wove-file "../source/tree_copy.wove" (only rebase_tree))
+	(use wove-file "../source/tree_copy.wove" (only copy_tree rebase_tree))
+
+	(use wove-file "../source/prepared.wove" (only new_source_facts retire_file fact_capacity (type SourceFacts) (type PreparedSource)))
+	(use wove-file "./prepared.wove" (only matching_prepared_tree))
 
 	(use wove-file "../source/c_dependencies.wove" (only connect_bridge_dependency))
 
@@ -421,9 +424,16 @@
 		(:expect (tests "stage-2/source_graphs.tsv" "stage-2/scalar_graphs.tsv") (issues "gh:wove-lang/wove:1970"))
 		(params (source &[]u8) (source_base u32) (tree ScalarTree)
 			(file i32) (active bool) (context SelectionContext) (flat (mut []SourceNode))
-			(selected (mut []SelectedDeclaration)) (views (mut []ModuleRead)) (flags &[]u8))
+			(selected (mut []SelectedDeclaration)) (views (mut []ModuleRead)) (flags &[]u8) (syntax &SourceFacts) (input SuppliedFile))
 		(returns GraphSignatures)
 		(body
+			(if
+				(:doc "A live admitted local tree skips reconstruction without changing selection or publication authority.")
+				(call matching_prepared_tree &syntax file.to-u32 input tree)
+				(then
+					(let files &syntax/files)
+					(return (call prepare_retained_graph_file &source source_base tree file active context
+						&files[file.to-u32]/parsed (&mut flat) (&mut selected) (&mut views) &flags))))
 			(let rows tree/rows)
 			(let source_rows tree/source_rows)
 			(let checked (FormCheck:new (rows source_rows.to-u32)
@@ -459,6 +469,39 @@
 				base (&mut selected))
 			(return (call signatures_result 0i32 0i32 0i32 -1i32 -1i32
 				0u32 0u32 0u32))))
+
+	(fn retire_file_if_present
+		(:doc "End the per-file node loan before releasing its source owner; cold standalone callers have no slots.")
+		(params (syntax (mut SourceFacts)) (file u32)) (returns void)
+		(body
+			(let count (call fact_capacity &syntax))
+			(if (file.lt count) (then (call retire_file (&mut syntax/files) file)))))
+
+	(fn prepare_retained_graph_file
+		(:doc "Select pristine file-local rows, then copy and rebase once into the existing reserved forest.")
+		(params (source &[]u8) (source_base u32) (tree ScalarTree) (file i32) (active bool)
+			(context SelectionContext) (parsed &PreparedSource) (flat (mut []SourceNode))
+			(selected (mut []SelectedDeclaration)) (views (mut []ModuleRead)) (flags &[]u8))
+		(returns GraphSignatures)
+		(body
+			(let nodes &parsed/nodes)
+			(let base tree/base)
+			(if
+				(:doc "A selected foreign provider contributes syntax without publishing local Wove declarations.")
+				active.not
+				(then
+					(call copy_tree &nodes (&mut flat) base source_base)
+					(return (call signatures_result 0i32 0i32 0i32 -1i32 -1i32 0u32 0u32 0u32))))
+			(let-mut declarations ([]SelectedDeclaration:alloc tree/rows.to-u32))
+			(let module (call read_module_for_target &source &nodes parsed/validated context (&mut declarations) &flags))
+			(call copy_tree &nodes (&mut flat) base source_base)
+			(if
+				(:doc "As on the cold path, initialized rebased rows do not publish selections on a module error.")
+				module/error.gtz
+				(then (return (call signatures_result 0i32 0i32 0i32 -1i32 file module/start module/end module/error))))
+			(views.set file.to-u32 module)
+			(call copy_selections &declarations module/count base (&mut selected))
+			(return (call signatures_result 0i32 0i32 0i32 -1i32 -1i32 0u32 0u32 0u32))))
 
 	(fn register_graph_module_records
 		(:doc "Register nominal and scalar fixed layouts in file order after resolving module constants.")
@@ -1586,11 +1629,22 @@
 			(return (call signatures_result 0i32 0i32 next -1i32 -1i32 0u32 0u32 0u32))))
 
 	(fn prepare_graph_types
-		(:doc "Parse the active graph and close native type dependencies before assigning value categories.")
+		(:doc "Preserve standalone and inspect preparation with the ordinary semantic builder.")
 		(params (arena &[]u8) (files &[]SuppliedFile) (modules &[]GraphModule)
 			(trees (mut []ScalarTree)) (bindings (mut BindingView)) (context SelectionContext)
 			(nodes (mut []SourceNode)) (records (mut []ScalarRecord))
 			(selected (mut []SelectedDeclaration)) (views (mut []ModuleRead)) (flags &[]u8))
+		(returns GraphSignatures)
+		(body
+			(let-mut syntax (call new_source_facts 0u32))
+			(return (call prepare_graph_types_with_syntax &arena &files &modules (&mut trees) (&mut bindings) context (&mut nodes) (&mut records) (&mut selected) (&mut views) &flags (&mut syntax)))))
+
+	(fn prepare_graph_types_with_syntax
+		(:doc "Parse the active graph and close native type dependencies before assigning value categories.")
+		(params (arena &[]u8) (files &[]SuppliedFile) (modules &[]GraphModule)
+			(trees (mut []ScalarTree)) (bindings (mut BindingView)) (context SelectionContext)
+			(nodes (mut []SourceNode)) (records (mut []ScalarRecord))
+			(selected (mut []SelectedDeclaration)) (views (mut []ModuleRead)) (flags &[]u8) (syntax (mut SourceFacts)))
 		(returns GraphSignatures)
 		(body
 			(let-mut file 0i32)
@@ -1610,7 +1664,8 @@
 									input/source_end]
 								input/source_start tree file
 								active context
-								(&mut nodes) (&mut selected) (&mut views) &flags))
+								(&mut nodes) (&mut selected) (&mut views) &flags &syntax input))
+							(call retire_file_if_present (&mut syntax) file.to-u32)
 							(if
 								(:doc "Stop at the originating file if its tree or selection fails.")
 								checked/error.gtz
