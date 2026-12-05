@@ -12,3 +12,7 @@ Paired controls keep ordinary direct macro, variadic, fixed-operand, string,
 snapshot and native-alias behavior while rejecting references whose contracts
 the current scalar callable model cannot retain. The wrong-argument case keeps
 the exact authored indirect-call signature and diagnostic.
+
+A separate native compile failure leaves Clang responsible for an incompatible
+function pointer. Valid direct scalar conversions do not erase the function
+value's authored signature or replace the original native target.
