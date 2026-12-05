@@ -499,6 +499,24 @@ return source or scratch lender. This adds no optional array value or nullable
 borrowed result transport. Returned `cstr` snapshots still distinguish null
 from a present empty string and own their copies before native backing reuse.
 
+For native functions that permit null only at a zero count, use
+`(c-ext-array buffer count)` together with
+`(c-ext-nullable-when-zero buffer count)`. Both directives name the same
+by-value integer formal. Either order and exact repeats are accepted;
+unconditional nullability, different count formals, literal or selected-constant
+bounds, count references and other count adaptations cannot replace this
+relation. Macros and variadic functions remain excluded.
+
+Every operand is captured once in source order. An explicit null argument then
+checks the original typed count against zero, without narrowing, before native
+entry or adaptation scratch preparation. A nonzero count traps at the authored
+null argument. This includes negative signed counts and high bits of native or
+128-bit integers. A present view still uses the ordinary element capacity,
+permission and loan checks, including at count zero. Zero never implies absence;
+empty storage and pointer bits do not select the null path. Required borrowed
+return sources and scratch lenders still need concrete storage. There is no
+general predicate language or new optional-array representation.
+
 Native inline fields support immediate `len`, `get`, and `set` operations on
 the original record storage. Scalar typedef elements retain their nominal
 identity, selected native size and C qualifiers. Stores require mutable Wove

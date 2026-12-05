@@ -452,6 +452,14 @@ void wvrt_check_c_bytes(wvrt_slice wvrtview, int64_t wvrtsize, int64_t wvrtcount
 	}
 }
 
+// Reject a nonzero original count before passing absent array storage to native code.
+void wvrt_check_c_null_array(bool wvrtzero, int32_t wvrtfile, uint32_t wvrtstart, uint32_t wvrtend) {
+	// The compiler performs this comparison in the original captured integer type.
+	if (!wvrtzero) {
+		wvrt_trap_at_span(wvrtfile, wvrtstart, wvrtend, "nonzero count for null C array");
+	}
+}
+
 // Validate a native array's element count using the original borrowed descriptor.
 void wvrt_check_c_array(wvrt_slice wvrtview, size_t wvrtelement_size, int64_t wvrtcount,
 	int32_t wvrtfile, uint32_t wvrtstart, uint32_t wvrtend) {

@@ -2604,11 +2604,22 @@ and `errno`; they do not produce a Wove string or a returned alias.
 Use a live buffer and positive capacity. `confstr` returns the full required
 size including NUL, terminates a truncated positive-capacity result, and
 returns zero on an invalid or undefined variable with native `errno` rules.
-Its portable NULL-buffer/zero-size sizing query still needs nullable-array
-lowering. `gethostname` preserves native truncation behavior, which need not
-terminate a short buffer. `getlogin_r` returns zero or a native error number;
+Its portable NULL-buffer/zero-size sizing query is expressible through
+`c-ext-nullable-when-zero` with the same named `Size` formal as `c-ext-array`.
+The focused project-provider fixture exercises that query and positive-capacity
+exact/truncated calls; the bundled `confstr` declaration still requires a live
+buffer pending its separate provider activation. `gethostname` preserves native
+truncation behavior, which need not terminate a short buffer. `getlogin_r` returns zero or a native error number;
 only success supplies a readable terminated name. A missing login session is
 a legitimate error, not an empty name.
+
+The same conditional output contract expresses `wcsxfrm`'s null destination
+at count zero while its input keeps the ordinary typed terminated-array
+contract. The project fixture checks null sizing, present zero capacity and a
+sufficient output with native result/errno parity in the initial C locale.
+Bundled wide-transform activation remains separate. `wcsxfrm_l` also needs an
+appropriate live locale handle; this condition does not supply or weaken that
+obligation. These controls never call libc with an invalid NULL/nonzero pair.
 
 Clang JSON facts covered macOS 27.2 and Debian glibc 2.41 headers on arm64
 and x86-64, in C11, C17 and C23 with strict ISO, POSIX, X/Open and extension
