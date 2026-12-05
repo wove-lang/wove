@@ -64,3 +64,10 @@ Direct mutable call ranges of ordinary copyable Wove records use the existing
 strided view helper, including forwarding from a mutable slice parameter.
 The seed preserves endpoint evaluation and runtime bounds checks; Stage 2
 owns the loan checks.
+
+Direct bare integer operands in the array operations used by shared compiler
+source reuse the seed's existing `u32` literal reader. Allocation counts,
+indices, ranges, and the supported capacity/truncation sites accept this
+spelling; names, nested expressions and element values retain exact typing.
+The seed's supported integer spellings, array layouts and ownership rules stay
+with their existing readers.

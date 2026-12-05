@@ -146,6 +146,17 @@ in module constants.
 
 Array lengths, capacities, allocation and growth counts, indices, and array range endpoints are exactly `u32`. Indexed array loops also bind a `u32` index. Ranges are half-open and indexing checks bounds; signed or wider operands require an explicit checked conversion. Every count from zero through `4294967295u32` is valid in the type domain, subject to storage and address-space limits.
 
+A bare integer literal directly occupying an array's `u32` count, capacity,
+index, offset or range endpoint uses the same literal rules and typed value as
+the explicit `u32` spelling. Thus `data[4]`, `&data[0..3]`,
+`([]:alloc u8 4)` and `(data.reserve 8)` are valid, as are their canonical
+operations. Only that complete literal receives the context. Bindings,
+computed arithmetic, nested function arguments and array element values do
+not acquire a numeric type from it. Typed operands retain their exact types.
+Negative or oversized values fail literal validation; a fitting `u32` value
+can still fail the original runtime bounds check. Fixed and exact extents
+retain their existing compile-time rules, including their bare-decimal form.
+
 `data[start..end]` spells `([]:range data start end)`. Borrow it as
 `&data[start..end]`, or use `(&mut data[start..end])` where an exclusive loan
 is already valid. The receiver and both endpoints retain canonical source
