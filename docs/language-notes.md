@@ -507,6 +507,13 @@ before entering the helper. A borrowed parameter cannot copy, consume, destroy,
 initialize or replace ownership, or return an escaping reference. The caller
 retains responsibility for the owner's lifetime and exactly one destruction.
 
+Checked function signatures and exact formal queries expose shared and mutable
+native storage parameters as `reference` descriptors with a canonical
+`native_owner` element and `storage: true`. Imported aliases retain the defining
+type's target. These are checked Wove bridge contracts; native representation
+remains explicitly unavailable, and the descriptor does not report current
+initialization, liveness or ownership transfer.
+
 Managed native pointer owners, including `File`, can be elements of heap and
 fixed arrays. Each occupied slot holds the original native pointer and its
 exact declared Wove owner type. A slot's initialized state is separate from
