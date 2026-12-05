@@ -143,6 +143,8 @@ BINARY_OPS = {
 	"u64:add": (U64, U64, "+"),
 	"u64:sub": (U64, U64, "-"),
 	"u64:mul": (U64, U64, "*"),
+	"u64:div": (U64, U64, "/"),
+	"u64:rem": (U64, U64, "%"),
 	"u64:and": (U64, U64, "&"),
 	"u64:or": (U64, U64, "|"),
 	"u64:xor": (U64, U64, "^"),
@@ -2045,10 +2047,12 @@ class FunctionEmitter:
 			if expr.tag == "i32:mul":
 				product = f"(uint32_t)((uint64_t)(uint32_t){first.c} * (uint32_t){second.c})"
 				return self.temporary(I32, f"wvrt_i32_from_wrapped_bits({product})")
-			# Reuse native signed division semantics, including zero and minimum/-one handling.
-			if expr.tag == "i64:div":
-				return self.temporary(I64,
-					f"wvrt_int_divide_at_span(int64_t, {first.c}, {second.c}, false, -1, {node.line}, {node.line})")
+			# Reuse exact-width runtime division, including zero and signed minimum/-one handling.
+			if expr.tag in ("i64:div", "u64:div", "u64:rem"):
+				word = "int64_t" if kind == I64 else "uint64_t"
+				remainder = "true" if operator == "%" else "false"
+				return self.temporary(kind,
+					f"wvrt_int_divide_at_span({word}, {first.c}, {second.c}, {remainder}, -1, {node.line}, {node.line})")
 			# Signed 64-bit arithmetic also wraps through its unsigned representation.
 			if result == I64:
 				bits = f"(uint64_t){first.c} {operator} (uint64_t){second.c}"
