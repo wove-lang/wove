@@ -422,8 +422,10 @@ caller inspection use view-relative spans and parent-file coordinates.
 Graph emission and inspection use spans relative to the defining file. The
 [compilation fixtures](../tests/stage-2/source_compilations.tsv) compile the
 emitted C with Clang, run the executable returning 42, and check the full
-return values at the i32 boundaries. They also cover stable helper names,
-suffix and identity collisions, and source locations for invalid calls.
+return values at the i32 boundaries. They also cover call binding, distinct
+function identities, collision separation, ownership cleanup and source
+locations for invalid calls. Successful C payloads are opaque framed bytes;
+dedicated short-buffer controls derive their boundaries from actual emissions.
 
 The [graph fixtures](../tests/stage-2/source_graphs.tsv) pass virtual paths
 and raw source files to `--graph ENTRY CAPACITY (IDENTITY PATH FILE)...`.
