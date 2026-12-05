@@ -4,6 +4,7 @@
 import json
 import os
 import platform
+import re
 import shlex
 import signal
 import subprocess
@@ -13,7 +14,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from support.source_probe.expectations import expand_provider_expectations
+from support.source_probe.expectations import expand_provider_expectations, native_trap_bounds
 
 
 # Read one graph's file rows and expected probe output from the shared manifest.
@@ -71,6 +72,11 @@ def read_cases(manifest):
 		elif kind == "native-trap" and label is not None:
 			diagnostic, *flags = fields
 			native = "", flags, [(1, [], None, b"", json.loads(diagnostic).encode("utf-8"))], None, []
+		# A production helper keeps exact trap identity within its public declaration.
+		elif kind == "native-trap-in" and label is not None:
+			file, declaration, message, *flags = fields
+			diagnostic = {"file": int(file), "declaration": declaration, "message": json.loads(message)}
+			native = "", flags, [(1, [], None, b"", diagnostic)], None, []
 		# Native ABI rejections are checked by the host compiler before linking.
 		elif kind == "native-reject" and label is not None:
 			diagnostics, *flags = fields
@@ -135,6 +141,21 @@ def read_emission(output, label):
 	return fields[2:], source
 
 
+# Keep native status and complete streams exact, allowing only an opted-in source span.
+def check_native_result(label, result, expected, stdout, stderr):
+	assert (result.returncode, result.stdout) == (expected, stdout), (label, result)
+	if isinstance(stderr, dict):
+		pattern = (f'file {stderr["file"]} bytes '.encode() + rb"\[([0-9]+),([0-9]+)\): runtime error: "
+			+ re.escape(stderr["message"].encode()) + b"\n")
+		match = re.fullmatch(pattern, result.stderr)
+		assert match is not None, (label, result)
+		start, end = map(int, match.groups())
+		lower, upper = stderr["bounds"]
+		assert lower <= start < end <= upper, (label, stderr, result)
+	else:
+		assert stderr is None or result.stderr == stderr, (label, result)
+
+
 # Compile and run an emitted translation unit with the same compiler settings as the rest of the suite.
 def check_native(probe, label, emitted, fixture_flags, executions, rejection, sources):
 	_, source = read_emission(emitted, label)
@@ -159,8 +180,7 @@ def check_native(probe, label, emitted, fixture_flags, executions, rejection, so
 		for expected, argv, argv0, stdout, stderr in executions:
 			result = subprocess.run([program if argv0 is None else argv0, *argv],
 				executable=program, capture_output=True, timeout=30)
-			assert (result.returncode, result.stdout) == (expected, stdout), (label, result)
-			assert stderr is None or result.stderr == stderr, (label, result)
+			check_native_result(label, result, expected, stdout, stderr)
 
 
 # Materialize supplied assets for emission and move them before native verification.
@@ -267,6 +287,11 @@ def check_manifest(probe, manifest):
 	# The fixture owns the graph, consumer mode, expected output, and optional native result.
 	for label, arguments, expected, prefix, native, assets, environment in cases:
 		expected = expand_provider_expectations(probe, arguments, expected)
+		# Resolve only opted-in declaration bounds before emission or native work.
+		if native is not None:
+			for index, (status, argv, argv0, stdout, stderr) in enumerate(native[2]):
+				if isinstance(stderr, dict):
+					native[2][index] = status, argv, argv0, stdout, native_trap_bounds(probe, arguments, stderr)
 		run = run_graph_with_capacity(probe, label, arguments, assets, environment, frames, native) if boundaries else run_graph(probe, arguments, assets, environment)
 		status = int(expected[0].startswith("error "))
 		actual = run.stdout.splitlines()
