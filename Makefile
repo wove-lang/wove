@@ -278,7 +278,7 @@ self-host: $(FINAL_COMPILER)
 test: test-stage-1 test-stage-2
 test-stage-2: $(TEST_COMPILER) test-stage-2-language test-stage-2-utilities test-stage-2-native-cli \
 	test-stage-2-interop test-stage-2-runtime test-stage-2-version
-test-stage-2-language: test-stage-2-source test-stage-2-c-ext-vocabulary $(GRAPH_LANGUAGE_TESTS) $(GRAPH_TRACKED_TESTS)
+test-stage-2-language: test-stage-2-source test-stage-2-c-ext-vocabulary test-graph-consumer-control $(GRAPH_LANGUAGE_TESTS) $(GRAPH_TRACKED_TESTS)
 test-stage-2-utilities: test-inspect-expressions test-inspect-context test-inspect-modules test-inspect-fields test-inspect-native-retry test-inspect-plan test-inspect-bindings test-native-scalar-observation test-native-owned-u32 test-native-owned-bool test-native-record-field-move test-native-inspect test-stage-2-hashing test-stage-2-json test-stage-2-cli test-stage-2-config \
 	test-stage-2-diagnostics test-stage-2-blake2b test-stage-2-cache test-stage-2-byte-spans
 test-stage-2-interop: test-stage-2-interop-headers test-stage-2-interop-native
@@ -538,6 +538,11 @@ test-stage-2-source: $(SOURCE_SCAN) $(CHARACTER_PROGRAM) test-seed-source-abi $(
 		tests/stage-2/source_callers.tsv \
 		$(filter %.wove,$(COMPILER_INPUTS)) \
 		"$(SOURCE_PROBE_ROOT)" tests/stage-1/ownership.transfer.wove tests/stage-1/cfg.select.wove
+
+# Keep conditional native consumers from bypassing the complete graph frame.
+.PHONY: test-graph-consumer-control
+test-graph-consumer-control:
+	$(PYTHON) tests/stage-2/check_graphs_control.py
 
 # Give each isolated graph manifest a Make target so checks can run side by side.
 $(GRAPH_TESTS): export WOVE_TEST_CLANG = $(CLANG)
