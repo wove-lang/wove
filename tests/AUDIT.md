@@ -13,7 +13,7 @@ define the scheduling inventory. A queued family has not been audited yet.
 | Family | Status |
 | --- | --- |
 | Bootstrap and explicit seed comparisons | Queued |
-| Language, source and supplied graphs | Partial: supplied-graph, source-compilation, numbered capacity and control-flow consumers below; other language/source and private-name/partition checks queued |
+| Language, source and supplied graphs | Partial: supplied-graph, source-compilation, numbered capacity, control-flow and array/aggregate consumers below; other language/source and private-name/partition checks queued |
 | Utilities, diagnostics, configuration, inspect, hashing and JSON | Queued |
 | Installed native CLI manifests and standalone recipes | Partial: 45 diagnostic manifests in merged #1913, three enum manifests, formatter recipes, fixed-field bounds reuse, four complete build/runtime consumers and selected root vectors, dependency recovery and selected root state cases below; other consumers queued |
 | Bundled headers, feature profiles and header partitions | Partial: selected termios and termios-settings normal/early contexts below; wider header/profile consumers queued |
@@ -39,6 +39,24 @@ receipt limitation; no product is rebuilt or relabelled. Each pass still has
 Observed wall time is 18.22 → 12.21 seconds and CPU 8.46 → 8.09 seconds; no launch
 reduction or statistical speedup is claimed. Native execution is Darwin arm64
 only. This batch is separate from the approved generic-consumer delivery.
+
+## Array and aggregate consumer batch
+
+The nine complete [array/aggregate consumers](audit/array-consumers.md) retain
+83 cases, 48 native executions and 47 exact rejection blocks. Thirty-six
+incidental generated-C widths and four opaque C prefixes use the existing
+complete emission frame with the same authored coordinates. Allocation/defaults,
+copies, growth, fixed records, typed storage, ownership, traps and tracked cleanup
+remain; the emission-specific module-array repeat consumer stays queued.
+
+Both original/revised passes preserve all 131 actual probe/native status and
+stream-hash pairs, 96 within-run workspace snapshots and 94 explicit input hashes.
+Reuse the existing compatible post-#2012 stock helper with its actual provenance
+and receipt limitation; no product is rebuilt or relabelled. Each pass still has
+83 probes, 119 Clang launches, 36 compile/links, 48 native runs and 36 workspaces.
+Observed wall time is 30.00 → 25.47 seconds and CPU 14.66 → 14.50 seconds. Slower
+observations remain; no launch reduction or statistical speedup is claimed.
+Native execution is Darwin arm64 only. Shared artifact setup is outside this batch.
 
 ## Consolidated approved consumer batch
 
