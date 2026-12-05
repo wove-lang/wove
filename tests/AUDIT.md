@@ -495,3 +495,13 @@ All nineteen collision-sensitive prefix rows, fixture source coordinates,
 Both passes retain three emissions/compilations/executions and all six captured
 graph/native full-stream pairs; thirty-two no-process negatives preserve failure
 controls. Existing qualified products are reused without a build or restamp.
+
+## Native handle-out emission frames
+
+The seven [registered native handle-out cases](audit/native-handle-out-frames.md)
+replace four incidental widths with complete frames. Lifetime counts/statuses,
+transfer and cleanup, exact initialized-owner trap, compile-only void-storage
+ABI acceptance, string vectors/null, three complete Wove diagnostics and all
+fixture coordinates/capacities remain. Both passes keep seven probes, four native
+compilations and three executions with identical captured graph/native streams;
+forty-nine negative controls pass using the same genuinely current products.
