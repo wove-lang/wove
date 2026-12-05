@@ -128,10 +128,11 @@ def check_case(fixtures, common, case, variables, tools):
 			# Batch-validation fixtures require a fixed frontend count regardless of export count.
 			for pattern, count in expected.get("counts", {}).items():
 				assert len(re.findall(pattern, text)) == count, (path, pattern, count, text)
-			# A verification suffix must preserve the complete native C and runtime context.
+			# The validation unit adds its explicit context before preserving the complete canonical fragment as opaque bytes.
 			if "starts_with" in expected:
 				prefix = root / expected["starts_with"].format_map(variables)
-				assert path.read_bytes().startswith(prefix.read_bytes()), (path, prefix)
+				context = expected.get("context_prefix", "").encode("utf-8")
+				assert path.read_bytes().startswith(context + prefix.read_bytes()), (path, prefix)
 		# Native consumer and linker-introspection commands run only after publication.
 		for phase in case.get("verify", []) + case.get(sys.platform, []):
 			run_phase(root, phase, variables, tools)
