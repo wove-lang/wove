@@ -842,6 +842,10 @@ $(EMISSION_FACT_TESTS) test-native-macro-modes: $(EMISSION_FACTS)
 
 test-native/callable_aliases/cases.tsv: NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))" --value native_clang "$(CLANG)" --value runtime_include "$(abspath runtime)"
 
+# Reuse the callable facts and collision proof for native scalar signature leaves.
+test-native/native-scalar-callables/cases.tsv: $(EMISSION_FACTS) $(STAGE2)/generics/callable-keys
+test-native/native-scalar-callables/cases.tsv: NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))" --value callable_keys "$(abspath $(STAGE2)/generics/callable-keys)"
+
 test-native/descriptor-provenance/cases.tsv: NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))" --value native_clang "$(CLANG)" --value runtime_include "$(abspath runtime)"
 test-native/descriptor-provenance/cases.tsv: $(EMISSION_FACTS)
 
