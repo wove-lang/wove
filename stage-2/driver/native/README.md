@@ -7,7 +7,9 @@ directory, image path, and retained-C path. `NativePreparation` keeps that owner
 and its real process receipts alive until publication or stage cleanup.
 
 Production consumes the explicit module manifest and compiles one include unit
-per effective native worker, bounded by actual inputs. Each `unit-N.c` includes
+per automatic generation slot, bounded by actual inputs. The automatic budget
+is twice the detected logical CPU count; positive explicit jobs values change
+live workers independently of generation. Each `unit-N.c` includes
 its assigned original module/support C files in manifest order and produces
 `unit-N.o`. Cached-ID module `.c` and `.h` files retain their original bytes and
 semantic owners in the same flat directory. The version-three manifest records
@@ -21,8 +23,10 @@ their source and capture locations stay in the private output tree. Every compil
 absolute generated source and object paths with an explicit `-o`; the ordered
 link also receives absolute generated objects and output. Caller-relative
 include paths, response files, depfiles and foreign inputs retain their original
-meaning. Generated asset search paths remain separate and absolute. Jobs=1 uses
-one include unit; jobs=0 resolves automatic sizing before generation and execution.
+meaning. Generated asset search paths remain separate and absolute. Jobs=1 runs
+one child at a time; jobs=0 uses the automatic budget for generation and execution.
+Unavailable CPU observations fall back to one; automatic budgets saturate at the
+graph's signed row bound.
 
 Ordinary objects remain in the owned module tree through publication. Debug
 objects compile into their explicit source-adjacent slots. After all objects and
