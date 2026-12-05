@@ -1,0 +1,81 @@
+(module callable_capacity_fixture
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Keep ordinary scanned callable spans across layout and source-mapping capacity failures, including later-file coordinates and reused signatures.")
+
+	(use wove-file "../../../stage-2/source/scan.wove" (only check_source_form build_semantic_tree semantic_tree_rows (type SourceNode)))
+	(use wove-file "../../../stage-2/scalar/syntax.wove" (only callable_keyword (value fn_type_kind)))
+	(use wove-file "../../../stage-2/source/target.wove" (only default_selection))
+	(use wove-file "../../../stage-2/source/graph.wove" (only (type GraphBinding)))
+	(use wove-file "../../../stage-2/source/bindings.wove" (only prepare_binding_view))
+	(use wove-file "../../../stage-2/scalar/records.wove" (only (type ScalarRecord)))
+	(use wove-file "../../../stage-2/scalar/callables/registration.wove" (only register_declaration_callables))
+
+	(let source "(module sample (type Unary (fn-type (params i32) (returns i32))))")
+	(let shifted "                 (module sample (type Unary (fn-type (params i32) (returns i32))))")
+	(let duplicate "(module sample (type First (fn-type (params) (returns i32))) (type Second (fn-type (params) (returns i32))))")
+
+	(fn capacity_case
+		(:doc "A real scanner and declaration walk must preserve the same authored type span at every bounded registry boundary.")
+		(params (text &[]u8) (source_base u32) (capacity u32)) (returns bool)
+		(body
+			(let checked (call check_source_form &text))
+			(if checked/error.gtz (then (return (bool false))))
+			(let-mut nodes ([]SourceNode:alloc (call semantic_tree_rows checked)))
+			(let built (call build_semantic_tree &text checked (&mut nodes)))
+			(if built/error.gtz (then (return (bool false))))
+			(let-mut signature_index -1i32)
+			(for (let node) &nodes (body
+				(if ((call callable_keyword &text node).eq fn_type_kind) (then (signature_index.set node/parent)))))
+			(if signature_index.ltz (then (return (bool false))))
+			(let signature nodes[signature_index.to-u32])
+			(let declaration signature/parent)
+			(let-mut bindings (call prepare_binding_view ([]GraphBinding:alloc 0u32) 0u32))
+			(let-mut records ([]ScalarRecord:alloc capacity))
+			(let flags ([]u8:alloc 0u32))
+			(let read (call register_declaration_callables &text &nodes declaration (&mut records) 0i32
+				(&mut bindings) 1i32 source_base (call default_selection 0u32) &flags))
+			(if (capacity.eq 3u32) (then (return (read/error.eqz.and (read/operand.eq 3i32)))))
+			(if (read/error.not-eq 16u32) (then (return (bool false))))
+			(if ((read/start.not-eq signature/start).or (read/end.not-eq signature/end)) (then (return (bool false))))
+			(if ((read/start.lt source_base).or (read/end.lt source_base)) (then (return (bool false))))
+			(return ((read/start.sub source_base).eq 27u32))))
+
+	(fn duplicate_case
+		(:doc "A reused zero-argument layout can exhaust only its new source mapping and still names the second written signature.")
+		(params) (returns bool)
+		(body
+			(let checked (call check_source_form &duplicate))
+			(if checked/error.gtz (then (return (bool false))))
+			(let-mut nodes ([]SourceNode:alloc (call semantic_tree_rows checked)))
+			(let built (call build_semantic_tree &duplicate checked (&mut nodes)))
+			(if built/error.gtz (then (return (bool false))))
+			(let-mut first_signature -1i32) (let-mut second_signature -1i32)
+			(for (let node) &nodes (body
+				(if ((call callable_keyword &duplicate node).eq fn_type_kind)
+					(then (if first_signature.ltz (then (first_signature.set node/parent))
+						(else (second_signature.set node/parent)))))))
+			(if (first_signature.ltz.or second_signature.ltz) (then (return (bool false))))
+			(let first nodes[first_signature.to-u32]/parent)
+			(let second nodes[second_signature.to-u32]/parent)
+			(let signature nodes[second_signature.to-u32])
+			(let-mut bindings (call prepare_binding_view ([]GraphBinding:alloc 0u32) 0u32))
+			(let-mut records ([]ScalarRecord:alloc 2u32))
+			(let flags ([]u8:alloc 0u32))
+			(let initial (call register_declaration_callables &duplicate &nodes first (&mut records) 0i32
+				(&mut bindings) 0i32 0u32 (call default_selection 0u32) &flags))
+			(if (initial/error.gtz.or (initial/operand.not-eq 2i32)) (then (return (bool false))))
+			(let read (call register_declaration_callables &duplicate &nodes second (&mut records) initial/operand
+				(&mut bindings) 0i32 0u32 (call default_selection 0u32) &flags))
+			(return ((read/error.eq 16u32).and ((read/start.eq signature/start).and (read/end.eq signature/end))))))
+
+	(fn main (params (args &[]&[]u8)) (returns i32)
+		(body
+			(if ((call capacity_case &source 0u32 1u32).not) (then (return 1i32)))
+			(if ((call capacity_case &source 0u32 2u32).not) (then (return 2i32)))
+			(if ((call capacity_case &shifted 17u32 1u32).not) (then (return 3i32)))
+			(if ((call capacity_case &shifted 17u32 2u32).not) (then (return 4i32)))
+			(if ((call capacity_case &source 0u32 3u32).not) (then (return 5i32)))
+			(if ((call duplicate_case).not) (then (return 6i32)))
+			(return 42i32)))
+)

@@ -24,8 +24,8 @@
 	(use wove-file "../source/c_records.wove" (only is_c_record read_c_record read_c_inline_field c_pointer_field_kind))
 	(use wove-file "../source/c_owners.wove" (only read_c_type c_type_exact (value c_exact_long_double) (value c_exact_nullptr)))
 	(use wove-file "../emit/names.wove" (only source_identity hash_spelling child_identity (value record_role)))
-	(use wove-file "./callable_types.wove" (only read_callable_type))
-	(use wove-file "./records.wove" (only intern_callable_layout find_native_definition native_value_type native_scalar_kind is_borrowed_descriptor_layout (value native_pointer_owner_tag) (value native_storage_owner_tag) (value native_long_double_count) (value native_nullptr_count) (value native_borrowed_descriptor_count) (type ScalarRecord)))
+	(use wove-file "./callable_types.wove" (only read_callable_syntax))
+	(use wove-file "./records.wove" (only find_native_definition native_value_type native_scalar_kind is_borrowed_descriptor_layout (value native_pointer_owner_tag) (value native_storage_owner_tag) (value native_long_double_count) (value native_nullptr_count) (value native_borrowed_descriptor_count) (type ScalarRecord)))
 	(use wove-file "./syntax.wove" (only no_builtin_mismatch scalar_type entry_at (type EntryRead)))
 
 	(fn bridge_member_identity
@@ -123,6 +123,46 @@
 			(return (call remember_native_type &arena &nodes
 				file trees[file.to-u32]/base files[file.to-u32] owner (&mut records) next context &flags))))
 
+	(fn register_callable_native_leaf
+		(:doc "Collect an unowned bare native scalar alias used only by a callback before the existing Clang scalar-category observation.")
+		(params (arena &[]u8) (nodes &[]SourceNode) (index i32) (bridge i32)
+			(files &[]SuppliedFile) (trees &[]ScalarTree) (context SelectionContext) (records (mut []ScalarRecord)) (start i32) (flags &[]u8))
+		(returns i32)
+		(body
+			(if index.ltz (then (return start)))
+			(let spelling nodes[index.to-u32])
+			(if
+				(:doc "Existing adapters keep compound references and strings; only a plain nonbuiltin name can introduce a scalar alias here.")
+				((spelling/kind.not-eq 1u32).or ((call scalar_type &arena &nodes index).gtz))
+				(then (return start)))
+			(let found (call read_c_native_parameter &arena &nodes spelling bridge context &flags))
+			(if
+				(:doc "The normal signature checker retains unsupported names, owners and record contracts; this pass only registers native scalar typedef facts.")
+				(found/error.gtz.or (found/declaration.ltz.or (found/drop_known.or found/scalar_typedef.not)))
+				(then (return start)))
+			(let file (call tree_owner &trees found/declaration))
+			(let base trees[file.to-u32]/base)
+			(return (call remember_native_type &arena &nodes file base files[file.to-u32]
+				found/declaration (&mut records) start context &flags))))
+
+	(fn register_callback_native_types
+		(:doc "Visit the declared callback result and ordered inputs without inventing any callable ABI or native wrapper.")
+		(params (arena &[]u8) (nodes &[]SourceNode) (spelling SourceNode) (bridge i32)
+			(files &[]SuppliedFile) (trees &[]ScalarTree) (context SelectionContext) (records (mut []ScalarRecord)) (start i32) (flags &[]u8))
+		(returns i32)
+		(body
+			(let syntax (call read_callable_syntax &arena &nodes spelling))
+			(if syntax/error.gtz (then (return start)))
+			(let-mut next (call register_callable_native_leaf &arena &nodes syntax/result bridge &files &trees context (&mut records) start &flags))
+			(let-mut index syntax/first)
+			(while
+				(:doc "Only required native alias rows enter the existing observation registry; source syntax remains unchanged.")
+				index.not-ltz
+				(body
+					(next.set (call register_callable_native_leaf &arena &nodes index bridge &files &trees context (&mut records) next &flags))
+					(index.set nodes[index.to-u32]/next_sibling)))
+			(return next)))
+
 	(fn register_parameter_native_types
 		(:doc `Register unowned native types required by a C signature, including unselected record names.`)
 		(params (arena &[]u8) (nodes &[]SourceNode) (declaration i32)
@@ -145,17 +185,10 @@
 					(let type (struct:get (call form_parts &arena &nodes item) operands))
 					(let spelling nodes[type.to-u32])
 					(if
-						(:doc "A selected C function can add its callback signature to the canonical callable layouts.")
+						(:doc "A selected callback can require native scalar facts before its semantic signature is retained after observation.")
 						(call is_c_callback_type &arena &nodes spelling)
-						(then
-							(let shape (call read_callable_type &arena &nodes spelling))
-							(let layout (call intern_callable_layout &arena &nodes
-								(&mut records) shape next))
-							(if
-								(:doc "The signature checker diagnoses an unavailable layout at the original formal.")
-								layout.ltz
-								(then (return next)))
-							(next.set layout)))
+						(then (next.set (call register_callback_native_types &arena &nodes spelling bridge
+							&files &trees context (&mut records) next &flags))))
 					(let type_form (call form_parts &arena &nodes spelling))
 					(let mode (call reference_mode &arena &nodes type_form/head))
 					(let view (call read_c_view_type &arena &nodes spelling (bool false)))

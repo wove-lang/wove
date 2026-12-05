@@ -319,8 +319,16 @@ $(STAGE2)/generics/owner-keys: tests/stage-2/generics/owner_keys.wove $(TEST_COM
 # Check exact callable keys after changing their storage and generic admission boundary.
 .PHONY: test-stage-2-callable-storage-keys
 test-stage-2-utilities: test-stage-2-callable-storage-keys
-test-stage-2-callable-storage-keys: $(STAGE2)/generics/callable-keys
+test-stage-2-callable-storage-keys: $(STAGE2)/generics/callable-keys $(STAGE2)/generics/callable-capacity
 	@status=0; "$(STAGE2)/generics/callable-keys" "$(NATIVE_CLI_FIXTURES)/callable-storage/generic.wove" || status=$$?; test "$$status" -eq 42
+	@status=0; "$(STAGE2)/generics/callable-capacity" || status=$$?; test "$$status" -eq 42
+
+# Exercise bounded registration failures through the actual ordinary scanner.
+$(STAGE2)/generics/callable-capacity: tests/stage-2/generics/callable_capacity.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
 
 # Check exact immutable provenance unions, unknown facts, hash collisions, and finite convergence.
 .PHONY: test-stage-2-provenance-sets
@@ -841,6 +849,10 @@ $(EMISSION_FACT_TESTS): NATIVE_QUERY_VALUES = --value emission_facts "$(abspath 
 $(EMISSION_FACT_TESTS) test-native-macro-modes: $(EMISSION_FACTS)
 
 test-native/callable_aliases/cases.tsv: NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))" --value native_clang "$(CLANG)" --value runtime_include "$(abspath runtime)"
+
+# Reuse the callable facts and collision proof for native scalar signature leaves.
+test-native/native-scalar-callables/cases.tsv: $(EMISSION_FACTS) $(STAGE2)/generics/callable-keys
+test-native/native-scalar-callables/cases.tsv: NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))" --value callable_keys "$(abspath $(STAGE2)/generics/callable-keys)"
 
 test-native/descriptor-provenance/cases.tsv: NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))" --value native_clang "$(CLANG)" --value runtime_include "$(abspath runtime)"
 test-native/descriptor-provenance/cases.tsv: $(EMISSION_FACTS)
