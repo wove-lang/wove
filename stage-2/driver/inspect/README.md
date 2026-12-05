@@ -384,12 +384,14 @@ compiler invocation performs none of the reference projection work.
 
 `inspect references --name SourceNode --file stage-2/source/scan.wove stage-2/wovec.wove`
 projects a partial inventory for ordinary nongeneric Wove structs. It includes
-exact direct identifier operands in committed Wove parameters, returns and
-ordinary fields, preserving canonical targets through imported aliases. Each
+exact named operands in committed Wove parameters, returns and ordinary fields,
+including supported array and shared/mutable reference wrappers in canonical
+and shorthand forms. Imported aliases keep their canonical targets. Each
 `parameter_type`, `return_type` or `field_type` row has an authored `owner`;
-`span` and `operand_span` cover only the named type. Wrappers, constructors,
-other body occurrences, generics, enum/callable/native types and import-selector
-references remain excluded, so `complete` is false. Body errors preserve
+`span` and `operand_span` cover only the identifier inside the wrapper. Select
+that identifier's returned coordinates to navigate the type. Unretained wrapper
+positions, constructors, other body occurrences, generics, enum/callable/native
+types and import-selector references remain excluded, so `complete` is false. Body errors preserve
 independently committed signature facts and diagnostics; signature failures
 leave `references` null. Refresh the saved snapshot after edits.
 
