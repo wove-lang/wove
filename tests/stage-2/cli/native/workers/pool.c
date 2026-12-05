@@ -10,6 +10,8 @@
 
 #include "wove_runtime.h"
 
+WVRT_DECLARE_RECORD_WORKERS()
+
 static atomic_int allocations;
 static atomic_int job_drops;
 static atomic_int result_drops;
@@ -21,6 +23,8 @@ static int create_calls;
 static int join_calls;
 static int fail_create;
 static bool fail_malloc;
+static int fail_malloc_after;
+static atomic_bool allocation_failure_fired;
 static atomic_int calloc_calls;
 static atomic_int fail_calloc_call;
 static atomic_size_t maximum_request;
@@ -35,7 +39,10 @@ static void require(bool condition) {
 
 /* Observe runtime allocation rollback and optionally fail the receipt descriptor. */
 void *fixture_worker_malloc(size_t size) {
-	if (fail_malloc) { return NULL; }
+	if (fail_malloc || (fail_malloc_after > 0 && --fail_malloc_after == 0)) {
+		atomic_store(&allocation_failure_fired, true);
+		return NULL;
+	}
 	void *allocation = malloc(size);
 	if (allocation != NULL) { atomic_fetch_add(&allocations, 1); }
 	return allocation;
@@ -48,7 +55,10 @@ void *fixture_worker_calloc(size_t count, size_t size) {
 	/* Record even rejected requests, so a failed giant allocation cannot masquerade as bounded storage. */
 	while (requested > maximum && !atomic_compare_exchange_weak(&maximum_request, &maximum, requested)) {
 	}
-	if (1 + atomic_fetch_add(&calloc_calls, 1) == atomic_load(&fail_calloc_call)) { return NULL; }
+	if (1 + atomic_fetch_add(&calloc_calls, 1) == atomic_load(&fail_calloc_call)) {
+		atomic_store(&allocation_failure_fired, true);
+		return NULL;
+	}
 	void *allocation = calloc(count, size);
 	if (allocation != NULL) { atomic_fetch_add(&allocations, 1); }
 	return allocation;
@@ -304,10 +314,22 @@ static void check_lazy_later_queue_failure(void) {
 	wvrt_worker_pool_drop(pool);
 }
 
+#include "ready.h"
+
 /* Check partial startup and both ownership cleanup paths after failed submission. */
 int main(int argc, char **argv) {
 	require(argc == 2 && atexit(verify_cleanup) == 0);
 	const char *mode = argv[1];
+	/* Ready controls reuse the same real runtime, allocation ledger and exact drop checks. */
+	if (strncmp(mode, "ready-", 6) == 0) {
+		if (strcmp(mode, "ready-one") == 0) { check_ready_one(); }
+		else if (strcmp(mode, "ready-order") == 0) { check_ready_order(); }
+		else if (strcmp(mode, "ready-scopes") == 0) { check_ready_scopes(); }
+		else if (strcmp(mode, "ready-record") == 0) { check_ready_record(); }
+		else if (strncmp(mode, "ready-fail-", 11) == 0) { check_ready_failure(mode); }
+		else { check_ready_invalid(mode); }
+		return 0;
+	}
 	/* Lazy controls share the existing tracked allocator, handler, receipt and cleanup oracles. */
 	if (strncmp(mode, "lazy-", 5) == 0) {
 		if (strcmp(mode, "lazy-empty") == 0) { check_lazy_empty(); }

@@ -693,7 +693,10 @@ wvrt_array *wvrt_worker_try_pack_value(void *value, size_t size, size_t alignmen
 	wvrt_array *wvrt_worker_join_all_records_at_span(wvrt_array **queue, size_t stride, size_t alignment, \
 		size_t value_offset, void (*drop)(void *), int32_t file, uint32_t start, uint32_t end); \
 	bool wvrt_worker_try_spawn_at_span(wvrt_array *queue, wvrt_array *(*array)(wvrt_array *), \
-		wvrt_record_worker record, void *job, size_t size, size_t alignment, int32_t file, uint32_t start, uint32_t end);
+		wvrt_record_worker record, void *job, size_t size, size_t alignment, int32_t file, uint32_t start, uint32_t end); \
+	bool wvrt_worker_try_spawn_on_at_span(wvrt_array *queue, WvrtWorkerPermit *permit, \
+		wvrt_array *(*array)(wvrt_array *), wvrt_record_worker record, void *job, size_t size, size_t alignment, \
+		int32_t file, uint32_t start, uint32_t end);
 
 // Copyable results use their normal inline C layout in the collected array.
 #define WVRT_WORKER_JOIN_RECORDS(type, queue, file, start, end) \
@@ -750,6 +753,15 @@ wvrt_array *wvrt_worker_queue_at_span(int32_t file, uint32_t start, uint32_t end
 void wvrt_worker_queue_push_at_span(wvrt_array **slot, wvrt_worker_receipt *receipt,
 	int32_t file, uint32_t start, uint32_t end);
 wvrt_worker_receipt *wvrt_worker_queue_pop_front_at_span(wvrt_array *queue,
+	int32_t file, uint32_t start, uint32_t end);
+// Ready operations accept only this caller's dense queue of receipts from the supplied pool.
+bool wvrt_worker_queue_has_ready_at_span(WvrtWorkerPool *pool, wvrt_array *queue,
+	int32_t file, uint32_t start, uint32_t end);
+// Borrowed native indices remain valid only while the caller keeps the same queue membership.
+int32_t wvrt_worker_queue_wait_ready_index_at_span(WvrtWorkerPool *pool, wvrt_array *queue,
+	int32_t file, uint32_t start, uint32_t end);
+// Transfer one completed receipt without joining it or changing unrelated receipt ownership.
+wvrt_worker_receipt *wvrt_worker_queue_pop_ready_at_span(WvrtWorkerPool *pool, wvrt_array *queue,
 	int32_t file, uint32_t start, uint32_t end);
 wvrt_array *wvrt_worker_join_all_at_span(wvrt_array **slot, int32_t file, uint32_t start, uint32_t end);
 void wvrt_worker_queue_drop(wvrt_array *queue);

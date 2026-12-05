@@ -1339,6 +1339,7 @@ $(WORKER_RUNTIME): $(RUNTIME) $(RUNTIME_HEADER)
 		-Dcalloc=fixture_worker_calloc -c "$<" -o "$@"
 
 # The probe can still call the original thread APIs when a case allows them.
+$(WORKER_POOL_PROBE): $(WORKER_FIXTURES)/ready.h
 $(WORKER_PROBE) $(WORKER_QUEUE_PROBE) $(WORKER_POOL_PROBE): $(STAGE2)/workers/%: $(WORKER_FIXTURES)/%.c $(WORKER_RUNTIME) $(RUNTIME_HEADER)
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -pthread -I runtime $(filter-out %.h,$^) -o "$@"
 
