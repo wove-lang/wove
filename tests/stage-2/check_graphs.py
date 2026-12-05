@@ -11,6 +11,9 @@ from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from support.source_probe.expectations import expand_provider_expectations
+
 
 # Read one graph's file rows and expected probe output from the shared manifest.
 def read_cases(manifest):
@@ -99,6 +102,9 @@ def read_cases(manifest):
 		elif kind in {"expect", "expect-prefix"} and label is not None:
 			prefix = prefix or kind == "expect-prefix"
 			expected.append(payload)
+		# Provider identities keep exact graph rows with coordinates derived from supplied Wove declarations.
+		elif kind == "expect-c-provider" and label is not None:
+			expected.append(json.loads(payload))
 		# Exact emitted widths can reflect a host-selected provider import without changing native assertions.
 		elif kind == "expect-prefix-on" and label is not None:
 			platform, expected_prefix = fields
@@ -183,6 +189,7 @@ def run_graph(probe, arguments, assets, environment):
 def check_manifest(probe, manifest):
 	# The fixture owns the graph, consumer mode, expected output, and optional native result.
 	for label, arguments, expected, prefix, native, assets, environment in read_cases(Path(manifest)):
+		expected = expand_provider_expectations(probe, arguments, expected)
 		run = run_graph(probe, arguments, assets, environment)
 		status = int(expected[0].startswith("error "))
 		actual = run.stdout.splitlines()

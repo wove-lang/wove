@@ -1,0 +1,116 @@
+# Copyright (c) 2026 wove contributors
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+"""Expand graph expectations from the supplied Wove provider's semantic tree."""
+
+import json
+from pathlib import Path
+import subprocess
+
+
+# Read the existing probe's numeric Wove-tree protocol, without parsing C or Wove text.
+def provider_tree(probe, path):
+	result = subprocess.run([str(probe), "--semantic-tree", str(path)],
+		capture_output=True, text=True, timeout=30)
+	assert result.returncode == 0 and not result.stderr, (path, result)
+	header, *rows = [tuple(map(int, line.split())) for line in result.stdout.splitlines()]
+	assert header[3] == 0 and header[0] == len(rows), (path, header)
+	assert all(len(row) == 9 and row[0] == index for index, row in enumerate(rows)), path
+	return Path(path).read_bytes(), rows
+
+
+# Retain the semantic tree's original child order and node identities.
+def children(nodes, index):
+	result = []
+	child = nodes[index][5]
+	# A malformed sibling chain cannot make an expectation expansion hang.
+	while child >= 0:
+		assert child < len(nodes) and child not in result, (index, child)
+		result.append(child)
+		child = nodes[child][6]
+	return result
+
+
+# Compare only the spelling already located by the Wove semantic tree.
+def spelling(source, node):
+	return source[node[2]:node[3]].decode("utf-8")
+
+
+# Keep complete graph rows while deriving provider coordinates from its actual Wove declarations.
+def provider_rows(source, nodes, expected):
+	kind, declaration = expected["kind"], expected["declaration"]
+	assert kind in {"fn", "type"}, expected
+	matches = []
+	# A declaration is selected by its Wove tag and immediately following authored name.
+	for index, node in enumerate(nodes):
+		if node[1] != 40:
+			continue
+		members = children(nodes, index)
+		if len(members) >= 2 and spelling(source, nodes[members[0]]) == kind and spelling(source, nodes[members[1]]) == declaration:
+			matches.append((index, members))
+	assert len(matches) == 1, (expected, matches)
+	index, members = matches[0]
+	forms = {}
+	# Named declaration operands remain identified by the existing Wove parser, not text patterns.
+	for member in members[2:]:
+		if nodes[member][1] == 40:
+			parts = children(nodes, member)
+			assert parts, (expected, member)
+			forms[spelling(source, nodes[parts[0]])] = member
+	parent = nodes[index][4]
+	header = None
+	# The defining declaration must belong to the requested native provider bridge.
+	while parent >= 0:
+		parts = children(nodes, parent)
+		if parts and spelling(source, nodes[parts[0]]) == "bridge":
+			assert len(parts) >= 3 and spelling(source, nodes[parts[1]]) == "c-header", expected
+			header = nodes[parts[2]]
+			break
+		parent = nodes[parent][4]
+	assert header is not None and json.loads(spelling(source, header)) == expected["header"], expected
+	native = nodes[members[1]]
+	# Native type and explicit symbol spellings remain exact authored Wove assertions.
+	marker = "c-type" if kind == "type" else "c-name"
+	if marker in forms:
+		parts = children(nodes, forms[marker])
+		assert len(parts) == 2, expected
+		native = nodes[parts[1]]
+		assert json.loads(spelling(source, native)) == expected["native"], expected
+	else:
+		assert kind == "fn" and spelling(source, native) == expected["native"], expected
+	start, end = nodes[index][2:4]
+	# A native function's signature spans its original parameter and result forms.
+	if kind == "fn":
+		start = nodes[forms["params"]][2]
+		end = nodes[forms["returns"]][3]
+	prefix = "c-type-binding" if kind == "type" else "c-binding"
+	rows = [f'{prefix} {expected["owner"]} {expected["name"]} {expected["file"]} {index} {expected["start"]} {expected["end"]}',
+		f'c-target {header[2]} {header[3]} {native[2]} {native[3]} {start} {end}']
+	# Keep the native type reference tied to the same canonical declaration.
+	if "native_type" in expected:
+		assert kind == "type" and expected["native_type"] == "self", expected
+		rows.append(f'c-integer {index} {native[2]} {native[3]}')
+	return rows
+
+
+# Cache each provided Wove tree once and preserve all ordinary exact stream expectations.
+def expand_provider_expectations(probe, arguments, expected):
+	if not any(isinstance(row, dict) for row in expected):
+		return expected
+	first = arguments.index("--graph") + 3
+	supplied = arguments[first:]
+	assert len(supplied) % 3 == 0, arguments
+	files = {int(supplied[index]): Path(supplied[index + 2]) for index in range(0, len(supplied), 3)}
+	trees, expanded = {}, []
+	# Each symbolic record still expands into the complete original graph packet rows.
+	for row in expected:
+		if isinstance(row, str):
+			expanded.append(row)
+			continue
+		owner = files[row["owner"]].read_bytes()
+		assert owner[row["start"]:row["end"]].decode("utf-8") == row["name"], row
+		file = row["file"]
+		if file not in trees:
+			trees[file] = provider_tree(probe, files[file])
+		expanded.extend(provider_rows(*trees[file], row))
+	return expanded
