@@ -15,6 +15,7 @@ static bool active;
 static atomic_uint calls;
 static atomic_uint creates;
 static atomic_uint joins;
+static atomic_bool reject_next;
 
 // Fail at the native invariant rather than continuing with a partial ledger.
 static void require(bool condition) {
@@ -55,8 +56,14 @@ static void *track(void *pointer) {
 	abort();
 }
 
+// Fail exactly the next runtime frame allocation after the fixture owns its permit and job.
+void reject_submission(void) {
+	atomic_store(&reject_next, true);
+}
+
 // Allocate with the native allocator before recording the returned identity.
 void *seed_worker_malloc(size_t size) {
+	if (atomic_exchange(&reject_next, false)) { return NULL; }
 	return track(malloc(size));
 }
 
@@ -101,7 +108,7 @@ int seed_worker_join(pthread_t thread, void **result) {
 // All jobs and abandoned results must be retired before the owning helper returns.
 bool finish_probe(bool wide) {
 	unsigned count = created();
-	return acquired > 0 && acquired == released
+	return !atomic_load(&reject_next) && acquired > 0 && acquired == released
 		&& atomic_load_explicit(&calls, memory_order_relaxed) == 6
 		&& atomic_load_explicit(&joins, memory_order_relaxed) == count
 		&& (wide ? count >= 1 && count <= 3 : count == 1);

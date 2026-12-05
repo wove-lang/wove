@@ -1,0 +1,65 @@
+(module seed_ready_workers
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+
+	(use c-header "./probe.h" (only begin_probe on_worker created finish_probe reject_submission))
+	(bridge c-header "./probe.h"
+		(fn begin_probe (params) (returns void))
+		(fn on_worker (params) (returns bool))
+		(fn created (params) (returns u32))
+		(fn finish_probe (params (wide bool)) (returns bool))
+		(fn reject_submission (params) (returns void)))
+
+	(struct Job (fields (ordinal u32)))
+	(struct Done (fields (ordinal u32) (detached bool)))
+	(enum Launch (variants (Started) (Rejected Job)))
+
+	(fn handle (params (job Job)) (returns Done)
+		(body (return (Done:new (ordinal job/ordinal) (detached (call on_worker))))))
+
+	(fn batches (params (pool (& worker-pool))) (returns i32)
+		(body
+			(let-mut pending (worker:receipt-queue handle))
+			(if (worker:has-ready pool pending) (then (return 1i32)))
+			(for (let batch) (range 0u32 2u32)
+				(body
+					(let-mut sum 0u32)
+					(for (let index) (range 1u32 4u32)
+						(body
+							(let permit (worker:reserve-wait pool))
+							(if (owner:is-null permit) (then (return 2i32)))
+							(let original (Job:new (ordinal index)))
+							(match (worker:try-spawn-on handle pending Launch (move permit) original)
+								(case Started)
+								(case Rejected (let rejected) (return rejected/ordinal.to-i32)))
+							(if (original/ordinal.not-eq index) (then (return 3i32)))
+							(let receipt (worker:pop-ready pool pending))
+							(let result (worker:join receipt))
+							(if result/detached.not (then (return 4i32)))
+							(sum.set (sum.add result/ordinal))))
+					(if (sum.not-eq 6u32) (then (return 5i32)))))
+			(let permit (worker:reserve-wait pool))
+			(let original (Job:new (ordinal 42u32)))
+			(call reject_submission)
+			(match (worker:try-spawn-on handle pending Launch (move permit) original)
+				(case Started (return 6i32))
+				(case Rejected (let rejected)
+					(if (rejected/ordinal.not-eq original/ordinal) (then (return 7i32)))))
+			(if (i32:not-eqz (worker:len pending)) (then (return 8i32)))
+			(return 42i32)))
+
+	(fn run (params) (returns i32)
+		(body
+			(let pool (worker:open-lazy-pool 1u32 1u32))
+			(if (owner:is-null pool) (then (return 9i32)))
+			(if (u32:not-eqz (call created)) (then (return 10i32)))
+			(let forwarded &pool)
+			(return (call batches &forwarded))))
+
+	(fn main (params (args &[]&[]u8)) (returns i32)
+		(body
+			(call begin_probe)
+			(let status (call run))
+			(if (status.not-eq 42i32) (then (return status)))
+			(if (bool:not (call finish_probe (bool false))) (then (return 11i32)))
+			(return 42i32))))

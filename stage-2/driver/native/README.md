@@ -16,8 +16,14 @@ semantic owners in the same flat directory. The version-three manifest records
 exact include membership and runtime/product provenance. One ordered link uses
 only the prepared unit objects and existing external inputs.
 
-The existing `ObjectJob` launch, poll, and drain engine executes these ordinary
-compiler processes in the caller's working directory. Target selection, header
+The `ObjectJob` coordinator launches these ordinary compiler processes
+synchronously in the caller's working directory. One lazy compile/link pool
+accepts only owned positive-PID reap jobs; it never borrows or clones prepared
+command metadata. The coordinator stays outside that pool at every budget,
+including jobs=1. It collects all currently ready receipts before each refill,
+blocks on any owned completion when full, stops admission on observed failure,
+and drains all accepted children. Rejected positive-PID submissions are reaped
+synchronously before returning the admission error. Target selection, header
 AST probes and scalar-type prefix observations use that same execution cwd;
 their source and capture locations stay in the private output tree. Every compile receives
 absolute generated source and object paths with an explicit `-o`; the ordered

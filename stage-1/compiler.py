@@ -179,6 +179,7 @@ class Record:
 	c_name: str
 	fields: dict[str, RecordField]
 	native: bool = False
+	worker_variants: tuple[tuple[str, bool], ...] | None = None
 
 
 NamedType = Record | NativeType
@@ -1886,7 +1887,7 @@ class FunctionEmitter:
 			operand, = form(expr, arity=1).operands
 			binding = self.binding(operand)
 			# Optional arrays and native pointer owners can represent absence.
-			if not isinstance(binding.value.kind, (OptionalOwner, NativePointerOwner)):
+			if not isinstance(binding.value.kind, (OptionalOwner, NativePointerOwner)) and binding.value.kind not in (POOL, PERMIT):
 				raise SourceError(operand.line)
 			return self.temporary(BOOL, f"{binding.value.c} == NULL")
 
@@ -2237,6 +2238,10 @@ class FunctionEmitter:
 			raise SourceError(node.line)
 		subject_node, *written = node.operands
 		value = self.expression(subject_node)
+		# The native PID consumer uses only exhaustive matches on its copyable submission outcome.
+		if isinstance(value.kind, Record) and value.kind.worker_variants is not None:
+			from worker_outcomes import emit_match
+			return emit_match(self, value, written, node)
 		# This fixed slice reuses the seed's existing integer values and literal patterns.
 		if value.kind not in SCALAR_LIMITS:
 			raise SourceError(subject_node.line)
@@ -2732,8 +2737,13 @@ def read_module(
 			if node.tag == "use":
 				uses.append(node)
 			# Collect nominal record names before resolving any field type.
-			elif node.tag == "struct":
-				name, record = read_record(node, record_index + len(records))
+			elif node.tag in ("struct", "enum"):
+				# Only the actual native consumer's copyable submission outcome extends the seed.
+				if node.tag == "enum":
+					from worker_outcomes import read_outcome
+					name, record = read_outcome(node, record_index + len(records))
+				else:
+					name, record = read_record(node, record_index + len(records))
 				# A file has one declaration per record name.
 				if name in records:
 					raise SourceError(node.line)
@@ -3507,6 +3517,12 @@ def ordered_records(modules: list[Module]) -> Iterator[Record]:
 			# An earlier unresolved field cannot smuggle an owning payload into inline copied storage.
 			if isinstance(member.kind, FixedArrayType) and not copyable(member.kind.element):
 				raise SourceError(member.line, sources[record])
+		# Submission outcomes retain only an ordinary copyable Wove record payload.
+		if record.worker_variants is not None:
+			payload = record.fields["payload"]
+			# The seed consumer never transfers ownership through an enum payload.
+			if not isinstance(payload.kind, Record) or payload.kind.native or not copyable(payload.kind):
+				raise SourceError(payload.line, sources[record])
 		active.remove(record)
 		emitted.add(record)
 		yield record

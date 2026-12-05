@@ -46,6 +46,14 @@ close/drop use the ordinary runtime ABI and nominal record drop adapters.
 `make test-seed-workers` checks seed-generated native execution, forwarding
 and cleanup through native thread and allocation ledgers.
 
+The native command consumer also uses ready-queue queries and transfers, pooled
+fallible admission, and its ordinary two-variant submission outcome. The seed
+accepts exactly one empty variant and one copyable ordinary record payload,
+created by pooled try-submit and handled by an exhaustive statement match.
+It preserves nominal payload identity and ordinary lexical arm cleanup. General
+enum constructors, owning enum payloads and match expressions are outside this
+actual-use slice. Pool and permit absence checks borrow their lexical slots.
+
 Shared value prefixes reuse canonical borrow checking: `&row/field`,
 `&rows[index]`, `&rows[index]/field`, and `&(expression)` preserve the
 seed's existing supported place and view capabilities. Attached suffixes
