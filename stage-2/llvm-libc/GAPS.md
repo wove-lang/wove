@@ -1514,6 +1514,40 @@ and writable outputs. Remaining math work is confined to these contracts:
   selection and minimum-deployment check before probing individual
   optional symbols. Core `f16` already has a target admission check.
 
+## Native IPv4 and IPv6 values
+
+`netinet/in.h.wove` exposes complete `IPv4` and opaque `IPv6` native records,
+not byte slices with assumed sizes. IPv4's `s_addr` retains canonical native
+`InAddr`; IPv6 union/byte fields and initializer expressions remain unexposed.
+The native IPv6 predicate family borrows these complete values and preserves
+the header's integer results. `sys/socket.h.wove` supplies canonical `SockLen`.
+
+`arpa/inet.h.wove` adds the full native `inet_aton`, `inet_network` and
+`inet_makeaddr` signatures. The classful operations retain their legacy C
+semantics and are not substitutes for modern text conversion. The typed
+`inet_pton4`/`inet_pton6` and `inet_ntop4`/`inet_ntop6` bindings use existing
+fixed native `AF_INET`/`AF_INET6` operands and preserve the original C names
+with `c-name`. Both supported address families have exact complete record
+storage; callers cannot mismatch a family and the size of its address.
+This does not publish an arbitrary-family void-buffer API.
+
+Parsing preserves native status and errno; invalid text does not produce a
+readable new address. Formatting accepts a nonnull live mutable native `Char`
+view with `SockLen` capacity and copies a successful terminated result into an
+owned byte array before the buffer loan ends. Native short-buffer failure
+remains absent with errno, and ordinary array bounds, type and loan checks
+apply equally to project and bundled declarations. No compiler or seed
+extension, native-layout guess, C wrapper or preflight header audit is used.
+
+`inet_ntoa`, `inet_lnaof` and `inet_netof` remain disabled: a private ordinary
+native record-by-value input is rejected with Source23 by the existing bridge
+reader. This is a generic native value-parameter gap, separate from native
+record returns and borrowed pointers; no pointer substitution is used.
+
+[Native parse contract](https://man7.org/linux/man-pages/man3/inet_pton.3.html) ·
+[Native format contract](https://man7.org/linux/man-pages/man3/inet_ntop.3.html) ·
+[GNU address functions](https://sourceware.org/glibc/manual/latest/html_node/Host-Address-Functions.html)
+
 ## Additional native header coverage
 
 | Header | Bundled declarations and verified profiles |
