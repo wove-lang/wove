@@ -1539,14 +1539,27 @@ remains absent with errno, and ordinary array bounds, type and loan checks
 apply equally to project and bundled declarations. No compiler or seed
 extension, native-layout guess, C wrapper or preflight header audit is used.
 
-`inet_ntoa`, `inet_lnaof` and `inet_netof` remain disabled: a private ordinary
-native record-by-value input is rejected with Source23 by the existing bridge
-reader. This is a generic native value-parameter gap, separate from native
-record returns and borrowed pointers; no pointer substitution is used.
+`inet_ntoa`, `inet_lnaof` and `inet_netof` now use the generic plain native
+record value-parameter contract. The exact canonical `IPv4` C value is captured
+once and passed unchanged under Clang's aggregate ABI; native owner and loan
+rules are not widened. `inet_ntoa` copies the static text before later calls
+can reuse it, while `inet_lnaof` and `inet_netof` preserve their legacy classful
+host-order results. No pointer substitution or layout reconstruction is used.
 
 [Native parse contract](https://man7.org/linux/man-pages/man3/inet_pton.3.html) ·
 [Native format contract](https://man7.org/linux/man-pages/man3/inet_ntop.3.html) ·
 [GNU address functions](https://sourceware.org/glibc/manual/latest/html_node/Host-Address-Functions.html)
+
+## Plain native record value parameters
+
+Authored project and bundled bridge parameters may now directly name a complete,
+non-owning native record. Their existing canonical record definition supplies
+the C spelling, and ordinary captured values supply native call arguments.
+Clang handles the aggregate ABI. The reader permits records only in the native
+parameter position; native record globals remain outside this extension.
+Records cannot serve as integer extent operands. Existing pointer-owner consume
+modes, storage owners, owned fields, caller-backed views and loan conflicts keep
+their independent checks. The matching IPv4 legacy functions use this same rule.
 
 ## Additional native header coverage
 

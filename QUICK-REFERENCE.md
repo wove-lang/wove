@@ -215,6 +215,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Native scalar typedef | `(type Sample (c-type "sample_t"))`; exact native identity/ABI. |
 | Native inline field | `(struct Record (c-type "NativeRecord") (fields (words ([] Sample 4))))`; immediate `len`/`get`/`set`, no escaping view. |
 | Byte access | `(:pragma (c-ext-bytes buffer count))`; `c-ext-bytes-nonpositive buffer count` checks zero accessed bytes for a nonpositive count. |
+| Native record argument | `(params (value Pair))`; pass a complete non-owning native record by value under its declared C ABI. |
 | C-string parameter | `(:pragma (c-ext-cstr path))` on the bridge function. |
 | Owned handle | `(type File (:pragma (c-ext-owned (drop fclose))) (c-type "FILE *"))`. |
 | Helper borrows | `&File` / `(mut File)` retain the exact native owner; forward with `&` / `&mut`. |
