@@ -618,6 +618,15 @@ caller-backed borrowed descriptor does not become an implicitly copyable
 native record. Native record globals and unrelated pointer/array contracts
 retain their existing admission rules; a record is never an integer extent.
 
+Wove helpers may borrow ordinary native values with `&Sample` or `(mut Sample)`,
+including native scalar typedefs and complete non-owning native records. Pass
+`&value` or `(&mut value)` to lend the caller's original storage, and reborrow
+the formal when forwarding to another helper or a native call. The exact
+declaring type remains significant even when two aliases spell the same C
+type. Mutable loans require writable storage; overlapping loans retain the
+ordinary access rules. These call-scoped formals add no returned reference,
+stored-reference field, callable-signature or owning transport capability.
+
 Native owner parameters borrow the caller's resource for the call. Shared loans
 permit reads; mutable loans require writable ownership and exclude overlapping
 loans. The same rules apply to managed native storage: helpers borrow the active

@@ -226,7 +226,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Owned handle | `(type File (:pragma (c-ext-owned (drop fclose))) (c-type "FILE *"))`. |
 | Native array call bound | `(c-ext-array buffer COUNT)` accepts a literal, integer parameter or selected native integer constant. Parameter names win; imported constant aliases keep the original C name. Present capacity is checked before C without narrowing. Add `(c-ext-nullable buffer)` on a fixed prototype to also accept explicit `null`. |
 | Null only at zero count | Pair `(c-ext-nullable-when-zero buffer count)` with `(c-ext-array buffer count)` on a fixed prototype. The same by-value integer formal must be zero for explicit null; present views retain capacity and loan checks. |
-| Helper borrows | `&File` / `(mut File)` retain the exact native owner; forward with `&` / `&mut`. |
+| Helper borrows | `&Sample` / `(mut Sample)` lend an exact native value or owner; forward with `&` / `&mut`. |
 | Shared handle result | `(returns &File (from source))` borrows an exact shared `source` formal; retain immutably or forward with the original lender loan. |
 | Macro call | `(:pragma (c-ext-macro))`; declared Wove signature, Clang-owned expansion. |
 | Shared-library export | `(:pragma (c-ext-export))` plus an `entry.lib` source; Clang validates the complete public header in C and C++20. |
