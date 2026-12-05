@@ -212,7 +212,7 @@
 
 	(use wove-file "./descriptor/formals.wove" (only resolve_descriptor_formals descriptor_pair_mismatch shared_owner_formal))
 
-	(use wove-file "./expression_rows.wove" (only binding_initializer (type ScalarExpression) borrowed_call_row expression_row indexed_record_place_row expression_with_payload unsigned_constant_row signed_constant_row receiver_fact is_static_array_view))
+	(use wove-file "./expression_rows.wove" (only binding_initializer (type ScalarExpression) borrowed_call_row expression_row indexed_record_place_row reference_element_value_row is_reference_element_value expression_with_payload unsigned_constant_row signed_constant_row receiver_fact is_static_array_view))
 
 	(use wove-file "../source/type_forms.wove" (only reference_mode))
 
@@ -317,8 +317,8 @@
 	(use wove-file "./array/ranges.wove" (only is_range_element))
 
 	(use wove-file "./records.wove"
-		(only capture_direct_nominal_use type_use_function_owner type_constructor_conflict owning_element_index scope_at enum_operand_type checked_enum_value is_generic_template is_callable_type is_storage_scalar_type callable_index callable_layout_shape (value callable_alias_kind) declaration_kind register_module_records register_module_record_arrays register_owned_rows order_record_layouts validate_record_array_fields value_type copyable_type owned_array_leaf_type is_owning_array_element is_initialized_array_element scoped_storage_type has_default_allocation has_inline_owner_slots is_owning_record is_scoped_record is_nested_scoped_record is_scoped_storage_value read_parameter_type read_view_parameter_extent find_record record_type record_index is_record_type
-			find_member member_value_type native_field_type read_member_operand register_static_array find_fixed_array_type is_fixed_array is_enum_layout is_payload_enum is_typed_slice is_copyable_fixed_array typed_slice_type encode_place_type slice_element_code slice_element_type is_readable_slice is_writable_slice shared_byte_rows_type
+		(only capture_direct_nominal_use type_use_function_owner type_constructor_conflict owning_element_index scope_at enum_operand_type checked_enum_value is_generic_template is_callable_type is_storage_scalar_type callable_index callable_layout_shape (value callable_alias_kind) declaration_kind register_module_records register_module_record_arrays register_owned_rows order_record_layouts validate_record_array_fields value_type copyable_type owned_array_leaf_type is_owning_array_element is_initialized_array_element scoped_array_element_type is_scoped_array_element has_default_allocation has_inline_owner_slots is_owning_record is_scoped_record is_nested_scoped_record is_scoped_storage_value read_parameter_type read_view_parameter_extent find_record record_type record_index is_record_type
+			find_member member_value_type native_field_type read_member_operand register_static_array find_fixed_array_type fixed_array_element is_fixed_array is_enum_layout is_payload_enum is_typed_slice is_copyable_fixed_array typed_slice_type encode_place_type slice_element_code slice_element_type is_readable_slice is_writable_slice shared_byte_rows_type
 			owning_array_type array_owner_element owner_view_type read_owned_array_type byte_rows_owner_type is_native_integer is_borrowed_descriptor_layout native_value_type find_native_node (type ScalarRecord)
 			is_native_record native_exact_scalar_type is_optional_record_borrow is_optional_buffered_record is_buffered_record buffered_record_layout is_place_reference is_mutable_place_reference place_reference_type place_reference_target shared_record_reference_type is_shared_record_reference_to mutable_scalar_target record_receiver_type worker_pool_reference_type is_worker_pool_reference is_shared_wove_reference))
 
@@ -3707,6 +3707,10 @@
 				&functions &parameters (&mut bindings)
 				&records &statements (&mut expressions) (&mut loan_context)))
 			(if checked/error.gtz (then (return checked)))
+			(if
+				(:doc "Borrowing a stored pointer slot would need an unsupported nested-reference form. Keep explicit indexed loans closed rather than reinterpret the pointer-value load as that address.")
+				(call is_reference_element_value expressions[reference_index.to-u32])
+				(then (return (call entry_at node -1i32 24u32))))
 			(return (call finish_indexed_array_loan node index reference_index
 				receiver expected record (&mut expressions)))))
 
@@ -4082,6 +4086,17 @@
 			(let view origin/type)
 			(let layout (call record_receiver_type view))
 			(if
+				(:doc "Every newly represented inline reference-element operation receives the authoritative ordered capture, initialization and lifetime checks, including plain loads and stores.")
+				(call is_record_type layout)
+				(then
+					(let fixed records[(call record_index layout).to-u32])
+					(if
+						(:doc "Only an actual fixed shape is decoded as an element-bearing inline container.")
+						(call is_fixed_array fixed)
+						(then
+							(if (call is_shared_wove_reference &records (call fixed_array_element &records fixed))
+								(then (set loan_context/requires_flow (bool true))))))))
+			(if
 				(:doc "Owning fixed arrays lend, move, or replace only the selected populated slot.")
 				(call is_owning_record &records layout)
 				(then
@@ -4116,6 +4131,18 @@
 						(:doc "Use the exact element type from either access mode.")
 						(call is_typed_slice view)
 						(then (set element (call slice_element_type &records view))))
+					(if
+						(:doc "A shared-reference descriptor element always uses ordered real-root capture checks. A read copies its exact stored pointer rather than lending the occupied slot's address.")
+						(call is_shared_wove_reference &records element)
+						(then
+							(set loan_context/requires_flow (bool true))
+							(if
+								(:doc "The existing pointer value can satisfy an exact shared context, local inference or a field receiver; exclusive and nested-reference requests stay closed.")
+								(store.not.and ((expected.eq 42u32).or ((expected.eq element).or (expected.eq infer_shared_record_place))))
+								(then
+									(expressions.set index.to-u32 (call reference_element_value_row
+										(call runtime_expression kind element node receiver caller view_start)))
+									(return (call entry_at node index 0u32))))))
 					(if
 						(:doc "A new scoped element cannot acquire a mutable indexed-reference transport without a represented write-through capture authority. Shared indexed references and by-value copies keep their separate checked paths.")
 						(bool:and (call is_scoped_storage_value &records element)
@@ -4280,11 +4307,11 @@
 				(:doc "Only this local allocation fallback may provisionally store an already supported shared descriptor. Signature and owner-type readers retain their original lifetime-independent element rules.")
 				type.eqz
 				(then
-					(let shared (call scoped_storage_type &source &nodes &records (&mut bindings)
+					(let shared (call scoped_array_element_type &source &nodes &records (&mut bindings)
 						caller/file caller/source_base actual_element))
 					(if
 						(:doc "Exclusive and owning scoped values remain excluded. Recoverable allocation needs its separate represented success/failure transfer before admission.")
-						(bool:and (call is_scoped_storage_value &records shared) (kind.eq 41u32))
+						(bool:and (call is_scoped_array_element &records shared) (kind.eq 41u32))
 						(then (set type shared) (set scoped (bool true))))))
 			(if
 				(:doc "Copyable scalar values, nested owners and complete records have supported allocation layouts.")
@@ -4293,6 +4320,10 @@
 						(bool:or (call is_storage_scalar_type type) (call is_record_type type))))))
 				(then (return (call entry_at element_node -1i32 24u32))))
 			(let-mut owner (call owning_array_type &records type))
+			(if
+				(:doc "An admitted local element must already have its canonical bounded slot key; an unavailable adapter never becomes a zero-typed owner.")
+				owner.eqz
+				(then (return (call entry_at element_node -1i32 24u32))))
 			(if
 				(:doc "Fallible allocation uses the same zero initialization for elements with copyable layouts.")
 				(kind.eq array_try_alloc_kind)
@@ -4986,8 +5017,12 @@
 				(then (return (call loan_conflict_at site conflict))))
 			(let element (call array_owner_element &records type))
 			(if
+				(:doc "Growth, removal and truncation of shared pointer elements preserve actual referent histories through the same authoritative ordered value pass as construction and extraction.")
+				(call is_shared_wove_reference &records element)
+				(then (set loan_context/requires_flow (bool true))))
+			(if
 				(:doc "Recoverable append and bulk extension of shared descriptors need explicit conditional capture transfers. Keep that newly representable path closed rather than silently accepting an untracked successful store.")
-				(bool:and (call is_scoped_storage_value &records element) (try_extend.or try_push))
+				(bool:and (call is_scoped_array_element &records element) (try_extend.or try_push))
 				(then (return (call entry_at site -1i32 24u32))))
 			(let row (call is_array_owner element))
 			(let owning (call is_owning_array_element &records element))
@@ -5039,7 +5074,7 @@
 					(if
 						(:doc "Match the exact result required by the enclosing expression.")
 						(((call value_matches_type expected result).or
-							(((row.or owning).and remove).and (expected.eq 42u32))).not)
+							(((row.or (owning.or (call is_shared_wove_reference &records element))).and remove).and (expected.eq 42u32))).not)
 						(then (return (call entry_at node -1i32 24u32))))))
 			(let-mut operand_kind 0u32)
 			(if
@@ -7594,7 +7629,7 @@
 				((kind.eq 7u32).and caller/return_source.not-ltz)
 				(then
 					(let invalid (call invalid_return_origin &nodes &statements
-						&expressions value caller/return_source &records &parameters))
+						&expressions value caller/return_source &records &parameters loan_context/requires_flow))
 					(if
 						(:doc "A false source claim diagnoses the view or constructor field in the defining function.")
 						invalid.not-ltz

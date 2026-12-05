@@ -5,6 +5,7 @@
 
 	(use wove-file "./sets.wove" (only (type OriginSets) (value unknown_origin_set)
 		new_origin_sets known_origin_set singleton_origin_set join_origin_sets))
+	(use wove-file "../records.wove" (only is_place_reference is_mutable_place_reference place_reference_code))
 
 	(let unknown_inline_elements 0u8)
 	(let no_inline_elements 1u8)
@@ -347,6 +348,48 @@
 					(set state some_inline_elements)))
 			(return (call intern_array_provenance_value (&mut values) left/type left/element state loans storage current))))
 
+	(fn join_initialized_reference_values
+		(:doc "Join two already initialized exact shared pointer facts without inferring pointer equality. Preserve every actual possible obligation; retain pointee components only when both reachable predecessors prove the same complete target schema.")
+		(params (values (mut ProvenanceValues)) (left ValueProvenance) (right ValueProvenance)
+			(remaining u32)) (returns u32)
+		(body
+			(if
+				(:doc "An unknown or uninitialized pointer predecessor, or an unknown referent obligation, cannot acquire initialization from its sibling.")
+				(bool:or (left/checked_shape.not.or right/checked_shape.not)
+					(bool:or (left/direct_loans/identity.eqz.or right/direct_loans/identity.eqz)
+						(bool:or (bool:not (call known_origin_set &values/loan_sets left/loans/identity))
+							(bool:or (bool:not (call known_origin_set &values/loan_sets right/loans/identity))
+								(bool:or (bool:not (call known_origin_set &values/storage_sets left/storage/identity))
+									(bool:not (call known_origin_set &values/storage_sets right/storage/identity)))))))
+				(then (return 0u32)))
+			(let loans (call join_origin_sets (&mut values/loan_sets) left/loans/identity right/loans/identity))
+			(let storage (call join_origin_sets (&mut values/storage_sets) left/storage/identity right/storage/identity))
+			(let-mut components ([]ValueComponent:alloc 0u32))
+			(if
+				(:doc "Opaque pointers contribute no fabricated pointee. Two actually represented payloads can retain only their independently checked compatible child facts.")
+				((remaining.gtz.and (left/count.eq 1u32)).and (right/count.eq 1u32))
+				(then
+					(let a (call provenance_component &values left/first))
+					(let b (call provenance_component &values right/first))
+					(let x (call provenance_value &values a/value))
+					(let y (call provenance_value &values b/value))
+					(let target (call place_reference_code left/type))
+					(if
+						(:doc "Matching reference types alone establish no payload identity; both existing complete children must prove the original exact target and canonical component key.")
+						((a/key.eqz.and b/key.eqz).and
+							((x/checked_shape.and y/checked_shape).and ((x/type.eq target).and (y/type.eq target))))
+						(then
+							(let payload (call join_component_values (&mut values) a/value b/value remaining.dec))
+							(let fact (call provenance_value &values payload))
+							(if
+								(:doc "A failed or inconsistent payload join stays opaque while the initialized pointer retains all real root and backing alternatives.")
+								((fact/checked_shape.and (fact/type.eq target)).and
+									((call known_origin_set &values/loan_sets fact/loans/identity).and
+										(call known_origin_set &values/storage_sets fact/storage/identity)))
+								(then (components.push (ValueComponent:new (key 0i32) (value payload)))))))))
+			(return (call intern_provenance_value (&mut values) left/type
+				(LoanOrigins:new (identity loans)) (StorageOrigins:new (identity storage)) &components))))
+
 	(fn join_component_values_unchecked
 		(:doc "Join one acyclic inline component graph; stable heap IDs remain leaves and are never expanded into mutable storage captures here.")
 		(params (values (mut ProvenanceValues)) (left u32) (right u32) (remaining u32)) (returns u32)
@@ -362,6 +405,10 @@
 				(:doc "A missing or mismatched array shape is unknown, even when its outer nominal type happens to agree.")
 				(a/element.not-eq b/element)
 				(then (return 0u32)))
+			(if
+				(:doc "An initialized shared pointer has a separate optional payload proof. Missing pointee components cannot poison or fabricate its real initialized referent obligations.")
+				((call is_place_reference a/type).and (bool:not (call is_mutable_place_reference a/type)))
+				(then (return (call join_initialized_reference_values (&mut values) a b remaining))))
 			(let loans (call join_origin_sets (&mut values/loan_sets) a/direct_loans/identity b/direct_loans/identity))
 			(let storage (call join_origin_sets (&mut values/storage_sets) a/direct_storage/identity b/direct_storage/identity))
 			(if

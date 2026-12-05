@@ -40,6 +40,8 @@
 	(use wove-file "../source/enum_forms.wove" (only (value enum_declaration) (value variants_list) (value match_case)))
 	(use wove-file "../source/receiver_words.wove" (only type_receiver_operation type_new_separator (value type_alloc_head)))
 
+	(use wove-file "../source/array_receivers.wove" (only (value array_type_operation_head)))
+
 	(use wove-file "../source/numeric_ops.wove" (only read_named_conversion integer_byte_width is_integer_byte_encoder receiver_may_encode_bytes))
 
 	(use wove-file "../source/c_scope.wove" (only declaring_c_bridge project_bridge))
@@ -105,7 +107,10 @@
 		the canonical type code in alias_of. Contextual application aliases have name -8,
 		canonical enclosing row/authored site in context_layout/context_site,
 		immutable carrier in specialization and canonical target in alias_of.
-		They are not value layouts; ordinary rows initialize context fields to -1.`)
+		They are not value layouts; ordinary rows initialize context fields to -1.
+		A shared-reference array element has a nonemitting adapter with name -9,
+		its original semantic reference type in first, and initialized nonowning
+		slot capability only. It has no fields, source declaration or destructor.`)
 		(fields (context_layout i32) (context_site i32) (name i32) (file i32) (identity u32) (c_name_ordinal i32) (first i32) (count i32) (fixed_extent u32)
 			(declaration i32) (native i32) (source_base u32) (emit_row i32) (owns_arrays bool) (borrows_bytes bool) (nested_borrows bool)
 			(generic i32) (specialization i32) (argument_file i32) (argument_base i32) (argument_source_base u32) (alias_of i32)))
@@ -491,7 +496,7 @@
 		(params (layout ScalarRecord)) (returns bool)
 		(body (return (bool:and (bool:and layout/native.eqz layout/count.not-ltz)
 			(bool:and (layout/borrows_bytes.and layout/owns_arrays.not)
-				(bool:and (bool:or layout/name.gtz (call is_fixed_array layout))
+				(bool:and (bool:or (call is_reference_element_layout layout) (bool:or layout/name.gtz (call is_fixed_array layout)))
 					(bool:not (bool:or (call is_generic_template layout) (call is_specialization_alias layout)))))))))
 
 	(fn is_initialized_array_element
@@ -499,6 +504,10 @@
 		(params (records &[]ScalarRecord) (type u32)) (returns bool)
 		(body
 			(if (call is_owning_array_element &records type) (then (return (bool true))))
+			(if
+				(:doc "A shared pointer requires its registered initialized nonowning element adapter.")
+				(call is_shared_wove_reference &records type)
+				(then (return ((call reference_element_index &records type).not-ltz))))
 			(return (bool:and (call is_record_type type)
 				(call is_initialized_value_layout records[(u32:from-i32 (call record_index type))])))))
 
@@ -567,6 +576,26 @@
 			(if (call is_scoped_storage_value &records type) (then (return type)))
 			(let view (call read_parameter_type &source &nodes &records (&mut bindings) file source_base index (bool true)))
 			(if (bool:and view/error.eqz (call is_scoped_storage_value &records view/type)) (then (return view/type)))
+			(return 0u32)))
+
+	(fn is_scoped_array_element
+		(:doc "Select local retaining array elements without widening the independent storage, signature, static or foreign transport classifiers.")
+		(params (records &[]ScalarRecord) (type u32)) (returns bool)
+		(body (return (bool:or (call is_scoped_storage_value &records type)
+			(call is_shared_wove_reference &records type)))))
+
+	(fn scoped_array_element_type
+		(:doc "Resolve a provisional local array element through existing exact storage or shared Wove reference readers. Mutable, native and unsupported nested reference shapes retain their existing rejection.")
+		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
+			(bindings (mut BindingView)) (file i32) (source_base u32) (index i32)) (returns u32)
+		(body
+			(let stored (call scoped_storage_type &source &nodes &records (&mut bindings) file source_base index))
+			(if stored.gtz (then (return stored)))
+			(let reference (call read_parameter_type &source &nodes &records (&mut bindings) file source_base index (bool true)))
+			(if
+				(:doc "Only an already valid exact shared Wove reference enters the array-specific fallback.")
+				(reference/error.eqz.and (call is_shared_wove_reference &records reference/type))
+				(then (return reference/type)))
 			(return 0u32)))
 
 	(fn storage_operand_type
@@ -771,10 +800,10 @@
 			(if
 				(:doc "Shared retaining elements remain provisional in local inline constructors; their complete layout flags later keep static and transport roles closed.")
 				type.eqz
-				(then (set type (call scoped_storage_type &source &nodes &records (&mut bindings) file source_base index))))
+				(then (set type (call scoped_array_element_type &source &nodes &records (&mut bindings) file source_base index))))
 			(if
 				(:doc "Named and generic elements obey one layout capability check, independent of their spelling.")
-				(bool:not (bool:or (call is_fixed_value_element &records type) (call is_scoped_storage_value &records type)))
+				(bool:not (bool:or (call is_fixed_value_element &records type) (call is_scoped_array_element &records type)))
 				(then (return 0u32)))
 			(return type)))
 
@@ -832,11 +861,66 @@
 				(&mut bindings) extent_node file source_base) extent))
 			(return (FixedArrayShape:new (element element) (extent extent)))))
 
+	(fn is_reference_element_layout
+		(:doc "Recognize the disjoint nonemitting slot adapter for one exact initialized shared Wove reference. The adapter is neither a source record nor a pointee owner.")
+		(params (layout ScalarRecord)) (returns bool)
+		(body (return (layout/name.eq -9i32))))
+
+	(fn reference_element_index
+		(:doc "Find a shared pointer's canonical slot row by its already resolved semantic identity, without comparing names, layout widths or foreign spellings.")
+		(params (records &[]ScalarRecord) (type u32)) (returns i32)
+		(body
+			(if (bool:not (call is_shared_wove_reference &records type)) (then (return -1i32)))
+			(for
+				(:doc "Only the populated table prefix can contain a canonical reference-element row.")
+				(let index layout) &records
+				(body
+					(if layout/name.eqz (then (break)))
+					(if
+						(:doc "Equal shared semantic types retain the same exact defining pointee and permission.")
+						((call is_reference_element_layout layout).and (layout/first.to-u32.eq type))
+						(then (return index.to-i32)))))
+			(return -1i32)))
+
+	(fn intern_reference_element
+		(:doc "Reserve one bounded nonowning initialized slot adapter for an exact shared Wove reference, without introducing a default value, native owner or source declaration.")
+		(params (type u32) (records (mut []ScalarRecord)) (next i32)) (returns i32)
+		(body
+			(if
+				(:doc "Unsupported types and existing exact adapters cannot allocate another representation row.")
+				((bool:not (call is_shared_wove_reference &records type)).or
+					((call reference_element_index &records type).not-ltz))
+				(then (return next)))
+			(if
+				(:doc "The record table and the shared array slot-key interval must both have room before any signed index is converted.")
+				(bool:or next.ltz (bool:or (next.not-lt records.len.to-i32) (bool:not (call is_record_type (call record_type next)))))
+				(then (return -1i32)))
+			(records.set next.to-u32
+				(ScalarRecord:new (context_layout -1i32) (context_site -1i32) (c_name_ordinal 0i32)
+					(name -9i32) (file -1i32) (identity (call reference_element_identity &records type)) (first type.to-i32) (count 0i32)
+					(declaration -1i32) (native 0i32) (source_base 0u32) (emit_row next)
+					(owns_arrays (bool false)) (borrows_bytes (bool true)) (nested_borrows (bool false))
+					(generic -1i32) (specialization -1i32) (argument_file -1i32) (argument_base 0i32)
+					(argument_source_base 0u32) (alias_of -1i32) (fixed_extent 0u32)))
+			(return next.inc)))
+
+	(fn reference_element_identity
+		(:doc "Fingerprint a shared pointer from its exact defining pointee identity and a separate shared-reference domain, independently of temporary slot or record row numbers.")
+		(params (records &[]ScalarRecord) (type u32)) (returns u32)
+		(body
+			(let target (call place_reference_target &records type))
+			(return (call fnv1a_u32_le (call fnv1a_byte fnv1a_seed 7u8)
+				records[(call record_index target).to-u32]/identity))))
+
 	(fn owning_element_index
 		(:doc "Select the bounded lifecycle row while keeping optional-array and native-pointer categories and defining identities distinct.")
 		(params (records &[]ScalarRecord) (type u32)) (returns i32)
 		(body
 			(if (call is_record_type type) (then (return (call record_index type))))
+			(if
+				(:doc "A pointer's slot helpers belong to its nonowning adapter, never to its pointee's ownership row.")
+				(call is_shared_wove_reference &records type)
+				(then (return (call reference_element_index &records type))))
 			(if
 				(:doc "Structural optional rows retain their bounded payload; no high semantic code is narrowed into a signed field.")
 				(call is_optional_owner type)
@@ -861,6 +945,13 @@
 		(params (records &[]ScalarRecord) (type u32)) (returns u32)
 		(body
 			(if (call is_optional_owner type) (then (return (call owned_row_code &records type))))
+			(if
+				(:doc "A stored shared pointer uses its exact registered bounded slot identity, never its high reference interval as an array key.")
+				(call is_shared_wove_reference &records type)
+				(then
+					(let index (call reference_element_index &records type))
+					(if index.ltz (then (return 0u32)))
+					(return (call record_type index))))
 			(if
 				(:doc "A registered native owner supplies its bounded row without narrowing the original high native type code.")
 				(call is_native_owner type)
@@ -924,6 +1015,11 @@
 					(hash.set (call fnv1a_byte hash 2u8))
 					(element.set (call array_owner_element &records element))))
 			(if
+				(:doc "A shared pointer element contributes its defining pointee identity and shared access domain rather than a temporary reference interval code.")
+				(call is_shared_wove_reference &records element)
+				(then (return (call fnv1a_u32_le (call fnv1a_byte hash 7u8)
+					records[(call record_index (call place_reference_target &records element)).to-u32]/identity))))
+			(if
 				(:doc "A pointer owner contributes its defining bridge identity rather than a temporary source-row code.")
 				(call is_native_owner element)
 				(then (return (call fnv1a_u32_le (call fnv1a_byte hash 6u8)
@@ -961,7 +1057,8 @@
 				(then (return next)))
 			(if (next.eq records.len.to-i32) (then (return -1i32)))
 			(let identity (call fixed_array_identity &records shape))
-			(let borrows (bool:or (call is_readable_slice element) (call is_scoped_record &records element)))
+			(let borrows (bool:or (call is_shared_wove_reference &records element)
+				(bool:or (call is_readable_slice element) (call is_scoped_record &records element))))
 			(let code (call array_element_code &records element))
 			(if code.eqz (then (return next)))
 			(records.set next.to-u32
@@ -1037,11 +1134,17 @@
 				&records (&mut bindings) file source_base record_elements))
 			(let element shape/element)
 			(if
+				(:doc "The exact shared reference needs its bounded nonowning element adapter before the fixed shape can capture a canonical slot key.")
+				(record_elements.and (call is_shared_wove_reference &records element))
+				(then
+					(next.set (call intern_reference_element element (&mut records) next))
+					(if next.ltz (then (return (call entry_at node -1i32 16u32))))))
+			(if
 				(:doc "The later pass adds shapes that need registered nominal types or owner layouts.")
 				(element.gtz.and
 					(scalar_elements.or (bool:or (call is_owning_array_element &records element)
 						(bool:or (call is_storage_scalar_type element)
-							(bool:or (call is_scoped_storage_value &records element) (bool:or (call is_record_type element) (call is_array_storage_owner element)))))))
+							(bool:or (call is_scoped_array_element &records element) (bool:or (call is_record_type element) (call is_array_storage_owner element)))))))
 				(then
 					(if
 						(:doc "An invalid extent name points at the original identifier.")
@@ -1070,6 +1173,28 @@
 					(next.set (call intern_fixed_array shape (&mut records) next))
 					(width.set (width.mul 2i32))))
 			(return next)))
+
+	(fn register_local_reference_allocation
+		(:doc "Intern reference-element metadata only for an existing local array allocation role. General owner and signature readers retain their original lifetime-independent capabilities.")
+		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)
+			(records (mut []ScalarRecord)) (next i32) (bindings (mut BindingView))
+			(file i32) (source_base u32)) (returns i32)
+		(body
+			(let parts (call form_parts &source &nodes node))
+			(if parts/head.ltz (then (return next)))
+			(let tag (call entry_keyword &source &nodes parts/head))
+			(let-mut element parts/operands)
+			(if element.ltz (then (return next)))
+			(if
+				(:doc "Both existing infallible array type receivers contribute their sole element; ordinary nominal allocators and recoverable allocation add no reference slot.")
+				((tag.eq type_alloc_head).or ((tag.eq 41u32).and
+					(u32:eq nodes[parts/head.to-u32]/kind array_type_operation_head)))
+				(then (set element (call owned_element_node &source &nodes nodes[element.to-u32])))
+				(else (if (tag.not-eq 41u32) (then (return next)))))
+			(if element.ltz (then (return next)))
+			(let type (call scoped_array_element_type &source &nodes &records (&mut bindings) file source_base element))
+			(if (bool:not (call is_shared_wove_reference &records type)) (then (return next)))
+			(return (call intern_reference_element type (&mut records) next))))
 
 	(fn register_fixed_arrays
 		(:doc `Intern array shapes in one selected declaration before its types are checked.
@@ -1105,6 +1230,13 @@
 						ordinary
 						(then
 							(let spelling nodes[head.to-u32])
+							(if
+								(:doc "Only a checked local body in the nominal pass can reserve the initialized shared-reference allocation codec.")
+								(in_body.and record_elements)
+								(then
+									(next.set (call register_local_reference_allocation &source &nodes node
+										(&mut records) next (&mut bindings) file source_base))
+									(if next.ltz (then (return (call entry_at node -1i32 16u32))))))
 							(if
 								(:doc "The first layout pass also interns written function parameter signatures.")
 								(record_elements.not.and
@@ -1684,6 +1816,10 @@
 				(then
 					(let row (call record_index code))
 					(let layout records[row.to-u32])
+					(if
+						(:doc "A reference-element adapter decodes to the original shared semantic type, retaining the exact defining pointee identity.")
+						(call is_reference_element_layout layout)
+						(then (return layout/first.to-u32)))
 					(if
 						(:doc "A pointer slot recovers the original nominal owner and its exact native contract.")
 						(call is_native_pointer_owner_layout layout)
@@ -3786,7 +3922,7 @@
 				(then (field.set origin)))
 			(if
 				(:doc "Named Wove records and payload enums traverse their declaration members.")
-				((((layout/name.eq optional_descriptor_name).or (array.or
+				((((bool:or (call is_reference_element_layout layout) (layout/name.eq optional_descriptor_name)).or (array.or
 						((call is_owned_row_layout layout).or
 							((call is_generic_template layout).or (call is_specialization_alias layout))))).not).and
 					(layout/native.eqz.or (call is_payload_enum layout)))
@@ -3873,6 +4009,10 @@
 			(let layout records[row.to-u32])
 			(let ok (LayoutCheck:new (file -1i32) (start 0u32) (end 0u32) (error 0u32)))
 			(if
+				(:doc "A shared-reference adapter retains its explicit nonowning initialized capability and has no source member chain or pointee cleanup dependency.")
+				(call is_reference_element_layout layout)
+				(then (return ok)))
+			(if
 				(:doc "A record option inherits cleanup only after its exact payload dependency is complete.")
 				(layout/name.eq optional_record_name)
 				(then
@@ -3894,7 +4034,8 @@
 					(let owns (bool:or (call is_native_owner element)
 						(bool:or (call is_array_storage_owner element) (call is_owning_record &records element))))
 					(let-mut updated (call layout_state layout layout/emit_row owns))
-					(set updated/borrows_bytes (bool:or (call is_readable_slice element) (call is_scoped_record &records element)))
+					(set updated/borrows_bytes (bool:or (call is_shared_wove_reference &records element)
+						(bool:or (call is_readable_slice element) (call is_scoped_record &records element))))
 					(set updated/nested_borrows updated/borrows_bytes)
 					(records.set row.to-u32 updated)
 					(return ok)))
