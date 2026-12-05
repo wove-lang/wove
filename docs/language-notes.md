@@ -340,6 +340,25 @@ value. Scoped record elements do not support `replace`, mutable indexed record
 references, or element iteration. This local storage support does not introduce
 new parameter, return, native, worker, or optional transport capabilities.
 
+Local fixed and owned arrays can also hold initialized shared references to
+ordinary Wove records, such as `([] (& Leaf) 2)` and `([] (& Leaf))`.
+Initialize fixed elements explicitly; populate owned slots with `push` or `set`.
+A vacant owned slot has no default reference, and reading it traps. Reading,
+replacing or removing a populated element copies its shared reference and keeps
+the actual referent's loan. The copy may outlive its container when the referent
+outlives the copy. Container cleanup never destroys the referenced record.
+Imported names and generic specializations preserve their exact nominal types.
+The original referent remains protected from mutation and move, and a mutable
+container grants no permission to mutate it through a shared element.
+
+An existing record result with a declared `from` source can forward such a
+reference only when every possible referent comes from that source. Direct
+reference results and new array parameter, native, worker or indirect transports
+remain unsupported. Whole fixed-array views and `&refs[index]` for these
+reference elements remain unsupported; an ordinary element read returns the
+stored reference. Unavailable pointee contents remain unavailable after copying
+or joining references.
+
 An immutable local can retain a shared record reference, including a field of an
 owning record: `(let child (& parent/child))` or `(let view &record)`. The reference
 keeps the original place and its exact record type. It owns no fields and holds
