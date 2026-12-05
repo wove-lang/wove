@@ -913,11 +913,21 @@ test-native-module-interface-headers: $(TEST_COMPILER)
 test-native-module-interface-storage: $(TEST_COMPILER)
 	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/stage-2/emit/interfaces/storage.jsonc
 
+# One declared jobs=1 profile builds the immutable writer; generated fixture grouping is checked separately.
+ARTIFACT_WRITER := $(STAGE2)/emit/artifacts/producer/writer
+ARTIFACT_WRITER_PROFILE := tests/stage-2/emit/artifacts/writer.jsonc
+
+$(ARTIFACT_WRITER): tests/stage-2/emit/artifacts/write.wove $(ARTIFACT_WRITER_PROFILE) $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	@mkdir -p "$(@D)"
+	cp "$(ARTIFACT_WRITER_PROFILE)" "$(@D)/wovec.jsonc"
+	cd "$(@D)" && CLANG=$(call shell_quote,$(CLANG)) "$(abspath $(TEST_COMPILER))" build \
+		"$(abspath tests/stage-2/emit/artifacts/write.wove)" -o "$(abspath $@)"
+
 # Compile explicit per-module C/header artifacts serially, then link their exact object list.
 .PHONY: test-native-module-artifacts
-test-native-module-artifacts: $(TEST_COMPILER)
-	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/stage-2/emit/artifacts/cases.jsonc
-	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/stage-2/emit/artifacts/native-includes/cases.jsonc
+test-native-module-artifacts: $(TEST_COMPILER) $(ARTIFACT_WRITER)
+	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/stage-2/emit/artifacts/cases.jsonc --value writer "$(abspath $(ARTIFACT_WRITER))"
+	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/stage-2/emit/artifacts/native-includes/cases.jsonc --value writer "$(abspath $(ARTIFACT_WRITER))"
 
 # Check exact include membership, bounded counts and original artifact preservation in Wove.
 .PHONY: test-native-aggregation

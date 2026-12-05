@@ -3,6 +3,7 @@
 
 """Run external native-test manifests and retain uninterpreted host observations."""
 
+import argparse
 import json
 import os
 from pathlib import Path
@@ -107,22 +108,31 @@ def steps(items, root, values, groups, environment):
 
 # Build external observers and Wove verifiers, then execute each isolated manifest case.
 def main():
-	compiler = Path(sys.argv[1]).resolve()
-	manifest = Path(sys.argv[2]).resolve()
+	parser = argparse.ArgumentParser(description=__doc__)
+	parser.add_argument("compiler", type=Path)
+	parser.add_argument("manifest", type=Path)
+	parser.add_argument("work", type=Path, nargs="?")
+	parser.add_argument("--value", nargs=2, action="append", default=[])
+	options = parser.parse_args()
+	compiler = options.compiler.resolve()
+	manifest = options.manifest.resolve()
+	provided = dict(options.value)
 	spec = json.loads("\n".join(line for line in manifest.read_text().splitlines() if not line.startswith("//")))
 	clang = shutil.which(os.environ.get("CLANG", "clang"))
 	if not clang:
 		raise FileNotFoundError("native compiler executable is unavailable")
 	host = spec["hosts"][sys.platform]
-	keep = Path(sys.argv[3]).resolve() if len(sys.argv) > 3 else None
+	keep = options.work.resolve() if options.work else None
 	with TemporaryDirectory(prefix="wove-native-observations-") as temporary:
 		work = (keep if keep else Path(temporary)).resolve()
 		work.mkdir(parents=True, exist_ok=True)
 		values = {"compiler": str(compiler), "clang": str(Path(clang).resolve()), "fixtures": str(manifest.parent),
-			"work": str(work), "root": str(work), "harness_pid": str(os.getpid()), **host.get("values", {}), **spec.get("values", {})}
+			"work": str(work), "root": str(work), "harness_pid": str(os.getpid()), **host.get("values", {}), **spec.get("values", {}), **provided}
 		groups = {**spec.get("groups", {}), **host.get("groups", {})}
 		environment = {**os.environ, "CLANG": values["clang"]}
-		builds = steps(spec["builds"], work, values, groups, environment)
+		# Explicit immutable inputs replace only their declared setup step; file existence never creates a cache hit.
+		builds = steps([step for step in spec["builds"] if step.get("unless_provided") not in provided],
+			work, values, groups, environment)
 		results = []
 		# Case data is merged without interpreting widths, fault modes, capabilities, or expected outcomes.
 		for case in spec["cases"]:
