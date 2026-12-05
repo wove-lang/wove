@@ -20,8 +20,43 @@ def write_manifest(path, architecture):
 	)
 
 
+# Bound a production location while preserving the complete runtime diagnostic identity.
+def check_trap_span():
+	diagnostic = {"file": 1, "declaration": "append_bytes", "message": "integer conversion out of range", "bounds": (100, 200)}
+	stderr = b"file 1 bytes [120,160): runtime error: integer conversion out of range\n"
+	result = subprocess.CompletedProcess([], 1, b"", stderr)
+	check_graphs.check_native_result("valid production trap", result, 1, b"", diagnostic)
+	# Literal fixture diagnostics still compare every byte, including exact coordinates.
+	check_graphs.check_native_result("valid fixture trap", result, 1, b"", stderr)
+	invalid = [
+		(0, b"", stderr), (1, b"continued", stderr),
+		(1, b"", stderr.replace(b"file 1", b"file 0")),
+		(1, b"", stderr.replace(b"[120,160)", b"[99,160)")),
+		(1, b"", stderr.replace(b"[120,160)", b"[120,201)")),
+		(1, b"", stderr.replace(b"[120,160)", b"[120,120)")),
+		(1, b"", stderr.replace(b"[120,160)", b"[160,120)")),
+		(1, b"", stderr.replace(b"integer conversion out of range", b"array index out of bounds")),
+		(1, b"", stderr[:-1]), (1, b"", stderr + b"continued\n"),
+	]
+	for status, stdout, output in invalid:
+		try:
+			check_graphs.check_native_result("invalid production trap",
+				subprocess.CompletedProcess([], status, stdout, output), 1, b"", diagnostic)
+		except AssertionError:
+			pass
+		else:
+			raise AssertionError("invalid production trap accepted")
+	try:
+		check_graphs.check_native_result("changed fixture span", result, 1, b"", stderr.replace(b"160", b"161"))
+	except AssertionError:
+		pass
+	else:
+		raise AssertionError("literal fixture span weakened")
+
+
 # Exercise frame validation and failure propagation through the existing consumer.
 def main():
+	check_trap_span()
 	# Isolate only graph transport and the native endpoint, retaining the actual runner.
 	with TemporaryDirectory() as temporary:
 		manifest = Path(temporary) / "case.tsv"
