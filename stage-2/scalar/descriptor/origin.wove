@@ -19,7 +19,7 @@
 
 	(use wove-file "../function_rows.wove" (only (type ScalarParameter)))
 
-	(use wove-file "../records.wove" (only (type ScalarRecord) is_place_reference place_reference_target))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_place_reference place_reference_target shared_native_owner_borrow_owner))
 
 	(use wove-file "../places.wove" (only field_path_relation same_binding loan_place_origin))
 
@@ -102,6 +102,17 @@
 				(then (return (call unknown_origin))))
 			(return (call formal_origin owner source (bool false)))))
 
+	(fn shared_native_owner_result_origin
+		(:doc "Recover the exact native Owner/source pair after declaration checking has proved the formal's readonly syntax; carrier equality cannot substitute for canonical identity or loan access.")
+		(params (records &[]ScalarRecord) (parameters &[]ScalarParameter) (result u32) (formal i32)) (returns DescriptorOrigin)
+		(body
+			(if (formal.ltz.or (formal.to-u32.not-lt parameters.len)) (then (return (call unknown_origin))))
+			(let owner (call shared_native_owner_borrow_owner &records result))
+			(if owner.eqz (then (return (call unknown_origin))))
+			(let source parameters[formal.to-u32])
+			(if ((source/type.not-eq owner).or source/c_mode.not-eqz) (then (return (call unknown_origin))))
+			(return (call formal_origin owner formal (bool false)))))
+
 	(fn origin_conflicts
 		(:doc "Feed a proved shared descriptor origin into existing exclusive-access checks; unresolved origins fail closed and explicit absence has no loan.")
 		(params (nodes &[]SourceNode) (expressions &[]ScalarExpression)
@@ -118,7 +129,8 @@
 		(body
 			(if (value.ltz.or (value.not-lt expressions.len.to-i32)) (then (return (call unknown_origin))))
 			(let loan expressions[value.to-u32])
-			(if ((loan/kind.not-eq 58u32).or (loan/type.not-eq owner)) (then (return (call unknown_origin))))
+			(if ((loan/kind.not-eq 58u32).or ((loan/type.not-eq owner).and
+				((call shared_native_owner_borrow_owner &records loan/type).not-eq owner))) (then (return (call unknown_origin))))
 			(let pointer loan/first)
 			(if (pointer.ltz.or (pointer.not-lt expressions.len.to-i32)) (then (return (call unknown_origin))))
 			(let indexed expressions[pointer.to-u32])
@@ -172,7 +184,27 @@
 				(row/type.eq owner)
 				(then (return (DescriptorStep:new (kind 1u32) (first -1i32) (second -1i32)
 					(origin (call owner_loan_origin &expressions &records value owner))))))
-			(if ((call descriptor_payload &records row/type).not-eq payload) (then (return invalid)))
+			(let native_borrow (call shared_native_owner_borrow_owner &records row/type))
+			(if
+				(:doc "A native pointer borrow has its own checked type. Only its original native loan or an earlier same-typed alias can expose an Owner root; no opaque referent is inspected.")
+				native_borrow.gtz
+				(then
+					(if ((row/type.not-eq payload).or (native_borrow.not-eq owner)) (then (return invalid)))
+					(if (kind.eq 2u32) (then (return invalid)))
+					(if
+						(:doc "An explicit handle reborrow follows an existing nonowning carrier or the already checked native formal/owner loan, never arbitrary owner-valued expressions.")
+						(kind.eq 58u32)
+						(then
+							(let pointer row/first)
+							(if (pointer.ltz.or (pointer.to-u32.not-lt expressions.len)) (then (return invalid)))
+							(if (expressions[pointer.to-u32]/type.eq row/type)
+								(then (return (DescriptorStep:new (kind 2u32) (first pointer) (second -1i32) (origin (call unknown_origin))))))
+							(return (DescriptorStep:new (kind 1u32) (first -1i32) (second -1i32)
+								(origin (call owner_loan_origin &expressions &records value owner))))))))
+			(if
+				(:doc "The two borrowed native families share origin traversal while retaining distinct payload types and their original transport boundaries.")
+				(((call descriptor_payload &records row/type).not-eq payload).and native_borrow.eqz)
+				(then (return invalid)))
 			(if
 				(:doc "A checked explicit none has an exact optional type; a runtime absence test establishes no new proof.")
 				((kind.eq optional_none).and (call is_optional_descriptor &records row/type))
@@ -254,9 +286,15 @@
 				((value.ltz.or (value.not-lt expressions.len.to-i32)).or
 					((nodes.len.not-eq expressions.len).or (statements.len.not-eq expressions.len)))
 				(then (return invalid)))
-			(let payload (call descriptor_payload &records expressions[value.to-u32]/type))
+			(let type expressions[value.to-u32]/type)
+			(let-mut payload (call descriptor_payload &records type))
+			(let-mut owner (call descriptor_owner_type &records payload))
+			(let native_borrow (call shared_native_owner_borrow_owner &records type))
+			(if
+				(:doc "Only the explicit nonowning handle type reuses this canonical origin walker; it does not gain integer-descriptor syntax or wrappers.")
+				native_borrow.gtz
+				(then (payload.set type) (owner.set native_borrow)))
 			(if payload.eqz (then (return invalid)))
-			(let owner (call descriptor_owner_type &records payload))
 			(if owner.eqz (then (return invalid)))
 			(let-mut state ([]u8:alloc expressions.len))
 			(let-mut facts ([]DescriptorOrigin:alloc expressions.len))
