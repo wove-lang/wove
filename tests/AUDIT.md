@@ -15,7 +15,7 @@ define the scheduling inventory. A queued family has not been audited yet.
 | Bootstrap and explicit seed comparisons | Queued |
 | Language, source and supplied graphs | Partial: 15 supplied-graph consumers and numbered graph/test-dispatch capacity pass below; other language/source and private-name/partition checks queued |
 | Utilities, diagnostics, configuration, inspect, hashing and JSON | Queued |
-| Installed native CLI manifests and standalone recipes | Partial: 45 diagnostic manifests in merged #1913, three enum manifests, formatter recipes and fixed-field bounds reuse below; other consumers queued |
+| Installed native CLI manifests and standalone recipes | Partial: 45 diagnostic manifests in merged #1913, three enum manifests, formatter recipes, fixed-field bounds reuse, four complete build/runtime consumers and selected root vectors below; other consumers queued |
 | Bundled headers, feature profiles and header partitions | Queued |
 | Native C interop, numeric facts, libraries and ABI consumers | Partial: numbered library and foreign-unit consumers below; other interop queued |
 | Runtime, ownership, processes, workers and staged publication | Partial: generation policy/layout, faults, preparation and staged-build consumer below; wider runtime queued |
@@ -146,6 +146,39 @@ and setup plus a review of runtime state. Compiler/codegen speed remains a
 separate lane. The original catalogue and refreshed counts above remain pinned
 to their stated source revisions; later additions and unaudited families remain
 queued.
+
+## Native CLI build and runtime reuse
+
+Four additional complete consumers are audited in
+[Native CLI duplicate builds](audit/native-cli-build-reuse.md): profiles,
+conversion warnings, shared borrow and array replacement. Eleven redundant
+invocations are covered by complete retained contracts; two more builds share
+their existing consumer across all three original array-replacement vectors.
+All eight complete original/revised runs pass, with unchanged distinct
+diagnostic, ownership, native and publication contracts.
+
+A separate [root runtime-vector record](audit/native-cli-runtime-vectors.md)
+covers twelve selected rows, keeping all twelve executions while sharing four
+builds. The wider root manifest remains queued. This follows the earlier
+fixed-field bounds audit tracked independently in PR #1969; its savings are
+not counted again here. PR #1960's enum and numbered/library consumers are also
+independent.
+
+These observed pairs reduce public compiler invocations/project setups from
+155 to 134, including build attempts from 65 to 44, and Clang calls from
+375 to 258. Fifty remaining program executions preserve every distinct vector;
+ten removed executions repeated complete contracts. Installed copies remain
+five. Observed wall time is 89.31 → 55.17 seconds and runner plus waited-child
+CPU is 55.20 → 37.69 seconds. Individual records retain slower observations
+and exact scope; this is not a statistical speedup estimate or a measurement
+of the entire Native CLI job.
+
+The genuine existing producer remains
+`6ea7d5f2a936ff1584b09a49255cd49d2bec3b48`; no compiler is rebuilt or relabelled.
+The two focused commits replay unchanged onto actual master
+`038e8fd9c776d30bd85128451979c4f8c0151445`. All seven qualified owned blobs,
+121 referenced fixture inputs and fourteen recorded stock helper blobs remain
+identical across that carry. The ledger is added afterward.
 
 ## Enum payload type diagnostics
 
