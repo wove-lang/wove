@@ -13,7 +13,7 @@ define the scheduling inventory. A queued family has not been audited yet.
 | Family | Status |
 | --- | --- |
 | Bootstrap and explicit seed comparisons | Queued |
-| Language, source and supplied graphs | Partial: supplied-graph, source-compilation, numbered capacity, control-flow, array/aggregate, emission/source and native ownership consumers below; other language/source and private-name/partition checks queued |
+| Language, source and supplied graphs | Partial: supplied-graph, source-compilation, numbered capacity, control-flow, array/aggregate, emission/source, native ownership and value construction/access consumers below; other language/source and private-name/partition checks queued |
 | Utilities, diagnostics, configuration, inspect, hashing and JSON | Queued |
 | Installed native CLI manifests and standalone recipes | Partial: 45 diagnostic manifests in merged #1913, three enum manifests, formatter recipes, fixed-field bounds reuse, four complete build/runtime consumers and selected root vectors, dependency recovery and selected root state cases below; other consumers queued |
 | Bundled headers, feature profiles and header partitions | Partial: selected termios and termios-settings normal/early contexts below; wider header/profile consumers queued |
@@ -98,6 +98,25 @@ provenance; no new build or historical campaign. Each pass still has 57 probes,
 23 workspaces. Observed wall time is 14.04 → 10.55 seconds and CPU 8.35 → 8.14;
 slower row CPU remains, with no launch reduction or statistical speedup claim.
 Native execution is Darwin arm64; guarded Linux-only consumers remain source-only.
+
+## Value construction and access consumer batch
+
+The three complete [construction/reference/field consumers](audit/value-access-consumers.md)
+retain 20 cases, seven native executions and 13 exact Wove rejection blocks.
+Seven incidental successful emitted-byte lengths use the existing complete frame
+with unchanged authored coordinates. Constructor ordering and moves, projected
+scalar writes/loans and nested field/receiver behavior retain their native and
+source diagnostic oracles; all capacities, flags, modes and fixture bytes remain.
+
+Both original/revised passes preserve all 27 probe/native status/stream pairs,
+14 within-run native publication snapshots and 25 fixture/support hashes. Reuse
+the qualified current SourceProbe and ordinary runtime with their exact producer
+and command receipts; no build or cleared campaign is repeated. Each pass has
+20 probes, seven driver-observed native compiles, seven runs and seven workspaces;
+helper-internal toolchain children are outside those counts. Observed wall time
+is 3.11 → 1.93 seconds and CPU 1.38 → 1.36 seconds; host caches are not reset,
+and no launch reduction or statistical speedup is claimed. Native execution is
+Darwin arm64 only. The wider audit remains ongoing.
 
 ## Consolidated approved consumer batch
 
