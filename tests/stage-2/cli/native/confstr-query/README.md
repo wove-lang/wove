@@ -13,3 +13,7 @@ Only documented valid NULL/zero and present capacity pairs reach libc. Native
 results, errno, defined output and suffix guards are compared without generated
 source inspection, C parsing or a prototype audit. The wide transform retains
 the process's initial C locale and performs no locale mutation.
+
+The declarations preserve the existing public `Char` and `Size` identities from
+`<unistd.h>` in both origins and in the native oracle. C-compatible typedefs from
+other headers do not replace these Wove nominal identities.

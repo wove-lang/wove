@@ -2614,6 +2614,10 @@ a short buffer. `getlogin_r` returns zero or a native error number;
 only success supplies a readable terminated name. A missing login session is
 a legitimate error, not an empty name.
 
+`confstr` retains its existing public `<unistd.h>` `Char` and `Size` identities
+for caller storage and capacity. C-compatible typedefs selected from other
+headers do not replace those nominal Wove identities.
+
 The same conditional output contract expresses `wcsxfrm`'s null destination
 at count zero while its input keeps the ordinary typed terminated-array
 contract. The bundled and project fixtures check null sizing, present zero capacity and
