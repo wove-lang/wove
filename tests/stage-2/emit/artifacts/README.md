@@ -38,7 +38,9 @@ adaptation. Owner-local calls and macro/projection lowering retain their native
 spelling. The selected-role control checks exact selection and ordinary collision
 preflight. A combined-unit name plan is rejected by module artifact preparation.
 
-Mode 3 is a native fixture address control. It does not take a Wove native
-function reference. `native-reference.wove` preserves the currently rejected
-`fn-ref abs` probe outside this admitted suite; language admission is tracked
-separately in [#1775](https://github.com/wove-lang/wove/issues/1775).
+Mode 3 remains a native fixture address control. `native-reference.wove` also
+calls the authored `abs` declaration through a native function reference.
+The cross-module native-reference case uses a real scalar callback to check
+the original translation-local target address across aliases and returned
+function values. Adapted and variadic references remain outside the callable
+model's current scalar ABI.

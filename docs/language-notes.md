@@ -20,13 +20,24 @@ them. Retrieve and call with `(call holder/operation 41i32)` or
 `(call operations[0u32] 41i32)`; helper parameters, results and array views keep
 the same concrete signature.
 
-Function values are copyable references to ordinary Wove functions. Replacing
+Function values are copyable references to ordinary Wove functions and eligible
+native declarations. Replacing
 one field or array slot leaves earlier copies unchanged. Array copying,
 iteration, ownership transfers and views follow the existing storage and loan
 rules. Exact parameter order, arity and result types distinguish signatures;
 equivalent aliases share their signature, including in generic storage. The
 existing signature grammar accepts builtin scalar parameters and a builtin
 scalar or `void` result. Function references do not capture local state.
+
+`(fn-ref abs)` can reference an ordinary native declaration whose authored
+signature fits that scalar model without argument or result adaptation. It
+keeps the selected native function's actual pointer across imports and aliases;
+calling it indirectly or passing it through a supported callback contract uses
+the same native target. Clang remains responsible for native compatibility.
+Macros are not addressable. The current callable model does not carry variadic
+contracts, hidden fixed operands, string conversion, snapshot ownership or
+native scalar aliases. Those declarations retain their ordinary direct-call
+behavior and reject a function reference instead of discarding their contracts.
 
 ## Generic struct fields
 
