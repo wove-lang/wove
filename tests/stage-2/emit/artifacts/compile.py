@@ -2,7 +2,7 @@
 # Copyright (c) 2026 wove contributors
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Compile each explicit manifest input serially, then link its exact object."""
+"""Compile the manifest aggregation units serially, then link their exact objects."""
 
 import argparse
 import json
@@ -30,17 +30,15 @@ def main():
 	objects = [objects_directory / objects_by_source[name] for name in manifest["sources"]]
 	objects.extend(objects_directory / Path(name).with_suffix(".o").name for name in options.input)
 	header_receipts = []
-	header_names = [item["name"] for item in manifest["files"] if item["name"].endswith(".h")]
 	probes = []
-	# Each published interface must stand alone with its declared native context.
-	for index, name in enumerate(header_names):
-		probe = output.parent / f"{output.name}.header-probe-{index}.c"
+	# Only the public library ABI promises standalone inclusion by external native callers.
+	for index, row in enumerate(manifest["files"]):
+		# Internal fragments acquire their declarations from the actual unit preamble.
+		if row["support"] != 6 or not row["name"].endswith(".h"):
+			continue
+		probe = output.parent / f"{output.name}.public-header-{index}.c"
+		name = row["name"]
 		probe.write_text(f'#include "{name}"\n#include "{name}"\n')
-		probes.append(probe)
-	# Both include orders must compose without repeated value or slot definitions.
-	for label, names in [("forward", header_names), ("reverse", list(reversed(header_names)))]:
-		probe = output.parent / f"{output.name}.headers-{label}.c"
-		probe.write_text("".join(f'#include "{name}"\n' for name in names))
 		probes.append(probe)
 	# Wove generates assertions about effective native context; Clang evaluates them.
 	if options.headers:

@@ -66,3 +66,16 @@ interfaces they actually use. Native context follows the physical declaration
 site using the prepared bridge include facts; Clang evaluates native source.
 Preparation finishes before the two pure measurement/writing passes. Temporary
 per-interface coverage is discarded after selecting body additions.
+
+The native compilation boundary is an aggregation `unit-N.c`. It selects the
+function linkage once, then includes the runtime before any generated module
+fragments. A complete single unit can use private generated linkage; several
+units use external linkage. The library wrapper unit enables checked-view
+runtime declarations at that same first include. Public ABI wrappers retain
+their exported names and visibility.
+
+Internal module C/header fragments depend on that unit context. They carry no
+runtime includes or linkage fallbacks and do not promise standalone inclusion
+or compilation. Ordinary type and native-header dependencies remain selective.
+Public library ABI headers remain self-contained for external C/C++ consumers;
+authored runtime and native sources retain their normal include contracts.
