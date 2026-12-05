@@ -18,6 +18,12 @@ static inline bool terminal_matches(const void *bytes, unsigned count) {
     char *result = native_call(native);
     return result == native && strlen(native) == count && memcmp(native, bytes, count) == 0;
 }
+// Read the actual static result after the Wove snapshot has escaped its native backing.
+static inline bool terminal_null_matches(const void *bytes, unsigned count) {
+    char *(*volatile native_call)(char *) = ctermid;
+    char *result = native_call(NULL);
+    return result && strlen(result) == count && memcmp(result, bytes, count) == 0;
+}
 // Produce a present empty string through the same required native capacity.
 static inline char *terminal_empty(char *data) { data[0] = 0; return data; }
 // Select a real interface from the native table and release the table immediately.
