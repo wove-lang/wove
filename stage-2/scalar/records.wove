@@ -7,7 +7,7 @@
 	Resolve fields by original spelling and use declaration order for
 	their native ordinals. The record table is a zero-initialized prefix.`)
 
-	(use wove-file "../source/type_uses.wove" (only (type TypeUse) retain_type_use))
+	(use wove-file "../source/type_uses.wove" (only (type TypeUse) (type TypeUseContext) retain_type_use type_use_context set_type_use_context))
 
 	(use wove-file "../source/bindings.wove" (only (type BindingView) binding_view_len binding_view_row find_view_binding_use))
 
@@ -117,7 +117,7 @@
 
 
 	(fn ordinary_nominal_type
-		(:doc "Only an authored nongeneric ordinary Wove struct is a direct nominal reference target in this first subset.")
+		(:doc "Only an authored nongeneric ordinary Wove struct is a nominal reference target in this subset.")
 		(params (record ScalarRecord)) (returns bool)
 		(body (return (record/name.gtz.and (record/native.eqz.and
 			(record/declaration.not-ltz.and (record/generic.ltz.and record/specialization.ltz)))))))
@@ -128,7 +128,7 @@
 		(body
 			(let-mut owner operand)
 			(for
-				(:doc "The validated direct parameter and result grammars have exactly three and two owner links respectively.")
+				(:doc "The validated parameter and result type roots have exactly three and two owner links respectively.")
 				(let depth) (range 0u32 parents)
 				(body
 					(if (owner.ltz.or (owner.to-u32.not-lt nodes.len)) (then (return -1i32)))
@@ -139,7 +139,7 @@
 			(return owner)))
 
 	(fn capture_direct_nominal_use
-		(:doc "Retain the successful type/identifier pair at normal checking time; wrappers, substitutions and unsupported nominal families remain excluded.")
+		(:doc "Retain the successful type/identifier pair at normal checking time; substituted identifiers and unsupported nominal families remain excluded.")
 		(params (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView))
 			(file i32) (source_base u32) (operand i32) (type u32) (owner i32) (role u32)) (returns void)
 		(body
@@ -158,6 +158,19 @@
 			(call retain_type_use (&mut bindings/type_uses) operand.to-u32
 				(TypeUse:new (file file) (owner owner) (target target) (role role)
 					(start (node/start.sub source_base)) (end (node/end.sub source_base))))))
+
+	(fn capture_resolved_nominal_use
+		(:doc "Retain the exact already-resolved identifier under its enclosing checked signature or field context, without decoding a wrapper result or resolving a name again.")
+		(params (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView))
+			(file i32) (source_base u32) (operand i32) (type u32)) (returns void)
+		(body
+			(if bindings/type_uses/active.not (then (return)))
+			(let context (call type_use_context &bindings/type_uses))
+			(if
+				(:doc "Only the current authored type transaction can attach its owner to a leaf in the same file and source slice.")
+				(context/role.eqz.or ((context/file.not-eq file).or (context/source_base.not-eq source_base)))
+				(then (return)))
+			(call capture_direct_nominal_use &nodes &records (&mut bindings) file source_base operand type context/owner context/role)))
 
 	(fn record_with_c_name_ordinal
 		(:doc "Assign a private C spelling slot while preserving the exact checked record row.")
@@ -2702,7 +2715,12 @@
 				(:doc "A selected native alias keeps its own nominal type in Wove signatures.")
 				(i32:ltz records[found.to-u32]/count)
 				(then (return (call native_value_type &records found))))
-			(return (call record_type found))))
+			(let type (call record_type found))
+			(if
+				(:doc "Ordinary compilation and frozen body planning do not maintain a navigation inventory.")
+				bindings/type_uses/active
+				(then (call capture_resolved_nominal_use &nodes &records (&mut bindings) file source_base index type)))
+			(return type)))
 
 	(fn copyable_type
 		(:doc "Resolve a value type that can be copied without transferring ownership or extending a loan.")
@@ -3437,6 +3455,22 @@
 				(then (return 0u32)))
 			(return type)))
 
+	(fn member_value_type_with_uses
+		(:doc "The existing final field validation scopes identifier capture to its authored declaration, including deferred owned-array fields.")
+		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView))
+			(layout ScalarRecord) (member SourceNode) (field i32)) (returns u32)
+		(body
+			(if
+				(:doc "Ordinary compilation and unsupported enclosing layouts use their unchanged reader without maintaining a capture context.")
+				(bindings/type_uses/active.not.or ((call ordinary_nominal_type layout).not))
+				(then (return (call member_value_type &source &nodes &records (&mut bindings) layout member))))
+			(let context (call type_use_context &bindings/type_uses))
+			(call set_type_use_context (&mut bindings/type_uses)
+				(TypeUseContext:new (file layout/file) (source_base layout/source_base) (owner field) (role 3u32)))
+			(let type (call member_value_type &source &nodes &records (&mut bindings) layout member))
+			(call set_type_use_context (&mut bindings/type_uses) context)
+			(return type)))
+
 	(fn find_member
 		(:doc `Find the original member row and its native ordinal by spelling.`)
 		(params (source &[]u8) (nodes &[]SourceNode) (first i32) (count i32) (name SourceNode))
@@ -3992,8 +4026,8 @@
 									(if
 										(:doc "Require the exact owner type, including every nested row.")
 										((call is_owned_array_field &source &nodes member).and
-											((call is_array_field_value (call member_value_type &source &nodes
-												&records (&mut bindings) layout member)).not))
+											((call is_array_field_value (call member_value_type_with_uses &source &nodes
+												&records (&mut bindings) layout member field)).not))
 										(then (return (call layout_error &source &nodes
 											layout member 23u32))))
 									(field.set member/next_sibling)))))
@@ -4059,8 +4093,8 @@
 						((call is_array_descriptor_member &source &nodes
 							layout member).not)
 						(then
-							(let type (call member_value_type &source &nodes
-								&records (&mut bindings) layout member))
+							(let type (call member_value_type_with_uses &source &nodes
+								&records (&mut bindings) layout member field))
 							(if
 								(:doc "The final ordinary layout validation already owns this exact member type; retain its direct operand without resolving it again.")
 								(bindings/type_uses/active.and (call ordinary_nominal_type layout))
