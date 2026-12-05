@@ -185,9 +185,21 @@ def run_graph(probe, arguments, assets, environment):
 		return result
 
 
+# Locate the emission command after manifest-owned mode/target prefixes, keeping file operands as data.
+def emission_capacity_position(arguments):
+	command = 0
+	while command < len(arguments) and arguments[command] in {"--mode", "--target"}:
+		command += 2 if arguments[command] == "--mode" else 4
+	if command < len(arguments) and arguments[command] == "--emit-graph" and command + 3 < len(arguments):
+		return command + 3
+	return None
+
+
 # Key an emission by its explicit graph, source bytes, assets and environment.
 def emission_key(arguments, assets, environment):
-	first = arguments.index("--emit-graph") + 4
+	position = emission_capacity_position(arguments)
+	assert position is not None, arguments
+	first = position + 1
 	assert (len(arguments) - first) % 3 == 0, arguments
 	files = tuple((arguments[index + 2], Path(arguments[index + 2]).read_bytes())
 		for index in range(first, len(arguments), 3))
@@ -196,9 +208,9 @@ def emission_key(arguments, assets, environment):
 
 # Derive emission-only exact/short budgets from the same complete opaque frame.
 def run_graph_with_capacity(probe, label, arguments, assets, environment, frames, native):
-	if "--emit-graph" not in arguments:
+	position = emission_capacity_position(arguments)
+	if position is None:
 		return run_graph(probe, arguments, assets, environment)
-	position = arguments.index("--emit-graph") + 3
 	capacity = arguments[position].split()
 	if len(capacity) == 1:
 		assert capacity[0] not in {"exact", "short"}, (label, "missing reference budget")
@@ -243,9 +255,9 @@ def check_manifest(probe, manifest):
 	boundaries = False
 	# Ordinary consumers retain their original path and do not cache payloads or reread source files.
 	for _, arguments, *_ in cases:
-		if "--emit-graph" in arguments:
-			position = arguments.index("--emit-graph") + 3
-			capacity = arguments[position].split() if position < len(arguments) else []
+		position = emission_capacity_position(arguments)
+		if position is not None:
+			capacity = arguments[position].split()
 			boundaries = boundaries or bool(capacity and capacity[0] in {"exact", "short"})
 	# The fixture owns the graph, consumer mode, expected output, and optional native result.
 	for label, arguments, expected, prefix, native, assets, environment in cases:
@@ -266,8 +278,8 @@ def check_manifest(probe, manifest):
 			print(f"actual:\n{run.stdout}{run.stderr}", file=sys.stderr)
 			return 1
 		# Only checked complete frames can become an authority for a later emission-only boundary.
-		if boundaries and status == 0 and expected[0].startswith("emitted ") and "--emit-graph" in arguments:
-			position = arguments.index("--emit-graph") + 3
+		position = emission_capacity_position(arguments)
+		if boundaries and status == 0 and expected[0].startswith("emitted ") and position is not None:
 			if arguments[position].isdecimal():
 				assert len(source.encode()) <= int(arguments[position]), label
 				frames[emission_key(arguments, assets, environment)] = [run.stdout, False]

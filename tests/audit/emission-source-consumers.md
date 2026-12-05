@@ -38,6 +38,8 @@ packet checker still compares the full short error. Native annotations are
 rejected for these boundary modes. Facts are local to one manifest; no native
 workspace is shared. Consumers without boundary modes retain their existing
 transport path without payload caching or extra source reads.
+Command selection skips the manifest's mode/target prefixes before checking the
+command; source filenames that look like command or budget tokens stay data.
 
 Keep the remaining distinct contracts:
 
@@ -73,6 +75,9 @@ C-compatibility claim. One unchanged bundled-provider source-graph case also
 passes with its three structured provider rows and two Wove-probe invocations;
 its authored source-packet expectations are retained. The four initial bounded
 capacity-authority probes are setup evidence outside the measured pair.
+An actual graph with source filenames `--emit-graph` and `short 1024` also keeps
+its original complete packet through both the transport and full consumer.
+Four prefix-value controls and all 43 scoped command positions are checked.
 
 Reuse the immutable stock helper SHA-256
 `23731eb5c2e6fdd03f4b8fd34e605798374885f8c7d37845f6aed1070ea24d45`,
@@ -91,20 +96,26 @@ products, serial stock driver and fresh native workspaces. CPU includes waited
 children. An initial passing candidate is retained separately; the final runner
 avoids unnecessary caching for ordinary consumers, so its affected groups were
 qualified again before recording the final pair below.
+The reviewed main budget implementation and its source-qualified measurements
+remain sealed separately. A subsequent command-position correction preserves
+all 63 actual probe/native outcome pairs, including the two added fit checks;
+its final full-cohort observation supplies the after column here. The original
+before pass is retained once.
 
 | Complete consumer | Cases | Native runs per pass | Wall seconds before → after | CPU seconds before → after |
 | --- | ---: | ---: | ---: | ---: |
-| `module_arrays/cases.tsv` | 11 | 5 | 2.60 → 1.82 | 1.64 → 1.49 |
-| `computed_constants/cases.tsv` | 11 | 3 | 2.33 → 2.33 | 1.53 → 1.53 |
-| `embed/cases.tsv` | 12 | 3 | 2.58 → 2.92 | 1.68 → 1.65 |
-| `declaration_slots/cases.tsv` | 2 | 2 | 1.48 → 0.87 | 0.60 → 0.56 |
-| `environment/graphs.tsv` | 7 | 5 | 2.13 → 1.75 | 0.94 → 0.98 |
-| Total | 43 | 18 | 11.13 → 9.69 | 6.38 → 6.20 |
+| `module_arrays/cases.tsv` | 11 | 5 | 2.60 → 2.11 | 1.64 → 1.41 |
+| `computed_constants/cases.tsv` | 11 | 3 | 2.33 → 1.97 | 1.53 → 1.29 |
+| `embed/cases.tsv` | 12 | 3 | 2.58 → 2.04 | 1.68 → 1.41 |
+| `declaration_slots/cases.tsv` | 2 | 2 | 1.48 → 0.90 | 0.60 → 0.48 |
+| `environment/graphs.tsv` | 7 | 5 | 2.13 → 1.81 | 0.94 → 0.83 |
+| Total | 43 | 18 | 11.13 → 8.82 | 6.38 → 5.41 |
 
 Source probes increase 43 → 45 and observed Clang launches 51 → 53 for the two
 exact-fit validations. All 16 native compile/links, 18 native executions and
 16 native workspaces remain. Asset staging setups increase 18 → 19. These are
-observed costs, not new launch-count assertions. Slower observations remain;
+observed costs, not new launch-count assertions. Earlier slower observations
+retain their original candidate attribution;
 no saving or statistical speedup is claimed. Native execution is Darwin arm64
 only. Other consumers and the repository audit remain ongoing. Misc's reserved
 artifact and catalog/naming/member setup scopes are untouched; #2015's full
