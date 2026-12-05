@@ -776,7 +776,7 @@ preprocessor output, or revalidate a bridge against its header.
 The selected build mode's `cstd` selects C11, C17, or C23 for capability
 queries and native compilation. Configure it under `build.default`,
 `build.debug`, or `build.release`, alongside `defines` and `cflags`.
-The default is C11; `--cstd` overrides the profile.
+The default is C23; `--cstd` overrides the profile.
 The driver applies the resolved standard after forwarded options at both the
 Clang driver and frontend levels.
 
