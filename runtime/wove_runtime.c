@@ -1670,9 +1670,9 @@ WvrtWorkerPermit *wvrt_worker_pool_reserve(WvrtWorkerPool *pool) {
 }
 
 // Condition waits reacquire the mutex before cancellation runs their cleanup.
-static void wvrt_pool_unlock_admission(void *context) {
+static void wvrt_pool_unlock_wait(void *context) {
 	WvrtWorkerPool *pool = context;
-	wvrt_pool_check(pthread_mutex_unlock(&pool->lock), "could not unlock waiting pool admission");
+	wvrt_pool_check(pthread_mutex_unlock(&pool->lock), "could not unlock waiting worker pool");
 }
 
 // Wait only while a queued frame can free capacity independently of the producer.
@@ -1680,7 +1680,7 @@ WvrtWorkerPermit *wvrt_worker_pool_reserve_wait(WvrtWorkerPool *pool) {
 	if (pool == NULL) { return NULL; }
 	wvrt_pool_check(pthread_mutex_lock(&pool->lock), "could not lock waiting pool admission");
 	WvrtWorkerPermit *permit;
-	pthread_cleanup_push(wvrt_pool_unlock_admission, pool);
+	pthread_cleanup_push(wvrt_pool_unlock_wait, pool);
 	// Full capacity held solely by unused permits requires the producer to act.
 	while (pool->accepting && pool->waiting != 0 &&
 		pool->references != SIZE_MAX && !wvrt_pool_can_reserve(pool)) {
@@ -2242,6 +2242,48 @@ bool wvrt_worker_try_spawn_at_span(wvrt_array *queue, wvrt_array *(*array)(wvrt_
 #endif
 }
 
+// Consume one reservation on either outcome; failure leaves the evaluated job and queue membership untouched.
+bool wvrt_worker_try_spawn_on_at_span(wvrt_array *queue, WvrtWorkerPermit *permit,
+	wvrt_array *(*array)(wvrt_array *), wvrt_record_worker record, void *job, size_t size, size_t alignment,
+	int32_t file, uint32_t start, uint32_t end) {
+#ifdef WVRT_POSIX_WORKERS
+	if (permit == NULL) { return false; }
+	const int previous = wvrt_pool_disable_cancellation();
+	wvrt_worker_receipt *worker = NULL;
+	wvrt_array *payload = NULL;
+	bool submitted = false;
+	// Capacity is reserved before frame or record allocation; failure never transfers a receipt into the queue.
+	if (queue != NULL && job != NULL && queue->wvrt_length != UINT32_MAX &&
+		wvrt_array_try_grow_to(queue, queue->wvrt_length + 1)) {
+		worker = malloc(sizeof *worker);
+		// A failed frame allocation leaves the evaluated job wholly with the caller.
+		if (worker != NULL) {
+			payload = size == 0 ? job : wvrt_worker_try_pack(job, size, alignment);
+			// Input remains with the caller until both the receipt and its transport exist.
+			if (payload != NULL) {
+				WvrtWorkerEntry handler = {.array = array, .record = record};
+				wvrt_worker_prepare(worker, handler, payload, (WvrtWorkerSite){file, start, end});
+				wvrt_pool_enqueue(permit, worker);
+				((wvrt_worker_receipt **)queue->wvrt_items)[queue->wvrt_length++] = worker;
+				queue->wvrt_spare = 0;
+				submitted = true;
+			}
+		}
+	}
+	// Failed packing has not moved any owned record fields out of the original job.
+	if (!submitted) {
+		free(worker);
+		wvrt_worker_permit_drop(permit);
+	}
+	(void)pthread_setcancelstate(previous, NULL);
+	return submitted;
+#else
+	(void)queue; (void)permit; (void)array; (void)record; (void)job;
+	(void)size; (void)alignment; (void)file; (void)start; (void)end;
+	return false;
+#endif
+}
+
 // Create the empty owner of a FIFO sequence of joinable worker frames.
 wvrt_array *wvrt_worker_queue_at_span(int32_t file, uint32_t start, uint32_t end) {
 	wvrt_array *queue = wvrt_array_try_new(0, sizeof(wvrt_worker_receipt *), _Alignof(wvrt_worker_receipt *));
@@ -2315,6 +2357,82 @@ wvrt_worker_receipt *wvrt_worker_queue_pop_front_at_span(wvrt_array *queue,
 	wvrt_worker_receipt *receipt;
 	wvrt_array_remove_at_span(queue, 0, &receipt, file, start, end);
 	return receipt;
+}
+
+#ifdef WVRT_POSIX_WORKERS
+// Observe only this caller's same-pool predicate; publication and sleep share the publisher mutex.
+static int32_t wvrt_worker_queue_ready_index(WvrtWorkerPool *pool, wvrt_array *queue,
+	bool wait, WvrtWorkerSite site) {
+	if (queue == NULL) { wvrt_trap_at_span(site.file, site.start, site.end, "cannot inspect an empty worker queue slot"); }
+	if (queue->wvrt_length == 0) { return -1; }
+	// Nonempty observations need one live publisher and a representable borrowed index.
+	if (pool == NULL || queue->wvrt_length > INT32_MAX) {
+		wvrt_trap_at_span(site.file, site.start, site.end, "invalid pool for ready worker queue");
+	}
+	wvrt_worker_receipt **items = queue->wvrt_items;
+	int32_t ready = -1;
+	bool valid = true;
+	wvrt_pool_check(pthread_mutex_lock(&pool->lock), "could not lock ready worker queue");
+	pthread_cleanup_push(wvrt_pool_unlock_wait, pool);
+	// Existing joins still accept mixed queues; this wait must use the CV that publishes every eligible frame.
+	for (uint32_t index = 0; index < queue->wvrt_length; ++index) {
+		if (items[index] == NULL || items[index]->pool != pool) { valid = false; break; }
+	}
+	// Spurious and unrelated completions cannot satisfy another caller's owned predicate.
+	while (valid) {
+		// A completed frame remains owned and done until the caller explicitly takes and joins it.
+		for (uint32_t index = 0; index < queue->wvrt_length; ++index) {
+			if (atomic_load_explicit(&items[index]->done, memory_order_acquire)) { ready = (int32_t)index; break; }
+		}
+		if (ready >= 0 || !wait) { break; }
+		wvrt_pool_check(pthread_cond_wait(&pool->completed, &pool->lock), "could not wait for ready worker queue");
+	}
+	pthread_cleanup_pop(1);
+	if (!valid) { wvrt_trap_at_span(site.file, site.start, site.end, "ready worker queue contains receipts from another pool"); }
+	return ready;
+}
+#endif
+
+// An empty queue needs no pool; nonempty queries borrow every receipt without collecting one.
+bool wvrt_worker_queue_has_ready_at_span(WvrtWorkerPool *pool, wvrt_array *queue,
+	int32_t file, uint32_t start, uint32_t end) {
+#ifdef WVRT_POSIX_WORKERS
+	return wvrt_worker_queue_ready_index(pool, queue, false, (WvrtWorkerSite){file, start, end}) >= 0;
+#else
+	(void)pool; (void)queue; (void)file; (void)start; (void)end;
+	return false;
+#endif
+}
+
+// Return a nonconsuming notification; the caller retains every receipt and freezes its queue until use.
+int32_t wvrt_worker_queue_wait_ready_index_at_span(WvrtWorkerPool *pool, wvrt_array *queue,
+	int32_t file, uint32_t start, uint32_t end) {
+#ifdef WVRT_POSIX_WORKERS
+	return wvrt_worker_queue_ready_index(pool, queue, true, (WvrtWorkerSite){file, start, end});
+#else
+	(void)pool; (void)queue; (void)file; (void)start; (void)end;
+	return -1;
+#endif
+}
+
+// Wait under a borrowed predicate, then move exactly the selected owner into the normal lexical receipt path.
+wvrt_worker_receipt *wvrt_worker_queue_pop_ready_at_span(WvrtWorkerPool *pool, wvrt_array *queue,
+	int32_t file, uint32_t start, uint32_t end) {
+#ifdef WVRT_POSIX_WORKERS
+	const int previous = wvrt_worker_protect((WvrtWorkerSite){file, start, end}, NULL);
+	int32_t index = wvrt_worker_queue_wait_ready_index_at_span(pool, queue, file, start, end);
+	if (index < 0) { wvrt_trap_at_span(file, start, end, "cannot take a ready receipt from an empty worker queue"); }
+	wvrt_worker_receipt *receipt;
+	wvrt_array_remove_at_span(queue, (uint32_t)index, &receipt, file, start, end);
+	pthread_cleanup_push(wvrt_pool_cancel_receipt, receipt);
+	(void)pthread_setcancelstate(previous, NULL);
+	pthread_testcancel();
+	pthread_cleanup_pop(0);
+	return receipt;
+#else
+	(void)pool; (void)queue;
+	wvrt_trap_at_span(file, start, end, "could not wait for ready worker queue");
+#endif
 }
 
 typedef struct {
