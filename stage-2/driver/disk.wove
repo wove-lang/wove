@@ -14,6 +14,7 @@
 	(use wove-file "./bundled.wove" (only measure_bundled_sources write_bundled_sources))
 	(use wove-file "./diagnostics.wove" (only report_source (value invalid_source) (value unreadable_file)))
 	(use wove-file "./disk_files.wove" (only load_disk_edge duplicate_disk_failure disk_space (type DiskFile) (type DiskSpace)))
+	(use wove-file "./published.wove" (only publish_disk_paths (type PublishedFiles)))
 	(use wove-file "./files.wove" (only invalid_file_stamp (type FileStamp)))
 	(use wove-file "./protection.wove" (only (type BuildProtection)))
 	(use wove-file "./check_reports.wove" (only report_capacity copy_graph_reports remember_graph_report))
@@ -79,7 +80,7 @@
 			(used DiskSpace) (needed DiskSpace) (progress (mut []GraphProgress)) (modules &[]GraphModule)
 			(bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector))
 			(reported &[]GraphResult) (report_count i32) (unresolved bool) (human bool) (flags &[]u8)
-			(timer (mut []CommandTiming)) (environment &[]u8) (facts SourceFacts)) (returns EntryEmission)
+			(timer (mut []CommandTiming)) (environment &[]u8) (published PublishedFiles) (facts SourceFacts)) (returns EntryEmission)
 		(body
 			(if
 				(:doc "A short file or edge table does not require relocating immutable source snapshots.")
@@ -88,7 +89,7 @@
 					&destination &private_c &debug_source &probe_options &probe_libraries
 					context protection target_index check_only partition (&mut arena) &staged &edges
 					used needed (&mut progress) &modules (&mut bindings) (&mut uses) (&mut selectors)
-					&reported report_count unresolved human &flags (&mut timer) &environment (move facts)))))
+					&reported report_count unresolved human &flags (&mut timer) &environment (move published) (move facts)))))
 			(let-mut bytes ([]u8:alloc (call grow_byte_capacity arena.len needed/bytes)))
 			(let copied (call append_bytes &arena[0..used/bytes] (&mut bytes) 0u32))
 			(return (call grow_disk_rows &path &canonical
@@ -96,7 +97,7 @@
 				context protection target_index check_only partition (&mut bytes) &staged &edges
 				(call disk_space copied used/files used/edges) needed (&mut progress) &modules
 				(&mut bindings) (&mut uses) (&mut selectors)
-				&reported report_count unresolved human &flags (&mut timer) &environment (move facts)))))
+				&reported report_count unresolved human &flags (&mut timer) &environment (move published) (move facts)))))
 
 	(fn grow_disk_rows
 		(:doc `Retain source byte offsets and graph progress while growing file and edge tables.
@@ -109,7 +110,7 @@
 			(used DiskSpace) (needed DiskSpace) (progress (mut []GraphProgress)) (modules &[]GraphModule)
 			(bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector))
 			(reported &[]GraphResult) (report_count i32) (unresolved bool) (human bool) (flags &[]u8)
-			(timer (mut []CommandTiming)) (environment &[]u8) (facts SourceFacts)) (returns EntryEmission)
+			(timer (mut []CommandTiming)) (environment &[]u8) (published PublishedFiles) (facts SourceFacts)) (returns EntryEmission)
 		(body
 			(let-mut files ([]DiskFile:alloc (u32:from-i32 (call grow_capacity staged.len.to-i32 needed/files))))
 			(let-mut next_edges ([]DiskEdge:alloc (u32:from-i32 (call grow_capacity edges.len.to-i32 needed/edges))))
@@ -131,7 +132,7 @@
 				used
 				(&mut progress)
 				(&mut next_modules) (&mut bindings) (&mut uses)
-				(&mut selectors) (&mut next_reports) report_count unresolved human &flags (&mut timer) &environment (move next_facts)))))
+				(&mut selectors) (&mut next_reports) report_count unresolved human &flags (&mut timer) &environment (move published) (move next_facts)))))
 
 	(fn grow_tables
 		(:doc "Double the import tables while retaining the pending graph operation and disk snapshots.")
@@ -142,7 +143,7 @@
 			(progress (mut []GraphProgress)) (modules (mut []GraphModule))
 			(bindings &[]GraphBinding) (uses &[]GraphUse) (selectors &[]GraphSelector)
 			(reported &[]GraphResult) (report_count i32) (unresolved bool) (human bool) (flags &[]u8)
-			(timer (mut []CommandTiming)) (environment &[]u8) (facts SourceFacts)) (returns EntryEmission)
+			(timer (mut []CommandTiming)) (environment &[]u8) (published PublishedFiles) (facts SourceFacts)) (returns EntryEmission)
 		(body
 			(let capacity bindings.len)
 			(let next (capacity.add capacity))
@@ -162,7 +163,7 @@
 				(&mut arena) (&mut staged)
 				(&mut edges) used (&mut progress) (&mut modules)
 				(&mut next_bindings) (&mut next_uses) (&mut next_selectors)
-				(&mut next_reports) report_count unresolved human &flags (&mut timer) &environment (move facts)))))
+				(&mut next_reports) report_count unresolved human &flags (&mut timer) &environment (move published) (move facts)))))
 
 	(fn resolve_loaded_edges
 		(:doc `Reborrow the arena as shared before exposing its initialized byte prefix to the resolver.`)
@@ -252,10 +253,11 @@
 			(progress (mut []GraphProgress)) (modules (mut []GraphModule))
 			(bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector))
 			(reported (mut []GraphResult)) (initial_reports i32) (selection_unresolved bool) (human bool) (flags &[]u8)
-			(timer (mut []CommandTiming)) (environment &[]u8) (facts SourceFacts))
+			(timer (mut []CommandTiming)) (environment &[]u8) (published PublishedFiles) (facts SourceFacts))
 		(returns EntryEmission)
 		(body
 			(let-mut retained (move facts))
+			(let-mut files (move published))
 			(let-mut length initial/bytes)
 			(let-mut file_count initial/files)
 			(let-mut edge_count initial/edges)
@@ -265,10 +267,9 @@
 				(:doc "Each pass completes, grows capacity, or publishes one more active edge.")
 				(bool true)
 				(body
-					(let-mut files ([]SuppliedFile:alloc file_count.to-u32))
-					(call copy_disk_paths &staged (&mut files))
+					(call publish_disk_paths &staged file_count.to-u32 (&mut files))
 					(let resolved (call resolve_loaded_edges &arena length
-						&files context (&mut modules)
+						&files/rows context (&mut modules)
 						(&mut bindings) (&mut uses) (&mut selectors)
 						&edges[0..edge_count.to-u32] (&mut progress) (&mut retained) check_only &flags))
 					(let error resolved/error)
@@ -282,13 +283,13 @@
 								check_only
 								(then (return (call entry_selection_status (call check_resolved_disk_graph &path &canonical
 									&private_c &probe_options protection target_index resolved
-									&arena[0..length] &files
+									&arena[0..length] &files/rows
 									&edges[0..edge_count.to-u32] (&mut modules) &bindings human &flags (&mut timer) &environment) unresolved))))
 							(return (call compile_resolved_graph &path &canonical
 								&destination &private_c &debug_source &probe_options
 								&probe_libraries
 								protection target_index check_only partition &arena
-								&files &modules &bindings
+								&files/rows &modules &bindings
 								resolved length human &flags (&mut timer) &environment))))
 					(let file resolved/file)
 					(if
@@ -306,7 +307,7 @@
 										(report_count.lt next)
 										(then
 											(let report_status (call report_graph_failure &path &arena
-												&files &edges[0..edge_count.to-u32] &uses resolved human))
+												&files/rows &edges[0..edge_count.to-u32] &uses resolved human))
 											(report_count.set next)))))
 							(continue)))
 					(if
@@ -337,7 +338,7 @@
 											(edge_count.set edge_count.inc)
 											(continue)))
 									(return (call entry_selection_status (call report_disk_diagnostic &path &arena
-										&files file read_error start end human) unresolved))))
+										&files/rows file read_error start end human) unresolved))))
 							(if
 								(:doc "Reserve storage before opening the same read request again.")
 								read/grow
@@ -348,7 +349,7 @@
 									&staged &edges used next
 									(&mut progress) &modules (&mut bindings)
 									(&mut uses) (&mut selectors)
-									&reported report_count unresolved human &flags (&mut timer) &environment (move retained)))))
+									&reported report_count unresolved human &flags (&mut timer) &environment (move files) (move retained)))))
 							(length.set next/bytes)
 							(file_count.set next/files)
 							(edge_count.set next/edges))
@@ -364,9 +365,9 @@
 									(&mut edges) (call disk_space length file_count edge_count)
 									(&mut progress) (&mut modules) &bindings
 									&uses &selectors
-									&reported report_count unresolved human &flags (&mut timer) &environment (move retained))))
+									&reported report_count unresolved human &flags (&mut timer) &environment (move files) (move retained))))
 								(else (return (call entry_selection_status (call report_graph_failure &path
-									&arena &files &edges[0..edge_count.to-u32]
+									&arena &files/rows &edges[0..edge_count.to-u32]
 									&uses resolved human) (unresolved.or (error.eq unresolved_target))))))))))))
 
 	(fn seed_disk_rows
@@ -423,5 +424,5 @@
 				(call disk_space written count 0i32)
 				(&mut progress) (&mut modules) (&mut bindings)
 				(&mut uses) (&mut selectors)
-				(&mut reported) 0i32 (bool false) human &flags (&mut timer) &environment (move facts)))))
+				(&mut reported) 0i32 (bool false) human &flags (&mut timer) &environment (PublishedFiles:new (rows (move bundled))) (move facts)))))
 )
