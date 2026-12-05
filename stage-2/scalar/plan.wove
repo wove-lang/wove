@@ -209,8 +209,9 @@
 
 
 	(use wove-file "./descriptor/types.wove" (only descriptor_payload descriptor_owner_type))
+	(use wove-file "./records.wove" (only is_shared_native_owner_borrow shared_native_owner_borrow_owner find_shared_native_owner_borrow))
 
-	(use wove-file "./descriptor/origin.wove" (only descriptor_origin descriptor_parameter_origin))
+	(use wove-file "./descriptor/origin.wove" (only descriptor_origin descriptor_parameter_origin shared_native_owner_result_origin))
 
 	(use wove-file "./descriptor/formals.wove" (only resolve_descriptor_formals descriptor_pair_mismatch shared_owner_formal))
 
@@ -779,13 +780,18 @@
 					(let type parameters[return_source.to-u32]/type)
 					(if
 						(:doc "A descriptor result borrows its exact shared Owner or a matching descriptor formal; ordinary slice contracts keep their existing checks.")
-						((call descriptor_payload &records signature/result).gtz)
+						(((call descriptor_payload &records signature/result).gtz).or (call is_shared_native_owner_borrow &records signature/result))
 						(then
-							(let expected (call descriptor_parameter_origin &records &parameters signature/result return_source))
+							(let-mut expected (call descriptor_parameter_origin &records &parameters signature/result return_source))
+							(let native_borrow (call shared_native_owner_borrow_owner &records signature/result))
+							(if
+								(:doc "The native pointer borrow shares the exact canonical Owner/source proof without acquiring integer descriptor or mutable-result transport.")
+								native_borrow.gtz
+								(then (expected.set (call shared_native_owner_result_origin &records &parameters signature/result return_source))))
 							(if expected/status.eqz (then (return (call entry_at name -1i32 23u32))))
 							(if
 								(:doc "A factory-style shared Owner source retains its explicit nonnullable source shape.")
-								(u32:eq type (call descriptor_owner_type &records signature/result))
+								((u32:eq type (call descriptor_owner_type &records signature/result)).or (type.eq native_borrow))
 								(then
 									(if ((call shared_owner_formal &source &nodes &parameters return_source type).not)
 										(then (return (call entry_at name -1i32 23u32)))))))
@@ -799,7 +805,7 @@
 								(then (return (call entry_at name -1i32 23u32))))))))
 			(if
 				(:doc "No descriptor-bearing result can omit a source contract, including a function whose only current branch is explicit absence.")
-				(((call descriptor_payload &records signature/result).gtz).and return_source.ltz)
+				((((call descriptor_payload &records signature/result).gtz).or (call is_shared_native_owner_borrow &records signature/result)).and return_source.ltz)
 				(then (return (call entry_at node -1i32 23u32))))
 			(if
 				(:doc "Diagnose a parameterless application entry at the declaration.")
@@ -1406,7 +1412,12 @@
 	(fn local_value_matches
 		(:doc "Infer an existing shared descriptor or exact readonly Wove pointer only during original local/formal value lookup. General type matching and unrelated field, static and transport eligibility predicates retain their existing rules; ordered copy obligations remain separate.")
 		(params (records &[]ScalarRecord) (expected u32) (actual u32)) (returns bool)
-		(body (return (bool:or (call value_matches_type expected actual)
+		(body
+			(if
+				(:doc "A nonowning handle can be retained immutably, returned under its exact checked type, or looked up for an explicit shared native loan. It grants no field, array, owner or scalar access.")
+				(call is_shared_native_owner_borrow &records actual)
+				(then (return ((expected.eq 42u32).or ((expected.eq actual).or (expected.eq c_handle_reference))))))
+			(return (bool:or (call value_matches_type expected actual)
 			(bool:and (expected.eq 42u32) (bool:or (call is_shared_wove_reference &records actual)
 				(bool:and (call is_readable_slice actual) (bool:not (call is_writable_slice actual)))))))))
 
@@ -2617,7 +2628,7 @@
 						(:doc "Mutable lending formals retain their existing contract; the result schema will later need an exact represented shared lender.")
 						(bool:and (call is_readable_slice lender) (bool:not (call is_writable_slice lender)))
 						(then (set element_input (call scoped_call_element_context &nodes &records &expressions index expected actual))))))
-			(let descriptor_result ((call descriptor_payload &records actual).gtz))
+			(let descriptor_result (((call descriptor_payload &records actual).gtz).or (call is_shared_native_owner_borrow &records actual)))
 			(if
 				(:doc "A borrowed descriptor result cannot enter any call path without a validated source contract.")
 				(descriptor_result.and provenance.ltz)
@@ -3435,6 +3446,24 @@
 				(then (return (call at_owner_use checked node))))
 			(let resolved expressions[reference_index.to-u32])
 			(let implicit (index.eq reference_index))
+			(let borrowed_owner (call shared_native_owner_borrow_owner &records resolved/type))
+			(if
+				(:doc "A retained shared native result lends its original resource, never its local carrier slot, and cannot acquire owning or exclusive access.")
+				borrowed_owner.not-eqz
+				(then
+					(if
+						(:doc "Only an explicit readonly pointer loan of the exact canonical Owner is representable in this slice.")
+						(implicit.or ((borrowed_owner.not-eq expected).or
+							(((call is_c_exclusive_owner_mode mode).or (call is_c_storage_init_mode mode)).or
+								((call is_c_handle_init_mode mode).or (mode.eq c_shared_handle_slot_mode)))))
+						(then (return (call entry_at node -1i32 24u32))))
+					(let origin (call descriptor_origin &nodes &statements &expressions &records &parameters reference_index))
+					(if (origin/status.not-eq 2u32) (then (return (call entry_at node -1i32 24u32))))
+					(let conflict (call find_conflicting_loan &nodes &expressions &statements
+						index statement origin/target origin/local origin/place (bool false) &records &parameters (&mut loan_context)))
+					(if conflict/present (then (return (call loan_conflict_at node conflict))))
+					(expressions.set index.to-u32 (call runtime_expression (call native_handle_borrow_kind) expected node reference_index caller view_start))
+					(return (call entry_at node index 0u32))))
 			(if
 				(:doc "Only an existing foreign reference may be passed directly. Its defining resource must match.")
 				((expected.not-eq resolved/type).or
@@ -5454,6 +5483,20 @@
 						(:doc "The byte descriptor uses its adjacent keyword in the existing loan planner.")
 						(call is_byte_view_type expected)
 						(then (view_type.set expected.inc)))))
+			(if
+				(:doc "An explicit shared native result borrows the same checked pointer carrier as its existing parameter route, then retains a distinct nonowning semantic type.")
+				((call is_shared_native_owner_borrow &records expected).and (tag.eq 35u32))
+				(then
+					(let owner (call shared_native_owner_borrow_owner &records expected))
+					(let read (call plan_view &source &nodes node index caller statement owner (call c_value_mode) view_start
+						&functions &parameters (&mut bindings) &records &statements (&mut expressions) (&mut loan_context)))
+					(if read/error.gtz (then (return read)))
+					(let-mut loan expressions[index.to-u32])
+					(if (loan/kind.not-eq (call native_handle_borrow_kind)) (then (return (call entry_at node -1i32 24u32))))
+					(loan/type.set expected)
+					(expressions.set index.to-u32 loan)
+					(loan_context/requires_flow.set (bool true))
+					(return read)))
 			(let formal expressions[index.to-u32]/target)
 			(let native_argument ((call is_native_owner expected).and formal.not-ltz))
 			(let-mut mode (call c_value_mode))
@@ -5468,6 +5511,14 @@
 					node index caller statement expected view_start
 					&functions &parameters (&mut bindings)
 					&records &statements (&mut expressions) (&mut loan_context)))))
+			(if
+				(:doc "A direct declared-from shared native result can enter the exact readonly Owner formal using its checked pointer carrier; no owning or exclusive argument can use this route.")
+				((native_argument.and (mode.eq (call c_value_mode))).and (tag.eq 9u32))
+				(then
+					(let borrowed (call find_shared_native_owner_borrow &records expected))
+					(if borrowed.eqz (then (return (call entry_at node -1i32 24u32))))
+					(return (call plan_call &source &nodes node parts/operands borrowed index caller direct_call_kind statement local_assignment view_start
+						&functions &parameters (&mut bindings) &records &statements (&mut expressions) (&mut loan_context)))))
 			(if
 				(:doc "Resolve a call argument in its required reborrow mode and element type.")
 				(direct_view.not.and
@@ -7698,7 +7749,8 @@
 				(then (return checked)))
 			(if
 				(:doc "Only an immutable supported local may retain a descriptor origin, and its complete initializer must already prove that origin.")
-				(bool:and value.not-ltz ((call descriptor_payload &records expressions[value.to-u32]/type).gtz))
+				(bool:and value.not-ltz (((call descriptor_payload &records expressions[value.to-u32]/type).gtz).or
+					(call is_shared_native_owner_borrow &records expressions[value.to-u32]/type)))
 				(then
 					(if
 						(:doc "Mutable declarations and assignments cannot store borrowed descriptor bits or their options.")
@@ -7948,7 +8000,7 @@
 								(then (previous_owner.set index)))
 							(if
 								(:doc "An immutable reference, view, or scoped record holds its loans after checking the complete initializer.")
-								(((kind.eq 15u32).and ((call descriptor_payload &records statement/type).gtz)).or
+								(((kind.eq 15u32).and (((call descriptor_payload &records statement/type).gtz).or (call is_shared_native_owner_borrow &records statement/type))).or
 									(((kind.eq 15u32).and
 									((((call is_readable_slice statement/type).or
 											(call is_place_reference statement/type)).or
