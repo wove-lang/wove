@@ -34,7 +34,7 @@ wvpr_seed_end = 3
 # Read the same target and deployment that Clang will use on emitted C.
 def compiler_target() -> tuple[str, str, str]:
 	program = os.environ.get("WOVE_SEED_CLANG", "clang")
-	flags = shlex.split(os.environ.get("WOVE_SEED_CFLAGS", "-std=c11"))
+	flags = shlex.split(os.environ.get("WOVE_SEED_CFLAGS", ""))
 	return clang_target((program, *flags))
 
 

@@ -9,6 +9,8 @@ int wove_query_exact_suffix(void);
 // Enum tags have a separate namespace from the probe's enumerator.
 enum wvpr_header_present { wove_query_unrelated = 0 };
 
+int wove_query_native(void);
+
 // Expose a declaration that identifies the language mode of the standalone probe.
 #if __STDC_VERSION__ == 201112L
 int wove_query_c11(void);

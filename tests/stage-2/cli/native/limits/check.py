@@ -80,7 +80,7 @@ def check_profile(compiler, clang, runtime, project, templates, members, cases, 
 	required = {name for name, _, availability in members if availability == "required"}
 	assert required <= native_names, (project.name, required - native_names)
 	selected = [(name, kind) for name, kind, _ in members if name in native_names]
-	config = {"profiles": [{"name": "default", "build": {"default": {"cstd": standard, "cflags": [*flags, "-I.", "-Wall", "-Wextra", "-Wpedantic", "-Werror"]}}}]}
+	config = {"profiles": [{"name": "default", "build": {"default": {"cflags": [*flags, "-I.", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-std=" + standard]}}}]}
 	(project / "wovec.jsonc").write_text(json.dumps(config))
 	stage_probe(project, templates, selected)
 

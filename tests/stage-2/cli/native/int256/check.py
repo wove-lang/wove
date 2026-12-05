@@ -33,8 +33,21 @@ def main():
 	check = [sys.executable, str(directory.parent / "check.py"), str(compiler)]
 	selected = os.environ.get("CLANG")
 	clang = [selected] if selected else [os.environ.get("WOVE_TEST_CLANG", "clang")]
-	clang = [*clang, "-O1", "-std=c23"]
+	clang = [*clang, "-O1"]
 	subprocess.run([*check, directory / "unavailable.tsv"], check=True)
+	# Omitted flags follow the actual toolchain, independently of explicit C23 support.
+	with TemporaryDirectory(prefix="int256-native-control-") as workspace:
+		control = Path(workspace) / "control"
+		ordinary = subprocess.run([*clang, directory / "control.c", "-o", control], capture_output=True, timeout=30)
+		# An unusable native invocation cannot establish either capability outcome.
+		if ordinary.returncode == 0:
+			probe = subprocess.run([*clang, wide_probe, "-o", Path(workspace) / "wide"], capture_output=True, timeout=30)
+			default = next(row for row in manifest_rows(directory / "unsupported.tsv") if row[0] == "default-literal")
+			# Retain the source and unsupported diagnostic unless the real native link succeeds.
+			if probe.returncode == 0:
+				default[3], default[7] = "0", "-"
+			check_manifest(compiler, directory, [default])
+	clang = [*clang, "-std=c23"]
 	# A control link distinguishes missing 256-bit support from an unavailable C23 toolchain.
 	with TemporaryDirectory(prefix="int256-control-") as workspace:
 		control = Path(workspace) / "control"
@@ -48,7 +61,8 @@ def main():
 		except (OSError, subprocess.CalledProcessError):
 			native = False
 	if probe.returncode:
-		subprocess.run([*check, directory / "unsupported.tsv"], check=True)
+		# The native-default case was qualified under its own effective options above.
+		check_manifest(compiler, directory, [row for row in manifest_rows(directory / "unsupported.tsv") if row[0] != "default-literal"])
 	elif native:
 		check_manifest(compiler, directory, supported_rows(directory / "supported.tsv", bundled))
 		check_decimal_boundaries(compiler, clang)
