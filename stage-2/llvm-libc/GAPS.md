@@ -719,7 +719,7 @@ tracks the wider header surface.
 | `raise`, `kill`, `killpg`, and the PID type | `raise` is available in all audited profiles. `kill` and `killpg` follow Clang's function availability. Darwin uses `pid_t`. Glibc uses the header's `__pid_t`, including early POSIX profiles that declare `kill` without publishing `pid_t`. |
 | `sigset_t` and the basic set operations | `SignalSet` is a native scalar alias on Darwin and the same complete opaque Linux record used by `ppoll`. `sigemptyset`, `sigfillset`, `sigaddset`, and `sigdelset` use writable loans. `sigismember` borrows a const pointer. |
 | `sigpending`, `sigprocmask`, and `pthread_sigmask` | Caller-owned `SignalSet` results and independently nullable shared input/mutable previous-mask loans use the existing [#686](https://github.com/wove-lang/wove/issues/686) contract. Ordinary native-value helper loans are supported by landed [#2079](https://github.com/wove-lang/wove/pull/2079). Native controls compare status/errno, complete logical pending/previous/current sets, independent null shapes and thread isolation. The fixture restores original masks/actions and joins its worker on normal and early exits. Native status, errno, ignored `how` for a null input, and calling-thread mask semantics are preserved. `sigprocmask` is for single-threaded processes; `pthread_sigmask` returns a native error number. |
-| `sigsuspend`, `sigwait`, and `psignal` | Still pending profile and call coverage. Wait and suspension need controlled signal delivery and interruption fixtures. |
+| `sigsuspend` and `sigwait` | Still pending profile and call coverage. Wait and suspension need controlled signal delivery and interruption fixtures. |
 | `SIG_DFL`, `SIG_IGN`, `SIG_ERR`, `SIG_HOLD`, `signal` and callback-bearing `sigaction` members | Follow-up for native disposition sentinels and callback lifetime at signal delivery. |
 | `sigaltstack`, `stack_t`, `SS_*`, `SIGSTKSZ`, and `MINSIGSTKSZ` | The stack address may remain live until disabled or thread exit. Some native stack-size expressions depend on the selected libc configuration. |
 | `sigqueue`, `sigwaitinfo`, `sigtimedwait`, `sigevent`, `sigval`, `SIGEV_*`, `SIGRTMIN`, `SIGRTMAX`, and `pthread_kill` | Retain the union, runtime-valued macro, notification, and thread-handle requirements recorded in the provider. |
@@ -2797,3 +2797,28 @@ Other platform-specific lock modes remain outside this portable family.
 Darwin default ISO and extension profiles expose the BSD interface; its strict
 POSIX/X/Open profiles retain Clang's hidden-function/flag diagnostics. Linux
 execution remains part of the existing native header CI group.
+
+
+## Signal descriptions and native messages
+
+`string.h` exposes `strsignal` through the existing optional owned text-snapshot
+contract. Each result copies native locale-selected bytes before later calls can
+reuse libc storage; absence and native errno remain distinct. The focused fixture
+compares valid and unrecognized signals against independently copied references,
+then retains results across later native calls and an ordinary returning helper.
+Darwin coverage uses all four selected feature profiles; the Linux fixture selects
+POSIX, X/Open and extension contexts without claiming ISO availability.
+
+`signal.h` exposes `psignal` with checked nullable prefix text and its native
+`void` return. `MessageSignal` preserves Darwin's unsigned-int operand and glibc's
+signed-int operand through existing target-selected scalar aliases. Both origins
+compare the complete native number, raw errno and complete stderr bytes for null,
+empty, ASCII and UTF-8 prefixes. Native C calls own the expected formatting and
+locale text; the test does not reconstruct it. Captures are exclusively created
+inside the fixture project, and normal/early-active-redirection paths restore the
+original stderr and release all owned resources. Darwin's four profiles execute;
+strict glibc profiles preserve Clang's native missing-declaration diagnostics.
+No signals are delivered and no handlers, masks or locale settings are changed.
+These are synchronous libc calls with the native caller's concurrency obligations.
+
+[Darwin message contract](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/psignal.3.html) · [glibc message contract](https://man7.org/linux/man-pages/man3/psignal.3.html) · [description snapshots](https://man7.org/linux/man-pages/man3/strsignal.3.html)
