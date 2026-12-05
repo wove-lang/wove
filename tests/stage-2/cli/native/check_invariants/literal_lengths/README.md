@@ -10,7 +10,8 @@ field retains its existing two verified bounds.
 
 The violated case checks both the direct five-byte/max-two regression and an
 imported five-byte/min-six failure. Each diagnostic names its actual field
-initializer. An ordinary build of the same source still runs and returns 42;
+initializer. The imported case separately rejects the selected five-byte value
+against max-two. An ordinary build of the violated source still returns 42;
 this checker proof adds no build-time or runtime enforcement outside check.
 
 The unknown case gives separate bounds to an unsized formal, an immutable local
