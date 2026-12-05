@@ -190,12 +190,72 @@ def run_graph(probe, arguments, assets, environment):
 		return result
 
 
+# Key an emission by its explicit graph, source bytes, assets and environment.
+def emission_key(arguments, assets, environment):
+	first = arguments.index("--emit-graph") + 4
+	assert (len(arguments) - first) % 3 == 0, arguments
+	files = tuple((arguments[index + 2], Path(arguments[index + 2]).read_bytes())
+		for index in range(first, len(arguments), 3))
+	return tuple(arguments), tuple(assets), tuple(sorted(environment.items())), files
+
+
+# Derive emission-only exact/short budgets from the same complete opaque frame.
+def run_graph_with_capacity(probe, label, arguments, assets, environment, frames, native):
+	if "--emit-graph" not in arguments:
+		return run_graph(probe, arguments, assets, environment)
+	position = arguments.index("--emit-graph") + 3
+	capacity = arguments[position].split()
+	if len(capacity) == 1:
+		assert capacity[0] not in {"exact", "short"}, (label, "missing reference budget")
+		return run_graph(probe, arguments, assets, environment)
+	assert len(capacity) == 2 and capacity[0] in {"exact", "short"}, (label, capacity)
+	assert native is None and int(capacity[1]) > 1, (label, "capacity boundaries are emission-only")
+	reference = list(arguments)
+	reference[position] = str(int(capacity[1]))
+	key = emission_key(reference, assets, environment)
+	# A short case must follow a checked complete twin with the same inputs and budget.
+	if capacity[0] == "short":
+		assert key in frames, (label, "short capacity requires an earlier complete emission")
+	# The original bounded budget remains a compactness check before deriving an exact fit.
+	if key not in frames:
+		complete = run_graph(probe, reference, assets, environment)
+		assert complete.returncode == 0 and not complete.stderr, (label, complete)
+		_, source = read_emission(complete.stdout, label)
+		assert source and len(source.encode()) <= int(capacity[1]), label
+		frames[key] = [complete.stdout, False]
+	frame, checked_fit = frames[key]
+	_, source = read_emission(frame, label)
+	width = len(source.encode())
+	assert width > 0, (label, "empty emitted payload")
+	exact_arguments = list(reference)
+	exact_arguments[position] = str(width)
+	# An observed payload extent is an authority only when that exact buffer also succeeds.
+	if not checked_fit or capacity[0] == "exact":
+		exact = run_graph(probe, exact_arguments, assets, environment)
+		assert exact.returncode == 0 and not exact.stderr and exact.stdout == frame, (label, exact)
+		frames[key][1] = True
+		if capacity[0] == "exact":
+			return exact
+	short_arguments = list(reference)
+	short_arguments[position] = str(width - 1)
+	return run_graph(probe, short_arguments, assets, environment)
+
+
 # Run each supplied graph through the final-built ordinary Wove transport.
 def check_manifest(probe, manifest):
+	cases = list(read_cases(Path(manifest)))
+	frames = {}
+	boundaries = False
+	# Ordinary consumers retain their original path and do not cache payloads or reread source files.
+	for _, arguments, *_ in cases:
+		if "--emit-graph" in arguments:
+			position = arguments.index("--emit-graph") + 3
+			capacity = arguments[position].split() if position < len(arguments) else []
+			boundaries = boundaries or bool(capacity and capacity[0] in {"exact", "short"})
 	# The fixture owns the graph, consumer mode, expected output, and optional native result.
-	for label, arguments, expected, prefix, native, assets, environment in read_cases(Path(manifest)):
+	for label, arguments, expected, prefix, native, assets, environment in cases:
 		expected = expand_provider_expectations(probe, arguments, expected)
-		run = run_graph(probe, arguments, assets, environment)
+		run = run_graph_with_capacity(probe, label, arguments, assets, environment, frames, native) if boundaries else run_graph(probe, arguments, assets, environment)
 		status = int(expected[0].startswith("error "))
 		actual = run.stdout.splitlines()
 		# Successful emission compares authored coordinates after validating every payload byte.
@@ -210,6 +270,12 @@ def check_manifest(probe, manifest):
 			print("expected:\n" + "\n".join(expected), file=sys.stderr)
 			print(f"actual:\n{run.stdout}{run.stderr}", file=sys.stderr)
 			return 1
+		# Only checked complete frames can become an authority for a later emission-only boundary.
+		if boundaries and status == 0 and expected[0].startswith("emitted ") and "--emit-graph" in arguments:
+			position = arguments.index("--emit-graph") + 3
+			if arguments[position].isdecimal():
+				assert len(source.encode()) <= int(arguments[position]), label
+				frames[emission_key(arguments, assets, environment)] = [run.stdout, False]
 		if native is not None and native[0] in ("", sys.platform, (sys.platform, platform.machine())):
 			check_native(probe, label, run.stdout, *native[1:])
 	return 0
