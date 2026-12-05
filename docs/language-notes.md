@@ -43,8 +43,8 @@ keeps the selected native function's actual pointer across imports and aliases;
 calling it indirectly or passing it through a supported callback contract uses
 the same native target. Clang remains responsible for native compatibility.
 Macros are not addressable. The current callable model does not carry variadic
-contracts, hidden fixed operands, string conversion, snapshot ownership or
-native scalar aliases. Those declarations retain their ordinary direct-call
+contracts, hidden fixed operands, string conversion or snapshot ownership.
+Those declarations retain their ordinary direct-call
 behavior and reject a function reference instead of discarding their contracts.
 
 ## Generic struct fields
