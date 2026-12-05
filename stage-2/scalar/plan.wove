@@ -400,6 +400,10 @@
 		come from the compilation's file table or the single-file caller.`)
 		(fields (caller_file i32) (caller i32) (callee_file i32) (callee i32) (start u32) (end u32)))
 
+	(use wove-file "./completion.wove"
+		(only (type CompletionScratch) new_completion_scratch completion_mark restore_completions
+			open_completion last_completion close_completion))
+
 	(use wove-file "./postfix.wove" (only is_expression_receiver seed_receiver_value))
 
 	(struct FunctionScope
@@ -6511,6 +6515,33 @@
 				index row/type (&mut expressions)))))
 
 	(fn plan_value
+		(:doc "Keep standalone value planning isolated with its own completion scratch owner.")
+		(params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction)
+			(root i32) (expected u32) (statement i32) (local_assignment i32) (functions &[]ScalarFunction)
+			(parameters &[]ScalarParameter) (bindings (mut BindingView)) (records &[]ScalarRecord)
+			(statements (mut []ScalarStatement)) (expressions (mut []ScalarExpression))
+			(sites (mut []CallSite)) (site_start i32) (view_start u32) (loan_context (mut ProvenanceContext)))
+		(returns BodyPlan)
+		(body
+			(let-mut completion (call new_completion_scratch))
+			(return (call plan_value_with_scratch &source &nodes caller root expected statement local_assignment &functions &parameters (&mut bindings) &records (&mut statements) (&mut expressions) (&mut sites) site_start view_start (&mut loan_context) (&mut completion)))))
+
+	(fn plan_value_with_scratch
+		(:doc "Reserve a nested completion frame and restore its logical boundary after every success or error return.")
+		(params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction)
+			(root i32) (expected u32) (statement i32) (local_assignment i32) (functions &[]ScalarFunction)
+			(parameters &[]ScalarParameter) (bindings (mut BindingView)) (records &[]ScalarRecord)
+			(statements (mut []ScalarStatement)) (expressions (mut []ScalarExpression))
+			(sites (mut []CallSite)) (site_start i32) (view_start u32) (loan_context (mut ProvenanceContext))
+			(completion (mut CompletionScratch)))
+		(returns BodyPlan)
+		(body
+			(let mark (call completion_mark &completion))
+			(let checked (call plan_value_in_frame &source &nodes caller root expected statement local_assignment &functions &parameters (&mut bindings) &records (&mut statements) (&mut expressions) (&mut sites) site_start view_start (&mut loan_context) (&mut completion)))
+			(call restore_completions (&mut completion) mark)
+			(return checked)))
+
+	(fn plan_value_in_frame
 		(:doc `Check a statement's value tree in source order.
 
 		Compound operations seed their operands before they are reached.
@@ -6520,7 +6551,8 @@
 			(root i32) (expected u32) (statement i32) (local_assignment i32) (functions &[]ScalarFunction)
 			(parameters &[]ScalarParameter) (bindings (mut BindingView)) (records &[]ScalarRecord)
 			(statements (mut []ScalarStatement)) (expressions (mut []ScalarExpression))
-			(sites (mut []CallSite)) (site_start i32) (view_start u32) (loan_context (mut ProvenanceContext)))
+			(sites (mut []CallSite)) (site_start i32) (view_start u32) (loan_context (mut ProvenanceContext))
+			(completion (mut CompletionScratch)))
 		(returns BodyPlan)
 		(body
 			(if
@@ -6609,8 +6641,7 @@
 			(expressions.set root.to-u32
 				(call expression_row initial_kind expected
 					-1i32 -1i32 0u32 0u32 (bool false)))
-			(let completion_capacity (caller/tree_limit.sub root))
-			(let-mut completions ([]i32:alloc completion_capacity.to-u32))
+			(let completion_limit (caller/tree_limit.sub root).to-u32)
 			(let-mut open_count 0u32)
 			(let-mut pending_failure (call entry_at nodes[root.to-u32] -1i32 0u32))
 			(let-mut index root)
@@ -6624,13 +6655,14 @@
 						(:doc "Finish each completed operand before planning a later sibling. Tree ancestry, including normalized receiver rows, determines completion independently of overlapping source spans.")
 						(open_count.not-eqz.and completing)
 						(body
-							(let previous completions[open_count.dec])
+							(let previous (call last_completion &completion))
 							(if
 								(:doc "An open ancestor still needs this descendant; only exited subtrees are eligible for canonical finalization.")
 								(call source_contains_site &nodes previous index)
 								(then (set completing (bool false)))
 								(else
 									(set open_count open_count.dec)
+									(call close_completion (&mut completion))
 									(let previous_row expressions[previous.to-u32])
 									(if
 										(:doc "Only the original planning traversal may finalize a pending row, and every already finalized row is skipped.")
@@ -6881,11 +6913,11 @@
 							(call is_pending_value expression/kind))
 						(then
 							(if
-								(:doc "Every open entry is one distinct row in the remaining checked interval; reject an inconsistent interval before writing its bounded completion stack.")
-								(open_count.not-lt completions.len)
+								(:doc "Every open entry is one distinct row in the remaining checked interval; reject an inconsistent interval before appending to its growable completion frame.")
+								(open_count.not-lt completion_limit)
 								(then (return (call body_error caller nodes[index.to-u32]/start
 									nodes[index.to-u32]/end 16u32))))
-								(completions.set open_count index)
+								(call open_completion (&mut completion) index)
 							(set open_count open_count.inc)))
 					(if
 						(:doc "Record the rows that need their children's final types.")
@@ -7290,6 +7322,18 @@
 				index statement (&mut expressions) (&mut loan_context)))))
 
 	(fn plan_for
+		(:doc "Keep standalone loop-header planning isolated with its own completion scratch owner.")
+		(params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction)
+			(index i32) (statement StatementRead) (functions &[]ScalarFunction) (parameters &[]ScalarParameter)
+			(bindings (mut BindingView)) (records &[]ScalarRecord) (statements (mut []ScalarStatement))
+			(expressions (mut []ScalarExpression)) (sites (mut []CallSite)) (site_count i32) (view_start u32)
+			(previous_owner i32) (previous_loan i32) (loan_context (mut ProvenanceContext)))
+		(returns BodyPlan)
+		(body
+			(let-mut completion (call new_completion_scratch))
+			(return (call plan_for_with_scratch &source &nodes caller index statement &functions &parameters (&mut bindings) &records (&mut statements) (&mut expressions) (&mut sites) site_count view_start previous_owner previous_loan (&mut loan_context) (&mut completion)))))
+
+	(fn plan_for_with_scratch
 		(:doc `Check the iterator before publishing its body bindings.
 
 		A borrowed iterator holds its view for the body. A consuming iterator
@@ -7298,7 +7342,8 @@
 			(index i32) (statement StatementRead) (functions &[]ScalarFunction) (parameters &[]ScalarParameter)
 			(bindings (mut BindingView)) (records &[]ScalarRecord) (statements (mut []ScalarStatement))
 			(expressions (mut []ScalarExpression)) (sites (mut []CallSite)) (site_count i32) (view_start u32)
-			(previous_owner i32) (previous_loan i32) (loan_context (mut ProvenanceContext)))
+			(previous_owner i32) (previous_loan i32) (loan_context (mut ProvenanceContext))
+			(completion (mut CompletionScratch)))
 		(returns BodyPlan)
 		(body
 			(let node nodes[index.to-u32])
@@ -7320,10 +7365,10 @@
 			(let-mut expected scoped_array_initializer)
 			(if range (then (expected.set 1u32)))
 			(if consuming (then (expected.set 42u32)))
-			(let checked (call plan_value &source &nodes caller
+			(let checked (call plan_value_with_scratch &source &nodes caller
 				value expected index -1i32 &functions &parameters
 				(&mut bindings) &records (&mut statements)
-				(&mut expressions) (&mut sites) site_count view_start (&mut loan_context)))
+				(&mut expressions) (&mut sites) site_count view_start (&mut loan_context) (&mut completion)))
 			(if checked/error.gtz (then (return checked)))
 			(let type expressions[value.to-u32]/type)
 			(let-mut count checked/count)
@@ -7337,10 +7382,10 @@
 						(:doc "An unsupported integer width points to the lower bound.")
 						(((type.eq 5u32).or ((type.eq 11u32).or (type.eq 54u32))).not)
 						(then (return (call body_error caller lower/start lower/end 24u32))))
-					(let upper (call plan_value &source &nodes caller
+					(let upper (call plan_value_with_scratch &source &nodes caller
 						lower/next_sibling type index -1i32 &functions
 						&parameters (&mut bindings) &records
-						(&mut statements) (&mut expressions) (&mut sites) count view_start (&mut loan_context)))
+						(&mut statements) (&mut expressions) (&mut sites) count view_start (&mut loan_context) (&mut completion)))
 					(if upper/error.gtz (then (return upper)))
 					(count.set upper/count))
 				(else
@@ -7430,11 +7475,23 @@
 			(return (call body_success site_count))))
 
 	(fn plan_statement
-		(:doc `Check a statement and its value, then publish its row and append any calls.`)
+		(:doc "Keep standalone statement planning isolated with its own completion scratch owner.")
 		(params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction) (index i32)
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
 			(bindings (mut BindingView)) (records &[]ScalarRecord) (statements (mut []ScalarStatement))
 			(expressions (mut []ScalarExpression)) (sites (mut []CallSite)) (site_count i32) (view_start u32) (previous_owner i32) (previous_loan i32) (loan_context (mut ProvenanceContext)))
+		(returns BodyPlan)
+		(body
+			(let-mut completion (call new_completion_scratch))
+			(return (call plan_statement_with_scratch &source &nodes caller index &functions &parameters (&mut bindings) &records (&mut statements) (&mut expressions) (&mut sites) site_count view_start previous_owner previous_loan (&mut loan_context) (&mut completion)))))
+
+	(fn plan_statement_with_scratch
+		(:doc `Check a statement and its value, then publish its row and append any calls.`)
+		(params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction) (index i32)
+			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
+			(bindings (mut BindingView)) (records &[]ScalarRecord) (statements (mut []ScalarStatement))
+			(expressions (mut []ScalarExpression)) (sites (mut []CallSite)) (site_count i32) (view_start u32) (previous_owner i32) (previous_loan i32) (loan_context (mut ProvenanceContext))
+			(completion (mut CompletionScratch)))
 		(returns BodyPlan)
 		(body
 			(statements.set index.to-u32 (call pending_statement previous_loan))
@@ -7465,11 +7522,11 @@
 			(if
 				(:doc "Iteration headers control their own binding and value checks.")
 				(kind.eq for_statement)
-				(then (return (call plan_for &source &nodes caller
+				(then (return (call plan_for_with_scratch &source &nodes caller
 					index statement &functions &parameters
 					(&mut bindings) &records (&mut statements)
 					(&mut expressions) (&mut sites) site_count view_start
-					previous_owner previous_loan (&mut loan_context)))))
+					previous_owner previous_loan (&mut loan_context) (&mut completion)))))
 			(let field_place (call is_field_assignment &source &nodes statement))
 			(let binding (call check_statement_target &source &nodes
 				caller index statement field_place
@@ -7624,10 +7681,10 @@
 							(type 34u32) (first first) (previous_owner previous_owner)
 							(falls_through (bool true)) (move_site -1i32) (paths next_path) (previous_loan previous_loan)))
 					(return (call body_success site_count))))
-			(let checked (call plan_value &source &nodes
+			(let checked (call plan_value_with_scratch &source &nodes
 				caller value expected index local_assignment &functions
 				&parameters (&mut bindings) &records (&mut statements)
-				(&mut expressions) (&mut sites) site_count view_start (&mut loan_context)))
+				(&mut expressions) (&mut sites) site_count view_start (&mut loan_context) (&mut completion)))
 			(if
 				(:doc "Abort before publishing a binding whose value fails checking.")
 				checked/error.gtz
@@ -7752,6 +7809,17 @@
 			(return previous)))
 
 	(fn plan_function_body
+		(:doc "Keep standalone function planning isolated with its own completion scratch owner.")
+		(params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction)
+			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
+			(bindings (mut BindingView)) (records &[]ScalarRecord) (statements (mut []ScalarStatement))
+			(expressions (mut []ScalarExpression)) (sites (mut []CallSite)) (site_start i32) (view_start u32))
+		(returns BodyPlan)
+		(body
+			(let-mut completion (call new_completion_scratch))
+			(return (call plan_function_body_with_scratch &source &nodes caller &functions &parameters (&mut bindings) &records (&mut statements) (&mut expressions) (&mut sites) site_start view_start (&mut completion)))))
+
+	(fn plan_function_body_with_scratch
 		(:doc `Check one function in source order and merge return paths at block boundaries.
 
 		The source links identify which block owns each declaration.
@@ -7761,7 +7829,8 @@
 		(params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction)
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
 			(bindings (mut BindingView)) (records &[]ScalarRecord) (statements (mut []ScalarStatement))
-			(expressions (mut []ScalarExpression)) (sites (mut []CallSite)) (site_start i32) (view_start u32))
+			(expressions (mut []ScalarExpression)) (sites (mut []CallSite)) (site_start i32) (view_start u32)
+			(completion (mut CompletionScratch)))
 		(returns BodyPlan)
 		(body
 			(let-mut loan_context (call new_provenance_context))
@@ -7854,10 +7923,10 @@
 								falls_through.not
 								(then (return (call body_error caller node/start
 									node/end 24u32))))
-							(let checked (call plan_statement &source &nodes
+							(let checked (call plan_statement_with_scratch &source &nodes
 								caller index &functions &parameters
 								(&mut bindings) &records (&mut statements) (&mut expressions)
-								(&mut sites) site_count view_start previous_owner previous_loan (&mut loan_context)))
+								(&mut sites) site_count view_start previous_owner previous_loan (&mut loan_context) (&mut completion)))
 							(if
 								(:doc "Stop before planning any statements past the originating error.")
 								checked/error.gtz
@@ -7936,13 +8005,17 @@
 		(:doc `Check each selected function and retain the resolved calls in source order.
 
 		Start with zeroed plan storage. Read the returned call-site count
-		only on success. Use zero view start for an arena of whole source files.`)
+		only on success. Use zero view start for an arena of whole source files.
+
+		Own one completion buffer for this immutable table; value frames retire
+		their live rows on every return while later functions reuse the capacity.`)
 		(params (source &[]u8) (nodes &[]SourceNode)
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
 			(bindings (mut BindingView)) (records &[]ScalarRecord) (statements (mut []ScalarStatement))
 			(expressions (mut []ScalarExpression)) (sites (mut []CallSite)) (view_start u32))
 		(returns BodyPlan)
 		(body
+			(let-mut completion (call new_completion_scratch))
 			(call prepare_function_lookup &functions (&mut bindings))
 			(let-mut site_count 0i32)
 			(let-mut function 0i32)
@@ -7956,11 +8029,11 @@
 						(:doc "Foreign signatures contribute call targets while their bodies come from C.")
 						definition/body.not-ltz
 						(then
-							(let checked (call plan_function_body &source &nodes
+							(let checked (call plan_function_body_with_scratch &source &nodes
 								definition &functions
 								&parameters (&mut bindings) &records
 								(&mut statements) (&mut expressions) (&mut sites)
-								site_count view_start))
+								site_count view_start (&mut completion)))
 							(if
 								(:doc "Report the earliest rejected body with the original file and span.")
 								checked/error.gtz
