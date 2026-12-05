@@ -5,10 +5,10 @@
 
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../../source/array_growth.wove" (only is_array_growth))
-	(use wove-file "../../ir/expression/kinds.wove" (only (value match_value) (value enum_constructor) (value array_push_kind) (value conditional_value)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value match_value) (value enum_constructor) (value array_push_kind) (value conditional_value) (value array_replace_kind) (value fixed_replace_kind)))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../flow.wove" (only (type ScalarStatement)))
-	(use wove-file "../records.wove" (only (type ScalarRecord)))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_shared_wove_reference))
 	(use wove-file "../owners.wove" (only is_owner_take))
 	(use wove-file "../syntax.wove" (only (type EntryRead) entry_at scalar_operator))
 	(use wove-file "../conditional.wove" (only is_pending_value))
@@ -21,6 +21,7 @@
 	(use wove-file "./complete.wove" (only completed_checked_provenance retain_completed_provenance))
 	(use wove-file "./store.wove" (only checked_heap_store_provenance checked_fixed_store_provenance))
 	(use wove-file "./effects.wove" (only move_binding_provenance))
+	(use wove-file "./leaf.wove" (only unknown_provenance_transfer))
 
 	(fn walk_checked_value
 		(:doc "Walk only finalized evaluated operands, query each original semantic access immediately before its capture, then retain the completed result before releasing that consumer's operands.")
@@ -91,9 +92,18 @@
 			(if context/flow/reachable.not (then (return (call entry_at node site 0u32))))
 			(let access (call checked_access_conflict &nodes &expressions &statements site operand_access (&mut context)))
 			(if access/present (then (return (call loan_conflict_at node access))))
+			(let exchange (bool:and (call is_shared_wove_reference &records row/type)
+				(bool:or (row/kind.eq array_replace_kind) (row/kind.eq fixed_replace_kind))))
+			(let-mut result (call unknown_provenance_transfer))
+			(if
+				(:doc "A checked pointer exchange snapshots the detached old value after all operands and access checks, before committing any new capture. A vacant-slot trap has no normal store or result.")
+				exchange
+				(then
+					(set result (call completed_checked_provenance (&mut context) &nodes &records &expressions site))
+					(if result/normal.not (then (set context/flow/reachable (bool false)) (return (call entry_at node site 0u32))))))
 			(if
 				(:doc "The checked store's receiver/index/value have now all evaluated. Retain every possible heap capture or update the current inline place only after destination lifetime proof.")
-				(bool:or (bool:or (row/kind.eq 40u32) (row/kind.eq 74u32)) (row/kind.eq array_push_kind))
+				(bool:or exchange (bool:or (bool:or (row/kind.eq 40u32) (row/kind.eq 74u32)) (row/kind.eq array_push_kind)))
 				(then
 					(let-mut destination row/first)
 					(let-mut stored -1i32)
@@ -109,7 +119,7 @@
 					(let incoming (call evaluated_provenance &context/evaluation stored))
 					(if
 						(:doc "Inline arrays keep immutable value snapshots and update their current local place; genuine heap descriptors update their allocation capture maps.")
-						(row/kind.eq 74u32)
+						(bool:or (row/kind.eq 74u32) (row/kind.eq fixed_replace_kind))
 						(then
 							(let write (call checked_fixed_store_provenance (&mut context) &records &nodes &statements &expressions
 								function_body site destination incoming))
@@ -119,7 +129,10 @@
 							(let write (call checked_heap_store_provenance (&mut context) &nodes &statements
 								function_body site receiver incoming))
 							(if write/error.not-eqz (then (return write)))))))
-			(let result (call completed_checked_provenance (&mut context) &nodes &records &expressions site))
+			(if
+				(:doc "Ordinary operations complete after their effects; an exchange retains the immutable old-pointer snapshot captured before its store.")
+				exchange.not
+				(then (set result (call completed_checked_provenance (&mut context) &nodes &records &expressions site))))
 			(if
 				(:doc "Only after every actual operand and access may an existing mandatory trap remove the normal successor.")
 				result/normal.not
