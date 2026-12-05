@@ -14,4 +14,6 @@ enum wvpr_header_present { wove_query_unrelated = 0 };
 int wove_query_c11(void);
 #elif __STDC_VERSION__ == 201710L
 int wove_query_c17(void);
+#elif __STDC_VERSION__ >= 202000L
+int wove_query_c23(void);
 #endif
