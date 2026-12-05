@@ -13,7 +13,7 @@ define the scheduling inventory. A queued family has not been audited yet.
 | Family | Status |
 | --- | --- |
 | Bootstrap and explicit seed comparisons | Queued |
-| Language, source and supplied graphs | Partial: supplied-graph, source-compilation, numbered capacity, control-flow, array/aggregate, emission/source and native ownership consumers below; other language/source and private-name/partition checks queued |
+| Language, source and supplied graphs | Partial: supplied-graph, source-compilation, numbered capacity, control-flow, array/aggregate, emission/source, native ownership and callback adapter consumers below; other language/source and private-name/partition checks queued |
 | Utilities, diagnostics, configuration, inspect, hashing and JSON | Queued |
 | Installed native CLI manifests and standalone recipes | Partial: 45 diagnostic manifests in merged #1913, three enum manifests, formatter recipes, fixed-field bounds reuse, four complete build/runtime consumers and selected root vectors, dependency recovery and selected root state cases below; other consumers queued |
 | Bundled headers, feature profiles and header partitions | Partial: selected termios and termios-settings normal/early contexts below; wider header/profile consumers queued |
@@ -98,6 +98,24 @@ provenance; no new build or historical campaign. Each pass still has 57 probes,
 23 workspaces. Observed wall time is 14.04 → 10.55 seconds and CPU 8.35 → 8.14;
 slower row CPU remains, with no launch reduction or statistical speedup claim.
 Native execution is Darwin arm64; guarded Linux-only consumers remain source-only.
+
+## Callback adapter consumer batch
+
+The complete [callback adapter consumer](audit/callback-adapters.md) retains
+both packed/reordered source graphs and all six native vectors. Two incidental
+byte lengths and 26 opaque generated-C prefix rows use the existing complete
+frame. Native target/specialization behavior, callback ABI, four exact runtime
+trap packets and source-file remapping remain; no private C spelling is claimed
+as a behavior oracle. The second label now names that actual contract.
+
+Both original/revised passes preserve all eight probe/native status/stream
+pairs, twelve within-run native publication snapshots and eight fixture/support
+hashes. Reuse the qualified scoped ordinary helper/runtime with exact producer
+attribution; no build or cleared campaign is repeated. Each pass has two probes,
+two driver-observed native compiles, six runs and two workspaces; helper-internal
+toolchain children are outside those counts. Observed wall time is 0.72 → 0.50 seconds and CPU 0.32 → 0.32 seconds. Normal host caches remain uncontrolled,
+and no launch reduction or statistical speedup is claimed. Native execution is
+Darwin arm64 only; the wider audit remains ongoing.
 
 ## Consolidated approved consumer batch
 
