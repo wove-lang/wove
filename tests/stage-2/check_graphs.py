@@ -3,6 +3,7 @@
 
 import json
 import os
+import platform
 import shlex
 import signal
 import subprocess
@@ -62,6 +63,10 @@ def read_cases(manifest):
 		# C-legal bridge declarations can be compiled without executing an intentionally mismatched native contract.
 		elif kind == "native-compile" and label is not None:
 			native = "", fields, [], None, []
+		# A target-specific runtime typedef needs a matching native OS and architecture.
+		elif kind == "native-compile-on" and label is not None:
+			host, architecture, *flags = fields
+			native = (host, architecture), flags, [], None, []
 		# Runtime traps use the same native recipe with exact stderr.
 		elif kind == "native-trap" and label is not None:
 			diagnostic, *flags = fields
@@ -205,7 +210,7 @@ def check_manifest(probe, manifest):
 			print("expected:\n" + "\n".join(expected), file=sys.stderr)
 			print(f"actual:\n{run.stdout}{run.stderr}", file=sys.stderr)
 			return 1
-		if native is not None and native[0] in ("", sys.platform):
+		if native is not None and native[0] in ("", sys.platform, (sys.platform, platform.machine())):
 			check_native(probe, label, run.stdout, *native[1:])
 	return 0
 
