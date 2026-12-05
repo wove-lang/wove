@@ -79,10 +79,14 @@ def snapshot(step, root, values):
 
 
 # Interpret generic host actions; scenario decisions and compiler assertions belong to fixtures and Wove.
-def steps(items, root, values, groups, environment):
+def steps(items, root, values, groups, environment, provided=()):
 	receipts = []
 	# All action selection and inputs come from the external manifest.
 	for step in items:
+		# Only explicitly supplied inputs replace their declared setup or case action.
+		key = step.get("unless_provided")
+		if key is not None and text(key, values) in provided:
+			continue
 		action = step["action"]
 		if action == "run":
 			receipts.append({"name": step["name"], **run(step, root, values, groups, environment)})
@@ -131,8 +135,7 @@ def main():
 		groups = {**spec.get("groups", {}), **host.get("groups", {})}
 		environment = {**os.environ, "CLANG": values["clang"]}
 		# Explicit immutable inputs replace only their declared setup step; file existence never creates a cache hit.
-		builds = steps([step for step in spec["builds"] if step.get("unless_provided") not in provided],
-			work, values, groups, environment)
+		builds = steps(spec["builds"], work, values, groups, environment, provided)
 		results = []
 		# Case data is merged without interpreting widths, fault modes, capabilities, or expected outcomes.
 		for case in spec["cases"]:
@@ -148,7 +151,7 @@ def main():
 				(root / name).chmod(0o700)
 			# Case-local argument groups override manifest and host groups without changing build setup.
 			case_groups = {**groups, **case.get("groups", {})}
-			observed = steps(spec["defaults"]["steps"], root, case_values, case_groups, case_environment)
+			observed = steps(spec["defaults"]["steps"], root, case_values, case_groups, case_environment, provided)
 			record = {"name": case["name"], "values": case.get("values", {}), "observations": observed}
 			(root / "receipt.json").write_text(json.dumps(record, indent=2) + "\n")
 			results.append(record)
