@@ -2672,3 +2672,23 @@ caller-buffer contract described above. The historical forced-NULL proof stays
 NULL-only; it is not qualification of the caller-buffer form. The current
 terminal group qualifies caller storage and the authored nullable input
 contract together.
+
+## Explicit stdio stream locks and unlocked byte I/O
+
+The File-explicit POSIX flockfile, ftrylockfile, funlockfile, getc_unlocked
+and putc_unlocked forms use the existing canonical stdio File owner and
+call-scoped shared handle loans. The caller owns the stream lock around unlocked
+I/O, matches every successful recursive acquisition with an unlock by the same
+thread, and releases locks before the File owner ends. The ordinary stream
+orientation and update-stream positioning rules remain native obligations.
+
+The existing macro invocation contract captures operands once for headers that
+provide function-like macros. No signature or macro-shape audit is added. The
+installed bundled/project POSIX C17 fixture checks recursive ownership and
+release with a joined nonblocking oracle thread, normal/early owner cleanup,
+byte/EOF distinctions and native errno/stream-state parity. Global stdin/stdout
+unlocked variants, retained setbuf/setvbuf storage and a new native lock-guard
+representation are outside this bounded set.
+
+[POSIX stream locking](https://man7.org/linux/man-pages/man3/flockfile.3p.html) ·
+[POSIX unlocked stdio](https://man7.org/linux/man-pages/man3/getc_unlocked.3p.html).
