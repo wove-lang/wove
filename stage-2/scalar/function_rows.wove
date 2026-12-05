@@ -3,7 +3,8 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Keep checked Wove and C signatures and recover the defining declaration of a function binding.")
 
-	(use wove-file "../source/bindings.wove" (only (type BindingView) binding_view_len binding_view_row find_view_binding_use))
+	(use wove-file "../source/bindings.wove" (only (type BindingView) (type FunctionIdentity) binding_view_len binding_view_row find_view_binding_use
+		binding_view_capacity binding_view_hash))
 
 	(use wove-file "../source/array_extent.wove" (only (type ArrayExtent)))
 
@@ -200,11 +201,66 @@
 					(index.set index.inc)))
 			(return -1i32)))
 
+	(fn clear_function_lookup
+		(:doc "End the immutable body-pass lookup lifetime before registration, retry or inspection can use another function table.")
+		(params (bindings (mut BindingView))) (returns void)
+		(body
+			(bindings/function_heads.set ([]u32:alloc 0u32))
+			(bindings/function_identities.set ([]FunctionIdentity:alloc 0u32))))
+
+	(fn prepare_function_lookup
+		(:doc "Index the actual populated signature prefix for one immutable body pass. Reverse insertion preserves the linear lookup's first match, including native signatures and duplicate specialization keys. An unavailable directory retains the ordinary linear fallback.")
+		(params (functions &[]ScalarFunction) (bindings (mut BindingView))) (returns void)
+		(body
+			(call clear_function_lookup (&mut bindings))
+			(if
+				(:doc "Single-file fallback does not resolve through graph bindings and needs no directory.")
+				(call binding_view_len &bindings).eqz
+				(then (return)))
+			(let count (call checked_function_count &functions).to-u32)
+			(let capacity (call binding_view_capacity count))
+			(if capacity.eqz (then (return)))
+			(let-mut heads ([]u32:alloc capacity))
+			(let-mut identities ([]FunctionIdentity:alloc count))
+			(let-mut ordinal count)
+			(while
+				(:doc "Ascending chains return the same first matching function as the registered table scan.")
+				ordinal.gtz
+				(body
+					(ordinal.set ordinal.dec)
+					(let function functions[ordinal])
+					(let declaration (function/declaration.sub function/tree_base))
+					(let bucket ((call binding_view_hash function/file (declaration.and 2147483647i32).to-u32).and capacity.dec))
+					(identities.set ordinal (FunctionIdentity:new (file function/file) (declaration declaration) (next heads[bucket])))
+					(heads.set bucket ordinal.inc)))
+			(bindings/function_heads.set (move heads))
+			(bindings/function_identities.set (move identities))))
+
+	(fn find_indexed_function
+		(:doc "Use the body pass's canonical keys without resolving aliases again; a miss is authoritative only within the immutable table loan.")
+		(params (bindings &BindingView) (file i32) (declaration i32)) (returns i32)
+		(body
+			(let heads &bindings/function_heads)
+			(let identities &bindings/function_identities)
+			(let bucket ((call binding_view_hash file (declaration.and 2147483647i32).to-u32).and heads.len.dec))
+			(let-mut link heads[bucket])
+			(while
+				(:doc "Exact canonical keys disambiguate hash collisions while original ordinal order preserves first match.")
+				link.gtz
+				(body
+					(let ordinal link.dec)
+					(let identity identities[ordinal])
+					(if ((identity/file.eq file).and (identity/declaration.eq declaration))
+						(then (return ordinal.to-i32)))
+					(link.set identity/next)))
+			(return -1i32)))
+
 	(fn find_graph_function
 		(:doc `Resolve a file-local spelling to its defining scalar function.
 
 		The graph binding records the defining file and an original tree row.
-		The scalar table keeps exactly one registered signature for that pair.`)
+		The first registered signature for that pair wins. A body pass provides
+		an index scoped to its immutable function-table loan; other callers scan.`)
 		(params (arena &[]u8) (functions &[]ScalarFunction)
 			(bindings (mut BindingView)) (owner i32) (base u32)
 			(spelling &[]u8) (start u32) (end u32))
@@ -218,6 +274,11 @@
 				chosen.ltz
 				(then (return -1i32)))
 			(let binding (call binding_view_row &bindings chosen.to-u32))
+			(let heads &bindings/function_heads)
+			(if
+				(:doc "Only the immutable body pass activates this directory; earlier registration can still append signatures.")
+				heads.len.gtz
+				(then (return (call find_indexed_function &bindings binding/file binding/declaration))))
 			(return (call find_defining_function &functions
 				binding/file binding/declaration))))
 
