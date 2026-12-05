@@ -113,7 +113,8 @@ The ready batch left `sys/select.h`, `pthread.h`, `ndbm.h`, `libgen.h`, and
 `regex.h` excluded. The bounded pthread query follow-up below adds a partial
 provider without a pthread identity or synchronization API. The central `aio.h`, `complex.h`, `iconv.h`,
 `setjmp.h`, `stdckdint.h`, `stdfix.h`, `sys/uio.h`, and `sys/un.h` interfaces
-also remain outside this batch. The focused termios control-character follow-up
+also remain outside this batch. The focused libgen follow-up below exposes
+owned pathname-component snapshots through existing contracts. The focused termios control-character follow-up
 exposes immediate indexed storage through the selected native extent.
 
 ## Source forms
@@ -1572,6 +1573,32 @@ their independent checks. The matching IPv4 legacy functions use this same rule.
 | `<monetary.h>` | `strfmon` and optional `strfmon_l` use a checked byte capacity and a scalar variadic tail. The fixture compares the native count and formatted bytes and checks short capacity. `strfmon_l` lends a present locale from `<locale.h>`. glibc exposes it in the POSIX.1-2008, X/Open 700 and GNU profiles. On Darwin, the fixture enables the SDK's extended locale declarations. Strict profiles without the declaration report the original selection span. |
 | `<endian.h>` | Bundled on Linux. `BIG_ENDIAN`, `LITTLE_ENDIAN`, `BYTE_ORDER`, and the glibc extension `PDP_ENDIAN` are optional C integer macros. All twelve host/big/little conversions use the defining `UInt16`, `UInt32`, and `UInt64` types from `<stdint.h>` and the checked optional macro contract. Glibc 2.41 supplies these macros on aarch64 and x86-64 in the GNU and default-source profiles and unrestricted GNU dialects. Strict ISO, POSIX.1-2008, POSIX.1-2024, and X/Open profiles hide them in the tested C11, C17, and C23 modes. The installed fixture compares every member with direct C and verifies unavailable constants and calls at their selectors. The macOS 27.2 SDK has no top-level `<endian.h>`. [LLVM libc checklist](https://libc.llvm.org/headers/endian.html) |
 
+## Bundled `<libgen.h>` pathname components
+
+`basename` and `dirname` use the existing mutable `c-ext-cstr` input and
+owned `c-ext-snapshot cstr` result. The bridge copies native input mutations
+back and snapshots returned text before either caller or libc storage can be
+reused. The optional owner preserves native absence; native `errno` remains
+observable. An empty live view follows the native empty-path rule. A raw null
+input is not accepted. Callers remain responsible for any native concurrency
+requirements; an owned result does not make the underlying call thread-safe.
+
+The header's POSIX `basename` contract is selected, including under GNU feature
+flags. This is separate from the GNU `<string.h>` spelling. The fixture compares
+both members' results and complete input mutations with direct C under identical
+flags, including trailing/repeated slashes, the implementation-defined double
+slash, UTF-8 and long paths. Owned results survive input reuse, later native calls
+and input scope exit. Bundled and project declarations share type, null and
+named-loan controls. C11/C17/C23 profile coverage uses the normal installed
+compiler, with a separate O3 ASan/UBSan case. Native execution is local Darwin;
+Linux execution belongs to the existing header CI group.
+
+Nonstandard caller-output variants and nullable raw inputs remain outside this
+mutable-text slice; each needs its own output extent or nullable conversion
+contract and behavior cases. No native returned pointer escapes into Wove.
+[LLVM libgen checklist](https://libc.llvm.org/headers/libgen.html) ·
+[Native pathname-component semantics](https://man7.org/linux/man-pages/man3/dirname.3.html)
+
 ## Scalar wide-character interfaces
 
 The initial `<wctype.h>` slice exposes twelve classifiers (`iswalnum`,
@@ -2045,7 +2072,7 @@ This limitation is no longer a missing constant-extent or snapshot contract.
 | `<wctype.h>` integer `wctype_t` descriptors | Linux and Darwin explicit-locale Class descriptors retain provenance through existing generic contracts. Cross-header imports preserve the canonical declaration and owner. Global-locale invalidation stays separate; see the focused Class section below. |
 | `<wctype.h>` `wctrans_t` descriptors | Preserve the borrowed pointer representation on glibc, the integer representation on Darwin, and the locale association/lifetime on both. |
 | `<wchar.h>` and `<uchar.h>` | Wide text and stateful conversion need wide string representation and exact nullable buffer and state contracts. Wide formatted I/O also uses `va_list`. |
-| `<utmpx.h>` and `<libgen.h>` | The libc-returned records or strings have storage lifetimes tied to iteration, locale, or subsequent calls. `basename` and `dirname` can also return aliases into the caller's mutable path. |
+| `<utmpx.h>` | The libc-returned records have storage lifetimes tied to iteration or subsequent calls. |
 | `<threads.h>` and `<sys/uio.h>` | `thrd_create` and `tss_create` retain C callbacks. `readv` needs a native record vector containing nested mutable buffer loans. |
 | `<sys/un.h>` and `<sys/mman.h>` | `SUN_LEN` needs a terminating NUL within the fixed `sun_path` field and is an optional function-like macro. `mmap` uses a non-null failure sentinel and `munmap` needs the retained mapping length. |
 | `<stdckdint.h>` and `<stdbit.h>` | The generic macros require the selected C integer types. `ckd_add` and its peers permit independently typed operands and a writable result, and the generic bit macros select their operation from the operand's unsigned type. |
