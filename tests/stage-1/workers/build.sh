@@ -22,9 +22,6 @@ while IFS= read -r flag || [ -n "$flag" ]; do
 	esac
 done < "$fixtures/native.flags"
 
-# Emit directly through the Python seed, independently of TEST_COMPILER.
-"$python" "$root/stage-1/wovec.py" "$fixtures/retained.wove" > "$build/retained.c"
-
 # Interpose only the runtime translation unit, leaving the oracle's real host calls intact.
 (
 	while IFS= read -r flag || [ -n "$flag" ]; do
@@ -36,10 +33,14 @@ done < "$fixtures/native.flags"
 	"$clang" "$@" -I "$root/runtime" -c "$root/runtime/wove_runtime.c" -o "$build/runtime.o"
 )
 
-# Link the native ledgers into the emitted seed program with the same external flags.
-"$clang" "$@" -I "$root/runtime" -I "$fixtures" "$build/retained.c" \
-	"$fixtures/probe.c" "$build/runtime.o" -o "$build/retained"
-
-# Reuse the common exact status/stream recipe for the manifest-owned argument vectors.
-"$python" "$root/tests/stage-2/cli/native/host_recipe.py" "$build/retained" "$fixtures/cases.jsonc"
+# Both subjects share one runtime setup while retaining independent process-local ledgers.
+for subject in retained ready; do
+	# Emit directly through the Python seed, independently of TEST_COMPILER.
+	"$python" "$root/stage-1/wovec.py" "$fixtures/$subject.wove" > "$build/$subject.c"
+	# Link the native ledger into each emitted subject with the same external flags.
+	"$clang" "$@" -I "$root/runtime" -I "$fixtures" "$build/$subject.c" \
+		"$fixtures/probe.c" "$build/runtime.o" -o "$build/$subject"
+	# Reuse the common exact status/stream recipe for the manifest-owned argument vectors.
+	"$python" "$root/tests/stage-2/cli/native/host_recipe.py" "$build/$subject" "$fixtures/cases.jsonc"
+done
 printf '%s\n' "$build"

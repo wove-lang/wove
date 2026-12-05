@@ -35,20 +35,6 @@ def await_path(name):
         time.sleep(0.005)
 
 
-# Wait until the runner has collected a child whose exit marker is present.
-def await_reap(name):
-    await_path(name)
-    pid = int(Path(name).read_text())
-    end = time.monotonic() + 10
-    while time.monotonic() < end:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return
-        time.sleep(0.005)
-    raise RuntimeError(f"timed out waiting for the runner to reap {pid}")
-
-
 # Publish a complete marker at once so readers never see a partial PID.
 def mark(phase, job):
     marker = Path(f"{phase}-{job}")
@@ -76,8 +62,8 @@ def execute(scenario, streams, job):
         for event, other_job in planned.get("wait", []):
             if event == "started":
                 await_path(f"started-{other_job}")
-            elif event == "reaped":
-                await_reap(f"exiting-{other_job}")
+            elif event == "delivered" and other_job == 1:
+                await_path("delivered")
             else:
                 raise ValueError(f"unsupported rendezvous event {event}")
         for name, spec in streams.items():

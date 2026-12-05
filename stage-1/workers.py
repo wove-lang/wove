@@ -111,6 +111,42 @@ def expression(emitter, node):
 		call = (f"wvrt_worker_spawn_on_record_at_span(wv_seed_worker_{handler.c_name}, {permit.c}, "
 			f"&{job.c}, sizeof({kind}), _Alignof({kind}), {drop_argument(job.kind)}, {site})")
 		return emitter.temporary(WorkerType("receipt", handler.result), call)
+	# Fallible pooled admission uses the ordinary empty-or-original-job enum contract.
+	if tag == "worker:try-spawn-on":
+		from compiler import Record, copyable
+
+		target, queue_node, outcome_node, permit_node, job_node = form(node, arity=5).operands
+		handler = select_handler(emitter, target)
+		queue = emitter.binding(queue_node)
+		outcome = emitter.records.get(identifier(outcome_node))
+		job_type = handler.params[0][1]
+		# The seed needs only the copyable PID record; owning outcomes stay outside this slice.
+		if (not queue.writable or queue.value.kind != WorkerType("queue", handler.result)
+			or not isinstance(outcome, Record) or outcome.worker_variants is None
+			or outcome.fields["payload"].kind is not job_type or not copyable(job_type)):
+			raise SourceError(node.line)
+		permit = emitter.typed(permit_node, PERMIT)
+		job = emitter.typed(job_node, job_type)
+		kind = c_type(job.kind)
+		accepted = emitter.temporary(BOOL,
+			f"wvrt_worker_try_spawn_on_at_span({queue.value.c}, {permit.c}, NULL, wv_seed_worker_{handler.c_name}, "
+			f"&{job.c}, sizeof({kind}), _Alignof({kind}), {site})")
+		rejected = next(index for index, (_, payload) in enumerate(outcome.worker_variants) if payload)
+		return emitter.temporary(outcome,
+			f"({c_type(outcome)}){{.wv_tag = {accepted.c} ? {1-rejected} : {rejected}, .wv_job = {job.c}}}")
+	# Ready access borrows the same pool owner or forwarded capability used for admission.
+	if tag in ("worker:has-ready", "worker:pop-ready"):
+		pool_node, queue_node = form(node, arity=2).operands
+		pool = emitter.binding(pool_node).value
+		queue = emitter.binding(queue_node)
+		if (pool.kind not in (POOL, SUBMISSION) or not isinstance(queue.value.kind, WorkerType)
+			or queue.value.kind.family != "queue" or (tag == "worker:pop-ready" and not queue.writable)):
+			raise SourceError(node.line)
+		pool_c = f"*({pool.c})" if pool.kind == SUBMISSION else pool.c
+		operation = "has_ready" if tag == "worker:has-ready" else "pop_ready"
+		kind = BOOL if tag == "worker:has-ready" else WorkerType("receipt", queue.value.kind.result)
+		return emitter.temporary(kind, f"wvrt_worker_queue_{operation}_at_span({pool_c}, {queue.value.c}, {site})")
+
 	# Queue mutation operates on the original owning slot and consumes a moved receipt.
 	if tag == "worker:push":
 		target, receipt = form(node, arity=2).operands

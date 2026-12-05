@@ -106,12 +106,15 @@
 		(value worker_open_pool_kind)
 		(value worker_permit_move_kind)
 		(value worker_pop_front_kind)
+		(value worker_has_ready_kind)
+		(value worker_pop_ready_kind)
 		(value worker_push_kind)
 		(value worker_queue_kind)
 		(value worker_receipt_move_kind)
 		(value worker_spawn_join_kind)
 		(value worker_spawn_on_kind)
 		(value worker_try_close_kind)
+		(value worker_try_spawn_on_kind)
 		(value worker_try_spawn_kind)))
 
 	(use wove-file "./worker_context.wove" (only worker_context))
@@ -2173,7 +2176,24 @@
 			(let form (call entry_form &source &nodes
 				node kind 24u32))
 			(if form/error.gtz (then (return form)))
-			(let operand form/operand)
+			(let ready ((kind.eq worker_has_ready_kind).or (kind.eq worker_pop_ready_kind)))
+			(let-mut operand form/operand)
+			(let-mut pool -1i32)
+			(if
+				(:doc "A ready operation borrows one live pool owner or forwarded submission capability first.")
+				ready
+				(then
+					(if operand.ltz (then (return (call entry_at node -1i32 24u32))))
+					(pool.set operand)
+					(let checked (call plan_local storage_value_lookup &source &nodes nodes[pool.to-u32] worker_pool_type pool caller statement
+						&parameters &records &statements (&mut expressions) (&mut loan_context)))
+					(if checked/error.gtz (then (return checked)))
+					(let type expressions[pool.to-u32]/type)
+					(if
+						(:doc "A pool CV can be observed through the same borrowed capability that admits its jobs.")
+						((type.not-eq worker_pool_type).and ((call is_worker_pool_reference type).not))
+						(then (return (call entry_at nodes[pool.to-u32] -1i32 24u32))))
+					(operand.set nodes[pool.to-u32]/next_sibling)))
 			(if
 				(:doc "Both forms operate on exactly one existing queue slot.")
 				(operand.ltz.or (i32:not-ltz nodes[operand.to-u32]/next_sibling))
@@ -2184,13 +2204,14 @@
 				&parameters &records &statements (&mut expressions) (&mut loan_context)))
 			(if checked/error.gtz (then (return checked)))
 			(let queue expressions[index.to-u32])
-			(let pop (kind.eq worker_pop_front_kind))
+			(let pop ((kind.eq worker_pop_front_kind).or (kind.eq worker_pop_ready_kind)))
 			(if
 				(:doc "The queue stays live. Only removal needs permission to modify it.")
 				((queue/type.not-eq worker_queue_type).or
 					(pop.and queue/mutable_place.not))
 				(then (return (call entry_at reference -1i32 24u32))))
 			(let-mut type 5u32)
+			(if (kind.eq worker_has_ready_kind) (then (type.set 12u32)))
 			(let-mut result 0i32)
 			(if
 				(:doc "The popped receipt must immediately acquire a lexical cleanup slot.")
@@ -2209,7 +2230,7 @@
 						((call value_matches_type expected type).not)
 						(then (return (call entry_at node -1i32 24u32))))))
 			(expressions.set index.to-u32
-				(call worker_expression kind type queue/target -1i32 result
+				(call worker_expression kind type queue/target pool result
 					node caller view_start))
 			(return (call entry_at node index 0u32))))
 
@@ -2261,13 +2282,12 @@
 	(fn plan_worker_try_spawn
 		(:doc "Resolve the named handler, borrow the result queue, and consume a job into its exact outcome.")
 		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)
-			(index i32) (expected u32) (statement i32) (caller ScalarFunction) (view_start u32)
+			(index i32) (kind u32) (expected u32) (statement i32) (caller ScalarFunction) (view_start u32)
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
 			(bindings (mut BindingView)) (records &[]ScalarRecord) (statements &[]ScalarStatement)
 			(expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext)))
 		(returns EntryRead)
 		(body
-			(let kind worker_try_spawn_kind)
 			(let form (call entry_form &source &nodes node kind 24u32))
 			(if form/error.gtz (then (return form)))
 			(let head form/operand)
@@ -2296,7 +2316,17 @@
 			(let outcome queue_node/next_sibling)
 			(if outcome.ltz (then (return (call entry_at node -1i32 24u32))))
 			(let outcome_node nodes[outcome.to-u32])
-			(let job outcome_node/next_sibling)
+			(let-mut job outcome_node/next_sibling)
+			(let-mut permit -1i32)
+			(if
+				(:doc "The pooled path consumes its permit before evaluating the ordinary owned job.")
+				(kind.eq worker_try_spawn_on_kind)
+				(then
+					(permit.set job)
+					(let checked (call plan_worker_permit &source &nodes node permit caller statement view_start
+						&parameters &records &statements (&mut expressions) (&mut loan_context)))
+					(if checked/error.gtz (then (return checked)))
+					(job.set checked/operand)))
 			(if
 				(:doc "The outcome type precedes exactly one evaluated job, as in a recoverable append.")
 				(job.ltz.or (i32:not-ltz nodes[job.to-u32]/next_sibling))
@@ -2337,10 +2367,12 @@
 						(then (operand_kind.set pending_exact_move)))))
 			(expressions.set job.to-u32 (call expression_row operand_kind job_type -1i32 -1i32 0u32 0u32 (bool false)))
 			(let transport (call worker_receipt_result job_type result))
-			(let operation (call worker_expression kind type target job transport
+			(let-mut first job)
+			(if (kind.eq worker_try_spawn_on_kind) (then (first.set permit)))
+			(let operation (call worker_expression kind type target first transport
 				node caller view_start))
 			(expressions.set index.to-u32
-				(ScalarExpression:new (kind kind) (type type) (target target) (first job)
+				(ScalarExpression:new (kind kind) (type type) (target target) (first first)
 					(start operation/start) (end operation/end)
 					(negative shape/rejected.eqz) (borrowed_owner (bool false))
 					(mutable_place (bool false)) (projection slot/target)
@@ -5835,9 +5867,9 @@
 					&records (&mut expressions)))))
 			(if
 				(:doc "Fallible launch reserves the queue while checking the evaluated job.")
-				(tag.eq worker_try_spawn_kind)
+				((tag.eq worker_try_spawn_kind).or (tag.eq worker_try_spawn_on_kind))
 				(then (return (call plan_worker_try_spawn &source &nodes
-					node index expected statement caller view_start
+					node index tag expected statement caller view_start
 					&functions &parameters (&mut bindings)
 					&records &statements (&mut expressions) (&mut loan_context)))))
 			(if
@@ -6667,7 +6699,7 @@
 										(&mut bindings) &records
 										(&mut statements) (&mut expressions) site_start view_start (&mut loan_context)))))))
 					(let fresh (bool:or (bool:or (bool:or (tag.eq worker_map_kind) (tag.eq 9u32))
-						(bool:or (tag.eq array_try_push_kind) (tag.eq worker_try_spawn_kind)))
+						(bool:or (tag.eq array_try_push_kind) ((tag.eq worker_try_spawn_kind).or (tag.eq worker_try_spawn_on_kind))))
 						(bool:or (bool:or (tag.eq worker_spawn_join_kind) (call is_worker_collect tag))
 							(tag.eq conditional_value))))
 					(let construct (((tag.eq array_remove_kind).or (tag.eq array_replace_kind)).or

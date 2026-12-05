@@ -6,9 +6,14 @@
 	(use wove-file "../ir/expression/kinds.wove" (only
 		(value worker_map_kind)
 		(value worker_pop_front_kind)
+		(value worker_has_ready_kind)
+		(value worker_pop_ready_kind)
 		(value worker_spawn_kind)
 		(value worker_spawn_on_kind)
+		(value worker_try_spawn_on_kind)
 		(value worker_try_spawn_kind)))
+
+	(use wove-file "../source/types.wove" (only (value worker_pool_type)))
 
 	(use wove-file "./prepared/helpers.wove" (only (type PreparedHelpers) (type WorkerAdapter)))
 
@@ -44,8 +49,11 @@
 	(use wove-file "./runtime.wove" (only close_runtime_call))
 
 	(let queue_pop_front_call "wvrt_worker_queue_pop_front_at_span(")
+	(let queue_has_ready_call "wvrt_worker_queue_has_ready_at_span(")
+	(let queue_pop_ready_call "wvrt_worker_queue_pop_ready_at_span(")
 	(let queue_length_member "->wvrt_length")
 	(let spawn_on_record_call "wvrt_worker_spawn_on_record_at_span(")
+	(let try_spawn_on_call "(wvrt_worker_try_spawn_on_at_span(")
 	(let try_spawn_call "(wvrt_worker_try_spawn_at_span(")
 	(let no_direct_handler "NULL,")
 	(let no_worker_adapter ",NULL,")
@@ -83,18 +91,32 @@
 	(let linked_worker_adapters 2u8)
 
 	(fn write_worker_queue_access
-		(:doc "Inspect the live queue or remove its oldest receipt at the original Wove site.")
-		(params (source &[]u8) (nodes &[]SourceNode) (row ScalarExpression) (tree_base i32)
+		(:doc "Inspect the live queue or transfer an oldest or completed receipt at the original Wove site.")
+		(params (source &[]u8) (nodes &[]SourceNode) (row ScalarExpression) (tree_base i32) (expressions &[]ScalarExpression)
 			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
-			(let pop (row/kind.eq worker_pop_front_kind))
+			(let ready ((row/kind.eq worker_has_ready_kind).or (row/kind.eq worker_pop_ready_kind)))
+			(let pop ((row/kind.eq worker_pop_front_kind).or ready))
 			(let-mut cursor offset)
 			(if
-				(:doc "Only removal can fail and needs a checked runtime call.")
+				(:doc "Readiness and removal validate the caller's queue at the original source span.")
 				pop
-				(then (cursor.set (call c_literal_text &queue_pop_front_call
-					(&mut output) cursor writing))))
+				(then
+					(if
+						(:doc "Ready access observes the publisher pool before the borrowed queue.")
+						ready
+						(then
+							(if
+								(:doc "The pure predicate and consuming take share one pool/queue operand layout.")
+								(row/kind.eq worker_has_ready_kind)
+								(then (cursor.set (call c_literal_text &queue_has_ready_call (&mut output) cursor writing)))
+								(else (cursor.set (call c_literal_text &queue_pop_ready_call (&mut output) cursor writing))))
+							(let borrowed (expressions[row/first.to-u32]/type.not-eq worker_pool_type))
+							(if borrowed (then (cursor.set (call c_byte (&mut output) cursor 42u8 writing))))
+							(cursor.set (call write_temporary_name &nodes row/first (&mut output) cursor &name_plan writing))
+							(cursor.set (call c_byte (&mut output) cursor 44u8 writing)))
+						(else (cursor.set (call c_literal_text &queue_pop_front_call (&mut output) cursor writing))))))
 			(cursor.set (call write_local_name &source &nodes
 				row/target tree_base
 				(&mut output) cursor &name_plan writing))
@@ -359,7 +381,7 @@
 			(let first row/first)
 			(if
 				(:doc "The permit is outside the adapter's formal arguments.")
-				(row/kind.eq worker_spawn_on_kind)
+				((row/kind.eq worker_spawn_on_kind).or (row/kind.eq worker_try_spawn_on_kind))
 				(then (return nodes[first.to-u32]/next_sibling)))
 			(return first)))
 
@@ -425,12 +447,24 @@
 			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
 		(returns WriteResult)
 		(body
-			(let open (call c_literal_text &try_spawn_call
-				(&mut output) offset writing))
+			(let-mut open offset)
+			(let pooled (row/kind.eq worker_try_spawn_on_kind))
+			(let job (call worker_job_index &nodes row))
+			(if
+				(:doc "Only pooled submission passes the already captured consumed reservation.")
+				pooled
+				(then (open.set (call c_literal_text &try_spawn_on_call (&mut output) offset writing)))
+				(else (open.set (call c_literal_text &try_spawn_call (&mut output) offset writing))))
 			(let queue (call write_local_name &source &nodes
 				row/projection tree_base
 				(&mut output) open &name_plan writing))
 			(let-mut cursor (call c_byte (&mut output) queue 44u8 writing))
+			(if
+				(:doc "The permit belongs to the scheduler rather than the handler's job ABI.")
+				pooled
+				(then
+					(cursor.set (call write_temporary_name &nodes row/first (&mut output) cursor &name_plan writing))
+					(cursor.set (call c_byte (&mut output) cursor 44u8 writing))))
 			(if
 				(:doc "Choose one callback with its exact C signature and leave the other empty.")
 				(call is_record_worker_launch row)
@@ -446,7 +480,7 @@
 					(cursor.set (call c_literal_text &no_worker_adapter
 						(&mut output) cursor writing))))
 			(cursor.set (call write_worker_job_argument &source &nodes
-				&records job_type row/first
+				&records job_type job
 				(&mut output) cursor &name_plan writing))
 			(let condition (call close_runtime_call (&mut output) cursor
 				row/auxiliary_first row/start row/end writing))
@@ -454,7 +488,7 @@
 			(if row/negative (then (rejected.set 0i32)))
 			(return (call close_transfer_outcome &source &nodes
 				&records row/type rejected
-				row/first (&mut output) condition &name_plan writing))))
+				job (&mut output) condition &name_plan writing))))
 
 	(struct WorkerSelection
 		(:doc "Return the populated first-launch prefix and whether any checked operation needs record-worker declarations.")
@@ -485,7 +519,7 @@
 				(let row) &expressions
 				(body
 					(declarations.set (declarations.or
-						((row/kind.eq worker_try_spawn_kind).or
+						(((row/kind.eq worker_try_spawn_kind).or (row/kind.eq worker_try_spawn_on_kind)).or
 							((call worker_collection_record row).gtz))))
 					(if
 						(:doc "A repeated launch reuses the first adapter even through an imported alias.")

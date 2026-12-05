@@ -447,6 +447,27 @@ block before moving or closing its owner. Pool, permit and receipt owners
 otherwise keep their inferred types; no by-value `worker-pool` type or mutable
 submission reference is introduced.
 
+`(worker:has-ready pool pending)` borrows a pool and a receipt queue and reports
+whether any member has completed. It neither consumes a receipt nor resets its
+completion state. `(worker:pop-ready pool pending)` waits for any completed
+member and transfers that existing receipt to a fresh inferred local, for an
+ordinary `worker:join`. An empty query is false; popping an empty queue traps.
+Every nonempty member must belong to the supplied pool. Dedicated receipts and
+mixed-pool queues retain their existing joins but cannot use these ready
+operations. A shared pool submission capability can supply the pool operand.
+Notifications are scoped to the caller's queue; unrelated pool completions do
+not satisfy its predicate. No numeric receipt token escapes into Wove.
+
+`(worker:try-spawn-on handler pending Outcome (move permit) job)` uses the same
+caller-declared empty-success/original-job enum as `worker:try-spawn` and the
+same exact handler and queue types. It consumes a valid permit on either
+outcome. Admission failure keeps the original evaluated job in the rejected
+variant and leaves queue membership unchanged. The ordinary explicit move is
+required for an existing owning job. Results still use normal receipt joins.
+The pool's waiting limit counts queued jobs and unused permits; a rolling
+consumer that needs a total running-plus-queued bound must also cap its own
+outstanding receipts.
+
 `(worker:map-on &pool &context handler (move jobs))` blocks until a pooled
 batch has finished. The named ordinary Wove handler takes the immutable context
 first and one owned job second; its owned result becomes one element of the

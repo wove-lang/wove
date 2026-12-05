@@ -198,6 +198,8 @@ Handlers take/return one owned array or named Wove struct; move existing jobs. B
 | Blocking shared-context batch | `(worker:map-on &pool &context digest (move jobs))`. |
 | Queue receipts | `worker:receipt-queue`, `worker:push`, `worker:join-all`. |
 | Recover launch failure | `(worker:try-spawn digest pending Launch (move job))`; caller-declared outcome enum. |
+| Observe/take a ready receipt | `(worker:has-ready pool pending)`, `(let receipt (worker:pop-ready pool pending))`. |
+| Recover pooled admission failure | `(worker:try-spawn-on digest pending Launch (move permit) (move job))`. |
 | Reuse threads | `worker:open-pool`, `worker:try-reserve` / `worker:reserve-wait`, `worker:spawn-on`, `worker:try-close`. |
 | Start workers on demand | `(worker:open-lazy-pool jobs waiting)`; `u32` limits, one queue for every budget. [Pool rules](docs/language-notes.md#worker-pools). |
 | Lend submission access | `(params (submission &worker-pool))`, called with `&pool`; no close, move or escape. |
