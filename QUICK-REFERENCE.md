@@ -222,6 +222,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Native record argument | `(params (value Pair))`; pass a complete non-owning native record by value under its declared C ABI. |
 | C-string parameter | `(:pragma (c-ext-cstr path))` on the bridge function. |
 | Owned handle | `(type File (:pragma (c-ext-owned (drop fclose))) (c-type "FILE *"))`. |
+| Native array call bound | `(c-ext-array buffer COUNT)` accepts a literal, integer parameter or selected native integer constant. Parameter names win; imported constant aliases keep the original C name. Capacity is checked before C without narrowing. Input nullability stays separate. |
 | Helper borrows | `&File` / `(mut File)` retain the exact native owner; forward with `&` / `&mut`. |
 | Macro call | `(:pragma (c-ext-macro))`; declared Wove signature, Clang-owned expansion. |
 | Shared-library export | `(:pragma (c-ext-export))` plus an `entry.lib` source; Clang validates the complete public header in C and C++20. |

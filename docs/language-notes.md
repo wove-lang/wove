@@ -442,6 +442,20 @@ that declaration under the same ordered header context. Type and value selectors
 keep separate namespaces. Callable and mutable-global imports remain outside
 this bridge-local constant rule.
 
+
+Native call array bounds use the same canonical native integer constant
+contract: `(c-ext-array buffer COUNT)` accepts a constant in the defining
+bridge, including a bridge-local imported or renamed constant. A same-named
+parameter takes precedence and retains its existing integer/access checks.
+Literal and parameter bounds keep their existing behavior. The native bound
+is evaluated once by the width-preserving extent check before entering C;
+negative, oversized and insufficient capacities trap without truncation.
+The original pointer and other native operands are unchanged. Shared and
+mutable views retain their element identity and ordinary loan rules.
+This does not make input arrays nullable. Returned `cstr` snapshots can still
+represent null separately from a present empty string and own their copied
+bytes independently of the caller buffer.
+
 Native inline fields support immediate `len`, `get`, and `set` operations on
 the original record storage. Scalar typedef elements retain their nominal
 identity, selected native size and C qualifiers. Stores require mutable Wove
