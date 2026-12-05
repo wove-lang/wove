@@ -12,7 +12,9 @@
 
 	(use wove-file "./expression_rows.wove" (only (type ScalarExpression)))
 
-	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../source/scan.wove" (only (type SourceNode) (type Token)))
+
+	(use wove-file "../source/strings.wove" (only decode_string))
 
 	(use wove-file "../source/types.wove" (only builtin_type_keyword is_builtin_integer is_128bit_integer))
 
@@ -307,13 +309,34 @@
 				(then (return (call invariant_literal_integer &source initializer))))
 			(return unknown)))
 
+	(fn invariant_literal_length
+		(:doc "Count decoded bytes only for a checked string literal or its exact immutable module origin, including selected imported aliases.")
+		(params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement)
+			(expressions &[]ScalarExpression) (value i32)) (returns ArrayExtent)
+		(body
+			(let origin (call invariant_value_origin &nodes &statements
+				expressions[value.to-u32] value))
+			(if origin.ltz (then (return (call no_array_extent))))
+			(let row expressions[origin.to-u32])
+			(if
+				(:doc "Local aliases, formals, calls and mutable storage cannot acquire a literal proof from their spelling or current contents.")
+				(((row/kind.eqz.and (row/type.eq 34u32)).and
+					(nodes[origin.to-u32]/kind.eq 2u32)).not)
+				(then (return (call no_array_extent))))
+			(let-mut bytes ([]u8:alloc (row/end.sub row/start)))
+			(let token (Token:new (kind 2u32) (start row/start) (end row/end) (error 0u32) (reason 0u32)))
+			(let decoded (call decode_string &source token (&mut bytes)))
+			(if decoded/error.gtz (then (return (call no_array_extent))))
+			(return (call array_extent decoded/written))))
+
 	(fn invariant_length
-		(:doc "Use an exact layout, a bound embed, a fresh allocation or a checked descriptor extent.")
+		(:doc "Use existing exact extents, then decode a literal-backed immutable byte view when its length is otherwise unknown.")
 		(params (source &[]u8) (nodes &[]SourceNode) (files &[]SuppliedFile)
 			(bindings (mut BindingView)) (parameters &[]ScalarParameter) (records &[]ScalarRecord)
-			(expressions &[]ScalarExpression) (row ScalarExpression))
+			(statements &[]ScalarStatement) (expressions &[]ScalarExpression) (value i32))
 		(returns ArrayExtent)
 		(body
+			(let row expressions[value.to-u32])
 			(if
 				(:doc "The checked fixed-array type determines length independently of the stored elements.")
 				(call is_record_type row/type)
@@ -332,8 +355,11 @@
 						(count/known.and count/negative.not)
 						(then (return (call array_extent count/magnitude/low))))
 					(return (call no_array_extent))))
-			(return (call known_loan_extent &source &nodes
-				row &parameters &expressions))))
+			(let extent (call known_loan_extent &source &nodes
+				row &parameters &expressions))
+			(if extent/known (then (return extent)))
+			(return (call invariant_literal_length &source &nodes
+				&statements &expressions value))))
 
 	(fn invariant_allocation
 		(:doc "Identify the layout an allocator initializes on success and whether the extent is known to be positive.")
