@@ -145,6 +145,12 @@ type; all but the final suffix are zero-argument operations. For example,
 `(call next).inc.to-u32` applies `inc`, then converts that result to `u32`.
 A parenthesized outer operation takes its written arguments after the suffix.
 
+Typed integer literals can also begin receiver expressions: `(1u64.shl shift)`,
+`(-1i32.sub value).to-u32`, and either `1u32.inc` or `(1u32.inc)`.
+The suffix fixes the exact integer type. Decimal, hexadecimal, binary and
+separator spellings keep the ordinary literal validation and target capability
+rules. This does not admit `(1i32)` grouping or float-literal receiver syntax.
+
 The dot must touch `)`, and its operation name must touch the dot. Whitespace
 separates expressions: `((call next) .inc)` is invalid. The receiver must already
 be a valid expression; `(value)` and extra parentheses do not introduce grouping.

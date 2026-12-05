@@ -1,0 +1,92 @@
+(module source_integer_words
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Locate integer word boundaries without type lookup or source-tree dependencies.")
+
+	(use wove-file "../text/hex.wove" (only hex_digit_value))
+
+	(struct IntegerAtom
+		(:doc "Identify the digit range and radix of an integer before validating any typed suffix.")
+		(fields (digits u32) (end u32) (radix i32)))
+
+	(fn integer_magnitude_start
+		(:doc "Skip an optional leading minus within the supplied atom.")
+		(params (source &[]u8) (start u32) (end u32)) (returns u32)
+		(body
+			(if ((start.lt end).and (u8:eq source[start] 45u8))
+				(then (return start.inc)))
+			(return start)))
+
+	(fn integer_radix
+		(:doc "Select a case-insensitive hexadecimal or binary prefix after the sign, with decimal as the default.")
+		(params (source &[]u8) (magnitude u32) (end u32)) (returns i32)
+		(body
+			(if
+				(:doc "Both prefix bytes must fit and the first must be zero.")
+				((u32:lt 1u32 (end.sub magnitude)).and
+					(u8:eq source[magnitude] 48u8))
+				(then
+					(let tag source[magnitude.inc])
+					(if ((tag.eq 120u8).or (tag.eq 88u8)) (then (return 16i32)))
+					(if ((tag.eq 98u8).or (tag.eq 66u8)) (then (return 2i32)))))
+			(return 10i32)))
+
+	(fn radix_digits_start
+		(:doc "The first digit follows the sign and any two-byte radix prefix.")
+		(params (magnitude u32) (radix i32)) (returns u32)
+		(body
+			(if (radix.eq 10i32) (then (return magnitude)))
+			(return (magnitude.add 2u32))))
+
+	(fn integer_atom
+		(:doc `Find the candidate magnitude before an optional type suffix.
+
+		Keep underscores and out-of-radix decimal digits in the candidate
+		so validation can report a malformed value on the original atom.`)
+		(params (source &[]u8) (start u32) (end u32)) (returns IntegerAtom)
+		(body
+			(let magnitude (call integer_magnitude_start &source start end))
+			(let radix (call integer_radix &source magnitude end))
+			(let digits (call radix_digits_start magnitude radix))
+			(let-mut cursor digits)
+			(let-mut scan_radix 10i32)
+			(if (radix.eq 16i32) (then (scan_radix.set 16i32)))
+			(while
+				(:doc "A suffix begins at the first byte outside the candidate digit alphabet.")
+				(cursor.lt end)
+				(body
+					(let byte source[cursor])
+					(let digit (call hex_digit_value byte))
+					(let separator ((byte.eq 95u8).and
+						((digits.lt cursor).or (radix.not-eq 10i32))))
+					(if
+						(:doc "In an unprefixed atom, a leading underscore belongs outside the magnitude.")
+						(separator.not.and
+							(digit.ltz.or (digit.not-lt scan_radix)))
+						(then (return (IntegerAtom:new (digits digits) (end cursor) (radix radix)))))
+					(cursor.set cursor.inc)))
+			(return (IntegerAtom:new (digits digits) (end cursor) (radix radix)))))
+
+
+	(fn integer_receiver_prefix_end
+		(:doc "Separate an explicitly suffixed integer candidate from its first receiver dot; ordinary literal checking owns type, digit and range validity.")
+		(params (source &[]u8) (start u32) (end u32)) (returns u32)
+		(body
+			(let magnitude (call integer_magnitude_start &source start end))
+			(if (magnitude.not-lt end) (then (return start)))
+			(let first source[magnitude])
+			(if ((first.lt 48u8).or (first.gt 57u8)) (then (return start)))
+			(let atom (call integer_atom &source start end))
+			(if (atom/end.not-lt end) (then (return start)))
+			(let suffix source[atom/end])
+			(if ((suffix.not-eq 105u8).and (suffix.not-eq 117u8)) (then (return start)))
+			(let-mut cursor atom/end.inc)
+			(let width_start cursor)
+			(while (cursor.lt end)
+				(body
+					(let byte source[cursor])
+					(if ((byte.lt 48u8).or (byte.gt 57u8)) (then (break)))
+					(cursor.set cursor.inc)))
+			(if ((cursor.eq width_start).or (cursor.not-lt end)) (then (return start)))
+			(if (u8:not-eq source[cursor] 46u8) (then (return start)))
+			(return cursor))))
