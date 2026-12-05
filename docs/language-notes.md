@@ -474,6 +474,24 @@ operations and their handler signatures are unchanged.
 | Bind a native scalar typedef | `(type Sample (c-type "sample_t"))`. Clang classifies the underlying integer, `float`, `double`, or `long double` in the selected header and target context. The native spelling and ABI remain intact through Wove parameters, results, locals, and borrows. Native integer aliases also retain their exact identity in Wove struct fields, including records nested inside other value layouts. |
 | Describe a native inline scalar field | `(struct Record (c-type "NativeRecord") (fields (words ([] Sample 4))))`. A positive literal or a native integer constant declared in the same provider supplies the extent; Clang interprets the native expression and element type in emitted C. Existing `char` and `u8` fields keep their byte access behavior. |
 | Lend a native owner to a helper | An ordinary Wove function can take `(& File)` or `(mut File)`, then use `&` or `&mut` to forward the loan to another helper or native call. The exact defining owner type is preserved, including through import aliases. |
+| Return a shared native handle | A concrete Wove function can declare `(params (source &File)) (returns &File (from source))` and return `(& source)`. The result keeps the exact defining pointer-owner type and the caller's original lender loan. |
+
+A shared native handle result can be forwarded, retained in an immutable local,
+and passed to an exact shared native-owner formal. Immutable copies preserve
+the original lender; they do not borrow the preceding pointer variable's slot.
+The original owner alone performs cleanup. Its move, close, replacement,
+initialization and exclusive borrowing remain blocked through the retaining
+local's block, even after its last read. A local owner cannot escape through a
+return contract naming another formal. A source formal must be explicitly
+shared and name the same original owner declaration; equal C spellings do not
+make two declarations interchangeable.
+
+This result form applies to declared pointer owners whose shared parameter
+carrier is already supported. Mutable results, native storage-owner references,
+aggregate fields, arrays, generic transport, callbacks and exported C results
+do not acquire new transport support. Native pointee contents remain opaque;
+operations requiring unavailable retaining facts remain rejected.
+
 
 Bridge declarations are trusted 100%, for bundled and user bridges alike. Wove checks
 calls, types, arity, ownership, and lifetimes against the declared Wove bridge.
