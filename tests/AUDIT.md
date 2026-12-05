@@ -76,7 +76,8 @@ actual253 helper and qualified b30 producer are reused; no product is rebuilt
 or historical measurement relabelled. Source probes increase 43 → 45 and
 observed Clang launches 51 → 53 for live exact-fit validation. Native work stays
 16 compile/links and workspaces, with 18 executions. Observed wall time is
-11.13 → 9.69 seconds and CPU 6.38 → 6.20 seconds; slower observations remain,
+11.13 → 8.82 seconds and CPU 6.38 → 5.41 seconds; earlier slower observations
+retain their original candidate attribution,
 and no saving or statistical speedup is claimed. Native execution is Darwin
 arm64 only. Reserved setup scopes and separate ready deliveries are unchanged.
 
