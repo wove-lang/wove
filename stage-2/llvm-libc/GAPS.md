@@ -2690,6 +2690,9 @@ byte/EOF distinctions and native errno/stream-state parity. Global stdin/stdout
 unlocked variants, retained setbuf/setvbuf storage and a new native lock-guard
 representation are outside this bounded set.
 
+[POSIX stream locking](https://man7.org/linux/man-pages/man3/flockfile.3p.html) ·
+[POSIX unlocked stdio](https://man7.org/linux/man-pages/man3/getc_unlocked.3p.html).
+
 ## Runtime-owned standard stream companions
 
 The POSIX getchar_unlocked and putchar_unlocked bindings operate on stdin and
