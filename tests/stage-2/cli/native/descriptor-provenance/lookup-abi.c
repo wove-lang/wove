@@ -1,6 +1,10 @@
 // Copyright (c) 2026 wove contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+// Internal module headers use the compilation unit's linkage and runtime context.
+#define WOVE_MODULE_FUNCTION
+#include "wove_runtime.h"
+
 #include "fixture.h"
 #include WOVE_LOOKUP_HEADER
 
