@@ -37,7 +37,7 @@ def stage_project(fixtures, project, header, source, standard, flags, macro=None
 		oracle = project / "oracle.h"
 		oracle.write_text(oracle.read_text().replace("TEST_MEMBER", macro))
 	(project / "main.wove").write_text(template.replace("TEST_HEADER", header))
-	build = {"cflags": flags}
+	build = {"cflags": [*flags, "-std=" + standard]}
 	libraries = fixtures / "ldlibs.tsv"
 	# Header-local library dependencies apply only to linking, not native probes.
 	if libraries.is_file():
@@ -46,7 +46,7 @@ def stage_project(fixtures, project, header, source, standard, flags, macro=None
 	# Header-local native sources use the ordinary public link-file profile setting.
 	if links.is_file():
 		build["links"] = [row[0] for row in manifest_rows(links)]
-	config = {"profiles": [{"name": "default", "build": {"default": {"cstd": standard, **build}}}]}
+	config = {"profiles": [{"name": "default", "build": {"default": build}}]}
 	# Native consumers exercise Wove exports through the ordinary public library entry profile.
 	if library:
 		config["profiles"][0]["entry"] = {"lib": {"main.wove": None}}

@@ -5,7 +5,9 @@ static unsigned int native_found_calls;
 static unsigned int companion_calls;
 
 // The selected C standard must expose the same declaration to the probe and build.
-#if (defined(WOVE_DIALECT_C11) && __STDC_VERSION__ == 201112L) || \
+#if defined(WOVE_DIALECT_NATIVE) || \
+    (defined(WOVE_DIALECT_C99) && __STDC_VERSION__ == 199901L) || \
+    (defined(WOVE_DIALECT_C11) && __STDC_VERSION__ == 201112L) || \
     (defined(WOVE_DIALECT_C17) && __STDC_VERSION__ == 201710L) || \
     (defined(WOVE_DIALECT_C23) && __STDC_VERSION__ >= 202000L)
 static inline int native_found(void)

@@ -734,7 +734,6 @@ defaults, profile inheritance and diagnostics as their long spellings:
 | `-r` | `--release` | build, check, test |
 | `-H` | `--human` | build, check, test, format, help |
 | `-J` | `--no-human` | build, check, test, format |
-| `-s` | `--cstd c11\|c17\|c23` | build, check, test |
 | `-D` | `--define NAME[=VALUE]` | build, check, test; repeatable |
 | `-U` | `--clear-defines` | build, check, test; reset |
 | `-f` | `--cflag FLAG` | build, check, test; repeatable |
@@ -773,12 +772,11 @@ Wove lowering. Wove parses Wove; Clang parses C. Clang JSON and structured tool
 records are decoded as data. Wove does not tokenize C source, headers, or
 preprocessor output, or revalidate a bridge against its header.
 
-The selected build mode's `cstd` selects C11, C17, or C23 for capability
-queries and native compilation. Configure it under `build.default`,
-`build.debug`, or `build.release`, alongside `defines` and `cflags`.
-The default is C23; `--cstd` overrides the profile.
-The driver applies the resolved standard after forwarded options at both the
-Clang driver and frontend levels.
+Wove leaves the C dialect to the configured toolchain. Select an explicit mode
+with an ordinary native flag such as `--cflag=-std=c23`, or add `"-std=c17"`
+to the selected build mode's `cflags`. Native compilation and capability
+observations use the same effective option order. With no standard flag,
+Wove adds no driver or frontend dialect override.
 
 Every native `build` and `test` invocation emits cached-ID module C/header
 files and an explicit `modules.json` inventory. Up to the effective jobs budget

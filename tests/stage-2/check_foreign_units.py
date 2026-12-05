@@ -62,7 +62,7 @@ def build(runner, compiler, root, fixture, case, parts, flags=()):
 	target = root / "app"
 	run = subprocess.run([runner, observer, root / "image", target, sys.platform,
 		"", "", "4", str(len(units)), *units, "build", "unused.wove", "-o", target,
-		"--cstd=c11", "--cflag=-O0", "--cflag=-fno-builtin", "--cflag=-I.", *(f"--cflag={flag}" for flag in flags)],
+		"--cflag=-std=c11", "--cflag=-O0", "--cflag=-fno-builtin", "--cflag=-I.", *(f"--cflag={flag}" for flag in flags)],
 		cwd=root, text=True, capture_output=True, check=True, timeout=60)
 	result = tuple(map(int, run.stdout.split()))
 	objects = compiled_objects(root, units)

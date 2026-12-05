@@ -179,7 +179,7 @@ SEED_TARGET := stage-1/target.py
 SEED := stage-1/wovec.py stage-1/syntax.py stage-1/compiler.py stage-1/workers.py stage-1/bridge_types.py stage-1/environment.py stage-1/inputs.py stage-1/make_deps.py $(SEED_TARGET)
 # Quote the seed executable and its separate native argument list for the shell.
 shell_quote = '$(subst ','"'"',$(1))'
-SEED_FRONTEND = WOVE_SEED_CLANG=$(call shell_quote,$(CLANG)) WOVE_SEED_CFLAGS=$(call shell_quote,-std=c11 $(CFLAGS))
+SEED_FRONTEND = WOVE_SEED_CLANG=$(call shell_quote,$(CLANG)) WOVE_SEED_CFLAGS=$(call shell_quote,$(CFLAGS))
 SEED_COMPILER = $(SEED_FRONTEND) $(PYTHON) stage-1/wovec.py
 SEED_EMIT := stage-1/emit.py
 SEED_EMIT_SOURCES := $(SEED_EMIT) stage-1/inputs.py stage-1/syntax.py stage-1/make_deps.py stage-1/environment.py
@@ -1562,7 +1562,7 @@ $(foreach unit,$(SEED_GRAPH_C),$(eval $(call seed_graph_dependencies,$(unit))))
 # Link the first compiler with the ordinary runtime.
 $(BOOTSTRAP_COMPILER): $(STAGE1)/wovec.c $(RUNTIME) $(RUNTIME_HEADER) $(BUILD_COMMAND)
 	@printf 'Building %s\n' "$@"
-	@$(PYTHON) "$(BUILD_COMMAND)" $(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -D_XOPEN_SOURCE=700 -D_DARWIN_C_SOURCE -D_GNU_SOURCE -I runtime \
+	@$(PYTHON) "$(BUILD_COMMAND)" $(call shell_quote,$(CLANG)) $(CFLAGS) -D_XOPEN_SOURCE=700 -D_DARWIN_C_SOURCE -D_GNU_SOURCE -I runtime \
 		-include "$(RUNTIME)" "$<" -o "$@"
 
 # General source and supplied-graph protocols use the final compiler with the original feature context.
@@ -1669,7 +1669,7 @@ $(FINAL_COMPILER): $(NATIVE_COMPILER) $(COMPILER_BUILD_INPUTS) $(BUILD_COMMAND) 
 
 # Use the public final compiler while retaining each unit program's original C mode and flags.
 define build_unit_program
-	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --cstd c11 --clear-cflags \
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags --cflag=-std=c11 \
 		$(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) $(1) -o "$@"
 endef
 
@@ -1696,7 +1696,7 @@ $(SEED_BLAKE2B_PROBE): $(SEED_BLAKE2B_PROBE).c $(STAGE1)/runtime.o Makefile
 
 # The ordinary Wove entry loads each manifest file and retains the original target flags.
 $(CONFIG_PROGRAM): $(CONFIG_FIXTURES)/project.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
-	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --cstd c11 --clear-cflags \
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags --cflag=-std=c11 \
 		$(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) -o "$@"
 
 # The Wove driver preserves argument boundaries and all original resolver assertions.
@@ -1742,10 +1742,10 @@ REQUIRED_BUILD_SOURCES := $(COMPILER_ROOT) $(SOURCE_PROBE_ROOT) $(SEED_SOURCE_AB
 
 $(STAGE1)/runtime.o: $(RUNTIME) $(RUNTIME_HEADER)
 	mkdir -p "$(@D)"
-	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -c "$<" -o "$@"
+	$(call shell_quote,$(CLANG)) $(CFLAGS) -c "$<" -o "$@"
 
 $(STAGE1)/%.fixture.o: $(STAGE1)/%.c $(RUNTIME_HEADER)
-	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime -c "$<" -o "$@"
+	$(call shell_quote,$(CLANG)) $(CFLAGS) -I runtime -c "$<" -o "$@"
 
 $(STAGE1)/%: $(STAGE1)/%.fixture.o $(STAGE1)/runtime.o
 	$(call shell_quote,$(CLANG)) $(CFLAGS) $^ -o "$@"
@@ -1757,7 +1757,7 @@ $(addprefix $(STAGE1)/,scalar.round_trip scalar.convert scalar.wrapping scalar.c
 
 $(STAGE1)/runtime.tracked.o: $(RUNTIME) $(RUNTIME_HEADER)
 	mkdir -p "$(@D)"
-	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -Dmalloc=tracked_malloc -Dcalloc=tracked_calloc \
+	$(call shell_quote,$(CLANG)) $(CFLAGS) -Dmalloc=tracked_malloc -Dcalloc=tracked_calloc \
 		-Dfree=tracked_free -c "$<" -o "$@"
 
 # Exercise rejected descriptor contracts directly at the copy ABI.

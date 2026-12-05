@@ -242,7 +242,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | `wovec inspect references --name answer --file hello.wove` | Checked function/local references and ordinary module-constant reads; `callers` and `callees` select functions. [Queries](stage-2/driver/inspect/README.md). |
 | `wovec inspect expression --file hello.wove --line 6 --column 5` | Exact checked expression/place facts at a saved line and Unicode-scalar column; byte positions remain supported. |
 | `wovec help`, `wovec help build` | Commands / command-specific options. |
-| `--cstd c11\|c17\|c23`, `-s VALUE` | Native C standard; default: C23. Profile/build-mode `"cstd"` overrides the default; argv overrides profiles. Optional types still require target support. |
+| `--cflag=-std=c23`, profile `cflags` | Select a native C dialect through ordinary flags; omitted flags leave the toolchain default. |
 | `--time` | Phase and total wall time on stderr; also profile `"time": true`. [Details](docs/language-notes.md#timing). |
 
 From a compiler checkout, use `build/wovec` if `wovec` is outside your PATH.
