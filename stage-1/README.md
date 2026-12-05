@@ -71,3 +71,9 @@ indices, ranges, and the supported capacity/truncation sites accept this
 spelling; names, nested expressions and element values retain exact typing.
 The seed's supported integer spellings, array layouts and ownership rules stay
 with their existing readers.
+
+The shared compiler's array type constructors normalize only to existing seed
+operations: `([]u8:alloc count)`, nested named element prefixes, and fixed
+`(([]u32 2):new ...)`/`:repeat` receivers. Counts, element eligibility, exact
+extents and canonical lowering retain their existing restrictions; arbitrary
+value postfixes and generic/layout capabilities are not added to the seed.
