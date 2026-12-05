@@ -1671,6 +1671,34 @@ ordinary grouped thread recipes supply that evidence after integration.
 [C thread identity API](https://sourceware.org/glibc/manual/2.41/html_node/ISO-C-Thread-Management.html),
 [C11 thread IDs and reuse, §7.26.5](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf#page=401).
 
+### Whole-string multibyte conversions
+
+`<stdlib.h>` exposes `mbstowcs` and `wcstombs` through existing typed-array
+bounds and authored nullable-output contracts. They reuse canonical `WChar`
+and `Size` from `<stddef.h>` and `Char` from `<stdio.h>`. `mbstowcs` checks a
+shared byte string and counts destination elements; `wcstombs` stages a typed
+wide terminator and counts destination bytes. The caller owns output storage.
+Both preserve raw native `Size` results, error sentinels and `errno`; output
+truncation does not promise a terminating zero or an owned snapshot.
+
+POSIX NULL output sizing ignores the supplied capacity and stores nothing.
+Present views still receive the ordinary pre-call capacity and permission
+checks. Callers coordinate `LC_CTYPE` changes; these whole-string interfaces
+start in the initial conversion state without changing the separate legacy
+single-character conversion states. This does not add restartable state,
+source cursor, reset API, conditional-null or returned-alias contracts.
+[POSIX mbstowcs](https://man7.org/linux/man-pages/man3/mbstowcs.3p.html) and
+[wcstombs](https://man7.org/linux/man-pages/man3/wcstombs.3p.html).
+
+The installed bundled/project fixture uses only explicit Darwin C17 POSIX
+recipes, with ASan/UBSan, exact/truncated outputs, original native results and
+errno, NULL/non-NULL zero capacities, bounds/termination failures and nominal
+permission/type rejections. It restores an owned locale snapshot and errno
+on normal/early cleanup. Darwin C-locale byte 0xff succeeds natively; the
+invalid-byte error is tested separately in an available owned UTF-8 locale.
+This native evidence does not establish other targets' runtime support or
+an ISO-C-wide NULL sizing guarantee.
+
 ### Wide stream scalar operations
 
 The reverse LLVM header inventory found these eight declarations ready for
