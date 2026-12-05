@@ -639,11 +639,14 @@ includes, response files and foreign inputs resolve there without rewriting.
 Generated probe sources, compilation-unit sources, objects and output paths
 remain qualified private paths; each compilation receives an explicit `-o`.
 
-The effective jobs count also bounds native compilation units. Each generated
+The effective jobs count also bounds native compilation units. Jobs=0 selects
+twice the detected logical CPU count, bounded by actual inputs. Positive
+explicit counts are used unchanged. Each generated
 `unit-N.c` includes its assigned module C files and produces one `unit-N.o`.
 The original module C/header names and Wove declaration ownership stay stable;
 `modules.json` records exact unit membership and object selection. Jobs=1 creates
-one unit, while jobs=0 sizes units automatically, bounded by the input count.
+one unit and runs one child at a time. Unknown CPU counts fall back to one,
+and automatic budgets saturate at 2147483647.
 
 ## Timing
 

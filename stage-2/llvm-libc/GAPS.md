@@ -2606,18 +2606,24 @@ size including NUL, terminates a truncated positive-capacity result, and
 returns zero on an invalid or undefined variable with native `errno` rules.
 Its portable NULL-buffer/zero-size sizing query is expressible through
 `c-ext-nullable-when-zero` with the same named `Size` formal as `c-ext-array`.
-The focused project-provider fixture exercises that query and positive-capacity
-exact/truncated calls; the bundled `confstr` declaration still requires a live
-buffer pending its separate provider activation. `gethostname` preserves native
-truncation behavior, which need not terminate a short buffer. `getlogin_r` returns zero or a native error number;
+The bundled and project-provider fixtures exercise that query and positive-capacity
+exact/truncated calls under explicit POSIX C17 with canonical native `Char` and
+`Size`. Present zero capacity remains a native unspecified case, not a sizing
+query. `gethostname` preserves native truncation behavior, which need not terminate
+a short buffer. `getlogin_r` returns zero or a native error number;
 only success supplies a readable terminated name. A missing login session is
 a legitimate error, not an empty name.
 
+`confstr` retains its existing public `<unistd.h>` `Char` and `Size` identities
+for caller storage and capacity. C-compatible typedefs selected from other
+headers do not replace those nominal Wove identities.
+
 The same conditional output contract expresses `wcsxfrm`'s null destination
 at count zero while its input keeps the ordinary typed terminated-array
-contract. The project fixture checks null sizing, present zero capacity and a
-sufficient output with native result/errno parity in the initial C locale.
-Bundled wide-transform activation remains separate. `wcsxfrm_l` also needs an
+contract. The bundled and project fixtures check null sizing, present zero capacity and
+a sufficient output with native result/errno parity in the initial C locale.
+The raw native result excludes NUL; output is unspecified if that result is at
+least the supplied capacity. `wcsxfrm_l` also needs an
 appropriate live locale handle; this condition does not supply or weaken that
 obligation. These controls never call libc with an invalid NULL/nonzero pair.
 
