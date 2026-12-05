@@ -476,3 +476,13 @@ retains its actual attribution, with no compiler build or broad CI retry.
 A separate verified `131a47c` final passes the bounded per-module-include
 control: four C11 ISO builds, eight original normal/early executions and eight
 unchanged runtime workspaces across both origins and both families.
+
+## Identity-collision emission frames
+
+The three [identity-collision cases](audit/identity-collision-frames.md) validate
+complete nonempty frames instead of three incidental generated-byte counts.
+All nineteen collision-sensitive prefix rows, fixture source coordinates,
+65,536-byte budgets, native symbol macros and three exit-42 vectors remain exact.
+Both passes retain three emissions/compilations/executions and all six captured
+graph/native full-stream pairs; thirty-two no-process negatives preserve failure
+controls. Existing qualified products are reused without a build or restamp.
