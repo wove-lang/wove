@@ -58,6 +58,19 @@ def main():
 	paths = list(map(Path, arguments))
 	if mode in ("retained", "stage"):
 		print(generation(paths[0], mode == "retained"))
+	elif mode == "object":
+		inputs = module_inventory(paths[0] / "modules.json")
+		document = json.loads((paths[0] / "modules.json").read_text())
+		objects = [paths[0] / row["object"] for row in document["files"] if row["input"]]
+		assert objects and all(path.stat().st_size > 0 for path in [*inputs, *objects]), paths[0]
+		print(objects[0])
+	elif mode == "last-compile":
+		module_inventory(paths[0] / "modules.json")
+		document = json.loads((paths[0] / "modules.json").read_text())
+		rule = json.loads("\n".join(line for line in paths[1].read_text().splitlines() if not line.lstrip().startswith("//")))
+		assert rule["when_all"] == ["-c", "-o"] and "occurrence" not in rule, rule
+		rule["occurrence"] = len(document["sources"])
+		print(json.dumps(rule))
 	elif mode == "same":
 		actual = captured(paths[0])
 		document = json.loads((paths[1] / "modules.json").read_text())

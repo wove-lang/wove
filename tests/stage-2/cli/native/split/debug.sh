@@ -4,6 +4,7 @@
 
 . "$WOVE_RECIPE_FIXTURES/check.sh"
 export WOVE_CLANG_LIBRARY_READ_ONLY=1
+receipts="$fixtures/../../../../support/native/debug_receipts.py"
 
 # A genuine foreign frontend may let Clang provide a complete bundle within its own link.
 "$compiler" build library.wove --clear-cflags '--cflag=-Iconfigured headers' \
@@ -22,18 +23,19 @@ run42 ./consumer
 
 # Generated-only object links retain local debug objects instead of manufacturing a portable dSYM.
 for mode in default thin full; do
+	: >"$WOVE_CLANG_LOG"
 	set -- "$compiler" build local-library.wove --debug --cflag=-g
 	if [ "$mode" != default ]; then set -- "$@" "--lto=$mode"; fi
 	"$@" >compile.out 2>compile.err
 	test ! -s compile.out
 	test ! -s compile.err
 	test ! -x liblocal
-	# Select this invocation's owner from its real compile output, not directory ordering.
-	owner=$("$python" "$actions" --argv-path "$fixtures/object-owner.jsonc")
-	test -s "$owner/objects/object-0.o"
-	test -s "$owner/sources/main.c"
+	# Published link operands and the complete inventory identify this invocation's retained objects and sources.
+	objects=$("$python" "$receipts" retained "$WOVE_CLANG_LOG")
+	object=$("$python" "$receipts" object "$objects")
+	owner=$(dirname "$objects")
 	test ! -e "$owner/sources/program.dSYM"
-	case "$mode" in thin) test -d "$owner/objects/link-debug.o" ;; full) test -s "$owner/objects/link-debug.o" ;; esac
+	case "$mode" in thin) test -d "$objects/link-debug.o" ;; full) test -s "$objects/link-debug.o" ;; esac
 	lldb --batch -o 'image lookup -v -n Answer' liblocal >lldb.out
 	grep -F 'CompileUnit:' lldb.out >/dev/null
 	grep -F 'LineEntry:' lldb.out >/dev/null
@@ -41,20 +43,35 @@ for mode in default thin full; do
 	native -std=c11 local-consumer.c ./liblocal "-Wl,-rpath,$PWD" -o local-consumer
 	run42 ./local-consumer
 done
+
+# A successful serial baseline supplies the exact unit inventory for the compile-side fault below.
+: >"$WOVE_CLANG_LOG"
+"$compiler" build local-library.wove --debug --cflag=-g --jobs 1 >compile.out 2>compile.err
+test ! -s compile.out
+test ! -s compile.err
+test ! -x liblocal
+fault_objects=$("$python" "$receipts" retained "$WOVE_CLANG_LOG")
+"$python" "$receipts" object "$fault_objects" >/dev/null
 "$python" "$actions" --snapshot "$fixtures/snapshot-local.jsonc" before.json
 cp -R "$foreign_bundle" outside.dSYM
-cp "$owner/objects/object-0.o" outside.dSYM/object-0.o
+cp "$object" outside.dSYM/retained-object
 "$python" "$actions" --snapshot "$fixtures/snapshot-outside.jsonc" outside-before.json
 
 # A compile-side replacement must never let per-object cleanup traverse an unowned directory.
+"$python" "$receipts" last-compile "$fault_objects" "$fixtures/mutate-compile-directory-symlink.jsonc" >compile-fault.json
+mkdir compile-witness
 : >"$WOVE_CLANG_LOG"
 actual=0
-WOVE_CLANG_AFTER_SUCCESS="@$fixtures/mutate-compile-directory-symlink.jsonc" \
-	"$compiler" build local-library.wove --debug --cflag=-g >compile.out 2>compile.err || actual=$?
+WOVE_CLANG_AFTER_SUCCESS="@$PWD/compile-fault.json" \
+	"$compiler" build local-library.wove --debug --cflag=-g --jobs 1 >compile.out 2>compile.err || actual=$?
 test "$actual" = 1
 test ! -s compile.out
-"$python" "$actions" --json compile.err "$fixtures/../debug/precreated-bundle-failure.jsonc"
-"$python" "$actions" --calls "$fixtures/../debug/precreated-bundle-calls.jsonc"
+set -- compile-witness/.wovec-bin.*
+test "$#" = 1
+test -d "$1"
+test ! -L "$1"
+"$python" "$actions" --json compile.err "$fixtures/compile-fault-failure.jsonc"
+"$python" "$actions" --calls "$fixtures/compile-fault-calls.jsonc"
 "$python" "$actions" --snapshot "$fixtures/snapshot-local.jsonc" after.json
 cmp before.json after.json
 "$python" "$actions" --snapshot "$fixtures/snapshot-outside.jsonc" outside-after.json
