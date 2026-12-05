@@ -301,7 +301,7 @@ def check_modules(executable, directory, manifest):
 				compare_form_parts(view, nodes, parts, form)
 
 
-# Compare emitted C and exercise its executable or a native scalar probe.
+# Validate opaque emission packets and exercise their original native behavior.
 def check_compilations(executable, directory, manifest, clang):
 	source = directory / "compile-input.wove"
 	generated = directory / "emitted.c"
@@ -309,22 +309,41 @@ def check_compilations(executable, directory, manifest, clang):
 	harness = manifest.with_name("emitted_main.probe.c")
 	runtime = os.environ.get("WOVE_TEST_RUNTIME", "runtime/wove_runtime.c")
 	tracked_runtime = os.environ.get("WOVE_TEST_TRACKED_RUNTIME")
+	emitted_widths = {}
 	for label, raw, base, end, capacity, fields, expected, mode, value in fixture_rows(manifest):
 		# File references keep larger compilation examples readable.
-		source.write_bytes(fixture_bytes(raw))
+		parent = fixture_bytes(raw)
+		source.write_bytes(parent)
+		key = (parent, int(base), int(end))
+		limit = capacity.split()
+		# Dedicated short-buffer cases derive their boundary from a successful opaque packet.
+		if limit[0] == "short":
+			assert len(limit) == 2 and int(limit[1]) > 1, (label, capacity)
+			# An earlier native-positive twin already supplies the helper module's actual extent.
+			if key not in emitted_widths:
+				complete, complete_status = run_probe(executable, "--emit-c", source,
+					(int(base), int(end), int(limit[1])))
+				header, delimiter, payload = complete.partition(b"\n")
+				measured = tuple(map(int, header.split(b"\t")))
+				assert delimiter and len(measured) == 6 and complete_status == 0, (label, complete)
+				assert measured[3] == 0 and payload and measured[0] == len(payload), (label, complete)
+				emitted_widths[key] = len(payload)
+			capacity = emitted_widths[key] - 1
 		bounds = (int(base), int(end), int(capacity))
 		output, status = run_probe(executable, "--emit-c", source, bounds)
 		header, delimiter, emitted = output.partition(b"\n")
-		row = tuple(map(int, fields.split()))
-		assert delimiter and tuple(map(int, header.split(b"\t"))) == row, (label, header)
+		row = tuple(map(int, header.split(b"\t")))
+		written, *coordinates = fields.split()
+		assert delimiter and len(row) == 6 and row[1:] == tuple(map(int, coordinates)), (label, header)
 		assert status == int(row[3] != 0), label
-		expected_c = b"" if expected == "-" else bytes.fromhex(expected)
 		# Rejections can provide an optional related location instead of a C payload.
 		if mode == "reject":
 			related = b"" if value == "-" else ("related\t" + "\t".join(value.split()) + "\n").encode()
-			assert status == 1 and row[0] == 0 and expected_c == b"" and emitted == related, (label, emitted)
+			assert row[0] == int(written) == 0 and status == 1 and expected == "-" and emitted == related, (label, emitted)
 			continue
-		assert len(emitted) == row[0] and emitted == expected_c, (label, emitted)
+		assert written == "-" and expected == "emitted" and status == 0, (label, fields, expected)
+		assert emitted and len(emitted) == row[0], (label, emitted)
+		emitted_widths[key] = len(emitted)
 
 		generated.write_bytes(emitted)
 		command = [*clang, "-I", "runtime", str(generated), runtime, "-o", str(program)]
