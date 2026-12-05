@@ -69,7 +69,9 @@
 
 	(use wove-file "../hashing/fnv1a.wove" (only fnv1a_byte fnv1a_u32_le (value fnv1a_seed)))
 
-	(use wove-file "./callable_types.wove" (only read_callable_type callable_identity order_callable_signatures (type CallableShape)))
+	(use wove-file "./callable_types.wove" (only read_callable_type callable_parameter_type callable_identity order_callable_signatures (type CallableShape)))
+
+	(use wove-file "./callables/leaves.wove" (only (type CallableLeaf)))
 
 	(use wove-file "./constants.wove" (only fold_u32))
 
@@ -98,6 +100,9 @@
 		A callable layout stores the first formal in first, its scalar or
 		void result in argument_file, and its formal shape in argument_base.
 		Its C fingerprint uses only the result and ordered parameter types.
+		alias_of retains its first checked callable leaf. A nonemitting leaf has
+		name -10 and native -7; first is its original formal, count is the next
+		leaf, and argument_file is the exact already checked parameter type.
 		A nonemitting descriptor option has name -6, its exact nominal payload type
 		in first, and no native literal, members, ownership, or source declaration.
 		A by-value ordinary record option has name -7, its exact payload type in
@@ -315,9 +320,47 @@
 		(:doc "Recover the signature's first formal, exact result, and parameter spelling form.")
 		(params (layout ScalarRecord)) (returns CallableShape)
 		(body
-			(return (CallableShape:new (first layout/first)
+			(return (CallableShape:new (first layout/first) (leaves layout/alias_of)
 				(result layout/argument_file.to-u32)
 				(named layout/argument_base.gtz) (start 0u32) (end 0u32) (error 0u32)))))
+
+	(let callable_leaf_name
+		(:doc "A nonemitting signature leaf occupies the existing bounded semantic registry and never denotes a value layout.")
+		-10i32)
+
+	(fn callable_leaf
+		(:doc "Read one checked parameter fact without resolving its original source spelling again.")
+		(params (records &[]ScalarRecord) (index i32)) (returns CallableLeaf)
+		(body
+			(if
+				(:doc "Unavailable or unrelated metadata cannot become a callable parameter type.")
+				(index.ltz.or (index.to-u32.not-lt records.len))
+				(then (return (CallableLeaf:new (type 0u32) (next -1i32) (source -1i32)))))
+			(let row records[index.to-u32])
+			(if (row/name.not-eq callable_leaf_name)
+				(then (return (CallableLeaf:new (type 0u32) (next -1i32) (source -1i32)))))
+			(return (CallableLeaf:new (type row/argument_file.to-u32) (next row/count) (source row/first)))))
+
+	(fn callable_leaf_type
+		(:doc "Project the exact checked parameter type from its retained semantic leaf.")
+		(params (records &[]ScalarRecord) (index i32)) (returns u32)
+		(body (return (struct:get (call callable_leaf &records index) type))))
+
+	(fn callable_leaf_next
+		(:doc "Advance only through the retained checked parameter chain.")
+		(params (records &[]ScalarRecord) (index i32)) (returns i32)
+		(body (return (struct:get (call callable_leaf &records index) next))))
+
+	(fn callable_leaf_row
+		(:doc "Retain one checked signature parameter in nonemitting registry storage, with no owner, native declaration, or source-tree mutation.")
+		(params (type u32) (source i32) (next i32)) (returns ScalarRecord)
+		(body
+			(return (ScalarRecord:new (context_layout -1i32) (context_site -1i32) (c_name_ordinal 0i32)
+				(name callable_leaf_name) (file -1i32) (identity 0u32) (first source) (count next)
+				(declaration -1i32) (native -7i32) (source_base 0u32) (emit_row 0i32)
+				(owns_arrays (bool false)) (borrows_bytes (bool false)) (nested_borrows (bool false))
+				(generic -1i32) (specialization -1i32) (argument_file type.to-i32)
+				(argument_base 0i32) (argument_source_base 0u32) (alias_of -1i32) (fixed_extent 0u32)))))
 
 	(fn find_callable_type
 		(:doc "Reuse the same type code for every structurally identical checked signature.")
@@ -360,6 +403,31 @@
 				(:doc "Check both the supplied table and the type-code interval before appending.")
 				((next.not-lt records.len.to-i32).or (next.not-lt 268435456i32))
 				(then (return -1i32)))
+			(let room (records.len.to-i32.sub next))
+			(let-mut formal shape/first)
+			(let-mut count 0i32)
+			(while
+				(:doc "Reserve the complete checked parameter chain before publishing any part of the signature.")
+				formal.not-ltz
+				(body
+					(count.set count.inc)
+					(if (count.not-lt room) (then (return -1i32)))
+					(formal.set nodes[formal.to-u32]/next_sibling)))
+			(let-mut leaves -1i32)
+			(let-mut cursor next.inc)
+			(if count.gtz (then (leaves.set cursor)))
+			(formal.set shape/first)
+			(while
+				(:doc "The admitted builtin signature is captured once; later consumers follow these exact semantic leaf rows.")
+				formal.not-ltz
+				(body
+					(let following nodes[formal.to-u32]/next_sibling)
+					(let-mut next_leaf -1i32)
+					(if following.not-ltz (then (next_leaf.set cursor.inc)))
+					(let type (call callable_parameter_type &source &nodes formal shape/named))
+					(records.set cursor.to-u32 (call callable_leaf_row type formal next_leaf))
+					(cursor.set cursor.inc)
+					(formal.set following)))
 			(let-mut named 0i32)
 			(if shape/named (then (named.set 1i32)))
 			(records.set next.to-u32
@@ -368,8 +436,8 @@
 					(first shape/first) (count 0i32)
 					(declaration -1i32) (native -3i32) (source_base 0u32) (emit_row next)
 					(owns_arrays (bool false)) (borrows_bytes (bool false)) (nested_borrows (bool false)) (generic -1i32) (specialization -1i32)
-					(argument_file shape/result.to-i32) (argument_base named) (argument_source_base 0u32) (alias_of -1i32) (fixed_extent 0u32)))
-			(return next.inc)))
+					(argument_file shape/result.to-i32) (argument_base named) (argument_source_base 0u32) (alias_of leaves) (fixed_extent 0u32)))
+			(return cursor)))
 
 	(fn find_callable_alias
 		(:doc "Resolve a checked type name through its defining file and original declaration.")
