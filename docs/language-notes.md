@@ -167,6 +167,21 @@ use the same compile-time dependency and range checks as canonical typed forms.
 This does not admit runtime calls, conversions, borrowing or arbitrary grouping
 in module constants.
 
+## Numeric field invariants
+
+In check mode, inclusive `min-val` and `max-val` field bounds can be proved
+from exact literal-backed values and supported arithmetic. The shared constant
+evaluator handles `i8/u8`, `i16/u16`, `i32/u32` and `u64` field arithmetic:
+wrapping or checked add/subtract/multiply, increment/decrement, division and
+remainder. It retains the resolved operand type, unsigned high bits, exact
+imported literal origins and the runtime operation's wrapping rules. Invalid
+checked operations, zero divisors and unavailable values remain unchecked.
+Arithmetic proofs for `i64` and wider types remain unavailable; their exact
+literal-backed values keep their existing bound-comparison support.
+
+A proven violation fails `check` at the field write. These declarations remain
+informational in ordinary builds; this adds no runtime invariant enforcement.
+
 ## Arrays and borrows
 
 Array lengths, capacities, allocation and growth counts, indices, and array range endpoints are exactly `u32`. Indexed array loops also bind a `u32` index. Ranges are half-open and indexing checks bounds; signed or wider operands require an explicit checked conversion. Every count from zero through `4294967295u32` is valid in the type domain, subject to storage and address-space limits.
