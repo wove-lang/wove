@@ -13,14 +13,48 @@ define the scheduling inventory. A queued family has not been audited yet.
 | Family | Status |
 | --- | --- |
 | Bootstrap and explicit seed comparisons | Queued |
-| Language, source and supplied graphs | Partial: 15 supplied-graph consumers and numbered graph/test-dispatch capacity pass below; other language/source and private-name/partition checks queued |
+| Language, source and supplied graphs | Partial: supplied-graph, source-compilation and numbered capacity consumers below; other language/source and private-name/partition checks queued |
 | Utilities, diagnostics, configuration, inspect, hashing and JSON | Queued |
-| Installed native CLI manifests and standalone recipes | Partial: 45 diagnostic manifests in merged #1913, three enum manifests, formatter recipes, fixed-field bounds reuse, four complete build/runtime consumers and selected root vectors below; other consumers queued |
-| Bundled headers, feature profiles and header partitions | Queued |
-| Native C interop, numeric facts, libraries and ABI consumers | Partial: numbered library and foreign-unit consumers below; other interop queued |
-| Runtime, ownership, processes, workers and staged publication | Partial: generation policy/layout, faults, preparation and staged-build consumer below; wider runtime queued |
+| Installed native CLI manifests and standalone recipes | Partial: 45 diagnostic manifests in merged #1913, three enum manifests, formatter recipes, fixed-field bounds reuse, four complete build/runtime consumers and selected root vectors, dependency recovery and selected root state cases below; other consumers queued |
+| Bundled headers, feature profiles and header partitions | Partial: selected termios and termios-settings normal/early contexts below; wider header/profile consumers queued |
+| Native C interop, numeric facts, libraries and ABI consumers | Partial: numbered library/foreign units, source-backed int256 spans and selected record, string, extent, guard and floating consumers below; other interop queued |
+| Runtime, ownership, processes, workers and staged publication | Partial: generation/fault/preparation/staged consumers and selected native state, borrow and process consumers below; wider runtime queued |
 | Self-host, version and incremental builds | Queued |
-| Shared harnesses, build/support tools, editor checks and CI setup | Partial: existing numbered, graph framing and staged-build consumers below; other tools and scheduling queued |
+| Shared harnesses, build/support tools, editor checks and CI setup | Partial: numbered, graph framing, source-span, header/runtime and staged-build consumers below; other tools and scheduling queued |
+
+## Consolidated approved consumer batch
+
+This delivery combines the nine independently reviewed records below into
+PR #1978. Every original head, focused history, contract map and immutable
+receipt is retained. The complete current-master tree is preserved alongside
+all reviewed changes; shared root rows and documentation retain both scopes.
+The separately merged #1975 build/runtime batch is not counted again here.
+
+| Original review | Preserved head | Record and exact scope |
+| --- | --- | --- |
+| [#1978](https://github.com/wove-lang/wove/pull/1978) | [`c36c1ae3eab2`](https://github.com/wove-lang/wove/commit/c36c1ae3eab204b6cc30dee1eafc6ab9eb697da9) | [Dependency recovery and selected root state vectors; mutable fixtures retained](audit/native-cli-state-isolation.md) |
+| [#1981](https://github.com/wove-lang/wove/pull/1981) | [`389d2034048f`](https://github.com/wove-lang/wove/commit/389d2034048f557109b8f2c6627fb0e9b3225968) | [Two explicit int256 source-bound expectations and focused controls](audit/source-backed-spans.md) |
+| [#1993](https://github.com/wove-lang/wove/pull/1993) | [`4c3b11b8181a`](https://github.com/wove-lang/wove/commit/4c3b11b8181a4aae809aa4702f8e3bfa2defed3d) | [Selected termios normal/early contexts across both origins](audit/header-consumer-reuse.md) |
+| [#1995](https://github.com/wove-lang/wove/pull/1995) | [`e42951131e46`](https://github.com/wove-lang/wove/commit/e42951131e46ade9174cb5a2f2d1d8e33fc7f0c9) | [Five complete record/string consumers](audit/record-consumers.md) |
+| [#1996](https://github.com/wove-lang/wove/pull/1996) | [`a5a5c89c61a7`](https://github.com/wove-lang/wove/commit/a5a5c89c61a77893bd07af58630d0670b2f50f48) | [Four complete inline/extent consumers](audit/inline-extents.md) |
+| [#2004](https://github.com/wove-lang/wove/pull/2004) | [`652aa2e920b6`](https://github.com/wove-lang/wove/commit/652aa2e920b6e8548d044a6f43462b776926d6b3) | [Six complete native guard/extent consumers and two descriptor rows](audit/native-guards.md) |
+| [#2007](https://github.com/wove-lang/wove/pull/2007) | [`44b894fb5255`](https://github.com/wove-lang/wove/commit/44b894fb52553f57e5abd6a888897c509986a58c) | [Two executed floating consumers; two guarded groups source-only](audit/floating-conversions.md) |
+| [#2010](https://github.com/wove-lang/wove/pull/2010) | [`8c77182d4b7e`](https://github.com/wove-lang/wove/commit/8c77182d4b7eb2cc0e7c58fd6f7c7187002e8156) | [Five complete isolated runtime consumers](audit/process-consumers.md) |
+| [#2013](https://github.com/wove-lang/wove/pull/2013) | [`cd13a2e25801`](https://github.com/wove-lang/wove/commit/cd13a2e2580197f59e80148a16cd772a1aadafdc) | [Complete source-compilation consumer and dedicated short boundaries](audit/source-compilations.md) |
+
+Original measurements remain attributed to their actual producers, profiles,
+platforms and source revisions. Native vectors, complete diagnostics and exact
+authored spans, ownership/ABI, publication, preservation and cleanup contracts
+remain. Guarded/inactive cases keep their original source-only qualification;
+this composition does not turn them into native executions or savings.
+
+Composition checks verify the complete tree/mode union, exact retained reviewed
+files and the root/ledger/README unions. Current shared-runner source controls
+check combined header expansion and source-bound staging without compiler/native
+execution. One normal current-head CI and a narrow cumulative composition review
+qualify the delivery. Historical compiler/native campaigns are not repeated,
+no products are rebuilt or relabelled, and mixed-scope costs are not combined
+into a new timing claim. Wider repository families remain queued.
 
 ## Reviewed cumulative batch
 
@@ -180,6 +214,39 @@ The two focused commits replay unchanged onto actual master
 121 referenced fixture inputs and fourteen recorded stock helper blobs remain
 identical across that carry. The ledger is added afterward.
 
+## Native CLI state isolation
+
+The [state-isolation record](audit/native-cli-state-isolation.md) completes the
+dependency-recovery consumer audit and examines fifteen additional root vectors
+plus seven retained mutable rows. Six builds keep all fifteen distinct state,
+lock, ACL, handle and query executions. Three complete Linux-guarded recovery
+aliases are removed while exact packets, streams and guards remain. Both full
+recovery manifest invocations pass on Darwin with ten active rows unchanged;
+Linux native execution is not claimed.
+
+The comparable revised selections pass: compiler invocations/project setups
+25 → 16, Clang calls 170 → 80, sixteen native executions and two installed
+copies unchanged. Observed wall time is 18.53 → 9.32 seconds and runner plus
+waited-child CPU is 22.49 → 10.55 seconds. Seven mutable rows retain independent
+initial files/allocation state; their separate unchanged observation is recorded
+without a before/after speedup claim. All these counts remain separate from
+PR #1975's consumer and root-vector batch.
+
+The original inventory's 29 matching Native CLI setup groups have explicit
+dispositions across the audit records; six potential repeated builds are kept
+for native fixture-state isolation. This does not complete the wider root
+manifest, standalone recipes or repository audit.
+
+Qualification keeps the genuine existing producer
+`6ea7d5f2a936ff1584b09a49255cd49d2bec3b48`. Carry onto actual master
+`3e32f00a8e0e6350fa0d2219fb7004309e2cc15e` preserves the six complete qualified
+primary rows, all 43 referenced inputs and fourteen recorded stock helpers.
+Only the nine intended root rows are removed; all 196 unrelated current-base
+rows remain byte-identical. The whole root file intentionally differs from the
+qualified source by unrelated PR #1975 rows, which are kept independent.
+No compiler is rebuilt or relabelled and no qualification is repeated merely
+for attribution.
+
 ## Enum payload type diagnostics
 
 Examined `tests/stage-2/cli/native/enum-payload-type-diagnostics.tsv` on master
@@ -221,3 +288,49 @@ Both complete runs passed. The cleanup removes six compiler launches, six
 native target observations and six isolated setups. This pair does not show a
 wall-time improvement; no speedup is claimed. The benefit is less duplicate
 work with the same distinct contracts and native proofs.
+
+## Imported production diagnostic spans
+
+The [source-backed span record](audit/source-backed-spans.md) covers two
+selected int256 expectations after the reviewed #1977 repair. Explicit staged
+byte anchors preserve exact file, offending token, span, code, message and
+record order while the fixture-local span remains literal. Missing or ambiguous
+anchors, including overlapping matches, fail before compiler/native launch.
+This does not complete the wider int256 consumer audit.
+
+The focused C11 case, real UTF-8 prefix control, eight wrong-packet controls,
+three invalid-anchor controls and three existing static cases pass. Both
+anchored rows resolve to their complete repaired packets. A read-only check
+preserves 5,831 other eligible static JSON expectation values; it does not
+execute those cases. The original complete Make int256 success retained by
+Extra predates this harness change and is reused with its exact scope.
+No duplicate whole-target qualification or compiler build is performed.
+
+Compiler, target-query, project and install counts remain one each in the
+focused original/revised pair, with no native program execution. The detailed
+record retains wall/CPU observations without claiming a speedup. Qualification
+keeps genuine producer `a078dacf26eae889773730f4c67159b3d9bb7d46` and its actual
+version/tree/hash. The newer carry base is recorded separately.
+
+## Header normal and early probe reuse
+
+The [header consumer record](audit/header-consumer-reuse.md) covers the selected
+normal/early probes in termios and termios-settings. It preserves 24 independent
+origin/standard/profile contexts per family and every runtime vector, with
+48 compiler/project setups replacing 96 and 372 Clang calls replacing 744.
+All 96 native executions and two installed copies remain. The observed pair
+totals 125.11 → 74.59 seconds wall and 106.80 → 52.04 seconds CPU, without a
+statistical speedup claim.
+
+All four selected original/revised consumers pass; all 192 runtime workspace
+snapshots are unchanged. Complete source projections preserve diagnostics,
+build contracts, runtime vectors and unmapped-platform defaults. The existing
+66-group source-only shard checker and focused configuration/disarm controls
+pass. These source observations do not claim native execution of other profile
+cases or other platforms. Wider termios/header fixture audits remain queued.
+The shared runner reuses its existing `runs` interface; only 32 fixture mode
+cells change. Genuine producer `a078dacf26eae889773730f4c67159b3d9bb7d46`
+retains its actual attribution, with no compiler build or broad CI retry.
+A separate verified `131a47c` final passes the bounded per-module-include
+control: four C11 ISO builds, eight original normal/early executions and eight
+unchanged runtime workspaces across both origins and both families.
