@@ -57,6 +57,8 @@
 
 	(use wove-file "./binding_names.wove" (only binding_name_key  ))
 
+	(use wove-file "./callables/registration.wove" (only register_declaration_callables))
+
 	(use wove-file "./function_refs.wove" (only register_callable_references))
 
 	(use wove-file "../source/c_scope.wove" (only connect_bridge_overlay declaring_c_bridge))
@@ -95,7 +97,7 @@
 
 	(use wove-file "./specializations.wove" (only register_module_specializations validate_record_template_constants))
 
-	(use wove-file "./records.wove" (only scope_at specialization_first read_checked_template_parameters register_module_records register_module_record_arrays register_owned_rows order_record_layouts validate_record_array_fields declaration_kind find_native_node find_native_definition native_value_type is_borrowed_descriptor_layout is_native_integer native_exact_scalar_type is_native_record is_record_type record_type record_index buffered_record_type optional_record_borrow_type is_place_reference is_mutable_place_reference place_reference_target byte_rows_owner_type slice_element_type is_callable_type check_array_extent intern_fixed_array find_fixed_array_type (type ScalarRecord)))
+	(use wove-file "./records.wove" (only scope_at specialization_first read_checked_template_parameters register_callable_alias declaration_generic_list (value callable_alias_kind) register_module_records register_module_record_arrays register_owned_rows order_record_layouts validate_record_array_fields declaration_kind find_native_node find_native_definition native_value_type is_borrowed_descriptor_layout is_native_integer native_exact_scalar_type is_native_record is_record_type record_type record_index buffered_record_type optional_record_borrow_type is_place_reference is_mutable_place_reference place_reference_target byte_rows_owner_type slice_element_type is_callable_type check_array_extent intern_fixed_array find_fixed_array_type (type ScalarRecord)))
 
 	(use wove-file "./optional/types.wove" (only register_optional_records))
 
@@ -1622,6 +1624,66 @@
 				(then (return views_checked)))
 			(return (call signatures_result 0i32 0i32 views_checked/records -1i32 0i32 0u32 0u32 0u32))))
 
+	(fn register_graph_callable_types
+		(:doc "Resolve written callable signatures only after imported nominal rows and observed native scalar categories exist.")
+		(params (arena &[]u8) (files &[]SuppliedFile) (nodes &[]SourceNode) (modules &[]GraphModule)
+			(trees &[]ScalarTree) (views &[]ModuleRead) (selected &[]SelectedDeclaration) (bindings (mut BindingView))
+			(records (mut []ScalarRecord)) (start i32) (context SelectionContext) (flags &[]u8)) (returns GraphSignatures)
+		(body
+			(let-mut next start)
+			(for
+				(:doc "Every selected concrete declaration keeps its original namespace and source coordinates.")
+				(let file input) &files
+				(body
+					(if modules[file]/active.not (then (continue)))
+					(let tree trees[file]) (let view views[file])
+					(for
+						(:doc "Generic declaration bodies wait for their existing concrete-clone registration boundary.")
+						(let index) (range 0i32 view/count)
+						(body
+							(let declaration selected[(tree/base.add index).to-u32]/node)
+							(let kind (call declaration_kind &arena &nodes declaration))
+							(if
+								(:doc "Uninstantiated formal types cannot become provisional scalar callable leaves.")
+								(((kind.eq 1u32).and ((call function_generic_list &arena &nodes nodes[declaration.to-u32]).not-ltz)).or
+									((kind.eq 48u32).and ((call declaration_generic_list &arena &nodes declaration).not-ltz)))
+								(then (continue)))
+							(let checked (call register_declaration_callables &arena &nodes declaration (&mut records) next
+								(&mut bindings) file.to-i32 input/source_start context &flags))
+							(if
+								(:doc "The original file and exact field span own registration failures.")
+								checked/error.gtz
+								(then (return (call signatures_result 0i32 0i32 next -1i32 file.to-i32
+									(checked/start.sub input/source_start) (checked/end.sub input/source_start) checked/error))))
+							(next.set checked/operand)
+							(if
+								(:doc "Named aliases bind only to the completed semantic signature at their original written site.")
+								(kind.eq callable_alias_kind)
+								(then
+									(let alias (call register_callable_alias &arena &nodes declaration file.to-i32 tree/base (&mut records) next))
+									(if alias/error.gtz (then (return (call signatures_result 0i32 0i32 next -1i32 file.to-i32
+										(alias/start.sub input/source_start) (alias/end.sub input/source_start) alias/error))))
+									(next.set alias/operand)))))))
+			(for
+				(:doc "Selected C declarations can carry private callback typedef aliases that are absent from ordinary Wove export views.")
+				(let index) (range 0i32 (call binding_view_len &bindings).to-i32)
+				(body
+					(let binding (call binding_view_row &bindings index.to-u32))
+					(if
+						(:doc "Each selected defining C function contributes its callback sites once, independent of imported aliases.")
+						((binding/provider.eq 8u32).and (call first_bridge_binding &bindings/rows index binding))
+						(then
+							(let file binding/file) (let tree trees[file.to-u32]) (let input files[file.to-u32])
+							(let checked (call register_declaration_callables &arena &nodes (tree/base.add binding/declaration)
+								(&mut records) next (&mut bindings) file input/source_start context &flags))
+							(if
+								(:doc "Only complete selected scalar signatures publish callback type mappings; existing adapter diagnostics remain authoritative.")
+								checked/error.gtz
+								(then (return (call signatures_result 0i32 0i32 next -1i32 file
+									(checked/start.sub input/source_start) (checked/end.sub input/source_start) checked/error))))
+							(next.set checked/operand)))))
+			(return (call signatures_result 0i32 0i32 next -1i32 -1i32 0u32 0u32 0u32))))
+
 	(fn prepare_graph_signatures
 		(:doc "Keep standalone checked-table callers on the same signature implementation without retaining unused diagnostic text.")
 		(params (arena &[]u8) (files &[]SuppliedFile) (modules &[]GraphModule)
@@ -1644,12 +1706,16 @@
 			(flags &[]u8) (captured (mut CapturedDiagnosticFacts)))
 		(returns GraphSignatures)
 		(body
+			(let callable_types (call register_graph_callable_types &arena &files &nodes &modules &trees &views &selected
+				(&mut bindings) (&mut records) count context &flags))
+			(if callable_types/error.gtz (then (return callable_types)))
+			(let initial_count callable_types/records)
 			(let-mut instantiation ([]InstantiationCursor:alloc 1))
-			(instantiation.set 0 (InstantiationCursor:new (next_node (call original_tree_rows &trees)) (next_record count)))
+			(instantiation.set 0 (InstantiationCursor:new (next_node (call original_tree_rows &trees)) (next_record initial_count)))
 			(call clear_captured_diagnostic_facts (&mut captured))
-			(let-mut next_record count)
+			(let-mut next_record initial_count)
 			(let templates (call validate_record_template_constants &arena &nodes
-				&records (&mut bindings) count))
+				&records (&mut bindings) initial_count))
 			(if
 				(:doc "Resolve enum formal types before applying an imported record template.")
 				templates/error.gtz
@@ -1658,7 +1724,7 @@
 			(let instances (call register_graph_specializations &arena &files
 				(&mut nodes) &modules &trees
 				(&mut bindings) &views &selected
-				(&mut records) count (&mut instantiation)))
+				(&mut records) initial_count (&mut instantiation)))
 			(if
 				(:doc "A malformed application stops before any signature or field dependency can use it.")
 				instances/error.gtz
