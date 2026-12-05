@@ -22,7 +22,9 @@ observations. Its modification timestamp remains unchanged. See the Linux
 [kernel pathname lookup notes](https://www.kernel.org/doc/html/next/filesystems/path-lookup.html#updating-the-access-time). Null is bracketed by native
 clock observations rather than an elapsed-time assertion. Explicit timestamps
 are compared with a native reference on the same filesystem. A third input
-record is retained as a canary, and all input fields stay unchanged.
+record is retained as a canary, and all input fields stay unchanged. Every
+operation tests both an exact two-record view and a larger three-record view
+through the same ordinary helper.
 
 Normal and early paths close/unlink every acquired fixture resource. Short-pair
 runs create no files or descriptors and must report the Wove extent failure
