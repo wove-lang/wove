@@ -114,3 +114,25 @@ def expand_provider_expectations(probe, arguments, expected):
 			trees[file] = provider_tree(probe, files[file])
 		expanded.extend(provider_rows(*trees[file], row))
 	return expanded
+
+
+# Bound one imported runtime diagnostic by its public Wove function declaration.
+def native_trap_bounds(probe, arguments, expected):
+    first = arguments.index("--emit-graph") + 4
+    supplied = arguments[first:]
+    assert len(supplied) % 3 == 0, arguments
+    files = {int(supplied[index]): Path(supplied[index + 2]) for index in range(0, len(supplied), 3)}
+    source, nodes = provider_tree(probe, files[expected["file"]])
+    matches = []
+    for index, node in enumerate(nodes):
+        if node[1] != 40 or node[4] < 0:
+            continue
+        members = children(nodes, index)
+        parent = children(nodes, node[4])
+        if (len(members) >= 2 and parent
+            and spelling(source, nodes[parent[0]]) == "module"
+            and spelling(source, nodes[members[0]]) == "fn"
+            and spelling(source, nodes[members[1]]) == expected["declaration"]):
+            matches.append(node[2:4])
+    assert len(matches) == 1, (expected, matches)
+    return {**expected, "bounds": matches[0]}
