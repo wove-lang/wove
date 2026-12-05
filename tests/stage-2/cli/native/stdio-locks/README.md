@@ -20,6 +20,6 @@ before it can be reused. No native lock guard or retained Wove pointer is added.
 Locked byte writes and reads distinguish NUL, high unsigned-byte conversion and
 EOF, mix ordinary internally locked stdio with the recursive lock, obey update
 stream positioning, and compare native EOF/errno/stream indicators with an
-independent locked empty stream. Ordinary Wove argument effects must occur once
-in source order even for a macro invocation. ASan/UBSan and strict warnings stay
+independent locked empty stream. The ordinary Wove character argument must evaluate once even for a macro
+invocation. Stream arguments use direct named File borrows. ASan/UBSan and strict warnings stay
 enabled. Every native unlock has a matching acquisition by its owning thread.

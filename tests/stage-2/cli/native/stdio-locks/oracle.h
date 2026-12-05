@@ -56,10 +56,7 @@ static inline void fixture_reset_trace(void) { fixture_trace = 0; }
 // Record evaluation of the first ordinary Wove argument.
 static inline void fixture_character_effect(void) { fixture_trace = fixture_trace * 10 + 1; }
 
-// Record a borrowed stream expression without returning a native alias.
-static inline void fixture_stream_effect(void) { fixture_trace = fixture_trace * 10 + 2; }
-
-// Distinguish single source-order evaluation from a macro re-evaluating its stream operand.
+// Observe single evaluation of the supported character argument.
 static inline uint32_t fixture_effects(void) { return fixture_trace; }
 
 // Compare the native unsigned-byte conversion without assuming EOF has that value.
