@@ -120,7 +120,7 @@ Counts, capacities, indices, range endpoints and indexed-loop positions are `u32
 | Recover from failure | `[]:try-alloc`, `[]:try-reserve`, `[]:try-push`, `[]:try-extend`, `[]:try-copy-from`, `[]:try-slice`. |
 | Shared / exclusive loan | `&data` = `(& data)`; `(&mut data)` requires writable storage. |
 | Borrow a place/expression | `&row/bytes`, `&rows[i]/field`, `&(struct:get row bytes)`; the whole operand is borrowed and evaluated once. Keep `(& operand)` for metadata. |
-| Lend a range | `&([]:range data start end)`. |
+| Lend a range | `&data[start..end]` = `&([]:range data start end)`; both endpoints are required `u32`, half-open. |
 | Return a view | `(returns &[]u8 (from bytes))`: the named parameter supplies the loan. |
 | Transfer ownership | `(move data)` invalidates the original place; scope exit drops remaining owners. |
 | Loan lifetime | Direct call borrow: through the call. A named borrow: through its block; overlapping mutation/move conflicts. |

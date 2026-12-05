@@ -146,6 +146,16 @@ in module constants.
 
 Array lengths, capacities, allocation and growth counts, indices, and array range endpoints are exactly `u32`. Indexed array loops also bind a `u32` index. Ranges are half-open and indexing checks bounds; signed or wider operands require an explicit checked conversion. Every count from zero through `4294967295u32` is valid in the type domain, subject to storage and address-space limits.
 
+`data[start..end]` spells `([]:range data start end)`. Borrow it as
+`&data[start..end]`, or use `(&mut data[start..end])` where an exclusive loan
+is already valid. The receiver and both endpoints retain canonical source
+order and are evaluated once. The result uses the original backing and the
+same element type, bounds, permissions and lifetime rules; `start == end`
+is an empty view. Both endpoints must be present and have type `u32`.
+Omitted, inclusive and stride bounds are unsupported. Range syntax preserves
+the canonical named-source eligibility and borrowing requirements, including
+the distinction between an inline fixed array and its named borrowed view.
+
 `([] T)` owns growable storage; `([] T N)` is an inline fixed layout. Borrow permissions wrap the referred-to type: `(& ([] T))`, `(mut ([] T))`, `(& Header)`, or `(mut i32)`. An exact view keeps its extent inside the array form, such as `(& ([] u8 4))`. A fixed or exact extent can be a bare nonnegative decimal, an exact `u32` constant or expression, or a `u32` generic constant. The entry argument type is `(& ([] (& ([] u8))))`; its rows are shared byte descriptors, distinct from a view of owning byte arrays `(& ([] ([] u8)))`. These forms preserve the same element, lifetime, and mutability checks.
 
 A generic struct can declare an owned-array field such as

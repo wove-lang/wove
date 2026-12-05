@@ -520,6 +520,7 @@ test-stage-2-source: $(SOURCE_SCAN) $(CHARACTER_PROGRAM) test-seed-source-abi $(
 	"$(STAGE2)/source/shared-value"
 	"$(STAGE2)/source/constructors"
 	"$(STAGE2)/source/expression-receivers"
+	"$(STAGE2)/source/bracket-ranges"
 	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/support/source_probe/transport.jsonc
 	$(PYTHON) tests/stage-2/check_units.py "$(SOURCE_SCAN)" tests/stage-2/numbered_units/cases.jsonc
 	$(PYTHON) tests/stage-2/check_streams.py "$(SOURCE_SCAN)" \
@@ -1449,6 +1450,7 @@ test-stage-1: stage-1 $(STAGE1)/runtime.cstr_cleanup $(addprefix $(STAGE1)/,$(TE
 	sh "$(OWNERSHIP_TESTS)/check.sh" "$(PYTHON)" "$(STAGE1)" "$(OWNERSHIP_CASES)"
 	$(PYTHON) "$(OWNERSHIP_TESTS)/check_strings.py" "$(OWNERSHIP_TESTS)/strings.tsv"
 	$(PYTHON) "$(OWNERSHIP_TESTS)/check_strings.py" "$(OWNERSHIP_TESTS)/array_syntax/strings.tsv"
+	$(PYTHON) "$(OWNERSHIP_TESTS)/check_strings.py" "$(OWNERSHIP_TESTS)/bracket_ranges/trees.tsv"
 	$(PYTHON) "$(OWNERSHIP_TESTS)/check_strings.py" "$(OWNERSHIP_TESTS)/array_prefix/trees.tsv"
 	$(PYTHON) "$(OWNERSHIP_TESTS)/check_strings.py" "$(OWNERSHIP_TESTS)/shared_prefix/trees.tsv"
 	$(PYTHON) "$(OWNERSHIP_TESTS)/check_strings.py" "$(OWNERSHIP_TESTS)/shared_borrow/trees.tsv"
@@ -1540,6 +1542,17 @@ $(STAGE2)/source/shared-value: tests/stage-2/shared_value/structure.wove $(TEST_
 # Check constructor normalization, exact storage preflight and raw formatter preservation.
 $(STAGE2)/source/constructors: tests/stage-2/constructors/structure.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	$(call build_unit_program,)
+
+# Check range normalization, endpoint order, exact preflight and raw formatter preservation.
+test-stage-2-source: $(STAGE2)/source/bracket-ranges
+$(STAGE2)/source/bracket-ranges: tests/stage-2/bracket_ranges/structure.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	$(call build_unit_program,)
+
+# Retain checked range, borrow and endpoint facts without invoking a native frontend.
+.PHONY: test-native-bracket-ranges-inspect
+test-stage-2-native-cli: test-native-bracket-ranges-inspect
+test-native-bracket-ranges-inspect: $(TEST_COMPILER)
+	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/bracket-ranges/inspect.jsonc"
 
 # Exercise bracket heads, source trees and existing operation IDs through the public compiler.
 $(ARRAY_SYNTAX_HEADS) $(ARRAY_SYNTAX_KEYWORDS): $(STAGE2)/source/array-%: tests/stage-2/array_syntax/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS)
