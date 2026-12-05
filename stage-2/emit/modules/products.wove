@@ -19,6 +19,8 @@
 
 	(use wove-file "../../text/copy.wove" (only append_bytes))
 
+	(use wove-file "../text.wove" (only c_literal_text))
+
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 
 	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
@@ -45,13 +47,41 @@
 					(return (call write_library_product &source &nodes &functions &parameters &catalog &sections &names &imports (&mut output) offset writing))))
 			(return (call write_test_product &source &files &nodes &functions &tests count &catalog &sections &names &imports (&mut output) offset writing))))
 
-	(fn append_support_artifact
-		(:doc "Transfer a complete support buffer with its explicit role; its fixed basename does not borrow an authored module's identity.")
-		(params (artifacts (mut ModuleArtifacts)) (filename &[]u8) (bytes []u8) (support u32) (input bool)) (returns void)
+	(fn append_contextual_support_artifact
+		(:doc "Transfer an explicit support context together with its complete output buffer; native context is emitter metadata, not recovered C text.")
+		(params (artifacts (mut ModuleArtifacts)) (filename &[]u8) (bytes []u8) (context []u8) (support u32) (input bool)) (returns void)
 		(body
 			(let-mut name ([]u8:alloc filename.len))
 			(let copied (call append_bytes &filename (&mut name) 0u32))
-			(artifacts/files.push (ModuleArtifact:new (module -1i32) (support support) (input input) (name (move name)) (bytes (move bytes))))))
+			(artifacts/files.push (ModuleArtifact:new (module -1i32) (support support) (input input)
+				(name (move name)) (bytes (move bytes)) (native_prefix (move context))))))
+
+	(fn append_support_artifact
+		(:doc "Keep context-free runtime and aggregation support on the same explicit artifact ownership path.")
+		(params (artifacts (mut ModuleArtifacts)) (filename &[]u8) (bytes []u8) (support u32) (input bool)) (returns void)
+		(body (call append_contextual_support_artifact (&mut artifacts) &filename (move bytes) ([]u8:alloc 0) support input)))
+
+	(fn artifact_matches_interface
+		(:doc "Read the owned artifact record through a short shared argument without copying its byte owners.")
+		(params (artifact &ModuleArtifact) (module u32)) (returns bool)
+		(body (return (artifact/input.not.and (artifact/module.eq module.to-i32)))))
+
+	(fn write_product_native_context
+		(:doc "Use only the prepared native contexts of actual wrapper or dispatcher header dependencies, in their original import order.")
+		(params (artifacts &ModuleArtifacts) (imports &ProductImports) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(body
+			(let modules &imports/modules) (let files &artifacts/files) (let-mut cursor offset)
+			(for
+				(:doc "The existing product import list contains unique checked function owners rather than every module in the graph.")
+				(let module) &modules
+				(body
+					(for
+						(:doc "Primary interfaces retain their explicit native context; auxiliary type/support artifacts have empty context metadata.")
+						(let index) (range 0u32 files.len)
+						(body
+							(if ((call artifact_matches_interface &files[index] module).not) (then (continue)))
+							(cursor.set (call c_literal_text &files[index]/native_prefix (&mut output) cursor writing))))))
+			(return cursor)))
 
 	(fn prepare_module_products
 		(:doc "Append complete support artifacts to an already complete module set; callers discard the whole set on any failure.")
@@ -76,13 +106,23 @@
 					(let written (call write_product_artifact &source &files &nodes &functions &parameters &tests count library header
 						&catalog &sections &names &imports (&mut output) (bool true)))
 					(if (bool:or written/complete.not (written/next.not-eq size/next)) (then (return (bool false))))
+					(let context_size (if header (then (call written_offset 0u32))
+						(else (call write_product_native_context &artifacts &imports (&mut empty) (call written_offset 0u32) (bool false)))))
+					(if (context_size/complete.not.or ((context_size/next.to-u64.add size/next.to-u64).gt 1073741824u64)) (then (return (bool false))))
+					(let-mut context ([]u8:alloc context_size/next))
+					(if
+						(:doc "The standalone public header stays self-contained; only the internal C support input borrows selected producer context.")
+						header.not
+						(then
+							(let contextual (call write_product_native_context &artifacts &imports (&mut context) (call written_offset 0u32) (bool true)))
+							(if (contextual/complete.not.or (contextual/next.not-eq context_size/next)) (then (return (bool false))))))
 					(if
 						(:doc "Only the public ABI header is excluded from the ordered native C input list.")
 						library
 						(then
 							(if header
 								(then (call append_support_artifact (&mut artifacts) &library_header (move output) library_support header.not))
-								(else (call append_support_artifact (&mut artifacts) &library_source (move output) library_support header.not))))
-						(else (call append_support_artifact (&mut artifacts) &test_source (move output) test_support header.not)))))
+								(else (call append_contextual_support_artifact (&mut artifacts) &library_source (move output) (move context) library_support header.not))))
+						(else (call append_contextual_support_artifact (&mut artifacts) &test_source (move output) (move context) test_support header.not)))))
 			(return (bool true))))
 )
