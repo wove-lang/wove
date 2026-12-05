@@ -74,6 +74,8 @@ WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*")
 QUALIFIED_PART = r"[A-Za-z_][A-Za-z0-9_-]*"
 INDEX_SUFFIX = re.compile(rf"(?P<fields>(?:/{IDENTIFIER.pattern})*)(?P<operations>(?:\.{QUALIFIED_PART})*)")
 PATH_RECEIVER_HEAD = re.compile(rf"{IDENTIFIER.pattern}(?:/{IDENTIFIER.pattern})+(?:\.{QUALIFIED_PART})+")
+# Keep literal head admission to the decimal/hex integer types adopted by compiler source.
+LITERAL_RECEIVER_HEAD = re.compile(rf"-?(?:0[xX][0-9a-fA-F]+|[0-9]+)(?:i32|u32|i64|u64)(?:\.{QUALIFIED_PART})+")
 TAG = re.compile(":?" + WORD.pattern + "|" + QUALIFIED_PART + ":" + QUALIFIED_PART
 	+ rf"(?:\.{QUALIFIED_PART})*"
 	+ r"|\[\](?::" + QUALIFIED_PART + r")?|&(?:mut)?")
@@ -214,6 +216,8 @@ def read_form(children: list[Node], line: int, parents: list[tuple[int, list[Nod
 	# A projected call head is an executable form, never a name or metadata payload.
 	if isinstance(head, Atom) and "/" in head.text and in_function_body(parents):
 		tag = identifier(head, PATH_RECEIVER_HEAD)
+	elif isinstance(head, Atom) and LITERAL_RECEIVER_HEAD.fullmatch(head.text):
+		tag = identifier(head, LITERAL_RECEIVER_HEAD)
 	else:
 		tag = identifier(head, TAG)
 	# The old attachment forms are reserved so they fail at their old spelling.

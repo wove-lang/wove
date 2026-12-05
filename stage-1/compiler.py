@@ -1016,15 +1016,18 @@ class FunctionEmitter:
 			return node
 		root, *fields = name.split("/")
 		bound = root in INTEGER_BOUNDS and not fields
+		# The seed needs only the typed spellings used by compiler source adoption.
+		literal = INTEGER_SUFFIX.fullmatch(root) if not fields else None
+		typed_literal = literal is not None and literal[2] in {I32, U32, I64, U64}
 		# Bindings and compiler-used bounds project only complete receiver identifiers.
-		if not (bound or IDENTIFIER.fullmatch(root)) or not all(IDENTIFIER.fullmatch(field) for field in fields):
+		if not (bound or typed_literal or IDENTIFIER.fullmatch(root)) or not all(IDENTIFIER.fullmatch(field) for field in fields):
 			return node
 		# Each dot introduces exactly one complete operation name.
 		if not all(RECEIVER_OPERATION.fullmatch(operation) for operation in operations):
 			return node
 
 		line = node.line if is_atom else node.tag_line
-		receiver: Node = ReceiverAtom(root, line) if operations and not bound else Atom(root, line)
+		receiver: Node = ReceiverAtom(root, line) if operations and not (bound or typed_literal) else Atom(root, line)
 		# Each segment projects a field of the preceding value or place.
 		for field in fields:
 			receiver = Form("struct:get", (receiver, Atom(field, line)), line, tag_line=line)
@@ -1042,6 +1045,8 @@ class FunctionEmitter:
 		# A compiler-used bound is a typed literal, including at the root of a chain.
 		elif bound:
 			kind = INTEGER_BOUNDS[root][0]
+		elif typed_literal:
+			kind = read_integer_literal(value_form(receiver)).kind
 		else:
 			kind = self.binding(receiver, read=True).value.kind
 		# Each prefix is checked as an ordinary unary expression in an isolated emitter.
