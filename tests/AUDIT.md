@@ -13,7 +13,7 @@ define the scheduling inventory. A queued family has not been audited yet.
 | Family | Status |
 | --- | --- |
 | Bootstrap and explicit seed comparisons | Queued |
-| Language, source and supplied graphs | Partial: supplied-graph, source-compilation and numbered capacity consumers below; other language/source and private-name/partition checks queued |
+| Language, source and supplied graphs | Partial: supplied-graph, source-compilation, numbered capacity and control-flow consumers below; other language/source and private-name/partition checks queued |
 | Utilities, diagnostics, configuration, inspect, hashing and JSON | Queued |
 | Installed native CLI manifests and standalone recipes | Partial: 45 diagnostic manifests in merged #1913, three enum manifests, formatter recipes, fixed-field bounds reuse, four complete build/runtime consumers and selected root vectors, dependency recovery and selected root state cases below; other consumers queued |
 | Bundled headers, feature profiles and header partitions | Partial: selected termios and termios-settings normal/early contexts below; wider header/profile consumers queued |
@@ -21,6 +21,24 @@ define the scheduling inventory. A queued family has not been audited yet.
 | Runtime, ownership, processes, workers and staged publication | Partial: generation/fault/preparation/staged consumers and selected native state, borrow and process consumers below; wider runtime queued |
 | Self-host, version and incremental builds | Queued |
 | Shared harnesses, build/support tools, editor checks and CI setup | Partial: numbered, graph framing, source-span, header/runtime and staged-build consumers below; other tools and scheduling queued |
+
+## Control-flow consumer batch
+
+The five complete [control-flow consumers](audit/control-flow-consumers.md)
+retain all 55 cases, 24 native executions and 37 exact rejection packets.
+Eighteen incidental generated-C widths use the existing complete emission frame
+with the same authored coordinates. Native loop/arm behavior, ownership, traps,
+tracked cleanup and all alternate argv paths remain. No runner, source fixture,
+capacity, flag, product or native setup changes, and no new checker is added.
+
+Both original/revised passes preserve every actual probe/native status and stream
+hash, all 48 within-run workspace snapshots and 62 explicit input hashes. Reuse
+the existing compatible post-#2012 stock helper with its actual provenance and
+receipt limitation; no product is rebuilt or relabelled. Each pass still has
+55 probes, 73 Clang launches, 18 compile/links, 24 native runs and 18 workspaces.
+Observed wall time is 18.22 → 12.21 seconds and CPU 8.46 → 8.09 seconds; no launch
+reduction or statistical speedup is claimed. Native execution is Darwin arm64
+only. This batch is separate from the approved generic-consumer delivery.
 
 ## Consolidated approved consumer batch
 
