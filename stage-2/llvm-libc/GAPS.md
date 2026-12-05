@@ -41,7 +41,7 @@ remains open.
 | `utmpx.h` | Enumeration reset/close and Darwin history controls | Static returned records, inline character fields, and retained filename selection |
 | `uchar.h` | Native `char16_t`, `char32_t`, and optional `char8_t` aliases | Stateful conversions and their buffer/state lifetimes |
 | `threads.h` | Yield, timed sleep with nullable remainder, native thread identity queries, and scalar thread/mutex constants | Thread creation/ownership, TSS callbacks, mutex storage, and synchronization protocols |
-| `syslog.h` | Close, mask control, `LOG_MASK`/`LOG_UPTO`, and scalar priority/facility/options | Retained `openlog` identity and formatted variadic logging |
+| `syslog.h` | Close, mask control, `LOG_MASK`/`LOG_UPTO`, priority/facility extraction and composition, and scalar priority/facility/options | Retained `openlog` identity and formatted variadic logging |
 | `sys/types.h` | Ten native scalar aliases: device, group, inode, mode, link count, offset, process, byte count, signed byte count, and user | Other platform typedefs; no assumption that every typedef is scalar |
 | `sys/socket.h` | Create, listen, shutdown, socket pair, and scalar socket constants | Address/message graphs, ancillary data, and their buffer contracts |
 | `sys/shm.h` | Native key/count aliases, `shmget`, and scalar flags | Mapping ownership and shared-memory control records |
@@ -2716,3 +2716,25 @@ needed. POSIX feature settings remain the caller's responsibility.
 
 [POSIX stream locking](https://man7.org/linux/man-pages/man3/flockfile.3p.html) ·
 [POSIX unlocked stdio](https://man7.org/linux/man-pages/man3/getc_unlocked.3p.html).
+
+## Syslog priority and facility companions
+
+`LOG_PRI`, `LOG_FAC` and `LOG_MAKEPRI` use the existing optional integer
+macro-call contract. `LOG_PRIMASK`, `LOG_FACMASK` and `LOG_NFACILITIES` retain
+the selected header's integer values. Facility numbers returned by `LOG_FAC`
+and facility codes accepted by `LOG_MAKEPRI` follow the native header; no
+portable shift or shared facility count is invented.
+
+The installed `syslog-priority` group compares all six members with direct C
+expressions from both bundled and authored providers in the original four
+feature profiles and C11/C17/C23 modes. It checks all eight priorities with
+four representative facility codes, negative extraction inputs, and one
+evaluation of each macro operand. Separate source cases retain the binary
+arity and integer-operand contracts. A POSIX C17 context adds address and
+undefined-behavior sanitizers. The existing syslog mask fixture remains
+unchanged. No logging message, retained identification string, native name
+table, `va_list` or new compiler feature is involved.
+
+Local installed execution is Darwin arm64. Linux native execution remains
+owned by the existing Linux header CI; no unconfigured cross-SDK result is
+claimed. [GNU syslog composition](https://sourceware.org/glibc/manual/latest/html_node/syslog_003b-vsyslog.html).
