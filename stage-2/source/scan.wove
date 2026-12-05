@@ -27,6 +27,8 @@
 	(use wove-file "./receiver_context.wove" (only receiver_context constant_receiver_context advance_receiver_context))
 
 	(use wove-file "./array_heads.wove" (only is_array_head))
+
+	(use wove-file "./array_receivers.wove" (only array_type_receiver_separator (value array_type_operation_head)))
 	(use wove-file "./type_prefix.wove" (only type_prefix_end type_operand_prefix type_prefix_rows array_type_head_start))
 	(use wove-file "./field_paths.wove" (only preceding_field_separator (value field_path_get_head)))
 	(use wove-file "./borrows.wove" (only read_borrow_head is_bare_shared_borrow shared_value_start (value bare_shared_borrow_head) (value shared_type_prefix_head)))
@@ -578,12 +580,12 @@
 				(:doc "Allocate delimiter links only for source that can contain indexing.")
 				capacity.gtz
 				(then
-					(let-mut offsets ([]:alloc i32 source.len))
-					(let-mut regions ([]:alloc IndexRegion capacity.inc))
+					(let-mut offsets ([]i32:alloc source.len))
+					(let-mut regions ([]IndexRegion:alloc capacity.inc))
 					(let prepared (call prepare_source_form &source (&mut offsets) (&mut regions)))
 					(return prepared/checked)))
-			(let-mut empty ([]:new ([]i32 1) 0i32))
-			(let-mut unused ([]:alloc IndexRegion 0))
+			(let-mut empty (([]i32 1):new 0i32))
+			(let-mut unused ([]IndexRegion:alloc 0))
 			(let prepared (call prepare_source_form &source (&mut empty) (&mut unused)))
 			(return prepared/checked)))
 
@@ -596,9 +598,9 @@
 				(:doc "A raw close-and-dot pair bounds the only new delimiter work.")
 				(call has_expression_postfix &source)
 				(then
-					(let-mut forms ([]:alloc OpenSourceForm (call source_open_form_count &source)))
+					(let-mut forms ([]OpenSourceForm:alloc (call source_open_form_count &source)))
 					(return (call link_source_delimiters &source (&mut offsets) (&mut regions) (&mut forms) (bool true)))))
-			(let-mut sentinel ([]:new ([]OpenSourceForm 1) OpenSourceForm:alloc))
+			(let-mut sentinel (([]OpenSourceForm 1):new OpenSourceForm:alloc))
 			(return (call link_source_delimiters &source (&mut offsets) (&mut regions) (&mut sentinel) (bool false)))))
 
 	(fn word_range_separator
@@ -667,7 +669,7 @@
 							(let form forms[form_depth])
 							(if
 								(:doc "Whitespace separates an ordinary expression from any later word.")
-								(bool:and metadata.ltz ((cursor.lt end).and (u8:eq source[cursor] 46u8)))
+								(bool:and metadata.ltz ((cursor.lt end).and ((u8:eq source[cursor] 46u8).or (u8:eq source[cursor] 58u8))))
 								(then
 									(count.set count.inc)
 									(offsets.set form/start count)
@@ -808,10 +810,10 @@
 				(then (return (call bracket_step &source &offsets &regions start limit))))
 			(if
 				(:doc "Named steps end after their identifier or operation name.")
-				((byte.eq 46u8).or (byte.eq 47u8))
+				(((byte.eq 46u8).or (byte.eq 47u8)).or (byte.eq 58u8))
 				(then
 					(let name start.inc)
-					(let end (call postfix_name_end &source name limit (byte.eq 46u8)))
+					(let end (call postfix_name_end &source name limit (byte.not-eq 47u8)))
 					(if (name.eq end) (then (return (call lexical_error 7u32 start end))))
 					(return (Token:new (kind byte.to-u32) (start start) (end end) (error 0u32) (reason 0u32)))))
 			(if
@@ -841,6 +843,10 @@
 					(let step (call postfix_step &source &offsets &regions cursor limit))
 					(if step/error.gtz (then (return (call form_token_failure step))))
 					(if step/kind.eqz (then (break)))
+					(if
+						(:doc "A colon belongs only to a complete parenthesized type receiver; indexed and named value chains keep dot punctuation.")
+						(step/kind.eq 58u32)
+						(then (return (call form_failure 7u32 step/start step/end))))
 					(cursor.set step/end)
 					(steps.set steps.inc)
 					(extra.set (extra.add 2u32))
@@ -876,6 +882,15 @@
 			(if (bool:and region/closed (u8:eq source[region/start] 40u8)) (then (return key)))
 			(return 0i32)))
 
+	(fn type_operation_region
+		(:doc "Only an adjacent colon on an already cached complete form enters type-operation normalization outside executable value roles.")
+		(params (source &[]u8) (offsets &[]i32) (regions &[]IndexRegion) (position u32)) (returns bool)
+		(body
+			(let key (call expression_region_key &source &offsets &regions position))
+			(if key.not-gtz (then (return (bool false))))
+			(let region regions[key.to-u32])
+			(return ((region/end.lt source.len).and (u8:eq source[region/end] 58u8)))))
+
 	(fn expression_operation_chain
 		(:doc "Read adjacent dot operations only; brackets and slash projections do not gain new expression-result admission.")
 		(params (source &[]u8) (offsets &[]i32) (regions &[]IndexRegion) (start u32) (limit u32))
@@ -890,6 +905,13 @@
 					(let step (call postfix_step &source &offsets &regions cursor limit))
 					(if step/error.gtz (then (return (call form_token_failure step))))
 					(if step/kind.eqz (then (break)))
+					(if
+						(:doc "A colon names one type operation and cannot follow an ordinary value-operation chain.")
+						(step/kind.eq 58u32)
+						(then
+							(if count.gtz (then (return (call form_failure 7u32 step/start step/end))))
+							(return (FormCheck:new (rows 1u32) (start start) (end step/end) (error 0u32)
+								(receiver_rows 0u32) (failure (call no_source_failure))))))
 					(if (step/kind.not-eq 46u32) (then (return (call form_failure 7u32 step/start step/end))))
 					(count.set count.inc)
 					(cursor.set step/end)))
@@ -951,7 +973,7 @@
 							(if
 								(:doc "The first significant token after an opener must be a bare tag.")
 								((needs_tag.and (kind.not-eq 1u32)).and
-									(((value_context.and metadata_depth.ltz).and
+									(((metadata_depth.ltz.and (value_context.or (call type_operation_region &source &offsets &regions start))).and
 										((kind.eq 40u32).and
 											((call expression_region_key &source &offsets &regions start).gtz))).not))
 								(then (return (call form_failure_reason 7u32 start end expected_form_tag (call byte_position tag_opener)))))
@@ -964,6 +986,13 @@
 										(needs_tag.and (u8:eq source[start] 58u8))
 										(then (metadata_depth.set depth))
 										(else
+											(let array_receiver (call array_type_receiver_separator &source start end))
+											(if
+												(:doc "An attached complete array type owns exactly its ordinary prefix rows and named terminal.")
+												(needs_tag.and array_receiver/known)
+												(then
+													(let prefix (call type_prefix_end &source start array_receiver/value))
+													(receiver_rows.set (receiver_rows.add ((call type_prefix_rows &source start prefix).inc)))))
 											(let type_start (if needs_tag (then (call array_type_head_start &source start end length)) (else start)))
 											(let type_head (type_start.gt start))
 											(if
@@ -1025,7 +1054,7 @@
 																(call ordinary_receiver_rows &source operand end needs_tag)))))))))))
 							(if
 								(:doc "The closing delimiter owns its byte-adjacent suffix; no whitespace or grouping is invented.")
-								((kind.eq 41u32).and ((value_context.and metadata_depth.ltz).and (depth.gt body_depth)))
+								((kind.eq 41u32).and (((value_context.or (call type_operation_region &source &offsets &regions start)).and metadata_depth.ltz).and (depth.gt body_depth)))
 								(then
 									(let key (call expression_region_key &source &offsets &regions start))
 									(if key.gtz
@@ -1377,7 +1406,7 @@
 				(node/kind.not-eq 40u32)
 				(then (return (bool false))))
 			(let head nodes[node/first_child.to-u32])
-			(return (u8:eq source[head/start] 58u8))))
+			(return ((head/kind.not-eq array_type_operation_head).and (u8:eq source[head/start] 58u8)))))
 
 	(fn is_wove_name
 		(:doc `Check an unquoted user-written name with the shared ASCII identifier grammar.`)
@@ -1760,7 +1789,7 @@
 			(if
 				(:doc "Only the admitted dot token immediately following the original closer can supply this raw head.")
 				((suffix/kind.eq 1u32).and ((suffix/start.eq receiver/end).and
-					((suffix/start.lt suffix/end).and (u8:eq source[suffix/start] 46u8))))
+					((suffix/start.lt suffix/end).and ((u8:eq source[suffix/start] 46u8).or (u8:eq source[suffix/start] 58u8)))))
 				(then (return receiver/next_sibling)))
 			(return -1i32)))
 
@@ -1860,7 +1889,7 @@
 							(let head nodes[child/first_child.to-u32])
 							(let start head/start)
 							(let end head/end)
-							(entry.set (u8:eq source[start] 58u8))
+							(entry.set ((head/kind.not-eq array_type_operation_head).and (u8:eq source[start] 58u8)))
 							(let-mut identifier_start start)
 							(if
 								(:doc "Check the identifier spelling after an optional colon byte.")
@@ -1868,7 +1897,7 @@
 								(then (identifier_start.set start.inc)))
 							(if
 								(:doc "Report malformed heads at the bare tag's byte span.")
-								(((head/kind.eq bare_shared_borrow_head).or
+								(((((head/kind.eq array_type_operation_head).or (struct:get (call array_type_receiver_separator &source start end) known)).or (head/kind.eq bare_shared_borrow_head)).or
 									((call is_form_head &source
 										identifier_start end entry.not).or
 									(((((head/kind.eq index_get_head).or (head/kind.eq index_range_head)).or
@@ -1967,7 +1996,7 @@
 			(if
 				(:doc "An attached operation remains adjacent to its complete parenthesized receiver after formatting.")
 				((previous.eq 41u32).and ((kind.eq 1u32).and
-					((start.eq previous_end).and (u8:eq source[start] 46u8))))
+					((start.eq previous_end).and ((u8:eq source[start] 46u8).or (u8:eq source[start] 58u8)))))
 				(then (return RenderGap:alloc)))
 			(if
 				(:doc "Exactly one blank line precedes a function in a declaration context.")
@@ -2343,14 +2372,19 @@
 				remaining.gtz
 				(body
 					(let operand tag.inc)
-					(let dot (call preceding_receiver_separator &source end))
+					(let dot (if
+					(:doc "A type constructor is one colon step; ordinary value chains keep their existing dot boundaries.")
+					(u8:eq source[chain/start] 58u8)
+					(then chain/start) (else (call preceding_receiver_separator &source end))))
 					(let grouped (head.and (remaining.eq chain/rows)))
 					(if
 						(:doc "Inner prefixes are detached until their reserved parent operand is initialized.")
 						(remaining.not-eq chain/rows)
 						(then (nodes.set form.to-u32 (call new_source_node 40u32 start end container))))
 					(call append_source_child (&mut nodes) (&mut tails) form tag
-						(call new_source_node postfix_operation_head dot end form))
+						(call new_source_node (if
+							(:doc "The dedicated type head never enters value receiver resolution.")
+							(u8:eq source[dot] 58u8) (then array_type_operation_head) (else postfix_operation_head)) dot end form))
 					(if
 						(:doc "Only the written outer call defers its receiver until the original metadata prefix is complete.")
 						grouped.not
@@ -2499,7 +2533,7 @@
 							(parent.set open/parent)
 							(if
 								(:doc "A raw tree keeps the suffix as an adjacent token; a semantic tree already owns its typed wrappers.")
-								(bool:and value_context metadata.ltz)
+								(bool:and (value_context.or (call type_operation_region &source &offsets &regions start)) metadata.ltz)
 								(then
 									(let key (call expression_region_key &source &offsets &regions start))
 									(if key.gtz
@@ -2526,7 +2560,7 @@
 									(let-mut head container/first_child.ltz)
 									(if
 										(:doc "Only admitted nonmetadata value roles can supply an adjacent result receiver.")
-										((kind.eq 40u32).and (value_context.and metadata.ltz))
+										((kind.eq 40u32).and ((value_context.or (call type_operation_region &source &offsets &regions start)).and metadata.ltz))
 										(then
 											(let key (call expression_region_key &source &offsets &regions start))
 											(if key.gtz
@@ -2542,6 +2576,29 @@
 															(parent.set receiver)
 															(index.set receiver.inc)
 															(continue)))))))
+									(if
+										(:doc "Normalize only a written head outside metadata; the implicit type remains separate from the operation span.")
+										((normalize.and metadata.ltz).and (head.and (kind.eq 1u32)))
+										(then
+											(let operation (call array_type_receiver_separator &source start end))
+											(if
+												(:doc "The complete named type uses precisely the ordinary prefix builder, without a second name resolver.")
+												operation/known
+												(then
+													(let tag index)
+													(call append_source_child (&mut nodes) (&mut tails) parent tag
+														(call new_source_node array_type_operation_head operation/value end parent))
+													(index.set index.inc)
+													(let prefix (call type_prefix_end &source start operation/value))
+													(let inner (call append_type_prefix &source (&mut nodes) (&mut tails) parent index start prefix operation/value (bool false)))
+													(index.set (index.add (call type_prefix_rows &source start prefix).to-i32))
+													(call append_source_child (&mut nodes) (&mut tails) inner index
+														(call new_source_node 1u32 prefix operation/value inner))
+													(index.set index.inc)
+													(let row nodes[tag.to-u32])
+													(nodes.set tag.to-u32 (call revise_source_node row row/end row/first_child -1i32))
+													(tails.set parent.to-u32 tag)
+													(continue)))))
 									(let-mut word (call invalid_receiver_word))
 									(if
 										(:doc "Keep every atom inside a leading-colon entry in raw form.")
@@ -2748,6 +2805,45 @@
 				(then (return (call form_failure 11u32 checked/start checked/end))))
 			(return checked)))
 
+	(fn normalize_array_type_heads
+		(:doc "Lift one colon from a complete compact compound element through its existing unary type prefixes. Rotate only linked source rows; no names, types, capabilities or source text are reconstructed.")
+		(params (source &[]u8) (nodes (mut []SourceNode)) (count i32)) (returns void)
+		(body
+			(let-mut index count)
+			(while
+				(:doc "Children precede their enclosing prefix in this reverse pass, so a compound array receiver lifts through every authored [] or shared wrapper without recursive nesting.")
+				index.gtz
+				(body
+					(index.set index.dec)
+					(let node nodes[index.to-u32])
+					(if ((node/kind.not-eq 40u32).or node/first_child.ltz) (then (continue)))
+					(let head_index node/first_child)
+					(let head nodes[head_index.to-u32])
+					(let prefix (((head/kind.eq shared_type_prefix_head).or (head/kind.eq bare_shared_borrow_head)).or
+						(((head/end.sub head/start).eq 2u32).and (call is_array_head &source head/start head/end))))
+					(if prefix.not (then (continue)))
+					(let child_index (call first_ordinary_child &source &nodes head))
+					(if child_index.ltz (then (continue)))
+					(let child nodes[child_index.to-u32])
+					(if ((child/kind.not-eq 40u32).or child/first_child.ltz) (then (continue)))
+					(let operation_index child/first_child)
+					(let operation nodes[operation_index.to-u32])
+					(if (operation/kind.not-eq array_type_operation_head) (then (continue)))
+					(let receiver (call first_ordinary_child &source &nodes operation))
+					(if receiver.ltz (then (continue)))
+					(let terminal nodes[receiver.to-u32])
+					(if
+						(:doc "Only an adjacent operation with its one complete type receiver can lift; a nested constructor with written arguments remains its own value.")
+						terminal/next_sibling.not-ltz
+						(then (continue)))
+					(let tag (call new_source_node array_type_operation_head operation/start operation/end index))
+					(nodes.set head_index.to-u32 (call revise_source_node tag tag/end operation/first_child head/next_sibling))
+					(let type_head (call new_source_node head/kind head/start head/end child_index))
+					(nodes.set operation_index.to-u32 (call revise_source_node type_head type_head/end head/first_child operation/next_sibling))
+					(let type (call new_source_node 40u32 head/start terminal/end index))
+					(nodes.set child_index.to-u32 (call revise_source_node type type/end operation_index child/next_sibling))))
+			(return)))
+
 	(fn build_prepared_tree
 		(:doc `Construct from checked one-shot regions after the caller has checked full node capacity.
 
@@ -2764,7 +2860,7 @@
 				(then (needed.set (call semantic_tree_rows checked))))
 			(let-mut tails
 				(:doc "No last-child construction state survives this invocation.")
-				([]:alloc i32 needed))
+				([]i32:alloc needed))
 			(nodes.set 0 (call new_source_node 0u32 0u32 0u32 -1i32))
 			(let count (call build_source_region &source &offsets
 				(&mut regions) (&mut nodes) (&mut tails) 0i32 1i32 0u32 source.len normalize (bool false)))
@@ -2773,6 +2869,10 @@
 				normalize
 				(then (call build_index_regions &source &offsets
 					(&mut regions) (&mut nodes) (&mut tails) linked)))
+			(if
+				(:doc "A colon on a compact compound terminal belongs to the complete existing array type before ordinary type resolution.")
+				normalize
+				(then (call normalize_array_type_heads &source (&mut nodes) count)))
 			(let root nodes[0])
 			(call seal_source_node (&mut nodes) 0i32 root source.len)
 			(if normalize.not (then (return checked)))
@@ -2810,8 +2910,8 @@
 				(:doc "Standalone builds prepare their own links for the same checked view.")
 				capacity.gtz
 				(then
-					(let-mut offsets ([]:alloc i32 source.len))
-					(let-mut regions ([]:alloc IndexRegion capacity.inc))
+					(let-mut offsets ([]i32:alloc source.len))
+					(let-mut regions ([]IndexRegion:alloc capacity.inc))
 					(let linked (call link_brackets &source (&mut offsets) (&mut regions)))
 					(if
 						(:doc "Only standalone semantic normalization needs checked index row reservations.")
@@ -2819,8 +2919,8 @@
 						(then (call check_index_regions &source &offsets (&mut regions) linked)))
 					(return (call build_prepared_tree &source checked (&mut nodes)
 						&offsets (&mut regions) linked normalize))))
-			(let empty ([]:new ([]i32 1) 0i32))
-			(let-mut unused ([]:alloc IndexRegion 0))
+			(let empty (([]i32 1):new 0i32))
+			(let-mut unused ([]IndexRegion:alloc 0))
 			(return (call build_prepared_tree &source checked (&mut nodes)
 				&empty (&mut unused) 0i32 normalize))))
 )

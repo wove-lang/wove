@@ -116,7 +116,7 @@ need exact `u32` types; element values and function arguments keep their own typ
 
 | Use | Write / rule |
 | --- | --- |
-| Allocate / initialize | `([]:alloc u8 count)`, `([]:new ([] u8 2) 1u8 2u8)`, `[]:repeat`. Allocation zeroes copyable slots; owning slots start unfilled. |
+| Allocate / initialize | `([]u8:alloc count)` = `([]:alloc u8 count)`; `(([]u8 2):new 1u8 2u8)`, `:repeat`. Allocation zeroes copyable slots; owning slots start unfilled. |
 | Read / count | `data[i]` = `([]:get data i)`; `data.len`. |
 | Write | `(data.set i value)` = `([]:set data i value)`. |
 | Replace / return old | `(data.replace i value)` = `([]:replace data i value)`; keeps the same live slot. |
