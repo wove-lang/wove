@@ -13,7 +13,7 @@ define the scheduling inventory. A queued family has not been audited yet.
 | Family | Status |
 | --- | --- |
 | Bootstrap and explicit seed comparisons | Queued |
-| Language, source and supplied graphs | Partial: supplied-graph, source-compilation, numbered capacity, control-flow and array/aggregate consumers below; other language/source and private-name/partition checks queued |
+| Language, source and supplied graphs | Partial: supplied-graph, source-compilation, numbered capacity, control-flow, array/aggregate and emission/source consumers below; other language/source and private-name/partition checks queued |
 | Utilities, diagnostics, configuration, inspect, hashing and JSON | Queued |
 | Installed native CLI manifests and standalone recipes | Partial: 45 diagnostic manifests in merged #1913, three enum manifests, formatter recipes, fixed-field bounds reuse, four complete build/runtime consumers and selected root vectors, dependency recovery and selected root state cases below; other consumers queued |
 | Bundled headers, feature profiles and header partitions | Partial: selected termios and termios-settings normal/early contexts below; wider header/profile consumers queued |
@@ -57,6 +57,28 @@ and receipt limitation; no product is rebuilt or relabelled. Each pass still has
 Observed wall time is 30.00 → 25.47 seconds and CPU 14.66 → 14.50 seconds. Slower
 observations remain; no launch reduction or statistical speedup is claimed.
 Native execution is Darwin arm64 only. Shared artifact setup is outside this batch.
+
+## Emission and source-consumer batch
+
+The five complete [emission/source consumers](audit/emission-source-consumers.md)
+retain 43 cases, 18 native vectors and 26 complete rejection packets. Seventeen
+incidental C widths and 22 opaque C prefixes use the existing complete frame
+with the same authored coordinates. The billion-element module repeat remains
+emission-only within its original 1,024-byte compactness budget. A checked
+complete frame must fit its exact byte extent before that extent minus one is
+used for the original short-buffer error. The embedded-source short-buffer
+case uses the same authority with its original complete budget and assets.
+
+All 61 primary probe/native status and stream-hash pairs, 36 within-run workspace
+snapshots and 38 fixture hashes remain exact. Twenty-one no-process protocol
+controls and an unchanged structured provider-packet case pass. The existing
+actual253 helper and qualified b30 producer are reused; no product is rebuilt
+or historical measurement relabelled. Source probes increase 43 → 45 and
+observed Clang launches 51 → 53 for live exact-fit validation. Native work stays
+16 compile/links and workspaces, with 18 executions. Observed wall time is
+11.13 → 9.69 seconds and CPU 6.38 → 6.20 seconds; slower observations remain,
+and no saving or statistical speedup is claimed. Native execution is Darwin
+arm64 only. Reserved setup scopes and separate ready deliveries are unchanged.
 
 ## Consolidated approved consumer batch
 
