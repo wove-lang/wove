@@ -2690,5 +2690,26 @@ byte/EOF distinctions and native errno/stream-state parity. Global stdin/stdout
 unlocked variants, retained setbuf/setvbuf storage and a new native lock-guard
 representation are outside this bounded set.
 
+## Runtime-owned standard stream companions
+
+The POSIX getchar_unlocked and putchar_unlocked bindings operate on stdin and
+stdout while the current thread owns the corresponding stream lock. Six named
+flockfile/ftrylockfile/funlockfile stdin/stdout aliases supply the header's exact
+FILE pointer through the existing fixed native function-operand contract. They
+create no Wove File owner and expose no new native handle representation.
+
+Callers match every successful recursive acquisition with a release on the same
+thread before returning or exiting. Acquire input streams before output streams
+when both are needed, release in reverse order, and keep the runtime streams
+live without closing or reopening them. Native results, unsigned-byte conversion,
+EOF, stream indicators and errno retain their ordinary meanings. These aliases
+use the native function interfaces; the two unlocked calls retain the existing
+macro-invocation contract and capture Wove character arguments once.
+
+The installed bundled/project fixture uses deterministic stdin and exact stdout,
+a joined nonblocking lock observer, normal/early release epilogues and native
+EOF/errno comparisons. No C wrapper, stream redirection or compiler exception is
+needed. POSIX feature settings remain the caller's responsibility.
+
 [POSIX stream locking](https://man7.org/linux/man-pages/man3/flockfile.3p.html) ·
 [POSIX unlocked stdio](https://man7.org/linux/man-pages/man3/getc_unlocked.3p.html).
