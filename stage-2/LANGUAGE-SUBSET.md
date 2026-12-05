@@ -278,6 +278,13 @@ type arguments of generic structs and functions. Their fields, parameters and
 results retain the defining native declaration and representation. Renamed
 imports of one alias share its specialization; distinct aliases require the
 existing explicit conversions even when their C representations agree.
+Complete fixed-array types can also be explicit generic type arguments, for
+example `(specialize identity ([] u64 2u32))`. The specialization retains the
+entire element type, extent and nesting, including imported nominal identities
+and existing owning elements. Generic fields, parameters and results use that
+same registered layout. Copyable arrays retain independent value copies;
+ownership-bearing arrays still require moves and preserve ordinary loans and
+recursive cleanup.
 An array of owning records starts with empty slots.
 A store initializes or replaces a slot, dropping its previous value.
 Borrowing an empty slot traps.
