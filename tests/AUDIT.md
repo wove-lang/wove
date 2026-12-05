@@ -13,7 +13,7 @@ define the scheduling inventory. A queued family has not been audited yet.
 | Family | Status |
 | --- | --- |
 | Bootstrap and explicit seed comparisons | Queued |
-| Language, source and supplied graphs | Partial: supplied-graph, source-compilation, numbered capacity, control-flow, array/aggregate and emission/source consumers below; other language/source and private-name/partition checks queued |
+| Language, source and supplied graphs | Partial: supplied-graph, source-compilation, numbered capacity, control-flow, array/aggregate, emission/source and native ownership consumers below; other language/source and private-name/partition checks queued |
 | Utilities, diagnostics, configuration, inspect, hashing and JSON | Queued |
 | Installed native CLI manifests and standalone recipes | Partial: 45 diagnostic manifests in merged #1913, three enum manifests, formatter recipes, fixed-field bounds reuse, four complete build/runtime consumers and selected root vectors, dependency recovery and selected root state cases below; other consumers queued |
 | Bundled headers, feature profiles and header partitions | Partial: selected termios and termios-settings normal/early contexts below; wider header/profile consumers queued |
@@ -80,6 +80,24 @@ observed Clang launches 51 → 53 for live exact-fit validation. Native work sta
 retain their original candidate attribution,
 and no saving or statistical speedup is claimed. Native execution is Darwin
 arm64 only. Reserved setup scopes and separate ready deliveries are unchanged.
+
+## Native ownership consumer batch
+
+The eight complete [native ownership consumers](audit/native-ownership-consumers.md)
+retain all 57 materialized contracts, 31 byte-identical Wove rejection blocks,
+four existing complete-frame rows and the exact canonical private-Pid source
+packet. Twenty-one incidental C widths and 33 opaque output rows use the existing
+complete emission frame. Native flags, traps, platform guards and the incompatible
+record rejection at the Clang phase remain; view moves retain the tracked runtime.
+
+Both full passes preserve all 80 actual probe/native status and stream-hash pairs,
+46 within-run snapshots and 91 explicit input hashes. Reuse the already-built
+actual0b stock helper and original ordinary/tracked runtimes with their genuine
+provenance; no new build or historical campaign. Each pass still has 57 probes,
+72 Clang launches, 22 compile/links, one Clang rejection, 23 native runs and
+23 workspaces. Observed wall time is 14.04 → 10.55 seconds and CPU 8.35 → 8.14;
+slower row CPU remains, with no launch reduction or statistical speedup claim.
+Native execution is Darwin arm64; guarded Linux-only consumers remain source-only.
 
 ## Consolidated approved consumer batch
 
