@@ -717,7 +717,8 @@ tracks the wider header surface.
 | `SIGPOLL`, `SIGEMT`, `SIGINFO`, `SIGWINCH`, `SIG_BLOCK`, `SIG_UNBLOCK`, `SIG_SETMASK`, and the six `CLD_*` names | Optional integer declarations follow the selected header. Darwin exposes `SIGPOLL` in the audited POSIX/X/Open profiles and `SIGEMT`, `SIGINFO`, and `SIGWINCH` in its audited extension and default ISO profiles. Glibc gates the mask selectors and child codes on different POSIX feature levels. |
 | `raise`, `kill`, `killpg`, and the PID type | `raise` is available in all audited profiles. `kill` and `killpg` follow Clang's function availability. Darwin uses `pid_t`. Glibc uses the header's `__pid_t`, including early POSIX profiles that declare `kill` without publishing `pid_t`. |
 | `sigset_t` and the basic set operations | `SignalSet` is a native scalar alias on Darwin and the same complete opaque Linux record used by `ppoll`. `sigemptyset`, `sigfillset`, `sigaddset`, and `sigdelset` use writable loans. `sigismember` borrows a const pointer. |
-| `sigpending`, `sigprocmask`, `pthread_sigmask`, `sigsuspend`, `sigwait`, and `psignal` | The declarations remain pending profile and call coverage. The two nullable mask calls use the contract from [#686](https://github.com/wove-lang/wove/issues/686). Wait and suspension need controlled signal delivery fixtures. |
+| `sigpending`, `sigprocmask`, and `pthread_sigmask` | Caller-owned `SignalSet` results and independently nullable shared input/mutable previous-mask loans use the existing [#686](https://github.com/wove-lang/wove/issues/686) contract. Ordinary native-value helper loans are supported by landed [#2079](https://github.com/wove-lang/wove/pull/2079). Native controls compare status/errno, complete logical pending/previous/current sets, independent null shapes and thread isolation. The fixture restores original masks/actions and joins its worker on normal and early exits. Native status, errno, ignored `how` for a null input, and calling-thread mask semantics are preserved. `sigprocmask` is for single-threaded processes; `pthread_sigmask` returns a native error number. |
+| `sigsuspend`, `sigwait`, and `psignal` | Still pending profile and call coverage. Wait and suspension need controlled signal delivery and interruption fixtures. |
 | `SIG_DFL`, `SIG_IGN`, `SIG_ERR`, `SIG_HOLD`, `signal` and callback-bearing `sigaction` members | Follow-up for native disposition sentinels and callback lifetime at signal delivery. |
 | `sigaltstack`, `stack_t`, `SS_*`, `SIGSTKSZ`, and `MINSIGSTKSZ` | The stack address may remain live until disabled or thread exit. Some native stack-size expressions depend on the selected libc configuration. |
 | `sigqueue`, `sigwaitinfo`, `sigtimedwait`, `sigevent`, `sigval`, `SIGEV_*`, `SIGRTMIN`, `SIGRTMAX`, and `pthread_kill` | Retain the union, runtime-valued macro, notification, and thread-handle requirements recorded in the provider. |
@@ -730,6 +731,18 @@ in the POSIX, X/Open, and GNU extension profiles and hides them in the ISO
 profile. The installed compiler checks both bundled and project bridges
 with these flags and exercises initialization, membership, filling, and
 deletion against the real set.
+
+
+The signal-mask group retains ordinary Wove helper boundaries and both bridge
+origins. POSIX/X/Open/extension profiles cover native calls in C11/C17/C23;
+Darwin also admits its default ISO context. Strict glibc ISO leaves the POSIX
+set type hidden, so the corresponding actual native build must retain Clang's
+original diagnostic and publish no executable. Independent null slots do not
+relax loan exclusivity or the required `sigpending` output. Native callbacks,
+retained signal-stack storage and thread-handle ownership remain separate.
+[Pending sets](https://man7.org/linux/man-pages/man2/sigpending.2.html) ·
+[Process mask rules](https://man7.org/linux/man-pages/man2/sigprocmask.2.html) ·
+[Calling-thread masks](https://man7.org/linux/man-pages/man3/pthread_sigmask.3.html)
 
 ## Bundled `<sys/times.h>` CPU accounting
 
