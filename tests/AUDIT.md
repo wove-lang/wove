@@ -495,3 +495,13 @@ All nineteen collision-sensitive prefix rows, fixture source coordinates,
 Both passes retain three emissions/compilations/executions and all six captured
 graph/native full-stream pairs; thirty-two no-process negatives preserve failure
 controls. Existing qualified products are reused without a build or restamp.
+
+## Compositional-view tracked cleanup frame
+
+The [tracked compositional-view case](audit/compositional-cleanup-frame.md) uses
+a complete frame instead of one incidental 2,625-byte count. The original owner
+transfer, mutable/shared fixed views, opaque cleanup verifier, tracked allocator
+recipe, exact source coordinates, row/output capacities and native exit remain.
+Both passes retain one emission/compilation/execution and identical captured
+graph/native full streams; thirteen negative and stock consumer controls pass
+with existing qualified products. The slower local wall observation is retained.
