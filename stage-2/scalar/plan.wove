@@ -12,6 +12,9 @@
 	Retain source-level call sites before either inspection or lowering.
 	Array borrow inference uses expectation codes below defining record types.`)
 
+	(use wove-file "../diagnostics/context.wove" (only (value binary_entry_signature_mismatch) (type ArgumentCounts)))
+	(use wove-file "./calls/type_names.wove" (only builtin_name_key))
+
 	(use wove-file "./provenance/context.wove" (only (type ProvenanceContext) new_provenance_context))
 	(use wove-file "./calls/capture.wove" (only capture_call_result_shape))
 	(use wove-file "./calls/storage.wove" (only scoped_call_element_context))
@@ -345,7 +348,7 @@
 
 	(use wove-file "./signatures.wove" (only read_signature_head complete_signature (type ScalarSignature)))
 
-	(use wove-file "./signature_types.wove" (only read_signature_result read_wove_parameter_type wove_parameter_owner_mode))
+	(use wove-file "./signature_types.wove" (only read_checked_signature_result read_wove_parameter_type wove_parameter_owner_mode))
 
 	(use wove-file "./recoverable_growth.wove" (only read_push_outcome))
 
@@ -424,7 +427,7 @@
 	(fn read_signature
 		(:doc `Resolve a named function's result before completing its signature and body shape.`)
 		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (first_field i32)
-			(entry bool) (records &[]ScalarRecord) (bindings (mut BindingView)) (scope FunctionScope))
+			(entry bool) (entry_failure (mut EntryRead)) (records &[]ScalarRecord) (bindings (mut BindingView)) (scope FunctionScope))
 		(returns ScalarSignature)
 		(body
 			(let head (call read_signature_head &source &nodes
@@ -437,10 +440,21 @@
 					(let owner (call type_use_function_owner &source &nodes head/type_node 2u32))
 					(call set_type_use_context (&mut bindings/type_uses)
 						(TypeUseContext:new (file scope/file) (source_base scope/source_base) (owner owner) (role 2u32)))))
-			(let result (call read_signature_result &source &nodes head &records (&mut bindings)
+			(let checked_result (call read_checked_signature_result &source &nodes head &records (&mut bindings)
 				(call scope_at scope/file scope/source_base) entry))
+			(let result checked_result/type)
 			(call set_type_use_context (&mut bindings/type_uses) capture_context)
 			(let completed (call complete_signature &source &nodes node head result))
+			(if
+				(:doc "Only the already resolved non-i32 entry rejection supplies this witness; unknown types and malformed heads keep their earlier generic contract.")
+				checked_result/entry_actual.gtz
+				(then
+					(entry_failure/start.set nodes[head/type_node.to-u32]/start)
+					(entry_failure/end.set nodes[head/type_node.to-u32]/end)
+					(entry_failure/error.set 23u32)
+					(entry_failure/reason.set binary_entry_signature_mismatch)
+					(entry_failure/mismatch/expected.set (call builtin_name_key 5u32))
+					(entry_failure/mismatch/actual.set (call builtin_name_key checked_result/entry_actual))))
 			(if
 				(:doc "A successful direct result still has its exact operand beside the checked canonical type before the signature drops that node.")
 				(completed/error.eqz.and bindings/type_uses/active)
@@ -716,6 +730,16 @@
 				(&mut functions) index (&mut parameters) next_param
 				&records (&mut bindings)))))
 
+	(fn entry_parameter_failure
+		(:doc "Explain only a completed binary main parameter guard, retaining its checked count and optional closed actual type name at the unchanged primary.")
+		(params (node SourceNode) (arity i32) (actual u32)) (returns EntryRead)
+		(body
+			(let-mut rejected (call entry_at node -1i32 23u32))
+			(rejected/reason.set binary_entry_signature_mismatch)
+			(rejected/arity/arguments.set (ArgumentCounts:new (expected 1i32) (supplied arity)))
+			(if (arity.eq 1i32) (then (rejected/mismatch/actual.set (call builtin_name_key actual))))
+			(return rejected)))
+
 	(fn register_concrete_function
 		(:doc `Register one defining function and its parameters in the checked program tables.
 
@@ -765,13 +789,16 @@
 				((call entry_keyword &source &nodes name).eq 2u32)))
 			(let capture_active bindings/type_uses/active)
 			(bindings/type_uses/active.set (capture_active.and specialized.not))
+			(let-mut entry_failure (call entry_at node -1i32 0u32))
 			(let signature (call read_signature &source &nodes
-				node parts/operands entry
+				node parts/operands entry (&mut entry_failure)
 				&records (&mut bindings) scope))
 			(if
 				(:doc "A malformed signature keeps its originating span.")
 				signature/error.gtz
-				(then (return (EntryRead:new (operand -1i32)
+				(then
+					(if (entry_failure/reason.eq binary_entry_signature_mismatch) (then (return entry_failure)))
+					(return (EntryRead:new (operand -1i32)
 					(start signature/start) (end signature/end)
 					(error signature/error) (related -1i32) (reason 0u32) (binding -1i32) (arity (call no_call_arity)) (mismatch (call no_builtin_mismatch)) (integer_type 0u32) (declaration_location (call no_source_location))))))
 			(let checked (call read_parameters &source &nodes
@@ -827,14 +854,14 @@
 			(if
 				(:doc "Diagnose a parameterless application entry at the declaration.")
 				(entry.and arity.eqz)
-				(then (return (call entry_at node -1i32 23u32))))
+				(then (return (call entry_parameter_failure node arity 0u32))))
 			(if
 				(:doc "An application entry receives exactly one shared array of byte views.")
 				(entry.and
 					((arity.not-eq 1i32).or
 						(u32:not-eq parameters[next_param.to-u32]/type
 							(call shared_byte_rows_type))))
-				(then (return (call entry_at nodes[parts/operands.to-u32] -1i32 23u32))))
+				(then (return (call entry_parameter_failure nodes[parts/operands.to-u32] arity parameters[next_param.to-u32]/type))))
 			(functions.set index.to-u32
 				(ScalarFunction:new (c_name_ordinal 0i32) (declaration declaration) (origin origin) (name name)
 					(specialization -1i32) (argument_file -1i32) (argument_source_base 0u32)

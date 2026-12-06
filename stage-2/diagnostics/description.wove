@@ -3,6 +3,11 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Assemble diagnostic meaning once and own its text and source snapshots for both renderers.")
 
+	(use wove-file "./context.wove" (only (value binary_entry_signature_mismatch)))
+	(use wove-file "./entry_signatures.wove" (only (value entry_signature_expected) write_entry_signature_message write_entry_signature_actual))
+	(let entry_signature_reason "entry.signature_mismatch")
+	(let entry_signature_help "Declare binary main with one shared argument-vector parameter and an i32 result.")
+
 	(use wove-file "../text/write_result.wove" (only written_offset (type WriteResult)))
 
 	(use wove-file "./declarations.wove"
@@ -21,7 +26,7 @@
 			(value uninitialized_owner) (value consumed_owner) (value iteration_loan_conflict) (value possible_loan_conflict)
 			(value duplicate_enum_case) (value struct_field_initializer_value_count) (value enum_payload_arity_mismatch) has_enum_payload_arity_facts (value struct_field_initializer_type_mismatch) has_struct_field_initializer_type_facts (type DiagnosticContext) (type ArgumentCounts) (value control_condition_type_mismatch) has_control_condition_type_facts (value struct_field_store_value_type_mismatch) has_struct_field_store_value_type_facts (value array_store_value_type_mismatch) has_array_store_value_type_facts (value array_index_type_mismatch) has_array_index_type_facts (value array_range_bound_type_mismatch) has_array_range_bound_type_facts (value array_repeat_value_type_mismatch) has_array_repeat_value_type_facts (value array_push_value_type_mismatch) has_array_push_value_type_facts (value array_reserve_capacity_type_mismatch) has_array_reserve_capacity_type_facts (value enum_payload_type_mismatch) has_enum_payload_type_facts (value array_list_element_type_mismatch) has_array_list_element_type_facts (value array_truncate_length_type_mismatch) has_array_truncate_length_type_facts (value array_allocation_count_type_mismatch) has_array_allocation_count_type_facts (value scalar_operator_operand_type_mismatch) has_operator_type_facts (value scalar_return_type_mismatch) has_return_type_facts (value indirect_call_arity) has_indirect_call_arity_facts (value fixed_call_arity) (value immutable_local_assignment) (value unresolved_value) (value unresolved_call) (value unresolved_function_reference) (value unresolved_assignment_target) (value unresolved_struct_field) (value scalar_argument_type_mismatch)
 			has_return_value_facts (value return_value_count) has_duplicate_declaration_facts (value duplicate_wove_declaration) has_integer_literal_facts (value invalid_integer_spelling) (value integer_literal_out_of_range) no_diagnostic_context no_source_location has_argument_type_facts argument_type_source_file))
-	(use wove-file "./scalars.wove" (only scalar_name_width write_scalar_name scalar_name_valid))
+	(use wove-file "./scalars.wove" (only (value name_i32) scalar_name_width write_scalar_name scalar_name_valid))
 	(use wove-file "./context.wove" (only has_boolean_operator_type_facts (value local_assignment_type_mismatch) has_local_assignment_type_facts))
 
 	(use wove-file "./context.wove" (only (value indirect_argument_type_mismatch)))
@@ -329,8 +334,9 @@
 	(fn write_message
 		(:doc "Choose the primary explanation from the checker's explicit semantic reason.")
 		(params (reason u32) (counts ArgumentCounts) (actual u32) (name &[]u8) (reference &[]u8) (fallback &[]u8)
-			(expected_signature &[]u8) (actual_signature &[]u8) (output (mut []u8))) (returns WriteResult)
+			(expected_signature &[]u8) (actual_signature &[]u8) (entry_actual &[]u8) (output (mut []u8))) (returns WriteResult)
 		(body
+			(if (reason.eq binary_entry_signature_mismatch) (then (return (call write_entry_signature_message counts actual &entry_actual (&mut output)))))
 			(if (call is_emission_name_reason reason) (then (return (call write_emission_name_message reason (&mut output) (call written_offset 0u32)))))
 			(if (call is_source_reason reason) (then (return (call write_source_message reason (&mut output) (call written_offset 0u32)))))
 			(if
@@ -389,6 +395,7 @@
 		(:doc "Write the stable semantic reason independently of the numeric public error code.")
 		(params (reason u32) (output (mut []u8)) (offset WriteResult)) (returns WriteResult)
 		(body
+			(if (reason.eq binary_entry_signature_mismatch) (then (return (call write_bytes &entry_signature_reason (&mut output) offset))))
 			(if (reason.eq generic_operation_signature_mismatch) (then (return (call write_bytes &operation_signature_reason (&mut output) offset))))
 			(if (call is_emission_name_reason reason) (then (return (call write_emission_name_reason reason (&mut output) offset))))
 			(if (call is_source_reason reason) (then (return (call write_source_reason reason (&mut output) offset))))
@@ -475,6 +482,7 @@
 		(body
 			(if (reason.eq duplicate_struct_field_declaration) (then (return (call write_bytes &duplicate_field_help (&mut output) offset))))
 			(if (reason.eq duplicate_enum_variant_declaration) (then (return (call write_bytes &duplicate_variant_help (&mut output) offset))))
+			(if (reason.eq binary_entry_signature_mismatch) (then (return (call write_bytes &entry_signature_help (&mut output) offset))))
 			(if (reason.eq duplicate_local_binding) (then (return (call write_bytes &duplicate_local_help (&mut output) offset))))
 			(if (reason.eq duplicate_function_parameter) (then (return (call write_bytes &duplicate_parameter_help (&mut output) offset))))
 			(if (reason.eq generic_operation_signature_mismatch) (then (return (call write_bytes &operation_signature_help (&mut output) offset))))
@@ -952,6 +960,24 @@
 							(if ((previous/file.not-ltz).and ((previous/file.eq diagnostic/file).and
 								((previous/start.lt previous/end).and (previous/end.not-gt diagnostic/start))))
 								(then (context/binding.set previous)))))))
+			(if
+				(:doc "Only completed binary-entry checks on non-warning Source23 retain known parameter counts or the checked i32 result expectation. Other contexts cannot infer an entry contract.")
+				(context/reason.eq binary_entry_signature_mismatch)
+				(then
+					(let counts context/arguments)
+					(let facts context/argument_types)
+					(let parameters ((counts/expected.eq 1i32).and counts/supplied.not-ltz))
+					(let result ((counts/expected.eq 0i32).and ((counts/supplied.eq 0i32).and (facts/expected.eq name_i32))))
+					(let valid (diagnostic/warning.not.and ((diagnostic/code.eq 23u32).and
+						((diagnostic/location.eq 1u32).and ((diagnostic/start.lt diagnostic/end).and (parameters.or result))))))
+					(context.set (call no_diagnostic_context))
+					(if valid
+						(then
+							(context/reason.set binary_entry_signature_mismatch)
+							(if parameters (then (context/arguments.set counts)))
+							(if result (then (context/argument_types/expected.set name_i32)))
+							(if ((result.or (parameters.and (counts/supplied.eq 1i32))).and (call scalar_name_valid facts/actual))
+								(then (context/argument_types/actual.set facts/actual)))))))
 			(let non_callable (context/reason.eq non_callable_binding))
 			(let signature_facts ((context/reason.eq generic_operation_signature_mismatch).and
 				(call valid_captured_type_ranges captured_reason generic_operation_signature_mismatch
@@ -1058,6 +1084,15 @@
 						(source.len.not-lt diagnostic/end))))
 				(then (declaration_first.set diagnostic/start) (declaration_last.set diagnostic/end)))
 			(let declaration_name &source[declaration_first..declaration_last])
+			(let entry_signature (context/reason.eq binary_entry_signature_mismatch))
+			(let-mut entry_first 0u32)
+			(let-mut entry_last 0u32)
+			(if
+				(:doc "Copy the incompatible authored result or one-parameter declaration from its checked primary. Zero/extra counts need no signature reconstruction or body excerpt.")
+				(entry_signature.and (available.and ((diagnostic/start.lt diagnostic/end).and
+					((source.len.not-lt diagnostic/end).and ((context/arguments/expected.eq 0i32).or (context/arguments/supplied.eq 1i32))))))
+				(then (entry_first.set diagnostic/start) (entry_last.set diagnostic/end)))
+			(let entry_actual &source[entry_first..entry_last])
 			(let names (file.len.to-u64.add (binding_file.len.to-u64.add related_file.len.to-u64)))
 			(let sources (source.len.to-u64.add (binding_source.len.to-u64.add related_source.len.to-u64)))
 			(let reference_bytes (reference.len.to-u64.add reference.len.to-u64))
@@ -1067,7 +1102,7 @@
 			(let actual_width (call scalar_name_width context/argument_types/actual))
 			(let scalar_width (expected_width.add actual_width))
 			(let extra_types (scalar_width.to-u64.add scalar_width.to-u64))
-			(let signature_width (expected_signature.len.to-u64.add actual_signature.len.to-u64))
+			(let signature_width (entry_actual.len.to-u64.add (expected_signature.len.to-u64.add actual_signature.len.to-u64)))
 			(let extra (extra_types.add ((signature_width.add signature_width).add (parameter.len.to-u64.add 10u64))))
 			(let required (2048u64.add (extra.add (names.add (sources.add (fallback.len.to-u64.add name_bytes))))))
 			(let fits ((u64:MAX-U32.lt required).not))
@@ -1110,7 +1145,7 @@
 										(:doc "The repeated name and namespace supply the same owned duplicate explanation to both renderers.")
 										duplicate
 										(then (let packet_write_2 (call write_duplicate_declaration_message context/declaration_kind &declaration_name (&mut bytes))) (if packet_write_2/complete.not (then (return (call empty_packet_bytes (call diagnostic_with_context diagnostic diagnostic/file context))))) (message_end.set packet_write_2/next))
-										(else (let packet_write_3 (call write_message context/reason context/arguments context/argument_types/actual &name &reference &fallback &expected_signature &actual_signature (&mut bytes))) (if packet_write_3/complete.not (then (return (call empty_packet_bytes (call diagnostic_with_context diagnostic diagnostic/file context))))) (message_end.set packet_write_3/next)))))))
+										(else (let packet_write_3 (call write_message context/reason context/arguments context/argument_types/actual &name &reference &fallback &expected_signature &actual_signature &entry_actual (&mut bytes))) (if packet_write_3/complete.not (then (return (call empty_packet_bytes (call diagnostic_with_context diagnostic diagnostic/file context))))) (message_end.set packet_write_3/next)))))))
 					(if
 						(:doc "Only complete integer facts publish a literal reason; generic numeric-code overlaps remain unchanged.")
 						integer_literal
@@ -1205,6 +1240,15 @@
 					(if actual_write/complete.not (then (return (call empty_packet_bytes (call diagnostic_with_context diagnostic diagnostic/file context)))))
 					(expected_type_end.set expected_write/next)
 					(actual_type_end.set actual_write/next)))
+
+			(if
+				(:doc "The existing expected/actual text fields own the fixed entry requirement and already checked incompatible part; this is presentation-only source copying.")
+				(fits.and entry_signature)
+				(then
+					(let expected (call write_bytes &entry_signature_expected (&mut bytes) (call written_offset reference_namespace_end)))
+					(let actual (call write_entry_signature_actual context/arguments context/argument_types/actual &entry_actual (&mut bytes) expected))
+					(if actual/complete.not (then (return (call empty_packet_bytes (call diagnostic_with_context diagnostic diagnostic/file context)))))
+					(expected_type_end.set expected/next) (actual_type_end.set actual/next)))
 
 			(let-mut source_expected_end actual_type_end)
 			(if

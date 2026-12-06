@@ -1118,3 +1118,24 @@ primary, clears stale facts and retains an available same-file earlier name.
 Owned text names the repeated variant, labels the previous declaration and
 suggests a different name for each variant. Both renderers use that packet.
 See the [focused controls](../../tests/stage-2/diagnostics/duplicate-enum-variants/README.md).
+
+
+## Binary entry signatures
+
+Under #826, reason 66, `binary_entry_signature_mismatch`, and
+`entry.signature_mismatch` explain only completed binary-main parameter/result
+rejections. The contract remains exactly one `&[]&[]u8` parameter and an `i32`
+result. Root/mode selection, Source 23, primary spans, result-before-parameter
+ordering and earlier malformed/unknown/provenance errors remain unchanged.
+Library and test roots retain their existing main requirements and exclusions.
+
+A small private `CheckedSignatureResult` preserves the already resolved
+incompatible entry result at its original guard before the old reader zeroes
+it. The existing generic-requirement caller keeps its u32 wrapper; each path
+resolves once. Existing EntryRead counts/type keys and GraphSignatures context
+transport the witness without growing semantic signature or diagnostic records.
+Presentation accepts only explicit non-warning Source 23 source witnesses,
+clears stale facts and copies the original incompatible primary into shared
+owned JSON/human text. If source text is unavailable, an already captured closed
+type name can supply the actual result; no renderer resolves or guesses a full
+signature. See the [focused controls](../../tests/stage-2/diagnostics/binary-entry-signatures/README.md).
