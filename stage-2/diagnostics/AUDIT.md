@@ -69,10 +69,11 @@ spelling before either renderer runs; otherwise it supplies the truthful
 generic `c-ext-*` migration rule. This allocation adds no diagnostic-context
 reason or schema field. Numeric opcode 101 is a separate namespace.
 
-Move facts currently travel through `scalar/syntax.wove` (`EntryRead.related`),
+In the original `938c5059` baseline, move facts traveled through `scalar/syntax.wove` (`EntryRead.related`),
 `scalar/plan.wove` (`BodyPlan`), and `emit/graph.wove` (`GraphPlan` and
-`GraphOutput`). They disappear at `driver/emission/result.wove` (`EntryEmission`).
-The driver then calls `report_graph_source` with only code and primary span.
+`GraphOutput`). They disappeared at `driver/emission/result.wove` (`EntryEmission`).
+The driver then called `report_graph_source` with only code and primary span.
+These statements describe the dated pre-#1260 evidence, not the current path.
 
 For named loans, `scalar/loans.wove` (`has_scoped_place_loan`) already visits the
 binding that keeps an overlapping loan alive. Returning only `bool` discards
@@ -85,6 +86,25 @@ later write, and a named loan whose enclosing block has ended. Check JSON
 semantic fields, exact primary/related byte spans, and the corresponding human
 labels. Include Unicode and physical line-ending positioning. Recovery after a
 failed function and alternative named-borrow lifetime rules are separate work.
+
+## Current move evidence and repair guidance
+
+On `31541ee4`, the existing `ownership.use_after_move` reason already names the
+moved binding and retains declaration, transfer and later-access locations in
+both presentations. `plan_local` selects the actual transfer; `at_owner_use`
+preserves the attempted borrow/move primary, and `expression_error` normalizes
+the existing context. The ordinary move-then-borrow case no longer produces the
+historical generic text above.
+
+Under [#2208](https://github.com/wove-lang/wove/issues/2208), shared owned help
+adds: `Use the value before moving it, or use the new owner.` It requires the
+existing non-warning source-located Source39/reason1 with nonempty retained
+binding and transfer locations in the diagnostic file. It does not impose
+lexical ordering on a transfer from an earlier loop iteration or require source
+text availability. Missing facts, wrong codes/namespaces and distinct unfilled,
+consumed or loan reasons do not select this guidance. All original code, spans,
+precedence and ownership/lifetime acceptance rules remain unchanged. No resolver,
+checker, transport or semantic IR field is added.
 
 ## Expectation consumers
 
