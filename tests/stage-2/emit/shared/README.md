@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Shared emission fixtures
 
-The catalog driver imports the original catalog, naming writer, retained-facts,
+The catalog driver imports the combined-C writer controls, naming writer, retained-facts,
 and canonical-key entrypoints. The ownership driver imports the original module
 ownership and interface-member entrypoints. Each invocation selects one entrypoint
 through the manifest's `WOVE_EMISSION_FIXTURE` environment value and forwards the
@@ -37,3 +37,8 @@ standalone helper. For example:
 ```sh
 python3 tests/support/native/run.py "$compiler" tests/stage-2/emit/interfaces/cases.jsonc
 ```
+
+The [catalog retirement inventory](../../../audit/unused-emission-catalog.md) maps
+retired alternative-body and declaration-registry assertions to retained live
+combined-C, module, naming and native controls. The catalog driver and manifest
+keep their names because they still share these producers.
