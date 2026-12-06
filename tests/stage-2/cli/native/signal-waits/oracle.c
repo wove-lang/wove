@@ -8,9 +8,9 @@
 
 static const int numbers[] = {SIGUSR1, SIGUSR2};
 static sigset_t original_mask, blocked_mask, expected_mask, expected_set;
-static struct sigaction original_actions[2];
+static struct sigaction original_actions[2], expected_restored_actions[2];
 static volatile sig_atomic_t received[2];
-static int mask_changed, installed[2], owned_pending[2];
+static int mask_changed, installed[2], owned_pending[2], restoration_known[2];
 static int expected_result, expected_errno, expected_selected, expected_received[2];
 
 /* Compare complete native membership results without relying on opaque padding. */
@@ -67,6 +67,16 @@ int fixture_begin(int partial) {
 			return 4;
 		}
 		installed[index] = 1;
+		/* Native restoration may normalize private flags; observe its result directly. */
+		if (sigaction(numbers[index], &original_actions[index], NULL) != 0 ||
+			sigaction(numbers[index], NULL, &expected_restored_actions[index]) != 0) {
+			return 5;
+		}
+		restoration_known[index] = 1;
+		/* Reinstall the controlled handler only after its restoration control is known. */
+		if (sigaction(numbers[index], &action, NULL) != 0) {
+			return 6;
+		}
 		/* An early caller exit exercises cleanup after the first successful install. */
 		if (partial) {
 			return 0;
@@ -193,7 +203,8 @@ int fixture_finish(void) {
 			if (sigaction(numbers[index], &original_actions[index], NULL) != 0 ||
 				sigaction(numbers[index], NULL, &restored) != 0 ||
 				restored.sa_handler != original_actions[index].sa_handler ||
-				restored.sa_flags != original_actions[index].sa_flags ||
+				(restoration_known[index] &&
+					restored.sa_flags != expected_restored_actions[index].sa_flags) ||
 				!same_set(&restored.sa_mask, &original_actions[index].sa_mask)) {
 				failed = 1;
 			}

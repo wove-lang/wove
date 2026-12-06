@@ -23,9 +23,14 @@ input set and the complete restored logical mask without comparing padding.
 Every run saves incoming masks and dispositions and refuses preexisting pending
 controlled signals. The shared epilogue drains only fixture-owned pending signals
 and restores both dispositions and the original mask. Separate runtime paths exit
-after the first handler install and with a prepared signal still pending. Native
+after preparing one of the two dispositions and with a signal still pending. Native
 handlers and their lifetime stay inside the fixture; no Wove callback capability
 is implied.
+Restored flags are compared with an earlier direct C restore/query, since libc
+may normalize private bits when setting an action. Handler identity and the
+complete logical action mask still match their original native values. For
+example, the [glibc x86-64 wrapper](https://codebrowser.dev/glibc/glibc/sysdeps/unix/sysv/linux/x86_64/libc_sigaction.c.html)
+adds its restorer flag during setting; the fixture encodes no private flag values.
 
 C11/C17/C23 profile runs and an O1 ASan/UBSan extension run cover both origins.
 Five authored negative cases reject null input to each function, absent or shared
