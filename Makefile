@@ -75,6 +75,10 @@ BYTE_SPAN_FIXTURE_INPUTS := $(BYTE_SPAN_FIXTURES)/. \
 	$(BYTE_SPAN_SHARED_INPUTS)
 C_EXT_VOCABULARY_FIXTURES := tests/stage-2/c_ext_vocabulary
 C_EXT_VOCABULARY_PROGRAM := $(STAGE2)/c_ext_vocabulary/helpers
+# Other vocabulary fixtures are consumed by the graph/native runners.
+C_EXT_VOCABULARY_RUNTIME_INPUTS := $(addprefix $(C_EXT_VOCABULARY_FIXTURES)/,cases.tsv library-cases.jsonc library.jsonc owned.wove unknown.wove unselected.wove protected.wove disabled.wove retired-export.wove retired-owned.wove export.wove precedence.wove export-consumer.c protected.h)
+C_EXT_VOCABULARY_INPUTS := $(C_EXT_VOCABULARY_FIXTURES)/. \
+	$(filter-out $(C_EXT_VOCABULARY_RUNTIME_INPUTS),$(shell find $(C_EXT_VOCABULARY_FIXTURES) -name __pycache__ -prune -o -print | LC_ALL=C sort | sed 's/ /\\ /g'))
 DIAGNOSTIC_FIXTURES := tests/stage-2/diagnostics
 # Retain embedded diagnostic fixtures while the host runner reads its manifest at runtime.
 DIAGNOSTIC_FIXTURE_INPUTS := $(DIAGNOSTIC_FIXTURES)/. \
@@ -206,6 +210,9 @@ DESCRIPTOR_FORMAL_CHECK := $(STAGE2)/scalar/descriptor_formals
 NUMERIC_SITE_CHECK := $(STAGE2)/scalar/numeric_sites
 SOURCE_SCAN := $(STAGE2)/source_scan
 CHARACTER_PROGRAM := $(STAGE2)/text/character
+CHARACTER_FIXTURES := tests/stage-2/text
+CHARACTER_INPUTS := $(CHARACTER_FIXTURES)/. \
+	$(filter-out $(CHARACTER_FIXTURES)/byte_equality.wove,$(shell find $(CHARACTER_FIXTURES) -name __pycache__ -prune -o -print | LC_ALL=C sort | sed 's/ /\\ /g'))
 SOURCE_PROBE_ROOT := tests/support/source_probe/main.wove
 # Compile the probe helpers without coupling the executable to its host transport/consumer files.
 SOURCE_PROBE_FIXTURES := tests/support/source_probe
@@ -1735,7 +1742,7 @@ define build_unit_program
 		$(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) $(1) -o "$@"
 endef
 
-$(filter-out $(CLANG_UNIT_PROGRAMS) $(JSON_PROGRAMS) $(HASHING_PROGRAMS) $(BYTE_SPAN_PROGRAMS) $(DIAGNOSTIC_PROGRAMS) $(CLI_PROGRAMS),$(UNIT_PROGRAMS)): $(STAGE2)/%: tests/stage-2/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
+$(filter-out $(CLANG_UNIT_PROGRAMS) $(JSON_PROGRAMS) $(HASHING_PROGRAMS) $(BYTE_SPAN_PROGRAMS) $(DIAGNOSTIC_PROGRAMS) $(CLI_PROGRAMS) $(CHARACTER_PROGRAM) $(C_EXT_VOCABULARY_PROGRAM),$(UNIT_PROGRAMS)): $(STAGE2)/%: tests/stage-2/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
 	$(call build_unit_program)
 
 $(SCALAR_KIND_CHECK): tests/stage-2/clang/scalars.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
@@ -1748,6 +1755,12 @@ $(HASHING_PROGRAMS): $(STAGE2)/hashing/%: $(HASHING_FIXTURES)/%.wove $(TEST_COMP
 	$(call build_unit_program)
 
 $(BYTE_SPAN_PROGRAMS): $(STAGE2)/byte_spans/%: $(BYTE_SPAN_FIXTURES)/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(BYTE_SPAN_FIXTURE_INPUTS) Makefile
+	$(call build_unit_program)
+
+$(CHARACTER_PROGRAM): $(CHARACTER_FIXTURES)/character.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(CHARACTER_INPUTS) Makefile
+	$(call build_unit_program)
+
+$(C_EXT_VOCABULARY_PROGRAM): $(C_EXT_VOCABULARY_FIXTURES)/helpers.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(C_EXT_VOCABULARY_INPUTS) Makefile
 	$(call build_unit_program)
 
 $(CLI_PROGRAMS): $(STAGE2)/cli/%: $(CLI_FIXTURES)/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(CLI_UNIT_INPUTS) Makefile
