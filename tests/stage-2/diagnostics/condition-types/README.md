@@ -38,8 +38,10 @@ adopt proved facts: if/while and exact value-if, literal/local/formal/mutable
 pointee, generic/imported bodies, typed bounds, byte/wide/float values and
 physical UTF-8/CRLF origins. Malformed if/while blocks and missing value-if
 arms remain separate shape controls. Bool-expected branches and result joins
-remain separate role controls. Native aliases, enums and whole operator/call
-results without proof stay generic. Existing useful name, operator, argument,
+remain separate role controls. Native aliases, enums and whole operator
+results without proof stay generic. Selected ordinary and already-supported
+callable results now acquire condition facts only through the exact closed
+predicate proof described below. Existing useful name, operator, argument,
 arity, move/loan and return causes retain their exact output.
 
 The public manifest has 110 cases: 90 paired views, fourteen production cc/bin
@@ -62,3 +64,23 @@ compatibility is guessed. Formatter code 13 belongs to its parsing namespace.
 No blanket expectation regeneration, foreign-source parsing or profile execution
 is used by that audit. Candidate validation uses its own normal producer under
 its true source/version identity.
+
+## Selected call results (#2245)
+
+The existing failed result-compatibility guards retain closed builtin facts
+for selected ordinary Wove calls and supported stored, formal and inline
+callable targets. The original seed, target and span must still match. The
+existing condition projector alone establishes a parsed if/while predicate or
+the first child of a pending value-if; arms, joins, arguments and operator
+operands cannot borrow this role. Deferred target gates and final completion
+forward the same proof after earlier contexts decline.
+
+Source 24, whole-call spans/carets and result-before-later-argument order stay
+unchanged. No native/nominal/owning/provenance compatibility or interned-provider
+declaration is inferred. Existing JSON/human rendering and reason 39 carry
+expected bool and the actual closed type without speculative cast/comparison
+advice. Focused fixtures cover all supported target/condition roles, both
+inline completion paths, CRLF/UTF-8 origins, later arity/argument causes,
+excluded contracts and a native Boolean success across the roles. The old
+condition-types call-result and direct-call-returns condition-child consumers
+are adopted explicitly in both their CLI and graph manifests.
