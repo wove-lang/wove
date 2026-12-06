@@ -3,7 +3,7 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Load all discovered project roots and their active imports into one immutable source graph.")
 
-	(use wove-file "../../source/prepared.wove" (only grow_file_facts new_source_facts (type SourceFacts)))
+	(use wove-file "../../source/prepared.wove" (only grow_file_facts new_source_facts clear_source_facts (type SourceFacts)))
 	(use wove-file "../../text/capacity.wove" (only grow_byte_capacity))
 
 	(use wove-file "../files.wove" (only canonical_path file_stamp read_source_file))
@@ -30,8 +30,8 @@
 			(selectors []GraphSelector) (progress []GraphProgress) (root_progress []RootProgress)))
 
 	(struct ProjectSnapshot
-		(:doc "Retain one resolved graph's source owners, initialized disk-edge count and native identities until metadata publication finishes.")
-		(fields (workspace ProjectWorkspace) (files []SuppliedFile) (length u32) (edges i32) (resolved GraphResult)))
+		(:doc "Retain source owners, initialized edges and native identities, with optional pristine syntax for one consuming caller check.")
+		(fields (workspace ProjectWorkspace) (files []SuppliedFile) (length u32) (edges i32) (resolved GraphResult) (syntax SourceFacts)))
 
 	(struct ProjectRootRead
 		(:doc "Return a canonical root identity or the capacity or read error that prevented its admission.")
@@ -82,12 +82,17 @@
 
 	(fn retain_project_snapshot
 		(:doc "Publish the final admitted file prefix and move its existing owner with the source workspace.")
-		(params (workspace ProjectWorkspace) (published PublishedFiles) (used DiskSpace) (resolved GraphResult)) (returns ProjectSnapshot)
+		(params (workspace ProjectWorkspace) (published PublishedFiles) (used DiskSpace) (resolved GraphResult) (facts SourceFacts)) (returns ProjectSnapshot)
 		(body
+			(let-mut syntax (move facts))
+			(if
+				(:doc "Only an opted-in successful forest may retain pristine syntax for its first semantic attempt.")
+				(syntax/retain.not.or resolved/error.gtz)
+				(then (call clear_source_facts (&mut syntax))))
 			(let-mut files (move published))
 			(call publish_disk_paths &(workspace.get disk) used/files.to-u32 (&mut files))
 			(return (ProjectSnapshot:new (workspace (move workspace)) (files (move files/rows))
-				(length used/bytes) (edges used/edges) (resolved resolved)))))
+				(length used/bytes) (edges used/edges) (resolved resolved) (syntax (move syntax))))))
 
 	(fn empty_project_snapshot
 		(:doc "An empty or unavailable project publishes no source graph or generated metadata.")
@@ -100,7 +105,7 @@
 				(progress ([]GraphProgress:alloc 0)) (root_progress ([]RootProgress:alloc 0))))
 			(return (call retain_project_snapshot (move workspace) (PublishedFiles:new (rows ([]SuppliedFile:alloc 0)))
 				(call disk_space 0u32 0i32 0i32)
-				(call graph_result context 0i32 0i32 -1i32 0u32 0u32 error)))))
+				(call graph_result context 0i32 0i32 -1i32 0u32 0u32 error) (call new_source_facts 0u32)))))
 
 	(fn load_project_root
 		(:doc "Admit a discovered root through the same canonical path, inode and exact read contracts as imported sources.")
@@ -147,7 +152,7 @@
 			(return (call root_read_result needed used/files 0u32 (bool false)))))
 
 	(fn load_project_workspace
-		(:doc "Retain published files, root inventory, suspended resolver and syntax owners through growth; release load-only facts before returning a semantic snapshot.")
+		(:doc "Retain published files, root inventory, resolver and syntax owners through growth for the final snapshot or first-check handoff.")
 		(params (paths &[][]u8) (order &[]i32) (context SelectionContext)
 			(flags &[]u8) (initial DiskSpace) (next_root i32) (storage ProjectWorkspace) (published PublishedFiles) (facts SourceFacts))
 		(returns ProjectSnapshot)
@@ -175,7 +180,7 @@
 								(:doc "A failed root makes the entire navigation graph unusable without affecting raw formatting.")
 								loaded/error.gtz
 								(then (return (call retain_project_snapshot (move work) (move files) used
-									(call graph_result context 0i32 0i32 -1i32 0u32 0u32 loaded/error)))))
+									(call graph_result context 0i32 0i32 -1i32 0u32 0u32 loaded/error) (move retained)))))
 							(call remember_project_root (&mut work/roots) next loaded/file)
 							(used.set loaded/space)
 							(next.set next.inc)
@@ -187,7 +192,7 @@
 					(if
 						(:doc "A successful forest is ready for exactly one semantic project plan.")
 						resolved/error.eqz
-						(then (return (call retain_project_snapshot (move work) (move files) used resolved))))
+						(then (return (call retain_project_snapshot (move work) (move files) used resolved (move retained)))))
 					(if
 						(:doc "A selected import request uses the ordinary native loader and records its canonical provider edge.")
 						(resolved/path_state.eq 1u8)
@@ -198,17 +203,17 @@
 								(:doc "No output destination is supplied, so loader failures are source-read or capacity failures only.")
 								(loaded/error.gtz.or loaded/exit_status.gtz)
 								(then (return (call retain_project_snapshot (move work) (move files) used (call graph_result context resolved/modules resolved/bindings
-										resolved/file loaded/start loaded/end (if loaded/error.gtz (then loaded/error) (else 27u32)))))))
+										resolved/file loaded/start loaded/end (if loaded/error.gtz (then loaded/error) (else 27u32))) (move retained)))))
 							(used.set loaded/space)
 							(continue)))
 					(if
 						(:doc "Only a short resolver workspace may retry; source and selection diagnostics keep their original span.")
 						(resolved/error.not-eq 16u32)
-						(then (return (call retain_project_snapshot (move work) (move files) used resolved))))
+						(then (return (call retain_project_snapshot (move work) (move files) used resolved (move retained)))))
 					(if
 						(:doc "A table at the signed limit cannot be grown or treated as an empty checked graph.")
 						(table_capacity.gt 1073741823i32)
-						(then (return (call retain_project_snapshot (move work) (move files) used resolved))))
+						(then (return (call retain_project_snapshot (move work) (move files) used resolved (move retained)))))
 					(table_capacity.set (table_capacity.add table_capacity))
 					(break)))
 			(if
@@ -251,9 +256,15 @@
 			(return (call load_project_workspace &paths &order context &flags used next (move grown) (move files) (move retained)))))
 
 	(fn load_project_snapshot
-		(:doc "Seed bundled providers once, then load the complete discovered inventory under one effective profile selection.")
+		(:doc "Keep ordinary project navigation from retaining syntax beyond its final graph binding.")
 		(params (paths &[][]u8) (order &[]i32) (count i32)
 			(context SelectionContext) (flags &[]u8)) (returns ProjectSnapshot)
+		(body (return (call load_project_snapshot_with_syntax &paths &order count context &flags (bool false)))))
+
+	(fn load_project_snapshot_with_syntax
+		(:doc "Seed bundled providers once and optionally retain pristine syntax for a consuming first semantic attempt.")
+		(params (paths &[][]u8) (order &[]i32) (count i32)
+			(context SelectionContext) (flags &[]u8) (retain_syntax bool)) (returns ProjectSnapshot)
 		(body
 			(if count.eqz (then (return (call empty_project_snapshot context 0u32))))
 			(if
@@ -286,9 +297,10 @@
 				(bindings ([]GraphBinding:alloc 64)) (uses ([]GraphUse:alloc 64))
 				(selectors ([]GraphSelector:alloc 64)) (progress ([]GraphProgress:alloc 1))
 				(root_progress ([]RootProgress:alloc 1))))
+			(let-mut facts (call new_source_facts capacity.to-u32))
+			(facts/retain.set retain_syntax)
 			(return (call load_project_workspace &paths &order context &flags
-				(call disk_space written size/count 0i32) 1i32 (move workspace) (move published)
-				(call new_source_facts capacity.to-u32)))))
+				(call disk_space written size/count 0i32) 1i32 (move workspace) (move published) (move facts)))))
 
 	(fn project_root_file
 		(:doc "Only canonical files in the discovered writable root inventory may receive generated metadata.")
