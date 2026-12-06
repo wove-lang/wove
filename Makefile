@@ -39,8 +39,6 @@ SELF_HOST_FIXTURES := tests/stage-2/self_host
 # Track live files and directories, including newly added or removed inputs. The /. spelling avoids the stage-2 goal.
 COMPILER_INPUTS := stage-2/. $(sort $(filter-out stage-2,$(shell find stage-2 -print)))
 COMPILER_BUILD_INPUTS := $(COMPILER_INPUTS) $(sort $(shell find runtime -print))
-# Keep filenames intact through sorting, then escape spaces for prerequisite parsing.
-UNIT_INPUTS := tests/. $(shell find tests -name __pycache__ -prune -o -print | LC_ALL=C sort | sed 's/ /\\ /g')
 BUILD_COMMAND := tools/run-build-command.py
 HASHING_FIXTURES := tests/stage-2/hashing
 HASHING_CASES := $(HASHING_FIXTURES)/cases.tsv
@@ -240,6 +238,12 @@ RETURN_PROVENANCE_FIXTURES := tests/stage-2/provenance_sets
 RETURN_PROVENANCE_INPUTS := $(RETURN_PROVENANCE_FIXTURES)/. $(shell find $(RETURN_PROVENANCE_FIXTURES) -name __pycache__ -prune -o -print | LC_ALL=C sort | sed 's/ /\\ /g')
 AGGREGATION_FIXTURES := tests/stage-2/emit/aggregation
 AGGREGATION_INPUTS := $(AGGREGATION_FIXTURES)/. $(shell find $(AGGREGATION_FIXTURES) -name __pycache__ -prune -o -print | LC_ALL=C sort | sed 's/ /\\ /g')
+# Compile native-include parity from its fixture tree and embedded graph sources.
+NATIVE_INCLUDE_FIXTURES := tests/stage-2/native_header_includes
+NATIVE_INCLUDE_ROOT := $(NATIVE_INCLUDE_FIXTURES)/parity.wove
+NATIVE_INCLUDE_SHARED_INPUTS := tests/stage-2/cli/native/native-includes/main.wove \
+	tests/stage-2/cli/native/native-includes/provider.wove
+NATIVE_INCLUDE_INPUTS := $(NATIVE_INCLUDE_FIXTURES)/. $(shell find $(NATIVE_INCLUDE_FIXTURES) -name __pycache__ -prune -o -print | LC_ALL=C sort | sed 's/ /\\ /g') $(NATIVE_INCLUDE_SHARED_INPUTS)
 UNIT_PROGRAMS := $(AGGREGATION_CHECK) $(HASHING_PROGRAMS) $(CHARACTER_PROGRAM) $(JSON_PROGRAMS) $(BYTE_SPAN_PROGRAMS) $(C_EXT_VOCABULARY_PROGRAM) $(CLI_PROGRAMS) $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTIC_REFERENCE) $(DIAGNOSTIC_CALL_REFERENCE) $(DIAGNOSTIC_ARGUMENT_TYPES) $(DIAGNOSTIC_LEXICAL) $(DIAGNOSTIC_INTEGERS) $(DIAGNOSTIC_DECLARATIONS) $(DIAGNOSTIC_RETURNS) $(DIAGNOSTIC_INITIALIZER_VALUES) $(DIAGNOSTIC_FIELD_REFERENCE) $(DIAGNOSTIC_INDIRECT_ARITY) $(DIAGNOSTIC_RETURN_TYPES) $(DIAGNOSTIC_OPERATOR_TYPES) $(DIAGNOSTIC_ARRAY_INDEX_TYPES) $(DIAGNOSTIC_ARRAY_STORE_TYPES) $(DIAGNOSTIC_STRUCT_FIELD_STORE_TYPES) $(DIAGNOSTIC_CONTROL_CONDITION_TYPES) $(DIAGNOSTIC_STRUCT_FIELD_INITIALIZER_TYPES) $(DIAGNOSTIC_ASSIGNMENT_OWNERSHIP) $(DIAGNOSTIC_LOCAL_ASSIGNMENT_TYPES) $(DIAGNOSTIC_INDIRECT_ARGUMENT_TYPES) $(DIAGNOSTIC_CONVERSION_WARNINGS) $(DIAGNOSTIC_NON_CALLABLE) $(SCALAR_KIND_CHECK) $(BORROWED_TYPE_CHECK) $(DESCRIPTOR_PROVENANCE_CHECK) $(DESCRIPTOR_FORMAL_CHECK) $(NUMERIC_SITE_CHECK) $(DIAGNOSTIC_FUNCTION_REFERENCE) $(DIAGNOSTIC_ASSIGNMENT_TARGET) $(DIAGNOSTIC_ARRAY_RANGE_BOUND_TYPES) $(DIAGNOSTIC_ARRAY_ALLOCATION_COUNT_TYPES) $(DIAGNOSTIC_ARRAY_REPEAT_VALUE_TYPES) $(DIAGNOSTIC_ARRAY_LIST_ELEMENT_TYPES) $(DIAGNOSTIC_ARRAY_PUSH_VALUE_TYPES) $(DIAGNOSTIC_ARRAY_RESERVE_CAPACITY_TYPES) $(DIAGNOSTIC_ARRAY_MUTATION_OPERAND_TYPES) $(DIAGNOSTIC_ENUM_PAYLOAD_TYPES) $(DIAGNOSTIC_ENUM_PAYLOAD_ARITY) $(DIAGNOSTIC_DUPLICATE_ENUM_CASES) $(DIAGNOSTIC_MISSING_ENUM_CASES) $(DIAGNOSTIC_DUPLICATE_STRUCT_INITIALIZERS) $(DIAGNOSTIC_CAPTURED_FACTS) $(DIAGNOSTIC_OPERATION_SIGNATURES)
 DIAGNOSTIC_PROGRAMS := $(filter $(STAGE2)/diagnostics/%,$(UNIT_PROGRAMS))
 NATIVE_FIXTURE_C := $(addsuffix .c,$(TEST_RUNNER))
@@ -365,7 +369,7 @@ test-stage-2-interop-native: test-native-header-includes
 test-native-header-includes: $(STAGE2)/source/native-includes
 	"$<"
 
-$(STAGE2)/source/native-includes: tests/stage-2/native_header_includes/parity.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
+$(STAGE2)/source/native-includes: $(NATIVE_INCLUDE_ROOT) $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(NATIVE_INCLUDE_INPUTS) Makefile
 	$(call build_unit_program)
 
 # Check nominal native generic reuse and collision handling through checked Wove facts.
@@ -1756,9 +1760,6 @@ define build_unit_program
 		$(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) $(1) -o "$@"
 endef
 
-$(filter-out $(CLANG_UNIT_PROGRAMS) $(JSON_PROGRAMS) $(HASHING_PROGRAMS) $(BYTE_SPAN_PROGRAMS) $(DIAGNOSTIC_PROGRAMS) $(CLI_PROGRAMS) $(CHARACTER_PROGRAM) $(C_EXT_VOCABULARY_PROGRAM) $(DESCRIPTOR_UNIT_PROGRAMS) $(AGGREGATION_CHECK),$(UNIT_PROGRAMS)): $(STAGE2)/%: tests/stage-2/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
-	$(call build_unit_program)
-
 $(SCALAR_KIND_CHECK): tests/stage-2/clang/scalars.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	$(call build_unit_program)
 
@@ -1850,6 +1851,7 @@ $(STAGE1)/imports.c_headers.c: $(C_HEADER_PROJECT_HEADERS)
 
 # Force the compiler to report missing inputs that Make can skip under .SECONDARY.
 REQUIRED_BUILD_SOURCES := $(COMPILER_ROOT) $(SOURCE_PROBE_ROOT) $(SOURCE_PROBE_SHARED_INPUTS) $(SEED_SOURCE_ABI_ROOT) $(BLAKE2B_SHARED_INPUTS) $(BYTE_SPAN_SHARED_INPUTS) \
+	$(NATIVE_INCLUDE_ROOT) $(NATIVE_INCLUDE_SHARED_INPUTS) \
 	tests/stage-2/generics/field_frontier.wove tests/stage-2/type_receivers/structure.wove \
 	tests/stage-2/provenance_sets/returns.wove $(FIELD_FRONTIER_EMBED) $(TYPE_RECEIVER_SUPPORT) \
 	$(DESCRIPTOR_SHARED_INPUTS) \
