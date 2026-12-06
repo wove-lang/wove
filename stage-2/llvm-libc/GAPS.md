@@ -719,7 +719,7 @@ tracks the wider header surface.
 | `raise`, `kill`, `killpg`, and the PID type | `raise` is available in all audited profiles. `kill` and `killpg` follow Clang's function availability. Darwin uses `pid_t`. Glibc uses the header's `__pid_t`, including early POSIX profiles that declare `kill` without publishing `pid_t`. |
 | `sigset_t` and the basic set operations | `SignalSet` is a native scalar alias on Darwin and the same complete opaque Linux record used by `ppoll`. `sigemptyset`, `sigfillset`, `sigaddset`, and `sigdelset` use writable loans. `sigismember` borrows a const pointer. |
 | `sigpending`, `sigprocmask`, and `pthread_sigmask` | Caller-owned `SignalSet` results and independently nullable shared input/mutable previous-mask loans use the existing [#686](https://github.com/wove-lang/wove/issues/686) contract. Ordinary native-value helper loans are supported by landed [#2079](https://github.com/wove-lang/wove/pull/2079). Native controls compare status/errno, complete logical pending/previous/current sets, independent null shapes and thread isolation. The fixture restores original masks/actions and joins its worker on normal and early exits. Native status, errno, ignored `how` for a null input, and calling-thread mask semantics are preserved. `sigprocmask` is for single-threaded processes; `pthread_sigmask` returns a native error number. |
-| `sigsuspend` and `sigwait` | Still pending profile and call coverage. Wait and suspension need controlled signal delivery and interruption fixtures. |
+| `sigwait` and `sigsuspend` | Shared canonical `SignalSet` inputs and required exclusive integer wait output retain raw native results. Controlled pending SIGUSR1/SIGUSR2 fixtures compare direct C acceptance, handler delivery, errno, unchanged input and mask restoration. Normal, partial-install and pending early exits restore owned state; no Wove callback surface is added. |
 | `SIG_DFL`, `SIG_IGN`, `SIG_ERR`, `SIG_HOLD`, `signal` and callback-bearing `sigaction` members | Follow-up for native disposition sentinels and callback lifetime at signal delivery. |
 | `sigaltstack`, `stack_t`, `SS_*`, `SIGSTKSZ`, and `MINSIGSTKSZ` | The stack address may remain live until disabled or thread exit. Some native stack-size expressions depend on the selected libc configuration. |
 | `sigqueue`, `sigwaitinfo`, `sigtimedwait`, `sigevent`, `sigval`, `SIGEV_*`, `SIGRTMIN`, `SIGRTMAX`, and `pthread_kill` | Retain the union, runtime-valued macro, notification, and thread-handle requirements recorded in the provider. |
@@ -2823,3 +2823,28 @@ No signals are delivered and no handlers, masks or locale settings are changed.
 These are synchronous libc calls with the native caller's concurrency obligations.
 
 [Darwin message contract](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/psignal.3.html) · [glibc message contract](https://man7.org/linux/man-pages/man3/psignal.3.html) · [description snapshots](https://man7.org/linux/man-pages/man3/strsignal.3.html)
+
+## Signal acceptance and temporary suspension
+
+The existing canonical `SignalSet` now supports `sigwait` and `sigsuspend`
+through ordinary shared input loans. The wait result requires exclusive `i32`
+storage. Callers must block the signals passed to `sigwait`; acceptance removes
+one pending signal and writes its number without invoking a handler. Native
+error numbers remain return values. `sigsuspend` borrows a temporary mask and
+restores the incoming mask after a handler returns, preserving native status
+and errno. Neither call retains the Wove storage.
+
+The bundled and equivalent project fixtures queue each of SIGUSR1 and SIGUSR2
+before the Wove operation and compare with the same direct C operation. They
+check raw status/errno, selected signal, handler selection, signal consumption,
+unchanged inputs and complete logical mask restoration. Shared cleanup refuses
+preexisting pending controlled signals, drains only owned pending state, and
+restores saved dispositions/masks after normal completion and early partial
+installation or pending-signal exits. Existing source checks reject missing
+inputs/output, shared output and foreign nominal set identity. C11/C17/C23
+feature profiles and the extension sanitizer context keep Clang authoritative;
+Linux strict ISO preserves its hidden native set diagnostic.
+
+This activates no callback, alternate-stack, union-payload or notification
+contract. See the [native acceptance contract](https://man7.org/linux/man-pages/man3/sigwait.3.html)
+and [temporary-mask contract](https://man7.org/linux/man-pages/man2/sigsuspend.2.html).
