@@ -3,6 +3,9 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Stage caller replacements from one prepared project plan without emitting a program.")
 
+	(use wove-file "../../source/prepared.wove" (only clear_source_facts (type SourceFacts)))
+	(use wove-file "../../scalar/prepared.wove" (only prune_prepared_trees))
+
 	(use wove-file "../../source/bindings.wove" (only copy_binding_view))
 
 	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
@@ -14,7 +17,7 @@
 	(use wove-file "../../source/assets.wove" (only (type EmbedAsset)))
 	(use wove-file "../../scalar/trees.wove" (only (type ScalarTree)))
 	(use wove-file "../../scalar/graph.wove" (only layout_trees signature_capacity))
-	(use wove-file "../../scalar/generics/workspace.wove" (only graph_function_workspace can_grow_function_workspace (value function_workspace_full)))
+	(use wove-file "../../scalar/generics/workspace.wove" (only graph_function_workspace_with_syntax can_grow_function_workspace (value function_workspace_full)))
 	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord)))
 	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "../../scalar/flow.wove" (only (type ScalarStatement)))
@@ -22,7 +25,7 @@
 
 	(use wove-file "../../scalar/tests.wove" (only (type DiscoveredTest)))
 	(use wove-file "../../scalar/plan.wove" (only (type CallSite)))
-	(use wove-file "../../emit/graph.wove" (only prepare_graph_plan check_prepared_graph_plan bind_entry_assets))
+	(use wove-file "../../emit/graph.wove" (only prepare_graph_plan_with_syntax check_prepared_graph_plan bind_entry_assets))
 	(use wove-file "../../emit/embeds.wove" (only request_module_embeds))
 	(use wove-file "../../values/bytes.wove" (only compile_values))
 	(use wove-file "../scalar_types.wove" (only classify_graph_scalars (type ScalarTypeFacts)))
@@ -70,12 +73,12 @@
 					(capacity.set (if (capacity.gt u32:MAX-I32) (then u32:MAX) (else (capacity.add capacity))))))))
 
 	(fn check_project_workspace
-		(:doc "Prepare native categories, check the shared forest once, and stage edits only from complete checked facts.")
+		(:doc "Consume pristine syntax before native classification, check the shared forest once and stage edits only from complete facts.")
 		(params (arena &[]u8) (files &[]SuppliedFile) (modules &[]GraphModule)
 			(original &[]GraphBinding) (resolved GraphResult) (trees (mut []ScalarTree))
 			(rows i32) (signatures i32) (flags &[]u8) (project &[]u8)
 			(options &[]u8) (libraries &[]u8) (environment &[]u8)
-			(facts (mut []ScalarTypeFacts)) (timer (mut []CommandTiming))) (returns ProjectCallerEdits)
+			(facts (mut []ScalarTypeFacts)) (timer (mut []CommandTiming)) (syntax (mut SourceFacts))) (returns ProjectCallerEdits)
 		(body
 			(let-mut bindings (call copy_binding_view &original resolved/bindings.to-u32))
 			(if
@@ -94,9 +97,10 @@
 			(let-mut views ([]ModuleRead:alloc files.len))
 			(let empty ([]u8:alloc 0))
 			(let canonical &arena[files[0]/path_start..files[0]/path_end])
-			(let preparation (call prepare_graph_plan &arena &files &modules
+			(let preparation (call prepare_graph_plan_with_syntax &arena &files &modules
 				(&mut bindings) resolved (bool false) (&mut trees) (&mut nodes) (&mut records) (&mut tests)
-				(&mut selected) (&mut views) &flags))
+				(&mut selected) (&mut views) &flags (&mut syntax)))
+			(call clear_source_facts (&mut syntax))
 			(let prepared preparation/signatures)
 			(if prepared/error.gtz (then (return (call skipped_project_callers prepared/error))))
 			(let native (call classify_graph_scalars &arena &files &bindings/rows
@@ -144,18 +148,19 @@
 				&bindings/rows &sites plan/call_count &project))))
 
 	(fn check_project_callers
-		(:doc "Use one forest-wide layout and retry only a reported generic workspace shortage.")
+		(:doc "Use one forest-wide layout, consume pristine syntax on the first attempt and retry only a generic workspace shortage.")
 		(params (arena &[]u8) (files &[]SuppliedFile) (modules &[]GraphModule)
 			(bindings &[]GraphBinding) (resolved GraphResult) (flags &[]u8)
 			(project &[]u8) (options &[]u8) (libraries &[]u8)
-			(environment &[]u8) (timer (mut []CommandTiming))) (returns ProjectCallerEdits)
+			(environment &[]u8) (timer (mut []CommandTiming)) (syntax (mut SourceFacts))) (returns ProjectCallerEdits)
 		(body
 			(if (resolved/error.gtz.or files.len.eqz) (then (return (call skipped_project_callers resolved/error))))
 			(let-mut trees ([]ScalarTree:alloc files.len))
 			(let layout (call layout_trees &arena &files &modules &bindings (&mut trees)))
 			(if layout/error.gtz (then (return (call skipped_project_callers layout/error))))
-			(let workspace (call graph_function_workspace &arena &files &trees
-				layout/rows (call signature_capacity &bindings)))
+			(call prune_prepared_trees (&mut syntax) &files &trees)
+			(let workspace (call graph_function_workspace_with_syntax &arena &files &trees
+				layout/rows (call signature_capacity &bindings) &syntax))
 			(if workspace/error.gtz (then (return (call skipped_project_callers workspace/error))))
 			(let-mut facts ([]ScalarTypeFacts:alloc 1))
 			(facts.set 0 (ScalarTypeFacts:new (nonce ([]u8:alloc 0))
@@ -163,12 +168,13 @@
 			(let-mut rows workspace/rows)
 			(let-mut signatures workspace/functions)
 			(while
-				(:doc "Workspace retries retain native scalar observations and never check roots independently.")
+				(:doc "Workspace retries retain native observations while rebuilding syntax cold after the first consuming attempt.")
 				(bool true)
 				(body
 					(let-mut result (call check_project_workspace &arena &files &modules
 						&bindings resolved (&mut trees) rows signatures &flags &project
-						&options &libraries &environment (&mut facts) (&mut timer)))
+						&options &libraries &environment (&mut facts) (&mut timer) (&mut syntax)))
+					(call clear_source_facts (&mut syntax))
 					(let checked result/result)
 					(if (checked/error.not-eq function_workspace_full) (then (return (move result))))
 					(if
