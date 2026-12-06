@@ -963,6 +963,12 @@ $(EMISSION_FACTS): tests/stage-2/emit/facts/main.wove $(wildcard tests/stage-2/e
 	mkdir -p "$(@D)"
 	"$(TEST_COMPILER)" build "$<" -o "$@"
 
+# Check complete wait/resource operand order and uniqueness once per provider context.
+.PHONY: test-native-wait-header-facts
+test-stage-2-interop-native: test-native-wait-header-facts
+test-native-wait-header-facts: $(TEST_COMPILER) $(EMISSION_FACTS)
+	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/wait_usage/header-facts.jsonc" --value emission_facts "$(abspath $(EMISSION_FACTS))"
+
 # Exercise canonical export admission through its real generated header and C consumer.
 .PHONY: test-native-c-ext-library
 test-native-c-ext-library:
