@@ -2397,16 +2397,6 @@
 				(then (return (call check_enum_argument &source &nodes
 					&records (&mut bindings) scope node kind))))
 			(if (kind.not-eq 1u32) (then (return (call constant_at node 0u32 23u32))))
-			(if
-				(:doc "Record type arguments retain exact ownership layers over independently storable native pointer owners or existing built-in and named Wove leaves.")
-				(record_arguments.and
-					((call owned_element_node &source &nodes node).not-ltz))
-				(then (return (call check_generic_owner_argument &source &nodes
-					&records (&mut bindings) scope node))))
-			(if
-				(:doc "An enclosing record may forward an already checked owned-array argument through a bare parameter, retaining the same record-only owner capability.")
-				((record_arguments.and (node/generic_kind.eq checked_type_operand)).and (call is_array_owner node/generic_type))
-				(then (return (call check_generic_owner_value &records node node/generic_type))))
 			(let owner (call find_native_owner_layout &source &nodes &records (&mut bindings)
 				scope/file scope/source_base node))
 			(if
@@ -2416,6 +2406,10 @@
 					(if record_arguments (then (return (call constant_at node 0u32 23u32))))
 					(return (call constant_at node (call native_owner_type records[owner.to-u32]/first) 0u32))))
 			(let type (call generic_type_operand &source &nodes &records (&mut bindings) scope argument))
+			(if
+				(:doc "Written and forwarded owner composites retain the same recursively checked independent-storage capability in record and helper arguments.")
+				(call is_array_storage_owner type)
+				(then (return (call check_generic_owner_value &records node type))))
 			(let-mut error 0u32)
 			(if
 				(:doc "Scalar, Wove record and independently storable native pointer owners retain their exact checked type identities; foreign record views and storage references keep their separate contracts.")
@@ -2438,39 +2432,45 @@
 			(return (call read_owned_array_type &source &nodes nodes[argument.to-u32]
 				&records (&mut bindings) scope))))
 
-	(fn check_generic_owner_argument
-		(:doc "Resolve an owning descriptor whose leaf has an existing stable scalar, named Wove or declared native pointer-owner identity.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(bindings (mut BindingView)) (scope TypeScope) (node SourceNode)) (returns GenericConstant)
-		(body
-			(let type (call read_owned_array_type &source &nodes node
-				&records (&mut bindings) scope))
-			(return (call check_generic_owner_value &records node type))))
-
 	(fn check_generic_owner_value
-		(:doc "Apply the same owner-argument leaf eligibility to written and retained checked descriptor types.")
+		(:doc "Accept an exact owner argument only when every composite element retains its ordinary independent storage capability.")
 		(params (records &[]ScalarRecord) (node SourceNode) (type u32)) (returns GenericConstant)
 		(body
-			(let leaf (call generic_owner_leaf &records type))
-			(if
-				(:doc "Only existing stable Wove leaves and independently storable native pointer owners can supply the argument leaf; anonymous fixed layouts and foreign value views stay closed.")
-				(bool:or (bool:and (call is_native_owner leaf) (call is_owning_array_element &records leaf))
-					(((call is_builtin_scalar leaf).or (call is_callable_type leaf)).or
-						((call is_record_type leaf).and
-							records[(call record_index leaf).to-u32]/name.gtz)))
-				(then (return (call constant_at node type 0u32))))
+			(if (call independent_generic_storage &records type) (then (return (call constant_at node type 0u32))))
 			(return (call constant_at node 0u32 23u32))))
 
-	(fn generic_owner_leaf
-		(:doc "Peel exact ownership layers to reach the ordinary element type.")
-		(params (records &[]ScalarRecord) (type u32)) (returns u32)
+	(fn independent_generic_storage
+		(:doc "Peel exact owner, presence and fixed layers before applying the existing independent element capability; bound malformed layout cycles by the registry size.")
+		(params (records &[]ScalarRecord) (type u32)) (returns bool)
 		(body
-			(let-mut leaf type)
+			(let-mut value type)
+			(let-mut remaining records.len.inc)
 			(while
-				(:doc "Each descriptor identifies its immediate element, including a nested descriptor.")
-				(call is_array_owner leaf)
-				(body (leaf.set (call array_owner_element &records leaf))))
-			(return leaf)))
+				(:doc "Each checked layer reduces the remaining type structure; borrowed values never become independent through a wrapper.")
+				remaining.gtz
+				(body
+					(remaining.set remaining.dec)
+					(if ((call is_borrowed_value_type &records value).or (call is_scoped_record &records value)) (then (return false)))
+					(if
+						(:doc "Optional array presence retains the payload's exact owner identity.")
+						(call is_optional_owner value)
+						(then (value.set (call optional_owner_payload value)) (continue)))
+					(if
+						(:doc "An owning descriptor requires independent storage for its immediate element.")
+						(call is_array_owner value)
+						(then (value.set (call array_owner_element &records value)) (continue)))
+					(if ((call is_record_type value).not) (then (return (call independent_array_element &records value))))
+					(let layout records[(call record_index value).to-u32])
+					(if
+						(:doc "A fixed value uses its decoded element, regardless of synthetic slot names.")
+						(call is_fixed_array layout)
+						(then (value.set (call fixed_array_element &records layout)) (continue)))
+					(if
+						(:doc "A value option retains its exact payload rather than the presence wrapper's storage name.")
+						(layout/name.eq optional_record_name)
+						(then (value.set layout/first.to-u32) (continue)))
+					(return (call independent_array_element &records value))))
+			(return false)))
 
 	(fn enum_variant_ordinal
 		(:doc "Recover the ordinal of a canonical variant row within its defining list.")
@@ -2548,8 +2548,14 @@
 			(let-mut element type)
 			(while
 				(:doc "A layer contributes the same tag in every graph ordering.")
-				(call is_array_owner element)
+				(call is_array_storage_owner element)
 				(body
+					(if
+						(:doc "Presence adds its own domain before the mandatory owner payload; temporary slot-row codes never enter the key.")
+						(call is_optional_owner element)
+						(then
+							(hash.set (call fnv1a_u32_le hash 6u32))
+							(element.set (call optional_owner_payload element))))
 					(hash.set (call fnv1a_u32_le hash 2u32))
 					(element.set (call array_owner_element &records element))))
 			(if
