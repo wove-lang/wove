@@ -139,6 +139,12 @@ COMMAND_FIXTURE_INPUTS := $(COMMAND_FIXTURES)/. \
 	$(CONFIG_COMMAND_SHARED_INPUTS)
 COMMAND_PROGRAM := $(STAGE2)/cli/command
 NATIVE_CLI_FIXTURES := $(CLI_FIXTURES)/native
+# General CLI units share one helper; command/native groups and seed-only inputs are separate.
+CLI_UNIT_RUNTIME_INPUTS := $(addprefix $(CLI_FIXTURES)/,cases.tsv seed-cases.tsv host_entry_bad.wove command.wove)
+CLI_UNIT_SHARED_INPUTS := $(CLI_FIXTURES)/fixture_data.wove
+CLI_UNIT_INPUTS := $(CLI_FIXTURES)/. \
+	$(filter-out $(CLI_UNIT_RUNTIME_INPUTS),$(shell find $(CLI_FIXTURES) -path $(NATIVE_CLI_FIXTURES) -prune -o -path $(COMMAND_FIXTURES) -prune -o -name __pycache__ -prune -o -print | LC_ALL=C sort | sed 's/ /\\ /g')) \
+	$(CLI_UNIT_SHARED_INPUTS)
 NATIVE_HEADER_CASES := $(NATIVE_CLI_FIXTURES)/headers/targets.tsv
 NATIVE_HEADER_GROUPS := $(shell awk '$$2 == "ir" || $$2 == "run" { print $$1 }' "$(NATIVE_HEADER_CASES)")
 NATIVE_HEADER_IR_GROUPS := $(shell awk '$$2 == "ir" { print $$1 }' "$(NATIVE_HEADER_CASES)")
@@ -1729,7 +1735,7 @@ define build_unit_program
 		$(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) $(1) -o "$@"
 endef
 
-$(filter-out $(CLANG_UNIT_PROGRAMS) $(JSON_PROGRAMS) $(HASHING_PROGRAMS) $(BYTE_SPAN_PROGRAMS) $(DIAGNOSTIC_PROGRAMS),$(UNIT_PROGRAMS)): $(STAGE2)/%: tests/stage-2/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
+$(filter-out $(CLANG_UNIT_PROGRAMS) $(JSON_PROGRAMS) $(HASHING_PROGRAMS) $(BYTE_SPAN_PROGRAMS) $(DIAGNOSTIC_PROGRAMS) $(CLI_PROGRAMS),$(UNIT_PROGRAMS)): $(STAGE2)/%: tests/stage-2/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
 	$(call build_unit_program)
 
 $(SCALAR_KIND_CHECK): tests/stage-2/clang/scalars.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
@@ -1742,6 +1748,9 @@ $(HASHING_PROGRAMS): $(STAGE2)/hashing/%: $(HASHING_FIXTURES)/%.wove $(TEST_COMP
 	$(call build_unit_program)
 
 $(BYTE_SPAN_PROGRAMS): $(STAGE2)/byte_spans/%: $(BYTE_SPAN_FIXTURES)/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(BYTE_SPAN_FIXTURE_INPUTS) Makefile
+	$(call build_unit_program)
+
+$(CLI_PROGRAMS): $(STAGE2)/cli/%: $(CLI_FIXTURES)/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(CLI_UNIT_INPUTS) Makefile
 	$(call build_unit_program)
 
 $(DIAGNOSTIC_PROGRAMS): $(STAGE2)/diagnostics/%: $(DIAGNOSTIC_FIXTURES)/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(DIAGNOSTIC_FIXTURE_INPUTS) Makefile
@@ -1808,6 +1817,7 @@ $(STAGE1)/imports.c_headers.c: $(C_HEADER_PROJECT_HEADERS)
 
 # Force the compiler to report missing inputs that Make can skip under .SECONDARY.
 REQUIRED_BUILD_SOURCES := $(COMPILER_ROOT) $(SOURCE_PROBE_ROOT) $(SOURCE_PROBE_SHARED_INPUTS) $(SEED_SOURCE_ABI_ROOT) $(BLAKE2B_SHARED_INPUTS) $(BYTE_SPAN_SHARED_INPUTS) \
+	$(CLI_UNIT_SHARED_INPUTS) \
 	$(CONFIG_FIXTURES)/project.wove $(CLI_FIXTURES)/command.wove $(CONFIG_COMMAND_SHARED_INPUTS) \
 	$(TEST_RUNNER_ROOT) $(AST_FIXTURES)/live.wove $(AST_FIXTURES)/probe.wove $(BLAKE2B_FIXTURES)/probe.wove \
 	$(patsubst $(STAGE2)/hashing/native/%,$(HASHING_FIXTURES)/%.wove,$(HASHING_NATIVE_PROGRAMS)) \
