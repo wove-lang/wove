@@ -3,6 +3,8 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Assemble diagnostic meaning once and own its text and source snapshots for both renderers.")
 
+	(use wove-file "./context.wove" (only (value scalar_operator_arity) has_operator_arity_facts))
+
 	(use wove-file "./context.wove" (only (value binary_entry_signature_mismatch)))
 	(use wove-file "./entry_signatures.wove" (only (value entry_signature_expected) write_entry_signature_message write_entry_signature_actual))
 	(let entry_signature_reason "entry.signature_mismatch")
@@ -155,6 +157,12 @@
 	(let boolean_operand_help "Supply a Boolean expression for this operand.")
 	(let return_type_reason "return.type_mismatch")
 	(let return_type_label "return type declared here")
+	(let operator_message "operator")
+	(let operand_label " operand")
+	(let operator_supplied_label " but this form supplies ")
+	(let operator_arity_reason "operator.arity_mismatch")
+	(let operator_arity_help "Supply exactly the required number of operands for this operator.")
+	(let operator_used_label "operator used here")
 	(let indirect_message "indirect call")
 	(let indirect_reason "call.indirect_arity_mismatch")
 	(let indirect_called_label "call target used here")
@@ -294,6 +302,21 @@
 				(then (return (call write_struct_field_initializer_type_message context/argument_types (&mut output)))))
 			(return (call write_argument_type_message context/argument_types &called &parameter (&mut output)))))
 
+	(fn write_operator_arity_message
+		(:doc "Explain captured operator counts without resolving its spelling or inferring operand types.")
+		(params (name &[]u8) (counts ArgumentCounts) (output (mut []u8))) (returns WriteResult)
+		(body
+			(let subject (call write_subject &operator_message &name (&mut output)))
+			(let expects (call write_bytes &expects_label (&mut output) subject))
+			(let count (call write_decimal_i32 (&mut output) expects counts/expected))
+			(let-mut operands (call write_bytes &operand_label (&mut output) count))
+			(if
+				(:doc "Only unary operators use the singular operand noun.")
+				(counts/expected.not-eq 1i32)
+				(then (operands.set (call write_bytes &plural_label (&mut output) operands))))
+			(let supplied (call write_bytes &operator_supplied_label (&mut output) operands))
+			(return (call write_decimal_i32 (&mut output) supplied counts/supplied))))
+
 	(fn write_arity_message
 		(:doc "Explain the retained fixed signature and actual count without guessing which argument should change.")
 		(params (prefix &[]u8) (name &[]u8) (counts ArgumentCounts) (output (mut []u8))) (returns WriteResult)
@@ -348,6 +371,7 @@
 			(if (reason.eq generic_operation_signature_mismatch) (then (return (call write_operation_signature_message &expected_signature &actual_signature (&mut output)))))
 			(if (reason.eq struct_field_initializer_value_count) (then (return (call write_bytes &initializer_value_count_message (&mut output) (call written_offset 0u32)))))
 			(if (reason.eq return_value_count) (then (return (call write_return_value_message counts (&mut output)))))
+			(if (reason.eq scalar_operator_arity) (then (return (call write_operator_arity_message &name counts (&mut output)))))
 			(if (reason.eq fixed_call_arity) (then (return (call write_arity_message &function_message &name counts (&mut output)))))
 			(if (reason.eq indirect_call_arity) (then (return (call write_arity_message &indirect_message &name counts (&mut output)))))
 			(if (reason.eq unresolved_value) (then (return (call write_reference_message &unresolved_message &reference (&mut output)))))
@@ -407,6 +431,7 @@
 			(if (reason.eq consumed_owner) (then (return (call write_bytes &consumed_reason (&mut output) offset))))
 			(if (reason.eq iteration_loan_conflict) (then (return (call write_bytes &iteration_reason (&mut output) offset))))
 			(if (reason.eq possible_loan_conflict) (then (return (call write_bytes &possible_reason (&mut output) offset))))
+			(if (reason.eq scalar_operator_arity) (then (return (call write_bytes &operator_arity_reason (&mut output) offset))))
 			(if (reason.eq indirect_call_arity) (then (return (call write_bytes &indirect_reason (&mut output) offset))))
 			(if (reason.eq fixed_call_arity) (then (return (call write_bytes &arity_reason (&mut output) offset))))
 			(if (reason.eq duplicate_struct_field_declaration) (then (return (call write_bytes &duplicate_field_reason (&mut output) offset))))
@@ -485,6 +510,7 @@
 				(:doc "Only an existing validated move cause selects this repair; unfilled storage, consumption and loan guidance keep their own contracts.")
 				((reason.eq use_after_move).and move_evidence)
 				(then (return (call write_bytes &moved_help (&mut output) offset))))
+			(if (reason.eq scalar_operator_arity) (then (return (call write_bytes &operator_arity_help (&mut output) offset))))
 			(if (reason.eq duplicate_struct_field_declaration) (then (return (call write_bytes &duplicate_field_help (&mut output) offset))))
 			(if (reason.eq duplicate_enum_variant_declaration) (then (return (call write_bytes &duplicate_variant_help (&mut output) offset))))
 			(if (reason.eq binary_entry_signature_mismatch) (then (return (call write_bytes &entry_signature_help (&mut output) offset))))
@@ -546,6 +572,26 @@
 		(returns DiagnosticPacket)
 		(body
 			(let-mut context diagnostic/context)
+			(if
+				(:doc "Only non-warning Source24 operator failures retain checked unary/binary counts and an optional spelling inside their primary; unrelated stale evidence is discarded.")
+				(context/reason.eq scalar_operator_arity)
+				(then
+					(let counts context/arguments)
+					(let spelling context/binding)
+					(let valid (call has_operator_arity_facts context))
+					(context.set (call no_diagnostic_context))
+					(if
+						(:doc "Numeric overlap, argv packets, warnings, invalid counts and empty primaries preserve the generic fallback.")
+						(valid.and (diagnostic/warning.not.and ((diagnostic/code.eq 24u32).and
+							((diagnostic/location.eq 1u32).and (diagnostic/file.not-ltz.and (diagnostic/start.lt diagnostic/end))))))
+						(then
+							(context/reason.set scalar_operator_arity)
+							(context/arguments.set counts)
+							(if
+								(:doc "A written operator belongs to this original source form, never a foreign or arbitrary provider.")
+								((spelling/file.eq diagnostic/file).and ((spelling/start.not-lt diagnostic/start).and
+									((spelling/start.lt spelling/end).and (spelling/end.not-gt diagnostic/end))))
+								(then (context/binding.set spelling)))))))
 			(if
 				(:doc "An operation mismatch preserves only its source primary and the two already checked declaration locations.")
 				(context/reason.eq generic_operation_signature_mismatch)
@@ -1045,7 +1091,7 @@
 			(let parameter &related_source[parameter_first..parameter_last])
 			(if
 				(:doc "Unavailable optional names and paths never publish empty binding or foreign-file evidence.")
-				(bool:or (context/reason.eq indirect_call_arity) (bool:or (context/reason.eq unresolved_struct_field) (non_callable.or (duplicate.or (integer_literal.or (typed.or source_reason))))))
+				(bool:or ((context/reason.eq indirect_call_arity).or (context/reason.eq scalar_operator_arity)) (bool:or (context/reason.eq unresolved_struct_field) (non_callable.or (duplicate.or (integer_literal.or (typed.or source_reason))))))
 				(then
 					(if (name.len.eqz.or binding_file.len.eqz) (then (context/binding.set (call no_source_location))))
 					(let related context/related)
@@ -1202,6 +1248,10 @@
 																	(if (context/reason.eq duplicate_enum_variant_declaration)
 																		(then (binding_label_end.set (call append_bytes &duplicate_variant_label (&mut bytes) name_end)))
 																		(else (binding_label_end.set (call append_bytes &binding_label (&mut bytes) name_end))))))))))))))))))))
+					(if
+						(:doc "The retained spelling is an operator use, with no called binding or declaration claim.")
+						((context/reason.eq scalar_operator_arity).and context/binding/file.not-ltz)
+						(then (binding_label_end.set (call append_bytes &operator_used_label (&mut bytes) name_end))))
 					(let packet_write_7 (call write_related_label context/reason (&mut bytes) (call written_offset binding_label_end))) (if packet_write_7/complete.not (then (return (call empty_packet_bytes (call diagnostic_with_context diagnostic diagnostic/file context))))) (related_label_end.set packet_write_7/next)
 					(file_end.set (call append_bytes &file (&mut bytes) related_label_end))
 					(source_end.set (call append_bytes &source (&mut bytes) file_end))
