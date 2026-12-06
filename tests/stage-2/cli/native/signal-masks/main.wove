@@ -1,0 +1,126 @@
+(module signal_mask_fixture
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+
+	(use wove-file "./project.wove" (only))
+
+	(use c-header "TEST_HEADER" (only (type SignalSet) sigemptyset sigaddset sigismember
+		raise sigpending sigprocmask pthread_sigmask SIG_BLOCK SIG_UNBLOCK SIG_SETMASK SIGUSR1 SIGUSR2))
+
+	(use c-header "./oracle.h" (only fixture_begin fixture_finish fixture_prepare fixture_match
+		fixture_pending fixture_errno fixture_deliveries fixture_worker_start fixture_worker_finish))
+
+	(bridge c-header "./oracle.h"
+		(use c-header "TEST_HEADER" (only (type SignalSet)))
+
+		(fn fixture_begin (params) (returns i32))
+		(fn fixture_finish (params) (returns i32))
+		(fn fixture_prepare (:pragma (c-ext-nullable set))
+			(params (threaded i32) (how i32) (set &SignalSet) (previous i32)) (returns i32))
+		(fn fixture_match (:pragma (c-ext-nullable previous))
+			(params (result i32) (observed_errno i32) (previous &SignalSet)) (returns i32))
+		(fn fixture_pending (params (observed &SignalSet)) (returns i32))
+		(fn fixture_errno (params) (returns i32))
+		(fn fixture_deliveries (params) (returns i32))
+		(fn fixture_worker_start (params) (returns i32))
+		(fn fixture_worker_finish (params) (returns i32)))
+
+	(fn initial_set (:pragma (cfg (os "macos"))) (params) (returns SignalSet)
+		(body (return (int:convert SignalSet 0u32))))
+
+	(fn initial_set (:pragma (cfg (os "linux"))) (params) (returns SignalSet)
+		(body (return (struct:new SignalSet))))
+
+	(fn prepare_case
+		(params (threaded i32) (how i32) (input &SignalSet) (shape i32)) (returns i32)
+		(body
+			(if shape.eqz (then (return (call fixture_prepare threaded how (& input) 1i32))))
+			(if (shape.eq 1i32) (then (return (call fixture_prepare threaded how null 1i32))))
+			(if (shape.eq 2i32) (then (return (call fixture_prepare threaded how (& input) 0i32))))
+			(return (call fixture_prepare threaded how null 0i32))))
+
+	(fn invoke_case
+		(params (threaded i32) (how i32) (input &SignalSet) (previous (mut SignalSet)) (shape i32))
+		(returns i32)
+		(body
+			(if threaded.eqz
+				(then
+					(if shape.eqz (then (return (call sigprocmask how (& input) (&mut previous)))))
+					(if (shape.eq 1i32) (then (return (call sigprocmask how null (&mut previous)))))
+					(if (shape.eq 2i32) (then (return (call sigprocmask how (& input) null))))
+					(return (call sigprocmask how null null))))
+			(if shape.eqz (then (return (call pthread_sigmask how (& input) (&mut previous)))))
+			(if (shape.eq 1i32) (then (return (call pthread_sigmask how null (&mut previous)))))
+			(if (shape.eq 2i32) (then (return (call pthread_sigmask how (& input) null))))
+			(return (call pthread_sigmask how null null))))
+
+	(fn mask_case
+		(params (threaded i32) (how i32) (input &SignalSet) (previous (mut SignalSet)) (shape i32))
+		(returns i32)
+		(body
+			(if (call prepare_case threaded how (& input) shape).not-eqz (then (return 1i32)))
+			(let result (call invoke_case threaded how (& input) (&mut previous) shape))
+			(let observed_errno (call fixture_errno))
+			(if (shape.lt 2i32)
+				(then (return (call fixture_match result observed_errno (& previous)))))
+			(return (call fixture_match result observed_errno null))))
+
+	(fn run_checks (params (mode u32)) (returns i32)
+		(body
+			(let-mut baseline (call initial_set))
+			(let-mut previous (call initial_set))
+			(let-mut pending (call initial_set))
+			(let-mut first (call initial_set))
+			(let-mut second (call initial_set))
+			(if (call sigprocmask SIG_SETMASK null (&mut baseline)).not-eqz (then (return 1i32)))
+			(let-mut replacement baseline)
+			(if (call sigaddset (&mut replacement) SIGUSR2).not-eqz (then (return 2i32)))
+			(if (call sigemptyset (&mut first)).not-eqz (then (return 3i32)))
+			(if (call sigaddset (&mut first) SIGUSR1).not-eqz (then (return 4i32)))
+			(if (call sigemptyset (&mut second)).not-eqz (then (return 5i32)))
+			(if (call sigaddset (&mut second) SIGUSR2).not-eqz (then (return 6i32)))
+			(let-mut threaded 0i32)
+			(while (threaded.lt 2i32)
+				(body
+					(if (call mask_case threaded SIG_BLOCK (& first) (&mut previous) 0i32).not-eqz
+						(then (return 11i32)))
+					(if (call mask_case threaded -7777i32 (& first) (&mut previous) 1i32).not-eqz
+						(then (return 12i32)))
+					(if (call mask_case threaded -7777i32 (& first) (&mut previous) 3i32).not-eqz
+						(then (return 13i32)))
+					(if (call mask_case threaded SIG_UNBLOCK (& first) (&mut previous) 2i32).not-eqz
+						(then (return 14i32)))
+					(if (call mask_case threaded SIG_SETMASK (& replacement) (&mut previous) 0i32).not-eqz
+						(then (return 15i32)))
+					(if (call mask_case threaded -7777i32 (& first) (&mut previous) 0i32).not-eqz
+						(then (return 16i32)))
+					(if (call mask_case threaded SIG_SETMASK (& baseline) (&mut previous) 2i32).not-eqz
+						(then (return 17i32)))
+					(threaded.set (threaded.add 1i32))))
+			(if (call sigprocmask SIG_BLOCK (& first) null).not-eqz (then (return 21i32)))
+			(if (call raise SIGUSR1).not-eqz (then (return 22i32)))
+			(if (call fixture_deliveries).not-eqz (then (return 23i32)))
+			(if (call sigpending (&mut pending)).not-eqz (then (return 24i32)))
+			(if (call fixture_pending (& pending)).not-eqz (then (return 40i32)))
+			(if (i32:not-eq (call sigismember (& pending) SIGUSR1) 1i32) (then (return 25i32)))
+			(if (mode.eq 2u32) (then (return 42i32)))
+			(if (call sigprocmask SIG_UNBLOCK (& first) null).not-eqz (then (return 26i32)))
+			(if (i32:not-eq (call fixture_deliveries) 1i32) (then (return 27i32)))
+			(if (call sigpending (&mut pending)).not-eqz (then (return 28i32)))
+			(if (call fixture_pending (& pending)).not-eqz (then (return 41i32)))
+			(if (call sigismember (& pending) SIGUSR1).not-eqz (then (return 29i32)))
+			(if (call fixture_worker_start).not-eqz (then (return 31i32)))
+			(if (call pthread_sigmask SIG_BLOCK (& second) null).not-eqz (then (return 32i32)))
+			(if (call pthread_sigmask SIG_SETMASK null (&mut previous)).not-eqz (then (return 33i32)))
+			(if (i32:not-eq (call sigismember (& previous) SIGUSR2) 1i32) (then (return 34i32)))
+			(if (mode.gt 2u32) (then (return 42i32)))
+			(if (call fixture_worker_finish).not-eqz (then (return 35i32)))
+			(return 42i32)))
+
+	(fn main (params (args &[]&[]u8)) (returns i32)
+		(body
+			(let-mut status (call fixture_begin))
+			(if status.eqz (then (status.set (call run_checks args.len))))
+			(let cleanup (call fixture_finish))
+			(if cleanup.not-eqz (then (return (cleanup.add 100i32))))
+			(return status))))
