@@ -1076,3 +1076,25 @@ foreign, late or unavailable optional evidence are omitted. The human renderer
 remains unchanged. The native cases retain imported/CRLF spans, initializer and
 call/type precedence, excluded generic33 cases and accepted executions; packet
 controls cover lifecycle, namespace, fallback and output capacity.
+
+## Duplicate ordinary struct field declarations
+
+Under #826, reason 64, `duplicate_struct_field_declaration`, and
+`struct.duplicate_field_declaration` explain the existing ordinary field-name
+conflict in `register_nominal_type`. `find_member` already supplies the actual
+first member row. At the completed rejecting guard, its original first-child name
+is retained with the existing file/source base; Source 33 and the repeated name's
+primary are unchanged. Enum members and C bridge declarations keep their separate
+contracts. Syntax/metadata/fixed-array/type/layout ordering is preserved, including
+existing duplicate-before-deferred-type, extent and initializer outcomes.
+
+Existing EntryRead.reason/declaration_location carry the evidence unchanged through
+module registration into GraphSignatures.context. The original failed-preparation
+branch forwards only this explicit Source 33 reason into GraphPlan context; all
+unrelated literal-only fallback construction stays intact. No record/context/IR
+layout grows, no new successful-path scan or type/C admission check is added, and
+the renderer performs no lookup. Shared owned text names the repeated field,
+labels its earlier declaration and suggests a different name for each field.
+Only non-warning Source 33 with a nonempty source primary accepts the reason;
+stale counts/types/related facts and invalid or unavailable optional evidence are
+omitted. JSON and human views share that packet; the human renderer is unchanged.
