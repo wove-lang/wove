@@ -19,7 +19,8 @@ helper requires an ordinary body-backed direct Wove call, its exact node and
 statement, matching checked caller/callee result facts, and the normalized
 explicit return operand. The node must be that statement's direct child; an
 argument, operator, constructor, assignment, condition or value-if arm cannot
-acquire this proof. The existing return projector independently requires the
+acquire this immediate-root proof. The separate #2248 capability described
+below covers only direct call arms of an actually returned value-if. The existing return projector independently requires the
 actual value root and confirms the caller result. No second resolver, type
 inference, signature lookup or successful-path work is added.
 
@@ -86,3 +87,19 @@ Ordinary writable local assignment roots now use the separate
 `assignment-child` pair and graph keep Source 24 and the whole-call primary,
 while naming the local assignment requirement and its selected binding. They
 still do not claim a return role or a caller return annotation.
+
+## Direct arms of returned value-if (#2248)
+
+A separate failure-only capability now covers an ordinary/callable call that is
+the direct then/else value of the actual returned pending value-if. It proves
+the original return/root, checked wrapper and first-child links, selected target
+and unchanged closed arm seed matching the caller result. The immediate-return
+helpers above remain unchanged; an arm never impersonates a return root.
+
+The existing reason34 and two-type renderer explain the fixed contract while
+preserving Source24, whole-call spans/carets, absent binding/declaration evidence
+and prior predicate, shape, target, ownership and argument checking order. Both
+supported inline completion routes forward this proof after prior contexts.
+Inferred joins, other consumers, nested contexts, non-call values and unproved
+native/nominal/owning/provenance results remain separate. No resolver, IR, type
+rule, runtime evaluation or speculative repair advice changes.
