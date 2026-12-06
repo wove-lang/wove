@@ -37,6 +37,15 @@ and macros retain their current function-reference restrictions. Clang checks
 native compatibility under the effective target and compiler flags. Function
 references do not capture local state.
 
+A concrete callable signature also fits in an explicit-presence option:
+`(optional Unary)` or `(optional (fn-type (params i32) (returns i32)))`.
+Construct it with `(optional:some (fn-ref increment))` or `(optional:none Unary)`;
+check `option.is-none`, then extract with `option.unwrap` and call the resulting
+function value. Callable options are copyable and retain exact signature identity
+through direct helper parameters and results, fields, fixed arrays and growable
+arrays. Replacing an option leaves earlier copies unchanged. An absent unwrap
+reports its authored source span. Presence is separate from the function address.
+
 `(fn-ref abs)` can reference an ordinary native declaration whose authored
 signature fits that scalar model without argument or result adaptation. It
 keeps the selected native function's actual pointer across imports and aliases;
