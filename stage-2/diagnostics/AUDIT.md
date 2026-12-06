@@ -1216,3 +1216,16 @@ callable gates/completion forward the same proof after prior contexts. Preserve
 Source 24, whole-call primaries, target/provenance/ownership precedence and the
 existing result-before-later-arity/argument order. No new resolver, IR, type
 rule, renderer lookup, native/nominal inference, provider provenance or advice.
+
+## Fixed-return value-if call arms (#2248)
+
+A separate failed-path capability proves the actual return's direct pending203
+value-if, exact then/else wrapper and first-child links, original call/selected
+target/seed, and copied closed expectation matching the caller result. Existing
+immediate-return helpers remain unchanged. Reuse reason34 return.type_mismatch
+and two-type rendering, preserving absent binding/declaration evidence and exact
+Source24 whole-call primaries. Forward supported deferred callable failures
+after earlier contexts. Preserve shape/predicate/target/provenance/ownership,
+then-before-else and result-before-later-argument order. Inferred joins, other
+consumers, nested contexts and non-call arms remain separate. No new resolver,
+IR, type behavior, representation inference, provider provenance or advice.

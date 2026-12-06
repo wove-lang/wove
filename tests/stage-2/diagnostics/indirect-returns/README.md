@@ -22,3 +22,19 @@ and rejected publication to explicit output targets. Graph cases retain the
 original error code/span and the actual caller's annotation or its truthful
 absence. Existing owned return-packet tests cover the unchanged presentation
 and serialization contract.
+
+## Direct arms of returned value-if (#2248)
+
+A separate failure-only capability now covers an ordinary/callable call that is
+the direct then/else value of the actual returned pending value-if. It proves
+the original return/root, checked wrapper and first-child links, selected target
+and unchanged closed arm seed matching the caller result. The immediate-return
+helpers above remain unchanged; an arm never impersonates a return root.
+
+The existing reason34 and two-type renderer explain the fixed contract while
+preserving Source24, whole-call spans/carets, absent binding/declaration evidence
+and prior predicate, shape, target, ownership and argument checking order. Both
+supported inline completion routes forward this proof after prior contexts.
+Inferred joins, other consumers, nested contexts, non-call values and unproved
+native/nominal/owning/provenance results remain separate. No resolver, IR, type
+rule, runtime evaluation or speculative repair advice changes.
