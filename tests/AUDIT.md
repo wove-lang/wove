@@ -505,3 +505,13 @@ recipe, exact source coordinates, row/output capacities and native exit remain.
 Both passes retain one emission/compilation/execution and identical captured
 graph/native full streams; thirteen negative and stock consumer controls pass
 with existing qualified products. The slower local wall observation is retained.
+
+## Standalone SQLite handle-out frame
+
+The [manual SQLite fixture](audit/sqlite-handle-frame.md) had a stale 9,456-byte
+oracle against a valid 8,010-byte frame, stopping before native work. The initial
+failure remains recorded; its unchanged retained-frame native control returns42,
+and the complete-frame after manifest passes with equal graph/native streams.
+Ownership/status checks, source span, capacities and library flags remain exact.
+Thirteen negative controls pass; no suite/Make registration or CI-execution claim
+is added, and no full before timing or speedup is invented.
