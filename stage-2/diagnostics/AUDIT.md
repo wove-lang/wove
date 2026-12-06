@@ -1054,3 +1054,25 @@ share the prepared explanation and `Use a different name for the new binding.`
 guidance. Parameter, iterator/payload, import and top-level collisions remain
 separate contracts. Wrong-code, warning and non-source packets keep their generic
 fallback; unavailable optional evidence is omitted. See the [focused controls](../../tests/stage-2/diagnostics/duplicate-locals/README.md).
+
+## Duplicate ordinary function parameters
+
+Under #826, reason63, `duplicate_function_parameter`, and
+`binding.duplicate_parameter` explain only the existing ordinary function
+parameter-name conflict. `read_parameters` already finds the earlier checked
+parameter after validating the repeated declaration's shape, metadata and type.
+The failure now retains that name's defining-file byte interval. Source33, the
+later-name primary and every existing rejection boundary/precedence remain intact.
+Native signatures, generic parameter declarations and local/header collisions
+retain their separate diagnostics.
+
+Ordinary and specialized graph-signature failures forward this reason through
+existing EntryRead/GraphSignatures context and location fields. No context or IR
+layout grows, no new successful-path scan occurs, and no resolver runs during
+presentation. Shared owned JSON/human text names the duplicate, labels the prior
+parameter and suggests a different name for each parameter. Only non-warning
+Source33 with a nonempty source primary accepts this reason; unrelated facts and
+foreign, late or unavailable optional evidence are omitted. The human renderer
+remains unchanged. The native cases retain imported/CRLF spans, initializer and
+call/type precedence, excluded generic33 cases and accepted executions; packet
+controls cover lifecycle, namespace, fallback and output capacity.
