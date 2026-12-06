@@ -544,6 +544,29 @@ The legacy `c-ext-optional` and `c-ext-prototype` annotations perform no native
 availability or compatibility audit. `check` checks the Wove graph and the
 native facts required for lowering, without validating bridge correctness.
 
+A bridge can require an earlier native header without importing any Wove
+provider declarations:
+
+```lisp
+(bridge c-header "<consumer.h>"
+    (include c-header "<prerequisite.h>")
+    (fn consume (params (value i32)) (returns i32)))
+```
+
+The `include` member accepts exactly `c-header` and one string. Ordinary target
+metadata can exclude it. Active prerequisites retain authored order, precede
+the owning bridge's header, and share normal include deduplication and selected
+native contexts. Clang diagnoses missing headers and native declaration errors.
+The header key never triggers Wove provider lookup, prerequisite traversal,
+declaration imports or new nominal identities, even when a provider exists.
+This behaves identically in bundled and user bridges.
+
+Bridge-local `use` keeps its existing behavior: an empty `(only)` still follows
+a present provider's prerequisites; selected types/constants keep their exact
+defining identity and remain private. Genuine Wove dependency cycles still
+reject. Use `include` only when the dependency is a native header prerequisite.
+
+
 Native inline extents may also name a native `(const COUNT i32)` or an admitted
 native integer constant alias in the field's defining provider, as in
 `(bytes ([] u8 COUNT))`. The selected header, target, flags and profile supply
