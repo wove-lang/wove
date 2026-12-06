@@ -88,7 +88,9 @@ Operators use `type:operation`: `(u32:lt width 256u32)` = `(width.lt 256u32)`; `
 | Endian bytes | `to-le-bytes`, `to-be-bytes` produce fixed bytes; `from-le-bytes`, `from-be-bytes` require exact-length shared bytes. |
 | Float operations | `add`, `sub`, `mul`, `div`, `neg`; `eq`, `not-eq`, `lt`, `le`, `gt`, `ge`. |
 | Float conversion | `(f64:from-f32 x)` widens; `(i32:from-f64 x)` truncates toward zero and checks range. `from-bits` / `to-bits`: `f16/u16`, `f32/u32`, `f64/u64`. |
-| Booleans | `(bool true)`, `(bool false)`, `bool:not`; `bool:and` / `bool:or` short-circuit. |
+| Booleans | `true`, `false` (also `(bool true)`, `(bool false)`), `bool:not`; `bool:and` / `bool:or` short-circuit. |
+
+`true` and `false` are reserved as value-binding names; type and field names retain their ordinary identifier rules.
 
 ## Text and bytes
 

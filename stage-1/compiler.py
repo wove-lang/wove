@@ -390,10 +390,20 @@ def shared_borrow_form(node: Node) -> Node:
 	return node
 
 
-# Normalize compiler-used bounds and suffixed integers to existing typed forms.
+# Boolean literal keywords cannot introduce a value binding.
+def value_identifier(node: Node) -> str:
+	name = identifier(node)
+	if name in ("true", "false"):
+		raise SourceError(node.line)
+	return name
+
+
+# Normalize Boolean keywords, compiler-used bounds and suffixed integers to existing typed forms.
 def value_form(node: Node) -> Form:
 	# Quoted strings and other atoms retain the ordinary form check.
 	if isinstance(node, Atom) and not node.quoted:
+		if node.text in ("true", "false"):
+			return Form(BOOL, (node,), node.line)
 		bound = INTEGER_BOUNDS.get(node.text)
 		# Bound values retain the exact primitive type and the written source line.
 		if bound is not None:
@@ -550,7 +560,7 @@ def read_module_value(
 ) -> tuple[str, ModuleValue]:
 	initializer, = form(node, "let", 1).operands
 	name_node, = node.names
-	name = identifier(name_node)
+	name = value_identifier(name_node)
 	c_name = f"wv_seed_binding_{index}"
 	env_name = environment_name(node)
 	# The seed supports the compiler's constant-string module fallback subset.
@@ -849,7 +859,7 @@ def read_function(
 	for param in checked_form(params_node, "params").operands:
 		field = checked_form(param, arity=1)
 		# Each ordinary parameter name introduces a distinct binding.
-		if not IDENTIFIER.fullmatch(field.tag) or field.tag in params:
+		if not IDENTIFIER.fullmatch(field.tag) or field.tag in ("true", "false") or field.tag in params:
 			raise SourceError(param.line)
 		params[field.tag] = parameter_type(field.operands[0], records)
 	result_node, = checked_form(returns_node, "returns", 1).operands
@@ -1017,18 +1027,19 @@ class FunctionEmitter:
 			return node
 		root, *fields = name.split("/")
 		bound = root in INTEGER_BOUNDS and not fields
+		boolean = root in ("true", "false") and not fields
 		# The seed needs only the typed spellings used by compiler source adoption.
 		literal = INTEGER_SUFFIX.fullmatch(root) if not fields else None
 		typed_literal = literal is not None and literal[2] in {I32, U32, I64, U64, U8}
 		# Bindings and compiler-used bounds project only complete receiver identifiers.
-		if not (bound or typed_literal or IDENTIFIER.fullmatch(root)) or not all(IDENTIFIER.fullmatch(field) for field in fields):
+		if not (bound or boolean or typed_literal or IDENTIFIER.fullmatch(root)) or not all(IDENTIFIER.fullmatch(field) for field in fields):
 			return node
 		# Each dot introduces exactly one complete operation name.
 		if not all(RECEIVER_OPERATION.fullmatch(operation) for operation in operations):
 			return node
 
 		line = node.line if is_atom else node.tag_line
-		receiver: Node = ReceiverAtom(root, line) if operations and not (bound or typed_literal) else Atom(root, line)
+		receiver: Node = ReceiverAtom(root, line) if operations and not (bound or boolean or typed_literal) else Atom(root, line)
 		# Each segment projects a field of the preceding value or place.
 		for field in fields:
 			receiver = Form("struct:get", (receiver, Atom(field, line)), line, tag_line=line)
@@ -1046,6 +1057,8 @@ class FunctionEmitter:
 		# A compiler-used bound is a typed literal, including at the root of a chain.
 		elif bound:
 			kind = INTEGER_BOUNDS[root][0]
+		elif boolean:
+			kind = BOOL
 		elif typed_literal:
 			kind = read_integer_literal(value_form(receiver)).kind
 		else:
@@ -1692,6 +1705,8 @@ class FunctionEmitter:
 			if value is not None:
 				return value
 		node = self.access_form(node)
+		if isinstance(node, Atom) and not node.quoted and node.text in ("true", "false"):
+			node = value_form(node)
 		# A bare name reads a scalar or record before the enclosing operation uses it.
 		if isinstance(node, Atom) and not node.quoted and IDENTIFIER.fullmatch(node.text):
 			binding = self.binding(node, read=True)
@@ -2330,7 +2345,7 @@ class FunctionEmitter:
 	def for_loop(self, node: Form) -> None:
 		binder, iterator, body_node = form(node, arity=3).operands
 		pattern = checked_form(binder, "let", 0)
-		names = tuple(identifier(name) for name in pattern.names)
+		names = tuple(value_identifier(name) for name in pattern.names)
 		body = checked_form(body_node, "body")
 		source = checked_form(shared_borrow_form(iterator))
 		# The range endpoints evaluate once, before the loop's binding exists.
@@ -2555,7 +2570,7 @@ class FunctionEmitter:
 		initializer, = form(statement, arity=1).operands
 		initializer = shared_borrow_form(initializer)
 		name, = statement.names
-		symbol = identifier(name)
+		symbol = value_identifier(name)
 		scope = self.scopes[-1]
 		# Each name can be declared once in the current lexical scope.
 		if symbol in scope:
@@ -2773,7 +2788,7 @@ def read_module(
 				values[name] = value
 			# Collect function names now and check their signatures after imports bind.
 			else:
-				name = identifier(form(node, "fn").names[0])
+				name = value_identifier(form(node, "fn").names[0])
 				# A file has one declaration per function name in its function namespace.
 				if name in function_declarations:
 					raise SourceError(node.line)
@@ -3334,7 +3349,7 @@ class NativeDeclarations:
 					module.value_bindings, module.values)
 			# An include's unused declarations need not be modeled by the seed.
 			if target is not None:
-				name = identifier(local)
+				name = identifier(local) if namespace == "type" else value_identifier(local)
 				# Keep the selected native and Wove names in the same local namespace.
 				if name in reserved or name in bindings:
 					raise SourceError(local.line)
@@ -3375,7 +3390,7 @@ def bind_use(only: Form, provider: Module, importer: Module) -> None:
 		# Only declarations defined in the provider can be selected.
 		if target is None:
 			raise SourceError(original.line)
-		name = identifier(local)
+		name = identifier(local) if namespace == "type" else value_identifier(local)
 		# Keep builtins and local declarations distinct from imports in their own namespace.
 		if name in bindings or name in reserved:
 			raise SourceError(local.line)
