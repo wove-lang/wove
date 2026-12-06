@@ -55,7 +55,7 @@ remains open.
 | `sched.h` | Yield, policy limits, Linux process-policy/CPU queries, scalar policies, and native process parameter/interval calls | Affinity masks and variable CPU sets |
 | `pwd.h` | Enumeration controls and caller-backed UID/name lookups with explicit status | Static record getters and nullable string projections; the record exposes only native UID/GID fields |
 | `nl_types.h` | `NL_SETD` and `NL_CAT_LOCALE` | Catalog handles, the native failure sentinel, and borrowed message lifetimes |
-| `netinet/tcp.h` | `TCP_NODELAY` and optional `TCP_MAXSEG` | Other options and protocol records |
+| `netinet/tcp.h` | `TCP_NODELAY`, `TCP_MAXSEG`, and optional native keepalive idle/interval/probe-count identifiers | Other TCP option groups, protocol records/bitfields and option execution contracts |
 | `netinet/in.h` | Native address/port aliases and selected protocol, address, and text-length constants | Address records and packet layouts |
 | `netdb.h` | Enumeration controls, copied error messages, and scalar error constants | Static database records and linked address-info result ownership |
 | `net/if.h` | Native unsigned interface index lookup | Interface lists, retained names, and name-buffer extents |
@@ -2980,3 +2980,28 @@ jobs provide Linux execution evidence after integration.
 [POSIX getsockopt](https://www.man7.org/linux/man-pages/man3/getsockopt.3p.html),
 [POSIX setsockopt](https://www.man7.org/linux/man-pages/man3/setsockopt.3p.html),
 [Darwin getsockopt/setsockopt](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/getsockopt.2.html).
+
+## Native TCP keepalive identifiers
+
+`netinet/tcp.h` exposes optional `TCP_KEEPALIVE`, `TCP_KEEPIDLE`,
+`TCP_KEEPINTVL` and `TCP_KEEPCNT` through its existing `i32` constant surface.
+Each keeps the exact native C name and expression. Darwin's `TCP_KEEPALIVE`
+and Linux's `TCP_KEEPIDLE` retain separate idle-selector identities; interval
+and probe-count identifiers also retain each target's actual values.
+
+The existing optional-member fixture and unchanged native constant oracle run
+for both bundled and equivalent project providers in C11/C17/C23 feature
+profiles. Shared structured Clang facts select available native macros. On the
+measured Darwin SDK, the three Darwin keepalive identifiers are exposed in ISO
+and extension profiles and hidden in strict POSIX/X/Open profiles; `TCP_KEEPIDLE`
+is absent. Dedicated hidden-member builds preserve Clang's diagnostics. Linux
+declarations are design evidence until the existing merged-master header matrix
+supplies actual Linux runtime evidence. Original NODELAY/MAXSEG coverage stays
+intact.
+
+These are option identifiers. Socket option execution, other TCP option groups,
+protocol records/bitfields, callbacks and retained buffers remain separate
+interfaces. The slice adds no feature-flag override or public platform alias.
+
+[Linux TCP options](https://man7.org/linux/man-pages/man7/tcp.7.html),
+[Darwin keepalive meanings](https://developer.apple.com/documentation/network/tcp/keepalive(idletimeinseconds:count:intervalinseconds:)).
