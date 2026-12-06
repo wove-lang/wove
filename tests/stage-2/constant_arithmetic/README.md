@@ -11,6 +11,6 @@ wrapping, successful checked results, true checked failures, signed quotient and
 remainder signs, zero divisors and MIN/-1. Byte codecs preserve signed bit
 patterns without using a checked signed-to-unsigned conversion.
 
-A separate adapter control keeps u32 wrapping and rejects a 128-bit request at
+A separate adapter control keeps u32 wrapping and signed i64 division, and rejects a 128-bit request at
 the narrower entry point. Production primitives use inline four-word values and
 bounded loops without per-operation heap allocation. No native source is added.
