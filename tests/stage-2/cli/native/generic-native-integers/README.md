@@ -9,7 +9,9 @@ The native cases cover bundled and user bridges, renamed imports, repeated and
 distinct specializations, import/declaration order, and substituted fixed-array
 elements with exact `u32` extents. C helpers check negative pointer differences
 and a native size above `u32` where the target supports it. The cases preserve
-exact nominal mismatch, unavailable type, foreign record, kind and arity errors.
+exact nominal mismatch, unavailable type, kind and arity errors. The native
+record control composes an imported native integer field through a generic pair
+and a helper copy, then checks the original native values.
 
 The fact recipes use public checked signatures under the same staged profile.
 They require exactly three scalar identity instances and two pair instances,

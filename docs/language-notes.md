@@ -372,8 +372,9 @@ A declared native pointer owner that can occupy an ordinary struct field can
 also be a generic type argument. Substitution retains the exact defining Wove
 type and its declared move and destructor contract, including through renamed
 imports and owning array arguments. Two declarations remain distinct even when
-they spell the same C pointer type. Borrowed native descriptors, foreign record
-views and native storage references keep their existing storage contracts.
+they spell the same C pointer type. Borrowed native descriptors, caller-backed
+native record views and native storage references keep their existing storage
+contracts.
 
 A helper parameter can use `(& T)` or `(mut T)` when `T` specializes to an eligible
 native pointer owner. Substitution and forwarding preserve the exact owner
@@ -729,6 +730,17 @@ Ordinary type, value and loan checks still apply. An owner, owning field or
 caller-backed borrowed descriptor does not become an implicitly copyable
 native record. Native record globals and unrelated pointer/array contracts
 retain their existing admission rules; a record is never an integer extent.
+
+Ordinary native scalar typedefs and complete non-owning native records can also
+occupy Wove struct fields, fixed arrays and owned arrays, including nested and
+generic layouts and Wove helper parameters and results. These storage forms
+retain the original declared native type and its value representation; two
+declarations remain distinct even when they spell the same C type. Native
+values copy normally, while an enclosing owner still moves and runs its existing
+cleanup. Slot initialization and loan checks still apply. Clang requires a
+complete native representation when compiling storage by value. This does not
+admit borrowed-only descriptors, managed native storage references or implicit
+copying of embedded native owners.
 
 Wove helpers may borrow ordinary native values with `&Sample` or `(mut Sample)`,
 including native scalar typedefs and complete non-owning native records. Pass
