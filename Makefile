@@ -174,6 +174,13 @@ NUMERIC_SITE_CHECK := $(STAGE2)/scalar/numeric_sites
 SOURCE_SCAN := $(STAGE2)/source_scan
 CHARACTER_PROGRAM := $(STAGE2)/text/character
 SOURCE_PROBE_ROOT := tests/support/source_probe/main.wove
+# Compile the probe helpers without coupling the executable to its host transport/consumer files.
+SOURCE_PROBE_FIXTURES := tests/support/source_probe
+SOURCE_PROBE_DRIVER_INPUTS := $(addprefix $(SOURCE_PROBE_FIXTURES)/,expectations.py observe.wove transport.jsonc)
+SOURCE_PROBE_SHARED_INPUTS := tests/support/driver/input.wove tests/stage-2/replay/literal_array.wove tests/stage-2/binding_blocks.wove
+SOURCE_PROBE_INPUTS := $(SOURCE_PROBE_FIXTURES)/. \
+	$(filter-out $(SOURCE_PROBE_DRIVER_INPUTS),$(shell find $(SOURCE_PROBE_FIXTURES) -name __pycache__ -prune -o -print | LC_ALL=C sort | sed 's/ /\\ /g')) \
+	$(SOURCE_PROBE_SHARED_INPUTS)
 NAMING_FACTS := $(STAGE2)/emit/name-facts
 SEED_SOURCE_ABI := $(STAGE1)/source-abi
 SEED_SOURCE_ABI_ROOT := tests/stage-2/source_scan.wove
@@ -1578,7 +1585,7 @@ $(BOOTSTRAP_COMPILER): $(STAGE1)/wovec.c $(RUNTIME) $(RUNTIME_HEADER) $(BUILD_CO
 		-include "$(RUNTIME)" "$<" -o "$@"
 
 # General source and supplied-graph protocols use the final compiler with the original feature context.
-$(SOURCE_SCAN): $(SOURCE_PROBE_ROOT) $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
+$(SOURCE_SCAN): $(SOURCE_PROBE_ROOT) $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(SOURCE_PROBE_INPUTS) Makefile
 	$(call build_unit_program,--cflag=-D_GNU_SOURCE --cflag=-D_DARWIN_C_SOURCE)
 
 # The C consumer checks only seed ABI types and raw record storage, including padding.
@@ -1754,7 +1761,7 @@ C_HEADER_PROJECT_HEADERS := $(addprefix $(OWNERSHIP_TESTS)/imports/c_headers/,pr
 $(STAGE1)/imports.c_headers.c: $(C_HEADER_PROJECT_HEADERS)
 
 # Force the compiler to report missing inputs that Make can skip under .SECONDARY.
-REQUIRED_BUILD_SOURCES := $(COMPILER_ROOT) $(SOURCE_PROBE_ROOT) $(SEED_SOURCE_ABI_ROOT) \
+REQUIRED_BUILD_SOURCES := $(COMPILER_ROOT) $(SOURCE_PROBE_ROOT) $(SOURCE_PROBE_SHARED_INPUTS) $(SEED_SOURCE_ABI_ROOT) \
 	$(TEST_RUNNER_ROOT) $(AST_FIXTURES)/live.wove $(AST_FIXTURES)/probe.wove $(BLAKE2B_FIXTURES)/probe.wove \
 	$(patsubst $(STAGE2)/hashing/native/%,$(HASHING_FIXTURES)/%.wove,$(HASHING_NATIVE_PROGRAMS)) \
 	$(patsubst $(STAGE2)/%,tests/stage-2/%.wove,$(UNIT_PROGRAMS)) \
