@@ -1,0 +1,41 @@
+<!--
+Copyright (c) 2026 wove contributors
+SPDX-License-Identifier: MIT OR Apache-2.0
+-->
+
+# Wait/resource header-selection facts
+
+These two standalone preparation cases use the shared emission-facts helper;
+they do not build a native subject and then query it. The existing native
+`cases.tsv` keeps its PID, reaping, status, resource, nullable-output and cleanup
+checks and all original flags.
+
+`header-facts.wove` imports wait members first, then ResourceUsage directly,
+then repeats both header selections with local aliases. The expected full list
+is authored from the Wove bridge prerequisite declarations and the production
+rule that prerequisites precede their public selection:
+
+1. `sys/wait.h.wove` requires ResourceUsage from `sys/resource.h`.
+2. `sys/resource.h.wove` requires Timeval from `sys/time.h`.
+3. `sys/time.h.wove` requires Stamp from `time.h`.
+4. `time.h.wove` requires Pid from `unistd.h`, which has no bridge prerequisites.
+
+The bundled oracle is therefore `unistd.h`, `time.h`, `sys/time.h`,
+`sys/resource.h`, `sys/wait.h`. Later direct and alias selections reuse these
+exact operands. The project fixture replaces the wait bridge and declares an
+additional include-only `stddef.h` prerequisite before ResourceUsage, so its
+oracle begins with `stddef.h` followed by that same chain. This extra operand
+makes project-provider selection observable; silently using the bundled bridge
+cannot satisfy the project oracle.
+
+Every source operand uses angle lookup, so the complete decoded list must have
+`delimiter: 60` on each row. Full-array JSON equality checks names, delimiters,
+order, duplicates, extras and omissions. No C/header text or captured output is
+used as an oracle.
+
+Each case invokes the existing helper once with the wait-usage native feature
+and warning flags. Source, provider, target and native tool context belong to
+that invocation's production preparation; no facts cross case lifetimes. There
+is no per-native-row query or standard/flags matrix.
+
+Run `make test-native-wait-header-facts`.
