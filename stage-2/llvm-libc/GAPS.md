@@ -49,7 +49,7 @@ remains open.
 | `sys/msg.h` | Native key, `msgget`, and scalar flags | Message buffer layouts and control records |
 | `sys/mman.h` | Native-mode shared-memory open/unlink and process lock/unlock controls | Mapping extents, ownership, and failure sentinels |
 | `strings.h` | Native-width first-set-bit calls, checked case comparisons, and bounded byte compare/copy/zero | Returned interior aliases and permission to overlap independent Wove loans |
-| `stdbit.h` | All 70 typed functions and four version/endian constants | The 14 type-generic operations |
+| `stdbit.h` | All 70 typed functions, 14 type-generic operations and four version/endian constants | The native header is unavailable in the local Darwin toolchain |
 | `semaphore.h` | Checked-name unlink | Named-handle failure sentinels and unnamed semaphore initialization/destruction protocols |
 | `search.h` | Table creation/destruction | Retained entries, search results, and callbacks |
 | `sched.h` | Yield, policy limits, Linux process-policy/CPU queries, scalar policies, and native process parameter/interval calls | Affinity masks and variable CPU sets |
@@ -2078,6 +2078,31 @@ native declaration and expression authority.
 it is obsolescent, and its result does not reserve the generated pathname.
 This limitation is no longer a missing constant-extent or snapshot contract.
 
+## Type-generic unsigned bit operations
+
+The Linux-selected `stdbit.h` provider declares the fourteen C23 generic
+operations alongside its existing typed functions. Count, position and bit-width
+operations return the provider's canonical native `UInt`, not a Wove builtin
+integer. `stdc_has_single_bit` returns `bool`; `stdc_bit_floor` and
+`stdc_bit_ceil` return the exact input type. For example,
+`(call (specialize stdc_bit_floor u64) 7u64)` returns `u64`.
+
+Instantiate these functions with unsigned integer values accepted by the native
+header. The result of `stdc_bit_ceil` must be representable in that input type.
+Clang owns native declarations and macro semantics. The bridge adds no integer
+implementation, width-specific wrapper, automatic dialect or header preflight.
+Ordinary Wove argument evaluation occurs once before the macro adapter uses the
+captured value; no pointer, owner or retained-storage contract is introduced.
+
+The existing Linux header workflow includes C23 bundled/project parity cases
+against the real typed native operations. The generic fixture covers builtin
+and native unsigned values, canonical result-type flow, zero and highest-power
+boundaries, single evaluation and sanitizer execution. Typed-operation fixtures
+retain their original standards and profiles. Darwin selection controls retain
+the Linux-only boundary: the local toolchain has no `stdbit.h`, and no substitute
+header or runtime is supplied. Admission/model checks are not Linux runtime
+evidence; actual available-header execution belongs to the master Linux gate.
+
 ## Checked integer operations
 
 The focused `stdckdint.h` provider exposes `ckd_add`, `ckd_sub` and `ckd_mul`
@@ -2112,7 +2137,7 @@ for CI; local Darwin evidence is not a Linux runtime claim. See
 | `<utmpx.h>` | The libc-returned records have storage lifetimes tied to iteration or subsequent calls. |
 | `<threads.h>` and `<sys/uio.h>` | `thrd_create` and `tss_create` retain C callbacks. `readv` needs a native record vector containing nested mutable buffer loans. |
 | `<sys/un.h>` and `<sys/mman.h>` | `SUN_LEN` needs a terminating NUL within the fixed `sun_path` field and is an optional function-like macro. `mmap` uses a non-null failure sentinel and `munmap` needs the retained mapping length. |
-| `<stdbit.h>` | The 14 type-generic interfaces remain unbound. Native generic signatures are available; count/position results still need their declared native unsigned result types and floor/ceil preserve the input type. The local Darwin toolchain has no `stdbit.h`; no replacement implementation is supplied. |
+| `<stdbit.h>` | Typed and type-generic C23 operations are declared with native `UInt`, Boolean and same-input-type results; see the focused unsigned-bit section above. The local Darwin toolchain has no `stdbit.h`; no replacement implementation is supplied. |
 
 [LLVM libc header checklist](https://libc.llvm.org/headers/index.html#all-headers)
 
