@@ -75,7 +75,7 @@ QUALIFIED_PART = r"[A-Za-z_][A-Za-z0-9_-]*"
 INDEX_SUFFIX = re.compile(rf"(?P<fields>(?:/{IDENTIFIER.pattern})*)(?P<operations>(?:\.{QUALIFIED_PART})*)")
 PATH_RECEIVER_HEAD = re.compile(rf"{IDENTIFIER.pattern}(?:/{IDENTIFIER.pattern})+(?:\.{QUALIFIED_PART})+")
 # Keep literal head admission to the decimal/hex integer types adopted by compiler source.
-LITERAL_RECEIVER_HEAD = re.compile(rf"-?(?:0[xX][0-9a-fA-F]+|[0-9]+)(?:i32|u32|i64|u64)(?:\.{QUALIFIED_PART})+")
+LITERAL_RECEIVER_HEAD = re.compile(rf"-?(?:0[xX][0-9a-fA-F]+|[0-9]+)(?:i32|u32|i64|u64|u8)(?:\.{QUALIFIED_PART})+")
 TAG = re.compile(":?" + WORD.pattern + "|" + QUALIFIED_PART + ":" + QUALIFIED_PART
 	+ rf"(?:\.{QUALIFIED_PART})*"
 	+ r"|\[\](?::" + QUALIFIED_PART + r")?|&(?:mut)?")
