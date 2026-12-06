@@ -317,6 +317,15 @@ test-stage-2-interop-native: test-native-numeric $(GRAPH_INTEROP_TESTS) \
 	$(filter-out test-native-numeric,$(NATIVE_INTEROP_CHECKS)) test-stage-2-clang test-stage-2-f80
 test-stage-2-interop-native: test-native-byte-snapshot-failures test-native-packed-snapshot-failures test-native-generic-integer-facts
 
+# Exercise native-only prerequisites with both project and bundled provenance through the same graph resolver.
+.PHONY: test-native-header-includes
+test-stage-2-interop-native: test-native-header-includes
+test-native-header-includes: $(STAGE2)/source/native-includes
+	"$<"
+
+$(STAGE2)/source/native-includes: tests/stage-2/native_header_includes/parity.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
+	$(call build_unit_program)
+
 # Check nominal native generic reuse and collision handling through checked Wove facts.
 .PHONY: test-native-generic-integer-facts
 test-native-generic-integer-facts: $(TEST_COMPILER) $(STAGE2)/generics/native-keys
