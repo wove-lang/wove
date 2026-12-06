@@ -30,7 +30,9 @@
 
 	(use wove-file "./constants.wove" (only fold_word))
 
-	(use wove-file "./constant_arithmetic.wove" (only apply_word_constant_operation constant_word_mask constant_word_sign))
+	(use wove-file "./constant_arithmetic.wove" (only apply_integer_constant_operation constant_integer_mask constant_integer_sign))
+
+	(use wove-file "./constant_words.wove" (only integer_from_word integer_zero integer_less integer_mask integer_negate))
 
 	(use wove-file "./generics/workspace.wove" (only subtree_limit))
 
@@ -54,7 +56,7 @@
 		(fields (type u32) (known_extent bool)))
 	(struct InvariantWordFrame
 		(:doc "Resume an exact-width invariant expression after evaluating its deferred operand.")
-		(fields (kind u32) (right i32) (left u64)))
+		(fields (kind u32) (right i32) (left IntegerMagnitude)))
 
 	(fn small_integer
 		(:doc "Represent a signed i32 without negating its minimum in the signed lane.")
@@ -77,19 +79,17 @@
 			(magnitude (IntegerMagnitude:new (highest 0u32) (upper 0u32) (high 0u32) (low value)))))))
 
 	(fn invariant_word
-		(:doc "Interpret a proved word at its exact width without losing unsigned high bits or narrow signed minima.")
-		(params (bits u64) (type u32)) (returns InvariantInteger)
+		(:doc "Interpret every proved result bit at its exact width, retaining signed minima and all four magnitude words.")
+		(params (bits IntegerMagnitude) (type u32)) (returns InvariantInteger)
 		(body
-			(let sign_bit (call constant_word_sign type))
-			(let negative (bool:and sign_bit.not-eqz (bits.not-lt sign_bit)))
+			(let sign (call constant_integer_sign type))
+			(let negative (((call integer_zero sign).not).and ((call integer_less bits sign).not)))
 			(let-mut magnitude bits)
 			(if
-				(:doc "A negative word's exact-width complement supplies its unsigned magnitude.")
+				(:doc "A negative result's exact-width two's complement supplies its unsigned magnitude, including MIN.")
 				negative
-				(then (magnitude.set ((0u64.sub bits).and (call constant_word_mask type)))))
-			(return (InvariantInteger:new (known true) (negative negative)
-				(magnitude (IntegerMagnitude:new (highest 0u32) (upper 0u32) (high (magnitude.shr 32i32).to-u32)
-					(low (magnitude.and 4294967295u64).to-u32)))))))
+				(then (magnitude.set (call integer_mask (call integer_negate bits) (call constant_integer_mask type)))))
+			(return (InvariantInteger:new (known true) (negative negative) (magnitude magnitude)))))
 
 	(fn literal_integer
 		(:doc "Read an already validated magnitude using the source literal reader.")
@@ -203,7 +203,7 @@
 					(if
 						(:doc "Only a successful constant result is an exact value for a bound comparison.")
 						folded/error.eqz
-						(then (return (call invariant_word folded/bits.to-u64 type))))))
+						(then (return (call invariant_word (call integer_from_word folded/bits.to-u64) type))))))
 			(return unknown)))
 
 	(fn fold_field_word
@@ -219,7 +219,7 @@
 			(let-mut stack ([]InvariantWordFrame:alloc capacity.to-u32))
 			(let-mut depth 0i32)
 			(let-mut index root)
-			(let-mut result 0u64)
+			(let-mut result IntegerMagnitude:alloc)
 			(while
 				(:doc "Descend through checked operand links and return each completed word to its parent frame.")
 				true
@@ -245,7 +245,7 @@
 										(then
 											(right.set nodes[first.to-u32]/next_sibling)
 											(if right.ltz (then (return unknown)))))
-									(stack.set depth.to-u32 (InvariantWordFrame:new (kind kind) (right right) (left 0u64)))
+									(stack.set depth.to-u32 (InvariantWordFrame:new (kind kind) (right right) (left IntegerMagnitude:alloc)))
 									(depth.set depth.inc)
 									(index.set first))
 								(else
@@ -258,8 +258,8 @@
 										((literal/kind.not-eq 1u32).or (literal/type.not-eq type))
 										(then (return unknown)))
 									(let word (call invariant_literal_integer &source literal))
-									(result.set ((word/magnitude/high.to-u64.shl 32i32).or word/magnitude/low.to-u64))
-									(if word/negative (then (result.set (0u64.sub result))))
+									(result.set word/magnitude)
+									(if word/negative (then (result.set (call integer_negate result))))
 									(index.set -1i32))))
 						(else
 							(if depth.eqz (then (return (call invariant_word result type))))
@@ -275,8 +275,8 @@
 								(else
 									(let step (call is_integer_step kind))
 									(let left (if step (then result) (else frame/left)))
-									(let right (if step (then 1u64) (else result)))
-									(let folded (call apply_word_constant_operation kind type left right))
+									(let right (if step (then (call integer_from_word 1u64)) (else result)))
+									(let folded (call apply_integer_constant_operation kind type left right))
 									(if folded/valid.not (then (return unknown)))
 									(result.set folded/bits)
 									(depth.set top)))))))))
@@ -291,7 +291,7 @@
 			(let type row/type)
 			(if
 				(:doc "Only field writes request arithmetic proofs from checked operands.")
-				(((call constant_word_mask type).not-eqz).and
+				(((call integer_zero (call constant_integer_mask type)).not).and
 					((struct:get (call integer_operator row/kind) operand).eq type))
 				(then (return (call fold_field_word &source &nodes
 					&statements &expressions value type))))
@@ -389,14 +389,6 @@
 				(then (return none)))
 			(return (InvariantAllocation:new (type type) (known_extent count/known)))))
 
-	(fn magnitude_lt
-		(:doc "Compare the four unsigned words from most to least significant.")
-		(params (left IntegerMagnitude) (right IntegerMagnitude)) (returns bool)
-		(body
-			(if (left/highest.not-eq right/highest) (then (return (left/highest.lt right/highest))))
-			(if (left/upper.not-eq right/upper) (then (return (left/upper.lt right/upper))))
-			(if (left/high.not-eq right/high) (then (return (left/high.lt right/high))))
-			(return (left/low.lt right/low))))
 
 	(fn invariant_integer_lt
 		(:doc "Apply exact signed ordering to normalized sign and magnitude pairs.")
@@ -406,6 +398,6 @@
 				(:doc "When both values are negative, greater magnitude sorts first.")
 				left/negative
 				(then (return (right/negative.not.or
-					(call magnitude_lt right/magnitude left/magnitude)))))
+					(call integer_less right/magnitude left/magnitude)))))
 			(return (right/negative.not.and
-				(call magnitude_lt left/magnitude right/magnitude))))))
+				(call integer_less left/magnitude right/magnitude))))))
