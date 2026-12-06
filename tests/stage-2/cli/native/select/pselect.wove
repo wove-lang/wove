@@ -1,0 +1,103 @@
+(module descriptor_signal_readiness_protocol
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+
+	(use wove-file "./project.wove" (only))
+
+	(use c-header "TEST_HEADER" (only (type DescriptorSet) FD_ZERO FD_SET pselect))
+
+	(use c-header "<sys/time.h>" (only (type Timeval) (type TimevalSeconds) (type TimevalMicros)))
+
+	(use c-header "<time.h>" (only (type Stamp) (type Time) (type Long)))
+
+	(use c-header "<signal.h>" (only (type SignalSet) sigemptyset))
+
+	(use c-header "./oracle.h" (only fixture_open fixture_reader fixture_writer fixture_bound fixture_prepare fixture_compare fixture_cleanup fixture_signal_begin fixture_signal_queue fixture_signal_compare))
+
+	(bridge c-header "./oracle.h"
+		(use c-header "TEST_HEADER" (only (type DescriptorSet)))
+		(use c-header "<sys/time.h>" (only (type Timeval)))
+		(use c-header "<time.h>" (only (type Stamp)))
+		(use c-header "<signal.h>" (only (type SignalSet)))
+		(fn fixture_open (params (partial i32)) (returns i32))
+		(fn fixture_reader (params) (returns i32))
+		(fn fixture_writer (params) (returns i32))
+		(fn fixture_bound (params) (returns i32))
+		(fn fixture_prepare (params (step i32)) (returns i32))
+		(fn fixture_compare (params (step i32) (status i32) (read &DescriptorSet)
+			(write &DescriptorSet) (error &DescriptorSet) (timeout &Timeval) (stamp &Stamp)) (returns i32))
+		(fn fixture_cleanup (params) (returns i32))
+		(fn fixture_signal_begin (params (mask (mut SignalSet))) (returns i32))
+		(fn fixture_signal_queue (params) (returns i32))
+		(fn fixture_signal_compare (params (status i32) (timeout &Stamp)) (returns i32)))
+
+	(fn empty_mask (:pragma (cfg (os "macos"))) (params) (returns SignalSet)
+		(body (return (int:convert SignalSet 0u32))))
+
+	(fn empty_mask (:pragma (cfg (os "linux"))) (params) (returns SignalSet)
+		(body (return (struct:new SignalSet))))
+
+	(fn exercise (params) (returns i32)
+		(body
+			(let reader (call fixture_reader))
+			(let writer (call fixture_writer))
+			(let bound (call fixture_bound))
+			(let-mut step 6i32)
+			(while (step.lt 10i32)
+				(body
+					(let-mut read (struct:new DescriptorSet))
+					(let-mut write (struct:new DescriptorSet))
+					(let-mut error (struct:new DescriptorSet))
+					(call FD_ZERO (&mut read)) (call FD_ZERO (&mut write)) (call FD_ZERO (&mut error))
+					(if (step.eq 6i32)
+						(then
+							(call FD_SET reader (&mut read))
+							(call FD_SET writer (&mut write))
+							(call FD_SET reader (&mut error))))
+					(if (step.eq 7i32) (then (call FD_SET reader (&mut read))))
+					(let-mut timeout (Timeval:new (tv_sec (int:convert TimevalSeconds 0i32))
+						(tv_usec (int:convert TimevalMicros 0i32))))
+					(let stamp (Stamp:new (tv_sec (int:convert Time 0i32)) (tv_nsec (int:convert Long 0i32))))
+					(let-mut mask (call empty_mask))
+					(if ((call sigemptyset (&mut mask)).not-eqz) (then (return 9i32)))
+					(if ((call fixture_prepare step).eqz) (then (return 10i32)))
+					(let status
+						(if (step.eq 6i32)
+							(then (call pselect bound (&mut read) (&mut write) (&mut error) &stamp &mask))
+							(else (if (step.eq 7i32)
+								(then (call pselect bound (&mut read) null null null null))
+								(else (if (step.eq 8i32)
+									(then (call pselect -1i32 null null null null null))
+									(else (call pselect 0i32 null null null &stamp &mask))))))))
+
+					(if ((call fixture_compare step status &read &write &error &timeout &stamp).eqz)
+						(then (return (step.add 20i32))))
+					(step.set step.inc)))
+			(return 42i32)))
+
+	(fn signal_wait (params (mask &SignalSet)) (returns i32)
+		(body
+			(let timeout (Stamp:new (tv_sec (int:convert Time 0i32)) (tv_nsec (int:convert Long 1000000i32))))
+			(if ((call fixture_signal_queue).eqz) (then (return 32i32)))
+			(let status (call pselect 0i32 null null null &timeout &mask))
+			(if ((call fixture_signal_compare status &timeout).eqz) (then (return 33i32)))
+			(return 42i32)))
+
+	(fn main (params (args &[]&[]u8)) (returns i32)
+		(body
+			(let partial (if (args.len.gt 2u32) (then 1i32) (else 0i32)))
+			(let opened (call fixture_open partial))
+			(let-mut result 42i32)
+			(let-mut mask (call empty_mask))
+			(if (opened.eqz) (then (result.set 40i32)))
+			(if (opened.eq 1i32)
+				(then
+					(if ((call fixture_signal_begin (&mut mask)).eqz)
+						(then (result.set 31i32)))
+					(if ((result.eq 42i32).and (args.len.eq 1u32))
+						(then
+							(result.set (call exercise))
+							(if (result.eq 42i32) (then (result.set (call signal_wait &mask))))))))
+			(let clean (call fixture_cleanup))
+			(if clean.eqz (then (return 41i32)))
+			(return result))))

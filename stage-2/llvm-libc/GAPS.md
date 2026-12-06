@@ -30,10 +30,9 @@ bridge contracts.
 
 ## Ready member batch
 
-[The member batch #1366](https://github.com/wove-lang/wove/issues/1366) adds
-23 partial header providers. Together with the existing providers, the bundle
-contains 74 provider modules and covers 69 of the 82 header names in the LLVM
-libc index. These are presence counts; they do not measure member completeness.
+[The recorded member batch #1366](https://github.com/wove-lang/wove/issues/1366) added
+23 partial header providers. At that checkpoint, the bundle contained
+74 provider modules and covered 69 of the 82 header names in the LLVM libc index. These are presence counts; they do not measure member completeness.
 [The coverage tracker #318](https://github.com/wove-lang/wove/issues/318)
 remains open.
 
@@ -110,11 +109,11 @@ generated-C compilation are separate cross-target evidence, without a Linux
 link or runtime claim. The existing Ubuntu C interop header target supplies
 the native Linux execution path after integration.
 
-The ready batch left `sys/select.h`, `pthread.h`, `ndbm.h`, `libgen.h`, and
+The ready batch initially left `sys/select.h`, `pthread.h`, `ndbm.h`, `libgen.h`, and
 `regex.h` excluded. The bounded pthread query follow-up below adds a partial
 provider without a pthread identity or synchronization API. The central `aio.h`, `complex.h`, `iconv.h`,
 `setjmp.h`, `stdckdint.h`, `stdfix.h`, `sys/uio.h`, and `sys/un.h` interfaces
-also remain outside this batch. The focused libgen follow-up below exposes
+also remain outside this batch. The descriptor-set follow-up now exposes `sys/select.h` through existing native record loans. The focused libgen follow-up below exposes
 owned pathname-component snapshots through existing contracts. The focused termios control-character follow-up
 exposes immediate indexed storage through the selected native extent.
 
@@ -811,7 +810,7 @@ declaration through ordinary bridge imports.
 | `gettimeofday`, `struct timeval`, `time_t`, and `suseconds_t` | The caller supplies a mutable `Timeval` loan. The binding supplies a fixed typed `void *` null and preserves the C status. The project and bundled fixtures check a seeded full-width value, live field writes, and the raw status against C. |
 | `struct timezone` and the nonnull timezone operand | Darwin extension and glibc miscellaneous profiles expose the legacy record. The native formal remains `void *` in every tested profile. The bundled `gettimeofday_timezone` binding lends a complete mutable `Timezone` in place through `c-ext-void-ptr`. A native oracle checks the C prototype, status, and both output records on Darwin and glibc. [Compiler support #694](https://github.com/wove-lang/wove/issues/694) |
 | `struct itimerval`, `ITIMER_REAL`, `ITIMER_VIRTUAL`, `ITIMER_PROF`, `getitimer`, and `setitimer` | The selector uses the native `int` on Darwin and glibc's `__itimer_which_t` across GNU and standard profiles. Both records contain canonical `Timeval` members. The fixture reads all three timers and verifies a process-local update, the saved previous setting, and restoration before expiration. The nullable previous-setting operand discards that output. A separate fixture disarms and restores its process timer through explicit null and compares an invalid-selector status/errno against C. [Nullable record contract #686](https://github.com/wove-lang/wove/issues/686) |
-| `select`, `fd_set`, and `FD_*` | The general descriptor-set slice needs all four nullable native record arguments and fixtures for the actual platform macros. Glibc re-exposes the descriptor-set interfaces from `<sys/select.h>`. Darwin exposes `FD_COPY` in extension profiles. [Compiler prerequisite #686](https://github.com/wove-lang/wove/issues/686) |
+| `select`, `pselect`, `fd_set`, and `FD_*` | Bundled through the separate `<sys/select.h>` provider. Opaque caller-owned sets use native `FD_ZERO`, `FD_SET`, `FD_CLR`, and shared `FD_ISSET`; valid indexes must be nonnegative and below `FD_SETSIZE`. All four `select` pointers and five `pselect` pointers use existing nullable loans; time and signal records keep their canonical providers. Native ready-set/timeout mutation, status/errno and temporary calling-thread mask restoration are preserved. Darwin `FD_COPY` uses a shared source and disjoint mutable target plus native-only public `<strings.h>` inclusion; strict profiles retain Clang’s unavailable `FD_COPY` or `bcopy` diagnostic. Closed [#686](https://github.com/wove-lang/wove/issues/686) is not a remaining language prerequisite. |
 | `adjtime` and `settimeofday` | Bundled through nullable shared and mutable native record loans. Each pointer and null combination compiles and links in the exposed profiles; these fixtures have no runtime invocations. Strict profiles exercise Clang's original unavailable-call diagnostics. Raw privilege, status and legacy timezone semantics remain native. [Nullable record contract #686](https://github.com/wove-lang/wove/issues/686) |
 | `utimes`, `futimes`, and `lutimes` | Bundled through call-scoped shared arrays of canonical `Timeval` records, requiring at least two elements or explicit null for native current time. Landed [#2094](https://github.com/wove-lang/wove/pull/2094) supports ordinary shared and mutable native-record array helpers. Paired native controls compare raw status/errno, explicit timestamps at filesystem precision, current-time bounds, invalid microseconds, missing paths, invalid descriptors, input preservation, and link-versus-target effects. Owned resources are cleaned on normal and early exits; hidden profiles retain Clang diagnostics. |
 | GNU `futimesat` | Deferred: its directory-relative path and null-path forms require separate focused contracts and tests. |
