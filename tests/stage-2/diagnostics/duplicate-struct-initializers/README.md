@@ -19,7 +19,8 @@ factories, two layout providers, metadata, long names and real UTF8/CRLF.
 Existing project-native records retain their normal admitted contract. Earlier
 shape, unknown-field, required-field, type, resolution and result checks keep
 their precedence; duplicate rejection does not evaluate later values. Separate
-field declarations, enum declarations and integer matches keep generic33.
+field declarations use reason 64, enum declarations use reason 65, and integer
+matches retain generic33.
 
 The native manifest contains 118 JSON/human, check/build, poisoned-output and
 strict accepted-native rows. The graph manifest contains 45 rejects with
