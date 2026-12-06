@@ -992,13 +992,12 @@ class FunctionEmitter:
 			kind = probe.expression(receiver).kind
 			# Chained unary prefixes retain the existing receiver probe and once-only lowering.
 			for operation in node.operations[:-1]:
-				receiver = Form(self.receiver_tag(kind, operation, node.tag_line), (receiver,), node.line,
-					tag_line=node.tag_line)
+				receiver = self.receiver_form(kind, operation, receiver,
+					Form(operation, (), node.line, tag_line=node.tag_line))
 				value = probe.expression(receiver)
 				probe.receiver_values[id(receiver)] = value
 				kind = value.kind
-			return Form(self.receiver_tag(kind, node.operations[-1], node.tag_line), (receiver, *node.operands),
-				node.line, node.metadata, node.names, node.tag_line)
+			return self.receiver_form(kind, node.operations[-1], receiver, node)
 		is_atom = isinstance(node, Atom)
 		# Quoted text keeps its spelling even when it looks like a path or operation.
 		if is_atom and node.quoted:
@@ -1020,7 +1019,7 @@ class FunctionEmitter:
 		bound = root in INTEGER_BOUNDS and not fields
 		# The seed needs only the typed spellings used by compiler source adoption.
 		literal = INTEGER_SUFFIX.fullmatch(root) if not fields else None
-		typed_literal = literal is not None and literal[2] in {I32, U32, I64, U64}
+		typed_literal = literal is not None and literal[2] in {I32, U32, I64, U64, U8}
 		# Bindings and compiler-used bounds project only complete receiver identifiers.
 		if not (bound or typed_literal or IDENTIFIER.fullmatch(root)) or not all(IDENTIFIER.fullmatch(field) for field in fields):
 			return node
@@ -1056,13 +1055,21 @@ class FunctionEmitter:
 			probe = self.receiver_probe()
 			# Actual lowering still sees the original nested forms and evaluates them once.
 			for operation in operations[:-1]:
-				tag = self.receiver_tag(kind, operation, line)
-				receiver = Form(tag, (receiver,), line, tag_line=line)
+				receiver = self.receiver_form(kind, operation, receiver, Form(operation, (), line, tag_line=line))
 				value = probe.expression(receiver)
 				probe.receiver_values[id(receiver)] = value
 				kind = value.kind
-		tag = self.receiver_tag(kind, operations[-1], line)
-		return replace(node, tag=tag, operands=(receiver, *node.operands))
+		return self.receiver_form(kind, operations[-1], receiver, node)
+
+	# Reuse checked conversion for the native-source receivers adopted by compiler source.
+	def receiver_form(self, kind: Type, operation: str, receiver: Node, node: Form) -> Form:
+		if isinstance(kind, NativeType) and operation in {"to-i32", "to-u32", "to-i64", "to-u64"}:
+			tag = "int:convert"
+			operands = (Atom(operation[3:], node.tag_line), receiver, *node.operands)
+		else:
+			tag = self.receiver_tag(kind, operation, node.tag_line)
+			operands = (receiver, *node.operands)
+		return Form(tag, operands, node.line, node.metadata, node.names, node.tag_line)
 
 	# Select the qualified namespace owned by the receiver type.
 	def receiver_tag(self, kind: Type, operation: str, line: int) -> str:
