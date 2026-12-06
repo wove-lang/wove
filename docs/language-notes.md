@@ -571,7 +571,8 @@ A native function can declare type parameters before its runtime signature field
 
 Call it with explicit arguments, for example
 `(call (specialize checked_add i8 i64 u32) (&mut result) -1i64 2u32)`.
-The result place and the two operands retain three independent types. A native
+The result place and the two operands retain three independent types. Concrete
+and instantiated native signatures accept the same builtin scalar types. A native
 signature can also use the same type parameter for an input and its result.
 Selected native aliases retain their canonical declaration identity, and aliases
 of one function share an instance for equal arguments. Native names and header
