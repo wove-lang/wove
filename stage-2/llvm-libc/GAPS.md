@@ -112,7 +112,7 @@ the native Linux execution path after integration.
 The ready batch initially left `sys/select.h`, `pthread.h`, `ndbm.h`, `libgen.h`, and
 `regex.h` excluded. The bounded pthread query follow-up below adds a partial
 provider without a pthread identity or synchronization API. The central `aio.h`, `complex.h`, `iconv.h`,
-`setjmp.h`, `stdckdint.h`, `stdfix.h`, `sys/uio.h`, and `sys/un.h` interfaces
+`setjmp.h`, `stdfix.h`, `sys/uio.h`, and `sys/un.h` interfaces
 also remain outside this batch. The descriptor-set follow-up now exposes `sys/select.h` through existing native record loans. The focused libgen follow-up below exposes
 owned pathname-component snapshots through existing contracts. The focused termios control-character follow-up
 exposes immediate indexed storage through the selected native extent.
@@ -2078,6 +2078,29 @@ native declaration and expression authority.
 it is obsolescent, and its result does not reserve the generated pathname.
 This limitation is no longer a missing constant-extent or snapshot contract.
 
+## Checked integer operations
+
+The focused `stdckdint.h` provider exposes `ckd_add`, `ckd_sub` and `ckd_mul`
+through native type parameters, plus the header version and its native `Long`
+alias. The result place and the two operands have independent types:
+`(call (specialize ckd_add i8 i64 u32) (&mut result) -1i64 2u32)`.
+The caller supplies an initialized writable result. The native operation writes
+its converted result and returns the header's overflow Boolean, including when
+conversion overflows.
+
+Clang owns eligible integer types, native availability and arithmetic semantics.
+The bridge does not add width-specific wrappers, arithmetic emulation, a C dialect,
+header compatibility checks or extra discovery. Its bundled and project forms
+share the same type and loan rules. An invalid native Boolean output remains a
+native diagnostic after Wove admission.
+
+The fixture compares real native calls for mixed signed/unsigned operands,
+narrowing overflow, wide cancellation, subtraction, multiplication and a native
+alias result. The local Darwin run covers both origins under C11/C17/C23 and
+ISO/POSIX/XOpen/extensions flags, including ASan/UBSan. Linux contexts are declared
+for CI; local Darwin evidence is not a Linux runtime claim. See
+`tests/stage-2/cli/native/stdckdint/README.md`.
+
 ## Remaining contracts from this screening
 
 | Header | Native contract that needs more work |
@@ -2089,7 +2112,7 @@ This limitation is no longer a missing constant-extent or snapshot contract.
 | `<utmpx.h>` | The libc-returned records have storage lifetimes tied to iteration or subsequent calls. |
 | `<threads.h>` and `<sys/uio.h>` | `thrd_create` and `tss_create` retain C callbacks. `readv` needs a native record vector containing nested mutable buffer loans. |
 | `<sys/un.h>` and `<sys/mman.h>` | `SUN_LEN` needs a terminating NUL within the fixed `sun_path` field and is an optional function-like macro. `mmap` uses a non-null failure sentinel and `munmap` needs the retained mapping length. |
-| `<stdckdint.h>` and `<stdbit.h>` | The generic macros require the selected C integer types. `ckd_add` and its peers permit independently typed operands and a writable result, and the generic bit macros select their operation from the operand's unsigned type. |
+| `<stdbit.h>` | The 14 type-generic interfaces remain unbound. Native generic signatures are available; count/position results still need their declared native unsigned result types and floor/ceil preserve the input type. The local Darwin toolchain has no `stdbit.h`; no replacement implementation is supplied. |
 
 [LLVM libc header checklist](https://libc.llvm.org/headers/index.html#all-headers)
 
