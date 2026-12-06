@@ -66,8 +66,7 @@
 			(let groups &units/groups) (let members &units/members) (let files &artifacts/files)
 			(if (bool:or (units/first_unit.not-eq 4u32) (groups.len.not-eq expected)) (then (return (bool false))))
 			(if (bool:or (files.len.not-eq (u32:add 4u32 expected)) (members.len.not-eq 3u32)) (then (return (bool false))))
-			(if (bool:or (members[0u32].not-eq 0u32) (members[1u32].not-eq 2u32)) (then (return (bool false))))
-			(if (members[2u32].not-eq 3u32) (then (return (bool false))))
+			(let-mut seen ([]u32:alloc 4u32))
 			(for (let index) (range 0u32 4u32)
 				(body (if (bool:not (call original_intact &files[index])) (then (return (bool false))))))
 			(let-mut first 0u32) (let-mut runtimes 0u32) (let-mut products 0u32)
@@ -75,6 +74,13 @@
 				(body
 					(if (bool:not (call unit_context &files[(units/first_unit.add group_index)] (expected.eq 1u32) group/product)) (then (return (bool false))))
 					(if (bool:or group/count.eqz (group/first.not-eq first)) (then (return (bool false))))
+					(let-mut previous 0u32)
+					(for (let offset) (range 0u32 group/count)
+						(body
+							(let member members[(group/first.add offset)])
+							(if ((member.ge 4u32).or (member.eq 1u32)) (then (return (bool false))))
+							(if (seen[member].not-eqz.or (offset.gtz.and (member.le previous))) (then (return (bool false))))
+							(seen.set member 1u32) (previous.set member)))
 					(set first (first.add group/count))
 					(if group/runtime (then (set runtimes runtimes.inc)))
 					(if group/product (then (set products products.inc)))))
@@ -83,6 +89,90 @@
 				(then
 					(if (bool:not (groups[0u32]/runtime.and groups[0u32]/product)) (then (return (bool false))))))
 			(return (bool true))))
+
+	(fn weighted_original (params (artifact &ModuleArtifact) (index u32) (weight u32) (count u32)) (returns bool)
+		(body
+			(let name &artifact/name) (let bytes &artifact/bytes)
+			(if ((artifact/module.not-eq index.to-i32).or artifact/input.not) (then (return (bool false))))
+			(let-mut role 0u32)
+			(if (index.eq count.dec) (then (role.set 3u32)))
+			(if (index.inc.eq count.dec) (then (role.set 6u32)))
+			(if (artifact/support.not-eq role) (then (return (bool false))))
+			(if ((name.len.not-eq 3u32).or (name[0u32].not-eq (48u8.add index.to-u8))) (then (return (bool false))))
+			(if ((name[1u32].not-eq 46u8).or (name[2u32].not-eq 99u8)) (then (return (bool false))))
+			(if (bytes.len.not-eq weight) (then (return (bool false))))
+			(for (let byte) &bytes (body (if (byte.not-eq (index.to-u8.add 65u8)) (then (return (bool false))))))
+			(return (bool true))))
+
+	(fn check_weights (params (weights &[]u32) (budget u32) (expected_counts &[]u32) (expected_members &[]u32)) (returns bool)
+		(body
+			(let-mut artifacts (ModuleArtifacts:new (files ([]:alloc ModuleArtifact 0u32)) (complete (bool true))))
+			(for (let index weight) &weights
+				(body
+					(let-mut name ([]u8:alloc 3u32))
+					(name.set 0u32 (48u8.add index.to-u8)) (name.set 1u32 46u8) (name.set 2u32 99u8)
+					(let-mut bytes ([]u8:alloc weight))
+					(for (let byte) (range 0u32 weight) (body (bytes.set byte (index.to-u8.add 65u8))))
+					(let-mut role 0u32)
+					(if (index.eq weights.len.dec) (then (role.set 3u32)))
+					(if (index.inc.eq weights.len.dec) (then (role.set 6u32)))
+					(artifacts/files.push (ModuleArtifact:new (module index.to-i32) (support role) (input (bool true))
+						(name (move name)) (bytes (move bytes)) (native_prefix ([]u8:alloc 0u32))))))
+			(let plan (call prepare_aggregation (&mut artifacts) budget))
+			(let groups &plan/groups) (let members &plan/members) (let files &artifacts/files)
+			(if (plan/complete.not.or (groups.len.not-eq expected_counts.len)) (then (return (bool false))))
+			(if ((members.len.not-eq weights.len).or (files.len.not-eq (weights.len.add groups.len))) (then (return (bool false))))
+			(for (let index member) &members
+				(body (if (member.not-eq expected_members[index]) (then (return (bool false))))))
+			(for (let index weight) &weights
+				(body (if ((call weighted_original &files[index] index weight weights.len).not) (then (return (bool false))))))
+			(let-mut first 0u32) (let-mut seen ([]u32:alloc weights.len))
+			(for (let group_index group) &groups
+				(body
+					(if ((group/first.not-eq first).or (group/count.not-eq expected_counts[group_index])) (then (return (bool false))))
+					(let-mut previous 0u32) (let-mut runtime (bool false)) (let-mut product (bool false))
+					(for (let offset) (range 0u32 group/count)
+						(body
+							(let member members[(first.add offset)])
+							(if (member.ge weights.len) (then (return (bool false))))
+							(if (seen[member].not-eqz.or (offset.gtz.and (member.le previous))) (then (return (bool false))))
+							(seen.set member 1u32) (previous.set member)
+							(runtime.set (runtime.or (member.eq weights.len.dec)))
+							(product.set (product.or (member.inc.eq weights.len.dec)))))
+					(if ((if group/runtime (then runtime.not) (else runtime)).or (if group/product (then product.not) (else product))) (then (return (bool false))))
+					(if ((call unit_context &files[(plan/first_unit.add group_index)] (groups.len.eq 1u32) product).not) (then (return (bool false))))
+					(first.set (first.add group/count))))
+			(return (first.eq weights.len))))
+
+	(fn no_inputs (params) (returns bool)
+		(body
+			(let-mut artifacts (ModuleArtifacts:new (files ([]:alloc ModuleArtifact 0u32)) (complete (bool true))))
+			(call append_file (&mut artifacts) &header_name 0u32 (bool false))
+			(let plan (call prepare_aggregation (&mut artifacts) 2u32))
+			(let groups &plan/groups) (let members &plan/members) (let files &artifacts/files)
+			(return (plan/complete.not.and (groups.len.eqz.and (members.len.eqz.and (files.len.eq 1u32)))))))
+
+	(fn weighted_cases (params) (returns bool)
+		(body
+			(let skew ([]:new ([] u32 6) 1u32 1u32 1u32 100u32 1u32 1u32))
+			(let descending ([]:new ([] u32 6) 9u32 8u32 7u32 6u32 5u32 4u32))
+			(let equal ([]:new ([] u32 5) 1u32 1u32 1u32 1u32 1u32))
+			(let empty ([]:new ([] u32 5) 0u32 0u32 0u32 0u32 0u32))
+			(let skew_counts ([]:new ([] u32 2) 1u32 5u32))
+			(let skew_members ([]:new ([] u32 6) 3u32 0u32 1u32 2u32 4u32 5u32))
+			(let three_counts ([]:new ([] u32 3) 2u32 2u32 2u32))
+			(let three_members ([]:new ([] u32 6) 0u32 5u32 1u32 4u32 2u32 3u32))
+			(let equal_counts ([]:new ([] u32 2) 3u32 2u32))
+			(let equal_members ([]:new ([] u32 5) 0u32 2u32 4u32 1u32 3u32))
+			(let one_count ([]:new ([] u32 1) 6u32))
+			(let identity ([]:new ([] u32 6) 0u32 1u32 2u32 3u32 4u32 5u32))
+			(let all_counts ([]:new ([] u32 6) 1u32 1u32 1u32 1u32 1u32 1u32))
+			(if ((call check_weights &skew 2u32 &skew_counts &skew_members).not) (then (return (bool false))))
+			(if ((call check_weights &descending 3u32 &three_counts &three_members).not) (then (return (bool false))))
+			(if ((call check_weights &equal 2u32 &equal_counts &equal_members).not) (then (return (bool false))))
+			(if ((call check_weights &empty 2u32 &equal_counts &equal_members).not) (then (return (bool false))))
+			(if ((call check_weights &skew 1u32 &one_count &identity).not) (then (return (bool false))))
+			(return (call check_weights &skew 6u32 &all_counts &identity))))
 
 	(fn main (params (args &[]&[]u8)) (returns i32)
 		(body
@@ -95,5 +185,7 @@
 			(if (bool:not (call check_budget 2u32 2u32)) (then (return 3i32)))
 			(if (bool:not (call check_budget 10u32 3u32)) (then (return 4i32)))
 			(if (bool:not (call check_budget u32:MAX 3u32)) (then (return 5i32)))
+			(if ((call no_inputs).not) (then (return 11i32)))
+			(if ((call weighted_cases).not) (then (return 10i32)))
 			(return 42i32)))
 )
