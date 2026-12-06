@@ -12,5 +12,6 @@ remainder signs, zero divisors and MIN/-1. Byte codecs preserve signed bit
 patterns without using a checked signed-to-unsigned conversion.
 
 A separate adapter control keeps u32 wrapping and signed i64 division, and rejects a 128-bit request at
-the narrower entry point. Production primitives use inline four-word values and
+the narrower entry point. The full-width entry point also rejects the decoded
+256-bit operator without requiring native 256-bit support in the fixture. Production primitives use inline four-word values and
 bounded loops without per-operation heap allocation. No native source is added.
