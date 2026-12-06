@@ -1188,3 +1188,19 @@ call arguments just as the original result check does.
 Native, indirect, owning, nominal and provenance-bearing contracts retain their
 existing fallback. Remove and range call-result roles remain separate work;
 no callable syntax, resolution or semantic IR is expanded.
+
+## Direct call results used as range bounds (#2225)
+
+The qualified #2220 failure bridge now also delegates to the existing range
+projector. The unchanged pending root, plain selected ordinary callee and
+closed result facts must agree before reason49
+`array.range_bound_type_mismatch` can explain either retained endpoint link.
+The range projector keeps its receiver, shape and exact u32 seed proof; no
+mutation-only reason is applied to a range. Earlier receiver, shape, start
+bound and result-compatibility failures retain their original order and spans.
+
+Canonical and receiver forms accept the same u32 helper results. Native,
+indirect, nominal, owning and provenance-bearing results retain their existing
+contracts, as do nested operands and distinct array roles. This updates the
+previous call-result exclusion only for the proved start/end root slice; no
+semantic IR, ownership, range conversion or lifetime rule changes.
