@@ -39,11 +39,40 @@ def supplied_arguments(arguments):
 	return [value if isinstance(value, str) else bytes.fromhex(value["hex"]) for value in arguments]
 
 
+# Resolve the existing byte-anchor vocabulary and reject missing or ambiguous source data.
+def source_offset(value, root, compiler="", values=None):
+	anchor = value["offset"]
+	needle = resolve(anchor["needle"], root, str(compiler), values or {}).encode()
+	data = (root / anchor["file"]).read_bytes()
+	first = data.find(needle)
+	if not needle or first < 0 or data.find(needle, first + 1) >= 0:
+		raise ValueError(f"source-bound anchor must occur exactly once: {anchor}")
+	return resolve(value, root, str(compiler), values or {})
+
+
+# Matcher offsets refer to manifest-owned bytes; literal regular expressions keep their existing meaning.
+def stream_pattern(value, fixtures):
+	if isinstance(value, str):
+		return value
+	if not isinstance(value, dict) or set(value) != {"concat"}:
+		raise ValueError(f"invalid anchored stream pattern {value!r}")
+	parts = []
+	for part in value["concat"]:
+		if isinstance(part, str):
+			parts.append(part)
+		elif isinstance(part, dict) and set(part) == {"offset"}:
+			parts.append(str(source_offset(part, fixtures)))
+		else:
+			raise ValueError(f"invalid anchored stream part {part!r}")
+	return "".join(parts)
+
+
 # Compare an exact stream or check patterns in tool output with variable paths.
 def check_stream(label, phase, name, actual, expected, fixtures):
 	# Match against bytes so path spelling and source positions remain exact.
 	if isinstance(expected, dict) and expected.keys() == {"matches"}:
 		for pattern in expected["matches"]:
+			pattern = stream_pattern(pattern, fixtures)
 			assert re.search(pattern.encode("utf-8"), actual), (label, phase, name, pattern, actual)
 		return
 	values = expected if isinstance(expected, list) else [expected]
@@ -91,13 +120,7 @@ def diagnostic_expectation(diagnostic, root, compiler, values):
 			value = location.get(bound)
 			if not isinstance(value, dict) or set(value) != {"offset"}:
 				continue
-			anchor = value["offset"]
-			needle = resolve(anchor["needle"], root, str(compiler), values or {}).encode()
-			data = (root / anchor["file"]).read_bytes()
-			first = data.find(needle)
-			if not needle or first < 0 or data.find(needle, first + 1) >= 0:
-				raise ValueError(f"source-bound anchor must occur exactly once: {anchor}")
-			location[bound] = resolve(value, root, str(compiler), values or {})
+			location[bound] = source_offset(value, root, compiler, values)
 	return records
 
 
