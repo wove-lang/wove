@@ -189,13 +189,16 @@ in module constants.
 
 In check mode, inclusive `min-val` and `max-val` field bounds can be proved
 from exact literal-backed values and supported arithmetic. The shared constant
-evaluator handles `i8/u8`, `i16/u16`, `i32/u32` and `i64/u64` field arithmetic:
+evaluator handles `i8/u8`, `i16/u16`, `i32/u32`, `i64/u64` and `i128/u128` field arithmetic:
 wrapping or checked add/subtract/multiply, increment/decrement, division and
 remainder. It retains the resolved operand type, unsigned high bits, exact
 imported literal origins and the runtime operation's wrapping rules. Invalid
 checked operations, zero divisors and unavailable values remain unchecked.
-Arithmetic proofs for 128-bit and wider types remain unavailable; their exact
-literal-backed values keep their existing bound-comparison support.
+Full-width operands, intermediate results and signed magnitudes retain every
+bit through 128 bits. Signed division truncates toward zero and a remainder
+keeps its dividend's sign; `MIN / -1` remains unchecked while `MIN % -1` is
+verified as zero. Wider integer types and unsupported value origins retain
+their existing proof boundaries.
 
 A proven violation fails `check` at the field write. These declarations remain
 informational in ordinary builds; this adds no runtime invariant enforcement.
