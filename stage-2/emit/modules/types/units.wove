@@ -131,11 +131,11 @@
 			(return (move result))))
 
 	(fn mark_type_coverage
-		(:doc "Expand selected physical type roots once into temporary unit coverage; each owner is queued at most once.")
-		(params (graph &TypeHeaderGraph) (roots &[]u8) (coverage (mut []u8)) (base u32)) (returns void)
+		(:doc "Expand selected type roots with one batch-owned queue; fresh cursor bounds expose only this call's initialized slots.")
+		(params (graph &TypeHeaderGraph) (roots &[]u8) (coverage (mut []u8)) (base u32) (queue (mut []u32))) (returns void)
 		(body
 			(let dependencies &graph/dependencies) (let offsets &dependencies/offsets) (let rows &dependencies/rows)
-			(let-mut queue ([]u32:alloc roots.len)) (let-mut end 0u32) (let-mut position 0u32)
+			(let-mut end 0u32) (let-mut position 0u32)
 			(for
 				(:doc "A root's complete owning header supplies its own definitions and all included declaration dependencies.")
 				(let group) (range 0u32 roots.len)
@@ -174,6 +174,11 @@
 			(let-mut selected ([]UnitTypeHeaders:alloc sections/count)) (let-mut native ([]UnitNativeIncludes:alloc sections/count))
 			(let-mut contexts ([]UnitTypeHeaders:alloc sections/count))
 			(let-mut direct ([]u8:alloc (if sections/count.eqz (then 0u32) (else facts/count))))
+			(let type_scratch_count (if sections/count.eqz (then 0u32) (else owners/count)))
+			(let native_scratch_count (if sections/count.eqz (then 0u32) (else facts/count)))
+			(let-mut roots ([]u8:alloc type_scratch_count)) (let-mut queue ([]u32:alloc type_scratch_count))
+			(let-mut raw_native ([]u8:alloc native_scratch_count)) (let-mut declared ([]u8:alloc native_scratch_count))
+			(let-mut provided ([]u8:alloc native_scratch_count))
 			(let groups &owners/components/groups) (let type_nodes &owners/types) (let active &graph/context/active)
 			(let type_native &graph/context/all) (let file_native &facts/files)
 			(let module_slots &catalog/work/slots) (let module_rows &names/modules/rows)
@@ -183,7 +188,18 @@
 				(body
 					(let requirements (call prepare_interface_types &records &helpers &functions &parameters &statements &sections &graph unit))
 					(if requirements/complete.not (then (return (call empty_interface_preparation))))
-					(let-mut roots ([]u8:alloc owners/count)) (let-mut raw_native ([]u8:alloc facts/count))
+					(if
+						(:doc "Fresh scratch starts at zero; later units clear every dense mark before selecting their independent interface.")
+						unit.gtz
+						(then
+							(for
+								(:doc "No earlier type owner may remain selected for a different or empty interface.")
+								(let group) (range 0u32 owners/count)
+								(body (roots.set group 0u8)))
+							(for
+								(:doc "Reset raw, declared and type-provided native membership together without changing authored include order.")
+								(let header) (range 0u32 facts/count)
+								(body (raw_native.set header 0u8) (declared.set header 0u8) (provided.set header 0u8)))))
 					(let own groups[unit])
 					(if active[own].not-eqz (then (roots.set own 1u8)))
 					(let uses &requirements/uses)
@@ -196,8 +212,7 @@
 								(:doc "Generated values select their owning type header; native aliases select their declared header context.")
 								node.not-ltz (then (roots.set groups[node.to-u32] 1u8))
 								(else (call add_native_type_headers &facts dependency/row.to-u32 (&mut raw_native) 0u32)))))
-					(call mark_type_coverage &graph &roots (&mut coverage) (unit.mul owners/count))
-					(let-mut declared ([]u8:alloc facts/count))
+					(call mark_type_coverage &graph &roots (&mut coverage) (unit.mul owners/count) (&mut queue))
 					(if
 						(:doc "Structural helper support has no authored file imports; native requirements still come from its actual helper signatures.")
 						(unit.lt module_slots.len)
@@ -207,7 +222,6 @@
 								(:doc "Retain each module's selected native imports from the one prepared binding index.")
 								(let header) (range 0u32 facts/count)
 								(body (declared.set header file_native[((file.to-u32.mul facts/count).add header)])))))
-					(let-mut provided ([]u8:alloc facts/count))
 					(for
 						(:doc "Owning type headers provide their actual native declaration context transitively.")
 						(let group) (range 0u32 owners/count)
@@ -266,6 +280,10 @@
 			(if interfaces/complete.not (then (return (call empty_unit_bodies))))
 			(let-mut units ([]UnitBodyTypes:alloc sections/count))
 			(let-mut provided ([]u8:alloc (if sections/count.eqz (then 0u32) (else facts/count))))
+			(let type_scratch_count (if sections/count.eqz (then 0u32) (else owners/count)))
+			(let native_scratch_count (if sections/count.eqz (then 0u32) (else facts/count)))
+			(let-mut roots ([]u8:alloc type_scratch_count)) (let-mut modules ([]u8:alloc sections/count))
+			(let-mut native ([]u8:alloc native_scratch_count))
 			(let coverage &interfaces/coverage) (let primary_native &interfaces/native_all) (let type_native &graph/context/all)
 			(let selected_helpers &graph/helpers) (let helper_offsets &selected_helpers/offsets) (let helper_rows &selected_helpers/rows)
 			(let bodies &sections/body_rows) (let body_offsets &bodies/offsets) (let body_rows &bodies/rows)
@@ -273,7 +291,22 @@
 				(:doc "Each C input retains its own primary header, original function/storage imports, and exact extra body dependencies.")
 				(let unit) (range 0u32 sections/count)
 				(body
-					(let-mut roots ([]u8:alloc owners/count)) (let-mut modules ([]u8:alloc sections/count))
+					(if
+						(:doc "Reuse fresh zeroed marks for the first body, then clear the full dense scratch before each later module.")
+						unit.gtz
+						(then
+							(for
+								(:doc "Body type requirements are independent even when an earlier body selected many owners.")
+								(let group) (range 0u32 owners/count)
+								(body (roots.set group 0u8)))
+							(for
+								(:doc "Reset every module import/helper mark before rebuilding this body's exact dependency list.")
+								(let dependency) (range 0u32 sections/count)
+								(body (modules.set dependency 0u8)))
+							(for
+								(:doc "No direct native selection from an earlier body may enter this body's context or include list.")
+								(let header) (range 0u32 facts/count)
+								(body (native.set header 0u8)))))
 					(let original &imports[unit]/units)
 					(for
 						(:doc "Function calls, native addresses and stored module values retain their already checked defining interfaces.")
@@ -310,7 +343,6 @@
 								(body
 									(if coverage[((dependency.mul owners/count).add group)].not-eqz (then (set provided (bool true)) (break)))))
 							(if provided (then (roots.set group 0u8)))))
-					(let-mut native ([]u8:alloc facts/count))
 					(call select_layout_includes &facts &layouts[unit]/body (&mut native) 0u32)
 					(for
 						(:doc "Fully overwrite the reusable scratch with the own primary interface's effective native context before adding body dependencies.")
