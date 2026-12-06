@@ -558,6 +558,32 @@ do not acquire new transport support. Native pointee contents remain opaque;
 operations requiring unavailable retaining facts remain rejected.
 
 
+A native function can declare type parameters before its runtime signature fields:
+
+```wove
+(fn checked_add
+    (:pragma (c-ext-macro))
+    (generic (type R) (type A) (type B))
+    (c-name "ckd_add")
+    (params (result (mut R)) (left A) (right B))
+    (returns bool))
+```
+
+Call it with explicit arguments, for example
+`(call (specialize checked_add i8 i64 u32) (&mut result) -1i64 2u32)`.
+The result place and the two operands retain three independent types. A native
+signature can also use the same type parameter for an input and its result.
+Selected native aliases retain their canonical declaration identity, and aliases
+of one function share an instance for equal arguments. Native names and header
+context remain attached to the original bridge.
+
+This supports type parameters in native value and named-reference positions;
+it does not add generic callbacks, operation parameters, or new view/result
+transports. Existing native argument, ownership, borrowing and lifecycle rules
+still apply to the concrete signature. In particular, ordinary shared scalar
+loans retain their fixed-function requirement. Specialization does not select
+a C dialect or make an unavailable native interface available.
+
 Bridge declarations are trusted 100%, for bundled and user bridges alike. Wove checks
 calls, types, arity, ownership, and lifetimes against the declared Wove bridge.
 Native type spellings are opaque. It does not compare bridge declarations with

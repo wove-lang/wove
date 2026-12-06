@@ -78,7 +78,9 @@
 
 	(use wove-file "../source/c_formals.wove" (only find_c_fixed_formal))
 
-	(use wove-file "../source/c_headers.wove" (only read_c_array_constants))
+	(use wove-file "../source/c_headers.wove" (only read_c_array_constants read_c_function))
+
+	(use wove-file "./c_generics.wove" (only read_instantiated_c_result))
 
 	(use wove-file "../source/c_arguments.wove" (only read_c_arguments mark_c_argument_type (type CArgument)))
 
@@ -102,7 +104,7 @@
 
 	(use wove-file "./specializations.wove" (only register_module_specializations validate_record_template_constants))
 
-	(use wove-file "./records.wove" (only layout_count scope_at specialization_first read_checked_template_parameters register_callable_alias declaration_generic_list (value callable_alias_kind) register_module_records register_module_record_arrays register_owned_rows order_record_layouts validate_record_array_fields declaration_kind find_native_node find_native_definition native_value_type is_borrowed_descriptor_layout is_native_integer native_exact_scalar_type is_native_record is_record_type record_type record_index buffered_record_type optional_record_borrow_type is_place_reference is_mutable_place_reference place_reference_target byte_rows_owner_type slice_element_type is_callable_type check_array_extent intern_fixed_array find_fixed_array_type (type ScalarRecord)))
+	(use wove-file "./records.wove" (only layout_count scope_at specialization_first read_checked_template_parameters register_callable_alias declaration_generic_list (value callable_alias_kind) register_module_records register_module_record_arrays register_owned_rows order_record_layouts validate_record_array_fields declaration_kind find_native_node find_native_definition native_value_type is_borrowed_descriptor_layout is_native_integer native_scalar_kind native_exact_scalar_type is_native_record is_record_type record_type record_index buffered_record_type optional_record_borrow_type is_place_reference is_mutable_place_reference place_reference_target byte_rows_owner_type slice_element_type is_callable_type check_array_extent intern_fixed_array find_fixed_array_type (type ScalarRecord)))
 
 	(use wove-file "./optional/types.wove" (only register_optional_records))
 
@@ -988,9 +990,19 @@
 						(parameter.sub next_param) integer scalar_ref
 						record_reference nullable_reference owner_mode)
 					(parameter.set parameter.inc)))
+			(let result_node nodes[result.to-u32])
+			(let-mut concrete_result (call source_builtin_type &arena result_node))
+			(if
+				(:doc "A cloned bare result type retains its normalized argument identity rather than its template spelling.")
+				result_node/generic_kind.not-eqz
+				(then
+					(let resolved (call read_instantiated_c_result &arena &nodes &records (&mut bindings)
+						(call scope_at scope/file scope/source_base) result))
+					(if resolved/error.gtz (then (return (call entry_at result_node -1i32 resolved/error))))
+					(concrete_result.set resolved/type)))
 			(let contracts (call read_c_arguments &arena &nodes
 				parts first
-				(call source_builtin_type &arena nodes[result.to-u32])
+				concrete_result
 				(&mut arguments)))
 			(if
 				(:doc "Keep contract diagnostics tied to the original defining signature.")
@@ -998,6 +1010,12 @@
 				(then (return (EntryRead:new (operand -1i32)
 					(start contracts/start) (end contracts/end)
 					(error contracts/error) (related -1i32) (reason 0u32) (binding -1i32) (arity (call no_call_arity)) (mismatch (call no_builtin_mismatch)) (integer_type 0u32) (declaration_location (call no_source_location))))))
+			(if
+				(:doc "A substituted plain native record retains the concrete result rule requiring a fixed function rather than a macro or variadic adapter.")
+				((result_node/generic_kind.not-eqz.and (call is_record_type concrete_result)).and
+					(((call native_scalar_kind &records concrete_result).eqz).and
+						(contracts/macro.or contracts/variadic.not-eqz)))
+				(then (return (call entry_at result_node -1i32 23u32))))
 			(let constants (call read_c_array_constants &arena &nodes (&mut arguments)
 				(call declaring_c_bridge &arena &nodes node) context &flags))
 			(if
@@ -1055,8 +1073,7 @@
 						(:doc "Report an invalid terminated element type at its original formal.")
 						invalid.not-ltz
 						(then (return (call entry_at nodes[invalid.to-u32] -1i32 23u32))))))
-			(let result_node nodes[result.to-u32])
-			(let-mut result_type (call source_builtin_type &arena result_node))
+			(let-mut result_type concrete_result)
 			(let from result_node/next_sibling)
 			(let-mut return_source -1i32)
 			(let-mut snapshot_schema -1i32)
@@ -1238,7 +1255,8 @@
 					(let binding (call binding_view_row &bindings index.to-u32))
 					(if
 						(:doc "Only the first selection of a C definition registers its signature.")
-						(call first_bridge_binding &bindings/rows index binding)
+						((call first_bridge_binding &bindings/rows index binding).and
+							((call function_generic_list &arena &nodes nodes[(trees[binding/file.to-u32]/base.add binding/declaration).to-u32]).ltz))
 						(then
 							(let file binding/file)
 							(let tree trees[file.to-u32])
@@ -1541,7 +1559,7 @@
 		(params (arena &[]u8) (nodes &[]SourceNode) (files &[]SuppliedFile)
 			(trees &[]ScalarTree) (views &[]ModuleRead) (instances &[]FunctionInstance) (instance_count i32)
 			(bindings (mut BindingView)) (records &[]ScalarRecord) (functions (mut []ScalarFunction))
-			(parameters (mut []ScalarParameter)) (initial GraphSignatures)) (returns GraphSignatures)
+			(parameters (mut []ScalarParameter)) (initial GraphSignatures) (context SelectionContext) (flags &[]u8)) (returns GraphSignatures)
 		(body
 			(let-mut count initial/functions)
 			(let-mut params initial/params)
@@ -1559,15 +1577,34 @@
 					(let scope (FunctionScope:new (file file) (tree_base base)
 						(tree_limit instance/end) (source_base source_base) (module_id 0u32)
 						(entry_module false) (mode views[file.to-u32]/mode)))
-					(let checked (call register_concrete_function &arena &nodes
-						instance/declaration instance/original instance/identity scope
-						(&mut functions) count (&mut parameters) params
-						&records (&mut bindings)))
+					(let original nodes[instance/original.to-u32])
+					(let bridge (call declaring_c_bridge &arena &nodes original))
+					(let-mut checked (call entry_at original -1i32 0u32))
+					(if
+						(:doc "Native clones keep their original header and native symbol while sharing specialization and call checking.")
+						bridge.not-ltz
+						(then
+							(let parts (call form_parts &arena &nodes original))
+							(let member (call read_c_function &arena &nodes instance/original original parts bridge context &flags))
+							(checked.set (call register_bridge_signature &arena &nodes instance/declaration member/native_type member/drop_known.not
+								scope context (&mut functions) count (&mut parameters) params &records (&mut bindings) &flags)))
+						(else (checked.set (call register_concrete_function &arena &nodes
+							instance/declaration instance/original instance/identity scope
+							(&mut functions) count (&mut parameters) params
+							&records (&mut bindings)))))
 					(if
 						(:doc "A specialized signature points to the original definition.")
 						checked/error.gtz
 						(then (return (call parameter_signature_failure count params records_used entry
 							file source_base checked))))
+					(if
+						(:doc "Native instances retain the same canonical template origin and argument identity as ordinary specializations.")
+						bridge.not-ltz
+						(then
+							(let-mut function functions[count.to-u32])
+							(function/origin.set instance/original)
+							(function/identity.set instance/identity)
+							(functions.set count.to-u32 function)))
 					(functions.set count.to-u32 (call function_with_specialization functions[count.to-u32]
 						instance/site instance/site_file instance/site_base))
 					(params.set checked/operand)
@@ -1957,7 +1994,7 @@
 				&files &trees &views
 				&function_instances function_count
 				(&mut bindings) &records (&mut functions)
-				(&mut parameters) wove))
+				(&mut parameters) wove context &flags))
 			(if
 				(:doc "Finish all instantiated Wove signatures before registering native calls.")
 				specialized/error.gtz

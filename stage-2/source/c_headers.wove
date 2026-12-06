@@ -29,6 +29,10 @@
 	(use wove-file "./functions.wove" (only read_return_origin))
 	(use wove-file "./c_tokens.wove" (only c_macro_token_mode))
 	(use wove-file "../c/arguments.wove" (only (value c_macro_type_mode) (value c_macro_member_mode)))
+	(use wove-file "./generics.wove" (only function_generic_list))
+
+	(use wove-file "./c_generics.wove" (only check_c_generic_parameters c_generic_type c_dependent_parameter))
+
 	(use wove-file "./c_names.wove" (only c_function_opening native_symbol_start native_symbol_end))
 	(use wove-file "./c_owners.wove" (only is_native_name check_c_type read_c_type is_c_storage_type c_type_exact))
 	(use wove-file "./c_borrowed.wove" (only read_c_borrowed))
@@ -651,6 +655,13 @@
 				opening/error.gtz
 				(then (return (call c_member_error opening/start opening/end
 					opening/error))))
+			(let generic (call function_generic_list &source &nodes form))
+			(if
+				(:doc "Check selected native type parameters before any dependent signature is deferred.")
+				generic.not-ltz
+				(then
+					(let checked (call check_c_generic_parameters &source &nodes generic))
+					(if checked/error.gtz (then (return (call c_member_error checked/start checked/end checked/error))))))
 			(let availability (call read_c_optional &source &nodes parts))
 			(if
 				(:doc "Malformed optional markers keep the defining directive's span.")
@@ -710,8 +721,17 @@
 				snapshot/error.gtz
 				(then (return (call c_member_error snapshot/start snapshot/end
 					snapshot/error))))
-			(let resource (call read_c_result &source &nodes
-				result_node bridge context snapshot/active snapshot/array from.not-ltz &flags))
+			(if
+				(:doc "A bare type parameter supplies a by-value result, never an implicit borrowed or snapshot transport.")
+				((call c_generic_type &source &nodes generic result_node).and
+					(from.not-ltz.or snapshot/active))
+				(then (return (call c_member_error result_node/start result_node/end 23u32))))
+			(let resource (if
+				(:doc "A bare result type parameter obtains its exact native ABI at specialization.")
+				(call c_generic_type &source &nodes generic result_node)
+				(then (call c_member_error 0u32 0u32 0u32))
+				(else (call read_c_result &source &nodes
+					result_node bridge context snapshot/active snapshot/array from.not-ltz &flags))))
 			(if resource/error.gtz (then (return resource)))
 			(let first_parameter form_params/first)
 			(let macro_marker (call read_c_value_macro &source &nodes parts))
@@ -796,6 +816,7 @@
 							(name.set read/name))
 						(else
 							(let type_node nodes[type.to-u32])
+							(let dependent (call c_dependent_parameter &source &nodes generic type_node))
 							(let-mut integer (call is_builtin_integer (call source_builtin_type &source type_node)))
 							(let-mut scalar_ref 0u32)
 							(let-mut record_reference false)
@@ -803,7 +824,7 @@
 							(let-mut owner_mode (call c_value_mode))
 							(if
 								(:doc "Resolve native aliases and resource types in their defining bridge.")
-								(((literal/present.or token_mode.gtz).or
+								(((dependent.or (literal/present.or token_mode.gtz)).or
 									((call is_c_scalar &source type_node).or
 										(((call c_byte_slice_type &source &nodes type_node false).gtz).or
 											((call c_byte_slice_type &source &nodes type_node true).gtz)))).not)
@@ -855,6 +876,18 @@
 													(let pointee nodes[type_form/operands.to-u32])
 													(integer.set ((declaration.not-ltz.and exact_scalar.not).or
 														(call is_builtin_integer (call source_builtin_type &source pointee))))))))))
+							(if
+								(:doc "Dependent type contracts are classified again from exact types before any native call is planned.")
+								dependent
+								(then
+									(integer.set (bool true))
+									(let shape (call form_parts &source &nodes type_node))
+									(let access (call reference_mode &source &nodes shape/head))
+									(if
+										(:doc "A shared type parameter may be a native owner or record; enforce scalar-only prototype restrictions after its exact type is known.")
+										(access.not-eq 1u32)
+										(then (scalar_ref.set access)))
+									(nullable_reference.set (bool true))))
 							(call mark_c_argument_type (&mut arguments) index integer
 								scalar_ref record_reference nullable_reference owner_mode)
 							(index.set index.inc)))
