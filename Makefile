@@ -208,6 +208,10 @@ BORROWED_TYPE_CHECK := $(STAGE2)/source/c_borrowed
 DESCRIPTOR_PROVENANCE_CHECK := $(STAGE2)/scalar/descriptor
 DESCRIPTOR_FORMAL_CHECK := $(STAGE2)/scalar/descriptor_formals
 NUMERIC_SITE_CHECK := $(STAGE2)/scalar/numeric_sites
+DESCRIPTOR_UNIT_PROGRAMS := $(BORROWED_TYPE_CHECK) $(DESCRIPTOR_PROVENANCE_CHECK) $(DESCRIPTOR_FORMAL_CHECK) $(NUMERIC_SITE_CHECK)
+DESCRIPTOR_UNIT_FIXTURES := tests/stage-2/source tests/stage-2/scalar
+DESCRIPTOR_SHARED_INPUTS := tests/support/json/table.wove tests/stage-2/cli/native/borrowed-types/provider.wove
+DESCRIPTOR_UNIT_INPUTS := $(addsuffix /.,$(DESCRIPTOR_UNIT_FIXTURES)) $(shell find $(DESCRIPTOR_UNIT_FIXTURES) -name __pycache__ -prune -o -print | LC_ALL=C sort | sed 's/ /\\ /g') $(DESCRIPTOR_SHARED_INPUTS)
 SOURCE_SCAN := $(STAGE2)/source_scan
 CHARACTER_PROGRAM := $(STAGE2)/text/character
 CHARACTER_FIXTURES := tests/stage-2/text
@@ -1742,7 +1746,7 @@ define build_unit_program
 		$(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) $(1) -o "$@"
 endef
 
-$(filter-out $(CLANG_UNIT_PROGRAMS) $(JSON_PROGRAMS) $(HASHING_PROGRAMS) $(BYTE_SPAN_PROGRAMS) $(DIAGNOSTIC_PROGRAMS) $(CLI_PROGRAMS) $(CHARACTER_PROGRAM) $(C_EXT_VOCABULARY_PROGRAM),$(UNIT_PROGRAMS)): $(STAGE2)/%: tests/stage-2/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
+$(filter-out $(CLANG_UNIT_PROGRAMS) $(JSON_PROGRAMS) $(HASHING_PROGRAMS) $(BYTE_SPAN_PROGRAMS) $(DIAGNOSTIC_PROGRAMS) $(CLI_PROGRAMS) $(CHARACTER_PROGRAM) $(C_EXT_VOCABULARY_PROGRAM) $(DESCRIPTOR_UNIT_PROGRAMS),$(UNIT_PROGRAMS)): $(STAGE2)/%: tests/stage-2/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
 	$(call build_unit_program)
 
 $(SCALAR_KIND_CHECK): tests/stage-2/clang/scalars.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
@@ -1752,6 +1756,9 @@ $(JSON_PROGRAMS): $(STAGE2)/json/%: $(JSON_FIXTURES)/%.wove $(TEST_COMPILER) $(C
 	$(call build_unit_program)
 
 $(HASHING_PROGRAMS): $(STAGE2)/hashing/%: $(HASHING_FIXTURES)/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(HASHING_FIXTURE_INPUTS) Makefile
+	$(call build_unit_program)
+
+$(DESCRIPTOR_UNIT_PROGRAMS): $(STAGE2)/%: tests/stage-2/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(DESCRIPTOR_UNIT_INPUTS) Makefile
 	$(call build_unit_program)
 
 $(BYTE_SPAN_PROGRAMS): $(STAGE2)/byte_spans/%: $(BYTE_SPAN_FIXTURES)/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(BYTE_SPAN_FIXTURE_INPUTS) Makefile
@@ -1830,6 +1837,7 @@ $(STAGE1)/imports.c_headers.c: $(C_HEADER_PROJECT_HEADERS)
 
 # Force the compiler to report missing inputs that Make can skip under .SECONDARY.
 REQUIRED_BUILD_SOURCES := $(COMPILER_ROOT) $(SOURCE_PROBE_ROOT) $(SOURCE_PROBE_SHARED_INPUTS) $(SEED_SOURCE_ABI_ROOT) $(BLAKE2B_SHARED_INPUTS) $(BYTE_SPAN_SHARED_INPUTS) \
+	$(DESCRIPTOR_SHARED_INPUTS) \
 	$(CLI_UNIT_SHARED_INPUTS) \
 	$(CONFIG_FIXTURES)/project.wove $(CLI_FIXTURES)/command.wove $(CONFIG_COMMAND_SHARED_INPUTS) \
 	$(TEST_RUNNER_ROOT) $(AST_FIXTURES)/live.wove $(AST_FIXTURES)/probe.wove $(BLAKE2B_FIXTURES)/probe.wove \
