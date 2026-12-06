@@ -1,17 +1,24 @@
 (module scalar_constant_arithmetic
 	(:copyright "Copyright (c) 2026 wove contributors")
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(:doc "Evaluate exact word arithmetic through shared width-aware integer primitives available to the seed.")
+	(:doc "Evaluate exact arithmetic through one width-aware four-word authority available to the seed.")
 
 	(use wove-file "../source/integer_ops.wove" (only integer_operator is_checked_integer_operator is_integer_division is_integer_remainder))
-	(use wove-file "../source/types.wove" (only is_16bit_integer is_64bit_integer is_signed_builtin_integer))
+	(use wove-file "../source/types.wove" (only is_16bit_integer is_64bit_integer is_128bit_integer is_signed_builtin_integer))
+	(use wove-file "../source/literals.wove" (only (type IntegerMagnitude)))
+	(use wove-file "./constant_words.wove" (only integer_from_word integer_low_word integer_zero integer_equal
+		integer_less integer_mask integer_add integer_subtract integer_negate integer_multiply integer_divide))
 
 	(struct FoldedWord
-		(:doc "Pair a folded machine word with the validity check for its constant arithmetic operation.")
+		(:doc "Retain the narrower caller's established result contract through a checked conversion adapter.")
 		(fields (bits u64) (valid bool)))
 
+	(struct FoldedInteger
+		(:doc "Pair all 128 result bits with the validity of the decoded arithmetic operation.")
+		(fields (bits IntegerMagnitude) (valid bool)))
+
 	(fn constant_word_mask
-		(:doc "Select the exact supported arithmetic width in the shared unsigned carrier.")
+		(:doc "Retain the established admission boundary for the narrower constant entry point.")
 		(params (type u32)) (returns u64)
 		(body
 			(if ((type.eq 10u32).or (type.eq 61u32)) (then (return 255u64)))
@@ -21,142 +28,159 @@
 			(return 0u64)))
 
 	(fn constant_word_sign
-		(:doc "Return a signed type's high bit, or zero for unsigned and unsupported types.")
+		(:doc "Keep the narrower adapter's signed high bit and unsupported-type behavior.")
 		(params (type u32)) (returns u64)
 		(body
 			(if ((call is_signed_builtin_integer type).not) (then (return 0u64)))
 			(let mask (call constant_word_mask type))
-			(return (u64:xor mask (mask.shr 1i32)))))
+			(return (mask.xor (mask.shr 1i32)))))
 
-	(fn signed_magnitude
-		(:doc "Take an exact-width unsigned magnitude, including the signed minimum's magnitude.")
-		(params (bits u64) (sign_bit u64) (mask u64)) (returns u64)
+	(fn constant_integer_mask
+		(:doc "Admit only the existing exact builtin arithmetic widths through 128 bits.")
+		(params (type u32)) (returns IntegerMagnitude)
 		(body
-			(if (bits.lt sign_bit) (then (return bits)))
-			(return ((0u64.sub bits).and mask))))
+			(if
+				(:doc "A 128-bit operation normalizes every limb, without reducing a mask to a machine word.")
+				(call is_128bit_integer type)
+				(then (return (IntegerMagnitude:new (highest 4294967295u32) (upper 4294967295u32)
+					(high 4294967295u32) (low 4294967295u32)))))
+			(if (call is_64bit_integer type) (then (return (call integer_from_word 18446744073709551615u64))))
+			(return (call integer_from_word (call constant_word_mask type)))))
+
+	(fn constant_integer_sign
+		(:doc "Select the signed high bit in the same complete carrier used by the operands.")
+		(params (type u32)) (returns IntegerMagnitude)
+		(body
+			(if ((call is_signed_builtin_integer type).not) (then (return IntegerMagnitude:alloc)))
+			(if
+				(:doc "The signed 128-bit minimum's magnitude fits the unsigned carrier exactly.")
+				(call is_128bit_integer type)
+				(then (return (IntegerMagnitude:new (highest 2147483648u32) (upper 0u32) (high 0u32) (low 0u32)))))
+			(if (call is_64bit_integer type) (then (return (call integer_from_word 9223372036854775808u64))))
+			(return (call integer_from_word (call constant_word_sign type)))))
+
+	(fn signed_integer_magnitude
+		(:doc "Convert a normalized signed bit pattern, including MIN, to its exact unsigned magnitude.")
+		(params (bits IntegerMagnitude) (sign IntegerMagnitude) (mask IntegerMagnitude)) (returns IntegerMagnitude)
+		(body
+			(if (call integer_less bits sign) (then (return bits)))
+			(return (call integer_mask (call integer_negate bits) mask))))
 
 	(fn apply_signed_constant_operation
-		(:doc "Match runtime wrapping, checked overflow, and signed division semantics for one decoded opcode.")
-		(params (kind u32) (left u64) (right u64) (sign_bit u64) (mask u64)) (returns FoldedWord)
+		(:doc "Apply one signed validity policy to every admitted width, preserving wrapping and division signs.")
+		(params (kind u32) (left IntegerMagnitude) (right IntegerMagnitude)
+			(sign IntegerMagnitude) (mask IntegerMagnitude)) (returns FoldedInteger)
 		(body
-			(let negative_left (left.not-lt sign_bit))
-			(let different_sign (((left.xor right).and sign_bit).not-eqz))
-			(let invalid FoldedWord:alloc)
+			(let negative_left ((call integer_less left sign).not))
+			(let negative_right ((call integer_less right sign).not))
+			(let different_sign ((negative_left.and negative_right.not).or (negative_left.not.and negative_right)))
+			(let invalid FoldedInteger:alloc)
 			(if
-				(:doc "Only division overflows on the exact signed minimum with a divisor of -1. The remainder is zero.")
+				(:doc "Zero divisors and MIN/-1 division are invalid; MIN%-1 remains representable zero.")
 				(call is_integer_division kind)
 				(then
 					(let remainder (call is_integer_remainder kind))
 					(if
-						(:doc "Reject the two invalid division inputs before computing any quotient.")
-						(right.eqz.or
-							(remainder.not.and
-								((left.eq sign_bit).and (right.eq mask))))
+						(:doc "Discharge invalid inputs before any unsigned division primitive runs.")
+						((call integer_zero right).or (remainder.not.and
+							((call integer_equal left sign).and (call integer_equal right mask))))
 						(then (return invalid)))
-					(let numerator (call signed_magnitude left sign_bit mask))
-					(let denominator (call signed_magnitude right sign_bit mask))
-					(let-mut bits 0u64)
+					(let division (call integer_divide (call signed_integer_magnitude left sign mask)
+						(call signed_integer_magnitude right sign mask)))
+					(let-mut bits division/quotient)
 					(let-mut negative different_sign)
-					(if
-						(:doc "The quotient truncates toward zero, and the remainder takes the dividend's sign.")
-						remainder
-						(then
-							(bits.set (numerator.rem denominator))
-							(negative.set negative_left))
-						(else (bits.set (numerator.div denominator))))
-					(if negative (then (bits.set (0u64.sub bits))))
-					(return (FoldedWord:new (bits (bits.and mask)) (valid true)))))
+					(if remainder (then (bits.set division/remainder) (negative.set negative_left)))
+					(if negative (then (bits.set (call integer_negate bits))))
+					(return (FoldedInteger:new (bits (call integer_mask bits mask)) (valid true)))))
 			(let symbol (struct:get (call integer_operator kind) symbol))
 			(let checked (call is_checked_integer_operator kind))
 			(if
-				(:doc "Check a product by dividing the signed result limit by the second magnitude.")
+				(:doc "Multiplying unsigned magnitudes retains all discarded-column evidence before any signed limit check.")
 				(symbol.eq 42u8)
 				(then
+					(let product (call integer_multiply (call signed_integer_magnitude left sign mask)
+						(call signed_integer_magnitude right sign mask)))
+					(let-mut limit sign)
+					(if different_sign.not (then (limit.set (call integer_subtract sign (call integer_from_word 1u64)))))
 					(if
-						(:doc "Only a nonzero checked operand requires a quotient limit.")
-						(checked.and right.not-eqz)
-						(then
-							(let-mut limit (sign_bit.sub 1u64))
-							(if different_sign (then (limit.set sign_bit)))
-							(let bound (limit.div (call signed_magnitude right sign_bit mask)))
-							(if
-								(:doc "Unsigned magnitudes compare before the product is formed.")
-								(bound.lt (call signed_magnitude left sign_bit mask))
-								(then (return invalid)))))
-					(return (FoldedWord:new (bits ((left.mul right).and mask)) (valid true)))))
+						(:doc "The mathematical magnitude must fit the sign-dependent range before reducing the result.")
+						(checked.and (product/overflow.or (call integer_less limit product/bits)))
+						(then (return invalid)))
+					(let-mut bits product/bits)
+					(if different_sign (then (bits.set (call integer_negate bits))))
+					(return (FoldedInteger:new (bits (call integer_mask bits mask)) (valid true)))))
 			(let addition (symbol.eq 43u8))
-			(let-mut bits (left.sub right))
-			(if addition (then (bits.set (left.add right))))
-			(bits.set (bits.and mask))
-			(let flipped (((left.xor bits).and sign_bit).not-eqz))
+			(let-mut bits (call integer_subtract left right))
+			(if addition (then (bits.set (call integer_add left right))))
+			(bits.set (call integer_mask bits mask))
+			(let negative_result ((call integer_less bits sign).not))
+			(let flipped ((negative_left.and negative_result.not).or (negative_left.not.and negative_result)))
 			(if
-				(:doc "A flipped result sign detects overflow for equal-sign sums and opposite-sign differences.")
-				((checked.and flipped).and
-					((addition.and different_sign.not).or
-						(addition.not.and different_sign)))
+				(:doc "Equal-sign addition and opposite-sign subtraction overflow exactly when the result sign flips.")
+				((checked.and flipped).and ((addition.and different_sign.not).or (addition.not.and different_sign)))
 				(then (return invalid)))
-			(return (FoldedWord:new (bits bits) (valid true)))))
+			(return (FoldedInteger:new (bits bits) (valid true)))))
 
 	(fn apply_unsigned_constant_operation
-		(:doc "Use unsigned word arithmetic with modulo wrapping and exact checked overflow predicates.")
-		(params (kind u32) (left u64) (right u64) (mask u64)) (returns FoldedWord)
+		(:doc "Use the same full-width primitives for unsigned wrapping and checked representability.")
+		(params (kind u32) (left IntegerMagnitude) (right IntegerMagnitude) (mask IntegerMagnitude)) (returns FoldedInteger)
 		(body
-			(let invalid FoldedWord:alloc)
+			(let invalid FoldedInteger:alloc)
 			(if
-				(:doc "Unsigned quotients and remainders are defined for every nonzero divisor.")
+				(:doc "Unsigned quotient and remainder are exact for every nonzero divisor.")
 				(call is_integer_division kind)
 				(then
-					(if right.eqz (then (return invalid)))
-					(if
-						(:doc "A remainder keeps its unsigned magnitude without signed reinterpretation.")
-						(call is_integer_remainder kind)
-						(then (return (FoldedWord:new (bits (left.rem right)) (valid true)))))
-					(return (FoldedWord:new (bits (left.div right)) (valid true)))))
+					(if (call integer_zero right) (then (return invalid)))
+					(let division (call integer_divide left right))
+					(let-mut bits division/quotient)
+					(if (call is_integer_remainder kind) (then (bits.set division/remainder)))
+					(return (FoldedInteger:new (bits bits) (valid true)))))
 			(let symbol (struct:get (call integer_operator kind) symbol))
 			(let checked (call is_checked_integer_operator kind))
 			(if
-				(:doc "Checking a product against a quotient limit avoids overflowing an intermediate value.")
+				(:doc "An exact low product and retained high-column evidence distinguish wrapping from checked multiplication.")
 				(symbol.eq 42u8)
 				(then
+					(let product (call integer_multiply left right))
 					(if
-						(:doc "Multiplication by zero is representable; every other checked product has a finite limit.")
-						(checked.and right.not-eqz)
-						(then
-							(let bound (mask.div right))
-							(if
-								(:doc "The mathematical product must fit before the wrapping multiplication is used.")
-								(bound.lt left)
-								(then (return invalid)))))
-					(return (FoldedWord:new (bits ((left.mul right).and mask)) (valid true)))))
+						(:doc "Both overflow above the carrier and overflow above a narrower mask make a checked product invalid.")
+						(checked.and (product/overflow.or (call integer_less mask product/bits)))
+						(then (return invalid)))
+					(return (FoldedInteger:new (bits (call integer_mask product/bits mask)) (valid true)))))
 			(if
-				(:doc "Addition wraps at the exact width after any requested representability check.")
+				(:doc "Compare against the remaining range before forming a potentially wrapping sum.")
 				(symbol.eq 43u8)
 				(then
-					(let bound (mask.sub right))
-					(if (checked.and (bound.lt left)) (then (return invalid)))
-					(return (FoldedWord:new (bits ((left.add right).and mask)) (valid true)))))
+					(if (checked.and (call integer_less (call integer_subtract mask right) left)) (then (return invalid)))
+					(return (FoldedInteger:new (bits (call integer_mask (call integer_add left right) mask)) (valid true)))))
+			(if (checked.and (call integer_less left right)) (then (return invalid)))
+			(return (FoldedInteger:new (bits (call integer_mask (call integer_subtract left right) mask)) (valid true)))))
+
+	(fn apply_integer_constant_operation
+		(:doc "Normalize exact operands once and dispatch every width through the same arithmetic and validity authority.")
+		(params (kind u32) (type u32) (left IntegerMagnitude) (right IntegerMagnitude)) (returns FoldedInteger)
+		(body
+			(let mask (call constant_integer_mask type))
+			(if (call integer_zero mask) (then (return FoldedInteger:alloc)))
+			(let a (call integer_mask left mask))
+			(let b (call integer_mask right mask))
+			(let sign (call constant_integer_sign type))
 			(if
-				(:doc "A checked unsigned difference cannot cross below zero.")
-				(checked.and (left.lt right))
-				(then (return invalid)))
-			(return (FoldedWord:new (bits ((left.sub right).and mask)) (valid true)))))
+				(:doc "A nonzero high bit selects the one signed policy for all exact builtin widths.")
+				((call integer_zero sign).not)
+				(then (return (call apply_signed_constant_operation kind a b sign mask))))
+			(return (call apply_unsigned_constant_operation kind a b mask))))
 
 	(fn apply_word_constant_operation
-		(:doc "Normalize each operand and operation result to its resolved width before an enclosing operation uses it.")
+		(:doc "Convert only admitted narrow inputs and results; all arithmetic runs through the common authority.")
 		(params (kind u32) (type u32) (left u64) (right u64)) (returns FoldedWord)
 		(body
-			(let mask (call constant_word_mask type))
-			(if mask.eqz (then (return FoldedWord:alloc)))
-			(let sign_bit (call constant_word_sign type))
-			(if
-				(:doc "All signed widths share the same sign and magnitude overflow and division rules.")
-				sign_bit.not-eqz
-				(then (return (call apply_signed_constant_operation kind
-					(left.and mask) (right.and mask) sign_bit mask))))
-			(return (call apply_unsigned_constant_operation kind (left.and mask) (right.and mask) mask))))
+			(if ((call constant_word_mask type).eqz) (then (return FoldedWord:alloc)))
+			(let folded (call apply_integer_constant_operation kind type (call integer_from_word left) (call integer_from_word right)))
+			(return (FoldedWord:new (bits (call integer_low_word folded/bits)) (valid folded/valid)))))
 
 	(fn apply_i32_constant_operation
-		(:doc "Retain the established signed constant evaluator entry point with the shared typed implementation.")
+		(:doc "Retain the established signed constant entry point through the same checked conversion adapter.")
 		(params (kind u32) (left u32) (right u32)) (returns FoldedWord)
 		(body (return (call apply_word_constant_operation kind 5u32 left.to-u64 right.to-u64))))
 )

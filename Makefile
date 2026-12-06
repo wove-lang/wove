@@ -397,6 +397,19 @@ $(STAGE2)/generics/owner-keys: tests/stage-2/generics/owner_keys.wove $(TEST_COM
 		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
 		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
 
+# Compare shared four-word constant operations with the existing native 128-bit operators.
+.PHONY: test-stage-2-constant-arithmetic
+test-stage-2-utilities: test-stage-2-constant-arithmetic
+test-stage-2-constant-arithmetic: $(STAGE2)/constant-arithmetic/native
+	@status=0; "$(STAGE2)/constant-arithmetic/native" || status=$$?; test "$$status" -eq 42
+
+# Build the allocation-free arithmetic unit through the final public compiler and strict sanitizer flags.
+$(STAGE2)/constant-arithmetic/native: tests/stage-2/constant_arithmetic/native.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
 # Check exact callable keys after changing their storage and generic admission boundary.
 .PHONY: test-stage-2-callable-storage-keys
 test-stage-2-utilities: test-stage-2-callable-storage-keys
