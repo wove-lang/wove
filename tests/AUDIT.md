@@ -476,3 +476,12 @@ retains its actual attribution, with no compiler build or broad CI retry.
 A separate verified `131a47c` final passes the bounded per-module-include
 control: four C11 ISO builds, eight original normal/early executions and eight
 unchanged runtime workspaces across both origins and both families.
+
+## Diagnostic-line and bounded-search frame
+
+The [native diagnostic/search case](audit/diagnostic-search-frame.md) validates
+a complete frame instead of one incidental 24,434-byte count. All sixteen Wove
+runtime checks, exact source coordinates, graph-row capacity and output budget
+remain unchanged. Both passes keep one emission/compilation/execution and equal
+captured graph/native full streams; thirteen no-process negative controls and
+the stock consumer controls pass with the same existing qualified products.
