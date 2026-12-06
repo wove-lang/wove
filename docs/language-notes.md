@@ -443,26 +443,33 @@ assignment targets remain invalid.
 
 ## Record options
 
-An ordinary Wove record option stores explicit presence beside its exact by-value
-payload. A zero-valued or empty record can be present. Copyable payloads give
-copyable options; an owning payload requires an explicit move both into `some`
-and out of `unwrap` when it is already named. Fresh owning constructors and
-results can enter `some` directly. Replacing an owning option evaluates the new
-value before dropping the previous present payload, and scope exit drops a
-payload only when present. A failed unwrap reports its written source span.
+`(optional T)` stores explicit presence beside its exact by-value payload. The
+payload can be a builtin scalar, a checked native scalar alias, an enum, an
+ordinary Wove record or a supported function value. `some 0`, `some false` and a
+present enum's first variant remain distinct from `none`. Native scalar aliases
+and nominal enum types retain their exact identities; target availability still
+applies to the payload type.
 
-Record options support locals, direct Wove parameters and results, struct fields,
-and heap or fixed-array elements, including nested and imported record payloads.
-Optional owned arrays can also be stored in fields and array elements. Presence
-is independent of a zero-valued payload or a present empty array. An initialized
-absent owning element remains distinct from an unfilled or moved-out slot.
-Presence checks inspect stored options without consuming their payloads; an owning
-option must move out before its payload is consumed by `unwrap`. Replacement,
-removal and scope exit retain the ordinary move and loan rules.
+Copyable payloads give copyable options; an owning record or enum payload
+requires an explicit move both into `some` and out of `unwrap` when it is already
+named. Fresh owning constructors and results can enter `some` directly.
+Replacing an owning option evaluates the new value before dropping the previous
+present payload, and scope exit drops a payload only when present. A failed
+unwrap reports its written source span.
 
-Generic option arguments, option references, indirect calls, callbacks, worker
-endpoints and shared-library signatures retain their existing restrictions. Native
-and scoped record values retain their existing restrictions and option forms.
+Value options support locals, direct Wove parameters and results, struct fields,
+and heap or fixed-array elements, including imported payloads and checked generic
+payload parameters. Optional owned arrays can also be stored in fields and array
+elements. An initialized absent owning element remains distinct from an unfilled
+or moved-out slot. Presence checks inspect stored options without consuming their
+payloads; an owning option must move out before its payload is consumed by
+`unwrap`. Replacement, removal and scope exit retain the ordinary move and loan
+rules.
+
+Passing an option type itself as a generic type argument, option references,
+indirect calls, callbacks, worker endpoints and shared-library signatures retain
+their existing restrictions. Native aggregate and scoped record values retain
+their existing restrictions and option forms.
 
 ## Worker pools
 

@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Optional aggregate storage
 
-Point, owning Box, and optional owned-array values retain their exact existing
+Point, owning Box, owning enum, and optional owned-array values retain their exact existing
 presence and payload representation in struct fields and heap/fixed-array
 slots. The runtime controls distinguish absent, present zero/empty, and vacant
 or unfilled owning slots. They cover replacement, removal, exchange, nested
@@ -24,6 +24,10 @@ manifest uses `test-native-optional-storage-ledgers` and the shared ownership
 transport with strict warnings, optimization, ASan and UBSan. No emitted C text
 is interpreted. Existing record-option and optional-array-field suites keep the
 closed generic, indirect, callback, worker and export boundaries covered.
+
+The enum ledgers reuse the existing early-return and nested-field resource
+graphs. Their zero-tag variant is present, and their owning variant releases
+its nested Box backing through ordinary option cleanup and replacement.
 
 The two heap fatal-exit controls use UBSan with the same strict warnings and
 optimization. Runtime traps exit before normal scope cleanup, so Linux
