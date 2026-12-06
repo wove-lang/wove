@@ -3,13 +3,13 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Resolve active bridge-local C uses before building the combined provider tree.")
 
-	(use wove-file "./scan.wove" (only (type SourceNode) (type Token)))
+	(use wove-file "./scan.wove" (only is_c_header_provider (type SourceNode) (type Token)))
 	(use wove-file "./module.wove" (only form_parts select_form))
-	(use wove-file "./imports.wove" (only read_import))
+	(use wove-file "./imports.wove" (only read_import import_at (type ImportRead)))
 	(use wove-file "./strings.wove" (only decode_string))
 	(use wove-file "./paths.wove" (only (type SuppliedFile)))
 	(use wove-file "./c_headers.wove" (only find_c_header (type HeaderMatch)))
-	(use wove-file "./c_dependencies.wove" (only first_bridge_operand next_bridge_use))
+	(use wove-file "./c_dependencies.wove" (only first_bridge_operand next_bridge_requirement is_native_include))
 	(use wove-file "./target.wove" (only (type SelectionContext)))
 
 	(struct BridgeUse
@@ -27,21 +27,44 @@
 		(body
 			(if bridge.ltz (then (return 0i32)))
 			(let first (call first_bridge_operand &source &nodes bridge))
-			(let-mut row (call next_bridge_use &source &nodes first))
+			(let-mut row (call next_bridge_requirement &source &nodes first))
 			(let-mut count 0i32)
 			(while
 				(:doc "Enter each direct use once, skipping other member forms.")
 				row.not-ltz
 				(body
 					(count.set count.inc)
-					(row.set (call next_bridge_use &source &nodes
+					(row.set (call next_bridge_requirement &source &nodes
 						nodes[row.to-u32]/next_sibling))))
 			(return count)))
+
+	(fn read_native_include
+		(:doc "Require exactly a C-header provider and an authored string, without a declaration selection.")
+		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (operands i32))
+		(returns ImportRead)
+		(body
+			(if operands.ltz (then (return (call import_at node -1i32 -1i32 26u32))))
+			(let provider nodes[operands.to-u32])
+			(if
+				(:doc "Only the ordinary C-header provider is meaningful for a native prerequisite.")
+				((call is_c_header_provider &source provider).not)
+				(then (return (call import_at provider -1i32 -1i32 26u32))))
+			(let path provider/next_sibling)
+			(if path.ltz (then (return (call import_at node -1i32 -1i32 26u32))))
+			(let literal nodes[path.to-u32])
+			(if (literal/kind.not-eq 2u32) (then (return (call import_at literal -1i32 -1i32 26u32))))
+			(let extra literal/next_sibling)
+			(if
+				(:doc "Native prerequisites cannot select or rename Wove declarations.")
+				extra.not-ltz
+				(then (return (call import_at nodes[extra.to-u32] -1i32 -1i32 26u32))))
+			(return (ImportRead:new (first path) (second -1i32) (start node/start) (end node/end)
+				(error 0u32) (namespace 0u32) (provider 8u32)))))
 
 	(fn required_header
 		(:doc "Resolve the provider for selected declarations or retain the source of an include-only key.")
 		(params (arena &[]u8) (files &[]SuppliedFile) (owner i32)
-			(literal SourceNode) (selector i32) (context SelectionContext) (flags &[]u8))
+			(literal SourceNode) (selector i32) (native_only bool) (context SelectionContext) (flags &[]u8))
 		(returns HeaderMatch)
 		(body
 			(let start literal/start)
@@ -59,6 +82,12 @@
 						(start (key/start.sub base))
 						(end (key/end.sub base)) (error key/error)
 						(default_file -1i32) (default_node -1i32) (replace (bool false))))))
+			(if
+				(:doc "An explicit include never looks up a Wove provider or traverses its prerequisites, even when a matching provider exists.")
+				native_only
+				(then (return (HeaderMatch:new (file owner) (node -1i32)
+					(start 0u32) (end 0u32) (error 0u32) (default_file -1i32) (default_node -1i32) (replace (bool false))))))
+
 			(let found (call find_c_header &arena &files
 				&bytes[0..key/written] context &flags))
 			(if
@@ -83,7 +112,7 @@
 				bridge.not-ltz
 				(body
 					(let first (call first_bridge_operand &arena &nodes bridge))
-					(let-mut row (call next_bridge_use &arena &nodes first))
+					(let-mut row (call next_bridge_requirement &arena &nodes first))
 					(while
 						(:doc "Only active explicit uses contribute a C include or a private declaration selector.")
 						row.not-ltz
@@ -102,8 +131,13 @@
 								(:doc "Read and resolve the active dependency before reading its selected names.")
 								choice/active
 								(then
-									(let read (call read_import &arena &nodes
-										use parts/operands))
+									(let native_only (call is_native_include &arena nodes[parts/head.to-u32]))
+									(let-mut read (call import_at use -1i32 -1i32 0u32))
+									(if
+										(:doc "Both forms share selection and native publication; only use resolves Wove declarations.")
+										native_only
+										(then (set read (call read_native_include &arena &nodes use parts/operands)))
+										(else (set read (call read_import &arena &nodes use parts/operands))))
 									(if
 										(:doc "Only C header providers have native declarations in a bridge.")
 										(read/error.gtz.or (read/provider.not-eq 8u32))
@@ -114,7 +148,7 @@
 									(let end literal/end)
 									(let selector read/second)
 									(let header (call required_header &arena &files
-										owner literal selector context &flags))
+										owner literal selector native_only context &flags))
 									(if
 										(:doc "A missing dependency provider points to the header key in its declaring bridge.")
 										(header/file.ltz.and header/error.eqz)
@@ -136,7 +170,7 @@
 										(header_end header/end) (default_file header/default_file)
 										(default_node header/default_node)))
 									(count.set count.inc)))
-							(row.set (call next_bridge_use &arena &nodes
+							(row.set (call next_bridge_requirement &arena &nodes
 								use/next_sibling))))
 					(if
 						(:doc "Advance once to the bundled half of a project overlay when it exists.")
