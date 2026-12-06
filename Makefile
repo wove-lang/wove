@@ -124,8 +124,19 @@ CLI_CASES := $(CLI_FIXTURES)/cases.tsv
 CLI_PROGRAMS := $(addprefix $(STAGE2)/cli/,aliases argv argv_errors host_entry jobs options options_errors)
 SEED_CLI_ENTRY := $(STAGE1)/cli/host_entry
 CONFIG_FIXTURES := tests/stage-2/config
+CONFIG_COMMAND_SHARED_INPUTS := tests/support/driver/input.wove tests/support/driver/report.wove \
+	tests/support/source_probe/arguments.wove
+# Project JSON and error fixtures are loaded through argv by the host checks.
+CONFIG_RUNTIME_INPUTS := $(addprefix $(CONFIG_FIXTURES)/,check.py cases.tsv empty.jsonc examples.jsonc trailing-comment.jsonc sizing.jsonc empty-profiles.jsonc errors)
+CONFIG_FIXTURE_INPUTS := $(CONFIG_FIXTURES)/. \
+	$(filter-out $(CONFIG_RUNTIME_INPUTS) $(CONFIG_FIXTURES)/errors/%,$(shell find $(CONFIG_FIXTURES) -name __pycache__ -prune -o -print | LC_ALL=C sort | sed 's/ /\\ /g')) \
+	$(CONFIG_COMMAND_SHARED_INPUTS)
 CONFIG_PROGRAM := $(STAGE2)/config/project
 COMMAND_FIXTURES := $(CLI_FIXTURES)/command
+COMMAND_RUNTIME_INPUTS := $(addprefix $(COMMAND_FIXTURES)/,cases.tsv check.py profiles.jsonc cflags.jsonc invalid.jsonc)
+COMMAND_FIXTURE_INPUTS := $(COMMAND_FIXTURES)/. \
+	$(filter-out $(COMMAND_RUNTIME_INPUTS),$(shell find $(COMMAND_FIXTURES) -name __pycache__ -prune -o -print | LC_ALL=C sort | sed 's/ /\\ /g')) \
+	$(CONFIG_COMMAND_SHARED_INPUTS)
 COMMAND_PROGRAM := $(STAGE2)/cli/command
 NATIVE_CLI_FIXTURES := $(CLI_FIXTURES)/native
 NATIVE_HEADER_CASES := $(NATIVE_CLI_FIXTURES)/headers/targets.tsv
@@ -1755,12 +1766,12 @@ $(SEED_BLAKE2B_PROBE): $(SEED_BLAKE2B_PROBE).c $(STAGE1)/runtime.o Makefile
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime "$<" "$(STAGE1)/runtime.o" -o "$@"
 
 # The ordinary Wove entry loads each manifest file and retains the original target flags.
-$(CONFIG_PROGRAM): $(CONFIG_FIXTURES)/project.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
+$(CONFIG_PROGRAM): $(CONFIG_FIXTURES)/project.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(CONFIG_FIXTURE_INPUTS) Makefile
 	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags --cflag=-std=c11 \
 		$(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) -o "$@"
 
 # The Wove driver preserves argument boundaries and all original resolver assertions.
-$(COMMAND_PROGRAM): $(CLI_FIXTURES)/command.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
+$(COMMAND_PROGRAM): $(CLI_FIXTURES)/command.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(COMMAND_FIXTURE_INPUTS) Makefile
 	$(call build_unit_program)
 
 # Build the ordinary entry through the shared final compiler with the original C11 flags.
@@ -1797,6 +1808,7 @@ $(STAGE1)/imports.c_headers.c: $(C_HEADER_PROJECT_HEADERS)
 
 # Force the compiler to report missing inputs that Make can skip under .SECONDARY.
 REQUIRED_BUILD_SOURCES := $(COMPILER_ROOT) $(SOURCE_PROBE_ROOT) $(SOURCE_PROBE_SHARED_INPUTS) $(SEED_SOURCE_ABI_ROOT) $(BLAKE2B_SHARED_INPUTS) $(BYTE_SPAN_SHARED_INPUTS) \
+	$(CONFIG_FIXTURES)/project.wove $(CLI_FIXTURES)/command.wove $(CONFIG_COMMAND_SHARED_INPUTS) \
 	$(TEST_RUNNER_ROOT) $(AST_FIXTURES)/live.wove $(AST_FIXTURES)/probe.wove $(BLAKE2B_FIXTURES)/probe.wove \
 	$(patsubst $(STAGE2)/hashing/native/%,$(HASHING_FIXTURES)/%.wove,$(HASHING_NATIVE_PROGRAMS)) \
 	$(patsubst $(STAGE2)/%,tests/stage-2/%.wove,$(UNIT_PROGRAMS)) \
