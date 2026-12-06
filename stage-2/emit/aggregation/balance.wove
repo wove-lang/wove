@@ -5,9 +5,9 @@
 
 	(use wove-file "../modules/set.wove" (only (type ModuleArtifacts)))
 
-	(struct BalancedMembers
-		(:doc "Own only reordered artifact indices and group widths; original artifact buffers never move.")
-		(fields (members []u32) (counts []u32)))
+	(struct GroupLoad
+		(:doc "Keep each cumulative u64 weight in an ordinary record array supported by the unchanged seed.")
+		(fields (weight u64)))
 
 	(fn member_weight
 		(:doc "Read the already prepared opaque C buffer extent, treating an empty input as one unit of work.")
@@ -81,18 +81,20 @@
 
 	(fn least_loaded_group
 		(:doc "Choose the lowest cumulative u64 weight, retaining the lowest group ordinal on equal totals.")
-		(params (totals &[]u64)) (returns u32)
+		(params (totals &[]GroupLoad)) (returns u32)
 		(body
 			(let-mut selected 0u32)
 			(for
 				(:doc "A simple bounded scan avoids a scheduling framework for the existing small jobs-controlled group count.")
 				(let group) (range 1u32 totals.len)
-				(body (if (totals[group].lt totals[selected]) (then (selected.set group)))))
+				(body
+					(let weight totals[group]/weight) (let previous totals[selected]/weight)
+					(if (weight.lt previous) (then (selected.set group)))))
 			(return selected)))
 
 	(fn balance_members
 		(:doc "Assign weighted references, then pack each group's membership in original order; one/all-input groups retain identity.")
-		(params (artifacts &ModuleArtifacts) (members []u32) (groups u32)) (returns BalancedMembers)
+		(params (artifacts &ModuleArtifacts) (members (mut []u32)) (groups u32)) (returns []u32)
 		(body
 			(let-mut counts ([]u32:alloc groups))
 			(if
@@ -104,22 +106,22 @@
 						(:doc "Each original input keeps its original group ordinal at maximum width.")
 						((groups.gt 1u32).and (groups.eq members.len))
 						(then (for (let index) (range 0u32 groups) (body (counts.set index 1u32)))))
-					(return (BalancedMembers:new (members (move members)) (counts (move counts))))))
+					(return (move counts))))
 			(let-mut order ([]u32:alloc members.len))
 			(for
 				(:doc "Sort ordinals only; weights remain authoritative prepared buffer lengths.")
 				(let ordinal) (range 0u32 members.len)
 				(body (order.set ordinal ordinal)))
 			(call sort_references &artifacts &members (&mut order))
-			(let-mut assigned ([]u32:alloc members.len)) (let-mut totals ([]u64:alloc groups))
+			(let-mut assigned ([]u32:alloc members.len)) (let-mut totals ([]GroupLoad:alloc groups))
 			(for
 				(:doc "Positive weights populate every group; at most u32-many u32-sized inputs keep every total within u64.")
 				(let ordinal) &order
 				(body
 					(let group (call least_loaded_group &totals))
-					(let count counts[group]) (let total totals[group])
+					(let count counts[group]) (let total totals[group]/weight)
 					(assigned.set ordinal group) (counts.set group count.inc)
-					(totals.set group (total.add (call member_weight &artifacts &members ordinal)))))
+					(totals.set group (GroupLoad:new (weight (total.add (call member_weight &artifacts &members ordinal)))))))
 			(let-mut positions ([]u32:alloc groups)) (let-mut first 0u32)
 			(for
 				(:doc "Each group owns a disjoint packed range with its already computed nonempty width.")
@@ -131,5 +133,9 @@
 				(body
 					(let group assigned[ordinal]) (let destination positions[group])
 					(order.set destination members[ordinal]) (positions.set group destination.inc)))
-			(return (BalancedMembers:new (members (move order)) (counts (move counts))))))
+			(for
+				(:doc "Publish the completed packed references through the caller-owned view after every original index has been consumed.")
+				(let ordinal) (range 0u32 members.len)
+				(body (members.set ordinal order[ordinal])))
+			(return (move counts))))
 )
