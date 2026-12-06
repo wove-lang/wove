@@ -230,6 +230,14 @@ SEED_SOURCE_ABI := $(STAGE1)/source-abi
 SEED_SOURCE_ABI_ROOT := tests/stage-2/source_scan.wove
 SEED_SOURCE_ABI_EMITTER := tests/stage-2/emit_source_probe.py
 AGGREGATION_CHECK := $(STAGE2)/emit/aggregation/plan
+FIELD_FRONTIER_EMBED := tests/stage-2/cli/native/dependent-generic-fields/frontier-input.wove
+TYPE_RECEIVER_SUPPORT := tests/stage-2/constructors/structure.wove tests/stage-2/shared_prefix/structure.wove
+FIELD_FRONTIER_FIXTURES := tests/stage-2/generics
+FIELD_FRONTIER_INPUTS := $(FIELD_FRONTIER_FIXTURES)/. $(shell find $(FIELD_FRONTIER_FIXTURES) -name __pycache__ -prune -o -print | LC_ALL=C sort | sed 's/ /\\ /g') $(FIELD_FRONTIER_EMBED)
+TYPE_RECEIVER_FIXTURES := tests/stage-2/type_receivers
+TYPE_RECEIVER_INPUTS := $(TYPE_RECEIVER_FIXTURES)/. $(shell find $(TYPE_RECEIVER_FIXTURES) -name __pycache__ -prune -o -print | LC_ALL=C sort | sed 's/ /\\ /g') $(TYPE_RECEIVER_SUPPORT)
+RETURN_PROVENANCE_FIXTURES := tests/stage-2/provenance_sets
+RETURN_PROVENANCE_INPUTS := $(RETURN_PROVENANCE_FIXTURES)/. $(shell find $(RETURN_PROVENANCE_FIXTURES) -name __pycache__ -prune -o -print | LC_ALL=C sort | sed 's/ /\\ /g')
 AGGREGATION_FIXTURES := tests/stage-2/emit/aggregation
 AGGREGATION_INPUTS := $(AGGREGATION_FIXTURES)/. $(shell find $(AGGREGATION_FIXTURES) -name __pycache__ -prune -o -print | LC_ALL=C sort | sed 's/ /\\ /g')
 UNIT_PROGRAMS := $(AGGREGATION_CHECK) $(HASHING_PROGRAMS) $(CHARACTER_PROGRAM) $(JSON_PROGRAMS) $(BYTE_SPAN_PROGRAMS) $(C_EXT_VOCABULARY_PROGRAM) $(CLI_PROGRAMS) $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_PACKET) $(DIAGNOSTIC_REFERENCE) $(DIAGNOSTIC_CALL_REFERENCE) $(DIAGNOSTIC_ARGUMENT_TYPES) $(DIAGNOSTIC_LEXICAL) $(DIAGNOSTIC_INTEGERS) $(DIAGNOSTIC_DECLARATIONS) $(DIAGNOSTIC_RETURNS) $(DIAGNOSTIC_INITIALIZER_VALUES) $(DIAGNOSTIC_FIELD_REFERENCE) $(DIAGNOSTIC_INDIRECT_ARITY) $(DIAGNOSTIC_RETURN_TYPES) $(DIAGNOSTIC_OPERATOR_TYPES) $(DIAGNOSTIC_ARRAY_INDEX_TYPES) $(DIAGNOSTIC_ARRAY_STORE_TYPES) $(DIAGNOSTIC_STRUCT_FIELD_STORE_TYPES) $(DIAGNOSTIC_CONTROL_CONDITION_TYPES) $(DIAGNOSTIC_STRUCT_FIELD_INITIALIZER_TYPES) $(DIAGNOSTIC_ASSIGNMENT_OWNERSHIP) $(DIAGNOSTIC_LOCAL_ASSIGNMENT_TYPES) $(DIAGNOSTIC_INDIRECT_ARGUMENT_TYPES) $(DIAGNOSTIC_CONVERSION_WARNINGS) $(DIAGNOSTIC_NON_CALLABLE) $(SCALAR_KIND_CHECK) $(BORROWED_TYPE_CHECK) $(DESCRIPTOR_PROVENANCE_CHECK) $(DESCRIPTOR_FORMAL_CHECK) $(NUMERIC_SITE_CHECK) $(DIAGNOSTIC_FUNCTION_REFERENCE) $(DIAGNOSTIC_ASSIGNMENT_TARGET) $(DIAGNOSTIC_ARRAY_RANGE_BOUND_TYPES) $(DIAGNOSTIC_ARRAY_ALLOCATION_COUNT_TYPES) $(DIAGNOSTIC_ARRAY_REPEAT_VALUE_TYPES) $(DIAGNOSTIC_ARRAY_LIST_ELEMENT_TYPES) $(DIAGNOSTIC_ARRAY_PUSH_VALUE_TYPES) $(DIAGNOSTIC_ARRAY_RESERVE_CAPACITY_TYPES) $(DIAGNOSTIC_ARRAY_MUTATION_OPERAND_TYPES) $(DIAGNOSTIC_ENUM_PAYLOAD_TYPES) $(DIAGNOSTIC_ENUM_PAYLOAD_ARITY) $(DIAGNOSTIC_DUPLICATE_ENUM_CASES) $(DIAGNOSTIC_MISSING_ENUM_CASES) $(DIAGNOSTIC_DUPLICATE_STRUCT_INITIALIZERS) $(DIAGNOSTIC_CAPTURED_FACTS) $(DIAGNOSTIC_OPERATION_SIGNATURES)
@@ -1213,7 +1221,7 @@ test-native-dependent-generic-fields: $(TEST_COMPILER) $(STAGE2)/generics/field-
 		"$(NATIVE_CLI_FIXTURES)/dependent-generic-fields/tracked.tsv" "$(STAGE2)/dependent-generic-fields-ledgers"
 	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/dependent-generic-fields/inspect.jsonc"
 
-$(STAGE2)/generics/field-frontier: tests/stage-2/generics/field_frontier.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
+$(STAGE2)/generics/field-frontier: tests/stage-2/generics/field_frontier.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(FIELD_FRONTIER_INPUTS) Makefile
 	$(call build_unit_program)
 
 # Check colon type constructors through the shared semantic tree and public inspection contract.
@@ -1223,7 +1231,7 @@ test-native-type-receiver-colon: $(TEST_COMPILER) $(STAGE2)/source/type-receiver
 	@status=0; "$(STAGE2)/source/type-receivers" || status=$$?; test "$$status" -eq 42
 	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/type-receiver-colon/inspect.jsonc"
 
-$(STAGE2)/source/type-receivers: tests/stage-2/type_receivers/structure.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
+$(STAGE2)/source/type-receivers: tests/stage-2/type_receivers/structure.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(TYPE_RECEIVER_INPUTS) Makefile
 	mkdir -p "$(@D)"
 	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags \
 		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
@@ -1255,7 +1263,7 @@ test-native-scoped-copy-returns: $(TEST_COMPILER) $(STAGE2)/provenance/returns
 		"$(NATIVE_CLI_FIXTURES)/scoped-copy-returns/tracked.tsv" "$(STAGE2)/scoped-copy-returns-ledgers"
 	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/scoped-copy-returns/inspect.jsonc"
 
-$(STAGE2)/provenance/returns: tests/stage-2/provenance_sets/returns.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
+$(STAGE2)/provenance/returns: tests/stage-2/provenance_sets/returns.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(RETURN_PROVENANCE_INPUTS) Makefile
 	mkdir -p "$(@D)"
 	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags \
 		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
@@ -1842,6 +1850,8 @@ $(STAGE1)/imports.c_headers.c: $(C_HEADER_PROJECT_HEADERS)
 
 # Force the compiler to report missing inputs that Make can skip under .SECONDARY.
 REQUIRED_BUILD_SOURCES := $(COMPILER_ROOT) $(SOURCE_PROBE_ROOT) $(SOURCE_PROBE_SHARED_INPUTS) $(SEED_SOURCE_ABI_ROOT) $(BLAKE2B_SHARED_INPUTS) $(BYTE_SPAN_SHARED_INPUTS) \
+	tests/stage-2/generics/field_frontier.wove tests/stage-2/type_receivers/structure.wove \
+	tests/stage-2/provenance_sets/returns.wove $(FIELD_FRONTIER_EMBED) $(TYPE_RECEIVER_SUPPORT) \
 	$(DESCRIPTOR_SHARED_INPUTS) \
 	$(CLI_UNIT_SHARED_INPUTS) \
 	$(CONFIG_FIXTURES)/project.wove $(CLI_FIXTURES)/command.wove $(CONFIG_COMMAND_SHARED_INPUTS) \
