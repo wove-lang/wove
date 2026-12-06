@@ -1,0 +1,93 @@
+(module descriptor_readiness_protocol
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+
+	(use wove-file "./project.wove" (only))
+
+	(use c-header "TEST_HEADER" (only (type DescriptorSet) FD_SETSIZE FD_ZERO FD_SET FD_CLR FD_ISSET select))
+
+	(use c-header "<sys/time.h>" (only (type Timeval) (type TimevalSeconds) (type TimevalMicros)))
+
+	(use c-header "<time.h>" (only (type Stamp) (type Time) (type Long)))
+
+	(use c-header "./oracle.h" (only fixture_open fixture_reader fixture_writer fixture_bound fixture_prepare fixture_compare fixture_cleanup))
+
+	(bridge c-header "./oracle.h"
+		(use c-header "TEST_HEADER" (only (type DescriptorSet)))
+		(use c-header "<sys/time.h>" (only (type Timeval)))
+		(use c-header "<time.h>" (only (type Stamp)))
+		(fn fixture_open (params (partial i32)) (returns i32))
+		(fn fixture_reader (params) (returns i32))
+		(fn fixture_writer (params) (returns i32))
+		(fn fixture_bound (params) (returns i32))
+		(fn fixture_prepare (params (step i32)) (returns i32))
+		(fn fixture_compare (params (step i32) (status i32) (read &DescriptorSet)
+			(write &DescriptorSet) (error &DescriptorSet) (timeout &Timeval) (stamp &Stamp)) (returns i32))
+		(fn fixture_cleanup (params) (returns i32)))
+
+	(fn storage (params) (returns i32)
+		(body
+			(if (FD_SETSIZE.le 1i32) (then (return 1i32)))
+			(let last FD_SETSIZE.dec)
+			(let-mut set (struct:new DescriptorSet))
+			(call FD_ZERO (&mut set))
+			(if ((call FD_ISSET 0i32 &set).not-eqz) (then (return 2i32)))
+			(call FD_SET 0i32 (&mut set))
+			(call FD_SET last (&mut set))
+			(if ((call FD_ISSET 0i32 &set).eqz) (then (return 3i32)))
+			(if ((call FD_ISSET last &set).eqz) (then (return 4i32)))
+			(call FD_CLR 0i32 (&mut set))
+			(if ((call FD_ISSET 0i32 &set).not-eqz) (then (return 5i32)))
+			(if ((call FD_ISSET last &set).eqz) (then (return 6i32)))
+			(call FD_ZERO (&mut set))
+			(if ((call FD_ISSET last &set).not-eqz) (then (return 7i32)))
+			(return 42i32)))
+
+	(fn exercise (params) (returns i32)
+		(body
+			(let reader (call fixture_reader))
+			(let writer (call fixture_writer))
+			(let bound (call fixture_bound))
+			(let-mut step 0i32)
+			(while (step.lt 6i32)
+				(body
+					(let-mut read (struct:new DescriptorSet))
+					(let-mut write (struct:new DescriptorSet))
+					(let-mut error (struct:new DescriptorSet))
+					(call FD_ZERO (&mut read)) (call FD_ZERO (&mut write)) (call FD_ZERO (&mut error))
+					(if ((step.eq 0i32).or (step.eq 2i32))
+						(then
+							(call FD_SET reader (&mut read))
+							(call FD_SET writer (&mut write))
+							(call FD_SET reader (&mut error))))
+					(if (step.eq 3i32) (then (call FD_SET reader (&mut read))))
+					(let micros (if (step.eq 4i32) (then 1000i32) (else 0i32)))
+					(let-mut timeout (Timeval:new (tv_sec (int:convert TimevalSeconds 0i32))
+						(tv_usec (int:convert TimevalMicros micros))))
+					(let stamp (Stamp:new (tv_sec (int:convert Time 0i32)) (tv_nsec (int:convert Long 0i32))))
+					(if ((call fixture_prepare step).eqz) (then (return 10i32)))
+					(let status
+						(if (step.lt 3i32)
+							(then (call select bound (&mut read) (&mut write) (&mut error) (&mut timeout)))
+							(else (if (step.eq 3i32)
+								(then (call select bound (&mut read) null null null))
+								(else (if (step.eq 4i32)
+									(then (call select 0i32 null null null (&mut timeout)))
+									(else (call select -1i32 null null null null))))))))
+					(if ((call fixture_compare step status &read &write &error &timeout &stamp).eqz)
+						(then (return (step.add 20i32))))
+					(step.set step.inc)))
+			(return 42i32)))
+
+	(fn main (params (args &[]&[]u8)) (returns i32)
+		(body
+			(let stored (call storage))
+			(if (stored.not-eq 42i32) (then (return stored)))
+			(let partial (if (args.len.gt 2u32) (then 1i32) (else 0i32)))
+			(let opened (call fixture_open partial))
+			(let-mut result 42i32)
+			(if (opened.eqz) (then (result.set 40i32)))
+			(if ((opened.eq 1i32).and (args.len.eq 1u32)) (then (result.set (call exercise))))
+			(let clean (call fixture_cleanup))
+			(if clean.eqz (then (return 41i32)))
+			(return result))))
