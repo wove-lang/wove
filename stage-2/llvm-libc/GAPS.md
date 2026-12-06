@@ -2817,7 +2817,8 @@ empty, ASCII and UTF-8 prefixes. Native C calls own the expected formatting and
 locale text; the test does not reconstruct it. Captures are exclusively created
 inside the fixture project, and normal/early-active-redirection paths restore the
 original stderr and release all owned resources. Darwin's four profiles execute;
-strict glibc profiles preserve Clang's native missing-declaration diagnostics.
+glibc POSIX.1-2008, X/Open 700 and extension profiles execute the same native
+parity and cleanup protocol; strict ISO preserves Clang's missing-declaration diagnostic.
 No signals are delivered and no handlers, masks or locale settings are changed.
 These are synchronous libc calls with the native caller's concurrency obligations.
 

@@ -20,5 +20,9 @@ in the checked-string argument before psignal entry, without redirection.
 
 A native value observer also checks the complete MessageSignal number, including
 its upper native bound, because unknown-signal text can omit the number. Darwin
-uses all four profiles; strict glibc contexts retain Clang's psignal diagnostic.
+uses all four profiles. Glibc's POSIX.1-2008, X/Open 700 and extension
+profiles execute the same full parity and normal/early cleanup checks; strict
+ISO retains Clang's missing-psignal diagnostic. The POSIX/X/Open settings are
+the unchanged shared profile flags, not fixture-specific extensions.
+[glibc declaration guard](https://codebrowser.dev/glibc/glibc/signal/signal.h.html#132).
 [Darwin contract](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/psignal.3.html) · [glibc contract](https://man7.org/linux/man-pages/man3/psignal.3.html)
