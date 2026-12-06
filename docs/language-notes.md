@@ -67,6 +67,15 @@ the field's defining module, while forwarded parameters retain their checked
 arguments from the use site. Constant parameters and existing fixed and owned
 storage follow the same substitution rule.
 
+Explicit type arguments use the same checked value types in struct and helper
+applications. A named callable alias and its equivalent inline `fn-type` keep
+one signature identity. An admitted option can be supplied as a whole type,
+for example `(specialize Cell (optional i32))`. Fixed layouts and independent
+owned arrays compose in either nesting order, including optional and enum
+elements. Their exact payload, nominal identity and fixed extent remain part
+of the specialization key. Whole owning arguments retain explicit moves and
+ordinary helper parameter/result cleanup.
+
 This preserves the contained value's ordinary move, borrowing, layout and
 cleanup requirements. It adds no constructor, borrowed transport or recursive
 layout permission. Invalid argument kinds, distinct nominal types and infinite
@@ -466,9 +475,8 @@ payloads; an owning option must move out before its payload is consumed by
 `unwrap`. Replacement, removal and scope exit retain the ordinary move and loan
 rules.
 
-Passing an option type itself as a generic type argument, option references,
-indirect calls, callbacks, worker endpoints and shared-library signatures retain
-their existing restrictions. Native aggregate and scoped record values retain
+Option references, indirect calls, callbacks, worker endpoints and shared-library
+signatures retain their existing restrictions. Native aggregate and scoped record values retain
 their existing restrictions and option forms.
 
 ## Worker pools
