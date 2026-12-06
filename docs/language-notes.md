@@ -357,8 +357,15 @@ views and native storage references keep their existing storage contracts.
 A helper parameter can use `(& T)` or `(mut T)` when `T` specializes to an eligible
 native pointer owner. Substitution and forwarding preserve the exact owner
 identity, declared access mode and ordinary call-scoped loan lifetime.
-A helper result can likewise use `(& T)` with `(from source)` when that
-source is a shared parameter of the same native pointer-owner type. Its
+
+Generic helper parameters `(& T)` and `(mut T)` can also borrow a declared
+native storage owner. Forwarding preserves its exact identity and loan mode.
+Storage remains unavailable in bare parameters, results, record fields and
+arrays; naming it as a type argument grants no value transport.
+
+For an eligible native pointer owner, a helper result can use `(& T)` with
+`(from source)` when that source is a shared parameter of the same native
+pointer-owner type. Its
 specialization uses the concrete result's existing carrier and lender checks.
 
 Copyable enum values can be fixed array elements, including through imported
