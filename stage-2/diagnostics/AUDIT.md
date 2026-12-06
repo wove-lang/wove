@@ -1042,3 +1042,15 @@ a truthful generic signature-mismatch explanation without invented type fields.
 Wrong codes, argv diagnostics and warnings retain the ordinary fallback.
 Existing u64 packet sizing, complete-write checks and short-output behavior
 remain in force; allocation retains its existing runtime policy.
+
+## Duplicate ordinary lexical locals
+
+Reason 62, `duplicate_local_binding` / `binding.duplicate_local`, explains only
+same-block collisions with an earlier ordinary `let` or `let-mut`. The completed
+scope comparison already owns the repeated name and earlier local name. Source33,
+primary bytes, outer-block shadowing and initializer-check precedence stay the
+same. The owned context carries that earlier name/location; JSON and human output
+share the prepared explanation and `Use a different name for the new binding.`
+guidance. Parameter, iterator/payload, import and top-level collisions remain
+separate contracts. Wrong-code, warning and non-source packets keep their generic
+fallback; unavailable optional evidence is omitted. See the [focused controls](../../tests/stage-2/diagnostics/duplicate-locals/README.md).
