@@ -75,10 +75,13 @@ In the original `938c5059` baseline, move facts traveled through `scalar/syntax.
 The driver then called `report_graph_source` with only code and primary span.
 These statements describe the dated pre-#1260 evidence, not the current path.
 
-For named loans, `scalar/loans.wove` (`has_scoped_place_loan`) already visits the
-binding that keeps an overlapping loan alive. Returning only `bool` discards
-that binding before the checker can build an explanation. Preserve that fact
-during the existing check; do not run another graph search in a renderer.
+In that same pre-#1260 baseline, `scalar/loans.wove`
+(`has_scoped_place_loan`) visited the binding that kept an overlapping named
+loan alive, but returned only `bool` and discarded that evidence. This is
+historical: the current `scoped_loan_conflict` and `loan_conflict_at` retain
+the binding and borrow spans. Both presentations explain that the named loan
+lasts until its enclosing block ends; direct non-retaining calls and ended
+inner-block loans remain legal. Last-use lifetime changes belong to #1261.
 
 Required controls include same-file and imported-helper move failures, named
 shared/mutable loan failures, a temporary call loan that has ended before a
@@ -1159,3 +1162,14 @@ clears stale facts and copies the original incompatible primary into shared
 owned JSON/human text. If source text is unavailable, an already captured closed
 type name can supply the actual result; no renderer resolves or guesses a full
 signature. See the [focused controls](../../tests/stage-2/diagnostics/binary-entry-signatures/README.md).
+
+## Scalar operator arity (#2219)
+
+The existing `plan_operator` guard retains its required arity and counts actual
+operand siblings only on rejection. Source24 still points at the full operator
+form before operand type checking; earlier result and metadata failures keep
+their precedence. Reason `operator.arity_mismatch` owns the written operator,
+exact expected/supplied operand counts and guidance in JSON and human output.
+No function declaration, scalar type or semantic acceptance is inferred from
+these counts. Invalid standalone facts retain the generic fallback; unavailable
+source omits optional spelling while preserving the checked counts.
