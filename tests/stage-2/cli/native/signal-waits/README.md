@@ -35,7 +35,10 @@ adds its restorer flag during setting; the fixture encodes no private flag value
 C11/C17/C23 profile runs and an O1 ASan/UBSan extension run cover both origins.
 Five authored negative cases reject null input to each function, absent or shared
 wait output, and a distinct native set declaration. Linux strict ISO retains the
-actual Clang hidden-type failure; Linux execution remains separate CI evidence.
+actual Clang hidden-type failure. It checks the missing `sigset_t` reason and
+failure status without requiring a fact-probe phase: this opaque type needs no
+scalar fact query, so ordinary native compilation can report the error. Linux
+execution remains separate CI evidence.
 The existing header runner performs all builds and grouped runtime outcomes.
 
 Native contracts: [sigwait](https://man7.org/linux/man-pages/man3/sigwait.3.html),
