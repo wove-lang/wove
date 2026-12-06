@@ -161,6 +161,10 @@ AST_FIXTURES := tests/support/ast
 AST_PROBE := $(STAGE2)/ast/probe
 MEMBER_INDEX_CHECK := $(STAGE2)/ast/member-index
 SCALAR_KIND_CHECK := $(STAGE2)/clang/scalars
+# Keep the Clang executable group's imported support, embedded JSON and fixture membership local.
+CLANG_UNIT_PROGRAMS := $(AST_PROBE) $(AST_LIVE) $(MEMBER_INDEX_CHECK) $(SCALAR_KIND_CHECK)
+CLANG_UNIT_FIXTURES := $(AST_FIXTURES) tests/support/driver $(CLANG_FIXTURES)
+CLANG_UNIT_INPUTS := $(addsuffix /.,$(CLANG_UNIT_FIXTURES)) $(shell find $(CLANG_UNIT_FIXTURES) -name __pycache__ -prune -o -print | LC_ALL=C sort | sed 's/ /\\ /g')
 BORROWED_TYPE_CHECK := $(STAGE2)/source/c_borrowed
 DESCRIPTOR_PROVENANCE_CHECK := $(STAGE2)/scalar/descriptor
 DESCRIPTOR_FORMAL_CHECK := $(STAGE2)/scalar/descriptor_formals
@@ -1487,11 +1491,11 @@ test-stage-2-borrowed: $(BORROWED_TYPE_CHECK) $(DESCRIPTOR_PROVENANCE_CHECK) $(D
 	"$(DESCRIPTOR_FORMAL_CHECK)"
 
 # Build the live Clang fixture with its declared probe template embed.
-$(AST_LIVE): $(AST_FIXTURES)/live.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
+$(AST_LIVE): $(AST_FIXTURES)/live.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	$(call build_unit_program,--cflag=-D_XOPEN_SOURCE=700 --cflag=-D_DARWIN_C_SOURCE --cflag=-D_GNU_SOURCE)
 
 # Check colliding field IDs, repeated identities, nested fields, and exhausted tables.
-$(MEMBER_INDEX_CHECK): tests/stage-2/clang/member_index.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
+$(MEMBER_INDEX_CHECK): tests/stage-2/clang/member_index.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	$(call build_unit_program,--cflag=-D_XOPEN_SOURCE=700 --cflag=-D_DARWIN_C_SOURCE --cflag=-D_GNU_SOURCE)
 
 # Check incremental hashes and field framing against independent digest vectors.
@@ -1679,7 +1683,10 @@ define build_unit_program
 		$(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) $(1) -o "$@"
 endef
 
-$(UNIT_PROGRAMS): $(STAGE2)/%: tests/stage-2/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
+$(filter-out $(CLANG_UNIT_PROGRAMS),$(UNIT_PROGRAMS)): $(STAGE2)/%: tests/stage-2/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
+	$(call build_unit_program)
+
+$(SCALAR_KIND_CHECK): tests/stage-2/clang/scalars.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	$(call build_unit_program)
 
 $(HASHING_NATIVE_PROGRAMS): $(STAGE2)/hashing/native/%: $(HASHING_FIXTURES)/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
@@ -1710,8 +1717,11 @@ $(COMMAND_PROGRAM): $(CLI_FIXTURES)/command.wove $(TEST_COMPILER) $(COMPILER_BUI
 	$(call build_unit_program)
 
 # Build the ordinary entry through the shared final compiler with the original C11 flags.
-$(AST_PROBE): $(AST_FIXTURES)/probe.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
+$(AST_PROBE): $(AST_FIXTURES)/probe.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	$(call build_unit_program)
+
+# Append scoped inputs after the source rules so each recipe retains its original $< entry.
+$(CLANG_UNIT_PROGRAMS): $(CLANG_UNIT_INPUTS)
 
 # Manifest-driven Stage 1 fixtures use the same successful-build sidecar rule.
 $(STAGE1_FIXTURE_C): $(STAGE1)/%.c: $(OWNERSHIP_TESTS)/%.wove $(SEED)
