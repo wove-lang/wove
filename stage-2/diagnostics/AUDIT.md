@@ -1204,3 +1204,15 @@ indirect, nominal, owning and provenance-bearing results retain their existing
 contracts, as do nested operands and distinct array roles. This updates the
 previous call-result exclusion only for the proved start/end root slice; no
 semantic IR, ownership, range conversion or lifetime rule changes.
+
+## Selected call results in Boolean predicates (#2245)
+
+Reuse reason 39 at the existing failed selected-result guards. Ordinary plain
+Wove contracts and already-supported resolved callable layouts may retain only
+closed builtin mismatches at unchanged seeds/targets/spans. The condition
+projector owns the actual parsed if/while root or pending value-if first child;
+branches, joins, arguments and operator operands remain separate. Deferred
+callable gates/completion forward the same proof after prior contexts. Preserve
+Source 24, whole-call primaries, target/provenance/ownership precedence and the
+existing result-before-later-arity/argument order. No new resolver, IR, type
+rule, renderer lookup, native/nominal inference, provider provenance or advice.
