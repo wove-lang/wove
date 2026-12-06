@@ -44,7 +44,7 @@ remains open.
 | `threads.h` | Yield, timed sleep with nullable remainder, native thread identity queries, and scalar thread/mutex constants | Thread creation/ownership, TSS callbacks, mutex storage, and synchronization protocols |
 | `syslog.h` | Close, mask control, `LOG_MASK`/`LOG_UPTO`, priority/facility extraction and composition, and scalar priority/facility/options | Retained `openlog` identity and formatted variadic logging |
 | `sys/types.h` | Ten native scalar aliases: device, group, inode, mode, link count, offset, process, byte count, signed byte count, and user | Other platform typedefs; no assumption that every typedef is scalar |
-| `sys/socket.h` | Create, listen, shutdown, socket pair, and scalar socket constants | Address/message graphs, ancillary data, and their buffer contracts |
+| `sys/socket.h` | Create, listen, shutdown, socket pair, counted send/receive, and selected message/socket constants | Address-taking calls, message/vector/ancillary graphs and typed socket-option storage |
 | `sys/shm.h` | Native key/count aliases, `shmget`, and scalar flags | Mapping ownership and shared-memory control records |
 | `sys/sem.h` | Native operation record/count, `semget`/`semop`, and fixed GETVAL/GETPID/GETNCNT/GETZCNT/IPC_RMID commands | Union variadic commands and unmodeled semaphore controls |
 | `sys/msg.h` | Native key, `msgget`, and scalar flags | Message buffer layouts and control records |
@@ -2848,3 +2848,51 @@ Linux strict ISO preserves its hidden native set diagnostic.
 This activates no callback, alternate-stack, union-payload or notification
 contract. See the [native acceptance contract](https://man7.org/linux/man-pages/man3/sigwait.3.html)
 and [temporary-mask contract](https://man7.org/linux/man-pages/man2/sigsuspend.2.html).
+
+## Connected socket byte transfers
+
+`sys/socket.h` now exposes `send` and `recv` through the same generic
+`c-ext-bytes` contract as native `read` and `write`. `Size` preserves native
+`size_t`, while `SignedSize` preserves `ssize_t`, including short results and
+minus-one errors. A positive count is checked against the shared input or
+exclusive output view before the call. A zero count accesses no bytes; it does
+not promise that every socket type treats a zero-length receive as a sizing
+query. Neither function retains caller storage or owns the descriptor.
+
+Flags, status, errno and signal effects remain native. Sending is not an
+implicit complete-write loop or a delivery guarantee. Receiving defines only
+the successful returned prefix, and stream EOF remains zero. `MSG_PEEK`,
+`MSG_WAITALL` and optional `MSG_DONTWAIT` retain the selected native integer
+expressions. A complete-read request can still return a short result at EOF
+or interruption. Nonblocking behavior can come from the owned descriptor's
+`O_NONBLOCK` policy or a native per-call flag; no Wove scheduling policy is
+introduced.
+
+The installed bundled and equivalent project controls use only disjoint private
+Unix stream socket pairs. They compare binary bytes (including NUL and 0xff),
+raw counts and errno with direct C calls, keep prefix/suffix guards, preserve
+input bytes, exercise an empty nonblocking receive, zero-length operations with
+queued data, peek without consumption, a partial read, short `MSG_WAITALL` at
+write shutdown, EOF and invalid descriptors. Ordinary and early returns close
+all acquired descriptors once; forced setup exit after the first pair checks
+partial cleanup. Fatal positive bounds cases hold no descriptors, and source
+controls reject shared receive storage and a non-native count type. Existing
+C11/C17/C23 and feature-profile matrices remain intact, with an optimized
+address/undefined sanitizer context. The constant group separately selects the
+three flags through the ordinary native availability/value controls.
+
+This is a connected byte-transfer slice. `bind`, `connect`, `accept`, `sendto`
+and `recvfrom` need separately declared address storage and length contracts;
+`sendmsg`/`recvmsg` need nested message/vector and ancillary-data loans. Typed
+socket options need their own option storage and value-result lengths. Other
+message flags have routing, out-of-band, record/datagram or ancillary-specific
+behavior outside these stream controls. These are separate interface slices,
+not a claim that every one requires a new compiler capability. The provider
+retains its native target/availability behavior; Clang diagnoses actual selected
+uses under the effective flags. Local execution evidence is Darwin; the existing
+Linux header jobs supply Linux runtime evidence after integration.
+
+[POSIX send contract](https://man7.org/linux/man-pages/man3/send.3p.html),
+[POSIX receive contract](https://man7.org/linux/man-pages/man3/recv.3p.html),
+[Darwin send reference](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/send.2.html),
+[Darwin receive reference](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/recv.2.html).

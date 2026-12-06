@@ -1,0 +1,102 @@
+(module connected_socket_transfer
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+
+	(use wove-file "./project.wove" (only))
+
+	(use c-header "TEST_HEADER" (only (type Size) (type SignedSize) send recv shutdown MSG_PEEK MSG_WAITALL SHUT_WR))
+
+	(use c-header "<errno.h>" (only (value errno) EAGAIN EWOULDBLOCK EBADF))
+
+	(use c-header "./oracle.h" (only transfer_partial transfer_setup transfer_descriptor transfer_nonblock transfer_flags
+		transfer_native_send transfer_native_recv transfer_expected_errno transfer_output_matches transfer_native_shutdown transfer_cleanup))
+
+	(bridge c-header "./oracle.h"
+		(use c-header "TEST_HEADER" (only (type Size) (type SignedSize)))
+		(fn transfer_partial (params) (returns i32))
+		(fn transfer_setup (params) (returns i32))
+		(fn transfer_descriptor (params (side i32)) (returns i32))
+		(fn transfer_nonblock (params (enable i32)) (returns i32))
+		(fn transfer_flags (params (peek i32) (waitall i32)) (returns i32))
+		(fn transfer_native_send
+			(params (count Size) (flags i32) (invalid i32)) (returns SignedSize))
+		(fn transfer_native_recv (params (count Size) (flags i32) (invalid i32)) (returns SignedSize))
+		(fn transfer_expected_errno (params) (returns i32))
+		(fn transfer_output_matches (:pragma (c-ext-bytes output count))
+			(params (output &[]u8) (count Size)) (returns i32))
+		(fn transfer_native_shutdown (params) (returns i32))
+		(fn transfer_cleanup (params) (returns i32)))
+
+	(fn check_send (params (input &[]u8) (count Size) (invalid bool)) (returns bool)
+		(body
+			(let bad (if invalid (then 1i32) (else 0i32)))
+			(let expected (call transfer_native_send count 0i32 bad))
+			(let error (call transfer_expected_errno))
+			(if invalid
+				(then (if ((expected.to-i64.not-eq -1i64).or (error.not-eq EBADF)) (then (return (bool false)))))
+				(else (if (expected.to-i64.not-eq count.to-i64) (then (return (bool false))))))
+			(let descriptor (if invalid (then -1i32) (else (call transfer_descriptor 0i32))))
+			(set errno 0i32)
+			(let observed (call send descriptor &input count 0i32))
+			(let actual_error errno)
+			(return ((observed.to-i64.eq expected.to-i64).and (actual_error.eq error)))))
+
+	(fn check_recv (params (count Size) (flags i32) (invalid bool) (wanted i64)) (returns bool)
+		(body
+			(let-mut output ([]u8:alloc 10u32))
+			(for (let index) (range 0u32 output.len) (body (output.set index 165u8)))
+			(let bad (if invalid (then 1i32) (else 0i32)))
+			(let expected (call transfer_native_recv count flags bad))
+			(let error (call transfer_expected_errno))
+			(if (expected.to-i64.not-eq wanted) (then (return (bool false))))
+			(if (wanted.eq -1i64)
+				(then
+					(if invalid
+						(then (if (error.not-eq EBADF) (then (return (bool false)))))
+						(else (if ((error.not-eq EAGAIN).and (error.not-eq EWOULDBLOCK)) (then (return (bool false))))))))
+			(let descriptor (if invalid (then -1i32) (else (call transfer_descriptor 1i32))))
+			(set errno 0i32)
+			(let observed (call recv descriptor (&mut output[1u32..9u32]) count flags))
+			(let actual_error errno)
+			(if ((observed.to-i64.not-eq expected.to-i64).or (actual_error.not-eq error)) (then (return (bool false))))
+			(return ((call transfer_output_matches &output (int:convert Size output.len)).not-eqz))))
+
+	(fn exercise (params (early bool)) (returns i32)
+		(body
+			(let saved ([]:new ([] u8 6) 91u8 17u8 255u8 0u8 42u8 92u8))
+			(let-mut input ([]u8:alloc 6u32))
+			(for (let index byte) &saved (body (input.set index byte)))
+			(let empty ([]u8:alloc 0u32))
+			(if ((call transfer_flags MSG_PEEK MSG_WAITALL).eqz) (then (return 10i32)))
+			(if ((call transfer_nonblock 1i32).eqz) (then (return 11i32)))
+			(if ((call check_recv (int:convert Size 4u32) 0i32 (bool false) -1i64).not) (then (return 12i32)))
+			(if ((call transfer_nonblock 0i32).eqz) (then (return 13i32)))
+			(if ((call check_send &empty (int:convert Size 0u32) (bool false)).not) (then (return 14i32)))
+			(if ((call check_send &input[1u32..5u32] (int:convert Size 4u32) (bool false)).not) (then (return 15i32)))
+			(if early (then (return 42i32)))
+			(if ((call check_recv (int:convert Size 0u32) 0i32 (bool false) 0i64).not) (then (return 16i32)))
+			(if ((call check_recv (int:convert Size 2u32) MSG_PEEK (bool false) 2i64).not) (then (return 17i32)))
+			(if ((call check_recv (int:convert Size 2u32) 0i32 (bool false) 2i64).not) (then (return 18i32)))
+			(let expected (call transfer_native_shutdown))
+			(let error (call transfer_expected_errno))
+			(let descriptor (call transfer_descriptor 0i32))
+			(set errno 0i32)
+			(let observed (call shutdown descriptor SHUT_WR))
+			(let actual_error errno)
+			(if ((observed.not-eq expected).or (actual_error.not-eq error)) (then (return 19i32)))
+			(if ((call check_recv (int:convert Size 4u32) MSG_WAITALL (bool false) 2i64).not) (then (return 20i32)))
+			(if ((call check_recv (int:convert Size 4u32) 0i32 (bool false) 0i64).not) (then (return 21i32)))
+			(if ((call check_send &input[1u32..5u32] (int:convert Size 4u32) (bool true)).not) (then (return 22i32)))
+			(if ((call check_recv (int:convert Size 4u32) 0i32 (bool true) -1i64).not) (then (return 23i32)))
+			(for (let index byte) &input (body (if (byte.not-eq saved[index]) (then (return 24i32)))))
+			(return 42i32)))
+
+	(fn main (params (args &[]&[]u8)) (returns i32)
+		(body
+			(if ((call transfer_partial).eqz) (then (return 1i32)))
+			(if ((call transfer_setup).eqz) (then (return 2i32)))
+			(let result (call exercise (args.len.gt 1u32)))
+			(let clean (call transfer_cleanup))
+			(if clean.eqz (then (return 3i32)))
+			(return result)))
+)
