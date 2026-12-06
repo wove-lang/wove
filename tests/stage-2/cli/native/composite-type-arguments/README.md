@@ -11,7 +11,8 @@ enums to check exact optional identities, fixed-array shape preparation before
 struct specialization, repeated applications and forwarded helper results.
 `storage` transfers a heap of fixed optional owning enums through a generic
 struct and helper, then moves the selected payload out of an occupied slot.
-All use the existing strict optimized ASan/UBSan native runner.
+The unavailable-target control retains the generic field's authored type span.
+Successful native controls use the existing strict optimized ASan/UBSan runner.
 
 The existing callable key unit additionally forces a fingerprint collision and
 permuted registry rows to check exact option and optional-owner key ordering.
