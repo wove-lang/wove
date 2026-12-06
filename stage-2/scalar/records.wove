@@ -1611,6 +1611,28 @@
 		(params (row ScalarRecord)) (returns bool)
 		(body (return (row/native.eq native_pointer_owner_tag))))
 
+	(fn native_owner_layout_index
+		(:doc "Resolve a canonical native owner identity without granting owning-slot or value transport capability.")
+		(params (records &[]ScalarRecord) (type u32)) (returns i32)
+		(body
+			(if ((call is_native_owner type).not) (then (return -1i32)))
+			(let declaration (call native_owner_declaration type))
+			(for
+				(:doc "Pointer and storage loans share nominal identity lookup, while their use-site capabilities remain distinct.")
+				(let index row) &records
+				(body
+					(if row/name.eqz (then (break)))
+					(if ((call is_native_owner_layout row).and (row/first.eq declaration))
+						(then (return index.to-i32)))))
+			(return -1i32)))
+
+	(fn is_native_storage_owner
+		(:doc "A storage owner can supply explicit loans but cannot become an ordinary value through substitution.")
+		(params (records &[]ScalarRecord) (type u32)) (returns bool)
+		(body
+			(let row (call native_owner_layout_index &records type))
+			(return (row.not-ltz.and (records[row.to-u32]/native.eq native_storage_owner_tag)))))
+
 	(fn is_native_record
 		(:doc `Distinguish native record views from Wove-defined records and native integer aliases.`)
 		(params (record ScalarRecord))
@@ -2117,11 +2139,15 @@
 			(return found)))
 
 	(fn find_native_owner_layout
-		(:doc "Resolve a bare local type spelling to its canonical native ownership contract row.")
+		(:doc "Resolve a bound spelling or checked substitution to its canonical native ownership contract row, independently of value transport.")
 		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
 			(bindings (mut BindingView)) (file i32) (source_base u32) (name SourceNode))
 		(returns i32)
 		(body
+			(if
+				(:doc "A forwarded type retains its defining native owner even when it has no independent stored-value capability.")
+				(name/generic_kind.eq checked_type_operand)
+				(then (return (call native_owner_layout_index &records name/generic_value))))
 			(if
 				(:doc "Only an explicitly bound bare type can supply an owner identity.")
 				((name/kind.not-eq 1u32).or name/generic_kind.not-eqz)
@@ -2243,7 +2269,8 @@
 				(:doc "A cloned qualifier carries its checked type across module boundaries.")
 				(name/generic_kind.eq checked_type_operand)
 				(then
-					(if (call is_borrowed_value_type &records name/generic_value) (then (return 0u32)))
+					(if ((call is_borrowed_value_type &records name/generic_value).or
+						(call is_native_storage_owner &records name/generic_value)) (then (return 0u32)))
 					(return name/generic_value)))
 			(if (call is_checked_non_type_operand name/generic_kind) (then (return 0u32)))
 			(let row (call find_record &source &nodes
@@ -2370,6 +2397,14 @@
 				(:doc "An enclosing record may forward an already checked owned-array argument through a bare parameter, retaining the same record-only owner capability.")
 				((record_arguments.and (node/generic_kind.eq checked_type_operand)).and (call is_array_owner node/generic_type))
 				(then (return (call check_generic_owner_value &records node node/generic_type))))
+			(let owner (call find_native_owner_layout &source &nodes &records (&mut bindings)
+				scope/file scope/source_base node))
+			(if
+				(:doc "A function type argument can name existing native storage for explicit reference formals; record arguments retain their independent storage contract.")
+				(owner.not-ltz.and (records[owner.to-u32]/native.eq native_storage_owner_tag))
+				(then
+					(if record_arguments (then (return (call constant_at node 0u32 23u32))))
+					(return (call constant_at node (call native_owner_type records[owner.to-u32]/first) 0u32))))
 			(let-mut type 0u32)
 			(if
 				(:doc "Resolve named types, record applications and complete fixed-array spellings through the same existing storage type reader and interned layout identities.")
@@ -2515,10 +2550,10 @@
 				(then (return (call fnv1a_u32_le (call fnv1a_u32_le hash 4u32)
 					records[(call callable_index element).to-u32]/identity))))
 			(if
-				(:doc "A storable native pointer owner hashes its authoritative nominal lifecycle row in a separate domain, never a flattened declaration ordinal or C spelling.")
+				(:doc "A native owner hashes its authoritative nominal lifecycle row without implying that its value can occupy an owning slot.")
 				(call is_native_owner element)
 				(then (return (call fnv1a_u32_le (call fnv1a_u32_le hash 5u32)
-					records[(call owning_element_index &records element).to-u32]/identity))))
+					records[(call native_owner_layout_index &records element).to-u32]/identity))))
 
 			(if
 				(:doc "A named leaf uses its defining record's stable identity.")
@@ -2799,7 +2834,8 @@
 				(:doc "A concrete function clone can bind this type operand to a declaration from another file.")
 				(name/generic_kind.eq checked_type_operand)
 				(then
-					(if (call is_borrowed_value_type &records name/generic_value) (then (return 0u32)))
+					(if ((call is_borrowed_value_type &records name/generic_value).or
+						(call is_native_storage_owner &records name/generic_value)) (then (return 0u32)))
 					(return name/generic_value)))
 			(if
 				(:doc "A compile-time value or operation cannot fall through to an identically spelled module type.")
