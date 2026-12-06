@@ -354,6 +354,10 @@ imports and owning array arguments. Two declarations remain distinct even when
 they spell the same C pointer type. Borrowed native descriptors, foreign record
 views and native storage references keep their existing storage contracts.
 
+A helper parameter can use `(& T)` or `(mut T)` when `T` specializes to an eligible
+native pointer owner. Substitution and forwarding preserve the exact owner
+identity, declared access mode and ordinary call-scoped loan lifetime.
+
 Copyable enum values can be fixed array elements, including through imported
 names and generic struct fields. A fixed array copies its elements by value;
 changing a copied array leaves the original unchanged. Nested fixed layouts
