@@ -48,6 +48,11 @@ HASHING_PROGRAMS := $(addprefix $(STAGE2)/hashing/,fnv1a base62 base16)
 HASHING_NATIVE_PROGRAMS := $(addprefix $(STAGE2)/hashing/native/,fnv1a base62 base16)
 BLAKE2B_FIXTURES := $(HASHING_FIXTURES)/blake2b
 BLAKE2B_PROBE := $(STAGE2)/hashing/blake2b
+# Runtime vector/driver files are consumed after the hashing helpers are built.
+HASHING_DRIVER_INPUTS := $(HASHING_CASES) $(addprefix $(BLAKE2B_FIXTURES)/,cases.tsv check.sh driver.wove driver.jsonc)
+HASHING_FIXTURE_INPUTS := $(HASHING_FIXTURES)/. \
+	$(filter-out $(HASHING_DRIVER_INPUTS),$(shell find $(HASHING_FIXTURES) -name __pycache__ -prune -o -print | LC_ALL=C sort | sed 's/ /\\ /g'))
+BLAKE2B_SHARED_INPUTS := tests/support/source_probe/arguments.wove
 SEED_BLAKE2B_PROBE := $(STAGE1)/hashing/blake2b
 CACHE_FIXTURES := tests/stage-2/cache
 CACHE_PROGRAMS := $(addprefix $(STAGE2)/cache/,format context store)
@@ -1692,7 +1697,7 @@ define build_unit_program
 		$(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) $(1) -o "$@"
 endef
 
-$(filter-out $(CLANG_UNIT_PROGRAMS) $(JSON_PROGRAMS),$(UNIT_PROGRAMS)): $(STAGE2)/%: tests/stage-2/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
+$(filter-out $(CLANG_UNIT_PROGRAMS) $(JSON_PROGRAMS) $(HASHING_PROGRAMS),$(UNIT_PROGRAMS)): $(STAGE2)/%: tests/stage-2/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
 	$(call build_unit_program)
 
 $(SCALAR_KIND_CHECK): tests/stage-2/clang/scalars.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
@@ -1701,10 +1706,13 @@ $(SCALAR_KIND_CHECK): tests/stage-2/clang/scalars.wove $(TEST_COMPILER) $(COMPIL
 $(JSON_PROGRAMS): $(STAGE2)/json/%: $(JSON_FIXTURES)/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(JSON_UNIT_INPUTS) Makefile
 	$(call build_unit_program)
 
-$(HASHING_NATIVE_PROGRAMS): $(STAGE2)/hashing/native/%: $(HASHING_FIXTURES)/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
+$(HASHING_PROGRAMS): $(STAGE2)/hashing/%: $(HASHING_FIXTURES)/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(HASHING_FIXTURE_INPUTS) Makefile
 	$(call build_unit_program)
 
-$(BLAKE2B_PROBE): $(BLAKE2B_FIXTURES)/probe.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(UNIT_INPUTS) Makefile
+$(HASHING_NATIVE_PROGRAMS): $(STAGE2)/hashing/native/%: $(HASHING_FIXTURES)/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(HASHING_FIXTURE_INPUTS) Makefile
+	$(call build_unit_program)
+
+$(BLAKE2B_PROBE): $(BLAKE2B_FIXTURES)/probe.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(HASHING_FIXTURE_INPUTS) $(BLAKE2B_SHARED_INPUTS) Makefile
 	$(call build_unit_program)
 
 # Run the same unchanged hash vectors through direct Python-seed lowering.
@@ -1761,7 +1769,7 @@ C_HEADER_PROJECT_HEADERS := $(addprefix $(OWNERSHIP_TESTS)/imports/c_headers/,pr
 $(STAGE1)/imports.c_headers.c: $(C_HEADER_PROJECT_HEADERS)
 
 # Force the compiler to report missing inputs that Make can skip under .SECONDARY.
-REQUIRED_BUILD_SOURCES := $(COMPILER_ROOT) $(SOURCE_PROBE_ROOT) $(SOURCE_PROBE_SHARED_INPUTS) $(SEED_SOURCE_ABI_ROOT) \
+REQUIRED_BUILD_SOURCES := $(COMPILER_ROOT) $(SOURCE_PROBE_ROOT) $(SOURCE_PROBE_SHARED_INPUTS) $(SEED_SOURCE_ABI_ROOT) $(BLAKE2B_SHARED_INPUTS) \
 	$(TEST_RUNNER_ROOT) $(AST_FIXTURES)/live.wove $(AST_FIXTURES)/probe.wove $(BLAKE2B_FIXTURES)/probe.wove \
 	$(patsubst $(STAGE2)/hashing/native/%,$(HASHING_FIXTURES)/%.wove,$(HASHING_NATIVE_PROGRAMS)) \
 	$(patsubst $(STAGE2)/%,tests/stage-2/%.wove,$(UNIT_PROGRAMS)) \
