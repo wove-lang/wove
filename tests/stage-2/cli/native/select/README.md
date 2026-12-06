@@ -12,6 +12,10 @@ be nonnegative and below native `FD_SETSIZE`; the fixture checks valid boundary
 indices and validates every acquired descriptor before using a macro. Descriptors
 remain caller-owned. Native status, errno and readiness counts are preserved.
 
+When any descriptor-set pointer is nonnull, `count` (`nfds`) must not exceed
+`FD_SETSIZE`, the storage capacity of this fixed record. The count limits the
+indices examined; it does not allocate or extend the set.
+
 Two disjoint private pipes keep the Wove operation and independent C reference
 separate. Controls cover empty read sets, writable sets, exceptional sets,
 cleared sets, queued readability, null timeout with already-ready input, a
