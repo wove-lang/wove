@@ -9,7 +9,7 @@ int transfer_setup(void);
 int transfer_descriptor(int side);
 int transfer_nonblock(int enable);
 int transfer_flags(int peek, int waitall);
-ssize_t transfer_native_send(const void *input, size_t count, int flags, int invalid);
+ssize_t transfer_native_send(size_t count, int flags, int invalid);
 ssize_t transfer_native_recv(size_t count, int flags, int invalid);
 int transfer_expected_errno(void);
 int transfer_output_matches(const void *output, size_t count);

@@ -4,7 +4,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 
 Connected byte transfers use two independent private Unix stream socket pairs,
-one for Wove and one for the direct C reference. No filesystem socket names,
+one for Wove and one for the direct C reference. The reference sends its own
+authored binary payload, independently of Wove’s input view or pointer adapter. No filesystem socket names,
 external peers, sleeps or network services are involved. The fixture toggles
 and restores nonblocking policy only on its receive endpoints, then compares
 binary sends, zero counts with queued stream data, a nondestructive peek,

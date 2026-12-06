@@ -15,6 +15,7 @@ static int closed_count;
 static int close_failures;
 static int expected_errno;
 static unsigned char expected_output[10];
+static const unsigned char reference_input[4] = {17, 255, 0, 42};
 
 /* Close one owned descriptor once and verify it is no longer live before any reuse. */
 static void close_slot(int *slot)
@@ -108,11 +109,12 @@ int transfer_flags(int peek, int waitall)
 	return peek == MSG_PEEK && waitall == MSG_WAITALL;
 }
 
-/* Perform the independent send with identical bytes/count/flags and retain its errno. */
-ssize_t transfer_native_send(const void *input, size_t count, int flags, int invalid)
+/* Send independently authored native payload bytes, preserving count, flags and errno. */
+ssize_t transfer_native_send(size_t count, int flags, int invalid)
 {
+	assert(count <= sizeof(reference_input));
 	errno = 0;
-	ssize_t result = send(invalid ? -1 : reference[0], input, count, flags);
+	ssize_t result = send(invalid ? -1 : reference[0], reference_input, count, flags);
 	expected_errno = errno;
 	return result;
 }
