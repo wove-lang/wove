@@ -485,3 +485,13 @@ runtime checks, exact source coordinates, graph-row capacity and output budget
 remain unchanged. Both passes keep one emission/compilation/execution and equal
 captured graph/native full streams; thirteen no-process negative controls and
 the stock consumer controls pass with the same existing qualified products.
+
+## Identity-collision emission frames
+
+The three [identity-collision cases](audit/identity-collision-frames.md) validate
+complete nonempty frames instead of three incidental generated-byte counts.
+All nineteen collision-sensitive prefix rows, fixture source coordinates,
+65,536-byte budgets, native symbol macros and three exit-42 vectors remain exact.
+Both passes retain three emissions/compilations/executions and all six captured
+graph/native full-stream pairs; thirty-two no-process negatives preserve failure
+controls. Existing qualified products are reused without a build or restamp.
