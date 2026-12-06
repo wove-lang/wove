@@ -1173,3 +1173,18 @@ exact expected/supplied operand counts and guidance in JSON and human output.
 No function declaration, scalar type or semantic acceptance is inferred from
 these counts. Invalid standalone facts retain the generic fallback; unavailable
 source omits optional spelling while preserving the checked counts.
+
+## Direct call results used as truncate lengths (#2220)
+
+At the existing failed ordinary call-result compatibility check, a small
+failure-only bridge retains closed scalar facts only for the original pending
+truncate-length root. It reuses the established ordinary-contract and plain
+written-target checks, then asks the existing mutation projector to confirm
+the checked owning receiver, direct operand link and exact `u32` seed. Reason
+`array.truncate_length_type_mismatch` explains the required and actual types
+over the unchanged Source24 call span in both presentations. It precedes later
+call arguments just as the original result check does.
+
+Native, indirect, owning, nominal and provenance-bearing contracts retain their
+existing fallback. Remove and range call-result roles remain separate work;
+no callable syntax, resolution or semantic IR is expanded.
