@@ -43,7 +43,7 @@ remains open.
 | `threads.h` | Yield, timed sleep with nullable remainder, native thread identity queries, and scalar thread/mutex constants | Thread creation/ownership, TSS callbacks, mutex storage, and synchronization protocols |
 | `syslog.h` | Close, mask control, `LOG_MASK`/`LOG_UPTO`, priority/facility extraction and composition, and scalar priority/facility/options | Retained `openlog` identity and formatted variadic logging |
 | `sys/types.h` | Ten native scalar aliases: device, group, inode, mode, link count, offset, process, byte count, signed byte count, and user | Other platform typedefs; no assumption that every typedef is scalar |
-| `sys/socket.h` | Create, listen, shutdown, socket pair, counted send/receive, and selected message/socket constants | Address-taking calls, message/vector/ancillary graphs and typed socket-option storage |
+| `sys/socket.h` | Create, listen, shutdown, socket pair, counted send/receive, checked option bytes with native value-result lengths, and selected message/socket constants | Address-taking calls and address/message/vector/ancillary/union/callback graphs |
 | `sys/shm.h` | Native key/count aliases, `shmget`, and scalar flags | Mapping ownership and shared-memory control records |
 | `sys/sem.h` | Native operation record/count, `semget`/`semop`, and fixed GETVAL/GETPID/GETNCNT/GETZCNT/IPC_RMID commands | Union variadic commands and unmodeled semaphore controls |
 | `sys/msg.h` | Native key, `msgget`, and scalar flags | Message buffer layouts and control records |
@@ -2930,8 +2930,7 @@ three flags through the ordinary native availability/value controls.
 
 This is a connected byte-transfer slice. `bind`, `connect`, `accept`, `sendto`
 and `recvfrom` need separately declared address storage and length contracts;
-`sendmsg`/`recvmsg` need nested message/vector and ancillary-data loans. Typed
-socket options need their own option storage and value-result lengths. Other
+`sendmsg`/`recvmsg` need nested message/vector and ancillary-data loans. Other
 message flags have routing, out-of-band, record/datagram or ancillary-specific
 behavior outside these stream controls. These are separate interface slices,
 not a claim that every one requires a new compiler capability. The provider
@@ -2943,3 +2942,41 @@ Linux header jobs supply Linux runtime evidence after integration.
 [POSIX receive contract](https://man7.org/linux/man-pages/man3/recv.3p.html),
 [Darwin send reference](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/send.2.html),
 [Darwin receive reference](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/recv.2.html).
+
+## Checked socket-option storage
+
+`getsockopt` and `setsockopt` borrow byte views through the existing
+`c-ext-array` contract. For `u8`, an element count is the native byte count.
+The getter takes canonical `SockLen` (`socklen_t`) through a mutable reference:
+the caller initializes it to the available capacity, the input bound is checked
+before native entry, and the original native slot receives the returned length.
+The setter takes a shared prefix and a by-value `SockLen`. Both calls preserve
+native status, errno and option semantics; neither retains storage nor owns the
+descriptor. A present empty view is not a null sizing-query contract.
+
+Option representations remain native. Integer clients can use an actual C
+`int` object, its real `sizeof`, and direct standard `memcpy` calls to pack or
+unpack a complete object. Decode only after a successful call and an exact
+returned size; truncated results remain bytes. Do not assume integer width,
+byte order or that a native enabled flag is normalized to one. The provider
+adds no public per-width wrapper or unchecked scalar pointer/length interface.
+
+The existing header runner builds bundled and equivalent project clients as
+libraries, then compiles a C consumer with the same standard, feature and
+sanitizer flags. Its `main` makes direct reference calls on independent private
+Unix stream socket pairs; no C wrapper/helper functions or new probe are added.
+The controls compare complete guarded buffers, original and returned native
+lengths, raw status/errno, `SO_TYPE`, `SO_ERROR`, and `SO_KEEPALIVE` transitions.
+They cover empty/short/complete capacities, single evaluation and source order,
+unchanged shared input, failed calls, permission/type rejection, capacity traps
+before native entry, live caller descriptors and normal/partial/early cleanup.
+
+Address and message graphs, ancillary data, unions and callbacks remain separate
+interfaces; option bytes do not supply those contracts. Native availability and
+Clang diagnostics stay unchanged under C11/C17/C23 and the existing feature
+profiles. Local runtime evidence is Darwin; the existing merged-master header
+jobs provide Linux execution evidence after integration.
+
+[POSIX getsockopt](https://www.man7.org/linux/man-pages/man3/getsockopt.3p.html),
+[POSIX setsockopt](https://www.man7.org/linux/man-pages/man3/setsockopt.3p.html),
+[Darwin getsockopt/setsockopt](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/getsockopt.2.html).
