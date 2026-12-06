@@ -90,6 +90,8 @@ Operators use `type:operation`: `(u32:lt width 256u32)` = `(width.lt 256u32)`; `
 | Float conversion | `(f64:from-f32 x)` widens; `(i32:from-f64 x)` truncates toward zero and checks range. `from-bits` / `to-bits`: `f16/u16`, `f32/u32`, `f64/u64`. |
 | Booleans | `true`, `false` (also `(bool true)`, `(bool false)`), `bool:not`; `bool:and` / `bool:or` short-circuit. |
 
+`true` and `false` are reserved as value-binding names; type and field names retain their ordinary identifier rules.
+
 ## Text and bytes
 
 | Write | Value |
