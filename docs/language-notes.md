@@ -728,8 +728,13 @@ passes its captured value; Clang applies the native aggregate ABI. Native
 callees may modify their local copy without changing the caller's record.
 Ordinary type, value and loan checks still apply. An owner, owning field or
 caller-backed borrowed descriptor does not become an implicitly copyable
-native record. Native record globals and unrelated pointer/array contracts
-retain their existing admission rules; a record is never an integer extent.
+native record. A native readonly `let` may expose a complete non-owning record
+object. Function-local reads and copies keep its canonical type; `&object` lends
+the original native storage to an exact shared native or Wove helper formal for
+the call. Local mutable copies can change without changing the native object.
+This adds no writable record global, integral `const`, expression/initializer
+macro, stored or returned reference, or pointer-handle contract. Clang owns
+native completeness and the actual declaration. A record is never an integer extent.
 
 Ordinary native scalar typedefs and complete non-owning native records can also
 occupy Wove struct fields, fixed arrays and owned arrays, including nested and
