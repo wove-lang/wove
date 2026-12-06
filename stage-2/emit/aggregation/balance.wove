@@ -1,0 +1,135 @@
+(module native_aggregation_balance
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Assign existing primary artifact references by emitted weight while preserving original order inside each native group.")
+
+	(use wove-file "../modules/set.wove" (only (type ModuleArtifacts)))
+
+	(struct BalancedMembers
+		(:doc "Own only reordered artifact indices and group widths; original artifact buffers never move.")
+		(fields (members []u32) (counts []u32)))
+
+	(fn member_weight
+		(:doc "Read the already prepared opaque C buffer extent, treating an empty input as one unit of work.")
+		(params (artifacts &ModuleArtifacts) (members &[]u32) (ordinal u32)) (returns u64)
+		(body
+			(let files &artifacts/files) (let bytes &files[members[ordinal]]/bytes)
+			(if bytes.len.eqz (then (return 1u64)))
+			(return bytes.len.to-u64)))
+
+	(fn reference_at
+		(:doc "End an index-table read before a subsequent swap mutates the same temporary table.")
+		(params (order &[]u32) (index u32)) (returns u32)
+		(body (return order[index])))
+
+	(fn reference_precedes
+		(:doc "Order heavier original inputs first, breaking equal weights by their original primary-input ordinal.")
+		(params (artifacts &ModuleArtifacts) (members &[]u32) (left u32) (right u32)) (returns bool)
+		(body
+			(let a (call member_weight &artifacts &members left))
+			(let b (call member_weight &artifacts &members right))
+			(if (a.not-eq b) (then (return (a.gt b))))
+			(return (left.lt right))))
+
+	(fn swap_references
+		(:doc "Exchange temporary ordinal references without touching owning artifact records.")
+		(params (order (mut []u32)) (left u32) (right u32)) (returns void)
+		(body
+			(let a (call reference_at &order left)) (let b (call reference_at &order right))
+			(order.set left b) (order.set right a)))
+
+	(fn sift_references
+		(:doc "Restore a max-heap under final priority order, so extraction leaves descending weights and ascending original ties.")
+		(params (artifacts &ModuleArtifacts) (members &[]u32) (order (mut []u32)) (root u32) (limit u32)) (returns void)
+		(body
+			(let-mut current root)
+			(while
+				(:doc "Only non-leaves have children; twice an index below half the u32 extent remains representable.")
+				(current.lt (limit.div 2u32))
+				(body
+					(let-mut child ((current.shl 1i32).inc)) (let right child.inc)
+					(if
+						(:doc "The later-priority child is the maximum under the final deterministic ordering.")
+						(right.lt limit)
+						(then
+							(let a (call reference_at &order child)) (let b (call reference_at &order right))
+							(if (call reference_precedes &artifacts &members a b) (then (child.set right)))))
+					(let parent (call reference_at &order current)) (let next (call reference_at &order child))
+					(if ((call reference_precedes &artifacts &members parent next).not) (then (break)))
+					(call swap_references (&mut order) current child)
+					(current.set child)))))
+
+	(fn sort_references
+		(:doc "Reuse the local iterative index-heapsort pattern with O(M log M) comparisons and no recursive or insertion-sort path.")
+		(params (artifacts &ModuleArtifacts) (members &[]u32) (order (mut []u32))) (returns void)
+		(body
+			(let count order.len) (let-mut start (count.div 2u32))
+			(while
+				(:doc "Build the heap from its last non-leaf without unsigned underflow.")
+				start.gtz
+				(body
+					(start.set start.dec)
+					(call sift_references &artifacts &members (&mut order) start count)))
+			(let-mut end count)
+			(while
+				(:doc "Move the latest-priority reference into its final suffix and restore the remaining heap.")
+				(end.gt 1u32)
+				(body
+					(end.set end.dec)
+					(call swap_references (&mut order) 0u32 end)
+					(call sift_references &artifacts &members (&mut order) 0u32 end)))))
+
+	(fn least_loaded_group
+		(:doc "Choose the lowest cumulative u64 weight, retaining the lowest group ordinal on equal totals.")
+		(params (totals &[]u64)) (returns u32)
+		(body
+			(let-mut selected 0u32)
+			(for
+				(:doc "A simple bounded scan avoids a scheduling framework for the existing small jobs-controlled group count.")
+				(let group) (range 1u32 totals.len)
+				(body (if (totals[group].lt totals[selected]) (then (selected.set group)))))
+			(return selected)))
+
+	(fn balance_members
+		(:doc "Assign weighted references, then pack each group's membership in original order; one/all-input groups retain identity.")
+		(params (artifacts &ModuleArtifacts) (members []u32) (groups u32)) (returns BalancedMembers)
+		(body
+			(let-mut counts ([]u32:alloc groups))
+			(if
+				(:doc "The empty, single-unit and one-input-per-unit boundaries keep the original member array and avoid sorting workspace.")
+				((groups.lt 2u32).or (groups.eq members.len))
+				(then
+					(if (groups.eq 1u32) (then (counts.set 0u32 members.len)))
+					(if
+						(:doc "Each original input keeps its original group ordinal at maximum width.")
+						((groups.gt 1u32).and (groups.eq members.len))
+						(then (for (let index) (range 0u32 groups) (body (counts.set index 1u32)))))
+					(return (BalancedMembers:new (members (move members)) (counts (move counts))))))
+			(let-mut order ([]u32:alloc members.len))
+			(for
+				(:doc "Sort ordinals only; weights remain authoritative prepared buffer lengths.")
+				(let ordinal) (range 0u32 members.len)
+				(body (order.set ordinal ordinal)))
+			(call sort_references &artifacts &members (&mut order))
+			(let-mut assigned ([]u32:alloc members.len)) (let-mut totals ([]u64:alloc groups))
+			(for
+				(:doc "Positive weights populate every group; at most u32-many u32-sized inputs keep every total within u64.")
+				(let ordinal) &order
+				(body
+					(let group (call least_loaded_group &totals))
+					(let count counts[group]) (let total totals[group])
+					(assigned.set ordinal group) (counts.set group count.inc)
+					(totals.set group (total.add (call member_weight &artifacts &members ordinal)))))
+			(let-mut positions ([]u32:alloc groups)) (let-mut first 0u32)
+			(for
+				(:doc "Each group owns a disjoint packed range with its already computed nonempty width.")
+				(let group) (range 0u32 groups)
+				(body (positions.set group first) (first.set (first.add counts[group]))))
+			(for
+				(:doc "Reuse the finished sort table as output, visiting original ordinals so include order inside each group is unchanged.")
+				(let ordinal) (range 0u32 members.len)
+				(body
+					(let group assigned[ordinal]) (let destination positions[group])
+					(order.set destination members[ordinal]) (positions.set group destination.inc)))
+			(return (BalancedMembers:new (members (move order)) (counts (move counts))))))
+)

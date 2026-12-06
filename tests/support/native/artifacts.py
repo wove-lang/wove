@@ -37,9 +37,14 @@ def module_inventory(manifest, *, allow_private_extras=False):
 		units = document["units"]
 		assert [unit["source"] for unit in units] == sources
 		included = []
+		ordinals = {row["name"]: index for index, row in enumerate(document["files"])}
+		# Each physical unit preserves original artifact order even when membership is balanced.
 		for unit in units:
 			assert unit.keys() == {"source", "members", "runtime", "product"} and unit["members"], unit
 			assert type(unit["runtime"]) is bool and type(unit["product"]) is bool, unit
+			assert all(name in ordinals for name in unit["members"]), unit
+			positions = [ordinals[name] for name in unit["members"]]
+			assert positions == sorted(positions), unit
 			included.extend(unit["members"])
 		assert len(included) == len(set(included)), included
 		by_name = {row["name"]: row for row in document["files"]}
