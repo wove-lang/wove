@@ -1098,3 +1098,23 @@ labels its earlier declaration and suggests a different name for each field.
 Only non-warning Source 33 with a nonempty source primary accepts the reason;
 stale counts/types/related facts and invalid or unavailable optional evidence are
 omitted. JSON and human views share that packet; the human renderer is unchanged.
+
+
+## Duplicate ordinary enum variant declarations
+
+Under #826, reason 65, `duplicate_enum_variant_declaration`, and
+`enum.duplicate_variant_declaration` explain the existing ordinary variant-name
+conflict in `register_nominal_type`. The completed `find_member` result supplies
+the actual first member row and authored name; the repeated-name Source 33 span
+and all earlier shape, metadata and type/selection errors remain unchanged.
+C bridge members retain their separate contract. Unsupported generic-enum syntax
+remains rejected; this adds no enum, payload, layout, ordinal or match semantics.
+
+The dependent layer extends the existing field-64 member context through
+`GraphSignatures.context` and prepared-graph failure forwarding only for the
+bounded 64/65 pair. No record grows and no renderer searches or resolves a name.
+The shared sanitizer accepts only non-warning Source 33 with a nonempty source
+primary, clears stale facts and retains an available same-file earlier name.
+Owned text names the repeated variant, labels the previous declaration and
+suggests a different name for each variant. Both renderers use that packet.
+See the [focused controls](../../tests/stage-2/diagnostics/duplicate-enum-variants/README.md).
