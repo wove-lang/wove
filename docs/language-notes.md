@@ -357,6 +357,9 @@ views and native storage references keep their existing storage contracts.
 A helper parameter can use `(& T)` or `(mut T)` when `T` specializes to an eligible
 native pointer owner. Substitution and forwarding preserve the exact owner
 identity, declared access mode and ordinary call-scoped loan lifetime.
+A helper result can likewise use `(& T)` with `(from source)` when that
+source is a shared parameter of the same native pointer-owner type. Its
+specialization uses the concrete result's existing carrier and lender checks.
 
 Copyable enum values can be fixed array elements, including through imported
 names and generic struct fields. A fixed array copies its elements by value;
@@ -520,7 +523,7 @@ operations and their handler signatures are unchanged.
 | Bind a native scalar typedef | `(type Sample (c-type "sample_t"))`. Clang classifies the underlying integer, `float`, `double`, or `long double` in the selected header and target context. The native spelling and ABI remain intact through Wove parameters, results, locals, and borrows. Native integer aliases also retain their exact identity in Wove struct fields, including records nested inside other value layouts. |
 | Describe a native inline scalar field | `(struct Record (c-type "NativeRecord") (fields (words ([] Sample 4))))`. A positive literal or a native integer constant declared in the same provider supplies the extent; Clang interprets the native expression and element type in emitted C. Existing `char` and `u8` fields keep their byte access behavior. |
 | Lend a native owner to a helper | An ordinary Wove function can take `(& File)` or `(mut File)`, then use `&` or `&mut` to forward the loan to another helper or native call. The exact defining owner type is preserved, including through import aliases. |
-| Return a shared native handle | A concrete Wove function can declare `(params (source &File)) (returns &File (from source))` and return `(& source)`. The result keeps the exact defining pointer-owner type and the caller's original lender loan. |
+| Return a shared native handle | A Wove function can declare `(params (source &File)) (returns &File (from source))` and return `(& source)`. A generic helper can use `(& T)` in both positions when `T` specializes to that owner. The result keeps the exact defining pointer-owner type and the caller's original lender loan. |
 
 A shared native handle result can be forwarded, retained in an immutable local,
 and passed to an exact shared native-owner formal. Immutable copies preserve
@@ -534,7 +537,7 @@ make two declarations interchangeable.
 
 This result form applies to declared pointer owners whose shared parameter
 carrier is already supported. Mutable results, native storage-owner references,
-aggregate fields, arrays, generic transport, callbacks and exported C results
+aggregate fields, arrays, callbacks and exported C results
 do not acquire new transport support. Native pointee contents remain opaque;
 operations requiring unavailable retaining facts remain rejected.
 
