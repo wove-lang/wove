@@ -21,8 +21,9 @@ member completeness. Providers use the ordinary `c-header` bridge and are
 tested through installed bundled selections and equivalent project providers.
 [Archived directory](https://github.com/wove-lang/.0.wove/tree/8ac13c06c422a2e2e9c66f59ec1a54f1fe106e52/stage-2/c-stdlib)
 
-The bundled `sys/file.h.wove` provider exposes `flock` and `LOCK_EX` for
-serializing shared-library publication. The `c-ext-export` pragma applies to
+The bundled `sys/file.h.wove` provider exposes `flock` with the portable
+`LOCK_SH`, `LOCK_EX`, `LOCK_NB`, and `LOCK_UN` flags. Descriptors remain caller
+owned; shared-library publication uses its existing exclusive-lock contract. The `c-ext-export` pragma applies to
 Wove definitions with bodies. Checked pointer/count export adapters lend
 caller storage to those definitions. Bundled C imports use their own
 bridge contracts.
@@ -2779,3 +2780,20 @@ table, `va_list` or new compiler feature is involved.
 Local installed execution is Darwin arm64. Linux native execution remains
 owned by the existing Linux header CI; no unconfigured cross-SDK result is
 claimed. [GNU syslog composition](https://sourceware.org/glibc/manual/latest/html_node/syslog_003b-vsyslog.html).
+
+
+## Portable advisory file-lock modes
+
+The existing `<sys/file.h>` operation now has its shared, nonblocking and unlock
+companions beside `LOCK_EX`. Both providers use the native `int` descriptor and
+operation, retain raw status/errno, and take no ownership. Duplicated descriptors
+share the open description; conversion and filesystem semantics remain native.
+The focused fixture uses only nonblocking acquisitions, comparing shared and
+exclusive contention, duplicate-based unlocking and reacquisition, bad native
+inputs and constant values with independent C calls. Normal and early paths
+close every owned description, verify a fresh exclusive acquisition, then unlink
+only the files created by the fixture. No new compiler contract is required.
+Other platform-specific lock modes remain outside this portable family.
+Darwin default ISO and extension profiles expose the BSD interface; its strict
+POSIX/X/Open profiles retain Clang's hidden-function/flag diagnostics. Linux
+execution remains part of the existing native header CI group.
