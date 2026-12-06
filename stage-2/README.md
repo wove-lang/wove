@@ -502,6 +502,11 @@ gives the output count, defining file identity, and file-relative span.
 The [scalar graph fixtures](../tests/stage-2/scalar_graphs.tsv) check the
 native result, defining symbols, repeated imports, and original call spans.
 
+`--emit-graph` uses the live combined-C writer in
+[`emit/graph.wove`](emit/graph.wove). Installed `build` and `test` generation
+stages [module artifacts and aggregation units](emit/modules/README.md) through
+[`driver/generation/emit.wove`](driver/generation/emit.wove).
+
 ## Installed declaration queries
 
 `build/wovec inspect declaration FILE BYTE_OFFSET [ROOT]` exposes saved authored

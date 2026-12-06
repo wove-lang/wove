@@ -36,12 +36,13 @@ and types where required; any shared foreign definition needs a demonstrated
 state or address contract. Runtime and entry, test or library support have
 explicit logical roles.
 
-The first slice exposes prepared ownership and work membership. Dependency and
-interface construction, direct C/header rendering, scheduling and native
-compilation remain separate consumers under #1736–#1740. Entity order retains
-the existing checked and prepared-helper order; it is not a new declaration
-ordering policy. The existing serial checker and product writers remain the
-production path.
+Installed native generation consumes this catalog through [module artifact
+rendering](set.wove) and [driver staging](../../driver/generation/emit.wove).
+It emits module C/header fragments and support files, then prepares
+[aggregation include units](../aggregation/plan.wove) for native compilation.
+The shared checked graph also supports the live [combined-C writer](../graph.wove)
+used by source graph probes. Entity order retains the existing checked and
+prepared-helper order; it is not a new declaration ordering policy.
 
 `make test-native-module-ownership` runs the standalone controls with the final
 compiler. They cover empty work, aliases and reordered discovery, defining
