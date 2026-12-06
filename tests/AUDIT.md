@@ -515,3 +515,14 @@ and the complete-frame after manifest passes with equal graph/native streams.
 Ownership/status checks, source span, capacities and library flags remain exact.
 Thirteen negative controls pass; no suite/Make registration or CI-execution claim
 is added, and no full before timing or speedup is invented.
+
+## Native storage and byte-tail frames
+
+The [native storage record](audit/native-storage-frames.md) replaces six
+incidental C widths and ten include-prefix snapshots with complete emission
+frames across both registered manifests. All 16 probes, six native
+compilations, 14 executions, ten exact Wove rejection packets and nine literal
+runtime traps remain. Pointer-conversion ABI compilation, capacities and
+normal/tracked runtime selection are preserved. Original/revised results,
+existing runner controls and 201 retained-result controls pass without a
+compiler build or additional native work for the controls.
