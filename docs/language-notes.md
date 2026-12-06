@@ -354,7 +354,7 @@ imports and owning array arguments. Two declarations remain distinct even when
 they spell the same C pointer type. Borrowed native descriptors, foreign record
 views and native storage references keep their existing storage contracts.
 
-A helper can use `(& T)` or `(mut T)` when `T` specializes to an eligible
+A helper parameter can use `(& T)` or `(mut T)` when `T` specializes to an eligible
 native pointer owner. Substitution and forwarding preserve the exact owner
 identity, declared access mode and ordinary call-scoped loan lifetime.
 
