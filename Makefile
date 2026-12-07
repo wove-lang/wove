@@ -1162,7 +1162,7 @@ $(NAMING_FACTS): tests/stage-2/emit/naming/supplied.wove $(TEST_COMPILER) $(COMP
 	"$(TEST_COMPILER)" build "$<" --jobs 1 -o "$@"
 
 # Check source formatting and filesystem replacement through a relocated compiler.
-test-native-fmt: test-native-fmt-compact-types test-native-fmt-defaults test-native-fmt-metadata-lines test-native-fmt-group-uses test-native-fmt-function-lines test-native-fmt-body-lines test-native-fmt-struct-lines
+test-native-fmt: test-native-fmt-branch-lines test-native-fmt-compact-types test-native-fmt-defaults test-native-fmt-metadata-lines test-native-fmt-group-uses test-native-fmt-function-lines test-native-fmt-body-lines test-native-fmt-struct-lines
 	sh "$(NATIVE_CLI_FIXTURES)/fmt/check.sh" "$(PYTHON)" "$(abspath $(TEST_COMPILER))"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/callers/cases.jsonc"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/numeric/cases.jsonc"
@@ -2136,3 +2136,9 @@ $(addprefix $(STAGE1)/owned_if/,control.tracked cleanup.tracked): $(STAGE1)/owne
 	$(OWNERSHIP_TESTS)/owned_if/%.tracking.c $(STAGE1)/owned_if/%.tracked.o \
 	$(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
+
+# Verify exact branch-lines output and independent command/profile selection.
+.PHONY: test-native-fmt-branch-lines
+test-native-fmt-branch-lines: $(TEST_COMPILER) $(SOURCE_SCAN)
+	$(PYTHON) tests/stage-2/check_streams.py --render-fixtures --render-branch-lines "$(SOURCE_SCAN)" "$(NATIVE_CLI_FIXTURES)/fmt/layout/branch-lines.tsv"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/layout/branch-lines.jsonc"

@@ -42,3 +42,7 @@ Its rewrite mode compares normalized Wove syntax and validates the rendered tree
 then checks idempotence and atomic writes at the output capacity boundary.
 `compact-types.jsonc` covers the independent `--compact-types` option and profile
 settings. Run `make test-native-fmt-compact-types` for this group.
+
+`branch-lines.tsv` checks nested conditional arms, module initializers, unchanged
+opaque examples and record fields, and a short arm-boundary buffer.
+`branch-lines.jsonc` exercises `--branch-lines` and `format.branchLines`.

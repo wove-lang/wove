@@ -3,10 +3,14 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Select optional line boundaries from raw declaration and statement roles.")
 
-	(use wove-file "../scan.wove" (only (type SourceNode) head_matches declaration_context is_metadata_form inside_function_body (value fn_head) (value use_head) (value struct_head) (value fields_head) (value body_head) (value while_head) (value for_head)))
+	(use wove-file "../scan.wove" (only (type SourceNode) head_matches declaration_context is_metadata_form inside_function_body inside_module_initializer first_ordinary_child (value fn_head) (value use_head) (value struct_head) (value fields_head) (value body_head) (value while_head) (value for_head)))
 	(use wove-file "./model.wove" (only (type RenderGap) (type RenderOptions)))
 
 	(use wove-file "./types.wove" (only compact_element_gap))
+
+	(let if_head "if")
+	(let then_word "then")
+	(let else_word "else")
 
 	(fn render_line_breaks
 		(:doc "Count physical line breaks in the trivia between complete raw tokens.")
@@ -141,6 +145,28 @@
 				(then (return false)))
 			(return (call inside_function_body &source &nodes owner/parent))))
 
+	(fn render_branch_line
+		(:doc "Separate direct then and else arms of executable if expressions without expanding their contents.")
+		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32)) (returns bool)
+		(body
+			(if ((kind.not-eq 40u32).or node/parent.ltz) (then (return false)))
+			(let tag nodes[node/first_child.to-u32])
+			(if
+				(:doc "Only complete branch forms can introduce an arm boundary.")
+				(((call head_matches &source tag &then_word).or (call head_matches &source tag &else_word)).not)
+				(then (return false)))
+			(let owner nodes[node/parent.to-u32])
+			(if (owner/kind.not-eq 40u32) (then (return false)))
+			(let head nodes[owner/first_child.to-u32])
+			(if ((call head_matches &source head &if_head).not) (then (return false)))
+			(let condition (call first_ordinary_child &source &nodes head))
+			(if
+				(:doc "A record field named if with one initializer is not a conditional expression.")
+				(condition.ltz.or (node/start.eq nodes[condition.to-u32]/start))
+				(then (return false)))
+			(return ((call inside_function_body &source &nodes node/parent).or
+				(call inside_module_initializer &source &nodes node/parent)))))
+
 	(fn render_source_gap
 		(:doc "Choose indentation and line breaks between consecutive tokens in the raw tree.")
 		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)
@@ -183,6 +209,10 @@
 				(then (return (RenderGap:new (lines 2u32) (padding depth.to-u32)))))
 			(let lines (call render_line_breaks &source previous_end start))
 			(if lines.gtz (then (return (RenderGap:new (lines lines) (padding depth.to-u32)))))
+			(if
+				(:doc "Conditional arms start on separate lines while keeping their expressions intact.")
+				(options/branch_lines.and (call render_branch_line &source &nodes node kind))
+				(then (return (RenderGap:new (lines 1u32) (padding depth.to-u32)))))
 			(if
 				(:doc "Struct layout separates sections and field entries while preserving their original order.")
 				(options/struct_lines.and (call render_struct_line &source &nodes node kind))

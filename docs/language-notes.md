@@ -950,3 +950,8 @@ operations report an unavailable rewrite and preserve source bytes. Numeric
 edits and caller refresh are staged in the same checked workspace before normal
 layout rendering and atomic file replacement; there is no whitespace fallback
 for an unavailable requested transformation.
+
+`format --branch-lines` (profile `format.branchLines`) puts each direct `then`
+and `else` arm of an `if` expression on a separate line. Nested expressions keep
+their layout, and metadata examples and record fields keep their spelling.
+This rule is enabled by default and can be isolated with `--no-defaults`.
