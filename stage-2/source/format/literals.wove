@@ -1,0 +1,111 @@
+(module format_canonical_literals
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Spell checked primitive literal atoms as explicit forms without rounding or evaluating them again.")
+
+	(use wove-file "../scan.wove" (only (type SourceNode)))
+	(use wove-file "../literals.wove" (only integer_bound_digits integer_bound_type))
+	(use wove-file "../receiver_edits.wove" (only write_receiver_namespace))
+	(use wove-file "../../scalar/expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value integer_literal_kind) (value float_literal) (value true_literal_kind) (value false_literal_kind)))
+	(use wove-file "../../text/integer_limits.wove" (only (value decimal_bounds)))
+	(use wove-file "../../text/write_result.wove" (only (type WriteResult)))
+	(use wove-file "../../text/bytes.wove" (only write_byte))
+	(use wove-file "../../json/text.wove" (only (as json_keyword write_fragment)))
+
+	(use wove-file "../types.wove" (only builtin_type_keyword))
+	(use wove-file "../module.wove" (only form_parts))
+	(use wove-file "../../scalar/syntax.wove" (only entry_keyword))
+	(use wove-file "../../scalar/plan.wove" (only plan_suffixed_number plan_character_value boolean_literal_row))
+
+	(struct CanonicalLiteral
+		(:doc "Carry a primitive literal's existing checker fact or its original spelling error without inferring any receiver type.")
+		(fields (fact ScalarExpression) (error u32)))
+
+	(fn canonical_literal_fact
+		(:doc "Use retained body facts first; explicit primitive atoms in uninstantiated source use the same context-independent literal readers.")
+		(params (source &[]u8) (nodes &[]SourceNode) (index i32) (fact ScalarExpression)) (returns CanonicalLiteral)
+		(body
+			(let node nodes[index.to-u32])
+			(if
+				(:doc "Committed expression rows already establish the primitive type and payload extent.")
+				(call canonical_literal_atom node fact)
+				(then (return (CanonicalLiteral:new (fact fact) (error 0u32)))))
+			(let absent CanonicalLiteral:alloc)
+			(if ((node/kind.not-eq 1u32).and (node/kind.not-eq 4u32)) (then (return absent)))
+			(let parent nodes[node/parent.to-u32])
+			(let parts (call form_parts &source &nodes parent))
+			(if
+				(:doc "Declaration names, field names, tags and C headers are not literal values even when their bytes resemble a primitive word.")
+				((index.eq parts/head).or ((index.eq parts/name).or ((index.eq parts/second_name).or (index.eq parts/header))))
+				(then (return absent)))
+			(let head nodes[parts/head.to-u32])
+			(if
+				(:doc "The payload of an already explicit primitive literal is not another expression wrapper, including quoted characters and unsuffixed floats.")
+				((head/kind.eq 1u32).and ((call builtin_type_keyword &source head/start (head/end.sub head/start)).gtz))
+				(then (return absent)))
+			(let tag (call entry_keyword &source &nodes index))
+			(if
+				(:doc "Boolean words have a fixed primitive type without requiring a specialization or target fact.")
+				((tag.eq 13u32).or (tag.eq 14u32))
+				(then (return (CanonicalLiteral:new (fact (call boolean_literal_row (tag.eq 13u32))) (error 0u32)))))
+			(let first source[node/start])
+			(if
+				(:doc "Only literal-shaped atoms enter the existing numeric reader; arbitrary names remain source identities.")
+				((node/kind.not-eq 4u32).and (((first.lt 48u8).or (first.gt 57u8)).and
+					((first.not-eq 45u8).and ((call integer_bound_type &source node/start node/end).eqz))))
+				(then (return absent)))
+			(let-mut scratch ([]ScalarExpression:alloc 1u32))
+			(let checked (if
+				(:doc "Character and numeric tokens reuse their existing separate literal validation paths.")
+				(node/kind.eq 4u32)
+				(then (call plan_character_value &source node 5u32 0i32 (&mut scratch)))
+				(else (call plan_suffixed_number &source node 0i32 42u32 (&mut scratch)))))
+			(if
+				(:doc "Unsuffixed magnitudes and extent counts already belong to explicit forms and need no added wrapper.")
+				(checked/error.eq 24u32)
+				(then (return absent)))
+			(return (CanonicalLiteral:new (fact scratch[0u32]) (error checked/error)))))
+
+	(let boolean_prefix "(bool ")
+
+	(fn canonical_literal_atom
+		(:doc "Only an atom or character with a checked primitive expression row needs its omitted explicit wrapper restored.")
+		(params (node SourceNode) (fact ScalarExpression)) (returns bool)
+		(body
+			(return (((node/kind.eq 1u32).or (node/kind.eq 4u32)).and
+				(((fact/kind.eq integer_literal_kind).or (fact/kind.eq float_literal)).or
+					((fact/kind.eq true_literal_kind).or (fact/kind.eq false_literal_kind)))))))
+
+	(fn write_canonical_literal
+		(:doc "Use the checked type and magnitude span; preserve floating decimal bytes so formatting cannot introduce double rounding.")
+		(params (source &[]u8) (node SourceNode) (fact ScalarExpression)
+			(output (mut []u8)) (start WriteResult)) (returns WriteResult)
+		(body
+			(if
+				(:doc "Boolean spellings are already complete payload words; only their explicit type wrapper is missing.")
+				((fact/kind.eq true_literal_kind).or (fact/kind.eq false_literal_kind))
+				(then
+					(let prefix (call write_fragment (&mut output) start &boolean_prefix))
+					(let value (call write_fragment (&mut output) prefix &source[node/start..node/end]))
+					(return (call write_byte (&mut output) value 41u8))))
+			(let opening (call write_byte (&mut output) start 40u8))
+			(let type (call write_receiver_namespace 0u32 fact/type (&mut output) opening))
+			(let gap (call write_byte (&mut output) type 32u8))
+			(let-mut value gap)
+			(if
+				(:doc "A character is the existing i32 literal payload; retain its authored escape sequence.")
+				(node/kind.eq 4u32)
+				(then (value.set (call write_fragment (&mut output) gap &source[node/start..node/end])))
+				(else
+					(let bound (call integer_bound_digits &source node/start node/end))
+					(if
+						(:doc "Primitive limit words resolve through the existing canonical decimal table, including all wide integer widths.")
+						bound/known
+						(then
+							(if bound/negative (then (value.set (call write_byte (&mut output) value 45u8))))
+							(value.set (call write_fragment (&mut output) value &decimal_bounds[bound/start..bound/end])))
+						(else
+							(value.set (call write_fragment (&mut output) gap &source[node/start..fact/end]))))))
+			(return (call write_byte (&mut output) value 41u8))))
+)
