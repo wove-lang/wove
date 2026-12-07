@@ -1002,6 +1002,21 @@ configuration and accept explicit `--time`.
 
 ### Formatter layout
 
+Formatting first renders checked source IR with explicit operations and literal
+types. For example, `items[0u32].eqz` expands to
+`(u32:eqz ([]:get items (u32 0)))`. Type and borrow prefixes, field access and
+constructors also expand before selected formatting rules run. `--no-defaults`
+disables the built-in layout and shorthand preferences; canonical IR expansion
+still applies. Metadata payloads remain descriptive data, and literal contents
+retain their values.
+
+Explicit files load their imports for checking without making those imports
+formatting targets. Required operation or type facts must be available. An
+unproved generic or inactive receiver reports its original source span instead
+of retaining shorthand. Every selected replacement is staged before publication;
+a canonical or semantic failure leaves all selected files unchanged. Filesystem
+publication still verifies each target's identity and preserves existing modes.
+
 `wovec format --metadata-lines` places each metadata entry on its own line,
 including `:callers`, unknown entries and metadata inside functions. Ordinary
 operands following metadata start on the next line; enclosing closing
@@ -1052,15 +1067,17 @@ body layout unless the selected profile explicitly enables other rules.
 `--no-metadata-lines`, `--no-group-uses` and `--no-function-lines` override
 profiles that enable the corresponding rules.
 Named profiles inherit missing fields from the default profile, and
-argv overrides the selected profile. These layout rules work on explicit files
-as well as discovered sources and do not require a checked project.
+argv overrides the selected profile. These layout rules apply to the canonical
+source of explicit files and discovered sources after their required semantic
+facts have been checked.
 
 ### Numeric receiver formatting
 
 `wovec format --numeric-receivers preserve|short|explicit` selects numeric
 operation spelling. The corresponding profile field is
-`"format": {"numericReceivers": "preserve"}`. The default `preserve` retains
-existing numeric spellings and normal raw formatting/caller refresh behavior.
+`"format": {"numericReceivers": "preserve"}`. The default `preserve` adds no numeric shorthand preference, so canonical
+IR operations keep their explicit namespace. Caller refresh remains restricted
+to a complete discovered writable project.
 An argv value overrides the selected profile, which inherits missing fields
 from the default profile. There is no short option alias.
 
@@ -1068,9 +1085,10 @@ from the default profile. There is no short option alias.
 can expand it again. The checked first operand supplies the receiver type,
 including when a comparison returns bool or a conversion changes numeric type.
 Metadata, literal spellings, operand order and mutable places remain intact.
-Only bare numeric bindings with catalog-proved operation and full type identity
-are eligible. Nonnumeric receivers, paths, constants, computed operands and
-complete chains retain their spelling in this first slice.
+Only bare numeric binding operands with a catalog-proved operation and full
+type identity are eligible after canonical expansion. Nonnumeric receivers,
+paths, constants and computed operands remain explicit. An eligible inner
+operation can shorten while its enclosing computed receiver stays explicit.
 
 These transformations require a complete checked discovered project. Explicit
 source selections, unavailable native facts and unproved authored generic
@@ -1122,3 +1140,50 @@ and takes precedence over `--function-lines` for those header sections. Other
 fields retain their order. This applies to actual Wove and C bridge functions,
 not callable types or opaque examples. It is enabled by default and can be
 isolated with `--no-defaults`.
+
+`format --compact-booleans` (profile `format.compactBooleans`) emits `true` and
+`false` for canonical `(bool true)` and `(bool false)` values. It is enabled by
+default; `--no-defaults` disables it unless explicitly selected. Metadata-bearing
+forms and fields named `bool`, `true` or `false` retain their owning structure.
+
+`format --compact-integers` (profile `format.compactIntegers`) emits integer
+suffixes such as `42u32` for explicit primitive integer literals. All signed and
+unsigned widths from 8 through 256 bits are supported. Magnitude, radix and
+separators are preserved. Floats, characters and metadata-bearing literal forms
+retain their explicit form. This rule is enabled by default and follows the same
+`--no-defaults` and explicit-option precedence as boolean compaction.
+
+`format --field-paths` (profile `format.fieldPaths`) joins projections from named
+receivers: `(struct:get value field)` becomes `value/field`. Nested named
+projections compose into one path. Metadata-bearing and computed-receiver
+projections retain their explicit form. The rule is enabled by default and can
+be selected independently after `--no-defaults`.
+
+`format --array-indexes` (profile `format.arrayIndexes`) emits named array reads
+as `items[index]`, including compound indices such as `items[(u32:inc index)]`.
+Index expressions containing metadata, control forms or compound type forms stay
+explicit so their other formatter rules can still operate. This preference is
+enabled by default and can be disabled or independently selected.
+
+`format --array-ranges` (profile `format.arrayRanges`) emits half-open named
+array ranges as `items[start..end]`. Bounds may be compound scalar expressions;
+metadata and control/type forms keep the range explicit, as with array indexes.
+It is enabled by default and follows the same independent selection rules.
+
+`format --struct-constructors` (profile `format.structConstructors`) emits
+`(Foo:new ...)` for `(struct:new Foo ...)`. Constructor metadata stays attached
+regardless of its original operand position. This initial rule joins simple
+nominal names outside generic and disabled forms; other constructors stay
+explicit. The rule is enabled by default and independently selectable.
+
+`format --array-constructors` (profile `format.arrayConstructors`) emits complete
+array constructor heads: `([]:new ([] u8 8) ...)` becomes
+`(([] u8 8):new ...)`. The independent type compaction rule then produces
+`(([]u8 8):new ...)`. Extents and metadata are retained. The preference is enabled
+by default and can be selected independently after `--no-defaults`.
+
+`format --shared-borrows` (profile `format.sharedBorrows`) emits `&value` for a
+shared borrow of a named place. It composes with selected field and bracket
+shorthand. Mutable borrows, metadata-bearing borrows and computed places retain
+their forms. Type spelling remains controlled by `compactTypes`. Shared borrow
+compaction is enabled by default and can be selected independently.
