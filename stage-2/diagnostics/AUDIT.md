@@ -1263,3 +1263,15 @@ whole-member value-count owner. Both deferred inline error routes forward the
 same retained proof. Earlier structural, count, ownership, target and argument
 causes and result-before-later-argument order remain unchanged. No resolver,
 renderer, reason, IR, record/type or successful-path behavior is added.
+
+### Selected enum payload call results (#2271)
+
+The existing failed selected ordinary and checked callable result guards retain
+closed facts only at the original call node/span/target/seed under a completed
+selected enum constructor's exact payload link. Canonical, type-receiver and
+short spellings share the selected enum identity and checked variant ordinal.
+The existing reason57 projector owns the closed selected payload contract, even
+when another variant owns storage; reason58 keeps payload arity. Both deferred
+inline error routes forward the same proof. Variant, arity, argument and move
+causes and result-before-later-argument order remain unchanged. No resolver,
+renderer, reason, IR, record/type or successful-path behavior is added.
