@@ -1,0 +1,69 @@
+(module scalar_provenance_carrier_field_pointers
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Reborrow actual stored mutable pointer leaves through the current Carrier field and outer selector. The stored backing capability stays owned by its field, independently of the fresh child reference and its later binding.")
+
+	(use wove-file "../../../ir/expression/kinds.wove" (only (value place_borrow_kind)))
+
+	(use wove-file "../../records.wove" (only (type ScalarRecord) is_exclusive_carrier record_receiver_type
+		is_place_reference is_mutable_place_reference place_reference_target))
+
+	(use wove-file "../../expression_rows.wove" (only (type ScalarExpression)))
+
+	(use wove-file "../context.wove" (only (type ProvenanceContext)))
+
+	(use wove-file "../leaf.wove" (only known_origin_transfer))
+
+	(use wove-file "./places.wove" (only current_carrier_field))
+
+	(use wove-file "./recipes.wove" (only (type GrantRecipe) register_grant_recipe))
+
+	(use wove-file "./types.wove" (only (type GrantOwner) (value temporary_grant_owner)))
+
+	(use wove-file "./derived.wove" (only acquire_derived_grant))
+
+	(use wove-file "./raw_pointers.wove" (only retag_raw_pointer))
+
+	(use wove-file "./raw_completion.wove" (only (type RawBorrowCompletion) incomplete_raw_borrow))
+
+	(fn completed_carrier_field_pointer
+		(:doc "Only an original checked pointer reborrow of a stored mutable leaf enters this producer. Exact pointee identity, current field ownership, effective outer permission and every actual competing lease are required before one fresh child is published.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site i32)) (returns RawBorrowCompletion)
+		(body
+			(if (site.ltz.or (site.to-u32.not-lt expressions.len)) (then (return (call incomplete_raw_borrow false))))
+			(let row expressions[site.to-u32])
+			(if ((row/kind.not-eq place_borrow_kind).or ((call is_place_reference row/type).not)) (then (return (call incomplete_raw_borrow false))))
+			(if (row/projection.ltz.or (row/projection.to-u32.not-lt expressions.len)) (then (return (call incomplete_raw_borrow false))))
+			(let field expressions[row/projection.to-u32])
+			(if ((field/kind.not-eq 52u32).or (((call is_mutable_place_reference field/type).not).or
+				(field/first.ltz.or (field/first.to-u32.not-lt expressions.len)))) (then (return (call incomplete_raw_borrow false))))
+			(let receiver expressions[field/first.to-u32])
+			(if ((call is_exclusive_carrier &records (call record_receiver_type receiver/type)).not)
+				(then (return (call incomplete_raw_borrow false))))
+			(let target (call place_reference_target &records row/type))
+			(if
+				(:doc "No equal-width reinterpretation or opaque borrowed-affine-pointee transport is invented. Carrier pointees require their complete outer-reference/pointee capability producer, while ordinary initialized pointer leaves preserve their existing representation.")
+				(context/raw_formals/enabled.not.or (target.eqz.or
+					((target.not-eq (call place_reference_target &records field/type)).or (call is_exclusive_carrier &records target))))
+				(then (return (call incomplete_raw_borrow true))))
+			(let selected (call current_carrier_field &context &records &expressions field/first field/target field/type))
+			(let exclusive (call is_mutable_place_reference row/type))
+			(if (selected/known.not.or (exclusive.and selected/exclusive.not)) (then (return (call incomplete_raw_borrow true))))
+			(let identity site.to-u32.inc)
+			(let recipe (GrantRecipe:new (identity identity) (site site) (source field/first) (type row/type) (exclusive exclusive) (relative 1u32)))
+			(if ((call register_grant_recipe (&mut context/grant_recipes) &context/backing_paths context/formal_grants/source_limit recipe).not)
+				(then (return (call incomplete_raw_borrow true))))
+			(let value (call retag_raw_pointer (&mut context) &records selected/value row/type identity))
+			(let result (call known_origin_transfer &context value))
+			(if result/known.not (then (return (call incomplete_raw_borrow true))))
+			(let-mut requirements ([]u32:alloc 0))
+			(if selected/selector.not-eqz (then (requirements.push selected/selector)))
+			(let owner (GrantOwner:new (kind temporary_grant_owner) (site site) (field 0u32)))
+			(let scope context/function_body)
+			(if
+				(:doc "Current backing authority and the selected outer slot remain independent retained parents. A rejected lease cannot fall back to copying the stored exclusive pointer or fabricating its pointee contents.")
+				((call acquire_derived_grant (&mut context) &records &expressions identity selected/backing owner selected/owner
+					scope selected/selector &requirements).not)
+				(then (return (call incomplete_raw_borrow true))))
+			(return (RawBorrowCompletion:new (handled true) (result result)))))
+)
