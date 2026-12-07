@@ -17,3 +17,8 @@ object identity and hidden storage, mutable/const pointer qualifiers at native
 calls, the full-width count alias, field access, and evaluation order. These
 checks exercise actual native compilation and behavior without depending on
 generated function names or reading emitted C.
+
+The generic-type control passes the complete native `State` as a type argument
+to `generic_change`, retaining the exact mutable native object through the
+existing helpers. Its strict O3/ASan/UBSan run checks native field values, full
+object identity and hidden storage through the original `fixture_check` oracle.

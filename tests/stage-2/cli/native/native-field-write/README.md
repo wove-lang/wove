@@ -12,10 +12,14 @@ volatile storage, hidden canaries, the original object's address, RHS call order
 and a RHS that mutates the destination before the final store. C11, C17 and C23
 use strict optimized builds, with additional address/undefined-sanitizer runs.
 
+The containing-storage control places the native record in a Wove wrapper,
+retains a sibling sentinel, and observes its original embedded address, native
+values and RHS mutation through the same independent C oracle under O3/ASan/UBSan.
+
 The scope control ends a shared loan before writing. Rejections retain exact
 Wove locations for immutable/shared storage, wrong builtin or nominal alias
 values, unknown fields, aggregate replacement, temporary receivers, live named
-and call loans, opaque owners and unsupported containing storage. These Wove
+and call loans and opaque owners. These Wove
 failures preserve the complete existing publication snapshot.
 
 Actual C const members, bitfields and missing native members reach Clang. Their
