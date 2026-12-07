@@ -979,3 +979,9 @@ Likewise, `(struct S (fields ...) (:doc "Record"))` and
 A name or other required ordinary operand is still required. Metadata content,
 shape and applicability checks are unchanged; placement itself is unrestricted.
 The formatter chooses a consistent presentation without narrowing this grammar.
+
+`format --condition-headers` (profile `format.conditionHeaders`) puts an `if` or
+`while` condition beside its tag, followed by metadata and control arms on their
+own lines. Ordinary whitespace within the condition is compacted; literal text
+and nested metadata retain their values and layout rules. The rule is enabled
+by default and can be isolated with `--no-defaults`.

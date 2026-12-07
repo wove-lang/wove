@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "stage-1"))
 from compiler import metadata_enabled, selected_declarations
-from syntax import TOKEN as SEED_TOKEN, Atom, parse, type_prefix_form
+from syntax import TOKEN as SEED_TOKEN, Atom, IndexedReceiver, parse, type_prefix_form
 
 KINDS = {"open": 40, "close": 41, "atom": 1, "string": 2, "character": 4}
 SEED_ATOM = r'(?P<atom>[^\s();"`]+)'
@@ -186,6 +186,11 @@ def tree_shape(executable, source, bounds=()):
 
 # Compare parsed values and type structure independently of literal spelling and source lines.
 def rendered_shape(node):
+	# Postfix condition spellings retain their receiver and every operation, not just the wrapper tag.
+	if isinstance(node, IndexedReceiver):
+		return ("receiver", rendered_shape(node.receiver), node.operations,
+				tuple(rendered_shape(entry) for entry in node.metadata),
+				tuple(rendered_shape(operand) for operand in node.operands))
 	node = type_prefix_form(node)
 	if isinstance(node, Atom):
 		return (node.text, node.quoted)
