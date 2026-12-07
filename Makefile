@@ -954,6 +954,19 @@ test-native/callable_aliases/cases.tsv: NATIVE_QUERY_VALUES = --value emission_f
 test-native/native-scalar-callables/cases.tsv: $(EMISSION_FACTS) $(STAGE2)/generics/callable-keys
 test-native/native-scalar-callables/cases.tsv: NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))" --value callable_keys "$(abspath $(STAGE2)/generics/callable-keys)"
 
+# Link true external readonly objects so native identity oracles cannot pass through copied temporaries.
+RECORD_GLOBAL_OBJECT := $(STAGE2)/record-globals/objects.o
+
+test-native/record-globals/cases.tsv: test-native-record-global-objects
+
+.PHONY: test-native-record-global-objects
+test-native-record-global-objects: $(RECORD_GLOBAL_OBJECT) $(TEST_COMPILER)
+	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/record-globals/native.jsonc" --value record_globals_object "$(abspath $(RECORD_GLOBAL_OBJECT))"
+
+$(RECORD_GLOBAL_OBJECT): $(addprefix $(NATIVE_CLI_FIXTURES)/record-globals/,objects.c objects.h) $(NATIVE_CLI_FIXTURES)/record-values/types.h Makefile
+	mkdir -p "$(@D)"
+	$(call shell_quote,$(CLANG)) -std=c11 -O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -c "$<" -o "$@"
+
 test-native/descriptor-provenance/cases.tsv: NATIVE_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))" --value native_clang "$(CLANG)" --value runtime_include "$(abspath runtime)"
 test-native/descriptor-provenance/cases.tsv: $(EMISSION_FACTS)
 
