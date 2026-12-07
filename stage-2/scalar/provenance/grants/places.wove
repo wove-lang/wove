@@ -11,6 +11,8 @@
 
 	(use wove-file "../flow.wove" (only provenance_binding))
 
+	(use wove-file "../evaluation.wove" (only provenance_holder evaluated_provenance))
+
 	(use wove-file "../values.wove" (only provenance_value provenance_component lookup_component_value))
 
 	(use wove-file "../sets.wove" (only known_origin_set origin_set_row origin_set_member))
@@ -19,7 +21,7 @@
 		(value shared_carrier_formal)))
 
 	(use wove-file "./types.wove" (only (type GrantOwner) same_grant_owner
-		(value binding_grant_owner) (value formal_grant_owner)))
+		(value binding_grant_owner) (value formal_grant_owner) (value temporary_grant_owner)))
 
 	(use wove-file "./flow.wove" (only grant_state has_grant_requirement))
 
@@ -28,6 +30,8 @@
 	(use wove-file "./paths.wove" (only grant_path grant_child_path))
 
 	(use wove-file "./bundles.wove" (only usable_carrier_value carrier_field_owner))
+
+	(use wove-file "./current.wove" (only current_grant_value))
 
 	(struct CarrierPlace
 		(:doc "One access-local result binds a current whole owner and root shape to an exact inline subtree and optional outer selector. It grants no backing access alone and must never be retained as permission across a flow mutation.")
@@ -154,7 +158,12 @@
 		(body
 			(if (remaining.eqz.or (site.ltz.or (site.to-u32.not-lt expressions.len))) (then (return (call unknown_carrier_place))))
 			(let row expressions[site.to-u32])
-			(if (row/kind.not-eq 52u32) (then (return (call current_carrier_root &context &records row))))
+			(if
+				(:doc "Named places and explicitly materialized whole-value temporaries have separate current authorities. An immutable temporary supplies no mutable field access.")
+				(row/kind.not-eq 52u32)
+				(then
+					(if ((row/kind.eq 6u32).or (row/kind.eq 2u32)) (then (return (call current_carrier_root &context &records row))))
+					(return (call current_carrier_temporary &context &records site))))
 			(let-mut parent (call current_carrier_place &context &records &expressions row/first remaining.dec))
 			(if (parent/known.not.or row/target.ltz) (then (return (call unknown_carrier_place))))
 			(let path (call grant_child_path &context/carrier_shapes/paths parent/prefix row/target.to-u32))
@@ -166,6 +175,34 @@
 			(set parent/prefix path)
 			(set parent/payload child)
 			(return parent)))
+
+	(fn current_carrier_temporary
+		(:doc "Read only an actual explicitly held complete temporary from this full-expression evaluation. Retained parent IDs and an expired operand snapshot cannot materialize a slot or grant mutable access through an immutable temporary.")
+		(params (context &ProvenanceContext) (records &[]ScalarRecord) (site i32)) (returns CarrierPlace)
+		(body
+			(if context/evaluation/active.not (then (return (call unknown_carrier_place))))
+			(let owner (GrantOwner:new (kind temporary_grant_owner) (site site) (field 0u32)))
+			(let current (call current_grant_value &context/flow/grants owner))
+			(if current/occupied.not (then (return (call unknown_carrier_place))))
+			(let value (call evaluated_provenance &context/evaluation site))
+			(let fact (call provenance_value &context/values value))
+			(if ((fact/checked_shape.not.or value.eqz).or ((call is_exclusive_carrier &records fact/type).not)) (then (return (call unknown_carrier_place))))
+			(if ((call usable_carrier_value &context/flow/grants &context/carrier_values &context/carrier_shapes owner fact/type).not-eq current/proof) (then (return (call unknown_carrier_place))))
+			(for
+				(:doc "The actual held site, original complete occurrence proof and current exact payload must all agree. Branch-possible holder retention alone grants no definite access.")
+				(let index) (range 0u32 context/evaluation/held)
+				(body
+					(let holder (call provenance_holder &context/evaluation index))
+					(if
+						(:doc "Only this evaluation's exact materialized immutable holder supplies a temporary carrier place.")
+						((holder/site.eq site).and ((holder/type.eq fact/type).and ((holder/proof.eq current/proof).and (holder/value.eq value))))
+						(then
+							(let proof (call find_carrier_shape &context/carrier_shapes fact/type))
+							(let shape (call carrier_shape &context/carrier_shapes proof))
+							(if shape/root.eqz (then (return (call unknown_carrier_place))))
+							(return (CarrierPlace:new (known true) (owner owner) (shape proof) (prefix shape/root)
+								(payload value) (selector 0u32) (exclusive false)))))))
+			(return (call unknown_carrier_place))))
 
 	(fn current_carrier_field
 		(:doc "Resolve a stored exclusive leaf from a freshly checked current carrier place. This certifies the selection only; a producer must separately validate requested permission, subpath, other children and unrelated backing conflicts.")
