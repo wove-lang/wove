@@ -46,3 +46,7 @@ settings. Run `make test-native-fmt-compact-types` for this group.
 `branch-lines.tsv` checks nested conditional arms, module initializers, unchanged
 opaque examples and record fields, and a short arm-boundary buffer.
 `branch-lines.jsonc` exercises `--branch-lines` and `format.branchLines`.
+
+`expect-lines.tsv` checks expectation entry order, complete test/issue lists,
+unrelated lookalike tags and bounded writes. `expect-lines.jsonc` covers the
+independent `--expect-lines` option and `format.expectLines` profile setting.
