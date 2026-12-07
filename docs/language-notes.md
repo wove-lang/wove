@@ -1049,9 +1049,11 @@ from the body. `--no-body-lines` overrides a profile that enables this rule.
 
 `wovec format --constructor-lines` starts `struct:new` and `[]:new` parameters
 on the next line, including their qualified shorthand forms. Each struct field
-gets its own line; array elements share their following line. Nested constructors
-indent from their rendered header line. Empty constructors and `:alloc` retain
-their layout. The profile field is `format.constructorLines`; this rule is on
+gets its own line; array elements share their following line. Each constructor
+is a standalone block beneath its containing binding, call or field header.
+Following sibling operands resume on a new line at their own indentation.
+Parameterless constructors stay single-line blocks; `:alloc` retains its existing
+layout. The profile field is `format.constructorLines`; this rule is on
 by default and can be disabled with `--no-constructor-lines` or `--no-defaults`.
 
 `wovec format --struct-lines` puts direct struct sections and each entry in
