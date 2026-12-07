@@ -1045,7 +1045,8 @@ Combine it with `--function-lines` to also separate the function signature field
 from the body. `--no-body-lines` overrides a profile that enables this rule.
 
 `wovec format --struct-lines` puts direct struct sections and each entry in
-`fields` on their own lines. It keeps the opening `struct` and name together,
+`fields` on their own lines and surrounds declarations with blank lines between
+sibling sections. An enclosing closer stays attached. It keeps the opening `struct` and name together,
 preserves field order and type spelling, and leaves empty `fields` unchanged.
 It applies to Wove and native declarations, including disabled groups, without
 expanding struct-shaped metadata payloads or parameters named `fields`.
