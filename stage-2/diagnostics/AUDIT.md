@@ -1301,3 +1301,18 @@ precedence remain unchanged. The existing remove-call-result consumers are
 explicitly adopted. Native/nominal/owning results and unsupported parents retain
 their prior failures. Paired public and graph fixtures cover supported spellings,
 targets, nesting, byte coordinates, accepted u32 operations and exact exclusions.
+
+### Call results at checked allocation counts and reserve capacities (#2295)
+
+Selected ordinary and checked-callable result failures delegate to the
+existing exact allocation-count and reservation-capacity projectors for
+reasons 50/55. Completed operation links, copied u32 seeds, original call
+spans and all element/layout/result or receiver/permission prerequisites
+remain authoritative. Both deferred exits publish the same captured proof.
+The two retained call-result pairs/graphs explicitly adopt those reasons.
+The reserve call-argument pair/graph also adopts reason 55 at the original
+whole-call primary, preserving its result-before-argument rejection. Other
+retained expectations, earlier contexts and result-before-argument
+order remain unchanged. Paired fixtures cover admitted spellings/targets,
+correct-u32 acceptance, byte spans and native/nominal/ownership/other-role
+exclusions without new semantic admission or diagnostic transport.
