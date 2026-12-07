@@ -239,14 +239,17 @@ construction, mutation, move and recursive cleanup rules as their concrete
 counterparts. The containing owner remains noncopyable; existing type-argument,
 layout and loan requirements still apply.
 
-A supported shared field also keeps its concrete storage and lifetime rules in a
-generic struct. For example, `(struct View (generic (type T)) (fields (bytes (& []T))))`
-with `T = u8` retains the ordinary shared byte descriptor and its original backing.
-An unrelated generic parameter does not invalidate a concrete `(& []u8)` field.
-Copies of the record keep the same loan; they do not own or copy the backing.
-Supported helper results retain their declared `from` origin, and mutation or
-movement of a live borrowed source remains invalid. Element substitution does not
-add a borrowed type-argument or native/enum transport capability.
+An ordinary Wove struct can store a shared array view with the element types
+admitted for ordinary Wove views, including `&[]bool`, `&[]u32`, and `&[]Item`.
+The canonical `(& ([] Item))` spelling has the same field contract. A generic
+struct such as `(struct View (generic (type T)) (fields (items (& []T))))`
+retains its concrete element identity, including imported and specialized records.
+Copies, permitted nested holders, and replacements keep the original backing
+loans and exact element type. Supported helper results retain their declared
+`from` origin, and mutation or movement of a live borrowed source remains invalid.
+The existing field-invariant applicability rules also apply to these views.
+Mutable view fields, borrowed type arguments, and native/enum view-field transports
+keep their existing restrictions.
 
 An enum with an owning payload can be stored in a struct field, fixed array,
 or heap array. Initialize it from a fresh value or an explicit move; owning
