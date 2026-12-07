@@ -872,6 +872,18 @@ diagnostic setting; otherwise it uses JSON. Help and version bypass project
 configuration and accept explicit `--time`.
 
 
+### Optional formatter layout
+
+`wovec format --metadata-lines` places each metadata entry on its own line,
+including `:callers`, unknown entries and metadata inside functions. Ordinary
+operands following metadata start on the next line; enclosing closing
+parentheses may stay attached. The profile field is `format.metadataLines`.
+
+The option defaults to false. `--no-metadata-lines` overrides a profile that
+enables it. Named profiles inherit missing fields from the default profile, and
+argv overrides the selected profile. These layout rules work on explicit files
+as well as discovered sources and do not require a checked project.
+
 ### Numeric receiver formatting
 
 `wovec format --numeric-receivers preserve|short|explicit` selects numeric

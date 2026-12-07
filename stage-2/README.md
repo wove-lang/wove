@@ -142,6 +142,12 @@ tokens and keeps the interior edges of parentheses tight. It joins heads
 to their openers and adds one blank line before each function declaration
 after the first token. Layout around the outermost tokens is discarded.
 
+`render_source_tree_with_options` accepts `RenderOptions`. Its zero value keeps
+the same layout as `render_source_tree`. With `metadata_lines` enabled, every
+metadata entry starts on its own line and a following operand starts on the next
+line. Metadata retains its authored position and payload spelling, including
+unknown, nested, interleaved and trailing entries. Enclosing closers may stay attached.
+
 The result contains the number of bytes written and an error code. Code 0
 means the emitted prefix contains the entire source. Code 16 means the next
 token and its separator could not fit. In either case the prefix ends on a

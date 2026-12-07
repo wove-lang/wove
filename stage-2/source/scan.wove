@@ -2002,10 +2002,27 @@
 					(cursor.set cursor.inc)))
 			(return lines)))
 
+	(struct RenderOptions
+		(:doc "Select opt-in layout rules while the zero value preserves the established raw renderer output.")
+		(fields (metadata_lines bool)))
+
+	(fn render_metadata_line
+		(:doc "Separate each metadata entry from the opening names and adjacent operands without splitting its payload.")
+		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)
+			(kind u32) (previous u32) (previous_node SourceNode)) (returns bool)
+		(body
+			(if
+				(:doc "Every colon-tagged entry starts on its own line, including interleaved and nested metadata.")
+				((kind.eq 40u32).and (call is_metadata_form &source &nodes node))
+				(then (return true)))
+			(return ((kind.not-eq 41u32).and ((previous.eq 41u32).and
+				(call is_metadata_form &source &nodes previous_node))))))
+
 	(fn render_source_gap
 		(:doc "Choose indentation and line breaks between consecutive tokens in the raw tree.")
 		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)
-			(kind u32) (start u32) (previous u32) (previous_end u32) (depth i32)) (returns RenderGap)
+			(kind u32) (start u32) (previous u32) (previous_end u32)
+			(previous_node SourceNode) (depth i32) (options RenderOptions)) (returns RenderGap)
 		(body
 			(if
 				(:doc "The first token and the head immediately after each opener stay tight.")
@@ -2030,6 +2047,10 @@
 				(then (return (RenderGap:new (lines 2u32) (padding depth.to-u32)))))
 			(let lines (call render_line_breaks &source previous_end start))
 			(if lines.gtz (then (return (RenderGap:new (lines lines) (padding depth.to-u32)))))
+			(if
+				(:doc "Metadata boundaries introduce a line only when the authored gap has none.")
+				(options/metadata_lines.and (call render_metadata_line &source &nodes node kind previous previous_node))
+				(then (return (RenderGap:new (lines 1u32) (padding depth.to-u32)))))
 			(if (kind.eq 41u32) (then (return RenderGap:alloc)))
 			(return (RenderGap:new (lines 0u32) (padding 1u32)))))
 
@@ -2073,6 +2094,12 @@
 			(return (RenderResult:new (written cursor) (error 0u32)))))
 
 	(fn render_source_tree
+		(:doc "Preserve the established raw layout for callers that do not select optional formatting rules.")
+		(params (source &[]u8) (nodes &[]SourceNode) (output (mut []u8)))
+		(returns RenderResult)
+		(body (return (call render_source_tree_with_options &source &nodes (&mut output) RenderOptions:alloc))))
+
+	(fn render_source_tree_with_options
 		(:doc `Render the validated tree by visiting its links against the original byte view.
 
 		Use LF and nesting-based indentation on existing lines, with a blank line
@@ -2081,7 +2108,7 @@
 		(:expect
 			(tests "stage-2/source_renderings.tsv")
 			(issues "gh:wove-lang/wove:47" "gh:wove-lang/wove:95"))
-		(params (source &[]u8) (nodes &[]SourceNode) (output (mut []u8)))
+		(params (source &[]u8) (nodes &[]SourceNode) (output (mut []u8)) (options RenderOptions))
 		(returns RenderResult)
 		(body
 			(let root nodes[0])
@@ -2089,6 +2116,7 @@
 			(let-mut closing false)
 			(let-mut previous 0u32)
 			(let-mut previous_end 0u32)
+			(let-mut previous_node root)
 			(let-mut depth 0i32)
 			(let-mut written 0u32)
 			(while
@@ -2112,7 +2140,7 @@
 								(kind.eq 40u32)
 								(then (end.set start.inc)))))
 					(let gap (call render_source_gap &source &nodes node
-						kind start previous previous_end depth))
+						kind start previous previous_end previous_node depth options))
 					(let next (call render_source_token &source (&mut output) start end gap written))
 					(if
 						(:doc "Keep the completed prefix and leave the remaining output bytes alone on capacity failure.")
@@ -2121,6 +2149,7 @@
 					(written.set next/written)
 					(previous.set kind)
 					(previous_end.set end)
+					(previous_node.set node)
 					(if
 						(:doc "Every validated form has a child. Other tokens proceed to a sibling or close their parent.")
 						(kind.eq 40u32)
