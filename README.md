@@ -52,6 +52,17 @@ the selected build settings and remove their private build files.
 
 Requires Python 3, Make, and Clang.
 
+`CLANG` selects one Clang-compatible executable or a wrapper that preserves
+Clang's option semantics. A wrapper must not select a different target based on
+Wove-generated private include directories or check-only source-directory
+fallbacks. Toolchain target queries may omit
+those directories and the check-only source-directory fallback, while native
+header and capability probes retain their complete include context. Effective
+user options keep their original order. Search paths, response/config files,
+sysroots, unknown options and incomplete option operands retain the contextual
+target query. Established target facts may be reused within one command;
+native AST observations remain specific to their generated source and context.
+
 ```sh
 make
 ```
