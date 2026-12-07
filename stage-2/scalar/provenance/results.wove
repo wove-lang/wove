@@ -11,6 +11,20 @@
 	(use wove-file "./capture.wove" (only capture_value_loans))
 	(use wove-file "../records.wove" (only (type ScalarRecord) is_readable_slice is_optional_readonly_view))
 
+	(use wove-file "./grants/lifetime_paths.wove" (only collect_lifetime_paths lifetime_path_count lifetime_path_at))
+
+	(use wove-file "./grants/flow.wove" (only grant_state))
+
+	(use wove-file "./grants/recipes.wove" (only grant_recipe))
+
+	(use wove-file "./grants/origins.wove" (only checked_grant_origin is_incoming_grant_origin))
+
+	(use wove-file "./grants/schema.wove" (only formal_carrier (value consuming_carrier_formal)))
+
+	(use wove-file "./grants/types.wove" (only (value formal_grant_owner)))
+
+	(use wove-file "./sets.wove" (only singleton_origin_set))
+
 	(fn checked_return_loans
 		(:doc "Resolve a checked descriptor lease to its concrete backing loans. Each recursive step consumes a registered loan, so malformed cycles cannot certify a return.")
 		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (origins LoanOrigins) (remaining u32)) (returns bool)
@@ -55,10 +69,46 @@
 								(then (return false)))))))
 			(return true)))
 
+	(fn checked_grant_return_loans
+		(:doc "The actual current result and its complete primary/additional parent frontier must remain backed only by the declared nonconsuming source. A local Carrier's physical stored-field parent and every consumed Carrier child-only escape remain closed, while ordinary descriptor/reference lease chains preserve their original transparent backing semantics.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (origins LoanOrigins) (remaining u32)) (returns bool)
+		(body
+			(let paths (call collect_lifetime_paths &context origins))
+			(if paths/known.not (then (return false)))
+			(if paths/expanded.not (then (return (call checked_return_loans (&mut context) &records origins remaining))))
+			(for
+				(:doc "Every original source and actual required parent is checked, including unprojected outer slot fences; derived metadata is never mistaken for independent caller-backed storage.")
+				(let index) (range 0u32 (call lifetime_path_count &context &paths))
+				(body
+					(let entry (call lifetime_path_at &context &paths index))
+					(let state (call grant_state &context/flow/grants entry/identity))
+					(if
+						(:doc "A proper stored-field capability belongs to a physical Carrier. Only the exact declared borrowed formal's caller-owned slot may survive this return; a local/temporary or consumed parent cannot be hidden behind its longer-lived backing.")
+						(entry/proper.and state/owner/field.not-eqz)
+						(then
+							(if (state/owner/kind.not-eq formal_grant_owner) (then (return false)))
+							(let formal (call formal_carrier &context/formal_grants state/owner/site))
+							(if (state/scope.not-ltz.or ((formal/parameter.not-eq context/return_source).or (formal/role.eq consuming_carrier_formal)))
+								(then (return false)))))
+					(let recipe (call grant_recipe &context/grant_recipes entry/identity))
+					(if recipe/identity.not-eqz (then (continue)))
+					(let original (call checked_grant_origin &context entry/identity))
+					(if original/known.not (then (return false)))
+					(if
+						(:doc "Complete incoming Carrier fields and outer slots must all come from the exact declared borrowed formal. Bare consumed Carrier returns use their separate exact whole-forwarding proof.")
+						(call is_incoming_grant_origin original)
+						(then
+							(let formal (call formal_carrier &context/formal_grants original/parameter))
+							(if ((original/parameter.not-eq context/return_source).or (formal/role.eq consuming_carrier_formal)) (then (return false))))
+						(else
+							(let one (LoanOrigins:new (identity (call singleton_origin_set (&mut context/values/loan_sets) entry/identity))))
+							(if ((call checked_return_loans (&mut context) &records one remaining).not) (then (return false)))))))
+			(return true)))
+
 	(fn loans_match_return_source
 		(:doc "The original planner has already validated each canonical return against its declared formal. Discharge its ordered backing obligations without introducing new return syntax, transport or storage eligibility.")
 		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (origins LoanOrigins)) (returns bool)
 		(body
 			(let remaining (u32:inc (call provenance_loan_count &context/loans)))
-			(return (call checked_return_loans (&mut context) &records origins remaining))))
+			(return (call checked_grant_return_loans (&mut context) &records origins remaining))))
 )
