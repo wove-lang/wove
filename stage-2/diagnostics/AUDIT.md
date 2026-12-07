@@ -1358,3 +1358,19 @@ failures keep their existing diagnostics. Both presentations consume one owned
 packet; malformed actual-only facts fall back without stale evidence or counts.
 Focused CLI/graphs, packet normalization/capacity cases and supported signed/
 unsigned native ranges protect the contract independently of upper reason 69.
+
+
+### Combined range diagnostic controls
+
+The upper-bound and unsupported-lower-type diagnostics compose without changing
+checking order, admission, or primary spans. Two previous generic exclusion
+controls now exercise the other completed diagnostic: `lower-unsupported-before-upper`
+retains code 24 at 212..216 with reason `control.range_type_unsupported` and actual
+`i64`; `upper-width` retains code 24 at 231..235 with reason
+`control.range_bound_type_mismatch`, expected `i32`, actual `u64`, and the lower
+expression at 226..230. Both paired public expectations were adopted from the
+independently built original diagnostic implementations on those unchanged inputs.
+The upper fixture graph adopts context 70 with no binding or related evidence;
+the existing width graph already retains context 69. All other authored oracles
+remain unchanged. Earlier individual receipts describe their original producers
+and exclusions; these two interactions are the explicit composed exceptions.
