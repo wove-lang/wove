@@ -9,9 +9,20 @@
 	(use wove-file "../../source/enum_forms.wove" (only (value match_statement)))
 	(use wove-file "./context.wove" (only (type ProvenanceContext)))
 	(use wove-file "./values.wove" (only (type LoanOrigins)))
-	(use wove-file "./sets.wove" (only known_origin_set origin_set_row origin_set_member))
+	(use wove-file "./sets.wove" (only known_origin_set))
 	(use wove-file "./grants/origins.wove" (only checked_grant_origin is_incoming_grant_origin))
 	(use wove-file "./order.wove" (only source_contains_site))
+
+	(use wove-file "./grants/lifetime_paths.wove" (only (type LifetimeGrant)
+		collect_lifetime_paths lifetime_path_count lifetime_path_at))
+
+	(use wove-file "./grants/flow.wove" (only grant_state))
+
+	(use wove-file "./grants/types.wove" (only (value binding_grant_owner) (value formal_grant_owner) (value temporary_grant_owner)))
+
+	(use wove-file "./grants/recipes.wove" (only grant_recipe))
+
+	(use wove-file "./grants/holders.wove" (only carrier_holder_retains_site))
 
 	(struct BindingLifetime
 		(:doc "A represented local has an actual declaration and lexical end. Header bindings precede their body locals; ordinary declarations use their checked sibling order.")
@@ -104,6 +115,46 @@
 					(set remaining remaining.dec)))
 			(return false)))
 
+	(fn parent_capability_lifetime
+		(:doc "A proper parent capability has its own lexical or full-expression bound independently of ultimate storage. Readonly raw alias anchors remain nonphysical; actual carrier field parents and exclusive local leases cannot escape their current region.")
+		(params (context &ProvenanceContext) (nodes &[]SourceNode) (statements &[]ScalarStatement)
+			(entry LifetimeGrant) (destination i32) (temporary bool)) (returns ProvenanceLifetime)
+		(body
+			(if entry/proper.not (then (return (ProvenanceLifetime:new (known true) (valid true) (site -1i32)))))
+			(let state (call grant_state &context/flow/grants entry/identity))
+			(if state/active.not (then (return (ProvenanceLifetime:new (known false) (valid false) (site entry/site)))))
+			(if
+				(:doc "A readonly raw alias's original acquisition anchor does not bound later aliases. Its genuine backing roots and every actual additional parent remain separately traversed.")
+				(state/exclusive.not.and state/owner/field.eqz)
+				(then (return (ProvenanceLifetime:new (known true) (valid true) (site -1i32)))))
+			(if
+				(:doc "Only the actual current local owner supplies a lexical capability bound. Moving a whole value retags that owner while preserving all proper-parent constraints.")
+				(state/owner/kind.eq binding_grant_owner)
+				(then
+					(let binding (call checked_binding_lifetime &nodes &statements state/owner/site))
+					(if (binding/known.not.or (binding/scope.not-eq state/scope)) (then (return (ProvenanceLifetime:new (known false) (valid false) (site entry/site)))))
+					(return (ProvenanceLifetime:new (known true) (valid (call source_contains_site &nodes binding/scope destination)) (site entry/site)))))
+			(if
+				(:doc "Original borrowed formal capabilities are caller-backed through this function. Consuming formals instead end at their actual function region; child-only return remains a separate closed contract.")
+				(state/owner/kind.eq formal_grant_owner)
+				(then
+					(if
+						(:doc "A negative region is valid only for a complete original incoming contract, never an arbitrary grant without known origin metadata.")
+						state/scope.ltz
+						(then
+							(let original (call checked_grant_origin &context entry/identity))
+							(return (ProvenanceLifetime:new (known (call is_incoming_grant_origin original))
+								(valid (call is_incoming_grant_origin original)) (site entry/site)))))
+					(return (ProvenanceLifetime:new (known true) (valid (call source_contains_site &nodes state/scope destination)) (site entry/site)))))
+			(if
+				(:doc "A raw temporary reborrow can remain as a restricted parent after immediate operand expiry. A stored carrier field instead requires its explicit physical holder and cannot escape to a lexical binding.")
+				(state/owner/kind.eq temporary_grant_owner)
+				(then
+					(if state/owner/field.eqz (then (return (ProvenanceLifetime:new (known true) (valid true) (site -1i32)))))
+					(let held (call carrier_holder_retains_site &context state/owner/site))
+					(return (ProvenanceLifetime:new (known held) (valid (held.and temporary)) (site entry/site)))))
+			(return (ProvenanceLifetime:new (known false) (valid false) (site entry/site)))))
+
 	(fn loans_outlive_local
 		(:doc "Validate every concrete transitive captured loan before retaining it in this local. Access, initialization, ownership and recursive copy eligibility remain independent authoritative obligations.")
 		(params (context &ProvenanceContext) (nodes &[]SourceNode) (statements &[]ScalarStatement)
@@ -118,12 +169,18 @@
 				(:doc "Unknown transitive provenance never becomes a vacuous lifetime proof.")
 				(bool:not (call known_origin_set &context/values/loan_sets origins/identity))
 				(then (return (ProvenanceLifetime:new (known false) (valid false) (site -1i32)))))
-			(let set (call origin_set_row &context/values/loan_sets origins/identity))
+			(let paths (call collect_lifetime_paths &context origins))
+			(if paths/known.not (then (return (ProvenanceLifetime:new (known false) (valid false) (site paths/site)))))
 			(for
-				(:doc "Every original checked loan survives copies and heap traversal as its own lifetime obligation.")
-				(let index) (range 0u32 set/count)
+				(:doc "Every original backing and actual primary/additional parent survives copies as its own lifetime obligation.")
+				(let index) (range 0u32 (call lifetime_path_count &context &paths))
 				(body
-					(let identity (call origin_set_member &context/values/loan_sets (set/first.add index)))
+					(let entry (call lifetime_path_at &context &paths index))
+					(let identity entry/identity)
+					(let capability (call parent_capability_lifetime &context &nodes &statements entry destination/scope false))
+					(if (capability/known.not.or capability/valid.not) (then (return capability)))
+					(let recipe (call grant_recipe &context/grant_recipes identity))
+					(if recipe/identity.not-eqz (then (continue)))
 					(let loan (call checked_grant_origin &context identity))
 					(if
 						(:doc "A missing or inconsistent original loan cannot certify retained backing lifetime.")
@@ -158,12 +215,18 @@
 				(bool:or (bool:not (call source_contains_site &nodes function_body consumer))
 					(bool:not (call known_origin_set &context/values/loan_sets origins/identity)))
 				(then (return (ProvenanceLifetime:new (known false) (valid false) (site -1i32)))))
-			(let set (call origin_set_row &context/values/loan_sets origins/identity))
+			(let paths (call collect_lifetime_paths &context origins))
+			(if paths/known.not (then (return (ProvenanceLifetime:new (known false) (valid false) (site paths/site)))))
 			(for
-				(:doc "Every original concrete loan must remain valid until this actual consumer completes; an inner backing cannot support an outer surviving operand.")
-				(let index) (range 0u32 set/count)
+				(:doc "Every original backing and parent capability must remain valid until this actual consumer completes; an inner backing cannot support an outer surviving operand.")
+				(let index) (range 0u32 (call lifetime_path_count &context &paths))
 				(body
-					(let identity (call origin_set_member &context/values/loan_sets (set/first.add index)))
+					(let entry (call lifetime_path_at &context &paths index))
+					(let identity entry/identity)
+					(let capability (call parent_capability_lifetime &context &nodes &statements entry consumer true))
+					(if (capability/known.not.or capability/valid.not) (then (return capability)))
+					(let recipe (call grant_recipe &context/grant_recipes identity))
+					(if recipe/identity.not-eqz (then (continue)))
 					(let loan (call checked_grant_origin &context identity))
 					(if
 						(:doc "Missing concrete metadata is unknown even when other captured origins are represented.")
