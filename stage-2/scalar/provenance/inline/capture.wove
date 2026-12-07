@@ -1,0 +1,94 @@
+(module scalar_provenance_inline_capture
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Capture complete readonly inline representations through the existing canonical member and fixed-element readers. Type structure alone grants no value initialization, lender or mutable capability.")
+
+	(use wove-file "../../../source/scan.wove" (only (type SourceNode)))
+
+	(use wove-file "../../../source/bindings.wove" (only (type BindingView)))
+
+	(use wove-file "../../records.wove" (only (type ScalarRecord) is_record_type record_index is_fixed_array
+		fixed_array_element is_readable_slice is_place_reference has_exclusive_borrows
+		is_generic_template is_specialization_alias member_value_type))
+
+	(use wove-file "../types.wove" (only origin_free_value_type))
+
+	(use wove-file "./shapes.wove" (only (type InlineShape) (type InlineShapes) find_inline_shape
+		inline_shape_count inline_field_count (value inline_scalar_shape) (value inline_view_shape)
+		(value inline_pointer_shape) (value inline_record_shape) (value inline_array_shape)))
+
+	(fn publish_inline_shape
+		(:doc "Publish one complete canonical representation only after every child is captured. Child schema IDs precede the parent; metadata supplies no initialization or lender proof.")
+		(params (shapes (mut InlineShapes)) (type u32) (kind u8) (element u32) (extent u32) (children &[]u32)) (returns u32)
+		(body
+			(let first (call inline_field_count &shapes))
+			(for
+				(:doc "The record field interval is complete and ordered; an array publishes only its distinct element/extent edge.")
+				(let child) &children
+				(body (shapes/fields.push child)))
+			(let identity (call inline_shape_count &shapes).inc)
+			(shapes/rows.push (InlineShape:new (type type) (kind kind) (first first) (count children.len) (element element) (extent extent)))
+			(return identity)))
+
+	(fn capture_inline_shape_bounded
+		(:doc "Publish children before their parent and bound descent by the original checked source graph. Pointer referents terminate traversal; fixed arrays retain one element edge regardless of extent.")
+		(params (shapes (mut InlineShapes)) (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
+			(bindings (mut BindingView)) (type u32) (remaining u32)) (returns u32)
+		(body
+			(if (type.eqz.or remaining.eqz) (then (return 0u32)))
+			(let old (call find_inline_shape &shapes type))
+			(if old.not-eqz (then (return old)))
+			(if (call has_exclusive_borrows &records type) (then (return 0u32)))
+			(let-mut children ([]u32:alloc 0))
+			(if
+				(:doc "Fixed layouts are compact element/extent edges even when empty or origin-free; their encoded elements are never interpreted as source field lists.")
+				((call is_record_type type).and (call is_fixed_array records[(call record_index type).to-u32]))
+				(then
+					(let layout records[(call record_index type).to-u32])
+					(if layout/owns_arrays (then (return 0u32)))
+					(let element (call capture_inline_shape_bounded (&mut shapes) &source &nodes &records
+						(&mut bindings) (call fixed_array_element &records layout) remaining.dec))
+					(if element.eqz (then (return 0u32)))
+					(return (call publish_inline_shape (&mut shapes) type inline_array_shape element layout/fixed_extent &children))))
+			(if
+				(:doc "An already checked origin-free representation requires no retained child graph or backing identity.")
+				(call origin_free_value_type &records type)
+				(then (return (call publish_inline_shape (&mut shapes) type inline_scalar_shape 0u32 0u32 &children))))
+			(if
+				(:doc "Readonly views and initialized pointers are exact borrowed leaves. Their backing and opaque pointees are not expanded into inline storage.")
+				((call is_readable_slice type).or (call is_place_reference type))
+				(then
+					(let kind (if (call is_readable_slice type) (then inline_view_shape) (else inline_pointer_shape)))
+					(return (call publish_inline_shape (&mut shapes) type kind 0u32 0u32 &children))))
+			(if ((call is_record_type type).not) (then (return 0u32)))
+			(let index (call record_index type))
+			(if (index.ltz.or (index.to-u32.not-lt records.len)) (then (return 0u32)))
+			(let layout records[index.to-u32])
+			(if
+				(:doc "Only complete ordinary nonowning Wove records supply source member edges; unsupported native/synthetic/template representations remain explicit failures.")
+				((layout/native.not-eqz.or layout/name.not-gtz).or
+					((layout/count.ltz.or layout/owns_arrays).or
+						((call is_generic_template layout).or (call is_specialization_alias layout))))
+				(then (return 0u32)))
+			(let-mut field layout/first)
+			(for
+				(:doc "Resolve exact declared field order in the existing defining/specialization environment; aliases and imports cannot substitute another equal-sized type.")
+				(let ordinal) (range 0i32 layout/count)
+				(body
+					(if (field.ltz.or (field.to-u32.not-lt nodes.len)) (then (return 0u32)))
+					(let member nodes[field.to-u32])
+					(let child_type (call member_value_type &source &nodes &records (&mut bindings) layout member))
+					(let child (call capture_inline_shape_bounded (&mut shapes) &source &nodes &records (&mut bindings) child_type remaining.dec))
+					(if child.eqz (then (return 0u32)))
+					(children.push child)
+					(set field member/next_sibling)))
+			(return (call publish_inline_shape (&mut shapes) type inline_record_shape 0u32 0u32 &children))))
+
+	(fn capture_inline_shape
+		(:doc "The original canonical planner captures one complete readonly inline type schema before any formal payload or projection relies on it.")
+		(params (shapes (mut InlineShapes)) (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
+			(bindings (mut BindingView)) (type u32)) (returns u32)
+		(body
+			(if (nodes.len.eq u32:MAX) (then (return 0u32)))
+			(return (call capture_inline_shape_bounded (&mut shapes) &source &nodes &records (&mut bindings) type nodes.len.inc))))
+)
