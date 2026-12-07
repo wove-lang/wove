@@ -955,3 +955,7 @@ for an unavailable requested transformation.
 and `else` arm of an `if` expression on a separate line. Nested expressions keep
 their layout, and metadata examples and record fields keep their spelling.
 This rule is enabled by default and can be isolated with `--no-defaults`.
+
+`format --expect-lines` (profile `format.expectLines`) puts each direct `tests`
+and `issues` entry inside `:expect` on its own line, preserving entry order and
+payloads. It is enabled by default and can be isolated with `--no-defaults`.
