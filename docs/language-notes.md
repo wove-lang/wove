@@ -1062,3 +1062,8 @@ and takes precedence over `--function-lines` for those header sections. Other
 fields retain their order. This applies to actual Wove and C bridge functions,
 not callable types or opaque examples. It is enabled by default and can be
 isolated with `--no-defaults`.
+
+`format --compact-booleans` (profile `format.compactBooleans`) emits `true` and
+`false` for canonical `(bool true)` and `(bool false)` values. It is enabled by
+default; `--no-defaults` disables it unless explicitly selected. Metadata-bearing
+forms and fields named `bool`, `true` or `false` retain their owning structure.
