@@ -12,6 +12,10 @@
 	Retain source-level call sites before either inspection or lowering.
 	Array borrow inference uses expectation codes below defining record types.`)
 
+	(use wove-file "../source/function_sections.wove" (only (type FunctionSectionFailure) no_function_section_failure))
+
+	(use wove-file "../diagnostics/context.wove" (only no_function_sections))
+
 	(use wove-file "../diagnostics/context.wove" (only (value control_branch_type_mismatch)))
 
 	(use wove-file "../diagnostics/context.wove" (only (value scalar_operator_arity) (value binary_entry_signature_mismatch) (type ArgumentCounts)))
@@ -791,15 +795,34 @@
 			(return rejected)))
 
 	(fn register_concrete_function
+		(:doc "Preserve the existing registration API while discarding source-only section failure facts when its caller does not present them.")
+		(params (source &[]u8) (nodes &[]SourceNode) (declaration i32) (origin i32) (specialized_identity u32) (scope FunctionScope)
+			(functions (mut []ScalarFunction)) (index i32) (parameters (mut []ScalarParameter)) (next_param i32)
+			(records &[]ScalarRecord) (bindings (mut BindingView))) (returns EntryRead)
+		(body
+			(let-mut failure (call no_function_section_failure))
+			(return (call register_concrete_function_with_sections &source &nodes declaration origin specialized_identity scope
+				(&mut functions) index (&mut parameters) next_param &records (&mut bindings) (&mut failure)))))
+
+	(fn register_function_with_sections
+		(:doc "Register the same ordinary declaration and retain its original source-only section failure for a diagnostic consumer.")
+		(params (source &[]u8) (nodes &[]SourceNode) (declaration i32) (scope FunctionScope)
+			(functions (mut []ScalarFunction)) (index i32) (parameters (mut []ScalarParameter)) (next_param i32)
+			(records &[]ScalarRecord) (bindings (mut BindingView)) (failure (mut FunctionSectionFailure))) (returns EntryRead)
+		(body (return (call register_concrete_function_with_sections &source &nodes declaration declaration 0u32 scope
+			(&mut functions) index (&mut parameters) next_param &records (&mut bindings) (&mut failure)))))
+
+	(fn register_concrete_function_with_sections
 		(:doc `Register one defining function and its parameters in the checked program tables.
 
 		Names and source spans address the supplied source view. Across files,
 		the canonical file and tree base recover the original declaration row.`)
 		(params (source &[]u8) (nodes &[]SourceNode) (declaration i32) (origin i32) (specialized_identity u32) (scope FunctionScope)
 			(functions (mut []ScalarFunction)) (index i32) (parameters (mut []ScalarParameter)) (next_param i32)
-			(records &[]ScalarRecord) (bindings (mut BindingView)))
+			(records &[]ScalarRecord) (bindings (mut BindingView)) (section_failure (mut FunctionSectionFailure)))
 		(returns EntryRead)
 		(body
+			(section_failure/facts/missing.set 0u32) (section_failure/facts/duplicate.set 0u32) (section_failure/previous.set -1i32)
 			(let node nodes[declaration.to-u32])
 			(let parts (call form_parts &source &nodes node))
 			(let name parts/name)
@@ -848,6 +871,8 @@
 				signature/error.gtz
 				(then
 					(if (entry_failure/reason.eq binary_entry_signature_mismatch) (then (return entry_failure)))
+					(section_failure/facts.set signature/function_sections)
+					(section_failure/previous.set signature/previous_section)
 					(return (EntryRead:new (operand -1i32)
 					(start signature/start) (end signature/end)
 					(error signature/error) (related -1i32) (reason 0u32) (binding -1i32) (arity (call no_call_arity)) (mismatch (call no_builtin_mismatch)) (integer_type 0u32) (declaration_location (call no_source_location))))))
@@ -929,6 +954,19 @@
 			(return (call entry_at node limit 0u32))))
 
 	(fn read_module_declarations
+		(:doc "Keep existing standalone source-reader callers on the same declaration pass while ignoring diagnostic-only section facts.")
+		(params (source &[]u8) (nodes (mut []SourceNode)) (module ModuleRead)
+			(declarations &[]SelectedDeclaration) (functions (mut []ScalarFunction))
+			(parameters (mut []ScalarParameter)) (records (mut []ScalarRecord))
+			(bindings (mut BindingView)) (file i32) (entry_module bool)
+			(statements (mut []ScalarStatement)) (expressions (mut []ScalarExpression))) (returns EntryRead)
+		(body
+			(let-mut failure (call no_function_section_failure))
+			(return (call read_module_declarations_with_sections &source (&mut nodes) module &declarations
+				(&mut functions) (&mut parameters) (&mut records) (&mut bindings) file entry_module
+				(&mut statements) (&mut expressions) (&mut failure)))))
+
+	(fn read_module_declarations_with_sections
 		(:doc `Register selected functions and record layouts in their separate namespaces.
 
 		Classify main as the ABI entry in an executable root. Library functions
@@ -937,9 +975,10 @@
 			(declarations &[]SelectedDeclaration) (functions (mut []ScalarFunction))
 			(parameters (mut []ScalarParameter)) (records (mut []ScalarRecord))
 			(bindings (mut BindingView)) (file i32) (entry_module bool)
-			(statements (mut []ScalarStatement)) (expressions (mut []ScalarExpression)))
+			(statements (mut []ScalarStatement)) (expressions (mut []ScalarExpression)) (section_failure (mut FunctionSectionFailure)))
 		(returns EntryRead)
 		(body
+			(section_failure/facts/missing.set 0u32) (section_failure/facts/duplicate.set 0u32) (section_failure/previous.set -1i32)
 			(let constants (call register_standalone_constants &source &nodes
 				(&mut bindings)))
 			(if
@@ -1040,10 +1079,10 @@
 						((((kind.eq enum_declaration).or (kind.eq callable_alias_kind)).or
 							((kind.eq 48u32).or (kind.eq 15u32))).not)
 						(then
-							(let registered (call register_function &source &nodes
+							(let registered (call register_function_with_sections &source &nodes
 								declaration scope (&mut functions) next_function
 								(&mut parameters) next_param &records
-								(&mut bindings)))
+								(&mut bindings) (&mut section_failure)))
 							(if
 								(:doc "Keep the rejected signature or declaration's original span.")
 								registered/error.gtz
@@ -6415,7 +6454,7 @@
 				(((problem/reason.eq unresolved_function_reference).or (problem/reason.eq unresolved_assignment_target)).or ((problem/reason.eq unresolved_value).or (problem/reason.eq unresolved_call)))
 				(then
 					(let base caller/source_base)
-					(let context (DiagnosticContext:new (reason problem/reason)
+					(let context (DiagnosticContext:new (function_sections (call no_function_sections)) (reason problem/reason)
 						(binding (call no_source_location)) (related (call no_source_location)) (arguments (call no_argument_counts)) (argument_types (call no_argument_type_facts)) (integer_type 0u32) (declaration_kind 0u32) (boolean_operator 0u32)))
 					(return (BodyPlan:new (count 0i32) (file caller/file)
 						(start (start.sub base)) (end (end.sub base)) (error error) (context context)))))
@@ -6424,7 +6463,7 @@
 				((problem/reason.eq fixed_call_arity).or (problem/reason.eq indirect_call_arity))
 				(then
 					(let facts problem/arity)
-					(let context (DiagnosticContext:new (reason problem/reason)
+					(let context (DiagnosticContext:new (function_sections (call no_function_sections)) (reason problem/reason)
 						(binding facts/spelling) (related facts/declaration) (arguments facts/arguments) (argument_types (call no_argument_type_facts)) (integer_type 0u32) (declaration_kind 0u32) (boolean_operator 0u32)))
 					(let base caller/source_base)
 					(return (BodyPlan:new (count 0i32) (file caller/file)
@@ -6443,7 +6482,7 @@
 					(let name nodes[problem/binding.to-u32])
 					(binding.set (SourceLocation:new (file caller/file)
 							(start (name/start.sub base)) (end (name/end.sub base))))))
-			(let context (DiagnosticContext:new (reason problem/reason) (binding binding)
+			(let context (DiagnosticContext:new (function_sections (call no_function_sections)) (reason problem/reason) (binding binding)
 					(related (SourceLocation:new (file caller/file)
 							(start (transfer/start.sub base)) (end (transfer/end.sub base)))) (arguments (call no_argument_counts)) (argument_types (call no_argument_type_facts)) (integer_type 0u32) (declaration_kind 0u32) (boolean_operator 0u32)))
 			(return (BodyPlan:new (count 0i32) (file caller/file)
