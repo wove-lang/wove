@@ -1,0 +1,162 @@
+(module scalar_provenance_carrier_slot_fields
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Borrow initialized ordinary by-value payload fields from actual Carrier storage. Physical slot subpaths remain distinct from stored pointer/view referent backing and from whole-value field capability ownership.")
+
+	(use wove-file "../../../ir/expression/kinds.wove" (only (value place_borrow_kind)))
+
+	(use wove-file "../../records.wove" (only (type ScalarRecord) is_exclusive_carrier record_receiver_type
+		is_place_reference is_mutable_place_reference place_reference_target))
+
+	(use wove-file "../../expression_rows.wove" (only (type ScalarExpression)))
+
+	(use wove-file "../../places.wove" (only (type PlaceOrigin) same_binding))
+
+	(use wove-file "../context.wove" (only (type ProvenanceContext)))
+
+	(use wove-file "../types.wove" (only origin_free_value_type))
+
+	(use wove-file "../values.wove" (only (type ValueComponent) (type LoanOrigins) (type StorageOrigins)
+		provenance_value lookup_component_value proven_leaf_value intern_provenance_value retain_checked_shape))
+
+	(use wove-file "../sets.wove" (only singleton_origin_set))
+
+	(use wove-file "../leaf.wove" (only known_origin_transfer))
+
+	(use wove-file "../loans.wove" (only register_provenance_loan provenance_loan))
+
+	(use wove-file "./places.wove" (only current_carrier_place))
+
+	(use wove-file "./pointer_paths.wove" (only raw_pointer_boundary))
+
+	(use wove-file "./backing.wove" (only checked_grant_backing))
+
+	(use wove-file "./backing_paths.wove" (only checked_relative_backing_path))
+
+	(use wove-file "./backing_access.wove" (only normalized_grant_access))
+
+	(use wove-file "./recipes.wove" (only (type GrantRecipe) grant_recipe register_grant_recipe))
+
+	(use wove-file "./types.wove" (only (type GrantOwner) (type GrantState) same_grant_owner (value temporary_grant_owner)))
+
+	(use wove-file "./flow.wove" (only grant_state grant_has_child clear_grant_requirements put_grant_state))
+
+	(use wove-file "./derived.wove" (only acquire_derived_grant))
+
+	(use wove-file "./original.wove" (only acquire_original_grant))
+
+	(use wove-file "./raw_completion.wove" (only (type RawBorrowCompletion) incomplete_raw_borrow))
+
+	(fn carrier_slot_payload
+		(:doc "Replay only the checked static by-value field chain against the current complete actual Carrier payload. Origin-free parents prove their pure initialized children; retaining children require an actual exact component, never an invented pointee or source-name reconstruction.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
+			(place i32) (boundary i32) (payload u32) (remaining u32)) (returns u32)
+		(body
+			(if (remaining.eqz.or (place.ltz.or (place.to-u32.not-lt expressions.len))) (then (return 0u32)))
+			(if (place.eq boundary) (then (return payload)))
+			(let row expressions[place.to-u32])
+			(if ((row/kind.not-eq 52u32).or (row/first.ltz.or (row/first.to-u32.not-lt expressions.len))) (then (return 0u32)))
+			(let parent (call carrier_slot_payload (&mut context) &records &expressions row/first boundary payload remaining.dec))
+			(let fact (call provenance_value &context/values parent))
+			(if (fact/checked_shape.not.or (fact/type.not-eq (call record_receiver_type expressions[row/first.to-u32]/type))) (then (return 0u32)))
+			(if
+				(:doc "The exact already checked static field of a proven initialized pure value has no retained numeric or borrowing contents to reconstruct.")
+				((call origin_free_value_type &records fact/type).and (call origin_free_value_type &records row/type))
+				(then
+					(let value (call proven_leaf_value (&mut context/values) row/type))
+					(return (call retain_checked_shape (&mut context/values) value true))))
+			(let child (call lookup_component_value &context/values parent row/target))
+			(let value (call provenance_value &context/values child))
+			(if (value/checked_shape.not.or (value/type.not-eq row/type)) (then (return 0u32)))
+			(return child)))
+
+	(fn acquire_shared_carrier_slot
+		(:doc "The caller has proved this exact original readonly address of initialized current Carrier storage. Publish a fresh shared physical slot lease only after every current overlap passes; a passive readonly history or equal type cannot invoke this transition without that producer proof.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
+			(identity u32) (owner GrantOwner)) (returns bool)
+		(body
+			(let original (call provenance_loan &context/loans identity))
+			(let recipe (call grant_recipe &context/grant_recipes identity))
+			(let previous (call grant_state &context/flow/grants identity))
+			(if
+				(:doc "Only this actual original shared acquisition enters a vacant source site, without derived-origin collision, active reentry or retained descendants.")
+				((context/flow/grants/valid.not.or context/function_body.ltz).or
+					((original/known.not.or original/exclusive).or ((recipe/identity.not-eqz.or previous/active).or
+						(call grant_has_child &context/flow/grants identity))))
+				(then (return false)))
+			(for
+				(:doc "Another active occurrence cannot be overwritten at the fresh actual operand owner.")
+				(let state) &context/flow/grants/rows
+				(body (if (state/active.and (call same_grant_owner state/owner owner)) (then (return false)))))
+			(let backing (call checked_grant_backing (&mut context) &records &expressions identity))
+			(let none (GrantOwner:new (kind 0u8) (site -1i32) (field 0u32)))
+			(if ((call normalized_grant_access (&mut context) &records &expressions 0u32 none backing false 0u32).not) (then (return false)))
+			(call clear_grant_requirements (&mut context/flow/grants) identity)
+			(call put_grant_state (&mut context/flow/grants) (GrantState:new (identity identity) (parent 0u32)
+				(owner owner) (scope context/function_body) (exclusive false) (active true) (occupied true)))
+			(return true)))
+
+	(fn completed_carrier_slot_pointer
+		(:doc "An ordinary field address borrows the actual containing physical slot: an existing outer reference supplies its primary parent, while a named by-value Carrier supplies a checked original concrete root. Stored pointer hops and temporary physical roots keep their separate producers.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site i32)) (returns RawBorrowCompletion)
+		(body
+			(if (context/raw_formals/enabled.not.or (site.ltz.or (site.to-u32.not-lt expressions.len))) (then (return (call incomplete_raw_borrow false))))
+			(let row expressions[site.to-u32])
+			(if ((row/kind.not-eq place_borrow_kind).or ((call is_place_reference row/type).not)) (then (return (call incomplete_raw_borrow false))))
+			(if (row/projection.ltz.or (row/projection.to-u32.not-lt expressions.len)) (then (return (call incomplete_raw_borrow false))))
+			(let target (call place_reference_target &records row/type))
+			(if (call is_exclusive_carrier &records target) (then (return (call incomplete_raw_borrow false))))
+			(let root (call raw_pointer_boundary &expressions row/projection))
+			(if root.ltz (then (return (call incomplete_raw_borrow false))))
+			(let original expressions[root.to-u32])
+			(if ((call is_exclusive_carrier &records (call record_receiver_type original/type)).not) (then (return (call incomplete_raw_borrow false))))
+			(if
+				(:doc "A by-value address must preserve the exact selected field type. Reborrowing a stored pointer/view refers to different backing and must never become an address of its descriptor slot.")
+				(target.not-eq expressions[row/projection.to-u32]/type)
+				(then (return (call incomplete_raw_borrow false))))
+			(if
+				(:doc "Only the actual original checked named local or formal supplies this concrete storage namespace; no temporary holder receives a fabricated binding.")
+				(((original/kind.not-eq 6u32).and (original/kind.not-eq 2u32)).or
+					((call same_binding original/target (original/kind.eq 6u32) row/target row/borrowed_owner).not))
+				(then (return (call incomplete_raw_borrow true))))
+			(let place (call current_carrier_place &context &records &expressions root expressions.len))
+			(let exclusive (call is_mutable_place_reference row/type))
+			(if (place/known.not.or (exclusive.and place/exclusive.not)) (then (return (call incomplete_raw_borrow true))))
+			(let relative (call checked_relative_backing_path (&mut context/backing_paths) &records &expressions row/projection root))
+			(if relative.eqz (then (return (call incomplete_raw_borrow true))))
+			(let payload (call carrier_slot_payload (&mut context) &records &expressions row/projection root place/payload expressions.len))
+			(let checked (call known_origin_transfer &context payload))
+			(if checked/known.not (then (return (call incomplete_raw_borrow true))))
+			(let identity site.to-u32.inc)
+			(let owner (GrantOwner:new (kind temporary_grant_owner) (site site) (field 0u32)))
+			(let scope context/function_body)
+			(let loans (LoanOrigins:new (identity (call singleton_origin_set (&mut context/values/loan_sets) identity))))
+			(let children (([]ValueComponent 1):new (ValueComponent:new (key 0i32) (value payload))))
+			(let pointer (call intern_provenance_value (&mut context/values) row/type loans (StorageOrigins:new (identity 0u32)) &children))
+			(let value (call retain_checked_shape (&mut context/values) pointer true))
+			(let result (call known_origin_transfer &context value))
+			(if result/known.not (then (return (call incomplete_raw_borrow true))))
+			(if
+				(:doc "A borrowed outer role supplies the actual physical slot parent and its transitive stored-field fences. The checked static payload path is backing containment, not another stored descriptor grant.")
+				place/selector.not-eqz
+				(then
+					(let recipe (GrantRecipe:new (identity identity) (site site) (source root) (type row/type) (exclusive exclusive) (relative relative)))
+					(if ((call register_grant_recipe (&mut context/grant_recipes) &context/backing_paths context/formal_grants/source_limit recipe).not)
+						(then (return (call incomplete_raw_borrow true))))
+					(let parent (call grant_state &context/flow/grants place/selector))
+					(let requirements ([]u32:alloc 0))
+					(if ((call acquire_derived_grant (&mut context) &records &expressions identity place/selector owner parent/owner scope 0u32 &requirements).not)
+						(then (return (call incomplete_raw_borrow true)))))
+				(else
+					(if ((call register_provenance_loan (&mut context/loans) identity site
+						(PlaceOrigin:new (target row/target) (local row/borrowed_owner) (path row/projection)) exclusive).not)
+						(then (return (call incomplete_raw_borrow true))))
+					(if
+						(:doc "An original mutable slot address uses the existing root acquisition. A readonly address uses its separately proved current-place transition without upgrading the source's permission.")
+						exclusive
+						(then (if ((call acquire_original_grant (&mut context) &records &expressions identity owner scope).not)
+							(then (return (call incomplete_raw_borrow true)))))
+						(else (if ((call acquire_shared_carrier_slot (&mut context) &records &expressions identity owner).not)
+							(then (return (call incomplete_raw_borrow true))))))))
+			(return (RawBorrowCompletion:new (handled true) (result result)))))
+)
