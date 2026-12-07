@@ -14,7 +14,7 @@ Parameter counts, scalar types and declaration names are not substitutes.
 
 Exact paired JSON/human fixtures retain code, primary bytes and first-failure
 order. Direct metadata and reordered sections remain accepted. Existing parser,
-repeated-section, malformed returns, callable-type, missing-body and unexpected
+malformed returns, callable-type, missing-body and unexpected
 field errors remain controls. Imported UTF-8/CRLF files protect byte locations.
 Selected and unused foreign declarations retain their separate existing rules;
 their fixtures run through the public compiler and are excluded from source-only
@@ -27,3 +27,16 @@ transport, using the existing optional-record capacity helper. The packet unit
 protects namespace/shape validation, removal of stale unrelated facts, snapshot
 ownership and exact/short writer capacities. Renderers consume only retained
 facts and owned source snapshots.
+
+The duplicate-section diagnostic retains the original Source23 primary over the
+second whole `params` or `returns` form. At the original occupied-slot guard,
+the collector records its section tag and the actual previous row before the
+ordinary slots are discarded. That evidence reaches the same signature and
+registration transport. The packet names the repeated section and optionally
+labels the first whole form; absent or invalid evidence never causes a lookup
+or an invented declaration. Duplicate sections still precede missing sections
+and malformed parameter types. Repeated bodies and foreign fields keep their
+separate original failures. Matched presentations retain metadata-separated and
+imported CRLF earlier-form notes. Invalid simultaneous missing/duplicate facts
+fall back, while a valid duplicate with invalid optional provenance keeps its
+explanation and omits only the note.
