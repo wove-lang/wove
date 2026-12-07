@@ -1,0 +1,72 @@
+(module scalar_provenance_readonly_capture_grants
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Reify only actual initialized readonly capture roots with known original checked backing. Aliases retain one original shared anchor and unchanged histories, never a unique mutable owner or a new acquisition instance.")
+
+	(use wove-file "../../records.wove" (only (type ScalarRecord) is_readable_slice is_writable_slice is_place_reference is_mutable_place_reference))
+
+	(use wove-file "../../expression_rows.wove" (only (type ScalarExpression)))
+
+	(use wove-file "../context.wove" (only (type ProvenanceContext)))
+
+	(use wove-file "../values.wove" (only provenance_value))
+
+	(use wove-file "../sets.wove" (only known_origin_set origin_set_row origin_set_member))
+
+	(use wove-file "../loans.wove" (only provenance_loan))
+
+	(use wove-file "./recipes.wove" (only grant_recipe))
+
+	(use wove-file "./types.wove" (only (type GrantOwner) (type GrantState) (value temporary_grant_owner)))
+
+	(use wove-file "./flow.wove" (only copy_grant_flow grant_state put_grant_state))
+
+	(use wove-file "./backing.wove" (only checked_grant_backing))
+
+	(use wove-file "./backing_access.wove" (only normalized_grant_access))
+
+	(fn ensure_readonly_capture_grants
+		(:doc "The caller supplies an exact current checked readonly field snapshot. Publish all newly represented original shared roots atomically after current overlap checks; existing shared anchors must remain active, while unknown original paths preserve their existing untracked history semantics and gain no fabricated backing coverage.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (value u32)) (returns bool)
+		(body
+			(let fact (call provenance_value &context/values value))
+			(let pointer (call is_place_reference fact/type))
+			(if
+				(:doc "Only already initialized shared pointers/views enter this boundary. Neither a mutable descriptor nor known origin membership alone can create shared authority.")
+				((context/function_body.ltz.or fact/checked_shape.not).or
+					(((pointer.or (call is_readable_slice fact/type)).not).or
+						(((call is_mutable_place_reference fact/type).or (call is_writable_slice fact/type)).or
+							((call known_origin_set &context/values/loan_sets fact/direct_loans/identity).not))))
+				(then (return false)))
+			(let roots (call origin_set_row &context/values/loan_sets fact/direct_loans/identity))
+			(if (pointer.and roots/count.eqz) (then (return false)))
+			(let-mut candidate (call copy_grant_flow &context/flow/grants))
+			(for
+				(:doc "Readonly alternatives retain every possible original lender. A later invalid or expired root cannot partially publish an earlier anchor or revive a stale checked value.")
+				(let offset) (range 0u32 roots/count)
+				(body
+					(let identity (call origin_set_member &context/values/loan_sets (roots/first.add offset)))
+					(let state (call grant_state &candidate identity))
+					(if
+						(:doc "An already represented readonly capture keeps its original shared anchor and mode. No alias owner transfer or exclusive authority copy occurs.")
+						state/identity.not-eqz
+						(then
+							(if (state/active.not.or state/exclusive) (then (return false)))
+							(continue)))
+					(let original (call provenance_loan &context/loans identity))
+					(let recipe (call grant_recipe &context/grant_recipes identity))
+					(if
+						(:doc "Only an unchanged real original shared loan can acquire a shared anchor; an unrepresented derived recipe, abstract namespace collision or mutable original cannot be laundered into readonly capture authority.")
+						((original/known.not.or original/exclusive).or
+							((recipe/identity.not-eqz.or original/site.ltz).or (identity.gt context/formal_grants/source_limit)))
+						(then (return false)))
+					(let backing (call checked_grant_backing (&mut context) &records &expressions identity))
+					(if (backing/known.not.or backing/path.eqz) (then (continue)))
+					(let none (GrantOwner:new (kind 0u8) (site -1i32) (field 0u32)))
+					(if ((call normalized_grant_access (&mut context) &records &expressions 0u32 none backing false 0u32).not) (then (return false)))
+					(call put_grant_state (&mut candidate) (GrantState:new (identity identity) (parent 0u32)
+						(owner (GrantOwner:new (kind temporary_grant_owner) (site original/site) (field 0u32)))
+						(scope context/function_body) (exclusive false) (active true) (occupied true)))))
+			(set context/flow/grants (move candidate))
+			(return true)))
+)
