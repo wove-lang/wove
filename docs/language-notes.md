@@ -1055,6 +1055,13 @@ Parameterless constructors stay single-line blocks; `:alloc` retains its existin
 layout. The profile field is `format.constructorLines`; this rule is on
 by default and can be disabled with `--no-constructor-lines` or `--no-defaults`.
 
+`wovec format --call-lines` starts each executable `(call ...)` on its own
+indented line, including calls inside bindings, returns, conditions, constructor
+fields, array elements and other calls. Following operands resume on a new line
+at their containing level. Metadata payloads and fields named `call` retain their
+layout. The profile field is `format.callLines`; this rule is on by default and
+can be disabled with `--no-call-lines` or `--no-defaults`.
+
 `wovec format --struct-lines` puts direct struct sections and each entry in
 `fields` on their own lines and surrounds declarations with blank lines between
 sibling sections. An enclosing closer stays attached. It keeps the opening `struct` and name together,
