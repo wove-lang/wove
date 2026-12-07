@@ -195,8 +195,15 @@ their original nodes and metadata.
 
 ## C emission and source graph
 
-The [C emitter](emit/c.wove) consumes a checked tree, its module result,
-and the selected declaration indices.
+The [local C emitter](emit/c.wove) consumes a checked tree, its module result,
+and the selected declaration indices to write a complete translation unit.
+Local and graph probes retain this combined-C path. Installed `build` and `test`
+use [module generation](driver/generation/emit.wove) to render module C/header
+fragments, type-only headers, and runtime/product support from the checked graph.
+[Aggregation units](emit/aggregation/plan.wove) include those inputs for native
+compilation; the driver compiles the units to objects and links the ordered
+objects with configured native inputs. See the
+[module emission contract](emit/modules/README.md).
 
 The [C name generator](emit/text.wove) writes `wg<role><id>_<name>`.
 IDs are unpadded [Base62](hashing/base62.wove) ordinals. Unnamed symbols end
@@ -223,7 +230,7 @@ for lookup fingerprints alongside exact declaration, layout, and specialization 
 `fnv1a_u32_le` updates it with four little-endian bytes. Callers supply
 their existing seeds and separators.
 
-The result gives the written count and a view-relative span. Successful
+Local emission returns the written count and a view-relative span. Successful
 emission spans the module. A failure preserves the destination bytes and
 uses the originating span. Tree and module diagnostics keep their codes.
 
@@ -345,7 +352,7 @@ seed lowers that entry and its imports directly to C for `build/stage-1/wovec`.
 That compiler runs its native `build` command on the same entry to build
 `build/stage-2/wovec`, which repeats the process for the final compiler.
 The Python seed compiles one C translation unit with Clang. The native
-generations compile their prepared include units and link the ordered objects.
+generations compile their prepared aggregation units and link the ordered objects.
 
 Native compiler build commands enable the public `--time` report on stderr,
 including `make stage-2` in CI / Zero. The report separates source loading,

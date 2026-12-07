@@ -68,8 +68,15 @@ site using the prepared bridge include facts; Clang evaluates native source.
 Preparation finishes before the two pure measurement/writing passes. Temporary
 per-interface coverage is discarded after selecting body additions.
 
-The native compilation boundary is an aggregation `unit-N.c`. It selects the
-function linkage once, emits only its inputs' prepared native context in authored
+The native compilation boundary is an aggregation `unit-N.c`. The
+[native driver](../../driver/native/prepare.wove) prepares an object compile for
+each manifest-selected unit and one ordered link with the configured native
+inputs. Clang may also compile caller-owned source inputs during that final
+invocation. Module fragments and type headers are include inputs, not separate
+object jobs.
+
+Each aggregation unit selects function linkage once, emits only its inputs'
+prepared native context in authored
 header order, then includes the runtime before any generated module
 fragments. A complete single unit can use private generated linkage; several
 units use external linkage. The library wrapper unit enables checked-view
