@@ -44,3 +44,36 @@ and an incompatible owned move. Neither requires an expectation adoption.
 The reviewed actuale08 parent is reused with explicit current IO/seed/cache/
 module-constant/parser and test deltas; no old product is relabeled as whole
 current master and no parent build is made solely for attribution.
+
+## Selected call results
+
+Issue [#2298](https://github.com/wove-lang/wove/issues/2298) retains reason 54
+for a selected ordinary/plain or checked-callable result at the exact value
+of an already checked push/try-push. The unchanged projector corroborates the
+original node/span and copied exact closed element seed against the checked
+owner's canonical slot. The expected element can be any exact closed builtin;
+it is never inferred as u32 from the operation. Both existing deferred exits
+publish that same rejection proof without inspecting outcomes again.
+
+The selected-call fixtures cover all four operation spellings, selected target
+lanes, Boolean expected and floating actual types, both rejection orders,
+indexed/field receivers, exact generic owning slots and physical UTF-8/CRLF
+spans. Matching-result argument/arity failures and receiver permission/loan,
+outcome, operation-result and unknown/native/nominal/owning exclusions retain
+their prior diagnostics. Specialized wrong-result targets remain outside the
+existing plain-target lane; their matching values remain accepted.
+
+Sixteen useful result explanations and fifteen exact rejecting controls have
+paired public observations and 29 exact graph cases. Four accepted programs
+retain matching builtin, nominal, generic and native-alias element identity.
+The builtin, nominal and generic programs run through the existing strict
+sanitizer native recipe and check actual pushed values/lengths. The native-alias
+parameter/result fixture checks admission but its main does not invoke that
+parameterized helper; no runtime claim is made for that body. Native aliases
+use the public compiler's real header context, not an unavailable source-probe
+provider. Existing literal/binding controls remain in use.
+
+Only the old call-result pair and graph adopt reason 54 at bytes 289..299.
+The old call-argument pair/graph retains reason 12 and bytes 312..316 because
+the result already matches its i32 element. No checking, ownership, resolver,
+type admission, diagnostic reason or runtime mechanism changes.

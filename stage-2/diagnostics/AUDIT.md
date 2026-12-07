@@ -1316,3 +1316,17 @@ retained expectations, earlier contexts and result-before-argument
 order remain unchanged. Paired fixtures cover admitted spellings/targets,
 correct-u32 acceptance, byte spans and native/nominal/ownership/other-role
 exclusions without new semantic admission or diagnostic transport.
+
+### Call results at checked pushed-element roots (#2298)
+
+Selected ordinary/plain and checked-callable result failures delegate to the
+unchanged push-value projector for reason 54. Original call/target/node/span,
+copied exact closed element seed and canonical owning-slot identity remain
+authoritative after receiver permission/loan, outcome and operation-result
+checks. Both deferred exits publish the same proof without another lookup,
+parent completion or outcome inspection. The old call-result consumers adopt
+reason 54; matching-result call-argument consumers retain reason 12. Generic
+slots require exact current facts, specialized target resolution stays closed,
+and native/nominal/owning or unrelated failures retain their prior paths.
+Paired/graph fixtures and strict native accepted-value programs protect the
+bounded contract without new reason, type, admission or runtime mechanism.
