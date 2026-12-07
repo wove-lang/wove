@@ -14,6 +14,8 @@ UBSan remain enabled. Each successful case returns 42.
 
 The remaining cases distinguish shared-to-mutable escalation, immutable caller
 storage, ordered overlapping call loans (including the earlier-loan span),
-returned loans, callable signatures and stored-reference fields. Rejected
-programs retain their exact authored diagnostic locations. Managed owner and
+shared and mutable returned loans, callable signatures and stored-reference
+fields. Mutable stored-reference controls cover a native integer, a substituted
+native integer and a complete native record; their call-scoped helper capability
+does not grant retention in a Carrier. Rejected programs retain their exact authored diagnostic locations. Managed owner and
 existing native record suites remain separate regression controls.
