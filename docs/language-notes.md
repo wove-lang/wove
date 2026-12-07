@@ -1097,3 +1097,9 @@ It is enabled by default and follows the same independent selection rules.
 regardless of its original operand position. This initial rule joins simple
 nominal names outside generic and disabled forms; other constructors stay
 explicit. The rule is enabled by default and independently selectable.
+
+`format --array-constructors` (profile `format.arrayConstructors`) emits complete
+array constructor heads: `([]:new ([] u8 8) ...)` becomes
+`(([] u8 8):new ...)`. The independent type compaction rule then produces
+`(([]u8 8):new ...)`. Extents and metadata are retained. The preference is enabled
+by default and can be selected independently after `--no-defaults`.
