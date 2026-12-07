@@ -17,15 +17,19 @@
 
 	(struct ProvenanceEvaluation
 		(:doc "Only current scratch prefixes are readable. The authoritative checker resets them per statement/pass, retains outer temporaries across inner scopes and copies them independently at expression branches.")
-		(fields (active bool) (valid bool) (evaluated u32) (retained u32)
-			(values ([] EvaluatedProvenance)) (temporaries ([] ProvenanceTemporary))))
+		(fields (active bool) (valid bool) (evaluated u32) (retained u32) (held u32)
+			(values ([] EvaluatedProvenance)) (temporaries ([] ProvenanceTemporary)) (holders ([] ProvenanceHolder))))
+
+	(struct ProvenanceHolder
+		(:doc "A typed producer explicitly retains one materialized whole carrier's physical slot through the current full-expression evaluation. This record supplies retention only; current bundle occupancy and permission remain separate authorities.")
+		(fields (site i32) (type u32) (value u32) (proof u32)))
 
 	(fn new_provenance_evaluation
 		(:doc "Start inactive scratch without manufacturing current expression facts or temporary loans.")
 		(params) (returns ProvenanceEvaluation)
 		(body
-			(return (ProvenanceEvaluation:new (active false) (valid true) (evaluated 0u32) (retained 0u32)
-				(values ([]EvaluatedProvenance:alloc 0)) (temporaries ([]ProvenanceTemporary:alloc 0))))))
+			(return (ProvenanceEvaluation:new (active false) (valid true) (evaluated 0u32) (retained 0u32) (held 0u32)
+				(values ([]EvaluatedProvenance:alloc 0)) (temporaries ([]ProvenanceTemporary:alloc 0)) (holders ([]ProvenanceHolder:alloc 0))))))
 
 	(fn begin_provenance_evaluation
 		(:doc "Discard all earlier-pass snapshots at an actual statement evaluation boundary, never while a later operand or outer expression still retains loans.")
@@ -33,7 +37,7 @@
 		(body
 			(if
 				(:doc "Resetting active evaluation would shorten a live operand's lifetime.")
-				(evaluation/active.or evaluation/retained.not-eqz)
+				(evaluation/active.or (evaluation/retained.not-eqz.or evaluation/held.not-eqz))
 				(then (set evaluation/valid false) (return false)))
 			(set evaluation/active true)
 			(set evaluation/evaluated 0u32)
@@ -48,6 +52,7 @@
 			(set copied/valid source/valid)
 			(set copied/evaluated source/evaluated)
 			(set copied/retained source/retained)
+			(set copied/held source/held)
 			(let values &source/values)
 			(for
 				(:doc "Only actual current expression snapshots belong to either branch.")
@@ -58,6 +63,10 @@
 				(:doc "Releasing a nested consumer in one branch cannot shorten its sibling's inherited temporary obligations.")
 				(let index) (range 0u32 source/retained)
 				(body (copied/temporaries.push temporaries[index])))
+			(for
+				(:doc "Physical holders follow the same actual evaluation snapshot as branch-local current facts; immediate operand release cannot remove them.")
+				(let index) (range 0u32 source/held)
+				(body (copied/holders.push (call provenance_holder &source index))))
 			(return (move copied))))
 
 	(fn end_provenance_evaluation
@@ -66,7 +75,7 @@
 		(body
 			(if
 				(:doc "An unfinished consumer cannot be discarded by closing a statement or inner expression block.")
-				(evaluation/active.not.or evaluation/retained.not-eqz)
+				(evaluation/active.not.or (evaluation/retained.not-eqz.or evaluation/held.not-eqz))
 				(then (set evaluation/valid false) (return false)))
 			(set evaluation/active false)
 			(set evaluation/evaluated 0u32)
@@ -95,6 +104,53 @@
 			(set evaluation/active false)
 			(set evaluation/evaluated 0u32)
 			(set evaluation/retained 0u32)
+			(set evaluation/held 0u32)
+			(return true)))
+
+	(fn provenance_holder
+		(:doc "Copy one holder from the readable current prefix; stale scratch suffixes and historical origin membership are not holder evidence.")
+		(params (evaluation &ProvenanceEvaluation) (index u32)) (returns ProvenanceHolder)
+		(body (let holders &evaluation/holders) (return holders[index])))
+
+	(fn provenance_holder_capacity
+		(:doc "End the immutable holder backing's loan before its independent owner may grow.")
+		(params (evaluation &ProvenanceEvaluation)) (returns u32)
+		(body (let holders &evaluation/holders) (return holders.len)))
+
+	(fn retain_provenance_holder
+		(:doc "Retain a producer-validated whole carrier holder at this actual evaluation boundary. The caller must prove its exact typed payload, complete occurrence proof and current owner before publishing this retention metadata.")
+		(params (evaluation (mut ProvenanceEvaluation)) (holder ProvenanceHolder)) (returns bool)
+		(body
+			(if
+				(:doc "Unknown payloads, absent proofs and inactive scratch cannot establish physical storage lifetime.")
+				((evaluation/valid.not.or evaluation/active.not).or
+					((holder/site.ltz.or holder/type.eqz).or (holder/value.eqz.or holder/proof.eqz)))
+				(then (return false)))
+			(for
+				(:doc "Replaying the same actual holder does not create another instance. Alternative branch payloads retain separate metadata without granting definite occupancy.")
+				(let index) (range 0u32 evaluation/held)
+				(body
+					(let old (call provenance_holder &evaluation index))
+					(if ((old/site.eq holder/site).and ((old/type.eq holder/type).and ((old/value.eq holder/value).and (old/proof.eq holder/proof)))) (then (return true)))))
+			(if
+				(:doc "Reuse bounded scratch backing without exposing ended holders from an earlier statement or solver pass.")
+				(evaluation/held.lt (call provenance_holder_capacity &evaluation))
+				(then (let holders (&mut evaluation/holders)) (holders.set evaluation/held holder))
+				(else (evaluation/holders.push holder)))
+			(set evaluation/held evaluation/held.inc)
+			(return true)))
+
+	(fn merge_provenance_holders
+		(:doc "Union physical retention from actual normal expression branches only. This never joins access permission or current whole-value occupancy; those remain in the independently joined grant flow.")
+		(params (destination (mut ProvenanceEvaluation)) (source &ProvenanceEvaluation)) (returns bool)
+		(body
+			(if (source/valid.not.or source/active.not) (then (return false)))
+			(for
+				(:doc "Only the readable current holder prefix participates; a dead arm contributes no holder or fabricated runtime instance.")
+				(let index) (range 0u32 source/held)
+				(body
+					(let holder (call provenance_holder &source index))
+					(if ((call retain_provenance_holder (&mut destination) holder).not) (then (return false)))))
 			(return true)))
 
 	(fn evaluated_provenance
