@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "stage-1"))
 from compiler import metadata_enabled, selected_declarations
-from syntax import TOKEN as SEED_TOKEN, Atom, IndexedReceiver, parse, type_prefix_form
+from syntax import TOKEN as SEED_TOKEN, Atom, Form, IndexedReceiver, parse, type_prefix_form
 
 KINDS = {"open": 40, "close": 41, "atom": 1, "string": 2, "character": 4}
 SEED_ATOM = r'(?P<atom>[^\s();"`]+)'
@@ -194,9 +194,22 @@ def rendered_shape(node):
 	node = type_prefix_form(node)
 	if isinstance(node, Atom):
 		return (node.text, node.quoted)
+	operands = list(node.operands)
+	# Function header layout moves only the first params and returns sections ahead of the other fields.
+	if node.tag == "fn" and node.names:
+		header = []
+		# A leading generic section is part of the required opening order.
+		if operands and isinstance(operands[0], Form) and operands[0].tag == "generic":
+			header.append(operands.pop(0))
+		for tag in ("params", "returns"):
+			for index, field in enumerate(operands):
+				if isinstance(field, Form) and field.tag == tag:
+					header.append(operands.pop(index))
+					break
+		operands = header + operands
 	return (node.tag, tuple(rendered_shape(name) for name in node.names),
 			tuple(rendered_shape(entry) for entry in node.metadata),
-			tuple(rendered_shape(operand) for operand in node.operands))
+			tuple(rendered_shape(operand) for operand in operands))
 
 
 # Check exact layout, reparsing, and a byte-identical second render.

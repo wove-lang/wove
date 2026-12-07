@@ -4,7 +4,7 @@
 	(:doc "Select authored header operands without modifying source-tree links or spans.")
 
 	(use wove-file "../scan.wove" (only (type SourceNode) head_matches first_ordinary_child
-		inside_function_body inside_module_initializer is_metadata_form))
+		inside_function_body inside_module_initializer is_metadata_form declaration_context is_wove_name (value fn_head)))
 	(use wove-file "./model.wove" (only (type RenderOptions)))
 
 	(let if_word "if")
@@ -51,12 +51,119 @@
 					(current.set next)))
 			(return current)))
 
+	(struct FunctionHeader
+		(:doc "Select existing name, generic, parameter and return siblings for an actual function declaration.")
+		(fields (name i32) (generic i32) (parameters i32) (returns i32) (active bool)))
+
+	(let generic_word "generic")
+	(let params_word "params")
+	(let returns_word "returns")
+
+	(fn function_header
+		(:doc "Find the first signature sections without changing duplicate fields or opaque fn-shaped payloads.")
+		(params (source &[]u8) (nodes &[]SourceNode) (owner SourceNode) (options RenderOptions)) (returns FunctionHeader)
+		(body
+			(if ((options/function_headers.not).or (owner/kind.not-eq 40u32)) (then (return FunctionHeader:alloc)))
+			(let head nodes[owner/first_child.to-u32])
+			(if
+				(:doc "Only actual Wove and C function declarations have a named signature header.")
+				(((call head_matches &source head &fn_head).not).or
+					((call declaration_context &source &nodes owner 2u32).eqz))
+				(then (return FunctionHeader:alloc)))
+			(let name (call first_ordinary_child &source &nodes head))
+			(if (name.ltz.or ((call is_wove_name &source nodes[name.to-u32]).not)) (then (return FunctionHeader:alloc)))
+			(let-mut generic -1i32)
+			(let first (call first_ordinary_child &source &nodes nodes[name.to-u32]))
+			(if
+				(:doc "A required generic opening stays before signature sections; later misplaced generic forms are never promoted.")
+				(first.not-ltz.and (nodes[first.to-u32]/kind.eq 40u32))
+				(then
+					(if (call head_matches &source nodes[nodes[first.to-u32]/first_child.to-u32] &generic_word)
+						(then (generic.set first)))))
+			(let-mut parameters -1i32)
+			(let-mut returns -1i32)
+			(let-mut child nodes[name.to-u32]/next_sibling)
+			(while
+				(:doc "Choose each section once while leaving all other children, including duplicates, in their authored order.")
+				child.not-ltz
+				(body
+					(let field nodes[child.to-u32])
+					(if
+						(:doc "A signature section is a direct complete form with its exact tag.")
+						(field/kind.eq 40u32)
+						(then
+							(let tag nodes[field/first_child.to-u32])
+							(if (parameters.ltz.and (call head_matches &source tag &params_word)) (then (parameters.set child)))
+							(if (returns.ltz.and (call head_matches &source tag &returns_word)) (then (returns.set child)))))
+					(child.set field/next_sibling)))
+			(return (FunctionHeader:new (name name) (generic generic) (parameters parameters) (returns returns) (active true)))))
+
+	(fn selected_header_node
+		(:doc "Match an optional selected sibling by its unique authored opening span.")
+		(params (nodes &[]SourceNode) (node SourceNode) (index i32)) (returns bool)
+		(body (return (index.not-ltz.and (node/start.eq nodes[index.to-u32]/start)))))
+
+	(fn function_remainder
+		(:doc "Skip the selected name and signature sections while retaining every other original sibling exactly once.")
+		(params (nodes &[]SourceNode) (first i32) (header FunctionHeader)) (returns i32)
+		(body
+			(let-mut next first)
+			(while
+				(:doc "Each skip follows one original successor; a nonselected child resumes ordinary traversal.")
+				next.not-ltz
+				(body
+					(if ((((next.eq header/name).or (next.eq header/generic)).or ((next.eq header/parameters).or (next.eq header/returns))).not)
+						(then (return next)))
+					(next.set nodes[next.to-u32]/next_sibling)))
+			(return next)))
+
+	(fn function_header_next
+		(:doc "Schedule tag, name, required generics, params and returns before the untouched remainder of a function declaration.")
+		(params (nodes &[]SourceNode) (owner SourceNode) (node SourceNode) (header FunctionHeader)) (returns i32)
+		(body
+			(let head nodes[owner/first_child.to-u32])
+			(if (node/start.eq head/start) (then (return header/name)))
+			(if
+				(:doc "An existing leading generic section must precede every parameter and return section.")
+				((call selected_header_node &nodes node header/name).and header/generic.not-ltz)
+				(then (return header/generic)))
+			(if
+				(:doc "The name or completed generic opening advances to the first available signature section.")
+				((call selected_header_node &nodes node header/name).or (call selected_header_node &nodes node header/generic))
+				(then
+					(if header/parameters.not-ltz (then (return header/parameters)))
+					(if header/returns.not-ltz (then (return header/returns)))
+					(return (call function_remainder &nodes head/next_sibling header))))
+			(if
+				(:doc "Parameter completion advances to returns even when the authored sections were reversed.")
+				(call selected_header_node &nodes node header/parameters)
+				(then
+					(if header/returns.not-ltz (then (return header/returns)))
+					(return (call function_remainder &nodes head/next_sibling header))))
+			(if
+				(:doc "After the signature, resume the original direct-child chain and skip only selected header nodes.")
+				(call selected_header_node &nodes node header/returns)
+				(then (return (call function_remainder &nodes head/next_sibling header))))
+			(return (call function_remainder &nodes node/next_sibling header))))
+
 	(fn header_gap
 		(:doc "Return zero for an attached header operand, one for a remaining field, two for an attached suffix, and minus one for ordinary layout.")
 		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32) (options RenderOptions)) (returns i32)
 		(body
 			(if ((kind.eq 41u32).or node/parent.ltz) (then (return -1i32)))
 			(let owner nodes[node/parent.to-u32])
+			(let header (call function_header &source &nodes owner options))
+			(if
+				(:doc "Function header slots take precedence over separate-field layout and authored line breaks.")
+				header/active
+				(then
+					(if (node/start.eq nodes[owner/first_child.to-u32]/start) (then (return -1i32)))
+					(if
+						(:doc "The name, required generics and selected signature sections share the opening line.")
+						(((call selected_header_node &nodes node header/name).or (call selected_header_node &nodes node header/generic)).or
+							((call selected_header_node &nodes node header/parameters).or (call selected_header_node &nodes node header/returns)))
+						(then (return 0i32)))
+					(return 1i32)))
 			(let condition (call condition_operand &source &nodes owner options))
 			(if condition.ltz (then (return -1i32)))
 			(if (node/start.eq nodes[owner/first_child.to-u32]/start) (then (return -1i32)))
@@ -72,6 +179,8 @@
 		(body
 			(if node/parent.ltz (then (return node/next_sibling)))
 			(let owner nodes[node/parent.to-u32])
+			(let header (call function_header &source &nodes owner options))
+			(if header/active (then (return (call function_header_next &nodes owner node header))))
 			(let condition (call condition_operand &source &nodes owner options))
 			(if condition.ltz (then (return node/next_sibling)))
 			(let head nodes[owner/first_child.to-u32])
@@ -92,7 +201,7 @@
 		(:doc "Flatten authored whitespace inside a selected header operand while preserving nested metadata boundaries.")
 		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (options RenderOptions)) (returns bool)
 		(body
-			(if options/condition_headers.not (then (return false)))
+			(if (options/condition_headers.not.and options/function_headers.not) (then (return false)))
 			(let-mut current node)
 			(while
 				(:doc "Only the selected operand's descendants share its header line; metadata keeps its own layout rules.")
@@ -100,6 +209,12 @@
 				(body
 					(if (call is_metadata_form &source &nodes current) (then (return false)))
 					(let owner nodes[current/parent.to-u32])
+					(let header (call function_header &source &nodes owner options))
+					(if
+						(:doc "Selected generic, parameter and return sections compact ordinary inner gaps while nested metadata remains independently formatted.")
+						(header/active.and (((call selected_header_node &nodes current header/generic).or (call selected_header_node &nodes current header/parameters)).or
+							(call selected_header_node &nodes current header/returns)))
+						(then (return true)))
 					(let condition (call condition_operand &source &nodes owner options))
 					(if
 						(:doc "An exact original span identifies the selected direct condition.")
