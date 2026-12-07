@@ -1330,3 +1330,18 @@ slots require exact current facts, specialized target resolution stays closed,
 and native/nominal/owning or unrelated failures retain their prior paths.
 Paired/graph fixtures and strict native accepted-value programs protect the
 bounded contract without new reason, type, admission or runtime mechanism.
+
+### Typed for-range upper bounds (#2301)
+
+Reason 69 retains exact upper-root mismatch facts before EntryRead becomes
+BodyPlan, including selected ordinary/plain and checked-callable results at
+both deferred exits. Source/header links, completed lower type and the original
+primary establish the contract without a completed loop row, recheck or resolver.
+Expected i32/u32/u64 and unequal closed actual types share existing two-type
+transport; known original lower evidence is copied into the owned packet. The
+lower expression, its arguments and its later supported-width guard keep their
+priority; unsupported lower admission remains a separate issue. The one width
+graph adopts context without changing code/span; nested errors, namespaces,
+ownership/control cases and unknown/native/nominal identities retain their
+prior outcomes. Focused loop/diagnostic fixtures, packet units and signed/
+unsigned native controls validate this slice without historical array replay.
