@@ -534,9 +534,17 @@ This first slice covers ordinary whole structs, including inline nested,
 imported and specialized layouts. Mixed cleanup-owning Carriers, partial takes,
 array/enum/optional storage of Carriers, native retention and asynchronous
 transport remain closed. Existing shared capture representation limits still
-apply. An initialized shared `&Carrier` field can be copied and transported;
-traversing it into affine pointee capability fields needs the separate
-[referenced-slot mapping](https://github.com/wove-lang/wove/issues/2381).
+apply. An initialized shared `&Carrier` field can be copied, read and passed to
+ordinary synchronous helpers while its actual target remains live. The slot
+holding the pointer, the referenced Carrier slot and its backing buffers retain
+their separate lifetime and permission requirements. Shared access never copies
+or transfers the target's mutable capabilities.
+
+Immutable original-formal projections and unchanged shared forwarding preserve
+these requirements, including through existing shared wrapper formals. Mutable,
+reassigned or ambiguous delegated aliases and recursive paths that follow
+stored pointers remain unsupported. Unused recursive reference fields do not
+require traversing their targets.
 Stored mutable references to affine pointees and helper results `&Carrier` or
 `(mut Carrier)` remain closed, including unused and specialized declarations.
 Direct Carrier-reference helper parameters retain the supported rules above.
