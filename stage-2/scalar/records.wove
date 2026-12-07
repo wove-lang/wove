@@ -28,7 +28,7 @@
 
 	(use wove-file "./descriptor/kinds.wove" (only (value optional_descriptor_name)))
 
-	(use wove-file "../diagnostics/context.wove" (only (value duplicate_struct_field_declaration) (value duplicate_enum_variant_declaration) (type SourceLocation) no_source_location no_call_arity (value invalid_integer_spelling) (value integer_literal_out_of_range) (value struct_field_initializer_value_count)))
+	(use wove-file "../diagnostics/context.wove" (only (value layout_recursive_by_value) (value duplicate_struct_field_declaration) (value duplicate_enum_variant_declaration) (type SourceLocation) no_source_location no_call_arity (value invalid_integer_spelling) (value integer_literal_out_of_range) (value struct_field_initializer_value_count)))
 
 	(use wove-file "../source/type_forms.wove" (only reference_mode read_type_structure read_type_shape array_view_type is_borrowed_array_target))
 
@@ -229,7 +229,7 @@
 		(fields (row i32) (field i32) (element bool)))
 	(struct LayoutCheck
 		(:doc "Preserve the defining source span of a record layout failure.")
-		(fields (file i32) (start u32) (end u32) (error u32)))
+		(fields (file i32) (start u32) (end u32) (error u32) (reason u32) (declaration_location SourceLocation)))
 
 	(fn is_record_type
 		(:doc `Recognize value types represented by registered layouts.
@@ -4242,9 +4242,30 @@
 			(let parts (call form_parts &source &nodes member))
 			(let spelling nodes[parts/operands.to-u32])
 			(let base layout/source_base)
-			(return (LayoutCheck:new (file layout/file)
+			(return (LayoutCheck:new (reason 0u32) (declaration_location (call no_source_location)) (file layout/file)
 				(start (spelling/start.sub base))
 				(end (spelling/end.sub base)) (error error)))))
+
+	(fn layout_cycle_error
+		(:doc "Retain the original visiting-child rejection and optional selected repeated definition without reconstructing the active edge path.")
+		(params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord) (member SourceNode) (child ScalarRecord))
+		(returns LayoutCheck)
+		(body
+			(let-mut problem (call layout_error &source &nodes layout member 23u32))
+			(problem/reason.set layout_recursive_by_value)
+			(if
+				(:doc "Only an actual selected Wove or payload-enum defining name can provide optional provenance; synthetic rows remain unnamed.")
+				(child/file.ltz.or (child/name.not-gtz.or ((child/name.not-lt nodes.len.to-i32).or
+					(child/native.not-eqz.and ((call is_payload_enum child).not)))))
+				(then (return problem)))
+			(let name nodes[child/name.to-u32])
+			(if
+				(:doc "Normalize the already retained definition in its own file; missing or invalid source bounds never borrow the closing field's owner.")
+				((name/kind.not-eq 1u32).or ((name/start.lt child/source_base).or ((name/end.not-gt name/start).or (name/end.gt source.len))))
+				(then (return problem)))
+			(problem/declaration_location.set (SourceLocation:new (file child/file)
+				(start (name/start.sub child/source_base)) (end (name/end.sub child/source_base))))
+			(return problem)))
 
 	(fn enter_layout
 		(:doc "Mark a layout active and start with its first member or its array element dependency.")
@@ -4338,7 +4359,7 @@
 											layout member 23u32))))
 									(field.set member/next_sibling)))))
 					(row.set row.inc)))
-			(return (LayoutCheck:new (file -1i32) (start 0u32) (end 0u32) (error 0u32)))))
+			(return (LayoutCheck:new (reason 0u32) (declaration_location (call no_source_location)) (file -1i32) (start 0u32) (end 0u32) (error 0u32)))))
 
 	(fn finish_layout_ownership
 		(:doc "Classify owning members after their layout dependencies are complete.")
@@ -4347,7 +4368,7 @@
 		(returns LayoutCheck)
 		(body
 			(let layout records[row.to-u32])
-			(let ok (LayoutCheck:new (file -1i32) (start 0u32) (end 0u32) (error 0u32)))
+			(let ok (LayoutCheck:new (reason 0u32) (declaration_location (call no_source_location)) (file -1i32) (start 0u32) (end 0u32) (error 0u32)))
 			(if
 				(:doc "A shared-reference adapter retains its explicit nonowning initialized capability and has no source member chain or pointee cleanup dependency.")
 				(call is_reference_element_layout layout)
@@ -4448,7 +4469,7 @@
 			(marks (mut []u8)) (stack (mut []LayoutVisit)))
 		(returns LayoutCheck)
 		(body
-			(let ok (LayoutCheck:new (file -1i32) (start 0u32) (end 0u32) (error 0u32)))
+			(let ok (LayoutCheck:new (reason 0u32) (declaration_location (call no_source_location)) (file -1i32) (start 0u32) (end 0u32) (error 0u32)))
 			(let-mut root 0i32)
 			(let-mut written 0i32)
 			(while
@@ -4536,10 +4557,10 @@
 																(body
 																	(parent_depth.set parent_depth.dec)
 																	(parent.set stack[parent_depth.to-u32]/row)))
-															(return (call layout_error &source &nodes
-																records[parent.to-u32] member 23u32))))
-													(return (call layout_error &source &nodes
-														layout member 23u32))))
+															(return (call layout_cycle_error &source &nodes
+																records[parent.to-u32] member records[child.to-u32]))))
+													(return (call layout_cycle_error &source &nodes
+														layout member records[child.to-u32]))))
 											(if
 												(:doc "Revisit this layout after ordering the unvisited child.")
 												mark.eqz
@@ -4559,7 +4580,7 @@
 			(if
 				(:doc "Scalar-only modules have no layout work or scratch allocation.")
 				count.eqz
-				(then (return (LayoutCheck:new (file -1i32) (start 0u32) (end 0u32) (error 0u32)))))
+				(then (return (LayoutCheck:new (reason 0u32) (declaration_location (call no_source_location)) (file -1i32) (start 0u32) (end 0u32) (error 0u32)))))
 			(let-mut marks ([]u8:alloc count.to-u32))
 			(let-mut stack ([]LayoutVisit:alloc count.to-u32))
 			(return (call walk_record_layouts &source &nodes
