@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Shared array-view fields
 
-`cases.tsv` uses the ordinary installed-compiler runner. The four native cases
+`cases.tsv` uses the ordinary installed-compiler runner. The native cases
 retain the suite's `-O3`, strict warnings, ASan and UBSan flags and return 42.
 
 `values.wove` observes bool, u32 and nominal record elements through compact and
@@ -17,7 +17,12 @@ copied value. Its replacement uses the existing named-result storage contract.
 The failure cases retain exact authored diagnostic locations for element and
 nominal mismatches, readonly access through a mutable holder, lender movement and
 mutation, a replacement loan surviving its inner scope, local escape and a false
-`from` origin. Mutable view fields retain their existing type rejection.
+`from` origin.
+
+`mutable-field.wove` exercises the move-only Carrier support for a mutable u32
+view field. It writes through the initialized field, ends the Carrier's block,
+then reads and writes the original backing again. Its native result depends on
+both the field mutation and restored backing access.
 
 The two metadata cases preserve the existing public invariant report: direct
 fixed-backed bool views satisfy length bounds, while an inapplicable numeric
