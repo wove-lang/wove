@@ -22,7 +22,7 @@
 
 	(use wove-file "./optional/kinds.wove" (only (value optional_record_name)))
 
-	(use wove-file "./fields/shared.wove" (only shared_field_element shared_field_value_type is_shared_byte_field shared_nominal_field_target))
+	(use wove-file "./fields/shared.wove" (only shared_field_element shared_nominal_field_target))
 
 	(use wove-file "./descriptor/kinds.wove" (only (value optional_descriptor_name)))
 
@@ -3171,6 +3171,30 @@
 				(then (return (call entry_at nodes[element.to-u32] -1i32 23u32))))
 			(return (call entry_at node record.to-i32 0u32))))
 
+	(fn array_view_leaf_type
+		(:doc "Apply the existing descriptor element capability to a canonical resolved leaf, preserving exact slot identity for parameter and field readers alike.")
+		(params (records &[]ScalarRecord) (element u32) (writable bool) (wove bool) (native_record_views bool)) (returns u32)
+		(body
+			(if
+				(:doc "A view cannot bypass the ordinary independent leaf boundary through a substituted scoped or unsupported owning record.")
+				((call is_scoped_record &records element).or
+					((call is_owning_record &records element).and ((call is_owning_array_element &records element).not)))
+				(then (return 0u32)))
+			(if
+				(:doc "Only Wove descriptors expose wrapped owning slots.")
+				(wove.not.and (call is_owning_array_element &records element))
+				(then (return 0u32)))
+			(if (element.eq 10u32) (then (return (if writable (then 38u32) (else 34u32)))))
+			(if
+				(:doc "Reuse the ordinary parameter capability instead of introducing a field-specific element whitelist.")
+				((wove.and (call is_native_owner element)).or
+					(((call is_builtin_integer element).or (call is_native_integer element)).or
+					((wove.and (call is_storage_scalar_type element)).or
+						((call is_record_type element).and
+							(native_record_views.or ((call is_native_record records[(call record_index element).to-u32]).not))))))
+				(then (return (call typed_slice_type (call array_element_code &records element) writable))))
+			(return 0u32)))
+
 	(fn read_parameter_type
 		(:doc "Keep existing parameter type admission for native, result and storage readers.")
 		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
@@ -3297,24 +3321,8 @@
 						(call typed_slice_type code (type.eq 38u32)) 0u32))))
 			(let element_type (call owned_array_leaf_type &source &nodes
 				&records (&mut bindings) file source_base element))
-			(if
-				(:doc "Only Wove descriptors expose wrapped owning slots.")
-				(wove.not.and
-					(call is_owning_array_element &records element_type))
-				(then (return (call parameter_type_at nodes[element.to-u32] 0u32 23u32))))
-			(if
-				(:doc "Both access modes accept the original byte descriptor codes.")
-				(element_type.eq 10u32)
-				(then (return (call parameter_type_at node type 0u32))))
-			(if
-				(:doc "Wove scalar views and supported native and record views retain their exact element type.")
-				((wove.and (call is_native_owner element_type)).or
-					(((call is_builtin_integer element_type).or (call is_native_integer element_type)).or
-					((wove.and (call is_storage_scalar_type element_type)).or
-						((call is_record_type element_type).and
-							(native_record_views.or ((call is_native_record records[(call record_index element_type).to-u32]).not))))))
-				(then (return (call parameter_type_at node
-					(call typed_slice_type (call array_element_code &records element_type) (type.eq 38u32)) 0u32))))
+			(let resolved (call array_view_leaf_type &records element_type (type.eq 38u32) wove native_record_views))
+			(if resolved.gtz (then (return (call parameter_type_at node resolved 0u32))))
 			(return (call parameter_type_at nodes[element.to-u32] 0u32 23u32))))
 
 	(fn read_view_parameter_extent
@@ -3619,12 +3627,17 @@
 					(return 0u32)))
 			(let element (call shared_field_element &source &nodes member))
 			(if element.ltz (then (return 0u32)))
-			(let-mut type (call scalar_type &source &nodes element))
+			(let parts (call form_parts &source &nodes member))
 			(if
-				(:doc "A concrete specialization resolves a named element parameter through its existing exact argument environment.")
+				(:doc "A concrete specialization resolves its element in the exact application environment, then shares ordinary descriptor admission and canonical slot encoding.")
 				layout/specialization.not-ltz
-				(then (type.set (call substituted_type &source &nodes &records (&mut bindings) layout element))))
-			(return (call shared_field_value_type type))))
+				(then
+					(let type (call specialized_storage_type &source &nodes &records (&mut bindings) layout element))
+					(if (call is_array_owner type) (then (return (call owner_view_type type false))))
+					(return (call array_view_leaf_type &records type false true false))))
+			(let checked (call read_parameter_type &source &nodes &records (&mut bindings)
+				layout/file layout/source_base parts/operands true))
+			(return checked/type)))
 
 	(fn member_value_type
 		(:doc `Resolve a Wove field or payload in the type namespace of its defining layout.`)
@@ -3965,9 +3978,9 @@
 						(call is_owned_array_field &source &nodes member)
 						(then (owns_arrays.set true)))
 					(if
-						(:doc "Every shared nominal pointer marks its holder as borrowing, even when its pointee contains no borrowed fields.")
+						(:doc "Every shared descriptor or nominal pointer marks its holder as borrowing before concrete element substitution, so all source and lifetime checks retain the original lender.")
 						(enumeration.not.and
-							(bool:or (call is_shared_byte_field &source &nodes member)
+							(bool:or (call shared_field_element &source &nodes member).not-ltz
 								(call shared_nominal_field_target &source &nodes member).not-ltz))
 						(then (borrows_bytes.set true)))
 					(let field_name nodes[member/first_child.to-u32])
