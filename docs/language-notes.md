@@ -966,3 +966,16 @@ Backticks inside raw text are doubled. An escaped carriage return keeps quoted
 spelling because raw strings normalize CR to LF; the decoded text is preserved.
 Other string roles are unchanged. This rule is enabled by default and can be
 isolated with `--no-defaults`.
+
+Metadata can appear anywhere among the direct children of any form. It belongs
+to that enclosing form, independently of names, header slots and ordinary
+operands. Metadata entries retain their authored order; ordinary children also
+retain their order. Nested metadata remains attached to its own form.
+
+For example, `(if (size.lt 32u32) (:doc "Small input") (then ...))` and
+`(if (:doc "Small input") (size.lt 32u32) (then ...))` describe the same control.
+Likewise, `(struct S (fields ...) (:doc "Record"))` and
+`(struct (:doc "Record") S (fields ...))` describe the same named struct.
+A name or other required ordinary operand is still required. Metadata content,
+shape and applicability checks are unchanged; placement itself is unrestricted.
+The formatter chooses a consistent presentation without narrowing this grammar.

@@ -124,7 +124,7 @@ def declaration_context(parents: list[tuple[int, list[Node]]], tag: str) -> str 
 	in_bridge = False
 	# The synthetic accumulator has no tag.
 	for depth in range(len(parents) - 1, 0, -1):
-		children = parents[depth][1]
+		children = [child for child in parents[depth][1] if not is_metadata(child)]
 		head = open_head(children)
 		# Only the root module can introduce declaration ancestry.
 		if head == "module":
@@ -181,11 +181,11 @@ def name_slots(tag: str, children: list[Node], parents: list[tuple[int, list[Nod
 	# Unrelated tags cannot introduce a local or generic parameter here.
 	if len(parents) < 2:
 		return 0
-	parent = parents[-1][1]
+	parent = [child for child in parents[-1][1] if not is_metadata(child)]
 	head = open_head(parent)
 	# Only the first ordinary field of a Wove function or struct supplies its generic parameters.
 	if head == "generic" and tag in ("type", "const", "fn") and len(parents) >= 3:
-		owner = parents[-2][1]
+		owner = [child for child in parents[-2][1] if not is_metadata(child)]
 		owner_head = open_head(owner)
 		# At this point the enclosing generic form has not been appended to its owner.
 		if (owner_head in ("fn", "struct") and len(owner) >= 2
@@ -195,7 +195,7 @@ def name_slots(tag: str, children: list[Node], parents: list[tuple[int, list[Nod
 	# Binding-shaped payloads outside a function body keep ordinary form grammar.
 	if tag not in ("let", "let-mut") or not in_function_body(parents):
 		return 0
-	# The first child of a for header binds one or two names before any metadata.
+	# The first ordinary child of a for header binds one or two ordinary names.
 	if head == "for" and tag == "let" and all(is_metadata(item) for item in parent[1:]):
 		return 2 if len(children) >= 2 and not is_metadata(children[1]) else 1
 	# These blocks declare ordinary local bindings and match payload binders.
@@ -223,56 +223,31 @@ def read_form(children: list[Node], line: int, parents: list[tuple[int, list[Nod
 	# The old attachment forms are reserved so they fail at their old spelling.
 	if tag in ("with-meta", "meta"):
 		raise SourceError(head.line)
+	# Direct metadata belongs to this form regardless of its position among the ordinary children.
+	metadata = [child for child in children if is_metadata(child)]
+	children = [child for child in children if not is_metadata(child)]
 	slots = name_slots(tag, children, parents)
 	names = []
-	metadata = []
-	operands = []
-	# A declaration's fixed name slot precedes any metadata entries.
+	# Names retain their order among ordinary operands, independently of attached metadata.
 	for index in range(slots):
-		# With no operand, the missing name points to the declaration opener.
+		# Missing names still point to the owning declaration.
 		if index >= len(children):
 			raise SourceError(line)
 		name = children[index]
-		# Point misplaced metadata at the original colon-prefixed tag.
-		if is_metadata(name):
-			raise SourceError(name.tag_line)
 		identifier(name)
 		names.append(name)
-	children = children[slots:]
-	# A binder's optional second name must precede its metadata.
-	if (tag == "let" and slots == 1 and open_head(parents[-1][1]) == "for"
-			and children and is_metadata(children[0]) and any(not is_metadata(child) for child in children)):
-		raise SourceError(children[0].tag_line)
-	# C bridge documentation and pragmas follow the provider and quoted header.
+	operands = children[slots:]
+	# C bridge provider/header slots count ordinary children only.
 	if tag == "bridge" and declaration_context(parents, tag):
-		index = c_header_provider_index(children)
-		# Provider-specific data stays opaque for the other bridge forms.
+		index = c_header_provider_index(operands)
+		# Other bridge providers retain their existing opaque operand grammar.
 		if index is not None:
-			# A leading entry occupies the fixed provider slot.
-			if index != 0:
-				raise SourceError(children[0].tag_line)
-			# A header with no operand points to the bridge opener.
-			if len(children) < 2:
+			# A missing header points to the bridge, while a present invalid header keeps its own line.
+			if len(operands) < 2:
 				raise SourceError(line)
-			header = children[1]
-			# Point a non-string header or interleaved entry to its original operand.
+			header = operands[1]
 			if not isinstance(header, Atom) or not header.quoted:
-				raise SourceError(header.tag_line if is_metadata(header) else header.line)
-			operands.extend(children[:2])
-			children = children[2:]
-	prefix_open = True
-	interleaved = bool(slots)
-	# Named forms can attach metadata between ordinary fields or after the last one.
-	for child in children:
-		# Metadata is attached to the declaration independently of its name and fields.
-		if is_metadata(child):
-			# Other forms attach metadata only in a contiguous prefix.
-			if not (prefix_open or interleaved):
-				raise SourceError(child.tag_line)
-			metadata.append(child)
-		else:
-			prefix_open = False
-			operands.append(child)
+				raise SourceError(header.line)
 	node = Form(tag, tuple(operands), line, tuple(metadata), tuple(names), head.line)
 	# A parsed array type supplies exactly the canonical operation's existing type operand.
 	if array_constructor is not None:
