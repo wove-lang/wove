@@ -19,6 +19,7 @@
 
 	(use wove-file "../ir/expression/kinds.wove" (only
 		(value borrowed_carrier_move_kind)
+		(value borrowed_field_view_kind)
 		(value owned_field_view_kind)
 		(value aggregate_unfilled_value)
 		(value array_replace_kind)
@@ -281,6 +282,32 @@
 
 	(let signed_wide_cast "(int64_t)")
 
+	(fn write_borrowed_field_descriptor
+		(:doc "Read the actual captured field once and use the existing shared descriptor projection when its declared mutable view lends readonly access. This adds no backing allocation, runtime ABI or ownership cleanup.")
+		(params (source &[]u8) (nodes &[]SourceNode) (field ScalarExpression) (place i32) (type u32) (tree_base i32)
+			(parameters &[]ScalarParameter) (expressions &[]ScalarExpression) (records &[]ScalarRecord)
+			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(body
+			(let projection ((call is_writable_slice field/type).and ((call is_writable_slice type).not)))
+			(let-mut cursor offset)
+			(if projection (then (set cursor (call open_shared_projection (&mut output) cursor writing))))
+			(if
+				(:doc "Named nested fields use their original addressable path without copying an affine enclosing value.")
+				field/projection.not-ltz
+				(then (set cursor (call write_field_place &source &nodes &expressions &parameters &records place tree_base (&mut output) cursor &name_plan writing)))
+				(else
+					(let receiver expressions[field/first.to-u32])
+					(if
+						(:doc "A temporary factory/constructor receiver is already captured once in the enclosing full expression.")
+						(call requires_value_temporary receiver/kind)
+						(then (set cursor (call write_temporary_name &nodes field/first (&mut output) cursor &name_plan writing)))
+						(else (set cursor (call write_scalar &source &nodes receiver tree_base &parameters &expressions &records (&mut output) cursor &name_plan writing))))
+					(set cursor (call write_member_separator (&mut output) cursor (call is_place_reference receiver/type) writing))
+					(let member (call projected_member &nodes &records &expressions field))
+					(set cursor (call write_member &source member (&mut output) cursor &name_plan writing))))
+			(if projection (then (set cursor (call c_byte (&mut output) cursor 41u8 writing))))
+			(return cursor)))
+
 	(fn write_scalar
 		(:doc `Write one checked leaf as a literal, binding reference, or slice reborrow.`)
 		(params (source &[]u8) (nodes &[]SourceNode) (row ScalarExpression) (tree_base i32)
@@ -350,9 +377,8 @@
 			(if
 				(:doc "A scoped field lends its captured descriptor at the original record place.")
 				(kind.eq scoped_field_loan)
-				(then (return (call write_field_place &source &nodes
-					&expressions &parameters &records row/projection tree_base
-					(&mut output) offset &name_plan writing))))
+				(then (return (call write_borrowed_field_descriptor &source &nodes expressions[row/projection.to-u32] row/projection row/type tree_base
+					&parameters &expressions &records (&mut output) offset &name_plan writing))))
 			(if
 				(:doc "An owned record field borrows the original pointer stored in its slot.")
 				(kind.eq (call owned_field_loan_kind))
@@ -441,7 +467,7 @@
 		(params (kind u32))
 		(returns bool)
 		(body
-			(if (kind.eq borrowed_carrier_move_kind) (then (return true)))
+			(if ((kind.eq borrowed_carrier_move_kind).or (kind.eq borrowed_field_view_kind)) (then (return true)))
 			(return (((call is_c_value_expression kind).or
 					((((kind.eq conditional_value).or (kind.eq match_value)).or
 						(kind.eq enum_payload_constructor)).or
@@ -1394,6 +1420,14 @@
 					&records &expressions expression
 					(&mut output) offset &name_plan writing))))
 			(if
+				(:doc "The checked child lease changes only static authority and descriptor access mode; the field retains its exact original layout and actual receiver.")
+				(kind.eq borrowed_field_view_kind)
+				(then
+					(let-mut field expression) (set field/type expression/word)
+					(return (call write_borrowed_field_descriptor &source &nodes field value_index expression/type tree_base
+						&parameters &expressions &records (&mut output) offset &name_plan writing))))
+
+			(if
 				(:doc "Read the selected member from the checked record value.")
 				(kind.eq 52u32)
 				(then
@@ -1975,7 +2009,7 @@
 						(expression/kind.eq native_handle_slot_borrow_kind)))
 					(let indexed_handle (bool:and handle_slot
 						(bool:and first.not-ltz (call is_indexed_record_place expressions[first.to-u32]))))
-					(let field_path ((expression/kind.eq 52u32).or (expression/kind.eq owned_field_view_kind)))
+					(let field_path ((expression/kind.eq 52u32).or ((expression/kind.eq owned_field_view_kind).or (expression/kind.eq borrowed_field_view_kind))))
 					(let indexed_path (field_path.and
 						(call indexed_field_path &expressions index)))
 					(let direct_place (((handle_slot.and indexed_handle.not).or (expression/kind.eq (call owner_is_null_kind))).or
@@ -2141,7 +2175,7 @@
 								(then (sibling.set -1i32)))
 							(if
 								(:doc "The field spelling follows its receiver in the source but needs no evaluation.")
-								(parent_kind.eq 52u32)
+								((parent_kind.eq 52u32).or (parent_kind.eq borrowed_field_view_kind))
 								(then (sibling.set -1i32)))
 							(if
 								(:doc "After capturing a growth receiver, visit the checked value and skip any type spelling.")
