@@ -52,3 +52,24 @@ result, malformed and retired-syntax failures keep their contracts.
 
 The range control adopts the separately landed reason 49 on current master;
 its endpoint remains a range bound and never becomes an allocation count.
+
+## Selected call results
+
+Issue [#2295](https://github.com/wove-lang/wove/issues/2295) retains reason 50
+for an ordinary direct or checked callable result at the exact count of an
+already checked alloc/try-alloc operation. The existing projector requires
+its original call span, closed u32 mismatch and retained count link after
+shape, element/layout, ownership and result compatibility checks. Both
+existing deferred failure exits publish the same proof without completing
+or resolving the parent again.
+
+The selected-call fixtures cover canonical/array-type spellings, stored and
+inline targets, floating results, argument/arity order, native/nominal and
+unrelated element/result/store exclusions, plus physical UTF-8/CRLF spans.
+The accepted combined program checks all eight allocation/reservation
+spellings with u32 calls. Matching-result argument/arity failures remain
+unchanged. Existing literal-count controls are reused. The old call-result
+JSON/human pair and graph deliberately adopt reason 50 at bytes 275..287;
+other retained expectations stay exact. Native-result exclusions use the
+public compiler's real header context rather than an unavailable graph
+provider. No type admission, ownership, syntax or diagnostic reason changes.
