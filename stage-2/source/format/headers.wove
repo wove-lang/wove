@@ -1,0 +1,111 @@
+(module format_headers
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Select authored header operands without modifying source-tree links or spans.")
+
+	(use wove-file "../scan.wove" (only (type SourceNode) head_matches first_ordinary_child
+		inside_function_body inside_module_initializer is_metadata_form))
+	(use wove-file "./model.wove" (only (type RenderOptions)))
+
+	(let if_word "if")
+	(let while_word "while")
+
+	(fn condition_operand
+		(:doc "Find the first ordinary operand of an executable if or while, excluding metadata examples and record fields.")
+		(params (source &[]u8) (nodes &[]SourceNode) (owner SourceNode) (options RenderOptions)) (returns i32)
+		(body
+			(if ((options/condition_headers.not).or (owner/kind.not-eq 40u32)) (then (return -1i32)))
+			(let head nodes[owner/first_child.to-u32])
+			(if (((call head_matches &source head &if_word).or (call head_matches &source head &while_word)).not) (then (return -1i32)))
+			(let operand (call first_ordinary_child &source &nodes head))
+			(if operand.ltz (then (return -1i32)))
+			(if
+				(:doc "A one-value record initializer named if or while does not have a control arm.")
+				((call first_ordinary_child &source &nodes nodes[(call condition_last &source &nodes operand).to-u32]).ltz)
+				(then (return -1i32)))
+			(if
+				(:doc "Actual executable control forms occur inside function bodies or module initializers.")
+				(((call inside_function_body &source &nodes nodes[operand.to-u32]/parent).or
+					(call inside_module_initializer &source &nodes nodes[operand.to-u32]/parent)).not)
+				(then (return -1i32)))
+			(return operand)))
+
+	(fn condition_last
+		(:doc "Keep adjacent raw receiver suffixes with their complete condition instead of treating them as control fields.")
+		(params (source &[]u8) (nodes &[]SourceNode) (first i32)) (returns i32)
+		(body
+			(let-mut current first)
+			(while
+				(:doc "Each attached suffix is an existing next sibling whose dot follows the preceding source span without whitespace.")
+				current.not-ltz
+				(body
+					(let node nodes[current.to-u32])
+					(let next node/next_sibling)
+					(if next.ltz (then (break)))
+					(let suffix nodes[next.to-u32])
+					(if
+						(:doc "Only an adjacent operation suffix continues the same raw expression; a following branch opener does not.")
+						(((suffix/kind.eq 1u32).and ((suffix/start.eq node/end).and
+							((source[suffix/start].eq 46u8).or (source[suffix/start].eq 58u8)))).not)
+						(then (break)))
+					(current.set next)))
+			(return current)))
+
+	(fn header_gap
+		(:doc "Return zero for an attached header operand, one for a remaining field, two for an attached suffix, and minus one for ordinary layout.")
+		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32) (options RenderOptions)) (returns i32)
+		(body
+			(if ((kind.eq 41u32).or node/parent.ltz) (then (return -1i32)))
+			(let owner nodes[node/parent.to-u32])
+			(let condition (call condition_operand &source &nodes owner options))
+			(if condition.ltz (then (return -1i32)))
+			(if (node/start.eq nodes[owner/first_child.to-u32]/start) (then (return -1i32)))
+			(if (node/start.eq nodes[condition.to-u32]/start) (then (return 0i32)))
+			(let last (call condition_last &source &nodes condition))
+			(if ((node/start.gt nodes[condition.to-u32]/start).and (node/start.not-gt nodes[last.to-u32]/start))
+				(then (return 2i32)))
+			(return 1i32)))
+
+	(fn header_next
+		(:doc "Visit the selected condition before metadata, then preserve every remaining sibling in authored order.")
+		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (options RenderOptions)) (returns i32)
+		(body
+			(if node/parent.ltz (then (return node/next_sibling)))
+			(let owner nodes[node/parent.to-u32])
+			(let condition (call condition_operand &source &nodes owner options))
+			(if condition.ltz (then (return node/next_sibling)))
+			(let head nodes[owner/first_child.to-u32])
+			(if (node/start.eq head/start) (then (return condition)))
+			(let last (call condition_last &source &nodes condition))
+			(let-mut next node/next_sibling)
+			(if
+				(:doc "Completing the condition resumes the original sibling chain immediately after the tag.")
+				(node/start.eq nodes[last.to-u32]/start)
+				(then (next.set head/next_sibling)))
+			(if
+				(:doc "The condition is emitted exactly once even when it originally followed metadata.")
+				(next.eq condition)
+				(then (next.set nodes[last.to-u32]/next_sibling)))
+			(return next)))
+
+	(fn inside_header_operand
+		(:doc "Flatten authored whitespace inside a selected header operand while preserving nested metadata boundaries.")
+		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (options RenderOptions)) (returns bool)
+		(body
+			(if options/condition_headers.not (then (return false)))
+			(let-mut current node)
+			(while
+				(:doc "Only the selected operand's descendants share its header line; metadata keeps its own layout rules.")
+				current/parent.gtz
+				(body
+					(if (call is_metadata_form &source &nodes current) (then (return false)))
+					(let owner nodes[current/parent.to-u32])
+					(let condition (call condition_operand &source &nodes owner options))
+					(if
+						(:doc "An exact original span identifies the selected direct condition.")
+					(condition.not-ltz.and ((current/start.not-lt nodes[condition.to-u32]/start).and
+						(current/start.not-gt nodes[(call condition_last &source &nodes condition).to-u32]/start)))
+						(then (return true)))
+					(current.set owner)))
+			(return false)))
+)

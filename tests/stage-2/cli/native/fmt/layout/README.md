@@ -54,3 +54,7 @@ independent `--expect-lines` option and `format.expectLines` profile setting.
 `doc-strings.tsv` protects decoded doc text across both delimiters, escaping,
 Unicode, empty strings, LF and CR, unchanged non-doc strings and short buffers.
 `doc-strings.jsonc` covers `--doc-strings` and `format.docStrings` independently.
+
+`condition-headers.tsv` protects condition-first headers, multiline predicate
+compaction, metadata/operand identity, unchanged opaque forms and atomic writes.
+`condition-headers.jsonc` covers the independent option and profile setting.

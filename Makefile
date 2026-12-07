@@ -1162,7 +1162,7 @@ $(NAMING_FACTS): tests/stage-2/emit/naming/supplied.wove $(TEST_COMPILER) $(COMP
 	"$(TEST_COMPILER)" build "$<" --jobs 1 -o "$@"
 
 # Check source formatting and filesystem replacement through a relocated compiler.
-test-native-fmt: test-metadata-positions test-native-fmt-doc-strings test-native-fmt-expect-lines test-native-fmt-branch-lines test-native-fmt-compact-types test-native-fmt-defaults test-native-fmt-metadata-lines test-native-fmt-group-uses test-native-fmt-function-lines test-native-fmt-body-lines test-native-fmt-struct-lines
+test-native-fmt: test-native-fmt-condition-headers test-metadata-positions test-native-fmt-doc-strings test-native-fmt-expect-lines test-native-fmt-branch-lines test-native-fmt-compact-types test-native-fmt-defaults test-native-fmt-metadata-lines test-native-fmt-group-uses test-native-fmt-function-lines test-native-fmt-body-lines test-native-fmt-struct-lines
 	sh "$(NATIVE_CLI_FIXTURES)/fmt/check.sh" "$(PYTHON)" "$(abspath $(TEST_COMPILER))"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/callers/cases.jsonc"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/numeric/cases.jsonc"
@@ -2162,3 +2162,9 @@ test-metadata-positions: $(TEST_COMPILER) $(STAGE1)/metadata_positions/main $(ST
 	$(PYTHON) tests/stage-1/check_strings.py tests/stage-1/metadata_positions/trees.tsv
 	sh tests/stage-1/check.sh "$(PYTHON)" "$(STAGE1)/metadata_positions" tests/stage-1/metadata_positions/cases.tsv
 	$(PYTHON) tests/stage-2/cli/native/check.py "$(TEST_COMPILER)" tests/stage-2/cli/native/metadata-positions/cases.tsv
+
+# Verify exact condition-headers output and independent command/profile selection.
+.PHONY: test-native-fmt-condition-headers
+test-native-fmt-condition-headers: $(TEST_COMPILER) $(SOURCE_SCAN)
+	$(PYTHON) tests/stage-2/check_streams.py --render-rewrites --render-condition-headers "$(SOURCE_SCAN)" "$(NATIVE_CLI_FIXTURES)/fmt/layout/condition-headers.tsv"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/layout/condition-headers.jsonc"
