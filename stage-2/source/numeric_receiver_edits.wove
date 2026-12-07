@@ -6,6 +6,8 @@
 	(use wove-file "./scan.wove" (only (type SourceNode) is_disabled_form is_metadata_form))
 	(use wove-file "./module.wove" (only form_parts))
 	(use wove-file "./paths.wove" (only (type SuppliedFile)))
+	(use wove-file "./graph.wove" (only (type GraphBinding)))
+	(use wove-file "./generics.wove" (only function_generic_list))
 	(use wove-file "./field_paths.wove" (only field_path_prefix))
 	(use wove-file "./receiver_words.wove" (only (value receiver_call_head) (value receiver_chain_head) (value postfix_operation_head)))
 	(use wove-file "./receiver_edits.wove" (only (type ReceiverEdits) receiver_edit_error has_checked_receiver edit_receiver write_receiver_namespace))
@@ -45,13 +47,13 @@
 		(body
 			(if (node/kind.not-eq 1u32) (then (return false)))
 			(let prefix (call field_path_prefix &source node/start node/end))
-			(return (prefix/end.eq node/end.and prefix/segments.eqz))))
+			(return ((prefix/end.eq node/end).and prefix/segments.eqz))))
 
 	(fn same_numeric_conversion
 		(:doc "An opcode shared by conversions does not erase either exact numeric endpoint.")
 		(params (left NamedConversion) (right NamedConversion)) (returns bool)
-		(body (return (left/kind.eq right/kind.and
-			(left/type.eq right/type.and (left/operand.eq right/operand))))))
+		(body (return ((left/kind.eq right/kind).and
+			((left/type.eq right/type).and (left/operand.eq right/operand))))))
 
 	(struct NumericReceiverSuffix
 		(:doc "Keep only a catalog-proved suffix and its exact operand type; no new checked IR is introduced.")
@@ -82,13 +84,13 @@
 				(then
 					(if ((call is_builtin_numeric conversion/operand).not) (then (return NumericReceiverSuffix:alloc)))
 					(let direct (call read_source_conversion &source first head/end conversion/operand))
-					(let written (if
+					(let-mut written (call write_fragment (&mut scratch) (call written_offset 0u32) &source[first..head/end]))
+					(if
 						(:doc "An already receiver-relative suffix retains its original spelling; legacy from-T forms need a proved to-T spelling.")
-						(call same_numeric_conversion conversion direct)
-						(then (call write_fragment (&mut scratch) (call written_offset 0u32) &source[first..head/end]))
-						(else
+						((call same_numeric_conversion conversion direct).not)
+						(then
 							(let start (call write_fragment (&mut scratch) (call written_offset 0u32) &to_prefix))
-							(call write_receiver_namespace scalar_receiver_family conversion/type (&mut scratch) start))))
+							(written.set (call write_receiver_namespace scalar_receiver_family conversion/type (&mut scratch) start))))
 					(if written/complete.not (then (return (call numeric_suffix_failure))))
 					(let candidate (call read_source_conversion &scratch 0u32 written/next conversion/operand))
 					(if ((call same_numeric_conversion conversion candidate).not) (then (return NumericReceiverSuffix:alloc)))
@@ -114,7 +116,7 @@
 	(fn shorten_numeric_receiver
 		(:doc "Replace the canonical head and remove its one original bare first operand without changing other operand or metadata bytes.")
 		(params (source &[]u8) (nodes &[]SourceNode) (expressions &[]ScalarExpression)
-			(head_index i32) (file i32) (base u32) (state ReceiverEdits)
+			(head_index i32) (generic bool) (file i32) (base u32) (state ReceiverEdits)
 			(scratch (mut []u8)) (edits (mut []SourceEdit)) (output (mut []u8))) (returns ReceiverEdits)
 		(body
 			(let head nodes[head_index.to-u32])
@@ -126,6 +128,10 @@
 			(let suffix (call numeric_short_suffix &source &nodes head_index (&mut scratch)))
 			(if suffix/error.gtz (then (return (call receiver_edit_error suffix/error file base head))))
 			(if suffix/kind.eqz (then (return state)))
+			(if
+				(:doc "A concrete instantiation cannot authorize a different spelling of the shared generic operation.")
+				generic
+				(then (return (call receiver_edit_error 24u32 file base head))))
 			(let operand expressions[parts/operands.to-u32])
 			(let operation expressions[head/parent.to-u32])
 			(if
@@ -145,7 +151,7 @@
 	(fn expand_numeric_receiver
 		(:doc "Reuse the existing expansion writer only after the checked plain binding proves its exact numeric family and type.")
 		(params (source &[]u8) (nodes &[]SourceNode) (head SourceNode) (fact ScalarExpression)
-			(file i32) (base u32) (state ReceiverEdits) (probe (mut []SourceNode))
+			(generic bool) (file i32) (base u32) (state ReceiverEdits) (probe (mut []SourceNode))
 			(edits (mut []SourceEdit)) (output (mut []u8))) (returns ReceiverEdits)
 		(body
 			(let parts (call form_parts &source &nodes nodes[head/parent.to-u32]))
@@ -154,7 +160,7 @@
 			(if ((call plain_numeric_binding_shape &source receiver).not) (then (return state)))
 			(if
 				(:doc "Known nonnumeric families are untouched; unknown possible numeric requests return an authored unavailable span.")
-				((call has_checked_receiver head fact).not)
+				(generic.or ((call has_checked_receiver head fact).not))
 				(then
 					(if (call possible_numeric_suffix &source receiver/end.inc head/end)
 						(then (return (call receiver_edit_error 24u32 file base head))))
@@ -165,10 +171,33 @@
 				(then (return state)))
 			(return (call edit_receiver &source &nodes head fact file base state (&mut probe) (&mut edits) (&mut output)))))
 
+	(fn generic_numeric_edit_rows
+		(:doc "Mark original generic definitions once so cloned checked facts can never rewrite their shared authored source.")
+		(params (source &[]u8) (trees &[]ScalarTree) (nodes &[]SourceNode) (bindings &[]GraphBinding)) (returns []bool)
+		(body
+			(let-mut generic ([]bool:alloc nodes.len))
+			(for
+				(:doc "Only active defining Wove function bindings introduce authored template ranges.")
+				(let binding) &bindings
+				(body
+					(if
+						(:doc "Imports and aliases do not identify a second definition of the same source.")
+						(((binding/provider.eq 3u32).and (binding/namespace.eqz.and (binding/file.eq binding/owner))).not)
+						(then (continue)))
+					(let tree trees[binding/file.to-u32])
+					(let declaration (tree/base.add binding/declaration))
+					(if ((call function_generic_list &source &nodes nodes[declaration.to-u32]).ltz) (then (continue)))
+					(let limit (call subtree_limit &nodes declaration (tree/base.add tree/rows)))
+					(for
+						(:doc "A single bit per original row separates template source from specialized graph rows.")
+						(let row) (range declaration limit)
+						(body (generic.set row.to-u32 true)))))
+			(return (move generic))))
+
 	(fn write_numeric_receiver_edits
 		(:doc "Publish only a complete original-coordinate numeric edit set for the selected canonical source files.")
 		(params (source &[]u8) (files &[]SuppliedFile) (trees &[]ScalarTree) (nodes &[]SourceNode)
-			(expressions &[]ScalarExpression) (selected &[]bool) (mode u32)
+			(bindings &[]GraphBinding) (expressions &[]ScalarExpression) (selected &[]bool) (mode u32)
 			(edits (mut []SourceEdit)) (output (mut []u8))) (returns ReceiverEdits)
 		(body
 			(if (mode.eq numeric_receivers_preserve) (then (return ReceiverEdits:alloc)))
@@ -182,6 +211,7 @@
 			(let-mut bytes ([]u8:alloc output.len))
 			(let-mut scratch ([]u8:alloc 128u32))
 			(let-mut probe ([]SourceNode:alloc 1u32))
+			(let generic (call generic_numeric_edit_rows &source &trees &nodes &bindings))
 			(for
 				(:doc "Canonical file order and original token order make independently staged spans deterministic.")
 				(let file input) &files
@@ -202,7 +232,7 @@
 								(then (row.set (call subtree_limit &nodes row limit)) (continue)))
 							(if
 								(:doc "Chains and postfix computed receivers remain outside this first spelling-only slice.")
-								(node/kind.eq 40u32.and node/first_child.not-ltz)
+								((node/kind.eq 40u32).and node/first_child.not-ltz)
 								(then
 									(let kind nodes[node/first_child.to-u32]/kind)
 									(if ((kind.eq receiver_chain_head).or (kind.eq postfix_operation_head))
@@ -213,13 +243,13 @@
 								(then
 									(if
 										(:doc "The short policy leaves already-short heads alone.")
-										(mode.eq numeric_receivers_short.and node/kind.eq 1u32)
-										(then (state.set (call shorten_numeric_receiver &source &nodes &expressions row file.to-i32 input/source_start state
+										((mode.eq numeric_receivers_short).and (node/kind.eq 1u32))
+										(then (state.set (call shorten_numeric_receiver &source &nodes &expressions row generic[row.to-u32] file.to-i32 input/source_start state
 											(&mut scratch) (&mut pending) (&mut bytes)))))
 									(if
 										(:doc "The explicit policy leaves already-explicit heads alone.")
-										(mode.eq numeric_receivers_explicit.and node/kind.eq receiver_call_head)
-										(then (state.set (call expand_numeric_receiver &source &nodes node expressions[row.to-u32] file.to-i32 input/source_start state
+										((mode.eq numeric_receivers_explicit).and (node/kind.eq receiver_call_head))
+										(then (state.set (call expand_numeric_receiver &source &nodes node expressions[row.to-u32] generic[row.to-u32] file.to-i32 input/source_start state
 											(&mut probe) (&mut pending) (&mut bytes)))))
 									(if state/error.gtz (then (return state)))))
 							(row.set row.inc)))))
