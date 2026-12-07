@@ -985,3 +985,11 @@ The formatter chooses a consistent presentation without narrowing this grammar.
 own lines. Ordinary whitespace within the condition is compacted; literal text
 and nested metadata retain their values and layout rules. The rule is enabled
 by default and can be isolated with `--no-defaults`.
+
+`format --function-headers` (profile `format.functionHeaders`) places the function
+name, first `params` section and first `returns` section on one line, before
+metadata and the remaining fields. It compacts ordinary signature whitespace
+and takes precedence over `--function-lines` for those header sections. Other
+fields retain their order. This applies to actual Wove and C bridge functions,
+not callable types or opaque examples. It is enabled by default and can be
+isolated with `--no-defaults`.

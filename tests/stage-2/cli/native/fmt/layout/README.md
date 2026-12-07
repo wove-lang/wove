@@ -58,3 +58,13 @@ Unicode, empty strings, LF and CR, unchanged non-doc strings and short buffers.
 `condition-headers.tsv` protects condition-first headers, multiline predicate
 compaction, metadata/operand identity, unchanged opaque forms and atomic writes.
 `condition-headers.jsonc` covers the independent option and profile setting.
+
+`function-headers.tsv` protects named Wove/native signatures, metadata before
+names, multiline parameter types, reordered sections, marker functions, opaque
+examples and atomic writes. `function-headers.jsonc` covers the independent
+option and profile setting; default-on expectations use the compact signatures.
+
+`defaults-combined.wove` protects exact default output and idempotence when all
+layout rules compose: signature and condition movement, metadata, import groups,
+struct fields, body and arm boundaries, expectation entries, type compaction and
+documentation delimiters. Its expected output preserves decoded documentation.
