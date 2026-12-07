@@ -154,6 +154,10 @@ declaration per line and one blank line before and after the group. The final
 group is also separated from its enclosing closer. Groups stay in their authored
 declaration containers; a `use`-tagged form inside metadata is ordinary payload.
 
+`function_lines` starts each direct field after a function name on its own line.
+It preserves field order and nested layout, and applies only to actual function
+declarations, including native declarations and disabled declaration groups.
+
 The result contains the number of bytes written and an error code. Code 0
 means the emitted prefix contains the entire source. Code 16 means the next
 token and its separator could not fit. In either case the prefix ends on a
