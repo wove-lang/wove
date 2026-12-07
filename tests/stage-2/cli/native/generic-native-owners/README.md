@@ -24,5 +24,7 @@ exactly distinct specializations. Both normal and reordered user providers run
 this check. C remains opaque to these semantic checks.
 
 Negative cases retain copy, moved-value, named-loan, nominal field/parameter,
-wrong-kind, unknown-type and foreign-record storage diagnostics. Borrowed native
-contracts and unrelated generic field applications are outside this change.
+wrong-kind and unknown-type diagnostics. The `native-value-storage` companion
+composes a non-owning native record field with these same resource identities
+and observes the original destruction ledger; that valid field is no longer a
+rejection control. Borrowed native contracts retain their existing restrictions.
