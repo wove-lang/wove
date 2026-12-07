@@ -10,7 +10,7 @@
 	(use wove-file "../../ir/expression/kinds.wove" (only (value integer_literal_kind) (value float_literal) (value true_literal_kind) (value false_literal_kind) (value field_projection_kind) (value enum_constructor) (value fn_ref_kind)))
 	(use wove-file "../../text/integer_limits.wove" (only (value decimal_bounds)))
 	(use wove-file "../../text/write_result.wove" (only (type WriteResult)))
-	(use wove-file "../../text/bytes.wove" (only write_byte))
+	(use wove-file "../../text/bytes.wove" (only write_byte same_bytes))
 	(use wove-file "../../json/text.wove" (only (as json_keyword write_fragment)))
 
 	(use wove-file "../types.wove" (only builtin_type_keyword))
@@ -19,6 +19,8 @@
 	(use wove-file "../../scalar/plan.wove" (only plan_suffixed_number plan_character_value boolean_literal_row))
 
 	(use wove-file "./types.wove" (only compact_type_context))
+	(let true_word "true")
+	(let false_word "false")
 	(let case_word "case")
 	(let specialize_word "specialize")
 
@@ -74,8 +76,17 @@
 			(let node nodes[index.to-u32])
 			(if
 				(:doc "Committed expression rows already establish the primitive type and payload extent.")
-				(call canonical_literal_atom node fact)
-				(then (return (CanonicalLiteral:new (fact fact) (error 0u32)))))
+				(call canonical_literal_atom &source node fact)
+				(then
+					(if ((fact/kind.eq true_literal_kind).or (fact/kind.eq false_literal_kind))
+						(then (return (CanonicalLiteral:new (fact fact) (error 0u32)))))
+					(let-mut scratch ([]ScalarExpression:alloc 1u32))
+					(let checked (if
+						(:doc "The original literal reader retains lexical payload spans even when another table holds normalized constant bits.")
+						(node/kind.eq 4u32)
+						(then (call plan_character_value &source node fact/type 0i32 (&mut scratch)))
+						(else (call plan_suffixed_number &source node 0i32 fact/type (&mut scratch)))))
+					(return (CanonicalLiteral:new (fact scratch[0u32]) (error checked/error)))))
 			(let absent CanonicalLiteral:alloc)
 			(if
 				(:doc "A committed nonliteral expression row already identifies a reference or another value; its spelling must not be reinterpreted as a keyword.")
@@ -131,12 +142,20 @@
 	(let boolean_prefix "(bool ")
 
 	(fn canonical_literal_atom
-		(:doc "Only an atom or character with a checked primitive expression row needs its omitted explicit wrapper restored.")
-		(params (node SourceNode) (fact ScalarExpression)) (returns bool)
+		(:doc "Only authored primitive literal tokens receive explicit wrappers; folded reference facts never replace symbolic names or borrow unrelated payload spans.")
+		(params (source &[]u8) (node SourceNode) (fact ScalarExpression)) (returns bool)
 		(body
-			(return (((node/kind.eq 1u32).or (node/kind.eq 4u32)).and
-				(((fact/kind.eq integer_literal_kind).or (fact/kind.eq float_literal)).or
-					((fact/kind.eq true_literal_kind).or (fact/kind.eq false_literal_kind)))))))
+			(if (node/kind.eq 4u32) (then (return (fact/kind.eq integer_literal_kind))))
+			(if (node/kind.not-eq 1u32) (then (return false)))
+			(if
+				(:doc "Boolean constants referenced by name remain references, even if a checked table carries their constant value.")
+				((fact/kind.eq true_literal_kind).or (fact/kind.eq false_literal_kind))
+				(then (return ((call same_bytes &source node/start node/end &true_word 0u32 true_word.len).or
+					(call same_bytes &source node/start node/end &false_word 0u32 false_word.len)))))
+			(if ((fact/kind.not-eq integer_literal_kind).and (fact/kind.not-eq float_literal)) (then (return false)))
+			(let first source[node/start])
+			(return (((first.not-lt 48u8).and (first.not-gt 57u8)).or
+				((first.eq 45u8).or ((call integer_bound_type &source node/start node/end).gtz))))))
 
 	(fn write_canonical_literal
 		(:doc "Use the checked type and magnitude span; preserve floating decimal bytes so formatting cannot introduce double rounding.")
