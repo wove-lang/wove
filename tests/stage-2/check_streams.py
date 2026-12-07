@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "stage-1"))
 from compiler import metadata_enabled, selected_declarations
-from syntax import TOKEN as SEED_TOKEN, parse
+from syntax import TOKEN as SEED_TOKEN, Atom, parse, type_prefix_form
 
 KINDS = {"open": 40, "close": 41, "atom": 1, "string": 2, "character": 4}
 SEED_ATOM = r'(?P<atom>[^\s();"`]+)'
@@ -184,8 +184,18 @@ def tree_shape(executable, source, bounds=()):
 	]
 
 
+# Compare parsed values and type structure independently of literal spelling and source lines.
+def rendered_shape(node):
+	node = type_prefix_form(node)
+	if isinstance(node, Atom):
+		return (node.text, node.quoted)
+	return (node.tag, tuple(rendered_shape(name) for name in node.names),
+			tuple(rendered_shape(entry) for entry in node.metadata),
+			tuple(rendered_shape(operand) for operand in node.operands))
+
+
 # Check exact layout, reparsing, and a byte-identical second render.
-def check_renderings(executable, directory, manifest, mode="--render"):
+def check_renderings(executable, directory, manifest, mode="--render", rewrites=False):
 	source = directory / "render-input.wove"
 	rendered = directory / "render-output.wove"
 	# Both the original parent bytes and the expected output prefix come from the fixture.
@@ -204,8 +214,12 @@ def check_renderings(executable, directory, manifest, mode="--render"):
 		# Reparse the written bytes and compare both raw tokens and metadata-aware tree links.
 		if status == 0:
 			rendered.write_bytes(prefix)
-			assert compare_stream(executable, source, bounds) == compare_stream(executable, rendered), label
-			assert tree_shape(executable, source, bounds) == tree_shape(executable, rendered), label
+			if rewrites:
+				assert rendered_shape(parse(source.read_bytes()[bounds[0]:bounds[1]].decode())) == rendered_shape(parse(prefix.decode())), label
+				tree_shape(executable, rendered)
+			else:
+				assert compare_stream(executable, source, bounds) == compare_stream(executable, rendered), label
+				assert tree_shape(executable, source, bounds) == tree_shape(executable, rendered), label
 			second, second_status = run_probe(executable, mode, rendered, (0, len(prefix), len(prefix)))
 			assert second_status == 0 and second == output, (label, second)
 
@@ -409,10 +423,10 @@ def check_callers(executable, directory, manifest):
 # Compare checked-in inputs and generated layout variants end to end.
 def main():
 	# Optional layout manifests reuse the exact-output, tree and idempotence checks.
-	if len(sys.argv) == 5 and sys.argv[1] == "--render-fixtures":
+	if len(sys.argv) == 5 and sys.argv[1] in ("--render-fixtures", "--render-rewrites"):
 		mode, executable, manifest = sys.argv[2], Path(sys.argv[3]), Path(sys.argv[4])
 		with TemporaryDirectory(prefix="render-", dir=executable.parent) as path:
-			check_renderings(executable, Path(path), manifest, mode)
+			check_renderings(executable, Path(path), manifest, mode, sys.argv[1] == "--render-rewrites")
 		return
 	executable, layouts, diagnostics, forms, trees, metadata, renderings, decodings, modules, compilations, callers, *sources = map(
 		Path, sys.argv[1:])

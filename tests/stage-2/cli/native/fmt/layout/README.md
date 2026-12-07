@@ -3,7 +3,7 @@ Copyright (c) 2026 wove contributors
 SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 
-# Optional formatter layout contracts
+# Formatter layout contracts
 
 Installed formatting enables all layout rules by default. Isolated rule fixtures
 pass `--no-defaults` and explicitly select their rules; pre-existing exact-output
@@ -34,4 +34,11 @@ of all five options. Each option has its own short-buffer boundary case.
 Run `make test-native-fmt-metadata-lines`, `make test-native-fmt-group-uses`,
 `make test-native-fmt-function-lines`, `make test-native-fmt-body-lines`, or
 `make test-native-fmt-struct-lines` for one option group. `make test-native-fmt`
-includes all five and the original tests.
+includes all layout rules and the original tests.
+
+`compact-types.tsv` protects exact prefix spelling, fixed array extents, compound
+callable types, type receivers, preserved annotations and unchanged value borrows.
+Its rewrite mode compares normalized Wove syntax and validates the rendered tree,
+then checks idempotence and atomic writes at the output capacity boundary.
+`compact-types.jsonc` covers the independent `--compact-types` option and profile
+settings. Run `make test-native-fmt-compact-types` for this group.

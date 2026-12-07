@@ -1162,10 +1162,16 @@ $(NAMING_FACTS): tests/stage-2/emit/naming/supplied.wove $(TEST_COMPILER) $(COMP
 	"$(TEST_COMPILER)" build "$<" --jobs 1 -o "$@"
 
 # Check source formatting and filesystem replacement through a relocated compiler.
-test-native-fmt: test-native-fmt-defaults test-native-fmt-metadata-lines test-native-fmt-group-uses test-native-fmt-function-lines test-native-fmt-body-lines test-native-fmt-struct-lines
+test-native-fmt: test-native-fmt-compact-types test-native-fmt-defaults test-native-fmt-metadata-lines test-native-fmt-group-uses test-native-fmt-function-lines test-native-fmt-body-lines test-native-fmt-struct-lines
 	sh "$(NATIVE_CLI_FIXTURES)/fmt/check.sh" "$(PYTHON)" "$(abspath $(TEST_COMPILER))"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/callers/cases.jsonc"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/numeric/cases.jsonc"
+
+# Verify compact type spelling and parsed type identity independently of other layout rules.
+.PHONY: test-native-fmt-compact-types
+test-native-fmt-compact-types: $(TEST_COMPILER) $(SOURCE_SCAN)
+	$(PYTHON) tests/stage-2/check_streams.py --render-rewrites --render-compact-types "$(SOURCE_SCAN)" "$(NATIVE_CLI_FIXTURES)/fmt/layout/compact-types.tsv"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/layout/compact-types.jsonc"
 
 # Verify the default baseline and explicit rule/profile precedence through the installed command.
 .PHONY: test-native-fmt-defaults
