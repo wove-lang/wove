@@ -44,6 +44,7 @@ remains open.
 | `syslog.h` | Close, mask control, `LOG_MASK`/`LOG_UPTO`, priority/facility extraction and composition, and scalar priority/facility/options | Retained `openlog` identity and formatted variadic logging |
 | `sys/types.h` | Ten native scalar aliases: device, group, inode, mode, link count, offset, process, byte count, signed byte count, and user | Other platform typedefs; no assumption that every typedef is scalar |
 | `sys/socket.h` | Create, listen, shutdown, socket pair, counted send/receive, checked option bytes with native value-result lengths, and selected message/socket constants | Address-taking calls and address/message/vector/ancillary/union/callback graphs |
+| `sys/un.h` | Complete native address values, exact family and optional length fields, and immediate pathname access using the actual inline member count | Socket address-taking calls, implicit pathname lengths, `SUN_LEN` and abstract namespace policy |
 | `sys/shm.h` | Native key/count aliases, `shmget`, and scalar flags | Mapping ownership and shared-memory control records |
 | `sys/sem.h` | Native operation record/count, `semget`/`semop`, and fixed GETVAL/GETPID/GETNCNT/GETZCNT/IPC_RMID commands | Union variadic commands and unmodeled semaphore controls |
 | `sys/msg.h` | Native key, `msgget`, and scalar flags | Message buffer layouts and control records |
@@ -116,6 +117,8 @@ provider without a pthread identity or synchronization API. The central `aio.h`,
 also remain outside this batch. The descriptor-set follow-up now exposes `sys/select.h` through existing native record loans. The focused libgen follow-up below exposes
 owned pathname-component snapshots through existing contracts. The focused termios control-character follow-up
 exposes immediate indexed storage through the selected native extent.
+The Unix-domain address follow-up below adds `sys/un.h` fields through the
+generic member-derived inline count, without a platform capacity literal.
 
 ## Source forms
 
@@ -3017,3 +3020,30 @@ interfaces. The slice adds no feature-flag override or public platform alias.
 
 [Linux TCP options](https://man7.org/linux/man-pages/man7/tcp.7.html),
 [Darwin keepalive meanings](https://developer.apple.com/documentation/network/tcp/keepalive(idletimeinseconds:count:intervalinseconds:)).
+
+## Native Unix-domain address fields
+
+`sys/un.h` exposes `Address` as the complete native `struct sockaddr_un`,
+`Family` as `sa_family_t`, and `Length` as the unsigned-char representation of
+the optional native `sun_len` field. `sun_path` uses canonical `stdio.Char`
+and `([] Char (c-count))`. Its count comes from the actual inline member at a
+checked access; no OS-specific capacity or public count macro is assumed.
+Native construction and copies keep the complete object. Immediate indexing
+retains the existing bounds, mutability, exact element and lifetime rules.
+
+The ordinary bundled provider registry includes the new module. Equivalent
+project and bundled declarations use the existing header shards under the same
+C11/C17/C23 and feature contexts. Native consumers check the actual family,
+every path byte, copy independence, optional length writes and the last valid
+index. Sanitizer contexts and distinct native family/character type rejections
+remain in that runner. Linux's absent `sun_len` is referenced only by its
+explicit expected-failure build. No socket is created or used by these tests.
+
+`SUN_LEN` remains absent: a shared `Address` does not prove a terminating NUL
+within `sun_path`. The BSD macro's length excludes that NUL, while a portable
+pathname address length includes it; the provider supplies neither a normalized
+length nor a pathname policy. Address-taking socket operations, abstract
+namespace handling and retained address lifetimes remain separate work.
+
+[BSD Unix-domain address lengths](https://man.freebsd.org/cgi/man.cgi?manpath=FreeBSD+14.0-RELEASE&query=unix&sektion=4),
+[Linux pathname and address-length rules](https://www.man7.org/linux/man-pages/man7/unix.7.html).
