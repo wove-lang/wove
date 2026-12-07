@@ -1445,3 +1445,27 @@ type declared here”; missing or synthetic provenance omits it. Normalization
 requires the explicit nonwarning Source23 cause and a valid original source
 primary, clears unrelated facts and checks the optional definition's own path
 and source bounds. Both renderers use the packet after caller buffers are gone.
+
+## Match subject and payload-leading forms
+
+#2370 under #826 reserves reason85 `match.invalid_subject_type` only at the
+existing noninteger/nonenum subject guard. It explains the built-in integer or
+enum categories without inventing an expected enum name. Reason86
+`match.payload_binding_required` belongs only to the nonzero-payload arm's
+original missing-first check and failed expected-let tag check. Each preserves
+Source24 and its exact original node: a whole empty case, or the rejected first
+form. Guidance uses the already supported `(let name)` and `(let _)` syntax.
+
+The reason-aware form-reader entry shares the existing tag comparison and
+metadata reader. Ordinary callers pass zero; metadata failures after a matched
+let head keep their own unchanged result. No tag check, metadata check or
+resolver is repeated to reconstruct diagnostic authority. Later pattern-name,
+unit/fallback, ownership, unknown-variant, duplicate and coverage checks are
+unchanged. Earlier expression, no-arm and owning-value-match failures keep their
+original precedence and causes.
+
+Both statement and value completion paths project only an explicit Source24
+match-form reason into a fresh context. Closed normalization discards unrelated
+counts, names, declarations, type, configuration and argv facts before the
+ordinary owned packet serves JSON and human output. No new facts envelope,
+type printer, enum lookup, variant provenance or acceptance rule is added.
