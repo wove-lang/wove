@@ -9,6 +9,8 @@
 
 	(use wove-file "../../expression_rows.wove" (only (type ScalarExpression)))
 
+	(use wove-file "../../borrowed_places.wove" (only (value named_carrier_borrow) (value temporary_carrier_borrow)))
+
 	(use wove-file "../../places.wove" (only (type PlaceOrigin) same_binding))
 
 	(use wove-file "../context.wove" (only (type ProvenanceContext)))
@@ -50,6 +52,10 @@
 	(use wove-file "./backing_access.wove" (only normalized_grant_access))
 
 	(use wove-file "./pointer_paths.wove" (only raw_pointer_boundary))
+
+	(use wove-file "./holder_slots.wove" (only (type HolderSlot) register_holder_slot))
+
+	(use wove-file "./holders.wove" (only carrier_holder_retains_site))
 
 	(use wove-file "./raw_completion.wove" (only (type RawBorrowCompletion) incomplete_raw_borrow))
 
@@ -101,8 +107,74 @@
 			(set result/known ((call carrier_parent_count &result).not-eqz))
 			(return (move result))))
 
+	(fn completed_temporary_carrier_reference
+		(:doc "Borrow only this evaluation's exact already materialized immutable whole Carrier. Its distinct physical holder root and every actual field parent survive the readonly pointer; no mutable temporary, fake binding or lender-only lifetime shortcut is admitted.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site i32)) (returns RawBorrowCompletion)
+		(body
+			(let row expressions[site.to-u32])
+			(let source row/auxiliary_first)
+			(if
+				(:doc "Original typed capture preserves the actual evaluated source operand and keeps absent local/formal namespaces explicitly absent.")
+				(context/raw_formals/enabled.not.or ((row/auxiliary_second.not-eq temporary_carrier_borrow).or
+					((row/first.not-eq source).or (row/target.not-ltz.or (row/projection.not-ltz.or
+						((call is_mutable_place_reference row/type).or (source.ltz.or (source.to-u32.not-lt expressions.len))))))))
+				(then (return (call incomplete_raw_borrow true))))
+			(let target (call place_reference_target &records row/type))
+			(let place (call current_carrier_place &context &records &expressions source expressions.len))
+			(let prefix (call grant_path &context/carrier_shapes/paths place/prefix))
+			(if
+				(:doc "The producer must observe an exact current complete actual holder, not an old value snapshot or a grant whose immediate operand expired.")
+				((place/known.not.or (prefix/type.not-eq target)).or
+					((place/owner/kind.not-eq temporary_grant_owner).or
+						((place/owner/site.not-eq source).or ((call carrier_holder_retains_site &context source).not))))
+				(then (return (call incomplete_raw_borrow true))))
+			(let identity site.to-u32.inc)
+			(let owner (GrantOwner:new (kind temporary_grant_owner) (site site) (field 0u32)))
+			(let previous (call grant_state &context/flow/grants identity))
+			(let original (call provenance_loan &context/loans identity))
+			(let recipe (call grant_recipe &context/grant_recipes identity))
+			(if
+				(:doc "An actual new acquisition cannot overwrite an active instance, retained descendant, original concrete row or derived recipe at this source site.")
+				((context/flow/grants/valid.not.or context/function_body.ltz).or
+					((previous/active.or (call grant_has_child &context/flow/grants identity)).or (original/known.or recipe/identity.not-eqz)))
+				(then (return (call incomplete_raw_borrow true))))
+			(for
+				(:doc "The exact evaluated pointer owner must be vacant before any physical lease or field dependency is published.")
+				(let state) &context/flow/grants/rows
+				(body (if (state/active.and (call same_grant_owner state/owner owner)) (then (return (call incomplete_raw_borrow true))))))
+			(let parents (call carrier_reference_parents (&mut context) &records &expressions place identity false))
+			(if parents/known.not (then (return (call incomplete_raw_borrow true))))
+			(let held (HolderSlot:new (identity identity) (source source) (type row/type) (relative 1u32)))
+			(if
+				(:doc "Only immutable original holder metadata may be registered; its presence remains distinct from this current acquisition's occupancy and lifetime.")
+				((call register_holder_slot (&mut context/holder_slots) context/formal_grants/source_limit held).not)
+				(then (return (call incomplete_raw_borrow true))))
+			(let backing (call checked_grant_backing (&mut context) &records &expressions identity))
+			(let absent (GrantOwner:new (kind 0u8) (site -1i32) (field 0u32)))
+			(if
+				(:doc "Actual materialized storage still checks every competing physical slot lease before publication. Separate buffer parents supply restrictions, never this slot's backing coverage.")
+				((call normalized_grant_access (&mut context) &records &expressions 0u32 absent backing false 0u32).not)
+				(then (return (call incomplete_raw_borrow true))))
+			(let schema (CarrierSelector:new (identity identity) (parent 0u32) (owner place/owner)
+				(shape place/shape) (prefix place/prefix) (type row/type)))
+			(if
+				(:doc "The exact typed selector retains the actual holder owner and complete initialized payload; equal Carrier types cannot substitute another materialization.")
+				((call register_carrier_selector (&mut context/carrier_selectors) context/formal_grants/source_limit schema).not)
+				(then (return (call incomplete_raw_borrow true))))
+			(let components (([]ValueComponent 1):new (ValueComponent:new (key 0i32) (value place/payload))))
+			(let loans (LoanOrigins:new (identity (call singleton_origin_set (&mut context/values/loan_sets) identity))))
+			(let pointer (call intern_provenance_value (&mut context/values) row/type loans (StorageOrigins:new (identity 0u32)) &components))
+			(let value (call retain_checked_shape (&mut context/values) pointer true))
+			(let result (call known_origin_transfer &context value))
+			(if result/known.not (then (return (call incomplete_raw_borrow true))))
+			(call clear_grant_requirements (&mut context/flow/grants) identity)
+			(call put_grant_state (&mut context/flow/grants) (GrantState:new (identity identity) (parent 0u32)
+				(owner owner) (scope context/function_body) (exclusive false) (active true) (occupied true)))
+			(call publish_grant_requirements (&mut context/flow/grants) identity &parents/rows)
+			(return (RawBorrowCompletion:new (handled true) (result result)))))
+
 	(fn completed_carrier_reference
-		(:doc "At an original checked place-borrow row, acquire a fresh typed slot lease plus all stored-field restrictions atomically. Ordinary raw pointers keep their existing producer; unsupported temporary-slot roots remain closed until their actual holder backing protocol is connected.")
+		(:doc "At an original checked place-borrow row, acquire a fresh typed named or explicitly materialized slot lease plus every actual stored-field restriction atomically. Ordinary raw pointers retain their own producer; no inferred nominal pointer or longer-lived buffer can replace actual physical storage proof.")
 		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site i32)) (returns RawBorrowCompletion)
 		(body
 			(if (site.ltz.or (site.to-u32.not-lt expressions.len)) (then (return (call incomplete_raw_borrow false))))
@@ -110,10 +182,14 @@
 			(if ((row/kind.not-eq place_borrow_kind).or ((call is_place_reference row/type).not)) (then (return (call incomplete_raw_borrow false))))
 			(let target (call place_reference_target &records row/type))
 			(if ((call is_exclusive_carrier &records target).not) (then (return (call incomplete_raw_borrow false))))
+			(if
+				(:doc "A computed immutable Carrier uses its actual evaluated physical holder protocol, never the named local/formal place origin path.")
+				(row/auxiliary_second.eq temporary_carrier_borrow)
+				(then (return (call completed_temporary_carrier_reference (&mut context) &records &expressions site))))
 			(let source row/auxiliary_first)
 			(if
 				(:doc "Only the original planner's actual checked storage operand can select this Carrier borrow. Missing source capture cannot fall back to a nominal pointer leaf or copied field grant.")
-				(context/raw_formals/enabled.not.or ((row/auxiliary_second.not-eq 1i32).or
+				(context/raw_formals/enabled.not.or ((row/auxiliary_second.not-eq named_carrier_borrow).or
 					(source.ltz.or (source.to-u32.not-lt expressions.len))))
 				(then (return (call incomplete_raw_borrow true))))
 			(let boundary (call raw_pointer_boundary &expressions source))
