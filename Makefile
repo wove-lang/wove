@@ -2179,3 +2179,39 @@ test-native-fmt-condition-headers: $(TEST_COMPILER) $(SOURCE_SCAN)
 test-native-fmt-function-headers: $(TEST_COMPILER) $(SOURCE_SCAN)
 	$(PYTHON) tests/stage-2/check_streams.py --render-rewrites --render-function-headers "$(SOURCE_SCAN)" "$(NATIVE_CLI_FIXTURES)/fmt/layout/function-headers.tsv"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/layout/function-headers.jsonc"
+
+# Protect canonical source serialization, explicit literal bytes, idempotence and semantic-gap boundaries.
+.PHONY: test-stage-2-format-canonical
+test-stage-2-utilities: test-stage-2-format-canonical
+test-stage-2-format-canonical: $(STAGE2)/format/canonical
+	"$(STAGE2)/format/canonical" tests/stage-2/format/expanded.wove > "$(STAGE2)/format/expanded.wove"
+	cmp tests/stage-2/format/expanded.canonical.wove "$(STAGE2)/format/expanded.wove"
+	"$(STAGE2)/format/canonical" "$(STAGE2)/format/expanded.wove" > "$(STAGE2)/format/second.wove"
+	cmp "$(STAGE2)/format/expanded.wove" "$(STAGE2)/format/second.wove"
+	"$(STAGE2)/format/canonical" tests/stage-2/format/allocations.wove > "$(STAGE2)/format/allocations.wove"
+	cmp tests/stage-2/format/allocations.canonical.wove "$(STAGE2)/format/allocations.wove"
+	"$(STAGE2)/format/canonical" "$(STAGE2)/format/allocations.wove" > "$(STAGE2)/format/allocations-second.wove"
+	cmp "$(STAGE2)/format/allocations.wove" "$(STAGE2)/format/allocations-second.wove"
+	"$(STAGE2)/format/canonical" tests/stage-2/format/native.wove > "$(STAGE2)/format/native.wove"
+	cmp tests/stage-2/format/native.canonical.wove "$(STAGE2)/format/native.wove"
+	"$(STAGE2)/format/canonical" "$(STAGE2)/format/native.wove" > "$(STAGE2)/format/native-second.wove"
+	cmp "$(STAGE2)/format/native.wove" "$(STAGE2)/format/native-second.wove"
+	cp tests/stage-2/format/literal.h "$(STAGE2)/format/literal.h"
+	"$(STAGE2)/format/canonical" tests/stage-2/format/macro.wove > "$(STAGE2)/format/macro.wove"
+	cmp tests/stage-2/format/macro.canonical.wove "$(STAGE2)/format/macro.wove"
+	"$(STAGE2)/format/canonical" "$(STAGE2)/format/macro.wove" > "$(STAGE2)/format/macro-second.wove"
+	cmp "$(STAGE2)/format/macro.wove" "$(STAGE2)/format/macro-second.wove"
+	"$(STAGE2)/format/canonical" tests/stage-2/format/boolean-names.wove > "$(STAGE2)/format/boolean-names.wove"
+	cmp tests/stage-2/format/boolean-names.canonical.wove "$(STAGE2)/format/boolean-names.wove"
+	"$(STAGE2)/format/canonical" "$(STAGE2)/format/boolean-names.wove" > "$(STAGE2)/format/boolean-names-second.wove"
+	cmp "$(STAGE2)/format/boolean-names.wove" "$(STAGE2)/format/boolean-names-second.wove"
+	@status=0; "$(STAGE2)/format/canonical" tests/stage-2/format/generic.wove > "$(STAGE2)/format/gap-output" 2> "$(STAGE2)/format/gap-diagnostic" || status=$$?; test "$$status" -eq 24
+	test ! -s "$(STAGE2)/format/gap-output"
+	test "$$(cat "$(STAGE2)/format/gap-diagnostic")" = value.gt
+
+# Compile the semantic serialization contract through the shared final compiler with native bounds sanitizers.
+$(STAGE2)/format/canonical: tests/stage-2/format/canonical.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
