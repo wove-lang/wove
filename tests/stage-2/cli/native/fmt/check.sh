@@ -86,6 +86,15 @@ write_growth() {
 			if (fmt) for (i = 0; i < level; ++i) printf "\t"
 		}
 		!/^#/ && NF {
+			# Canonical serialization flattens authored declaration trivia and expands the primitive literal.
+			if (fmt) {
+				printf "%s", $2
+				for (level = 1; level <= $1; ++level) printf " %s", $3
+				printf " (let x (i32 1))"
+				for (level = 0; level <= $1; ++level) printf ")"
+				printf "\n"
+				next
+			}
 			print $2
 			for (level = 1; level <= $1; ++level) {
 				indent(level)
