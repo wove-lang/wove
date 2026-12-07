@@ -5,10 +5,13 @@
 
 	(use wove-file "./sets.wove" (only (value unknown_origin_set)
 		known_origin_set origin_set_row origin_set_member join_origin_sets))
-	(use wove-file "./values.wove" (only (type ProvenanceValues) (type StorageOrigins)
+	(use wove-file "./values.wove" (only (type ProvenanceValues) (type StorageOrigins) (type LoanOrigins)
 		provenance_value))
 	(use wove-file "./flow.wove" (only (type ProvenanceFlow)
 		new_provenance_flow copy_provenance_flow provenance_storage put_binding_fact put_storage_fact))
+
+	(use wove-file "./grants/flow.wove" (only copy_grant_flow))
+	(use wove-file "./grants/transfer.wove" (only leave_grant_scope prune_shared_grants))
 
 	(fn live_storage_origins
 		(:doc "Resolve stable heap references through current capture maps. This is liveness over already checked summaries, not proof of copyability, initialized access or complete type shape.")
@@ -79,8 +82,15 @@
 			(return false)))
 
 	(fn leave_provenance_scope
-		(:doc "Remove only bindings at an actual checked lexical exit. The caller supplies surviving temporary/escaping roots after existing lifetime and cleanup-order checks; this operation grants no escape permission.")
+		(:doc "Callers without a complete temporary-loan frontier cannot shorten any shared child lease. Existing noncarrier scope behavior stays unchanged.")
 		(params (values (mut ProvenanceValues)) (flow &ProvenanceFlow) (scope i32) (retained StorageOrigins))
+		(returns ProvenanceFlow)
+		(body (return (call leave_provenance_scope_with_loans (&mut values) &flow scope retained
+			(LoanOrigins:new (identity unknown_origin_set))))))
+
+	(fn leave_provenance_scope_with_loans
+		(:doc "Remove only bindings at an actual checked lexical exit. The caller supplies surviving temporary/escaping roots after existing lifetime and cleanup-order checks; this operation grants no escape permission.")
+		(params (values (mut ProvenanceValues)) (flow &ProvenanceFlow) (scope i32) (retained StorageOrigins) (retained_loans LoanOrigins))
 		(returns ProvenanceFlow)
 		(body
 			(if flow/reachable.not (then (return (call new_provenance_flow false))))
@@ -97,16 +107,37 @@
 						(:doc "Outer copies and moved destinations keep their own facts after a temporary descriptor's block ends.")
 						(binding/scope.not-eq scope)
 						(then (let stored (call put_binding_fact (&mut surviving) binding))))))
+			(let-mut histories retained_loans/identity)
+			(for
+				(:doc "Readonly aliases and replacements keep the old shared child restriction through their existing historical boundary, independently of current value contents.")
+				(let binding) &surviving/bindings
+				(body (set histories (call join_origin_sets (&mut values/loan_sets) histories binding/history/identity))))
 			(for
 				(:doc "Resolve liveness against all original capture entries before deciding which allocation sites are genuinely dead.")
 				(let storage) &flow/storage
 				(body (let stored (call put_storage_fact (&mut surviving) storage))))
 			(let live (call live_storage_origins (&mut values) &surviving retained))
 			(if
+				(:doc "A shared child stored through a live heap alias retains its parent through the existing backing history; unknown live storage conservatively retains every child.")
+				(call known_origin_set &values/storage_sets live/identity)
+				(then
+					(let row (call origin_set_row &values/storage_sets live/identity))
+					(for
+						(:doc "The existing closure includes every transitive live allocation and retained operand root, independently of the descriptor binding's initial snapshot.")
+						(let index) (range 0u32 row/count)
+						(body
+							(let identity (call origin_set_member &values/storage_sets (row/first.add index)))
+							(let storage (call provenance_storage &surviving identity))
+							(set histories (call join_origin_sets (&mut values/loan_sets) histories storage/history/identity)))))
+				(else (set histories unknown_origin_set)))
+			(let shared (call prune_shared_grants &flow/grants &values (LoanOrigins:new (identity histories))))
+			(set surviving/grants (call leave_grant_scope &shared scope))
+			(if
 				(:doc "Unknown references retain every allocation summary; they never become an empty graph or permit reuse to clear an escaped loop instance.")
 				(bool:not (call known_origin_set &values/storage_sets live/identity))
 				(then (return (move surviving))))
 			(let-mut filtered (call new_provenance_flow true))
+			(set filtered/grants (call copy_grant_flow &surviving/grants))
 			(for
 				(:doc "The returned map owns independent binding entries, retaining all surviving concrete historical loans unchanged.")
 				(let binding) &surviving/bindings

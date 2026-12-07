@@ -1,0 +1,130 @@
+(module scalar_provenance_grant_flow
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Copy and join actual grant occupancy independently of immutable origin sets and shared loan history.")
+
+	(use wove-file "./types.wove" (only (type GrantFlow) (type GrantState)
+		absent_grant_state new_grant_flow same_grant_owner))
+
+	(fn grant_position
+		(:doc "A stable positive Loan ID resolves one current state, independently of insertion order.")
+		(params (flow &GrantFlow) (identity u32)) (returns i32)
+		(body
+			(if identity.eqz (then (return -1i32)))
+			(for
+				(:doc "An ended row remains reusable only through a separately checked new acquisition.")
+				(let index row) &flow/rows
+				(body (if (row/identity.eq identity) (then (return index.to-i32)))))
+			(return -1i32)))
+
+	(fn grant_state
+		(:doc "Absent identities remain unoccupied rather than inventing a default initialized owner.")
+		(params (flow &GrantFlow) (identity u32)) (returns GrantState)
+		(body
+			(let position (call grant_position &flow identity))
+			(if position.ltz (then (return (call absent_grant_state))))
+			(let rows &flow/rows)
+			(return rows[position.to-u32])))
+
+	(fn grant_count
+		(:doc "Bound parent and child traversals by the finite checked grant domain.")
+		(params (flow &GrantFlow)) (returns u32)
+		(body (let rows &flow/rows) (return rows.len)))
+
+	(fn copy_grant_flow
+		(:doc "Branch snapshots own different mutable rows while retaining original checked Loan IDs.")
+		(params (flow &GrantFlow)) (returns GrantFlow)
+		(body
+			(let-mut copied (call new_grant_flow))
+			(set copied/valid flow/valid)
+			(for
+				(:doc "Copy current owners, vacancies and parent suspension obligations, never writable backing aliases.")
+				(let row) &flow/rows
+				(body (copied/rows.push row)))
+			(return (move copied))))
+
+	(fn same_active_grant
+		(:doc "Convergence includes current owner, lexical destination and parent obligation, not just lender identity.")
+		(params (left GrantState) (right GrantState)) (returns bool)
+		(body
+			(if left/active.not (then (return right/active.not)))
+			(if (if left/exclusive (then right/exclusive.not) (else right/exclusive)) (then (return false)))
+			(return (right/active.and ((left/identity.eq right/identity).and
+				((left/parent.eq right/parent).and ((left/scope.eq right/scope).and
+					(call same_grant_owner left/owner right/owner))))))))
+
+	(fn same_grant_flow
+		(:doc "Ended-site bookkeeping cannot prevent convergence, while any changed live owner or child must participate.")
+		(params (left &GrantFlow) (right &GrantFlow)) (returns bool)
+		(body
+			(if (if left/valid (then right/valid.not) (else right/valid)) (then (return false)))
+			(for
+				(:doc "Compare active left occurrences by stable identity, including a missing right owner.")
+				(let row) &left/rows
+				(body (if (bool:not (call same_active_grant row (call grant_state &right row/identity))) (then (return false)))))
+			(for
+				(:doc "Right-only active owners cannot disappear at a fixed point.")
+				(let row) &right/rows
+				(body (if (bool:not (call same_active_grant row (call grant_state &left row/identity))) (then (return false)))))
+			(return true)))
+
+	(fn put_grant_state
+		(:doc "Install a validated occupancy transition; callers own acquisition, uniqueness and lifetime checks.")
+		(params (flow (mut GrantFlow)) (row GrantState)) (returns void)
+		(body
+			(let position (call grant_position &flow row/identity))
+			(if
+				(:doc "An existing site updates its own row rather than allocating a fresh solver identity.")
+				position.not-ltz
+				(then (let rows (&mut flow/rows)) (rows.set position.to-u32 row))
+				(else (flow/rows.push row)))))
+
+	(fn join_grant_flows
+		(:doc "Preserve a possibly active grant from either predecessor, rejecting incompatible live owners instead of unioning exclusive authority. Binding definite occupancy remains a separate required premise.")
+		(params (left &GrantFlow) (right &GrantFlow)) (returns GrantFlow)
+		(body
+			(let-mut joined (call copy_grant_flow &left))
+			(set joined/valid (left/valid.and right/valid))
+			(for
+				(:doc "Inactive alternatives add no owner; two live alternatives must agree on every affine flow fact.")
+				(let row) &right/rows
+				(body
+					(if
+						(:doc "Only actually active obligations participate in the conservative reaching state.")
+						row/active
+						(then
+							(let previous (call grant_state &joined row/identity))
+							(if
+								(:doc "Divergent owners, scopes or parents never become two simultaneous grants or an arbitrary selected owner.")
+								(previous/active.and ((call same_active_grant previous row).not))
+								(then (set joined/valid false))
+								(else (call put_grant_state (&mut joined) row)))))))
+			(return (move joined))))
+
+	(fn grant_has_child
+		(:doc "A parent cannot move or end while any directly dependent child remains active.")
+		(params (flow &GrantFlow) (identity u32)) (returns bool)
+		(body
+			(for
+				(:doc "Every active descendant retains an active immediate parent, so direct child presence is sufficient for retirement.")
+				(let row) &flow/rows
+				(body (if (row/active.and (row/parent.eq identity)) (then (return true)))))
+			(return false)))
+
+	(fn grant_ancestor
+		(:doc "Follow actual retained parent obligations with a finite bound; an absent or cyclic chain grants no ancestry exemption.")
+		(params (flow &GrantFlow) (ancestor u32) (descendant u32)) (returns bool)
+		(body
+			(if (ancestor.eqz.or descendant.eqz) (then (return false)))
+			(let-mut current descendant)
+			(for
+				(:doc "One validated parent edge consumes one distinct live grant; no replay can extend the traversal domain.")
+				(let depth) (range 0u32 (call grant_count &flow))
+				(body
+					(let row (call grant_state &flow current))
+					(if row/active.not (then (return false)))
+					(if row/parent.eqz (then (return false)))
+					(if (row/parent.eq ancestor) (then (return true)))
+					(set current row/parent)))
+			(return false)))
+)
