@@ -74,3 +74,18 @@ blanket regeneration or broad native profile execution.
 
 The malformed-member shape control is subsequently adopted by #1709 as
 reason 43, separately from this checked field-value type mismatch.
+
+Selected ordinary and already-supported callable results now retain the same
+closed field mismatch at their original whole-call span. Both constructor
+spellings share the existing selected layout, checked field ordinal and copied
+field seed. Stored/formal targets and both deferred inline routes retain the
+actual target. The optional note comes from the selected ordinal, including a
+second field with a conflicting decoy declaration. No caller-result or sibling
+inference supplies the expected type.
+
+The existing call-result and direct-return constructor-child paired views and
+graphs deliberately adopt reason42 and the selected field evidence. New exact
+views cover both spellings, result-before-argument order, nested constructors,
+physical UTF8/CRLF spans, matching targets, arity, duplicate/count/missing-field
+priority and native/nominal/nested-consumer exclusions. Reason43 and the existing
+ownership, static-table and other successful-path contracts remain unchanged.

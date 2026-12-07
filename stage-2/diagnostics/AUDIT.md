@@ -1251,3 +1251,15 @@ Source24, whole-call spans and result-before-later-argument order are preserved.
 No resolver, renderer, IR or type behavior changes. Exact paired CLI and graph
 cases cover supported targets and retained count, arity, argument, target,
 ownership, native and nominal failure boundaries.
+
+### Selected struct initializer call results (#2269)
+
+The existing failed selected ordinary and checked callable result guards retain
+closed facts only at the original call node/span/target/seed under a completed
+ordinary constructor's exact field wrapper. Both constructor spellings share
+that selected layout and ordinal. The existing reason42 projector owns types
+and optional evidence from the selected field declaration; reason43 remains the
+whole-member value-count owner. Both deferred inline error routes forward the
+same retained proof. Earlier structural, count, ownership, target and argument
+causes and result-before-later-argument order remain unchanged. No resolver,
+renderer, reason, IR, record/type or successful-path behavior is added.
