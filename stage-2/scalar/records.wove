@@ -654,8 +654,29 @@
 		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
 			(bindings (mut BindingView)) (file i32) (source_base u32) (index i32)) (returns u32)
 		(body
-			(let payload (call value_type &source &nodes &records (&mut bindings) file source_base index))
+			(let-mut payload (call value_type &source &nodes &records (&mut bindings) file source_base index))
+			(if
+				(:doc "Ordinary optional readonly views use the same canonical descriptor reader as Wove formals; mutable and unknown payloads remain ineligible.")
+				payload.eqz
+				(then
+					(let view (call read_parameter_type &source &nodes &records (&mut bindings) file source_base index true))
+					(if
+						(:doc "A successful ordinary readonly descriptor supplies the exact payload identity; mutable or failed readers grant none.")
+						(view/error.eqz.and ((call is_readable_slice view/type).and (bool:not (call is_writable_slice view/type))))
+						(then (payload.set view/type)))))
 			(return (call record_option_type &records payload))))
+
+	(fn is_optional_readonly_view
+		(:doc "Classify a canonical explicit-presence readonly descriptor without granting aggregate storage, mutable transfer or independent backing.")
+		(params (records &[]ScalarRecord) (type u32)) (returns bool)
+		(body
+			(if (bool:not (call is_record_type type)) (then (return false)))
+			(let index (call record_index type))
+			(if (index.ltz.or (index.to-u32.not-lt records.len)) (then (return false)))
+			(let layout records[index.to-u32])
+			(return (bool:and (bool:and (layout/name.eq optional_record_name) (layout/native.eqz.and layout/count.eqz))
+				(bool:and (call is_readable_slice layout/first.to-u32)
+					(bool:not (call is_writable_slice layout/first.to-u32)))))))
 
 	(fn storage_value_type
 		(:doc "Resolve the existing value vocabulary plus admitted explicit-presence options only at aggregate storage boundaries.")
@@ -669,8 +690,13 @@
 			(let owner (call read_owned_array_type &source &nodes nodes[payload.to-u32] &records
 				(&mut bindings) (call scope_at file source_base)))
 			(if owner.gtz (then (return (call optional_owner_type owner))))
-			(return (call read_optional_value_type &source &nodes &records
-				(&mut bindings) file source_base payload))))
+			(let option (call read_optional_value_type &source &nodes &records
+				(&mut bindings) file source_base payload))
+			(if
+				(:doc "Ordinary readonly-view options have a local/formal/result contract only; aggregate and heap storage need their own initialized payload transport.")
+				(call is_optional_readonly_view &records option)
+				(then (return 0u32)))
+			(return option)))
 
 	(fn is_scoped_storage_value
 		(:doc "Recognize the bounded nonowning shared value representations that may be provisionally stored locally with a complete checked provenance and lifetime proof. This grants no ownership, exclusive copy or transport contract.")
@@ -3212,12 +3238,24 @@
 			file source_base index wove false))))
 
 	(fn read_helper_parameter_type
-		(:doc "Ordinary helper formals can lend existing exact native record array descriptors without extending result or stored-reference transports.")
+		(:doc "Ordinary helper formals retain exact native record array views and complete readonly optional values without widening foreign, indirect or stored-reference transports.")
 		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
 			(bindings (mut BindingView)) (file i32) (source_base u32) (index i32))
 		(returns ParameterTypeRead)
-		(body (return (call read_parameter_type_in_scope &source &nodes &records (&mut bindings)
-			file source_base index true true))))
+		(body
+			(let node nodes[index.to-u32])
+			(let optional (call optional_type_operand &source &nodes node))
+			(if
+				(:doc "Only this direct ordinary-helper boundary admits a canonical readonly option formal; generic field, foreign and indirect signature readers retain their previous capabilities.")
+				optional.not-ltz
+				(then
+					(let option (call read_optional_value_type &source &nodes &records (&mut bindings) file source_base optional))
+					(if
+						(:doc "The exact registered readonly payload supplies its initialized by-value transport.")
+						(call is_optional_readonly_view &records option)
+						(then (return (call parameter_type_at node option 0u32))))))
+			(return (call read_parameter_type_in_scope &source &nodes &records (&mut bindings)
+				file source_base index true true))))
 
 	(fn read_parameter_type_in_scope
 		(:doc `Read a value, slice, or Wove reference with its full type identity, owner access and original diagnostic.`)
@@ -3541,7 +3579,12 @@
 					(let payload (call specialized_storage_type &source &nodes &records (&mut bindings) layout optional))
 					(let owner (call optional_owner_type payload))
 					(if owner.gtz (then (return owner)))
-					(return (call record_option_type &records payload))))
+					(let option (call record_option_type &records payload))
+					(if
+						(:doc "A generic spelling cannot bypass the ordinary optional readonly-view storage boundary.")
+						(call is_optional_readonly_view &records option)
+						(then (return 0u32)))
+					(return option)))
 			(if
 				(:doc "An inline layout uses the same canonical element and substituted u32 extent as an ordinary fixed field.")
 				(call is_member_array &source &nodes node)
@@ -4313,8 +4356,9 @@
 				(then
 					(let-mut updated (call layout_state layout layout/emit_row
 						(call is_owning_record &records layout/first.to-u32)))
-					(set updated/borrows_bytes (call is_scoped_record &records layout/first.to-u32))
-					(set updated/nested_borrows updated/borrows_bytes)
+					(set updated/borrows_bytes (bool:or (call is_readable_slice layout/first.to-u32)
+						(call is_scoped_record &records layout/first.to-u32)))
+					(set updated/nested_borrows (call is_scoped_record &records layout/first.to-u32))
 					(records.set row.to-u32 updated)
 					(return ok)))
 			(if

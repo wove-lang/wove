@@ -493,6 +493,30 @@ Option references, indirect calls, callbacks, worker endpoints and shared-librar
 signatures retain their existing restrictions. Native aggregate and scoped record values retain
 their existing restrictions and option forms.
 
+Readonly array views have a scoped ordinary option form, for example
+`(optional &[]u32)` or `(optional (& ([] u8)))`. It stores presence beside the
+normal exact view descriptor. A present empty view remains distinct from
+absence. `optional:some` takes a checked readonly view; an exact expected option
+type also supplies the payload's view context. `optional:none` names its payload
+type and evaluates no view expression. Unwrap checks presence before payload
+access, including for an explicitly absent value.
+
+These options support immutable locals, readonly copies and direct ordinary
+Wove helper parameters. A borrowed helper result must declare `(from parameter)`;
+that one complete input carrier can retain several backing lenders, all of which
+follow its copies and source-derived results. A readonly copy does not acquire
+mutable access to backing storage. Presence tests do not end lexical loans.
+Explicit absence is initialized and loan-free; an unknown representation cannot
+stand in for absence. A callee's result contract retains its input's possible
+backing obligations without assuming that input and result have equal presence.
+
+Readonly-view options currently exclude mutable bindings, mutable payloads,
+aggregate/array/heap storage, consuming moves, native bridge or export ABI,
+indirect calls, callbacks and worker endpoints. Existing independent value
+options keep their broader storage support. These scoped options do not change
+native record-reference representation or authorize an unbounded native pointer
+to become a view.
+
 ## Worker pools
 
 `worker:open-pool` retains its eager startup and two `i32` operands.
