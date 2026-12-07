@@ -112,7 +112,7 @@ the native Linux execution path after integration.
 
 The ready batch initially left `sys/select.h`, `pthread.h`, `ndbm.h`, `libgen.h`, and
 `regex.h` excluded. The bounded pthread query follow-up below adds a partial
-provider without a pthread identity or synchronization API. The central `aio.h`, `complex.h`, `iconv.h`,
+query provider; the later identity-only slice adds native pthread IDs without synchronization or management. The central `aio.h`, `complex.h`, `iconv.h`,
 `setjmp.h`, `stdfix.h`, `sys/uio.h`, and `sys/un.h` interfaces
 also remain outside this batch. The descriptor-set follow-up now exposes `sys/select.h` through existing native record loans. The focused libgen follow-up below exposes
 owned pathname-component snapshots through existing contracts. The focused termios control-character follow-up
@@ -1040,9 +1040,30 @@ glibc headers expose it under XOpen and GNU extensions. Hidden glibc calls retai
 Clang diagnostics for equivalent project and bundled declarations.
 [POSIX concurrency reference](https://pubs.opengroup.org/onlinepubs/9699919799/functions/pthread_setconcurrency.html)
 
-This slice does not expose `pthread_t`, thread creation or retained callbacks,
-attributes, cancellation, synchronization storage, initialization protocols,
-or thread-specific storage. Those require separate representation and lifetime
+The identity-only [#2297](https://github.com/wove-lang/wove/issues/2297) slice adds
+canonical `Thread` for exact native `pthread_t`, `pthread_self` and
+`pthread_equal`. The native typedef passes unchanged through ordinary Wove
+helpers and imports. Equality calls the native operation and preserves its raw
+zero or nonzero `i32` result; it is not normalized to `bool`. Darwin's observed
+pointer-valued ID and integer-valued implementations are not replaced with a
+builtin integer, pointer cast or byte representation.
+
+Use valid live thread IDs. Copying an ID does not own, retain, join, detach or
+extend the lifetime of a thread. IDs can be reused after their native lifetime
+ends. No ordering, arithmetic, zero sentinel or cross-process identity contract
+is exposed. The native fixture owns a separate live peer, compares both origins
+and both equality orders against actual native results, then joins the peer.
+Canonical aliases across helper imports and builtin/other-alias/result
+boundaries use the ordinary language rules. The existing profile runner covers
+C11/C17/C23 and ISO/POSIX/XOpen/extensions, with separate O3/ASan/UBSan contexts.
+The original screening proves Darwin's pointer-valued transport; actual glibc
+coverage belongs to the existing Linux CI lane rather than a local claim.
+[Identity and lifetime](https://man7.org/linux/man-pages/man3/pthread_self.3.html),
+[native equality](https://man7.org/linux/man-pages/man3/pthread_equal.3.html).
+
+This slice does not expose thread creation or retained callbacks, attributes,
+cancellation, synchronization storage, initialization protocols, signalling or
+thread-specific storage. Those require their own validity and lifetime
 contracts. The historical ready-batch presence counts above stay attributed
 to that batch; this follow-up adds one partial provider.
 
