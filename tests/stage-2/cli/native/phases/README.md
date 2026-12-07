@@ -31,3 +31,32 @@ place-set `expression` rows opt in; their original complete packets remain in
 `diagnostics.py` uses synthetic JSON and opaque staged bytes to protect these
 runner contracts, including the wrong-primary/related-location regex trap.
 `check.py` separately protects execution phase labels and fresh-process isolation.
+
+## Source-tree inputs
+
+Explicit fixture file paths, hex bytes, hard links and symbolic links keep their
+existing staging behavior. A dependency-bearing fixture can instead place this
+opt-in descriptor under a workspace-relative destination in its input map:
+
+```json
+{"stage-2":{"tree":"../../../../../stage-2","suffixes":[".wove"],"max_files":2048,"max_bytes":33554432}}
+```
+
+`tree` is relative to the manifest directory. Literal `suffixes` select regular
+source files recursively; the runner does not interpret their language or find
+imports. Both positive budgets are required. The selected tree must fit before
+any inputs are written, and an empty selection is an error. Future matching
+source files inside the declared tree are included without editing the map.
+
+The destination must be a new directory inside the workspace and must not
+overlap another input destination. Source and destination trees cannot overlap.
+Symlinks in the source-root spelling or inside a source tree are rejected. `.git`, `build`,
+`.wovec-cache` and `__pycache__` trees are excluded and cannot be source roots.
+Selected file bytes and permission modes, and containing directory modes, are
+preserved; source inputs are left intact. Non-source fixtures such as native
+headers remain explicit entries.
+
+The three verified-read cases stage the declared compiler source boundary this
+way while retaining their exact flags, verified-read checks and native results.
+`tests/support/native/staging_test.py` protects the generic filesystem contract,
+including ordinary added dependencies, boundaries, budgets and explicit inputs.

@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from host_recipe import check_step, read_recipe, snapshot, resolve, check_json
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "support/native"))
 from artifacts import module_inventory
+from staging import stage_files
 
 
 # Interpret inline UTF-8 and file-backed data without normalizing newlines.
@@ -413,26 +414,9 @@ def check_case(compiler, clang, runtime, fixtures, row, values=None):
 		# Some Clang cases need the physical path of the isolated workspace.
 		physical = str(root.resolve())
 		entries = {path.replace("{workspace}", physical): source for path, source in json.loads(inputs).items()}
-		# Map fixture files to their supplied names in the command's working directory.
-		for destination, source in entries.items():
-			path = root / destination
-			path.parent.mkdir(parents=True, exist_ok=True)
-			# A hex fixture supplies exact raw bytes. Links are created after the regular files.
-			if isinstance(source, dict):
-				# Stage raw bytes now and validate deferred link descriptors.
-				if "hex" in source:
-					path.write_bytes(bytes.fromhex(source["hex"]))
-				elif not {"hardlink", "symlink"} & source.keys():
-					raise ValueError(f"unknown native fixture data for {destination}")
-			else:
-				shutil.copyfile(fixtures / source, path)
-		# Link fixtures use workspace-relative targets, independent of checkout location.
-		for destination, source in entries.items():
-			# Preserve either shared inode identity or a distinct symbolic spelling.
-			if isinstance(source, dict) and "hardlink" in source:
-				os.link(root / source["hardlink"], root / destination)
-			elif isinstance(source, dict) and "symlink" in source:
-				(root / destination).symlink_to(source["symlink"])
+		# Stage only declared files or bounded source trees before resolving any source-bound assertions.
+		stage_files(root, fixtures, entries)
+
 		diagnostic = diagnostic_expectation(diagnostic, root, compiler, values)
 		query_before = {name: snapshot(root / name) for name in entries} if queries else {}
 		# Existing C paths can also be Wove inputs. A failed command must preserve their bytes.
