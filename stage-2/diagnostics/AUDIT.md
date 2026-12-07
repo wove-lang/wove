@@ -1422,3 +1422,26 @@ section identities and same-file earlier nonempty bounds reject stale facts;
 missing/foreign/truncated provenance omits the note without losing the useful
 explanation. Duplicate-before-missing/type, direct metadata, body and foreign
 boundaries retain the original checking order and behavior in matched views.
+
+## Recursive by-value layout cause
+
+Reason84 `layout.recursive_by_value` belongs only to the existing
+`walk_record_layouts` visiting-child (`mark == 1`) rejection. It keeps Source23,
+the original closing member type operand, defining file and wrapper unwinding.
+Other field-type/layout errors remain generic; traversal and validation order
+are unchanged. Fixed and optional-record wrappers retain inline dependencies;
+accepted references and heap descriptors keep their existing layout authority.
+
+`LayoutCheck` retains an explicit cause and optional selected repeated type
+name location before complete layouts, ownership or signatures exist. Graph
+signature errors forward a fresh context; standalone declaration preparation
+uses its existing reason/declaration-location slots. The active stack's field
+cursors have advanced, so it is not a retained source-edge cycle path. No new
+cycle detector, path claim or renderer traversal is added.
+
+The shared owned packet explains the cause without requiring a type name.
+An available canonical definition supplies only the optional note “recursive
+type declared here”; missing or synthetic provenance omits it. Normalization
+requires the explicit nonwarning Source23 cause and a valid original source
+primary, clears unrelated facts and checks the optional definition's own path
+and source bounds. Both renderers use the packet after caller buffers are gone.
