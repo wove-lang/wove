@@ -44,12 +44,16 @@ static inline bool name_complete(void) {
 
 /* Make cleanup observable on normal, early and failed Wove returns. */
 static void name_restore(void) {
+ bool pending = name_changed;
  /* An un-restored name makes the fixture fail even after an early successful return. */
  if (!name_complete()) {
   fputs("thread name restoration failed\n", stderr);
   abort();
  }
- fputs("thread name restored\n", stderr);
+ /* The normal path already verified restoration; the early path needs an observable receipt. */
+ if (pending) {
+  fputs("thread name restored\n", stderr);
+ }
 }
 
 /* Establish owned test state without assuming the program's original name. */
