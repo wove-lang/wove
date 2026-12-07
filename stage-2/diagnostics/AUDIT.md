@@ -1400,3 +1400,15 @@ nominal checks. Generic enum failures without that proof remain unchanged. The
 old i32:missing pair and graph adopt this explanation at their exact original
 Source24 primary. No fuzzy lookup, speculative replacement or new operation is
 introduced. Shared packet contracts remain owned by the lower layer.
+
+### Ordinary function sections
+
+The original shared signature guard now retains which direct ordinary sections
+are absent, selecting `function.missing_section` (72) at the same Source23 primary.
+A dedicated `FunctionSectionFacts` set and source-only failure transport distinguish
+missing params, missing returns and both; valid empty `(params)` is never inferred
+from arity. Normalization requires a valid error namespace and disjoint closed
+facts, clears unrelated evidence, and suggests only the proved missing sections.
+Shared packet, source-reader, graph and paired public fixtures retain original
+spans, metadata/order behavior and earlier parser/type/foreign boundaries. The
+original accepted order fixture retains strict native execution and sanitizers.
