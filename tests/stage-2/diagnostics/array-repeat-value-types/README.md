@@ -48,3 +48,14 @@ files differ. Its retained normal007 version is not relabeled as fresh normal.
 The original prototype8dc/base947 predates landed50; its allocator control is
 explicitly retained as an incoming-master delta, and the final normal build on
 4808 verifies that control with reason50. All original observations are kept.
+
+Selected ordinary and already-supported callable results now reuse the same
+closed element mismatch at the original whole-call span. Stored/formal targets
+and both inline completion routes retain their actual target and copied seed;
+the selected nonowning fixed layout supplies the explicitly spelled element
+contract. No sibling or caller-result inference supplies the expectation.
+The call-result and result-before-argument goldens deliberately adopt this
+reason; unresolved targets, matching-result arity/argument failures, nested
+arguments, native/nominal results and count/owning-repeat priority remain exact
+controls. New paired views cover each selected-target route, and focused
+graphs retain absent binding/declaration evidence.
