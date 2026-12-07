@@ -3,6 +3,8 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Validate and interpret leaf values declared in the project configuration schema.")
 
+	(use wove-file "../diagnostics/config_facts.wove" (only (value config_kind_cause) (value config_value_cause) (value config_string_kind)))
+
 	(use wove-file "../json/reader.wove" (only (type JsonNode) json_decode_string))
 	(use wove-file "../text/decimal.wove" (only read_decimal_digits))
 
@@ -23,8 +25,8 @@
 	(let choices_close "'")
 
 	(struct ProjectValue
-		(:doc "Keep the validated project scalar or the position of the invalid value for a diagnostic.")
-		(fields (invalid i32) (scalar u32)))
+		(:doc "Keep the validated scalar or original invalid row, plus only the rejecting validator's kind/domain cause and expected form identity.")
+		(fields (invalid i32) (scalar u32) (cause u32) (expected u32)))
 
 	(fn project_word
 		(:doc "Return the enum member of a decoded spelling, or -1 when it is unsupported.")
@@ -98,30 +100,49 @@
 			(if (kind.eq 9u32) (then (return (call write_value_choices &preserve_word &short_word &explicit_word (&mut output)))))
 			(return (call written_offset 0u32))))
 
-	(fn read_project_word
-		(:doc "Require a JSON string and decode its enum member, including escaped spellings.")
-		(params (source &[]u8) (value JsonNode) (kind u32))
-		(returns i32)
+	(fn project_value_failure
+		(:doc "Record a failure at its original value row, before kind and domain causes can collapse to generic config code 16.")
+		(params (row i32) (cause u32) (expected u32)) (returns ProjectValue)
+		(body (return (ProjectValue:new (invalid row) (scalar 0u32) (cause cause) (expected expected)))))
+
+	(fn read_project_word_value
+		(:doc "Retain the original string-kind and enum-domain guards while preserving their decoding, vocabulary and order.")
+		(params (source &[]u8) (value JsonNode) (row i32) (kind u32)) (returns ProjectValue)
 		(body
+			(let supported ((kind.eq 7u32).or (kind.eq 9u32)))
+			(let kind_cause (if supported (then config_kind_cause) (else 0u32)))
+			(let value_cause (if supported (then config_value_cause) (else 0u32)))
 			(if
-				(:doc "An enum member must be a quoted JSON string.")
+				(:doc "Only the original string-kind guard distinguishes a wrong JSON kind from an unsupported enum spelling.")
 				(value/kind.not-eq 3u32)
-				(then (return -1i32)))
+				(then (return (call project_value_failure row kind_cause kind))))
 			(let-mut text ([]u8:alloc 8))
-			(let decoded (call json_decode_string &source
-				value/start value/end (&mut text)))
+			(let decoded (call json_decode_string &source value/start value/end (&mut text)))
 			(if
-				(:doc "A string longer than the longest choice cannot match.")
+				(:doc "The existing fixed enum vocabulary still rejects a decoded string that exceeds its scratch width.")
 				decoded/error.gtz
-				(then (return -1i32)))
-			(return (call project_word kind &text decoded/written))))
+				(then (return (call project_value_failure row value_cause kind))))
+			(let member (call project_word kind &text decoded/written))
+			(if
+				(:doc "The actual enum matcher, rather than a diagnostic reconstruction, proves an unsupported spelling.")
+				member.ltz
+				(then (return (call project_value_failure row value_cause kind))))
+			(return (ProjectValue:new (invalid -1i32) (scalar member.to-u32) (cause 0u32) (expected 0u32)))))
+
+	(fn read_project_word
+		(:doc "Preserve the existing scalar-only enum API while the project reader can retain its original failure cause.")
+		(params (source &[]u8) (value JsonNode) (kind u32)) (returns i32)
+		(body
+			(let checked (call read_project_word_value &source value 0i32 kind))
+			(if checked/invalid.not-ltz (then (return -1i32)))
+			(return checked/scalar.to-i32)))
 
 	(fn project_number
 		(:doc "Return -1 for a valid unsigned integer or the failing value row for an invalid one.")
 		(params (source &[]u8) (value JsonNode) (row i32))
 		(returns ProjectValue)
 		(body
-			(let invalid (ProjectValue:new (invalid row) (scalar 0u32)))
+			(let invalid (call project_value_failure row config_kind_cause 3u32))
 			(if
 				(:doc "Numeric settings require a JSON number lexeme.")
 				(value/kind.not-eq 4u32)
@@ -132,8 +153,8 @@
 			(if
 				(:doc "Reject fractions, signs, exponents, and values outside u32.")
 				parsed/valid.not
-				(then (return invalid)))
-			(return (ProjectValue:new (invalid -1i32) (scalar number)))))
+				(then (return (call project_value_failure row config_value_cause 3u32))))
+			(return (ProjectValue:new (cause 0u32) (expected 0u32) (invalid -1i32) (scalar number)))))
 
 	(fn read_project_list
 		(:doc "Validate a list of strings and retain the original JSON rows.")
@@ -143,7 +164,7 @@
 			(if
 				(:doc "A list setting requires a JSON array.")
 				(value/kind.not-eq 2u32)
-				(then (return (ProjectValue:new (invalid row) (scalar 0u32)))))
+				(then (return (call project_value_failure row config_kind_cause 6u32))))
 			(let-mut child value/first_child)
 			(while
 				(:doc "Point at the individual item that fails the string requirement.")
@@ -151,9 +172,9 @@
 				(body
 					(let item nodes[child.to-u32])
 					(if (item/kind.not-eq 3u32)
-						(then (return (ProjectValue:new (invalid child) (scalar 0u32)))))
+						(then (return (call project_value_failure child config_kind_cause config_string_kind))))
 					(child.set item/next_sibling)))
-			(return (ProjectValue:new (invalid -1i32) (scalar 0u32)))))
+			(return (ProjectValue:new (cause 0u32) (expected 0u32) (invalid -1i32) (scalar 0u32)))))
 
 	(fn read_project_value
 		(:doc "Validate one schema field. Retain booleans, unsigned numbers and enum choices as scalars.")
@@ -162,8 +183,8 @@
 		(body
 			(let value nodes[row.to-u32])
 			(let json_kind value/kind)
-			(let zero (ProjectValue:new (invalid -1i32) (scalar 0u32)))
-			(let invalid (ProjectValue:new (invalid row) (scalar 0u32)))
+			(let zero (ProjectValue:new (cause 0u32) (expected 0u32) (invalid -1i32) (scalar 0u32)))
+			(let invalid (call project_value_failure row config_kind_cause kind))
 			(if
 				(:doc "Entry maps are objects whose arbitrary source keys are validated separately.")
 				(kind.eq 17u32)
@@ -186,7 +207,7 @@
 					(if
 						(:doc "Only the literal true sets the boolean scalar.")
 						(json_kind.eq 5u32)
-						(then (return (ProjectValue:new (invalid -1i32) (scalar 1u32)))))
+						(then (return (ProjectValue:new (cause 0u32) (expected 0u32) (invalid -1i32) (scalar 1u32)))))
 					(if
 						(:doc "A literal false supplies a zero scalar.")
 						(json_kind.eq 6u32)
@@ -210,9 +231,4 @@
 				(:doc "Lists retain their validated original items.")
 				(kind.eq 6u32)
 				(then (return (call read_project_list &nodes row))))
-			(let member (call read_project_word &source value kind))
-			(if
-				(:doc "Report an unsupported spelling at the complete enum value.")
-				member.ltz
-				(then (return invalid)))
-			(return (ProjectValue:new (invalid -1i32) (scalar member.to-u32))))))
+			(return (call read_project_word_value &source value row kind)))))
