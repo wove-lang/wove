@@ -1080,3 +1080,9 @@ receivers: `(struct:get value field)` becomes `value/field`. Nested named
 projections compose into one path. Metadata-bearing and computed-receiver
 projections retain their explicit form. The rule is enabled by default and can
 be selected independently after `--no-defaults`.
+
+`format --array-indexes` (profile `format.arrayIndexes`) emits named array reads
+as `items[index]`, including compound indices such as `items[(u32:inc index)]`.
+Index expressions containing metadata, control forms or compound type forms stay
+explicit so their other formatter rules can still operate. This preference is
+enabled by default and can be disabled or independently selected.
