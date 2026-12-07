@@ -24,7 +24,10 @@ message and source snapshot; JSON exposes operation and builtin_type, without
 a renderer lookup, guessed replacement or new semantic IR. A packet unit
 protects type/spelling validation, ownership and writer capacity boundaries.
 
-The subsequent qualified layer retains its original builtin-prefix/catalog
-failure before colon/enum fallback. Until that layer is present, the qualified
-typo is an exact generic control. The real public-header native alias remains
+The qualified layer retains its original builtin-prefix/catalog failure before
+colon/enum fallback, then attaches it only at the original unrecognized inline
+qualifier rejection. Metadata checks and nominal lookup still run in their
+original order. A later recognized conversion wins over an earlier arithmetic
+or floating catalog miss. Legitimate enum forms and earlier short-float guards
+keep their original behavior. The real public-header native alias remains
 check-only and is omitted from source-only graphs. Physical CRLF is intentional.
