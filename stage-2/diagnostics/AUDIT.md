@@ -1469,3 +1469,23 @@ match-form reason into a fresh context. Closed normalization discards unrelated
 counts, names, declarations, type, configuration and argv facts before the
 ordinary owned packet serves JSON and human output. No new facts envelope,
 type printer, enum lookup, variant provenance or acceptance rule is added.
+
+## Selected enum variant membership
+
+Reason87 `enum.unknown_variant` belongs only to the existing rejected
+`find_member` results in `plan_enum_make` and `plan_match_cases`. Source34, the
+requested scalar token and every earlier/later guard retain their original
+order. The separate underscore fallback probe remains successful wildcard
+selection when no underscore variant exists.
+
+The already selected canonical enum row can supply its original defining name
+through `EntryRead.declaration_location`, normalized once using that row's
+defining file/base. Its name indexes the flattened arena; its declaration key
+is file-local. No nonexistent variant row, ordinary-struct gate, resolver or
+completed-plan provenance is used. Missing optional provenance keeps the cause.
+
+Fresh explicit Source34 projections serve constructor, statement and value
+paths. Closed normalization retains only the reason and a bounded optional
+definition in its own snapshot; unrelated names/counts/types/config/argv facts
+are cleared. Both renderers use the owned primary excerpt and constant
+explanation/help. No selector-name role, parsing or suggestions are added.
