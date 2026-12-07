@@ -37,7 +37,7 @@ Save as `hello.wove`, then run `wovec build hello.wove -o ./hello` and `./hello`
 
 ## Forms and metadata
 
-One named `module` per UTF-8 file. Names are case-sensitive C identifiers. Put names immediately after their tag; metadata may interleave with the remaining children.
+One named `module` per UTF-8 file. Names are case-sensitive C identifiers. Names are required where declared. Metadata may appear anywhere among a form’s direct children and attaches to that form; it does not count as an ordinary operand.
 
 | Write | Meaning |
 | --- | --- |
