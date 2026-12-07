@@ -16,10 +16,14 @@
 
 	(use wove-file "./flags.wove" (only (value no_cfg_flags)))
 	(use wove-file "./scan.wove"
-		(only check_source_form semantic_tree_rows build_semantic_tree
+		(only semantic_tree_rows build_prepared_semantic_tree
 			(type SourceNode) (type Token) (type FormCheck)))
 	(use wove-file "./prepared.wove" (only prepare_file select_file_facts finish_source_file new_source_facts fact_capacity
 		(type FileFacts) (type SourceFacts)))
+
+	(use wove-file "./workspace.wove" (only (type SourceWorkspace)
+		prepare_source_workspace empty_source_workspace release_source_workspace))
+
 	(use wove-file "./selected.wove" (only selection_capacity (type SelectedForm) (type SelectedFile)))
 	(use wove-file "./module.wove" (only form_parts (type SelectedDeclaration) (type FormParts)))
 	(use wove-file "./strings.wove" (only decode_string))
@@ -170,8 +174,12 @@
 			binding/header_known))))
 
 	(struct CScopeTree
-		(:doc "Give a provider file's row range in the shared tree used to resolve C bridge dependencies.")
-		(fields (base i32) (rows i32)))
+		(:doc "Give a provider's private row range and its binding-local workspace slot; original copied scopes need no workspace.")
+		(fields (base i32) (rows i32) (workspace u32)))
+
+	(struct CScopeWorkspaces
+		(:doc "Own only the newly reserved provider workspaces for this binding operation; row slots remain stable through owner-table growth.")
+		(fields (entries []SourceWorkspace)))
 
 	(struct CPrerequisiteRange
 		(:doc "Retain one authored use's prerequisite interval while constructing a complete canonical C scope.")
@@ -1125,42 +1133,54 @@
 					(index.set index.inc)))
 			(return -1i32)))
 
-	(fn measure_c_tree
-		(:doc "Measure the selected provider's checked source view before reserving temporary nodes.")
-		(params (arena &[]u8) (input SuppliedFile)) (returns FormCheck)
-		(body (return (call check_source_form
-			&arena[input/source_start..input/source_end]))))
-
 	(fn copy_c_tree
-		(:doc "Build the validated original tree and copy it with graph arena spans.")
-		(params (view &[]u8) (checked FormCheck) (base i32) (source_base u32) (flat (mut []SourceNode)))
+		(:doc "Construct from the retained structural workspace, release it, then copy original rows into the private overlay tree.")
+		(params (view &[]u8) (workspace (mut SourceWorkspace)) (base i32) (source_base u32) (flat (mut []SourceNode)))
 		(returns FormCheck)
 		(body
-			(let-mut nodes ([]SourceNode:alloc (call semantic_tree_rows checked)))
-			(let built (call build_semantic_tree &view checked (&mut nodes)))
+			(let form workspace/form)
+			(let-mut nodes ([]SourceNode:alloc (call semantic_tree_rows form/checked)))
+			(let built (call build_prepared_semantic_tree &view form (&mut nodes)
+				&workspace/offsets (&mut workspace/regions)))
+			(call release_source_workspace (&mut workspace))
 			(if
-				(:doc "Copy only complete source trees.")
+				(:doc "Copy only complete source trees; structural failures retain their original evidence.")
 				built/error.eqz
 				(then (call copy_tree &nodes (&mut flat) base source_base)))
 			(return built)))
 
+	(fn c_workspace_count
+		(:doc "End the shared owner-table view before a new provider workspace may grow it.")
+		(params (workspaces &CScopeWorkspaces)) (returns u32)
+		(body
+			(let entries &workspaces/entries)
+			(return entries.len)))
+
+	(fn c_workspace_rows
+		(:doc "Read retained sizing facts through a call-scoped loan without copying a workspace owner out of its table.")
+		(params (workspace &SourceWorkspace)) (returns i32)
+		(body (return (call semantic_tree_rows workspace/form/checked).to-i32)))
+
 	(fn extend_c_scope_tree
 		(:doc "Reserve one checked provider tree the first time a dependency needs that file.")
 		(params (arena &[]u8) (files &[]SuppliedFile)
-			(trees (mut []CScopeTree)) (file i32) (next i32))
+			(trees (mut []CScopeTree)) (workspaces (mut CScopeWorkspaces)) (file i32) (next i32))
 		(returns i32)
 		(body
 			(if
 				(:doc "Missing overlays and already loaded files occupy no additional rows.")
 				(file.ltz.or (i32:gtz trees[file.to-u32]/rows))
 				(then (return next)))
-			(let size (call measure_c_tree &arena files[file.to-u32]))
-			(let rows (call semantic_tree_rows size).to-i32)
+			(let input files[file.to-u32])
+			(let slot (call c_workspace_count &workspaces))
+			(workspaces/entries.push (call prepare_source_workspace &arena[input/source_start..input/source_end]))
+			(let entries &workspaces/entries)
+			(let rows (call c_workspace_rows &entries[slot]))
 			(if
 				(:doc "The flattened tree must fit in the signed row domain.")
 				(rows.ltz.or ((i32:MAX.sub next).lt rows))
 				(then (return -1i32)))
-			(trees.set file.to-u32 (CScopeTree:new (base next) (rows rows)))
+			(trees.set file.to-u32 (CScopeTree:new (base next) (rows rows) (workspace slot)))
 			(return (next.add rows))))
 
 	(fn write_c_dependency
@@ -1342,7 +1362,7 @@
 	(fn extend_c_prerequisite_trees
 		(:doc "Reserve every canonical provider referenced by checked prerequisites before constructing the combined native tree.")
 		(params (arena &[]u8) (files &[]SuppliedFile) (prerequisites &[]GraphBinding)
-			(length i32) (trees (mut []CScopeTree)) (first i32)) (returns i32)
+			(length i32) (trees (mut []CScopeTree)) (workspaces (mut CScopeWorkspaces)) (first i32)) (returns i32)
 		(body
 			(let-mut next first)
 			(let-mut index 0i32)
@@ -1351,13 +1371,13 @@
 				(index.lt length)
 				(body
 					(let binding prerequisites[index.to-u32])
-					(next.set (call extend_c_scope_tree &arena &files (&mut trees) binding/owner next))
+					(next.set (call extend_c_scope_tree &arena &files (&mut trees) (&mut workspaces) binding/owner next))
 					(if next.ltz (then (return -1i32)))
-					(next.set (call extend_c_scope_tree &arena &files (&mut trees) binding/native_file next))
+					(next.set (call extend_c_scope_tree &arena &files (&mut trees) (&mut workspaces) binding/native_file next))
 					(if next.ltz (then (return -1i32)))
-					(next.set (call extend_c_scope_tree &arena &files (&mut trees) binding/header_file next))
+					(next.set (call extend_c_scope_tree &arena &files (&mut trees) (&mut workspaces) binding/header_file next))
 					(if next.ltz (then (return -1i32)))
-					(next.set (call extend_c_scope_tree &arena &files (&mut trees) binding/default_file next))
+					(next.set (call extend_c_scope_tree &arena &files (&mut trees) (&mut workspaces) binding/default_file next))
 					(if next.ltz (then (return -1i32)))
 					(index.set index.inc)))
 			(return next)))
@@ -1521,6 +1541,7 @@
 			(visiting (mut []CScopeVisit)) (depth i32) (flags &[]u8))
 		(returns GraphRead)
 		(body
+			(let-mut workspaces (CScopeWorkspaces:new (entries ([]SourceWorkspace:alloc 0))))
 			(let-mut next original.len.to-i32)
 			(let-mut index 0i32)
 			(while
@@ -1529,10 +1550,10 @@
 				(body
 					(let match uses[index.to-u32])
 					(next.set (call extend_c_scope_tree &arena &files
-						(&mut trees) match/file next))
+						(&mut trees) (&mut workspaces) match/file next))
 					(if next.not-ltz
 						(then (next.set (call extend_c_scope_tree &arena &files
-							(&mut trees) match/default_file next))))
+							(&mut trees) (&mut workspaces) match/default_file next))))
 					(if
 						(:doc "Report capacity at the original import before allocating the combined tree.")
 						next.ltz
@@ -1548,7 +1569,7 @@
 				(then (return (GraphRead:new (next offset) (start planned/start) (end planned/end)
 					(error planned/error) (file planned/file) (conflict planned/conflict)))))
 			(next.set (call extend_c_prerequisite_trees &arena &files &prerequisites
-				planned/next (&mut trees) next))
+				planned/next (&mut trees) (&mut workspaces) next))
 			(if
 				(:doc "Report transitive tree exhaustion at the original requesting import.")
 				next.ltz
@@ -1561,6 +1582,7 @@
 				(body
 					(nodes.set index.to-u32 original[index.to-u32])
 					(index.set index.inc)))
+			(let workspace_rows (&mut workspaces/entries))
 			(index.set 0i32)
 			(while
 				(:doc "Build the additional providers in the preassigned row ranges.")
@@ -1573,10 +1595,9 @@
 						(base.not-lt original.len.to-i32)
 						(then
 							(let file files[index.to-u32])
-							(let checked (call measure_c_tree &arena file))
 							(let built (call copy_c_tree &arena[
 									file/source_start..file/source_end]
-								checked base file/source_start (&mut nodes)))
+								(&mut workspace_rows[tree/workspace]) base file/source_start (&mut nodes)))
 							(if
 								(:doc "A new provider parse error names the provider file.")
 								built/error.gtz
@@ -1619,16 +1640,18 @@
 		(returns GraphRead)
 		(body
 			(let primary files[header/file.to-u32])
-			(let checked (call measure_c_tree &arena primary))
-			(let rows (call semantic_tree_rows checked).to-i32)
+			(let-mut primary_workspace (call prepare_source_workspace &arena[primary/source_start..primary/source_end]))
+			(let rows (call semantic_tree_rows primary_workspace/form/checked).to-i32)
 			(let fallback header/default_file)
 			(let-mut extra 0i32)
+			(let-mut fallback_workspace (call empty_source_workspace))
 			(if
 				(:doc "Only an extending project header contributes bundled fallback rows.")
 				(-1i32.lt fallback)
 				(then
-					(let size (call measure_c_tree &arena files[fallback.to-u32]))
-					(extra.set (call semantic_tree_rows size).to-i32)))
+					(let bundled files[fallback.to-u32])
+					(fallback_workspace.set (call prepare_source_workspace &arena[bundled/source_start..bundled/source_end]))
+					(extra.set (call semantic_tree_rows fallback_workspace/form/checked).to-i32)))
 			(if
 				(:doc "Keep both provider trees within signed row indices.")
 				((i32:MAX.sub rows).lt extra)
@@ -1636,7 +1659,7 @@
 			(let-mut flat ([]SourceNode:alloc (rows.add extra).to-u32))
 			(let built (call copy_c_tree
 				&arena[primary/source_start..primary/source_end]
-				checked 0i32 primary/source_start (&mut flat)))
+				(&mut primary_workspace) 0i32 primary/source_start (&mut flat)))
 			(if
 				(:doc "Keep the original source span if building the checked primary tree fails.")
 				built/error.gtz
@@ -1647,10 +1670,9 @@
 				(-1i32.lt fallback)
 				(then
 					(let bundled files[fallback.to-u32])
-					(let bundled_checked (call measure_c_tree &arena bundled))
 					(let inherited (call copy_c_tree
 						&arena[bundled/source_start..bundled/source_end]
-						bundled_checked rows bundled/source_start (&mut flat)))
+						(&mut fallback_workspace) rows bundled/source_start (&mut flat)))
 					(if
 						(:doc "Bundled tree errors retain the bundled source location.")
 						inherited/error.gtz
@@ -1659,13 +1681,13 @@
 					(call connect_bridge_overlay (&mut flat) header/node
 						(rows.add header/default_node))))
 			(let-mut trees ([]CScopeTree:alloc files.len))
-			(trees.set header/file.to-u32 (CScopeTree:new (base 0i32) (rows rows)))
+			(trees.set header/file.to-u32 (CScopeTree:new (base 0i32) (rows rows) (workspace 0u32)))
 			(let-mut fallback_row -1i32)
 			(if
 				(:doc "The fallback scope follows the primary tree when an overlay is active.")
 				fallback.not-ltz
 				(then
-					(trees.set fallback.to-u32 (CScopeTree:new (base rows) (rows extra)))
+					(trees.set fallback.to-u32 (CScopeTree:new (base rows) (rows extra) (workspace 0u32)))
 					(fallback_row.set (rows.add header/default_node))))
 			(let capacity ((call count_bridge_uses &arena &flat header/node).add
 				(call count_bridge_uses &arena &flat fallback_row)))
