@@ -203,6 +203,13 @@ their existing proof boundaries.
 A proven violation fails `check` at the field write. These declarations remain
 informational in ordinary builds; this adds no runtime invariant enforcement.
 
+Array `min-len` and `max-len` bounds can use the exact count retained by an
+immutable named view. Whole fixed-backed views, static fixed tables, literal
+ranges, and shared projections of mutable views keep their existing checked
+counts through reborrows. Element contents can remain runtime values. Dynamic
+range bounds and views read from rebound holder fields retain their existing
+unknown-length behavior.
+
 ## Arrays and borrows
 
 Array lengths, capacities, allocation and growth counts, indices, and array range endpoints are exactly `u32`. Indexed array loops also bind a `u32` index. Ranges are half-open and indexing checks bounds; signed or wider operands require an explicit checked conversion. Every count from zero through `4294967295u32` is valid in the type domain, subject to storage and address-space limits.
