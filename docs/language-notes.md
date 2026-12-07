@@ -1244,3 +1244,14 @@ decoders retain their explicit namespace. The profile field is
 `format.integerReceivers`; it is enabled by default, disabled with
 `--no-integer-receivers` or `--no-defaults`, and suppressed by
 `--numeric-receivers explicit`.
+
+`format --compound-receivers` (profile `format.compoundReceivers`) permits a
+parenthesized integer or boolean receiver when at least one right operand exists
+and every right operand is already atomic after the selected shorthand rules.
+Names, field paths, indexed accesses, literals and bare receiver chains qualify.
+For example, `(u64:xor (state[0u32].xor work/c0/a) work/c0/c)` becomes
+`((state[0u32].xor work/c0/a).xor work/c0/c)`. A parenthesized right operation
+keeps its explicit outer head. Unary compound operations, including conversions
+and boolean `not`, stay explicit. This preference is independent of
+`integerReceivers`, enabled by default, disabled by `--no-defaults`, and
+suppressed by the explicit numeric receiver policy.

@@ -1,0 +1,61 @@
+(module compact_format_compound
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Shorten compound left receivers only when at least one following operand exists and every such operand is atomic.")
+
+	(use wove-file "../../scan.wove" (only (type SourceNode) first_ordinary_child))
+	(use wove-file "../../types.wove" (only numeric_prefix_width builtin_type_keyword))
+	(use wove-file "../../numeric_receiver_edits.wove" (only (type NumericReceiverSuffix) numeric_suffix_failure))
+	(use wove-file "../../../scalar/syntax.wove" (only scalar_receiver_operation entry_keyword))
+	(use wove-file "./numeric.wove" (only integer_receiver_suffix write_scalar_receiver))
+	(use wove-file "./constructors.wove" (only constructor_field))
+	(use wove-file "../../../text/write_result.wove" (only (type WriteResult) written_offset))
+	(use wove-file "../../../json/text.wove" (only (as json_keyword write_fragment)))
+
+	(fn compound_receiver_suffix
+		(:doc "Reuse integer suffix proofs and the ordinary boolean operator catalog without introducing a second operator list.")
+		(params (source &[]u8) (nodes &[]SourceNode) (head_index i32) (scratch (mut []u8))) (returns NumericReceiverSuffix)
+		(body
+			(let integer (call integer_receiver_suffix &source &nodes head_index (&mut scratch)))
+			(if (integer/error.gtz.or integer/kind.gtz) (then (return integer)))
+			(let head nodes[head_index.to-u32])
+			(let prefix (call numeric_prefix_width &source head/start head/end))
+			(if prefix.eqz (then (return NumericReceiverSuffix:alloc)))
+			(if ((call builtin_type_keyword &source head/start prefix).not-eq 12u32) (then (return NumericReceiverSuffix:alloc)))
+			(let first (head/start.add prefix.inc))
+			(let kind (call scalar_receiver_operation &source first head/end 12u32))
+			(if (kind.eqz.or (kind.not-eq (call entry_keyword &source &nodes head_index))) (then (return NumericReceiverSuffix:alloc)))
+			(let copied (call write_fragment (&mut scratch) (call written_offset 0u32) &source[first..head/end]))
+			(if copied/complete.not (then (return (call numeric_suffix_failure))))
+			(return (NumericReceiverSuffix:new (kind kind) (receiver 12u32) (result 12u32) (count copied/next) (error 0u32)))))
+
+	(fn compact_compound_receiver
+		(:doc "Retain unary and compound-right operations explicitly while allowing names, paths, indexed places, literals and bare chains on the right.")
+		(params (source &[]u8) (nodes &[]SourceNode) (index i32) (receiver SourceNode)) (returns bool)
+		(body
+			(if (receiver/kind.not-eq 40u32) (then (return false)))
+			(let node nodes[index.to-u32])
+			(if (call constructor_field &source &nodes node) (then (return false)))
+			(let-mut operand (call first_ordinary_child &source &nodes receiver))
+			(if operand.ltz (then (return false)))
+			(if (nodes[operand.to-u32]/start.eq receiver/end) (then (return false)))
+			(while
+				(:doc "Metadata does not occupy a value slot, and each actual right operand must remain one complete atomic spelling.")
+				operand.not-ltz
+				(body
+					(let value nodes[operand.to-u32])
+					(if ((value/kind.not-eq 1u32).and (value/kind.not-eq 4u32)) (then (return false)))
+					(operand.set (call first_ordinary_child &source &nodes value))))
+			(let-mut scratch ([]u8:alloc 64u32))
+			(let suffix (call compound_receiver_suffix &source &nodes node/first_child (&mut scratch)))
+			(return (suffix/error.eqz.and suffix/kind.gtz))))
+
+	(fn write_compound_receiver
+		(:doc "Copy the complete compound receiver once and retain every metadata and right operand byte with the original operation.")
+		(params (source &[]u8) (nodes &[]SourceNode) (index i32) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
+		(body
+			(let node nodes[index.to-u32])
+			(let-mut scratch ([]u8:alloc 64u32))
+			(let suffix (call compound_receiver_suffix &source &nodes node/first_child (&mut scratch)))
+			(return (call write_scalar_receiver &source &nodes index &scratch[0u32..suffix/count] (&mut output) start))))
+)
