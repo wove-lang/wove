@@ -13,7 +13,7 @@
 	(use wove-file "./receiver_edits.wove" (only (type ReceiverEdits) receiver_edit_error has_checked_receiver edit_receiver write_receiver_namespace))
 	(use wove-file "./edits.wove" (only (type SourceEdit) record_source_edit publish_source_edits))
 	(use wove-file "./types.wove" (only is_builtin_numeric builtin_type_keyword numeric_prefix_width (value f32_type)))
-	(use wove-file "./numeric_ops.wove" (only (type NamedConversion) read_named_conversion read_source_conversion))
+	(use wove-file "./numeric_ops.wove" (only (type NamedConversion) read_named_conversion read_source_conversion checked_numeric_conversion_kind is_integer_byte_conversion))
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression) receiver_fact_type))
 	(use wove-file "../scalar/trees.wove" (only (type ScalarTree)))
 	(use wove-file "../scalar/receivers.wove" (only (value scalar_receiver_family)))
@@ -57,12 +57,12 @@
 
 	(struct NumericReceiverSuffix
 		(:doc "Keep only a catalog-proved suffix and its exact operand type; no new checked IR is introduced.")
-		(fields (kind u32) (receiver u32) (count u32) (error u32)))
+		(fields (kind u32) (receiver u32) (result u32) (count u32) (error u32)))
 
 	(fn numeric_suffix_failure
 		(:doc "Separate replacement storage exhaustion from a known operation with no receiver spelling.")
 		(params) (returns NumericReceiverSuffix)
-		(body (return (NumericReceiverSuffix:new (kind 0u32) (receiver 0u32) (count 0u32) (error 16u32)))))
+		(body (return (NumericReceiverSuffix:new (kind 0u32) (receiver 0u32) (result 0u32) (count 0u32) (error 16u32)))))
 
 	(fn numeric_short_suffix
 		(:doc "Prove a canonical numeric head's receiver spelling using the existing operation and conversion catalogs.")
@@ -82,6 +82,7 @@
 				(:doc "Numeric conversions can change their namespace while retaining both exact endpoints.")
 				conversion/kind.gtz
 				(then
+					(if (call is_integer_byte_conversion conversion/kind) (then (return NumericReceiverSuffix:alloc)))
 					(if ((call is_builtin_numeric conversion/operand).not) (then (return NumericReceiverSuffix:alloc)))
 					(let direct (call read_source_conversion &source first head/end conversion/operand))
 					(let-mut written (call write_fragment (&mut scratch) (call written_offset 0u32) &source[first..head/end]))
@@ -94,14 +95,14 @@
 					(if written/complete.not (then (return (call numeric_suffix_failure))))
 					(let candidate (call read_source_conversion &scratch 0u32 written/next conversion/operand))
 					(if ((call same_numeric_conversion conversion candidate).not) (then (return NumericReceiverSuffix:alloc)))
-					(return (NumericReceiverSuffix:new (kind kind) (receiver conversion/operand) (count written/next) (error 0u32)))))
+					(return (NumericReceiverSuffix:new (kind (call checked_numeric_conversion_kind kind)) (receiver conversion/operand) (result conversion/type) (count written/next) (error 0u32)))))
 			(if
 				(:doc "Ordinary predicates, arithmetic and bit operations keep their full checked namespace and opcode.")
 				((call scalar_receiver_operation &source first head/end namespace).not-eq kind)
 				(then (return NumericReceiverSuffix:alloc)))
 			(let written (call write_fragment (&mut scratch) (call written_offset 0u32) &source[first..head/end]))
 			(if written/complete.not (then (return (call numeric_suffix_failure))))
-			(return (NumericReceiverSuffix:new (kind kind) (receiver namespace) (count written/next) (error 0u32)))))
+			(return (NumericReceiverSuffix:new (kind kind) (receiver namespace) (result 0u32) (count written/next) (error 0u32)))))
 
 	(fn possible_numeric_suffix
 		(:doc "Recognize only a potential numeric catalog name for an unavailable result; these family representatives never supply a rewrite type or opcode.")
@@ -137,7 +138,8 @@
 			(if
 				(:doc "Unvisited generic source or mismatched facts never borrow a specialization's receiver type.")
 				(operand/kind.eqz.or
-					((operand/type.not-eq suffix/receiver).or (operation/kind.not-eq suffix/kind)))
+					((operand/type.not-eq suffix/receiver).or ((operation/kind.not-eq suffix/kind).or
+						(suffix/result.gtz.and (operation/type.not-eq suffix/result)))))
 				(then (return (call receiver_edit_error 24u32 file base head))))
 			(let binding (call write_fragment (&mut output) (call written_offset state/written) &source[receiver/start..receiver/end]))
 			(let dot (call write_byte (&mut output) binding 46u8))
@@ -170,6 +172,28 @@
 				((fact/start.not-eq scalar_receiver_family).or ((call is_builtin_numeric (call receiver_fact_type fact)).not))
 				(then (return state)))
 			(return (call edit_receiver &source &nodes head fact file base state (&mut probe) (&mut edits) (&mut output)))))
+
+
+	(fn opaque_numeric_edit_row
+		(:doc "Follow checked lexical parents because detached implicit receivers can precede their metadata physically; sibling links are not preorder skip bounds.")
+		(params (source &[]u8) (nodes &[]SourceNode) (index i32)) (returns bool)
+		(body
+			(let-mut row index)
+			(while
+				(:doc "Metadata, disabled code and compound receiver ancestors keep every synthetic descendant outside this slice.")
+				row.not-ltz
+				(body
+					(let node nodes[row.to-u32])
+					(if ((call is_metadata_form &source &nodes node).or (call is_disabled_form &source &nodes node))
+						(then (return true)))
+					(if
+						(:doc "Computed receiver chains do not become eligible through one nested bare child.")
+						((node/kind.eq 40u32).and node/first_child.not-ltz)
+						(then
+							(let kind nodes[node/first_child.to-u32]/kind)
+							(if ((kind.eq receiver_chain_head).or (kind.eq postfix_operation_head)) (then (return true)))))
+					(row.set node/parent)))
+			(return false)))
 
 	(fn generic_numeric_edit_rows
 		(:doc "Mark original generic definitions once so cloned checked facts can never rewrite their shared authored source.")
@@ -222,21 +246,12 @@
 					(let limit (tree/base.add tree/rows))
 					(let-mut row tree/base)
 					(while
-						(:doc "Skip opaque metadata, disabled code and compound receiver forms before visiting their synthetic descendants.")
+						(:doc "Visit physical rows monotonically while checked ancestry excludes opaque descendants.")
 						(row.lt limit)
 						(body
 							(let node nodes[row.to-u32])
-							(if
-								(:doc "Metadata and disabled declarations supply no requested semantic rewrite sites.")
-								((call is_metadata_form &source &nodes node).or (call is_disabled_form &source &nodes node))
-								(then (row.set (call subtree_limit &nodes row limit)) (continue)))
-							(if
-								(:doc "Chains and postfix computed receivers remain outside this first spelling-only slice.")
-								((node/kind.eq 40u32).and node/first_child.not-ltz)
-								(then
-									(let kind nodes[node/first_child.to-u32]/kind)
-									(if ((kind.eq receiver_chain_head).or (kind.eq postfix_operation_head))
-										(then (row.set (call subtree_limit &nodes row limit)) (continue)))))
+							(if (call opaque_numeric_edit_row &source &nodes row)
+								(then (row.set row.inc) (continue)))
 							(if
 								(:doc "Only actual heads of checked forms can introduce an eligible numeric operation.")
 								(node/parent.not-ltz.and (nodes[node/parent.to-u32]/first_child.eq row))
