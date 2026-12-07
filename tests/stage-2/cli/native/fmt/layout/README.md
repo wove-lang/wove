@@ -5,8 +5,10 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Optional formatter layout contracts
 
-All layout options default to false. These fixtures own the new exact output
-contracts; the existing formatter fixtures keep their original expectations.
+Installed formatting enables all layout rules by default. Isolated rule fixtures
+pass `--no-defaults` and explicitly select their rules; pre-existing exact-output
+fixtures keep their original expectations. `defaults.jsonc` covers the default-on
+output, the disabled baseline, profile inheritance and individual overrides.
 
 `metadata.jsonc` covers `--metadata-lines`, profile inheritance, positive and
 negative argv overrides, explicit false, idempotent file identity, invalid value

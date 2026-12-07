@@ -54,6 +54,10 @@ run_fmt() {
 	expected=$1
 	shift
 	status=0
+	# Keep legacy layout fixtures isolated while preserving rejection argument coordinates.
+	if [ "$expected" = success ] || [ "$expected" = empty ]; then
+		set -- --no-defaults "$@"
+	fi
 	PATH="$work/no-tools" CLANG="$work/no-clang" "$installed" format "$@" \
 		>"$work/stdout" 2>"$work/stderr" || status=$?
 	test ! -s "$work/stdout"
