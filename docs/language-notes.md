@@ -885,8 +885,16 @@ between imports. The profile field is `format.groupUses`. Grouping preserves
 import order and declaration containers; it also separates a final group from
 its enclosing closer.
 
-Both options default to false and can be enabled independently or together.
-`--no-metadata-lines` and `--no-group-uses` override profiles that enable them.
+`wovec format --function-lines` puts each direct function field on its own
+line, keeping the opening `fn` and name together. This includes metadata,
+`generic`, `params`, `returns` and `body`, in their authored order. Their nested
+contents are not otherwise expanded. The profile field is `format.functionLines`.
+The rule applies to Wove and native function declarations, including declarations
+in disabled groups, but not callable types or metadata payloads.
+
+These options default to false and can be enabled independently or together.
+`--no-metadata-lines`, `--no-group-uses` and `--no-function-lines` override
+profiles that enable the corresponding rules.
 Named profiles inherit missing fields from the default profile, and
 argv overrides the selected profile. These layout rules work on explicit files
 as well as discovered sources and do not require a checked project.
