@@ -1,0 +1,131 @@
+(module scalar_provenance_backing
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Select possible current typed backing for a checked readonly result independently of complete passive lifetime history. No historical capture can become backing authority.")
+
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_shared_wove_reference place_reference_target
+		is_readable_slice is_optional_readonly_view slice_element_type is_record_type record_index is_fixed_array fixed_array_element))
+
+	(use wove-file "../optional/types.wove" (only optional_record_payload))
+
+	(use wove-file "./types.wove" (only origin_free_value_type))
+
+	(use wove-file "./sets.wove" (only (value unknown_origin_set) known_origin_set origin_set_row origin_set_member join_origin_sets))
+
+	(use wove-file "./values.wove" (only (type ProvenanceValues) (type LoanOrigins) provenance_value provenance_component provenance_component_count
+		(value no_inline_elements) (value some_inline_elements)))
+
+	(use wove-file "./flow.wove" (only (type ProvenanceFlow) provenance_storage))
+
+	(struct BackingVisit
+		(:doc "Immutable value identity and actual containing-place loans remain distinct domains. One compact array summary may be reached under more than one real physical place.")
+		(fields (value u32) (physical LoanOrigins)))
+
+	(struct BackingWork
+		(:doc "The current query owns its growable finite work list; a mutable slice alone cannot grow its caller's descriptor.")
+		(fields (rows []BackingVisit)))
+
+	(fn backing_work_count
+		(:doc "End the immutable work-list field loan before appending current descendants.")
+		(params (pending &BackingWork)) (returns u32)
+		(body (let rows &pending/rows) (return rows.len)))
+
+	(fn backing_work_visit
+		(:doc "Copy one bounded immutable visit before a queue append may replace its backing allocation.")
+		(params (pending &BackingWork) (position u32)) (returns BackingVisit)
+		(body (let rows &pending/rows) (return rows[position])))
+
+	(fn append_backing_visit
+		(:doc "Visit each actual value/place pair once. Values are not inserted into a loan-origin set, and shared immutable subgraphs or cyclic heap captures do not expand repeatedly.")
+		(params (pending (mut BackingWork)) (value u32) (physical LoanOrigins))
+		(returns void)
+		(body
+			(for
+				(:doc "Canonical loan sets make equal place frontiers stable while value identities remain in their separate immutable arena.")
+				(let old) &pending/rows
+				(body (if ((old/value.eq value).and (old/physical/identity.eq physical/identity)) (then (return)))))
+			(pending/rows.push (BackingVisit:new (value value) (physical physical)))))
+
+	(fn initialized_inline_backing
+		(:doc "Select an actual represented fixed-array projection with exact canonical element and extent. A checked origin-free value already proves initialization without element snapshots; retaining arrays additionally need their complete initialized summary or exact no-elements state.")
+		(params (values &ProvenanceValues) (records &[]ScalarRecord) (identity u32) (element u32)) (returns bool)
+		(body
+			(let fact (call provenance_value &values identity))
+			(if (element.eqz.or (fact/checked_shape.not.or ((call is_record_type fact/type).not))) (then (return false)))
+			(let index (call record_index fact/type))
+			(if (index.ltz.or (index.to-u32.not-lt records.len)) (then (return false)))
+			(let layout records[index.to-u32])
+			(if (((call is_fixed_array layout).not).or ((call fixed_array_element &records layout).not-eq element)) (then (return false)))
+			(if (call origin_free_value_type &records fact/type) (then (return true)))
+			(if (fact/element.not-eq element) (then (return false)))
+			(if layout/fixed_extent.eqz (then (return ((fact/inline_state.eq no_inline_elements).and fact/count.eqz))))
+			(if ((fact/inline_state.not-eq some_inline_elements).or (fact/count.not-eq 1u32)) (then (return false)))
+			(let limit (call provenance_component_count &values))
+			(if (fact/first.not-lt limit) (then (return false)))
+			(let summary (call provenance_component &values fact/first))
+			(let child (call provenance_value &values summary/value))
+			(return ((summary/key.eq -1i32).and (child/checked_shape.and (child/type.eq element))))))
+
+	(fn capture_backing_loans
+		(:doc "The already checked callee source contract may select among current typed descriptor backing and actual inline storage. Complete history is captured separately: neither passive origins nor past heap contents supply candidates, and an outer scoped-record lifetime alone supplies none.")
+		(params (values (mut ProvenanceValues)) (flow &ProvenanceFlow) (records &[]ScalarRecord)
+			(source u32) (result u32)) (returns LoanOrigins)
+		(body
+			(let-mut view result)
+			(if (call is_optional_readonly_view &records view) (then (set view (call optional_record_payload &records view))))
+			(let-mut element 0u32)
+			(if (call is_readable_slice view) (then (set element (call slice_element_type &records view))))
+			(let-mut pending (BackingWork:new (rows ([]BackingVisit:alloc 0))))
+			(call append_backing_visit (&mut pending) source (LoanOrigins:new (identity 0u32)))
+			(let-mut loans 0u32)
+			(let-mut position 0u32)
+			(while
+				(:doc "Follow only already represented current initialized components and current allocation summaries. Finite checked identities bound replay without an extent-sized expansion or arbitrary depth cutoff.")
+				(position.lt (call backing_work_count &pending))
+				(body
+					(let visit (call backing_work_visit &pending position))
+					(set position position.inc)
+					(let fact (call provenance_value &values visit/value))
+					(if
+						(:doc "Unknown initialization, type or current backing remains unknown; empty is never substituted for missing facts.")
+						((fact/type.eqz.or fact/checked_shape.not).or
+							(((call known_origin_set &values/loan_sets fact/direct_loans/identity).not).or
+								((call known_origin_set &values/storage_sets fact/direct_storage/identity).not)))
+						(then (return (LoanOrigins:new (identity unknown_origin_set)))))
+					(let-mut physical visit/physical)
+					(let-mut candidate (call is_readable_slice fact/type))
+					(if
+						(:doc "A shared pointer supplies the real physical place of its represented pointee. An origin-free pointee may itself supply readonly physical backing; a scoped aggregate's outer lifetime cannot stand in for its descriptor fields.")
+						(call is_shared_wove_reference &records fact/type)
+						(then
+							(set physical fact/direct_loans)
+							(set candidate (element.eqz.and (call origin_free_value_type &records (call place_reference_target &records fact/type))))))
+					(if
+						(:doc "A fixed array can back exactly its declared element view through the actual containing place. Its conservative element summary is not a physical allocation or a per-index disjointness proof.")
+						(physical/identity.not-eqz.and (call initialized_inline_backing &values &records visit/value element))
+						(then
+							(set loans (call join_origin_sets (&mut values/loan_sets) loans physical/identity))
+							(set candidate true)))
+					(if candidate (then (set loans (call join_origin_sets (&mut values/loan_sets) loans fact/direct_loans/identity))))
+					(let limit (call provenance_component_count &values))
+					(if ((fact/first.gt limit).or (fact/count.gt (limit.sub fact/first))) (then (return (LoanOrigins:new (identity unknown_origin_set)))))
+					(for
+						(:doc "Record ordinals and the already validated single array summary retain all possible current element backings without reconstructing a missing child.")
+						(let ordinal) (range 0u32 fact/count)
+						(body
+							(let child (call provenance_component &values (fact/first.add ordinal)))
+							(call append_backing_visit (&mut pending) child/value physical)))
+					(let roots (call origin_set_row &values/storage_sets fact/direct_storage/identity))
+					(for
+						(:doc "Only actual current initialized heap elements contribute backing. Empty allocations have no element; retained storage history is deliberately never read here.")
+						(let ordinal) (range 0u32 roots/count)
+						(body
+							(let identity (call origin_set_member &values/storage_sets (roots/first.add ordinal)))
+							(let entry (call provenance_storage &flow identity))
+							(if entry/identity.eqz (then (return (LoanOrigins:new (identity unknown_origin_set)))))
+							(if
+								(:doc "A genuinely initialized current summary contributes a value; vacancy does not fabricate one.")
+								entry/has_elements
+								(then (call append_backing_visit (&mut pending) entry/value fact/direct_loans)))))))
+			(return (LoanOrigins:new (identity loans)))))
+)

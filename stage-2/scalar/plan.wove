@@ -39,13 +39,13 @@
 
 	(use wove-file "./provenance/inline/capture.wove" (only capture_readonly_inline_formals capture_inline_shape))
 
-	(use wove-file "./provenance/inline/shapes.wove" (only inline_formal_count))
+	(use wove-file "./provenance/inline/shapes.wove" (only inline_formal_count register_inline_argument))
 
 	(use wove-file "./provenance/grants/shapes.wove" (only capture_carrier_shape carrier_shape_count))
 
-	(use wove-file "./records.wove" (only is_exclusive_carrier has_exclusive_borrows is_readonly_inline_formal_target))
+	(use wove-file "./records.wove" (only is_exclusive_carrier has_exclusive_borrows requires_readonly_inline_formal))
 
-	(use wove-file "./calls/capture.wove" (only capture_call_result_shape capture_buffered_result_shape))
+	(use wove-file "./calls/capture.wove" (only capture_call_result_shape capture_buffered_result_shape capture_inline_readonly_result_shape))
 
 	(use wove-file "./provenance/grants/call_capture.wove" (only capture_carrier_call))
 
@@ -429,7 +429,7 @@
 
 	(use wove-file "./value_types.wove" (only value_matches_type is_array_read_expectation (value postfix_receiver_value) (value static_number)))
 
-	(use wove-file "./borrowed_results.wove" (only is_provenance_return invalid_return_origin carrier_result_source))
+	(use wove-file "./borrowed_results.wove" (only is_provenance_return invalid_return_origin carrier_result_source readonly_inline_result_source))
 
 	(use wove-file "./signatures.wove" (only read_signature_head complete_signature (type ScalarSignature)))
 
@@ -974,7 +974,8 @@
 								(:doc "Existing views, readonly options and shared scoped-record sources keep their contract. Complete Carrier references add borrowed source roles, and an exact bare Carrier adds whole consuming forwarding; ordered return proofs still own field identity, mode and lifetime.")
 								((bool:not (bool:or ((call is_readable_slice type).or (call is_optional_readonly_view &records type))
 									((bool:and (call is_scoped_record &records signature/result) (call is_shared_wove_reference &records type)).or
-										(call carrier_result_source &records signature/result type)))).or
+										((call carrier_result_source &records signature/result type).or
+											(call readonly_inline_result_source &records signature/result type))))).or
 									((call is_writable_slice signature/result).and
 										(((call is_writable_slice type).not).and ((call carrier_result_source &records signature/result type).not))))
 								(then (return (call entry_at name -1i32 23u32))))))))
@@ -2933,9 +2934,11 @@
 				((callee/body.not-ltz.and (provenance.not-ltz.and (provenance.to-u32.lt parameters.len))).and (expected.eq actual))
 				(then
 					(let lender parameters[provenance.to-u32]/type)
-					(set readonly_value_input (bool:or (call is_optional_readonly_view &records actual)
-						(bool:and (call is_optional_readonly_view &records lender)
-							(bool:and (call is_readable_slice actual) (bool:not (call is_writable_slice actual))))))))
+					(set readonly_value_input (bool:or (call readonly_inline_result_source &records actual lender)
+						(bool:or (call is_optional_readonly_view &records actual)
+							(bool:and ((call is_optional_readonly_view &records lender).or
+								((call is_readable_slice lender).and ((call is_writable_slice lender).not)))
+								(bool:and (call is_readable_slice actual) (bool:not (call is_writable_slice actual)))))))))
 			(let-mut element_input false)
 			(if
 				(:doc "An ordinary declared-from shared result may provisionally enter its already typed direct array element consumer. No other borrowed transport gains this context.")
@@ -3169,12 +3172,13 @@
 									(let-mut argument_type param/type)
 									(if
 										(:doc "A shared inline actual is provisional until the caller supplies the complete corresponding initialized payload and all captured lenders, even when the callee returns a scalar.")
-										((call is_shared_wove_reference &records argument_type).and
-											(call is_readonly_inline_formal_target &records (call place_reference_target &records argument_type)))
+										(call requires_readonly_inline_formal &records argument_type callee/result (formal.eq callee/return_source))
 										(then
 											(let shape (call capture_inline_shape (&mut loan_context/carrier_shapes/inline_shapes) &source &nodes &records (&mut bindings)
 												(call place_reference_target &records argument_type)))
 											(if shape.eqz (then (return (call entry_at operand -1i32 24u32))))
+											(if ((call register_inline_argument (&mut loan_context/carrier_shapes/inline_shapes) argument argument_type shape).not)
+												(then (return (call entry_at operand -1i32 24u32))))
 											(set loan_context/requires_flow true)))
 									(let-mut native_formal -1i32)
 									(if
@@ -3235,7 +3239,9 @@
 				(bool:and (kind.eq 3u32) (callee/body.not-ltz.and (returned_argument.not-ltz.and provenance.not-ltz)))
 				(then
 					(let captured (call capture_call_result_shape (&mut loan_context/call_shapes) &source &nodes &records
-						(&mut bindings) index actual returned_argument parameters[provenance.to-u32]/type))))
+						(&mut bindings) index actual returned_argument parameters[provenance.to-u32]/type))
+					(let inline (call capture_inline_readonly_result_shape (&mut loan_context/call_shapes)
+						&records &loan_context/carrier_shapes/inline_shapes index actual returned_argument parameters[provenance.to-u32]/type))))
 			(if
 				(:doc "Capture complete carrier roles at the resolved fixed-signature boundary. Ordered completion must still transfer actual consumed bundles and enforce separate child-result contracts.")
 				((kind.eq 3u32).and (callee/body.not-ltz.and callee/c_variadic.eqz))
@@ -3254,7 +3260,7 @@
 						returned_extent parameters[extent_formal.to-u32]/type))))
 			(if
 				(:doc "The complete original call/schema publication precedes ordered acceptance. Provisional array context alone supplies no origin, shape, storage or lifetime fact.")
-				(bool:or element_input (call is_optional_readonly_view &records actual))
+				(bool:or readonly_value_input (bool:or element_input (call is_optional_readonly_view &records actual)))
 				(then (set loan_context/requires_flow true)))
 			(return (call entry_at node index 0u32))))
 
@@ -6097,6 +6103,14 @@
 					(let borrowed (call find_shared_native_owner_borrow &records expected))
 					(if borrowed.eqz (then (return (call entry_at node -1i32 24u32))))
 					(return (call plan_call &source &nodes node parts/operands borrowed index caller direct_call_kind statement local_assignment view_start
+						&functions &parameters (&mut bindings) &records &statements (&mut expressions) (&mut loan_context)))))
+			(if
+				(:doc "An ordinary readonly descriptor call operand resolves its callee and exact result contract before the place-borrow reader. Complete callee and ordered actual-source proofs remain mandatory; a computed call is not reinterpreted as a storage place.")
+				((tag.eq 9u32).and (native_argument.not.and
+					((expected.eq 35u32).or ((call is_readable_slice expected).and ((call is_writable_slice expected).not)))))
+				(then
+					(let exact (if (expected.eq 35u32) (then 34u32) (else expected)))
+					(return (call plan_call &source &nodes node parts/operands exact index caller direct_call_kind statement local_assignment view_start
 						&functions &parameters (&mut bindings) &records &statements (&mut expressions) (&mut loan_context)))))
 			(if
 				(:doc "Resolve a call argument in its required reborrow mode and element type.")

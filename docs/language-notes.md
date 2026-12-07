@@ -466,6 +466,26 @@ as an operand. Immutable/shared places, temporary values and unsupported indexed
 assignment targets remain invalid.
 
 
+Shared helper formals can read nested readonly records and inline fixed arrays,
+including imported and specialized layouts. A readonly array result can name
+that shared formal as its source:
+
+```lisp
+(struct Snapshot (generic (type T)) (fields (text &[]T)))
+(struct Batch (fields (items ([] (specialize Snapshot u32) 2u32))))
+(fn first (params (batch &Batch)) (returns &[]u32 (from batch))
+    (body (return (& batch/items[0u32]/text))))
+```
+
+Each actual argument must have all its required initialized fields and elements.
+Nested fixed arrays keep their exact element types and extents, including empty
+arrays. An indexed selection conservatively retains every possible element's
+backing lenders; constant indices do not establish disjointness. Returned views
+keep those lenders and the required source record's lifetime through copies,
+optional unwrap and helper forwarding. A local or materialized source record
+cannot escape through a result whose source contract names another value.
+Mutable transport, storage and cleanup retain their existing type rules.
+
 ### Move-only borrowed Carriers
 
 An ordinary Wove struct can retain mutable array views and mutable references

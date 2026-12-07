@@ -5,24 +5,40 @@
 
 	(use wove-file "../../records.wove" (only (type ScalarRecord) fixed_array_element record_index))
 
-
 	(use wove-file "../leaf.wove" (only checked_formal_view_value))
 
 	(use wove-file "../sets.wove" (only known_origin_set))
+
+	(use wove-file "../types.wove" (only origin_free_value_type))
 
 	(use wove-file "../values.wove" (only (type ProvenanceValues) (type ValueComponent) (type LoanOrigins) (type StorageOrigins)
 		(value no_inline_elements) (value some_inline_elements) proven_leaf_value provenance_value provenance_component
 		intern_array_provenance_value intern_provenance_value retain_checked_shape))
 
-	(use wove-file "./shapes.wove" (only (type InlineShapes) inline_shape inline_field_shape inline_field_count
+	(use wove-file "./shapes.wove" (only (type InlineShapes) inline_shape inline_field_shape inline_field_count inline_shape_count
 		(value inline_scalar_shape) (value inline_view_shape) (value inline_pointer_shape)
 		(value inline_record_shape) (value inline_array_shape)))
 
+	(fn remember_inline_formal_value
+		(:doc "Publish one completed immutable child for this exact formal lease; unknown remains zero and cannot satisfy a later component.")
+		(params (memo (mut []u32)) (schema u32) (value u32)) (returns u32)
+		(body (memo.set schema.dec value) (return value)))
+
 	(fn readonly_inline_formal_value
-		(:doc "The original checked signature supplies an initialized readonly value and its real incoming lender contract. This worker expands only the captured exact representation; it acquires no grant, heap identity, pointer referent or mutable authority from schemas or histories.")
+		(:doc "One original initialized formal contract owns one memo table over its used canonical schemas. Shared record subgraphs materialize once per actual incoming lease, and array extents never multiply the work.")
 		(params (values (mut ProvenanceValues)) (shapes &InlineShapes) (records &[]ScalarRecord)
 			(schema u32) (loans LoanOrigins)) (returns u32)
 		(body
+			(let-mut memo ([]u32:alloc (call inline_shape_count &shapes)))
+			(return (call readonly_inline_formal_value_cached (&mut values) &shapes &records schema loans (&mut memo)))))
+
+	(fn readonly_inline_formal_value_cached
+		(:doc "The original checked signature supplies an initialized readonly value and its real incoming lender contract. This worker expands only the captured exact representation; it acquires no grant, heap identity, pointer referent or mutable authority from schemas or histories.")
+		(params (values (mut ProvenanceValues)) (shapes &InlineShapes) (records &[]ScalarRecord)
+			(schema u32) (loans LoanOrigins) (memo (mut []u32))) (returns u32)
+		(body
+			(if (schema.eqz.or (schema.dec.not-lt memo.len)) (then (return 0u32)))
+			(if memo[schema.dec].not-eqz (then (return memo[schema.dec])))
 			(let row (call inline_shape &shapes schema))
 			(if row/type.eqz (then (return 0u32)))
 			(if
@@ -30,7 +46,7 @@
 				(row/kind.eq inline_scalar_shape)
 				(then
 					(let value (call proven_leaf_value (&mut values) row/type))
-					(return (call retain_checked_shape (&mut values) value true))))
+					(return (call remember_inline_formal_value (&mut memo) schema (call retain_checked_shape (&mut values) value true)))))
 			(if
 				(:doc "A retaining incoming formal requires its actual known nonempty lending contract; an empty or unknown set cannot turn schema data into an initialized borrowed value.")
 				(loans/identity.eqz.or ((call known_origin_set &values/loan_sets loans/identity).not))
@@ -38,7 +54,7 @@
 			(if
 				(:doc "Readonly descriptor formals share the established initialized view factory and exact element authority.")
 				(row/kind.eq inline_view_shape)
-				(then (return (call checked_formal_view_value (&mut values) &records row/type loans))))
+				(then (return (call remember_inline_formal_value (&mut memo) schema (call checked_formal_view_value (&mut values) &records row/type loans)))))
 			(let-mut fields ([]ValueComponent:alloc 0))
 			(if
 				(:doc "An exact initialized pointer remains opaque. No schema expansion proves its pointee's contents or affine capabilities.")
@@ -46,7 +62,7 @@
 				(then
 					(let value (call intern_provenance_value (&mut values) row/type loans
 						(StorageOrigins:new (identity 0u32)) &fields))
-					(return (call retain_checked_shape (&mut values) value true))))
+					(return (call remember_inline_formal_value (&mut memo) schema (call retain_checked_shape (&mut values) value true)))))
 			(if
 				(:doc "A fixed array has one exact element schema and a compact summary. Zero extent has no initialized child; positive extents share a complete conservative element possibility without unrolling indices.")
 				(row/kind.eq inline_array_shape)
@@ -61,13 +77,13 @@
 						(:doc "Only a nonempty incoming array has an initialized element possibility. Empty arrays retain their own ordinary bounds failure and exact element type.")
 						row/extent.not-eqz
 						(then
-							(set element (call readonly_inline_formal_value (&mut values) &shapes &records row/element loans))
+							(set element (call readonly_inline_formal_value_cached (&mut values) &shapes &records row/element loans (&mut memo)))
 							(let fact (call provenance_value &values element))
 							(if (fact/checked_shape.not.or (fact/type.not-eq child/type)) (then (return 0u32)))
 							(set state some_inline_elements)))
 					(let value (call intern_array_provenance_value (&mut values) row/type child/type state
 						loans (StorageOrigins:new (identity 0u32)) element))
-					(return (call retain_checked_shape (&mut values) value true))))
+					(return (call remember_inline_formal_value (&mut memo) schema (call retain_checked_shape (&mut values) value true)))))
 			(if (row/kind.not-eq inline_record_shape) (then (return 0u32)))
 			(let limit (call inline_field_count &shapes))
 			(if ((row/first.gt limit).or (row/count.gt (limit.sub row/first))) (then (return 0u32)))
@@ -78,22 +94,26 @@
 					(let child_schema (call inline_field_shape &shapes (row/first.add ordinal)))
 					(if (child_schema.eqz.or (child_schema.not-lt schema)) (then (return 0u32)))
 					(let child (call inline_shape &shapes child_schema))
-					(let value (call readonly_inline_formal_value (&mut values) &shapes &records child_schema loans))
+					(let value (call readonly_inline_formal_value_cached (&mut values) &shapes &records child_schema loans (&mut memo)))
 					(let fact (call provenance_value &values value))
 					(if (fact/checked_shape.not.or (fact/type.not-eq child/type)) (then (return 0u32)))
 					(fields.push (ValueComponent:new (key ordinal.to-i32) (value value)))))
 			(let value (call intern_provenance_value (&mut values) row/type loans
 				(StorageOrigins:new (identity 0u32)) &fields))
-			(return (call retain_checked_shape (&mut values) value true))))
+			(return (call remember_inline_formal_value (&mut memo) schema (call retain_checked_shape (&mut values) value true)))))
 
 	(fn complete_inline_actual
 		(:doc "Validate an existing actual initialized payload against the original canonical readonly schema. This predicate never creates a child, replaces unknown with an element, or derives incoming contents from type metadata.")
-		(params (values &ProvenanceValues) (shapes &InlineShapes) (schema u32) (value u32) (remaining u32)) (returns bool)
+		(params (values &ProvenanceValues) (shapes &InlineShapes) (records &[]ScalarRecord) (schema u32) (value u32) (remaining u32)) (returns bool)
 		(body
 			(if remaining.eqz (then (return false)))
 			(let row (call inline_shape &shapes schema))
 			(let fact (call provenance_value &values value))
 			(if (row/type.eqz.or (fact/checked_shape.not.or (fact/type.not-eq row/type))) (then (return false)))
+			(if
+				(:doc "The existing checked origin-free value factory already proves complete initialized representation independently of element snapshots. Exact canonical type retains a pure fixed array's element and extent; this predicate fabricates no child or lender facts.")
+				(call origin_free_value_type &records row/type)
+				(then (return true)))
 			(if
 				(:doc "Canonical typed leaf factories already prove scalar/descriptor/pointer initialization. Pointees stay opaque; complete transitive lender knowledge is checked separately on the actual value graph.")
 				((row/kind.eq inline_scalar_shape).or ((row/kind.eq inline_view_shape).or (row/kind.eq inline_pointer_shape)))
@@ -112,7 +132,7 @@
 					(if ((fact/inline_state.not-eq some_inline_elements).or (fact/count.not-eq 1u32)) (then (return false)))
 					(let summary (call provenance_component &values fact/first))
 					(if (summary/key.not-eq -1i32) (then (return false)))
-					(return (call complete_inline_actual &values &shapes row/element summary/value remaining.dec))))
+					(return (call complete_inline_actual &values &shapes &records row/element summary/value remaining.dec))))
 			(if ((row/kind.not-eq inline_record_shape).or (fact/count.not-eq row/count)) (then (return false)))
 			(let limit (call inline_field_count &shapes))
 			(if ((row/first.gt limit).or (row/count.gt (limit.sub row/first))) (then (return false)))
@@ -124,6 +144,6 @@
 					(let component (call provenance_component &values (fact/first.add ordinal)))
 					(if (component/key.not-eq ordinal.to-i32) (then (return false)))
 					(if (child.eqz.or (child.not-lt schema)) (then (return false)))
-					(if ((call complete_inline_actual &values &shapes child component/value remaining.dec).not) (then (return false)))))
+					(if ((call complete_inline_actual &values &shapes &records child component/value remaining.dec).not) (then (return false)))))
 			(return true)))
 )
