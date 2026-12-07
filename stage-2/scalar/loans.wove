@@ -8,7 +8,7 @@
 	(use wove-file "./provenance/context.wove" (only (type ProvenanceContext)))
 	(use wove-file "./provenance/access.wove" (only register_provenance_access provenance_access_count provenance_access (value operand_access)))
 	(use wove-file "./provenance/capture.wove" (only capture_value_loans))
-	(use wove-file "./provenance/loans.wove" (only captured_loan_conflict))
+	(use wove-file "./provenance/grants/captured.wove" (only current_grant_conflict untracked_history_conflict))
 
 	(use wove-file "../source/enum_forms.wove" (only (value match_statement)))
 	(use wove-file "../ir/expression/kinds.wove" (only
@@ -862,7 +862,7 @@
 
 	(fn find_captured_loan
 		(:doc "Extend the authoritative loan query with lexical histories and live consumer-scoped temporaries; checking access never replays syntax or type planning.")
-		(params (nodes &[]SourceNode) (expressions &[]ScalarExpression) (statements &[]ScalarStatement)
+		(params (nodes &[]SourceNode) (expressions &[]ScalarExpression) (statements &[]ScalarStatement) (records &[]ScalarRecord)
 			(target i32) (local_binding bool) (place i32) (exclusive bool)
 			(loan_context (mut ProvenanceContext))) (returns LoanConflict)
 		(body
@@ -872,6 +872,14 @@
 				loan_context/evaluation/valid.not
 				(then (return (LoanConflict:new (present true) (binding -1i32) (loan -1i32)
 					(reason possible_loan_conflict)))))
+			(let current (call current_grant_conflict (&mut loan_context) &records &expressions
+				(PlaceOrigin:new (target target) (local local_binding) (path place)) exclusive))
+			(if
+				(:doc "Current capability authority is checked before any tracked history is delegated. Ended exclusive histories cannot erase a live child, revive an old owner or hide unrelated overlap.")
+				current/present
+				(then
+					(return (LoanConflict:new (present true) (binding -1i32) (loan current/site)
+						(reason (if current/known (then temporary_loan_conflict) (else possible_loan_conflict)))))))
 			(for
 				(:doc "Only surviving facts at this ordered flow point participate; later statements and departed sibling scopes cannot retroactively add captures.")
 				(let binding) &loan_context/flow/bindings
@@ -882,7 +890,7 @@
 						binding/has_value
 						(then (set captured (call capture_value_loans (&mut loan_context/values)
 							&loan_context/flow binding/value captured))))
-					(let conflict (call captured_loan_conflict &loan_context/values &loan_context/loans captured
+					(let conflict (call untracked_history_conflict &loan_context captured
 						&nodes &expressions (PlaceOrigin:new (target target) (local local_binding) (path place)) exclusive))
 					(if
 						(:doc "Unknown provenance fails closed without fabricating a concrete origin; represented conflicts keep the original checked loan site.")
@@ -918,7 +926,7 @@
 					(let temporary temporaries[index])
 					(let captured (call capture_value_loans (&mut loan_context/values)
 						&loan_context/flow temporary/value temporary/history))
-					(let conflict (call captured_loan_conflict &loan_context/values &loan_context/loans captured
+					(let conflict (call untracked_history_conflict &loan_context captured
 						&nodes &expressions (PlaceOrigin:new (target target) (local local_binding) (path place)) exclusive))
 					(if
 						(:doc "A nested consumer's released arguments are absent here; its returned view remains if retained by an enclosing consumer.")
@@ -932,7 +940,7 @@
 
 	(fn checked_access_conflict
 		(:doc "Query canonical semantic access annotations only at their actual ordered boundary. Both initial traversal and replay call this same dynamic authority before changing flow facts.")
-		(params (nodes &[]SourceNode) (expressions &[]ScalarExpression) (statements &[]ScalarStatement)
+		(params (nodes &[]SourceNode) (expressions &[]ScalarExpression) (statements &[]ScalarStatement) (records &[]ScalarRecord)
 			(site i32) (boundary u8) (loan_context (mut ProvenanceContext))) (returns LoanConflict)
 		(body
 			(if loan_context/flow/reachable.not (then (return (call no_loan_conflict))))
@@ -951,7 +959,7 @@
 						(:doc "Receiver capture and a completed assignment are separate checked boundaries, even when they share one source form.")
 						(bool:and (access/site.eq site) (access/boundary.eq boundary))
 						(then
-							(let conflict (call find_captured_loan &nodes &expressions &statements
+							(let conflict (call find_captured_loan &nodes &expressions &statements &records
 								access/origin/target access/origin/local access/origin/path access/exclusive (&mut loan_context)))
 							(if conflict/present (then (return conflict)))))))
 			(return (call no_loan_conflict))))

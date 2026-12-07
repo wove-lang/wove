@@ -9,6 +9,12 @@
 
 	(use wove-file "../context.wove" (only (type ProvenanceContext)))
 
+	(use wove-file "../loans.wove" (only (type ProvenanceConflict)))
+
+	(use wove-file "./origins.wove" (only checked_grant_origin))
+
+	(use wove-file "./recipes.wove" (only grant_recipe))
+
 	(use wove-file "./types.wove" (only (type GrantOwner) (type GrantFlow) (type GrantState) same_grant_owner valid_grant_owner))
 
 	(use wove-file "./flow.wove" (only grant_state grant_count grant_ancestor grant_parent_suspended has_grant_requirement))
@@ -27,12 +33,21 @@
 			(let relation (call grant_backing_relation &context parent child))
 			(return ((relation.eq 1u8).or (relation.eq 2u8)))))
 
-	(fn normalized_grant_access
+	(fn rejected_grant_access
+		(:doc "Retain the actual original acquisition anchor for an authority failure or competing grant without manufacturing a SourceNode or rewritten loan origin.")
+		(params (context &ProvenanceContext) (identity u32) (known bool)) (returns ProvenanceConflict)
+		(body
+			(let recipe (call grant_recipe &context/grant_recipes identity))
+			(let original (call checked_grant_origin &context identity))
+			(return (ProvenanceConflict:new (known known) (present true)
+				(site (if recipe/identity.not-eqz (then recipe/site) (else original/site)))))))
+
+	(fn normalized_grant_conflict
 		(:doc "The typed producer must supply the actual current value/alias proof and exact selected outer reference. This worker independently checks occupied owner, covered backing, effective mode, selector suspension, proper backing ancestors and every unrelated active grant. No matching-ID or persistent selector exemption exists.")
 		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
-			(identity u32) (owner GrantOwner) (requested GrantBacking) (exclusive bool) (selector u32)) (returns bool)
+			(identity u32) (owner GrantOwner) (requested GrantBacking) (exclusive bool) (selector u32)) (returns ProvenanceConflict)
 		(body
-			(if (context/flow/grants/valid.not.or requested/known.not) (then (return false)))
+			(if (context/flow/grants/valid.not.or requested/known.not) (then (return (call rejected_grant_access &context identity false))))
 			(if
 				(:doc "Direct source access receives no grant or selector permission. An authorizing grant requires the actual current owner and a checked covered subpath.")
 				identity.not-eqz
@@ -43,10 +58,10 @@
 						((state/active.not.or ((call valid_grant_owner owner).not)).or
 							(((call same_grant_owner state/owner owner).not).or
 								((state/exclusive.and state/occupied.not).or (exclusive.and state/exclusive.not))))
-						(then (return false)))
+						(then (return (call rejected_grant_access &context identity false))))
 					(let backing (call checked_grant_backing (&mut context) &records &expressions identity))
-					(if ((call backing_covers &context backing requested).not) (then (return false))))
-				(else (if selector.not-eqz (then (return false)))))
+					(if ((call backing_covers &context backing requested).not) (then (return (call rejected_grant_access &context identity false)))))
+				(else (if selector.not-eqz (then (return (call rejected_grant_access &context selector false))))))
 			(if
 				(:doc "Only the exact selected live outer lease retaining this stored grant can mediate access. Its own children still suspend that selector, including children with disjoint backing.")
 				selector.not-eqz
@@ -58,7 +73,7 @@
 							((exclusive.and outer/exclusive.not).or ((outer/exclusive.and outer/occupied.not).or
 								(((call has_grant_requirement &context/flow/grants selector identity).not).or
 									(call grant_parent_suspended &context/flow/grants selector exclusive)))))
-						(then (return false)))))
+						(then (return (call rejected_grant_access &context selector false))))))
 			(let-mut index 0u32)
 			(let count (call grant_count &context/flow/grants))
 			(while
@@ -72,7 +87,7 @@
 						(:doc "A required-parent fence is a whole-selector restriction. Only this actual access's selected outer lease may mediate its own stored grant; other children still block it.")
 						(identity.not-eqz.and ((row/identity.not-eq selector).and
 							(call has_grant_requirement &context/flow/grants row/identity identity)))
-						(then (return false)))
+						(then (return (call rejected_grant_access &context row/identity true))))
 					(if ((row/identity.eq identity).or (row/identity.eq selector)) (then (continue)))
 					(let backing (call checked_grant_backing (&mut context) &records &expressions row/identity))
 					(if
@@ -80,6 +95,15 @@
 						(identity.not-eqz.and ((call grant_ancestor &context/flow/grants row/identity identity).and
 							(call backing_covers &context backing requested)))
 						(then (continue)))
-					(if ((call grant_backing_relation &context requested backing).not-eq 0u8) (then (return false)))))
-			(return true)))
+					(let relation (call grant_backing_relation &context requested backing))
+					(if relation.not-eqz (then (return (call rejected_grant_access &context row/identity (relation.not-eq 4u8)))))))
+			(return (ProvenanceConflict:new (known true) (present false) (site -1i32)))))
+
+	(fn normalized_grant_access
+		(:doc "Expose the same diagnostic-preserving normalized authority query to acquisition workers that need a yes/no prepublication gate.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
+			(identity u32) (owner GrantOwner) (requested GrantBacking) (exclusive bool) (selector u32)) (returns bool)
+		(body
+			(let conflict (call normalized_grant_conflict (&mut context) &records &expressions identity owner requested exclusive selector))
+			(return (conflict/known.and conflict/present.not))))
 )

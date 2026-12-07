@@ -1,0 +1,129 @@
+(module scalar_provenance_grant_captured
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Pair actual current grant authority with unchanged legacy readonly histories. Ended or transferred exclusive history never becomes current access authority or an independent phantom loan.")
+
+	(use wove-file "../../../source/scan.wove" (only (type SourceNode)))
+
+	(use wove-file "../../records.wove" (only (type ScalarRecord) is_readable_slice is_writable_slice
+		is_place_reference is_mutable_place_reference))
+
+	(use wove-file "../../expression_rows.wove" (only (type ScalarExpression)))
+
+	(use wove-file "../../places.wove" (only (type PlaceOrigin) same_binding paths_overlap))
+
+	(use wove-file "../context.wove" (only (type ProvenanceContext)))
+
+	(use wove-file "../loans.wove" (only (type ProvenanceConflict) provenance_loan))
+
+	(use wove-file "../flow.wove" (only provenance_binding))
+
+	(use wove-file "../values.wove" (only (type LoanOrigins) provenance_value))
+
+	(use wove-file "../sets.wove" (only known_origin_set origin_set_row origin_set_member))
+
+	(use wove-file "./types.wove" (only (type GrantOwner) same_grant_owner
+		(value binding_grant_owner) (value formal_grant_owner)))
+
+	(use wove-file "./flow.wove" (only grant_count grant_state))
+
+	(use wove-file "./schema.wove" (only formal_carrier))
+
+	(use wove-file "./backing.wove" (only concrete_backing_span checked_grant_backing))
+
+	(use wove-file "./backing_paths.wove" (only append_backing_path))
+
+	(use wove-file "./backing_access.wove" (only normalized_grant_conflict rejected_grant_access))
+
+	(fn current_grant_conflict
+		(:doc "Resolve a current checked descriptor/reference alias to its actual tracked lease, or query the original direct storage with no grant permission. Known origins alone never supply an owner or revive an expired exclusive value.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
+			(place PlaceOrigin) (exclusive bool)) (returns ProvenanceConflict)
+		(body
+			(if context/flow/grants/valid.not (then (return (call rejected_grant_access &context 0u32 false))))
+			(if ((call grant_count &context/flow/grants).eqz) (then (return (ProvenanceConflict:new (known true) (present false) (site -1i32)))))
+			(let-mut name place/target)
+			(let-mut owner (GrantOwner:new (kind binding_grant_owner) (site name) (field 0u32)))
+			(if
+				(:doc "Only an actual captured original formal supplies its current source-name fact; parameter indices never masquerade as local binding identities.")
+				place/local.not
+				(then
+					(let formal (call formal_carrier &context/formal_grants place/target))
+					(set name formal/binding)
+					(set owner (GrantOwner:new (kind formal_grant_owner) (site place/target) (field 0u32)))))
+			(if
+				(:doc "A current exact typed alias can authorize its referent, while a moved-from or absent binding cannot recover permission from its history.")
+				name.not-ltz
+				(then
+					(let binding (call provenance_binding &context/flow name.to-u32.inc))
+					(if
+						(:doc "Descriptor and reference types describe referent access. Ordinary record values retain their separate physical-slot query and typed field selector boundary.")
+						(binding/has_value.and ((call is_readable_slice binding/type).or (call is_place_reference binding/type)))
+						(then
+							(let fact (call provenance_value &context/values binding/value))
+							(if ((call known_origin_set &context/values/loan_sets fact/direct_loans/identity).not) (then (return (call rejected_grant_access &context 0u32 false))))
+							(let direct (call origin_set_row &context/values/loan_sets fact/direct_loans/identity))
+							(let-mut tracked false)
+							(let-mut untracked false)
+							(for
+								(:doc "Every possible direct lease must belong to one coherent current domain. A mixed unknown alias cannot choose only the convenient tracked origin.")
+								(let offset) (range 0u32 direct/count)
+								(body
+									(let identity (call origin_set_member &context/values/loan_sets (direct/first.add offset)))
+									(let state (call grant_state &context/flow/grants identity))
+									(if state/identity.not-eqz (then (set tracked true)) (else (set untracked true)))))
+							(if
+								(:doc "Legacy untracked aliases retain their existing queries. A tracked alias requires its actual complete current shape and every possible lease on this path.")
+								tracked
+								(then
+									(if (untracked.or (fact/checked_shape.not.or (fact/type.not-eq binding/type))) (then (return (call rejected_grant_access &context 0u32 false))))
+									(if
+										(:doc "An immutable outer reference or readonly descriptor cannot upgrade the intrinsic mode of a stored backing grant.")
+										(exclusive.and (((call is_writable_slice binding/type).or (call is_mutable_place_reference binding/type)).not))
+										(then (return (call rejected_grant_access &context 0u32 false))))
+									(let relative (call concrete_backing_span (&mut context) &records &expressions place))
+									(if (relative/known.not.or relative/path.eqz) (then (return (call rejected_grant_access &context 0u32 false))))
+									(for
+										(:doc "Readonly alternatives retain all possible lenders; exclusive aliases require one definite current unique owner. Each query still checks all unrelated active grants and suspended parents.")
+										(let offset) (range 0u32 direct/count)
+										(body
+											(let identity (call origin_set_member &context/values/loan_sets (direct/first.add offset)))
+											(let state (call grant_state &context/flow/grants identity))
+											(if
+												(:doc "An exclusive field fact copied into another binding is not a legal whole transfer or fresh child lease, even with the same Loan ID.")
+												(state/active.not.or (state/exclusive.and
+													(state/occupied.not.or ((direct/count.not-eq 1u32).or ((call same_grant_owner state/owner owner).not)))))
+												(then (return (call rejected_grant_access &context identity false))))
+											(let-mut backing (call checked_grant_backing (&mut context) &records &expressions identity))
+											(set backing/path (call append_backing_path (&mut context/backing_paths) backing/path relative/path))
+											(let conflict (call normalized_grant_conflict (&mut context) &records &expressions identity state/owner backing exclusive 0u32))
+											(if conflict/present (then (return conflict)))))
+									(return (ProvenanceConflict:new (known true) (present false) (site -1i32)))))))))
+			(let requested (call concrete_backing_span (&mut context) &records &expressions place))
+			(let none (GrantOwner:new (kind binding_grant_owner) (site -1i32) (field 0u32)))
+			(return (call normalized_grant_conflict (&mut context) &records &expressions 0u32 none requested exclusive 0u32))))
+
+	(fn untracked_history_conflict
+		(:doc "After the paired current-grant query, preserve every untracked legacy loan's original conservative mode/path rule. Tracked active, moved or ended rows are handled by actual flow, never reconstructed from retained exclusive history.")
+		(params (context &ProvenanceContext) (origins LoanOrigins) (nodes &[]SourceNode)
+			(expressions &[]ScalarExpression) (place PlaceOrigin) (exclusive bool)) (returns ProvenanceConflict)
+		(body
+			(if ((call known_origin_set &context/values/loan_sets origins/identity).not)
+				(then (return (ProvenanceConflict:new (known false) (present true) (site -1i32)))))
+			(let origins_set (call origin_set_row &context/values/loan_sets origins/identity))
+			(for
+				(:doc "The current query already checked every tracked row, including expired retained parents. Missing or poisoned untracked metadata still fails closed.")
+				(let offset) (range 0u32 origins_set/count)
+				(body
+					(let identity (call origin_set_member &context/values/loan_sets (origins_set/first.add offset)))
+					(let state (call grant_state &context/flow/grants identity))
+					(if state/identity.not-eqz (then (continue)))
+					(let loan (call provenance_loan &context/loans identity))
+					(if loan/known.not (then (return (ProvenanceConflict:new (known false) (present true) (site loan/site)))))
+					(if
+						(:doc "Original untracked readonly histories retain the same whole-array/static-path overlap and authored anchor as before this carrier slice.")
+						((exclusive.or loan/exclusive).and ((call same_binding place/target place/local loan/origin/target loan/origin/local).and
+							(call paths_overlap &nodes &expressions place/path loan/origin/path)))
+						(then (return (ProvenanceConflict:new (known true) (present true) (site loan/site)))))))
+			(return (ProvenanceConflict:new (known true) (present false) (site -1i32)))))
+)
