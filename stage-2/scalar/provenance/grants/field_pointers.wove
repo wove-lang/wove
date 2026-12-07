@@ -5,8 +5,8 @@
 
 	(use wove-file "../../../ir/expression/kinds.wove" (only (value place_borrow_kind)))
 
-	(use wove-file "../../records.wove" (only (type ScalarRecord) is_exclusive_carrier record_receiver_type
-		is_place_reference is_mutable_place_reference place_reference_target))
+	(use wove-file "../../records.wove" (only (type ScalarRecord) is_exclusive_carrier
+		record_receiver_type is_place_reference is_mutable_place_reference place_reference_target))
 
 	(use wove-file "../../expression_rows.wove" (only (type ScalarExpression)))
 
@@ -14,7 +14,13 @@
 
 	(use wove-file "../leaf.wove" (only known_origin_transfer))
 
+	(use wove-file "../../places.wove" (only (type PlaceOrigin)))
+
+	(use wove-file "./pointer_fields.wove" (only current_carrier_pointer_place))
+
 	(use wove-file "./places.wove" (only current_carrier_field))
+
+	(use wove-file "./backing_paths.wove" (only backing_path_edge))
 
 	(use wove-file "./recipes.wove" (only (type GrantRecipe) register_grant_recipe))
 
@@ -32,25 +38,39 @@
 		(body
 			(if (site.ltz.or (site.to-u32.not-lt expressions.len)) (then (return (call incomplete_raw_borrow false))))
 			(let row expressions[site.to-u32])
+			(if
+				(:doc "An immediate stored-pointer projection needs its actual checked initialized snapshot for a later scalar pointee field access. This keeps the original field-owned lease: it acquires no child and grants no copy, mutable alias or ownership transfer. Dedicated access and binding boundaries still prove effective permission and current ownership.")
+				((row/kind.eq 52u32).and ((call is_mutable_place_reference row/type).and
+					(row/first.not-ltz.and (row/first.to-u32.lt expressions.len))))
+				(then
+					(if
+						(:doc "Only this exact canonical Carrier field selection can provide the snapshot; unrelated ordinary pointer-field transport keeps its existing path.")
+						(call is_exclusive_carrier &records (call record_receiver_type expressions[row/first.to-u32]/type))
+						(then
+							(let selected (call current_carrier_field &context &records &expressions row/first row/target row/type))
+							(if selected/known.not (then (return (call incomplete_raw_borrow true))))
+							(let result (call known_origin_transfer &context selected/value))
+							(return (RawBorrowCompletion:new (handled true) (result result)))))))
 			(if ((row/kind.not-eq place_borrow_kind).or ((call is_place_reference row/type).not)) (then (return (call incomplete_raw_borrow false))))
 			(if (row/projection.ltz.or (row/projection.to-u32.not-lt expressions.len)) (then (return (call incomplete_raw_borrow false))))
-			(let field expressions[row/projection.to-u32])
-			(if ((field/kind.not-eq 52u32).or (((call is_mutable_place_reference field/type).not).or
-				(field/first.ltz.or (field/first.to-u32.not-lt expressions.len)))) (then (return (call incomplete_raw_borrow false))))
-			(let receiver expressions[field/first.to-u32])
-			(if ((call is_exclusive_carrier &records (call record_receiver_type receiver/type)).not)
-				(then (return (call incomplete_raw_borrow false))))
+			(let place (call current_carrier_pointer_place (&mut context) &records &expressions
+				(PlaceOrigin:new (target row/target) (local row/borrowed_owner) (path row/projection))))
+			(if place/handled.not (then (return (call incomplete_raw_borrow false))))
+			(if place/known.not (then (return (call incomplete_raw_borrow true))))
+			(let field expressions[place/boundary.to-u32])
 			(let target (call place_reference_target &records row/type))
+			(let edge (call backing_path_edge &context/backing_paths place/relative))
+			(let expected (if (place/relative.eq 1u32) (then (call place_reference_target &records field/type)) (else edge/type)))
 			(if
 				(:doc "No equal-width reinterpretation or opaque borrowed-affine-pointee transport is invented. Carrier pointees require their complete outer-reference/pointee capability producer, while ordinary initialized pointer leaves preserve their existing representation.")
 				(context/raw_formals/enabled.not.or (target.eqz.or
-					((target.not-eq (call place_reference_target &records field/type)).or (call is_exclusive_carrier &records target))))
+					((target.not-eq expected).or (call is_exclusive_carrier &records target))))
 				(then (return (call incomplete_raw_borrow true))))
-			(let selected (call current_carrier_field &context &records &expressions field/first field/target field/type))
+			(let selected place/field)
 			(let exclusive (call is_mutable_place_reference row/type))
 			(if (selected/known.not.or (exclusive.and selected/exclusive.not)) (then (return (call incomplete_raw_borrow true))))
 			(let identity site.to-u32.inc)
-			(let recipe (GrantRecipe:new (identity identity) (site site) (source field/first) (type row/type) (exclusive exclusive) (relative 1u32)))
+			(let recipe (GrantRecipe:new (identity identity) (site site) (source field/first) (type row/type) (exclusive exclusive) (relative place/relative)))
 			(if ((call register_grant_recipe (&mut context/grant_recipes) &context/backing_paths context/formal_grants/source_limit recipe).not)
 				(then (return (call incomplete_raw_borrow true))))
 			(let value (call retag_raw_pointer (&mut context) &records selected/value row/type identity))

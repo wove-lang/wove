@@ -31,7 +31,9 @@
 
 	(use wove-file "./raw_formals.wove" (only raw_grant_formal))
 
-	(use wove-file "./backing.wove" (only concrete_backing_span checked_grant_backing))
+	(use wove-file "./backing.wove" (only concrete_backing_span checked_grant_backing grant_backing_relation))
+
+	(use wove-file "./pointer_fields.wove" (only current_carrier_pointer_place))
 
 	(use wove-file "./backing_paths.wove" (only append_backing_path))
 
@@ -44,6 +46,17 @@
 		(body
 			(if context/flow/grants/valid.not (then (return (call rejected_grant_access &context 0u32 false))))
 			(if ((call grant_count &context/flow/grants).eqz) (then (return (ProvenanceConflict:new (known true) (present false) (site -1i32)))))
+			(let pointer (call current_carrier_pointer_place (&mut context) &records &expressions place))
+			(if
+				(:doc "A stored Carrier pointer changes referent backing at its actual checked field boundary. Pure pointee reads and writes require the selected current field owner and effective outer permission, rather than a normalized address inside the containing Carrier slot.")
+				pointer/handled
+				(then
+					(if
+						(:doc "The current whole place and effective outer permission remain mandatory even for an origin-free pointee field.")
+						(pointer/known.not.or (exclusive.and pointer/field/exclusive.not))
+						(then (return (call rejected_grant_access &context pointer/field/backing false))))
+					(return (call normalized_grant_conflict (&mut context) &records &expressions
+						pointer/field/backing pointer/field/owner pointer/backing exclusive pointer/field/selector))))
 			(let-mut name place/target)
 			(let-mut owner (GrantOwner:new (kind binding_grant_owner) (site name) (field 0u32)))
 			(if
@@ -111,11 +124,13 @@
 
 	(fn untracked_history_conflict
 		(:doc "After the paired current-grant query, preserve every untracked legacy loan's original conservative mode/path rule. Tracked active, moved or ended rows are handled by actual flow, never reconstructed from retained exclusive history.")
-		(params (context &ProvenanceContext) (origins LoanOrigins) (nodes &[]SourceNode)
+		(params (context (mut ProvenanceContext)) (origins LoanOrigins) (nodes &[]SourceNode) (records &[]ScalarRecord)
 			(expressions &[]ScalarExpression) (place PlaceOrigin) (exclusive bool)) (returns ProvenanceConflict)
 		(body
 			(if ((call known_origin_set &context/values/loan_sets origins/identity).not)
 				(then (return (ProvenanceConflict:new (known false) (present true) (site -1i32)))))
+			(let pointer (call current_carrier_pointer_place (&mut context) &records &expressions place))
+			(if (pointer/handled.and pointer/known.not) (then (return (call rejected_grant_access &context 0u32 false))))
 			(let origins_set (call origin_set_row &context/values/loan_sets origins/identity))
 			(for
 				(:doc "The current query already checked every tracked row, including expired retained parents. Missing or poisoned untracked metadata still fails closed.")
@@ -126,6 +141,19 @@
 					(if state/identity.not-eqz (then (continue)))
 					(let loan (call provenance_loan &context/loans identity))
 					(if loan/known.not (then (return (ProvenanceConflict:new (known false) (present true) (site loan/site)))))
+					(if
+						(:doc "Readonly histories must compare the selected pointer's actual referent span, not the containing Carrier name. Existing untouched loan origins normalize through their own checked static paths; unknown overlap remains a conflict with its authored anchor.")
+						pointer/handled
+						(then
+							(if
+								(:doc "Shared histories coexist with shared access; every exclusive participant still compares actual normalized referent backing.")
+								(exclusive.or loan/exclusive)
+								(then
+									(let backing (call checked_grant_backing (&mut context) &records &expressions identity))
+									(let relation (call grant_backing_relation &context pointer/backing backing))
+									(if relation.not-eqz (then (return (ProvenanceConflict:new
+										(known (relation.not-eq 4u8)) (present true) (site loan/site)))))))
+							(continue)))
 					(if
 						(:doc "Original untracked readonly histories retain the same whole-array/static-path overlap and authored anchor as before this carrier slice.")
 						((exclusive.or loan/exclusive).and ((call same_binding place/target place/local loan/origin/target loan/origin/local).and
