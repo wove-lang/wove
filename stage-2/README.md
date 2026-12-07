@@ -158,6 +158,10 @@ declaration containers; a `use`-tagged form inside metadata is ordinary payload.
 It preserves field order and nested layout, and applies only to actual function
 declarations, including native declarations and disabled declaration groups.
 
+`body_lines` starts each direct statement inside a Wove function, `while` or
+`for` body on its own line. Nested expressions and empty bodies retain their
+layout. Fields, parameters and opaque metadata with the name `body` are excluded.
+
 The result contains the number of bytes written and an error code. Code 0
 means the emitted prefix contains the entire source. Code 16 means the next
 token and its separator could not fit. In either case the prefix ends on a

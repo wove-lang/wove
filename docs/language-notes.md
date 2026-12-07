@@ -892,6 +892,13 @@ contents are not otherwise expanded. The profile field is `format.functionLines`
 The rule applies to Wove and native function declarations, including declarations
 in disabled groups, but not callable types or metadata payloads.
 
+`wovec format --body-lines` puts each direct statement inside a function,
+`while` or `for` body on its own line. Empty bodies stay empty and nested
+expressions retain their layout. It does not expand fields or parameters named
+`body`, or body-shaped metadata payloads. The profile field is `format.bodyLines`.
+Combine it with `--function-lines` to also separate the function signature fields
+from the body. `--no-body-lines` overrides a profile that enables this rule.
+
 These options default to false and can be enabled independently or together.
 `--no-metadata-lines`, `--no-group-uses` and `--no-function-lines` override
 profiles that enable the corresponding rules.
