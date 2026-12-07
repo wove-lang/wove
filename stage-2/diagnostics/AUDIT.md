@@ -1289,3 +1289,15 @@ index36, field, immutable, move, arity/argument and provenance causes retain
 their order. Replacement/exchange, nested values and unsupported struct:set
 remain separate. No resolver, renderer, reason, IR, transport record, type or
 successful-path behavior is added.
+
+### Call results at checked array indices (#2293)
+
+Selected ordinary and checked-callable result failures now delegate to the
+existing exact-subscript or remove-operand projector for reason 36. They retain
+the original call span, closed u32 expectation and unequal actual builtin, and
+publish the same proof at both deferred exits. Receiver links distinguish index
+from stored value; resolution, earlier contexts and result-before-argument
+precedence remain unchanged. The existing remove-call-result consumers are
+explicitly adopted. Native/nominal/owning results and unsupported parents retain
+their prior failures. Paired public and graph fixtures cover supported spellings,
+targets, nesting, byte coordinates, accepted u32 operations and exact exclusions.
