@@ -142,6 +142,10 @@ tokens and keeps the interior edges of parentheses tight. It joins heads
 to their openers and adds one blank line before each function declaration
 after the first token. Layout around the outermost tokens is discarded.
 
+The installed formatter enables all layout rules by default; `--no-defaults`
+disables the built-in baseline while explicit per-rule settings take precedence.
+The raw source renderer remains independently configurable.
+
 `render_source_tree_with_options` accepts `RenderOptions`. Its zero value keeps
 the same layout as `render_source_tree`. With `metadata_lines` enabled, every
 metadata entry starts on its own line and a following operand starts on the next

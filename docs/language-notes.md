@@ -872,7 +872,7 @@ diagnostic setting; otherwise it uses JSON. Help and version bypass project
 configuration and accept explicit `--time`.
 
 
-### Optional formatter layout
+### Formatter layout
 
 `wovec format --metadata-lines` places each metadata entry on its own line,
 including `:callers`, unknown entries and metadata inside functions. Ordinary
@@ -907,7 +907,13 @@ expanding struct-shaped metadata payloads or parameters named `fields`.
 The profile field is `format.structLines`; `--no-struct-lines` overrides a
 profile that enables it.
 
-These options default to false and can be enabled independently or together.
+These layout rules are enabled by default. `--no-defaults` disables the built-in
+layout baseline; individual options can then select the rules to apply.
+The profile field `format.defaults` selects the same baseline, and `--defaults`
+can re-enable it. Explicit per-rule profile values and flags override the
+baseline, independent of the order of the group and individual flags.
+For example, `wovec format --no-defaults --body-lines file.wove` enables only
+body layout unless the selected profile explicitly enables other rules.
 `--no-metadata-lines`, `--no-group-uses` and `--no-function-lines` override
 profiles that enable the corresponding rules.
 Named profiles inherit missing fields from the default profile, and
