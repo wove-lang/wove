@@ -1086,3 +1086,8 @@ as `items[index]`, including compound indices such as `items[(u32:inc index)]`.
 Index expressions containing metadata, control forms or compound type forms stay
 explicit so their other formatter rules can still operate. This preference is
 enabled by default and can be disabled or independently selected.
+
+`format --array-ranges` (profile `format.arrayRanges`) emits half-open named
+array ranges as `items[start..end]`. Bounds may be compound scalar expressions;
+metadata and control/type forms keep the range explicit, as with array indexes.
+It is enabled by default and follows the same independent selection rules.
