@@ -35,3 +35,27 @@ transport and tracked allocator rather than a record-specific runtime.
 The shared compiler continues to use its existing layouts. Stage 1 support is
 needed only if shared compiler source later adopts an optional record field
 or value; this implementation does not adopt it for profiling.
+
+## Readonly view values
+
+Readonly descriptor payloads use the same exact-payload interner and explicit
+presence emission. The ordinary `array_view_leaf_type` capability selects their
+element types; bytes are not a separate optional-value whitelist. These synthetic
+rows carry scoped borrow flags, and payload-aware readers never interpret their
+`first` type slot as a source field chain. Storage readers keep this transport
+separate from independent options and local aggregate storage.
+
+The ordered pass checks each actual option operand, even for a helper that only
+returns a scalar. Explicit absence has an initialized absence marker and no
+payload fact. Present constructors preserve a complete evaluated view. Abstract
+formal/result schemas represent initialized presence and a guarded complete
+payload, separately from their loan sets. Unwrap retains every inherited backing
+obligation; known origins alone cannot create a descriptor shape.
+
+Function-local result schema kinds are `ordinary_record_result_shape = 0` and
+`readonly_value_result_shape = 1`. The latter substitutes the whole checked
+actual carrier's captured source set. It never reuses a known actual absence as
+a callee-result presence claim. Result checking follows only complete typed
+readonly option locals when discharging transparent descriptor leases. It still
+rejects wrong formals and callee-owned backing and does not invent mutable grant
+authority. This slice changes no native reference ABI or Stage 1 source.

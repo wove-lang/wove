@@ -399,6 +399,8 @@
 
 	(use wove-file "./optional.wove" (only plan_optional_constructor finish_optional_some finish_optional_read))
 
+	(use wove-file "./records.wove" (only is_optional_readonly_view))
+
 	(use wove-file "./parameter_types.wove" (only parameter_type_diagnostic))
 
 	(use wove-file "./owners.wove" (only is_lexical_owner is_owned_parameter is_replaceable_owner is_worker_owner is_nullable_worker_owner owned_array_take_kind owned_aggregate_take_kind native_handle_borrow_kind owner_is_null_kind native_handle_consume_kind
@@ -923,7 +925,7 @@
 						(else
 							(if
 								(:doc "The source supplies an existing view or an exact shared Wove record reference for a scoped record result; exclusive views retain their original access check.")
-								((bool:not (bool:or (call is_readable_slice type)
+								((bool:not (bool:or (bool:or (call is_readable_slice type) (call is_optional_readonly_view &records type))
 									(bool:and (call is_scoped_record &records signature/result) (call is_shared_wove_reference &records type)))).or
 									((call is_writable_slice signature/result).and
 										((call is_writable_slice type).not)))
@@ -2865,6 +2867,15 @@
 			(let owning_initializer ((expected.eq 42u32).and
 				(submitted.or ((call is_array_owner actual).or (call is_optional_owner actual)))))
 			(let provenance callee/return_source)
+			(let-mut readonly_value_input false)
+			(if
+				(:doc "A resolved ordinary readonly-value result may enter an exact by-value consumer; its captured schema and ordered caller proof still own representation and every backing obligation.")
+				((callee/body.not-ltz.and (provenance.not-ltz.and (provenance.to-u32.lt parameters.len))).and (expected.eq actual))
+				(then
+					(let lender parameters[provenance.to-u32]/type)
+					(set readonly_value_input (bool:or (call is_optional_readonly_view &records actual)
+						(bool:and (call is_optional_readonly_view &records lender)
+							(bool:and (call is_readable_slice actual) (bool:not (call is_writable_slice actual))))))))
 			(let-mut element_input false)
 			(if
 				(:doc "An ordinary declared-from shared result may provisionally enter its already typed direct array element consumer. No other borrowed transport gains this context.")
@@ -2899,7 +2910,7 @@
 									binding/head).eq 15u32))))
 					(if
 						(:doc "A supported nested descriptor result keeps its source through the existing earlier-operand loan checks; other borrowed result categories still require a lexical binding or forwarding return.")
-					(element_input.or ((descriptor_result.and (expected.eq actual)).or (loan_initializer.or
+					((element_input.or readonly_value_input).or ((descriptor_result.and (expected.eq actual)).or (loan_initializer.or
 							(((call is_optional_buffered_record actual).not).and
 								(call is_provenance_return &source &nodes
 								node caller statement))))).not
@@ -3150,7 +3161,7 @@
 				(call borrowed_call_row actual target first returned_argument returned_scratch))
 			(if
 				(:doc "The complete original call/schema publication precedes ordered acceptance. Provisional array context alone supplies no origin, shape, storage or lifetime fact.")
-				element_input
+				(bool:or element_input (call is_optional_readonly_view &records actual))
 				(then (set loan_context/requires_flow true)))
 			(return (call entry_at node index 0u32))))
 
@@ -5840,7 +5851,7 @@
 						&functions &parameters (&mut bindings) &records &statements (&mut expressions) (&mut loan_context)))))
 			(if
 				(:doc "Resolve a call argument in its required reborrow mode and element type.")
-				(direct_view.not.and
+				((direct_view.not.and (tag.not-eq (call optional_unwrap_kind))).and
 					((native_argument.or (call is_place_reference expected)).or
 						((call is_reborrow_keyword view_type).or (call is_typed_slice view_type))))
 				(then (return (call plan_view &source &nodes
@@ -5870,9 +5881,13 @@
 						&parameters &records &statements (&mut expressions) (&mut loan_context)))
 					(let row expressions[index.to-u32])
 					(let type row/type)
+					(if
+						(:doc "A readonly optional formal or local always needs the ordered complete-value proof, including a direct source-derived return.")
+						(call is_optional_readonly_view &records type)
+						(then (set loan_context/requires_flow true)))
 					(let scoped_copy (bool:and checked/error.eqz
 						(bool:and (expected.not-eq 53u32)
-							(bool:and (call is_scoped_storage_value &records type)
+								(bool:and (bool:or (call is_scoped_storage_value &records type) (call is_optional_readonly_view &records type))
 								(bool:not (call is_provenance_return &source &nodes node caller statement))))))
 					(if
 						(:doc "A new nonowning shared value copy retains its source facts and receives ordered type-shape, lifetime and access obligations before acceptance. No owner or exclusive capability is copied.")
@@ -5949,6 +5964,10 @@
 								(:doc "Presence grants no payload loan. Extraction copies only a copyable payload; an owner requires the move checker.")
 								payload.gtz
 								(then
+									(if
+										(:doc "Presence and guarded extraction consume a complete readonly optional formal or local, retaining its backing through ordered evaluation.")
+										(call is_optional_readonly_view &records option)
+										(then (set loan_context/requires_flow true)))
 									(let checked (call plan_local storage_value_lookup &source &nodes nodes[operand.to-u32]
 										57u32 operand caller statement &parameters &records &statements (&mut expressions) (&mut loan_context)))
 									(if checked/error.gtz (then (return (call at_owner_use checked node))))
@@ -6048,9 +6067,14 @@
 			(if
 				(:doc "An optional constructor introduces a new owner of the exact checked optional type.")
 				((tag.eq optional_none).or (tag.eq optional_some))
-				(then (return (call plan_optional_constructor &source &nodes
-					node index tag expected &records (&mut bindings)
-					(call scope_at caller/file caller/source_base) (&mut expressions)))))
+				(then
+					(let checked (call plan_optional_constructor &source &nodes node index tag expected &records (&mut bindings)
+						(call scope_at caller/file caller/source_base) (&mut expressions)))
+					(if
+						(:doc "A borrowed option constructor requires complete ordered payload and backing facts before local or helper transport.")
+						(checked/error.eqz.and (call is_optional_readonly_view &records expressions[index.to-u32]/type))
+						(then (set loan_context/requires_flow true)))
+					(return checked)))
 			(if
 				(:doc "Check the nominal layout for a standalone allocation before scalar operator dispatch.")
 				(call is_aggregate_allocation tag)
@@ -6840,8 +6864,13 @@
 			(if
 				(:doc "The present optional derives its type and ownership from the now-checked payload.")
 				(kind.eq pending_optional_some)
-				(then (return (call finish_optional_some &nodes
-					index row &records (&mut expressions)))))
+				(then
+					(let checked (call finish_optional_some &nodes index row &records (&mut expressions)))
+					(if
+						(:doc "A completed readonly optional keeps its actual evaluated payload obligations in the authoritative ordered pass.")
+						(checked/error.eqz.and (call is_optional_readonly_view &records expressions[index.to-u32]/type))
+						(then (set loan_context/requires_flow true)))
+					(return checked)))
 			(if
 				(:doc "Both child types are now available at a conditional join.")
 				(kind.eq pending_conditional)
@@ -8238,7 +8267,7 @@
 				(then (type.set expressions[value.to-u32]/type)))
 			(if
 				(:doc "Descriptor mutability is a result-type rule: no mutable local binding may retain a shared or exclusive view, including one obtained through a newly supported value-copy form.")
-				(bool:and (kind.eq 16u32) (call is_readable_slice type))
+				(bool:and (kind.eq 16u32) (bool:or (call is_readable_slice type) (call is_optional_readonly_view &records type)))
 				(then (return (call body_error caller nodes[value.to-u32]/start nodes[value.to-u32]/end 24u32))))
 			(if
 				(:doc "Use the exact checked subject type to resolve every case before planning the arms.")
