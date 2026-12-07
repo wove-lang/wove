@@ -97,6 +97,7 @@ BINARY_OPS = {
 	"u8:eq": (U8, BOOL, "=="),
 	"u8:not-eq": (U8, BOOL, "!="),
 	"u8:lt": (U8, BOOL, "<"),
+	"u8:le": (U8, BOOL, "<="),
 	"u8:not-lt": (U8, BOOL, ">="),
 	"u8:gt": (U8, BOOL, ">"),
 	"u16:eq": (U16, BOOL, "=="),
