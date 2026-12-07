@@ -1,7 +1,12 @@
 (module native_cli_format
 	(:copyright "Copyright (c) 2026 wove contributors")
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(:doc "Format raw source and refresh callers only from a complete checked discovered project.")
+	(:doc "Format canonical source IR and refresh callers only within a complete checked discovered write boundary.")
+
+	(use wove-file "./format/canonical.wove" (only (type FormatCanonical) prepare_canonical_format canonical_format_current canonical_format_callers))
+	(use wove-file "./format/numeric.wove" (only shorten_canonical_numeric))
+	(use wove-file "../source/format/canonical.wove" (only write_canonical_tree_with_edits))
+	(use wove-file "../source/edits.wove" (only (type SourceEdit)))
 
 	(use wove-file "../source/format/render.wove" (only render_source_tree_with_options))
 	(use wove-file "../source/format/model.wove" (only (type RenderOptions)))
@@ -9,8 +14,9 @@
 	(use wove-file "./source_reports.wove" (only report_source_failure))
 
 	(use wove-file "./sources/select.wove" (only select_source_paths))
-	(use wove-file "./format/callers.wove" (only prepare_format_callers (type FormatCallers)))
-	(use wove-file "./format/edits.wove" (only edited_format_source))
+	(use wove-file "./format/callers.wove" (only format_inventory_current))
+	(use wove-file "./project/callers.wove" (only (type ProjectCallerEdits)))
+	(use wove-file "./format/edits.wove" (only select_callers_edits))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../io/stdio.wove" (only write_stderr_line))
 	(use wove-file "../cli/command/args.wove" (only (type CommandArgument)))
@@ -29,12 +35,51 @@
 
 	(use wove-file "../config/schema.wove" (only project_numeric_receivers_rule project_metadata_lines_rule project_group_uses_rule project_function_lines_rule project_body_lines_rule project_struct_lines_rule project_defaults_rule project_compact_types_rule project_branch_lines_rule project_expect_lines_rule project_doc_strings_rule project_condition_headers_rule project_function_headers_rule))
 
+	(struct FormatPublications
+		(:doc "Hold complete replacement owners and their verified input records until every selected canonical transformation succeeds.")
+		(fields (targets [][]u8) (originals [][]u8) (outputs [][]u8) (written []u32) (before []Stat)))
+
+	(fn new_format_publications
+		(:doc "Allocate independent byte owners for each selected file without borrowing owning records through array elements.")
+		(params (count u32)) (returns FormatPublications)
+		(body (return (FormatPublications:new (targets ([][]u8:alloc count)) (originals ([][]u8:alloc count))
+			(outputs ([][]u8:alloc count)) (written ([]u32:alloc count)) (before ([]Stat:alloc count))))))
+
 	(let format_command "format")
 	(let skipped_callers "format: skipped caller refresh; complete checked project unavailable")
 	(let numeric_unavailable "format: numeric receiver rewrite unavailable; complete checked project and authored numeric proof required")
+	(let canonical_unavailable "canonical IR formatting unavailable; complete semantic facts required")
 	(let render_failure "could not render complete source")
 	(let hard_link_failure "could not replace source file with multiple hard links")
 	(let replace_failure "could not replace source file")
+
+	(fn validate_format_input
+		(:doc "Preserve authored filesystem, token, delimiter and metadata diagnostics before requesting semantic facts for canonical formatting.")
+		(params (path &[]u8) (human bool)) (returns i32)
+		(body
+			(let target (call canonical_path &path))
+			(let-mut info Stat:new)
+			(if
+				(:doc "A missing or nonregular requested path retains the formatter's original read boundary.")
+				(target.len.eqz.or ((call lstat &target (&mut info)).not-eqz))
+				(then (return (call report_file &path 64u32 0u32 0u32 &unreadable_file human))))
+			(let stamp (call checked_stamp info))
+			(if (stamp/state.not-eq 1u8) (then (return (call report_file &path 64u32 0u32 0u32 &unreadable_file human))))
+			(let-mut source ([]u8:alloc stamp/length))
+			(if
+				(:doc "An incomplete or changed read cannot contribute source diagnostics or semantic facts.")
+				((call read_source_file &target stamp (&mut source)).not)
+				(then (return (call report_file &path 64u32 0u32 0u32 &unreadable_file human))))
+			(let checked (call check_source_form &source))
+			(if checked/error.gtz (then (return (call report_source_failure &path checked &source human))))
+			(let-mut nodes ([]SourceNode:alloc checked/rows))
+			(let built (call build_source_tree &source checked (&mut nodes)))
+			(let metadata (call check_source_metadata &source built &nodes))
+			(if
+				(:doc "Malformed metadata remains an authored-source diagnostic before canonical checking.")
+				metadata/error.gtz
+				(then (return (call report_source &path metadata/error metadata/start metadata/end &invalid_source &source human))))
+			(return 0i32)))
 
 	(fn layout_enabled
 		(:doc "Use the layout baseline only for absent per-rule settings; explicit profile and argv choices retain precedence.")
@@ -75,13 +120,12 @@
 
 	(fn render_format
 		(:doc "Grow the render buffer until it fits the complete file and its terminal LF.")
-		(params (path &[]u8) (target &[]u8) (before Stat)
-			(source &[]u8) (original &[]u8) (nodes &[]SourceNode)
-			(layout RenderOptions) (human bool) (timer (mut []CommandTiming))) (returns i32)
+		(params (path &[]u8) (source &[]u8) (nodes &[]SourceNode)
+			(layout RenderOptions) (human bool) (timer (mut []CommandTiming)) (publication (mut FormatPublications)) (slot u32)) (returns i32)
 		(body
 			(let-mut capacity 4096u32)
 			(while
-				(:doc "Publish only after the raw renderer completes all tokens.")
+				(:doc "Stage the complete rendered file before any selected file is published.")
 				true
 				(body
 					(let allocated ([]u8:try-alloc capacity))
@@ -94,8 +138,9 @@
 						result/error.eqz
 						(then
 							(output.set result/written 10u8)
-							(return (call publish_format &path &target before
-								&original &output[0..result/written.inc] human (&mut timer)))))
+							(publication/written.set slot result/written.inc)
+							(publication/outputs.set slot (move output))
+							(return 0i32)))
 					(if
 						(:doc "Retry only a short output and stop at the unsigned slice limit.")
 						((result/error.not-eq 16u32).or (capacity.eq u32:MAX))
@@ -109,10 +154,9 @@
 				&render_failure human))))
 
 	(fn format_source
-		(:doc "Check the complete raw source tree and its metadata with original byte coordinates.")
-		(params (path &[]u8) (target &[]u8) (before Stat)
-			(source &[]u8) (original &[]u8)
-			(layout RenderOptions) (human bool) (timer (mut []CommandTiming))) (returns i32)
+		(:doc "Validate generated canonical source before applying layout rules or explicitly selected numeric shorthand.")
+		(params (path &[]u8) (source &[]u8) (original &[]u8) (numeric_mode u32)
+			(layout RenderOptions) (human bool) (timer (mut []CommandTiming)) (publication (mut FormatPublications)) (slot u32)) (returns i32)
 		(body
 			(let checked (call check_source_form &source))
 			(if
@@ -133,13 +177,67 @@
 				metadata/error.gtz
 				(then (return (call report_source &path metadata/error metadata/start metadata/end
 					&invalid_source &source human))))
-			(return (call render_format &path &target before
-				&source &original &nodes layout human (&mut timer)))))
+			(if
+				(:doc "The already proved numeric preference operates on explicit canonical source, before ordinary layout formatting.")
+				(numeric_mode.eq 1u32)
+				(then
+					(let shortened (call shorten_canonical_numeric &source &nodes))
+					(if shortened.len.eqz (then (return (call report_file &path 16u32 0u32 original.len &render_failure human))))
+					(return (call format_source &path &shortened &original 0u32 layout human (&mut timer) (&mut publication) slot))))
+			(return (call render_format &path &source &nodes layout human (&mut timer) (&mut publication) slot))))
+
+	(fn format_canonical_source
+		(:doc "Serialize only the requested file from the checked source graph; unavailable facts and stale witnesses preserve the original file.")
+		(params (path &[]u8) (target &[]u8) (original &[]u8)
+			(canonical &FormatCanonical) (config &[]u8) (callers &ProjectCallerEdits) (numeric_mode u32)
+			(layout RenderOptions) (human bool) (timer (mut []CommandTiming)) (publication (mut FormatPublications)) (slot u32)) (returns i32)
+		(body
+			(let snapshot &canonical/graph/snapshot)
+			(let arena &(snapshot/workspace.get arena))
+			(let files &snapshot/files)
+			(let file (call format_snapshot_file &target &arena &files))
+			(if
+				(:doc "A missing selected file or changed graph cannot supply a substitute raw rendering.")
+				(file.ltz.or ((call canonical_format_current &canonical &config).not))
+				(then (return (call report_file &path 24u32 0u32 original.len &canonical_unavailable human))))
+			(let input files[file.to-u32])
+			(if
+				(:doc "The verified publication read must equal the exact source whose semantic facts were checked.")
+				((call same_bytes &arena input/source_start input/source_end &original 0u32 original.len).not)
+				(then (return (call report_file &path 24u32 0u32 original.len &canonical_unavailable human))))
+			(let caller_file (call format_snapshot_file &target &(canonical/graph/snapshot/workspace.get arena) &canonical/graph/snapshot/files))
+			(let edits &(callers.get edits))
+			(let replacement &(callers.get output))
+			(let available (if callers/result/skipped (then 0i32) (else callers/result/count)))
+			(let-mut metadata ([]SourceEdit:alloc available.to-u32))
+			(let count (call select_callers_edits &original caller_file &edits available &replacement (&mut metadata)))
+			(let trees &canonical/plan/trees)
+			(let tree trees[file.to-u32])
+			(let-mut capacity 4096u32)
+			(while
+				(:doc "Only buffer exhaustion permits serialization to retry; semantic gaps report their original source span.")
+				true
+				(body
+					(let-mut output ([]u8:alloc capacity))
+					(let rendered (call write_canonical_tree_with_edits &arena &canonical/plan/nodes &canonical/plan/expressions
+						&canonical/plan/records tree/base caller_file input/source_start &metadata count &replacement (&mut output)))
+					(if
+						(:doc "Only a complete canonical byte sequence may enter the independently selectable layout pass.")
+						rendered/error.eqz
+						(then (return (call format_source &path &output[0u32..rendered/written] &original numeric_mode layout human (&mut timer) (&mut publication) slot))))
+					(if
+						(:doc "Canonical failure uses the untouched input coordinates, independently of any generated bytes.")
+						(rendered/error.not-eq 16u32)
+						(then (return (call report_source &path rendered/error (rendered/start.sub input/source_start)
+							(rendered/end.sub input/source_start) &canonical_unavailable &original human))))
+					(if (capacity.gt u32:MAX-I32) (then (break)))
+					(capacity.set (capacity.add capacity))))
+			(return (call report_file &path 16u32 0u32 original.len &render_failure human))))
 
 	(fn format_file
 		(:doc "Resolve symbolic links once and read a verified regular-file snapshot before formatting.")
-		(params (path &[]u8) (callers &FormatCallers) (numeric_mode u32)
-			(layout RenderOptions) (human bool) (timer (mut []CommandTiming))) (returns i32)
+		(params (path &[]u8) (callers &ProjectCallerEdits) (numeric_mode u32) (canonical &FormatCanonical) (config &[]u8)
+			(layout RenderOptions) (human bool) (timer (mut []CommandTiming)) (publication (mut FormatPublications)) (slot u32)) (returns i32)
 		(body
 			(call time_phase (&mut timer) format_phase)
 			(let target (call canonical_path &path))
@@ -166,34 +264,15 @@
 				((call read_source_file &target stamp (&mut source)).not)
 				(then (return (call report_file &path 64u32 0u32 0u32
 					&unreadable_file human))))
-			(let staged callers/callers/result)
+			(let status (call format_canonical_source &path &target &source &canonical &config &callers numeric_mode layout human (&mut timer) (&mut publication) slot))
 			(if
-				(:doc "Only a complete, unchanged checked graph can contribute metadata edits to this raw source.")
-				staged/skipped.not
+				(:doc "Transfer immutable publication inputs only after rendering succeeds and all temporary borrows have ended.")
+				status.eqz
 				(then
-					(let files &callers/snapshot/files)
-					(let arena &(callers/snapshot/workspace.get arena))
-					(let disk &(callers/snapshot/workspace.get disk))
-					(let file (call format_snapshot_file &target &arena &files))
-					(if
-						(:doc "A path or identity changed after project preflight cannot receive stale metadata.")
-						(bool:and file.not-ltz (call same_file_stamp stamp disk[file.to-u32]/stamp))
-						(then
-							(let input files[file.to-u32])
-							(if
-								(:doc "Compare the current whole source before applying original-coordinate edits.")
-								(call same_bytes &arena input/source_start input/source_end &source 0u32 source.len)
-								(then
-									(let edited (call edited_format_source &source file &(callers/callers.get edits)
-										staged/count &(callers/callers.get output)))
-									(if edited.len.eqz (then (return (call report_file &path 16u32 0u32 0u32 &render_failure human))))
-									(return (call format_source &path &target info
-										&edited &source layout human (&mut timer)))))))))
-			(if
-				(:doc "A requested semantic rewrite never falls back to publishing only whitespace after stale preflight facts.")
-				numeric_mode.gtz
-				(then (return (call report_file &path 24u32 0u32 0u32 &numeric_unavailable human))))
-			(return (call format_source &path &target info &source &source layout human (&mut timer)))))
+					(publication/targets.set slot (move target))
+					(publication/originals.set slot (move source))
+					(publication/before.set slot info)))
+			(return status)))
 
 	(fn format_snapshot_file
 		(:doc "Match the selected file to the canonical path retained by the project graph.")
@@ -211,16 +290,16 @@
 
 	(fn report_numeric_format_unavailable
 		(:doc "Report a proved authored failure span when available, otherwise clearly reject the unavailable whole-project request.")
-		(params (callers &FormatCallers) (human bool)) (returns i32)
+		(params (callers &ProjectCallerEdits) (canonical &FormatCanonical) (human bool)) (returns i32)
 		(body
-			(let problem callers/callers/problem)
-			(let files &callers/snapshot/files)
+			(let problem callers/problem)
+			(let files &canonical/graph/snapshot/files)
 			(if
 				(:doc "A failed numeric proof retains its original file-relative source span.")
 				(problem/file.not-ltz.and ((problem/file.to-u32.lt files.len).and (problem/start.lt problem/end)))
 				(then
 					(let file files[problem/file.to-u32])
-					(let arena &(callers/snapshot/workspace.get arena))
+					(let arena &(canonical/graph/snapshot/workspace.get arena))
 					(return (call report_source &arena[file/path_start..file/path_end] problem/error problem/start problem/end
 						&numeric_unavailable &arena[file/source_start..file/source_end] human))))
 			(let notice (call write_stderr_line &numeric_unavailable))
@@ -252,25 +331,70 @@
 			(let condition_headers (call command_setting invocation &arguments &nodes &settings 7u32 (call project_condition_headers_rule)))
 			(let function_headers (call command_setting invocation &arguments &nodes &settings 7u32 (call project_function_headers_rule)))
 			(let layout (RenderOptions:new (metadata_lines (call layout_enabled defaults/scalar.gtz metadata)) (group_uses (call layout_enabled defaults/scalar.gtz uses)) (function_lines (call layout_enabled defaults/scalar.gtz function_lines)) (body_lines (call layout_enabled defaults/scalar.gtz body_lines)) (struct_lines (call layout_enabled defaults/scalar.gtz struct_lines)) (compact_types (call layout_enabled defaults/scalar.gtz compact_types)) (branch_lines (call layout_enabled defaults/scalar.gtz branch_lines)) (expect_lines (call layout_enabled defaults/scalar.gtz expect_lines)) (doc_strings (call layout_enabled defaults/scalar.gtz doc_strings)) (condition_headers (call layout_enabled defaults/scalar.gtz condition_headers)) (function_headers (call layout_enabled defaults/scalar.gtz function_headers))))
+			(if selected/count.eqz (then (return 0i32)))
+			(for
+				(:doc "Syntax and read failures refer to the caller's requested path and original source before graph selection or native probing.")
+				(let index) (range 0i32 selected/count)
+				(body
+					(let checked (call validate_format_input &paths[order[index.to-u32].to-u32] human))
+					(if checked.gtz (then (return checked)))))
+			(let canonical (call prepare_canonical_format &bytes &config invocation &arguments &nodes &settings &paths &order selected/count))
+			(if
+				(:doc "A failed checked graph cannot publish even whitespace changes to any selected source.")
+				canonical/valid.not
+				(then
+					(let problem canonical/plan/bodies)
+					(let files &canonical/graph/snapshot/files)
+					(let arena &(canonical/graph/snapshot/workspace.get arena))
+					(if
+						(:doc "Retain the checked graph diagnostic at its canonical defining file and original authored span.")
+						(problem/file.not-ltz.and (problem/file.to-u32.lt files.len))
+						(then
+							(let input files[problem/file.to-u32])
+							(return (call report_source &arena[input/path_start..input/path_end] (if problem/error.eqz (then 24u32) (else problem/error))
+								problem/start problem/end &canonical_unavailable &arena[input/source_start..input/source_end] human))))
+					(let notice (call write_stderr_line &canonical_unavailable))
+					(return 1i32)))
 			(let numeric (call command_setting invocation &arguments &nodes &settings 7u32 (call project_numeric_receivers_rule)))
-			(let callers (call prepare_format_callers &bytes &config invocation
-				&arguments &nodes &settings &paths &order selected/count numeric/scalar (&mut timer)))
+			(let callers (call canonical_format_callers &canonical invocation numeric/scalar))
 			(if
 				(:doc "Reject the complete requested transformation before the first file can receive either layout or caller edits.")
-				(numeric/scalar.gtz.and (selected/count.gtz.and callers/callers/result/skipped))
-				(then (return (call report_numeric_format_unavailable &callers human))))
+				(numeric/scalar.gtz.and (selected/count.gtz.and callers/result/skipped))
+				(then (return (call report_numeric_format_unavailable &callers &canonical human))))
+			(let-mut publications (call new_format_publications selected/count.to-u32))
 			(let-mut status 0i32)
 			(let-mut row 0i32)
 			(while
 				(:doc "Format every selected file in order and retain failures without hiding subsequent diagnostics.")
 				(row.lt selected/count)
 				(body
-					(let result (call format_file &paths[order[row.to-u32].to-u32] &callers numeric/scalar layout human (&mut timer)))
+					(let result (call format_file &paths[order[row.to-u32].to-u32] &callers numeric/scalar &canonical &config layout human (&mut timer) (&mut publications) row.to-u32))
 					(if (status.lt result) (then (status.set result)))
 					(row.set row.inc)))
-			(let staged callers/callers/result)
+			(if status.gtz (then (return status)))
 			(if
-				(:doc "A skipped semantic refresh leaves successful raw formatting visible and preserves its exit status.")
+				(:doc "Validate the complete captured graph again after every selected file has staged its full replacement and before the first publication.")
+				(((call canonical_format_current &canonical &config).and (call format_inventory_current &bytes &config invocation &arguments &nodes &settings &paths &order selected/count)).not)
+				(then
+					(let notice (call write_stderr_line &canonical_unavailable))
+					(return 1i32)))
+			(let outputs &publications/outputs)
+			(let originals &publications/originals)
+			(let targets &publications/targets)
+			(let written &publications/written)
+			(let before &publications/before)
+			(for
+				(:doc "Each publication uses its verified original inode, mode, mtime and bytes after every semantic transformation has succeeded.")
+				(let index) (range 0u32 selected/count.to-u32)
+				(body
+					(let output &outputs[index])
+					(let path &paths[order[index].to-u32])
+					(let result (call publish_format &path &targets[index] before[index] &originals[index]
+						&output[0u32..written[index]] human (&mut timer)))
+					(if (status.lt result) (then (status.set result)))))
+			(let staged callers/result)
+			(if
+				(:doc "Canonical formatting remains available when the selected write boundary cannot refresh complete project callers.")
 				(status.eqz.and (selected/count.gtz.and staged/skipped))
 				(then (let notice (call write_stderr_line &skipped_callers))))
 			(return status))))
