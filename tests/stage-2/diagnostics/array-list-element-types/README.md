@@ -49,3 +49,14 @@ and its context graph adopt53. No foreign source is parsed or compatibility
 guessed. The reviewed actuale08 producer supplies the parent observations;
 its compiler/providers/runtime equal actual4808, with only three test/doc
 files and the later manual-trigger workflow differing from current66.
+
+Selected ordinary and already-supported callable results now reuse the same
+closed element mismatch at the original whole-call span. Stored/formal targets
+and both inline completion routes retain their actual target and copied seed;
+the selected nonowning fixed layout supplies the explicitly spelled element
+contract. No sibling or caller-result inference supplies the expectation.
+The call-result and result-before-argument goldens deliberately adopt this
+reason; unresolved targets, matching-result arity/argument failures, nested
+arguments, native/nominal results and count/owning-repeat priority remain exact
+controls. New paired views cover each selected-target route, and focused
+graphs retain absent binding/declaration evidence.
