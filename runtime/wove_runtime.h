@@ -320,6 +320,8 @@ wvrt_c_buffered_record wvrt_c_buffered_record_require(wvrt_c_buffered_record wvr
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 wvrt_slice wvrt_c_buffered_string(wvrt_slice wvrt_bytes, const char *wvrt_value,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
+wvrt_optional_slice wvrt_c_buffered_nullable_string(wvrt_slice wvrt_bytes, const char *wvrt_value,
+	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 wvrt_c_buffered_strings wvrt_c_buffered_string_table(wvrt_slice wvrt_bytes, char *const *wvrt_table,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 void wvrt_c_buffered_string_table_require_aligned(wvrt_slice wvrt_bytes, char *const *wvrt_table,

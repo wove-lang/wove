@@ -9,10 +9,12 @@
 
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression) returned_call_argument returned_call_scratch))
 	(use wove-file "../source/module.wove" (only form_parts))
-	(use wove-file "../source/c_records.wove" (only c_pointer_field_kind (value cstrs_field_kind)))
+	(use wove-file "../source/c_records.wove" (only c_pointer_field_kind (value cstrs_field_kind) (value nullable_cstr_field_kind)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "../scalar/records.wove" (only record_index place_reference_target (type ScalarRecord)))
+
+	(use wove-file "../scalar/records.wove" (only is_optional_readonly_view))
 	(use wove-file "./records.wove" (only write_value_type))
 	(use wove-file "../scalar/syntax.wove" (only (value buffered_cstrs_type)))
 	(use wove-file "./c_extents.wove" (only map_c_actuals (type CActual)))
@@ -71,23 +73,29 @@
 			(return (call c_literal_text &compound_close (&mut output) call_end writing))))
 
 	(let buffered_string_call "wvrt_c_buffered_string(")
+	(let buffered_nullable_string_call "wvrt_c_buffered_nullable_string(")
 	(let buffered_table_call "wvrt_c_buffered_string_table(")
 	(let record_byte_argument ".wvrt_bytes,")
 
 	(fn open_buffered_field
 		(:doc "Read pointer fields against the captured caller range, including when the vector table is unaligned.")
-		(params (source &[]u8) (nodes &[]SourceNode)
+		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
 			(field ScalarExpression) (receiver ScalarExpression) (tree_base i32)
 			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
 			(let-mut cursor offset)
 			(if
-				(:doc "A string table has its own checked layout and cannot use a raw native vector descriptor.")
-				(field/type.eq buffered_cstrs_type)
-				(then (cursor.set (call c_literal_text &buffered_table_call
-					(&mut output) cursor writing)))
-				(else (cursor.set (call c_literal_text &buffered_string_call
-					(&mut output) cursor writing))))
+				(:doc "The nullable field helper evaluates its pointer once and validates every present interval before publishing an ordinary option.")
+				(call is_optional_readonly_view &records field/type)
+				(then (cursor.set (call c_literal_text &buffered_nullable_string_call (&mut output) cursor writing)))
+				(else
+					(if
+						(:doc "A string table has its own checked layout and cannot use a raw native vector descriptor.")
+						(field/type.eq buffered_cstrs_type)
+						(then (cursor.set (call c_literal_text &buffered_table_call
+							(&mut output) cursor writing)))
+						(else (cursor.set (call c_literal_text &buffered_string_call
+							(&mut output) cursor writing))))))
 			(let name (call write_local_name &source &nodes
 				receiver/target tree_base (&mut output) cursor &name_plan writing))
 			(return (call c_literal_text &record_byte_argument (&mut output) name writing))))
@@ -96,6 +104,7 @@
 	(let bind_native_record " wvrt_native_record=(")
 	(let native_record_address ".wvrt_record;")
 	(let verify_string_open "(void)wvrt_c_buffered_string(")
+	(let verify_nullable_string_open "(void)wvrt_c_buffered_nullable_string(")
 	(let verify_table_open "wvrt_c_buffered_string_table_require_aligned(")
 	(let native_record_field "wvrt_native_record->")
 	(let native_record_finish "wvrt_native_record;})")
@@ -124,7 +133,7 @@
 				(body
 					(let node nodes[field.to-u32])
 					(let parts (call form_parts &source &nodes node))
-					(let mode (call c_pointer_field_kind &source nodes[parts/operands.to-u32]))
+					(let mode (call c_pointer_field_kind &source &nodes nodes[parts/operands.to-u32]))
 					(if
 						(:doc "Nonpointer fields require only their existing exact layout check.")
 						mode.gtz
@@ -134,8 +143,12 @@
 								(mode.eq cstrs_field_kind)
 								(then (cursor.set (call c_literal_text &verify_table_open
 									(&mut output) cursor writing)))
-								(else (cursor.set (call c_literal_text &verify_string_open
-									(&mut output) cursor writing))))
+								(else
+									(if
+										(:doc "A nullable member still validates every present interval before lending the complete native record.")
+										(mode.eq nullable_cstr_field_kind)
+										(then (cursor.set (call c_literal_text &verify_nullable_string_open (&mut output) cursor writing)))
+										(else (cursor.set (call c_literal_text &verify_string_open (&mut output) cursor writing))))))
 							(cursor.set (call write_temporary_name &nodes
 								expression/first (&mut output) cursor &name_plan writing))
 							(cursor.set (call c_literal_text &record_byte_argument (&mut output) cursor writing))

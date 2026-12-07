@@ -517,6 +517,32 @@ options keep their broader storage support. These scoped options do not change
 native record-reference representation or authorize an unbounded native pointer
 to become a view.
 
+A caller-backed native record may declare a nullable text pointer field as
+`(text (optional cstr))`. The C field remains a pointer. Reading it from a
+present `c-ext-record-out` result eagerly constructs an ordinary
+`(optional &[]u8)` value: NULL is absent without reading scratch bytes; a
+non-NULL pointer must lie inside the captured supplied byte interval and have
+a terminator before its declared count ends. An empty string, including a
+terminator at the final in-range byte, is present. A later terminator elsewhere
+in the physical allocation does not extend the declared range. Ordinary `cstr`
+fields continue to reject NULL.
+
+The field value, its readonly copies and source-derived helper results retain
+both the original record and scratch loans, including when the native pointer
+is NULL. This conservative lifetime differs from an explicitly constructed,
+loan-free `optional:none`. Presence-only use still performs the field bounds
+check. The native status code, absence of the native record, and absence of one
+text field are separate results. Passing the present record to a readonly
+native consumer validates all bounded pointer fields first.
+
+The bounded value requires the original checked record-out constructor with
+its actual record address, scratch view and count. A raw `&Entry` formal cannot
+project these fields, and a helper cannot return them while declaring only
+one of two separate record/scratch formals as its source. Pass the already
+projected ordinary option by value to a Wove helper instead. This field syntax
+adds no optional native reference ABI or mutable/storage/indirect-call option
+transport.
+
 ## Worker pools
 
 `worker:open-pool` retains its eager startup and two `i32` operands.
