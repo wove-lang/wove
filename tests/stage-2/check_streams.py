@@ -185,7 +185,7 @@ def tree_shape(executable, source, bounds=()):
 
 
 # Check exact layout, reparsing, and a byte-identical second render.
-def check_renderings(executable, directory, manifest):
+def check_renderings(executable, directory, manifest, mode="--render"):
 	source = directory / "render-input.wove"
 	rendered = directory / "render-output.wove"
 	# Both the original parent bytes and the expected output prefix come from the fixture.
@@ -194,7 +194,7 @@ def check_renderings(executable, directory, manifest):
 		bounds = (int(base), int(end))
 		expected_count, expected_error = int(written), int(error)
 		render_bounds = bounds if capacity == "-" else (*bounds, int(capacity))
-		output, status = run_probe(executable, "--render", source, render_bounds)
+		output, status = run_probe(executable, mode, source, render_bounds)
 		header, delimiter, prefix = output.partition(b"\n")
 		assert delimiter, (label, output)
 		assert tuple(map(int, header.split(b"\t"))) == (expected_count, expected_error), (label, header)
@@ -206,7 +206,7 @@ def check_renderings(executable, directory, manifest):
 			rendered.write_bytes(prefix)
 			assert compare_stream(executable, source, bounds) == compare_stream(executable, rendered), label
 			assert tree_shape(executable, source, bounds) == tree_shape(executable, rendered), label
-			second, second_status = run_probe(executable, "--render", rendered, (0, len(prefix), len(prefix)))
+			second, second_status = run_probe(executable, mode, rendered, (0, len(prefix), len(prefix)))
 			assert second_status == 0 and second == output, (label, second)
 
 
@@ -408,6 +408,12 @@ def check_callers(executable, directory, manifest):
 
 # Compare checked-in inputs and generated layout variants end to end.
 def main():
+	# Optional layout manifests reuse the exact-output, tree and idempotence checks.
+	if len(sys.argv) == 5 and sys.argv[1] == "--render-fixtures":
+		mode, executable, manifest = sys.argv[2], Path(sys.argv[3]), Path(sys.argv[4])
+		with TemporaryDirectory(prefix="render-", dir=executable.parent) as path:
+			check_renderings(executable, Path(path), manifest, mode)
+		return
 	executable, layouts, diagnostics, forms, trees, metadata, renderings, decodings, modules, compilations, callers, *sources = map(
 		Path, sys.argv[1:])
 	compiler = os.environ.get("WOVE_TEST_CLANG", "clang")
