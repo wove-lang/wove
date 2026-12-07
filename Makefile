@@ -1039,6 +1039,7 @@ test-native/phases.tsv: test-native-phase-controls
 test-native-phase-controls:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/phases/check.py"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/phases/diagnostics.py"
+	$(PYTHON) tests/support/native/staging_test.py
 
 # Keep each numbered-build scenario together and distribute independent scenarios.
 test-native-parallel: $(NATIVE_PARALLEL_TARGETS)
