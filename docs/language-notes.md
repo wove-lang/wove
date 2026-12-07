@@ -1074,3 +1074,9 @@ unsigned widths from 8 through 256 bits are supported. Magnitude, radix and
 separators are preserved. Floats, characters and metadata-bearing literal forms
 retain their explicit form. This rule is enabled by default and follows the same
 `--no-defaults` and explicit-option precedence as boolean compaction.
+
+`format --field-paths` (profile `format.fieldPaths`) joins projections from named
+receivers: `(struct:get value field)` becomes `value/field`. Nested named
+projections compose into one path. Metadata-bearing and computed-receiver
+projections retain their explicit form. The rule is enabled by default and can
+be selected independently after `--no-defaults`.
