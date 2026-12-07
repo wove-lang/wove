@@ -1309,8 +1309,10 @@ existing exact allocation-count and reservation-capacity projectors for
 reasons 50/55. Completed operation links, copied u32 seeds, original call
 spans and all element/layout/result or receiver/permission prerequisites
 remain authoritative. Both deferred exits publish the same captured proof.
-The two retained call-result pairs/graphs explicitly adopt those reasons;
-other retained expectations, earlier contexts and result-before-argument
+The two retained call-result pairs/graphs explicitly adopt those reasons.
+The reserve call-argument pair/graph also adopts reason 55 at the original
+whole-call primary, preserving its result-before-argument rejection. Other
+retained expectations, earlier contexts and result-before-argument
 order remain unchanged. Paired fixtures cover admitted spellings/targets,
 correct-u32 acceptance, byte spans and native/nominal/ownership/other-role
 exclusions without new semantic admission or diagnostic transport.

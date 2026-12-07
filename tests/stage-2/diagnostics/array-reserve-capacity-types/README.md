@@ -38,7 +38,9 @@ imported targets, Boolean results, result-before-later-argument order and
 unchanged matching-result argument/arity/resolution, moved receiver and
 native/nominal exclusions. Existing literal-capacity controls remain in use.
 The old call-result pair and graph deliberately adopt reason 55 at bytes
-295..305; every other retained expectation stays exact. The related accepted
+295..305. The call-argument pair/graph also adopts reason 55 at bytes 308..323:
+its wrong result already rejects before the later bad argument. Every other
+retained expectation stays exact. The related accepted
 allocation fixture checks u32 calls through all eight operation spellings.
 Native results use the public compiler's real header context; no native
 compatibility is inferred by the source-only graph probe. No element/value,
