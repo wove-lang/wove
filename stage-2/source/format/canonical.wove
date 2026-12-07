@@ -12,6 +12,8 @@
 	(use wove-file "../array_receivers.wove" (only (value array_type_operation_head)))
 	(use wove-file "../receiver_edits.wove" (only write_receiver_namespace))
 	(use wove-file "../../scalar/expression_rows.wove" (only (type ScalarExpression) receiver_fact_type))
+	(use wove-file "../../scalar/receivers.wove" (only read_receiver_conversion))
+	(use wove-file "../numeric_ops.wove" (only (type NamedConversion)))
 	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord) is_record_type record_index is_enum_layout))
 	(use wove-file "../../scalar/syntax.wove" (only entry_keyword enum_operands receiver_assignment (value enum_short_kind)))
 	(use wove-file "./literals.wove" (only canonical_literal_atom canonical_literal_fact write_canonical_literal))
@@ -22,6 +24,7 @@
 	(use wove-file "../edits.wove" (only (type SourceEdit)))
 
 	(let assignment "set")
+	(let native_conversion "int:convert ")
 	(let field_get "struct:get")
 	(let index_get "[]:get")
 	(let index_range "[]:range")
@@ -41,9 +44,21 @@
 		(params (written u32) (error u32) (node SourceNode)) (returns CanonicalResult)
 		(body (return (CanonicalResult:new (written written) (error error) (start node/start) (end node/end)))))
 
+	(fn canonical_native_conversion
+		(:doc "Reuse the checked native integer receiver's exact conversion catalog when a builtin namespace cannot spell its declared source type.")
+		(params (source &[]u8) (head SourceNode) (fact ScalarExpression)) (returns NamedConversion)
+		(body
+			(let absent NamedConversion:alloc)
+			(if fact/start.not-eqz (then (return absent)))
+			(let separator (call checked_receiver_separator &source head/start head/end head/kind))
+			(if separator/known.not (then (return absent)))
+			(let conversion (call read_receiver_conversion &source separator/value.inc head/end (call receiver_fact_type fact)))
+			(if (conversion/kind.to-i32.not-eq fact/target) (then (return absent)))
+			(return conversion)))
+
 	(fn canonical_head_available
 		(:doc "Typed synthetic heads require committed checker facts; a specialization cannot supply the source template's missing decision.")
-		(params (head SourceNode) (fact ScalarExpression) (owner ScalarExpression)) (returns bool)
+		(params (source &[]u8) (head SourceNode) (fact ScalarExpression) (owner ScalarExpression)) (returns bool)
 		(body
 			(if
 				(:doc "The namespace serializer must support the checked family; an absent mapping is a semantic capability gap rather than output exhaustion.")
@@ -52,7 +67,9 @@
 					(if (fact/kind.not-eqz.or fact/target.not-gtz) (then (return false)))
 					(let-mut scratch ([]u8:alloc 32u32))
 					(let namespace (call write_receiver_namespace fact/start (call receiver_fact_type fact) (&mut scratch) (call written_offset 0u32)))
-					(return namespace/complete)))
+					(if namespace/complete (then (return true)))
+					(let conversion (call canonical_native_conversion &source head fact))
+					(return conversion/kind.gtz)))
 			(if
 				(:doc "A nominal constructor needs the checked source layout before its explicit namespace can be chosen.")
 				((head/kind.eq type_new_head).or (head/kind.eq type_alloc_head))
@@ -96,7 +113,16 @@
 				(then
 					(let separator (call checked_receiver_separator &source head/start head/end head/kind))
 					(if separator/known.not (then (return (call write_failed))))
-					(let prefix (call write_receiver_namespace fact/start (call receiver_fact_type fact) (&mut output) start))
+					(let-mut scratch ([]u8:alloc 32u32))
+					(let namespace (call write_receiver_namespace fact/start (call receiver_fact_type fact) (&mut scratch) (call written_offset 0u32)))
+					(if
+						(:doc "A declared native integer converts through the existing explicit int:convert form while retaining its exact checked destination type.")
+						namespace/complete.not
+						(then
+							(let conversion (call canonical_native_conversion &source head fact))
+							(let prefix (call write_fragment (&mut output) start &native_conversion))
+							(return (call write_receiver_namespace 0u32 conversion/type (&mut output) prefix))))
+					(let prefix (call write_fragment (&mut output) start &scratch[0u32..namespace/next]))
 					(let colon (call write_byte (&mut output) prefix 58u8))
 					(return (call write_fragment (&mut output) colon &source[separator/value.inc..head/end]))))
 			(return (call write_fragment (&mut output) start &source[head/start..head/end]))))
@@ -130,7 +156,7 @@
 			(let owner expressions[node/parent.to-u32])
 			(let assigning ((parent/first_child.eq index).and (call receiver_assignment &source &nodes (call form_parts &source &nodes parent))))
 			(if assigning (then (return (call write_fragment (&mut output) start &assignment))))
-			(if ((call canonical_head_available node fact owner).not) (then (return (call write_failure 24u8))))
+			(if ((call canonical_head_available &source node fact owner).not) (then (return (call write_failure 24u8))))
 			(let literal (call canonical_literal_fact &source &nodes index fact))
 			(if literal/error.gtz (then (return (call write_failure literal/error.to-u8))))
 			(if
