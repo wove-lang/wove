@@ -374,9 +374,10 @@ A scoped result still needs an explicit `(from parameter)` contract. A shared
 Wove reference formal can supply that source; a local referent cannot escape.
 The contract preserves the actual lender obligations, but does not identify a
 callee-selected pointer solely from its nominal type. Operations needing
-unavailable retaining pointee facts remain rejected. Mutable reference fields,
-native reference fields and default/null reference values are not introduced.
-An unfilled array slot retains its existing initialization guard.
+unavailable retaining pointee facts remain rejected. Mutable borrowing fields
+follow the [move-only Carrier rules](#move-only-borrowed-carriers) below. Native
+reference fields and default/null reference values retain their separate
+boundaries. An unfilled array slot retains its existing initialization guard.
 
 A declared native pointer owner that can occupy an ordinary struct field can
 also be a generic type argument. Substitution retains the exact defining Wove
@@ -463,6 +464,83 @@ One explicit value selects place assignment. Two explicit operands retain array
 element assignment: `(data.set index value)`. Attached metadata does not count
 as an operand. Immutable/shared places, temporary values and unsupported indexed
 assignment targets remain invalid.
+
+
+### Move-only borrowed Carriers
+
+An ordinary Wove struct can retain mutable array views and mutable references
+to ordinary nonaffine values. Such a struct is a move-only borrowed Carrier:
+
+```wove
+(struct Window (fields (bytes (mut ([] u8)))))
+
+(fn project (params (window (mut Window)))
+    (returns (mut ([] u8)) (from window))
+    (body (return (&mut window/bytes))))
+
+(let-mut storage ([]:alloc u8 1u32))
+(let-mut window (Window:new (bytes (&mut storage))))
+(let-mut next (move window))
+([]:set next/bytes 0u32 42u8)
+```
+
+Initialize every field explicitly. A Carrier cannot be copied or defaulted;
+`move` transfers the complete initialized value and makes the old place
+unavailable. The borrow retains its original lender and lifetime. It creates
+no backing allocation, ownership of the referent, or referent destructor.
+Affinity propagates through inline nested structs and concrete generic
+substitutions, including renamed imports. It stops at shared references.
+Shared-only records retain their existing copy rules.
+
+A stored mutable view or pointer is reborrowed through its current field.
+Writable access requires a mutable local Carrier or mutable outer reference,
+as well as the field's own mutable permission. A shared outer reference permits
+shared access only. Borrowing a field keeps the actual containing capability
+alive and restricts conflicting parent access until the child ends. Static
+disjoint ordinary field paths can coexist; dynamic indices and ranges retain
+their conservative overlap rules. Exclusive fields cannot be copied, taken
+individually, or replaced independently of the complete Carrier.
+
+Whole local replacement evaluates the incoming value first, then transfers its
+complete obligations. Replacing a suspended parent is invalid. Whole self-move
+and replacement preserve the original lender restrictions and shared capture
+histories. Lexical scope exit retires obligations only after dependent children;
+the last read does not shorten a borrow. Ordinary origin-free payload fields
+and supported pure pointees keep their normal checked read/write behavior.
+
+A synchronous helper may borrow `&Window` or `(mut Window)`, or consume a bare
+`Window` passed with `move`. Consuming helpers may return the exact complete
+Carrier under `(returns Window (from window))`, or end their argument. A
+child-only result from a consumed Carrier is rejected.
+
+Nonconsuming factories may return a fully initialized Carrier from their exact
+mutable view or supported mutable place source. A borrowed Carrier parameter
+may also supply a fresh Carrier, view, or ordinary nonaffine pointer result.
+Every such result names one `(from parameter)` source, preserves its effective
+permission, and retains every actual parent capability. All return paths must
+prove that source; a local value or another equal-typed parameter cannot
+substitute for it. Mutable results require a mutable source. Separate returned
+mutable fields must be independently legal in the callee before the caller can
+use them as siblings. Repeated execution cannot reuse a borrow site while an
+older result or alias still retains its acquisition.
+
+A result cannot outlive an actual local Carrier parent just because the
+ultimate buffer is caller-backed. Copies of readonly captures may outlive a
+wrapper when their original referents and every retained parent still outlive
+the copies. An exclusive source lease keeps its own restrictions while any
+result retains it, even after a mutable sibling result ends.
+
+This first slice covers ordinary whole structs, including inline nested,
+imported and specialized layouts. Mixed cleanup-owning Carriers, partial takes,
+array/enum/optional storage of Carriers, native retention and asynchronous
+transport remain closed. Existing shared capture representation limits still
+apply. An initialized shared `&Carrier` field can be copied and transported;
+traversing it into affine pointee capability fields needs the separate
+[referenced-slot mapping](https://github.com/wove-lang/wove/issues/2381).
+Stored mutable references to affine pointees and helper results `&Carrier` or
+`(mut Carrier)` remain closed, including unused and specialized declarations.
+Direct Carrier-reference helper parameters retain the supported rules above.
+
 
 ## Record options
 

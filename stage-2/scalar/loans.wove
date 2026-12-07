@@ -6,9 +6,15 @@
 	(use wove-file "../diagnostics/context.wove" (only no_nominal_type_facts))
 
 	(use wove-file "./provenance/context.wove" (only (type ProvenanceContext)))
+
+	(use wove-file "./provenance/values.wove" (only (type LoanOrigins)))
 	(use wove-file "./provenance/access.wove" (only register_provenance_access provenance_access_count provenance_access (value operand_access)))
 	(use wove-file "./provenance/capture.wove" (only capture_value_loans))
-	(use wove-file "./provenance/loans.wove" (only captured_loan_conflict))
+	(use wove-file "./provenance/flow.wove" (only provenance_binding_count provenance_binding_at))
+	(use wove-file "./provenance/evaluation.wove" (only provenance_temporary provenance_holder))
+	(use wove-file "./provenance/grants/captured.wove" (only current_grant_conflict untracked_history_conflict))
+
+	(use wove-file "./provenance/grants/holders.wove" (only carrier_holder_retains_grants))
 
 	(use wove-file "../source/enum_forms.wove" (only (value match_statement)))
 	(use wove-file "../ir/expression/kinds.wove" (only
@@ -51,7 +57,7 @@
 	(use wove-file "./fields/native.wove" (only native_field_path native_scalar_store))
 
 	(use wove-file "./descriptor/types.wove" (only descriptor_payload))
-	(use wove-file "./records.wove" (only is_shared_native_owner_borrow))
+	(use wove-file "./records.wove" (only is_shared_native_owner_borrow slice_element_type))
 
 	(use wove-file "./descriptor/origin.wove" (only descriptor_origin origin_conflicts))
 
@@ -425,6 +431,52 @@
 			(expressions.set index.to-u32 view)
 			(return checked)))
 
+	(fn plan_carrier_field_loan
+		(:doc "Capture the exact existing mutable view field and requested descriptor mode. Current field ownership, outer reference authority and conflicts are mandatory in the ordered producer, independently of this syntax/type check.")
+		(params (nodes &[]SourceNode) (node SourceNode) (index i32) (place i32) (expected u32)
+			(binding ScalarExpression) (records &[]ScalarRecord) (expressions (mut []ScalarExpression))) (returns EntryRead)
+		(body
+			(let field expressions[place.to-u32])
+			(let exclusive ((expected.eq 39u32).or (call is_writable_slice expected)))
+			(let-mut type expected)
+			(if
+				(:doc "Inferred borrow keywords preserve typed elements and select only the requested descriptor access mode.")
+				((expected.eq 35u32).or (expected.eq 39u32))
+				(then
+					(set type 34u32)
+					(if exclusive (then (set type 38u32)))
+					(if (call is_typed_slice field/type) (then (set type (call typed_slice_type (call slice_element_code field/type) exclusive))))))
+			(if
+				(:doc "The declared mutable field and requested view must share the exact element. Exclusive access also needs the existing outer writable-place permission; ordered flow will independently recheck that permission and every actual capability.")
+				(((call is_writable_slice field/type).not).or (((call is_readable_slice type).not).or
+					(((call slice_element_type &records type).not-eq (call slice_element_type &records field/type)).or
+						(exclusive.and ((call writable_place binding).not)))))
+				(then (return (call entry_at node -1i32 24u32))))
+			(let-mut row (call expression_row scoped_field_loan type binding/target (call loan_place_operand &expressions place) 0u32 0u32 false))
+			(set row/projection place) (set row/borrowed_owner (binding/kind.eq 6u32))
+			(expressions.set index.to-u32 row)
+			(return (call entry_at node index 0u32))))
+
+	(fn plan_carrier_readonly_view
+		(:doc "Capture the exact initialized readonly descriptor field type as a value copy. Current physical read permission, payload and every original lender remain mandatory in ordered completion; this builder creates no new loan or mutable authority.")
+		(params (nodes &[]SourceNode) (node SourceNode) (index i32) (place i32) (expected u32) (inferred bool)
+			(binding ScalarExpression) (expressions (mut []ScalarExpression))) (returns EntryRead)
+		(body
+			(let actual expressions[place.to-u32]/type)
+			(let-mut type expected)
+			(if
+				(:doc "An inferred shared capture retains the exact stored descriptor; an explicit reborrow keyword resolves only its existing readonly descriptor counterpart.")
+				inferred (then (set type actual))
+				(else (if (call is_reborrow_keyword type) (then (set type type.dec)))))
+			(if
+				(:doc "Canonical descriptor type equality preserves exact element identity and readonly mode, including nested and nonbyte views. A byte keyword cannot silently reinterpret another element type.")
+				(((call is_readable_slice actual).not).or ((call is_writable_slice actual).or (type.not-eq actual)))
+				(then (return (call entry_at node -1i32 24u32))))
+			(let-mut row (call expression_row scoped_field_loan actual binding/target (call loan_place_operand &expressions place) 0u32 0u32 false))
+			(set row/projection place) (set row/borrowed_owner (binding/kind.eq 6u32))
+			(expressions.set index.to-u32 row)
+			(return (call entry_at node index 0u32))))
+
 	(fn plan_scoped_field_loan
 		(:doc "Lend an existing shared descriptor from its original record place without changing its exact element type or backing origins.")
 		(params (nodes &[]SourceNode) (node SourceNode) (index i32) (place i32) (statement i32)
@@ -738,8 +790,8 @@
 					(let member expressions[field.to-u32])
 					(let view expressions[member/first.to-u32])
 					(if
-						(:doc "A shared descriptor freezes its defining source; static data needs no loan.")
-						((call is_readable_slice view/type).and
+						(:doc "A readonly descriptor freezes its defining source; static data needs no loan. Mutable descriptors retain their separate current affine grant checks and cannot acquire a second permanent shared lexical history.")
+						(((call is_readable_slice view/type).and ((call is_writable_slice view/type).not)).and
 							((view/kind.not-eq 62u32).and
 								(call same_binding target local_binding
 									view/target view/borrowed_owner)))
@@ -862,7 +914,7 @@
 
 	(fn find_captured_loan
 		(:doc "Extend the authoritative loan query with lexical histories and live consumer-scoped temporaries; checking access never replays syntax or type planning.")
-		(params (nodes &[]SourceNode) (expressions &[]ScalarExpression) (statements &[]ScalarStatement)
+		(params (nodes &[]SourceNode) (expressions &[]ScalarExpression) (statements &[]ScalarStatement) (records &[]ScalarRecord)
 			(target i32) (local_binding bool) (place i32) (exclusive bool)
 			(loan_context (mut ProvenanceContext))) (returns LoanConflict)
 		(body
@@ -872,18 +924,27 @@
 				loan_context/evaluation/valid.not
 				(then (return (LoanConflict:new (present true) (binding -1i32) (loan -1i32)
 					(reason possible_loan_conflict)))))
+			(let current (call current_grant_conflict (&mut loan_context) &records &expressions
+				(PlaceOrigin:new (target target) (local local_binding) (path place)) exclusive))
+			(if
+				(:doc "Current capability authority is checked before any tracked history is delegated. Ended exclusive histories cannot erase a live child, revive an old owner or hide unrelated overlap.")
+				current/present
+				(then
+					(return (LoanConflict:new (present true) (binding -1i32) (loan current/site)
+						(reason (if current/known (then temporary_loan_conflict) (else possible_loan_conflict)))))))
 			(for
 				(:doc "Only surviving facts at this ordered flow point participate; later statements and departed sibling scopes cannot retroactively add captures.")
-				(let binding) &loan_context/flow/bindings
+				(let position) (range 0u32 (call provenance_binding_count &loan_context/flow))
 				(body
+					(let binding (call provenance_binding_at &loan_context/flow position))
 					(let-mut captured binding/history)
 					(if
 						(:doc "A live descriptor observes current heap captures while retired current contents retain only their established concrete history.")
 						binding/has_value
 						(then (set captured (call capture_value_loans (&mut loan_context/values)
 							&loan_context/flow binding/value captured))))
-					(let conflict (call captured_loan_conflict &loan_context/values &loan_context/loans captured
-						&nodes &expressions (PlaceOrigin:new (target target) (local local_binding) (path place)) exclusive))
+					(let conflict (call untracked_history_conflict (&mut loan_context) captured
+						&nodes &records &expressions (PlaceOrigin:new (target target) (local local_binding) (path place)) exclusive))
 					(if
 						(:doc "Unknown provenance fails closed without fabricating a concrete origin; represented conflicts keep the original checked loan site.")
 						conflict/present
@@ -910,16 +971,15 @@
 							(if conflict/known.not (then (set reason possible_loan_conflict)))
 							(return (LoanConflict:new (present true) (binding name)
 								(loan conflict/site) (reason reason)))))))
-			(let temporaries &loan_context/evaluation/temporaries)
 			(for
 				(:doc "Earlier unnamed operands retain their initial concrete history and current heap captures while later operands run.")
 				(let index) (range 0u32 loan_context/evaluation/retained)
 				(body
-					(let temporary temporaries[index])
+					(let temporary (call provenance_temporary &loan_context/evaluation index))
 					(let captured (call capture_value_loans (&mut loan_context/values)
 						&loan_context/flow temporary/value temporary/history))
-					(let conflict (call captured_loan_conflict &loan_context/values &loan_context/loans captured
-						&nodes &expressions (PlaceOrigin:new (target target) (local local_binding) (path place)) exclusive))
+					(let conflict (call untracked_history_conflict (&mut loan_context) captured
+						&nodes &records &expressions (PlaceOrigin:new (target target) (local local_binding) (path place)) exclusive))
 					(if
 						(:doc "A nested consumer's released arguments are absent here; its returned view remains if retained by an enclosing consumer.")
 						conflict/present
@@ -928,11 +988,26 @@
 							(if conflict/known.not (then (set reason possible_loan_conflict)))
 							(return (LoanConflict:new (present true) (binding -1i32)
 								(loan conflict/site) (reason reason)))))))
+			(for
+				(:doc "A real materialized Carrier remains physically live through its full expression even after a child pointer consumes its immediate operand. Keep every readonly lender history of that complete actual holder, including captures outside the selected child; retention supplies restrictions only, never current access authority.")
+				(let index) (range 0u32 loan_context/evaluation/held)
+				(body
+					(let holder (call provenance_holder &loan_context/evaluation index))
+					(if ((call carrier_holder_retains_grants &loan_context holder).not) (then (continue)))
+					(let captured (call capture_value_loans (&mut loan_context/values) &loan_context/flow holder/value
+						(LoanOrigins:new (identity 0u32))))
+					(let conflict (call untracked_history_conflict (&mut loan_context) captured &nodes &records &expressions
+						(PlaceOrigin:new (target target) (local local_binding) (path place)) exclusive))
+					(if
+						(:doc "Current capability checks have already handled every tracked row. Untracked readonly captures and malformed holder payloads retain their original conservative authored conflict rather than disappearing at immediate operand release.")
+						conflict/present
+						(then (return (LoanConflict:new (present true) (binding -1i32) (loan conflict/site)
+							(reason (if conflict/known (then temporary_loan_conflict) (else possible_loan_conflict)))))))))
 			(return (call no_loan_conflict))))
 
 	(fn checked_access_conflict
 		(:doc "Query canonical semantic access annotations only at their actual ordered boundary. Both initial traversal and replay call this same dynamic authority before changing flow facts.")
-		(params (nodes &[]SourceNode) (expressions &[]ScalarExpression) (statements &[]ScalarStatement)
+		(params (nodes &[]SourceNode) (expressions &[]ScalarExpression) (statements &[]ScalarStatement) (records &[]ScalarRecord)
 			(site i32) (boundary u8) (loan_context (mut ProvenanceContext))) (returns LoanConflict)
 		(body
 			(if loan_context/flow/reachable.not (then (return (call no_loan_conflict))))
@@ -951,7 +1026,7 @@
 						(:doc "Receiver capture and a completed assignment are separate checked boundaries, even when they share one source form.")
 						(bool:and (access/site.eq site) (access/boundary.eq boundary))
 						(then
-							(let conflict (call find_captured_loan &nodes &expressions &statements
+							(let conflict (call find_captured_loan &nodes &expressions &statements &records
 								access/origin/target access/origin/local access/origin/path access/exclusive (&mut loan_context)))
 							(if conflict/present (then (return conflict)))))))
 			(return (call no_loan_conflict))))

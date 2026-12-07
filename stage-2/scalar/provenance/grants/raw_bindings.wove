@@ -1,0 +1,71 @@
+(module scalar_provenance_raw_grant_bindings
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Retag newly bound actual raw mutable leases at their checked declaration boundary, preserving standalone raw copy/move and readonly alias rules.")
+
+	(use wove-file "../../../source/scan.wove" (only (type SourceNode)))
+
+	(use wove-file "../../flow.wove" (only (type ScalarStatement)))
+
+	(use wove-file "../../records.wove" (only is_readable_slice is_place_reference is_writable_slice is_mutable_place_reference))
+
+	(use wove-file "../context.wove" (only (type ProvenanceContext)))
+
+	(use wove-file "../evaluation.wove" (only evaluated_provenance))
+
+	(use wove-file "../values.wove" (only provenance_value))
+
+	(use wove-file "../flow.wove" (only provenance_binding))
+
+	(use wove-file "../lifetime.wove" (only checked_binding_lifetime))
+
+	(use wove-file "./source_values.wove" (only single_direct_grant))
+
+	(use wove-file "./types.wove" (only (type GrantOwner) same_grant_owner (value binding_grant_owner) (value temporary_grant_owner)))
+
+	(use wove-file "./flow.wove" (only grant_state))
+
+	(use wove-file "./transfer.wove" (only (type GrantTransfer) transfer_grants))
+
+	(fn tracked_raw_reference
+		(:doc "Track only an actual represented mutable-reference lease introduced by the checked capability producer. Unrelated existing unrepresented raw pointers retain their original path.")
+		(params (context &ProvenanceContext) (type u32) (value u32)) (returns bool)
+		(body
+			(if (context/raw_formals/enabled.not.or ((call is_mutable_place_reference type).not)) (then (return false)))
+			(let identity (call single_direct_grant &context value))
+			(let state (call grant_state &context/flow/grants identity))
+			(return state/identity.not-eqz)))
+
+	(fn install_raw_grant_binding
+		(:doc "After the existing original type/access/lifetime checks, transfer only a fresh actual operand-owned exclusive raw lease to its real local declaration. Readonly aliases keep the original anchor and existing histories; arbitrary raw mutable copying, moving or rebinding gains no new support.")
+		(params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (statements &[]ScalarStatement)
+			(root i32) (value u32) (expected u32) (name i32) (declaring bool)) (returns bool)
+		(body
+			(if context/raw_formals/enabled.not (then (return true)))
+			(if (((call is_readable_slice expected).or (call is_place_reference expected)).not) (then (return true)))
+			(let identity (call single_direct_grant &context value))
+			(let state (call grant_state &context/flow/grants identity))
+			(if state/identity.eqz (then (return true)))
+			(let exclusive ((call is_writable_slice expected).or (call is_mutable_place_reference expected)))
+			(if
+				(:doc "Readonly captures have no unique alias owner. Their checked value and historical parent retention remain the existing authority.")
+				exclusive.not
+				(then (return (state/active.and state/exclusive.not))))
+			(if
+				(:doc "A declaration is the only supported raw mutable binding transition here. A copied bound value, partial field or implicit reassignment cannot acquire another unique owner.")
+				(declaring.not.or ((root.ltz.or name.ltz).or ((call evaluated_provenance &context/evaluation root).not-eq value)))
+				(then (return false)))
+			(let fact (call provenance_value &context/values value))
+			(if (fact/checked_shape.not.or (fact/type.not-eq expected)) (then (return false)))
+			(let region (call checked_binding_lifetime &nodes &statements name))
+			(if region/known.not (then (return false)))
+			(let declaration statements[region/declaration.to-u32])
+			(let previous (call provenance_binding &context/flow name.to-u32.inc))
+			(if ((previous/identity.not-eqz.or (declaration/type.not-eq expected)).or
+				((declaration/kind.not-eq 15u32).and (declaration/kind.not-eq 16u32))) (then (return false)))
+			(let source (GrantOwner:new (kind temporary_grant_owner) (site root) (field 0u32)))
+			(if ((state/active.not.or state/exclusive.not).or (state/occupied.not.or ((call same_grant_owner state/owner source).not))) (then (return false)))
+			(let destination (GrantOwner:new (kind binding_grant_owner) (site name) (field 0u32)))
+			(let transfers (([]GrantTransfer 1):new (GrantTransfer:new (identity identity) (source source) (destination destination))))
+			(return (call transfer_grants (&mut context/flow/grants) &transfers region/scope))))
+)

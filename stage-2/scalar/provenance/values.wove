@@ -7,6 +7,8 @@
 		new_origin_sets known_origin_set singleton_origin_set join_origin_sets))
 	(use wove-file "../records.wove" (only is_place_reference is_mutable_place_reference place_reference_code))
 
+	(use wove-file "./result_bounds.wove" (only (type ResultBounds) new_result_bounds))
+
 	(let unknown_inline_elements 0u8)
 	(let no_inline_elements 1u8)
 	(let some_inline_elements 2u8)
@@ -24,14 +26,14 @@
 		(fields (key i32) (value u32)))
 
 	(struct ValueProvenance
-		(:doc "Direct origins describe this value; summaries retain exact inline children and live heap references. Element zero makes no array-shape assertion; a nonzero element distinguishes possible inline contents from no inline elements. Checked shape is an independent typed-construction premise, not permission to copy, store or escape. Value zero is unknown, never proven empty.")
-		(fields (type u32) (element u32) (inline_state u8) (checked_shape bool) (direct_loans LoanOrigins) (direct_storage StorageOrigins)
+		(:doc "Direct origins describe this value’s actual backing; passive loans retain restrictive histories without capability or backing authority. Summaries retain both domains, exact inline children and live heap references. Element zero makes no array-shape assertion; a nonzero element distinguishes possible inline contents from no inline elements. Checked shape is an independent typed-construction premise, not permission to copy, store or escape. Value zero is unknown, never proven empty.")
+		(fields (type u32) (element u32) (inline_state u8) (checked_shape bool) (direct_loans LoanOrigins) (passive_loans LoanOrigins) (direct_storage StorageOrigins)
 			(loans LoanOrigins) (storage StorageOrigins) (first u32) (count u32)))
 
 	(struct ProvenanceValues
 		(:doc "Keep loan and storage domains in separate stores. Immutable value and component rows are shared by independent flow snapshots without sharing mutable capture maps.")
 		(fields (loan_sets OriginSets) (storage_sets OriginSets)
-			(rows ([] ValueProvenance)) (components ([] ValueComponent))))
+			(rows ([] ValueProvenance)) (components ([] ValueComponent)) (result_bounds ResultBounds)))
 
 	(fn unknown_value_provenance
 		(:doc "An absent proof cannot certify a loan-free or storage-free value.")
@@ -39,6 +41,7 @@
 		(body
 			(return (ValueProvenance:new (type 0u32) (element 0u32) (inline_state unknown_inline_elements) (checked_shape false)
 				(direct_loans (LoanOrigins:new (identity unknown_origin_set)))
+				(passive_loans (LoanOrigins:new (identity unknown_origin_set)))
 				(direct_storage (StorageOrigins:new (identity unknown_origin_set)))
 				(loans (LoanOrigins:new (identity unknown_origin_set)))
 				(storage (StorageOrigins:new (identity unknown_origin_set))) (first 0u32) (count 0u32)))))
@@ -51,7 +54,7 @@
 			(rows.push (call unknown_value_provenance))
 			(return (ProvenanceValues:new (loan_sets (call new_origin_sets))
 				(storage_sets (call new_origin_sets)) (rows (move rows))
-				(components ([]ValueComponent:alloc 0))))))
+				(components ([]ValueComponent:alloc 0)) (result_bounds (call new_result_bounds))))))
 
 	(fn provenance_value_count
 		(:doc "End the immutable row owner's field loan before interning can grow it.")
@@ -90,10 +93,10 @@
 					(if (bool:or (old/key.not-eq next/key) (old/value.not-eq next/value)) (then (return false)))))
 			(return true)))
 
-	(fn intern_provenance_shape_state
+	(fn intern_provenance_shape_history
 		(:doc "Intern caller-supplied checked shape facts, preserving unknown children, inline-array initialization state and separately typed origin domains. Interning alone does not establish a complete checked type shape.")
 		(params (values (mut ProvenanceValues)) (type u32) (element u32) (inline_state u8) (checked bool) (direct_loans LoanOrigins)
-			(direct_storage StorageOrigins) (components &[]ValueComponent)) (returns u32)
+			(direct_storage StorageOrigins) (passive_loans LoanOrigins) (components &[]ValueComponent)) (returns u32)
 		(body
 			(if type.eqz (then (return 0u32)))
 			(if
@@ -104,6 +107,7 @@
 					(bool:not (bool:or (direct_storage/identity.eq unknown_origin_set)
 						(call known_origin_set &values/storage_sets direct_storage/identity))))
 				(then (return 0u32)))
+			(if (((call known_origin_set &values/loan_sets passive_loans/identity).not).and (passive_loans/identity.not-eq unknown_origin_set)) (then (return 0u32)))
 			(let count (call provenance_value_count &values))
 			(let-mut previous -2i32)
 			(for
@@ -148,10 +152,10 @@
 							(row/element.eq element))
 							(bool:and (bool:and (row/inline_state.eq inline_state) (if checked (then row/checked_shape) (else row/checked_shape.not)))
 							(bool:and (row/direct_loans/identity.eq direct_loans/identity)
-								(bool:and (row/direct_storage/identity.eq direct_storage/identity)
+								(bool:and ((row/direct_storage/identity.eq direct_storage/identity).and (row/passive_loans/identity.eq passive_loans/identity))
 									(call same_provenance_components &values row &components)))))
 						(then (return identity)))))
-			(let-mut loans direct_loans/identity)
+			(let-mut loans (call join_origin_sets (&mut values/loan_sets) direct_loans/identity passive_loans/identity))
 			(let-mut storage direct_storage/identity)
 			(for
 				(:doc "Whole-value summaries union inline children but keep live heap references as stable IDs, without reading any mutable capture map.")
@@ -165,10 +169,33 @@
 				(:doc "Publish an immutable copy of the scratch component interval after its summary is complete.")
 				(let index) (range 0u32 components.len)
 				(body (values/components.push components[index])))
-			(values/rows.push (ValueProvenance:new (type type) (element element) (inline_state inline_state) (checked_shape checked) (direct_loans direct_loans)
+			(values/rows.push (ValueProvenance:new (type type) (element element) (inline_state inline_state) (checked_shape checked) (direct_loans direct_loans) (passive_loans passive_loans)
 				(direct_storage direct_storage) (loans (LoanOrigins:new (identity loans)))
 				(storage (StorageOrigins:new (identity storage))) (first first) (count components.len)))
 			(return count)))
+
+	(fn intern_provenance_shape_state
+		(:doc "The existing construction API introduces no passive history. History-preserving transfers use the explicit history interner so retained restrictions never become direct access authority.")
+		(params (values (mut ProvenanceValues)) (type u32) (element u32) (inline_state u8) (checked bool) (direct_loans LoanOrigins)
+			(direct_storage StorageOrigins) (components &[]ValueComponent)) (returns u32)
+		(body (return (call intern_provenance_shape_history (&mut values) type element inline_state checked direct_loans
+			direct_storage (LoanOrigins:new (identity 0u32)) &components))))
+
+	(fn retain_provenance_history
+		(:doc "Retain every supplied passive lender on an existing exact immutable value without adding a direct capability, component, heap identity or initialization proof. Known histories restrict lifetime and aliasing only; unknown history stays absorbing.")
+		(params (values (mut ProvenanceValues)) (identity u32) (history LoanOrigins)) (returns u32)
+		(body
+			(let row (call provenance_value &values identity))
+			(if row/type.eqz (then (return 0u32)))
+			(let passive (LoanOrigins:new (identity (call join_origin_sets (&mut values/loan_sets) row/passive_loans/identity history/identity))))
+			(if (passive/identity.eq row/passive_loans/identity) (then (return identity)))
+			(let-mut components ([]ValueComponent:alloc 0))
+			(for
+				(:doc "History retention preserves every exact original child and the independent checked-shape premise.")
+				(let index) (range 0u32 row/count)
+				(body (components.push (call provenance_component &values (row/first.add index)))))
+			(return (call intern_provenance_shape_history (&mut values) row/type row/element row/inline_state row/checked_shape
+				row/direct_loans row/direct_storage passive &components))))
 
 	(fn intern_provenance_shape
 		(:doc "Intern raw origin/shape data without granting a typed construction proof. Only a canonical checked factory can certify this exact immutable value afterward.")
@@ -187,8 +214,8 @@
 				(:doc "Copy the exact immutable component graph; certification cannot add a missing field, replace unknown or change a nominal type.")
 				(let index) (range 0u32 row/count)
 				(body (components.push (call provenance_component &values (row/first.add index)))))
-			(return (call intern_provenance_shape_state (&mut values) row/type row/element row/inline_state
-				true row/direct_loans row/direct_storage &components))))
+			(return (call intern_provenance_shape_history (&mut values) row/type row/element row/inline_state
+				true row/direct_loans row/direct_storage row/passive_loans &components))))
 
 	(fn intern_provenance_value
 		(:doc "Intern an ordinary checked value without asserting an inline-array initialization state; raw component interning still grants no type-shape or storage permission.")
@@ -284,7 +311,8 @@
 			(let previous (call provenance_value &values (call lookup_component_value &values identity key)))
 			(let next (call provenance_value &values replacement))
 			(let result (call intern_provenance_value (&mut values) row/type row/direct_loans row/direct_storage &components))
-			(return (call retain_checked_shape (&mut values) result
+			(let retained (call retain_provenance_history (&mut values) result row/passive_loans))
+			(return (call retain_checked_shape (&mut values) retained
 				(bool:and row/checked_shape (bool:and next/checked_shape (previous/type.eq next/type)))))))
 
 	(fn weak_inline_array_value
@@ -314,7 +342,8 @@
 			(let child (call provenance_value &values current))
 			(let result (call intern_array_provenance_value (&mut values) old/type old/element some_inline_elements
 				old/direct_loans old/direct_storage current))
-			(return (call retain_checked_shape (&mut values) result (old/checked_shape.and child/checked_shape)))))
+			(let retained (call retain_provenance_history (&mut values) result old/passive_loans))
+			(return (call retain_checked_shape (&mut values) retained (old/checked_shape.and child/checked_shape)))))
 
 	(fn join_inline_array_values
 		(:doc "Join possible initialized inline elements separately from live heap references. Empty predecessors contribute no element rather than unknown; unknown contents remain absorbing.")
@@ -456,7 +485,9 @@
 			(let a (call provenance_value &values left))
 			(let b (call provenance_value &values right))
 			(let joined (call join_component_values_unchecked (&mut values) left right remaining))
-			(return (call retain_checked_shape (&mut values) joined (a/checked_shape.and b/checked_shape)))))
+			(let passive (LoanOrigins:new (identity (call join_origin_sets (&mut values/loan_sets) a/passive_loans/identity b/passive_loans/identity))))
+			(let retained (call retain_provenance_history (&mut values) joined passive))
+			(return (call retain_checked_shape (&mut values) retained (a/checked_shape.and b/checked_shape)))))
 
 	(fn join_provenance_values
 		(:doc "Join facts from two reachable predecessors. Unreachable flow is handled separately; unknown value zero is an absorbing missing proof.")

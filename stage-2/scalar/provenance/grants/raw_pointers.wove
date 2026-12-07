@@ -1,0 +1,180 @@
+(module scalar_provenance_raw_grant_pointers
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Complete existing checked mutable pointer roots and raw reference reborrows under exact current leases. Unsupported Carrier selection and native/pointer-hop subpaths cannot become invented backing containment.")
+
+	(use wove-file "../../../ir/expression/kinds.wove" (only (value place_borrow_kind)))
+
+	(use wove-file "../../records.wove" (only (type ScalarRecord) is_place_reference is_mutable_place_reference
+		place_reference_target is_exclusive_carrier))
+
+	(use wove-file "../../expression_rows.wove" (only (type ScalarExpression)))
+
+	(use wove-file "../../places.wove" (only (type PlaceOrigin) same_binding))
+
+	(use wove-file "../../loans.wove" (only (value indirect_local_place)))
+
+	(use wove-file "../context.wove" (only (type ProvenanceContext)))
+
+	(use wove-file "../flow.wove" (only provenance_binding))
+
+	(use wove-file "../values.wove" (only (type ValueComponent) (type LoanOrigins)
+		provenance_value provenance_component loan_leaf_value intern_provenance_value retain_checked_shape retain_provenance_history))
+
+	(use wove-file "../sets.wove" (only singleton_origin_set))
+
+	(use wove-file "../loans.wove" (only register_provenance_loan))
+
+	(use wove-file "../leaf.wove" (only known_origin_transfer))
+
+	(use wove-file "./schema.wove" (only formal_carrier))
+
+	(use wove-file "./raw_formals.wove" (only raw_grant_formal))
+
+	(use wove-file "./raw_completion.wove" (only (type RawBorrowCompletion) incomplete_raw_borrow))
+
+	(use wove-file "./pointer_paths.wove" (only raw_pointer_boundary))
+
+	(use wove-file "./source_values.wove" (only named_raw_grant_source))
+
+	(use wove-file "./recipes.wove" (only (type GrantRecipe) grant_recipe register_grant_recipe))
+
+	(use wove-file "./backing_paths.wove" (only checked_relative_backing_path backing_path_edge))
+
+	(use wove-file "./backing.wove" (only checked_grant_backing))
+
+	(use wove-file "./types.wove" (only (type GrantOwner) (value temporary_grant_owner)))
+
+	(use wove-file "./derived.wove" (only acquire_derived_grant))
+
+	(use wove-file "./original.wove" (only acquire_original_grant))
+
+	(fn named_pointer_source_type
+		(:doc "Use the original current declaration/signature type only to distinguish a referent loan from a physical slot root. No body use resolves or repairs a missing type.")
+		(params (context &ProvenanceContext) (target i32) (local bool)) (returns u32)
+		(body
+			(if target.ltz (then (return 0u32)))
+			(if
+				(:doc "The local's current nominal type remains distinct from retained origins and from the requested result pointer type.")
+				local
+				(then (let binding (call provenance_binding &context/flow target.to-u32.inc)) (return binding/type)))
+			(let carrier (call formal_carrier &context/formal_grants target))
+			(if carrier/type.not-eqz (then (return carrier/parameter_type)))
+			(let raw (call raw_grant_formal &context/raw_formals target))
+			(return raw/type)))
+
+	(fn raw_pointer_relative
+		(:doc "Prove the exact canonical pointee subpath for a checked raw reference operation. Unknown/native edges and intermediate pointer hops remain closed instead of becoming whole-parent or disjoint storage.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
+			(row ScalarExpression) (source_type u32)) (returns u32)
+		(body
+			(let target (call place_reference_target &records row/type))
+			(if target.eqz (then (return 0u32)))
+			(if
+				(:doc "A whole reference reborrow preserves the exact nominal pointee. Only the established whole-reference sentinel may replace an absent static projection.")
+				((row/projection.eq -1i32).or (row/projection.eq indirect_local_place))
+				(then
+					(if (target.eq (call place_reference_target &records source_type)) (then (return 1u32)))
+					(return 0u32)))
+			(let boundary (call raw_pointer_boundary &expressions row/projection))
+			(if boundary.ltz (then (return 0u32)))
+			(let original expressions[boundary.to-u32])
+			(if
+				(:doc "Only this exact original current local/formal pointer can authorize the field chain, never an equal-type receiver from another expression or backing.")
+				((original/type.not-eq source_type).or (((original/kind.not-eq 6u32).and (original/kind.not-eq 2u32)).or
+					((call same_binding original/target (original/kind.eq 6u32) row/target row/borrowed_owner).not)))
+				(then (return 0u32)))
+			(let path (call checked_relative_backing_path (&mut context/backing_paths) &records &expressions row/projection boundary))
+			(let edge (call backing_path_edge &context/backing_paths path))
+			(if (path.eqz.or (edge/type.not-eq target)) (then (return 0u32)))
+			(return path)))
+
+	(fn retag_raw_pointer
+		(:doc "An initialized exact pointer may preserve its represented pointee only for an equal nominal target. A checked field address retains an opaque initialized pointer and real storage obligations without inventing target contents.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (source u32) (type u32) (identity u32)) (returns u32)
+		(body
+			(let fact (call provenance_value &context/values source))
+			(if (fact/checked_shape.not.or ((call is_place_reference fact/type).not)) (then (return 0u32)))
+			(if ((call is_mutable_place_reference type).and ((call is_mutable_place_reference fact/type).not)) (then (return 0u32)))
+			(let-mut components ([]ValueComponent:alloc 0))
+			(if
+				(:doc "Only an equal exact pointee can reuse the original complete component graph; a selected child gets no fabricated by-value representation.")
+				((call place_reference_target &records type).eq (call place_reference_target &records fact/type))
+				(then
+					(for
+						(:doc "Preserve actual known pointee components while changing only the direct reborrow lease.")
+						(let offset) (range 0u32 fact/count)
+						(body (components.push (call provenance_component &context/values (fact/first.add offset)))))))
+			(let loans (LoanOrigins:new (identity (call singleton_origin_set (&mut context/values/loan_sets) identity))))
+			(let value (call intern_provenance_value (&mut context/values) type loans fact/direct_storage &components))
+			(let retained (call retain_provenance_history (&mut context/values) value fact/passive_loans))
+			(return (call retain_checked_shape (&mut context/values) retained true))))
+
+	(fn completed_raw_pointer
+		(:doc "Create one checked original mutable pointer root or one actual raw reference child at its original semantic capture. Carrier outer/field selection requires its complete distinct producer; unsupported old raw references retain their existing untracked path.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site i32)) (returns RawBorrowCompletion)
+		(body
+			(if (context/raw_formals/enabled.not.or (site.ltz.or (site.to-u32.not-lt expressions.len))) (then (return (call incomplete_raw_borrow false))))
+			(let row expressions[site.to-u32])
+			(if ((row/kind.not-eq place_borrow_kind).or ((call is_place_reference row/type).not)) (then (return (call incomplete_raw_borrow false))))
+			(let target (call place_reference_target &records row/type))
+			(if target.eqz (then (return (call incomplete_raw_borrow true))))
+			(let source_type (call named_pointer_source_type &context row/target row/borrowed_owner))
+			(if
+				(:doc "An affine pointee and its physical slot retain complete Carrier dependencies. A raw pointer snapshot cannot bypass that producer by copying a stored field capability.")
+				((call is_exclusive_carrier &records target).or
+					((call is_exclusive_carrier &records source_type).or
+						((call is_place_reference source_type).and (call is_exclusive_carrier &records (call place_reference_target &records source_type)))))
+				(then (return (call incomplete_raw_borrow true))))
+			(let source (call named_raw_grant_source &context row/target row/borrowed_owner))
+			(let identity site.to-u32.inc)
+			(let owner (GrantOwner:new (kind temporary_grant_owner) (site site) (field 0u32)))
+			(let scope context/function_body)
+			(if
+				(:doc "A tracked actual pointer always reborrows its original backing. Vacancy, an expired owner or an unsupported typed subpath cannot fall back to a newly invented slot root.")
+				source/identity.not-eqz
+				(then
+					(if source/known.not (then (return (call incomplete_raw_borrow true))))
+					(let fact (call provenance_value &context/values source/value))
+					(if ((call is_place_reference fact/type).not) (then (return (call incomplete_raw_borrow true))))
+					(let relative (call raw_pointer_relative (&mut context) &records &expressions row fact/type))
+					(if relative.eqz (then (return (call incomplete_raw_borrow true))))
+					(let recipe (GrantRecipe:new (identity identity) (site site) (source site) (type row/type)
+						(exclusive (call is_mutable_place_reference row/type)) (relative relative)))
+					(if ((call register_grant_recipe (&mut context/grant_recipes) &context/backing_paths context/formal_grants/source_limit recipe).not)
+						(then (return (call incomplete_raw_borrow true))))
+					(let value (call retag_raw_pointer (&mut context) &records source/value row/type identity))
+					(let result (call known_origin_transfer &context value))
+					(if result/known.not (then (return (call incomplete_raw_borrow true))))
+					(let requirements ([]u32:alloc 0))
+					(if ((call acquire_derived_grant (&mut context) &records &expressions identity source/identity owner source/owner scope 0u32 &requirements).not)
+						(then (return (call incomplete_raw_borrow true))))
+					(return (RawBorrowCompletion:new (handled true) (result result)))))
+			(if
+				(:doc "An untracked old referent remains on its original path; it is never reclassified as the local pointer-variable slot. Readonly physical roots keep their established shared representation.")
+				(((call is_mutable_place_reference row/type).not).or
+					((call is_place_reference source_type).or (row/projection.eq indirect_local_place)))
+				(then (return (call incomplete_raw_borrow false))))
+			(if
+				(:doc "A projected address whose checked receiver is an untracked pointer still refers to that pointer's backing, never the pointer variable slot. Carrier roots require their complete separate selection authority.")
+				row/projection.not-ltz
+				(then
+					(let boundary (call raw_pointer_boundary &expressions row/projection))
+					(if boundary.ltz (then (return (call incomplete_raw_borrow false))))
+					(let original expressions[boundary.to-u32])
+					(if (call is_exclusive_carrier &records original/type) (then (return (call incomplete_raw_borrow true))))
+					(if (call is_place_reference original/type) (then (return (call incomplete_raw_borrow false))))))
+			(let recipe (call grant_recipe &context/grant_recipes identity))
+			(if recipe/identity.not-eqz (then (return (call incomplete_raw_borrow true))))
+			(if ((call register_provenance_loan (&mut context/loans) identity site
+				(PlaceOrigin:new (target row/target) (local row/borrowed_owner) (path row/projection)) true).not)
+				(then (return (call incomplete_raw_borrow true))))
+			(let backing (call checked_grant_backing (&mut context) &records &expressions identity))
+			(if (backing/known.not.or backing/path.eqz) (then (return (call incomplete_raw_borrow false))))
+			(let pointer (call loan_leaf_value (&mut context/values) row/type identity))
+			(let value (call retain_checked_shape (&mut context/values) pointer true))
+			(let result (call known_origin_transfer &context value))
+			(if ((call acquire_original_grant (&mut context) &records &expressions identity owner scope).not)
+				(then (return (call incomplete_raw_borrow true))))
+			(return (RawBorrowCompletion:new (handled true) (result result)))))
+)

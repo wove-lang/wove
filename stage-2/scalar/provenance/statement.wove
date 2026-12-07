@@ -32,6 +32,22 @@
 
 	(use wove-file "../syntax.wove" (only (value buffered_cstrs_type)))
 
+	(use wove-file "../records.wove" (only is_exclusive_carrier has_exclusive_borrows))
+
+	(use wove-file "./grants/bindings.wove" (only install_carrier_binding))
+
+	(use wove-file "./grants/raw_bindings.wove" (only tracked_raw_reference install_raw_grant_binding))
+
+	(use wove-file "./grants/pointer_stores.wove" (only carrier_pointer_scalar_store borrowed_pointer_scalar_store))
+
+	(use wove-file "./grants/payload_stores.wove" (only carrier_payload_scalar_store))
+
+	(use wove-file "./grants/schema.wove" (only formal_carrier (value consuming_carrier_formal)))
+
+	(use wove-file "./grants/results.wove" (only transfer_forwarded_carrier_result transfer_factory_carrier_result))
+
+	(use wove-file "./grants/temporaries.wove" (only finish_carrier_holders))
+
 	(fn provenance_binding_type
 		(:doc "Track Wove values and heap descriptors that can carry the admitted domain. Opaque native resources retain their existing separate ownership authority and cannot acquire a nested-storage proof from this classification.")
 		(params (records &[]ScalarRecord) (type u32)) (returns bool)
@@ -94,14 +110,33 @@
 					(let ended (call end_unreachable_provenance_evaluation (&mut context/evaluation) false))
 					(if ended.not (then (return (call entry_at node -1i32 24u32))))
 					(return (call entry_at node site 0u32))))
-			(let access (call checked_access_conflict &nodes &expressions &statements site completed_access (&mut context)))
+			(let access (call checked_access_conflict &nodes &expressions &statements &records site completed_access (&mut context)))
 			(if access/present (then (return (call loan_conflict_at node access))))
 			(let incoming (call evaluated_provenance &context/evaluation root))
+			(let-mut scalar_store false)
+			(if
+				(:doc "A proved origin-free pointee or inline physical slot write changes no retained lender. Both paths recheck actual mutable permission after the RHS; retaining stores keep their existing reconstruction and lifetime path.")
+				(field.and (call origin_free_value_type &records statement/type))
+				(then
+					(set scalar_store (call carrier_pointer_scalar_store (&mut context) &records &expressions statement/target incoming))
+					(if
+						(:doc "A by-value inline payload uses its checked physical slot rather than a stored pointer's referent protocol.")
+						scalar_store.not
+						(then (set scalar_store (call carrier_payload_scalar_store (&mut context) &records &expressions statement/target incoming))))
+					(if
+						(:doc "An already represented raw mutable origin-free pointee has no retaining payload to reconstruct after a checked scalar or pure-record subobject write.")
+						scalar_store.not
+						(then (set scalar_store (call borrowed_pointer_scalar_store (&mut context) &records &expressions statement/target incoming))))))
 			(let declaring (bool:or (kind.eq 15u32) (kind.eq 16u32)))
 			(let assigning (bool:or (kind.eq 17u32) (kind.eq owner_assignment)))
 			(if
+				(:doc "This slice admits whole local carrier replacement only. Partial exclusive-field replacement or nested carrier assignment cannot silently acquire new take/drop semantics.")
+				(field.and (call has_exclusive_borrows &records statement/type))
+				(then (return (call entry_at node -1i32 24u32))))
+			(if
 				(:doc "A represented local transfer must keep complete known origins; unsupported retaining values never become implicitly loan-free locals or assignment results.")
-				(bool:and (declaring.or (assigning.or field)) (call provenance_binding_type &records statement/type))
+				(bool:and (declaring.or (assigning.or (field.and scalar_store.not)))
+					((call provenance_binding_type &records statement/type).or (call tracked_raw_reference &context statement/type incoming)))
 				(then
 					(let proof (call known_origin_transfer &context incoming))
 					(if proof/known.not (then (return (call entry_at node -1i32 24u32))))
@@ -137,6 +172,16 @@
 					(let lifetime (call loans_outlive_local &context &nodes &statements context/function_body destination captured))
 					(if lifetime/valid.not (then (return (call entry_at node -1i32 24u32))))
 					(if
+						(:doc "A complete affine carrier transfers its actual whole bundle before installing current payload facts. Existing readonly histories remain separate and retain their original scope contract.")
+						(call is_exclusive_carrier &records statement/type)
+						(then
+							(if ((call install_carrier_binding (&mut context) &nodes &statements root incoming statement/type destination declaring).not)
+								(then (return (call entry_at node -1i32 24u32))))))
+					(if
+						(:doc "A newly bound actual mutable reference/view changes its unique raw lease owner before RHS temporary retirement. Readonly aliases retain their existing original anchor and histories.")
+						((call install_raw_grant_binding (&mut context) &nodes &statements root incoming statement/type destination declaring).not)
+						(then (return (call entry_at node -1i32 24u32))))
+					(if
 						(:doc "Only after the destination has retained its original backing obligations may statement scratch release its RHS temporary.")
 						declaring
 						(then
@@ -158,7 +203,7 @@
 				(:doc "A borrowed capture cannot silently escape through a new owner or value result without a represented existing return contract. Origin-free results preserve the original return path.")
 				(kind.eq 7u32)
 				(then
-					(if (root.not-ltz.and (call provenance_binding_type &records statement/type))
+					(if (root.not-ltz.and ((call provenance_binding_type &records statement/type).or (call tracked_raw_reference &context statement/type incoming)))
 						(then
 							(if
 								(:doc "Returning an eligible scoped copy preserves its exact complete checked representation; known origin summaries alone cannot authorize a result.")
@@ -170,10 +215,26 @@
 										(fact/checked_shape.not.or (fact/type.not-eq statement/type))
 										(then (return (call entry_at node -1i32 24u32))))))
 							(let captured (call capture_value_loans (&mut context/values) &context/flow incoming (LoanOrigins:new (identity 0u32))))
-							(if (bool:not (call loans_match_return_source (&mut context) &records captured))
-								(then (return (call entry_at node -1i32 24u32))))))))
+							(if
+								(:doc "A consuming whole-carrier result preserves its exact incoming bundle and readonly mapping. A nonconsuming factory or projected borrowed result must discharge its complete actual source and parent frontier before function exit.")
+								(call is_exclusive_carrier &records statement/type)
+								(then
+									(let formal (call formal_carrier &context/formal_grants context/return_source))
+									(if
+										(:doc "A bare consuming source preserves its exact whole bundle and readonly mapping. A nonconsuming factory separately proves every actual backing/parent before transferring its complete result.")
+										(formal/type.not-eqz.and (formal/role.eq consuming_carrier_formal))
+										(then
+											(if ((call transfer_forwarded_carrier_result (&mut context) &records root incoming statement/type site).not) (then (return (call entry_at node -1i32 24u32)))))
+										(else
+											(if ((call transfer_factory_carrier_result (&mut context) &records root incoming statement/type site).not) (then (return (call entry_at node -1i32 24u32)))))))
+								(else
+									(if (bool:not (call loans_match_return_source (&mut context) &records captured))
+										(then (return (call entry_at node -1i32 24u32))))))))))
 			(let released (call release_provenance_consumer (&mut context/evaluation) site))
 			(if released.not (then (return (call entry_at node -1i32 24u32))))
+			(let-mut result_site -1i32)
+			(if (kind.eq 7u32) (then (set result_site root)))
+			(if ((call finish_carrier_holders (&mut context) result_site incoming).not) (then (return (call entry_at node -1i32 24u32))))
 			(let ended (call end_provenance_evaluation (&mut context/evaluation)))
 			(if ended.not (then (return (call entry_at node -1i32 24u32))))
 			(return (call entry_at node site 0u32))))

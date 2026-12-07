@@ -29,9 +29,23 @@
 
 	(use wove-file "./provenance/context.wove" (only (type ProvenanceContext) new_provenance_context))
 
+	(use wove-file "./borrowed_places.wove" (only (value named_carrier_borrow) (value temporary_carrier_borrow)))
+
+	(use wove-file "./provenance/grants/value_fields.wove" (only carrier_payload_root))
+
 	(use wove-file "./provenance/grants/capture.wove" (only capture_formal_grant_schemas))
 
+	(use wove-file "./provenance/grants/schema.wove" (only formal_carrier_count))
+
+	(use wove-file "./provenance/grants/shapes.wove" (only capture_carrier_shape carrier_shape_count))
+
+	(use wove-file "./records.wove" (only is_exclusive_carrier has_exclusive_borrows))
+
 	(use wove-file "./calls/capture.wove" (only capture_call_result_shape capture_buffered_result_shape))
+
+	(use wove-file "./provenance/grants/call_capture.wove" (only capture_carrier_call))
+
+	(use wove-file "./provenance/grants/raw_formals.wove" (only capture_raw_grant_formals))
 	(use wove-file "./calls/storage.wove" (only scoped_call_element_context))
 	(use wove-file "./provenance/accept.wove" (only accept_function_provenance))
 	(use wove-file "./provenance/order.wove" (only source_contains_site))
@@ -42,6 +56,9 @@
 	(use wove-file "../source/bindings.wove" (only (type BindingView) binding_view_row find_view_binding_use))
 
 	(use wove-file "../ir/expression/kinds.wove" (only
+		(value borrowed_carrier_move_kind)
+		(value place_borrow_kind)
+		(value borrowed_field_view_kind)
 		(value pending_receiver_value)
 		(value receiver_argument_gate)
 		(value aggregate_unfilled_value)
@@ -402,7 +419,7 @@
 
 	(use wove-file "./value_types.wove" (only value_matches_type is_array_read_expectation (value postfix_receiver_value) (value static_number)))
 
-	(use wove-file "./borrowed_results.wove" (only is_provenance_return invalid_return_origin))
+	(use wove-file "./borrowed_results.wove" (only is_provenance_return invalid_return_origin carrier_result_source))
 
 	(use wove-file "./signatures.wove" (only read_signature_head complete_signature (type ScalarSignature)))
 
@@ -429,7 +446,7 @@
 
 	(use wove-file "./loans.wove" (only (value inline_owner_argument_guard) is_c_inline_projection is_buffered_field_projection buffered_field_projection indexed_array_origin find_conflicting_loan find_scoped_place_loan loan_conflict_at indexed_owner_base
 		runtime_expression writable_place check_writable_field mutable_parameter_place call_loan_keyword inferred_array_loan
-		store_place_loan plan_owned_field_loan plan_owned_field_view plan_scoped_field_loan read_borrow_source finish_indexed_array_loan
+		store_place_loan plan_owned_field_loan plan_owned_field_view plan_scoped_field_loan plan_carrier_field_loan plan_carrier_readonly_view read_borrow_source finish_indexed_array_loan
 		is_local_slice_view (value scoped_array_initializer) (value infer_shared_array) (value infer_mut_array) (value infer_shared_record_place) (value indirect_local_place)
 		))
 
@@ -940,11 +957,16 @@
 										(then (return (call entry_at name -1i32 23u32)))))))
 						(else
 							(if
-								(:doc "The source supplies an existing view or an exact shared Wove record reference for a scoped record result; exclusive views retain their original access check.")
-								((bool:not (bool:or (bool:or (call is_readable_slice type) (call is_optional_readonly_view &records type))
-									(bool:and (call is_scoped_record &records signature/result) (call is_shared_wove_reference &records type)))).or
+								(:doc "An ordinary place-reference result needs the complete Carrier-aware fresh-result protocol. Legacy raw-only slice contracts cannot acquire a newly admitted pointer result without that caller/source publication boundary.")
+								((call is_place_reference signature/result).and ((call carrier_result_source &records signature/result type).not))
+								(then (return (call entry_at name -1i32 23u32))))
+							(if
+								(:doc "Existing views, readonly options and shared scoped-record sources keep their contract. Complete Carrier references add borrowed source roles, and an exact bare Carrier adds whole consuming forwarding; ordered return proofs still own field identity, mode and lifetime.")
+								((bool:not (bool:or ((call is_readable_slice type).or (call is_optional_readonly_view &records type))
+									((bool:and (call is_scoped_record &records signature/result) (call is_shared_wove_reference &records type)).or
+										(call carrier_result_source &records signature/result type)))).or
 									((call is_writable_slice signature/result).and
-										((call is_writable_slice type).not)))
+										(((call is_writable_slice type).not).and ((call carrier_result_source &records signature/result type).not))))
 								(then (return (call entry_at name -1i32 23u32))))))))
 			(if
 				(:doc "No descriptor-bearing result can omit a source contract, including a function whose only current branch is explicit absence.")
@@ -1641,6 +1663,11 @@
 					(let declaration statements[binding.to-u32])
 					(let actual declaration/type)
 					(if
+						(:doc "A by-value exclusive carrier is available only as a checked place or explicit move source. Inferred locals and ordinary arguments cannot copy its grants.")
+						(((call is_record_type actual).and (call has_exclusive_borrows &records actual)).and
+							((expected.not-eq 53u32).and (expected.not-eq 57u32)))
+						(then (return (call entry_at node -1i32 24u32))))
+					(if
 						(:doc "A non-callable binding shadows a function even if the binding was moved.")
 						(for_call.and ((call is_callable_type actual).not))
 						(then (return (call non_callable_binding_at name actual
@@ -1871,6 +1898,11 @@
 					(return (call entry_at node module_binding 0u32))))
 			(let actual parameters[target.to-u32]/type)
 			(if
+				(:doc "A consuming carrier formal cannot be copied merely because it has no runtime cleanup slot; borrowed references retain their existing nonconsuming representation.")
+				(((call is_record_type actual).and (call has_exclusive_borrows &records actual)).and
+					((expected.not-eq 53u32).and (expected.not-eq 57u32)))
+				(then (return (call entry_at node -1i32 24u32))))
+			(if
 				(:doc "An incoming native owner loan can only be reborrowed; it never becomes a copyable value or a new lexical owner.")
 				((call is_native_owner actual).and (expected.not-eq c_handle_reference))
 				(then (return (call entry_at node -1i32 24u32))))
@@ -1995,10 +2027,12 @@
 									(related binding) (reason immutable_local_assignment) (binding target/target) (arity (call no_call_arity)) (mismatch (call no_builtin_mismatch)) (integer_type 0u32) (declaration_location (call no_source_location))))))
 							(return (call entry_at name -1i32 37u32))))
 					(if
-						(:doc "A nonowning scoped aggregate rebinds provisionally only after the original mutable-local check; ordered flow must prove the destination lifetime and retain old captures. Scoped owners retain their existing exclusion.")
+						(:doc "A nonowning scoped aggregate or complete affine Carrier rebinds provisionally only after the original mutable-local check. Ordered flow proves destination lifetime, complete current whole transfer and RHS-first old-bundle retirement; cleanup-owning scoped values retain their existing exclusion.")
 						(call is_scoped_record &records target/type)
 						(then
-							(if (bool:not (call is_scoped_storage_value &records target/type))
+							(if
+								(:doc "Only the existing copyable scoped storage contract or canonical whole Carrier protocol can approve this provisional local replacement.")
+								(((call is_scoped_storage_value &records target/type).not).and ((call is_exclusive_carrier &records target/type).not))
 								(then (return (call entry_at nodes[operand.to-u32] -1i32 24u32))))
 							(set loan_context/requires_flow true)))
 					(if
@@ -3134,8 +3168,8 @@
 										(then (argument_type.set argument_type.inc)))
 									(let-mut pending 0u32)
 									(if
-										(:doc "An explicit move empties the source slot while this consuming argument evaluates.")
-										(call is_owned_parameter &records argument_type)
+										(:doc "An explicit move empties an owning or move-only Carrier source slot while this consuming argument evaluates. Static affinity does not add a cleanup owner.")
+										((call is_owned_parameter &records argument_type).or (call is_exclusive_carrier &records argument_type))
 										(then
 											(let parts (call form_parts &source &nodes operand))
 											(if
@@ -3183,6 +3217,13 @@
 				(then
 					(let captured (call capture_call_result_shape (&mut loan_context/call_shapes) &source &nodes &records
 						(&mut bindings) index actual returned_argument parameters[provenance.to-u32]/type))))
+			(if
+				(:doc "Capture complete carrier roles at the resolved fixed-signature boundary. Ordered completion must still transfer actual consumed bundles and enforce separate child-result contracts.")
+				((kind.eq 3u32).and (callee/body.not-ltz.and callee/c_variadic.eqz))
+				(then
+					(if ((call capture_carrier_call (&mut loan_context) &source &nodes &records (&mut bindings)
+						&parameters callee index target first actual returned_argument).not)
+						(then (return (call entry_at node -1i32 24u32))))))
 			(expressions.set index.to-u32
 				(call borrowed_call_row actual target first returned_argument returned_scratch))
 			(if
@@ -4001,9 +4042,17 @@
 						(call runtime_expression buffered_record_borrow_kind expected
 							node reference_index caller view_start))
 					(return (call entry_at node index 0u32))))
-			(return (call store_place_loan &nodes node index
+			(let borrowed (call store_place_loan &nodes node index
 				statement expected (call record_receiver_type value/type)
-				value value/projection &statements (&mut expressions) &records &parameters (&mut loan_context)))))
+				value value/projection &statements (&mut expressions) &records &parameters (&mut loan_context)))
+			(if
+				(:doc "Capture the actual original checked Carrier storage operand, not another same-typed local or a reconstructed syntax path. Current slot/field capability acquisition remains mandatory in the ordered producer.")
+				(borrowed/error.eqz.and (call is_exclusive_carrier &records (call record_receiver_type value/type)))
+				(then
+					(let-mut captured expressions[index.to-u32])
+					(set captured/auxiliary_first reference_index) (set captured/auxiliary_second named_carrier_borrow)
+					(expressions.set index.to-u32 captured) (set loan_context/requires_flow true)))
+			(return borrowed)))
 
 	(fn plan_projected_loan
 		(:doc `Check a field path from named storage or a captured shared indexed address and lend its original storage.`)
@@ -4045,6 +4094,60 @@
 			(let binding expressions[root.to-u32])
 			(let actual field/type)
 			(if
+				(:doc "The guarded computed Carrier field path already has a canonical type and real original root expression. Capture that immutable materialization directly, without calling named-place loan builders that would encode its constructor spelling as a binding.")
+				(((binding/kind.not-eq 6u32).and (binding/kind.not-eq 2u32)).and (call is_exclusive_carrier &records binding/type))
+				(then
+					(if indexed_shared.not (then (return (call entry_at node -1i32 24u32))))
+					(let-mut captured (call expression_row place_borrow_kind request -1i32 root 0u32 0u32 false))
+					(if
+						(:doc "Exact shared pointee identity distinguishes a by-value physical address from an existing stored reference's separate referent producer.")
+						(call is_place_reference request)
+						(then
+							(if
+								(:doc "The checked field's exact nominal pointee must satisfy this original reference request before any materialization recipe is created.")
+								((call place_reference_target &records request).not-eq (call record_receiver_type actual))
+								(then (return (call entry_at node -1i32 24u32)))))
+						(else
+							(if
+								(:doc "A readonly captured descriptor copies its actual field value and lenders; it does not borrow the temporary descriptor's physical slot or manufacture a fixed-array root.")
+								((call is_readable_slice actual).and ((call is_writable_slice actual).not))
+								(then
+									(let borrowed (call plan_carrier_readonly_view &nodes node index place request inferred binding (&mut expressions)))
+									(if borrowed/error.gtz (then (return borrowed)))
+									(let-mut child expressions[index.to-u32])
+									(set child/target -1i32) (set child/first root) (set child/borrowed_owner false)
+									(set child/auxiliary_first root) (set child/auxiliary_second temporary_carrier_borrow)
+									(expressions.set index.to-u32 child)
+									(set loan_context/requires_flow true)
+									(return borrowed)))
+							(if
+								(:doc "A stored mutable descriptor keeps its existing field-backed child producer; materialization changes only its actual evaluated source operand.")
+								(call is_writable_slice actual)
+								(then
+									(let borrowed (call plan_carrier_field_loan &nodes node index place request binding &records (&mut expressions)))
+									(if borrowed/error.gtz (then (return borrowed)))
+									(let-mut child expressions[index.to-u32])
+									(set child/first root)
+									(set child/auxiliary_first root) (set child/auxiliary_second temporary_carrier_borrow)
+									(expressions.set index.to-u32 child)
+									(set loan_context/requires_flow true)
+									(return borrowed)))
+							(if inferred (then (set request (call inferred_array_loan &records field false))))
+							(if (((call is_record_type actual).not).or ((call is_readable_slice request).not)) (then (return (call entry_at node -1i32 24u32))))
+							(let layout records[(call record_index actual).to-u32])
+							(if
+								(:doc "Only an existing complete pure fixed layout lends physical inline view storage here. Native, owning and retaining aggregates keep their existing separate transfer boundaries.")
+								(((call is_fixed_array layout).not).or (layout/owns_arrays.or
+									((call is_writable_slice request).or ((call slice_element_type &records request).not-eq (call fixed_array_element &records layout)))))
+								(then (return (call entry_at node -1i32 24u32))))
+							(set captured/kind fixed_shared_loan) (set captured/type request)
+							(set captured/array_extent (ArrayExtent:new (known true) (value layout/fixed_extent)))))
+					(set captured/projection place)
+					(set captured/auxiliary_first root) (set captured/auxiliary_second temporary_carrier_borrow)
+					(expressions.set index.to-u32 captured)
+					(set loan_context/requires_flow true)
+					(return (call entry_at node index 0u32))))
+			(if
 				(:doc "An immutable shared record binding keeps the same exact projected place as a call loan.")
 				((expected.eq infer_shared_array).and
 					(call local_initializer &source &nodes node statement))
@@ -4059,9 +4162,18 @@
 			(if
 				(:doc "A reference formal borrows the field with its exact declared type.")
 				(call is_place_reference expected)
-				(then (return (call store_place_loan &nodes node index
-					statement request (call record_receiver_type actual) binding place
-					&statements (&mut expressions) &records &parameters (&mut loan_context)))))
+				(then
+					(let borrowed (call store_place_loan &nodes node index
+						statement request (call record_receiver_type actual) binding place
+						&statements (&mut expressions) &records &parameters (&mut loan_context)))
+					(if
+						(:doc "An inline Carrier subtree keeps its exact original checked field operand for complete slot and stored-field retention.")
+						(borrowed/error.eqz.and (call is_exclusive_carrier &records (call record_receiver_type actual)))
+						(then
+							(let-mut captured expressions[index.to-u32])
+							(set captured/auxiliary_first place) (set captured/auxiliary_second named_carrier_borrow)
+							(expressions.set index.to-u32 captured) (set loan_context/requires_flow true)))
+					(return borrowed)))
 			(if
 				(:doc "An owning field lends its array descriptor through the original record place.")
 				(call is_array_owner actual)
@@ -4073,6 +4185,21 @@
 					(return (call plan_owned_field_loan &nodes node index
 						place statement request actual binding
 						&statements (&mut expressions) &records &parameters (&mut loan_context)))))
+			(if
+				(:doc "A mutable view stored in a Carrier lends a fresh child descriptor through its current outer place; it never copies the stored exclusive grant.")
+				((call is_writable_slice actual).and
+					(call is_exclusive_carrier &records (call record_receiver_type expressions[field/first.to-u32]/type)))
+				(then
+					(set loan_context/requires_flow true)
+					(return (call plan_carrier_field_loan &nodes node index place request binding &records (&mut expressions)))))
+
+			(if
+				(:doc "A canonical Carrier's readonly descriptor field supplies its exact current value and lender map through the shared ordered copy producer, independently of element spelling.")
+				(((call is_readable_slice actual).and ((call is_writable_slice actual).not)).and
+					((call carrier_payload_root &records &expressions field/first).not-ltz))
+				(then
+					(set loan_context/requires_flow true)
+					(return (call plan_carrier_readonly_view &nodes node index place request inferred binding (&mut expressions)))))
 			(if
 				(:doc "A scoped field already holds a shared descriptor with its exact element identity.")
 				((call is_readable_slice actual).and ((call is_writable_slice actual).not))
@@ -4233,9 +4360,24 @@
 			(if
 				(:doc "A place loan preserves the address of its original storage.")
 				(call is_place_reference expected)
-				(then (return (call plan_place_borrow &source &nodes
-					node index reference_index caller statement expected view_start
-					&records &parameters &statements (&mut expressions) (&mut loan_context)))))
+				(then
+					(if
+						(:doc "A computed whole Carrier materializes real immutable storage through the ordinary deferred value walk. Its readonly address retains the actual source operand, never a fake named place or a mutable temporary.")
+						((call is_exclusive_carrier &records (call place_reference_target &records expected)).and
+							((call is_scalar_name &source reference).not))
+						(then
+							(if (call is_mutable_place_reference expected) (then (return (call entry_at node -1i32 24u32))))
+							(let target (call place_reference_target &records expected))
+							(let-mut pending unvisited_expression_kind)
+							(if (tag.eq 43u32) (then (set pending pending_exact_move)))
+							(expressions.set reference_index.to-u32 (call expression_row pending target -1i32 -1i32 0u32 0u32 false))
+							(let-mut captured (call expression_row place_borrow_kind expected -1i32 reference_index 0u32 0u32 false))
+							(set captured/auxiliary_first reference_index) (set captured/auxiliary_second temporary_carrier_borrow)
+							(expressions.set index.to-u32 captured)
+							(set loan_context/requires_flow true)
+							(return (call entry_at node index 0u32))))
+					(return (call plan_place_borrow &source &nodes node index reference_index caller statement expected view_start
+						&records &parameters &statements (&mut expressions) (&mut loan_context)))))
 			(if
 				(:doc "Check both endpoints before handing the typed subrange to the callee.")
 				(((call is_reborrow_keyword expected).or (call is_typed_slice expected)).and
@@ -5030,9 +5172,9 @@
 								(then (operand_kind.set pending_member_move)))))
 					(let-mut expected_field member_type)
 					(if
-						(:doc "The compact byte descriptor uses its adjacent borrow code; typed descriptors retain their exact expected element identity through the ordinary explicit borrow planner.")
-						(member_type.eq 34u32)
-						(then (expected_field.set 35u32)))
+						(:doc "A byte descriptor field requires its exact existing explicit shared or mutable borrow keyword. Typed descriptors and references retain their canonical full type requests.")
+						(call is_byte_view_type member_type)
+						(then (expected_field.set member_type.inc)))
 					(expressions.set value.to-u32
 						(call expression_row operand_kind expected_field -1i32 -1i32 0u32 0u32 false))
 					(count.set count.inc)
@@ -5056,6 +5198,7 @@
 		(body
 			(let-mut projection index)
 			(let-mut indexed_root false)
+			(let-mut temporary_root false)
 			(let-mut receiver -1i32)
 			(let-mut descending true)
 			(while
@@ -5087,10 +5230,12 @@
 									((tag.eq 37u32).or (tag.eq 50u32))))).not)
 								(then (return (call entry_at reference -1i32 24u32))))
 							(if
-								(:doc "A projected loan starts at named storage or an explicitly requested shared indexed place.")
+								(:doc "A mutable loan still needs named storage. A computed shared root is provisional until the ordinary type reader proves a bare canonical Carrier with real materialization authority.")
 								((borrowing.and (tag.not-eq binding_reference)).and
 									((indexed_shared.and (tag.eq 37u32)).not))
-								(then (return (call entry_at reference -1i32 24u32))))
+								(then
+									(if indexed_shared.not (then (return (call entry_at reference -1i32 24u32))))
+									(set temporary_root true)))
 							(indexed_root.set (borrowing.and (tag.eq 37u32)))
 							(descending.set false)))))
 			(let root receiver)
@@ -5112,6 +5257,15 @@
 				(:doc "Keep the base receiver's original diagnostic.")
 				value/error.gtz
 				(then (return value)))
+			(if
+				(:doc "Only an actual bare Carrier result can provide the new immutable physical holder path. Existing ordinary, owning, foreign and reference-result temporary borrowing rules remain unchanged.")
+				temporary_root
+				(then
+					(if
+						(:doc "A provisional shared computed path cannot broaden addressability of ordinary records or foreign/owning values; only the canonical Carrier capability has a real holder protocol.")
+						((call is_exclusive_carrier &records expressions[root.to-u32]/type).not)
+						(then (return (call entry_at nodes[root.to-u32] -1i32 24u32))))
+					(set loan_context/requires_flow true)))
 			(while
 				(:doc "Each intermediate field must supply a record to the projection directly above it.")
 				(projection.not-eq index)
@@ -5120,6 +5274,13 @@
 						projection receiver 53u32 (&mut bindings)
 						&records (&mut expressions)))
 					(if checked/error.gtz (then (return checked)))
+					(if
+						(:doc "This exact guarded computed root is an emitted materialization, not a local name. Retain the original static member path for its dedicated holder borrow producer.")
+						temporary_root
+						(then
+							(let-mut field expressions[projection.to-u32])
+							(set field/projection root)
+							(expressions.set projection.to-u32 field)))
 					(if
 						(:doc "An intermediate retained pointer needs the same ordered payload and root boundary as a final extracted reference, including when the outer field is an array descriptor.")
 						(call is_shared_wove_reference &records expressions[projection.to-u32]/type)
@@ -5133,6 +5294,13 @@
 				(:doc "Preserve a malformed field path before checking its ownership.")
 				checked/error.gtz
 				(then (return checked)))
+			(if
+				(:doc "The final borrowed field retains this same actual materialized root and exact original member path; it never creates named provenance storage.")
+				temporary_root
+				(then
+					(let-mut field expressions[index.to-u32])
+					(set field/projection root)
+					(expressions.set index.to-u32 field)))
 			(let read expressions[index.to-u32])
 			(if
 				(:doc "A nullable native field publishes an ordinary option only after the ordered pass proves the complete buffered constructor and both concrete lenders.")
@@ -5169,6 +5337,26 @@
 				(:doc "A projected loan or transfer checks overlapping borrows with its own access mode.")
 				borrowing
 				(then (return checked)))
+			(if
+				(:doc "A readable mutable Carrier field captures a fresh descriptor child. Its checked declared type remains in word so replay cannot infer or upgrade field permission from the projected result type.")
+				(((call is_writable_slice field_type).and
+					(call is_exclusive_carrier &records (call record_receiver_type expressions[read/first.to-u32]/type))).and
+					((expected.eq 42u32).or ((expected.eq 55u32).or ((expected.eq 56u32).or (call is_readable_slice expected)))))
+				(then
+					(let exclusive ((expected.eq 56u32).or (call is_writable_slice expected)))
+					(let-mut type field_type)
+					(if
+						(:doc "A shared projection changes descriptor access mode only and preserves the exact element identity.")
+						exclusive.not
+						(then
+							(set type 34u32)
+							(if (call is_typed_slice field_type) (then (set type (call typed_slice_type (call slice_element_code field_type) false))))))
+					(let-mut projected read)
+					(set projected/kind borrowed_field_view_kind) (set projected/word field_type) (set projected/type type)
+					(expressions.set index.to-u32 projected)
+					(set loan_context/requires_flow true)
+					(return checked)))
+
 			(let fixed_access (((expected.eq 55u32).or (expected.eq 56u32)).and
 				((call is_record_type field_type).and
 					(call is_fixed_array records[(call record_index field_type).to-u32]))))
@@ -6297,6 +6485,18 @@
 						expected scoped_initializer true
 						&records (&mut bindings) (&mut expressions)))
 					(if
+						(:doc "A provisional affine constructor captures its complete canonical type shape once, before ordered operand evaluation or ownership publication. Constant/module construction retains its separate eligibility boundary.")
+						made/error.eqz
+						(then
+							(let type expressions[index.to-u32]/type)
+							(if
+								(:doc "Receiver type capabilities select carrier support without a constructor-name whitelist or a second type reader.")
+								(call is_exclusive_carrier &records type)
+								(then
+									(let shape (call capture_carrier_shape (&mut loan_context/carrier_shapes) &source &nodes &records (&mut bindings) type))
+									(if shape.eqz (then (return (call entry_at node -1i32 24u32))))
+									(set loan_context/requires_flow true)))))
+					(if
 						(:doc "A newly represented nested constructor or a formerly excluded scoped temporary is provisional until the function's ordered flow acceptance; original type/field checks still own its canonical rows.")
 						(bool:and made/error.eqz
 							(call constructor_needs_provenance &nodes &records &expressions index scoped_initializer))
@@ -6775,6 +6975,27 @@
 			(let binding expressions[capture.to-u32])
 			(let type binding/type)
 			(if
+				(:doc "Whole borrowed-carrier transfer is static affinity, independent of cleanup ownership. Its mandatory ordered proof checks occupancy and every original grant before any destination becomes usable.")
+				(call is_exclusive_carrier &records type)
+				(then
+					(if
+						(:doc "Only an exact whole local or bare consuming formal may transfer. Borrowed formals, field takes, options and incompatible destination types remain closed.")
+						(unwrap.or (((binding/kind.not-eq 6u32).and (binding/kind.not-eq 2u32)).or
+							(((expected.eq 42u32).or (expected.eq type)).not)))
+						(then (return (call body_error caller move/start move/end 24u32))))
+					(let shape (call capture_carrier_shape (&mut loan_context/carrier_shapes) &source &nodes &records (&mut bindings) type))
+					(if shape.eqz (then (return (call body_error caller move/start move/end 24u32))))
+					(let conflict (call find_conflicting_loan &nodes &expressions &statements root statement
+						binding/target (binding/kind.eq 6u32) -1i32 true &records &parameters (&mut loan_context)))
+					(if
+						(:doc "The physical carrier slot has independent loans, including pure payload addresses. Whole field-bundle ownership cannot exempt a move from those original place restrictions.")
+						conflict/present
+						(then (return (call expression_error caller &nodes (call loan_conflict_at move conflict)))))
+					(expressions.set operand.to-u32 binding)
+					(expressions.set root.to-u32 (call expression_row borrowed_carrier_move_kind type binding/target operand 0u32 0u32 false))
+					(set loan_context/requires_flow true)
+					(return (call body_success site_count))))
+			(if
 				(:doc "Only a local owner without retained shared fields can transfer.")
 				((call is_scoped_record &records type).or
 					(((binding/kind.eq 6u32).and
@@ -7080,8 +7301,8 @@
 				(((call is_array_owner expected).or returning_record).or
 					(call is_optional_owner expected))))
 			(if
-				(:doc "A declaration initializer or owned return can perform a local ownership transfer.")
-				(returning_owner.or (expected.eq 42u32))
+				(:doc "A declaration initializer, owned return or exact Carrier destination can perform an explicit whole transfer. Carrier affinity keeps its separate checked bundle protocol and adds no cleanup ownership.")
+				(returning_owner.or ((expected.eq 42u32).or (call is_exclusive_carrier &records expected)))
 				(then
 					(let node nodes[root.to-u32])
 					(let parts (call form_parts &source &nodes node))
@@ -8445,12 +8666,16 @@
 			(let-mut loan_context (call new_provenance_context))
 			(set loan_context/function_body caller/body)
 			(set loan_context/return_source caller/return_source)
-			(let formal_grants (call capture_formal_grant_schemas &source &nodes &records (&mut bindings) caller &parameters))
+			(let formal_grants (call capture_formal_grant_schemas &source &nodes &records (&mut bindings) (&mut loan_context/carrier_shapes) caller &parameters))
 			(if
 				(:doc "The complete original formal schema precedes body projection; an incomplete incoming carrier contract cannot supply solver assumptions.")
 				(formal_grants/valid.not.or formal_grants/complete.not)
 				(then (return (call body_error caller nodes[caller/body.to-u32]/start nodes[caller/body.to-u32]/end 24u32))))
 			(set loan_context/formal_grants (move formal_grants))
+			(if
+				(:doc "An incoming affine carrier requires ordered checking even when its body only forwards the whole value without projecting a field.")
+				((call formal_carrier_count &loan_context/formal_grants).not-eqz)
+				(then (set loan_context/requires_flow true)))
 			(let-mut site_count site_start)
 			(let-mut index caller/first_statement)
 			(let outer caller/body)
@@ -8612,6 +8837,15 @@
 				(:doc "Newly represented scoped transfers remain provisional until ordered provenance acceptance. Canonical planning and existing checks have already finalized every reachable operation exactly once.")
 				loan_context/requires_flow
 				(then
+					(if
+						(:doc "Only functions with actual canonical Carrier shapes need raw incoming capability roots. Capture the already resolved original signature once before any ordered flow; unrelated legacy functions allocate no raw signature table.")
+						((call carrier_shape_count &loan_context/carrier_shapes).not-eqz)
+						(then
+							(set loan_context/raw_formals (call capture_raw_grant_formals caller &parameters &records nodes.len))
+							(if
+								(:doc "Inconsistent raw parameter/name/type associations cannot supply entry assumptions or be repaired from body uses.")
+								(loan_context/raw_formals/valid.not.or loan_context/raw_formals/complete.not)
+								(then (return (call body_error caller nodes[outer.to-u32]/start nodes[outer.to-u32]/end 24u32))))))
 					(let accepted (call accept_function_provenance (&mut loan_context) &nodes &records &statements &expressions outer caller/first_statement))
 					(if accepted/error.not-eqz (then (return (call expression_error caller &nodes accepted))))))
 			(return (call body_success site_count))))

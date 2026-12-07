@@ -6,6 +6,8 @@
 	(use wove-file "./types.wove" (only (type GrantFlow) (type GrantState) (type GrantRequirement)
 		absent_grant_state new_grant_flow same_grant_owner))
 
+	(use wove-file "./current.wove" (only current_grant_value grant_value_position put_grant_value same_current_grant_value joined_grant_value))
+
 	(fn grant_position
 		(:doc "A stable positive Loan ID resolves one current state, independently of insertion order.")
 		(params (flow &GrantFlow) (identity u32)) (returns i32)
@@ -45,10 +47,24 @@
 				(:doc "Additional parent obligations belong to the same independent flow snapshot as current ownership.")
 				(let edge) &flow/requirements
 				(body (copied/requirements.push edge)))
+			(for
+				(:doc "Definite whole-value occupancy belongs to the branch snapshot, independently of possibly retained grants.")
+				(let value) &flow/values
+				(body (copied/values.push value)))
 			(return (move copied))))
 
 	(fn same_active_grant
 		(:doc "Convergence includes current owner, lexical destination and parent obligation, not just lender identity.")
+		(params (left GrantState) (right GrantState)) (returns bool)
+		(body
+			(if
+				(:doc "A retained but expired temporary differs from an occupied authorizing value at convergence.")
+				(left/active.and right/active)
+				(then (if (if left/occupied (then right/occupied.not) (else right/occupied)) (then (return false)))))
+			(return (call same_grant_metadata left right))))
+
+	(fn same_grant_metadata
+		(:doc "Retained grant ancestry and unique owner metadata stay consistent across branches even when definite temporary occupancy differs.")
 		(params (left GrantState) (right GrantState)) (returns bool)
 		(body
 			(if left/active.not (then (return right/active.not)))
@@ -62,6 +78,14 @@
 		(params (left &GrantFlow) (right &GrantFlow)) (returns bool)
 		(body
 			(if (if left/valid (then right/valid.not) (else right/valid)) (then (return false)))
+			(for
+				(:doc "A moved-from or changed complete carrier cannot disappear from the fixed-point comparison.")
+				(let value) &left/values
+				(body (if ((call same_current_grant_value value (call current_grant_value &right value/owner)).not) (then (return false)))))
+			(for
+				(:doc "Right-only usable carrier values also change convergence, while absent and vacant facts remain equally unavailable.")
+				(let value) &right/values
+				(body (if ((call same_current_grant_value value (call current_grant_value &left value/owner)).not) (then (return false)))))
 			(for
 				(:doc "Compare active left occurrences by stable identity, including a missing right owner.")
 				(let row) &left/rows
@@ -133,6 +157,20 @@
 			(let-mut joined (call copy_grant_flow &left))
 			(set joined/valid (left/valid.and right/valid))
 			(for
+				(:doc "Definite occupancy requires both live predecessors; retained grant rows remain a separate conservative reaching state.")
+				(let value) &left/values
+				(body
+					(let fact (call joined_grant_value value (call current_grant_value &right value/owner)))
+					(let stored (call put_grant_value (&mut joined) fact))))
+			(for
+				(:doc "A right-only current value is unavailable on the left predecessor and cannot become definitely initialized by union.")
+				(let value) &right/values
+				(body
+					(if ((call grant_value_position &left value/owner).ltz)
+						(then
+							(let fact (call joined_grant_value (call current_grant_value &left value/owner) value))
+							(let stored (call put_grant_value (&mut joined) fact))))))
+			(for
 				(:doc "Inactive alternatives add no owner; two live alternatives must agree on every affine flow fact.")
 				(let row) &right/rows
 				(body
@@ -143,11 +181,13 @@
 							(let previous (call grant_state &joined row/identity))
 							(if
 								(:doc "Divergent owners, scopes or parents never become two simultaneous grants or an arbitrary selected owner.")
-								(previous/active.and ((call same_active_grant previous row).not))
+								(previous/active.and ((call same_grant_metadata previous row).not))
 								(then (set joined/valid false))
 							(else
 								(if previous/active.not (then (call clear_grant_requirements (&mut joined) row/identity)))
-								(call put_grant_state (&mut joined) row)))))))
+								(let-mut current row)
+								(if previous/active (then (set current/occupied (previous/occupied.and row/occupied))))
+								(call put_grant_state (&mut joined) current)))))))
 			(for
 				(:doc "Two active predecessors must agree on every required outer grant; an inactive alternative contributes no fabricated dependency.")
 				(let edge) &left/requirements
@@ -206,15 +246,17 @@
 			(return false)))
 
 	(fn grant_parent_suspended
-		(:doc "A required outer reference is suspended by a mutable child even when that child's backing lies in another object. Readonly children permit only readonly parent access.")
+		(:doc "An additional whole-path requirement restricts its outer reference even when the child's backing is another object. Primary backing children retain the existing path-overlap authority so proven disjoint subpaths remain possible.")
 		(params (flow &GrantFlow) (identity u32) (exclusive bool)) (returns bool)
 		(body
 			(for
 				(:doc "Permission comes from the actual child's mode, independently of whether its primary backing overlaps the outer descriptor.")
 				(let row) &flow/rows
 				(body
-					(if ((row/active.and (exclusive.or row/exclusive)).and
-						((row/parent.eq identity).or (call has_grant_requirement &flow row/identity identity)))
+					(if
+						(:doc "Required-parent fences are whole-selector restrictions; primary children are checked against the actual requested backing path separately.")
+						((row/active.and (exclusive.or row/exclusive)).and
+							(call has_grant_requirement &flow row/identity identity))
 						(then (return true)))))
 			(return false)))
 
@@ -266,10 +308,26 @@
 				(:doc "Absent, ended, self-dependent or readonly outer authority cannot justify a mutable child.")
 				((flow/valid.not.or child.eqz).or
 					((required/active.not.or (child.eq parent)).or
-						(exclusive.and required/exclusive.not)))
+						((exclusive.and required/exclusive.not).or (required/exclusive.and required/occupied.not))))
 				(then (return false)))
 			(if (call grant_depends_on &flow child parent) (then (return false)))
+			(if (call grant_requirement_conflict &flow parent child exclusive) (then (return false)))
 			(return true)))
+
+	(fn grant_requirement_conflict
+		(:doc "A new outer-path fence must be compatible with every other live child of that parent, even when their concrete backing objects differ. Original same-child publication remains idempotent.")
+		(params (flow &GrantFlow) (parent u32) (child u32) (exclusive bool)) (returns bool)
+		(body
+			(for
+				(:doc "An exclusive existing child prevents even a readonly new outer lease; readonly siblings permit only readonly acquisition.")
+				(let row) &flow/rows
+				(body
+					(if
+						(:doc "The proposed child alone is excluded for idempotent publication; every other primary or additional dependent child remains a compatibility constraint.")
+						((row/active.and (row/identity.not-eq child)).and
+						((exclusive.or row/exclusive).and ((row/parent.eq parent).or (call has_grant_requirement &flow row/identity parent))))
+						(then (return true)))))
+			(return false)))
 
 	(fn valid_grant_requirements
 		(:doc "Validate the complete same-child dependency set before changing any edge. All new edges leave the same child, so separate existing-path cycle checks cover their combined publication.")

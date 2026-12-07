@@ -1,0 +1,118 @@
+(module scalar_provenance_carrier_shared_pointers
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Select actual readonly pointer captures before checking pointee access. Every possible original lender remains distinct from the containing Carrier's physical slot and from unique mutable field ownership.")
+
+	(use wove-file "../../records.wove" (only (type ScalarRecord) is_place_reference is_mutable_place_reference))
+
+	(use wove-file "../../expression_rows.wove" (only (type ScalarExpression)))
+
+	(use wove-file "../../places.wove" (only (type PlaceOrigin) same_binding))
+
+	(use wove-file "../context.wove" (only (type ProvenanceContext)))
+
+	(use wove-file "../values.wove" (only provenance_value))
+
+	(use wove-file "../sets.wove" (only known_origin_set origin_set_row origin_set_member))
+
+	(use wove-file "../loans.wove" (only (type ProvenanceConflict)))
+
+	(use wove-file "./value_fields.wove" (only carrier_payload_root current_carrier_value_field))
+
+	(use wove-file "./pointer_paths.wove" (only raw_pointer_boundary))
+
+	(use wove-file "./slot_reads.wove" (only carrier_field_slot_access))
+
+	(use wove-file "./readonly_grants.wove" (only ensure_readonly_capture_grants))
+
+	(use wove-file "./flow.wove" (only grant_state))
+
+	(use wove-file "./backing.wove" (only checked_grant_backing))
+
+	(use wove-file "./backing_paths.wove" (only checked_relative_backing_path append_backing_path))
+
+	(use wove-file "./backing_access.wove" (only normalized_grant_conflict rejected_grant_access))
+
+	(struct CarrierSharedPointer
+		(:doc "A readonly snapshot may retain several possible lender roots. Its exact checked field boundary and static pointee subpath grant no access by themselves.")
+		(fields (handled bool) (known bool) (boundary i32) (value u32) (relative u32)))
+
+	(fn unavailable_shared_pointer
+		(:doc "A recognized but unavailable capture cannot fall back to an address inside the containing Carrier.")
+		(params (handled bool)) (returns CarrierSharedPointer)
+		(body (return (CarrierSharedPointer:new (handled handled) (known false) (boundary -1i32) (value 0u32) (relative 0u32)))))
+
+	(fn shared_carrier_pointer_boundary
+		(:doc "Only an actual readonly reference field inside a canonical Carrier's inline value layout selects this boundary. Finalized expression edges retain their original identity and bound the walk.")
+		(params (records &[]ScalarRecord) (expressions &[]ScalarExpression) (place i32)) (returns i32)
+		(body
+			(let-mut current place)
+			(for
+				(:doc "Consume one original static field receiver per step; another pointer hop cannot be reconstructed from a nominal pointee layout.")
+				(let depth) (range 0u32 expressions.len)
+				(body
+					(if (current.ltz.or (current.to-u32.not-lt expressions.len)) (then (return -1i32)))
+					(let field expressions[current.to-u32])
+					(if ((field/kind.not-eq 52u32).or (field/first.ltz.or (field/first.to-u32.not-lt expressions.len))) (then (return -1i32)))
+					(if
+						(:doc "Mode comes from the actual canonical field representation, never from a captured exclusive-origin history.")
+						(((call is_place_reference field/type).and ((call is_mutable_place_reference field/type).not)).and
+							((call carrier_payload_root &records &expressions field/first).not-ltz))
+						(then (return current)))
+					(set current field/first)))
+			(return -1i32)))
+
+	(fn current_carrier_shared_pointer
+		(:doc "Select an exact current checked readonly field value in the unchanged local/formal namespace. Known origins alone do not initialize a pointer, prove pointee contents or create access authority.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (origin PlaceOrigin)) (returns CarrierSharedPointer)
+		(body
+			(if context/raw_formals/enabled.not (then (return (call unavailable_shared_pointer false))))
+			(let boundary (call shared_carrier_pointer_boundary &records &expressions origin/path))
+			(if boundary.ltz (then (return (call unavailable_shared_pointer false))))
+			(let root (call raw_pointer_boundary &expressions boundary))
+			(if root.ltz (then (return (call unavailable_shared_pointer true))))
+			(let original expressions[root.to-u32])
+			(if
+				(:doc "The old normalized place must still name this actual checked receiver, not an equal typed value in another storage domain.")
+				(((original/kind.not-eq 6u32).and (original/kind.not-eq 2u32)).or
+					((call same_binding original/target (original/kind.eq 6u32) origin/target origin/local).not))
+				(then (return (call unavailable_shared_pointer true))))
+			(let row expressions[boundary.to-u32])
+			(let value (call current_carrier_value_field &context &records &expressions row/first row/target row/type))
+			(let fact (call provenance_value &context/values value))
+			(if (value.eqz.or ((call known_origin_set &context/values/loan_sets fact/direct_loans/identity).not)) (then (return (call unavailable_shared_pointer true))))
+			(let roots (call origin_set_row &context/values/loan_sets fact/direct_loans/identity))
+			(if roots/count.eqz (then (return (call unavailable_shared_pointer true))))
+			(let relative (call checked_relative_backing_path (&mut context/backing_paths) &records &expressions origin/path boundary))
+			(if relative.eqz (then (return (call unavailable_shared_pointer true))))
+			(return (CarrierSharedPointer:new (handled true) (known true) (boundary boundary) (value value) (relative relative)))))
+
+	(fn shared_pointer_conflict
+		(:doc "A pointee read first reads the actual pointer descriptor slot, then checks every possible current readonly lender and checked subpath. No outer mutable permission can upgrade a shared pointer, and no convenient single origin substitutes for the full captured set.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
+			(pointer CarrierSharedPointer) (exclusive bool)) (returns ProvenanceConflict)
+		(body
+			(if (pointer/known.not.or exclusive) (then (return (call rejected_grant_access &context 0u32 false))))
+			(if
+				(:doc "Pointee access first requires reading the actual stored readonly pointer descriptor under its containing slot restrictions.")
+				((call carrier_field_slot_access (&mut context) &records &expressions pointer/boundary false).not)
+				(then (return (call rejected_grant_access &context 0u32 false))))
+			(if
+				(:doc "Only unchanged initialized readonly capture roots may enter the current backing query; history membership cannot revive an expired root.")
+				((call ensure_readonly_capture_grants (&mut context) &records &expressions pointer/value).not)
+				(then (return (call rejected_grant_access &context 0u32 false))))
+			(let fact (call provenance_value &context/values pointer/value))
+			(let roots (call origin_set_row &context/values/loan_sets fact/direct_loans/identity))
+			(for
+				(:doc "All alternatives must have real current readonly roots and complete checked backing. Unknown paths remain unsupported rather than being promoted to whole-root coverage.")
+				(let offset) (range 0u32 roots/count)
+				(body
+					(let identity (call origin_set_member &context/values/loan_sets (roots/first.add offset)))
+					(let state (call grant_state &context/flow/grants identity))
+					(if (state/active.not.or state/exclusive) (then (return (call rejected_grant_access &context identity false))))
+					(let-mut backing (call checked_grant_backing (&mut context) &records &expressions identity))
+					(set backing/path (call append_backing_path (&mut context/backing_paths) backing/path pointer/relative))
+					(let conflict (call normalized_grant_conflict (&mut context) &records &expressions identity state/owner backing false 0u32))
+					(if conflict/present (then (return conflict)))))
+			(return (ProvenanceConflict:new (known true) (present false) (site -1i32)))))
+)
