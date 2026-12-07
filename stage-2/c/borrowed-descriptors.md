@@ -3,7 +3,7 @@ Copyright (c) 2026 wove contributors
 SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 
-# Explicit-owner integer descriptors
+# Explicit-owner native descriptors
 
 Native bridge declarations are trusted. These contracts describe Wove data
 binding, bounds, ownership, and lifetimes; they do not validate declarations
@@ -13,16 +13,17 @@ Historical prototype-check references below are superseded by this boundary.
 Design checkpoint for [#1199](https://github.com/wove-lang/wove/issues/1199).
 The accepted contracts below are implemented by the
 [enforcement layer](borrowed-enforcement.md). The checked-in baseline preserves
-the original ordinary-alias reproducer. Bundled descriptor providers remain
-disabled until their separate activation review.
+the original ordinary-alias reproducer. Bundled explicit-locale Class and Transform providers use these same generic
+contracts; ambient/global-locale descriptors remain outside them.
 
-An integer C carrier can encode a reference into another resource. Copying that
-integer does not extend the resource's lifetime. The existing #1196/#1197 audit
+A native C carrier can encode a reference into another resource. Copying its
+bits does not extend the resource's lifetime. The existing #1196/#1197 audit
 established working `wctype_t` ABI passage and an accepted check-only escape
 after a local `Locale` is destroyed. This checkpoint covers a descriptor tied
 to one explicit, immutable native-owner argument. Ambient/global/thread locale
-changes, pointer-carried `wctrans_t`, wide buffers/state and retained callbacks
-have separate contracts.
+changes, wide buffers/state and retained callbacks have separate contracts.
+Explicit-locale `wctrans_t` uses the same descriptor contract with its exact
+native carrier; the representation need not be an integer.
 
 The pinned [glibc 2.41 implementation](https://github.com/bminor/glibc/blob/glibc-2.41/wctype/wctype_l.c)
 returns an address into the selected locale's category data through `wctype_t`.
@@ -36,7 +37,7 @@ heap-owned resource. Its invalid lifetime uses are likewise never executed.
 
 ```wove
 (type Descriptor
-	(:doc "An opaque integer descriptor borrowing an Owner.")
+	(:doc "An opaque native descriptor borrowing an Owner.")
 	(:pragma (c-ext-borrowed (owner Owner) (invalid 0)))
 	(c-type "fixture_descriptor_t"))
 (fn fixture_descriptor
@@ -56,9 +57,11 @@ operand resolves the canonical defining native-owner type, rather than a name
 spelling. The first slice accepts a pointer-handle owner already supported by
 `c-ext-owned`; complete storage owners require a separate admission test before
 being added. `invalid` is required and initially accepts the literal integer
-zero only. Clang must confirm an integer carrier and a representable zero;
-floating, pointer, record, enum and owned carriers are rejected. A second
-logical declaration remains distinct even when its C typedef is identical.
+zero only. The bridge author supplies the native carrier and zero-sentinel
+contract. Wove does not require an integer representation or validate that
+declaration against headers. Clang checks the emitted native zero comparison,
+assignment and calls. Conflicting owned/borrowed markers remain rejected. A
+second logical declaration remains distinct even when its C typedef is identical.
 
 Native descriptor factories must return `(optional Descriptor) (from owner)`.
 `owner` must name a nonnullable `(& Owner)` formal of the declared owner
@@ -67,9 +70,9 @@ This is a declaration contract supplied by a bridge author, just like existing
 ownership and call-scoped string contracts. The compiler does not infer it
 from headers, symbols or libc names.
 
-The C call still returns `fixture_descriptor_t`, with its actual Clang-observed
-width, signedness and calling convention. The adapter evaluates the native
-call once, maps zero to absence and nonzero to a present borrowed descriptor.
+The C call still returns `fixture_descriptor_t`, with its original native
+representation and calling convention. The adapter evaluates the native
+call once, maps native zero to absence and a nonzero result to a present borrowed descriptor.
 The Wove option is a compiler value; it does not change the native prototype
 to a struct return. Passing a present descriptor to C uses the original typedef
 by value, with no cast through a fixed-width surrogate. No destructor, reference
@@ -213,7 +216,7 @@ cannot prevent an unsupported route from laundering descriptor provenance.
 | Explicitly drop/move the owner, then use its descriptor | Reject the owner operation while the descriptor loan is live. |
 | Take a mutable owner loan with an extant descriptor | Reject overlapping exclusive access. |
 | Pass a descriptor with another owner to a paired formal | Reject the owner-origin mismatch. |
-| Arithmetic, bitwise operations, ordering, numeric tests or byte encoding | Reject; the C integer representation is not an integer-language permission. |
+| Arithmetic, bitwise operations, ordering, numeric tests or byte encoding | Reject; a native carrier does not grant numeric-language permissions. |
 | Convert to/from integers, pointers, another descriptor type or raw bytes | Reject, including identity conversions that could drop provenance. |
 | Equality with another descriptor | Defer; presence uses the optional API, not raw carrier equality. |
 | Native constant/global, scalar literal, user construction or zero initialization | Reject creation of a present descriptor. Only a checked factory or propagated descriptor can supply one. |
@@ -238,17 +241,17 @@ Source evidence is pinned to master `5ccbbcd5a88c53e0fa3f2334d8817173eafe5cfe`.
 | `scalar/function_rows.wove`: `return_source`; `scalar/loans.wove`: `borrowed_call_row`, `returned_call_argument`, `native_loan_conflicts`, `find_scoped_place_loan` | Attach each factory/copy/call result to its original Owner place and keep it on the existing lexical loan chain. Do not create a parallel lifetime traversal. |
 | `scalar/borrowed_results.wove`: `binding_initializer`, `view_from_parameter`, `invalid_return_origin` | Generalize origin tracing to the borrowed descriptor category and its optional payload; retain exact formal identities and reject local-owner escapes. |
 | `scalar/plan.wove`: local/call/return planning and loan-chain registration | Preserve provenance through supported bindings, copies and direct helper calls; reject unsupported storage/construction/conversion before it can lose the origin. |
-| Existing foreign-call emission | Emit the declared native integer payload without carrier narrowing; Clang processes the actual call. |
+| Existing foreign-call emission | Emit the declared native payload without carrier narrowing; Clang processes the actual call. |
 | `source/slice_options.wove` and existing option lowering | Reuse presence/unwrap syntax and checks; add the distinct borrowed payload and explicit absence constructor without assuming the current slice-only category already supports them. |
 
-## Smallest implementation and test sequence
+## Historical implementation and test sequence
 
 1. Settle this marker, result/pairing grammar, presence representation and
    explicit rejection boundary. Keep the baseline outside automatic suite
    discovery; its accepted unsafe controls document the current gap.
 2. Add one focused marker/type admission slice and malformed-contract tests.
-   Resolve canonical owner identity, require an actual integer carrier and exact
-   native prototypes, and reject every unsupported placement/operation. Keep
+   Resolve canonical owner identity and preserve the declared native carrier;
+   reject every unsupported placement/operation. Keep
    borrowed factories unusable until their provenance enforcement is complete.
 3. Extend the existing local/call/result loan paths together. Cover a checked
    factory, immutable copies, direct helpers, optional absence/unwrap, paired
@@ -263,7 +266,7 @@ Source evidence is pinned to master `5ccbbcd5a88c53e0fa3f2334d8817173eafe5cfe`.
    Exercise the same checker paths under sanitizer builds; invalid lifetime use
    stays check-only. Review enforcement before a separate provider activation.
 
-The registered local gh-stack follows `master` with these dependent layers:
+The original registered local gh-stack followed `master` with these dependent layers:
 
 | Layer | Review boundary |
 | --- | --- |

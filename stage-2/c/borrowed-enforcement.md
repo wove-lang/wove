@@ -14,7 +14,8 @@ The direct value paths complete [#1199](https://github.com/wove-lang/wove/issues
 on top of [type admission](borrowed-admission.md) and
 [origin normalization](borrowed-provenance.md). A bridge author declares its
 contract; headers, native symbol spellings and libc identities never imply one.
-Bundled providers remain disabled for their separate activation work.
+Bundled explicit-locale Class and Transform providers use these same generic
+contracts without a header-specific ownership rule.
 
 ## Supported source boundaries
 
@@ -85,5 +86,5 @@ separately checks the runtime failure's exact source span.
 The standalone graph and formal tables exercise the bounded origin normalizer
 and clause resolution. Existing native Owner, descriptor admission, borrowed
 view and optional-view controls remain regression checks. No change activates
-ambient locale assumptions, pointer-carried descriptors, storage Owners,
+ambient locale assumptions, storage Owners,
 retained callbacks or an unsupported provider.
