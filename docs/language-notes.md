@@ -1091,3 +1091,9 @@ enabled by default and can be disabled or independently selected.
 array ranges as `items[start..end]`. Bounds may be compound scalar expressions;
 metadata and control/type forms keep the range explicit, as with array indexes.
 It is enabled by default and follows the same independent selection rules.
+
+`format --struct-constructors` (profile `format.structConstructors`) emits
+`(Foo:new ...)` for `(struct:new Foo ...)`. Constructor metadata stays attached
+regardless of its original operand position. This initial rule joins simple
+nominal names outside generic and disabled forms; other constructors stay
+explicit. The rule is enabled by default and independently selectable.
