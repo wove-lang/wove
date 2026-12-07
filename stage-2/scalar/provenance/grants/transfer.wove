@@ -16,7 +16,8 @@
 	(use wove-file "./types.wove" (only (type GrantFlow) (type GrantState) (type GrantOwner)
 		valid_grant_owner same_grant_owner))
 
-	(use wove-file "./flow.wove" (only grant_state put_grant_state grant_has_child grant_ancestor copy_grant_flow grant_count))
+	(use wove-file "./flow.wove" (only grant_state put_grant_state grant_has_child grant_depends_on clear_grant_requirements copy_grant_flow grant_count
+		valid_grant_requirements publish_grant_requirements))
 
 	(use wove-file "./access.wove" (only grant_access_allowed))
 
@@ -34,7 +35,7 @@
 			(let loan (call provenance_loan &loans identity))
 			(if
 				(:doc "Incomplete metadata, invalid destinations and active re-entry fail before changing any row.")
-				((flow/valid.not.or previous/active).or
+				((flow/valid.not.or (previous/active.or (call grant_has_child &flow identity))).or
 					((loan/known.not.or scope.ltz).or ((call valid_grant_owner owner).not)))
 				(then (return false)))
 			(if
@@ -49,14 +50,27 @@
 						(then (return false)))))
 			(if
 				(:doc "An acquisition cannot create a self-parent or a cycle through an already live descendant.")
-				((parent.eq identity).or (call grant_ancestor &flow identity parent))
+				((parent.eq identity).or (call grant_depends_on &flow identity parent))
 				(then (return false)))
 			(if
 				(:doc "Original lender paths, child permission and all other active overlapping grants remain authoritative before publication.")
 				((call grant_access_allowed &flow &loans parent lender &nodes &expressions loan/origin loan/exclusive).not)
 				(then (return false)))
+			(call clear_grant_requirements (&mut flow) identity)
 			(call put_grant_state (&mut flow) (GrantState:new (identity identity) (parent parent)
 				(owner owner) (scope scope) (exclusive loan/exclusive) (active true)))
+			(return true)))
+
+	(fn acquire_grant_with_requirements
+		(:doc "Validate all inherited parents before acquiring a new site. Failure preserves the previous graph, including ended-site dependencies; successful publication changes backing ownership and all additional restrictions together.")
+		(params (flow (mut GrantFlow)) (loans &ProvenanceLoans) (identity u32) (parent u32)
+			(owner GrantOwner) (lender GrantOwner) (scope i32) (requirements &[]u32)
+			(nodes &[]SourceNode) (expressions &[]ScalarExpression)) (returns bool)
+		(body
+			(let loan (call provenance_loan &loans identity))
+			(if (loan/known.not.or ((call valid_grant_requirements &flow identity loan/exclusive &requirements).not)) (then (return false)))
+			(if ((call acquire_grant (&mut flow) &loans identity parent owner lender scope &nodes &expressions).not) (then (return false)))
+			(call publish_grant_requirements (&mut flow) identity &requirements)
 			(return true)))
 
 	(fn transfer_grants
@@ -171,6 +185,18 @@
 								(parent/active.not.or ((parent/exclusive.and (parent/scope.eq scope)).and
 									(row/exclusive.not.or (row/scope.not-eq scope))))
 								(then (set flow/valid false) (return (move flow))))))))
+			(for
+				(:doc "Inherited outer references obey the same parent-end rule as the primary backing grant.")
+				(let edge) &source/requirements
+				(body
+					(let child (call grant_state &source edge/child))
+					(let parent (call grant_state &source edge/parent))
+					(if
+						(:doc "An active child cannot outlive or detach any required parent, including an outer reference with another lexical owner.")
+						(child/active.and (parent/active.not.or
+							((parent/exclusive.and (parent/scope.eq scope)).and
+								(child/exclusive.not.or (child/scope.not-eq scope)))))
+						(then (set flow/valid false) (return (move flow))))))
 			(for
 				(:doc "At most one pass per checked grant is needed to retire an acyclic chain, independently of row insertion or acquisition order.")
 				(let pass) (range 0u32 (call grant_count &source))

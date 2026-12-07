@@ -3,7 +3,7 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Copy and join actual grant occupancy independently of immutable origin sets and shared loan history.")
 
-	(use wove-file "./types.wove" (only (type GrantFlow) (type GrantState)
+	(use wove-file "./types.wove" (only (type GrantFlow) (type GrantState) (type GrantRequirement)
 		absent_grant_state new_grant_flow same_grant_owner))
 
 	(fn grant_position
@@ -41,6 +41,10 @@
 				(:doc "Copy current owners, vacancies and parent suspension obligations, never writable backing aliases.")
 				(let row) &flow/rows
 				(body (copied/rows.push row)))
+			(for
+				(:doc "Additional parent obligations belong to the same independent flow snapshot as current ownership.")
+				(let edge) &flow/requirements
+				(body (copied/requirements.push edge)))
 			(return (move copied))))
 
 	(fn same_active_grant
@@ -66,7 +70,50 @@
 				(:doc "Right-only active owners cannot disappear at a fixed point.")
 				(let row) &right/rows
 				(body (if (bool:not (call same_active_grant row (call grant_state &left row/identity))) (then (return false)))))
+			(for
+				(:doc "A changed inherited requirement changes parent suspension and must participate in convergence.")
+				(let edge) &left/requirements
+				(body
+					(let child (call grant_state &left edge/child))
+					(if (child/active.and ((call has_grant_requirement &right edge/child edge/parent).not)) (then (return false)))))
+			(for
+				(:doc "Right-only active requirements cannot disappear from the fixed-point comparison.")
+				(let edge) &right/requirements
+				(body
+					(let child (call grant_state &right edge/child))
+					(if (child/active.and ((call has_grant_requirement &left edge/child edge/parent).not)) (then (return false)))))
 			(return true)))
+
+	(fn has_grant_requirement
+		(:doc "Lookup an exact additional edge independently of insertion order or ended-site bookkeeping.")
+		(params (flow &GrantFlow) (child u32) (parent u32)) (returns bool)
+		(body
+			(for
+				(:doc "Only the same child and required parent describe this retained obligation.")
+				(let edge) &flow/requirements
+				(body (if ((edge/child.eq child).and (edge/parent.eq parent)) (then (return true)))))
+			(return false)))
+
+	(fn compact_grant_requirements
+		(:doc "Compact borrowed edge storage without changing its owning descriptor or extending the mutable loan beyond this call.")
+		(params (requirements (mut []GrantRequirement)) (identity u32)) (returns u32)
+		(body
+			(let-mut written 0u32)
+			(for
+				(:doc "Stable compaction preserves every other child's current or historical edge.")
+				(let index) (range 0u32 requirements.len)
+				(body
+					(let edge requirements[index])
+					(if (edge/child.not-eq identity)
+						(then (requirements.set written edge) (set written written.inc)))))
+			(return written)))
+
+	(fn clear_grant_requirements
+		(:doc "A genuinely ended acquisition may reuse its original site without inheriting an earlier instance's outer-path dependencies. Live children are never reset.")
+		(params (flow (mut GrantFlow)) (identity u32)) (returns void)
+		(body
+			(let written (call compact_grant_requirements (&mut flow/requirements) identity))
+			(flow/requirements.truncate written)))
 
 	(fn put_grant_state
 		(:doc "Install a validated occupancy transition; callers own acquisition, uniqueness and lifetime checks.")
@@ -98,7 +145,31 @@
 								(:doc "Divergent owners, scopes or parents never become two simultaneous grants or an arbitrary selected owner.")
 								(previous/active.and ((call same_active_grant previous row).not))
 								(then (set joined/valid false))
-								(else (call put_grant_state (&mut joined) row)))))))
+							(else
+								(if previous/active.not (then (call clear_grant_requirements (&mut joined) row/identity)))
+								(call put_grant_state (&mut joined) row)))))))
+			(for
+				(:doc "Two active predecessors must agree on every required outer grant; an inactive alternative contributes no fabricated dependency.")
+				(let edge) &left/requirements
+				(body
+					(let a (call grant_state &left edge/child))
+					(let b (call grant_state &right edge/child))
+					(if ((a/active.and b/active).and ((call has_grant_requirement &right edge/child edge/parent).not))
+						(then (set joined/valid false)))))
+			(for
+				(:doc "Right-only active children retain their checked requirement set; incompatible active alternatives fail closed.")
+				(let edge) &right/requirements
+				(body
+					(let a (call grant_state &left edge/child))
+					(let b (call grant_state &right edge/child))
+					(if
+						(:doc "Ended child edges do not participate in the reaching permission state.")
+						b/active
+						(then
+							(if (a/active.and ((call has_grant_requirement &left edge/child edge/parent).not))
+								(then (set joined/valid false)))
+							(if ((call has_grant_requirement &joined edge/child edge/parent).not)
+								(then (joined/requirements.push edge)))))))
 			(return (move joined))))
 
 	(fn grant_has_child
@@ -109,10 +180,16 @@
 				(:doc "Every active descendant retains an active immediate parent, so direct child presence is sufficient for retirement.")
 				(let row) &flow/rows
 				(body (if (row/active.and (row/parent.eq identity)) (then (return true)))))
+			(for
+				(:doc "An outer reference or inherited permission fence remains required even when it is not the child's primary backing grant.")
+				(let edge) &flow/requirements
+				(body
+					(let child (call grant_state &flow edge/child))
+					(if (child/active.and (edge/parent.eq identity)) (then (return true)))))
 			(return false)))
 
 	(fn grant_ancestor
-		(:doc "Follow actual retained parent obligations with a finite bound; an absent or cyclic chain grants no ancestry exemption.")
+		(:doc "Follow only primary backing authorization with a finite bound. Additional lifetime requirements never supply an overlap exemption.")
 		(params (flow &GrantFlow) (ancestor u32) (descendant u32)) (returns bool)
 		(body
 			(if (ancestor.eqz.or descendant.eqz) (then (return false)))
@@ -127,4 +204,115 @@
 					(if (row/parent.eq ancestor) (then (return true)))
 					(set current row/parent)))
 			(return false)))
+
+	(fn grant_parent_suspended
+		(:doc "A required outer reference is suspended by a mutable child even when that child's backing lies in another object. Readonly children permit only readonly parent access.")
+		(params (flow &GrantFlow) (identity u32) (exclusive bool)) (returns bool)
+		(body
+			(for
+				(:doc "Permission comes from the actual child's mode, independently of whether its primary backing overlaps the outer descriptor.")
+				(let row) &flow/rows
+				(body
+					(if ((row/active.and (exclusive.or row/exclusive)).and
+						((row/parent.eq identity).or (call has_grant_requirement &flow row/identity identity)))
+						(then (return true)))))
+			(return false)))
+
+	(fn seen_grant_dependency
+		(:doc "Visit each stable grant at most once while following the finite dependency graph, ending this shared loan before its caller grows the frontier.")
+		(params (frontier &[]u32) (identity u32)) (returns bool)
+		(body
+			(if identity.eqz (then (return true)))
+			(for
+				(:doc "A shared ancestor on two paths adds no fresh solver witness or recursive expansion.")
+				(let previous) &frontier
+				(body (if (previous.eq identity) (then (return true)))))
+			(return false)))
+
+	(fn grant_depends_on
+		(:doc "Follow primary and additional parent obligations for lifetime/cycle checks. Additional edges deliberately do not participate in backing-access ancestry exemptions.")
+		(params (flow &GrantFlow) (ancestor u32) (descendant u32)) (returns bool)
+		(body
+			(if (ancestor.eqz.or descendant.eqz) (then (return false)))
+			(let-mut frontier ([]u32:alloc 0))
+			(frontier.push descendant)
+			(let-mut cursor 0u32)
+			(while
+				(:doc "An explicit finite frontier avoids recursion on nested reference paths.")
+				(cursor.lt frontier.len)
+				(body
+					(let identity frontier[cursor])
+					(set cursor cursor.inc)
+					(let row (call grant_state &flow identity))
+					(if row/active.not (then (return false)))
+					(if (row/parent.eq ancestor) (then (return true)))
+					(if ((call seen_grant_dependency &frontier row/parent).not) (then (frontier.push row/parent)))
+					(for
+						(:doc "Every additional edge retains a real parent but grants no new alias or place identity.")
+						(let edge) &flow/requirements
+						(body
+							(if (edge/child.eq identity)
+								(then
+									(if (edge/parent.eq ancestor) (then (return true)))
+									(if ((call seen_grant_dependency &frontier edge/parent).not) (then (frontier.push edge/parent)))))))))
+			(return false)))
+
+	(fn grant_requirement_allowed
+		(:doc "Validate a required parent before publication. This does not establish a current value, backing path or access authority.")
+		(params (flow &GrantFlow) (child u32) (parent u32) (exclusive bool)) (returns bool)
+		(body
+			(let required (call grant_state &flow parent))
+			(if
+				(:doc "Absent, ended, self-dependent or readonly outer authority cannot justify a mutable child.")
+				((flow/valid.not.or child.eqz).or
+					((required/active.not.or (child.eq parent)).or
+						(exclusive.and required/exclusive.not)))
+				(then (return false)))
+			(if (call grant_depends_on &flow child parent) (then (return false)))
+			(return true)))
+
+	(fn valid_grant_requirements
+		(:doc "Validate the complete same-child dependency set before changing any edge. All new edges leave the same child, so separate existing-path cycle checks cover their combined publication.")
+		(params (flow &GrantFlow) (child u32) (exclusive bool) (parents &[]u32)) (returns bool)
+		(body
+			(if (flow/valid.not.or child.eqz) (then (return false)))
+			(for
+				(:doc "A rejected later parent cannot leave an earlier parent linked or clear previous acquisition bookkeeping.")
+				(let parent) &parents
+				(body (if ((call grant_requirement_allowed &flow child parent exclusive).not) (then (return false)))))
+			(return true)))
+
+	(fn publish_grant_requirements
+		(:doc "Publish only a complete previously validated dependency set, preserving primary backing authorization and idempotent original edge identities.")
+		(params (flow (mut GrantFlow)) (child u32) (parents &[]u32)) (returns void)
+		(body
+			(let value (call grant_state &flow child))
+			(for
+				(:doc "Duplicate restrictions need no second row and cannot multiply across solver replay.")
+				(let parent) &parents
+				(body
+					(if ((value/parent.not-eq parent).and ((call has_grant_requirement &flow child parent).not))
+						(then (flow/requirements.push (GrantRequirement:new (child child) (parent parent)))))))))
+
+	(fn link_grant_requirements
+		(:doc "Atomically retain all checked outer-path obligations without upgrading permission or changing backing authority. The producer separately proves current value, exact path and access compatibility.")
+		(params (flow (mut GrantFlow)) (child u32) (parents &[]u32)) (returns bool)
+		(body
+			(let value (call grant_state &flow child))
+			(if (value/active.not.or ((call valid_grant_requirements &flow child value/exclusive &parents).not)) (then (return false)))
+			(call publish_grant_requirements (&mut flow) child &parents)
+			(return true)))
+
+	(fn link_grant_requirement
+		(:doc "Retain one checked outer-path obligation after the same validation as complete-set publication.")
+		(params (flow (mut GrantFlow)) (child u32) (parent u32)) (returns bool)
+		(body
+			(let value (call grant_state &flow child))
+			(if (value/active.not.or ((call grant_requirement_allowed &flow child parent value/exclusive).not)) (then (return false)))
+			(if
+				(:doc "Identical original dependency publication is idempotent and cannot grow with solver replay.")
+				((value/parent.eq parent).or (call has_grant_requirement &flow child parent))
+				(then (return true)))
+			(flow/requirements.push (GrantRequirement:new (child child) (parent parent)))
+			(return true)))
 )
