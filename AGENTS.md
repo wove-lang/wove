@@ -123,6 +123,16 @@ that purpose explicitly.
 | Inject a fault at the fixture's recorded owned path, prove it fired, then check the intended error and preserved bytes. | Guess a generated filename or accept any nonzero exit as proof of the intended failure. |
 | Compare complete published artifacts using their existing inventory and verify prior inputs survive failure. | Freeze a generation manifest or assert a private file layout in an unrelated behavior test. |
 
+Dedicated diagnostic fixtures keep exact JSON and human output when wording,
+serialization or explanatory evidence is their stated contract. Feature rejection
+fixtures may opt into focused assertions for their intended boundary: retain the
+exit status, empty stdout, diagnostic count and framing, error namespace, code,
+and exact primary source location. Use unique staged byte anchors and JSON
+pointers for primary coordinates; a regex may match an unrelated note instead.
+Retain exact diagnostic coverage in its dedicated suite before moving a feature
+case to focused assertions. Keep meaningful reason/type/ownership checks and all
+artifact, preservation and execution contracts.
+
 Keep dedicated capacity/boundary tests and tightly guarded fault injection where
 that boundary is the contract. Mutation paths must belong to the fixture; record
 the intended failure cause and verify the mutation actually occurred.

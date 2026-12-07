@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 
 # Keep sibling helpers available when controls load this runner through importlib.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from host_recipe import check_step, read_recipe, snapshot, resolve
+from host_recipe import check_step, read_recipe, snapshot, resolve, check_json
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "support/native"))
 from artifacts import module_inventory
 
@@ -107,11 +107,32 @@ def check_timing(label, stderr, expected):
 	return b"".join(lines[:-1])
 
 
+# Freeze generic assertion values from staged inputs, retaining unique byte-anchor checks.
+def diagnostic_checks(value, root, compiler, values):
+	# List values retain their assertion order.
+	if isinstance(value, list):
+		return [diagnostic_checks(item, root, compiler, values) for item in value]
+	# Resolve anchors before recursively visiting ordinary assertion objects.
+	if isinstance(value, dict):
+		# Byte offsets require unique staged needles before generic value resolution.
+		if set(value) == {"offset"}:
+			return source_offset(value, root, compiler, values)
+		prepared = {key: diagnostic_checks(item, root, compiler, values) for key, item in value.items()}
+		return resolve(prepared, root, str(compiler), values or {})
+	return resolve(value, root, str(compiler), values or {})
+
+
 # Resolve explicit source-bound anchors from staged bytes before the command can touch inputs.
 def diagnostic_expectation(diagnostic, root, compiler, values):
 	if diagnostic == "-":
 		return diagnostic
 	records = json.loads(diagnostic)
+	# Only the explicit count/checks envelope opts out of full packet equality.
+	if isinstance(records, dict) and "checks" in records:
+		if (set(records) != {"count", "checks"} or type(records["count"]) is not int
+			or records["count"] < 1 or not isinstance(records["checks"], list) or not records["checks"]):
+			raise ValueError(f"invalid focused diagnostic expectation {records!r}")
+		return {"count": records["count"], "checks": diagnostic_checks(records["checks"], root, compiler, values)}
 	# Every unanchored packet field remains an exact part of the existing comparison.
 	for record in records if isinstance(records, list) else [records]:
 		location = record.get("location", {})
@@ -132,10 +153,17 @@ def check_phase(label, phase, result, expected, fixtures, diagnostic="-"):
 	# Compare one compact JSON record per line, retaining the order of check entries.
 	if diagnostic != "-":
 		records = json.loads(diagnostic) if isinstance(diagnostic, str) else diagnostic
-		if not isinstance(records, list):
-			records = [records]
-		assert stderr.count(b"\n") == len(records), (label, phase, stderr)
-		assert [json.loads(line) for line in stderr.splitlines()] == records, (label, phase, stderr)
+		# Generic JSON pointers address primary and related fields independently.
+		if isinstance(records, dict) and "checks" in records:
+			lines = stderr.splitlines(keepends=True)
+			assert len(lines) == records["count"] and all(line.endswith(b"\n") for line in lines), (label, phase, stderr)
+			check_json([json.loads(line) for line in lines], records["checks"], fixtures, "", {})
+		# Retain the original whole-packet comparison for every ordinary diagnostic cell.
+		else:
+			if not isinstance(records, list):
+				records = [records]
+			assert stderr.count(b"\n") == len(records), (label, phase, stderr)
+			assert [json.loads(line) for line in stderr.splitlines()] == records, (label, phase, stderr)
 	# A byte-level snapshot can additionally check the original formatting.
 	if diagnostic == "-" or "stderr" in expected:
 		check_stream(label, phase, "stderr", stderr, expected.get("stderr", ""), fixtures)
