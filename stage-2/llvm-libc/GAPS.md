@@ -60,7 +60,7 @@ remains open.
 | `netinet/in.h` | Native address/port values, opaque IPv6 predicates and readonly unspecified/loopback objects | IPv6 union/byte views, initializer macros and further packet layouts |
 | `netdb.h` | Enumeration controls, copied error messages, and scalar error constants | Static database records and linked address-info result ownership |
 | `net/if.h` | Native unsigned interface index lookup | Interface lists, retained names, and name-buffer extents |
-| `mqueue.h` | Native descriptor/attribute types, close/unlink, and get/set attributes | Queue creation, data buffers, and retained notifications |
+| `mqueue.h` | Native descriptor/attribute types, close/unlink, and get/set attributes | Queue creation, timed transfers, and retained notifications |
 | `arpa/inet.h` | Checked IPv4 parse and native-width byte-order conversions | Static formatting results and address buffer contracts |
 
 `strxfrm` writes a bounded mutable byte view and preserves its native `size_t`
@@ -1016,8 +1016,24 @@ its own queue descriptor, checks that the other supplied fields are ignored,
 compares previous and queried attributes, restores flags with a null previous
 output, and closes/unlinks the queue. An invalid descriptor compares raw status
 and `errno` against C. The queue handle keeps its existing caller-managed lifetime;
-creation, message buffers and retained notifications remain separate.
+creation, timed transfers and retained notifications remain separate.
 [Native queue-attribute reference](https://man7.org/linux/man-pages/man3/mq_setattr.3.html)
+
+The Linux `mq_send` / `mq_receive` declarations reuse canonical `unistd.Size`
+(`size_t`) and `unistd.SignedSize` (`ssize_t`). The existing `c-ext-bytes`
+adapter checks the exact captured native count against the actual shared or
+writable byte view before native entry, including high-bit counts. Libc owns
+the queue's `mq_msgsize` and `EMSGSIZE` behavior. Receive writes a separate
+exclusive `u32` priority slot; neither loan is retained and Queue remains
+caller-managed. The Linux-only fixture extends the existing isolated queue
+setup and runner with priority/payload, zero/short/full messages, nonblocking
+empty/full errors, exact native failure comparisons, owner boundary canaries,
+post-call reuse and close/unlink on normal and early paths. Native execution
+requires a real Linux target; Darwin omission and seed-only CI are not runtime
+qualification. Timed operations, queue creation and notifications remain separate.
+[Native receive contract](https://man7.org/linux/man-pages/man3/mq_receive.3.html) ·
+[Native send contract](https://man7.org/linux/man-pages/man3/mq_send.3.html)
+
 
 ## Bundled `<pthread.h>` scalar queries
 
