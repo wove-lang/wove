@@ -512,11 +512,19 @@ wall-clock monotonicity or equality of separate readings is assumed.
 Resolution and unsupported-base outcomes compare native statuses and initialized
 field effects. Private oracle owners cover normal, partial and early cleanup.
 
-`clock()` and `CLOCKS_PER_SEC` remain a separate identity/export choice.
-The existing time provider's `Clock` means `clockid_t`; native `clock_t` is
-currently `ClockTicks` in `<sys/times.h>`. A future standard CPU-time slice
-must choose canonical placement and preserve existing identities rather than
-silently reusing `Clock` or defining a duplicate nominal alias.
+The standard `<time.h>` provider owns canonical `ClockTicks` (`clock_t`)
+and exposes `clock` and `CLOCKS_PER_SEC` through that identity. POSIX
+`<sys/times.h>` privately imports the same type for `ProcessTimes` and
+`times`; it does not re-export the imported spelling. Consumers select
+`ClockTicks` directly from `<time.h>`. `Clock` remains the distinct
+`clockid_t` identity. Each API retains its native units: the `clock` scale
+must not be applied to POSIX `times` counts.
+
+Both fixture origins compare typed results, the native unavailable sentinel
+and the declared tick scale with native calls. Immediate native brackets
+allow counter wrap and unavailable samples without signed differences,
+positive-duration requirements, sleeps or timing thresholds. No native width,
+signedness, layout or function prototype is hardcoded in these controls.
 
 ## Bundled floating-point environment coverage
 
@@ -764,7 +772,7 @@ C11, C17, and C23 profiles with Apple Clang 21 and LLVM Clang 22.
 
 | Native members | Bridge contract |
 | --- | --- |
-| `clock_t` | `ClockTicks` keeps the native typedef, including its signedness. The error sentinel has the native value of `(clock_t)-1`. |
+| `clock_t` | Canonical `time.ClockTicks` is imported privately by sys/times and keeps the native typedef, including its signedness. The error sentinel has the native value of `(clock_t)-1`. |
 | `struct tms`, `tms_utime`, `tms_stime`, `tms_cutime`, and `tms_cstime` | The caller owns the complete native record. Each field uses the same native tick type. The fixture seeds four distinct values above 32 bits in C and verifies each Wove projection separately. |
 | `times` | C fills the four CPU time fields through a mutable loan and returns the raw native value. The bundled and project fixtures compare the result with direct C calls, confirm that C overwrote the seeded sentinel in all four fields, and pass the native error sentinel through the same scalar ABI. |
 
@@ -984,9 +992,9 @@ Destination-returning memory writers still need generic result extents and
 parameter provenance. Interior-pointer string searches cannot return loans
 into temporary checked-C-string backing; tokenizers also retain mutable state.
 Wide memory aliases and restartable `mbstate_t` conversion contracts remain
-separate. `clock` and `CLOCKS_PER_SEC` retain the canonical-identity choice
-described above: `time.Clock` is `clockid_t`, while `sys/times.ClockTicks` is
-`clock_t`; neither name may be silently substituted or duplicated.
+separate. `clock` and `CLOCKS_PER_SEC` use canonical `time.ClockTicks`
+(`clock_t`), also privately imported by sys/times. `time.Clock` remains
+`clockid_t`; neither identity is substituted or duplicated.
 
 ## Native scheduling parameters and message-queue attributes
 
@@ -2495,8 +2503,8 @@ Cross-target object compilation is recorded separately from Linux execution.
 No elapsed-time threshold or forced interruption is used, and this slice makes
 no claim to test signal interruption or privileged successful clock updates.
 
-`clock()`/`CLOCKS_PER_SEC` retain the canonical `ClockTicks` placement/export
-decision documented above. Calendar record operations and formatting need
+`clock()`/`CLOCKS_PER_SEC` use canonical `time.ClockTicks` as documented
+above; sys/times imports that same identity privately. Calendar record operations and formatting need
 their own declared `struct tm` surface and native member evidence; they are
 not reclassified here as missing scalar ABI machinery. Static calendar results,
 returned text/interior aliases and retained timer notification state keep their
