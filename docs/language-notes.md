@@ -1067,3 +1067,10 @@ isolated with `--no-defaults`.
 `false` for canonical `(bool true)` and `(bool false)` values. It is enabled by
 default; `--no-defaults` disables it unless explicitly selected. Metadata-bearing
 forms and fields named `bool`, `true` or `false` retain their owning structure.
+
+`format --compact-integers` (profile `format.compactIntegers`) emits integer
+suffixes such as `42u32` for explicit primitive integer literals. All signed and
+unsigned widths from 8 through 256 bits are supported. Magnitude, radix and
+separators are preserved. Floats, characters and metadata-bearing literal forms
+retain their explicit form. This rule is enabled by default and follows the same
+`--no-defaults` and explicit-option precedence as boolean compaction.
