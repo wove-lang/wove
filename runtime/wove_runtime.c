@@ -325,6 +325,17 @@ wvrt_slice wvrt_c_buffered_string(wvrt_slice wvrt_bytes, const char *wvrt_value,
 	return wvrt_tail;
 }
 
+// Distinguish a null native field from a checked, possibly empty caller-backed string.
+wvrt_optional_slice wvrt_c_buffered_nullable_string(wvrt_slice wvrt_bytes, const char *wvrt_value,
+	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
+	// Absence evaluates no string operation and publishes no accessible payload.
+	if (wvrt_value == NULL) {
+		return (wvrt_optional_slice){false, {0}};
+	}
+	wvrt_slice wvrt_view = wvrt_c_buffered_string(wvrt_bytes, wvrt_value, wvrt_file, wvrt_start, wvrt_end);
+	return (wvrt_optional_slice){true, wvrt_view};
+}
+
 // Copy the exact pointer representation from a potentially unaligned native table.
 static char *wvrt_buffered_string_pointer(const unsigned char *wvrt_slot) {
 	char *wvrt_value;
