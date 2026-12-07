@@ -1178,6 +1178,15 @@ $(NAMING_FACTS): tests/stage-2/emit/naming/supplied.wove $(TEST_COMPILER) $(COMP
 test-native-fmt: test-native-fmt-function-headers test-native-fmt-condition-headers test-metadata-positions test-native-fmt-doc-strings test-native-fmt-expect-lines test-native-fmt-branch-lines test-native-fmt-compact-types test-native-fmt-defaults test-native-fmt-metadata-lines test-native-fmt-group-uses test-native-fmt-function-lines test-native-fmt-body-lines test-native-fmt-struct-lines
 	sh "$(NATIVE_CLI_FIXTURES)/fmt/check.sh" "$(PYTHON)" "$(abspath $(TEST_COMPILER))"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/callers/cases.jsonc"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/canonical/cases.jsonc"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/compact/booleans.jsonc"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/compact/integers.jsonc"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/compact/fields.jsonc"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/compact/indexes.jsonc"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/compact/ranges.jsonc"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/compact/structs.jsonc"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/compact/arrays.jsonc"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/compact/borrows.jsonc"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/numeric/cases.jsonc"
 
 # Verify compact type spelling and parsed type identity independently of other layout rules.
@@ -2187,3 +2196,39 @@ test-native-fmt-condition-headers: $(TEST_COMPILER) $(SOURCE_SCAN)
 test-native-fmt-function-headers: $(TEST_COMPILER) $(SOURCE_SCAN)
 	$(PYTHON) tests/stage-2/check_streams.py --render-rewrites --render-function-headers "$(SOURCE_SCAN)" "$(NATIVE_CLI_FIXTURES)/fmt/layout/function-headers.tsv"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/layout/function-headers.jsonc"
+
+# Protect canonical source serialization, explicit literal bytes, idempotence and semantic-gap boundaries.
+.PHONY: test-stage-2-format-canonical
+test-stage-2-utilities: test-stage-2-format-canonical
+test-stage-2-format-canonical: $(STAGE2)/format/canonical
+	"$(STAGE2)/format/canonical" tests/stage-2/format/expanded.wove > "$(STAGE2)/format/expanded.wove"
+	cmp tests/stage-2/format/expanded.canonical.wove "$(STAGE2)/format/expanded.wove"
+	"$(STAGE2)/format/canonical" "$(STAGE2)/format/expanded.wove" > "$(STAGE2)/format/second.wove"
+	cmp "$(STAGE2)/format/expanded.wove" "$(STAGE2)/format/second.wove"
+	"$(STAGE2)/format/canonical" tests/stage-2/format/allocations.wove > "$(STAGE2)/format/allocations.wove"
+	cmp tests/stage-2/format/allocations.canonical.wove "$(STAGE2)/format/allocations.wove"
+	"$(STAGE2)/format/canonical" "$(STAGE2)/format/allocations.wove" > "$(STAGE2)/format/allocations-second.wove"
+	cmp "$(STAGE2)/format/allocations.wove" "$(STAGE2)/format/allocations-second.wove"
+	"$(STAGE2)/format/canonical" tests/stage-2/format/native.wove > "$(STAGE2)/format/native.wove"
+	cmp tests/stage-2/format/native.canonical.wove "$(STAGE2)/format/native.wove"
+	"$(STAGE2)/format/canonical" "$(STAGE2)/format/native.wove" > "$(STAGE2)/format/native-second.wove"
+	cmp "$(STAGE2)/format/native.wove" "$(STAGE2)/format/native-second.wove"
+	cp tests/stage-2/format/literal.h "$(STAGE2)/format/literal.h"
+	"$(STAGE2)/format/canonical" tests/stage-2/format/macro.wove > "$(STAGE2)/format/macro.wove"
+	cmp tests/stage-2/format/macro.canonical.wove "$(STAGE2)/format/macro.wove"
+	"$(STAGE2)/format/canonical" "$(STAGE2)/format/macro.wove" > "$(STAGE2)/format/macro-second.wove"
+	cmp "$(STAGE2)/format/macro.wove" "$(STAGE2)/format/macro-second.wove"
+	"$(STAGE2)/format/canonical" tests/stage-2/format/boolean-names.wove > "$(STAGE2)/format/boolean-names.wove"
+	cmp tests/stage-2/format/boolean-names.canonical.wove "$(STAGE2)/format/boolean-names.wove"
+	"$(STAGE2)/format/canonical" "$(STAGE2)/format/boolean-names.wove" > "$(STAGE2)/format/boolean-names-second.wove"
+	cmp "$(STAGE2)/format/boolean-names.wove" "$(STAGE2)/format/boolean-names-second.wove"
+	@status=0; "$(STAGE2)/format/canonical" tests/stage-2/format/generic.wove > "$(STAGE2)/format/gap-output" 2> "$(STAGE2)/format/gap-diagnostic" || status=$$?; test "$$status" -eq 24
+	test ! -s "$(STAGE2)/format/gap-output"
+	test "$$(cat "$(STAGE2)/format/gap-diagnostic")" = value.gt
+
+# Compile the semantic serialization contract through the shared final compiler with native bounds sanitizers.
+$(STAGE2)/format/canonical: tests/stage-2/format/canonical.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"

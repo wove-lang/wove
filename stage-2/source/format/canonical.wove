@@ -1,0 +1,268 @@
+(module format_canonical
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Serialize semantic source structure with checked operation identities before applying any optional formatting rule.")
+
+	(use wove-file "../scan.wove" (only (type SourceNode) is_metadata_form))
+	(use wove-file "../module.wove" (only form_parts))
+	(use wove-file "../receiver_words.wove" (only is_receiver_head checked_receiver_separator (value type_new_head) (value type_alloc_head)))
+	(use wove-file "../field_paths.wove" (only (value field_path_get_head)))
+	(use wove-file "../postfix.wove" (only (value index_get_head) (value index_range_head)))
+	(use wove-file "../borrows.wove" (only (value bare_shared_borrow_head) (value shared_type_prefix_head)))
+	(use wove-file "../array_receivers.wove" (only (value array_type_operation_head)))
+	(use wove-file "../receiver_edits.wove" (only write_receiver_namespace))
+	(use wove-file "../../scalar/expression_rows.wove" (only (type ScalarExpression) receiver_fact_type))
+	(use wove-file "../../scalar/receivers.wove" (only read_receiver_conversion))
+	(use wove-file "../numeric_ops.wove" (only (type NamedConversion)))
+	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord) is_record_type record_index is_enum_layout))
+	(use wove-file "../../scalar/syntax.wove" (only entry_keyword enum_operands receiver_assignment (value enum_short_kind)))
+	(use wove-file "./arrays.wove" (only canonical_allocation_element))
+	(use wove-file "./literals.wove" (only canonical_literal_atom canonical_literal_fact write_canonical_literal))
+	(use wove-file "../../text/write_result.wove" (only (type WriteResult) written_offset write_failed write_failure))
+	(use wove-file "../../text/bytes.wove" (only write_byte))
+	(use wove-file "../../json/text.wove" (only (as json_keyword write_fragment)))
+
+	(use wove-file "../edits.wove" (only (type SourceEdit)))
+
+	(let assignment "set")
+	(let native_conversion "int:convert ")
+	(let field_get "struct:get")
+	(let index_get "[]:get")
+	(let index_range "[]:range")
+	(let shared "&")
+	(let array_namespace "[]")
+	(let struct_new "struct:new")
+	(let enum_new "enum:new")
+	(let struct_alloc "struct:alloc")
+	(let enum_alloc "enum:alloc")
+
+	(struct CanonicalResult
+		(:doc "Return complete bytes or the original source span whose canonical spelling was unavailable.")
+		(fields (written u32) (error u32) (start u32) (end u32)))
+
+	(fn canonical_result
+		(:doc "Keep diagnostic coordinates in the same source arena as the semantic nodes.")
+		(params (written u32) (error u32) (node SourceNode)) (returns CanonicalResult)
+		(body (return (CanonicalResult:new (written written) (error error) (start node/start) (end node/end)))))
+
+	(fn canonical_native_conversion
+		(:doc "Reuse the checked native integer receiver's exact conversion catalog when a builtin namespace cannot spell its declared source type.")
+		(params (source &[]u8) (head SourceNode) (fact ScalarExpression)) (returns NamedConversion)
+		(body
+			(let absent NamedConversion:alloc)
+			(if fact/start.not-eqz (then (return absent)))
+			(let separator (call checked_receiver_separator &source head/start head/end head/kind))
+			(if separator/known.not (then (return absent)))
+			(let conversion (call read_receiver_conversion &source separator/value.inc head/end (call receiver_fact_type fact)))
+			(if (conversion/kind.to-i32.not-eq fact/target) (then (return absent)))
+			(return conversion)))
+
+	(fn canonical_head_available
+		(:doc "Typed synthetic heads require committed checker facts; a specialization cannot supply the source template's missing decision.")
+		(params (source &[]u8) (head SourceNode) (fact ScalarExpression) (owner ScalarExpression)) (returns bool)
+		(body
+			(if
+				(:doc "The namespace serializer must support the checked family; an absent mapping is a semantic capability gap rather than output exhaustion.")
+				(call is_receiver_head head/kind)
+				(then
+					(if (fact/kind.not-eqz.or fact/target.not-gtz) (then (return false)))
+					(let-mut scratch ([]u8:alloc 32u32))
+					(let namespace (call write_receiver_namespace fact/start (call receiver_fact_type fact) (&mut scratch) (call written_offset 0u32)))
+					(if namespace/complete (then (return true)))
+					(let conversion (call canonical_native_conversion &source head fact))
+					(return conversion/kind.gtz)))
+			(if
+				(:doc "A nominal constructor needs the checked source layout before its explicit namespace can be chosen.")
+				((head/kind.eq type_new_head).or (head/kind.eq type_alloc_head))
+				(then (return (owner/kind.gtz.and (call is_record_type owner/type)))))
+			(return true)))
+
+	(fn write_canonical_head
+		(:doc "Map synthetic source heads to explicit operations using the compiler's checked type and family, never their anchor bytes as a token.")
+		(params (source &[]u8) (head SourceNode) (fact ScalarExpression) (owner ScalarExpression)
+			(records &[]ScalarRecord) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
+		(body
+			(if (head/kind.eq field_path_get_head) (then (return (call write_fragment (&mut output) start &field_get))))
+			(if (head/kind.eq index_get_head) (then (return (call write_fragment (&mut output) start &index_get))))
+			(if (head/kind.eq index_range_head) (then (return (call write_fragment (&mut output) start &index_range))))
+			(if
+				(:doc "Both shared prefix roles serialize to the existing explicit ampersand form.")
+				((head/kind.eq bare_shared_borrow_head).or (head/kind.eq shared_type_prefix_head))
+				(then (return (call write_fragment (&mut output) start &shared))))
+			(if
+				(:doc "The static array receiver already contains its canonical colon suffix and a separate complete type operand.")
+				(head/kind.eq array_type_operation_head)
+				(then
+					(let prefix (call write_fragment (&mut output) start &array_namespace))
+					(return (call write_fragment (&mut output) prefix &source[head/start..head/end]))))
+			(if
+				(:doc "Nominal constructors select the namespace from their checked layout and keep the original visible type operand.")
+				((head/kind.eq type_new_head).or (head/kind.eq type_alloc_head))
+				(then
+					(let enum (call is_enum_layout records[(call record_index owner/type).to-u32]))
+					(if
+						(:doc "Default allocation and field construction retain their distinct explicit operation names.")
+						(head/kind.eq type_alloc_head)
+						(then
+							(if enum (then (return (call write_fragment (&mut output) start &enum_alloc))))
+							(return (call write_fragment (&mut output) start &struct_alloc))))
+					(if enum (then (return (call write_fragment (&mut output) start &enum_new))))
+					(return (call write_fragment (&mut output) start &struct_new))))
+			(if
+				(:doc "The ordinary receiver catalog supplies the namespace; the validated operation suffix keeps its exact existing meaning.")
+				(call is_receiver_head head/kind)
+				(then
+					(let separator (call checked_receiver_separator &source head/start head/end head/kind))
+					(if separator/known.not (then (return (call write_failed))))
+					(let-mut scratch ([]u8:alloc 32u32))
+					(let namespace (call write_receiver_namespace fact/start (call receiver_fact_type fact) (&mut scratch) (call written_offset 0u32)))
+					(if
+						(:doc "A declared native integer converts through the existing explicit int:convert form while retaining its exact checked destination type.")
+						namespace/complete.not
+						(then
+							(let conversion (call canonical_native_conversion &source head fact))
+							(let prefix (call write_fragment (&mut output) start &native_conversion))
+							(return (call write_receiver_namespace 0u32 conversion/type (&mut output) prefix))))
+					(let prefix (call write_fragment (&mut output) start &scratch[0u32..namespace/next]))
+					(let colon (call write_byte (&mut output) prefix 58u8))
+					(return (call write_fragment (&mut output) colon &source[separator/value.inc..head/end]))))
+			(return (call write_fragment (&mut output) start &source[head/start..head/end]))))
+
+	(fn write_canonical_enum
+		(:doc "Expand the existing qualified variant syntax through its ordinary operand reader, keeping both visible names.")
+		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bare bool)
+			(output (mut []u8)) (start WriteResult)) (returns WriteResult)
+		(body
+			(let parts (call enum_operands &source &nodes node 24u32))
+			(if parts/checked/error.gtz (then (return (call write_failed))))
+			(let opening (if bare (then (call write_byte (&mut output) start 40u8)) (else start)))
+			(let prefix (call write_fragment (&mut output) opening &enum_new))
+			(let gap (call write_byte (&mut output) prefix 32u8))
+			(let type (call write_fragment (&mut output) gap &source[parts/qualifier/start..parts/qualifier/end]))
+			(let next (call write_byte (&mut output) type 32u8))
+			(let variant (call write_fragment (&mut output) next &source[parts/variant/start..parts/variant/end]))
+			(if bare (then (return (call write_byte (&mut output) variant 41u8))))
+			(return variant)))
+
+	(fn write_canonical_leaf
+		(:doc "Select one leaf's complete canonical spelling, preserving metadata payloads and using only committed receiver facts.")
+		(params (source &[]u8) (nodes &[]SourceNode) (expressions &[]ScalarExpression)
+			(records &[]ScalarRecord) (index i32) (opaque bool)
+			(output (mut []u8)) (start WriteResult)) (returns WriteResult)
+		(body
+			(let node nodes[index.to-u32])
+			(if opaque (then (return (call write_fragment (&mut output) start &source[node/start..node/end]))))
+			(let fact expressions[index.to-u32])
+			(let parent nodes[node/parent.to-u32])
+			(let owner expressions[node/parent.to-u32])
+			(let assigning ((parent/first_child.eq index).and (call receiver_assignment &source &nodes (call form_parts &source &nodes parent))))
+			(if assigning (then (return (call write_fragment (&mut output) start &assignment))))
+			(if ((call canonical_head_available &source node fact owner).not) (then (return (call write_failure 24u8))))
+			(let literal (call canonical_literal_fact &source &nodes index fact owner))
+			(if literal/error.gtz (then (return (call write_failure literal/error.to-u8))))
+			(if
+				(:doc "Primitive payloads receive their omitted type wrapper before layout rules run.")
+				(call canonical_literal_atom &source node literal/fact)
+				(then (return (call write_canonical_literal &source node literal/fact (&mut output) start))))
+			(if
+				(:doc "The existing enum reader separates the visible qualifier and variant, including bare variant values.")
+				((call entry_keyword &source &nodes index).eq enum_short_kind)
+				(then
+					(let bare (parent/first_child.not-eq index))
+					(let form (if bare (then node) (else parent)))
+					(return (call write_canonical_enum &source &nodes form bare (&mut output) start))))
+			(return (call write_canonical_head &source node fact owner &records (&mut output) start))))
+
+	(fn write_canonical_tree
+		(:doc "Serialize a semantic tree without generated metadata replacements.")
+		(params (source &[]u8) (nodes &[]SourceNode) (expressions &[]ScalarExpression)
+			(records &[]ScalarRecord) (root i32) (output (mut []u8))) (returns CanonicalResult)
+		(body
+			(let edits ([]SourceEdit:alloc 0u32))
+			(let replacement ([]u8:alloc 0u32))
+			(return (call write_canonical_tree_with_edits &source &nodes &expressions &records root
+				-1i32 0u32 &edits 0i32 &replacement (&mut output)))))
+
+	(fn write_canonical_tree_with_edits
+		(:doc "Visit original semantic links without recursion, source whitespace, or optimized expression replacement; metadata payloads remain opaque data.")
+		(params (source &[]u8) (nodes &[]SourceNode) (expressions &[]ScalarExpression)
+			(records &[]ScalarRecord) (root i32) (file i32) (base u32)
+			(edits &[]SourceEdit) (count i32) (replacement &[]u8) (output (mut []u8))) (returns CanonicalResult)
+		(body
+			(let-mut current nodes[root.to-u32]/first_child)
+			(let-mut closing false)
+			(let-mut opening true)
+			(let-mut opaque -1i32)
+			(let-mut written (call written_offset 0u32))
+			(while
+				(:doc "Parent and sibling links delimit the requested file even when metadata links point backwards in the row table.")
+				(current.gt root)
+				(body
+					(let node nodes[current.to-u32])
+					(let allocation_element (if
+						(:doc "Only executable type receivers translate descriptor qualifiers into explicit allocation element operands.")
+						opaque.ltz
+						(then (call canonical_allocation_element &source &nodes current))
+						(else -1i32)))
+					(if (allocation_element.eq -2i32) (then (return (call canonical_result written/next 24u32 node))))
+					(let-mut replaced false)
+					(if
+						(:doc "Caller refresh replaces whole metadata forms in original coordinates, before any file can be published.")
+						closing.not
+						(then
+							(for
+								(:doc "Only this file's exact metadata span may replace the current subtree.")
+								(let index) (range 0i32 count)
+								(body
+									(let edit edits[index.to-u32])
+									(if
+										(:doc "Replace only the complete matching subtree, preserving every unrelated source owner.")
+										((edit/file.eq file).and (((edit/start.add base).eq node/start).and ((edit/end.add base).eq node/end)))
+										(then
+											(if opening.not (then (written.set (call write_byte (&mut output) written 32u8))))
+											(written.set (call write_fragment (&mut output) written &replacement[edit/replacement_start..edit/replacement_end]))
+											(replaced.set true)))))))
+					(if replaced (then (closing.set true)))
+					(if
+						(:doc "Close exactly the form previously entered, including synthetic wrappers whose original spans contain no parentheses.")
+						closing
+						(then
+							(if (replaced.not.and allocation_element.ltz) (then (written.set (call write_byte (&mut output) written 41u8))))
+							(if (opaque.eq current) (then (opaque.set -1i32)))
+							(opening.set false))
+						(else
+							(if opening.not (then (written.set (call write_byte (&mut output) written 32u8))))
+							(if
+								(:doc "Forms emit structure; only their leaf tokens need spelling decisions.")
+								(node/kind.eq 40u32)
+								(then
+									(if
+										(:doc "The allocation's synthetic outer descriptor wrapper contributes neither parentheses nor its array head.")
+										allocation_element.gtz
+										(then (current.set allocation_element) (opening.set true) (continue)))
+									(if (opaque.ltz.and (call is_metadata_form &source &nodes node)) (then (opaque.set current)))
+									(written.set (call write_byte (&mut output) written 40u8))
+									(if written/complete.not (then (return (call canonical_result written/next (if (written/error.gt 1u8) (then written/error.to-u32) (else 16u32)) node))))
+									(current.set node/first_child)
+									(opening.set true)
+									(continue)))
+							(written.set (call write_canonical_leaf &source &nodes &expressions &records current opaque.not-ltz (&mut output) written))
+							(opening.set false)))
+					(if
+						(:doc "Insert new callers metadata only at its checked name or metadata boundary, never within an expression.")
+						((node/kind.not-eq 40u32).or closing)
+						(then
+							(for
+								(:doc "Zero-width replacements attach after the completed owning token or form.")
+								(let index) (range 0i32 count)
+								(body
+									(let edit edits[index.to-u32])
+									(if
+										(:doc "Attach an inserted metadata entry exactly once after its completed original boundary.")
+										((edit/file.eq file).and ((edit/start.eq edit/end).and ((edit/start.add base).eq node/end)))
+										(then (written.set (call write_fragment (&mut output) written &replacement[edit/replacement_start..edit/replacement_end]))))))))
+					(if written/complete.not (then (return (call canonical_result written/next (if (written/error.gt 1u8) (then written/error.to-u32) (else 16u32)) node))))
+					(closing.set node/next_sibling.ltz)
+					(current.set (if closing (then node/parent) (else node/next_sibling)))))
+			(return (call canonical_result written/next 0u32 nodes[root.to-u32]))))
+)
