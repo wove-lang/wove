@@ -162,6 +162,10 @@ declarations, including native declarations and disabled declaration groups.
 `for` body on its own line. Nested expressions and empty bodies retain their
 layout. Fields, parameters and opaque metadata with the name `body` are excluded.
 
+`struct_lines` separates direct struct sections and entries under `fields`,
+including native and disabled declarations. It preserves field order and type
+spelling and ignores struct-shaped metadata payloads.
+
 The result contains the number of bytes written and an error code. Code 0
 means the emitted prefix contains the entire source. Code 16 means the next
 token and its separator could not fit. In either case the prefix ends on a

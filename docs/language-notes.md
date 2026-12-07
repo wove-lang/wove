@@ -899,6 +899,14 @@ expressions retain their layout. It does not expand fields or parameters named
 Combine it with `--function-lines` to also separate the function signature fields
 from the body. `--no-body-lines` overrides a profile that enables this rule.
 
+`wovec format --struct-lines` puts direct struct sections and each entry in
+`fields` on their own lines. It keeps the opening `struct` and name together,
+preserves field order and type spelling, and leaves empty `fields` unchanged.
+It applies to Wove and native declarations, including disabled groups, without
+expanding struct-shaped metadata payloads or parameters named `fields`.
+The profile field is `format.structLines`; `--no-struct-lines` overrides a
+profile that enables it.
+
 These options default to false and can be enabled independently or together.
 `--no-metadata-lines`, `--no-group-uses` and `--no-function-lines` override
 profiles that enable the corresponding rules.
