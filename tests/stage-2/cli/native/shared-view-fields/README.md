@@ -31,3 +31,12 @@ rejection protects the original element contract, and `owner-source-write.wove`
 rejects mutation of a lender retained by the nested descriptor. `element-keys.wove`
 checks adjacent fixed-row and callable element identities through the same
 imported generic holder. The encoder rejects a missing canonical row key.
+
+The owner-row native case also compares direct forwarding with local wrapping,
+source-derived helper results and copied results. It observes one and two owning
+layers under the same shared lender. The paired origin cases reject a different
+formal, local backing and mutation of a lender retained by a helper result.
+Shared indexing still cannot take ownership of an element. The existing
+`provenance_sets/leaf.wove` unit separately checks full nested type identity,
+retained nonempty loans, zero fabricated storage, rejected standalone-owner
+roots, empty/unknown leases, and malformed/cyclic keys.
