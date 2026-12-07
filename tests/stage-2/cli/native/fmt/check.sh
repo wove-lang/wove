@@ -200,3 +200,110 @@ cmp "$data/formatted.wove" "./$long_name"
 
 test -z "$(find . -name '.wovec-fmt.*' -o -name '.wovec-cache')"
 printf '%s\n' 'installed format source, diagnostics, and atomic replacement passed'
+
+# Exercise numeric edits and caller refresh through the same installed formatter and checked project.
+"$python" - "$installed" "$fixtures" "$work" <<'PY'
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+compiler, fixtures, work = map(Path, sys.argv[1:])
+inputs = fixtures.parents[2] / "receiver_edits"
+project = work / "numeric"
+project.mkdir()
+source = project / "main.wove"
+config = project / "wovec.jsonc"
+profiles = {"profiles": [{"name": "default", "format": {"numericReceivers": "short"}},
+                         {"name": "long", "format": {"numericReceivers": "explicit"}}]}
+config.write_text(json.dumps(profiles))
+source.write_bytes((inputs / "numeric-explicit.wove").read_bytes())
+
+# Keep each installed invocation's complete streams and identify the failing public operation.
+def invoke(*argv, expected=0, env=None):
+    result = subprocess.run([compiler, *argv], cwd=project, env=env,
+                            capture_output=True, timeout=30)
+    assert result.returncode == expected, (argv, result.returncode, result.stdout, result.stderr)
+    assert not result.stdout, (argv, result.stdout)
+    return result
+
+# Observe arithmetic, conversion, evaluation order and mutable parameter behavior after each direction.
+def run_native():
+    result = invoke("build", "main.wove", "--jobs", "1", "-o", "program")
+    assert not result.stderr, result.stderr
+    result = subprocess.run([project / "program"], cwd=project, capture_output=True, timeout=30)
+    assert (result.returncode, result.stdout, result.stderr) == (42, b"", b""), result
+
+# Byte-idempotent policies retain the existing file identity after their first complete publication.
+def unchanged_format(*argv):
+    before, inode = source.read_bytes(), source.stat().st_ino
+    result = invoke("format", *argv)
+    assert not result.stderr, result.stderr
+    assert source.read_bytes() == before and source.stat().st_ino == inode, argv
+
+result = invoke("format")
+assert not result.stderr, result.stderr
+short = source.read_bytes()
+assert b"(width.gt " in short and b"(signed.to-u32)" in short, short
+assert b"(next.add " in short and b"0x0001u32" in short, short
+assert b'`keep \\u{raw} ; (width.gt 9u32)`' in short, short
+assert b"(:callers" in short, short
+run_native()
+unchanged_format()
+unchanged_format("--profile", "long", "--numeric-receivers", "preserve")
+
+# Both bare and parenthesized unary receivers expand, including the cross-type conversion.
+assert b"(width.inc)" in short, short
+source.write_bytes(short.replace(b"(width.inc)", b"width.inc")
+                  .replace(b"(signed.to-u32)", b"signed.to-u32"))
+result = invoke("format", "--profile", "long")
+assert not result.stderr, result.stderr
+explicit = source.read_bytes()
+assert b"(u32:gt " in explicit and b"(i64:to-u32 signed)" in explicit, explicit
+assert b"(u32:inc width)" in explicit and b"(u32:add next converted)" in explicit, explicit
+assert b'`keep \\u{raw} ; (width.gt 9u32)`' in explicit and b"0x0001u32" in explicit, explicit
+run_native()
+unchanged_format("--profile", "long")
+
+# Invalid argv values and decoded configuration enums fail before any file is published.
+result = invoke("format", "--numeric-receivers", "guess", expected=1)
+assert source.read_bytes() == explicit, result.stderr
+assert b"guess" in result.stderr or b"invalid" in result.stderr, result.stderr
+bad = {"profiles": [{"name": "default", "format": {"numericReceivers": "guess"}}]}
+config.write_text(json.dumps(bad))
+result = invoke("format", expected=1)
+assert source.read_bytes() == explicit and result.stderr, result.stderr
+config.write_text(json.dumps(profiles))
+
+# An unavailable complete check never publishes a whitespace-only replacement.
+no_tool = {**os.environ, "CLANG": str(work / "missing-clang")}
+result = invoke("format", expected=1, env=no_tool)
+assert b"numeric receiver rewrite unavailable" in result.stderr, result.stderr
+assert source.read_bytes() == explicit, result.stderr
+result = invoke("format", "--numeric-receivers", "short", "main.wove", expected=1)
+assert b"numeric receiver rewrite unavailable" in result.stderr, result.stderr
+assert source.read_bytes() == explicit, result.stderr
+
+# A later unproved authored template rejects every staged edit, including another selected file's layout.
+source.write_bytes((inputs / "numeric-generic-explicit.wove").read_bytes())
+other = project / "a.wove"
+other.write_bytes(b'(module other (:copyright "Copyright (c) 2026 wove contributors") '
+                  b'(:license "SPDX-License-Identifier: MIT OR Apache-2.0") '
+                  b'(fn helper (params (x u32)) (returns u32) (body (return (u32:inc x)))))')
+before, other_before = source.read_bytes(), other.read_bytes()
+result = invoke("format", expected=1)
+assert source.read_bytes() == before and other.read_bytes() == other_before, result.stderr
+records = [json.loads(line) for line in result.stderr.splitlines() if line.startswith(b"{")]
+assert len(records) == 1 and records[0]["code"] == 24, result.stderr
+span = records[0]["location"]
+assert before[span["start"]:span["end"]] == b"u32:gt", result.stderr
+other.unlink()
+
+# The numeric policy leaves nonnumeric bindings, computed operands and complete chains unchanged.
+source.write_bytes((inputs / "numeric-unsupported.wove").read_bytes())
+result = invoke("format", "--numeric-receivers", "preserve")
+assert not result.stderr, result.stderr
+unchanged_format("--numeric-receivers", "short")
+unchanged_format("--numeric-receivers", "explicit")
+PY
