@@ -60,3 +60,8 @@ The three verified-read cases stage the declared compiler source boundary this
 way while retaining their exact flags, verified-read checks and native results.
 `tests/support/native/staging_test.py` protects the generic filesystem contract,
 including ordinary added dependencies, boundaries, budgets and explicit inputs.
+
+Query phases snapshot expanded staged file paths, so existing byte anchors and
+individual-file preservation assertions also work with tree inputs. The aliased
+Wove import case uses a tree input with its original checked-function and caller
+queries and native result.

@@ -159,7 +159,10 @@ class StagingTests(unittest.TestCase):
                    'hard': {'hardlink': 'inputs/one.alpha'},
                    'symbolic': {'symlink': 'inputs/nested/two.beta'}}
         source_before = snapshot(self.source)
-        stage_files(self.root, self.fixtures, entries)
+        staged = stage_files(self.root, self.fixtures, entries)
+        self.assertEqual(set(staged), {'inputs/one.alpha', 'inputs/nested/two.beta',
+                                      'header.data', 'raw', 'hard', 'symbolic'})
+        self.assertTrue(all((self.root / name).is_file() for name in staged))
         self.assertEqual((self.root / 'header.data').read_bytes(), b'opaque explicit fixture')
         self.assertEqual((self.root / 'raw').read_bytes(), b'\0\xff')
         self.assertEqual((self.root / 'hard').stat().st_ino, (self.root / 'inputs/one.alpha').stat().st_ino)

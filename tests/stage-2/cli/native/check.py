@@ -415,10 +415,10 @@ def check_case(compiler, clang, runtime, fixtures, row, values=None):
 		physical = str(root.resolve())
 		entries = {path.replace("{workspace}", physical): source for path, source in json.loads(inputs).items()}
 		# Stage only declared files or bounded source trees before resolving any source-bound assertions.
-		stage_files(root, fixtures, entries)
+		staged_files = stage_files(root, fixtures, entries)
 
 		diagnostic = diagnostic_expectation(diagnostic, root, compiler, values)
-		query_before = {name: snapshot(root / name) for name in entries} if queries else {}
+		query_before = {name: snapshot(root / name) for name in staged_files} if queries else {}
 		# Existing C paths can also be Wove inputs. A failed command must preserve their bytes.
 		existing_c = {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*.c") if path.is_file()}
 		stages = {path.relative_to(root): path.read_bytes() for path in root.rglob("main.c.*") if path.is_file()}

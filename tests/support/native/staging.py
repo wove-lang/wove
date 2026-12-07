@@ -127,9 +127,10 @@ def stage_source_tree(plan):
         raise
 
 
-# Preserve the existing explicit file/hex/link behavior while adding one opt-in bounded tree descriptor.
+# Preserve explicit file/hex/link behavior and return the staged file spellings for query snapshots.
 def stage_files(root, fixtures, entries):
     plans = {}
+    staged = []
     # Validate all bulk trees before staging even an unrelated explicit file.
     for destination, source in entries.items():
         if isinstance(source, dict) and 'tree' in source:
@@ -140,6 +141,8 @@ def stage_files(root, fixtures, entries):
         path.parent.mkdir(parents=True, exist_ok=True)
         if destination in plans:
             stage_source_tree(plans[destination])
+            staged.extend((Path(destination) / relative).as_posix()
+                          for _, relative, _ in plans[destination][2])
         elif isinstance(source, dict):
             if 'hex' in source:
                 path.write_bytes(bytes.fromhex(source['hex']))
@@ -147,9 +150,12 @@ def stage_files(root, fixtures, entries):
                 raise ValueError(f'unknown native fixture data for {destination}')
         else:
             shutil.copyfile(fixtures / source, path)
+        if destination not in plans:
+            staged.append(destination)
     # Existing link descriptors still resolve only after all regular inputs have been staged.
     for destination, source in entries.items():
         if isinstance(source, dict) and 'hardlink' in source:
             os.link(root / source['hardlink'], root / destination)
         elif isinstance(source, dict) and 'symlink' in source:
             (root / destination).symlink_to(source['symlink'])
+    return tuple(staged)
