@@ -1,0 +1,160 @@
+(module diagnostic_argv_options
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Prepare original option-failure meaning and quoted byte views once, without reparsing argv or resolving an option.")
+
+	(use wove-file "./context.wove" (only (value argv_unknown_option) (value argv_missing_value) (value argv_invalid_value)))
+
+	(use wove-file "./record.wove" (only (type Diagnostic)))
+
+	(use wove-file "./argv_facts.wove" (only (type ArgvOptionFacts)))
+
+	(use wove-file "../text/utf8.wove" (only has_invalid_utf8))
+
+	(use wove-file "../text/write_result.wove" (only (type WriteResult) written_offset))
+
+	(use wove-file "../text/copy.wove" (only write_bytes))
+
+	(use wove-file "../json/text.wove" (only json_quoted))
+
+	(let unknown_reason "argv.unknown_option")
+	(let missing_reason "argv.missing_value")
+	(let invalid_reason "argv.invalid_value")
+	(let unknown_prefix "unknown option ")
+	(let option_prefix "option ")
+	(let invalid_prefix "invalid value ")
+	(let for_option " for option ")
+	(let missing_suffix " requires a value")
+	(let no_value_suffix " does not take a value")
+	(let help_prefix "Run wovec help ")
+	(let help_suffix " to see available options.")
+	(let supply_prefix "Supply ")
+	(let supply_suffix " after this option.")
+	(let use_prefix "Use ")
+	(let period ".")
+	(let no_value_help "Use this option without a value.")
+
+	(fn is_argv_option_reason
+		(:doc "Keep the three explicit option causes separate from every numeric argv or source code overlap.")
+		(params (reason u32)) (returns bool)
+		(body (return ((reason.eq argv_unknown_option).or ((reason.eq argv_missing_value).or (reason.eq argv_invalid_value))))))
+
+	(fn has_argv_option_facts
+		(:doc "Validate only the retained failure shape, namespace and owned-view bounds; actual option/validation authority belongs to the original parser.")
+		(params (diagnostic Diagnostic) (source &[]u8) (available bool) (expected &[]u8)) (returns bool)
+		(body
+			(let reason diagnostic/context/reason)
+			(let facts diagnostic/context/argv_option)
+			(if
+				(:doc "A source record, warning, absent argv index or unrelated producer cannot acquire option meaning.")
+				((diagnostic/warning.or (diagnostic/location.not-eq 2u32)).or
+					(diagnostic/file.not-ltz.or (diagnostic/argv_index.ltz.or
+						((facts/argv_index.not-eq diagnostic/argv_index).or available.not))))
+				(then (return false)))
+			(if
+				(:doc "Require the unchanged public code for this exact semantic cause, rather than a blanket argv-code match.")
+				(((reason.eq argv_unknown_option).and (diagnostic/code.eq 1u32)).or
+					(((reason.eq argv_missing_value).and (diagnostic/code.eq 2u32)).or
+						((reason.eq argv_invalid_value).and (diagnostic/code.eq 3u32))))
+				(then)
+				(else (return false)))
+			(if
+				(:doc "All required views are nonempty original intervals in the checked private argv arena.")
+				((facts/command_start.not-lt facts/command_end).or
+					((facts/option_start.not-lt facts/option_end).or
+						((facts/argument_start.not-lt facts/argument_end).or
+							((source.len.lt facts/command_end).or
+								((source.len.lt facts/option_end).or (source.len.lt facts/argument_end))))))
+				(then (return false)))
+			(if
+				(:doc "The selected command precedes this option. An attached token contains its option, while a separate bad value follows it.")
+				((facts/command_end.gt facts/option_start).or
+					(((facts/argument_start.le facts/option_start).and (facts/option_end.le facts/argument_end)).or
+						((reason.eq argv_invalid_value).and (facts/option_end.le facts/argument_start))).not)
+				(then (return false)))
+			(if
+				(:doc "Validate only selected UTF-8 views; unrelated later malformed bytes must not replace the first argument failure.")
+				((call has_invalid_utf8 &source[facts/command_start..facts/command_end]).or
+					((call has_invalid_utf8 &source[facts/option_start..facts/option_end]).or
+						(call has_invalid_utf8 &source[facts/argument_start..facts/argument_end])))
+				(then (return false)))
+			(if
+				(:doc "An unknown option has no selected kind/form/rule or invented value/expected grammar.")
+				(reason.eq argv_unknown_option)
+				(then (return ((facts/rule.eq -1i32).and (facts/kind.eqz.and
+					(facts/form.eqz.and (facts/value_known.not.and expected.len.eqz)))))))
+			(if
+				(:doc "A recognized value contract is frozen before packet layout and must remain valid nonempty UTF-8.")
+				((facts/rule.eq -1i32).or (facts/kind.eqz.or (expected.len.eqz.or (call has_invalid_utf8 &expected))))
+				(then (return false)))
+			(if
+				(:doc "Only actual value-taking forms can miss an operand, with no supplied-value view.")
+				(reason.eq argv_missing_value)
+				(then (return (((facts/form.eq 2u32).or (facts/form.eq 3u32)).and facts/value_known.not))))
+			(if
+				(:doc "An invalid supplied value needs the original known view, including a valid empty attached interval.")
+				((facts/value_known.not).or ((facts/value_start.gt facts/value_end).or
+					((facts/value_end.gt facts/argument_end).or
+						((facts/value_start.lt facts/argument_start).or
+							(facts/form.gt 4u32)))))
+				(then (return false)))
+			(if facts/form.eqz (then (return false)))
+			(return ((call has_invalid_utf8 &source[facts/value_start..facts/value_end]).not))))
+
+	(fn write_argv_option_reason
+		(:doc "Write the same explicit reason identity for both prepared presentations.")
+		(params (reason u32) (output (mut []u8)) (offset WriteResult)) (returns WriteResult)
+		(body
+			(if (reason.eq argv_unknown_option) (then (return (call write_bytes &unknown_reason (&mut output) offset))))
+			(if (reason.eq argv_missing_value) (then (return (call write_bytes &missing_reason (&mut output) offset))))
+			(if (reason.eq argv_invalid_value) (then (return (call write_bytes &invalid_reason (&mut output) offset))))
+			(return offset)))
+
+	(fn write_argv_option_message
+		(:doc "Quote actual retained tokens safely using the shared JSON text emitter; no renderer discovers an option or value.")
+		(params (reason u32) (facts ArgvOptionFacts) (source &[]u8) (output (mut []u8))) (returns WriteResult)
+		(body
+			(let start (call written_offset 0u32))
+			(if
+				(:doc "Unknown options identify the complete failing argument, including any unrecognized attached spelling.")
+				(reason.eq argv_unknown_option)
+				(then
+					(let prefix (call write_bytes &unknown_prefix (&mut output) start))
+					(return (call json_quoted (&mut output) prefix &source[facts/argument_start..facts/argument_end]))))
+			(if
+				(:doc "A missing operand or forbidden switch operand identifies the written option rather than inventing a value.")
+				((reason.eq argv_missing_value).or ((facts/form.eq 1u32).or (facts/form.eq 4u32)))
+				(then
+					(let prefix (call write_bytes &option_prefix (&mut output) start))
+					(let option (call json_quoted (&mut output) prefix &source[facts/option_start..facts/option_end]))
+					(if (reason.eq argv_missing_value) (then (return (call write_bytes &missing_suffix (&mut output) option))))
+					(return (call write_bytes &no_value_suffix (&mut output) option))))
+			(let prefix (call write_bytes &invalid_prefix (&mut output) start))
+			(let value (call json_quoted (&mut output) prefix &source[facts/value_start..facts/value_end]))
+			(let middle (call write_bytes &for_option (&mut output) value))
+			(return (call json_quoted (&mut output) middle &source[facts/option_start..facts/option_end]))))
+
+	(fn write_argv_option_help
+		(:doc "Use the captured expected form or checked command word for concise repair guidance, without suggestions or a fresh catalog search.")
+		(params (reason u32) (facts ArgvOptionFacts) (source &[]u8) (expected &[]u8)
+			(output (mut []u8)) (offset WriteResult)) (returns WriteResult)
+		(body
+			(if
+				(:doc "The actual recognized command selects its existing help entry, not a guessed similar flag.")
+				(reason.eq argv_unknown_option)
+				(then
+					(let prefix (call write_bytes &help_prefix (&mut output) offset))
+					(let command (call write_bytes &source[facts/command_start..facts/command_end] (&mut output) prefix))
+					(return (call write_bytes &help_suffix (&mut output) command))))
+			(if ((facts/form.eq 1u32).or (facts/form.eq 4u32)) (then (return (call write_bytes &no_value_help (&mut output) offset))))
+			(if
+				(:doc "Missing values receive only syntax that every existing value-taking option accepts.")
+				(reason.eq argv_missing_value)
+				(then
+					(let prefix (call write_bytes &supply_prefix (&mut output) offset))
+					(let form (call write_bytes &expected (&mut output) prefix))
+					(return (call write_bytes &supply_suffix (&mut output) form))))
+			(let prefix (call write_bytes &use_prefix (&mut output) offset))
+			(let form (call write_bytes &expected (&mut output) prefix))
+			(return (call write_bytes &period (&mut output) form))))
+)
