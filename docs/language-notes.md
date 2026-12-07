@@ -1202,3 +1202,9 @@ shared borrow of a named place. It composes with selected field and bracket
 shorthand. Mutable borrows, metadata-bearing borrows and computed places retain
 their forms. Type spelling remains controlled by `compactTypes`. Shared borrow
 compaction is enabled by default and can be selected independently.
+
+`wovec format --set-receivers` uses `(place.set value)` for `(set place value)`
+and `(array.set index value)` for `([]:set array index value)`. This single
+preference composes with field and index shorthand. Metadata-bearing writes
+and computed receivers remain explicit. The profile field is `format.setReceivers`;
+it is on by default and disabled by `--no-set-receivers` or `--no-defaults`.
