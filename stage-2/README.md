@@ -139,8 +139,12 @@ and complete bracket and receiver chains. Between those spans it keeps
 existing line breaks as LF, with one tab per enclosing form. A standalone
 closer aligns with its opener. On the same line it uses one space between
 tokens and keeps the interior edges of parentheses tight. It joins heads
-to their openers and adds one blank line before each function declaration
+to their openers, puts every metadata entry on its own line, and adds one blank line before each function declaration
 after the first token. Layout around the outermost tokens is discarded.
+
+Metadata keeps its authored position and payload spelling, including unknown,
+nested, interleaved and trailing entries. An ordinary operand following metadata
+starts on a new line; enclosing closing parentheses may stay attached.
 
 The result contains the number of bytes written and an error code. Code 0
 means the emitted prefix contains the entire source. Code 16 means the next
