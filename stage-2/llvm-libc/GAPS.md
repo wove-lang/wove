@@ -737,7 +737,8 @@ tracks the wider header surface.
 | `sigwait` and `sigsuspend` | Shared canonical `SignalSet` inputs and required exclusive integer wait output retain raw native results. Controlled pending SIGUSR1/SIGUSR2 fixtures compare direct C acceptance, handler delivery, errno, unchanged input and mask restoration. Normal, partial-install and pending early exits restore owned state; no Wove callback surface is added. |
 | `SIG_DFL`, `SIG_IGN`, `SIG_ERR`, `SIG_HOLD`, `signal` and callback-bearing `sigaction` members | Follow-up for native disposition sentinels and callback lifetime at signal delivery. |
 | `sigaltstack`, `stack_t`, `SS_*`, `SIGSTKSZ`, and `MINSIGSTKSZ` | The stack address may remain live until disabled or thread exit. Some native stack-size expressions depend on the selected libc configuration. |
-| `sigqueue`, `sigwaitinfo`, `sigtimedwait`, `sigevent`, `sigval`, `SIGEV_*`, `SIGRTMIN`, `SIGRTMAX`, and `pthread_kill` | Retain the union, runtime-valued macro, notification, and thread-handle requirements recorded in the provider. |
+| `sigqueue`, `sigwaitinfo`, `sigtimedwait`, `sigevent`, `sigval`, `SIGEV_*`, `SIGRTMIN`, and `SIGRTMAX` | Retain the union, runtime-valued macro and notification requirements recorded in the provider. |
+| `pthread_kill` | Accept the canonical live `pthread.Thread` and preserve the native integer error-number result. Signal zero sends no signal; the fixture compares it with a native current-thread call. No thread lifetime or callback ownership is acquired. |
 | `SIGIO`, `SIGIOT`, `SIGSYS`, and Darwin `CLD_NOOP` | Optional scalar declarations added by [#1239](https://github.com/wove-lang/wove/issues/1239), with per-member bundled/project native-value and hidden-profile fixtures. Glibc supplies the three `SIG*` aliases, while Darwin gates `SIGIO`, `SIGIOT`, and `CLD_NOOP` by feature profile. No callback or retained-storage feature is involved. |
 
 Clang verifies the five set prototypes in C11, C17, and C23. The audited
@@ -1097,11 +1098,27 @@ coverage belongs to the existing Linux CI lane rather than a local claim.
 [Identity and lifetime](https://man7.org/linux/man-pages/man3/pthread_self.3.html),
 [native equality](https://man7.org/linux/man-pages/man3/pthread_equal.3.html).
 
-This slice does not expose thread creation or retained callbacks, attributes,
-cancellation, synchronization storage, initialization protocols, signalling or
-thread-specific storage. Those require their own validity and lifetime
-contracts. The historical ready-batch presence counts above stay attributed
-to that batch; this follow-up adds one partial provider.
+`pthread_getname_np` copies into a writable view of canonical `unistd.Char`,
+with its original `unistd.Size` capacity checked against that view before the
+call. Read terminated text only after a successful positive-capacity result.
+Native status, errno and short-buffer behavior are preserved. The selected
+native header controls visibility; in particular this extension is hidden by
+some strict feature profiles. `pthread_kill` belongs to `<signal.h>` and imports
+the same canonical `pthread.Thread` identity.
+
+Both fixture origins use only the live current thread. A native fixture saves
+and restores its original name while establishing a nonempty test name, so it
+can exercise the observed minimum successful capacity and the immediately
+shorter buffer without assuming a host name or platform limit. Native controls
+compare status, errno and successful terminated bytes; failure-buffer contents
+remain unspecified. Prefix/suffix guards, original-width oversize counts,
+buffer permissions and post-call reuse retain their ordinary contracts. Normal
+and early exits verify original-name restoration, including initially empty
+names. The signal-zero test registers no signal handler and sends no signal.
+
+Thread creation, retained callbacks, attributes, cancellation, synchronization
+storage, initialization protocols and thread-specific storage remain separate.
+The historical ready-batch presence counts above stay attributed to that batch.
 
 ## Bundled `<stdint.h>` integer families
 
@@ -2230,7 +2247,7 @@ that an entire header is complete.
 | `signal.h` `Action`, `sigaction`, and its `SA_*` flags | Bind the native callback-bearing union and platform-typed flag members. |
 | `signal.h` `SS_ONSTACK`, `SS_DISABLE`, `Stack`, `sigaltstack`, `MINSIGSTKSZ`, and `SIGSTKSZ` | Track stack storage retained by the thread until disabled or exited. Read runtime-sized header values where required. |
 | `signal.h` `Value`, `Event`, `sigqueue`, `sigwaitinfo`, `sigtimedwait`, and the `SIGEV_*` and `SIGRT*` values | Model union payloads, richer siginfo views, queued or retained callback notifications, and runtime signal bounds. |
-| `signal.h` `pthread_kill`, `sighold`, `sigignore`, `siginterrupt`, `sigpause`, `sigrelse`, `sigblock`, `sigsetmask`, and `sigvec` | Use an explicit native pthread handle contract for `pthread_kill`. The deprecated XSI/BSD group remains omitted; callback records, legacy semantics and selected-target coverage are separate decisions. |
+| `signal.h` `sighold`, `sigignore`, `siginterrupt`, `sigpause`, `sigrelse`, `sigblock`, `sigsetmask`, and `sigvec` | The deprecated XSI/BSD group remains omitted; callback records, legacy semantics and selected-target coverage are separate decisions. `pthread_kill` is exposed through the canonical live `pthread.Thread` contract described above. |
 | `spawn.h` extensions in the disabled note | The ordinary directory, closefrom and inherited-descriptor actions are exposed by #1239 using existing contracts and actual header availability. Screen scheduling separately. Darwin architecture/port APIs still need their native types, output arrays and retained exception-port contracts; those requirements do not apply to ordinary file actions. |
 | `stdio.h` `NULL` | Use literal `null` or the canonical `<stddef.h>` `NULL` operand witness for a nullable C formal. This is not a general pointer-valued global; no additional stdio declaration is exposed. |
 | `stdio.h` `tmpnam` | Native constant caller-buffer extents and owned result snapshots are supported. This obsolescent name generator remains unbound; generating a name does not reserve a file. Prefer `tmpfile`, `mkstemp`, or `mkdtemp`. |
