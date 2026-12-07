@@ -50,3 +50,7 @@ opaque examples and record fields, and a short arm-boundary buffer.
 `expect-lines.tsv` checks expectation entry order, complete test/issue lists,
 unrelated lookalike tags and bounded writes. `expect-lines.jsonc` covers the
 independent `--expect-lines` option and `format.expectLines` profile setting.
+
+`doc-strings.tsv` protects decoded doc text across both delimiters, escaping,
+Unicode, empty strings, LF and CR, unchanged non-doc strings and short buffers.
+`doc-strings.jsonc` covers `--doc-strings` and `format.docStrings` independently.
