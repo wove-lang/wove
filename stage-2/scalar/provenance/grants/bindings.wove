@@ -1,0 +1,73 @@
+(module scalar_provenance_carrier_bindings
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Install complete whole-carrier values at checked local destinations without runtime cleanup ownership. Replacement evaluates its RHS before ending the still-live old bundle.")
+
+	(use wove-file "../../../source/scan.wove" (only (type SourceNode)))
+
+	(use wove-file "../../flow.wove" (only (type ScalarStatement)))
+
+	(use wove-file "../context.wove" (only (type ProvenanceContext)))
+
+	(use wove-file "../flow.wove" (only provenance_binding))
+
+	(use wove-file "../values.wove" (only provenance_value))
+
+	(use wove-file "../evaluation.wove" (only evaluated_provenance))
+
+	(use wove-file "../lifetime.wove" (only checked_binding_lifetime))
+
+	(use wove-file "../order.wove" (only source_contains_site))
+
+	(use wove-file "./types.wove" (only (type GrantOwner) (value binding_grant_owner) (value temporary_grant_owner)))
+
+	(use wove-file "./flow.wove" (only copy_grant_flow))
+
+	(use wove-file "./current.wove" (only current_grant_value))
+
+	(use wove-file "./bundles.wove" (only usable_carrier_value transfer_carrier_value end_carrier_value))
+
+	(fn install_carrier_binding
+		(:doc "After the original exact type/access/lifetime checks, atomically transfer the evaluated complete RHS into its actual local. A mutable replacement retires the old bundle only after RHS completion; an explicit self-move has already vacated that old owner.")
+		(params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (statements &[]ScalarStatement)
+			(root i32) (value u32) (expected u32) (name i32) (declaring bool)) (returns bool)
+		(body
+			(if
+				(:doc "Only this active evaluation's actual completed result may transfer; old immutable values and an invalid name are not a source occurrence.")
+				((name.ltz.or root.ltz).or ((value.eqz.or expected.eqz).or
+					((call evaluated_provenance &context/evaluation root).not-eq value)))
+				(then (return false)))
+			(let fact (call provenance_value &context/values value))
+			(if ((fact/type.not-eq expected).or fact/checked_shape.not) (then (return false)))
+			(let region (call checked_binding_lifetime &nodes &statements name))
+			(if
+				(:doc "The actual checked declaration and lexical region, not RHS position or numeric nesting depth, determine the destination's end.")
+				(region/known.not.or ((call source_contains_site &nodes context/function_body region/scope).not))
+				(then (return false)))
+			(let declaration statements[region/declaration.to-u32])
+			(let old (call provenance_binding &context/flow name.to-u32.inc))
+			(if
+				(:doc "Only fresh ordinary declarations or existing mutable local bindings have this whole-value installation contract. Borrowed and consuming formals gain no implicit whole rebinding rule.")
+				declaring
+				(then
+					(if (old/identity.not-eqz.or ((declaration/kind.not-eq 15u32).and (declaration/kind.not-eq 16u32))) (then (return false))))
+				(else
+					(if ((old/identity.eqz.or (old/type.not-eq expected)).or (declaration/kind.not-eq 16u32)) (then (return false)))))
+			(let source (GrantOwner:new (kind temporary_grant_owner) (site root) (field 0u32)))
+			(let destination (GrantOwner:new (kind binding_grant_owner) (site name) (field 0u32)))
+			(if ((call usable_carrier_value &context/flow/grants &context/carrier_values &context/carrier_shapes source expected).eqz) (then (return false)))
+			(let-mut next (call copy_grant_flow &context/flow/grants))
+			(let previous (call current_grant_value &next destination))
+			(if
+				(:doc "The old whole value remains active throughout RHS evaluation. A live child blocks its retirement, including an RHS child borrowing one of its stored fields.")
+				previous/occupied
+				(then
+					(if declaring (then (return false)))
+					(if ((call end_carrier_value (&mut next) &context/carrier_values &context/carrier_shapes destination expected).not) (then (return false)))))
+			(if
+				(:doc "Validate the complete injective transfer before publishing any destination or vacating the source. An unknown old owner or conflicting destination fails without a partial replacement.")
+				((call transfer_carrier_value (&mut next) &context/carrier_values &context/carrier_shapes source destination expected region/scope).not)
+				(then (return false)))
+			(set context/flow/grants (move next))
+			(return true)))
+)
