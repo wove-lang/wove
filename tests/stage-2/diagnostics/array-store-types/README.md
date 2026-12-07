@@ -60,3 +60,17 @@ require native Cc/OtherCc identities and retain no closed builtin proof; their
 underlying C representation is not used as a substitute. Four wordexp setter
 failures are receiver-permission errors. Those records retain their causes;
 other records have borrow/call/return/assignment/binding parents.
+
+Selected ordinary and already-supported callable results now reuse the same
+closed write-value mismatch at the original whole-call span. Both supported
+spellings share the existing checked lvalue contract and copied value seed,
+including both deferred inline routes. No caller/sibling expectation or
+invented binding/field declaration supplies the proof.
+
+The existing call-result paired views and graph deliberately adopt this reason.
+New exact cases cover selected targets and spellings, result-before-argument
+order, matching calls, and retained index/field/immutable/move/arity/nested
+causes. Fixed/nested places are covered. Array replacement and nested value-if
+roots retain their original fallback; unsupported struct:set stays excluded.
+The existing local-assignment44 helpers, projectors, renderers, transport,
+ownership/provenance and successful-path contracts remain unchanged.

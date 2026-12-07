@@ -52,3 +52,9 @@ proven facts; inputs, invocation flags, primary spans, status and publication
 rules stay unchanged. The own nested-argument control retains the incoming #1799 reason-12 output
 byte-for-byte; the #1805 base adds its `assignment-root` as a fifth existing case, and the
 own nested-operator control retains its incoming reason-35 output.
+
+The existing field-store and array-store exclusion pairs and graphs are
+subsequently adopted by #2276 as reasons38/37 using their checked nonlocal
+write-value contracts. The local44 helper and all actual local assignment
+observations remain unchanged. Deferred field/conditional projections and
+other non-call or unproved consumers retain their original fallback.
