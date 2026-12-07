@@ -1047,6 +1047,13 @@ expressions retain their layout. It does not expand fields or parameters named
 Combine it with `--function-lines` to also separate the function signature fields
 from the body. `--no-body-lines` overrides a profile that enables this rule.
 
+`wovec format --constructor-lines` starts `struct:new` and `[]:new` parameters
+on the next line, including their qualified shorthand forms. Each struct field
+gets its own line; array elements share their following line. Nested constructors
+indent from their rendered header line. Empty constructors and `:alloc` retain
+their layout. The profile field is `format.constructorLines`; this rule is on
+by default and can be disabled with `--no-constructor-lines` or `--no-defaults`.
+
 `wovec format --struct-lines` puts direct struct sections and each entry in
 `fields` on their own lines and surrounds declarations with blank lines between
 sibling sections. An enclosing closer stays attached. It keeps the opening `struct` and name together,
