@@ -3,12 +3,26 @@ Copyright (c) 2026 wove contributors
 SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 
-# Explicit-locale classification descriptors
+# Explicit-locale classification and transformation descriptors
 
 Linux bundled `<wctype.h>`, Darwin bundled `<xlocale.h>` and the project bridge
 use the canonical Class from `<wctype.h>` and the same owned Locale,
 optional-result and paired-owner consumer contracts. The project bridge imports
 Class instead of redeclaring it, just as `<xlocale.h>` does.
+
+Transform similarly retains exact native `wctrans_t` and the same Locale loan.
+The transformation program compares `tolower` and `toupper` over ASCII 0..127
+and WEOF against native lookup/conversion. A separate Wove helper module
+forwards descriptors and produces/consumes through both bridge origins in both
+directions. The selected origin also performs the complete input matrix;
+774 native comparisons run per positive program. Unknown properties return none.
+Sanitized extension-profile runs reuse the executable for missing Locale,
+embedded NUL and absent unwrap. Type/lifetime misuse remains check-only.
+
+The C Locale can have static native backing; this is source lifetime enforcement,
+not an observed dynamically freed locale or UAF. An authored pointer-carrier
+screening fixture is separate evidence and cannot substitute for actual Linux
+API, visibility and runtime coverage in this registered header group.
 
 Each of the twelve standard classes is checked over ASCII and WEOF against
 an independent native producer/consumer. Helpers retain descriptor provenance

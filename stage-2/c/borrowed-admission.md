@@ -5,12 +5,11 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Borrowed descriptor type admission
 
-This is the first implementation checkpoint of
-[#1199](https://github.com/wove-lang/wove/issues/1199), following
-[the descriptor design](borrowed-descriptors.md). It validates declarations and
-native carrier facts. Its original checkpoint kept value routes closed;
-[enforcement](borrowed-enforcement.md) now admits the supported direct routes.
-The bundled descriptor providers remain disabled.
+The original [#1199](https://github.com/wove-lang/wove/issues/1199) admission
+checkpoint preceded [provenance](borrowed-provenance.md) and
+[enforcement](borrowed-enforcement.md). Its integer-only native witness checks
+are historical, not the current trusted-bridge admission contract. Bundled
+explicit-locale Class and Transform use the same generic contract as user bridges.
 
 ```wove
 (type Descriptor
@@ -25,41 +24,27 @@ dependencies use that same identity. Storage owners, borrowed owners, missing
 owners and conflicting ownership or exact-scalar markers are rejected. An
 internal owner dependency does not publish an Owner name to the importing module.
 
-`ScalarRecord` keeps its existing fields. The named borrowed category uses
-`count = -7`, `first` is the canonical flattened owner declaration, and `native`
-is the descriptor's original C literal. Each logical descriptor retains its own
-identity even when two declarations use one C typedef. The nominal type code
-stays outside the native integer interval. Observing an integer carrier cannot
-rewrite this category to an ordinary scalar.
+The logical borrowed category preserves the defining declaration, canonical
+owner and original C spelling. Two logical descriptors remain distinct even
+when they use one native typedef. The carrier never turns the descriptor into
+an ordinary numeric value or gives it ownership of native storage.
 
-The existing scalar observation includes private typedef witnesses whose names
-share its fresh enum filter. The reader frames adjacent JSON values and matches
-the exact generated identities independently of document order. A complete
-semantic type tree must end in an integer `BuiltinType` or `BitIntType` through
-supported typedef and qualifier wrappers. `EnumType` is rejected, including
-anonymous enums that Clang renders using a typedef name. Missing, extra,
-duplicate or unsupported trees fail closed.
+The bridge author supplies the native carrier and invalid-zero contract. Wove
+does not require an integer representation, inspect native header text or prove
+compatibility with the declared C prototype. Check-only carrier admission is
+not proof that every carrier supports native optional operations. Clang owns
+the emitted carrier assignment, `(T)0` comparison and actual calls; unsupported
+native declarations fail through its ordinary diagnostics. No fixed-width
+integer or pointer surrogate carries descriptor bits.
 
-The companion `sizeof(*((T*)0) | *((T*)0))` expression requires an actual integer
-operand in C and names the same private typedef. It is unevaluated; no native
-pointer is dereferenced at runtime. Pointer casts preserve typedef identity and
-qualifiers that Clang may remove from value casts. The same observation reuses
-the existing generic pointer/destructor assertion for the canonical Owner,
-including when only the descriptor is selected. No extra Clang process or
-header-specific behavior is added. Ordinary scalar-only probes retain their
-existing emitted bytes and single-enum reader path. Native C failures retain
-Clang's diagnostics.
+Native factories return `(optional Descriptor) (from owner)`. The supported
+direct Wove value routes retain the owner's provenance through immutable
+bindings, helpers and optional operations; paired consumers require the same
+owner. Unsupported storage, construction and conversions remain closed as
+documented in [enforcement](borrowed-enforcement.md).
 
-Native parameter/result/value lookup and ordinary resolved value lookup reject
-the borrowed category before it can acquire an unchecked value ABI. Formals,
-results, optionals, aggregates, generic substitutions, callable signatures,
-construction and numeric conversions remain closed. This checkpoint does not
-implement provenance, paired formals, optional construction or native result
-adaptation. Those layers must extend the existing loan paths together before
-these gates can be opened.
-
-Focused checks are `make test-stage-2-borrowed` and the native manifest
-`tests/stage-2/cli/native/borrowed-types/cases.tsv`. They cover canonical table
-identity, captured semantic witnesses, malformed contracts, hidden owners and
-closed value routes. Native invalid cases are check-only. The only executable
-native controls return `42` without creating a descriptor value.
+Focused checks are `make test-stage-2-borrowed` and the existing native manifest
+`tests/stage-2/cli/native/borrowed-types/cases.tsv`. That manifest already admits
+pointer, enum, floating and record carrier declarations at check time; those
+expectations are not native execution or validity guarantees. Provider runtime
+fixtures separately exercise their actual native carriers and live-owner rules.
