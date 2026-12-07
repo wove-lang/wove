@@ -907,6 +907,13 @@ expanding struct-shaped metadata payloads or parameters named `fields`.
 The profile field is `format.structLines`; `--no-struct-lines` overrides a
 profile that enables it.
 
+`wovec format --compact-types` joins shared and slice type prefixes, for example
+`(& ([] (& ([] u8))))` becomes `&[]&[]u8`. Fixed array heads join their element
+type while retaining their extent and parentheses: `([] u8 8)` becomes
+`([]u8 8)`. Type metadata retains its owner; mutable permissions, value borrows
+and opaque metadata payloads keep their existing forms. The profile field is
+`format.compactTypes`; `--no-compact-types` disables the rule.
+
 These layout rules are enabled by default. `--no-defaults` disables the built-in
 layout baseline; individual options can then select the rules to apply.
 The profile field `format.defaults` selects the same baseline, and `--defaults`

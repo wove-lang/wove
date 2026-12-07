@@ -146,6 +146,8 @@ The installed formatter enables all layout rules by default; `--no-defaults`
 disables the built-in baseline while explicit per-rule settings take precedence.
 The raw source renderer remains independently configurable.
 
+The renderer lives in [source/format/render.wove](source/format/render.wove),
+with layout and type-spelling helpers beside it.
 `render_source_tree_with_options` accepts `RenderOptions`. Its zero value keeps
 the same layout as `render_source_tree`. With `metadata_lines` enabled, every
 metadata entry starts on its own line and a following operand starts on the next
@@ -169,6 +171,9 @@ layout. Fields, parameters and opaque metadata with the name `body` are excluded
 `struct_lines` separates direct struct sections and entries under `fields`,
 including native and disabled declarations. It preserves field order and type
 spelling and ignores struct-shaped metadata payloads.
+
+`compact_types` uses existing shared/slice prefixes in authored type positions,
+preserving fixed extents, nested type structure, type metadata and value borrows.
 
 The result contains the number of bytes written and an error code. Code 0
 means the emitted prefix contains the entire source. Code 16 means the next
