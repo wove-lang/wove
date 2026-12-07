@@ -1037,6 +1037,18 @@ qualification. Timed operations, queue creation and notifications remain separat
 
 ## Bundled `<pthread.h>` scalar queries
 
+`pthread_getcpuclockid`, where the selected native header declares it, accepts
+the canonical `pthread.Thread` and writes canonical `time.Clock` through an
+exclusive loan. Its native zero or positive error-number result is returned
+unchanged; it does not confer thread ownership or keep either identifier alive.
+The ordinary pthread availability runner uses only the live current-thread ID
+from `pthread_self`, compares status/errno and the clock identity with a native
+call, and queries the resulting clock through existing `clock_getres`. The
+resolution comparison has no elapsed-time threshold. Missing declarations and
+unavailable native execution are not runtime qualification. Thread creation,
+joining, callbacks and expired identifiers remain separate.
+
+
 The bounded [member follow-up #1592](https://github.com/wove-lang/wove/issues/1592)
 adds a partial provider for Darwin's `pthread_main_np` and
 `pthread_is_threaded_np`. Both preserve native `int` as `i32`.
