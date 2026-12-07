@@ -962,7 +962,8 @@ the rest of the native surface.
 | `memcmp` | Shared binary byte views use the existing `c-ext-bytes` contract for both native `size_t` extents. Embedded NUL and high-bit bytes retain unsigned-byte comparison semantics; callers receive the native signed result, with only its sign specified. Bounds are checked against both views before the native call. |
 | `strnlen` | The selected header/profile must expose the optional declaration. The normal `c-ext-cstr` adapter rejects embedded NUL, copies the supplied NUL-free bytes, and appends a terminator. Bounds may be shorter than, equal to, or longer than the logical input, including the native maximum, without exposing unterminated caller storage. Counts and results keep the native `size_t` identity. |
 | `memcpy`, `memmove`, `memset`, and other writing memory operations | A separate binary-buffer slice covers destination extents, overlap, and writes. |
-| `strchr`, `strrchr`, `strstr`, `strpbrk`, and tokenizers | An interior result can refer into call-scoped C-string scratch. Tokenizer state can also keep access to mutable input across calls. |
+| `strchr`, `strrchr`, `strstr`, `strpbrk` | Shared checked terminated inputs return ordinary optional byte offsets through `c-ext-return-offset`: NULL is None, base is Some(0), and the appended terminator is Some(input.len). No pointer or source loan escapes. Both origins and all native C/profile contexts compare presence, offsets and errno to independent C calls, including empty inputs, zero-character searches and source-owner cleanup. |
+| Tokenizers | Retained mutable input and cross-call state remain a separate contract. |
 | `strerror_r` | Darwin exposes the XSI `int (int, char *, size_t)` form in its available profiles. Glibc exposes that form or the GNU `char *(int, char *, size_t)` form under different flags. The GNU pointer may refer to the supplied buffer or to library storage. The two ABI and lifetime contracts remain separate follow-up work. |
 | Other scalar queries, locale-explicit comparisons, allocation, and destination-writing calls | Require per-member coverage in subsequent string slices. |
 
@@ -2011,8 +2012,14 @@ the selected target and C mode. The primitive is already used by the
 `inttypes.h` wide conversions; this batch adds no compiler string type,
 copy-back behavior or lifecycle exception.
 
-Search functions (`wcschr`, `wcsrchr`, `wcspbrk`, `wcsstr`) return nullable
-interior aliases and cannot return pointers into call-scoped scratch.
+Search functions (`wcschr`, `wcsrchr`, `wcspbrk`, `wcsstr`) now return ordinary
+optional native-element offsets through the generic `c-ext-return-offset`
+contract. They retain canonical `stddef.WChar`, native element units and
+explicit NULL/base/terminator distinctions without exporting a scratch loan.
+Both origins use independent native search oracles across the shared C/profile
+matrix and strict sanitized C17/extensions contexts. Byte searches have the
+same contract in byte units. Counted memory searches and mutable destination
+aliases remain separate; this slice adds no retained pointer transport.
 Wide-string writers need writable extent/termination and result checks;
 `fgetws` additionally returns a nullable destination alias. `fputws` can
 reuse the existing input adaptation but still needs its separate
