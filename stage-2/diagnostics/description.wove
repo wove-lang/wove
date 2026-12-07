@@ -7,6 +7,10 @@
 
 	(use wove-file "./configuration.wove" (only is_config_reason has_config_failure_facts config_key_available write_config_message write_config_reason write_config_help write_config_actual_kind))
 
+	(use wove-file "./context.wove" (only (value struct_constructor_result_type_mismatch) has_nominal_constructor_type_facts))
+
+	(use wove-file "./nominal_types.wove" (only normalize_nominal_constructor_context write_nominal_constructor_message write_nominal_constructor_reason write_nominal_constructor_help write_nominal_expected_label write_nominal_actual_label))
+
 	(use wove-file "./context.wove" (only (value argv_unknown_profile) (type FunctionSectionFacts) (value function_missing_section) has_function_missing_section_facts (value function_duplicate_section) has_function_duplicate_section_facts))
 
 	(use wove-file "./function_sections.wove" (only write_function_section_message write_function_section_help write_function_section_label))
@@ -419,9 +423,10 @@
 	(fn write_message
 		(:doc "Choose the primary explanation from the checker's explicit semantic reason.")
 		(params (reason u32) (counts ArgumentCounts) (actual u32) (sections FunctionSectionFacts) (argv_facts ArgvOptionFacts) (argv_source &[]u8) (config_facts ConfigFailureFacts) (config_source &[]u8) (name &[]u8) (reference &[]u8) (fallback &[]u8)
-			(expected_signature &[]u8) (actual_signature &[]u8) (entry_actual &[]u8) (output (mut []u8))) (returns WriteResult)
+			(expected_signature &[]u8) (actual_signature &[]u8) (entry_actual &[]u8) (nominal_expected &[]u8) (nominal_actual &[]u8) (output (mut []u8))) (returns WriteResult)
 		(body
 			(if (reason.eq struct_missing_required_fields) (then (return (call write_required_fields_message counts (&mut output)))))
+			(if (reason.eq struct_constructor_result_type_mismatch) (then (return (call write_nominal_constructor_message &nominal_expected &nominal_actual (&mut output)))))
 			(if (call is_config_reason reason) (then (return (call write_config_message reason config_facts &config_source (&mut output)))))
 			(if ((reason.eq function_missing_section).or (reason.eq function_duplicate_section)) (then (return (call write_function_section_message sections (&mut output)))))
 			(if (reason.eq argv_unknown_profile) (then (return (call write_unknown_profile_message argv_facts &argv_source (&mut output)))))
@@ -487,6 +492,7 @@
 		(params (reason u32) (output (mut []u8)) (offset WriteResult)) (returns WriteResult)
 		(body
 			(if (reason.eq struct_missing_required_fields) (then (return (call write_required_fields_reason (&mut output) offset))))
+			(if (reason.eq struct_constructor_result_type_mismatch) (then (return (call write_nominal_constructor_reason (&mut output) offset))))
 			(if (call is_config_reason reason) (then (return (call write_config_reason reason (&mut output) offset))))
 			(if (reason.eq function_duplicate_section) (then (return (call write_bytes &function_duplicate_section_reason (&mut output) offset))))
 			(if (reason.eq function_missing_section) (then (return (call write_bytes &function_missing_section_reason (&mut output) offset))))
@@ -553,6 +559,7 @@
 		(:doc "Label the recorded cause without interpreting rendered text or searching compiler state.")
 		(params (reason u32) (sections FunctionSectionFacts) (output (mut []u8)) (offset WriteResult)) (returns WriteResult)
 		(body
+			(if (reason.eq struct_constructor_result_type_mismatch) (then (return (call write_nominal_actual_label (&mut output) offset))))
 			(if (reason.eq function_duplicate_section) (then (return (call write_function_section_label sections (&mut output) offset))))
 			(if (reason.eq control_range_bound_type_mismatch) (then (return (call write_bytes &control_range_bound_type_label (&mut output) offset))))
 			(if (reason.eq unknown_numeric_operation) (then (return (call write_bytes &unknown_numeric_label (&mut output) offset))))
@@ -587,6 +594,7 @@
 		(params (reason u32) (counts ArgumentCounts) (boolean_operator u32) (move_evidence bool) (sections FunctionSectionFacts) (argv_facts ArgvOptionFacts) (argv_source &[]u8) (argv_expected &[]u8) (config_expected &[]u8) (output (mut []u8)) (offset WriteResult)) (returns WriteResult)
 		(body
 			(if (reason.eq struct_missing_required_fields) (then (return (call write_required_fields_help (&mut output) offset))))
+			(if (reason.eq struct_constructor_result_type_mismatch) (then (return (call write_nominal_constructor_help (&mut output) offset))))
 			(if (call is_config_reason reason) (then (return (call write_config_help &config_expected (&mut output) offset))))
 			(if ((reason.eq function_missing_section).or (reason.eq function_duplicate_section)) (then (return (call write_function_section_help sections (&mut output) offset))))
 			(if (reason.eq argv_unknown_profile) (then (return (call write_unknown_profile_help (&mut output) offset))))
@@ -685,6 +693,11 @@
 								(call has_required_field_counts context))))))))
 					(context.set (call no_diagnostic_context))
 					(if valid (then (context/reason.set struct_missing_required_fields) (context/arguments.set facts)))))
+			(if
+				(:doc "Normalize the dedicated nominal pair before any shared preparation; unrelated counts, bindings, scalar types, argv/config and section facts never follow it.")
+				(context/reason.eq struct_constructor_result_type_mismatch)
+				(then (context.set (call normalize_nominal_constructor_context diagnostic source.len available
+					&binding_file &binding_source binding_available &related_file &related_source related_available))))
 			(if
 				(:doc "Only original project-file schema failures retain their closed facts. Clear every unrelated binding/count/type/section fact; a missing optional authored key never invents a replacement.")
 				(call is_config_reason context/reason)
@@ -1284,6 +1297,17 @@
 			(let range_typed ((call has_control_range_bound_type_facts context).or
 				((call has_control_range_type_facts context).or existing_typed)))
 			(let typed ((call has_unknown_numeric_operation_facts context).or range_typed))
+			(let nominal (call has_nominal_constructor_type_facts context))
+			(let-mut nominal_expected_start 0u32) (let-mut nominal_expected_end 0u32)
+			(let-mut nominal_actual_start 0u32) (let-mut nominal_actual_end 0u32)
+			(if
+				(:doc "Only complete normalized canonical name intervals can index the exact two borrowed definition snapshots.")
+				nominal
+				(then
+					(nominal_expected_start.set context/nominal_types/expected/start) (nominal_expected_end.set context/nominal_types/expected/end)
+					(nominal_actual_start.set context/nominal_types/actual/start) (nominal_actual_end.set context/nominal_types/actual/end)))
+			(let nominal_expected &binding_source[nominal_expected_start..nominal_expected_end])
+			(let nominal_actual &related_source[nominal_actual_start..nominal_actual_end])
 			(let source_reason (call is_source_reason context/reason))
 			(let binding context/binding)
 			(let-mut first 0u32)
@@ -1418,7 +1442,8 @@
 				(then ((source.len.to-u64.mul 6u64).add (config_expected.len.to-u64.mul 3u64)))
 				(else 0u64)))
 			(let base_extra (extra_types.add ((signature_width.add signature_width).add (parameter.len.to-u64.add 10u64))))
-			(let extra (base_extra.add (argv_extra.add config_extra)))
+			(let nominal_extra ((nominal_expected.len.to-u64.add nominal_actual.len.to-u64).mul 2u64))
+			(let extra (nominal_extra.add (base_extra.add (argv_extra.add config_extra))))
 			(let required (2048u64.add (extra.add (names.add (sources.add (fallback.len.to-u64.add name_bytes))))))
 			(let fits ((u64:MAX-U32.lt required).not))
 			(let-mut capacity 0u32)
@@ -1460,7 +1485,7 @@
 										(:doc "The repeated name and namespace supply the same owned duplicate explanation to both renderers.")
 										duplicate
 										(then (let packet_write_2 (call write_duplicate_declaration_message context/declaration_kind &declaration_name (&mut bytes))) (if packet_write_2/complete.not (then (return (call empty_packet_bytes (call diagnostic_with_context diagnostic diagnostic/file context))))) (message_end.set packet_write_2/next))
-										(else (let packet_write_3 (call write_message context/reason context/arguments context/argument_types/actual context/function_sections context/argv_option &source context/config_failure &source &name &reference &fallback &expected_signature &actual_signature &entry_actual (&mut bytes))) (if packet_write_3/complete.not (then (return (call empty_packet_bytes (call diagnostic_with_context diagnostic diagnostic/file context))))) (message_end.set packet_write_3/next)))))))
+										(else (let packet_write_3 (call write_message context/reason context/arguments context/argument_types/actual context/function_sections context/argv_option &source context/config_failure &source &name &reference &fallback &expected_signature &actual_signature &entry_actual &nominal_expected &nominal_actual (&mut bytes))) (if packet_write_3/complete.not (then (return (call empty_packet_bytes (call diagnostic_with_context diagnostic diagnostic/file context))))) (message_end.set packet_write_3/next)))))))
 					(if
 						(:doc "Only complete integer facts publish a literal reason; generic numeric-code overlaps remain unchanged.")
 						integer_literal
@@ -1509,6 +1534,13 @@
 						(:doc "The retained spelling is an operator use, with no called binding or declaration claim.")
 						((context/reason.eq scalar_operator_arity).and context/binding/file.not-ltz)
 						(then (binding_label_end.set (call append_bytes &operator_used_label (&mut bytes) name_end))))
+					(if
+						(:doc "The first evidence snapshot is a required type definition, with no value-binding claim.")
+						nominal
+						(then
+							(let expected_label (call write_nominal_expected_label (&mut bytes) (call written_offset name_end)))
+							(if expected_label/complete.not (then (return (call empty_packet_bytes (call diagnostic_with_context diagnostic diagnostic/file context)))))
+							(binding_label_end.set expected_label/next)))
 					(let packet_write_7 (call write_related_label context/reason context/function_sections (&mut bytes) (call written_offset binding_label_end))) (if packet_write_7/complete.not (then (return (call empty_packet_bytes (call diagnostic_with_context diagnostic diagnostic/file context))))) (related_label_end.set packet_write_7/next)
 					(file_end.set (call append_bytes &file (&mut bytes) related_label_end))
 					(source_end.set (call append_bytes &source (&mut bytes) file_end))
@@ -1566,6 +1598,15 @@
 				(then
 					(let expected (call write_bytes &entry_signature_expected (&mut bytes) (call written_offset reference_namespace_end)))
 					(let actual (call write_entry_signature_actual context/arguments context/argument_types/actual &entry_actual (&mut bytes) expected))
+					(if actual/complete.not (then (return (call empty_packet_bytes (call diagnostic_with_context diagnostic diagnostic/file context)))))
+					(expected_type_end.set expected/next) (actual_type_end.set actual/next)))
+
+			(if
+				(:doc "Canonical declaration names are copied into the existing expected/actual owned ranges, with no scalar code conversion or table identity in the packet.")
+				(fits.and nominal)
+				(then
+					(let expected (call write_bytes &nominal_expected (&mut bytes) (call written_offset reference_namespace_end)))
+					(let actual (call write_bytes &nominal_actual (&mut bytes) expected))
 					(if actual/complete.not (then (return (call empty_packet_bytes (call diagnostic_with_context diagnostic diagnostic/file context)))))
 					(expected_type_end.set expected/next) (actual_type_end.set actual/next)))
 
