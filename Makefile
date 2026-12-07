@@ -1162,7 +1162,7 @@ $(NAMING_FACTS): tests/stage-2/emit/naming/supplied.wove $(TEST_COMPILER) $(COMP
 	"$(TEST_COMPILER)" build "$<" --jobs 1 -o "$@"
 
 # Check source formatting and filesystem replacement through a relocated compiler.
-test-native-fmt: test-native-fmt-expect-lines test-native-fmt-branch-lines test-native-fmt-compact-types test-native-fmt-defaults test-native-fmt-metadata-lines test-native-fmt-group-uses test-native-fmt-function-lines test-native-fmt-body-lines test-native-fmt-struct-lines
+test-native-fmt: test-native-fmt-doc-strings test-native-fmt-expect-lines test-native-fmt-branch-lines test-native-fmt-compact-types test-native-fmt-defaults test-native-fmt-metadata-lines test-native-fmt-group-uses test-native-fmt-function-lines test-native-fmt-body-lines test-native-fmt-struct-lines
 	sh "$(NATIVE_CLI_FIXTURES)/fmt/check.sh" "$(PYTHON)" "$(abspath $(TEST_COMPILER))"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/callers/cases.jsonc"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/numeric/cases.jsonc"
@@ -2148,3 +2148,9 @@ test-native-fmt-branch-lines: $(TEST_COMPILER) $(SOURCE_SCAN)
 test-native-fmt-expect-lines: $(TEST_COMPILER) $(SOURCE_SCAN)
 	$(PYTHON) tests/stage-2/check_streams.py --render-fixtures --render-expect-lines "$(SOURCE_SCAN)" "$(NATIVE_CLI_FIXTURES)/fmt/layout/expect-lines.tsv"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/layout/expect-lines.jsonc"
+
+# Verify exact doc-strings output and independent command/profile selection.
+.PHONY: test-native-fmt-doc-strings
+test-native-fmt-doc-strings: $(TEST_COMPILER) $(SOURCE_SCAN)
+	$(PYTHON) tests/stage-2/check_streams.py --render-rewrites --render-doc-strings "$(SOURCE_SCAN)" "$(NATIVE_CLI_FIXTURES)/fmt/layout/doc-strings.tsv"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/layout/doc-strings.jsonc"

@@ -959,3 +959,10 @@ This rule is enabled by default and can be isolated with `--no-defaults`.
 `format --expect-lines` (profile `format.expectLines`) puts each direct `tests`
 and `issues` entry inside `:expect` on its own line, preserving entry order and
 payloads. It is enabled by default and can be isolated with `--no-defaults`.
+
+`format --doc-strings` (profile `format.docStrings`) uses double quotes for
+single-line `:doc` text and backticks when its decoded value contains LF.
+Backticks inside raw text are doubled. An escaped carriage return keeps quoted
+spelling because raw strings normalize CR to LF; the decoded text is preserved.
+Other string roles are unchanged. This rule is enabled by default and can be
+isolated with `--no-defaults`.
