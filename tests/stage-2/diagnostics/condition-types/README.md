@@ -84,3 +84,13 @@ inline completion paths, CRLF/UTF-8 origins, later arity/argument causes,
 excluded contracts and a native Boolean success across the roles. The old
 condition-types call-result and direct-call-returns condition-child consumers
 are adopted explicitly in both their CLI and graph manifests.
+
+## Completed arm joins (#2255)
+
+The later completed-join rejection now has its own reason68,
+control.branch_type_mismatch, for unequal closed builtin arm types. It names
+then/else types without reusing predicate reason39 or inventing an enclosing
+expected type. Source24, the original else primary/caret, earlier causes and
+all value/ownership checks stay unchanged. Fixed-contract arm failures occur
+earlier; equal-type ownership and nominal/native mismatches remain separate.
+See ../branch-types for the focused controls and shared packet tests.

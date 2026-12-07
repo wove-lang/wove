@@ -1229,3 +1229,14 @@ after earlier contexts. Preserve shape/predicate/target/provenance/ownership,
 then-before-else and result-before-later-argument order. Inferred joins, other
 consumers, nested contexts and non-call arms remain separate. No new resolver,
 IR, type behavior, representation inference, provider provenance or advice.
+
+## Completed value-if branch types (#2255)
+
+Centrally reserved reason68 control.branch_type_mismatch is captured only at
+the existing completed right-arm guard after left-arm validity, for unequal
+closed builtin then/else types. Reuse the two-key payload and explicit semantic
+normalization; JSON names then_type/else_type, never an enclosing expected or
+actual contract. Preserve Source24, original else spans/carets and absent
+binding/declaration evidence. Shape, predicate, target, arity, argument and
+ownership failures retain order; equal-type value failures and native/nominal/
+owning keys remain generic. No record/IR/resolver/type/runtime change or advice.
