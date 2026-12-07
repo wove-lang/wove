@@ -841,3 +841,28 @@ settings from the default profile. An explicit `--time` enables the same report
 even when the selected profile sets false. Timing follows the effective human
 diagnostic setting; otherwise it uses JSON. Help and version bypass project
 configuration and accept explicit `--time`.
+
+
+### Numeric receiver formatting
+
+`wovec format --numeric-receivers preserve|short|explicit` selects numeric
+operation spelling. The corresponding profile field is
+`"format": {"numericReceivers": "preserve"}`. The default `preserve` retains
+existing numeric spellings and normal raw formatting/caller refresh behavior.
+An argv value overrides the selected profile, which inherits missing fields
+from the default profile. There is no short option alias.
+
+`short` can rewrite `(u32:add width delta)` to `(width.add delta)`; `explicit`
+can expand it again. The checked first operand supplies the receiver type,
+including when a comparison returns bool or a conversion changes numeric type.
+Metadata, literal spellings, operand order and mutable places remain intact.
+Only bare numeric bindings with catalog-proved operation and full type identity
+are eligible. Nonnumeric receivers, paths, constants, computed operands and
+complete chains retain their spelling in this first slice.
+
+These transformations require a complete checked discovered project. Explicit
+source selections, unavailable native facts and unproved authored generic
+operations report an unavailable rewrite and preserve source bytes. Numeric
+edits and caller refresh are staged in the same checked workspace before normal
+layout rendering and atomic file replacement; there is no whitespace fallback
+for an unavailable requested transformation.

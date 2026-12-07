@@ -11,7 +11,7 @@
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../io/stdio.wove" (only write_stderr_line))
 	(use wove-file "../cli/command/args.wove" (only (type CommandArgument)))
-	(use wove-file "../cli/command/resolve.wove" (only (type CommandInvocation)))
+	(use wove-file "../cli/command/resolve.wove" (only (type CommandInvocation) command_setting))
 	(use wove-file "../config/project.wove" (only (type ProjectSetting)))
 	(use wove-file "../json/reader.wove" (only (type JsonNode)))
 	(use wove-file "./timing.wove" (only (type CommandTiming) time_phase (value format_phase) (value write_phase)))
@@ -24,8 +24,11 @@
 	(use wove-file "./files.wove" (only canonical_path checked_stamp read_source_file same_file_stamp))
 	(use wove-file "./source_replace.wove" (only has_single_link publish_formatted_source))
 
+	(use wove-file "../config/schema.wove" (only project_numeric_receivers_rule))
+
 	(let format_command "format")
 	(let skipped_callers "format: skipped caller refresh; complete checked project unavailable")
+	(let numeric_unavailable "format: numeric receiver rewrite unavailable; complete checked project and authored numeric proof required")
 	(let render_failure "could not render complete source")
 	(let hard_link_failure "could not replace source file with multiple hard links")
 	(let replace_failure "could not replace source file")
@@ -125,7 +128,7 @@
 
 	(fn format_file
 		(:doc "Resolve symbolic links once and read a verified regular-file snapshot before formatting.")
-		(params (path &[]u8) (callers &FormatCallers)
+		(params (path &[]u8) (callers &FormatCallers) (numeric_mode u32)
 			(human bool) (timer (mut []CommandTiming))) (returns i32)
 		(body
 			(call time_phase (&mut timer) format_phase)
@@ -176,6 +179,10 @@
 									(if edited.len.eqz (then (return (call report_file &path 16u32 0u32 0u32 &render_failure human))))
 									(return (call format_source &path &target info
 										&edited &source human (&mut timer)))))))))
+			(if
+				(:doc "A requested semantic rewrite never falls back to publishing only whitespace after stale preflight facts.")
+				numeric_mode.gtz
+				(then (return (call report_file &path 24u32 0u32 0u32 &numeric_unavailable human))))
 			(return (call format_source &path &target info &source &source human (&mut timer)))))
 
 	(fn format_snapshot_file
@@ -192,6 +199,23 @@
 						(then (return index.to-i32)))))
 			(return -1i32)))
 
+	(fn report_numeric_format_unavailable
+		(:doc "Report a proved authored failure span when available, otherwise clearly reject the unavailable whole-project request.")
+		(params (callers &FormatCallers) (human bool)) (returns i32)
+		(body
+			(let problem callers/callers/problem)
+			(let files &callers/snapshot/files)
+			(if
+				(:doc "A failed numeric proof retains its original file-relative source span.")
+				(problem/file.not-ltz.and ((problem/file.to-u32.lt files.len).and (problem/start.lt problem/end)))
+				(then
+					(let file files[problem/file.to-u32])
+					(let arena &(callers/snapshot/workspace.get arena))
+					(return (call report_source &arena[file/path_start..file/path_end] problem/error problem/start problem/end
+						&numeric_unavailable &arena[file/source_start..file/source_end] human))))
+			(let notice (call write_stderr_line &numeric_unavailable))
+			(return 1i32)))
+
 	(fn run_format_command
 		(:doc "Apply profile diagnostics and exclusions before formatting explicit or recursively discovered files.")
 		(:expect (tests "stage-2/cli/native/fmt/check.sh") (issues "gh:wove-lang/wove:95" "gh:wove-lang/wove:1064"))
@@ -205,15 +229,20 @@
 			(if selected/status.gtz (then (return selected/status)))
 			(let paths &selected/paths)
 			(let order &selected/order)
+			(let numeric (call command_setting invocation &arguments &nodes &settings 7u32 (call project_numeric_receivers_rule)))
 			(let callers (call prepare_format_callers &bytes &config invocation
-				&arguments &nodes &settings &paths &order selected/count (&mut timer)))
+				&arguments &nodes &settings &paths &order selected/count numeric/scalar (&mut timer)))
+			(if
+				(:doc "Reject the complete requested transformation before the first file can receive either layout or caller edits.")
+				(numeric/scalar.gtz.and (selected/count.gtz.and callers/callers/result/skipped))
+				(then (return (call report_numeric_format_unavailable &callers human))))
 			(let-mut status 0i32)
 			(let-mut row 0i32)
 			(while
 				(:doc "Format every selected file in order and retain failures without hiding subsequent diagnostics.")
 				(row.lt selected/count)
 				(body
-					(let result (call format_file &paths[order[row.to-u32].to-u32] &callers human (&mut timer)))
+					(let result (call format_file &paths[order[row.to-u32].to-u32] &callers numeric/scalar human (&mut timer)))
 					(if (status.lt result) (then (status.set result)))
 					(row.set row.inc)))
 			(let staged callers/callers/result)
