@@ -13,7 +13,7 @@
 
 	(use wove-file "../sets.wove" (only known_origin_set origin_set_row origin_set_member))
 
-	(use wove-file "./types.wove" (only (type GrantFlow) (type GrantState) (type GrantOwner)
+	(use wove-file "./types.wove" (only (type GrantFlow) (type GrantState) (type GrantOwner) (value temporary_grant_owner)
 		valid_grant_owner same_grant_owner))
 
 	(use wove-file "./flow.wove" (only grant_state put_grant_state grant_has_child grant_depends_on clear_grant_requirements copy_grant_flow grant_count
@@ -60,7 +60,7 @@
 				(then (return false)))
 			(call clear_grant_requirements (&mut flow) identity)
 			(call put_grant_state (&mut flow) (GrantState:new (identity identity) (parent parent)
-				(owner owner) (scope scope) (exclusive loan/exclusive) (active true)))
+				(owner owner) (scope scope) (exclusive loan/exclusive) (active true) (occupied true)))
 			(return true)))
 
 	(fn acquire_grant_with_requirements
@@ -87,7 +87,7 @@
 					(let old (call grant_state &flow transfer/identity))
 					(if
 						(:doc "Unknown owners, moved-from values and suspended parents cannot be transferred.")
-						((old/active.not.or old/exclusive.not).or (((call valid_grant_owner transfer/destination).not).or
+						((old/active.not.or (old/occupied.not.or old/exclusive.not)).or (((call valid_grant_owner transfer/destination).not).or
 							(((call same_grant_owner old/owner transfer/source).not).or
 								(call grant_has_child &flow transfer/identity))))
 						(then (return false)))
@@ -116,7 +116,7 @@
 				(body
 					(let old (call grant_state &flow transfer/identity))
 					(call put_grant_state (&mut flow) (GrantState:new (identity old/identity) (parent old/parent)
-						(owner transfer/destination) (scope scope) (exclusive old/exclusive) (active true)))))
+						(owner transfer/destination) (scope scope) (exclusive old/exclusive) (active true) (occupied true)))))
 			(return true)))
 
 	(fn end_grant
@@ -130,7 +130,7 @@
 					(((call same_grant_owner old/owner owner).not).or (call grant_has_child &flow identity)))
 				(then (return false)))
 			(call put_grant_state (&mut flow) (GrantState:new (identity old/identity) (parent old/parent)
-				(owner old/owner) (scope old/scope) (exclusive old/exclusive) (active false)))
+				(owner old/owner) (scope old/scope) (exclusive old/exclusive) (active false) (occupied false)))
 			(return true)))
 
 	(fn retained_grant_identity
@@ -167,6 +167,39 @@
 								(then (let ended (call end_grant (&mut flow) row/identity row/owner))))))))
 			(return (move flow))))
 
+	(fn expire_temporary_grant
+		(:doc "The checked consumer frontier can remove an original temporary's access authority while its grant remains active solely to restrict a surviving child. This never ends or reacquires its lender.")
+		(params (flow (mut GrantFlow)) (identity u32)) (returns bool)
+		(body
+			(let old (call grant_state &flow identity))
+			(if (old/active.not.or (old/owner/kind.not-eq temporary_grant_owner)) (then (return false)))
+			(call put_grant_state (&mut flow) (GrantState:new (identity old/identity) (parent old/parent)
+				(owner old/owner) (scope old/scope) (exclusive old/exclusive) (active true) (occupied false)))
+			(return true)))
+
+	(fn prune_temporary_grants
+		(:doc "Retire only unretained expired exclusive temporary leaves, reconsidering every primary/additional parent to a finite fixed point. Binding/formal ownership and readonly histories keep their separate authorities.")
+		(params (source &GrantFlow) (values &ProvenanceValues) (retained LoanOrigins)) (returns GrantFlow)
+		(body
+			(let-mut flow (call copy_grant_flow &source))
+			(for
+				(:doc "One retirement per original stable grant bounds transitive parent reconsideration without fresh convergence identities.")
+				(let pass) (range 0u32 (call grant_count &source))
+				(body
+					(for
+						(:doc "Read stable source identities while descendants retire from the independent current snapshot.")
+						(let original) &source/rows
+						(body
+							(let row (call grant_state &flow original/identity))
+							(if
+								(:doc "An occupied temporary, any dependent child or an unknown retention frontier prevents retirement; none supplies new access permission.")
+								((row/active.and (row/exclusive.and row/occupied.not)).and
+									((row/owner/kind.eq temporary_grant_owner).and
+										(((call retained_grant_identity &values retained row/identity).not).and
+											((call grant_has_child &flow row/identity).not))))
+								(then (let ended (call end_grant (&mut flow) row/identity row/owner))))))))
+			(return (move flow))))
+
 	(fn leave_grant_scope
 		(:doc "End grants owned by this actual lexical destination after their children. Moved-from declarations do not end transferred obligations, and a surviving child makes the exit invalid.")
 		(params (source &GrantFlow) (scope i32)) (returns GrantFlow)
@@ -184,8 +217,8 @@
 							(let parent (call grant_state &source row/parent))
 							(if
 								(:doc "Missing parents and an outer surviving child cannot be repaired by erasing the consumed source binding.")
-								(parent/active.not.or ((parent/exclusive.and (parent/scope.eq scope)).and
-									(row/exclusive.not.or (row/scope.not-eq scope))))
+								(parent/active.not.or ((call grant_ends_at_scope parent scope).and
+									((call grant_ends_at_scope row scope).not)))
 								(then (set flow/valid false) (return (move flow))))))))
 			(for
 				(:doc "Inherited outer references obey the same parent-end rule as the primary backing grant.")
@@ -196,8 +229,8 @@
 					(if
 						(:doc "An active child cannot outlive or detach any required parent, including an outer reference with another lexical owner.")
 						(child/active.and (parent/active.not.or
-							((parent/exclusive.and (parent/scope.eq scope)).and
-								(child/exclusive.not.or (child/scope.not-eq scope)))))
+							((call grant_ends_at_scope parent scope).and
+								((call grant_ends_at_scope child scope).not))))
 						(then (set flow/valid false) (return (move flow))))))
 			(for
 				(:doc "At most one pass per checked grant is needed to retire an acyclic chain, independently of row insertion or acquisition order.")
@@ -210,12 +243,17 @@
 							(let row (call grant_state &flow original/identity))
 							(if
 								(:doc "Only this destination's actual leaf owner ends; outer grants and transferred values keep their region.")
-								((row/active.and (row/exclusive.and (row/scope.eq scope))).and ((call grant_has_child &flow row/identity).not))
+								((row/active.and (call grant_ends_at_scope row scope)).and ((call grant_has_child &flow row/identity).not))
 								(then (let ended (call end_grant (&mut flow) row/identity row/owner))))))))
 			(for
 				(:doc "Any remaining selected obligation is cyclic or inconsistent and must not silently survive a successful exit.")
 				(let row) &flow/rows
-				(body (if (row/active.and (row/exclusive.and (row/scope.eq scope))) (then (set flow/valid false)))))
+				(body (if (row/active.and (call grant_ends_at_scope row scope)) (then (set flow/valid false)))))
 			(if flow/valid (then (call retire_grant_values (&mut flow) scope)))
 			(return (move flow))))
+
+	(fn grant_ends_at_scope
+		(:doc "Only actual binding/formal destinations end lexically. Temporary ownership ends through the checked consumer frontier, possibly after a child has retained its restricted parent.")
+		(params (grant GrantState) (scope i32)) (returns bool)
+		(body (return (grant/exclusive.and ((grant/owner/kind.not-eq temporary_grant_owner).and (grant/scope.eq scope))))))
 )

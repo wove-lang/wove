@@ -1,0 +1,101 @@
+(module scalar_provenance_carrier_temporaries
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "After result publication and consumer release, separate expired temporary access from surviving parent restrictions using existing current values, histories and operand frontiers.")
+
+	(use wove-file "./types.wove" (only (type GrantValueState) (value temporary_grant_owner)))
+
+	(use wove-file "./flow.wove" (only copy_grant_flow grant_count))
+
+	(use wove-file "./current.wove" (only put_grant_value grant_value_count))
+
+	(use wove-file "./transfer.wove" (only expire_temporary_grant prune_shared_grants prune_temporary_grants))
+
+	(use wove-file "../context.wove" (only (type ProvenanceContext)))
+
+	(use wove-file "../evaluation.wove" (only provenance_temporary))
+
+	(use wove-file "../values.wove" (only (type LoanOrigins)))
+
+	(use wove-file "../sets.wove" (only join_origin_sets))
+
+	(use wove-file "../capture.wove" (only capture_value_loans))
+
+	(struct TemporaryGrantRetention
+		(:doc "Current values retain exclusive temporary restrictions; existing historical aliases additionally retain readonly child edges. Neither origin set is current access authority.")
+		(fields (current LoanOrigins) (shared LoanOrigins)))
+
+	(fn current_temporary_site
+		(:doc "Only an actual surviving operand or the just-published result keeps its original temporary occupied. An inherited parent ID inside a result's origins cannot revive the consumed argument value.")
+		(params (context &ProvenanceContext) (site i32) (result_site i32)) (returns bool)
+		(body
+			(if (site.eq result_site) (then (return true)))
+			(for
+				(:doc "The readable retained prefix excludes released consumers and stale scratch backing.")
+				(let index) (range 0u32 context/evaluation/retained)
+				(body
+					(let temporary (call provenance_temporary &context/evaluation index))
+					(if (temporary/site.eq site) (then (return true)))))
+			(return false)))
+
+	(fn temporary_grant_retention
+		(:doc "Reuse existing provenance capture and shared histories. Moved-from carrier history cannot keep its former unique temporary owner alive; actual readonly child history retains the parent through the dependency graph.")
+		(params (context (mut ProvenanceContext)) (result_site i32) (result u32)) (returns TemporaryGrantRetention)
+		(body
+			(let-mut current 0u32)
+			(let-mut shared 0u32)
+			(for
+				(:doc "Current binding contents retain their genuine live backings; historical contents additionally restrict readonly leases without becoming unique value owners.")
+				(let binding) &context/flow/bindings
+				(body
+					(set shared (call join_origin_sets (&mut context/values/loan_sets) shared binding/history/identity))
+					(if
+						(:doc "Only definitely occupied current contents supply current roots. Unknown actual contents conservatively retain possible restrictions.")
+						binding/has_value
+						(then
+							(let captured (call capture_value_loans (&mut context/values) &context/flow binding/value (LoanOrigins:new (identity 0u32))))
+							(set current (call join_origin_sets (&mut context/values/loan_sets) current captured/identity))
+							(set shared (call join_origin_sets (&mut context/values/loan_sets) shared captured/identity))))))
+			(for
+				(:doc "Only surviving actual consumers keep operand roots; an expired temporary's own grant bookkeeping is deliberately absent.")
+				(let index) (range 0u32 context/evaluation/retained)
+				(body
+					(let temporary (call provenance_temporary &context/evaluation index))
+					(set current (call join_origin_sets (&mut context/values/loan_sets) current temporary/history/identity))
+					(set shared (call join_origin_sets (&mut context/values/loan_sets) shared temporary/history/identity))))
+			(if
+				(:doc "A root result remains current until its statement destination is installed, even when it has no enclosing operand consumer.")
+				result_site.not-ltz
+				(then
+					(let captured (call capture_value_loans (&mut context/values) &context/flow result (LoanOrigins:new (identity 0u32))))
+					(set current (call join_origin_sets (&mut context/values/loan_sets) current captured/identity))
+					(set shared (call join_origin_sets (&mut context/values/loan_sets) shared captured/identity))))
+			(return (TemporaryGrantRetention:new (current (LoanOrigins:new (identity current))) (shared (LoanOrigins:new (identity shared)))))))
+
+	(fn retire_completed_grant_temporaries
+		(:doc "Publish the result first, release the consumer's operand roots, then retire newly unretained leaves. Dependent children retain restricted parents without extending physical storage lifetime or reviving expired argument access.")
+		(params (context (mut ProvenanceContext)) (result_site i32) (result u32)) (returns bool)
+		(body
+			(if (((call grant_count &context/flow/grants).eqz).and ((call grant_value_count &context/flow/grants).eqz)) (then (return context/flow/grants/valid)))
+			(let source (call copy_grant_flow &context/flow/grants))
+			(for
+				(:doc "Expiry changes definite access only; no original lender, backing path or dependency is replaced.")
+				(let row) &source/rows
+				(body
+					(if ((row/active.and (row/owner/kind.eq temporary_grant_owner)).and
+						((call current_temporary_site &context row/owner/site result_site).not))
+						(then (let expired (call expire_temporary_grant (&mut context/flow/grants) row/identity))))))
+			(for
+				(:doc "A consumed temporary's immutable proof is retained data, never a definitely occupied whole value.")
+				(let value) &source/values
+				(body
+					(if ((value/occupied.and (value/owner/kind.eq temporary_grant_owner)).and
+						((call current_temporary_site &context value/owner/site result_site).not))
+						(then
+							(let cleared (call put_grant_value (&mut context/flow/grants) (GrantValueState:new
+								(owner value/owner) (proof 0u32) (scope value/scope) (occupied false))))))))
+			(let retained (call temporary_grant_retention (&mut context) result_site result))
+			(let shared (call prune_shared_grants &context/flow/grants &context/values retained/shared))
+			(set context/flow/grants (call prune_temporary_grants &shared &context/values retained/current))
+			(return context/flow/grants/valid)))
+)

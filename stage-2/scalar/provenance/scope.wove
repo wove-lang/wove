@@ -11,7 +11,7 @@
 		new_provenance_flow copy_provenance_flow provenance_storage put_binding_fact put_storage_fact))
 
 	(use wove-file "./grants/flow.wove" (only copy_grant_flow))
-	(use wove-file "./grants/transfer.wove" (only leave_grant_scope prune_shared_grants))
+	(use wove-file "./grants/transfer.wove" (only leave_grant_scope prune_shared_grants prune_temporary_grants))
 
 	(fn live_storage_origins
 		(:doc "Resolve stable heap references through current capture maps. This is liveness over already checked summaries, not proof of copyability, initialized access or complete type shape.")
@@ -108,10 +108,18 @@
 						(binding/scope.not-eq scope)
 						(then (let stored (call put_binding_fact (&mut surviving) binding))))))
 			(let-mut histories retained_loans/identity)
+			(let-mut current retained_loans/identity)
 			(for
 				(:doc "Readonly aliases and replacements keep the old shared child restriction through their existing historical boundary, independently of current value contents.")
 				(let binding) &surviving/bindings
-				(body (set histories (call join_origin_sets (&mut values/loan_sets) histories binding/history/identity))))
+				(body
+					(set histories (call join_origin_sets (&mut values/loan_sets) histories binding/history/identity))
+					(if
+						(:doc "Moved-from history retains readonly child edges separately; only actual current contents root an expired exclusive temporary directly.")
+						binding/has_value
+						(then
+							(let fact (call provenance_value &values binding/value))
+							(set current (call join_origin_sets (&mut values/loan_sets) current fact/loans/identity))))))
 			(for
 				(:doc "Resolve liveness against all original capture entries before deciding which allocation sites are genuinely dead.")
 				(let storage) &flow/storage
@@ -128,10 +136,12 @@
 						(body
 							(let identity (call origin_set_member &values/storage_sets (row/first.add index)))
 							(let storage (call provenance_storage &surviving identity))
-							(set histories (call join_origin_sets (&mut values/loan_sets) histories storage/history/identity)))))
-				(else (set histories unknown_origin_set)))
+							(set histories (call join_origin_sets (&mut values/loan_sets) histories storage/history/identity))
+							(set current (call join_origin_sets (&mut values/loan_sets) current storage/history/identity)))))
+				(else (set histories unknown_origin_set) (set current unknown_origin_set)))
 			(let shared (call prune_shared_grants &flow/grants &values (LoanOrigins:new (identity histories))))
-			(set surviving/grants (call leave_grant_scope &shared scope))
+			(let temporaries (call prune_temporary_grants &shared &values (LoanOrigins:new (identity current))))
+			(set surviving/grants (call leave_grant_scope &temporaries scope))
 			(if
 				(:doc "Unknown references retain every allocation summary; they never become an empty graph or permit reuse to clear an escaped loop instance.")
 				(bool:not (call known_origin_set &values/storage_sets live/identity))
