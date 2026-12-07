@@ -1374,3 +1374,16 @@ The upper fixture graph adopts context 70 with no binding or related evidence;
 the existing width graph already retains context 69. All other authored oracles
 remain unchanged. Earlier individual receipts describe their original producers
 and exclusions; these two interactions are the explicit composed exceptions.
+
+## Unknown checked numeric receiver operations
+
+Reason 71 (`operator.unknown_operation`) retains the exact builtin numeric type
+and original operation suffix at the existing catalog failure. Scalar-family
+zero alone is not evidence because native integers share it. Original primary
+spans and receiver-resolution ordering stay unchanged; counts and declaration
+provenance remain unavailable. JSON and human output share owned operation/type
+facts and a precise suffix note. Unresolved, nominal, native and Boolean paths
+retain their prior failures. Numeric record fields use the same checked type
+authority; only the existing `p/value.absent` pair adopts this reason. Packet
+normalization rejects malformed namespace/type/spelling facts without searching
+for another operation. The qualified-prefix layer is a separate dependent part.
