@@ -148,7 +148,8 @@ metadata entry starts on its own line and a following operand starts on the next
 line. Metadata retains its authored position and payload spelling, including
 unknown, nested, interleaved and trailing entries. Enclosing closers may stay attached.
 
-Consecutive `use` declarations form a group in their original order, with one
+With `group_uses` enabled, consecutive `use` declarations form a group in their
+original order, with one
 declaration per line and one blank line before and after the group. The final
 group is also separated from its enclosing closer. Groups stay in their authored
 declaration containers; a `use`-tagged form inside metadata is ordinary payload.
