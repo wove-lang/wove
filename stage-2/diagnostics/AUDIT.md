@@ -1345,3 +1345,16 @@ graph adopts context without changing code/span; nested errors, namespaces,
 ownership/control cases and unknown/native/nominal identities retain their
 prior outcomes. Focused loop/diagnostic fixtures, packet units and signed/
 unsigned native controls validate this slice without historical array replay.
+
+## Unsupported checked for-range lower types
+
+Reason 70 (`control.range_type_unsupported`) explains only the existing
+post-lower-expression width restriction. The completed lower row supplies its
+actual canonical builtin name; the range contract supplies the real allowed
+set i32/u32/u64. No single expected scalar is invented. Original Source24 spans,
+full lower argument checking, lower-before-upper order and accepted widths
+remain unchanged. Earlier inference, resolution, overflow, native and nominal
+failures keep their existing diagnostics. Both presentations consume one owned
+packet; malformed actual-only facts fall back without stale evidence or counts.
+Focused CLI/graphs, packet normalization/capacity cases and supported signed/
+unsigned native ranges protect the contract independently of upper reason 69.
