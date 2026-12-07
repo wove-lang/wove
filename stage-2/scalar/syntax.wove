@@ -6,6 +6,8 @@
 	Use the original tree links and source spans for signature and expression
 	checks. Normalize literal spellings before lowering them to C.`)
 
+	(use wove-file "../source/operation_failure.wove" (only (type NumericOperationFailure)))
+
 	(use wove-file "../ir/expression/kinds.wove" (only
 		(value array_alloc_kind)
 		(value array_index_kind)
@@ -93,9 +95,9 @@
 	(use wove-file "../source/integer_compare.wove" (only integer_comparison_keyword integer_comparison_operation is_integer_comparison
 		comparison_operand_type comparison_is_zero comparison_symbol))
 
-	(use wove-file "../source/integer_ops.wove" (only read_integer_operator integer_arithmetic_operation integer_operator is_integer_step))
+	(use wove-file "../source/integer_ops.wove" (only read_integer_operator_with_failure integer_arithmetic_operation integer_operator is_integer_step))
 
-	(use wove-file "../source/float_ops.wove" (only float_operator_keyword float_operation is_float_operator float_operator_type
+	(use wove-file "../source/float_ops.wove" (only float_operator_keyword_with_failure float_operation is_float_operator float_operator_type
 		float_operator_slot float_operator_symbol))
 
 	(use wove-file "../source/enum_forms.wove" (only enum_keyword enum_short_separator has_enum_short_separator enum_inline_qualifier
@@ -747,15 +749,23 @@
 			(return 0u32)))
 
 	(fn entry_keyword
+		(:doc "Keep every existing keyword-only caller on the original catalogs and grammar while discarding diagnostic-only failure facts.")
+		(params (source &[]u8) (nodes &[]SourceNode) (index i32)) (returns u32)
+		(body
+			(let-mut failure (NumericOperationFailure:alloc))
+			(return (call entry_keyword_with_numeric_failure &source &nodes index (&mut failure)))))
+
+	(fn entry_keyword_with_numeric_failure
 		(:doc `Read a keyword or canonical operation at an admitted source row.
 
 		Synthetic source heads, declaration tags and primitive type codes keep
 		their own domains. Shared expression operation allocations come from
 		ir/expression/kinds.wove; their constructors and decoders retain the
 		existing meaning. An absent or unrecognized node returns zero.`)
-		(params (source &[]u8) (nodes &[]SourceNode) (index i32))
+		(params (source &[]u8) (nodes &[]SourceNode) (index i32) (failure (mut NumericOperationFailure)))
 		(returns u32)
 		(body
+			(failure/type.set 0u32) (failure/start.set 0u32) (failure/end.set 0u32)
 			(if
 				(:doc "An absent node has no keyword spelling.")
 				index.ltz
@@ -1037,8 +1047,13 @@
 				(:doc "Distinguish fixed arrays from heap-backed allocation.")
 				array.gtz
 				(then (return array)))
-			(let integer (call read_integer_operator &source start node/end))
+			(let-mut integer_failure (NumericOperationFailure:alloc))
+			(let integer (call read_integer_operator_with_failure &source start node/end (&mut integer_failure)))
 			(if integer.gtz (then (return integer)))
+			(if
+				(:doc "Retain the failed original integer namespace while later original catalogs keep their existing precedence.")
+				integer_failure/type.gtz
+				(then (failure/type.set integer_failure/type) (failure/start.set integer_failure/start) (failure/end.set integer_failure/end)))
 			(let enumeration (call enum_keyword &source node))
 			(if enumeration.gtz (then (return enumeration)))
 			(if
@@ -1111,8 +1126,13 @@
 				(:doc "A blocking batch borrows its context until all admitted jobs have drained.")
 				(call keyword_matches &source start node/end &worker_map_head)
 				(then (return worker_map_kind)))
-			(let floating (call float_operator_keyword &source node))
+			(let-mut floating_failure (NumericOperationFailure:alloc))
+			(let floating (call float_operator_keyword_with_failure &source node (&mut floating_failure)))
 			(if floating.gtz (then (return floating)))
+			(if
+				(:doc "A failed original floating lookup retains its exact type and suffix without replacing a later recognized conversion or check.")
+				floating_failure/type.gtz
+				(then (failure/type.set floating_failure/type) (failure/start.set floating_failure/start) (failure/end.set floating_failure/end)))
 			(let integer_check (struct:get (call read_integer_check &source node) kind))
 			(if integer_check.gtz (then (return integer_check)))
 			(return (struct:get (call read_named_conversion &source node) kind))))
@@ -1125,11 +1145,24 @@
 			((kind.eq enum_alloc_kind).or (kind.eq qualified_alloc_kind))))))
 
 	(fn value_keyword
+		(:doc "Preserve all existing opcode-only value readers, including the original colon and enum fallback.")
+		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (parts FormParts)) (returns u32)
+		(body (return (call value_keyword_after_entry &source &nodes node parts
+			(call entry_keyword &source &nodes parts/head)))))
+
+	(fn value_keyword_with_numeric_failure
+		(:doc "Retain the original catalog's numeric proof before applying the same existing colon/enum fallback; no second lookup is added.")
+		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (parts FormParts)
+			(failure (mut NumericOperationFailure))) (returns u32)
+		(body
+			(let tag (call entry_keyword_with_numeric_failure &source &nodes parts/head (&mut failure)))
+			(return (call value_keyword_after_entry &source &nodes node parts tag))))
+
+	(fn value_keyword_after_entry
 		(:doc "Keep primitive bound literals distinct from qualified enum variants after the canonical form keywords.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (parts FormParts))
+		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (parts FormParts) (tag u32))
 		(returns u32)
 		(body
-			(let tag (call entry_keyword &source &nodes parts/head))
 			(if tag.gtz (then (return tag)))
 			(let-mut word node)
 			(if (parts/head.not-ltz) (then (word.set nodes[parts/head.to-u32])))

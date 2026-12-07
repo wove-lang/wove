@@ -1387,3 +1387,16 @@ retain their prior failures. Numeric record fields use the same checked type
 authority; only the existing `p/value.absent` pair adopts this reason. Packet
 normalization rejects malformed namespace/type/spelling facts without searching
 for another operation. The qualified-prefix layer is a separate dependent part.
+
+## Unknown qualified numeric operations
+
+The dependent reason-71 layer retains the original integer/floating catalog's
+exact builtin type and suffix interval before keyword/colon fallback. The
+source-reader out-parameter is diagnostic evidence, not a semantic opcode or
+IR row. Existing callers still use the same catalogs once, and later recognized
+checks/conversions retain precedence. Only the original unknown inline enum
+qualifier rejection can reuse the retained proof, after original metadata and
+nominal checks. Generic enum failures without that proof remain unchanged. The
+old i32:missing pair and graph adopt this explanation at their exact original
+Source24 primary. No fuzzy lookup, speculative replacement or new operation is
+introduced. Shared packet contracts remain owned by the lower layer.
