@@ -3,6 +3,8 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Evaluate provisional canonical checked rows in language order before provenance acceptance. Replay calls the same transfer/query routines and never invokes the syntax planner or deferred finalizer.")
 
+	(use wove-file "./grants/references/graph.wove" (only (type ReferenceContractGraph) new_reference_contract_graph))
+
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../../source/array_growth.wove" (only is_array_growth))
 	(use wove-file "../../ir/expression/kinds.wove" (only (value match_value) (value enum_constructor) (value array_push_kind) (value conditional_value) (value array_replace_kind) (value fixed_replace_kind)))
@@ -39,7 +41,7 @@
 
 	(use wove-file "./grants/moves.wove" (only checked_carrier_move))
 
-	(use wove-file "./grants/calls.wove" (only apply_carrier_call))
+	(use wove-file "./grants/calls.wove" (only apply_carrier_call_with_contracts))
 
 	(use wove-file "./grants/raw_formals.wove" (only raw_grant_formal))
 
@@ -52,8 +54,18 @@
 	(use wove-file "./grants/paths.wove" (only grant_child_path grant_path))
 
 	(fn walk_checked_value
-		(:doc "Walk only finalized evaluated operands, query each original semantic access immediately before its capture, then retain the completed result before releasing that consumer's operands.")
+		(:doc "Keep the standalone ordered entry explicit about unavailable cross-function reference contracts while preserving its original checked-flow behavior.")
 		(params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord)
+			(statements &[]ScalarStatement) (expressions &[]ScalarExpression)
+			(site i32) (consumer i32) (remaining u32))
+		(returns EntryRead)
+		(body
+			(let contracts (call new_reference_contract_graph))
+			(return (call walk_checked_value_with_contracts (&mut context) &contracts &nodes &records &statements &expressions site consumer remaining))))
+
+	(fn walk_checked_value_with_contracts
+		(:doc "Walk only finalized evaluated operands, query each original semantic access immediately before its capture, then retain the completed result before releasing that consumer's operands.")
+		(params (context (mut ProvenanceContext)) (contracts &ReferenceContractGraph) (nodes &[]SourceNode) (records &[]ScalarRecord)
 			(statements &[]ScalarStatement) (expressions &[]ScalarExpression)
 			(site i32) (consumer i32) (remaining u32)) (returns EntryRead)
 		(body
@@ -82,23 +94,23 @@
 			(if
 				(:doc "A field wrapper has no runtime value of its own; its operand stays live for the complete constructor rather than ending at the spelling wrapper.")
 				(row/kind.eq 51u32)
-				(then (return (call walk_checked_value (&mut context) &nodes &records &statements &expressions
+				(then (return (call walk_checked_value_with_contracts (&mut context) &contracts &nodes &records &statements &expressions
 					row/first consumer remaining.dec))))
 			(if
 				(:doc "Value-if evaluates the condition once and forks both flow and live outer temporaries at the checked arm boundary.")
 				(row/kind.eq conditional_value)
-				(then (return (call walk_checked_choice (&mut context) &nodes &records &statements &expressions
+				(then (return (call walk_checked_choice_with_contracts (&mut context) &contracts &nodes &records &statements &expressions
 					site consumer remaining.dec))))
 			(if
 				(:doc "Match results belong to disjoint checked case edges; case siblings must never accumulate sequential effects or scratch.")
 				(row/kind.eq match_value)
-				(then (return (call walk_checked_match (&mut context) &nodes &records &statements &expressions
+				(then (return (call walk_checked_match_with_contracts (&mut context) &contracts &nodes &records &statements &expressions
 					site consumer remaining.dec))))
 			(let operator (call scalar_operator row/kind))
 			(if
 				(:doc "The right operand of a short-circuit operator runs only on its checked guard edge.")
 				operator/short_circuit
-				(then (return (call walk_checked_short_circuit (&mut context) &nodes &records &statements &expressions
+				(then (return (call walk_checked_short_circuit_with_contracts (&mut context) &contracts &nodes &records &statements &expressions
 					site consumer remaining.dec))))
 			(let-mut operand row/first)
 			(let-mut growth -1i32)
@@ -122,7 +134,7 @@
 						(then
 							(let origin (call owner_loan_origin &expressions &records site expressions[operand.to-u32]/type))
 							(if (origin/status.eq 2u32) (then (operand_consumer.set -1i32)))))
-					(let checked (call walk_checked_value (&mut context) &nodes &records &statements &expressions
+					(let checked (call walk_checked_value_with_contracts (&mut context) &contracts &nodes &records &statements &expressions
 						operand operand_consumer remaining.dec))
 					(if checked/error.not-eqz (then (return checked)))
 					(if
@@ -238,7 +250,7 @@
 				(:doc "Normal consuming calls transfer or retire their complete actual carrier bundles before operand release. Equal-type result provenance alone cannot copy those capabilities.")
 				(row/kind.eq 3u32)
 				(then
-					(if ((call apply_carrier_call (&mut context) &records &expressions row site (&mut result)).not)
+					(if ((call apply_carrier_call_with_contracts (&mut context) &contracts &records &expressions row site (&mut result)).not)
 						(then (return (call entry_at node -1i32 24u32))))))
 			(let retained (call retain_completed_provenance (&mut context) site consumer result/value))
 			(if retained.not (then (return (call entry_at node -1i32 24u32))))
@@ -251,14 +263,24 @@
 			(return (call entry_at node site 0u32))))
 
 	(fn walk_checked_choice
-		(:doc "Evaluate disjoint value-if arms from the same post-condition flow/scratch, joining only reachable results and retaining the joined result before releasing condition temporaries.")
+		(:doc "Keep the standalone ordered entry explicit about unavailable cross-function reference contracts while preserving its original checked-flow behavior.")
 		(params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord)
+			(statements &[]ScalarStatement) (expressions &[]ScalarExpression)
+			(site i32) (consumer i32) (remaining u32))
+		(returns EntryRead)
+		(body
+			(let contracts (call new_reference_contract_graph))
+			(return (call walk_checked_choice_with_contracts (&mut context) &contracts &nodes &records &statements &expressions site consumer remaining))))
+
+	(fn walk_checked_choice_with_contracts
+		(:doc "Evaluate disjoint value-if arms from the same post-condition flow/scratch, joining only reachable results and retaining the joined result before releasing condition temporaries.")
+		(params (context (mut ProvenanceContext)) (contracts &ReferenceContractGraph) (nodes &[]SourceNode) (records &[]ScalarRecord)
 			(statements &[]ScalarStatement) (expressions &[]ScalarExpression)
 			(site i32) (consumer i32) (remaining u32)) (returns EntryRead)
 		(body
 			(let row expressions[site.to-u32])
 			(let predicate row/first)
-			(let condition (call walk_checked_value (&mut context) &nodes &records &statements &expressions predicate site remaining))
+			(let condition (call walk_checked_value_with_contracts (&mut context) &contracts &nodes &records &statements &expressions predicate site remaining))
 			(if condition/error.not-eqz (then (return condition)))
 			(if context/flow/reachable.not (then (return condition)))
 			(let then_arm nodes[predicate.to-u32]/next_sibling)
@@ -274,7 +296,7 @@
 				(:doc "Only the compiler's existing false literal excludes the then arm; no new scalar constant interpretation is introduced.")
 				(literal.not-eq 4u32)
 				(then
-					(let checked (call walk_checked_value (&mut context) &nodes &records &statements &expressions first site remaining))
+					(let checked (call walk_checked_value_with_contracts (&mut context) &contracts &nodes &records &statements &expressions first site remaining))
 					(if checked/error.not-eqz (then (return checked)))))
 			(let-mut left (call new_provenance_flow false))
 			(let-mut value 0u32)
@@ -293,7 +315,7 @@
 				(:doc "The existing true literal excludes the else arm. Other checked predicates retain both possible successors.")
 				(literal.not-eq 5u32)
 				(then
-					(let checked (call walk_checked_value (&mut context) &nodes &records &statements &expressions last site remaining))
+					(let checked (call walk_checked_value_with_contracts (&mut context) &contracts &nodes &records &statements &expressions last site remaining))
 					(if checked/error.not-eqz (then (return checked))))
 				(else (set context/flow/reachable false)))
 			(if
@@ -322,8 +344,18 @@
 			(return (call entry_at nodes[site.to-u32] site 0u32))))
 
 	(fn walk_checked_match
-		(:doc "Evaluate the subject once, fork each eligible canonical case from the same incoming flow and outer scratch, and join only normally completed case values.")
+		(:doc "Keep the standalone ordered entry explicit about unavailable cross-function reference contracts while preserving its original checked-flow behavior.")
 		(params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord)
+			(statements &[]ScalarStatement) (expressions &[]ScalarExpression)
+			(site i32) (consumer i32) (remaining u32))
+		(returns EntryRead)
+		(body
+			(let contracts (call new_reference_contract_graph))
+			(return (call walk_checked_match_with_contracts (&mut context) &contracts &nodes &records &statements &expressions site consumer remaining))))
+
+	(fn walk_checked_match_with_contracts
+		(:doc "Evaluate the subject once, fork each eligible canonical case from the same incoming flow and outer scratch, and join only normally completed case values.")
+		(params (context (mut ProvenanceContext)) (contracts &ReferenceContractGraph) (nodes &[]SourceNode) (records &[]ScalarRecord)
 			(statements &[]ScalarStatement) (expressions &[]ScalarExpression)
 			(site i32) (consumer i32) (remaining u32)) (returns EntryRead)
 		(body
@@ -331,7 +363,7 @@
 			(let subject row/first)
 			(let-mut holders (call new_provenance_evaluation))
 			(set holders/active true)
-			(let checked (call walk_checked_value (&mut context) &nodes &records &statements &expressions subject site remaining))
+			(let checked (call walk_checked_value_with_contracts (&mut context) &contracts &nodes &records &statements &expressions subject site remaining))
 			(if checked/error.not-eqz (then (return checked)))
 			(if context/flow/reachable.not (then (return checked)))
 			(let incoming (call copy_provenance_flow &context/flow))
@@ -364,7 +396,7 @@
 							(set context/flow (call copy_provenance_flow &incoming))
 							(set context/evaluation (call copy_provenance_evaluation &scratch))
 							(let result expressions[arm.to-u32]/first)
-							(let checked_arm (call walk_checked_value (&mut context) &nodes &records &statements &expressions result site remaining))
+							(let checked_arm (call walk_checked_value_with_contracts (&mut context) &contracts &nodes &records &statements &expressions result site remaining))
 							(if checked_arm/error.not-eqz (then (return checked_arm)))
 							(if
 								(:doc "Trapping arms contribute no unknown value; only two actual normal results require an immutable value join.")
@@ -395,15 +427,25 @@
 			(return (call entry_at nodes[site.to-u32] site 0u32))))
 
 	(fn walk_checked_short_circuit
-		(:doc "Retain the left operand once, fork the possible right edge from that point, and merge it with the skipped edge without evaluating an untaken literal branch.")
+		(:doc "Keep the standalone ordered entry explicit about unavailable cross-function reference contracts while preserving its original checked-flow behavior.")
 		(params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord)
+			(statements &[]ScalarStatement) (expressions &[]ScalarExpression)
+			(site i32) (consumer i32) (remaining u32))
+		(returns EntryRead)
+		(body
+			(let contracts (call new_reference_contract_graph))
+			(return (call walk_checked_short_circuit_with_contracts (&mut context) &contracts &nodes &records &statements &expressions site consumer remaining))))
+
+	(fn walk_checked_short_circuit_with_contracts
+		(:doc "Retain the left operand once, fork the possible right edge from that point, and merge it with the skipped edge without evaluating an untaken literal branch.")
+		(params (context (mut ProvenanceContext)) (contracts &ReferenceContractGraph) (nodes &[]SourceNode) (records &[]ScalarRecord)
 			(statements &[]ScalarStatement) (expressions &[]ScalarExpression)
 			(site i32) (consumer i32) (remaining u32)) (returns EntryRead)
 		(body
 			(let row expressions[site.to-u32])
 			(let first row/first)
 			(let last nodes[first.to-u32]/next_sibling)
-			(let checked (call walk_checked_value (&mut context) &nodes &records &statements &expressions first site remaining))
+			(let checked (call walk_checked_value_with_contracts (&mut context) &contracts &nodes &records &statements &expressions first site remaining))
 			(if checked/error.not-eqz (then (return checked)))
 			(if context/flow/reachable.not (then (return checked)))
 			(let literal expressions[first.to-u32]/kind)
@@ -416,7 +458,7 @@
 				(:doc "A statically skipped right operand has no accesses, captures, mutation or temporary effects.")
 				skip.not
 				(then
-					(let right (call walk_checked_value (&mut context) &nodes &records &statements &expressions last site remaining))
+					(let right (call walk_checked_value_with_contracts (&mut context) &contracts &nodes &records &statements &expressions last site remaining))
 					(if right/error.not-eqz (then (return right)))
 					(if
 						(:doc "Only a normal evaluated right edge contributes physical holders; the skipped edge keeps only incoming holders.")
