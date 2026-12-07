@@ -3,7 +3,7 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Bind canonical carrier projections to current value owners and actual reference leases. Type paths identify occurrences, never concrete backing places or permission exemptions.")
 
-	(use wove-file "../../records.wove" (only (type ScalarRecord) is_exclusive_carrier is_place_reference))
+	(use wove-file "../../records.wove" (only (type ScalarRecord) is_exclusive_carrier is_place_reference is_mutable_place_reference place_reference_target))
 
 	(use wove-file "../../expression_rows.wove" (only (type ScalarExpression)))
 
@@ -15,7 +15,7 @@
 
 	(use wove-file "../values.wove" (only provenance_value provenance_component lookup_component_value))
 
-	(use wove-file "./source_values.wove" (only single_direct_grant))
+	(use wove-file "./source_values.wove" (only single_direct_grant current_raw_source_value))
 
 	(use wove-file "./schema.wove" (only formal_carrier formal_outer_grant (value consuming_carrier_formal)
 		(value shared_carrier_formal)))
@@ -56,11 +56,42 @@
 			(owner (GrantOwner:new (kind binding_grant_owner) (site -1i32) (field 0u32)))
 			(field 0u32) (type 0u32) (value 0u32) (backing 0u32) (selector 0u32) (exclusive false)))))
 
+	(use wove-file "./selectors.wove" (only original_carrier_selector current_selector_payload))
+
+	(fn current_carrier_reference_place
+		(:doc "Resolve only an actual current pointer snapshot supplied by a named binding or this evaluation's exact temporary. The original slot recipe, occupied raw lease, complete pointee and every stored field owner must agree before it can select Carrier data.")
+		(params (context &ProvenanceContext) (records &[]ScalarRecord) (value u32) (owner GrantOwner)) (returns CarrierPlace)
+		(body
+			(let fact (call provenance_value &context/values value))
+			(if (fact/checked_shape.not.or (((call is_place_reference fact/type).not).or (fact/count.not-eq 1u32)))
+				(then (return (call unknown_carrier_place))))
+			(let target (call place_reference_target &records fact/type))
+			(if ((call is_exclusive_carrier &records target).not) (then (return (call unknown_carrier_place))))
+			(let source (call current_raw_source_value &context value owner))
+			(if source/known.not (then (return (call unknown_carrier_place))))
+			(let selector (call original_carrier_selector &context source/identity))
+			(if (selector/type.not-eq fact/type) (then (return (call unknown_carrier_place))))
+			(let component (call provenance_component &context/values fact/first))
+			(if component/key.not-eqz (then (return (call unknown_carrier_place))))
+			(let exclusive (call is_mutable_place_reference fact/type))
+			(if ((call current_selector_payload &context &records selector component/value exclusive).not) (then (return (call unknown_carrier_place))))
+			(return (CarrierPlace:new (known true) (owner selector/owner) (shape selector/shape) (prefix selector/prefix)
+				(payload component/value) (selector selector/identity) (exclusive exclusive)))))
+
 	(fn current_carrier_root
 		(:doc "Resolve a named current whole carrier or its original borrowed formal. This boundary cannot create an exclusive copy, mint a reference or infer a pointee from its declared type.")
 		(params (context &ProvenanceContext) (records &[]ScalarRecord) (row ScalarExpression)) (returns CarrierPlace)
 		(body
 			(if (context/flow/grants/valid.not.or row/target.ltz) (then (return (call unknown_carrier_place))))
+			(if
+				(:doc "A local Carrier reference has its own current pointer owner and typed slot recipe; it is not a movable Carrier value or a fresh formal root.")
+				((row/kind.eq 6u32).and (call is_place_reference row/type))
+				(then
+					(let binding (call provenance_binding &context/flow row/target.to-u32.inc))
+					(if (binding/has_value.not.or (binding/type.not-eq row/type)) (then (return (call unknown_carrier_place))))
+					(let owner (GrantOwner:new (kind binding_grant_owner) (site row/target) (field 0u32)))
+					(return (call current_carrier_reference_place &context &records binding/value owner))))
+
 			(let-mut name row/target)
 			(let-mut owner (GrantOwner:new (kind binding_grant_owner) (site row/target) (field 0u32)))
 			(let-mut type row/type)
@@ -152,6 +183,13 @@
 				(row/kind.not-eq 52u32)
 				(then
 					(if ((row/kind.eq 6u32).or (row/kind.eq 2u32)) (then (return (call current_carrier_root &context &records row))))
+					(if
+						(:doc "Only an actually evaluated current reference temporary can supply a borrowed Carrier place. Unsupported helper results have no producer-registered slot authority and remain unavailable.")
+						(call is_place_reference row/type)
+						(then
+							(let value (call evaluated_provenance &context/evaluation site))
+							(let owner (GrantOwner:new (kind temporary_grant_owner) (site site) (field 0u32)))
+							(return (call current_carrier_reference_place &context &records value owner))))
 					(return (call current_carrier_temporary &context &records site))))
 			(let-mut parent (call current_carrier_place &context &records &expressions row/first remaining.dec))
 			(if (parent/known.not.or row/target.ltz) (then (return (call unknown_carrier_place))))
