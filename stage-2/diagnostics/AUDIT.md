@@ -1275,3 +1275,17 @@ when another variant owns storage; reason58 keeps payload arity. Both deferred
 inline error routes forward the same proof. Variant, arity, argument and move
 causes and result-before-later-argument order remain unchanged. No resolver,
 renderer, reason, IR, record/type or successful-path behavior is added.
+
+### Selected array and field write-value call results (#2276)
+
+Existing failed ordinary/plain and checked-callable result guards retain closed
+facts only for the original target/node/span/seed and direct selected write
+value. A shared error-only helper delegates to existing reasons37/38: array
+stores require kind40/74 and the checked receiver/index/value links; fields
+require existing set syntax, normalized selected target, checked projection and
+exact RHS/type. No completed assignment statement is assumed. Both deferred
+inline error routes forward the same proof. Local44 stays unchanged. Earlier
+index36, field, immutable, move, arity/argument and provenance causes retain
+their order. Replacement/exchange, nested values and unsupported struct:set
+remain separate. No resolver, renderer, reason, IR, transport record, type or
+successful-path behavior is added.
