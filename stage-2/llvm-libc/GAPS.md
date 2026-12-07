@@ -56,7 +56,7 @@ remains open.
 | `pwd.h` | Enumeration controls and caller-backed UID/name lookups with explicit status | Static record getters and nullable string projections; the record exposes only native UID/GID fields |
 | `nl_types.h` | `NL_SETD` and `NL_CAT_LOCALE` | Catalog handles, the native failure sentinel, and borrowed message lifetimes |
 | `netinet/tcp.h` | `TCP_NODELAY`, `TCP_MAXSEG`, and optional native keepalive idle/interval/probe-count identifiers | Other TCP option groups, protocol records/bitfields and option execution contracts |
-| `netinet/in.h` | Native address/port aliases and selected protocol, address, and text-length constants | Address records and packet layouts |
+| `netinet/in.h` | Native address/port values, opaque IPv6 predicates and readonly unspecified/loopback objects | IPv6 union/byte views, initializer macros and further packet layouts |
 | `netdb.h` | Enumeration controls, copied error messages, and scalar error constants | Static database records and linked address-info result ownership |
 | `net/if.h` | Native unsigned interface index lookup | Interface lists, retained names, and name-buffer extents |
 | `mqueue.h` | Native descriptor/attribute types, close/unlink, and get/set attributes | Queue creation, data buffers, and retained notifications |
@@ -1534,6 +1534,11 @@ and writable outputs. Remaining math work is confined to these contracts:
 `netinet/in.h.wove` exposes complete `IPv4` and opaque `IPv6` native records,
 not byte slices with assumed sizes. IPv4's `s_addr` retains canonical native
 `InAddr`; IPv6 union/byte fields and initializer expressions remain unexposed.
+The readonly `in6addr_any` and `in6addr_loopback` bindings read the real libc
+objects under that same canonical opaque `IPv6` type. Copies keep the complete
+native value; shared call loans point at the original object. Writable globals,
+retained references and `IN6ADDR_*` initializer macros remain unexposed. The
+generic native-record `let` contract applies identically to user bridges.
 The native IPv6 predicate family borrows these complete values and preserves
 the header's integer results. `sys/socket.h.wove` supplies canonical `SockLen`.
 
