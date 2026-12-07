@@ -879,8 +879,15 @@ including `:callers`, unknown entries and metadata inside functions. Ordinary
 operands following metadata start on the next line; enclosing closing
 parentheses may stay attached. The profile field is `format.metadataLines`.
 
-The option defaults to false. `--no-metadata-lines` overrides a profile that
-enables it. Named profiles inherit missing fields from the default profile, and
+`wovec format --group-uses` puts consecutive `use` declarations on separate
+lines, with one blank line before and after each group and no extra blank lines
+between imports. The profile field is `format.groupUses`. Grouping preserves
+import order and declaration containers; it also separates a final group from
+its enclosing closer.
+
+Both options default to false and can be enabled independently or together.
+`--no-metadata-lines` and `--no-group-uses` override profiles that enable them.
+Named profiles inherit missing fields from the default profile, and
 argv overrides the selected profile. These layout rules work on explicit files
 as well as discovered sources and do not require a checked project.
 

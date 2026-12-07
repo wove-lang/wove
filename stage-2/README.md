@@ -148,6 +148,12 @@ metadata entry starts on its own line and a following operand starts on the next
 line. Metadata retains its authored position and payload spelling, including
 unknown, nested, interleaved and trailing entries. Enclosing closers may stay attached.
 
+With `group_uses` enabled, consecutive `use` declarations form a group in their
+original order, with one
+declaration per line and one blank line before and after the group. The final
+group is also separated from its enclosing closer. Groups stay in their authored
+declaration containers; a `use`-tagged form inside metadata is ordinary payload.
+
 The result contains the number of bytes written and an error code. Code 0
 means the emitted prefix contains the entire source. Code 16 means the next
 token and its separator could not fit. In either case the prefix ends on a
