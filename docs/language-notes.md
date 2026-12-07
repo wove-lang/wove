@@ -1209,3 +1209,9 @@ preference composes with field and index shorthand. Metadata may occur anywhere
 among the operands and stays attached to the same write; computed receivers
 remain explicit. The profile field is `format.setReceivers`;
 it is on by default and disabled by `--no-set-receivers` or `--no-defaults`.
+
+`wovec format --array-lengths` emits `bytes.len` for `([]:len bytes)`. It
+composes with field and index shorthand for complete array places; computed
+receivers and metadata-bearing expressions remain explicit. The profile field
+is `format.arrayLengths`; it is on by default and disabled by
+`--no-array-lengths` or `--no-defaults`.
