@@ -21,6 +21,8 @@
 	17 invalid profile name, 18 duplicate profile name, 19 unknown selected
 	profile, and 20 insufficient setting rows.`)
 
+	(use wove-file "../diagnostics/config_facts.wove" (only (type ConfigFailureFacts) no_config_failure_facts (value config_unknown_key_cause) (value config_kind_cause) (value config_value_cause)))
+
 	(use wove-file "../json/reader.wove" (only (type JsonNode) json_parse_with_options json_decode_string))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 	(use wove-file "./compiler.wove" (only (type ConfigResult) config_result copy_config_name))
@@ -33,7 +35,7 @@
 
 	(struct ProjectRead
 		(:doc "Report profile selection and any error against the original project configuration.")
-		(fields (error u32) (start u32) (end u32) (default_profile i32) (selected_profile i32)))
+		(fields (error u32) (start u32) (end u32) (default_profile i32) (selected_profile i32) (failure ConfigFailureFacts)))
 	(struct ProjectSetting
 		(:doc "Associate a validated project rule with the scalar value supplied by its selected configuration.")
 		(fields (rule i32) (scalar u32)))
@@ -48,8 +50,31 @@
 		(:doc "Report an error with its original byte span and no usable profile rows.")
 		(params (error u32) (start u32) (end u32))
 		(returns ProjectRead)
-		(body (return (ProjectRead:new (error error) (start start) (end end)
+		(body (return (ProjectRead:new (failure (call no_config_failure_facts)) (error error) (start start) (end end)
 			(default_profile -1i32) (selected_profile -1i32)))))
+
+	(fn project_schema_failure
+		(:doc "Decorate only an original schema rejection with its already selected field, offending value, scope and validator; no key lookup, decode or profile provenance is reconstructed.")
+		(params (result ConfigResult) (cause u32) (scope u32) (rule i32) (expected u32) (field JsonNode) (bad JsonNode)) (returns ConfigResult)
+		(body
+			(let value_known ((cause.eq config_kind_cause).or (cause.eq config_value_cause)))
+			(let-mut rejected result)
+			(rejected/failure.set (ConfigFailureFacts:new (cause cause) (scope scope) (rule rule) (expected expected)
+				(actual (if value_known (then bad/kind) (else 0u32)))
+				(key_start (if field/key_known (then field/key_start) (else 0u32)))
+				(key_end (if field/key_known (then field/key_end) (else 0u32)))
+				(value_start (if value_known (then bad/start) (else 0u32)))
+				(value_end (if value_known (then bad/end) (else 0u32)))
+				(key_known field/key_known) (value_known value_known) (syntax 0u32)))
+			(return rejected)))
+
+	(fn project_read_failure
+		(:doc "Forward the original config code/span and retained schema authority through project preparation and profile validation.")
+		(params (result ConfigResult)) (returns ProjectRead)
+		(body
+			(let-mut rejected (call project_failure result/error result/start result/end))
+			(rejected/failure.set result/failure)
+			(return rejected)))
 
 	(fn project_member
 		(:doc "Find a member of an already validated object. An absent object returns -1.")
@@ -85,7 +110,8 @@
 			(if
 				(:doc "Root and profile entries are required to be objects.")
 				(object/kind.not-eq 1u32)
-				(then (return (call config_result 13u32 object/start object/end))))
+				(then (return (call project_schema_failure (call config_result 13u32 object/start object/end)
+					config_kind_cause scope -1i32 15u32 object object))))
 			(let-mut key ([]u8:alloc (call project_key_width)))
 			(let first object/first_child)
 			(let-mut child first)
@@ -100,13 +126,15 @@
 					(if
 						(:doc "A decoded spelling longer than any schema key is unknown.")
 						decoded/error.gtz
-						(then (return (call config_result 14u32 start end))))
+						(then (return (call project_schema_failure (call config_result 14u32 start end)
+							config_unknown_key_cause scope -1i32 0u32 value value))))
 					(let id (call project_rule &rules &names
 						scope &key decoded/written))
 					(if
 						(:doc "Every project key must be declared in its containing scope.")
 						id.ltz
-						(then (return (call config_result 14u32 start end))))
+						(then (return (call project_schema_failure (call config_result 14u32 start end)
+							config_unknown_key_cause scope -1i32 0u32 value value))))
 					(let-mut previous first)
 					(while
 						(:doc "Only preceding siblings have validated rules to compare.")
@@ -129,7 +157,12 @@
 						invalid.not-ltz
 						(then
 							(let bad nodes[invalid.to-u32])
-							(return (call config_result 16u32 bad/start bad/end))))
+							(let result (call config_result 16u32 bad/start bad/end))
+							(if
+								(:doc "Only the actual value guard's retained kind/domain cause receives schema meaning; unsupported and other errors stay generic.")
+								((checked/cause.eq config_kind_cause).or (checked/cause.eq config_value_cause))
+								(then (return (call project_schema_failure result checked/cause scope id checked/expected value bad))))
+							(return result)))
 					(if
 						(:doc "Dynamic entry keys retain their own duplicate and destination-type diagnostics.")
 						(kind.eq 17u32)
@@ -235,8 +268,7 @@
 					(if
 						(:doc "Forward the original profile field error.")
 						checked/error.gtz
-						(then (return (call project_failure checked/error
-							checked/start checked/end))))
+						(then (return (call project_read_failure checked))))
 					(let value (call project_name_node &nodes &settings profile))
 					(let length (call project_name_width &source value (&mut name)))
 					(if
@@ -274,7 +306,7 @@
 				(:doc "The profiles array is where a requested profile name can be added or corrected.")
 				(use_default.not.and selected.ltz)
 				(then (return (call project_failure 19u32 list_start list_end))))
-			(return (ProjectRead:new (error 0u32) (start 0u32) (end 0u32)
+			(return (ProjectRead:new (failure (call no_config_failure_facts)) (error 0u32) (start 0u32) (end 0u32)
 				(default_profile defaults) (selected_profile selected)))))
 
 	(fn prepare_project_settings
@@ -314,8 +346,7 @@
 			(if
 				(:doc "The root must be a project settings object before selecting a profile.")
 				root/error.gtz
-				(then (return (call project_failure root/error
-					root/start root/end))))
+				(then (return (call project_read_failure root))))
 			(let profiles (call project_member &nodes &settings 0i32 0i32))
 			(return (call read_profiles &source &requested
 				&nodes (&mut settings) &names
@@ -333,8 +364,7 @@
 			(if
 				(:doc "Syntax and setting capacity errors precede schema validation.")
 				prepared/error.gtz
-				(then (return (call project_failure prepared/error
-					prepared/start prepared/end))))
+				(then (return (call project_read_failure prepared))))
 			(return (call read_project_settings &source &requested
 				&nodes (&mut settings) &names &rules))))
 
@@ -349,8 +379,7 @@
 			(if
 				(:doc "Only a complete parse and settings table need a standalone schema.")
 				prepared/error.gtz
-				(then (return (call project_failure prepared/error
-					prepared/start prepared/end))))
+				(then (return (call project_read_failure prepared))))
 			(let-mut names ([]u8:alloc (call project_key_bytes)))
 			(let-mut rules ([]ProjectRule:alloc (call project_rule_count).to-u32))
 			(call write_project_schema (&mut names) (&mut rules))
