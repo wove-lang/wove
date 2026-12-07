@@ -68,6 +68,10 @@
 
 	(use wove-file "./struct_field_initializer_types.wove" (only write_struct_field_initializer_type_message))
 
+	(use wove-file "./context.wove" (only (value control_range_bound_type_mismatch) has_control_range_bound_type_facts))
+
+	(use wove-file "./control_range_bound_types.wove" (only write_control_range_bound_type_message))
+
 	(use wove-file "./context.wove" (only (value control_branch_type_mismatch) has_control_branch_type_facts))
 
 	(use wove-file "./branch_types.wove" (only write_branch_type_message))
@@ -134,6 +138,9 @@
 	(let struct_field_store_type_reason "struct.field_store_value_type_mismatch")
 	(let control_condition_type_reason "control.condition_type_mismatch")
 	(let control_branch_type_reason "control.branch_type_mismatch")
+	(let control_range_bound_type_reason "control.range_bound_type_mismatch")
+	(let control_range_bound_type_label "lower bound establishes range type here")
+	(let control_range_bound_type_help "Use an upper bound with the same type as the lower bound.")
 	(let enum_payload_arity_reason "enum.payload_arity_mismatch")
 	(let duplicate_enum_case_reason "match.duplicate_enum_case")
 	(let duplicate_enum_case_message "enum variant already has a case")
@@ -241,6 +248,10 @@
 		(params (context DiagnosticContext) (called &[]u8) (parameter &[]u8) (output (mut []u8)))
 		(returns WriteResult)
 		(body
+			(if
+				(:doc "A typed for-range upper mismatch uses only the captured exact lower requirement and rejected actual type.")
+				(call has_control_range_bound_type_facts context)
+				(then (return (call write_control_range_bound_type_message context/argument_types (&mut output)))))
 			(if
 				(:doc "A completed branch comparison has then/else roles, without a called name or enclosing expected result.")
 				(call has_control_branch_type_facts context)
@@ -458,6 +469,7 @@
 			(if (reason.eq struct_field_store_value_type_mismatch) (then (return (call write_bytes &struct_field_store_type_reason (&mut output) offset))))
 			(if (reason.eq control_condition_type_mismatch) (then (return (call write_bytes &control_condition_type_reason (&mut output) offset))))
 			(if (reason.eq control_branch_type_mismatch) (then (return (call write_bytes &control_branch_type_reason (&mut output) offset))))
+			(if (reason.eq control_range_bound_type_mismatch) (then (return (call write_bytes &control_range_bound_type_reason (&mut output) offset))))
 			(if (reason.eq duplicate_enum_case) (then (return (call write_bytes &duplicate_enum_case_reason (&mut output) offset))))
 			(if (reason.eq struct_field_initializer_value_count) (then (return (call write_bytes &initializer_value_count_reason (&mut output) offset))))
 			(if (reason.eq enum_payload_arity_mismatch) (then (return (call write_bytes &enum_payload_arity_reason (&mut output) offset))))
@@ -486,6 +498,7 @@
 		(:doc "Label the recorded cause without interpreting rendered text or searching compiler state.")
 		(params (reason u32) (output (mut []u8)) (offset WriteResult)) (returns WriteResult)
 		(body
+			(if (reason.eq control_range_bound_type_mismatch) (then (return (call write_bytes &control_range_bound_type_label (&mut output) offset))))
 			(if (reason.eq generic_operation_signature_mismatch) (then (return (call write_bytes &operation_signature_label (&mut output) offset))))
 			(if (call is_source_reason reason) (then (return (call write_bytes &opener_label (&mut output) offset))))
 			(if (reason.eq unresolved_struct_field) (then (return (call write_bytes &struct_label (&mut output) offset))))
@@ -516,6 +529,7 @@
 		(:doc "Describe only supported forms selected by the checker's retained reason and facts.")
 		(params (reason u32) (counts ArgumentCounts) (boolean_operator u32) (move_evidence bool) (output (mut []u8)) (offset WriteResult)) (returns WriteResult)
 		(body
+			(if (reason.eq control_range_bound_type_mismatch) (then (return (call write_bytes &control_range_bound_type_help (&mut output) offset))))
 			(if
 				(:doc "Only an existing validated move cause selects this repair; unfilled storage, consumption and loan guidance keep their own contracts.")
 				((reason.eq use_after_move).and move_evidence)
@@ -792,6 +806,27 @@
 				(context/reason.eq struct_field_store_value_type_mismatch)
 				(then (context/binding.set (call no_source_location)) (context/related.set (call no_source_location))))
 			(if
+				(:doc "Only non-warning Source24/source packets retain a typed upper-bound mismatch; keep only its closed types and optional original lower evidence.")
+				(context/reason.eq control_range_bound_type_mismatch)
+				(then
+					(let valid (diagnostic/warning.not.and ((diagnostic/code.eq 24u32).and
+						((diagnostic/location.eq 1u32).and ((diagnostic/start.lt diagnostic/end).and
+							(call has_control_range_bound_type_facts context))))))
+					(let facts context/argument_types)
+					(let lower context/related)
+					(context.set (call no_diagnostic_context))
+					(if
+						(:doc "Malformed optional lower coordinates omit the note without discarding the proven mismatch; no binding, count or declaration evidence is inferred.")
+						valid
+						(then
+							(context/reason.set control_range_bound_type_mismatch)
+							(context/argument_types.set facts)
+							(if
+								(:doc "The known lower expression belongs to this original file and precedes the rejected upper expression.")
+								(lower/file.not-ltz.and ((lower/file.eq diagnostic/file).and
+									((lower/start.lt lower/end).and (lower/end.not-gt diagnostic/start))))
+								(then (context/related.set lower)))))))
+			(if
 				(:doc "Completed branch facts belong only to a non-warning Source24/source packet with two unequal closed names.")
 				((context/reason.eq control_branch_type_mismatch).and
 					(diagnostic/warning.or ((diagnostic/code.not-eq 24u32).or ((diagnostic/location.not-eq 1u32).or
@@ -1065,8 +1100,9 @@
 					(actual_first.set captured_actual/start) (actual_last.set captured_actual/end)))
 			(let expected_signature &captured_bytes[expected_first..expected_last])
 			(let actual_signature &captured_bytes[actual_first..actual_last])
-			(let typed ((call has_control_branch_type_facts context).or ((call has_local_assignment_type_facts context).or ((call has_struct_field_initializer_type_facts context).or ((call has_control_condition_type_facts context).or ((call has_struct_field_store_value_type_facts context).or ((call has_array_store_value_type_facts context).or (((call has_array_index_type_facts context).or ((call has_array_range_bound_type_facts context).or ((call has_array_allocation_count_type_facts context).or ((((((call has_array_repeat_value_type_facts context).or (call has_array_push_value_type_facts context)).or (call has_array_reserve_capacity_type_facts context)).or (call has_array_truncate_length_type_facts context)).or (call has_enum_payload_type_facts context)).or (call has_array_list_element_type_facts context))))).or
+			(let existing_typed ((call has_control_branch_type_facts context).or ((call has_local_assignment_type_facts context).or ((call has_struct_field_initializer_type_facts context).or ((call has_control_condition_type_facts context).or ((call has_struct_field_store_value_type_facts context).or ((call has_array_store_value_type_facts context).or (((call has_array_index_type_facts context).or ((call has_array_range_bound_type_facts context).or ((call has_array_allocation_count_type_facts context).or ((((((call has_array_repeat_value_type_facts context).or (call has_array_push_value_type_facts context)).or (call has_array_reserve_capacity_type_facts context)).or (call has_array_truncate_length_type_facts context)).or (call has_enum_payload_type_facts context)).or (call has_array_list_element_type_facts context))))).or
 				((call has_operator_type_facts context).or ((call has_argument_type_facts context).or (call has_return_type_facts context)))))))))))
+			(let typed ((call has_control_range_bound_type_facts context).or existing_typed))
 			(let source_reason (call is_source_reason context/reason))
 			(let binding context/binding)
 			(let-mut first 0u32)
