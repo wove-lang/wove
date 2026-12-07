@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Optional formatter layout contracts
 
-Both layout options default to false. These fixtures own the new exact output
+All layout options default to false. These fixtures own the new exact output
 contracts; the existing formatter fixtures keep their original expectations.
 
 `metadata.jsonc` covers `--metadata-lines`, profile inheritance, positive and
@@ -15,11 +15,21 @@ four option combinations, independent profile settings, and formatting after a
 complete discovered caller refresh. The existing host runner stages and checks
 each case, including complete bytes and preserved inputs on failure.
 
+`functions.jsonc`, `bodies.jsonc` and `structs.jsonc` cover the independent
+`--function-lines`, `--body-lines` and `--struct-lines` options, their profiles
+and argv overrides, idempotent publication, invalid configuration spans, and
+rejection outside `format`.
+
 The TSV manifests reuse the source renderer probe and `check_streams.py` for
 exact output, token/tree preservation, idempotence, and guarded short buffers.
 Expected renderer bytes omit the installed command's terminal LF. The authored
 Wove outputs cover nested/interleaved/trailing metadata, import order, group
 boundaries, declaration containers, and opaque `use`-tagged metadata payloads.
+Function, body and struct fixtures additionally protect declaration context,
+loop bodies, empty forms, field order, unchanged type spelling, and composition
+of all five options. Each option has its own short-buffer boundary case.
 
-Run `make test-native-fmt-metadata-lines` or `make test-native-fmt-group-uses` for
-one option group. `make test-native-fmt` includes both and the original tests.
+Run `make test-native-fmt-metadata-lines`, `make test-native-fmt-group-uses`,
+`make test-native-fmt-function-lines`, `make test-native-fmt-body-lines`, or
+`make test-native-fmt-struct-lines` for one option group. `make test-native-fmt`
+includes all five and the original tests.
