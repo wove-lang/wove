@@ -566,9 +566,28 @@ operations and their handler signatures are unchanged.
 | Native declaration | Rule |
 | --- | --- |
 | Bind a native scalar typedef | `(type Sample (c-type "sample_t"))`. Clang classifies the underlying integer, `float`, `double`, or `long double` in the selected header and target context. The native spelling and ABI remain intact through Wove parameters, results, locals, and borrows. Native integer aliases also retain their exact identity in Wove struct fields, including records nested inside other value layouts. |
-| Describe a native inline scalar field | `(struct Record (c-type "NativeRecord") (fields (words ([] Sample 4))))`. A positive literal or a native integer constant declared in the same provider supplies the extent; Clang interprets the native expression and element type in emitted C. Existing `char` and `u8` fields keep their byte access behavior. |
+| Describe a native inline scalar field | `(struct Record (c-type "NativeRecord") (fields (words ([] Sample 4))))`. A positive literal, a native integer constant declared in the same provider, or `(c-count)` supplies the extent. `([] Sample (c-count))` uses the actual native inline member's count. Existing `char` and `u8` fields keep their byte access behavior. |
 | Lend a native owner to a helper | An ordinary Wove function can take `(& File)` or `(mut File)`, then use `&` or `&mut` to forward the loan to another helper or native call. The exact defining owner type is preserved, including through import aliases. |
 | Return a shared native handle | A Wove function can declare `(params (source &File)) (returns &File (from source))` and return `(& source)`. A generic helper can use `(& T)` in both positions when `T` specializes to that owner. The result keeps the exact defining pointer-owner type and the caller's original lender loan. |
+
+The zero-operand `(c-count)` form is available only as the extent of a declared
+native inline scalar field. It preserves the authored fixed-array contract and
+the element's exact defining type. A checked field access lowers the count to
+`sizeof(member) / sizeof(member[0])` in the original native record type. Clang
+checks a direct compile-time assertion that the result is positive and fits
+`u32` before the existing bounded descriptor is constructed. No runtime count
+query or native declaration audit is added. `(c-count)` adds no native
+observation to `check`; existing target and native scalar facts keep their
+normal requirements, without requiring this native member to exist.
+
+Required and optional fields share this deferred path: an unused optional field
+creates no native member reference. An actually used missing or incomplete
+member fails ordinary native compilation. Pointer or flexible-array declarations
+do not acquire a bounded inline-array contract. Immediate `.len`, `.get` and
+`.set` retain their existing bounds, mutability and lifetime checks; a member
+descriptor cannot escape. Native record construction and copying still use the
+whole native object. Literal and named extents, including imported native
+constants such as `NCCS`, retain their existing behavior.
 
 A shared native handle result can be forwarded, retained in an immutable local,
 and passed to an exact shared native-owner formal. Immutable copies preserve
