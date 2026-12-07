@@ -1,0 +1,79 @@
+(module scalar_provenance_carrier_current
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Track actual whole-carrier value occupancy separately from retained grant restrictions and immutable occurrence proofs.")
+
+	(use wove-file "./types.wove" (only (type GrantFlow) (type GrantOwner) (type GrantValueState) valid_grant_owner))
+
+	(fn same_grant_value_site
+		(:doc "A whole-value site uses the checked namespace and source identity; its individual field occurrences belong to the separate grant owner keys.")
+		(params (left GrantOwner) (right GrantOwner)) (returns bool)
+		(body (return ((left/kind.eq right/kind).and (left/site.eq right/site)))))
+
+	(fn grant_value_position
+		(:doc "Lookup current whole-value occupancy without deriving it from any retained origin or grant row.")
+		(params (flow &GrantFlow) (owner GrantOwner)) (returns i32)
+		(body
+			(for
+				(:doc "Each checked value site occupies one independent flow slot across solver passes.")
+				(let index row) &flow/values
+				(body (if (call same_grant_value_site row/owner owner) (then (return index.to-i32)))))
+			(return -1i32)))
+
+	(fn current_grant_value
+		(:doc "Missing current value facts stay vacant and unknown even if histories still retain their former lender restrictions.")
+		(params (flow &GrantFlow) (owner GrantOwner)) (returns GrantValueState)
+		(body
+			(let position (call grant_value_position &flow owner))
+			(if position.ltz (then (return (GrantValueState:new
+				(owner (GrantOwner:new (kind 0u8) (site -1i32) (field 0u32))) (proof 0u32) (scope -1i32) (occupied false)))))
+			(let values &flow/values)
+			(return values[position.to-u32])))
+
+	(fn put_grant_value
+		(:doc "Publish an already validated occupancy transition. Producers separately prove complete type, actual grants and lifetime before installing a nonzero proof.")
+		(params (flow (mut GrantFlow)) (row GrantValueState)) (returns bool)
+		(body
+			(if (((call valid_grant_owner row/owner).not).or (row/owner/field.not-eqz.or row/scope.ltz)) (then (return false)))
+			(let position (call grant_value_position &flow row/owner))
+			(if
+				(:doc "A stable site replaces only its actual whole-value occupancy, without changing any grant or origin history.")
+				position.not-ltz
+				(then (let values (&mut flow/values)) (values.set position.to-u32 row))
+				(else (flow/values.push row)))
+			(return true)))
+
+	(fn same_current_grant_value
+		(:doc "Definite occupancy and the exact canonical occurrence proof affect convergence. Vacant historical slots do not manufacture a live value.")
+		(params (left GrantValueState) (right GrantValueState)) (returns bool)
+		(body
+			(if left/occupied.not (then (return right/occupied.not)))
+			(return (right/occupied.and ((call same_grant_value_site left/owner right/owner).and
+				((left/proof.eq right/proof).and (left/scope.eq right/scope)))))))
+
+	(fn joined_grant_value
+		(:doc "A carrier is usable only with the same complete proof on every live predecessor. Possibly retained grants remain in their separate conservative union, while ambiguous current values fail closed.")
+		(params (left GrantValueState) (right GrantValueState)) (returns GrantValueState)
+		(body
+			(let-mut base left)
+			(if base/owner/site.ltz (then (set base right)))
+			(let occupied ((left/occupied.and right/occupied).and
+				((call same_grant_value_site left/owner right/owner).and
+					((left/proof.not-eqz.and (left/proof.eq right/proof)).and (left/scope.eq right/scope)))))
+			(let-mut proof 0u32)
+			(if occupied (then (set proof left/proof)))
+			(return (GrantValueState:new (owner base/owner) (proof proof) (scope base/scope) (occupied occupied)))))
+
+	(fn retire_grant_values
+		(:doc "After grant retirement succeeds, clear only whole values actually owned by this lexical destination. A moved-from source cannot end the destination's carrier.")
+		(params (flow (mut GrantFlow)) (scope i32)) (returns void)
+		(body
+			(let values (&mut flow/values))
+			(for
+				(:doc "Retiring a value changes definite occupancy without shortening any unrelated historical restriction.")
+				(let index) (range 0u32 values.len)
+				(body
+					(let row values[index])
+					(if (row/scope.eq scope)
+						(then (values.set index (GrantValueState:new (owner row/owner) (proof 0u32) (scope row/scope) (occupied false)))))))))
+)

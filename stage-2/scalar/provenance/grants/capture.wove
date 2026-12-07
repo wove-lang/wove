@@ -9,81 +9,41 @@
 
 	(use wove-file "../../function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
 
-	(use wove-file "../../records.wove" (only (type ScalarRecord) is_exclusive_carrier is_record_type record_index
-		is_generic_template is_specialization_alias is_place_reference is_mutable_place_reference place_reference_target
-		is_readable_slice member_value_type))
+	(use wove-file "../../records.wove" (only (type ScalarRecord) is_exclusive_carrier
+		is_place_reference is_mutable_place_reference place_reference_target))
 
-	(use wove-file "../types.wove" (only origin_free_value_type))
+	(use wove-file "./shapes.wove" (only (type CarrierShapes) capture_carrier_shape carrier_shape carrier_shape_field))
+
+	(use wove-file "./paths.wove" (only copy_grant_paths))
 
 	(use wove-file "./schema.wove" (only (type FormalGrantSchemas) (type FormalCarrier)
 		(value consuming_carrier_formal) (value shared_carrier_formal) (value mutable_carrier_formal)
-		new_formal_grant_schemas intern_grant_field_path formal_grant_count append_formal_grant))
-
-	(struct FormalShapeTask
-		(:doc "An explicit work queue traverses already acyclic by-value layouts without recursing on source nesting or conflating field keys with backing paths.")
-		(fields (field u32) (type u32)))
+		new_formal_grant_schemas formal_grant_count append_formal_grant))
 
 	(fn capture_formal_carrier
-		(:doc "Resolve every represented field through the same defining/specialization environment as ordinary checked calls. A forwarder gets the complete schema even when no field is projected.")
-		(params (schemas (mut FormalGrantSchemas)) (source &[]u8) (nodes &[]SourceNode)
+		(:doc "Formal entry and local constructors share one canonical type-shape reader. A whole forwarder receives every leaf before any body projection.")
+		(params (schemas (mut FormalGrantSchemas)) (shapes (mut CarrierShapes)) (source &[]u8) (nodes &[]SourceNode)
 			(records &[]ScalarRecord) (bindings (mut BindingView)) (parameter i32) (carrier u32) (role u8)) (returns bool)
 		(body
-			(if ((call is_exclusive_carrier &records carrier).not) (then (return false)))
-			(let root (call intern_grant_field_path (&mut schemas) 0u32 0u32 carrier))
-			(if root.eqz (then (return false)))
+			(let identity (call capture_carrier_shape (&mut shapes) &source &nodes &records (&mut bindings) carrier))
+			(let shape (call carrier_shape &shapes identity))
+			(if shape/type.eqz (then (return false)))
+			(set schemas/paths (call copy_grant_paths &shapes/paths))
 			(let first (call formal_grant_count &schemas))
-			(let-mut tasks ([]FormalShapeTask:alloc 0))
-			(tasks.push (FormalShapeTask:new (field root) (type carrier)))
-			(let-mut cursor 0u32)
-			(while
-				(:doc "Only complete canonical layout edges add work; borrowed pointees terminate by-value traversal and keep their original referent authority separate.")
-				(cursor.lt tasks.len)
+			(for
+				(:doc "Every exact declared leaf retains its role and occurrence before immutable origin sets can erase multiplicity.")
+				(let offset) (range 0u32 shape/count)
 				(body
-					(let task tasks[cursor])
-					(set cursor cursor.inc)
-					(if
-						(:doc "Origin-free leaves need no lender metadata; their canonical field occurrence still remains part of the complete shape.")
-						(call origin_free_value_type &records task/type)
-						(then (continue)))
-					(if
-						(:doc "Readonly captures and exclusive capabilities retain distinct exact leaf types and the original formal role, without inventing their backing addresses.")
-						((call is_readable_slice task/type).or (call is_place_reference task/type))
-						(then
-							(if ((call append_formal_grant (&mut schemas) parameter carrier role task/field task/type).not) (then (return false)))
-							(continue)))
-					(if ((call is_record_type task/type).not) (then (return false)))
-					(let index (call record_index task/type))
-					(if (index.ltz.or (index.to-u32.not-lt records.len)) (then (return false)))
-					(let layout records[index.to-u32])
-					(if
-						(:doc "Only already ordered ordinary Wove value fields participate. Opaque native, owning, synthetic or unapplied payloads cannot acquire a complete carrier proof here.")
-						((layout/name.not-gtz.or layout/native.not-eqz).or
-							((layout/count.ltz.or layout/owns_arrays).or
-								((call is_generic_template layout).or (call is_specialization_alias layout))))
-						(then (return false)))
-					(let-mut field layout/first)
-					(for
-						(:doc "The checked declared ordinal and exact substituted type identify each child; source field nodes provide resolution, not abstract backing storage.")
-						(let ordinal) (range 0u32 layout/count.to-u32)
-						(body
-							(if (field.ltz.or (field.to-u32.not-lt nodes.len)) (then (return false)))
-							(let member nodes[field.to-u32])
-							(let type (call member_value_type &source &nodes &records (&mut bindings) layout member))
-							(let path (call intern_grant_field_path (&mut schemas) task/field ordinal type))
-							(if path.eqz (then (return false)))
-							(tasks.push (FormalShapeTask:new (field path) (type type)))
-							(set field member/next_sibling)))
-					(if field.not-ltz (then (return false)))))
-			(let count ((call formal_grant_count &schemas).sub first))
-			(if count.eqz (then (return false)))
+					(let leaf (call carrier_shape_field &shapes (shape/first.add offset)))
+					(if ((call append_formal_grant (&mut schemas) parameter carrier role leaf/field leaf/type).not) (then (return false)))))
 			(schemas/carriers.push (FormalCarrier:new (parameter parameter) (type carrier) (role role)
-				(root root) (first first) (count count)))
+				(root shape/root) (first first) (count shape/count)))
 			(return true)))
 
 	(fn capture_formal_grant_schemas
 		(:doc "Finish one original function's complete incoming schema before projection or solver replay. The body and every call boundary must separately prove compatible unique actual grants and exact role-preserving mappings.")
 		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(bindings (mut BindingView)) (caller ScalarFunction) (parameters &[]ScalarParameter)) (returns FormalGrantSchemas)
+			(bindings (mut BindingView)) (shapes (mut CarrierShapes)) (caller ScalarFunction) (parameters &[]ScalarParameter)) (returns FormalGrantSchemas)
 		(body
 			(let-mut schemas (call new_formal_grant_schemas nodes.len))
 			(if
@@ -114,7 +74,7 @@
 						(then
 							(if
 								(:doc "A partial canonical shape poisons the whole formal registry before it can seed a value or authorize an abstract access.")
-								((call capture_formal_carrier (&mut schemas) &source &nodes &records (&mut bindings) parameter carrier role).not)
+								((call capture_formal_carrier (&mut schemas) (&mut shapes) &source &nodes &records (&mut bindings) parameter carrier role).not)
 								(then (set schemas/valid false) (return (move schemas))))))))
 			(set schemas/complete true)
 			(return (move schemas))))
