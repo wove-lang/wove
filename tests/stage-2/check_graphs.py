@@ -203,7 +203,10 @@ def run_graph(probe, arguments, assets, environment):
 				env.pop(name, None)
 			else:
 				env[name] = value
-		result = subprocess.run(command, capture_output=True, text=True, timeout=30, env=env)
+		# Decode without universal-newline conversion so exact primary framing observes the original LF bytes.
+		result = subprocess.run(command, capture_output=True, timeout=30, env=env)
+		result.stdout = result.stdout.decode("utf-8")
+		result.stderr = result.stderr.decode("utf-8")
 		# Retained C must compile and execute with every original asset path absent.
 		for path in paths:
 			path.rename(path.with_suffix(".moved"))
@@ -273,6 +276,18 @@ def run_graph_with_capacity(probe, label, arguments, assets, environment, frames
 	return run_graph(probe, short_arguments, assets, environment)
 
 
+# Select a single primary rejection only when its fixture explicitly disables optional context.
+def primary_error_contract(expected, prefix, environment):
+	if (environment.get("WOVE_TEST_DIAGNOSTIC_CONTEXT", "") is not None
+		or not expected or not expected[0].startswith("error ")):
+		return False
+	# Focused feature errors retain one complete Source record and cannot accept trailing output.
+	if (len(expected) != 1 or prefix
+		or re.fullmatch(r"error [0-9]+ (?:-1|[0-9]+) [0-9]+ [0-9]+ [0-9]+ [0-9]+", expected[0]) is None):
+		raise ValueError("context-disabled error requires one exact primary record without prefix matching")
+	return True
+
+
 # Run each supplied graph through the final-built ordinary Wove transport.
 def check_manifest(probe, manifest):
 	cases = list(read_cases(Path(manifest)))
@@ -287,6 +302,7 @@ def check_manifest(probe, manifest):
 	# The fixture owns the graph, consumer mode, expected output, and optional native result.
 	for label, arguments, expected, prefix, native, assets, environment in cases:
 		expected = expand_provider_expectations(probe, arguments, expected)
+		primary = primary_error_contract(expected, prefix, environment)
 		# Resolve only opted-in declaration bounds before emission or native work.
 		if native is not None:
 			for index, (status, argv, argv0, stdout, stderr) in enumerate(native[2]):
@@ -302,7 +318,9 @@ def check_manifest(probe, manifest):
 			actual[0] = "emitted " + " ".join(coordinates)
 		if prefix:
 			actual = actual[:len(expected)]
-		if run.returncode != status or run.stderr or actual != expected:
+		# Explicit primary-only fixtures require the complete LF frame, not splitlines or prefix tolerance.
+		framed = not primary or run.stdout == expected[0] + "\n"
+		if run.returncode != status or run.stderr or actual != expected or not framed:
 			print(f"{label}: expected status {status}, got {run.returncode}", file=sys.stderr)
 			print("expected:\n" + "\n".join(expected), file=sys.stderr)
 			print(f"actual:\n{run.stdout}{run.stderr}", file=sys.stderr)
