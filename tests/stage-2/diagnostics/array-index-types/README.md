@@ -55,3 +55,32 @@ borrow/call/return/assignment/binding parents. No existing public diagnostic
 expectation is regenerated. One old bracket-test description is corrected
 from i32 to u32 to match its unchanged fixture, rejecting span and admission
 rule; its executable contract stays intact.
+
+## Selected call results
+
+Issue [#2293](https://github.com/wove-lang/wove/issues/2293) retains the same
+reason 36 when an ordinary direct call or a checked callable target supplies
+the wrong closed builtin result at the actual subscript. The existing checked
+access row proves the receiver-to-index link for canonical, receiver and
+bracket reads, fixed/heap writes, nested indices and supported replacement.
+Remove uses its existing separate checked owner/operand projector. Neither
+expected u32 alone nor a matching stored-value type identifies an index.
+
+The call's original primary span and copied expectation survive both deferred
+target-gate and final failure publication. Result incompatibility retains its
+existing precedence over later call arguments/arity; matching results keep
+argument and arity diagnostics. Actual target resolution remains authoritative.
+No lookup, type admission, ownership operation, type or diagnostic reason changes.
+
+The selected-call fixtures add 19 useful result explanations and eight retained
+failure controls, plus an accepted program covering direct/stored/inline/formal
+u32 results, indexed reads/writes and supported replacement/removal. JSON and
+human pairs retain exact authored spans, including a UTF-8 path and physical
+CRLF input. Graph checks independently pin 26 rejecting spans and contexts.
+Native-result exclusion is checked through the public compiler, which supplies
+its real header context; the source-only graph probe does not supply that native
+provider. Native, nominal and owning results stay outside the closed facts.
+The existing literal-index controls remain unchanged. The existing
+`remove-call-result` pair and graph explicitly adopt reason 36; its nested
+argument control keeps reason 12. Wrong stored call values keep their existing
+separate diagnostic contract.
