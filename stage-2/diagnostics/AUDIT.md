@@ -1412,3 +1412,13 @@ facts, clears unrelated evidence, and suggests only the proved missing sections.
 Shared packet, source-reader, graph and paired public fixtures retain original
 spans, metadata/order behavior and earlier parser/type/foreign boundaries. The
 original accepted order fixture retains strict native execution and sanitizers.
+
+The existing occupied-slot collector guard separately captures a repeated
+`params` or `returns` tag and its actual previous source row. Only ordinary
+signature failures expose `function.duplicate_section` (73), preserving the
+second form's original Source23 primary. Its optional first-form note is
+normalized from that retained row, never found by a renderer scan. Closed
+section identities and same-file earlier nonempty bounds reject stale facts;
+missing/foreign/truncated provenance omits the note without losing the useful
+explanation. Duplicate-before-missing/type, direct metadata, body and foreign
+boundaries retain the original checking order and behavior in matched views.
