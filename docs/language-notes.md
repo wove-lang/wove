@@ -1036,12 +1036,11 @@ The rule applies to Wove and native function declarations, including declaration
 in disabled groups, but not callable types or metadata payloads.
 
 `wovec format --body-lines` puts each ordinary direct item of the root module
-and each direct statement inside a function, `while` or `for` body on its own
-line. Module metadata retains its independent metadata layout rule; nested
-initializers and module-shaped metadata payloads are not module bodies.
-After a nested body in a `then` or `else`
-arm, following statements resume on separate lines at their own nesting level.
-Compact branch openings are retained. Empty bodies stay empty and nested
+and each direct statement inside a function, `while`, `for`, `then` or `else`
+body on its own line. Conditional-arm children begin below their arm header,
+including a single return or a nested loop. Module metadata retains its
+independent metadata layout rule; nested initializers and module-shaped
+metadata payloads are not module bodies. Empty bodies stay empty and nested
 expressions retain their layout. It does not expand fields or parameters named
 `body`, or body-shaped metadata payloads. The profile field is `format.bodyLines`.
 Combine it with `--function-lines` to also separate the function signature fields
