@@ -198,6 +198,9 @@ def rendered_shape(node):
 	# Function header layout moves only the first params and returns sections ahead of the other fields.
 	if node.tag == "fn" and node.names:
 		header = []
+		# A leading generic section is part of the required opening order.
+		if operands and isinstance(operands[0], Form) and operands[0].tag == "generic":
+			header.append(operands.pop(0))
 		for tag in ("params", "returns"):
 			for index, field in enumerate(operands):
 				if isinstance(field, Form) and field.tag == tag:

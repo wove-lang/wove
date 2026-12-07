@@ -987,7 +987,8 @@ and nested metadata retain their values and layout rules. The rule is enabled
 by default and can be isolated with `--no-defaults`.
 
 `format --function-headers` (profile `format.functionHeaders`) places the function
-name, first `params` section and first `returns` section on one line, before
+name, any required leading `generic` section, first `params` section and first
+`returns` section on one line, before
 metadata and the remaining fields. It compacts ordinary signature whitespace
 and takes precedence over `--function-lines` for those header sections. Other
 fields retain their order. This applies to actual Wove and C bridge functions,

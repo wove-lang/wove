@@ -68,3 +68,7 @@ option and profile setting; default-on expectations use the compact signatures.
 layout rules compose: signature and condition movement, metadata, import groups,
 struct fields, body and arm boundaries, expectation entries, type compaction and
 documentation delimiters. Its expected output preserves decoded documentation.
+
+Generic header cases retain the required generic opening in both Wove and native
+functions. The accepted bundled native-loan fixture is checked before and after
+isolated header formatting and default formatting.
