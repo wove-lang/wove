@@ -1489,3 +1489,19 @@ paths. Closed normalization retains only the reason and a bounded optional
 definition in its own snapshot; unrelated names/counts/types/config/argv facts
 are cleared. Both renderers use the owned primary excerpt and constant
 explanation/help. No selector-name role, parsing or suggestions are added.
+## Shared nominal constructor result mismatch
+
+Reason83 now uses the single canonical spelling
+`constructor.result_type_mismatch`. Both existing struct and enum result
+compatibility guards retain the same canonical declaration pair. The capture
+selector admits only original named nongeneric Wove structs and both enum
+storage kinds, including cross-category pairs; unrelated ordinary struct
+reference admission is unchanged. Native, scalar, specialized, synthetic,
+missing and equal identities keep the original generic rejection.
+
+Each original Source24 whole-constructor primary and every validation step
+remain in place. Enum result incompatibility still precedes variant shape,
+membership and payload arity/type. The two exact original definition snapshots
+and owned names remain mandatory; no partial name, alias lookup, type printer,
+new fact envelope or legacy reason alias is introduced. Existing normalization
+and both serializers share the same reason83 authority and declaration notes.
