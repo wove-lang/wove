@@ -9,6 +9,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 - Use Conventional Commits for every commit subject and pull request title. Use `type: description` or `type(scope): description`, for example `docs: define repository workflow`.
 - After the initial commit, make all changes on a separate branch and submit them through a pull request. Never push directly to `master`.
 - Work only in your assigned folders. Use the assigned checkout as your working repository; do not substitute a temporary checkout or an unassigned worktree. Keep build output, scratch files, logs, and current delivery records in that checkout's `build/` directory.
+- Before committing changes for a new or existing pull request, run `build/wovec format --git-changed` with the project profile. Include its formatting changes in the commit and run the relevant checks after formatting.
 - When changing workflow action dependencies, regenerate `.github/workflows/actions.lock` with `gh actions-lock` and validate it with `gh actions-lock --verify`. Keep the lockfile machine-generated.
 
 ## Implementation notes
@@ -49,8 +50,8 @@ each group. For example, keep the Stage 2 scanner in `stage-2/source/scan.wove`.
 Write declared names immediately after their tag, including declarations inside
 C bridges and the names in generic and binding patterns. Both names of an indexed
 iteration pattern precede its metadata. Named forms may interleave metadata with
-ordinary operands after their names. In new implementation code, keep purpose
-notes immediately after the opening names.
+ordinary operands after their names. Keep purpose notes first among metadata
+entries; let the formatter place metadata around signature and condition operands.
 
 Start a C bridge with `(bridge c-header "<header.h>"`. Place its metadata
 prefix after the quoted header and before its members.
@@ -88,7 +89,10 @@ search repository-wide for its names and imports, and update and validate caller
 in standalone test, benchmark and tool roots outside `stage-2/wovec.wove`.
 
 In Wove modules under `stage-2/`, document each function, named type
-declaration (`struct`, `type`, or `enum`), and multiline control-flow form.
+declaration (`struct`, `type`, or `enum`), and control-flow block. Every `while`,
+`if`, `for`, and `match` form requires its own `@doc`, including single-line
+and single-child forms. Documentation requirements do not depend on formatter
+line breaks.
 Put a `(@doc "...")` entry first in the form's metadata. Explain the form's
 purpose or an important invariant. Attach a standalone note to the existing
 form it describes.
