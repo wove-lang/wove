@@ -236,7 +236,8 @@ fragments, type-only headers, and runtime/product support from the checked graph
 [Aggregation units](emit/aggregation/plan.wove) include those inputs for native
 compilation; the driver compiles the units to objects and links the ordered
 objects with configured native inputs. See the
-[module emission contract](emit/modules/README.md).
+[module emission contract](emit/modules/README.md). Native pointer results into
+checked terminated inputs can use the [optional offset contract](c/return-offsets.md).
 
 The [C name generator](emit/text.wove) writes `wg<role><id>_<name>`.
 IDs are unpadded [Base62](hashing/base62.wove) ordinals. Unnamed symbols end
