@@ -607,8 +607,17 @@ caps permission; a mutable result retains exclusive access. Each result keeps th
 source slot and all field parents alive, and pointee fields keep their owners.
 The same checks apply to imported, specialized and unused declarations.
 
-Returning a selected stored or inline Carrier target, a local or consumed source,
-an unresolved recursive result, or a reassigned mutable alias remains unsupported.
+A helper may also return a selected inline or stored Carrier subobject of its
+declared borrowed source. The checked source-relative route retains every real
+pointer hop, exact nominal field occurrence and source-slot parent. Immutable
+named results and finite helper composition preserve that route; shared pointers
+cap all later access at readonly permission. Every actual call still proves its
+current complete payload, field ownership, effective caps and parent lifetimes.
+A local caller source can support such a result within its valid lexical scope;
+the result cannot escape that source slot.
+
+A return from a local or consumed callee source, an unresolved recursive route,
+disagreeing selected siblings, or a reassigned mutable alias remains unsupported.
 
 
 ## Record options
