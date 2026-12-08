@@ -518,6 +518,32 @@ optional unwrap and helper forwarding. A local or materialized source record
 cannot escape through a result whose source contract names another value.
 Mutable transport, storage and cleanup retain their existing type rules.
 
+An ordinary struct can store a shared reference to a nonowning readonly capture,
+including a target containing nested readonly records or fixed arrays:
+
+```wove
+(struct Snapshot (fields (text &[]u32)))
+(struct Capture (fields (snapshot Snapshot)))
+(struct Holder (fields (capture &Capture)))
+(fn read (params (holder &Holder)) (returns u32)
+    (body (return holder/capture/snapshot/text[0u32])))
+```
+
+Local construction, readonly pointer copies and ordinary shared helper forwarding
+preserve each actual target's initialized fields and backing lenders. Imported,
+renamed and specialized layouts keep their exact nominal and element identities.
+Finite stored-pointer chains use the same checks at every followed pointer;
+unused recursive pointer fields remain opaque.
+
+The slot holding the pointer, the referenced Capture slot and the underlying
+view allocations have separate lifetimes. Copying a pointer preserves its real
+Capture parent, so the copy may outlive a temporary Holder while that Capture
+remains live. Copying the readonly Capture value itself retains its view parents
+without borrowing the old wrapper slot. A pointer to a local Capture cannot
+escape that slot merely because its underlying buffer remains live. Shared
+access grants no mutation, and every argument evaluates once in source order
+while earlier arguments retain their loans through later argument effects.
+
 ### Move-only borrowed Carriers
 
 An ordinary Wove struct can retain mutable array views and mutable references

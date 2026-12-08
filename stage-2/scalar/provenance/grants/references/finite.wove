@@ -3,90 +3,221 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Reject pointer-progress requirement cycles with a finite weighted graph. Exact checked address adapters cancel only their own representation dereference; ordinary unchanged forwarding cycles add no pointer progress.")
 
-	(use wove-file "./graph.wove" (only (type ReferenceContractGraph) reference_contract_count reference_contract_node
-		reference_result (value contract_field) (value contract_dereference) (value contract_address) (value contract_reborrow) (value contract_result)))
+	(use wove-file "./graph.wove" (only (type ReferenceContractGraph) reference_contract_count reference_contract_node reference_result (value contract_field) (value contract_dereference) (value contract_address) (value contract_reborrow) (value contract_result)))
 
-	(fn advance_requirement_depth
+	(fn advance_requirement_depth (params (depths (mut []i32)) (from u32) (to u32) (progress i32)) (returns bool)
 		(@doc "Relax one reachable finite state without treating an unvisited node or a cycle as a validated requirement.")
-		(params (depths (mut []i32)) (from u32) (to u32) (progress i32)) (returns bool)
 		(body
 			(let previous depths[from])
-			(if previous.ltz (then (return false)))
-			(if (previous.not-lt depths.len.to-i32) (then (return true)))
-			(let next (previous.add progress))
-			(if (next.le depths[to]) (then (return false)))
-			(depths.set to next)
+
+			(if (:ltz previous)
+				(@doc "Ignore unreachable predecessor states.")
+				(then (return false)))
+
+			(if (:not-lt previous (:to-i32 (:len depths)))
+				(@doc "Keep an overflowing path depth in the unsupported finite-state result.")
+				(then (return true)))
+
+			(let next (:add previous progress))
+
+			(if (:le next depths[to])
+				(@doc "Only strictly increasing reachability needs another relaxation.")
+				(then (return false)))
+
+			(:set depths to next)
 			(return true)))
 
-	(fn finite_reference_requirement
+	(struct ReferenceRequirementFrontier
+		(@doc "The existing finite requirement query retains its reached pointer/address states for canonical role metadata. False exposes no partial frontier; neither reachability nor schema capture supplies current value or grant authority.")
+		(fields
+			(finite bool)
+			(depths []i32)))
+
+	(fn finite_reference_requirement (params (graph &ReferenceContractGraph) (root u32)) (returns bool)
+		(@doc "Keep the existing finite/unsupported result while sharing the same weighted traversal with canonical readonly-target capture.")
+		(body
+			(let result (call reference_requirement_frontier &graph root))
+			(return result/finite)))
+
+	(fn reference_requirement_frontier (params (graph &ReferenceContractGraph) (root u32)) (returns ReferenceRequirementFrontier)
 		(@doc "The two states per canonical node distinguish actual pointers from exact address adapters. A reachable positive-weight cycle is unsupported; epsilon cycles reach a stable frontier without expanding referenced types or call paths.")
-		(params (graph &ReferenceContractGraph) (root u32)) (returns bool)
 		(body
 			(let count (call reference_contract_count &graph))
-			(if (graph/complete.not.or (root.eqz.or (root.not-lt count))) (then (return false)))
-			(if (count.gt 1073741823u32) (then (return false)))
-			(let limit (count.mul 2u32))
+
+			(if (:or (:not graph/complete) (:or (:eqz root) (:not-lt root count)))
+				(@doc "An incomplete graph or absent root supplies no finite frontier.")
+				(then
+					(return
+						(ReferenceRequirementFrontier:new
+							(finite false)
+							(depths ([]i32:alloc 0u32))))))
+
+			(if (:gt count 1073741823u32)
+				(@doc "Reserve two representable state indices for every canonical node.")
+				(then
+					(return
+						(ReferenceRequirementFrontier:new
+							(finite false)
+							(depths ([]i32:alloc 0u32))))))
+
+			(let limit (:mul count 2u32))
 			(let-mut depths ([]i32:alloc limit))
-			(for
+
+			(for (let index) (range 0u32 limit)
 				(@doc "Unreachable metadata supplies no path or cycle evidence.")
-				(let index) (range 0u32 limit)
-				(body (depths.set index -1i32)))
-			(depths.set (root.mul 2u32) 0i32)
-			(for
+				(body
+					(:set depths index -1i32)))
+
+			(:set depths (:mul root 2u32) 0i32)
+
+			(for (let round) (range 0u32 limit)
 				(@doc "A finite graph without pointer-progress cycles stabilizes within its state count. Continued growth cannot be accepted as recursive proof.")
-				(let round) (range 0u32 limit)
 				(body
 					(let-mut changed false)
-					(for
+
+					(for (let identity) (range 1u32 count)
 						(@doc "Canonical child edges keep their occurrence and representation mode; only a genuine uncancelled pointer hop advances the weight.")
-						(let identity) (range 1u32 count)
 						(body
 							(let row (call reference_contract_node &graph identity))
-							(if (row/needed.not.or row/parent.eqz) (then (continue)))
-							(let parent (row/parent.mul 2u32))
-							(let child (identity.mul 2u32))
-							(if
+
+							(if (:or (:not row/needed) (:eqz row/parent))
+								(@doc "Unneeded or root nodes create no child transitions.")
+								(then (continue)))
+
+							(let parent (:mul row/parent 2u32))
+							(let child (:mul identity 2u32))
+
+							(if (:eq row/kind contract_result)
 								(@doc "A resolved selected result retains its exact additional stored-pointer progress. The source's initial representation state survives until its matching result dereference; unresolved result dependencies supply no finite edge.")
-								(row/kind.eq contract_result)
 								(then
 									(let result (call reference_result &graph row/ordinal))
-									(if result/resolved.not (then (return false)))
-									(let progress (if result/progress (then 1i32) (else 0i32)))
-									(set changed ((call advance_requirement_depth (&mut depths) parent child progress).or changed))
-									(set changed ((call advance_requirement_depth (&mut depths) parent.inc child.inc progress).or changed))
-									(continue)))
-							(if
-								(@doc "Permission reduction preserves a real pointer representation. It cannot inherit the address adapter's cancellable state or erase pointer progress in recursive requirements.")
-								(row/kind.eq contract_reborrow)
-									(then
-									(set changed ((call advance_requirement_depth (&mut depths) parent child 0i32).or changed))
-									(continue)))
-							(if
-								(@doc "Only an explicitly captured checked address adds the cancellable representation state.")
-								(row/kind.eq contract_address)
-								(then (set changed ((call advance_requirement_depth (&mut depths) parent child.inc 0i32).or changed)))
-								(else
-									(if
-										(@doc "A stored pointer hop remains progress even when its target shares a type or requirement with another occurrence.")
-										(row/kind.eq contract_dereference)
+
+									(if (:not result/resolved)
+										(@doc "An unresolved result cannot establish an exact finite substitution.")
 										(then
-											(set changed ((call advance_requirement_depth (&mut depths) parent child 1i32).or changed))
-											(set changed ((call advance_requirement_depth (&mut depths) parent.inc child 0i32).or changed)))
+											(return
+												(ReferenceRequirementFrontier:new
+													(finite false)
+													(depths ([]i32:alloc 0u32))))))
+
+									(let progress (if result/progress
+										(@doc "Only the resolved result certificate contributes stored-pointer progress.")
+										(then 1i32)
+										(else 0i32)))
+									(set
+										changed
+										(:or
+											(call advance_requirement_depth
+												(&mut depths)
+												parent
+												child
+												progress)
+											changed))
+									(set
+										changed
+										(:or
+											(call advance_requirement_depth
+												(&mut depths)
+												(:inc parent)
+												(:inc child)
+												progress)
+											changed))
+									(continue)))
+
+							(if (:eq row/kind contract_reborrow)
+								(@doc "Permission reduction preserves a real pointer representation. It cannot inherit the address adapter's cancellable state or erase pointer progress in recursive requirements.")
+								(then
+									(set
+										changed
+										(:or
+											(call advance_requirement_depth
+												(&mut depths)
+												parent
+												child
+												0i32)
+											changed))
+									(continue)))
+
+							(if (:eq row/kind contract_address)
+								(@doc "Only an explicitly captured checked address adds the cancellable representation state.")
+								(then
+									(set
+										changed
+										(:or
+											(call advance_requirement_depth
+												(&mut depths)
+												parent
+												(:inc child)
+												0i32)
+											changed)))
+								(else
+									(if (:eq row/kind contract_dereference)
+										(@doc "A stored pointer hop remains progress even when its target shares a type or requirement with another occurrence.")
+										(then
+											(set
+												changed
+												(:or
+													(call advance_requirement_depth
+														(&mut depths)
+														parent
+														child
+														1i32)
+													changed))
+											(set
+												changed
+												(:or
+													(call advance_requirement_depth
+														(&mut depths)
+														(:inc parent)
+														child
+														0i32)
+													changed)))
 										(else
-											(if
+											(if (:eq row/kind contract_field)
 												(@doc "Fields belong to represented record values, never the temporary address-adapter state.")
-												(row/kind.eq contract_field)
-												(then (set changed ((call advance_requirement_depth (&mut depths) parent child 0i32).or changed))))))))))
-					(for
+												(then
+													(set
+														changed
+														(:or
+															(call advance_requirement_depth
+																(&mut depths)
+																parent
+																child
+																0i32)
+															changed))))))))))
+
+					(for (let edge) &graph/substitutions
 						(@doc "Exact synchronous substitutions preserve both value and representation state. Unknown caller sources establish no forwarding premise.")
-						(let edge) &graph/substitutions
 						(body
 							(let target (call reference_contract_node &graph edge/target))
-							(if (edge/source.eqz.or target/needed.not) (then (continue)))
-							(let from (edge/source.mul 2u32))
-							(let to (edge/target.mul 2u32))
-							(set changed ((call advance_requirement_depth (&mut depths) from to 0i32).or changed))
-							(set changed ((call advance_requirement_depth (&mut depths) from.inc to.inc 0i32).or changed))))
-					(if changed.not (then (return true)))))
-			(return false)))
-)
+
+							(if (:or (:eqz edge/source) (:not target/needed))
+								(@doc "Unknown sources and unneeded targets establish no substitution edge.")
+								(then (continue)))
+
+							(let from (:mul edge/source 2u32))
+							(let to (:mul edge/target 2u32))
+							(set
+								changed
+								(:or
+									(call advance_requirement_depth (&mut depths) from to 0i32)
+									changed))
+							(set
+								changed
+								(:or
+									(call advance_requirement_depth
+										(&mut depths)
+										(:inc from)
+										(:inc to)
+										0i32)
+									changed))))
+
+					(if (:not changed)
+						(@doc "A stable frontier is the complete finite result, never a partial traversal.")
+						(then
+							(return
+								(ReferenceRequirementFrontier:new
+									(finite true)
+									(depths (move depths))))))))
+
+			(return (ReferenceRequirementFrontier:new (finite false) (depths ([]i32:alloc 0u32)))))))

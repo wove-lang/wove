@@ -13,110 +13,216 @@
 	(use wove-file "../shapes.wove" (only capture_borrowed_result_shape))
 	(use wove-file "../result_schema.wove" (only result_leaf_count))
 	(use wove-file "../raw_formals.wove" (only capture_raw_grant_formals))
-	(use wove-file "./schema.wove" (only (type ReferenceWitness) (type ReferenceAssociation)
-		new_reference_schemas referenced_record reference_witness_count))
-	(use wove-file "./graph.wove" (only (type ReferenceContractGraph) reference_contract_formal reference_contract_node reference_contract_count
-		(value contract_field) (value contract_dereference) (value contract_result)))
+	(use wove-file "./schema.wove" (only (type ReferenceWitness) (type ReferenceAssociation) new_reference_schemas referenced_record reference_witness_count))
+	(use wove-file "./graph.wove" (only (type ReferenceContractGraph) reference_contract_formal reference_contract_node reference_contract_count (value contract_field) (value contract_dereference) (value contract_result)))
 	(use wove-file "./locations.wove" (only reference_contract_location))
-
 	(use wove-file "./capture_rows.wove" (only append_referenced_record ensure_referenced_target))
-
 	(use wove-file "./scope_routes.wove" (only capture_reference_result_location))
-
 	(use wove-file "./scope_calls.wove" (only capture_candidate_scope_demands))
+	(use wove-file "./target_shapes.wove" (only capture_required_readonly_target_shapes))
 
-	(fn reference_namespace_base
+	(fn reference_namespace_base (params (context &ProvenanceContext)) (returns u32)
 		(@doc "Reserve the completed original namespace before assigning any reference occurrence. Canonical result certificates have already allocated their leaves and cannot be shifted or reinterpreted.")
-		(params (context &ProvenanceContext)) (returns u32)
 		(body
 			(let-mut base context/formal_grants/source_limit)
 			(let fields (call formal_grant_count &context/formal_grants))
 			(let outers (call formal_outer_count &context/formal_grants))
 			(let results (call result_leaf_count &context/result_schemas))
-			(if (fields.gt (u32:MAX.sub base)) (then (return 0u32)))
-			(set base (base.add fields))
-			(if (outers.gt (u32:MAX.sub base)) (then (return 0u32)))
-			(set base (base.add outers))
-			(if (results.gt (u32:MAX.sub base)) (then (return 0u32)))
-			(return (base.add results))))
+			(if (:gt fields (:sub u32:MAX base))
+				(then (return 0u32)))
+			(set base (:add base fields))
+			(if (:gt outers (:sub u32:MAX base))
+				(then (return 0u32)))
+			(set base (:add base outers))
+			(if (:gt results (:sub u32:MAX base))
+				(then (return 0u32)))
+			(return (:add base results))))
 
-	(fn capture_reference_scope
+	(fn capture_reference_scope (params (context (mut ProvenanceContext)) (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (parameters &[]ScalarParameter) (caller ScalarFunction) (graph &ReferenceContractGraph) (deferred bool)) (returns bool)
 		(@doc "Complete only this function's demanded incoming reference contract and explicit canonical paths. The shared program DAG remains outside the private context; no body planner or alias walker is replayed.")
-		(params (context (mut ProvenanceContext)) (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(bindings (mut BindingView)) (parameters &[]ScalarParameter) (caller ScalarFunction)
-			(graph &ReferenceContractGraph) (deferred bool)) (returns bool)
 		(body
 			(set context/references (call new_reference_schemas))
 			(set context/references/deferred deferred)
 			(set context/references/base (call reference_namespace_base &context))
-			(if context/references/base.eqz (then (return false)))
-			(if
+			(if (:eqz context/references/base)
+				(then (return false)))
+
+			(if (:not graph/references)
 				(@doc "A program without stored-reference demands preserves its original entry and call behavior without retaining any new incoming premise.")
-				graph/references.not
-				(then (set context/references/complete true) (return true)))
-			(for
+				(then
+					(set context/references/complete true)
+					(return true)))
+
+			(if
+				(:not
+					(call capture_required_readonly_target_shapes
+						(&mut context)
+						&source
+						&nodes
+						&records
+						(&mut bindings)
+						&graph
+						caller))
+				(@doc "Capture reached outgoing readonly target representations before concrete callers without incoming witnesses return. Schemas remain independent of payloads and private incoming occurrences.")
+				(then (return false)))
+
+			(for (let index) (range 0u32 (call carrier_call_operand_count &context/carrier_calls))
 				(@doc "A demanded callee requires ordered actual validation even when this caller has no rooted incoming witness. Unknown helper results and ambiguous aliases cannot bypass the boundary by leaving requires_flow unset.")
-				(let index) (range 0u32 (call carrier_call_operand_count &context/carrier_calls))
 				(body
 					(let operand (call carrier_call_operand &context/carrier_calls index))
-					(let target (call reference_contract_node &graph (call reference_contract_formal &graph operand/parameter)))
-					(if target/referenced (then (set context/requires_flow true)))))
-			(for
+					(let target
+						(call reference_contract_node
+							&graph
+							(call reference_contract_formal &graph operand/parameter)))
+					(if target/referenced
+						(then (set context/requires_flow true)))))
+
+			(for (let offset) (range 0i32 caller/arity)
 				(@doc "Only an actual original formal with a demanded stored-reference boundary gets a witness. Unused same-typed fields and completed demand-free functions retain their old contracts.")
-				(let offset) (range 0i32 caller/arity)
 				(body
-					(let parameter (caller/params.add offset))
+					(let parameter (:add caller/params offset))
 					(let contract (call reference_contract_formal &graph parameter))
 					(let demand (call reference_contract_node &graph contract))
-					(if demand/referenced.not (then (continue)))
-					(let formal parameters[parameter.to-u32])
-					(if (formal/type.not-eq demand/type) (then (return false)))
+					(if (:not demand/referenced)
+						(then (continue)))
+					(let formal parameters[(:to-u32 parameter)])
+					(if (:not-eq formal/type demand/type)
+						(then (return false)))
 					(let original (call formal_carrier &context/formal_grants parameter))
 					(let-mut reference 0u32)
-					(if
+
+					(if (:eqz original/type)
 						(@doc "A nonaffine shared wrapper still names its real original formal. Capture only its canonical by-value representation, stopping at pointers; do not make all such types Carrier formals.")
-						original/type.eqz
 						(then
 							(let-mut type formal/type)
-							(if (call is_place_reference type) (then (set type (call place_reference_target &records type))))
-							(if ((call is_scoped_record &records type).not) (then (return false)))
-							(let shape (call capture_borrowed_result_shape (&mut context/carrier_shapes) &source &nodes &records (&mut bindings) type))
-							(if (call is_mutable_place_reference formal/type) (then (return false)))
-							(set reference (call append_referenced_record (&mut context) parameter formal/name true 0u32 0u32 contract formal/type type shape 0u32 false))
-							(if reference.eqz (then (return false)))))
-					(context/references/witnesses.push (ReferenceWitness:new (parameter parameter) (binding formal/name) (type formal/type) (contract contract) (reference reference) (value 0u32)))
+							(if (call is_place_reference type)
+								(then (set type (call place_reference_target &records type))))
+							(if (:not (call is_scoped_record &records type))
+								(then (return false)))
+							(let shape
+								(call capture_borrowed_result_shape
+									(&mut context/carrier_shapes)
+									&source
+									&nodes
+									&records
+									(&mut bindings)
+									type))
+							(if (call is_mutable_place_reference formal/type)
+								(then (return false)))
+							(set
+								reference
+								(call append_referenced_record
+									(&mut context)
+									parameter
+									formal/name
+									true
+									0u32
+									0u32
+									contract
+									formal/type
+									type
+									shape
+									0u32
+									false))
+							(if (:eqz reference)
+								(then (return false)))))
+
+					(:push
+						context/references/witnesses
+						(ReferenceWitness:new
+							(parameter parameter)
+							(binding formal/name)
+							(type formal/type)
+							(contract contract)
+							(reference reference)
+							(value 0u32)))
 					(set context/requires_flow true)))
-			(if
+
+			(if (:eqz (call reference_witness_count &context/references))
 				(@doc "Only a demanded original formal can supply local incoming target recipes. Calls without such a witness still run ordered concrete validation; they acquire no fabricated entry targets or raw signature assumptions.")
-				((call reference_witness_count &context/references).eqz)
-				(then (set context/references/complete true) (return true)))
-			(if ((call capture_candidate_scope_demands (&mut context) &source &nodes &records (&mut bindings) &graph caller).not) (then (return false)))
-			(for
+				(then
+					(set context/references/complete true)
+					(return true)))
+
+			(if
+				(:not
+					(call capture_candidate_scope_demands
+						(&mut context)
+						&source
+						&nodes
+						&records
+						(&mut bindings)
+						&graph
+						caller))
+				(then (return false)))
+
+			(for (let identity) (range 1u32 (call reference_contract_count &graph))
 				(@doc "Only finite checked dereference paths rooted in this original signature allocate target schemas. Calls retain DAG witnesses rather than recursively expanding downstream paths.")
-				(let identity) (range 1u32 (call reference_contract_count &graph))
 				(body
 					(let node (call reference_contract_node &graph identity))
-					(if
+
+					(if (:and (:eq node/kind contract_result) node/needed)
 						(@doc "A needed original helper result materializes only its finite exact incoming selected-slot route. Actual calls without an incoming source still require ordered concrete instantiation.")
-						((node/kind.eq contract_result).and node/needed)
 						(then
-							(if ((call capture_reference_result_location (&mut context) &source &nodes &records (&mut bindings) &graph caller identity).not) (then (return false)))
+							(if
+								(:not
+									(call capture_reference_result_location
+										(&mut context)
+										&source
+										&nodes
+										&records
+										(&mut bindings)
+										&graph
+										caller
+										identity))
+								(then (return false)))
 							(continue)))
-					(if ((node/kind.not-eq contract_dereference).or node/needed.not) (then (continue)))
+
+					(if (:or (:not-eq node/kind contract_dereference) (:not node/needed))
+						(then (continue)))
 					(let pointer (call reference_contract_node &graph node/parent))
-					(if (pointer/kind.not-eq contract_field) (then (continue)))
-					(let place (call reference_contract_location &context &graph node/parent (call reference_contract_count &graph)))
-					(if place/known.not (then (continue)))
-					(if ((place/parameter.lt caller/params).or (place/parameter.not-lt (caller/params.add caller/arity))) (then (continue)))
-					(let selected (call ensure_referenced_target (&mut context) &source &nodes &records (&mut bindings) place node/type identity))
-					(if selected/known.not (then (return false)))
+					(if (:not-eq pointer/kind contract_field)
+						(then (continue)))
+					(let place
+						(call reference_contract_location
+							&context
+							&graph
+							node/parent
+							(call reference_contract_count &graph)))
+					(if (:not place/known)
+						(then (continue)))
+					(if
+						(:or
+							(:lt place/parameter caller/params)
+							(:not-lt place/parameter (:add caller/params caller/arity)))
+						(then (continue)))
+					(let selected
+						(call ensure_referenced_target
+							(&mut context)
+							&source
+							&nodes
+							&records
+							(&mut bindings)
+							place
+							node/type
+							identity))
+					(if (:not selected/known)
+						(then (return false)))
 					(let captured (call referenced_record &context/references selected/reference))
 					(let outer captured/outer)
-					(context/references/associations.push (ReferenceAssociation:new (identity outer) (contract node/parent) (parameter place/parameter)))))
-			(if
+					(:push
+						context/references/associations
+						(ReferenceAssociation:new
+							(identity outer)
+							(contract node/parent)
+							(parameter place/parameter)))))
+
+			(if (:not-eqz (call reference_witness_count &context/references))
 				(@doc "Only an actually activated new contract needs late raw-formal entry metadata. Original IDs remain in their source domain and no original result allocation is shifted.")
-				((call reference_witness_count &context/references).not-eqz)
-				(then (set context/raw_formals (call capture_raw_grant_formals caller &parameters &records nodes.len))))
+				(then
+					(set
+						context/raw_formals
+						(call capture_raw_grant_formals caller &parameters &records (:len nodes)))))
+
 			(set context/references/complete true)
-			(return true)))
-)
+			(return true))))
