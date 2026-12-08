@@ -1640,3 +1640,26 @@ existing selection modes. Public nonselectable body/type/import/native metadata
 adapters can still discard Selection.failure; preserving those owned causes is
 tracked next in #2549. Current public-path coverage does not claim that missing
 transport, and the temporary generic controls are not a permanent constraint.
+
+
+## Metadata selection transport (#2549)
+
+Body statements and expressions, signature wrappers and nested type shapes,
+selective imports and aliases, specialization metadata, native c-name/c-type/
+field readers, and snapshot schemas retain their captured selection causes.
+Completion adapters carry those causes through parameter, bridge and graph
+results, including deferred disk edges and selectors. They preserve the original
+public code, primary span, defining file and rejection order. Specialization
+metadata rejection precedes completed-arity evidence and has no invented
+selected-template declaration.
+
+Only an explicit selection reason under Source21 becomes a fresh diagnostic
+context. No reason IDs, accepted forms, native compatibility checks, resolver
+searches or renderer inference are added. Missing providers and unrelated
+source errors retain their existing contract. The earlier #2548 transport-gap
+controls now exercise the explained public path.
+
+Paired public JSON/human fixtures cover each confirmed transport, signature
+wrappers, cached aliases, missing-provider precedence and an imported UTF-8/CRLF
+native declaration. Existing packet guards retain namespace, bounds, capacity
+and owned-evidence checks. Native assets are reused without source inspection.

@@ -9,92 +9,117 @@
 	(use wove-file "./c_owners.wove" (only is_native_name))
 	(use wove-file "../c/identifiers.wove" (only is_c_identifier))
 	(use wove-file "./functions.wove" (only collect_function_fields (type FunctionFields)))
-
 	(use wove-file "./generics.wove" (only has_generic_head))
 
 	(struct CFunctionOpening
 		(@doc "Find the native symbol, parameter list, and result before checking a C function declaration.")
-		(fields (symbol i32) (params i32) (result i32) (start u32) (end u32) (error u32)))
-	(fn c_opening_at
-		(@doc "Keep an original error span or the checked symbol and signature rows.")
-		(params (node SourceNode) (symbol i32) (fields FunctionFields) (error u32)) (returns CFunctionOpening)
-		(body (return (CFunctionOpening:new (symbol symbol)
-			(params fields/params) (result fields/result)
-			(start node/start) (end node/end) (error error)))))
+		(fields
+			(reason u32)
+			(symbol i32)
+			(params i32)
+			(result i32)
+			(start u32)
+			(end u32)
+			(error u32)))
 
-	(fn native_symbol_start
-		(@doc "The native identifier starts inside the quotes when the declaration uses c-name.")
-		(params (node SourceNode)) (returns u32)
+	(fn c_opening_at (params (node SourceNode) (symbol i32) (fields FunctionFields) (error u32)) (returns CFunctionOpening)
+		(@doc "Keep an original error span or the checked symbol and signature rows.")
 		(body
-			(if (node/kind.eq 2u32)
-				(then (return node/start.inc)))
+			(return
+				(CFunctionOpening:new
+					(reason 0u32)
+					(symbol symbol)
+					(params fields/params)
+					(result fields/result)
+					(start node/start)
+					(end node/end)
+					(error error)))))
+
+	(fn native_symbol_start (params (node SourceNode)) (returns u32)
+		(@doc "The native identifier starts inside the quotes when the declaration uses c-name.")
+		(body
+			(if (:eq node/kind 2u32)
+				(then (return (:inc node/start))))
 			(return node/start)))
 
-	(fn native_symbol_end
+	(fn native_symbol_end (params (node SourceNode)) (returns u32)
 		(@doc "Exclude the closing quote from explicit native identifiers.")
-		(params (node SourceNode)) (returns u32)
 		(body
-			(if (node/kind.eq 2u32)
-				(then (return node/end.dec)))
+			(if (:eq node/kind 2u32)
+				(then (return (:dec node/end))))
 			(return node/end)))
 
-	(fn c_function_opening
+	(fn c_function_opening (params (source &[]u8) (nodes &[]SourceNode) (function FormParts)) (returns CFunctionOpening)
 		(@doc "Read a bodyless signature and its optional explicit native symbol.")
-		(params (source &[]u8) (nodes &[]SourceNode) (function FormParts))
-		(returns CFunctionOpening)
 		(body
 			(let name_index function/name)
-			(let name nodes[name_index.to-u32])
+			(let name nodes[(:to-u32 name_index)])
 			(let-mut first function/operands)
+
 			(if
+				(:and
+					(:not-ltz first)
+					(call has_generic_head &source &nodes nodes[(:to-u32 first)]))
 				(@doc "A native template keeps its compile-time list outside the runtime signature fields.")
-				(first.not-ltz.and (call has_generic_head &source &nodes nodes[first.to-u32]))
-				(then (first.set nodes[first.to-u32]/next_sibling)))
+				(then (:set first nodes[(:to-u32 first)]/next_sibling)))
+
 			(let fields (call collect_function_fields &source &nodes first true))
 			(let error fields/error)
-			(if
+
+			(if (:gtz error)
 				(@doc "Keep a repeated or unexpected field on its original source row.")
-				error.gtz
-				(then (return (call c_opening_at nodes[fields/site.to-u32]
-					-1i32 fields error))))
+				(then (return (call c_opening_at nodes[(:to-u32 fields/site)] -1i32 fields error))))
+
 			(let target fields/target)
-			(if
+
+			(if (:lt -1i32 target)
 				(@doc "An explicit target separates the Wove identifier from its native spelling.")
-				(-1i32.lt target)
 				(then
-					(let field nodes[target.to-u32])
+					(let field nodes[(:to-u32 target)])
 					(let parts (call form_parts &source &nodes field))
-					(return (call checked_c_name &source &nodes
-						name field parts fields))))
+					(return (call checked_c_name &source &nodes name field parts fields))))
+
 			(if (call is_native_name &source name)
 				(then (return (call c_opening_at name name_index fields 0u32))))
 			(return (call c_opening_at name -1i32 fields 26u32))))
 
-	(fn checked_c_name
+	(fn checked_c_name (params (source &[]u8) (nodes &[]SourceNode) (name SourceNode) (field SourceNode) (parts FormParts) (fields FunctionFields)) (returns CFunctionOpening)
 		(@doc "Accept one quoted, unescaped C identifier and preserve the diagnostic on an invalid field.")
-		(params (source &[]u8) (nodes &[]SourceNode) (name SourceNode)
-			(field SourceNode) (parts FormParts) (fields FunctionFields)) (returns CFunctionOpening)
 		(body
-			(if ((call is_import_name &source name).not)
+			(if (:not (call is_import_name &source name))
 				(then (return (call c_opening_at name -1i32 fields 26u32))))
 			(let selected (call validate_form_metadata &source &nodes field parts))
-			(if
+
+			(if (:gtz selected/error)
 				(@doc "A native name field is not a declaration and cannot have selection pragmas.")
-				selected/error.gtz
-				(then (return (CFunctionOpening:new (symbol -1i32) (params -1i32) (result -1i32)
-					(start selected/start) (end selected/end)
-					(error selected/error)))))
+				(then
+					(return
+						(CFunctionOpening:new
+							(reason selected/failure/reason)
+							(symbol -1i32)
+							(params -1i32)
+							(result -1i32)
+							(start selected/start)
+							(end selected/end)
+							(error selected/error)))))
+
 			(let target parts/operands)
-			(if target.ltz
+			(if (:ltz target)
 				(then (return (call c_opening_at field -1i32 fields 23u32))))
-			(let symbol nodes[target.to-u32])
+			(let symbol nodes[(:to-u32 target)])
+
 			(if
+				(:not
+					(:and
+						(:eq symbol/kind 2u32)
+						(call is_c_identifier
+							&source
+							(call native_symbol_start symbol)
+							(call native_symbol_end symbol))))
 				(@doc "The native lexer and emitter share one exact C identifier range.")
-				(((symbol/kind.eq 2u32).and
-					(call is_c_identifier &source
-						(call native_symbol_start symbol) (call native_symbol_end symbol))).not)
 				(then (return (call c_opening_at symbol -1i32 fields 26u32))))
+
 			(let extra symbol/next_sibling)
-			(if (-1i32.lt extra)
-				(then (return (call c_opening_at nodes[extra.to-u32] -1i32 fields 23u32))))
+			(if (:lt -1i32 extra)
+				(then (return (call c_opening_at nodes[(:to-u32 extra)] -1i32 fields 23u32))))
 			(return (call c_opening_at symbol target fields 0u32)))))

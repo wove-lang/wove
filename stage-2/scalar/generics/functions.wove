@@ -3,323 +3,549 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Resolve, deduplicate, and expand requested generic functions before signature and body checking.")
 
+	(use wove-file "../../source/failure.wove" (only selection_reason_context))
 	(use wove-file "../../source/bindings.wove" (only (type BindingView) binding_view_row find_view_binding_use))
-
 	(use wove-file "../../diagnostics/context.wove" (only (type SourceLocation) no_source_location (type DiagnosticContext) no_diagnostic_context (value generic_application_arity) has_generic_application_arity_facts (value generic_type_argument_required) (value generic_constant_argument_required)))
-
 	(use wove-file "../../source/generics.wove" (only function_generic_list with_generic_operand (value checked_function_operand)))
 	(use wove-file "../../source/module.wove" (only form_parts (type ModuleRead) (type SelectedDeclaration)))
 	(use wove-file "../../source/scan.wove" (only is_metadata_form (type SourceNode)))
 	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
-	(use wove-file "../../source/graph.wove" (only  (type GraphModule)))
+	(use wove-file "../../source/graph.wove" (only (type GraphModule)))
 	(use wove-file "../../emit/names.wove" (only function_identity))
 	(use wove-file "../trees.wove" (only (type ScalarTree)))
 	(use wove-file "../syntax.wove" (only is_scalar_name))
-	(use wove-file "../records.wove"
-		(only scope_at declaration_kind read_checked_template_parameters next_layout_node is_disabled_statement
-			read_specialization_arguments same_specialization_arguments (type ScalarRecord) (type TypeScope)))
+	(use wove-file "../records.wove" (only scope_at declaration_kind read_checked_template_parameters next_layout_node is_disabled_statement read_specialization_arguments same_specialization_arguments (type ScalarRecord) (type TypeScope)))
 	(use wove-file "../specializations.wove" (only register_clone_type_layouts))
 	(use wove-file "./workspace.wove" (only subtree_limit is_function_request (value function_workspace_full)))
 	(use wove-file "./clone.wove" (only generic_parameter_count collect_concrete_operands clone_function_nodes (type ConcreteOperand)))
 	(use wove-file "./carriers.wove" (only advance_instantiation_nodes advance_instantiation_records (type InstantiationCursor)))
 	(use wove-file "./operations.wove" (only resolve_function_operations))
-
 	(use wove-file "./type_operands.wove" (only prepare_argument_layouts))
-
 	(use wove-file "./requirements.wove" (only register_requirement_layouts))
 
 	(struct FunctionInstance
 		(@doc "Link one concrete function body to its template, specialization site, and emitted identity.")
-		(fields (original i32) (declaration i32) (end i32) (file i32)
-			(site i32) (site_file i32) (site_base u32) (identity u32)))
+		(fields
+			(original i32)
+			(declaration i32)
+			(end i32)
+			(file i32)
+			(site i32)
+			(site_file i32)
+			(site_base u32)
+			(identity u32)))
+
 	(struct FunctionExpansion
 		(@doc "Report the populated row and declaration prefixes after expanding a graph's generic functions.")
-		(fields (context DiagnosticContext) (rows i32) (count i32) (records i32) (file i32) (start u32) (end u32) (error u32) (literal_reason u32) (integer_type u32) (declaration_location SourceLocation)))
+		(fields
+			(context DiagnosticContext)
+			(rows i32)
+			(count i32)
+			(records i32)
+			(file i32)
+			(start u32)
+			(end u32)
+			(error u32)
+			(literal_reason u32)
+			(integer_type u32)
+			(declaration_location SourceLocation)))
 
-	(fn expansion_progress
+	(fn expansion_progress (params (rows i32) (count i32) (records i32)) (returns FunctionExpansion)
 		(@doc "Return the populated prefix of cloned nodes, concrete functions, and value layouts.")
-		(params (rows i32) (count i32) (records i32)) (returns FunctionExpansion)
-		(body (return (FunctionExpansion:new (context (call no_diagnostic_context)) (rows rows) (count count)
-			(records records) (file -1i32) (start 0u32) (end 0u32) (error 0u32) (literal_reason 0u32) (integer_type 0u32) (declaration_location (call no_source_location))))))
+		(body
+			(return
+				(FunctionExpansion:new
+					(context (call no_diagnostic_context))
+					(rows rows)
+					(count count)
+					(records records)
+					(file -1i32)
+					(start 0u32)
+					(end 0u32)
+					(error 0u32)
+					(literal_reason 0u32)
+					(integer_type 0u32)
+					(declaration_location (call no_source_location))))))
 
-	(fn expansion_failure
+	(fn expansion_failure (params (scope TypeScope) (start u32) (end u32) (error u32)) (returns FunctionExpansion)
 		(@doc "Save a diagnostic in the original file even when the checked node belongs to a clone.")
-		(params (scope TypeScope) (start u32) (end u32) (error u32)) (returns FunctionExpansion)
 		(body
 			(let base scope/source_base)
-			(return (FunctionExpansion:new (context (call no_diagnostic_context)) (rows 0i32) (count 0i32) (records 0i32)
-				(file scope/file) (start (start.sub base))
-				(end (end.sub base)) (error error) (literal_reason 0u32) (integer_type 0u32) (declaration_location (call no_source_location))))))
+			(return
+				(FunctionExpansion:new
+					(context (call no_diagnostic_context))
+					(rows 0i32)
+					(count 0i32)
+					(records 0i32)
+					(file scope/file)
+					(start (:sub start base))
+					(end (:sub end base))
+					(error error)
+					(literal_reason 0u32)
+					(integer_type 0u32)
+					(declaration_location (call no_source_location))))))
 
-	(fn application_failure
+	(fn application_failure (params (scope TypeScope) (node SourceNode) (error u32)) (returns FunctionExpansion)
 		(@doc "Diagnose an invalid or unavailable explicit function target at its authored operand.")
-		(params (scope TypeScope) (node SourceNode) (error u32)) (returns FunctionExpansion)
-		(body (return (call expansion_failure scope node/start node/end error))))
+		(body
+			(return (call expansion_failure scope node/start node/end error))))
 
-	(fn find_function_specialization
+	(fn find_function_specialization (params (arena &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (scope TypeScope) (site i32) (definition i32) (formal i32) (definition_scope TypeScope) (identity u32) (instances &[]FunctionInstance) (count i32)) (returns i32)
 		(@doc "Resolve an equal function identity to its concrete row after checking the original and all normalized arguments.")
-		(params (arena &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(bindings (mut BindingView)) (scope TypeScope) (site i32) (definition i32) (formal i32) (definition_scope TypeScope)
-			(identity u32) (instances &[]FunctionInstance) (count i32)) (returns i32)
 		(body
 			(let-mut index 0i32)
-			(while
+
+			(while (:lt index count)
 				(@doc "Only already requested layouts can share or collide with the deterministic identity.")
-				(index.lt count)
 				(body
-					(let prior instances[index.to-u32])
-					(if
+					(let prior instances[(:to-u32 index)])
+
+					(if (:eq prior/identity identity)
 						(@doc "A base32 hash match still requires exact argument identity.")
-						(prior/identity.eq identity)
 						(then
 							(if
-								(@doc "Each instance belongs to one defining template.")
-								((prior/original.eq definition).and
-									(call same_specialization_arguments &arena &nodes
-										&records (&mut bindings) scope site
+								(:and
+									(:eq prior/original definition)
+									(call same_specialization_arguments
+										&arena
+										&nodes
+										&records
+										(&mut bindings)
+										scope
+										site
 										(call scope_at prior/site_file prior/site_base)
-										prior/site formal definition_scope false))
+										prior/site
+										formal
+										definition_scope
+										false))
+								(@doc "Each instance belongs to one defining template.")
 								(then (return prior/declaration)))))
-					(index.set index.inc)))
+
+					(:set index (:inc index))))
+
 			(return -1i32)))
 
-	(fn mark_application_target
+	(fn mark_application_target (params (nodes (mut []SourceNode)) (site i32) (declaration i32)) (returns void)
 		(@doc "Give a checked call target its private concrete declaration row.")
-		(params (nodes (mut []SourceNode)) (site i32) (declaration i32)) (returns void)
 		(body
-			(let node nodes[site.to-u32])
-			(nodes.set site.to-u32
-				(call with_generic_operand node checked_function_operand declaration.to-u32))))
+			(let node nodes[(:to-u32 site)])
+			(:set
+				nodes
+				(:to-u32 site)
+				(call with_generic_operand node checked_function_operand (:to-u32 declaration)))))
 
-	(fn request_function
+	(fn request_function (params (arena &[]u8) (nodes (mut []SourceNode)) (records (mut []ScalarRecord)) (bindings (mut BindingView)) (files &[]SuppliedFile) (trees &[]ScalarTree) (views &[]ModuleRead) (entry_file i32) (scope TypeScope) (site i32) (instances (mut []FunctionInstance)) (previous FunctionExpansion) (instantiation (mut []InstantiationCursor))) (returns FunctionExpansion)
 		(@doc "Resolve one call application, then clone and register its concrete types on the first request.")
-		(params (arena &[]u8) (nodes (mut []SourceNode)) (records (mut []ScalarRecord))
-			(bindings (mut BindingView)) (files &[]SuppliedFile) (trees &[]ScalarTree)
-			(views &[]ModuleRead) (entry_file i32) (scope TypeScope) (site i32) (instances (mut []FunctionInstance))
-			(previous FunctionExpansion) (instantiation (mut []InstantiationCursor))) (returns FunctionExpansion)
 		(body
-			(let node nodes[site.to-u32])
+			(let node nodes[(:to-u32 site)])
 			(let parts (call form_parts &arena &nodes node))
 			(let name parts/operands)
-			(if name.ltz (then (return (call application_failure scope node 23u32))))
-			(let spelling nodes[name.to-u32])
-			(if
+			(if (:ltz name)
+				(then (return (call application_failure scope node 23u32))))
+			(let spelling nodes[(:to-u32 name)])
+
+			(if (:or (:not-eqz spelling/generic_kind) (:not (call is_scalar_name &arena spelling)))
 				(@doc "A template head needs an ordinary selected function name. Substituted operands cannot fall through to that namespace.")
-				(spelling/generic_kind.not-eqz.or
-					((call is_scalar_name &arena spelling).not))
 				(then (return (call application_failure scope spelling 23u32))))
-			(let bound (call find_view_binding_use &arena &arena
-				spelling/start spelling/end
-				(&mut bindings)
-				scope/file scope/source_base 0u32))
-			(if bound.ltz (then (return (call application_failure scope spelling 34u32))))
-			(let binding (call binding_view_row &bindings bound.to-u32))
-			(if
+
+			(let bound
+				(call find_view_binding_use
+					&arena
+					&arena
+					spelling/start
+					spelling/end
+					(&mut bindings)
+					scope/file
+					scope/source_base
+					0u32))
+			(if (:ltz bound)
+				(then (return (call application_failure scope spelling 34u32))))
+			(let binding (call binding_view_row &bindings (:to-u32 bound)))
+
+			(if (:and (:not-eq binding/provider 3u32) (:not-eq binding/provider 8u32))
 				(@doc "Only selected Wove or native function templates can be explicitly specialized.")
-				((binding/provider.not-eq 3u32).and (binding/provider.not-eq 8u32))
 				(then (return (call application_failure scope spelling 23u32))))
+
 			(let file binding/file)
-			(let tree trees[file.to-u32])
-			(let input files[file.to-u32])
-			(let decl (tree/base.add binding/declaration))
-			(let template nodes[decl.to-u32])
+			(let tree trees[(:to-u32 file)])
+			(let input files[(:to-u32 file)])
+			(let decl (:add tree/base binding/declaration))
+			(let template nodes[(:to-u32 decl)])
 			(let generic (call function_generic_list &arena &nodes template))
-			(if generic.ltz (then (return (call application_failure scope spelling 23u32))))
+			(if (:ltz generic)
+				(then (return (call application_failure scope spelling 23u32))))
 			(let definition_scope (call scope_at file input/source_start))
-			(let declared (call read_checked_template_parameters &arena &nodes
-				&records (&mut bindings) definition_scope
-				nodes[generic.to-u32]))
-			(if
+			(let declared
+				(call read_checked_template_parameters
+					&arena
+					&nodes
+					&records
+					(&mut bindings)
+					definition_scope
+					nodes[(:to-u32 generic)]))
+
+			(if (:gtz declared/error)
 				(@doc "A malformed parameter declaration is reported in the defining file.")
-				declared/error.gtz
-				(then (return (call expansion_failure definition_scope declared/start
-					declared/end declared/error))))
+				(then
+					(return
+						(call expansion_failure
+							definition_scope
+							declared/start
+							declared/end
+							declared/error))))
+
 			(let formal declared/operand)
-			(call resolve_function_operations &arena (&mut nodes) (&mut bindings)
-				&trees &views
-				scope entry_file site formal)
+			(call resolve_function_operations
+				&arena
+				(&mut nodes)
+				(&mut bindings)
+				&trees
+				&views
+				scope
+				entry_file
+				site
+				formal)
 			(let original_parts (call form_parts &arena &nodes template))
-			(let original_name nodes[original_parts/name.to-u32])
-			(let identity (call function_identity &arena original_name/start
-				original_name/end tree/module_id))
-			(let operands (call prepare_argument_layouts &arena &nodes (&mut records) (&mut bindings) scope site previous/records))
-			(if
+			(let original_name nodes[(:to-u32 original_parts/name)])
+			(let identity
+				(call function_identity &arena original_name/start original_name/end tree/module_id))
+			(let operands
+				(call prepare_argument_layouts
+					&arena
+					&nodes
+					(&mut records)
+					(&mut bindings)
+					scope
+					site
+					previous/records))
+
+			(if (:gtz operands/error)
 				(@doc "Required composite dependencies retain their original operand span on capacity or extent failure.")
-				operands/error.gtz
-				(then (return (call expansion_failure scope operands/start operands/end operands/error))))
+				(then
+					(return
+						(call expansion_failure scope operands/start operands/end operands/error))))
+
 			(let next_record operands/operand)
 			(call advance_instantiation_records (&mut instantiation) next_record)
-			(let key (call read_specialization_arguments &arena (&mut nodes)
-				&records (&mut bindings) scope site -1i32
-				decl formal definition_scope identity false))
-			(if
+			(let key
+				(call read_specialization_arguments
+					&arena
+					(&mut nodes)
+					&records
+					(&mut bindings)
+					scope
+					site
+					-1i32
+					decl
+					formal
+					definition_scope
+					identity
+					false))
+
+			(if (:gtz key/error)
 				(@doc "Check kind, arity, and the exact value type before requesting a clone.")
-				key/error.gtz
 				(then
 					(let-mut rejected (call expansion_failure scope key/start key/end key/error))
-					(rejected/context.set key/context)
-					(if
-						(@doc "The key retains the explicit expected-type cause; other failures keep the established arity-only count transport or their original fallback.")
-						((rejected/context/reason.not-eq generic_type_argument_required).and (rejected/context/reason.not-eq generic_constant_argument_required))
+					(:set rejected/context key/context)
+					(let selection (call selection_reason_context key/error key/context/reason))
+
+					(if (:gtz selection/reason)
+						(@doc "Metadata rejection precedes completed argument counting and carries no template declaration evidence.")
 						(then
-							(rejected/context/reason.set generic_application_arity)
-							(rejected/context/arguments.set key/arguments)
-							(if ((call has_generic_application_arity_facts rejected/context).not) (then (rejected/context.set (call no_diagnostic_context))))))
+							(:set rejected/context selection)
+							(return rejected)))
+
 					(if
+						(:and
+							(:not-eq rejected/context/reason generic_type_argument_required)
+							(:not-eq rejected/context/reason generic_constant_argument_required))
+						(@doc "The key retains the explicit expected-type cause; other failures keep the established arity-only count transport or their original fallback.")
+						(then
+							(:set rejected/context/reason generic_application_arity)
+							(:set rejected/context/arguments key/arguments)
+							(if (:not (call has_generic_application_arity_facts rejected/context))
+								(then (:set rejected/context (call no_diagnostic_context))))))
+
+					(if (:not-eqz rejected/context/reason)
 						(@doc "Only an established application reason labels the actually selected defining template; renderers never recover another provider.")
-						rejected/context/reason.not-eqz
-						(then (rejected/context/binding.set (SourceLocation:new (file file)
-							(start (original_name/start.sub input/source_start)) (end (original_name/end.sub input/source_start))))))
-					(rejected/literal_reason.set key/literal_reason)
-					(rejected/integer_type.set key/integer_type)
-					(rejected/declaration_location.set key/declaration_location)
+						(then
+							(:set
+								rejected/context/binding
+								(SourceLocation:new
+									(file file)
+									(start (:sub original_name/start input/source_start))
+									(end (:sub original_name/end input/source_start))))))
+
+					(:set rejected/literal_reason key/literal_reason)
+					(:set rejected/integer_type key/integer_type)
+					(:set rejected/declaration_location key/declaration_location)
 					(return rejected)))
+
 			(let id key/identity)
 			(let count previous/count)
-			(let known (call find_function_specialization &arena &nodes &records
-				(&mut bindings) scope site decl formal definition_scope id
-				&instances count))
-			(if
+			(let known
+				(call find_function_specialization
+					&arena
+					&nodes
+					&records
+					(&mut bindings)
+					scope
+					site
+					decl
+					formal
+					definition_scope
+					id
+					&instances
+					count))
+
+			(if (:lt -1i32 known)
 				(@doc "Repeated requests and recursion with the same arguments reuse the original clone.")
-				(-1i32.lt known)
 				(then
 					(call mark_application_target (&mut nodes) site known)
 					(return (call expansion_progress previous/rows previous/count next_record))))
-			(let end (call subtree_limit &nodes decl
-				(tree/base.add tree/rows)))
-			(let size (end.sub decl))
-			(let cursor instantiation[0]/next_node)
+
+			(let end (call subtree_limit &nodes decl (:add tree/base tree/rows)))
+			(let size (:sub end decl))
+			(let cursor instantiation[0u32]/next_node)
+
 			(if
+				(:or
+					(:eq count (:to-i32 (:len instances)))
+					(:lt (:sub (:to-i32 (:len nodes)) cursor) size))
 				(@doc "A clone is published only when the workspace can hold its entire subtree and signature.")
-				((count.eq instances.len.to-i32).or
-					((nodes.len.to-i32.sub cursor).lt size))
 				(then (return (call application_failure scope node function_workspace_full))))
-			(let-mut arguments ([]ConcreteOperand:alloc (call generic_parameter_count &nodes formal).to-u32))
-			(call collect_concrete_operands &arena &nodes &records
-				(&mut bindings) scope site formal definition_scope (&mut arguments) false)
-			(call clone_function_nodes &arena (&mut nodes) decl end
-				generic cursor &arguments)
-			(let limit (cursor.add size))
+
+			(let-mut arguments
+				([]ConcreteOperand:alloc (:to-u32 (call generic_parameter_count &nodes formal))))
+			(call collect_concrete_operands
+				&arena
+				&nodes
+				&records
+				(&mut bindings)
+				scope
+				site
+				formal
+				definition_scope
+				(&mut arguments)
+				false)
+			(call clone_function_nodes &arena (&mut nodes) decl end generic cursor &arguments)
+			(let limit (:add cursor size))
 			(call advance_instantiation_nodes (&mut instantiation) limit)
 			(call advance_instantiation_records (&mut instantiation) next_record)
-			(instances.set count.to-u32 (FunctionInstance:new (original decl)
-				(declaration cursor) (end limit) (file file)
-				(site site) (site_file scope/file) (site_base scope/source_base) (identity id)))
+			(:set
+				instances
+				(:to-u32 count)
+				(FunctionInstance:new
+					(original decl)
+					(declaration cursor)
+					(end limit)
+					(file file)
+					(site site)
+					(site_file scope/file)
+					(site_base scope/source_base)
+					(identity id)))
 			(call mark_application_target (&mut nodes) site cursor)
-			(let layouts (call register_clone_type_layouts &arena (&mut nodes)
-				(&mut records) (&mut bindings) definition_scope cursor next_record (&mut instantiation)))
-			(if
-				(@doc "Instantiated record and array types keep their original definition or operand span.")
-				layouts/error.gtz
-				(then (return (FunctionExpansion:new (context (call no_diagnostic_context)) (rows 0i32) (count 0i32) (records 0i32)
-					(file layouts/file) (start layouts/start)
-					(end layouts/end) (error layouts/error) (literal_reason layouts/literal_reason) (integer_type layouts/integer_type) (declaration_location layouts/declaration_location)))))
-			(call advance_instantiation_records (&mut instantiation) layouts/next)
-			(let requirements (call register_requirement_layouts &arena (&mut nodes) (&mut records)
-				(&mut bindings) definition_scope formal (cursor.sub decl) layouts/next (&mut instantiation)))
-			(if
-				(@doc "The outer fn-type is a compile-time contract; only its concrete parameter/result type roots enter layout planning.")
-				requirements/error.gtz
-				(then (return (FunctionExpansion:new (context (call no_diagnostic_context)) (rows 0i32) (count 0i32) (records 0i32)
-					(file requirements/file) (start requirements/start) (end requirements/end)
-					(error requirements/error) (literal_reason requirements/literal_reason)
-					(integer_type requirements/integer_type) (declaration_location requirements/declaration_location)))))
-			(call advance_instantiation_records (&mut instantiation) requirements/next)
-			(return (call expansion_progress instantiation[0]/next_node count.inc requirements/next))))
+			(let layouts
+				(call register_clone_type_layouts
+					&arena
+					(&mut nodes)
+					(&mut records)
+					(&mut bindings)
+					definition_scope
+					cursor
+					next_record
+					(&mut instantiation)))
 
-	(fn request_function_subtree
+			(if (:gtz layouts/error)
+				(@doc "Instantiated record and array types keep their original definition or operand span.")
+				(then
+					(return
+						(FunctionExpansion:new
+							(context (call no_diagnostic_context))
+							(rows 0i32)
+							(count 0i32)
+							(records 0i32)
+							(file layouts/file)
+							(start layouts/start)
+							(end layouts/end)
+							(error layouts/error)
+							(literal_reason layouts/literal_reason)
+							(integer_type layouts/integer_type)
+							(declaration_location layouts/declaration_location)))))
+
+			(call advance_instantiation_records (&mut instantiation) layouts/next)
+			(let requirements
+				(call register_requirement_layouts
+					&arena
+					(&mut nodes)
+					(&mut records)
+					(&mut bindings)
+					definition_scope
+					formal
+					(:sub cursor decl)
+					layouts/next
+					(&mut instantiation)))
+
+			(if (:gtz requirements/error)
+				(@doc "The outer fn-type is a compile-time contract; only its concrete parameter/result type roots enter layout planning.")
+				(then
+					(return
+						(FunctionExpansion:new
+							(context (call no_diagnostic_context))
+							(rows 0i32)
+							(count 0i32)
+							(records 0i32)
+							(file requirements/file)
+							(start requirements/start)
+							(end requirements/end)
+							(error requirements/error)
+							(literal_reason requirements/literal_reason)
+							(integer_type requirements/integer_type)
+							(declaration_location requirements/declaration_location)))))
+
+			(call advance_instantiation_records (&mut instantiation) requirements/next)
+			(return
+				(call expansion_progress
+					instantiation[0u32]/next_node
+					(:inc count)
+					requirements/next))))
+
+	(fn request_function_subtree (params (arena &[]u8) (nodes (mut []SourceNode)) (records (mut []ScalarRecord)) (bindings (mut BindingView)) (files &[]SuppliedFile) (trees &[]ScalarTree) (views &[]ModuleRead) (entry_file i32) (scope TypeScope) (root i32) (instances (mut []FunctionInstance)) (initial FunctionExpansion) (instantiation (mut []InstantiationCursor))) (returns FunctionExpansion)
 		(@doc "Visit call targets in a selected function or clone without treating opaque syntax as executable.")
-		(params (arena &[]u8) (nodes (mut []SourceNode)) (records (mut []ScalarRecord))
-			(bindings (mut BindingView)) (files &[]SuppliedFile) (trees &[]ScalarTree)
-			(views &[]ModuleRead) (entry_file i32) (scope TypeScope) (root i32) (instances (mut []FunctionInstance))
-			(initial FunctionExpansion) (instantiation (mut []InstantiationCursor))) (returns FunctionExpansion)
 		(body
 			(let-mut next_row initial/rows)
 			(let-mut next_function initial/count)
 			(let-mut next_record initial/records)
-			(let-mut index nodes[root.to-u32]/first_child)
-			(while
+			(let-mut index nodes[(:to-u32 root)]/first_child)
+
+			(while (:lt -1i32 index)
 				(@doc "Only selected syntax can request a concrete body.")
-				(-1i32.lt index)
 				(body
-					(let node nodes[index.to-u32])
-					(if
+					(let node nodes[(:to-u32 index)])
+
+					(if (call is_function_request &arena &nodes node index)
 						(@doc "Instantiated type operands already have their checked values.")
-						(call is_function_request &arena &nodes node index)
 						(then
-							(let checked (call request_function &arena (&mut nodes) (&mut records)
-								(&mut bindings) &files &trees &views
-								entry_file scope index (&mut instances)
-								(call expansion_progress next_row next_function next_record) (&mut instantiation)))
-							(if checked/error.gtz (then (return checked)))
-							(next_row.set checked/rows)
-							(next_function.set checked/count)
-							(next_record.set checked/records)))
-					(let descend (((call is_metadata_form &arena &nodes node).or
-						(call is_disabled_statement &arena &nodes node)).not))
-					(index.set (call next_layout_node &nodes index root descend))))
+							(let checked
+								(call request_function
+									&arena
+									(&mut nodes)
+									(&mut records)
+									(&mut bindings)
+									&files
+									&trees
+									&views
+									entry_file
+									scope
+									index
+									(&mut instances)
+									(call expansion_progress next_row next_function next_record)
+									(&mut instantiation)))
+							(if (:gtz checked/error)
+								(then (return checked)))
+							(:set next_row checked/rows)
+							(:set next_function checked/count)
+							(:set next_record checked/records)))
+
+					(let descend
+						(:not
+							(:or
+								(call is_metadata_form &arena &nodes node)
+								(call is_disabled_statement &arena &nodes node))))
+					(:set index (call next_layout_node &nodes index root descend))))
+
 			(return (call expansion_progress next_row next_function next_record))))
 
-	(fn expand_graph_functions
+	(fn expand_graph_functions (params (arena &[]u8) (nodes (mut []SourceNode)) (records (mut []ScalarRecord)) (bindings (mut BindingView)) (files &[]SuppliedFile) (trees &[]ScalarTree) (modules &[]GraphModule) (views &[]ModuleRead) (selected &[]SelectedDeclaration) (entry_file i32) (instances (mut []FunctionInstance)) (start_record i32) (instantiation (mut []InstantiationCursor))) (returns FunctionExpansion)
 		(@doc "Request instances from active concrete functions and visit each generated body at most once.")
-		(params (arena &[]u8) (nodes (mut []SourceNode)) (records (mut []ScalarRecord))
-			(bindings (mut BindingView)) (files &[]SuppliedFile) (trees &[]ScalarTree)
-			(modules &[]GraphModule) (views &[]ModuleRead) (selected &[]SelectedDeclaration) (entry_file i32)
-			(instances (mut []FunctionInstance)) (start_record i32) (instantiation (mut []InstantiationCursor))) (returns FunctionExpansion)
 		(body
-			(let-mut next_row instantiation[0]/next_node)
+			(let-mut next_row instantiation[0u32]/next_node)
 			(let-mut next_function 0i32)
 			(let-mut next_record start_record)
 			(let-mut file 0i32)
-			(while
+
+			(while (:lt file (:to-i32 (:len files)))
 				(@doc "Read uses from the selected declarations, with each request rooted in its own file.")
-				(file.lt files.len.to-i32)
 				(body
-					(if
+					(if modules[(:to-u32 file)]/active
 						(@doc "Inactive source does not create function instances.")
-						modules[file.to-u32]/active
 						(then
-							(let base trees[file.to-u32]/base)
-							(let scope (call scope_at file files[file.to-u32]/source_start))
-							(let count views[file.to-u32]/count)
+							(let base trees[(:to-u32 file)]/base)
+							(let scope (call scope_at file files[(:to-u32 file)]/source_start))
+							(let count views[(:to-u32 file)]/count)
 							(let-mut index 0i32)
-							(while
+
+							(while (:lt index count)
 								(@doc "An unapplied template has no executable body to visit.")
-								(index.lt count)
 								(body
-									(let decl selected[(base.add index).to-u32]/node)
+									(let decl selected[(:to-u32 (:add base index))]/node)
+
 									(if
+										(:and
+											(:eq (call declaration_kind &arena &nodes decl) 1u32)
+											(:ltz
+												(call function_generic_list
+													&arena
+													&nodes
+													nodes[(:to-u32 decl)])))
 										(@doc "Ordinary functions can request concrete calls regardless of their source order.")
-										(((call declaration_kind &arena &nodes decl).eq 1u32).and
-											((call function_generic_list &arena &nodes
-												nodes[decl.to-u32]).ltz))
 										(then
-											(let checked (call request_function_subtree &arena (&mut nodes) (&mut records)
-												(&mut bindings) &files &trees &views
-												entry_file scope decl (&mut instances)
-												(call expansion_progress next_row next_function next_record) (&mut instantiation)))
-											(if checked/error.gtz (then (return checked)))
-											(next_row.set checked/rows)
-											(next_function.set checked/count)
-											(next_record.set checked/records)))
-									(index.set index.inc)))))
-					(file.set file.inc)))
+											(let checked
+												(call request_function_subtree
+													&arena
+													(&mut nodes)
+													(&mut records)
+													(&mut bindings)
+													&files
+													&trees
+													&views
+													entry_file
+													scope
+													decl
+													(&mut instances)
+													(call expansion_progress
+														next_row
+														next_function
+														next_record)
+													(&mut instantiation)))
+											(if (:gtz checked/error)
+												(then (return checked)))
+											(:set next_row checked/rows)
+											(:set next_function checked/count)
+											(:set next_record checked/records)))
+
+									(:set index (:inc index))))))
+
+					(:set file (:inc file))))
+
 			(let-mut cursor 0i32)
-			(while
+
+			(while (:lt cursor next_function)
 				(@doc "A concrete body can request more applications. Same-key recursion already points to a published clone.")
-				(cursor.lt next_function)
 				(body
-					(let instance instances[cursor.to-u32])
+					(let instance instances[(:to-u32 cursor)])
 					(let owner instance/file)
-					(let scope (call scope_at owner files[owner.to-u32]/source_start))
-					(let checked (call request_function_subtree &arena (&mut nodes) (&mut records)
-						(&mut bindings) &files &trees &views
-						entry_file scope instance/declaration (&mut instances)
-						(call expansion_progress next_row next_function next_record) (&mut instantiation)))
-					(if checked/error.gtz (then (return checked)))
-					(next_row.set checked/rows)
-					(next_function.set checked/count)
-					(next_record.set checked/records)
-					(cursor.set cursor.inc)))
-			(return (call expansion_progress next_row next_function next_record))))
-)
+					(let scope (call scope_at owner files[(:to-u32 owner)]/source_start))
+					(let checked
+						(call request_function_subtree
+							&arena
+							(&mut nodes)
+							(&mut records)
+							(&mut bindings)
+							&files
+							&trees
+							&views
+							entry_file
+							scope
+							instance/declaration
+							(&mut instances)
+							(call expansion_progress next_row next_function next_record)
+							(&mut instantiation)))
+					(if (:gtz checked/error)
+						(then (return checked)))
+					(:set next_row checked/rows)
+					(:set next_function checked/count)
+					(:set next_record checked/records)
+					(:set cursor (:inc cursor))))
+
+			(return (call expansion_progress next_row next_function next_record)))))

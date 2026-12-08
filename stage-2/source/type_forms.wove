@@ -6,147 +6,215 @@
 	(use wove-file "./scan.wove" (only (type SourceNode)))
 	(use wove-file "./module.wove" (only form_parts validate_form_metadata))
 	(use wove-file "./types.wove" (only borrow_type_keyword is_array_type_name))
-
 	(use wove-file "./borrows.wove" (only (value bare_shared_borrow_head)))
 
-	(fn type_borrow_access
+	(fn type_borrow_access (params (source &[]u8) (head SourceNode)) (returns u32)
 		(@doc "Interpret a bare &name as shared only when a type reader consumes its canonical wrapper.")
-		(params (source &[]u8) (head SourceNode)) (returns u32)
 		(body
-			(if
+			(if (:eq head/kind bare_shared_borrow_head)
 				(@doc "The existing bare binding spelling has a separate identifier operand and a full-token head span.")
-				(head/kind.eq bare_shared_borrow_head)
 				(then (return 1u32)))
-			(return (call borrow_type_keyword &source head/start (head/end.sub head/start)))))
+
+			(return (call borrow_type_keyword &source head/start (:sub head/end head/start)))))
 
 	(struct TypeShape
 		(@doc "Keep original payload and extent nodes separate from the outer loan permission.")
-		(fields (access u32) (array bool) (element i32) (extent i32) (inner i32)
-			(start u32) (end u32) (error u32)))
+		(fields
+			(reason u32)
+			(access u32)
+			(array bool)
+			(element i32)
+			(extent i32)
+			(inner i32)
+			(start u32)
+			(end u32)
+			(error u32)))
 
-	(fn type_shape_at
+	(fn type_shape_at (params (node SourceNode) (error u32)) (returns TypeShape)
 		(@doc "An unsupported or malformed source shape cannot supply a checked payload node.")
-		(params (node SourceNode) (error u32)) (returns TypeShape)
-		(body (return (TypeShape:new (access 0u32) (array false) (element -1i32)
-			(extent -1i32) (inner -1i32) (start node/start) (end node/end) (error error)))))
-
-	(fn type_shape_error
-		(@doc "Keep the exact metadata diagnostic without inventing a source row for the inserted target.")
-		(params (start u32) (end u32) (error u32)) (returns TypeShape)
-		(body (return (TypeShape:new (access 0u32) (array false) (element -1i32)
-			(extent -1i32) (inner -1i32) (start start) (end end) (error error)))))
-
-	(fn read_type_structure
-		(@doc "Distinguish one-operand owners, fixed values and borrowed array targets by their original arity.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode))
-		(returns TypeShape)
 		(body
-			(if (node/kind.not-eq 40u32) (then (return (call type_shape_at node 0u32))))
-			(let head nodes[node/first_child.to-u32])
-			(let access (call type_borrow_access &source head))
-			(let direct (call is_array_type_name &source head/start (head/end.sub head/start)))
-			(if
-				(@doc "Non-type heads need no declaration, name, or metadata decomposition.")
-				(access.eqz.and direct.not)
+			(return
+				(TypeShape:new
+					(reason 0u32)
+					(access 0u32)
+					(array false)
+					(element -1i32)
+					(extent -1i32)
+					(inner -1i32)
+					(start node/start)
+					(end node/end)
+					(error error)))))
+
+	(fn type_shape_error (params (start u32) (end u32) (error u32) (reason u32)) (returns TypeShape)
+		(@doc "Keep the exact metadata diagnostic without inventing a source row for the inserted target.")
+		(body
+			(return
+				(TypeShape:new
+					(reason reason)
+					(access 0u32)
+					(array false)
+					(element -1i32)
+					(extent -1i32)
+					(inner -1i32)
+					(start start)
+					(end end)
+					(error error)))))
+
+	(fn read_type_structure (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns TypeShape)
+		(@doc "Distinguish one-operand owners, fixed values and borrowed array targets by their original arity.")
+		(body
+			(if (:not-eq node/kind 40u32)
 				(then (return (call type_shape_at node 0u32))))
+			(let head nodes[(:to-u32 node/first_child)])
+			(let access (call type_borrow_access &source head))
+			(let direct (call is_array_type_name &source head/start (:sub head/end head/start)))
+
+			(if (:and (:eqz access) (:not direct))
+				(@doc "Non-type heads need no declaration, name, or metadata decomposition.")
+				(then (return (call type_shape_at node 0u32))))
+
 			(let parts (call form_parts &source &nodes node))
-			(if parts/head.ltz (then (return (call type_shape_at node 0u32))))
+			(if (:ltz parts/head)
+				(then (return (call type_shape_at node 0u32))))
 			(let-mut element parts/operands)
-			(if element.ltz (then (return (call type_shape_at node 23u32))))
+			(if (:ltz element)
+				(then (return (call type_shape_at node 23u32))))
 			(let-mut array direct)
 			(let-mut inner -1i32)
-			(if
-				(@doc "A permission wrapper owns exactly one target; its array payload supplies any extent.")
-				access.gtz
-				(then
-					(if (i32:not-ltz nodes[element.to-u32]/next_sibling) (then (return (call type_shape_at node 23u32))))
-					(let target nodes[element.to-u32])
-					(let nested (call form_parts &source &nodes target))
-					(if
-						(@doc "Only an explicit array target denotes a sequence view; named targets keep reference resolution.")
-						nested/head.not-ltz
-						(then
-							(let name nodes[nested/head.to-u32])
-							(if
-								(@doc "An array target has the same shape grammar as an unborrowed array.")
-								(call is_array_type_name &source name/start (name/end.sub name/start))
-								(then
-									(inner.set element)
-									(element.set nested/operands)
-									(array.set true)))))))
-			(if element.ltz (then (return (call type_shape_at node 23u32))))
-			(let extent (if array (then nodes[element.to-u32]/next_sibling) (else -1i32)))
-			(if
-				(@doc "An array has one element and at most one extent, never implicit additional dimensions.")
-				(extent.not-ltz.and (i32:not-ltz nodes[extent.to-u32]/next_sibling))
-				(then (return (call type_shape_at node 23u32))))
-			(return (TypeShape:new (access access) (array array) (element element) (extent extent)
-				(inner inner) (start node/start) (end node/end) (error 0u32)))))
 
-	(fn read_type_shape
+			(if (:gtz access)
+				(@doc "A permission wrapper owns exactly one target; its array payload supplies any extent.")
+				(then
+					(if (:not-ltz nodes[(:to-u32 element)]/next_sibling)
+						(then (return (call type_shape_at node 23u32))))
+					(let target nodes[(:to-u32 element)])
+					(let nested (call form_parts &source &nodes target))
+
+					(if (:not-ltz nested/head)
+						(@doc "Only an explicit array target denotes a sequence view; named targets keep reference resolution.")
+						(then
+							(let name nodes[(:to-u32 nested/head)])
+
+							(if
+								(call is_array_type_name
+									&source
+									name/start
+									(:sub name/end name/start))
+								(@doc "An array target has the same shape grammar as an unborrowed array.")
+								(then
+									(:set inner element)
+									(:set element nested/operands)
+									(:set array true)))))))
+
+			(if (:ltz element)
+				(then (return (call type_shape_at node 23u32))))
+			(let extent (if array
+				(then nodes[(:to-u32 element)]/next_sibling)
+				(else -1i32)))
+
+			(if (:and (:not-ltz extent) (:not-ltz nodes[(:to-u32 extent)]/next_sibling))
+				(@doc "An array has one element and at most one extent, never implicit additional dimensions.")
+				(then (return (call type_shape_at node 23u32))))
+
+			(return
+				(TypeShape:new
+					(reason 0u32)
+					(access access)
+					(array array)
+					(element element)
+					(extent extent)
+					(inner inner)
+					(start node/start)
+					(end node/end)
+					(error 0u32)))))
+
+	(fn read_type_shape (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns TypeShape)
 		(@doc "Validate metadata after structural recognition so native contract discovery keeps its diagnostic precedence.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode))
-		(returns TypeShape)
 		(body
 			(let shape (call read_type_structure &source &nodes node))
-			(if (shape/error.gtz.or shape/element.ltz) (then (return shape)))
+			(if (:or (:gtz shape/error) (:ltz shape/element))
+				(then (return shape)))
 			(let parts (call form_parts &source &nodes node))
 			(let checked (call validate_form_metadata &source &nodes node parts))
-			(if checked/error.gtz (then (return (call type_shape_error checked/start checked/end checked/error))))
-			(if
-				(@doc "A borrowed array target is a separate type form with its own metadata prefix.")
-				shape/inner.not-ltz
+			(if (:gtz checked/error)
 				(then
-					(let target nodes[shape/inner.to-u32])
+					(return
+						(call type_shape_error
+							checked/start
+							checked/end
+							checked/error
+							checked/failure/reason))))
+
+			(if (:not-ltz shape/inner)
+				(@doc "A borrowed array target is a separate type form with its own metadata prefix.")
+				(then
+					(let target nodes[(:to-u32 shape/inner)])
 					(let nested (call form_parts &source &nodes target))
 					(let valid (call validate_form_metadata &source &nodes target nested))
-					(if valid/error.gtz (then (return (call type_shape_error valid/start valid/end valid/error))))))
+					(if (:gtz valid/error)
+						(then
+							(return
+								(call type_shape_error
+									valid/start
+									valid/end
+									valid/error
+									valid/failure/reason))))))
+
 			(return shape)))
 
-	(fn array_view_type
+	(fn array_view_type (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns u32)
 		(@doc "Retain the existing shared and mutable descriptor codes for a well-formed borrowed array shape.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns u32)
 		(body
 			(let shape (call read_type_shape &source &nodes node))
-			(if (shape/error.not-eqz.or shape/array.not) (then (return 0u32)))
-			(if (shape/access.eq 1u32) (then (return 34u32)))
-			(if (shape/access.eq 2u32) (then (return 38u32)))
+			(if (:or (:not-eqz shape/error) (:not shape/array))
+				(then (return 0u32)))
+			(if (:eq shape/access 1u32)
+				(then (return 34u32)))
+			(if (:eq shape/access 2u32)
+				(then (return 38u32)))
 			(return 0u32)))
 
-	(fn reference_mode
+	(fn reference_mode (params (source &[]u8) (nodes &[]SourceNode) (head i32)) (returns u32)
 		(@doc "A named-value reference keeps its access code while array targets use the descriptor reader.")
-		(params (source &[]u8) (nodes &[]SourceNode) (head i32)) (returns u32)
 		(body
-			(if head.ltz (then (return 0u32)))
-			(let parent nodes[head.to-u32]/parent)
-			(if parent.ltz (then (return 0u32)))
-			(let name nodes[head.to-u32])
+			(if (:ltz head)
+				(then (return 0u32)))
+			(let parent nodes[(:to-u32 head)]/parent)
+			(if (:ltz parent)
+				(then (return 0u32)))
+			(let name nodes[(:to-u32 head)])
 			(let access (call type_borrow_access &source name))
-			(if access.eqz (then (return 0u32)))
-			(let parts (call form_parts &source &nodes nodes[parent.to-u32]))
-			(if
+			(if (:eqz access)
+				(then (return 0u32)))
+			(let parts (call form_parts &source &nodes nodes[(:to-u32 parent)]))
+
+			(if (:not-ltz parts/operands)
 				(@doc "Only a direct array target uses view resolution; malformed named references retain their normal diagnostics.")
-				parts/operands.not-ltz
 				(then
-					(let target (call form_parts &source &nodes nodes[parts/operands.to-u32]))
-					(if
+					(let target (call form_parts &source &nodes nodes[(:to-u32 parts/operands)]))
+
+					(if (:not-ltz target/head)
 						(@doc "Recognize the array head before validating target metadata and arity in the view reader.")
-						target/head.not-ltz
 						(then
-							(let array nodes[target/head.to-u32])
+							(let array nodes[(:to-u32 target/head)])
+
 							(if
+								(call is_array_type_name
+									&source
+									array/start
+									(:sub array/end array/start))
 								(@doc "Direct array targets bypass the named-reference mode and retain descriptor checking.")
-								(call is_array_type_name &source array/start (array/end.sub array/start))
 								(then (return 0u32)))))))
+
 			(return access)))
 
-	(fn is_borrowed_array_target
+	(fn is_borrowed_array_target (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
 		(@doc "A sequence shape inside a loan must not introduce an extra owning or fixed storage layout.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
 		(body
-			(if node/parent.ltz (then (return false)))
-			(let shape (call read_type_shape &source &nodes nodes[node/parent.to-u32]))
-			(if (shape/inner.ltz.or shape/error.not-eqz) (then (return false)))
-			(let inner nodes[shape/inner.to-u32])
-			(return ((inner/start.eq node/start).and (inner/end.eq node/end)))))
-)
+			(if (:ltz node/parent)
+				(then (return false)))
+			(let shape (call read_type_shape &source &nodes nodes[(:to-u32 node/parent)]))
+			(if (:or (:ltz shape/inner) (:not-eqz shape/error))
+				(then (return false)))
+			(let inner nodes[(:to-u32 shape/inner)])
+			(return (:and (:eq inner/start node/start) (:eq inner/end node/end))))))

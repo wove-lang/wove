@@ -8,8 +8,9 @@
 	The caller supplies file ranges inside an immutable byte arena and separate
 	writable storage for module rows, local bindings, edges, and selectors.`)
 
+	(use wove-file "../text/position.wove" (only no_byte_position))
 	(use wove-file "../diagnostics/context.wove" (only (type SourceLocation) (type DeclarationConflict) (type DiagnosticContext) no_declaration_conflict declaration_conflict_context))
-	(use wove-file "./failure.wove" (only source_failure_context no_source_failure (type SourceFailure)))
+	(use wove-file "./failure.wove" (only source_failure_context no_source_failure source_failure selection_reason_context (type SourceFailure)))
 	(use wove-file "./flags.wove" (only (value no_cfg_flags)))
 	(use wove-file "./scan.wove" (only semantic_tree_rows build_prepared_semantic_tree (type SourceNode) (type Token) (type FormCheck)))
 	(use wove-file "./prepared.wove" (only prepare_file select_file_facts finish_source_file new_source_facts fact_capacity (type FileFacts) (type SourceFacts)))
@@ -295,6 +296,7 @@
 	(struct GraphUse
 		(@doc "Keep a provider path and selector interval together with the authored import span.")
 		(fields
+			(reason u32)
 			(start u32)
 			(end u32)
 			(path_start u32)
@@ -308,6 +310,7 @@
 	(struct GraphSelector
 		(@doc "Map an imported spelling to its local alias and namespace without losing their source offsets.")
 		(fields
+			(reason u32)
 			(original_start u32)
 			(original_end u32)
 			(local_start u32)
@@ -380,6 +383,7 @@
 	(struct GraphRead
 		(@doc "Advance graph construction or identify the file and span that prevented resolution.")
 		(fields
+			(reason u32)
 			(next i32)
 			(start u32)
 			(end u32)
@@ -422,12 +426,35 @@
 		(body
 			(return
 				(GraphRead:new
+					(reason 0u32)
 					(next next)
 					(start start)
 					(end end)
 					(error error)
 					(file -1i32)
 					(conflict (call no_declaration_conflict))))))
+
+	(fn graph_read_with_reason (params (read GraphRead) (reason u32)) (returns GraphRead)
+		(@doc "Preserve a captured selection cause alongside the graph reader's unchanged code, file and span.")
+		(body
+			(let-mut retained read)
+			(:set retained/reason (:get (call selection_reason_context read/error reason) reason))
+			(return retained)))
+
+	(fn graph_with_selection_reason (params (result GraphResult) (reason u32)) (returns GraphResult)
+		(@doc "Publish the explicit graph selection cause without changing recovery state or source coordinates.")
+		(body
+			(let-mut retained result)
+			(let context (call selection_reason_context result/error reason))
+
+			(if (:gtz context/reason)
+				(@doc "Only a known selection rejection replaces the otherwise absent metadata failure packet.")
+				(then
+					(:set
+						retained/failure
+						(call source_failure context/reason (call no_byte_position)))))
+
+			(return retained)))
 
 	(fn graph_result (params (context SelectionContext) (modules i32) (bindings i32) (file i32) (start u32) (end u32) (error u32)) (returns GraphResult)
 		(@doc "Return graph counts and a diagnostic in the named file's original source view.")
@@ -914,6 +941,7 @@
 								selectors
 								(:to-u32 count)
 								(GraphSelector:new
+									(reason selector/reason)
 									(original_start selector/start)
 									(original_end selector/end)
 									(local_start 0u32)
@@ -930,6 +958,7 @@
 						selectors
 						(:to-u32 count)
 						(GraphSelector:new
+							(reason 0u32)
 							(original_start original/start)
 							(original_end original/end)
 							(local_start name/start)
@@ -965,6 +994,7 @@
 						uses
 						(:to-u32 index)
 						(GraphUse:new
+							(reason use/reason)
 							(start start)
 							(end end)
 							(path_start 0u32)
@@ -988,6 +1018,7 @@
 				uses
 				(:to-u32 index)
 				(GraphUse:new
+					(reason 0u32)
 					(start start)
 					(end end)
 					(path_start path/start)
@@ -1113,6 +1144,7 @@
 								uses
 								(:to-u32 use_count)
 								(GraphUse:new
+									(reason 0u32)
 									(start start)
 									(end end)
 									(path_start start)
@@ -1222,7 +1254,11 @@
 
 			(if (:gtz edge_error)
 				(@doc "Return a cached use error at the edge's turn in traversal.")
-				(then (return (call graph_read -1i32 edge/start edge/end edge_error))))
+				(then
+					(return
+						(call graph_read_with_reason
+							(call graph_read -1i32 edge/start edge/end edge_error)
+							edge/reason))))
 
 			(let start edge/path_start)
 			(let end edge/path_end)
@@ -1262,7 +1298,11 @@
 
 			(if (:gtz error)
 				(@doc "A malformed use must never request a file.")
-				(then (return (call graph_read -1i32 edge/start edge/end error))))
+				(then
+					(return
+						(call graph_read_with_reason
+							(call graph_read -1i32 edge/start edge/end error)
+							edge/reason))))
 
 			(let-mut index 0i32)
 
@@ -1279,6 +1319,7 @@
 								(then
 									(return
 										(GraphRead:new
+											(reason 0u32)
 											(next -1i32)
 											(start target/error_start)
 											(end target/error_end)
@@ -1449,7 +1490,11 @@
 
 					(if (:gtz error)
 						(@doc "Return a cached selector error after the provider and earlier selections succeed.")
-						(then (return (call graph_read count original_start original_end error))))
+						(then
+							(return
+								(call graph_read_with_reason
+									(call graph_read count original_start original_end error)
+									selector/reason))))
 
 					(let-mut definition
 						(call find_binding
@@ -1570,6 +1615,7 @@
 			(let base files[(:to-u32 file)]/source_start)
 			(return
 				(GraphRead:new
+					(reason 0u32)
 					(next count)
 					(start (:sub start base))
 					(end (:sub end base))
@@ -1593,7 +1639,11 @@
 
 					(if (:gtz error)
 						(@doc "A malformed selector keeps its cached importing span.")
-						(then (return (call graph_read count start end error))))
+						(then
+							(return
+								(call graph_read_with_reason
+									(call graph_read count start end error)
+									selector/reason))))
 
 					(let member
 						(call find_c_declaration
@@ -1613,14 +1663,16 @@
 						(@doc "A rejected C member belongs to the declaring Wove file.")
 						(then
 							(return
-								(call c_scope_error
-									&files
-									&trees
-									header/file
-									count
-									member/start
-									member/end
-									rejected))))
+								(call graph_read_with_reason
+									(call c_scope_error
+										&files
+										&trees
+										header/file
+										count
+										member/start
+										member/end
+										rejected)
+									member/reason))))
 
 					(let declaration member/declaration)
 
@@ -1747,6 +1799,7 @@
 							&flags))
 					(return
 						(GraphRead:new
+							(reason 0u32)
 							(next offset)
 							(start header/start)
 							(end header/end)
@@ -1764,6 +1817,7 @@
 				(then
 					(return
 						(GraphRead:new
+							(reason 0u32)
 							(next offset)
 							(start header/start)
 							(end header/end)
@@ -1887,6 +1941,7 @@
 				(then
 					(return
 						(GraphRead:new
+							(reason 0u32)
 							(next count)
 							(start start)
 							(end end)
@@ -2026,6 +2081,7 @@
 				(then
 					(return
 						(GraphRead:new
+							(reason 0u32)
 							(next offset)
 							(start start)
 							(end end)
@@ -2035,6 +2091,7 @@
 
 			(let edge
 				(GraphUse:new
+					(reason 0u32)
 					(start start)
 					(end end)
 					(path_start start)
@@ -2088,6 +2145,7 @@
 					(replace false)))
 			(let edge
 				(GraphUse:new
+					(reason 0u32)
 					(start use/start)
 					(end use/end)
 					(path_start use/start)
@@ -2102,6 +2160,7 @@
 				selectors
 				0u32
 				(GraphSelector:new
+					(reason 0u32)
 					(original_start name/start)
 					(original_end name/end)
 					(local_start name/start)
@@ -2145,6 +2204,7 @@
 
 					(return
 						(GraphRead:new
+							(reason 0u32)
 							(next offset)
 							(start checked/start)
 							(end checked/end)
@@ -2591,6 +2651,7 @@
 				(then
 					(return
 						(GraphRead:new
+							(reason planned/reason)
 							(next offset)
 							(start planned/start)
 							(end planned/end)
@@ -2648,6 +2709,7 @@
 								(then
 									(return
 										(GraphRead:new
+											(reason built/failure/reason)
 											(next offset)
 											(start built/start)
 											(end built/end)
@@ -2752,6 +2814,7 @@
 				(then
 					(return
 						(GraphRead:new
+							(reason built/failure/reason)
 							(next offset)
 							(start built/start)
 							(end built/end)
@@ -2776,6 +2839,7 @@
 						(then
 							(return
 								(GraphRead:new
+									(reason inherited/failure/reason)
 									(next offset)
 									(start inherited/start)
 									(end inherited/end)
@@ -2827,6 +2891,7 @@
 					(let base files[(:to-u32 file)]/source_start)
 					(return
 						(GraphRead:new
+							(reason 0u32)
 							(next offset)
 							(start (:sub plan/start base))
 							(end (:sub plan/end base))
@@ -3383,24 +3448,26 @@
 														(then (:set file current)))
 
 													(return
-														(call finish_edge_error
-															context
-															recover
-															error
-															file
-															bound/start
-															bound/end
-															current
-															(:inc next)
-															(:to-i32 length)
-															binding
-															module_count
-															binding_count
-															bound/next
-															use_count
-															selector_count
-															(&mut modules)
-															(&mut progress)))))
+														(call graph_with_selection_reason
+															(call finish_edge_error
+																context
+																recover
+																error
+																file
+																bound/start
+																bound/end
+																current
+																(:inc next)
+																(:to-i32 length)
+																binding
+																module_count
+																binding_count
+																bound/next
+																use_count
+																selector_count
+																(&mut modules)
+																(&mut progress))
+															bound/reason))))
 
 											(let end bound/next)
 											(:set
@@ -3468,24 +3535,26 @@
 										(@doc "Path errors belong to the importing file.")
 										(then
 											(return
-												(call finish_edge_error
-													context
-													recover
-													error
-													current
-													resolved/start
-													resolved/end
-													current
-													(:inc next)
-													(:to-i32 length)
-													binding
-													module_count
-													binding_count
-													binding_count
-													use_count
-													selector_count
-													(&mut modules)
-													(&mut progress)))))
+												(call graph_with_selection_reason
+													(call finish_edge_error
+														context
+														recover
+														error
+														current
+														resolved/start
+														resolved/end
+														current
+														(:inc next)
+														(:to-i32 length)
+														binding
+														module_count
+														binding_count
+														binding_count
+														use_count
+														selector_count
+														(&mut modules)
+														(&mut progress))
+													resolved/reason))))
 
 									(let path resolved/next)
 									(let target files[(:to-u32 path)]/identity)
@@ -3595,24 +3664,26 @@
 																next)))
 
 													(let failure
-														(call finish_edge_error
-															context
-															recover
-															error
-															importer
-															bound/start
-															bound/end
-															importer
-															(:inc edge_index)
-															(:to-i32 length)
-															binding
-															module_count
-															binding_count
-															bound/next
-															use_count
-															selector_count
-															(&mut modules)
-															(&mut progress)))
+														(call graph_with_selection_reason
+															(call finish_edge_error
+																context
+																recover
+																error
+																importer
+																bound/start
+																bound/end
+																importer
+																(:inc edge_index)
+																(:to-i32 length)
+																binding
+																module_count
+																binding_count
+																bound/next
+																use_count
+																selector_count
+																(&mut modules)
+																(&mut progress))
+															bound/reason))
 
 													(if (:eq error 29u32)
 														(@doc "A resolved provider with an absent export retains the exact use that named it.")
