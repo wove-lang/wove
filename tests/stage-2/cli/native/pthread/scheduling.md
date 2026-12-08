@@ -15,5 +15,9 @@ request must fail. Independent native queries verify state afterward.
 The fixture creates no threads, selects no different valid scheduling policy,
 uses no expired identity and imposes no timing threshold. Semantic comparisons
 avoid native padding or guessed widths. Separate source cases cover both output
-permissions, canonical record identity, shared setter input and overlapping
-policy/record outputs; the existing runners own actual header/profile visibility.
+permissions, canonical record identity and shared setter input. The attempted
+overlapping policy/record outputs are rejected at the native-member loan itself:
+that member cannot form a typed output reference in the current surface. This
+case does not claim that a second output reached a later loan-conflict check.
+The positive getter uses independent ordinary fields around the canonical native
+record. The existing runners own actual header/profile visibility.
