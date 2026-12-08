@@ -1090,8 +1090,12 @@ class FunctionEmitter:
 		receiver, *operands = node.operands
 		operation = node.tag[1:]
 		# Array observations and mutation retain the existing named-place and ownership checks.
-		if operation in ("len", "set", "push"):
+		if operation in ("len", "set", "push", "remove"):
 			_, value = self.project(receiver, named=True)
+			kind = value.kind
+		# Projection can inspect an array owner or compute a copyable record without publishing effects.
+		elif operation == "get":
+			_, value = self.receiver_probe().project(receiver)
 			kind = value.kind
 		else:
 			kind = self.receiver_probe().expression(receiver).kind
