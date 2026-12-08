@@ -1063,8 +1063,10 @@ gets its own line; array elements share their following line. Each constructor
 is a standalone block beneath its containing binding, call or field header.
 Following sibling operands resume on a new line at their own indentation.
 Parameterless constructors stay single-line blocks; `:alloc` retains its existing
-layout. The profile field is `format.constructorLines`; this rule is on
-by default and can be disabled with `--no-constructor-lines` or `--no-defaults`.
+layout. The profile field is `format.constructorLines`; this rule is off
+by default. Normally width wrapping decides whether
+a constructor and its fields fit inline. Enable `--constructor-lines` or the
+profile preference to force blocks regardless of width.
 
 `wovec format --call-lines` starts each executable `(call ...)` on its own
 indented line, including calls inside bindings, returns, conditions, constructor
