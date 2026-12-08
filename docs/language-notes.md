@@ -1017,6 +1017,16 @@ of retaining shorthand. Every selected replacement is staged before publication;
 a canonical or semantic failure leaves all selected files unchanged. Filesystem
 publication still verifies each target's identity and preserves existing modes.
 
+`wovec format --line-width N` (profile `format.lineWidth`) wraps executable
+expression groups that exceed the remaining display columns. The default is
+100; zero disables width wrapping. An expanded group places its ordinary operands
+on separate indented lines while retaining names, call targets and constructor
+types beside their tag. Small nested expressions stay inline. Existing mandatory
+layout rules still apply. Four-column tab stops and Unicode display cells count
+toward the target; metadata text, indivisible tokens and declaration headers are
+not split. `--no-defaults` suppresses the built-in width while explicit profile
+or argv values still apply.
+
 `wovec format --metadata-lines` places each metadata entry on its own line,
 including `:callers`, unknown entries and metadata inside functions. Ordinary
 operands following metadata start on the next line; enclosing closing
@@ -1037,8 +1047,9 @@ in disabled groups, but not callable types or metadata payloads.
 
 `wovec format --body-lines` puts each ordinary direct item of the root module
 and each direct statement inside a function, `while`, `for`, `then` or `else`
-body on its own line. Conditional-arm children begin below their arm header,
-including a single return or a nested loop. Module metadata retains its
+body on its own line. A single ordinary child of a `then` or `else` arm
+shares its header line when it fits; multiple children begin below the header.
+Metadata retains its own line rule, and width wrapping can expand a single child. Module metadata retains its
 independent metadata layout rule; nested initializers and module-shaped
 metadata payloads are not module bodies. Empty bodies stay empty and nested
 expressions retain their layout. It does not expand fields or parameters named
@@ -1059,8 +1070,8 @@ by default and can be disabled with `--no-constructor-lines` or `--no-defaults`.
 indented line, including calls inside bindings, returns, conditions, constructor
 fields, array elements and other calls. Following operands resume on a new line
 at their containing level. Metadata payloads and fields named `call` retain their
-layout. The profile field is `format.callLines`; this rule is on by default and
-can be disabled with `--no-call-lines` or `--no-defaults`.
+layout. The profile field is `format.callLines`; this rule is off by default.
+Enable it explicitly to force every call onto a new line, independently of width.
 
 `wovec format --struct-lines` puts direct struct sections and each entry in
 `fields` on their own lines and surrounds declarations with blank lines between

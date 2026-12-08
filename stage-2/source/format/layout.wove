@@ -6,7 +6,7 @@
 	(use wove-file "../scan.wove" (only (type SourceNode) head_matches declaration_context is_metadata_form is_wove_name inside_function_body inside_module_initializer first_ordinary_child (value module_head) (value fn_head) (value use_head) (value struct_head) (value fields_head) (value body_head) (value while_head) (value for_head)))
 	(use wove-file "./model.wove" (only (type RenderGap) (type RenderOptions)))
 
-	(use wove-file "./headers.wove" (only header_gap inside_header_operand))
+	(use wove-file "./headers.wove" (only header_gap inside_header_operand condition_last))
 	(use wove-file "./calls.wove" (only call_line))
 	(use wove-file "./constructors.wove" (only constructor_line))
 
@@ -191,10 +191,35 @@
 			(let owner nodes[node/parent.to-u32])
 			(if (call render_module_line &source &nodes node) (then (return true)))
 			(if
-				(:doc "Direct function, loop and conditional-arm operands each start their own statement line.")
-				((call render_body_block &source &nodes owner).or (call render_branch_line &source &nodes owner 40u32))
+				(:doc "Direct function and loop operands expand; conditional arms expand only when they have several children.")
+				((call render_body_block &source &nodes owner).or
+					((call render_branch_line &source &nodes owner 40u32).and ((call render_single_arm &source &nodes owner).not)))
 				(then (return (node/start.not-lt nodes[owner/first_child.to-u32]/end))))
 			(return false)))
+
+	(fn render_single_arm
+		(:doc "Recognize an actual conditional arm with exactly one ordinary value, keeping attached receiver suffixes with that value.")
+		(params (source &[]u8) (nodes &[]SourceNode) (owner SourceNode)) (returns bool)
+		(body
+			(if ((call render_branch_line &source &nodes owner 40u32).not) (then (return false)))
+			(let first (call first_ordinary_child &source &nodes nodes[owner/first_child.to-u32]))
+			(if first.ltz (then (return false)))
+			(let last (call condition_last &source &nodes first))
+			(return (call first_ordinary_child &source &nodes nodes[last.to-u32]).ltz)))
+
+	(fn render_inline_arm_child
+		(:doc "Collapse the gap before one arm child while leaving metadata boundaries and closing parentheses to their existing rules.")
+		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32)) (returns bool)
+		(body
+			(if ((kind.eq 41u32).or node/parent.ltz) (then (return false)))
+			(let owner nodes[node/parent.to-u32])
+			(if ((call render_single_arm &source &nodes owner).not) (then (return false)))
+			(let head nodes[owner/first_child.to-u32])
+			(let first (call first_ordinary_child &source &nodes head))
+			(if (node/start.not-eq nodes[first.to-u32]/start) (then (return false)))
+			(if (head/next_sibling.not-eq first) (then (return false)))
+			(let last (call condition_last &source &nodes first))
+			(return nodes[last.to-u32]/next_sibling.ltz)))
 
 	(fn render_branch_line
 		(:doc "Separate direct then and else arms of executable if expressions without expanding their contents.")
@@ -246,6 +271,10 @@
 				(:doc "Selected executable calls start below their containing header, including calls inside conditions or other operands.")
 				(options/call_lines.and (call call_line &source &nodes node kind))
 				(then (return (RenderGap:new (lines 1u32) (padding depth.to-u32)))))
+			(if
+				(:doc "A single conditional-arm child shares its header line until width-sensitive layout requires expansion.")
+				(options/body_lines.and (call render_inline_arm_child &source &nodes node kind))
+				(then (return (RenderGap:new (lines 0u32) (padding 1u32)))))
 			(let header (call header_gap &source &nodes node kind options))
 			(if
 				(:doc "Header selection attaches the condition and separates the remaining fields before other layout rules.")

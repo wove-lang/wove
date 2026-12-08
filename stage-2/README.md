@@ -709,9 +709,11 @@ and per-file publication rules. Navigation refresh performs no program C
 emission, object compilation, or linking.
 
 A present `wovec.jsonc` is validated before source processing. The output
-uses the source renderer's layout and ends in one LF. The existing
-`format.lineWidth` setting does not yet affect layout, tracked in
-[#1065](https://github.com/wove-lang/wove/issues/1065).
+uses the source renderer's layout and ends in one LF. `format.lineWidth` controls expression wrapping, with a default target of 100
+display columns. Zero disables width wrapping. The formatter uses four-column
+tab stops and Unicode display cells; indivisible tokens and declaration headers
+may exceed the target. `--no-defaults` disables the built-in width unless a
+profile or `--line-width` supplies an explicit value.
 
 The command follows symlinks and atomically replaces changed files on the
 target filesystem, preserving permissions. A byte-identical file keeps its
