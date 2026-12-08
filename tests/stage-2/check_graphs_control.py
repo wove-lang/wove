@@ -2,9 +2,12 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
 import platform
+import io
+import os
 import subprocess
 import sys
 from pathlib import Path
+from contextlib import redirect_stderr
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
@@ -54,9 +57,98 @@ def check_trap_span():
 		raise AssertionError("literal fixture span weakened")
 
 
+# Verify feature primaries through the production matcher while dedicated evidence remains exact.
+def check_primary_errors():
+	key = "WOVE_TEST_DIAGNOSTIC_CONTEXT"
+	primary = "error 34 0 10 17 2 3"
+	header = "case\tprimary rejection\t0\t128\t--emit-graph\t128\n"
+	with TemporaryDirectory() as temporary:
+		manifest = Path(temporary) / "case.tsv"
+
+		def write_case(records, selection=None, prefix=False):
+			kind = "expect-prefix" if prefix else "expect"
+			manifest.write_text(header + 'environment\t{"' + key + '":'
+				+ ("null" if selection is None else '"' + selection + '"') + '}\n'
+				+ "".join(kind + "\t" + row + "\n" for row in records))
+
+		def compare(output, status=1, stderr="", accepted=False):
+			result = subprocess.CompletedProcess([], status, output, stderr)
+			log = io.StringIO()
+			with patch.object(check_graphs, "run_graph", return_value=result), redirect_stderr(log):
+				actual = check_graphs.check_manifest("probe", manifest)
+			assert actual == (0 if accepted else 1), (output, status, stderr, log.getvalue())
+
+		write_case([primary])
+		compare(primary + "\n", accepted=True)
+		# Every primary coordinate and the namespace/code are independent rejection contracts.
+		for index in range(7):
+			fields = primary.split()
+			fields[index] = "warning" if index == 0 else str(int(fields[index]) + 1)
+			compare(" ".join(fields) + "\n")
+		# An unrelated note repeating the correct coordinates cannot mask a wrong primary.
+		compare(primary.replace("10 17", "11 17") + "\nnote 34 0 10 17 2 3\n")
+		for output in [primary, primary + "\r\n", primary + "\n\n",
+			primary + "\n" + primary + "\n", primary + "\ncontext 87\n", "\n" + primary + "\n"]:
+			compare(output)
+		compare(primary + "\n", status=0)
+		compare(primary + "\n", stderr="unexpected\n")
+
+		# Invalid focused contracts fail before any probe launch rather than selecting prefix semantics.
+		for records, prefix in [([primary], True), ([primary, "context 0"], False),
+			(["error 34 0 10 17 2"], False)]:
+			write_case(records, prefix=prefix)
+			with patch.object(check_graphs, "run_graph") as launch:
+				try:
+					check_graphs.check_manifest("probe", manifest)
+				except ValueError:
+					pass
+				else:
+					raise AssertionError("invalid primary contract accepted")
+				launch.assert_not_called()
+
+		# Presence-based diagnostic selection, exact evidence and reason-specific facts keep their old contracts.
+		packets = [
+			[primary, "context 87", "binding -1 -1 -1", "evidence 0 2 8"],
+			[primary, "context 7", "binding -1 -1 -1", "evidence -1 -1 -1", "arguments 2 1"],
+			[primary, "context 28", "binding -1 -1 -1", "evidence -1 -1 -1", "integer_type 4"],
+			[primary, "context 29", "binding -1 -1 -1", "evidence -1 -1 -1", "integer_type 4"],
+			[primary, "context 72", "binding -1 -1 -1", "evidence -1 -1 -1", "function_sections 1 0"],
+			[primary, "context 73", "binding -1 -1 -1", "evidence -1 -1 -1", "function_sections 0 1"],
+		]
+		for records in packets:
+			write_case(records, selection="1")
+			compare("\n".join(records) + "\n", accepted=True)
+			compare("\n".join(records[:-1]) + "\n")
+			changed = records.copy()
+			changed[-1] += "0"
+			compare("\n".join(changed) + "\n")
+			changed = records.copy()
+			changed[1] = "context 0"
+			compare("\n".join(changed) + "\n")
+		for selection in ("", "0"):
+			write_case(packets[0], selection=selection)
+			compare("\n".join(packets[0]) + "\n", accepted=True)
+			compare(primary + "\n")
+
+		# Use the actual environment transport and raw byte decode to expose inherited selection and CRLF.
+		write_case([primary])
+		wire = subprocess.CompletedProcess([], 1, (primary + "\n").encode(), b"")
+		with patch.dict(os.environ, {key: "inherited"}), \
+			patch.object(check_graphs.subprocess, "run", return_value=wire) as launch:
+			assert check_graphs.check_manifest("probe", manifest) == 0
+			assert launch.call_count == 1 and key not in launch.call_args.kwargs["env"]
+			assert "text" not in launch.call_args.kwargs
+			wire.stdout = (primary + "\r\n").encode()
+			wire.stderr = b""
+			with redirect_stderr(io.StringIO()):
+				assert check_graphs.check_manifest("probe", manifest) == 1
+		print("strict primary errors and retained exact diagnostic controls passed")
+
+
 # Exercise frame validation and failure propagation through the existing consumer.
 def main():
 	check_trap_span()
+	check_primary_errors()
 	# Isolate only graph transport and the native endpoint, retaining the actual runner.
 	with TemporaryDirectory() as temporary:
 		manifest = Path(temporary) / "case.tsv"

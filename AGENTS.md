@@ -133,6 +133,11 @@ Retain exact diagnostic coverage in its dedicated suite before moving a feature
 case to focused assertions. Keep meaningful reason/type/ownership checks and all
 artifact, preservation and execution contracts.
 
+Graph feature rejection rows may explicitly unset `WOVE_TEST_DIAGNOSTIC_CONTEXT`
+with environment `null` and assert one exact primary error record, including its
+status, source coordinates and LF framing. Do not use prefix matching for errors.
+Keep explanation, cause and note snapshots exact in dedicated diagnostic fixtures.
+
 Keep dedicated capacity/boundary tests and tightly guarded fault injection where
 that boundary is the contract. Mutation paths must belong to the fixture; record
 the intended failure cause and verify the mutation actually occurred.
