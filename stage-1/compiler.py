@@ -3313,6 +3313,7 @@ class NativeDeclarations:
 	# Bind scalar C values and borrowed handles to the actual header expression.
 	def value(self, key: str, node: Form) -> Binding:
 		operand, = form(node, arity=1).operands
+		operand = type_prefix_form(operand)
 		adaptations = tuple(pragma for pragma in native_pragmas(node) if pragma.tag != "cfg")
 		# Vector globals are immutable expressions that produce fresh byte-row owners.
 		if adaptations:
