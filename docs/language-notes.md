@@ -1036,7 +1036,9 @@ The rule applies to Wove and native function declarations, including declaration
 in disabled groups, but not callable types or metadata payloads.
 
 `wovec format --body-lines` puts each direct statement inside a function,
-`while` or `for` body on its own line. Empty bodies stay empty and nested
+`while` or `for` body on its own line. After a nested body in a `then` or `else`
+arm, following statements resume on separate lines at their own nesting level.
+Compact branch openings are retained. Empty bodies stay empty and nested
 expressions retain their layout. It does not expand fields or parameters named
 `body`, or body-shaped metadata payloads. The profile field is `format.bodyLines`.
 Combine it with `--function-lines` to also separate the function signature fields

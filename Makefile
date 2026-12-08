@@ -1230,6 +1230,7 @@ test-native-fmt-body-lines: $(TEST_COMPILER) $(SOURCE_SCAN)
 	$(PYTHON) tests/stage-2/check_streams.py --render-fixtures --render-body-lines "$(SOURCE_SCAN)" "$(NATIVE_CLI_FIXTURES)/fmt/layout/bodies.tsv"
 	$(PYTHON) tests/stage-2/check_streams.py --render-fixtures --render-body-layout "$(SOURCE_SCAN)" "$(NATIVE_CLI_FIXTURES)/fmt/layout/body-combined.tsv"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/layout/bodies.jsonc"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/layout/body-followers.jsonc"
 
 # Exercise struct sections and individual fields without changing their order or type spelling.
 .PHONY: test-native-fmt-struct-lines
