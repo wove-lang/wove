@@ -1522,3 +1522,21 @@ template, including imports; unavailable evidence is omitted. No type printer,
 source-spelling inference or additional resolution is involved. Focused public
 fixtures retain counts, spans and precedence, a native specialization succeeds,
 and packet controls protect normalization, owned bytes and output capacities.
+
+## Required generic type arguments (#2468)
+
+Reason 89, `generic.type_argument_required`, explains only an existing Source23
+rejection for a selected type formal at an explicit function application. It
+states the required supported concrete type, without inventing an actual type,
+value kind or undefined-name cause. Record applications retain their existing
+contract. Earlier template, composite/extent, preceding-argument and native
+capability diagnostics keep their code, primary and precedence.
+
+The selected formal and template locations travel through the specialization
+context and existing owned source snapshots. JSON and human rendering consume
+the same expected-only message and optional evidence. Namespace guards discard
+unrelated actual/type/count facts; absent or malformed optional evidence is
+omitted. Literal, unknown-name and resolved-ineligible operands share this
+truthful requirement, while builtin, nominal, native and composite admission
+remain unchanged. No additional lookup, type printer or success-path scan is
+introduced.
