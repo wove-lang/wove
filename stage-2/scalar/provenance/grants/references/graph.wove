@@ -7,23 +7,28 @@
 	(let contract_field 1u8)
 	(let contract_dereference 2u8)
 	(let contract_address 3u8)
+	(let contract_reborrow 4u8)
 
 	(struct ReferenceContractNode
 		(:doc "A root names an actual absolute formal. A child retains its exact checked parent, edge kind, ordinal and type. Needed means a reachable demand exists, never that a pointee is initialized or accessible.")
-		(fields (type u32) (parameter i32) (parent u32) (ordinal i32) (kind u8) (source i32) (site i32) (direct bool) (needed bool) (referenced bool)))
+		(fields (type u32) (parameter i32) (parent u32) (ordinal i32) (kind u8) (source i32) (site i32) (direct bool) (needed bool) (referenced bool) (exclusive bool)))
 
 	(struct ReferenceSubstitution
 		(:doc "An ordinary synchronous call retains its exact target formal and evaluated actual expression. Source zero is an unresolved association, not an empty requirement. A known source may propagate demands but grants no access.")
 		(fields (site i32) (parameter i32) (argument i32) (source u32) (target u32)))
 
+	(struct ReferenceAlias
+		(:doc "The existing canonical immutable-binding visit retains its exact contract and current-flow lookup key. This records no reaching definitions for mutable storage and grants no access or historical value.")
+		(fields (contract u32) (binding i32) (declaration i32) (type u32)))
+
 	(struct ReferenceContractGraph
 		(:doc "The append-only canonical graph owns only compact demand metadata. Recursive calls remain finite edges; no private provenance context, source arena, value payload or mutable grant state is copied here.")
-		(fields (complete bool) (references bool) (planned_functions i32) (nodes []ReferenceContractNode) (substitutions []ReferenceSubstitution) (unresolved []i32)))
+		(fields (complete bool) (references bool) (planned_functions i32) (nodes []ReferenceContractNode) (substitutions []ReferenceSubstitution) (aliases []ReferenceAlias) (unresolved []i32)))
 
 	(fn absent_reference_contract
 		(:doc "Unknown has no root, type or permission; consumers must not interpret it as a proved demand-free contract.")
 		(params) (returns ReferenceContractNode)
-		(body (return (ReferenceContractNode:new (type 0u32) (parameter -1i32) (parent 0u32) (ordinal -1i32) (kind contract_formal) (source -1i32) (site -1i32) (direct false) (needed false) (referenced false)))))
+		(body (return (ReferenceContractNode:new (type 0u32) (parameter -1i32) (parent 0u32) (ordinal -1i32) (kind contract_formal) (source -1i32) (site -1i32) (direct false) (needed false) (referenced false) (exclusive false)))))
 
 	(fn new_reference_contract_graph
 		(:doc "Reserve explicit unknown zero before interning canonical paths or exact call substitutions.")
@@ -31,7 +36,21 @@
 		(body
 			(let-mut nodes ([]ReferenceContractNode:alloc 0))
 			(nodes.push (call absent_reference_contract))
-			(return (ReferenceContractGraph:new (complete false) (references false) (planned_functions 0i32) (nodes (move nodes)) (substitutions ([]ReferenceSubstitution:alloc 0)) (unresolved ([]i32:alloc 0))))))
+			(return (ReferenceContractGraph:new (complete false) (references false) (planned_functions 0i32) (nodes (move nodes)) (substitutions ([]ReferenceSubstitution:alloc 0)) (aliases ([]ReferenceAlias:alloc 0)) (unresolved ([]i32:alloc 0))))))
+
+	(fn retain_reference_alias
+		(:doc "Retain a binding already proved immutable by canonical capture, only for a checked permission-reducing reborrow. The later witness must read its current initialized flow fact and validate the original producer and source association.")
+		(params (graph (mut ReferenceContractGraph)) (contract u32) (binding i32) (declaration i32) (type u32)) (returns bool)
+		(body
+			(let node (call reference_contract_node &graph contract))
+			(if (node/kind.not-eq contract_reborrow) (then (return true)))
+			(if (graph/complete.or ((binding.ltz.or declaration.ltz).or (node/type.not-eq type))) (then (return false)))
+			(for
+				(:doc "Repeated uses of the same original immutable binding must retain the identical checked contract and type.")
+				(let row) &graph/aliases
+				(body (if (row/binding.eq binding) (then (return ((row/contract.eq contract).and ((row/declaration.eq declaration).and (row/type.eq type))))))))
+			(graph/aliases.push (ReferenceAlias:new (contract contract) (binding binding) (declaration declaration) (type type)))
+			(return true)))
 
 	(fn reference_contract_count
 		(:doc "End the immutable node-array loan before a builder grows or resolves its own metadata.")
@@ -59,8 +78,13 @@
 			(return 0u32)))
 
 	(fn intern_reference_formal
-		(:doc "A builder may intern one exact original formal type before graph completion; disagreement remains unknown and cannot retarget the original node.")
+		(:doc "Preserve the standalone readonly graph builder. Actual canonical capture supplies its separately checked mode through the explicit entry; this graph never reads or infers types.")
 		(params (graph (mut ReferenceContractGraph)) (parameter i32) (type u32)) (returns u32)
+		(body (return (call intern_reference_formal_with_access (&mut graph) parameter type false))))
+
+	(fn intern_reference_formal_with_access
+		(:doc "A builder may intern one exact original formal type before graph completion; disagreement remains unknown and cannot retarget the original node.")
+		(params (graph (mut ReferenceContractGraph)) (parameter i32) (type u32) (exclusive bool)) (returns u32)
 		(body
 			(if (graph/complete.or (parameter.ltz.or type.eqz)) (then (return 0u32)))
 			(let old (call reference_contract_formal &graph parameter))
@@ -69,18 +93,25 @@
 				old.not-eqz
 				(then
 					(let original (call reference_contract_node &graph old))
-					(if (original/type.eq type) (then (return old)))
+					(if ((original/type.eq type).and (if exclusive (then original/exclusive) (else original/exclusive.not))) (then (return old)))
 					(return 0u32)))
 			(let identity (call reference_contract_count &graph))
-			(graph/nodes.push (ReferenceContractNode:new (type type) (parameter parameter) (parent 0u32) (ordinal -1i32) (kind contract_formal) (source -1i32) (site -1i32) (direct false) (needed false) (referenced false)))
+			(graph/nodes.push (ReferenceContractNode:new (type type) (parameter parameter) (parent 0u32) (ordinal -1i32) (kind contract_formal) (source -1i32) (site -1i32) (direct false) (needed false) (referenced false) (exclusive exclusive)))
 			(return identity)))
 
 	(fn intern_reference_edge
-		(:doc "Intern only a caller-supplied checked field or pointer edge. This table never resolves a type, follows an initializer or infers an actual referent.")
+		(:doc "An unchanged graph edge inherits its original canonical parent's cap. Checked field capture may reduce this mode with the explicit entry; no graph edge can upgrade it.")
 		(params (graph (mut ReferenceContractGraph)) (parent u32) (ordinal i32) (kind u8) (type u32)) (returns u32)
 		(body
 			(let original (call reference_contract_node &graph parent))
-			(if ((graph/complete.or type.eqz).or (parent.eqz.or original/type.eqz)) (then (return 0u32)))
+			(return (call intern_reference_edge_with_access (&mut graph) parent ordinal kind type original/exclusive))))
+
+	(fn intern_reference_edge_with_access
+		(:doc "Intern only a caller-supplied checked field or pointer edge. This table never resolves a type, follows an initializer or infers an actual referent.")
+		(params (graph (mut ReferenceContractGraph)) (parent u32) (ordinal i32) (kind u8) (type u32) (exclusive bool)) (returns u32)
+		(body
+			(let original (call reference_contract_node &graph parent))
+			(if ((graph/complete.or (exclusive.and original/exclusive.not)).or (type.eqz.or (parent.eqz.or original/type.eqz))) (then (return 0u32)))
 			(if (((kind.not-eq contract_field).and (kind.not-eq contract_dereference)).or ordinal.ltz) (then (return 0u32)))
 			(for
 				(:doc "Occurrence identity includes the original parent; two same-typed sibling pointers must not acquire one symbolic slot.")
@@ -90,13 +121,13 @@
 					(if
 							(:doc "The same original edge may be reused only at its unchanged exact type; mismatched metadata cannot retarget it.")
 							(((row/parent.eq parent).and (row/ordinal.eq ordinal)).and (row/kind.eq kind))
-						(then (if (row/type.eq type) (then (return index))) (return 0u32)))))
+						(then (if ((row/type.eq type).and (if exclusive (then row/exclusive) (else row/exclusive.not))) (then (return index))) (return 0u32)))))
 			(let identity (call reference_contract_count &graph))
-			(graph/nodes.push (ReferenceContractNode:new (type type) (parameter -1i32) (parent parent) (ordinal ordinal) (kind kind) (source -1i32) (site -1i32) (direct false) (needed false) (referenced false)))
+			(graph/nodes.push (ReferenceContractNode:new (type type) (parameter -1i32) (parent parent) (ordinal ordinal) (kind kind) (source -1i32) (site -1i32) (direct false) (needed false) (referenced false) (exclusive exclusive)))
 			(return identity)))
 
 	(fn intern_reference_address
-		(:doc "Retain one exact checked shared address adapter. The original source occurrence and acquisition remain distinct from its formal-content dependency; cancellation may remove only the matching representation step, never a physical slot loan or lifetime parent.")
+		(:doc "Retain one exact checked address adapter. The original source occurrence and acquisition remain distinct from its formal-content dependency; cancellation may remove only the matching representation step, never a physical slot loan or lifetime parent.")
 		(params (graph (mut ReferenceContractGraph)) (parent u32) (source i32) (site i32) (source_type u32) (type u32)) (returns u32)
 		(body
 			(if ((graph/complete.or (source.ltz.or site.ltz)).or (parent.eqz.or type.eqz)) (then (return 0u32)))
@@ -115,7 +146,31 @@
 							(return 0u32)))))
 			(let identity (call reference_contract_count &graph))
 			(graph/nodes.push (ReferenceContractNode:new (type type) (parameter -1i32) (parent parent) (ordinal -1i32)
-				(kind contract_address) (source source) (site site) (direct false) (needed false) (referenced false)))
+				(kind contract_address) (source source) (site site) (direct false) (needed false) (referenced false)
+				(exclusive false)))
+			(return identity)))
+
+	(fn intern_reference_reborrow
+		(:doc "Retain one canonical permission-reducing pointer reborrow with its exact producer and source. Unlike taking an address this preserves a real pointer hop; the caller separately verifies identical canonical pointee types.")
+		(params (graph (mut ReferenceContractGraph)) (parent u32) (source i32) (site i32) (source_type u32) (type u32)) (returns u32)
+		(body
+			(if ((graph/complete.or (source.ltz.or site.ltz)).or (parent.eqz.or type.eqz)) (then (return 0u32)))
+			(let original (call reference_contract_node &graph parent))
+			(if ((original/type.not-eq source_type).or (source_type.eq type)) (then (return 0u32)))
+			(for
+				(:doc "An exact canonical producer has only one unchanged source occurrence, contract and output type.")
+				(let index) (range 1u32 (call reference_contract_count &graph))
+				(body
+					(let row (call reference_contract_node &graph index))
+					(if
+						(:doc "Repeated demand capture reuses this precise reborrow, never another same-typed pointer or physical slot.")
+						((row/kind.eq contract_reborrow).and (row/site.eq site))
+						(then
+							(if ((row/parent.eq parent).and ((row/source.eq source).and (row/type.eq type))) (then (return index)))
+							(return 0u32)))))
+			(let identity (call reference_contract_count &graph))
+			(graph/nodes.push (ReferenceContractNode:new (type type) (parameter -1i32) (parent parent) (ordinal -1i32)
+				(kind contract_reborrow) (source source) (site site) (direct false) (needed false) (referenced false) (exclusive false)))
 			(return identity)))
 
 	(fn require_reference_contract
@@ -132,11 +187,16 @@
 			(return true)))
 
 	(fn append_reference_substitution
-		(:doc "Retain every exact ordinary-call association, including unknown sources. Only an unchanged same-typed source can propagate a callee requirement to an original caller formal.")
+		(:doc "Preserve the standalone readonly substitution builder. Canonical capture supplies the exact formal role and mode through the explicit entry.")
 		(params (graph (mut ReferenceContractGraph)) (site i32) (parameter i32) (argument i32) (source u32) (type u32)) (returns bool)
+		(body (return (call append_reference_substitution_with_access (&mut graph) site parameter argument source type false))))
+
+	(fn append_reference_substitution_with_access
+		(:doc "Retain every exact ordinary-call association, including unknown sources. Only an unchanged same-typed source can propagate a callee requirement to an original caller formal.")
+		(params (graph (mut ReferenceContractGraph)) (site i32) (parameter i32) (argument i32) (source u32) (type u32) (exclusive bool)) (returns bool)
 		(body
 			(if (graph/complete.or (site.ltz.or argument.ltz)) (then (return false)))
-			(let target (call intern_reference_formal (&mut graph) parameter type))
+			(let target (call intern_reference_formal_with_access (&mut graph) parameter type exclusive))
 			(if target.eqz (then (return false)))
 			(let row (call reference_contract_node &graph source))
 			(let exact (if (row/type.eq type) (then source) (else 0u32)))

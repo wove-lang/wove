@@ -582,11 +582,22 @@ restrictions never grant access to unrelated backing or another sibling.
 Ordinary payload reads and writes use the referenced physical slot, while the
 pointer descriptor itself remains in its containing slot.
 
-A helper may receive a direct reborrow of the actual referenced Carrier. The
-complete mutable caller/formal occurrence mapping needed to receive a whole
-Holder and then follow its mutable Carrier field is still an implementation gap.
-That boundary stays closed, as do helper reference results `&Carrier` and
-`(mut Carrier)`, including unused and specialized result declarations.
+A helper may receive the whole Holder through its original shared or mutable
+formal and follow finite stored Carrier-reference paths. Every caller proves the
+actual complete target occurrences after all arguments evaluate. Mutable targets
+retain distinct incoming field owners; a shared formal or shared pointer caps all
+following access at readonly permission. Unchanged synchronous forwarding, immutable named aliases and
+checked mutable-to-shared reborrows preserve that established contract, current
+owners and every source-slot lifetime. A conflicting live child blocks forwarding
+even when omitted from the arguments; lexical retirement restores access.
+
+Discovering target associations through reassigned mutable local aliases remains
+an implementation gap, including moving a by-value Holder formal into a mutable
+local before following its stored pointer. Existing whole-value transport and
+transparent whole returns remain supported. An opaque nonaffine shared wrapper
+cannot forward alongside exclusive arguments without its own complete mapping
+proof. Helper reference results `&Carrier` and `(mut Carrier)` remain closed,
+including unused and specialized result declarations.
 
 
 ## Record options
