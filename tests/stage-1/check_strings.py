@@ -15,7 +15,7 @@ from syntax import Atom, Form, SourceError, parse, type_prefix_form
 def check_value(source: str, expected: list[str]) -> None:
 	text, literal_line, following_line = expected
 	module = parse(source)
-	doc, = (entry for entry in module.metadata if entry.tag == ":doc")
+	doc, = (entry for entry in module.metadata if entry.tag == "@doc")
 	value, = doc.operands
 	assert value == Atom(json.loads(text), int(literal_line), quoted=True), value
 	following = module.operands[-1]

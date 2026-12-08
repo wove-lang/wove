@@ -17,12 +17,12 @@ Save as `hello.wove`, then run `wovec build hello.wove -o ./hello` and `./hello`
 
 ```lisp
 (module hello
-    (:doc "Print a greeting through the C standard library.")
+    (@doc "Print a greeting through the C standard library.")
     (use c-header "<stdio.h>" (only puts))
     (let greeting "Hello, wove")
 
     (fn main (params (argv &[]&[]u8)) (returns i32)
-        (:doc "Return 1 if printing fails.")
+        (@doc "Return 1 if printing fails.")
         (body
             (let status (call puts &greeting))
             (return (if status.ltz (then 1i32) (else 0i32))))))
@@ -37,23 +37,23 @@ Save as `hello.wove`, then run `wovec build hello.wove -o ./hello` and `./hello`
 
 ## Forms and metadata
 
-One named `module` per UTF-8 file. Names are case-sensitive C identifiers. Names are required where declared. Metadata may appear anywhere among a form’s direct children and attaches to that form; it does not count as an ordinary operand.
+One named `module` per UTF-8 file. Names are case-sensitive C identifiers. Names are required where declared. Metadata heads start with `@`. Metadata may appear anywhere among a form’s direct children and attaches to that form; it does not count as an ordinary operand.
 
 | Write | Meaning |
 | --- | --- |
 | `(module math ...)`, `(fn twice ...)` | Named declarations. |
-| `(:doc "Return the doubled value.")` | Documentation attached to a form. |
-| `(:expect (tests "math/twice.wove") (issues "gh:owner/repo:42"))` | Test paths under `tests/` and issue links; either group is optional. |
-| `(:pragma (cfg (flag trace)))` | Select when `--define trace` is present; `trace=0` is still present. |
-| `(:pragma (cfg (all (os "macos") (arch "aarch64"))))` | Target selection; also `os_min`, `os_max`, `not`, `any`, `test`. |
-| `(:pragma (test))` | Test function: `(params)` and `(returns void)`. |
-| `(disabled (:doc "Why this is disabled.") ...)` | Retain forms without semantic checking. |
+| `(@doc "Return the doubled value.")` | Documentation attached to a form. |
+| `(@expect (tests "math/twice.wove") (issues "gh:owner/repo:42"))` | Test paths under `tests/` and issue links; either group is optional. |
+| `(@pragma (cfg (flag trace)))` | Select when `--define trace` is present; `trace=0` is still present. |
+| `(@pragma (cfg (all (os "macos") (arch "aarch64"))))` | Target selection; also `os_min`, `os_max`, `not`, `any`, `test`. |
+| `(@pragma (test))` | Test function: `(params)` and `(returns void)`. |
+| `(disabled (@doc "Why this is disabled.") ...)` | Retain forms without semantic checking. |
 
 ## Bindings and functions
 
 ```lisp
 (fn twice (params (value i32)) (returns i32)
-    (:doc "Double an i32 with wrapping addition.")
+    (@doc "Double an i32 with wrapping addition.")
     (body (return (value.add value))))
 ```
 
@@ -158,7 +158,7 @@ need exact `u32` types; element values and function arguments keep their own typ
 | Construct an enum | `(Status:new Failed 7i32)`, `Status:Ok`, `(Status:Failed 7i32)`; canonical `(enum:new Status Failed 7i32)`. |
 | Default a copyable enum | `Status:alloc`: first variant, zeroed payload. |
 | Chain reads | `rows[i]/header/size.gtz`: index, field path, typed operation. |
-| Checked field bound | `(size (:invariant (min-val 0i32)) i32)`; `check` reports provable violations. |
+| Checked field bound | `(size (@invariant (min-val 0i32)) i32)`; `check` reports provable violations. |
 
 Use `:` for operations on a type and `.` for operations on a value. Type `.new` and
 `.alloc` are rejected. If an enum declares a variant named `new` or `alloc`, the
@@ -227,16 +227,16 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Native-only prerequisite | Inside a bridge: `(include c-header "<header.h>")`; includes before that bridge's header without importing a Wove provider. |
 | Native scalar typedef | `(type Sample (c-type "sample_t"))`; exact native identity/ABI. |
 | Native inline field | `(struct Record (c-type "NativeRecord") (fields (words ([] Sample 4))))`; immediate `len`/`get`/`set`, no escaping view. |
-| Byte access | `(:pragma (c-ext-bytes buffer count))`; `c-ext-bytes-nonpositive buffer count` checks zero accessed bytes for a nonpositive count. |
+| Byte access | `(@pragma (c-ext-bytes buffer count))`; `c-ext-bytes-nonpositive buffer count` checks zero accessed bytes for a nonpositive count. |
 | Native record argument | `(params (value Pair))`; pass a complete non-owning native record by value under its declared C ABI. |
-| C-string parameter | `(:pragma (c-ext-cstr path))` on the bridge function. |
-| Owned handle | `(type File (:pragma (c-ext-owned (drop fclose))) (c-type "FILE *"))`. |
+| C-string parameter | `(@pragma (c-ext-cstr path))` on the bridge function. |
+| Owned handle | `(type File (@pragma (c-ext-owned (drop fclose))) (c-type "FILE *"))`. |
 | Native array call bound | `(c-ext-array buffer COUNT)` accepts a literal, integer parameter or selected native integer constant. Parameter names win; imported constant aliases keep the original C name. Present capacity is checked before C without narrowing. Add `(c-ext-nullable buffer)` on a fixed prototype to also accept explicit `null`. |
 | Null only at zero count | Pair `(c-ext-nullable-when-zero buffer count)` with `(c-ext-array buffer count)` on a fixed prototype. The same by-value integer formal must be zero for explicit null; present views retain capacity and loan checks. |
 | Helper borrows | `&Sample` / `(mut Sample)` lend an exact native value or owner; forward with `&` / `&mut`. |
 | Shared handle result | `(returns &File (from source))` borrows an exact shared `source` formal; retain immutably or forward with the original lender loan. |
-| Macro call | `(:pragma (c-ext-macro))`; declared Wove signature, Clang-owned expansion. |
-| Shared-library export | `(:pragma (c-ext-export))` plus an `entry.lib` source; Clang validates the complete public header in C and C++20. |
+| Macro call | `(@pragma (c-ext-macro))`; declared Wove signature, Clang-owned expansion. |
+| Shared-library export | `(@pragma (c-ext-export))` plus an `entry.lib` source; Clang validates the complete public header in C and C++20. |
 
 ## Commands
 

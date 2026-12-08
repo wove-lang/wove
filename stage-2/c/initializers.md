@@ -12,8 +12,8 @@ Historical prototype-check references below are superseded by this boundary.
 
 ```wove
 (fn initialize
-	(:doc "Produce a fresh complete or partial object that owns every reported row.")
-	(:pragma (c-ext-init output (statuses 0 NATIVE_PARTIAL)))
+	(@doc "Produce a fresh complete or partial object that owns every reported row.")
+	(@pragma (c-ext-init output (statuses 0 NATIVE_PARTIAL)))
 	(params (output (mut Result)))
 	(returns i32))
 ```

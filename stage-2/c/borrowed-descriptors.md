@@ -37,17 +37,17 @@ heap-owned resource. Its invalid lifetime uses are likewise never executed.
 
 ```wove
 (type Descriptor
-	(:doc "An opaque native descriptor borrowing an Owner.")
-	(:pragma (c-ext-borrowed (owner Owner) (invalid 0)))
+	(@doc "An opaque native descriptor borrowing an Owner.")
+	(@pragma (c-ext-borrowed (owner Owner) (invalid 0)))
 	(c-type "fixture_descriptor_t"))
 (fn fixture_descriptor
-	(:doc "Borrow a descriptor from this explicit owner.")
-	(:pragma (c-ext-prototype))
+	(@doc "Borrow a descriptor from this explicit owner.")
+	(@pragma (c-ext-prototype))
 	(params (owner (& Owner)) (available bool))
 	(returns (optional Descriptor) (from owner)))
 (fn fixture_descriptor_read
-	(:doc "Read synchronously while the descriptor's original owner is live.")
-	(:pragma (c-ext-prototype))
+	(@doc "Read synchronously while the descriptor's original owner is live.")
+	(@pragma (c-ext-prototype))
 	(params (descriptor Descriptor))
 	(returns i32))
 ```
@@ -128,7 +128,7 @@ Ordinary Wove helpers reuse `(returns T (from parameter))`:
 
 ```wove
 (fn forward
-	(:doc "Preserve the caller's descriptor origin without acquiring ownership.")
+	(@doc "Preserve the caller's descriptor origin without acquiring ownership.")
 	(params (descriptor Descriptor))
 	(returns Descriptor (from descriptor))
 	(body (return descriptor)))
@@ -151,7 +151,7 @@ the explicit owner-free absence branch:
 
 ```wove
 (fn wrong_origin
-	(:doc "Reject returning a different local owner's descriptor as the caller's loan.")
+	(@doc "Reject returning a different local owner's descriptor as the caller's loan.")
 	(params (caller (& Owner)))
 	(returns (optional Descriptor) (from caller))
 	(body
@@ -180,18 +180,18 @@ compatible resource contents. Proving compatibility between independent owners
 is outside this contract.
 
 For the real explicit-locale example, `Class` uses the unchanged C `wctype_t`
-carrier and `(:pragma (c-ext-borrowed (owner Locale) (invalid 0)))`. Its proposed
+carrier and `(@pragma (c-ext-borrowed (owner Locale) (invalid 0)))`. Its proposed
 bindings are:
 
 ```wove
 (fn wctype_l
-	(:doc "Borrow the requested classification descriptor from the explicit Locale.")
-	(:pragma (c-ext-cstr property) (c-ext-prototype))
+	(@doc "Borrow the requested classification descriptor from the explicit Locale.")
+	(@pragma (c-ext-cstr property) (c-ext-prototype))
 	(params (property (& ([] u8))) (locale (& Locale)))
 	(returns (optional Class) (from locale)))
 (fn iswctype_l
-	(:doc "Classify using the same live Locale that supplied this descriptor.")
-	(:pragma (c-ext-prototype))
+	(@doc "Classify using the same live Locale that supplied this descriptor.")
+	(@pragma (c-ext-prototype))
 	(params (input Wint) (descriptor Class (from locale)) (locale (& Locale)))
 	(returns i32))
 ```

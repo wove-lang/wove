@@ -139,7 +139,7 @@ generic member-derived inline count, without a platform capacity literal.
   read-only values, and writable lvalues. A `cfg` directive stays on its
   declaration or `decls` group, preserving the archive's selection order.
 - Each archived active `c_*` annotation is a directive under its
-  declaration's `:pragma`. Named arguments use forms such as
+  declaration's `@pragma`. Named arguments use forms such as
   `(drop fclose)` and `(field d_name)` in their original argument order.
   `disabled` has a documentation entry and no operands. Its text retains
   the original comment delimiters, rationale, and declaration sketches.

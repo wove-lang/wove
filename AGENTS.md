@@ -89,7 +89,7 @@ in standalone test, benchmark and tool roots outside `stage-2/wovec.wove`.
 
 In Wove modules under `stage-2/`, document each function, named type
 declaration (`struct`, `type`, or `enum`), and multiline control-flow form.
-Put a `(:doc "...")` entry first in the form's metadata. Explain the form's
+Put a `(@doc "...")` entry first in the form's metadata. Explain the form's
 purpose or an important invariant. Attach a standalone note to the existing
 form it describes.
 
@@ -162,7 +162,7 @@ implementation history or feature-delivery narratives to the quick reference.
 ## Copyright headers
 
 - Start Wove source and fixtures with a named module whose first two metadata entries are
-  `(:copyright "Copyright (c) 2026 wove contributors")` and
-  `(:license "SPDX-License-Identifier: MIT OR Apache-2.0")`, in that order.
+  `(@copyright "Copyright (c) 2026 wove contributors")` and
+  `(@license "SPDX-License-Identifier: MIT OR Apache-2.0")`, in that order.
 - Start other checked-in files with the same notices in their own comment syntax.
 - Keep a shebang on the first line when present. Preserve the archived license texts verbatim.

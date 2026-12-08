@@ -13,7 +13,7 @@ explicit-locale Class and Transform use the same generic contract as user bridge
 
 ```wove
 (type Descriptor
-    (:pragma (c-ext-borrowed (owner Owner) (invalid 0)))
+    (@pragma (c-ext-borrowed (owner Owner) (invalid 0)))
     (c-type "native_descriptor_t"))
 ```
 

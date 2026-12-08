@@ -76,7 +76,7 @@ INDEX_SUFFIX = re.compile(rf"(?P<fields>(?:/{IDENTIFIER.pattern})*)(?P<operation
 PATH_RECEIVER_HEAD = re.compile(rf"{IDENTIFIER.pattern}(?:/{IDENTIFIER.pattern})+(?:\.{QUALIFIED_PART})+")
 # Keep literal head admission to the decimal/hex integer types adopted by compiler source.
 LITERAL_RECEIVER_HEAD = re.compile(rf"-?(?:0[xX][0-9a-fA-F]+|[0-9]+)(?:i32|u32|i64|u64|u8)(?:\.{QUALIFIED_PART})+")
-TAG = re.compile(":?" + WORD.pattern + "|" + QUALIFIED_PART + ":" + QUALIFIED_PART
+TAG = re.compile("@?" + WORD.pattern + "|" + QUALIFIED_PART + ":" + QUALIFIED_PART
 	+ rf"(?:\.{QUALIFIED_PART})*"
 	+ r"|\[\](?::" + QUALIFIED_PART + r")?|&(?:mut)?")
 # Only compiler-needed constructor spellings enter the existing array family.
@@ -98,7 +98,7 @@ def type_prefix_form(node: Node) -> Node:
 
 # Recognize metadata entries without interpreting their payloads.
 def is_metadata(node: Node) -> bool:
-	return isinstance(node, Form) and node.tag.startswith(":")
+	return isinstance(node, Form) and node.tag.startswith("@")
 
 
 # Identify a C bridge provider even when leading metadata occupies its slot.
@@ -156,7 +156,7 @@ def in_function_body(parents: list[tuple[int, list[Node]]]) -> bool:
 	for depth in range(len(parents) - 1, 1, -1):
 		head = open_head(parents[depth][1])
 		# Metadata entries own opaque payload forms.
-		if head is not None and head.startswith(":"):
+		if head is not None and head.startswith("@"):
 			return False
 		# A pending computed head has no bare tag yet; its actual function body still owns inner field receivers.
 		if head is None:
@@ -466,7 +466,7 @@ def parse(source: str) -> Form:
 			head = not stack[-1][1]
 			# Metadata payloads stay raw. Only a real Wove function introduces an executable body.
 			if metadata_depth < 0 and not stack[-1][1] and depth not in indexes:
-				if token.startswith(":"):
+				if token.startswith("@"):
 					metadata_depth = depth
 				elif (body_depth < 0 and token == "body" and depth > 1
 						and open_head(stack[-2][1]) == "fn"
@@ -520,7 +520,7 @@ def parse(source: str) -> Form:
 		raise SourceError(roots[1].line if roots else 1)
 	root = form(roots[0])
 	# The source root has no enclosing form to own a metadata entry.
-	if root.tag.startswith(":"):
+	if root.tag.startswith("@"):
 		raise SourceError(root.line)
 	return root
 

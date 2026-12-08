@@ -277,7 +277,7 @@ def compare_form_parts(view, nodes, parts, form):
 		if kind == 40:
 			_, _, start, end, *_ = nodes[head]
 			tag = view[start:end].decode("utf-8")
-			if tag.startswith(":"):
+			if tag.startswith("@"):
 				return tag
 		return None
 

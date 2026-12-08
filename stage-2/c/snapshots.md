@@ -7,7 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 ```wove
 (fn read_bytes
-	(:pragma (c-ext-snapshot bytes (until 0 CHAR_MAX) (lifetime stable)))
+	(@pragma (c-ext-snapshot bytes (until 0 CHAR_MAX) (lifetime stable)))
 	(params)
 	(returns (optional ([] u8))))
 ```
