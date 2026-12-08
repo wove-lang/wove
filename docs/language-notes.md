@@ -1292,6 +1292,10 @@ spelling because raw strings normalize CR to LF; the decoded text is preserved.
 Other string roles are unchanged. This rule is enabled by default and can be
 isolated with `--no-defaults`.
 
+Metadata data lists may use a double-quoted string as their head, such as
+`(@callers ("abc.wove" (fn_foo 1) (fn_bar 1)))`. These lists remain opaque data;
+ordinary executable forms still require an unquoted tag.
+
 Metadata can appear anywhere among the direct children of any form. It belongs
 to that enclosing form, independently of names, header slots and ordinary
 operands. Metadata entries retain their authored order; ordinary children also
