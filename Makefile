@@ -1210,7 +1210,7 @@ $(NAMING_FACTS): tests/stage-2/emit/naming/supplied.wove $(TEST_COMPILER) $(COMP
 	"$(TEST_COMPILER)" build "$<" --jobs 1 -o "$@"
 
 # Check source formatting and filesystem replacement through a relocated compiler.
-test-native-fmt: test-native-fmt-git-changed test-native-fmt-doc-spacing test-native-fmt-line-width test-native-fmt-call-lines test-native-fmt-constructor-lines test-native-fmt-function-headers test-native-fmt-condition-headers test-metadata-positions test-native-fmt-doc-strings test-native-fmt-expect-lines test-native-fmt-branch-lines test-native-fmt-compact-types test-native-fmt-defaults test-native-fmt-metadata-lines test-native-fmt-group-uses test-native-fmt-function-lines test-native-fmt-body-lines test-native-fmt-struct-lines
+test-native-fmt: test-native-fmt-inferred-operations test-native-fmt-git-changed test-native-fmt-doc-spacing test-native-fmt-line-width test-native-fmt-call-lines test-native-fmt-constructor-lines test-native-fmt-function-headers test-native-fmt-condition-headers test-metadata-positions test-native-fmt-doc-strings test-native-fmt-expect-lines test-native-fmt-branch-lines test-native-fmt-compact-types test-native-fmt-defaults test-native-fmt-metadata-lines test-native-fmt-group-uses test-native-fmt-function-lines test-native-fmt-body-lines test-native-fmt-struct-lines
 	sh "$(NATIVE_CLI_FIXTURES)/fmt/check.sh" "$(PYTHON)" "$(abspath $(TEST_COMPILER))"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/callers/cases.jsonc"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/callers/options.jsonc"
@@ -1231,6 +1231,11 @@ test-native-fmt: test-native-fmt-git-changed test-native-fmt-doc-spacing test-na
 
 # Verify width-driven expression layout, compact single-child arms and bounded rendering.
 .PHONY: test-native-fmt-line-width
+# Check inferred-head defaults, precedence, typed exclusions and formatter fixed points.
+.PHONY: test-native-fmt-inferred-operations
+test-native-fmt-inferred-operations: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/compact/inferred-heads.jsonc"
+
 test-native-fmt-line-width: $(TEST_COMPILER) $(SOURCE_SCAN)
 	$(PYTHON) tests/stage-2/check_streams.py --render-fixtures --render-width "$(SOURCE_SCAN)" "$(NATIVE_CLI_FIXTURES)/fmt/layout/line-width.tsv"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/layout/line-width.jsonc"
