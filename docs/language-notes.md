@@ -597,12 +597,20 @@ checked mutable-to-shared reborrows preserve that established contract, current
 owners and every source-slot lifetime. A conflicting live child blocks forwarding
 even when omitted from the arguments; lexical retirement restores access.
 
-Discovering target associations through reassigned mutable local aliases remains
-an implementation gap, including moving a by-value Holder formal into a mutable
-local before following its stored pointer. Existing whole-value transport and
-transparent whole returns remain supported. An opaque nonaffine shared wrapper
-cannot forward alongside exclusive arguments without its own complete mapping
-proof.
+An explicit whole move of a bare consuming Holder formal into a local preserves
+its actual stored-reference capabilities. Readonly access works through an
+immutable local; mutation requires its mutable declaration. Finite downstream
+helper requirements also support move-then-forward calls without a redundant
+field read. Current values, complete field ownership, every pointer parent and
+source-slot lifetime are checked at each use; an initial move never certifies a
+later replacement or revives the consumed formal. Named borrowed helper results
+retain the same exact selected occurrence and permission limits.
+
+Reassignment and control-flow joins must still establish a complete unambiguous
+current value independently. Unknown replacements, moved-from locals, active
+children, readonly-to-mutable escalation and escaping local source slots remain
+rejected. An opaque nonaffine shared wrapper cannot forward alongside exclusive
+arguments without its own complete mapping proof.
 
 An ordinary helper may return the same Carrier target as its declared borrowed
 source. Use `(returns &Window (from window))` with an `&Window` or `(mut Window)`
