@@ -9,189 +9,193 @@
 	The caller owns both endpoints on success.`)
 
 	(use wove-file "../../text/copy.wove" (only append_bytes))
-
 	(use wove-file "../temporary.wove" (only create_temporary_directory))
-
 	(use c-header "<unistd.h>" (only close unlink rmdir STDERR_FILENO))
-
-	(use (@pragma (cfg (any (os "linux") (all (os "macos") (os_min 270000)))))
+	(use
+		(@pragma (cfg (any (os "linux") (all (os "macos") (os_min 270000)))))
 		c-header "<unistd.h>" (only pipe2))
-
-	(use (@pragma (cfg (any (os "linux") (all (os "macos") (os_min 270000)))))
+	(use
+		(@pragma (cfg (any (os "linux") (all (os "macos") (os_min 270000)))))
 		c-header "<errno.h>" (only errno ENOSYS))
-
-	(use c-header "<fcntl.h>" (only open fcntl_setfl fcntl_dupfd_cloexec
-		O_RDONLY O_WRONLY O_NONBLOCK O_CLOEXEC (type (as Mode OpenMode))))
-
+	(use c-header "<fcntl.h>" (only open fcntl F_SETFL F_DUPFD_CLOEXEC O_RDONLY O_WRONLY O_NONBLOCK O_CLOEXEC (type (as Mode OpenMode))))
 	(use c-header "<sys/stat.h>" (only mkfifo S_IRUSR S_IWUSR (type (as Mode FifoMode))))
 
 	(struct CaptureDescriptors
 		(@doc "Keep the read and write ends of a capture pipe so setup can close each descriptor correctly.")
-		(fields (reader i32) (writer i32)))
+		(fields
+			(reader i32)
+			(writer i32)))
 
 	(let directory_suffix "/wove-capture.XXXXXX")
 	(let fifo_suffix "/stdout")
 
-	(fn absent_capture
-		(@doc `Mark a setup failure with no outstanding descriptor ownership.`)
-		(params) (returns CaptureDescriptors)
-		(body (return (CaptureDescriptors:new (reader -1i32) (writer -1i32)))))
-
-	(fn close_capture_end
-		(@doc `Release an existing endpoint without retrying close on an uncertain descriptor.`)
-		(params (fd i32)) (returns void)
+	(fn absent_capture (params) (returns CaptureDescriptors)
+		(@doc "Mark a setup failure with no outstanding descriptor ownership.")
 		(body
-			(if
+			(return (CaptureDescriptors:new (reader -1i32) (writer -1i32)))))
+
+	(fn close_capture_end (params (fd i32)) (returns void)
+		(@doc "Release an existing endpoint without retrying close on an uncertain descriptor.")
+		(body
+			(if (:lt -1i32 fd)
 				(@doc "Negative sentinels name no system resource.")
-				(-1i32.lt fd)
 				(then (let closed (call close fd))))))
 
-	(fn close_capture_descriptors
-		(@doc `Release both endpoints after a partially completed setup or a failed spawn.`)
-		(params (ends CaptureDescriptors)) (returns void)
+	(fn close_capture_descriptors (params (ends CaptureDescriptors)) (returns void)
+		(@doc "Release both endpoints after a partially completed setup or a failed spawn.")
 		(body
 			(call close_capture_end ends/writer)
 			(call close_capture_end ends/reader)))
 
-	(fn join_flags
-		(@doc `Combine POSIX flag bits in their declared signed native word.`)
-		(params (left i32) (right i32)) (returns i32)
-		(body (return (i32:or left right))))
+	(fn join_flags (params (left i32) (right i32)) (returns i32)
+		(@doc "Combine POSIX flag bits in their declared signed native word.")
+		(body
+			(return (:or left right))))
 
-	(fn open_fifo_path
-		(@doc `Open both private FIFO ends atomically close-on-exec, then unlink the name.`)
-		(params (path &[]u8)) (returns CaptureDescriptors)
+	(fn open_fifo_path (params (path &[]u8)) (returns CaptureDescriptors)
+		(@doc "Open both private FIFO ends atomically close-on-exec, then unlink the name.")
 		(body
 			(let mode (int:convert FifoMode (call join_flags S_IRUSR S_IWUSR)))
-			(if
+
+			(if (:not-eqz (call mkfifo &path mode))
 				(@doc "Only a FIFO created by this call can be unlinked here.")
-				((call mkfifo &path mode).not-eqz)
 				(then (return (call absent_capture))))
+
 			(let read_flags (call join_flags O_RDONLY (call join_flags O_NONBLOCK O_CLOEXEC)))
 			(let reader (call open &path read_flags (int:convert OpenMode 0i32)))
 			(let-mut writer -1i32)
-			(if
+
+			(if (:lt -1i32 reader)
 				(@doc "The nonblocking reader lets the writer attach without waiting for another process.")
-				(-1i32.lt reader)
 				(then
 					(let write_flags (call join_flags O_WRONLY O_CLOEXEC))
-					(writer.set (call open &path write_flags (int:convert OpenMode 0i32)))))
+					(:set writer (call open &path write_flags (int:convert OpenMode 0i32)))))
+
 			(let removed (call unlink &path))
 			(let ends (CaptureDescriptors:new (reader reader) (writer writer)))
-			(if
+
+			(if (:and (:lt -1i32 writer) (:eqz removed))
 				(@doc "A complete channel keeps its descriptors after the filesystem name is gone.")
-				((-1i32.lt writer).and removed.eqz)
 				(then (return ends)))
+
 			(call close_capture_descriptors ends)
 			(return (call absent_capture))))
 
-	(fn open_fifo_directory
-		(@doc `Build the FIFO path, remove the private directory, and restore blocking reads.`)
-		(params (directory &[]u8)) (returns CaptureDescriptors)
+	(fn open_fifo_directory (params (directory &[]u8)) (returns CaptureDescriptors)
+		(@doc "Build the FIFO path, remove the private directory, and restore blocking reads.")
 		(body
-			(if
+			(if (:eqz (:len directory))
 				(@doc "A failed directory creation leaves no FIFO to open.")
-				directory.len.eqz
 				(then (return (call absent_capture))))
-			(let parent directory.len)
-			(let suffix fifo_suffix.len)
-			(if
+
+			(let parent (:len directory))
+			(let suffix (:len fifo_suffix))
+
+			(if (:lt (:sub u32:MAX suffix) parent)
 				(@doc "Remove an already-created directory when its child path would overflow.")
-				((u32:MAX.sub suffix).lt parent)
 				(then
 					(let removed (call rmdir &directory))
 					(return (call absent_capture))))
-			(let-mut path ([]u8:alloc (parent.add suffix)))
+
+			(let-mut path ([]u8:alloc (:add parent suffix)))
 			(let next (call append_bytes &directory (&mut path) 0u32))
 			(let written (call append_bytes &fifo_suffix (&mut path) next))
 			(let ends (call open_fifo_path &path))
 			(let removed (call rmdir &directory))
 			(let reader ends/reader)
+
 			(if
+				(:and
+					(:and (:lt -1i32 reader) (:eqz removed))
+					(:eqz (call fcntl reader F_SETFL 0i32)))
 				(@doc "Finish setup only after removing both paths and clearing O_NONBLOCK on the reader.")
-				(((-1i32.lt reader).and removed.eqz).and
-					((call fcntl_setfl reader 0i32).eqz))
 				(then (return ends)))
+
 			(call close_capture_descriptors ends)
 			(return (call absent_capture))))
 
-	(fn open_capture_fifo
+	(fn open_capture_fifo (params) (returns CaptureDescriptors)
 		(@doc "Open the private FIFO transport using the process environment's temporary root.")
-		(params) (returns CaptureDescriptors)
 		(body
 			(let directory (call create_temporary_directory &directory_suffix))
 			(return (call open_fifo_directory &directory))))
 
-	(fn create_capture_descriptors
-		(@doc `Prefer the kernel's atomic close-on-exec pipe, with a FIFO for an older kernel.`)
+	(fn create_capture_descriptors (params) (returns CaptureDescriptors)
+		(@doc "Prefer the kernel's atomic close-on-exec pipe, with a FIFO for an older kernel.")
 		(@pragma (cfg (any (os "linux") (all (os "macos") (os_min 270000)))))
-		(params) (returns CaptureDescriptors)
 		(body
 			(let-mut descriptors (([]i32 2):repeat -1i32))
-			(if
+
+			(if (:eqz (call pipe2 (&mut descriptors) O_CLOEXEC))
 				(@doc "A successful pipe2 call returns two owned close-on-exec descriptors.")
-				((call pipe2 (&mut descriptors) O_CLOEXEC).eqz)
-				(then (return (CaptureDescriptors:new
-					(reader descriptors[0]) (writer descriptors[1])))))
-			(if
+				(then
+					(return
+						(CaptureDescriptors:new
+							(reader descriptors[0u32])
+							(writer descriptors[1u32])))))
+
+			(if (:eq errno ENOSYS)
 				(@doc "A kernel without pipe2 can still open a private FIFO with the flag set atomically.")
-				(errno.eq ENOSYS)
 				(then (return (call open_capture_fifo))))
+
 			(return (call absent_capture))))
 
-	(fn create_capture_descriptors
-		(@doc `Use the private FIFO when the build target has no pipe2 declaration.`)
+	(fn create_capture_descriptors (params) (returns CaptureDescriptors)
+		(@doc "Use the private FIFO when the build target has no pipe2 declaration.")
 		(@pragma (cfg (not (any (os "linux") (all (os "macos") (os_min 270000))))))
-		(params) (returns CaptureDescriptors)
-		(body (return (call open_capture_fifo))))
-
-	(fn move_above_stdio
-		(@doc `Consume an endpoint and keep close-on-exec set when changing its descriptor number.`)
-		(params (fd i32)) (returns i32)
 		(body
-			(if
+			(return (call open_capture_fifo))))
+
+	(fn move_above_stdio (params (fd i32)) (returns i32)
+		(@doc "Consume an endpoint and keep close-on-exec set when changing its descriptor number.")
+		(body
+			(if (:lt STDERR_FILENO fd)
 				(@doc "Descriptors above stderr can already be duplicated and closed safely in the child.")
-				(STDERR_FILENO.lt fd)
 				(then (return fd)))
-			(let replacement (call fcntl_dupfd_cloexec fd STDERR_FILENO.inc))
+
+			(let replacement (call fcntl fd F_DUPFD_CLOEXEC (:inc STDERR_FILENO)))
 			(let closed (call close fd))
-			(if
+
+			(if (:ltz replacement)
 				(@doc "A failed duplication already consumed its original endpoint here.")
-				replacement.ltz
 				(then (return -1i32)))
-			(if
+
+			(if (:not-eqz closed)
 				(@doc "If closing the original fails, release the new endpoint before reporting failure.")
-				closed.not-eqz
 				(then
 					(call close_capture_end replacement)
 					(return -1i32)))
+
 			(return replacement)))
 
-	(fn open_capture_descriptors
-		(@doc `Open both endpoints and reserve standard descriptor numbers for the child's stdio actions.`)
-		(@expect (tests "stage-2/process/descriptors.tsv") (issues "gh:wove-lang/wove:283"))
-		(params) (returns CaptureDescriptors)
+	(fn open_capture_descriptors (params) (returns CaptureDescriptors)
+		(@doc "Open both endpoints and reserve standard descriptor numbers for the child's stdio actions.")
+		(@expect
+			(tests "stage-2/process/descriptors.tsv")
+			(issues "gh:wove-lang/wove:283"))
 		(body
 			(let created (call create_capture_descriptors))
 			(let original_reader created/reader)
 			(let original_writer created/writer)
-			(if
+
+			(if (:ltz original_reader)
 				(@doc "A setup failure owns neither endpoint.")
-				original_reader.ltz
 				(then (return created)))
+
 			(let reader (call move_above_stdio original_reader))
-			(if
+
+			(if (:ltz reader)
 				(@doc "A failed reader relocation leaves only the untouched writer to close.")
-				reader.ltz
 				(then
 					(call close_capture_end original_writer)
 					(return (call absent_capture))))
+
 			(let writer (call move_above_stdio original_writer))
-			(if
+
+			(if (:ltz writer)
 				(@doc "A failed writer relocation consumes that endpoint and leaves only the new reader.")
-				writer.ltz
 				(then
 					(call close_capture_end reader)
 					(return (call absent_capture))))
-			(return (CaptureDescriptors:new (reader reader) (writer writer)))))
-)
+
+			(return (CaptureDescriptors:new (reader reader) (writer writer))))))

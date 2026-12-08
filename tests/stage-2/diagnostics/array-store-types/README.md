@@ -57,8 +57,8 @@ External header profiles are audited in their own schema. A source-only
 inventory of 584 generic records uses the existing Wove tokenizer, without
 native header execution or C parsing. The 32 termios setter-value failures
 require native Cc/OtherCc identities and retain no closed builtin proof; their
-underlying C representation is not used as a substitute. Four wordexp setter
-failures are receiver-permission errors. Those records retain their causes;
+underlying C representation is not used as a substitute. The removed fixed-flag word expansion fixtures no longer contribute setter
+failures to this coverage. Existing receiver-permission records retain their causes;
 other records have borrow/call/return/assignment/binding parents.
 
 Selected ordinary and already-supported callable results now reuse the same
