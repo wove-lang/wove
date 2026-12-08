@@ -1370,14 +1370,18 @@ independently of the type of `written`. The profile field is
 `--no-integer-receivers` or `--no-defaults`, and suppressed by
 `--numeric-receivers explicit`.
 
-`format --compound-receivers` (profile `format.compoundReceivers`) permits a
-parenthesized integer or boolean receiver when at least one right operand exists
-and every right operand is already atomic after the selected shorthand rules.
-Names, field paths, indexed accesses, literals and bare receiver chains qualify.
+`format --compound-receivers` (profile `format.compoundReceivers`) shortens
+integer and boolean operations containing a compound operand when either side
+is atomic after the selected shorthand rules. An atomic left operand permits a
+compound right operand; a compound left operand requires every right operand
+to be atomic. Names, field paths, indexed accesses, literals and bare receiver
+chains qualify as atomic.
 For example, `(u64:xor (state[0u32].xor work/c0/a) work/c0/c)` becomes
-`((state[0u32].xor work/c0/a).xor work/c0/c)`. A parenthesized right operation
-keeps its explicit outer head. Unary compound operations, including conversions
-and boolean `not`, stay explicit. This preference is independent of
+`((state[0u32].xor work/c0/a).xor work/c0/c)`, and
+`(u32:add 42u32 (call next))` becomes `(42u32.add (call next))`.
+An operation with compound values on both sides keeps its explicit outer head.
+Unary compound operations, including conversions and boolean `not`, stay explicit.
+This preference is independent of
 `integerReceivers`, enabled by default, disabled by `--no-defaults`, and
 suppressed by the explicit numeric receiver policy.
 
