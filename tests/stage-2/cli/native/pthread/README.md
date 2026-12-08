@@ -29,3 +29,13 @@ partial/early cleanup controls keep their existing sources and expectations.
 The shared header runner links the fixture-owned native source and the native
 pthread library using its public profile settings. No header compatibility
 inspection, new runner or native type-shape test is added.
+
+`name.wove` uses only the calling thread. Native setup captures its original
+name, establishes a fixture-owned nonempty name and restores the original on
+normal, early and failed returns. The minimum successful capacity comes from
+actual native calls, not a platform limit. Controls compare status, errno and
+successful terminated bytes, check both guards and verify post-call reuse;
+unspecified failure-buffer contents are not compared. Source controls reject
+readonly and non-Char buffers, and runtime controls reject both ordinary and
+native high-bit oversize counts. Strict profiles retain Clang's unavailable
+function diagnostic. The native setter is fixture setup, not an exposed Wove API.
