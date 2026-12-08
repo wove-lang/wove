@@ -1051,6 +1051,29 @@ qualification. Timed operations, queue creation and notifications remain separat
 
 ## Bundled `<pthread.h>` scalar queries
 
+The current-thread follow-up preserves native target signatures:
+Darwin `pthread_setname_np` accepts checked name bytes, while Linux also accepts
+the canonical live `Thread`. Both use a call-scoped C-string loan and return the
+native integer result without retaining input storage. Native naming limits and
+errno remain library behavior; the controlled fixture saves and restores its
+original current-thread name on normal and early paths.
+
+Darwin `pthread_get_stacksize_np` returns canonical `unistd.Size` without a
+default-size or stack-memory claim. `pthread_threadid_np` writes a fixed-width
+`u64` through an exclusive loan; copying its numeric value confers no ownership
+or post-exit identity guarantee. Linux `pthread_setschedprio` retains its native
+priority-only request and privilege/error semantics. Its fixture reapplies only
+the captured current priority, compares invalid-priority results, and verifies
+unchanged policy and priority through native calls.
+
+Both bridge origins retain the actual native profile visibility. The scalar
+fixtures compare values/status/errno with native calls, preserve output
+permissions and nominal identities, and use only a live current-thread ID.
+No cancellation, retained callback, raw stack pointer, affinity mask or new
+thread/attribute lifecycle is exposed.
+[Linux naming contract](https://man7.org/linux/man-pages/man3/pthread_setname_np.3.html) ·
+[Linux priority contract](https://man7.org/linux/man-pages/man3/pthread_setschedprio.3.html)
+
 `pthread_getcpuclockid`, where the selected native header declares it, accepts
 the canonical `pthread.Thread` and writes canonical `time.Clock` through an
 exclusive loan. Its native zero or positive error-number result is returned
