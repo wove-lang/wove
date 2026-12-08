@@ -1,0 +1,76 @@
+(module scalar_reference_requirement_finiteness
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Reject pointer-progress requirement cycles with a finite weighted graph. Exact checked address adapters cancel only their own representation dereference; ordinary unchanged forwarding cycles add no pointer progress.")
+
+	(use wove-file "./graph.wove" (only (type ReferenceContractGraph) reference_contract_count reference_contract_node
+		(value contract_field) (value contract_dereference) (value contract_address)))
+
+	(fn advance_requirement_depth
+		(:doc "Relax one reachable finite state without treating an unvisited node or a cycle as a validated requirement.")
+		(params (depths (mut []i32)) (from u32) (to u32) (progress i32)) (returns bool)
+		(body
+			(let previous depths[from])
+			(if previous.ltz (then (return false)))
+			(if (previous.not-lt depths.len.to-i32) (then (return true)))
+			(let next (previous.add progress))
+			(if (next.le depths[to]) (then (return false)))
+			(depths.set to next)
+			(return true)))
+
+	(fn finite_reference_requirement
+		(:doc "The two states per canonical node distinguish actual pointers from exact address adapters. A reachable positive-weight cycle is unsupported; epsilon cycles reach a stable frontier without expanding referenced types or call paths.")
+		(params (graph &ReferenceContractGraph) (root u32)) (returns bool)
+		(body
+			(let count (call reference_contract_count &graph))
+			(if (graph/complete.not.or (root.eqz.or (root.not-lt count))) (then (return false)))
+			(if (count.gt 1073741823u32) (then (return false)))
+			(let limit (count.mul 2u32))
+			(let-mut depths ([]i32:alloc limit))
+			(for
+				(:doc "Unreachable metadata supplies no path or cycle evidence.")
+				(let index) (range 0u32 limit)
+				(body (depths.set index -1i32)))
+			(depths.set (root.mul 2u32) 0i32)
+			(for
+				(:doc "A finite graph without pointer-progress cycles stabilizes within its state count. Continued growth cannot be accepted as recursive proof.")
+				(let round) (range 0u32 limit)
+				(body
+					(let-mut changed false)
+					(for
+						(:doc "Canonical child edges keep their occurrence and representation mode; only a genuine uncancelled pointer hop advances the weight.")
+						(let identity) (range 1u32 count)
+						(body
+							(let row (call reference_contract_node &graph identity))
+							(if (row/needed.not.or row/parent.eqz) (then (continue)))
+							(let parent (row/parent.mul 2u32))
+							(let child (identity.mul 2u32))
+							(if
+								(:doc "Only an explicitly captured checked address adds the cancellable representation state.")
+								(row/kind.eq contract_address)
+								(then (set changed ((call advance_requirement_depth (&mut depths) parent child.inc 0i32).or changed)))
+								(else
+									(if
+										(:doc "A stored pointer hop remains progress even when its target shares a type or requirement with another occurrence.")
+										(row/kind.eq contract_dereference)
+										(then
+											(set changed ((call advance_requirement_depth (&mut depths) parent child 1i32).or changed))
+											(set changed ((call advance_requirement_depth (&mut depths) parent.inc child 0i32).or changed)))
+										(else
+											(if
+												(:doc "Fields belong to represented record values, never the temporary address-adapter state.")
+												(row/kind.eq contract_field)
+												(then (set changed ((call advance_requirement_depth (&mut depths) parent child 0i32).or changed))))))))))
+					(for
+						(:doc "Exact synchronous substitutions preserve both value and representation state. Unknown caller sources establish no forwarding premise.")
+						(let edge) &graph/substitutions
+						(body
+							(let target (call reference_contract_node &graph edge/target))
+							(if (edge/source.eqz.or target/needed.not) (then (continue)))
+							(let from (edge/source.mul 2u32))
+							(let to (edge/target.mul 2u32))
+							(set changed ((call advance_requirement_depth (&mut depths) from to 0i32).or changed))
+							(set changed ((call advance_requirement_depth (&mut depths) from.inc to.inc 0i32).or changed))))
+					(if changed.not (then (return true)))))
+			(return false)))
+)

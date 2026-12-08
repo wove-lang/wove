@@ -10,7 +10,7 @@
 
 	(struct ReferenceContractNode
 		(:doc "A root names an actual absolute formal. A child retains its exact checked parent, edge kind, ordinal and type. Needed means a reachable demand exists, never that a pointee is initialized or accessible.")
-		(fields (type u32) (parameter i32) (parent u32) (ordinal i32) (kind u8) (source i32) (site i32) (direct bool) (needed bool)))
+		(fields (type u32) (parameter i32) (parent u32) (ordinal i32) (kind u8) (source i32) (site i32) (direct bool) (needed bool) (referenced bool)))
 
 	(struct ReferenceSubstitution
 		(:doc "An ordinary synchronous call retains its exact target formal and evaluated actual expression. Source zero is an unresolved association, not an empty requirement. A known source may propagate demands but grants no access.")
@@ -18,12 +18,12 @@
 
 	(struct ReferenceContractGraph
 		(:doc "The append-only canonical graph owns only compact demand metadata. Recursive calls remain finite edges; no private provenance context, source arena, value payload or mutable grant state is copied here.")
-		(fields (complete bool) (planned_functions i32) (nodes []ReferenceContractNode) (substitutions []ReferenceSubstitution) (unresolved []i32)))
+		(fields (complete bool) (references bool) (planned_functions i32) (nodes []ReferenceContractNode) (substitutions []ReferenceSubstitution) (unresolved []i32)))
 
 	(fn absent_reference_contract
 		(:doc "Unknown has no root, type or permission; consumers must not interpret it as a proved demand-free contract.")
 		(params) (returns ReferenceContractNode)
-		(body (return (ReferenceContractNode:new (type 0u32) (parameter -1i32) (parent 0u32) (ordinal -1i32) (kind contract_formal) (source -1i32) (site -1i32) (direct false) (needed false)))))
+		(body (return (ReferenceContractNode:new (type 0u32) (parameter -1i32) (parent 0u32) (ordinal -1i32) (kind contract_formal) (source -1i32) (site -1i32) (direct false) (needed false) (referenced false)))))
 
 	(fn new_reference_contract_graph
 		(:doc "Reserve explicit unknown zero before interning canonical paths or exact call substitutions.")
@@ -31,7 +31,7 @@
 		(body
 			(let-mut nodes ([]ReferenceContractNode:alloc 0))
 			(nodes.push (call absent_reference_contract))
-			(return (ReferenceContractGraph:new (complete false) (planned_functions 0i32) (nodes (move nodes)) (substitutions ([]ReferenceSubstitution:alloc 0)) (unresolved ([]i32:alloc 0))))))
+			(return (ReferenceContractGraph:new (complete false) (references false) (planned_functions 0i32) (nodes (move nodes)) (substitutions ([]ReferenceSubstitution:alloc 0)) (unresolved ([]i32:alloc 0))))))
 
 	(fn reference_contract_count
 		(:doc "End the immutable node-array loan before a builder grows or resolves its own metadata.")
@@ -72,7 +72,7 @@
 					(if (original/type.eq type) (then (return old)))
 					(return 0u32)))
 			(let identity (call reference_contract_count &graph))
-			(graph/nodes.push (ReferenceContractNode:new (type type) (parameter parameter) (parent 0u32) (ordinal -1i32) (kind contract_formal) (source -1i32) (site -1i32) (direct false) (needed false)))
+			(graph/nodes.push (ReferenceContractNode:new (type type) (parameter parameter) (parent 0u32) (ordinal -1i32) (kind contract_formal) (source -1i32) (site -1i32) (direct false) (needed false) (referenced false)))
 			(return identity)))
 
 	(fn intern_reference_edge
@@ -92,7 +92,7 @@
 							(((row/parent.eq parent).and (row/ordinal.eq ordinal)).and (row/kind.eq kind))
 						(then (if (row/type.eq type) (then (return index))) (return 0u32)))))
 			(let identity (call reference_contract_count &graph))
-			(graph/nodes.push (ReferenceContractNode:new (type type) (parameter -1i32) (parent parent) (ordinal ordinal) (kind kind) (source -1i32) (site -1i32) (direct false) (needed false)))
+			(graph/nodes.push (ReferenceContractNode:new (type type) (parameter -1i32) (parent parent) (ordinal ordinal) (kind kind) (source -1i32) (site -1i32) (direct false) (needed false) (referenced false)))
 			(return identity)))
 
 	(fn intern_reference_address
@@ -115,7 +115,7 @@
 							(return 0u32)))))
 			(let identity (call reference_contract_count &graph))
 			(graph/nodes.push (ReferenceContractNode:new (type type) (parameter -1i32) (parent parent) (ordinal -1i32)
-				(kind contract_address) (source source) (site site) (direct false) (needed false)))
+				(kind contract_address) (source source) (site site) (direct false) (needed false) (referenced false)))
 			(return identity)))
 
 	(fn require_reference_contract
@@ -126,6 +126,8 @@
 			(let-mut row (call reference_contract_node &graph identity))
 			(set row/direct true)
 			(set row/needed true)
+			(let pointer (call reference_contract_node &graph row/parent))
+			(set row/referenced (row/referenced.or (pointer/kind.eq contract_field)))
 			(graph/nodes.set identity row)
 			(return true)))
 
@@ -164,8 +166,8 @@
 									(let-mut parent (call reference_contract_node &graph row/parent))
 									(if
 										(:doc "Each parent changes once, so finite call cycles cannot create an unbounded requirement sequence.")
-										parent/needed.not
-										(then (set parent/needed true) (graph/nodes.set row/parent parent) (set changed true)))))))
+										(parent/needed.not.or (row/referenced.and parent/referenced.not))
+										(then (set parent/needed true) (set parent/referenced (parent/referenced.or row/referenced)) (graph/nodes.set row/parent parent) (set changed true)))))))
 					(for
 						(:doc "Forward and mutually recursive helpers inherit only real callee demands; an unknown substitution never becomes demand-free evidence or guessed original authority.")
 						(let edge) &graph/substitutions
@@ -178,8 +180,12 @@
 									(let-mut source (call reference_contract_node &graph edge/source))
 									(if
 										(:doc "An exact caller association inherits the existing callee demand without expanding its reference paths.")
-										source/needed.not
-										(then (set source/needed true) (graph/nodes.set edge/source source) (set changed true)))))))))
+										(source/needed.not.or (target/referenced.and source/referenced.not))
+										(then (set source/needed true) (set source/referenced (source/referenced.or target/referenced)) (graph/nodes.set edge/source source) (set changed true)))))))))
+			(for
+				(:doc "The completed graph retains one demand-presence bit so unrelated programs need no reference-scope or call scans. This bit grants no target, alias or permission authority.")
+				(let node) &graph/nodes
+				(body (if node/referenced (then (set graph/references true)))))
 			(set graph/complete true)
 			(return true)))
 )

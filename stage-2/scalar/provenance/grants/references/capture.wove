@@ -15,7 +15,7 @@
 	(use wove-file "../../../generics/carriers.wove" (only operand_subtree_end))
 	(use wove-file "../../../../ir/expression/kinds.wove" (only
 		(value parameter_reference_kind) (value local_reference_kind) (value field_projection_kind)
-		(value direct_call_kind) (value place_borrow_kind)))
+		(value direct_call_kind) (value place_borrow_kind) (value borrowed_field_view_kind)))
 
 	(use wove-file "./graph.wove" (only (type ReferenceContractGraph) new_reference_contract_graph
 		intern_reference_formal intern_reference_edge intern_reference_address require_reference_contract append_reference_substitution
@@ -139,6 +139,17 @@
 						((call is_place_reference formal/type).or (call is_record_type formal/type))
 						(then
 							(let source (call capture_reference_path (&mut graph) &nodes &records &statements &expressions &parameters caller argument expressions.len))
+							(if
+								(:doc "An existing shared Carrier formal always requires a complete current target, even when its body does not project a field. Retain the exact caller pointer occurrence rather than strengthening every same-typed reference field.")
+								(source.not-eqz.and ((call is_place_reference formal/type).and ((call is_mutable_place_reference formal/type).not)))
+								(then
+									(let target (call place_reference_target &records formal/type))
+									(if
+										(:doc "Only the selected ordinary Carrier boundary adds this whole-target requirement; unrelated shared types keep their existing contracts.")
+										(call is_exclusive_carrier &records target)
+										(then
+											(let demanded (call intern_reference_edge (&mut graph) source 0i32 contract_dereference target))
+											(let required (call require_reference_contract (&mut graph) demanded))))))
 							(if ((call append_reference_substitution (&mut graph) site parameter argument source formal/type).not) (then (return false)))))
 					(set argument nodes[argument.to-u32]/next_sibling)))
 			(return argument.ltz)))
@@ -178,6 +189,24 @@
 													(call is_exclusive_carrier &records (call place_reference_target &records receiver/type)))
 												(then (let path (call capture_reference_path (&mut graph) &nodes &records &statements &expressions &parameters caller site expressions.len))))))))
 							(if
+								(:doc "Canonical descriptor reborrows retain their checked receiver after replacing the source field-projection kind. Capture the actual shared Carrier hop rather than losing its demand during that normalization.")
+								((row/kind.eq borrowed_field_view_kind).and (row/first.not-ltz.and (row/first.to-u32.lt expressions.len)))
+								(then
+									(let receiver expressions[row/first.to-u32])
+									(if
+										(:doc "Only an explicit immutable pointer to a Carrier needs a referenced target contract; by-value and mutable receivers retain their established boundary.")
+										(((call is_place_reference receiver/type).and ((call is_mutable_place_reference receiver/type).not)).and
+											(call is_exclusive_carrier &records (call place_reference_target &records receiver/type)))
+										(then
+											(let parent (call capture_reference_path (&mut graph) &nodes &records &statements &expressions &parameters caller row/first expressions.len))
+											(if
+												(:doc "Unknown receivers stay closed; only an exact original path adds its whole referenced target requirement.")
+												parent.not-eqz
+												(then
+													(let target (call place_reference_target &records receiver/type))
+													(let demanded (call intern_reference_edge (&mut graph) parent 0i32 contract_dereference target))
+													(let required (call require_reference_contract (&mut graph) demanded))))))))
+							(if
 								(:doc "Resolved fixed Wove calls retain substitutions; unsupported native/indirect signatures remain outside this contract domain.")
 								(row/kind.eq direct_call_kind)
 								(then
@@ -196,4 +225,25 @@
 														(then (graph/unresolved.push site)))))))))))))
 			(let resolved (call resolve_reference_contract_graph (&mut graph)))
 			(return (move graph))))
+
+	(fn has_stored_carrier_projection
+		(:doc "Retain an otherwise legacy context only when a finalized body explicitly reads through a stored shared Carrier pointer. Original formal roots already use their established ordered contracts.")
+		(params (nodes &[]SourceNode) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (caller ScalarFunction)) (returns bool)
+		(body
+			(let end (call operand_subtree_end &nodes caller/body))
+			(for
+				(:doc "Only finalized shared affine receivers need the new reference boundary; unrelated source rows and pointer types add no candidate.")
+				(let site) (range caller/body end)
+				(body
+					(let row expressions[site.to-u32])
+					(if (((row/kind.not-eq field_projection_kind).and (row/kind.not-eq borrowed_field_view_kind)).or (row/first.ltz.or (row/first.to-u32.not-lt expressions.len))) (then (continue)))
+					(let receiver expressions[row/first.to-u32])
+					(if
+						(:doc "A field-valued shared reference keeps its actual target separate from the record that stored the pointer.")
+						((receiver/kind.eq field_projection_kind).and
+							(((call is_place_reference receiver/type).and ((call is_mutable_place_reference receiver/type).not)).and
+								(call is_exclusive_carrier &records (call place_reference_target &records receiver/type))))
+						(then (return true)))))
+			(return false)))
+
 )
