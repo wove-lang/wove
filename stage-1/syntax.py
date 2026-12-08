@@ -27,6 +27,7 @@ class Atom:
 
 @dataclass(frozen=True)
 class Form:
+	# Opaque string heads retain JSON quotes so they cannot impersonate syntax tags.
 	tag: str
 	operands: tuple[Node, ...]
 	line: int
@@ -203,8 +204,8 @@ def name_slots(tag: str, children: list[Node], parents: list[tuple[int, list[Nod
 
 
 # Separate metadata from the logical operands of a completed form.
-def read_form(children: list[Node], line: int, parents: list[tuple[int, list[Node]]]) -> Form:
-	# Every opener needs a bare tag.
+def read_form(children: list[Node], line: int, parents: list[tuple[int, list[Node]]], *, opaque_metadata: bool = False) -> Form:
+	# Every opener needs a head; only metadata data may use a quoted string.
 	if not children:
 		raise SourceError(line)
 	head, *children = children
@@ -213,8 +214,11 @@ def read_form(children: list[Node], line: int, parents: list[tuple[int, list[Nod
 	# Only a parsed postfix suffix can introduce this internal receiver head.
 	if indexed is not None:
 		head = Atom("index:receiver", indexed.tag_line)
+	# Retain a quoted data head as quoted syntax, so keyword and metadata readers cannot interpret its decoded text.
+	if opaque_metadata and isinstance(head, Atom) and head.quoted:
+		tag = json.dumps(head.text)
 	# A projected call head is an executable form, never a name or metadata payload.
-	if isinstance(head, Atom) and "/" in head.text and in_function_body(parents):
+	elif isinstance(head, Atom) and "/" in head.text and in_function_body(parents):
 		tag = identifier(head, PATH_RECEIVER_HEAD)
 	elif isinstance(head, Atom) and LITERAL_RECEIVER_HEAD.fullmatch(head.text):
 		tag = identifier(head, LITERAL_RECEIVER_HEAD)
@@ -429,7 +433,8 @@ def parse(source: str) -> Form:
 			if depth == 0 or depth in indexes:
 				raise SourceError(line)
 			start, children = stack.pop()
-			node = read_form(children, start, stack)
+			node = read_form(children, start, stack,
+				opaque_metadata=metadata_depth >= 0 and depth > metadata_depth)
 			prefix = type_prefixes.pop(depth, None)
 			# An adjacent parenthesized type supplies the complete operand of every pending prefix.
 			if prefix is not None:
