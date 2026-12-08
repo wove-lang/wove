@@ -1090,8 +1090,9 @@ facts have been checked.
 
 `wovec format --numeric-receivers preserve|short|explicit` selects numeric
 operation spelling. The corresponding profile field is
-`"format": {"numericReceivers": "preserve"}`. The default `preserve` adds no numeric shorthand preference, so canonical
-IR operations keep their explicit namespace. Caller refresh remains restricted
+`"format": {"numericReceivers": "preserve"}`. The default `preserve` leaves the independent integer-receiver preference in
+control. `explicit` suppresses that preference so numeric operations retain
+their explicit namespace. Caller refresh remains restricted
 to a complete discovered writable project.
 An argv value overrides the selected profile, which inherits missing fields
 from the default profile. There is no short option alias.
@@ -1215,3 +1216,14 @@ composes with field and index shorthand for complete array places; computed
 receivers and metadata-bearing expressions remain explicit. The profile field
 is `format.arrayLengths`; it is on by default and disabled by
 `--no-array-lengths` or `--no-defaults`.
+
+`wovec format --integer-receivers` uses the ordinary integer operation catalog
+for every signed/unsigned width from 8 through 256 bits. Named, field, indexed
+and suffixed-literal receivers can shorten. Metadata-free operations without
+remaining arguments become atoms, allowing `hash/used.inc.inc`; operations
+with arguments keep their parentheses, so a compound first operand stays
+explicit. Metadata keeps its owner and order. Float operations and byte-view
+decoders retain their explicit namespace. The profile field is
+`format.integerReceivers`; it is enabled by default, disabled with
+`--no-integer-receivers` or `--no-defaults`, and suppressed by
+`--numeric-receivers explicit`.
