@@ -1,0 +1,48 @@
+(module format_git_query
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Capture two fixed, read-only Git queries through the native process pipeline.")
+
+	(use wove-file "../../../io/process.wove" (only run_process_capture_merged))
+
+	(let git_program "git")
+	(let root_arguments "--no-optional-locks\0rev-parse\0--show-toplevel\0")
+	(let status_arguments "--no-optional-locks\0status\0--porcelain=v1\0-z\0--untracked-files=all\0--ignore-submodules=all\0")
+
+	(struct GitQuery
+		(:doc "Own a complete captured response separately from any failed or truncated prefix.")
+		(fields (bytes []u8) (length u32) (valid bool)))
+
+	(fn failed_query
+		(:doc "A failed query owns no response bytes or usable prefix.")
+		(params) (returns GitQuery)
+		(body (return (GitQuery:new (bytes ([]u8:alloc 0)) (length 0u32) (valid false)))))
+
+	(fn query_git
+		(:doc "Grow capture only after an overflowed successful child has been drained and reaped; never expose partial protocol bytes.")
+		(params (root bool)) (returns GitQuery)
+		(body
+			(let-mut capacity 4096u32)
+			(while
+				(:doc "Each attempt uses a fixed native argv, inherits the project directory and leaves the Git index unlocked.")
+				true
+				(body
+					(let-mut bytes ([]u8:alloc capacity))
+					(let captured (if
+						(:doc "Select only the fixed root or porcelain query, with no user-supplied program or argv.")
+						root
+						(then (call run_process_capture_merged &git_program &root_arguments (&mut bytes)))
+						(else (call run_process_capture_merged &git_program &status_arguments (&mut bytes)))))
+					(if
+						(:doc "Host failures and unsuccessful children cannot select a safe formatting boundary.")
+						(captured/error.not-eqz.or (captured/child_status_valid.not.or captured/child_status.not-eqz))
+						(then (return (call failed_query))))
+					(if
+						(:doc "A successful overflow is retried with a larger buffer before any captured data is consumed.")
+						captured/overflow
+						(then
+							(if (capacity.gt (u32:div u32:MAX 2u32)) (then (return (call failed_query))))
+							(capacity.set (capacity.mul 2u32))
+							(continue)))
+					(return (GitQuery:new (bytes (move bytes)) (length captured/length) (valid true)))))))
+)

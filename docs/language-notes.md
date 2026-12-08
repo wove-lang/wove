@@ -1361,3 +1361,17 @@ keeps its explicit outer head. Unary compound operations, including conversions
 and boolean `not`, stay explicit. This preference is independent of
 `integerReceivers`, enabled by default, disabled by `--no-defaults`, and
 suppressed by the explicit numeric receiver policy.
+
+`format --git-changed` (profile `format.gitChanged: true`) narrows the normal
+formatter selection to Git's staged, unstaged and untracked files. Profile and
+CLI exclusions still apply, including to untracked files; ignored untracked
+files and deleted paths are omitted. Renames select the destination. Explicit
+source operands narrow this selection further. `--no-git-changed` overrides a
+profile opt-in, independently of `--no-defaults`.
+
+The command formats working-tree contents and never stages them. Git must be
+available on PATH and the current directory must belong to a worktree; failed
+queries or malformed responses preserve all selected inputs. An empty change
+selection succeeds without semantic formatting work. Imported dependencies may
+still need checking for changed roots. The Git subset cannot refresh complete
+project caller metadata or supply the complete-project numeric rewrite proof.
