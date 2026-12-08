@@ -1596,3 +1596,23 @@ depth limits, test markers and malformed directive guards retain their own cause
 Public fixtures preserve imported UTF-8/CRLF locations, precedence, framing and
 previous outputs. Neighboring generic guards and an opaque unknown pragma remain
 controls; packet tests protect owned bytes, namespace and capacity boundaries.
+
+## Invalid cfg operand requirements (#2544)
+
+Reasons96 `cfg.invalid_flag_name`,97 `cfg.invalid_target_operand` and98
+`cfg.invalid_deployment_limit` belong only to the existing flag value/kind/name,
+negative target-name reader and negative deployment-limit reader guards.
+Source21, the original operand primary and checking order are unchanged.
+Flags require unquoted definition names; OS/architecture operands require
+quoted nonempty portable ASCII identifiers; deployment limits require unquoted
+decimal atoms from0 through2147483647. Well-formed unknown target names remain
+valid false selections, and unavailable target facts retain Source100.
+
+The existing source-failure transport carries only an explicit producer cause.
+Shared closed cfg normalization clears unrelated facts and one owned packet
+serves both renderers. Constant requirement/help does not infer a type, name,
+actual value or count. Public fixtures retain original operand spans, imported
+UTF-8/CRLF locations, inactive-alternative validation and existing artifacts.
+Packet controls retain namespace/bounds/capacity ownership; supplied selection
+contexts protect valid unknown names, both decimal bounds and Source100.
+Earlier unary/outer counts, unknown predicates and pragma opacity stay separate.
