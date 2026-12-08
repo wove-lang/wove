@@ -1142,6 +1142,13 @@ Without this option, existing entries retain their contents and missing entries
 are left absent. Explicit file selections remain outside the complete-project
 refresh boundary; an opted-in refresh reports a skipped notice for them.
 
+Generated caller entries group occurrences by project-relative file path:
+`(@callers ("abc.wove" (fn_foo 1) (fn_foo 2) (fn_bar 1)))`.
+Each pair contains the authored caller function name and a one-based
+call-occurrence ordinal. Ordinals restart for each caller function and callee.
+Files are ordered by path; functions and occurrences retain source order within
+each file.
+
 Explicit files load their imports for checking without making those imports
 formatting targets. In inactive platform, test or disabled bodies, enabled
 receiver and nominal-constructor shorthand preferences may render the admitted
