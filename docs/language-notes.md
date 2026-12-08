@@ -1432,7 +1432,9 @@ is enabled by default and disabled by `--no-inferred-operations`,
 
 Constructors, destination-directed conversions such as `int:convert`, byte
 decoders, range predicates such as `u32:fits`, and checked arithmetic with a
-writeback place retain their explicit type information. Opaque metadata
+writeback place retain their explicit type information. Nonscalar operations
+whose first receiver is a projection or indexed place also keep the namespace
+needed by existing place admission. Opaque metadata
 payloads remain unchanged. In inactive bodies, enabling this rule may retain
 an existing parsed receiver operation as an inferred prefix without inventing
 a checked namespace; strict expansion and unspecialized generic templates
