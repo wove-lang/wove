@@ -15,6 +15,12 @@ static int scheduling_get_errno;
 static int scheduling_set_status;
 static int scheduling_set_errno;
 
+/* Observe independent output addresses without guessing native widths or padding. */
+static inline bool scheduling_independent(const int *policy,
+                                         const struct sched_param *parameters) {
+ return (const void *)policy != (const void *)parameters;
+}
+
 /* Save only the live caller's existing settings; no new policy is selected. */
 static inline bool scheduling_prepare(void) {
  memset(&scheduling_parameters, 0, sizeof scheduling_parameters);
