@@ -9,7 +9,7 @@
 	(use wove-file "../../../records.wove" (only (type ScalarRecord) is_place_reference is_mutable_place_reference place_reference_target is_scoped_record is_exclusive_carrier))
 	(use wove-file "../../context.wove" (only (type ProvenanceContext)))
 	(use wove-file "../call_schema.wove" (only carrier_call_operand_count carrier_call_operand))
-	(use wove-file "../schema.wove" (only formal_carrier formal_grant_count formal_outer_count))
+	(use wove-file "../schema.wove" (only formal_carrier formal_grant_count formal_outer_count (value shared_carrier_formal)))
 	(use wove-file "../entry_values.wove" (only formal_field_identity))
 	(use wove-file "../shapes.wove" (only capture_carrier_shape capture_borrowed_result_shape carrier_shape carrier_shape_field))
 	(use wove-file "../result_schema.wove" (only result_leaf_count))
@@ -21,7 +21,7 @@
 	(use wove-file "./locations.wove" (only reference_contract_location))
 
 	(fn append_referenced_loan
-		(:doc "Assign one readonly incoming occurrence above every original source/formal/outer/result identity. Allocation never creates a concrete loan, current grant or pointee owner.")
+		(:doc "Assign one exact incoming occurrence above every original source/formal/outer/result identity. Allocation never creates a concrete loan, current grant or pointee owner.")
 		(params (context (mut ProvenanceContext)) (reference u32) (field u32) (type u32) (slot bool)) (returns u32)
 		(body
 			(let count (call referenced_loan_count &context/references))
@@ -33,7 +33,7 @@
 	(fn append_referenced_record
 		(:doc "Retain one complete canonical by-value shape while stopping at every reference leaf. Roots name real signature parameters; stored targets keep a separate parent pointer lease and never become fake formals or movable Carrier copies.")
 		(params (context (mut ProvenanceContext)) (parameter i32) (binding i32) (root bool) (parent u32) (field u32)
-			(contract u32) (parameter_type u32) (type u32) (shape_identity u32) (outer u32)) (returns u32)
+			(contract u32) (parameter_type u32) (type u32) (shape_identity u32) (outer u32) (exclusive bool)) (returns u32)
 		(body
 			(let count (call referenced_record_count &context/references))
 			(if (count.not-lt 2147483647u32) (then (return 0u32)))
@@ -49,7 +49,7 @@
 					(if lease.eqz (then (return 0u32)))))
 			(let first (call referenced_loan_count &context/references))
 			(for
-				(:doc "Every canonical leaf occurrence survives before origin-set union; intrinsic mutable types will still receive only effective shared permission.")
+				(:doc "Every canonical leaf occurrence survives before origin-set union; effective permission remains capped by the original formal and every intervening shared pointer.")
 				(let offset) (range 0u32 shape/count)
 				(body
 					(let leaf (call carrier_shape_field &context/carrier_shapes (shape/first.add offset)))
@@ -57,7 +57,7 @@
 					(if id.eqz (then (return 0u32)))))
 			(context/references/rows.push (ReferencedRecord:new (identity identity) (parameter parameter) (binding binding) (root root)
 				(parent parent) (field field) (contract contract) (parameter_type parameter_type) (type type) (shape shape_identity)
-				(outer lease) (first first) (count shape/count) (payload 0u32)))
+				(outer lease) (first first) (count shape/count) (payload 0u32) (exclusive exclusive)))
 			(return identity)))
 
 	(fn reference_namespace_base
@@ -105,7 +105,7 @@
 					(let demand (call reference_contract_node &graph contract))
 					(if demand/referenced.not (then (continue)))
 					(let formal parameters[parameter.to-u32])
-					(if ((formal/type.not-eq demand/type).or (call is_mutable_place_reference formal/type)) (then (return false)))
+					(if (formal/type.not-eq demand/type) (then (return false)))
 					(let original (call formal_carrier &context/formal_grants parameter))
 					(let-mut reference 0u32)
 					(if
@@ -116,7 +116,8 @@
 							(if (call is_place_reference type) (then (set type (call place_reference_target &records type))))
 							(if ((call is_scoped_record &records type).not) (then (return false)))
 							(let shape (call capture_borrowed_result_shape (&mut context/carrier_shapes) &source &nodes &records (&mut bindings) type))
-							(set reference (call append_referenced_record (&mut context) parameter formal/name true 0u32 0u32 contract formal/type type shape 0u32))
+							(if (call is_mutable_place_reference formal/type) (then (return false)))
+							(set reference (call append_referenced_record (&mut context) parameter formal/name true 0u32 0u32 contract formal/type type shape 0u32 false))
 							(if reference.eqz (then (return false)))))
 					(context/references/witnesses.push (ReferenceWitness:new (parameter parameter) (binding formal/name) (type formal/type) (contract contract) (reference reference) (value 0u32)))
 					(set context/requires_flow true)))
@@ -135,20 +136,23 @@
 					(let place (call reference_contract_location &context &graph node/parent (call reference_contract_count &graph)))
 					(if place/known.not (then (continue)))
 					(if ((place/parameter.lt caller/params).or (place/parameter.not-lt (caller/params.add caller/arity))) (then (continue)))
-					(if (bool:or ((call is_place_reference pointer/type).not) (call is_mutable_place_reference pointer/type)) (then (return false)))
+					(if ((call is_place_reference pointer/type).not) (then (return false)))
 					(if ((call place_reference_target &records pointer/type).not-eq node/type) (then (return false)))
 					(let-mut outer 0u32)
 					(let-mut binding -1i32)
+					(let-mut exclusive false)
 					(if
 						(:doc "An original Carrier field keeps its original exact S1 lease; the containing Carrier slot S0 is not substituted for that pointer.")
 						place/reference.eqz
 						(then
 							(let formal (call formal_carrier &context/formal_grants place/parameter))
 							(set binding formal/binding)
+							(set exclusive ((formal/role.not-eq shared_carrier_formal).and (call is_mutable_place_reference pointer/type)))
 							(set outer (call formal_field_identity &context formal place/field pointer/type)))
 						(else
 							(let parent (call referenced_record &context/references place/reference))
 							(set binding parent/binding)
+							(set exclusive (parent/exclusive.and (call is_mutable_place_reference pointer/type)))
 							(set outer (call referenced_field_loan &context/references place/reference place/field pointer/type))))
 					(if outer.eqz (then (return false)))
 					(let-mut shape 0u32)
@@ -157,7 +161,24 @@
 						(call is_exclusive_carrier &records node/type)
 						(then (set shape (call capture_carrier_shape (&mut context/carrier_shapes) &source &nodes &records (&mut bindings) node/type)))
 						(else (set shape (call capture_borrowed_result_shape (&mut context/carrier_shapes) &source &nodes &records (&mut bindings) node/type))))
-					(let captured (call append_referenced_record (&mut context) place/parameter binding false place/reference place/field identity pointer/type node/type shape outer))
+					(let-mut captured 0u32)
+					(for
+						(:doc "An immutable alias or reduced-permission reborrow cannot duplicate a physical pointer occurrence or change its incoming capability. Reuse only the same exact parameter, parent field, target shape and established domain.")
+						(let row) &context/references/rows
+						(body
+							(if (row/outer.not-eq outer) (then (continue)))
+							(if
+								(:doc "Alias visitation order cannot change a target's identity, canonical shape or already established incoming capability.")
+								((row/root.or (row/parameter.not-eq place/parameter)).or
+								((row/parent.not-eq place/reference).or ((row/field.not-eq place/field).or
+									((row/parameter_type.not-eq pointer/type).or ((row/type.not-eq node/type).or
+										((row/shape.not-eq shape).or (if exclusive (then row/exclusive.not) (else row/exclusive)))))))) (then (return false)))
+							(if captured.not-eqz (then (return false)))
+							(set captured row/identity)))
+					(if
+						(:doc "Only the first checked demand allocates target metadata. Effective alias permission remains in the graph and current selector; this immutable target domain comes from the independently established containing contract.")
+						captured.eqz
+						(then (set captured (call append_referenced_record (&mut context) place/parameter binding false place/reference place/field identity pointer/type node/type shape outer exclusive))))
 					(if captured.eqz (then (return false)))
 					(context/references/associations.push (ReferenceAssociation:new (identity outer) (contract node/parent) (parameter place/parameter)))))
 			(if

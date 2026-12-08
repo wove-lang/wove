@@ -18,7 +18,7 @@
 		(value direct_call_kind) (value place_borrow_kind) (value borrowed_field_view_kind)))
 
 	(use wove-file "./graph.wove" (only (type ReferenceContractGraph) new_reference_contract_graph
-		intern_reference_formal intern_reference_edge intern_reference_address require_reference_contract append_reference_substitution
+		intern_reference_formal_with_access intern_reference_edge intern_reference_edge_with_access intern_reference_address intern_reference_reborrow require_reference_contract append_reference_substitution_with_access reference_contract_node retain_reference_alias
 		resolve_reference_contract_graph (value contract_field) (value contract_dereference)))
 
 	(fn capture_reference_path
@@ -36,8 +36,8 @@
 					(if ((row/target.lt caller/params).or (row/target.not-lt (caller/params.add caller/arity))) (then (return 0u32)))
 					(if (row/target.ltz.or (row/target.to-u32.not-lt parameters.len)) (then (return 0u32)))
 					(let formal parameters[row/target.to-u32])
-					(if ((formal/type.not-eq row/type).or (call is_mutable_place_reference row/type)) (then (return 0u32)))
-					(return (call intern_reference_formal (&mut graph) row/target row/type))))
+					(if (formal/type.not-eq row/type) (then (return 0u32)))
+					(return (call intern_reference_formal_with_access (&mut graph) row/target row/type (((call is_place_reference row/type).not).or (call is_mutable_place_reference row/type))))))
 			(if
 				(:doc "An immutable local copy preserves its exact current association. Mutable bindings, iteration items and projected storage have no static original-formal proof here.")
 				(row/kind.eq local_reference_kind)
@@ -48,10 +48,12 @@
 					(let binding statements[declaration.to-u32])
 					(if ((binding/kind.not-eq 15u32).or (binding/type.not-eq row/type)) (then (return 0u32)))
 					(let source (call binding_initializer &nodes &statements row/target site))
-					(return (call capture_reference_path (&mut graph) &nodes &records &statements &expressions &parameters caller source remaining.dec))))
+					(let contract (call capture_reference_path (&mut graph) &nodes &records &statements &expressions &parameters caller source remaining.dec))
+					(if ((call retain_reference_alias (&mut graph) contract row/target declaration row/type).not) (then (return 0u32)))
+					(return contract)))
 			(if
-				(:doc "A shared reborrow follows only its original producer role and namespace. Named Carrier captures retain an exact checked operand; ordinary whole-reference reborrows retain their original formal or immutable-local identity.")
-				((row/kind.eq place_borrow_kind).and ((call is_mutable_place_reference row/type).not))
+				(:doc "A reborrow follows only its original producer role and namespace. Named Carrier captures retain an exact checked operand; ordinary whole-reference reborrows retain their original formal or immutable-local identity.")
+				(row/kind.eq place_borrow_kind)
 				(then
 					(if
 						(:doc "A producer-marked Carrier borrow must preserve its exact bounded source, original binding namespace and complete same-type pointer. Temporary and unrelated auxiliary slots are never interpreted as reborrow evidence.")
@@ -70,6 +72,19 @@
 							(let source_type expressions[source.to-u32]/type)
 							(if (source_type.eq row/type) (then (return parent)))
 							(if
+								(:doc "A canonical mutable-to-shared reborrow preserves its actual pointer target and reduces permission. It does not create an address adapter or cancel a subsequent real dereference.")
+								(((call is_mutable_place_reference source_type).and ((call is_mutable_place_reference row/type).not)).and
+									((call place_reference_target &records source_type).eq (call place_reference_target &records row/type)))
+								(then
+									(let target (call place_reference_target &records source_type))
+									(if
+										(:doc "The checked reborrow needs the original pointer's complete current target association. Capture that same canonical occurrence once; the shared adapter reduces access without allocating another pointee domain.")
+										(call is_exclusive_carrier &records target)
+										(then
+											(let selected (call intern_reference_edge (&mut graph) parent 0i32 contract_dereference target))
+											(if ((call require_reference_contract (&mut graph) selected).not) (then (return 0u32)))))
+									(return (call intern_reference_reborrow (&mut graph) parent source site source_type row/type))))
+							(if
 								(:doc "Only a real checked shared address of this exact Carrier source adds an adapter. Its source occurrence and acquisition remain available to ordered owner and lifetime validation; equal type or a copied wrapper is not the same physical slot.")
 								((source_type.eq (call place_reference_target &records row/type)).and (call is_exclusive_carrier &records source_type))
 								(then (return (call intern_reference_address (&mut graph) parent source site source_type row/type))))
@@ -82,7 +97,7 @@
 							(if ((row/target.lt caller/params).or (row/target.not-lt (caller/params.add caller/arity))) (then (return 0u32)))
 							(let formal parameters[row/target.to-u32])
 							(if (formal/type.not-eq row/type) (then (return 0u32)))
-							(return (call intern_reference_formal (&mut graph) row/target row/type))))
+							(return (call intern_reference_formal_with_access (&mut graph) row/target row/type (((call is_place_reference row/type).not).or (call is_mutable_place_reference row/type))))))
 					(if (row/target.ltz.or (row/target.to-u32.not-lt nodes.len)) (then (return 0u32)))
 					(let declaration nodes[row/target.to-u32]/parent)
 					(if (declaration.ltz.or (declaration.to-u32.not-lt statements.len)) (then (return 0u32)))
@@ -96,19 +111,20 @@
 			(let-mut parent (call capture_reference_path (&mut graph) &nodes &records &statements &expressions &parameters caller row/first remaining.dec))
 			(if parent.eqz (then (return 0u32)))
 			(if
-				(:doc "Only the original checked pointer boundary adds a dereference edge. Referenced types are never recursively unfolded, and mutable pointee delegation stays closed.")
+				(:doc "Only the original checked pointer boundary adds a dereference edge. Referenced types are never recursively unfolded, and permission remains bounded by the original formal and every shared pointer.")
 				(call is_place_reference receiver/type)
 				(then
-					(if (call is_mutable_place_reference receiver/type) (then (return 0u32)))
 					(let target (call place_reference_target &records receiver/type))
 					(set parent (call intern_reference_edge (&mut graph) parent 0i32 contract_dereference target))
 					(if parent.eqz (then (return 0u32)))
 					(if
-						(:doc "A shared affine-pointee projection needs a complete current referenced Carrier contract. Unused reference fields remain opaque leaves.")
+						(:doc "An affine-pointee projection needs a complete current referenced Carrier contract. Unused reference fields remain opaque leaves.")
 						(call is_exclusive_carrier &records target)
 						(then
 							(if ((call require_reference_contract (&mut graph) parent).not) (then (return 0u32)))))))
-			(return (call intern_reference_edge (&mut graph) parent row/target contract_field row/type))))
+			(let original (call reference_contract_node &graph parent))
+			(let exclusive (original/exclusive.and (((call is_place_reference row/type).not).or (call is_mutable_place_reference row/type))))
+			(return (call intern_reference_edge_with_access (&mut graph) parent row/target contract_field row/type exclusive))))
 
 	(fn capture_reference_call
 		(:doc "Retain exact ordinary synchronous fixed-signature substitutions even when an actual cannot be rooted at an original immutable formal. Consumers must validate that evaluated actual separately; an unknown source is not an absent callee demand.")
@@ -140,8 +156,8 @@
 						(then
 							(let source (call capture_reference_path (&mut graph) &nodes &records &statements &expressions &parameters caller argument expressions.len))
 							(if
-								(:doc "An existing shared Carrier formal always requires a complete current target, even when its body does not project a field. Retain the exact caller pointer occurrence rather than strengthening every same-typed reference field.")
-								(source.not-eqz.and ((call is_place_reference formal/type).and ((call is_mutable_place_reference formal/type).not)))
+								(:doc "An existing borrowed Carrier formal always requires a complete current target, even when its body does not project a field. Retain the exact caller pointer occurrence rather than strengthening every same-typed reference field.")
+								(source.not-eqz.and (call is_place_reference formal/type))
 								(then
 									(let target (call place_reference_target &records formal/type))
 									(if
@@ -150,7 +166,7 @@
 										(then
 											(let demanded (call intern_reference_edge (&mut graph) source 0i32 contract_dereference target))
 											(let required (call require_reference_contract (&mut graph) demanded))))))
-							(if ((call append_reference_substitution (&mut graph) site parameter argument source formal/type).not) (then (return false)))))
+							(if ((call append_reference_substitution_with_access (&mut graph) site parameter argument source formal/type (((call is_place_reference formal/type).not).or (call is_mutable_place_reference formal/type))).not) (then (return false)))))
 					(set argument nodes[argument.to-u32]/next_sibling)))
 			(return argument.ltz)))
 
@@ -179,23 +195,23 @@
 								(row/kind.eq field_projection_kind)
 								(then
 									(if
-										(:doc "Only an actual shared affine receiver establishes a new direct demand. Ordinary record projections do not populate unrelated formal metadata.")
+										(:doc "Only an actual affine receiver establishes a new direct demand. Ordinary record projections do not populate unrelated formal metadata.")
 										(row/first.not-ltz.and (row/first.to-u32.lt expressions.len))
 										(then
 											(let receiver expressions[row/first.to-u32])
 											(if
 												(:doc "Affinity remains a by-value property; following this checked pointer is an explicit requirement, never eager referenced-type expansion.")
-												(((call is_place_reference receiver/type).and ((call is_mutable_place_reference receiver/type).not)).and
+												((call is_place_reference receiver/type).and
 													(call is_exclusive_carrier &records (call place_reference_target &records receiver/type)))
 												(then (let path (call capture_reference_path (&mut graph) &nodes &records &statements &expressions &parameters caller site expressions.len))))))))
 							(if
-								(:doc "Canonical descriptor reborrows retain their checked receiver after replacing the source field-projection kind. Capture the actual shared Carrier hop rather than losing its demand during that normalization.")
+								(:doc "Canonical descriptor reborrows retain their checked receiver after replacing the source field-projection kind. Capture the actual Carrier hop rather than losing its demand during that normalization.")
 								((row/kind.eq borrowed_field_view_kind).and (row/first.not-ltz.and (row/first.to-u32.lt expressions.len)))
 								(then
 									(let receiver expressions[row/first.to-u32])
 									(if
-										(:doc "Only an explicit immutable pointer to a Carrier needs a referenced target contract; by-value and mutable receivers retain their established boundary.")
-										(((call is_place_reference receiver/type).and ((call is_mutable_place_reference receiver/type).not)).and
+										(:doc "Only an explicit pointer to a Carrier needs a referenced target contract; unrelated by-value receivers add no demand.")
+										((call is_place_reference receiver/type).and
 											(call is_exclusive_carrier &records (call place_reference_target &records receiver/type)))
 										(then
 											(let parent (call capture_reference_path (&mut graph) &nodes &records &statements &expressions &parameters caller row/first expressions.len))
@@ -227,21 +243,21 @@
 			(return (move graph))))
 
 	(fn has_stored_carrier_projection
-		(:doc "Retain an otherwise legacy context only when a finalized body explicitly reads through a stored shared Carrier pointer. Original formal roots already use their established ordered contracts.")
+		(:doc "Retain an otherwise legacy context only when a finalized body explicitly reads through a stored Carrier pointer. Original formal roots already use their established ordered contracts.")
 		(params (nodes &[]SourceNode) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (caller ScalarFunction)) (returns bool)
 		(body
 			(let end (call operand_subtree_end &nodes caller/body))
 			(for
-				(:doc "Only finalized shared affine receivers need the new reference boundary; unrelated source rows and pointer types add no candidate.")
+				(:doc "Only finalized affine receivers need the new reference boundary; unrelated source rows and pointer types add no candidate.")
 				(let site) (range caller/body end)
 				(body
 					(let row expressions[site.to-u32])
 					(if (((row/kind.not-eq field_projection_kind).and (row/kind.not-eq borrowed_field_view_kind)).or (row/first.ltz.or (row/first.to-u32.not-lt expressions.len))) (then (continue)))
 					(let receiver expressions[row/first.to-u32])
 					(if
-						(:doc "A field-valued shared reference keeps its actual target separate from the record that stored the pointer.")
+						(:doc "A field-valued reference keeps its actual target separate from the record that stored the pointer.")
 						((receiver/kind.eq field_projection_kind).and
-							(((call is_place_reference receiver/type).and ((call is_mutable_place_reference receiver/type).not)).and
+							((call is_place_reference receiver/type).and
 								(call is_exclusive_carrier &records (call place_reference_target &records receiver/type))))
 						(then (return true)))))
 			(return false)))
