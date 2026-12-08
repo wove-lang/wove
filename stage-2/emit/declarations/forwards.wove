@@ -1,0 +1,174 @@
+(module declaration_forwards
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Retain only missing checked struct declarations at each physical C unit, without introducing complete-owner edges.")
+
+	(use wove-file "../modules/types/edges.wove" (only (type CTypeUse) (type DeclarationDependencies)))
+	(use wove-file "../modules/layouts.wove" (only (value forward_layout)))
+	(use wove-file "../modules/rows.wove" (only (type RowSections) prepare_grouped_rows empty_row_sections))
+	(use wove-file "../modules/sections.wove" (only absent_owners))
+
+	(fn retain_forward_target (params (use CTypeUse) (group u32) (provided (mut []i32)) (sources (mut []i32)) (targets (mut []u32)) (next (mut []u32)) (heads (mut []u32)) (count u32)) (returns u32)
+		(@doc "A retained forward use already names a canonical struct-capable row; mark it once in this physical header's available declarations.")
+		(body
+			(if (:or (:not-eq use/need forward_layout) (:ltz use/row))
+				(@doc "Only actual checked struct-pointer dependencies admit a forward declaration.")
+				(then (return count)))
+
+			(let row (:to-u32 use/row))
+
+			(if (:eq provided[row] (:to-i32 group))
+				(@doc "An earlier definition or retained forward already supplies this exact nominal row.")
+				(then (return count)))
+
+			(:set provided row (:to-i32 group))
+			(:set sources count (:to-i32 group))
+			(:set targets count row)
+			(:set next count heads[group])
+			(:set heads group (:inc count))
+			(return (:inc count))))
+
+	(fn prepare_declaration_forwards (params (declarations &DeclarationDependencies) (definitions &RowSections) (slots &RowSections) (dependencies &RowSections) (order &[]u32) (group_count u32)) (returns RowSections)
+		(@doc "Consume checked declaration identities in actual physical-unit partitions; earlier complete dependencies and local definitions suppress unnecessary forward declarations.")
+		(body
+			(if
+				(:or
+					(:not declarations/complete)
+					(:or
+						(:not definitions/complete)
+						(:or (:not slots/complete) (:not dependencies/complete))))
+				(@doc "Only completed physical-unit and declaration partitions may publish a forward plan.")
+				(then (return (call empty_row_sections))))
+
+			(let offsets &declarations/offsets)
+			(let entries &declarations/entries)
+			(let values &declarations/slots)
+			(let count (:len values))
+
+			(if (:not-eq (:len offsets) (:inc count))
+				(@doc "Each checked type needs a complete member-edge range and one terminal boundary.")
+				(then (return (call empty_row_sections))))
+
+			(let slot_rows &slots/rows)
+			(let capacity (:add (:to-u64 offsets[count]) (:to-u64 (:len slot_rows))))
+
+			(if
+				(:gt
+					(:add
+						(:add (:mul capacity 16u64) (:mul (:to-u64 count) 4u64))
+						(:mul (:to-u64 group_count) 20u64))
+					1073741824u64)
+				(@doc "The existing one-GiB emitter budget bounds output links, stamps and traversal workspace before allocation.")
+				(then (return (call empty_row_sections))))
+
+			(let-mut provided (call absent_owners count))
+			(let-mut visited (call absent_owners group_count))
+			(let-mut queue ([]u32:alloc group_count))
+			(let-mut heads ([]u32:alloc group_count))
+			(let-mut sources ([]i32:alloc (:to-u32 capacity)))
+			(let-mut targets ([]u32:alloc (:to-u32 capacity)))
+			(let-mut next ([]u32:alloc (:to-u32 capacity)))
+			(let-mut selected 0u32)
+			(let definition_offsets &definitions/offsets)
+			(let definition_rows &definitions/rows)
+			(let slot_offsets &slots/offsets)
+			(let dependency_offsets &dependencies/offsets)
+			(let dependency_rows &dependencies/rows)
+
+			(for (let position) (range 0u32 (:len order))
+				(@doc "Complete dependency headers finish first, so their exact provided declarations are available without adding forward edges to the include graph.")
+				(body
+					(let group order[position])
+					(let-mut read 0u32)
+					(let-mut end 1u32)
+					(:set queue 0u32 group)
+					(:set visited group (:to-i32 group))
+
+					(while (:lt read end)
+						(@doc "Each complete dependency is visited once per physical owner, including transitive headers and forward declarations they already supply.")
+						(body
+							(let current queue[read])
+							(set read (:inc read))
+
+							(if (:not-eq current group)
+								(@doc "Local definitions become available only in checked emit order; dependencies are already complete before this header starts.")
+								(then
+									(for (let definition)
+										(range
+											definition_offsets[current]
+											definition_offsets[(:inc current)])
+										(@doc "An included complete definition also supplies its typedef declaration.")
+										(body
+											(:set
+												provided
+												definition_rows[definition]
+												(:to-i32 group))))
+
+									(let-mut link heads[current])
+
+									(while (:not-eqz link)
+										(@doc "A dependency may supply a forward typedef without including the target's complete owner.")
+										(body
+											(let index (:dec link))
+											(:set provided targets[index] (:to-i32 group))
+											(set link next[index])))))
+
+							(for (let edge)
+								(range
+									dependency_offsets[current]
+									dependency_offsets[(:inc current)])
+								(@doc "Mark before enqueueing so diamonds require only one bounded queue entry per owner.")
+								(body
+									(let target dependency_rows[edge])
+
+									(if (:eq visited[target] (:to-i32 group))
+										(@doc "A previously queued dependency already contributes its exact declarations once.")
+										(then (continue)))
+
+									(:set visited target (:to-i32 group))
+									(:set queue end target)
+									(set end (:inc end))))))
+
+					(for (let definition)
+						(range
+							definition_offsets[group]
+							definition_offsets[(:inc group)])
+						(@doc "Retain missing pointer targets before their first member use, then publish each local complete definition for later rows.")
+						(body
+							(let row definition_rows[definition])
+
+							(for (let edge) (range offsets[row] offsets[(:inc row)])
+								(@doc "Only the published declaration range contains real member and wrapper uses; spare entry capacity is ignored.")
+								(body
+									(set
+										selected
+										(call retain_forward_target
+											entries[edge]
+											group
+											(&mut provided)
+											(&mut sources)
+											(&mut targets)
+											(&mut next)
+											(&mut heads)
+											selected))))
+
+							(:set provided row (:to-i32 group))))
+
+					(for (let slot) (range slot_offsets[group] slot_offsets[(:inc group)])
+						(@doc "Slots follow every local value definition and retain only their still-missing checked pointer targets.")
+						(body
+							(set
+								selected
+								(call retain_forward_target
+									values[slot_rows[slot]]
+									group
+									(&mut provided)
+									(&mut sources)
+									(&mut targets)
+									(&mut next)
+									(&mut heads)
+									selected))))))
+
+			(let source_rows &sources[0u32..selected])
+			(let target_rows &targets[0u32..selected])
+			(return (call prepare_grouped_rows &source_rows &target_rows group_count)))))
