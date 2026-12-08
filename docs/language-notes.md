@@ -11,8 +11,8 @@ Expanded rules and current limitations. Start with the [quick reference](../QUIC
 
 Metadata entries use `(@name ...)` for both built-in and custom names. The
 entry belongs to its enclosing form regardless of its position among the
-ordinary operands; quoted payload text remains data. The old `(:name ...)`
-spelling is rejected. Colons continue to separate explicit type operations,
+ordinary operands; quoted payload text remains data. A colon-prefixed form
+denotes an operation, never metadata. Colons continue to separate explicit type operations,
 such as `(u32:add left right)` and `([]:len bytes)`.
 
 ## Function values
@@ -121,6 +121,32 @@ related evidence. Expected and supplied signatures retain exact checked types;
 nominal text includes its defining path and original name offset to distinguish
 same-spelled declarations. Access, exact extents and zero-based lender/scratch
 formal positions are retained in the diagnostic text.
+
+
+
+## Inferred type operations
+
+A prefix operation can omit its source type: `(:to-u32 expression)` selects the
+same operation as `(u64:to-u32 expression)` when `expression` has checked type
+`u64`. Likewise, `(:add left right)` selects arithmetic from `left`. Other
+operation names use the existing boolean, array and record families. Explicit
+type operations and value-receiver forms remain available. The first operand
+may be a call, projection, conditional or another operation. Operands retain their authored evaluation order and evaluate once;
+boolean `and` and `or` retain short-circuit evaluation.
+
+Inference uses the first operand's actual type, not the surrounding expected
+result. Remaining operands keep the selected operation's existing exact type
+and arity checks. A first operand with no determined type, an unsupported
+operation, or a missing operand fails normally; mixed numeric widths do not
+gain an implicit conversion.
+Constructors and destination-directed decoders still need an explicit type.
+Metadata may appear among operands and retains the operation as its owner.
+
+Formatting expands inferred heads through their checked operation identity
+before applying the existing preferences. `--no-defaults` therefore emits the
+explicit checked namespace. Missing facts in inactive code retain the existing
+preference-gated parsed-receiver behavior; inference does not supply a guessed
+namespace. Metadata payloads remain descriptive data.
 
 
 ## Nominal type operations
@@ -1116,6 +1142,13 @@ Without this option, existing entries retain their contents and missing entries
 are left absent. Explicit file selections remain outside the complete-project
 refresh boundary; an opted-in refresh reports a skipped notice for them.
 
+Generated caller entries group occurrences by project-relative file path:
+`(@callers ("abc.wove" (fn_foo 1) (fn_foo 2) (fn_bar 1)))`.
+Each pair contains the authored caller function name and a one-based
+call-occurrence ordinal. Ordinals restart for each caller function and callee.
+Files are ordered by path; functions and occurrences retain source order within
+each file.
+
 Explicit files load their imports for checking without making those imports
 formatting targets. In inactive platform, test or disabled bodies, enabled
 receiver and nominal-constructor shorthand preferences may render the admitted
@@ -1265,6 +1298,10 @@ Backticks inside raw text are doubled. An escaped carriage return keeps quoted
 spelling because raw strings normalize CR to LF; the decoded text is preserved.
 Other string roles are unchanged. This rule is enabled by default and can be
 isolated with `--no-defaults`.
+
+Metadata data lists may use a double-quoted string as their head, such as
+`(@callers ("abc.wove" (fn_foo 1) (fn_bar 1)))`. These lists remain opaque data;
+ordinary executable forms still require an unquoted tag.
 
 Metadata can appear anywhere among the direct children of any form. It belongs
 to that enclosing form, independently of names, header slots and ordinary
