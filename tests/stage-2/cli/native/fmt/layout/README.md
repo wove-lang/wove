@@ -22,6 +22,12 @@ each case, including complete bytes and preserved inputs on failure.
 and argv overrides, idempotent publication, invalid configuration spans, and
 rejection outside `format`.
 
+`bridge-body.jsonc` protects one line per member in C bridges and declaration
+groups, including disabled groups. Its exact outputs cover the isolated
+`bodyLines` rule, composition with default metadata layout, the disabled
+baseline, opaque bridge-shaped metadata examples, and unchanged file identity
+on a second format.
+
 The TSV manifests reuse the source renderer probe and `check_streams.py` for
 exact output, token/tree preservation, idempotence, and guarded short buffers.
 Expected renderer bytes omit the installed command's terminal LF. The authored

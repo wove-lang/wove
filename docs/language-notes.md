@@ -1196,8 +1196,9 @@ contents are not otherwise expanded. The profile field is `format.functionLines`
 The rule applies to Wove and native function declarations, including declarations
 in disabled groups, but not callable types or metadata payloads.
 
-`wovec format --body-lines` puts each ordinary direct item of the root module
-and each direct statement inside a function, `while`, `for`, `then` or `else`
+`wovec format --body-lines` puts each ordinary direct item of the root module,
+C bridge or declaration group (including disabled groups), and each direct
+statement inside a function, `while`, `for`, `then` or `else`
 body on its own line. A single ordinary child of a `then` or `else` arm
 shares its header line when it fits; multiple children begin below the header.
 Metadata retains its own line rule, and width wrapping can expand a single child. Module metadata retains its
