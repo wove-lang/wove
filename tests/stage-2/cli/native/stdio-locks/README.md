@@ -23,3 +23,6 @@ stream positioning, and compare native EOF/errno/stream indicators with an
 independent locked empty stream. The ordinary Wove character argument must evaluate once even for a macro
 invocation. Stream arguments use direct named File borrows. ASan/UBSan and strict warnings stay
 enabled. Every native unlock has a matching acquisition by its owning thread.
+
+The same stdio header group covers [descriptor adoption](FDOPEN.md) through
+`fdopen`, with the existing canonical File owner and public native-consumer ABI.
