@@ -1505,3 +1505,20 @@ membership and payload arity/type. The two exact original definition snapshots
 and owned names remain mandatory; no partial name, alias lookup, type printer,
 new fact envelope or legacy reason alias is introduced. Existing normalization
 and both serializers share the same reason83 authority and declaration notes.
+
+## Explicit generic-function argument counts (#2453)
+
+Reason 88, `generic.application_arity_mismatch`, explains only the existing
+Source23 missing/extra explicit function-specialization exits. Complete parsed
+formal and supplied sibling totals are captured only after that failure;
+invalid chains retain the generic fallback. A shortage keeps the application
+primary and an excess keeps its first unexpected operand. Selected template,
+metadata, required layouts and preceding kind/type/constant failures retain
+priority; record applications and runtime calls keep their existing contracts.
+
+The existing count transport and shared arity writer feed one owned packet for
+JSON and human output. Optional evidence names the actually selected defining
+template, including imports; unavailable evidence is omitted. No type printer,
+source-spelling inference or additional resolution is involved. Focused public
+fixtures retain counts, spans and precedence, a native specialization succeeds,
+and packet controls protect normalization, owned bytes and output capacities.
