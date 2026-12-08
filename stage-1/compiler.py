@@ -1407,8 +1407,10 @@ class FunctionEmitter:
 		parameters = tuple(kind for _, kind in callee.params)
 		native = callee if isinstance(callee, NativeFunction) else None
 		constants = native.constants if native is not None else {}
+		open_tail = native is not None and native.variadic_start == len(parameters)
 		# Hidden header constants occupy a C formal without consuming a Wove operand.
-		if len(args) != len(parameters) - len(constants):
+		required = len(parameters) - len(constants)
+		if len(args) < required or (not open_tail and len(args) != required):
 			raise SourceError(node.line)
 		values = []
 		sites = []
@@ -1452,6 +1454,11 @@ class FunctionEmitter:
 				if isinstance(kind, NativePointerOwner):
 					value = self.require_native_handle(kind, value.c, argument.line)
 			values.append(value.c)
+		# Capture each open-tail expression in source order; Clang applies the native default promotions.
+		for argument in arguments:
+			value = self.expression(argument)
+			values.append(value.c)
+			sites.append(argument.line)
 		# Apply C adaptations only after evaluating the original source arguments.
 		if native is not None:
 			result = self.native_call(native, parameters, sites, values, node.line)
@@ -3158,10 +3165,11 @@ class NativeDeclarations:
 				form(pragma, arity=0)
 				macro = True
 				continue
-			# A named variadic tail keeps fixed arity and names its first promoted argument.
+			# An open tail follows all declared fixed parameters; named tails retain their fixed Wove arity.
 			if pragma.tag == "c-ext-variadic":
 				first, = form(pragma, arity=1).operands
-				position = positions.get(identifier(first))
+				open_tail = isinstance(first, Atom) and not first.quoted and first.text == "..."
+				position = len(parameters) if open_tail else positions.get(identifier(first))
 				# C requires a fixed prefix, and this slice admits scalar tail operands.
 				if variadic_start is not None or not position or any(
 					kind not in SCALAR_TYPES and not isinstance(kind, NativeType)
