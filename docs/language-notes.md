@@ -1330,10 +1330,10 @@ name, any required leading `generic` section, first `params` section and first
 metadata and the remaining fields. It compacts ordinary signature whitespace
 and takes precedence over `--function-lines` for those header sections. Other
 fields retain their order. This applies to actual Wove and C bridge functions,
-not callable types or opaque examples. It is off by default. Enable it with
-`--function-headers` or `format.functionHeaders: true`, including when using
-`--no-defaults`. Default function and metadata line rules keep documentation,
-parameters, returns and body sections on their separate lines.
+not callable types or opaque examples. It is on by default and can be disabled
+with `--no-function-headers` or `format.functionHeaders: false`.
+`--no-defaults` disables it unless explicitly selected. Other function and
+metadata line rules keep documentation and body sections on their separate lines.
 
 `format --compact-booleans` (profile `format.compactBooleans`) emits `true` and
 `false` for canonical `(bool true)` and `(bool false)` values. It is enabled by
@@ -1393,12 +1393,14 @@ and `(array.set index value)` for `([]:set array index value)`. This single
 preference composes with field and index shorthand. Metadata may occur anywhere
 among the operands and stays attached to the same write; computed receivers
 remain explicit. The profile field is `format.setReceivers`;
-it is on by default and disabled by `--no-set-receivers` or `--no-defaults`.
+it is off by default, enabled by `--set-receivers` or a profile setting,
+and disabled by `--no-set-receivers` or `--no-defaults`.
 
 `wovec format --array-lengths` emits `bytes.len` for `([]:len bytes)`. It
 composes with field and index shorthand for complete array places; computed
 receivers and metadata-bearing expressions remain explicit. The profile field
-is `format.arrayLengths`; it is on by default and disabled by
+is `format.arrayLengths`; it is off by default, enabled by
+`--array-lengths` or a profile setting, and disabled by
 `--no-array-lengths` or `--no-defaults`.
 
 `wovec format --integer-receivers` uses the ordinary integer operation catalog
@@ -1410,7 +1412,8 @@ explicit. Metadata keeps its owner and order. Float operations and byte-view
 decoders retain their explicit namespace. Range predicates such as
 `(u32:fits written)` also remain explicit: `u32` selects the destination range,
 independently of the type of `written`. The profile field is
-`format.integerReceivers`; it is enabled by default, disabled with
+`format.integerReceivers`; it is disabled by default, enabled with
+`--integer-receivers` or a profile setting, disabled with
 `--no-integer-receivers` or `--no-defaults`, and suppressed by
 `--numeric-receivers explicit`.
 
@@ -1424,9 +1427,11 @@ For example, `(u64:xor (state[0u32].xor work/c0/a) work/c0/c)` becomes
 `((state[0u32].xor work/c0/a).xor work/c0/c)`, and
 `(u32:add 42u32 (call next))` becomes `(42u32.add (call next))`.
 An operation with compound values on both sides keeps its explicit outer head.
-Unary compound operations, including conversions and boolean `not`, stay explicit.
+Unary compound operations can also use receiver syntax, including
+`(u32:to-u64 (start.add extent))` as `(start.add extent).to-u64`.
 This preference is independent of
-`integerReceivers`, enabled by default, disabled by `--no-defaults`, and
+`integerReceivers`, disabled by default, enabled by `--compound-receivers` or
+a profile setting, disabled by `--no-defaults`, and
 suppressed by the explicit numeric receiver policy.
 
 `format --inferred-operations` (profile `format.inferredOperations`) omits a
@@ -1437,7 +1442,13 @@ Selected receiver, field, index and range spellings keep priority. This rule
 is enabled by default and disabled by `--no-inferred-operations`,
 `--no-defaults`, or the explicit numeric receiver policy.
 
-Constructors, destination-directed conversions such as `int:convert`, byte
+Checked integer conversions with a builtin destination also use this rule:
+`(int:convert i64 value)` becomes `(:to-i64 value)`, including native integer
+sources. Explicitly enabling integer or compound receivers selects the
+corresponding `.to-i64` spelling when its operand qualifies. Metadata remains
+attached to the conversion and the destination type is unchanged.
+
+Constructors, conversions to native or other non-builtin targets, byte
 decoders, range predicates such as `u32:fits`, and checked arithmetic with a
 writeback place retain their explicit type information. Nonscalar operations
 whose first receiver is a projection or indexed place also keep the namespace
