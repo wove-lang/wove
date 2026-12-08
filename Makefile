@@ -894,6 +894,17 @@ test-native-owned-u32: $(TEST_COMPILER)
 	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS) -Wall -Wextra -Wpedantic -Werror) \
 		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" tests/stage-1/owned_u32/native.tsv "$(STAGE2)/owned-u32"
 
+# Exercise compiler-needed u64 owners through both producers and the shared cleanup ledger.
+.PHONY: test-seed-owned-u64 test-native-owned-u64
+test-stage-1: test-seed-owned-u64
+test-stage-2-utilities: test-native-owned-u64
+test-seed-owned-u64: $(STAGE1)/owned_u64/main $(STAGE1)/owned_u64/main.tracked
+	sh tests/stage-1/check.sh "$(PYTHON)" "$(STAGE1)/owned_u64" tests/stage-1/owned_u64/cases.tsv
+
+test-native-owned-u64: $(TEST_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS) -Wall -Wextra -Wpedantic -Werror) \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" tests/stage-1/owned_u64/native.tsv "$(STAGE2)/owned-u64"
+
 # Use the same byte-identity and cleanup oracle for seed and final-compiler field transfers.
 .PHONY: test-seed-record-field-move test-native-record-field-move
 test-seed-record-field-move: $(STAGE1)/field_move/terminal
@@ -2115,6 +2126,11 @@ $(STAGE1)/owned_bool/claims.tracked: $(OWNERSHIP_TESTS)/owned_bool/claims.tracki
 # Match original unsigned type-code backing, flags and reverse field cleanup on both exit paths.
 $(STAGE1)/owned_u32/facts.tracked: $(OWNERSHIP_TESTS)/owned_u32/facts.tracking.c \
 	$(STAGE1)/owned_u32/facts.tracked.o $(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
+
+# Match 64-bit backing representation and exactly-once cleanup after returned-owner moves.
+$(STAGE1)/owned_u64/main.tracked: $(OWNERSHIP_TESTS)/owned_u64/main.tracking.c \
+	$(STAGE1)/owned_u64/main.tracked.o $(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
 
 # Check case-scope owners and early return cleanup against the shared allocation ledger.
