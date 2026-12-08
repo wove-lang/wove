@@ -1663,3 +1663,47 @@ Paired public JSON/human fixtures cover each confirmed transport, signature
 wrappers, cached aliases, missing-provider precedence and an imported UTF-8/CRLF
 native declaration. Existing packet guards retain namespace, bounds, capacity
 and owned-evidence checks. Native assets are reused without source inspection.
+
+
+## Named-declaration first-name admission (#2557)
+
+Reason101 `declaration.name_required` belongs only to the existing absent
+first ordinary name-slot rejection. Reason102 `declaration.invalid_name`
+belongs only to the existing first-slot `is_wove_name` rejection. Both are
+limited to the shared named-declaration modes1–4 and7: modules, Wove/native
+functions and declarations, and generic parameters. Local/indexed-pattern
+names and parameter/field heads retain their separate diagnostics. No causes
+are assigned from a numeric error code or a guessed later spelling.
+
+Original Source19/22/23/26 codes, whole-form or token primaries and checking
+order remain unchanged. The shared reader still skips attached metadata,
+keeps names in the first ordinary slots, and applies the same ASCII identifier
+grammar. A malformed name still rejects before selection, including excluded
+declarations. Existing missing-section, duplicate-declaration and unresolved
+name explanations retain their own guards.
+
+The existing FormCheck.failure packet survives module admission completion
+and both formatter metadata-report adapters. Closed normalization admits only
+the captured cause's original source code pair, known file and primary bounds,
+with no warning or argv context; it clears stale declaration, count, type and
+related facts. Messages state the required slot and identifier form without
+inventing a replacement spelling. No carrier schema or renderer source search
+is added; reserved IDs103–104 are unused.
+
+Paired public fixtures cover missing/invalid slots, metadata-only and
+form-valued slots, Wove/native/generic contexts, imported UTF-8/CRLF defining
+files, selection precedence and unchanged local/head controls. Dedicated build
+and format cases preserve the prior output and authored input bytes. Owned
+packet checks cover source availability, code/category boundaries, stale facts,
+primary bounds and exact/short publication capacity.
+
+
+Required canonical formatting of the touched formatter exposed two trusted-seed
+compatibility gaps. The seed now admits the two inferred optional binding heads
+and selects their types through the same binding lookup as explicit receivers;
+existing presence, unwrap and move lowerers remain unchanged. The formatted
+outer-array allocation head wraps an already parsed constructor receiver with
+the existing type-prefix wrapper before the same allocation dispatch. Separate
+native bootstrap fixtures exercise inferred/canonical optional operations and
+formatted/compact empty/populated nested allocations; no type or representation
+model is added.
