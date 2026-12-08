@@ -48,6 +48,10 @@
 	(use wove-file "./provenance/grants/raw_formals.wove" (only capture_raw_grant_formals))
 	(use wove-file "./calls/storage.wove" (only scoped_call_element_context))
 	(use wove-file "./provenance/accept.wove" (only accept_function_provenance))
+
+	(use wove-file "./provenance/grants/references/graph.wove" (only (type ReferenceContractGraph) new_reference_contract_graph resolve_reference_contract_graph))
+
+	(use wove-file "./provenance/grants/references/capture.wove" (only capture_reference_contract_graph))
 	(use wove-file "./provenance/order.wove" (only source_contains_site))
 	(use wove-file "./provenance/access.wove" (only register_provenance_access (value completed_access)))
 
@@ -8649,8 +8653,43 @@
 			(let-mut completion (call new_completion_scratch))
 			(return (call plan_function_body_with_scratch &source &nodes caller &functions &parameters (&mut bindings) &records (&mut statements) (&mut expressions) (&mut sites) site_start view_start (&mut completion)))))
 
+	(fn accept_planned_function_body
+		(:doc "Discharge one already canonical body using only its retained function-owned provenance context and checked IR. No type resolver, planner replay or completion scratch is reachable from this boundary.")
+		(params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord)
+			(caller ScalarFunction) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site_count i32) (contracts &ReferenceContractGraph))
+		(returns BodyPlan)
+		(body
+			(if
+				(:doc "Only a finalized metadata graph reaches ordered acceptance. Completion establishes no referent or grant authority and unresolved substitutions remain explicitly opaque.")
+				contracts/complete.not
+				(then (return (call body_error caller nodes[caller/body.to-u32]/start nodes[caller/body.to-u32]/end 24u32))))
+			(if
+				(:doc "Only actual scoped obligations require ordered acceptance; legacy bodies retain their original canonical result.")
+				context/requires_flow
+				(then
+					(let accepted (call accept_function_provenance (&mut context) &nodes &records &statements &expressions caller/body caller/first_statement))
+					(if accepted/error.not-eqz (then (return (call expression_error caller &nodes accepted))))))
+			(return (call body_success site_count))))
+
 	(fn plan_function_body_with_scratch
-		(:doc `Check one function in source order and merge return paths at block boundaries.
+		(:doc "Keep the standalone body entry's original canonical-then-ordered behavior while sharing canonical planning with the graph-owned contract phase.")
+		(params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction)
+			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
+			(bindings (mut BindingView)) (records &[]ScalarRecord) (statements (mut []ScalarStatement))
+			(expressions (mut []ScalarExpression)) (sites (mut []CallSite)) (site_start i32) (view_start u32)
+			(completion (mut CompletionScratch)))
+		(returns BodyPlan)
+		(body
+			(let-mut context (call new_provenance_context))
+			(let checked (call plan_canonical_function_body_with_scratch &source &nodes caller &functions &parameters
+				(&mut bindings) &records (&mut statements) (&mut expressions) (&mut sites) site_start view_start (&mut completion) (&mut context)))
+			(if checked/error.not-eqz (then (return checked)))
+			(let-mut contracts (call new_reference_contract_graph))
+			(let resolved (call resolve_reference_contract_graph (&mut contracts)))
+			(return (call accept_planned_function_body (&mut context) &nodes &records caller &statements &expressions checked/count &contracts))))
+
+	(fn plan_canonical_function_body_with_scratch
+		(:doc `Canonicalize one function once without discharging ordered provenance obligations.
 
 		The source links identify which block owns each declaration.
 		Remember the then result while checking an explicit else.
@@ -8660,10 +8699,9 @@
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
 			(bindings (mut BindingView)) (records &[]ScalarRecord) (statements (mut []ScalarStatement))
 			(expressions (mut []ScalarExpression)) (sites (mut []CallSite)) (site_start i32) (view_start u32)
-			(completion (mut CompletionScratch)))
+			(completion (mut CompletionScratch)) (loan_context (mut ProvenanceContext)))
 		(returns BodyPlan)
 		(body
-			(let-mut loan_context (call new_provenance_context))
 			(set loan_context/function_body caller/body)
 			(set loan_context/return_source caller/return_source)
 			(let formal_grants (call capture_formal_grant_schemas &source &nodes &records (&mut bindings) (&mut loan_context/carrier_shapes) caller &parameters))
@@ -8834,30 +8872,22 @@
 			(statements.set outer.to-u32
 				(call block_statement caller/first_statement -1i32 previous_owner falls_through))
 			(if
-				(:doc "Newly represented scoped transfers remain provisional until ordered provenance acceptance. Canonical planning and existing checks have already finalized every reachable operation exactly once.")
-				loan_context/requires_flow
+				(:doc "Canonical planning captures original raw parameter contracts before any later ordered acceptance. The retained context owns only original metadata, never a second body plan.")
+				(loan_context/requires_flow.and ((call carrier_shape_count &loan_context/carrier_shapes).not-eqz))
 				(then
+					(set loan_context/raw_formals (call capture_raw_grant_formals caller &parameters &records nodes.len))
 					(if
-						(:doc "Only functions with actual canonical Carrier shapes need raw incoming capability roots. Capture the already resolved original signature once before any ordered flow; unrelated legacy functions allocate no raw signature table.")
-						((call carrier_shape_count &loan_context/carrier_shapes).not-eqz)
-						(then
-							(set loan_context/raw_formals (call capture_raw_grant_formals caller &parameters &records nodes.len))
-							(if
-								(:doc "Inconsistent raw parameter/name/type associations cannot supply entry assumptions or be repaired from body uses.")
-								(loan_context/raw_formals/valid.not.or loan_context/raw_formals/complete.not)
-								(then (return (call body_error caller nodes[outer.to-u32]/start nodes[outer.to-u32]/end 24u32))))))
-					(let accepted (call accept_function_provenance (&mut loan_context) &nodes &records &statements &expressions outer caller/first_statement))
-					(if accepted/error.not-eqz (then (return (call expression_error caller &nodes accepted))))))
+						(:doc "Inconsistent raw parameter/name/type associations cannot supply entry assumptions or be repaired from body uses.")
+						(loan_context/raw_formals/valid.not.or loan_context/raw_formals/complete.not)
+						(then (return (call body_error caller nodes[outer.to-u32]/start nodes[outer.to-u32]/end 24u32))))))
 			(return (call body_success site_count))))
 
+	(struct PlannedProvenance
+		(:doc "Only a successfully canonical body with actual ordered obligations retains its single private context. Source and IR arenas are shared; ownership moves into this queue without copying a whole-program plan.")
+		(fields (function i32) (context ProvenanceContext)))
+
 	(fn plan_bodies
-		(:doc `Check each selected function and retain the resolved calls in source order.
-
-		Start with zeroed plan storage. Read the returned call-site count
-		only on success. Use zero view start for an arena of whole source files.
-
-		Own one completion buffer for this immutable table; value frames retire
-		their live rows on every return while later functions reuse the capacity.`)
+		(:doc "Canonicalize each selected body once, retain only contexts needing ordered acceptance, then discharge them in original source order. A later canonical failure is delayed until earlier provenance obligations have been checked, preserving the original diagnostic precedence.")
 		(params (source &[]u8) (nodes &[]SourceNode)
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
 			(bindings (mut BindingView)) (records &[]ScalarRecord) (statements (mut []ScalarStatement))
@@ -8865,33 +8895,51 @@
 		(returns BodyPlan)
 		(body
 			(let-mut completion (call new_completion_scratch))
+			(let-mut retained ([]PlannedProvenance:alloc 0))
+			(let-mut canonical_failure (call body_success 0i32))
 			(call prepare_function_lookup &functions (&mut bindings))
 			(let-mut site_count 0i32)
 			(let-mut function 0i32)
 			(let count (call checked_function_count &functions))
 			(while
-				(:doc "Each Wove function has its own block scopes and checked exits.")
+				(:doc "Each original Wove body gets one canonical plan and a private empty ordered state; foreign signatures contribute only resolved call targets.")
 				(function.lt count)
 				(body
 					(let definition functions[function.to-u32])
 					(if
-						(:doc "Foreign signatures contribute call targets while their bodies come from C.")
+						(:doc "Canonical failure stops further planning, while earlier already planned ordered obligations still retain their diagnostic priority.")
 						definition/body.not-ltz
 						(then
-							(let checked (call plan_function_body_with_scratch &source &nodes
-								definition &functions
-								&parameters (&mut bindings) &records
-								(&mut statements) (&mut expressions) (&mut sites)
-								site_count view_start (&mut completion)))
+							(let-mut context (call new_provenance_context))
+							(let checked (call plan_canonical_function_body_with_scratch &source &nodes definition &functions &parameters
+								(&mut bindings) &records (&mut statements) (&mut expressions) (&mut sites) site_count view_start (&mut completion) (&mut context)))
+							(if checked/error.not-eqz (then (set canonical_failure checked) (break)))
+							(set site_count checked/count)
 							(if
-								(:doc "Report the earliest rejected body with the original file and span.")
-								checked/error.gtz
-								(then
-									(call clear_function_lookup (&mut bindings))
-									(return checked)))
-							(site_count.set checked/count)))
-					(function.set function.inc)))
+								(:doc "An obligation-free context retires immediately. Ordered bodies transfer their existing context without cloning its metadata or source/IR arenas.")
+								context/requires_flow
+								(then (retained.push (PlannedProvenance:new (function function) (context (move context))))))))
+					(set function function.inc)))
 			(call clear_function_lookup (&mut bindings))
+			(let contracts (call capture_reference_contract_graph &nodes &records &statements &expressions &parameters &functions function))
+			(let-mut ready ([]PlannedProvenance:alloc 0))
+			(while
+				(:doc "Reverse only the small owner queue by constant-time tail removals. Each context and its arenas move without copying; no indexed owning-record borrow or quadratic front removal is required.")
+				retained.len.not-eqz
+				(body
+					(let last retained.len.dec)
+					(let item (retained.remove last))
+					(ready.push (move item))))
+			(while
+				(:doc "The completed canonical graph is available before the first ordered entry is consumed. Check original function order so an earlier provenance error outranks a later canonical failure.")
+				ready.len.not-eqz
+				(body
+					(let last ready.len.dec)
+					(let-mut item (ready.remove last))
+					(let definition functions[item/function.to-u32])
+					(let checked (call accept_planned_function_body (&mut item/context) &nodes &records definition &statements &expressions site_count &contracts))
+					(if checked/error.not-eqz (then (return checked)))))
+			(if canonical_failure/error.not-eqz (then (return canonical_failure)))
 			(return (call body_success site_count))))
 
 	(fn receiver_binding_type
