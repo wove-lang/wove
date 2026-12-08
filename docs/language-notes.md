@@ -483,8 +483,13 @@ owning record: `(let child (& parent/child))` or `(let view &record)`. The refer
 keeps the original place and its exact record type. It owns no fields and holds
 its shared loan until the block ends. Reads and disjoint field updates can
 coexist; moving or mutating the borrowed place or an enclosing owner conflicts
-with the live loan. The binding cannot escape its lexical scope or store the
-reference through `let-mut`.
+with the live loan. An explicit `(&record)` initializer uses `let`.
+
+Admitted mutable pointer values may be replaced only when the replacement's actual referent and every retained
+parent outlive the destination binding. Value copies taken before replacement
+retain their original referents; changing the pointer grants no mutation of a
+shared pointee. A block-local referent cannot escape through a longer-lived
+pointer binding.
 
 In statement position, `(place.set value)` assigns to the same writable place as
 `(set place value)`. This includes scalar bindings, whole owning bindings and
