@@ -12,9 +12,8 @@
 	(use wove-file "../diagnostics/context.wove" (only (type SourceLocation) (type DeclarationConflict) (type DiagnosticContext) no_declaration_conflict declaration_conflict_context))
 	(use wove-file "./failure.wove" (only source_failure_context no_source_failure source_failure admission_reason_context (type SourceFailure)))
 	(use wove-file "./flags.wove" (only (value no_cfg_flags)))
-	(use wove-file "./scan.wove" (only semantic_tree_rows build_prepared_semantic_tree (type SourceNode) (type Token) (type FormCheck)))
+	(use wove-file "./scan.wove" (only (type SourceNode) (type Token) (type FormCheck)))
 	(use wove-file "./prepared.wove" (only prepare_file select_file_facts finish_source_file new_source_facts fact_capacity (type FileFacts) (type SourceFacts)))
-	(use wove-file "./workspace.wove" (only (type SourceWorkspace) prepare_source_workspace empty_source_workspace release_source_workspace))
 	(use wove-file "./selected.wove" (only selection_capacity (type SelectedForm) (type SelectedFile)))
 	(use wove-file "./module.wove" (only form_parts (type SelectedDeclaration) (type FormParts)))
 	(use wove-file "./strings.wove" (only decode_string))
@@ -270,16 +269,10 @@
 			(return (:and (call references_c_header binding) binding/header_known))))
 
 	(struct CScopeTree
-		(@doc "Give a provider's private row range and its binding-local workspace slot; original copied scopes need no workspace.")
+		(@doc "Give one provider's private relocated row range; pristine syntax remains in the invocation's canonical file facts.")
 		(fields
 			(base i32)
-			(rows i32)
-			(workspace u32)))
-
-	(struct CScopeWorkspaces
-		(@doc "Own only the newly reserved provider workspaces for this binding operation; row slots remain stable through owner-table growth.")
-		(fields
-			(entries []SourceWorkspace)))
+			(rows i32)))
 
 	(struct CPrerequisiteRange
 		(@doc "Retain one authored use's prerequisite interval while constructing a complete canonical C scope.")
@@ -1770,7 +1763,7 @@
 
 			(return (call graph_read count 0u32 0u32 0u32))))
 
-	(fn resolve_c_header_operation (params (arena &[]u8) (files &[]SuppliedFile) (source &[]u8) (importer i32) (edge GraphUse) (selectors &[]GraphSelector) (bindings (mut []GraphBinding)) (offset i32) (context SelectionContext) (flags &[]u8)) (returns GraphRead)
+	(fn resolve_c_header_operation (params (arena &[]u8) (files &[]SuppliedFile) (source &[]u8) (importer i32) (edge GraphUse) (selectors &[]GraphSelector) (bindings (mut []GraphBinding)) (offset i32) (context SelectionContext) (flags &[]u8) (syntax (mut []FileFacts))) (returns GraphRead)
 		(@doc "Validate a declared project key or resolve a C header use before checking its members.")
 		(body
 			(let start edge/path_start)
@@ -1796,7 +1789,8 @@
 							&decoded[0u32..key/written]
 							context
 							false
-							&flags))
+							&flags
+							(&mut syntax)))
 					(return
 						(GraphRead:new
 							(reason 0u32)
@@ -1808,7 +1802,13 @@
 							(conflict (call no_declaration_conflict))))))
 
 			(let header
-				(call find_c_header &arena &files &decoded[0u32..key/written] context &flags))
+				(call find_c_header
+					&arena
+					&files
+					&decoded[0u32..key/written]
+					context
+					&flags
+					(&mut syntax)))
 			(let provider header/file)
 			(let error header/error)
 
@@ -1848,7 +1848,8 @@
 					context
 					(&mut visiting)
 					0i32
-					&flags))))
+					&flags
+					(&mut syntax)))))
 
 	(fn pending_c_layout_provider (params (files &[]SuppliedFile) (modules &[]GraphModule) (bindings &[]GraphBinding) (first i32) (end i32)) (returns i32)
 		(@doc "An owning bridge result brings its defining module into the ordinary graph privately.")
@@ -1874,57 +1875,46 @@
 
 			(return -1i32)))
 
-	(fn copy_c_tree (params (view &[]u8) (workspace (mut SourceWorkspace)) (base i32) (source_base u32) (flat (mut []SourceNode))) (returns FormCheck)
-		(@doc "Construct from the retained structural workspace, release it, then copy original rows into the private overlay tree.")
+	(fn copy_c_tree (params (saved &FileFacts) (base i32) (source_base u32) (flat (mut []SourceNode))) (returns FormCheck)
+		(@doc "Copy pristine invocation-owned nodes into the private relocated scope, leaving cached metadata, links and source-relative spans untouched.")
 		(body
-			(let form workspace/form)
-			(let-mut nodes ([]SourceNode:alloc (call semantic_tree_rows form/checked)))
-			(let built
-				(call build_prepared_semantic_tree
-					&view
-					form
-					(&mut nodes)
-					&workspace/offsets
-					(&mut workspace/regions)))
-			(call release_source_workspace (&mut workspace))
+			(let checked saved/parsed/built)
 
-			(if (:eqz built/error)
-				(@doc "Copy only complete source trees; structural failures retain their original evidence.")
-				(then (call copy_tree &nodes (&mut flat) base source_base)))
+			(if (:gtz checked/error)
+				(@doc "Return only the original tree-construction outcome here; stronger metadata diagnostics remain at their existing header-selection boundary.")
+				(then (return checked)))
 
-			(return built)))
+			(let nodes &saved/parsed/nodes)
+			(call copy_tree &nodes (&mut flat) base source_base)
+			(return checked)))
 
-	(fn c_workspace_count (params (workspaces &CScopeWorkspaces)) (returns u32)
-		(@doc "End the shared owner-table view before a new provider workspace may grow it.")
+	(fn c_syntax_rows (params (saved &FileFacts)) (returns i32)
+		(@doc "Read the retained node count through a call-scoped loan before any later provider can prepare a different canonical slot.")
 		(body
-			(let entries &workspaces/entries)
-			(return (:len entries))))
+			(let nodes &saved/parsed/nodes)
+			(return (:to-i32 (:len nodes)))))
 
-	(fn c_workspace_rows (params (workspace &SourceWorkspace)) (returns i32)
-		(@doc "Read retained sizing facts through a call-scoped loan without copying a workspace owner out of its table.")
-		(body
-			(return (:to-i32 (call semantic_tree_rows workspace/form/checked)))))
-
-	(fn extend_c_scope_tree (params (arena &[]u8) (files &[]SuppliedFile) (trees (mut []CScopeTree)) (workspaces (mut CScopeWorkspaces)) (file i32) (next i32)) (returns i32)
-		(@doc "Reserve one checked provider tree the first time a dependency needs that file.")
+	(fn extend_c_scope_tree (params (arena &[]u8) (files &[]SuppliedFile) (trees (mut []CScopeTree)) (syntax (mut []FileFacts)) (file i32) (next i32)) (returns i32)
+		(@doc "Reserve a private row range the first time this scope needs a provider; reuse the invocation-owned immutable source tree.")
 		(body
 			(if (:or (:ltz file) (:gtz trees[(:to-u32 file)]/rows))
 				(@doc "Missing overlays and already loaded files occupy no additional rows.")
 				(then (return next)))
 
 			(let input files[(:to-u32 file)])
-			(let slot (call c_workspace_count &workspaces))
-			(:push
-				workspaces/entries
-				(call prepare_source_workspace &arena[input/source_start..input/source_end]))
-			(let entries &workspaces/entries)
-			(let rows (call c_workspace_rows &entries[slot]))
+			(call prepare_file
+				&arena[input/source_start..input/source_end]
+				input/source_start
+				input/source_end
+				(&mut syntax)
+				(:to-u32 file))
+			(let rows (call c_syntax_rows &syntax[(:to-u32 file)]))
 
 			(if (:or (:ltz rows) (:lt (:sub i32:MAX next) rows))
 				(@doc "The flattened tree must fit in the signed row domain.")
 				(then (return -1i32)))
 
-			(:set trees (:to-u32 file) (CScopeTree:new (base next) (rows rows) (workspace slot)))
+			(:set trees (:to-u32 file) (CScopeTree:new (base next) (rows rows)))
 			(return (:add next rows))))
 
 	(fn write_c_dependency (params (files &[]SuppliedFile) (trees &[]CScopeTree) (use BridgeUse) (selector i32) (definition i32) (include bool) (bindings (mut []GraphBinding)) (count i32) (prerequisite_start i32) (prerequisite_end i32)) (returns GraphRead)
@@ -2046,7 +2036,7 @@
 
 			(return false)))
 
-	(fn bind_c_provider_prerequisites (params (arena &[]u8) (files &[]SuppliedFile) (trees &[]CScopeTree) (use BridgeUse) (bindings (mut []GraphBinding)) (offset i32) (context SelectionContext) (visiting (mut []CScopeVisit)) (depth i32) (flags &[]u8)) (returns GraphRead)
+	(fn bind_c_provider_prerequisites (params (arena &[]u8) (files &[]SuppliedFile) (trees &[]CScopeTree) (use BridgeUse) (bindings (mut []GraphBinding)) (offset i32) (context SelectionContext) (visiting (mut []CScopeVisit)) (depth i32) (flags &[]u8) (syntax (mut []FileFacts))) (returns GraphRead)
 		(@doc "Resolve the defining provider's own prerequisites before emitting its include.")
 		(body
 			(let owner use/owner)
@@ -2116,9 +2106,10 @@
 					context
 					(&mut visiting)
 					depth
-					&flags))))
+					&flags
+					(&mut syntax)))))
 
-	(fn check_c_dependency_constant (params (arena &[]u8) (files &[]SuppliedFile) (trees &[]CScopeTree) (use BridgeUse) (name SourceNode) (offset i32) (capacity u32) (context SelectionContext) (visiting (mut []CScopeVisit)) (depth i32) (flags &[]u8)) (returns GraphRead)
+	(fn check_c_dependency_constant (params (arena &[]u8) (files &[]SuppliedFile) (trees &[]CScopeTree) (use BridgeUse) (name SourceNode) (offset i32) (capacity u32) (context SelectionContext) (visiting (mut []CScopeVisit)) (depth i32) (flags &[]u8) (syntax (mut []FileFacts))) (returns GraphRead)
 		(@doc "Check a private constant through its defining provider's ordinary selection path, including that provider's private type dependencies. Scratch bindings never become consumer exports or numeric facts.")
 		(body
 			(if (call c_scope_visiting &visiting depth use/file use/node)
@@ -2184,7 +2175,8 @@
 					context
 					(&mut visiting)
 					depth
-					&flags))
+					&flags
+					(&mut syntax)))
 
 			(if (:gtz checked/error)
 				(@doc "A missing request retains its importing span; a malformed declaration retains its defining file. Recovery keeps only the real committed binding prefix.")
@@ -2214,7 +2206,7 @@
 
 			(return (call graph_read offset 0u32 0u32 0u32))))
 
-	(fn plan_c_prerequisites (params (arena &[]u8) (files &[]SuppliedFile) (trees &[]CScopeTree) (uses &[]BridgeUse) (length i32) (prerequisites (mut []GraphBinding)) (ranges (mut []CPrerequisiteRange)) (context SelectionContext) (visiting (mut []CScopeVisit)) (depth i32) (flags &[]u8)) (returns GraphRead)
+	(fn plan_c_prerequisites (params (arena &[]u8) (files &[]SuppliedFile) (trees &[]CScopeTree) (uses &[]BridgeUse) (length i32) (prerequisites (mut []GraphBinding)) (ranges (mut []CPrerequisiteRange)) (context SelectionContext) (visiting (mut []CScopeVisit)) (depth i32) (flags &[]u8) (syntax (mut []FileFacts))) (returns GraphRead)
 		(@doc "Check each defining provider once and retain private canonical bindings without changing authored include order.")
 		(body
 			(let-mut count 0i32)
@@ -2234,7 +2226,8 @@
 							context
 							(&mut visiting)
 							depth
-							&flags))
+							&flags
+							(&mut syntax)))
 					(if (:gtz required/error)
 						(then (return required)))
 					(:set
@@ -2246,7 +2239,7 @@
 
 			(return (call graph_read count 0u32 0u32 0u32))))
 
-	(fn extend_c_prerequisite_trees (params (arena &[]u8) (files &[]SuppliedFile) (prerequisites &[]GraphBinding) (length i32) (trees (mut []CScopeTree)) (workspaces (mut CScopeWorkspaces)) (first i32)) (returns i32)
+	(fn extend_c_prerequisite_trees (params (arena &[]u8) (files &[]SuppliedFile) (prerequisites &[]GraphBinding) (length i32) (trees (mut []CScopeTree)) (syntax (mut []FileFacts)) (first i32)) (returns i32)
 		(@doc "Reserve every canonical provider referenced by checked prerequisites before constructing the combined native tree.")
 		(body
 			(let-mut next first)
@@ -2262,7 +2255,7 @@
 							&arena
 							&files
 							(&mut trees)
-							(&mut workspaces)
+							(&mut syntax)
 							binding/owner
 							next))
 					(if (:ltz next)
@@ -2273,7 +2266,7 @@
 							&arena
 							&files
 							(&mut trees)
-							(&mut workspaces)
+							(&mut syntax)
 							binding/native_file
 							next))
 					(if (:ltz next)
@@ -2284,7 +2277,7 @@
 							&arena
 							&files
 							(&mut trees)
-							(&mut workspaces)
+							(&mut syntax)
 							binding/header_file
 							next))
 					(if (:ltz next)
@@ -2295,7 +2288,7 @@
 							&arena
 							&files
 							(&mut trees)
-							(&mut workspaces)
+							(&mut syntax)
 							binding/default_file
 							next))
 					(if (:ltz next)
@@ -2337,7 +2330,7 @@
 
 					(:set index (:inc index))))))
 
-	(fn bind_c_dependencies (params (arena &[]u8) (files &[]SuppliedFile) (trees &[]CScopeTree) (uses &[]BridgeUse) (length i32) (prerequisites &[]GraphBinding) (ranges &[]CPrerequisiteRange) (nodes (mut []SourceNode)) (bindings (mut []GraphBinding)) (offset i32) (context SelectionContext) (visiting (mut []CScopeVisit)) (depth i32) (flags &[]u8)) (returns GraphRead)
+	(fn bind_c_dependencies (params (arena &[]u8) (files &[]SuppliedFile) (trees &[]CScopeTree) (uses &[]BridgeUse) (length i32) (prerequisites &[]GraphBinding) (ranges &[]CPrerequisiteRange) (nodes (mut []SourceNode)) (bindings (mut []GraphBinding)) (offset i32) (context SelectionContext) (visiting (mut []CScopeVisit)) (depth i32) (flags &[]u8) (syntax (mut []FileFacts))) (returns GraphRead)
 		(@doc "Resolve bridge-local type and constant selectors and record their ordered includes before public C bindings.")
 		(body
 			(let-mut count offset)
@@ -2452,7 +2445,8 @@
 											context
 											(&mut visiting)
 											depth
-											&flags))
+											&flags
+											(&mut syntax)))
 									(if (:gtz checked/error)
 										(then (return checked)))
 									(let found
@@ -2592,10 +2586,9 @@
 
 			(return (call graph_read count 0u32 0u32 0u32))))
 
-	(fn bind_c_extended_scope (params (arena &[]u8) (files &[]SuppliedFile) (source &[]u8) (importer i32) (header HeaderMatch) (edge GraphUse) (selectors &[]GraphSelector) (original &[]SourceNode) (uses &[]BridgeUse) (length i32) (trees (mut []CScopeTree)) (bindings (mut []GraphBinding)) (offset i32) (context SelectionContext) (visiting (mut []CScopeVisit)) (depth i32) (flags &[]u8)) (returns GraphRead)
+	(fn bind_c_extended_scope (params (arena &[]u8) (files &[]SuppliedFile) (source &[]u8) (importer i32) (header HeaderMatch) (edge GraphUse) (selectors &[]GraphSelector) (original &[]SourceNode) (uses &[]BridgeUse) (length i32) (trees (mut []CScopeTree)) (bindings (mut []GraphBinding)) (offset i32) (context SelectionContext) (visiting (mut []CScopeVisit)) (depth i32) (flags &[]u8) (syntax (mut []FileFacts))) (returns GraphRead)
 		(@doc "Load dependency trees, restore overlays, and bind private names before checking public members.")
 		(body
-			(let-mut workspaces (CScopeWorkspaces:new (entries ([]SourceWorkspace:alloc 0u32))))
 			(let-mut next (:to-i32 (:len original)))
 			(let-mut index 0i32)
 
@@ -2609,7 +2602,7 @@
 							&arena
 							&files
 							(&mut trees)
-							(&mut workspaces)
+							(&mut syntax)
 							match/file
 							next))
 					(if (:not-ltz next)
@@ -2620,7 +2613,7 @@
 									&arena
 									&files
 									(&mut trees)
-									(&mut workspaces)
+									(&mut syntax)
 									match/default_file
 									next))))
 
@@ -2644,7 +2637,8 @@
 					context
 					(&mut visiting)
 					depth
-					&flags))
+					&flags
+					(&mut syntax)))
 
 			(if (:gtz planned/error)
 				(@doc "A failed prerequisite plan retains its defining diagnostic without publishing scratch bindings.")
@@ -2667,7 +2661,7 @@
 					&prerequisites
 					planned/next
 					(&mut trees)
-					(&mut workspaces)
+					(&mut syntax)
 					next))
 
 			(if (:ltz next)
@@ -2683,11 +2677,10 @@
 					(:set nodes (:to-u32 index) original[(:to-u32 index)])
 					(:set index (:inc index))))
 
-			(let workspace_rows (&mut workspaces/entries))
 			(:set index 0i32)
 
 			(while (:lt index (:to-i32 (:len trees)))
-				(@doc "Build the additional providers in the preassigned row ranges.")
+				(@doc "Copy additional pristine providers into their preassigned private row ranges; scope links never enter the retained syntax.")
 				(body
 					(let tree trees[(:to-u32 index)])
 					(let base tree/base)
@@ -2698,14 +2691,13 @@
 							(let file files[(:to-u32 index)])
 							(let built
 								(call copy_c_tree
-									&arena[file/source_start..file/source_end]
-									(&mut workspace_rows[tree/workspace])
+									&syntax[(:to-u32 index)]
 									base
 									file/source_start
 									(&mut nodes)))
 
 							(if (:gtz built/error)
-								(@doc "A new provider parse error names the provider file.")
+								(@doc "A retained provider source error keeps its original defining file.")
 								(then
 									(return
 										(GraphRead:new
@@ -2755,7 +2747,8 @@
 					context
 					(&mut visiting)
 					depth
-					&flags))
+					&flags
+					(&mut syntax)))
 			(if (:gtz read/error)
 				(then (return read)))
 			(return
@@ -2775,26 +2768,31 @@
 					context
 					&flags))))
 
-	(fn bind_c_header_scope (params (arena &[]u8) (files &[]SuppliedFile) (source &[]u8) (importer i32) (header HeaderMatch) (edge GraphUse) (selectors &[]GraphSelector) (bindings (mut []GraphBinding)) (offset i32) (context SelectionContext) (visiting (mut []CScopeVisit)) (depth i32) (flags &[]u8)) (returns GraphRead)
-		(@doc "Build a temporary tree for each provider in the namespace and keep their original offsets.")
+	(fn bind_c_header_scope (params (arena &[]u8) (files &[]SuppliedFile) (source &[]u8) (importer i32) (header HeaderMatch) (edge GraphUse) (selectors &[]GraphSelector) (bindings (mut []GraphBinding)) (offset i32) (context SelectionContext) (visiting (mut []CScopeVisit)) (depth i32) (flags &[]u8) (syntax (mut []FileFacts))) (returns GraphRead)
+		(@doc "Copy retained pristine provider syntax into private namespace trees and keep each defining source offset.")
 		(body
 			(let primary files[(:to-u32 header/file)])
-			(let-mut primary_workspace
-				(call prepare_source_workspace &arena[primary/source_start..primary/source_end]))
-			(let rows (:to-i32 (call semantic_tree_rows primary_workspace/form/checked)))
+			(call prepare_file
+				&arena[primary/source_start..primary/source_end]
+				primary/source_start
+				primary/source_end
+				(&mut syntax)
+				(:to-u32 header/file))
+			(let rows (call c_syntax_rows &syntax[(:to-u32 header/file)]))
 			(let fallback header/default_file)
 			(let-mut extra 0i32)
-			(let-mut fallback_workspace (call empty_source_workspace))
 
 			(if (:lt -1i32 fallback)
 				(@doc "Only an extending project header contributes bundled fallback rows.")
 				(then
 					(let bundled files[(:to-u32 fallback)])
-					(:set
-						fallback_workspace
-						(call prepare_source_workspace
-							&arena[bundled/source_start..bundled/source_end]))
-					(:set extra (:to-i32 (call semantic_tree_rows fallback_workspace/form/checked)))))
+					(call prepare_file
+						&arena[bundled/source_start..bundled/source_end]
+						bundled/source_start
+						bundled/source_end
+						(&mut syntax)
+						(:to-u32 fallback))
+					(:set extra (call c_syntax_rows &syntax[(:to-u32 fallback)]))))
 
 			(if (:lt (:sub i32:MAX rows) extra)
 				(@doc "Keep both provider trees within signed row indices.")
@@ -2803,8 +2801,7 @@
 			(let-mut flat ([]SourceNode:alloc (:to-u32 (:add rows extra))))
 			(let built
 				(call copy_c_tree
-					&arena[primary/source_start..primary/source_end]
-					(&mut primary_workspace)
+					&syntax[(:to-u32 header/file)]
 					0i32
 					primary/source_start
 					(&mut flat)))
@@ -2828,8 +2825,7 @@
 					(let bundled files[(:to-u32 fallback)])
 					(let inherited
 						(call copy_c_tree
-							&arena[bundled/source_start..bundled/source_end]
-							(&mut fallback_workspace)
+							&syntax[(:to-u32 fallback)]
 							rows
 							bundled/source_start
 							(&mut flat)))
@@ -2853,19 +2849,13 @@
 						(:add rows header/default_node))))
 
 			(let-mut trees ([]CScopeTree:alloc (:len files)))
-			(:set
-				trees
-				(:to-u32 header/file)
-				(CScopeTree:new (base 0i32) (rows rows) (workspace 0u32)))
+			(:set trees (:to-u32 header/file) (CScopeTree:new (base 0i32) (rows rows)))
 			(let-mut fallback_row -1i32)
 
 			(if (:not-ltz fallback)
 				(@doc "The fallback scope follows the primary tree when an overlay is active.")
 				(then
-					(:set
-						trees
-						(:to-u32 fallback)
-						(CScopeTree:new (base rows) (rows extra) (workspace 0u32)))
+					(:set trees (:to-u32 fallback) (CScopeTree:new (base rows) (rows extra)))
 					(:set fallback_row (:add rows header/default_node))))
 
 			(let capacity
@@ -2882,7 +2872,8 @@
 					fallback_row
 					context
 					(&mut uses)
-					&flags))
+					&flags
+					(&mut syntax)))
 
 			(if (:gtz plan/error)
 				(@doc "Preserve dependency lookup errors at their own source locations.")
@@ -2928,7 +2919,8 @@
 							context
 							(&mut visiting)
 							(:inc depth)
-							&flags))))
+							&flags
+							(&mut syntax)))))
 
 			(return
 				(call bind_c_members
@@ -3420,7 +3412,8 @@
 													(&mut bindings)
 													binding_count
 													context
-													&flags))
+													&flags
+													(&mut facts/files)))
 											(let error bound/error)
 
 											(if (:eq error 16u32)
