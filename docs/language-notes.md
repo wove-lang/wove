@@ -1422,6 +1422,24 @@ This preference is independent of
 `integerReceivers`, enabled by default, disabled by `--no-defaults`, and
 suppressed by the explicit numeric receiver policy.
 
+`format --inferred-operations` (profile `format.inferredOperations`) omits a
+value operation's namespace when the existing first-operand catalog selects
+the same operation. For example, a compound `(u32:add left right)` can become
+`(:add left right)`, and `(u64:to-u32 value)` can become `(:to-u32 value)`.
+Selected receiver, field, index and range spellings keep priority. This rule
+is enabled by default and disabled by `--no-inferred-operations`,
+`--no-defaults`, or the explicit numeric receiver policy.
+
+Constructors, destination-directed conversions such as `int:convert`, byte
+decoders, range predicates such as `u32:fits`, and checked arithmetic with a
+writeback place retain their explicit type information. Nonscalar operations
+whose first receiver is a projection or indexed place also keep the namespace
+needed by existing place admission. Opaque metadata
+payloads remain unchanged. In inactive bodies, enabling this rule may retain
+an existing parsed receiver operation as an inferred prefix without inventing
+a checked namespace; strict expansion and unspecialized generic templates
+keep their existing fact requirements.
+
 `format --git-changed` (profile `format.gitChanged: true`) narrows the normal
 formatter selection to Git's staged, unstaged and untracked files. Profile and
 CLI exclusions still apply, including to untracked files; ignored untracked
