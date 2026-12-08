@@ -11,6 +11,7 @@
 	(use wove-file "./doc_strings.wove" (only is_doc_string render_doc_token))
 
 	(use wove-file "./headers.wove" (only header_next))
+	(use wove-file "./constructors.wove" (only constructor_containers constructor_following_line))
 
 	(use wove-file "./types.wove" (only (type CompactType) compact_type_plan compact_operand))
 
@@ -53,6 +54,23 @@
 					(spacing.set RenderGap:alloc)))
 			(return (call render_source_token &source (&mut output) terminal/start end spacing cursor))))
 
+	(fn render_tree_gap
+		(:doc "Retain existing gap precedence and start following siblings at their own depth after a constructor block.")
+		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32)
+			(start u32) (previous u32) (previous_end u32) (previous_node SourceNode)
+			(depth i32) (options RenderOptions) (containers &[]bool)) (returns RenderGap)
+		(body
+			(let gap (call render_source_gap &source &nodes node kind start previous previous_end previous_node depth options))
+			(if
+				(:doc "Other selected rules keep their existing blank lines; a compact follower gets one new line.")
+				(options/constructor_lines.and gap/lines.eqz)
+				(then
+					(if
+						(:doc "Constructor-containing sibling expressions finish before their following ordinary operands.")
+						(call constructor_following_line &source &nodes node kind start previous previous_end previous_node &containers)
+						(then (return (RenderGap:new (lines 1u32) (padding depth.to-u32)))))))
+			(return gap)))
+
 	(fn render_source_tree
 		(:doc "Preserve the established raw layout for callers that do not select optional formatting rules.")
 		(params (source &[]u8) (nodes &[]SourceNode) (output (mut []u8)))
@@ -79,6 +97,9 @@
 			(let-mut previous_node root)
 			(let-mut depth 0i32)
 			(let-mut written 0u32)
+			(let-mut line_indent 0u32)
+			(let containers (call constructor_containers &source &nodes options/constructor_lines))
+			(let-mut constructor_shifts ([]i32:alloc (if options/constructor_lines (then nodes.len) (else 0u32))))
 			(while
 				(:doc "Parent links schedule pending closers without recursion or a separate stack.")
 				index.gtz
@@ -96,7 +117,8 @@
 						(:doc "A compact chain emits one whole atom or its prefix plus compound opener.")
 						plan/active
 						(then
-							(let gap (call render_source_gap &source &nodes node kind start previous previous_end previous_node depth options))
+							(let gap (call render_tree_gap &source &nodes node kind start previous previous_end previous_node depth options &containers))
+							(if gap/lines.gtz (then (set line_indent gap/padding)))
 							(let next (call render_compact_type &source &nodes index plan (&mut output) gap written))
 							(if next/error.gtz (then (return next)))
 							(written.set next/written)
@@ -121,7 +143,8 @@
 									(start.set end.dec)
 									(depth.set depth.dec))
 								(else (if (kind.eq 40u32) (then (end.set start.inc)))))
-							(let gap (call render_source_gap &source &nodes node kind start previous previous_end previous_node depth options))
+							(let gap (call render_tree_gap &source &nodes node kind start previous previous_end previous_node depth options &containers))
+							(if gap/lines.gtz (then (set line_indent gap/padding)))
 							(let next (if
 								(:doc "Only doc payload strings choose a delimiter; every other token keeps its original spelling.")
 								(options/doc_strings.and (call is_doc_string &source &nodes node))
@@ -129,6 +152,17 @@
 								(else (call render_source_token &source (&mut output) start end gap written))))
 							(if next/error.gtz (then (return next)))
 							(written.set next/written)))
+					(if
+						(:doc "Constructor-containing forms indent from their actual header line; restore surrounding expression depth after each closer.")
+						options/constructor_lines
+						(then
+							(if
+								(:doc "Inline calls, bindings and field wrappers share the constructor's visual header depth without changing unrelated expressions.")
+								((kind.eq 40u32).and containers[index.to-u32])
+								(then
+									(constructor_shifts.set index.to-u32 (depth.sub line_indent.to-i32))
+									(set depth line_indent.to-i32)))
+							(if (kind.eq 41u32) (then (set depth (depth.add constructor_shifts[index.to-u32]))))))
 					(previous.set kind)
 					(previous_end.set end)
 					(previous_node.set node)
