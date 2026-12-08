@@ -1119,6 +1119,13 @@ toward the target; metadata text, indivisible tokens and declaration headers are
 not split. `--no-defaults` suppresses the built-in width while explicit profile
 or argv values still apply.
 
+`wovec format --doc-spacing` (profile `format.docSpacing`) puts one blank line
+between sibling forms when either directly owns `:doc` metadata. It is enabled
+by default, disabled by `--no-doc-spacing` or `--no-defaults`, and independent
+of function spacing and metadata-line selection. Nested documentation does not
+document its containing statement, and metadata examples remain opaque. Container
+closers and attached receiver suffixes stay tight.
+
 `wovec format --metadata-lines` places each metadata entry on its own line,
 including `:callers`, unknown entries and metadata inside functions. Ordinary
 operands following metadata start on the next line; enclosing closing
