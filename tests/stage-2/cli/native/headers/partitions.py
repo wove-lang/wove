@@ -1,25 +1,42 @@
 # Copyright (c) 2026 wove contributors
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Distribute the full Make work inventory without changing context identities."""
+"""Rotate native header contexts before selecting complete CI work partitions."""
 
+from pathlib import Path
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "support"))
+from work_partitions import select_work as select_units
 
-# Round-robin intact context units and auxiliary targets from one shared inventory.
+
+# Rotate each contiguous header group so four CI partitions do not inherit fixed internal-index stripes.
+def rotated_work(inventory):
+	ordered = []
+	index = group = 0
+	while index < len(inventory):
+		prefix, separator, context = inventory[index].rpartition("/")
+		if prefix.startswith("test-native-header/") and separator:
+			end = index + 1
+			while end < len(inventory) and inventory[end].rpartition("/")[0] == prefix:
+				end += 1
+			block = inventory[index:end]
+			rotation = group % len(block)
+			ordered.extend(block[-rotation:] + block[:-rotation])
+			group += 1
+			index = end
+		else:
+			ordered.append(inventory[index])
+			index += 1
+	return ordered
+
+
+# The selected context's original denominator and auxiliary work remain unchanged.
 def select_work(index, count, inventory):
-	index, count = int(index), int(count)
-	if count < 1 or not 1 <= index <= count:
-		raise ValueError("header CI partition requires COUNT > 0 and 1 <= INDEX <= COUNT")
-	if not inventory or len(set(inventory)) != len(inventory):
-		raise ValueError("header CI inventory must be nonempty and contain unique targets")
-	selected = inventory[index - 1::count]
-	if not selected:
-		raise ValueError("header CI partition selects no work")
-	return selected
+	return select_units(index, count, rotated_work(inventory))
 
 
-# Failed selection emits no targets, so Make cannot fall back to its default goal.
+# Fail before recursive Make can interpret an empty selection as its default goal.
 def main():
 	try:
 		if len(sys.argv) < 3:
