@@ -3078,9 +3078,21 @@ the bridge, and failure-output contents remain unspecified.
 Both fixture origins include the actual declaring header on Darwin and Linux.
 They compare native status/errno and outside canaries for zero, ordinary,
 maximum and over-limit counts, plus post-call reuse, permission rejection and
-original-width count bounds. Other members such as `getrandom` and `GRND_*`
-flags remain separate member coverage; this slice does not claim the entire
-header.
+original-width count bounds.
+
+The Linux `getrandom` follow-up retains canonical `unistd.Size` and
+`unistd.SignedSize`, native flag values, and the same checked writable-byte
+adapter. Its result is one native signed byte count or error with errno: no
+complete-read loop, automatic retry or getentropy-style size cap is added.
+`GRND_NONBLOCK`, `GRND_RANDOM` and optional `GRND_INSECURE` retain native
+availability and caller-owned flag/security decisions.
+
+Both origins use nonblocking native controls for zero, small and larger views,
+allow valid partial/error outcomes, inspect only successful returned prefixes,
+and retain outside canaries and storage reuse. Invalid-flag errors are compared
+with native C; no random-byte equality/statistics or deliberate blocking/entropy
+depletion is used. Darwin absence is checked separately from actual Linux
+execution. This provider still does not claim the entire header.
 
 ## Connected socket byte transfers
 
