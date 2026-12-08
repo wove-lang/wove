@@ -596,8 +596,19 @@ an implementation gap, including moving a by-value Holder formal into a mutable
 local before following its stored pointer. Existing whole-value transport and
 transparent whole returns remain supported. An opaque nonaffine shared wrapper
 cannot forward alongside exclusive arguments without its own complete mapping
-proof. Helper reference results `&Carrier` and `(mut Carrier)` remain closed,
-including unused and specialized result declarations.
+proof.
+
+An ordinary helper may return the same Carrier target as its declared borrowed
+source. Use `(returns &Window (from window))` with an `&Window` or `(mut Window)`
+source, or `(returns (mut Window) (from window))` with a `(mut Window)` source.
+Direct reborrows, immutable aliases and finite synchronous helper forwarding
+preserve the exact target and its complete current field payload. A shared result
+caps permission; a mutable result retains exclusive access. Each result keeps the
+source slot and all field parents alive, and pointee fields keep their owners.
+The same checks apply to imported, specialized and unused declarations.
+
+Returning a selected stored or inline Carrier target, a local or consumed source,
+an unresolved recursive result, or a reassigned mutable alias remains unsupported.
 
 
 ## Record options

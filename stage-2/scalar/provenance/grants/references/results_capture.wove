@@ -1,0 +1,116 @@
+(module scalar_reference_result_capture
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Retain exact ordinary reference-result declarations and original canonical returns. The first admission proves an unchanged borrowed target; selected subobjects and unresolved result cycles stay closed.")
+
+	(use wove-file "../../../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../../function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
+	(use wove-file "../../../flow.wove" (only (type ScalarStatement)))
+	(use wove-file "../../../expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../../../records.wove" (only (type ScalarRecord) is_place_reference is_mutable_place_reference place_reference_target is_exclusive_carrier))
+	(use wove-file "./paths_capture.wove" (only capture_reference_path_with_results))
+	(use wove-file "./graph.wove" (only (type ReferenceContractGraph) (type ReferenceResult) (type ReferenceReturn)
+		reference_contract_node reference_contract_count reference_contract_formal reference_result reference_return_count reference_return_at reference_result_count reference_result_at
+		intern_reference_formal_with_access intern_reference_edge require_reference_contract
+		(value contract_formal) (value contract_reborrow) (value contract_result) (value contract_dereference)))
+
+	(fn capture_reference_result
+		(:doc "Only an exact fixed Wove declaration with an explicit borrowed Carrier source can propose an unchanged-target certificate. Return operands and ordered current associations remain mandatory.")
+		(params (graph (mut ReferenceContractGraph)) (records &[]ScalarRecord) (parameters &[]ScalarParameter)
+			(function i32) (caller ScalarFunction)) (returns bool)
+		(body
+			(if ((call is_place_reference caller/result).not) (then (return false)))
+			(let target (call place_reference_target &records caller/result))
+			(if ((call is_exclusive_carrier &records target).not) (then (return false)))
+			(let parameter caller/return_source)
+			(let-mut lender 0u32)
+			(if
+				(:doc "An invalid source remains an unresolved declaration rather than disappearing from unused-function validation.")
+				((parameter.not-ltz.and (parameter.to-u32.lt parameters.len)).and
+					((parameter.not-lt caller/params).and (parameter.lt (caller/params.add caller/arity))))
+				(then (set lender parameters[parameter.to-u32]/type)))
+			(let first (call reference_return_count &graph))
+			(graph/results.push (ReferenceResult:new (function function) (body caller/body) (parameter parameter) (lender lender)
+				(type caller/result) (target target) (path 0u32) (first first) (count 0u32) (resolved false)))
+			(if (((call is_place_reference lender).not).or ((call place_reference_target &records lender).not-eq target)) (then (return true)))
+			(if ((call is_mutable_place_reference caller/result).and ((call is_mutable_place_reference lender).not)) (then (return true)))
+			(let root (call intern_reference_formal_with_access (&mut graph) parameter lender (call is_mutable_place_reference lender)))
+			(let demanded (call intern_reference_edge (&mut graph) root 0i32 contract_dereference target))
+			(let required (call require_reference_contract (&mut graph) demanded))
+			(let-mut row (call reference_contract_node &graph root))
+			(set row/referenced true)
+			(graph/nodes.set root row)
+			(return true)))
+
+	(fn capture_reference_return
+		(:doc "Capture each original canonical return inside the existing body pass, including unused declarations. An unknown operand remains a failed candidate, never a vacuous certificate.")
+		(params (graph (mut ReferenceContractGraph)) (nodes &[]SourceNode) (records &[]ScalarRecord)
+			(statements &[]ScalarStatement) (expressions &[]ScalarExpression) (parameters &[]ScalarParameter)
+			(functions &[]ScalarFunction) (function i32) (caller ScalarFunction) (site i32)) (returns void)
+		(body
+			(let result (call reference_result &graph function))
+			(if result/function.ltz (then (return)))
+			(let value statements[site.to-u32]/value)
+			(let contract (call capture_reference_path_with_results (&mut graph) &nodes &records &statements &expressions &parameters &functions caller value expressions.len))
+			(graph/returns.push (ReferenceReturn:new (function function) (site site) (value value) (contract contract)))
+			(let-mut row result)
+			(set row/count row/count.inc)
+			(for
+				(:doc "Update only this exact instantiated function; equal signatures in different generic or imported instances remain independent.")
+				(let index) (range 0u32 (call reference_result_count &graph))
+				(body
+					(let entry (call reference_result_at &graph index))
+					(if (entry/function.eq function) (then (graph/results.set index row) (return)))))))
+
+	(fn unchanged_reference_result_source
+		(:doc "Prove the same original pointer target through immutable copies, permission reductions and already resolved ordinary helper results. Stored-field selection and address adapters require a later distinct route proof.")
+		(params (graph &ReferenceContractGraph) (identity u32) (parameter i32) (remaining u32)) (returns bool)
+		(body
+			(if (identity.eqz.or remaining.eqz) (then (return false)))
+			(let node (call reference_contract_node &graph identity))
+			(if (node/kind.eq contract_formal) (then (return (node/parameter.eq parameter))))
+			(if
+				(:doc "A permission-reducing reborrow retains its original physical target. This changes neither slot identity nor its eventual lifetime obligations.")
+				(node/kind.eq contract_reborrow)
+				(then (return (call unchanged_reference_result_source &graph node/parent parameter remaining.dec))))
+			(if (node/kind.not-eq contract_result) (then (return false)))
+			(let callee (call reference_result &graph node/ordinal))
+			(if ((callee/resolved.not.or (callee/parameter.not-eq node/parameter)).or (callee/type.not-eq node/type)) (then (return false)))
+			(return (call unchanged_reference_result_source &graph node/parent parameter remaining.dec))))
+
+	(fn resolve_reference_results
+		(:doc "Resolve a finite declaration frontier without expanding helper substitutions or replaying bodies. A dependency becomes usable only after all of its actual canonical returns agree; recursive or unknown result dependencies remain unresolved.")
+		(params (graph (mut ReferenceContractGraph)) (records &[]ScalarRecord)) (returns void)
+		(body
+			(let-mut changed true)
+			(while
+				(:doc "Each certificate changes from unresolved to resolved at most once. No visiting state or return-source union supplies successful proof.")
+				changed
+				(body
+					(set changed false)
+					(for
+						(:doc "Only an exact borrowed source with the same nominal target and legal output permission enters the candidate frontier.")
+						(let index) (range 0u32 (call reference_result_count &graph))
+						(body
+							(let entry (call reference_result_at &graph index))
+							(if (entry/resolved.or entry/count.eqz) (then (continue)))
+							(if (((call is_place_reference entry/lender).not).or ((call place_reference_target &records entry/lender).not-eq entry/target)) (then (continue)))
+							(if ((call is_mutable_place_reference entry/type).and ((call is_mutable_place_reference entry/lender).not)) (then (continue)))
+							(let-mut valid true)
+							(let limit (call reference_return_count &graph))
+							(if ((entry/first.gt limit).or (entry/count.gt (limit.sub entry/first))) (then (continue)))
+							(for
+								(:doc "Every original return must name this one actual source target. A differing, unknown or unresolved path closes the declaration, including when never called.")
+								(let offset) (range 0u32 entry/count)
+								(body
+									(let returned (call reference_return_at &graph (entry/first.add offset)))
+									(if (returned/function.not-eq entry/function) (then (set valid false) (break)))
+									(let node (call reference_contract_node &graph returned/contract))
+									(if ((node/type.not-eq entry/type).or ((call unchanged_reference_result_source &graph returned/contract entry/parameter (call reference_contract_count &graph)).not)) (then (set valid false)))))
+							(if valid.not (then (continue)))
+							(let-mut resolved entry)
+							(set resolved/path (call reference_contract_formal &graph entry/parameter))
+							(set resolved/resolved true)
+							(graph/results.set index resolved)
+							(set changed true)))))))
+)
