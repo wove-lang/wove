@@ -1349,7 +1349,9 @@ retain their explicit form. This rule is enabled by default and follows the same
 
 `format --field-paths` (profile `format.fieldPaths`) joins projections from named
 receivers: `(struct:get value field)` becomes `value/field`. Nested named
-projections compose into one path. Metadata-bearing and computed-receiver
+projections compose into one path, including after an enabled array index:
+`(struct:get items[index] field)` becomes `items[index]/field`.
+Metadata-bearing and parenthesized computed-receiver
 projections retain their explicit form. The rule is enabled by default and can
 be selected independently after `--no-defaults`.
 
