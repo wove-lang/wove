@@ -1020,6 +1020,13 @@ retain their values. Named integer bounds such as `i32:MIN`, `i32:MAX` and
 `u32:MAX-I32` retain their names in every formatting mode, including
 `--no-defaults`.
 
+Caller metadata refresh is off by default. `wovec format --callers` or profile
+`format.callers: true` opts into adding and refreshing `:callers` entries for a
+complete discovered project. `--no-callers` overrides an enabled profile.
+Without this option, existing entries retain their contents and missing entries
+are left absent. Explicit file selections remain outside the complete-project
+refresh boundary; an opted-in refresh reports a skipped notice for them.
+
 Explicit files load their imports for checking without making those imports
 formatting targets. In inactive platform, test or disabled bodies, enabled
 receiver and nominal-constructor shorthand preferences may render the admitted
