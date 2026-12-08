@@ -23,6 +23,8 @@
 	(use wove-file "../../json/text.wove" (only (as json_keyword write_fragment)))
 
 	(use wove-file "../edits.wove" (only (type SourceEdit)))
+	(use wove-file "./compact/model.wove" (only (type CompactOptions) compact_enabled))
+	(use wove-file "./parsed.wove" (only (type ParsedHead) no_parsed_head parsed_format_head write_parsed_suffix))
 
 	(let assignment "set")
 	(let native_conversion "int:convert ")
@@ -184,10 +186,37 @@
 				-1i32 0u32 &edits 0i32 &replacement (&mut output)))))
 
 	(fn write_canonical_tree_with_edits
-		(:doc "Visit original semantic links without recursion, source whitespace, or optimized expression replacement; metadata payloads remain opaque data.")
+		(:doc "Keep strict canonical consumers independent of all optional shorthand preferences.")
 		(params (source &[]u8) (nodes &[]SourceNode) (expressions &[]ScalarExpression)
 			(records &[]ScalarRecord) (root i32) (file i32) (base u32)
 			(edits &[]SourceEdit) (count i32) (replacement &[]u8) (output (mut []u8))) (returns CanonicalResult)
+		(body (return (call write_format_tree_with_edits &source &nodes &expressions &records root
+			file base &edits count &replacement CompactOptions:alloc (&mut output)))))
+
+	(fn unresolved_format_head
+		(:doc "A committed head always follows canonical expansion; selected parsed roles apply only where that exact decision is absent.")
+		(params (source &[]u8) (nodes &[]SourceNode) (expressions &[]ScalarExpression)
+			(index i32) (options CompactOptions)) (returns ParsedHead)
+		(body
+			(let absent (call no_parsed_head))
+			(if (index.ltz.or (call compact_enabled options).not) (then (return absent)))
+			(let form nodes[index.to-u32])
+			(if ((form/kind.not-eq 40u32).or form/first_child.ltz) (then (return absent)))
+			(let head nodes[form/first_child.to-u32])
+			(let fact expressions[form/first_child.to-u32])
+			(if
+				(:doc "Retained checked decisions always take precedence over a parsed spelling.")
+				(call is_receiver_head head/kind)
+				(then (if (fact/kind.not-eqz.or fact/target.gtz) (then (return absent))))
+				(else
+					(if ((head/kind.not-eq type_new_head).or expressions[index.to-u32]/kind.gtz) (then (return absent)))))
+			(return (call parsed_format_head &source &nodes form options))))
+
+	(fn write_format_tree_with_edits
+		(:doc "Visit original semantic links without recursion, source whitespace, or optimized expression replacement; metadata payloads remain opaque data.")
+		(params (source &[]u8) (nodes &[]SourceNode) (expressions &[]ScalarExpression)
+			(records &[]ScalarRecord) (root i32) (file i32) (base u32)
+			(edits &[]SourceEdit) (count i32) (replacement &[]u8) (options CompactOptions) (output (mut []u8))) (returns CanonicalResult)
 		(body
 			(let-mut current nodes[root.to-u32]/first_child)
 			(let-mut closing false)
@@ -199,6 +228,7 @@
 				(current.gt root)
 				(body
 					(let node nodes[current.to-u32])
+					(let parsed (if opaque.ltz (then (call unresolved_format_head &source &nodes &expressions current options)) (else (call no_parsed_head))))
 					(let allocation_element (if
 						(:doc "Only executable type receivers translate descriptor qualifiers into explicit allocation element operands.")
 						opaque.ltz
@@ -227,7 +257,7 @@
 						(:doc "Close exactly the form previously entered, including synthetic wrappers whose original spans contain no parentheses.")
 						closing
 						(then
-							(if (replaced.not.and allocation_element.ltz) (then (written.set (call write_byte (&mut output) written 41u8))))
+							(if ((replaced.not.and allocation_element.ltz).and parsed/bare.not) (then (written.set (call write_byte (&mut output) written 41u8))))
 							(if (opaque.eq current) (then (opaque.set -1i32)))
 							(opening.set false))
 						(else
@@ -241,12 +271,20 @@
 										allocation_element.gtz
 										(then (current.set allocation_element) (opening.set true) (continue)))
 									(if (opaque.ltz.and (call is_metadata_form &source &nodes node)) (then (opaque.set current)))
-									(written.set (call write_byte (&mut output) written 40u8))
+									(if parsed/bare.not (then (written.set (call write_byte (&mut output) written 40u8))))
 									(if written/complete.not (then (return (call canonical_result written/next (if (written/error.gt 1u8) (then written/error.to-u32) (else 16u32)) node))))
-									(current.set node/first_child)
+									(current.set (if (parsed/operand.not-ltz.and parsed/nominal.not) (then parsed/operand) (else node/first_child)))
 									(opening.set true)
 									(continue)))
-							(written.set (call write_canonical_leaf &source &nodes &expressions &records current opaque.not-ltz (&mut output) written))
+							(let parent (if opaque.ltz (then (call unresolved_format_head &source &nodes &expressions node/parent options)) (else (call no_parsed_head))))
+							(if
+								(:doc "An unresolved nominal head retains its parsed type qualifier without choosing an unchecked struct or enum namespace.")
+								(parent/nominal.and (nodes[node/parent.to-u32]/first_child.eq current))
+								(then
+									(let qualifier nodes[parent/operand.to-u32])
+									(written.set (call write_fragment (&mut output) written &source[qualifier/start..qualifier/end]))
+									(written.set (call write_parsed_suffix &source parent (&mut output) written)))
+								(else (written.set (call write_canonical_leaf &source &nodes &expressions &records current opaque.not-ltz (&mut output) written))))
 							(opening.set false)))
 					(if
 						(:doc "Insert new callers metadata only at its checked name or metadata boundary, never within an expression.")
@@ -262,7 +300,18 @@
 										((edit/file.eq file).and ((edit/start.eq edit/end).and ((edit/start.add base).eq node/end)))
 										(then (written.set (call write_fragment (&mut output) written &replacement[edit/replacement_start..edit/replacement_end]))))))))
 					(if written/complete.not (then (return (call canonical_result written/next (if (written/error.gt 1u8) (then written/error.to-u32) (else 16u32)) node))))
-					(closing.set node/next_sibling.ltz)
-					(current.set (if closing (then node/parent) (else node/next_sibling)))))
+					(let parent (if opaque.ltz (then (call unresolved_format_head &source &nodes &expressions node/parent options)) (else (call no_parsed_head))))
+					(let-mut sibling node/next_sibling)
+					(if
+						(:doc "The receiver is visited first, then its suffix, attached metadata and remaining operands, each exactly once.")
+						((parent/operand.eq current).and parent/nominal.not)
+						(then
+							(written.set (call write_parsed_suffix &source parent (&mut output) written))
+							(let head nodes[nodes[node/parent.to-u32]/first_child.to-u32])
+							(sibling.set head/next_sibling)))
+					(if (sibling.not-ltz.and (sibling.eq parent/operand)) (then (sibling.set nodes[sibling.to-u32]/next_sibling)))
+					(if written/complete.not (then (return (call canonical_result written/next 16u32 node))))
+					(closing.set sibling.ltz)
+					(current.set (if closing (then node/parent) (else sibling)))))
 			(return (call canonical_result written/next 0u32 nodes[root.to-u32]))))
 )

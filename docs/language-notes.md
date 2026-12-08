@@ -1011,9 +1011,14 @@ still applies. Metadata payloads remain descriptive data, and literal contents
 retain their values.
 
 Explicit files load their imports for checking without making those imports
-formatting targets. Required operation or type facts must be available. An
-unproved generic or inactive receiver reports its original source span instead
-of retaining shorthand. Every selected replacement is staged before publication;
+formatting targets. In inactive platform, test or disabled bodies, enabled
+receiver and nominal-constructor shorthand preferences may render the admitted
+parsed IR roles without resolving their type. Their operands and metadata still
+pass through IR serialization and the selected rules; source expression text is
+not copied as a substitute. Disabling the corresponding preference, including
+with `--no-defaults`, requires complete facts for explicit expansion. Unproved
+generic templates retain their existing missing-facts diagnostic. An unavailable
+required fact reports its original source span. Every selected replacement is staged before publication;
 a canonical or semantic failure leaves all selected files unchanged. Filesystem
 publication still verifies each target's identity and preserves existing modes.
 
