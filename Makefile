@@ -503,7 +503,7 @@ test-stage-2-provenance-sets: $(STAGE2)/provenance/sets $(STAGE2)/provenance/val
 	@status=0; "$(STAGE2)/provenance/grants" || status=$$?; test "$$status" -eq 42
 
 # Preserve one exclusive obligation through transfer, suspension, scope ownership and finite branch flow.
-$(STAGE2)/provenance/grants: tests/stage-2/provenance_sets/grants.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+$(STAGE2)/provenance/grants: tests/stage-2/provenance_sets/grants.wove tests/stage-2/provenance_sets/current_keeper.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	mkdir -p "$(@D)"
 	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags \
 		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
