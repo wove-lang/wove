@@ -82,6 +82,13 @@ TAG = re.compile("@?" + WORD.pattern + "|" + QUALIFIED_PART + ":" + QUALIFIED_PA
 	+ r"|\[\](?::" + QUALIFIED_PART + r")?|&(?:mut)?")
 # Only compiler-needed constructor spellings enter the existing array family.
 ARRAY_CONSTRUCTOR_OPERATIONS = frozenset(("new", "repeat", "alloc", "try-alloc"))
+# Admit only inferred operations backed by the seed's existing typed lowering.
+INFERRED_OPERATIONS = frozenset((
+	"add", "sub", "mul", "div", "rem", "inc", "dec", "and", "or", "xor", "not",
+	"eq", "not-eq", "lt", "le", "gt", "ge", "not-lt", "not-gt",
+	"eqz", "not-eqz", "ltz", "not-ltz", "gtz", "not-gtz", "lez", "shl", "shr",
+	"to-i32", "to-u32", "to-i64", "to-u64", "len", "set", "push",
+))
 NUL_OR_ESCAPED_BACKSLASH = re.compile(r"\\\\|\\0")
 
 
@@ -222,6 +229,10 @@ def read_form(children: list[Node], line: int, parents: list[tuple[int, list[Nod
 		tag = identifier(head, PATH_RECEIVER_HEAD)
 	elif isinstance(head, Atom) and LITERAL_RECEIVER_HEAD.fullmatch(head.text):
 		tag = identifier(head, LITERAL_RECEIVER_HEAD)
+	# Inferred executable heads do not reopen the obsolete colon metadata grammar.
+	elif (isinstance(head, Atom) and not head.quoted
+			and head.text.startswith(":") and head.text[1:] in INFERRED_OPERATIONS):
+		tag = head.text
 	else:
 		tag = identifier(head, TAG)
 	# The old attachment forms are reserved so they fail at their old spelling.

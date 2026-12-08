@@ -996,6 +996,9 @@ class FunctionEmitter:
 	# Normalize field paths and type-directed receivers to their canonical forms.
 	def access_form(self, node: Node) -> Node:
 		node = shared_borrow_form(node)
+		# Inferred heads select the same canonical operation as a typed receiver.
+		if isinstance(node, Form) and node.tag.startswith(":"):
+			return self.inferred_form(node)
 		# Index reads reuse canonical typed evaluation; the isolated probe publishes no runtime work.
 		if isinstance(node, IndexedReceiver):
 			receiver = node.receiver
@@ -1075,6 +1078,24 @@ class FunctionEmitter:
 				probe.receiver_values[id(receiver)] = value
 				kind = value.kind
 		return self.receiver_form(kind, operations[-1], receiver, node)
+
+	# Resolve the first operand's type without publishing evaluation or reading an owner as a value.
+	def inferred_form(self, node: Form) -> Form:
+		# Whole-place replacement must also restore a moved owner without reading its old value.
+		if node.tag == ":set" and len(node.operands) == 2:
+			return replace(node, tag="set")
+		# An operation requires a receiver before its canonical handler checks the remaining operands.
+		if not node.operands:
+			raise SourceError(node.line)
+		receiver, *operands = node.operands
+		operation = node.tag[1:]
+		# Array observations and mutation retain the existing named-place and ownership checks.
+		if operation in ("len", "set", "push"):
+			_, value = self.project(receiver, named=True)
+			kind = value.kind
+		else:
+			kind = self.receiver_probe().expression(receiver).kind
+		return self.receiver_form(kind, operation, receiver, replace(node, operands=tuple(operands)))
 
 	# Reuse checked conversion for the native-source receivers adopted by compiler source.
 	def receiver_form(self, kind: Type, operation: str, receiver: Node, node: Form) -> Form:
