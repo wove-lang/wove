@@ -33,7 +33,7 @@ def environment_name(node: Form) -> str | None:
 	name = None
 	# Only an immutable Wove binding can select its initializer from the environment.
 	for metadata in node.metadata:
-		if metadata.tag != ":pragma":
+		if metadata.tag != "@pragma":
 			continue
 		# Unknown pragmas remain opaque to this binding-specific check.
 		for directive in metadata.operands:

@@ -11,7 +11,7 @@ agents. Its self-hosted compiler emits C.
 - **A textual AST.** Tagged forms give agents a regular structure to read and edit.
 - **Explicit ownership.** Moves and borrows make access visible. The compiler
   handles cleanup.
-- **Expectations in the source.** `:expect` links code to tests and issues so agents
+- **Expectations in the source.** `@expect` links code to tests and issues so agents
   can find what a change must preserve.
 - **Structured diagnostics.** Errors include source spans in JSON by default.
   Use `--human` to read them in the terminal.
@@ -29,7 +29,7 @@ Save this as `checks.wove`.
 ```wove
 (module checks
     (fn allocation_smoke
-        (:pragma (test))
+        (@pragma (test))
         (params) (returns void)
         (body
             (let data ([]:alloc u8 1i32))

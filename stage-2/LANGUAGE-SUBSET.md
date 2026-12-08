@@ -19,8 +19,8 @@ helper. A `void` helper can use `(return)` or fall through.
 Put the name immediately after `module`, `fn`, `struct`, `let`, or
 `let-mut`. Named forms attach metadata anywhere after the name, including
 between operands and after the last operand. For example,
-`(let index (:doc "Initial index.") 42i32)` and
-`(let index 42i32 (:doc "Initial index."))` declare the same value.
+`(let index (@doc "Initial index.") 42i32)` and
+`(let index 42i32 (@doc "Initial index."))` declare the same value.
 Fields and function parameters still use their name as the head.
 
 The seed excludes test declarations before opening providers or binding
@@ -77,7 +77,7 @@ module containing the embed. An immutable binding with known byte-string
 contents can also supply the path, including an imported name or local alias.
 The embed operation's module remains its path base.
 
-The native compiler accepts `(:pragma (env "NAME"))` on immutable byte-view
+The native compiler accepts `(@pragma (env "NAME"))` on immutable byte-view
 bindings. It checks the ordinary initializer's type and ownership first, then
 selects immutable static bytes from one invocation snapshot. A local fallback
 can be any ordinarily valid shared-byte expression. An absent selector leaves
@@ -94,7 +94,7 @@ still be the ordinary byte value of an environment-backed binding; selecting
 an environment value skips that fallback's file read. Without an override,
 using the payload itself as another embed's path is unresolved at that operand.
 
-The seed accepts `(:pragma (env "NAME"))` on immutable module bindings with a
+The seed accepts `(@pragma (env "NAME"))` on immutable module bindings with a
 quoted-string fallback initializer. It snapshots the compilation environment
 once and stores the selected bytes as static immutable data. Absence uses the
 ordinary initializer; an explicitly empty value remains empty. An embed of an

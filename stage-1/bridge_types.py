@@ -76,7 +76,7 @@ def read_native_type(node: Form) -> tuple[str, dict[str, Node] | None]:
 
 # Expose bridge pragmas without interpreting unrelated metadata.
 def native_pragmas(node: Form) -> Iterator[Form]:
-	return (form(operand) for entry in node.metadata if entry.tag == ":pragma" for operand in entry.operands)
+	return (form(operand) for entry in node.metadata if entry.tag == "@pragma" for operand in entry.operands)
 
 
 # Read a fixed C function's signature and original symbol before resolving its types.

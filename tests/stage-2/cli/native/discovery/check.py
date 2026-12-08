@@ -16,8 +16,8 @@ from artifacts import generation_snapshot
 
 CHAIN_LENGTH = 140
 METADATA = '''
-	(:copyright "Copyright (c) 2026 wove contributors")
-	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 '''
 
 

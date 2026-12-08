@@ -9,6 +9,12 @@ Expanded rules and current limitations. Start with the [quick reference](../QUIC
 
 [Function values](#function-values) · [Generic operations](#generic-operations) · [Generic struct fields](#generic-struct-fields) · [Integer bounds](#integer-bounds) · [Arrays and borrows](#arrays-and-borrows) · [Record options](#record-options) · [Worker pools](#worker-pools) · [C interop](#c-interop) · [Timing](#timing)
 
+Metadata entries use `(@name ...)` for both built-in and custom names. The
+entry belongs to its enclosing form regardless of its position among the
+ordinary operands; quoted payload text remains data. The old `(:name ...)`
+spelling is rejected. Colons continue to separate explicit type operations,
+such as `(u32:add left right)` and `([]:len bytes)`.
+
 ## Function values
 
 A concrete `fn-type` or its named alias can be stored in a struct field,
@@ -816,7 +822,7 @@ A native function can declare type parameters before its runtime signature field
 
 ```wove
 (fn checked_add
-    (:pragma (c-ext-macro))
+    (@pragma (c-ext-macro))
     (generic (type R) (type A) (type B))
     (c-name "ckd_add")
     (params (result (mut R)) (left A) (right B))
@@ -1091,7 +1097,7 @@ retain their values. Named integer bounds such as `i32:MIN`, `i32:MAX` and
 `--no-defaults`.
 
 Caller metadata refresh is off by default. `wovec format --callers` or profile
-`format.callers: true` opts into adding and refreshing `:callers` entries for a
+`format.callers: true` opts into adding and refreshing `@callers` entries for a
 complete discovered project. `--no-callers` overrides an enabled profile.
 Without this option, existing entries retain their contents and missing entries
 are left absent. Explicit file selections remain outside the complete-project
@@ -1120,14 +1126,14 @@ not split. `--no-defaults` suppresses the built-in width while explicit profile
 or argv values still apply.
 
 `wovec format --doc-spacing` (profile `format.docSpacing`) puts one blank line
-between sibling forms when either directly owns `:doc` metadata. It is enabled
+between sibling forms when either directly owns `@doc` metadata. It is enabled
 by default, disabled by `--no-doc-spacing` or `--no-defaults`, and independent
 of function spacing and metadata-line selection. Nested documentation does not
 document its containing statement, and metadata examples remain opaque. Container
 closers and attached receiver suffixes stay tight.
 
 `wovec format --metadata-lines` places each metadata entry on its own line,
-including `:callers`, unknown entries and metadata inside functions. Ordinary
+including `@callers`, unknown entries and metadata inside functions. Ordinary
 operands following metadata start on the next line; enclosing closing
 parentheses may stay attached. The profile field is `format.metadataLines`.
 
@@ -1237,11 +1243,11 @@ their layout, and metadata examples and record fields keep their spelling.
 This rule is enabled by default and can be isolated with `--no-defaults`.
 
 `format --expect-lines` (profile `format.expectLines`) puts each direct `tests`
-and `issues` entry inside `:expect` on its own line, preserving entry order and
+and `issues` entry inside `@expect` on its own line, preserving entry order and
 payloads. It is enabled by default and can be isolated with `--no-defaults`.
 
 `format --doc-strings` (profile `format.docStrings`) uses double quotes for
-single-line `:doc` text and backticks when its decoded value contains LF.
+single-line `@doc` text and backticks when its decoded value contains LF.
 Backticks inside raw text are doubled. An escaped carriage return keeps quoted
 spelling because raw strings normalize CR to LF; the decoded text is preserved.
 Other string roles are unchanged. This rule is enabled by default and can be
@@ -1252,10 +1258,10 @@ to that enclosing form, independently of names, header slots and ordinary
 operands. Metadata entries retain their authored order; ordinary children also
 retain their order. Nested metadata remains attached to its own form.
 
-For example, `(if (size.lt 32u32) (:doc "Small input") (then ...))` and
-`(if (:doc "Small input") (size.lt 32u32) (then ...))` describe the same control.
-Likewise, `(struct S (fields ...) (:doc "Record"))` and
-`(struct (:doc "Record") S (fields ...))` describe the same named struct.
+For example, `(if (size.lt 32u32) (@doc "Small input") (then ...))` and
+`(if (@doc "Small input") (size.lt 32u32) (then ...))` describe the same control.
+Likewise, `(struct S (fields ...) (@doc "Record"))` and
+`(struct (@doc "Record") S (fields ...))` describe the same named struct.
 A name or other required ordinary operand is still required. Metadata content,
 shape and applicability checks are unchanged; placement itself is unrestricted.
 The formatter chooses a consistent presentation without narrowing this grammar.

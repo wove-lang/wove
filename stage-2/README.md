@@ -126,7 +126,7 @@ keeps its order, parent link, spelling, and original byte span.
 | Code | Failure | Primary span |
 | --- | --- | --- |
 | 12 | Invalid head spelling | The head atom |
-| 13 | Misplaced metadata entry | The colon-prefixed head atom |
+| 13 | Misplaced metadata entry | The at-sign-prefixed head atom |
 | 14 | Retired `with-meta` or `meta` form | The head atom |
 | 19 | Missing or invalid module name | The module form or invalid name operand |
 | 22 | Missing or invalid function name | The function form or invalid name operand |
@@ -491,10 +491,10 @@ arguments for an executable root, where `main` follows the C ABI rules.
 The single-file probe assigns file identity 0 to the input.
 The header gives the caller count, view-relative span, error, line, and
 column. A successful result contains a `declaration` form with computed
-`:callers` metadata and the declaration's identity. Each `call-site` gives
+`@callers` metadata and the declaration's identity. Each `call-site` gives
 caller and callee file and node identities, their source names, and the
 original file-relative span. A function with no incoming calls has
-`(:callers)`. The [caller fixtures](../tests/stage-2/source_callers.tsv)
+`(@callers)`. The [caller fixtures](../tests/stage-2/source_callers.tsv)
 check repeated sites, an empty result, bootstrap selection, and file offsets
 after layout and module-name changes.
 
@@ -504,14 +504,14 @@ including an empty list for an uncalled function. For example, the second
 call to a callee from `dispatch` is recorded as follows.
 
 ```wove
-(:callers (call-site "src/main.wove" dispatch 2))
+(@callers (call-site "src/main.wove" dispatch 2))
 ```
 
 The quoted path is relative to the project directory. The ordinal counts
 calls to the same defining function in the caller's source order, so aliases
 share a destination and reflow preserves each locator. Entries are ordered
 by caller path and source position. Replacements change only the attached
-`:callers` forms. A partial graph skips the rewrite and a failed check
+`@callers` forms. A partial graph skips the rewrite and a failed check
 returns its diagnostic. Both leave source and saved callers intact.
 
 Use `--graph-caller-edits ENTRY SCRATCH PROJECT {complete|partial} BYTES EDITS (IDENTITY PATH FILE)...`
@@ -573,7 +573,7 @@ default. Presentation options preserve the same snapshot and completion contract
 ## Expectation inspection
 
 Use `--graph-expect ENTRY SCRATCH FILE NAME CAPACITY (IDENTITY PATH FILE)...`
-with the supplied-graph probe to read `:expect` links attached to a
+with the supplied-graph probe to read `@expect` links attached to a
 selected declaration by its declared name. `FILE` selects a virtual path
 row and may identify an alias of the same source file. Use
 `--graph-expect-link ENTRY SCRATCH issue LINK CAPACITY (IDENTITY PATH FILE)...`
@@ -581,7 +581,7 @@ or replace `issue` with `test` to find the owners of an exact link value.
 A compact `gh:` reference and its full URL are distinct link spellings.
 
 Each link row gives the canonical file identity, file-local declaration
-row, and half-open byte spans for the name, attached `:expect` form, and
+row, and half-open byte spans for the name, attached `@expect` form, and
 link token. The row also reports the kind, name, and original token text.
 The reverse query visits active files in supplied table order and
 declarations in source order. A repeated link retains every occurrence.
@@ -688,12 +688,12 @@ Use `wovec format -- FILE` for a filename that starts with a dash. The command
 validates the whole source tree and preserves inactive forms, unresolved
 import spellings, and raw literal bytes. Formatting needs no Clang.
 With no explicit file operands, the formatter also attempts to refresh
-`:callers` from one checked graph of all discovered roots and their active
+`@callers` from one checked graph of all discovered roots and their active
 imports. This uses the effective profile's `check` selection, including its
 build-mode C flags and definitions. Calls through import aliases identify
 the defining function. Caller occurrences retain
 source order, stale lists are replaced, and uncalled active functions receive
-`(:callers)`. Inactive declarations and unrelated metadata keep their raw
+`(@callers)`. Inactive declarations and unrelated metadata keep their raw
 contents.
 
 Explicit operands are a partial selection and preserve saved caller lists.

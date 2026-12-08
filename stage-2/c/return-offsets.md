@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Native pointer-result offsets
 
-A fixed synchronous C function can attach `(:pragma (c-ext-return-offset input))`
+A fixed synchronous C function can attach `(@pragma (c-ext-return-offset input))`
 to return an ordinary `(optional u32)` value. `input` names one shared,
 nonnullable formal already prepared by `c-ext-cstr` or
 `c-ext-terminated-array`. The latter retains every element type admitted by

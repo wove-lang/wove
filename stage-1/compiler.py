@@ -2664,7 +2664,7 @@ def metadata_enabled(node: Form, *, selectable: bool = False) -> bool:
 	# Other metadata entries and unknown pragma payloads stay opaque to Stage 1.
 	for entry in node.metadata:
 		# Only pragma entries affect selection.
-		if entry.tag != ":pragma":
+		if entry.tag != "@pragma":
 			continue
 		# Validate every known directive, including those after an exclusion.
 		for directive in entry.operands:
