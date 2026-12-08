@@ -1,0 +1,98 @@
+(module format_git_status
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Decode Git porcelain v1 NUL records as path data, preserving destination order and arbitrary path bytes.")
+
+	(struct GitPath
+		(:doc "Locate one destination path in the retained complete status response.")
+		(fields (start u32) (end u32)))
+
+	(struct GitStatus
+		(:doc "Expose destinations only after every status and rename-origin record has been validated.")
+		(fields (paths []GitPath) (count u32) (valid bool)))
+
+	(let status_codes " MADRCUT")
+
+	(fn failed_status
+		(:doc "Discard all decoded destinations when any status record is malformed.")
+		(params) (returns GitStatus)
+		(body (return (GitStatus:new (paths ([]GitPath:alloc 0)) (count 0u32) (valid false)))))
+
+	(fn status_code
+		(:doc "Accept documented tracked status codes; untracked records are checked as their exact question-mark pair.")
+		(params (byte u8)) (returns bool)
+		(body
+			(for (let code) &status_codes (body (if (byte.eq code) (then (return true)))))
+			(return false)))
+
+	(fn path_end
+		(:doc "Find a path terminator without interpreting embedded whitespace, quotes or non-ASCII bytes.")
+		(params (bytes &[]u8) (start u32)) (returns u32)
+		(body
+			(let-mut end start)
+			(while
+				(:doc "The full response length is a failure sentinel distinct from any NUL terminator.")
+				(end.lt bytes.len)
+				(body
+					(if bytes[end].eqz (then (return end)))
+					(end.set end.inc)))
+			(return end)))
+
+	(fn git_relative_path
+		(:doc "Require a nonempty worktree-relative path with ordinary components before any native path lookup.")
+		(params (bytes &[]u8) (start u32) (end u32)) (returns bool)
+		(body
+			(if ((end.not-lt bytes.len).or (start.not-lt end)) (then (return false)))
+			(let-mut component start)
+			(let-mut at start)
+			(while
+				(:doc "Git emits normalized relative components; reject absolute, empty, dot and parent components in malformed responses.")
+				(at.not-gt end)
+				(body
+					(if
+						(:doc "A slash or the final NUL completes exactly one nonempty path component.")
+						((at.eq end).or (bytes[at].eq 47u8))
+						(then
+							(let width (at.sub component))
+							(if width.eqz (then (return false)))
+							(if ((width.eq 1u32).and (bytes[component].eq 46u8)) (then (return false)))
+							(if ((width.eq 2u32).and ((bytes[component].eq 46u8).and (bytes[component.inc].eq 46u8))) (then (return false)))
+							(component.set at.inc)))
+					(at.set at.inc)))
+			(return true)))
+
+	(fn decode_git_status
+		(:doc "Validate complete XY-space-path-NUL records, consuming the extra origin after each rename or copy destination.")
+		(params (bytes &[]u8)) (returns GitStatus)
+		(body
+			(let-mut paths ([]GitPath:alloc (bytes.len.div 5u32)))
+			(let-mut count 0u32)
+			(let-mut at 0u32)
+			(while
+				(:doc "No destination escapes until even the last record has valid framing and a complete path.")
+				(at.lt bytes.len)
+				(body
+					(if ((bytes.len.sub at).lt 5u32) (then (return (call failed_status))))
+					(let x bytes[at])
+					(let y bytes[at.inc])
+					(let untracked ((x.eq 63u8).and (y.eq 63u8)))
+					(if
+						(:doc "Tracked pairs must contain a change; unknown codes and non-space separators are malformed.")
+						((bytes[(at.add 2u32)].not-eq 32u8).or (untracked.not.and
+							(((call status_code x).not).or (((call status_code y).not).or ((x.eq 32u8).and (y.eq 32u8))))))
+						(then (return (call failed_status))))
+					(let start (at.add 3u32))
+					(let end (call path_end &bytes start))
+					(if ((call git_relative_path &bytes start end).not) (then (return (call failed_status))))
+					(paths.set count (GitPath:new (start start) (end end)))
+					(count.set count.inc)
+					(at.set end.inc)
+					(if
+						(:doc "NUL mode emits a rename or copy destination first, followed by its original path without an arrow.")
+						(((x.eq 82u8).or (x.eq 67u8)).or ((y.eq 82u8).or (y.eq 67u8)))
+						(then
+							(let origin_end (call path_end &bytes at))
+							(if ((call git_relative_path &bytes at origin_end).not) (then (return (call failed_status))))
+							(at.set origin_end.inc)))))
+			(return (GitStatus:new (paths (move paths)) (count count) (valid true)))))
+)
