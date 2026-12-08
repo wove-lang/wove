@@ -88,6 +88,7 @@ INFERRED_OPERATIONS = frozenset((
 	"eq", "not-eq", "lt", "le", "gt", "ge", "not-lt", "not-gt",
 	"eqz", "not-eqz", "ltz", "not-ltz", "gtz", "not-gtz", "lez", "shl", "shr",
 	"to-i32", "to-u32", "to-i64", "to-u64", "len", "set", "push", "get", "remove",
+	"is-null", "unwrap",
 ))
 NUL_OR_ESCAPED_BACKSLASH = re.compile(r"\\\\|\\0")
 
@@ -216,6 +217,12 @@ def read_form(children: list[Node], line: int, parents: list[tuple[int, list[Nod
 	if not children:
 		raise SourceError(line)
 	head, *children = children
+	# A formatted outer array prefix wraps the already parsed nested allocation receiver.
+	if (isinstance(head, Atom) and not head.quoted and head.text == "[]"
+			and children and isinstance(children[0], ArrayConstructorHead)
+			and children[0].operation == "alloc"):
+		constructor = children.pop(0)
+		head = replace(constructor, receiver=wrap_type_prefix(constructor.receiver, ("[]",), head.line))
 	array_constructor = head if isinstance(head, ArrayConstructorHead) else None
 	indexed = head if isinstance(head, IndexedReceiver) else None
 	# Only a parsed postfix suffix can introduce this internal receiver head.
