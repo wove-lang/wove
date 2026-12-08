@@ -999,17 +999,29 @@ separate. `clock` and `CLOCKS_PER_SEC` use canonical `time.ClockTicks`
 
 ## Native scheduling parameters and message-queue attributes
 
-The Linux `sched.h` slice includes complete native `Parameters`
-(`struct sched_param`) with its standard `sched_priority` field,
-`sched_getparam`, `sched_setparam`, `sched_setscheduler` and
+The shared `sched.h` slice includes complete native `Parameters`
+(`struct sched_param`) with its standard `sched_priority` field on Darwin and
+Linux. The Linux process entry points are `sched_getparam`, `sched_setparam`, `sched_setscheduler` and
 `sched_rr_get_interval`. The interval uses the canonical `time.Stamp`
 representation. Query fixtures compare current native priority/interval records
 against C; setter failure fixtures use an invalid process identifier, preserving
 raw status and `errno` without changing another process's scheduling policy.
 The inspected Darwin header does not declare this function family, so these
-provider members retain Linux cfg guards. Affinity sets remain separate.
+process functions retain Linux cfg guards. Affinity sets remain separate.
 [LLVM scheduling checklist](https://libc.llvm.org/headers/sched.html) ·
 [GNU native scheduling reference](https://sourceware.org/glibc/manual/latest/html_node/Basic-Scheduling-Functions.html)
+
+`pthread_getschedparam` writes independent exclusive policy and canonical
+`sched.Parameters` outputs for a valid live `pthread.Thread`.
+`pthread_setschedparam` borrows that same record as shared input for the
+synchronous native call. Both preserve native integer error-number results,
+errno behavior and privilege rules without extending thread lifetime.
+The current-thread fixture compares policy, priority and native status, reapplies
+only the existing settings, and verifies state after reapplication and an
+invalid-policy request. It uses no realtime policy changes, expired identifiers
+or timing thresholds. Both provider origins retain canonical identity,
+shared-input/exclusive-output permissions and disjoint output storage.
+[Native pthread scheduling contract](https://man7.org/linux/man-pages/man3/pthread_setschedparam.3.html)
 
 Linux `mq_setattr` accepts a shared native `Attributes` record and an optional,
 disjoint mutable previous-attributes loan. The fixture toggles `O_NONBLOCK` on
