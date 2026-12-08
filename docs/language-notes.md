@@ -489,7 +489,7 @@ Mutable transport, storage and cleanup retain their existing type rules.
 ### Move-only borrowed Carriers
 
 An ordinary Wove struct can retain mutable array views and mutable references
-to ordinary nonaffine values. Such a struct is a move-only borrowed Carrier:
+to ordinary Wove values, including borrowed Carriers. Such a struct is a move-only borrowed Carrier:
 
 ```wove
 (struct Window (fields (bytes (mut ([] u8)))))
@@ -565,9 +565,20 @@ these requirements, including through existing shared wrapper formals. Mutable,
 reassigned or ambiguous delegated aliases and recursive paths that follow
 stored pointers remain unsupported. Unused recursive reference fields do not
 require traversing their targets.
-Stored mutable references to affine pointees and helper results `&Carrier` or
-`(mut Carrier)` remain closed, including unused and specialized declarations.
-Direct Carrier-reference helper parameters retain the supported rules above.
+An initialized stored mutable Carrier reference retains one unique pointer
+occurrence. Moving its containing value transfers that occurrence, while the
+referenced Carrier keeps ownership of its own field capabilities. Reading,
+writing and direct synchronous delegation recheck the actual target and effective
+outer permission. A live child suspends the pointer, its required containing
+selector and every selected target field; lexical retirement restores access
+only through surviving parents. Imported and specialized pointer fields use
+the same rules, and unused recursive reference types do not expand their targets.
+
+A helper may receive a direct reborrow of the actual referenced Carrier. The
+complete mutable caller/formal occurrence mapping needed to receive a whole
+Holder and then follow its mutable Carrier field is still an implementation gap.
+That boundary stays closed, as do helper reference results `&Carrier` and
+`(mut Carrier)`, including unused and specialized result declarations.
 
 
 ## Record options
