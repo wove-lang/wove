@@ -1247,7 +1247,9 @@ and suffixed-literal receivers can shorten. Metadata-free operations without
 remaining arguments become atoms, allowing `hash/used.inc.inc`; operations
 with arguments keep their parentheses, so a compound first operand stays
 explicit. Metadata keeps its owner and order. Float operations and byte-view
-decoders retain their explicit namespace. The profile field is
+decoders retain their explicit namespace. Range predicates such as
+`(u32:fits written)` also remain explicit: `u32` selects the destination range,
+independently of the type of `written`. The profile field is
 `format.integerReceivers`; it is enabled by default, disabled with
 `--no-integer-receivers` or `--no-defaults`, and suppressed by
 `--numeric-receivers explicit`.
