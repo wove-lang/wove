@@ -2294,7 +2294,8 @@ that an entire header is complete.
 | `spawn.h` extensions in the disabled note | The ordinary directory, closefrom and inherited-descriptor actions are exposed by #1239 using existing contracts and actual header availability. Screen scheduling separately. Darwin architecture/port APIs still need their native types, output arrays and retained exception-port contracts; those requirements do not apply to ordinary file actions. |
 | `stdio.h` `NULL` | Use literal `null` or the canonical `<stddef.h>` `NULL` operand witness for a nullable C formal. This is not a general pointer-valued global; no additional stdio declaration is exposed. |
 | `stdio.h` `tmpnam` | Native constant caller-buffer extents and owned result snapshots are supported. This obsolescent name generator remains unbound; generating a name does not reserve a file. Prefer `tmpfile`, `mkstemp`, or `mkdtemp`. |
-| `stdio.h` `setbuf`, `setvbuf` | Track buffer storage retained until the stream closes. |
+| `stdio.h` `setbuf`, `setvbuf`, and caller-backed `fmemopen` | Track caller buffer loans retained by the native stream until close. Ordinary checked call-scoped extents do not supply this generic retained-loan contract. |
+| `stdio.h` `open_memstream` and `getline` | Dynamic memory streams retain pointer/size output-slot addresses through future flush/close and transfer a separate allocation to the caller. Reusable line input needs reallocating in/out buffer ownership, failure cleanup and counted byte access; existing empty pointer-slot initialization is not reusable replacement. |
 | `stdio.h` `sprintf`, `fscanf`, `scanf`, and `sscanf` | Bound the unbounded output of `sprintf` and model format-directed writable tail arguments for the scanning functions. |
 | `stdio.h` `vfprintf`, `vprintf`, `vsprintf`, `vsnprintf`, `vfscanf`, `vscanf`, and `vsscanf` | Represent native `va_list` storage and `va_copy` or `va_end` lifetime rules alongside the format contracts. |
 | `sys/stat.h` timestamp aliases and host extensions | The Linux view projects `st_atim`/`st_mtim`/`st_ctim`; Darwin projects `st_*timespec`. Alternate C aliases overlap that storage, and Clang owns profile-dependent projections. Host extensions retain separate ownership, record and member-coverage requirements. |
@@ -2931,6 +2932,24 @@ caller-buffer contract described above. The historical forced-NULL proof stays
 NULL-only; it is not qualification of the caller-buffer form. The current
 terminal group qualifies caller storage and the authored nullable input
 contract together.
+
+## Descriptor-backed stdio streams
+
+`fdopen` uses canonical `stdio.File`, the existing scalar descriptor convention
+and checked call-scoped mode bytes. Native success adopts the exact descriptor
+without duplication; ordinary File cleanup closes it. Failure leaves descriptor
+cleanup with the caller. This does not add ownership tracking to scalar integers.
+Callers must not close or reuse a successfully adopted descriptor independently.
+
+Both provider origins use actual anonymous-file descriptors, native reference
+status/errno and a public C consumer. The fixture observes exact adoption,
+nontruncating `w+`, stream positioning/read/write, normal/early/explicit cleanup,
+failed adoption with caller cleanup and pre-entry mode/view rejection. Native
+visibility and existing File lifetime restrictions remain unchanged. Caller-backed
+memory streams and buffering retain the separate
+[generic lifetime gaps](#archived-disabled-material).
+
+[Native descriptor-stream contract](https://man7.org/linux/man-pages/man3/fopen.3.html).
 
 ## Explicit stdio stream locks and unlocked byte I/O
 
