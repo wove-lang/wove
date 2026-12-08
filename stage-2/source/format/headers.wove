@@ -4,23 +4,23 @@
 	(:doc "Select authored header operands without modifying source-tree links or spans.")
 
 	(use wove-file "../scan.wove" (only (type SourceNode) head_matches first_ordinary_child
-		inside_function_body inside_module_initializer is_metadata_form declaration_context is_wove_name (value fn_head)))
+		inside_function_body inside_module_initializer is_metadata_form declaration_context is_wove_name (value fn_head) (value for_head)))
 	(use wove-file "./model.wove" (only (type RenderOptions)))
 
 	(let if_word "if")
 	(let while_word "while")
 
 	(fn condition_operand
-		(:doc "Find the first ordinary operand of an executable if or while, excluding metadata examples and record fields.")
+		(:doc "Find the first ordinary operand of an executable if, while or for, excluding metadata examples and record fields.")
 		(params (source &[]u8) (nodes &[]SourceNode) (owner SourceNode) (options RenderOptions)) (returns i32)
 		(body
 			(if ((options/condition_headers.not).or (owner/kind.not-eq 40u32)) (then (return -1i32)))
 			(let head nodes[owner/first_child.to-u32])
-			(if (((call head_matches &source head &if_word).or (call head_matches &source head &while_word)).not) (then (return -1i32)))
+			(if ((((call head_matches &source head &if_word).or (call head_matches &source head &while_word)).or (call head_matches &source head &for_head)).not) (then (return -1i32)))
 			(let operand (call first_ordinary_child &source &nodes head))
 			(if operand.ltz (then (return -1i32)))
 			(if
-				(:doc "A one-value record initializer named if or while does not have a control arm.")
+				(:doc "A one-value record initializer named after a control tag does not have a control arm.")
 				((call first_ordinary_child &source &nodes nodes[(call condition_last &source &nodes operand).to-u32]).ltz)
 				(then (return -1i32)))
 			(if
@@ -50,6 +50,21 @@
 						(then (break)))
 					(current.set next)))
 			(return current)))
+
+	(fn iteration_operand
+		(:doc "Select the iterable after a for binding, skipping metadata attached to the loop.")
+		(params (source &[]u8) (nodes &[]SourceNode) (owner SourceNode) (first i32)) (returns i32)
+		(body
+			(if ((call head_matches &source nodes[owner/first_child.to-u32] &for_head).not) (then (return -1i32)))
+			(return (call first_ordinary_child &source &nodes nodes[(call condition_last &source &nodes first).to-u32]))))
+
+	(fn selected_control_operand
+		(:doc "Match one selected control operand or its attached receiver suffixes by original span.")
+		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (first i32)) (returns bool)
+		(body
+			(if first.ltz (then (return false)))
+			(return ((node/start.not-lt nodes[first.to-u32]/start).and
+				(node/start.not-gt nodes[(call condition_last &source &nodes first).to-u32]/start)))))
 
 	(struct FunctionHeader
 		(:doc "Select existing name, generic, parameter and return siblings for an actual function declaration.")
@@ -168,13 +183,15 @@
 			(if condition.ltz (then (return -1i32)))
 			(if (node/start.eq nodes[owner/first_child.to-u32]/start) (then (return -1i32)))
 			(if (node/start.eq nodes[condition.to-u32]/start) (then (return 0i32)))
-			(let last (call condition_last &source &nodes condition))
-			(if ((node/start.gt nodes[condition.to-u32]/start).and (node/start.not-gt nodes[last.to-u32]/start))
+			(let iterable (call iteration_operand &source &nodes owner condition))
+			(if (iterable.not-ltz.and (node/start.eq nodes[iterable.to-u32]/start)) (then (return 0i32)))
+			(if ((call selected_control_operand &source &nodes node condition).or
+				(call selected_control_operand &source &nodes node iterable))
 				(then (return 2i32)))
 			(return 1i32)))
 
 	(fn header_next
-		(:doc "Visit the selected condition before metadata, then preserve every remaining sibling in authored order.")
+		(:doc "Visit selected control operands before metadata, then preserve every remaining sibling in authored order.")
 		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (options RenderOptions)) (returns i32)
 		(body
 			(if node/parent.ltz (then (return node/next_sibling)))
@@ -185,15 +202,25 @@
 			(if condition.ltz (then (return node/next_sibling)))
 			(let head nodes[owner/first_child.to-u32])
 			(if (node/start.eq head/start) (then (return condition)))
-			(let last (call condition_last &source &nodes condition))
+			(let first_last (call condition_last &source &nodes condition))
+			(let iterable (call iteration_operand &source &nodes owner condition))
+			(if
+				(:doc "A for header continues from its completed binding to the iterable before any loop metadata.")
+				(iterable.not-ltz.and (node/start.eq nodes[first_last.to-u32]/start))
+				(then (return iterable)))
+			(let last (if iterable.ltz (then first_last) (else (call condition_last &source &nodes iterable))))
 			(let-mut next node/next_sibling)
 			(if
-				(:doc "Completing the condition resumes the original sibling chain immediately after the tag.")
+				(:doc "Completing the control header resumes the original sibling chain immediately after the tag.")
 				(node/start.eq nodes[last.to-u32]/start)
 				(then (next.set head/next_sibling)))
 			(if
-				(:doc "The condition is emitted exactly once even when it originally followed metadata.")
+				(:doc "The first operand is emitted exactly once even when it originally followed metadata.")
 				(next.eq condition)
+				(then (next.set nodes[first_last.to-u32]/next_sibling)))
+			(if
+				(:doc "Skip the already emitted iterable while retaining metadata between the binding and iterable.")
+				(iterable.not-ltz.and (next.eq iterable))
 				(then (next.set nodes[last.to-u32]/next_sibling)))
 			(return next)))
 
@@ -217,9 +244,9 @@
 						(then (return true)))
 					(let condition (call condition_operand &source &nodes owner options))
 					(if
-						(:doc "An exact original span identifies the selected direct condition.")
-					(condition.not-ltz.and ((current/start.not-lt nodes[condition.to-u32]/start).and
-						(current/start.not-gt nodes[(call condition_last &source &nodes condition).to-u32]/start)))
+						(:doc "Original spans identify the condition or both selected for operands without absorbing intervening metadata.")
+						(condition.not-ltz.and ((call selected_control_operand &source &nodes current condition).or
+							(call selected_control_operand &source &nodes current (call iteration_operand &source &nodes owner condition))))
 						(then (return true)))
 					(current.set owner)))
 			(return false)))
