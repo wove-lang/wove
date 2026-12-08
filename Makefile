@@ -472,7 +472,7 @@ $(STAGE2)/generics/callable-capacity: tests/stage-2/generics/callable_capacity.w
 .PHONY: test-stage-2-provenance-sets
 test-stage-2-language: test-stage-2-provenance-sets
 test-stage-2-provenance-sets: $(STAGE2)/provenance/sets $(STAGE2)/provenance/values \
-	$(STAGE2)/provenance/flow $(STAGE2)/provenance/scope $(STAGE2)/provenance/capture \
+	$(STAGE2)/provenance/flow $(STAGE2)/provenance/scope $(STAGE2)/provenance/capture $(STAGE2)/provenance/backing \
 	$(STAGE2)/provenance/loans $(STAGE2)/provenance/context $(STAGE2)/provenance/evaluation \
 	$(STAGE2)/provenance/leaf $(STAGE2)/provenance/record $(STAGE2)/provenance/inline $(STAGE2)/provenance/array $(STAGE2)/provenance/order \
 	$(STAGE2)/provenance/complete $(STAGE2)/provenance/walk $(STAGE2)/provenance/lifetime \
@@ -482,6 +482,7 @@ test-stage-2-provenance-sets: $(STAGE2)/provenance/sets $(STAGE2)/provenance/val
 	@status=0; "$(STAGE2)/provenance/flow" || status=$$?; test "$$status" -eq 42
 	@status=0; "$(STAGE2)/provenance/scope" || status=$$?; test "$$status" -eq 42
 	@status=0; "$(STAGE2)/provenance/capture" || status=$$?; test "$$status" -eq 42
+	@status=0; "$(STAGE2)/provenance/backing" || status=$$?; test "$$status" -eq 42
 	@status=0; "$(STAGE2)/provenance/loans" || status=$$?; test "$$status" -eq 42
 	@status=0; "$(STAGE2)/provenance/context" || status=$$?; test "$$status" -eq 42
 	@status=0; "$(STAGE2)/provenance/evaluation" || status=$$?; test "$$status" -eq 42
@@ -535,6 +536,13 @@ $(STAGE2)/provenance/scope: tests/stage-2/provenance_sets/scope.wove stage-2/sca
 
 # Resolve current transitive heap captures without changing prior immutable snapshots or unrelated values.
 $(STAGE2)/provenance/capture: tests/stage-2/provenance_sets/capture.wove stage-2/scalar/provenance/capture.wove stage-2/scalar/provenance/scope.wove stage-2/scalar/provenance/flow.wove stage-2/scalar/provenance/values.wove stage-2/scalar/provenance/sets.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
+# Keep current result backing distinct from passive history through optional unwrap and another helper.
+$(STAGE2)/provenance/backing: tests/stage-2/provenance_sets/backing.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	mkdir -p "$(@D)"
 	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags \
 		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
