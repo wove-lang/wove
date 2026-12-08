@@ -1102,6 +1102,9 @@ class FunctionEmitter:
 		if operation in ("len", "set", "push", "remove"):
 			_, value = self.project(receiver, named=True)
 			kind = value.kind
+		# Optional binding receivers reuse their declared type without reading or consuming the owner.
+		elif operation in ("is-null", "unwrap"):
+			kind = self.binding(receiver, read=True).value.kind
 		# Projection can inspect an array owner or compute a copyable record without publishing effects.
 		elif operation == "get":
 			_, value = self.receiver_probe().project(receiver)
