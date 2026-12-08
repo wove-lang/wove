@@ -1576,3 +1576,23 @@ Focused public cases preserve imported UTF-8/CRLF spans, count-before-predicate
 and exclusion precedence, exact output framing and existing artifacts. Packet
 controls retain owned snapshots, capacity boundaries and malformed-context
 fallbacks; existing semantic controls retain valid all/any and test selection.
+
+## Unsupported cfg predicates (#2539)
+
+Reason95 `cfg.unknown_predicate` belongs only to the two existing
+`cfg_selection` rejections for an unsupported bare predicate or unsupported
+list operator. Source21 and the whole original predicate primary are retained,
+including a nested predicate returned through Boolean evaluation. Unsupported
+operators still fail before their operands are inspected; inactive alternatives
+still undergo validation. Valid selection and unknown pragma opacity are unchanged.
+
+The producer supplies an explicit cause through existing source-failure transport.
+Shared closed cfg normalization retains only that cause and valid original source
+bounds, clearing unrelated names, counts, types and optional evidence. The owned
+packet provides the same supported-form help in JSON and human output, without
+source parsing, guessed names or fabricated counts. Target operands, flag names,
+depth limits, test markers and malformed directive guards retain their own causes.
+
+Public fixtures preserve imported UTF-8/CRLF locations, precedence, framing and
+previous outputs. Neighboring generic guards and an opaque unknown pragma remain
+controls; packet tests protect owned bytes, namespace and capacity boundaries.
