@@ -3,22 +3,26 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc "Prove demanded reference occurrences against one unchanged post-operand flow. The finite requirement/value product shares DAG work without cloning pointee grants, transferring owners or using a visiting cycle as proof.")
 
-	(use wove-file "../../../records.wove" (only (type ScalarRecord) is_place_reference is_mutable_place_reference place_reference_target))
+	(use wove-file "../../../records.wove" (only (type ScalarRecord) is_place_reference is_mutable_place_reference place_reference_target is_exclusive_carrier))
 	(use wove-file "../../../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../../context.wove" (only (type ProvenanceContext)))
-	(use wove-file "../../values.wove" (only provenance_value lookup_component_value))
+	(use wove-file "../../values.wove" (only provenance_value))
 	(use wove-file "../../leaf.wove" (only known_origin_transfer))
+	(use wove-file "../places.wove" (only current_carrier_place unknown_carrier_place))
+	(use wove-file "../types.wove" (only same_grant_owner))
 	(use wove-file "./access.wove" (only (type ReferenceAccess) (type ReferenceAccesses) checked_reference_target))
-
+	(use wove-file "./actual_routes.wove" (only (type ActualReferenceSlot) (type ActualRouteParents)
+		apply_actual_reference_step checked_actual_reference_route_in_slot))
+	(use wove-file "./routes.wove" (only (type ReferenceRouteBinding) (type ReferenceRouteBindings) (type ReferenceRouteCursor) (type ReferenceRouteStep)))
 	(use wove-file "./graph.wove" (only (type ReferenceContractGraph) reference_contract_count reference_contract_node
 		reference_result (value contract_field) (value contract_dereference) (value contract_address) (value contract_reborrow) (value contract_result)))
 
 	(struct ReferenceCheck
-		(:doc "A memo entry includes the exact actual value and access-local representation state. Done remains false until every outgoing obligation has been scheduled and its local current-state checks have passed.")
-		(fields (contract u32) (value u32) (address bool) (reborrow bool) (exclusive bool) (selector u32) (access u32) (done bool)))
+		(:doc "One product state retains exact actual value, representation, primary backing, inline occurrence and access spine. Equal payloads or graph nodes alone cannot merge siblings or independent pointer hops.")
+		(fields (contract u32) (slot ActualReferenceSlot) (exclusive bool)))
 
 	(struct ReferenceChecks
-		(:doc "One call owns this bounded work frontier. Effective mode and selector path remain explicit; validating an incoming target acquires no new loan. Memo entries cannot cross a permission change, owner transition or evaluation context.")
+		(:doc "One unchanged call owns this finite frontier. Every original queued state must finish its outgoing obligations; memoization is never permission to bypass a failing local check.")
 		(fields (rows []ReferenceCheck)))
 
 	(fn reference_check_count
@@ -31,18 +35,36 @@
 		(params (checks &ReferenceChecks) (index u32)) (returns ReferenceCheck)
 		(body (let rows &checks/rows) (return rows[index])))
 
-	(fn enqueue_reference_check
-		(:doc "A duplicate queued state needs no second traversal, but is not declared complete here. Overall success requires draining and completing every original queued obligation.")
-		(params (checks (mut ReferenceChecks)) (contract u32) (value u32) (address bool) (reborrow bool) (exclusive bool) (selector u32) (access u32)) (returns bool)
+	(fn same_actual_reference_slot
+		(:doc "Memoization preserves every physical slot and representation fact, including a real primary pointer after a virtual result and the exact whole-owner/subtree identity of equal-payload inline siblings.")
+		(params (left ActualReferenceSlot) (right ActualReferenceSlot)) (returns bool)
 		(body
-			(if (contract.eqz.or value.eqz) (then (return false)))
+			(if
+				(:doc "Every primary, relative, representation and access key participates in product identity before selected occurrence comparison.")
+				(((left/value.not-eq right/value).or (left/type.not-eq right/type)).or
+				((left/representation.not-eq right/representation).or ((left/parent.not-eq right/parent).or
+				((left/containing.not-eq right/containing).or ((left/relative.not-eq right/relative).or
+				((left/selector.not-eq right/selector).or (left/access.not-eq right/access))))))) (then (return false)))
+			(if
+				(:doc "Known Carrier places compare whole owner and canonical subtree; an unknown place never merges with a known occurrence.")
+				left/place/known
+				(then (return (right/place/known.and (((left/place/shape.eq right/place/shape).and (left/place/prefix.eq right/place/prefix)).and
+					(call same_grant_owner left/place/owner right/place/owner)))))
+				(else (return right/place/known.not)))))
+
+	(fn enqueue_reference_check
+		(:doc "A duplicate queued state needs no second traversal. Overall success still requires draining every original outgoing obligation under this same effective mode and actual occurrence.")
+		(params (checks (mut ReferenceChecks)) (contract u32) (slot ActualReferenceSlot) (exclusive bool)) (returns bool)
+		(body
+			(if (contract.eqz.or (slot/known.not.or slot/value.eqz)) (then (return false)))
 			(for
-				(:doc "Equal graph nodes alone cannot merge distinct actual referent associations or address representations.")
+				(:doc "Only complete product identity shares work; neither equal types nor historical lender sets identify an occurrence.")
 				(let row) &checks/rows
-				(body (if (((row/contract.eq contract).and (row/value.eq value)).and
-					(((if address (then row/address) (else row/address.not)).and (if reborrow (then row/reborrow) (else row/reborrow.not))).and
-						((if exclusive (then row/exclusive) (else row/exclusive.not)).and ((row/selector.eq selector).and (row/access.eq access))))) (then (return true)))))
-			(checks/rows.push (ReferenceCheck:new (contract contract) (value value) (address address) (reborrow reborrow) (exclusive exclusive) (selector selector) (access access) (done false)))
+				(body (if
+					(:doc "Only the identical demanded node, effective mode and complete actual slot may reuse queued work.")
+					(((row/contract.eq contract).and (if exclusive (then row/exclusive) (else row/exclusive.not))).and
+					(call same_actual_reference_slot row/slot slot)) (then (return true)))))
+			(checks/rows.push (ReferenceCheck:new (contract contract) (slot slot) (exclusive exclusive)))
 			(return true)))
 
 	(fn checked_reference_payload
@@ -56,40 +78,55 @@
 			(return result/payload)))
 
 	(fn check_reference_requirement
-		(:doc "Traverse the finite contract/value product. Only exact checked address adapters use a virtual representation step; real stored pointer hops always resolve current actual authority. No graph identity, historical loan set or equal type fills an absent actual value.")
+		(:doc "Keep the standalone current-value query without an invented actual expression or owned place. Ordinary call sites use the exact operand entry below.")
 		(params (context (mut ProvenanceContext)) (graph &ReferenceContractGraph) (records &[]ScalarRecord)
 			(expressions &[]ScalarExpression) (root u32) (value u32)) (returns bool)
+		(body (return (call check_reference_requirement_at (&mut context) &graph &records &expressions root value -1i32))))
+
+	(fn check_reference_requirement_at
+		(:doc "Traverse the finite contract/current-slot product. Resolved helper results create checked virtual pointer representations; real stored hops always validate current authority and reset primary backing independently.")
+		(params (context (mut ProvenanceContext)) (graph &ReferenceContractGraph) (records &[]ScalarRecord)
+			(expressions &[]ScalarExpression) (root u32) (value u32) (site i32)) (returns bool)
 		(body
 			(let-mut checks (ReferenceChecks:new (rows ([]ReferenceCheck:alloc 0))))
 			(let-mut accesses (ReferenceAccesses:new (rows ([]ReferenceAccess:alloc 0))))
+			(let-mut parents (ActualRouteParents:new (rows ([]u32:alloc 0))))
+			(let-mut environments (ReferenceRouteBindings:new (rows ([]ReferenceRouteBinding:alloc 0))))
 			(let original (call reference_contract_node &graph root))
-			(if ((call enqueue_reference_check (&mut checks) root value false false original/exclusive 0u32 0u32).not) (then (return false)))
+			(let-mut initial (ActualReferenceSlot:new (known true) (representation 0u8) (value value) (type original/type)
+				(parent 0u32) (containing 0u32) (relative 1u32) (selector 0u32) (access 0u32) (place (call unknown_carrier_place))))
+			(if
+				(:doc "An evaluated consuming Carrier operand may supply its actual held whole place for a later virtual callee-local address. No physical S0 lease is fabricated and publication still requires a real returned pointer.")
+				((call is_exclusive_carrier &records original/type).and site.not-ltz)
+				(then
+					(let place (call current_carrier_place &context &records &expressions site expressions.len))
+					(if (place/known.and (place/payload.eq value)) (then (set initial/place place)))))
+			(if ((call enqueue_reference_check (&mut checks) root initial original/exclusive).not) (then (return false)))
 			(let-mut index 0u32)
 			(while
 				(:doc "All queued outgoing obligations must finish before publication. Epsilon cycles only reuse scheduled work; they cannot bypass a later failing field or dereference.")
 				(index.lt (call reference_check_count &checks))
 				(body
-					(let-mut work (call reference_check_at &checks index))
+					(let work (call reference_check_at &checks index))
 					(let node (call reference_contract_node &graph work/contract))
-					(let fact (call provenance_value &context/values work/value))
-					(let known (call known_origin_transfer &context work/value))
-					(if (known/known.not.or fact/checked_shape.not) (then (return false)))
+					(let fact (call provenance_value &context/values work/slot/value))
+					(let known (call known_origin_transfer &context work/slot/value))
+					(if ((known/known.not.or fact/checked_shape.not).or (work/slot/type.not-eq node/type)) (then (return false)))
 					(if
-						(:doc "A virtual address has the exact checked content type; ordinary states retain the complete original value type.")
-						work/address
+						(:doc "Virtual pointers contain the already checked target value. A permission adapter instead retains the actual mutable pointer representation and never cancels its physical hop.")
+						(work/slot/representation.eq 1u8)
 						(then
-							(if
-								(:doc "The virtual address retains its checked target type and must preserve its exact requested permission.")
-								((((call is_place_reference node/type).not).or (call is_mutable_place_reference node/type)).or
-								((call place_reference_target &records node/type).not-eq fact/type)) (then (return false))))
+							(if (((call is_place_reference node/type).not).or ((call place_reference_target &records node/type).not-eq fact/type)) (then (return false))))
 						(else
 							(if
-								(:doc "A checked permission-reducing adapter keeps the actual mutable pointer representation while downstream contracts see its identical shared pointee type.")
-								work/reborrow
+								(:doc "A reduced-permission real pointer retains its physical representation and must still match the semantic shared target.")
+								(work/slot/representation.eq 2u8)
 								(then
-									(if (((call is_mutable_place_reference fact/type).not).or
+									(if
+										(:doc "Permission reduction accepts only the same actual mutable pointer target viewed through a shared contract.")
+										(((call is_mutable_place_reference fact/type).not).or
 										(((call is_place_reference node/type).not).or ((call is_mutable_place_reference node/type).or
-											((call place_reference_target &records fact/type).not-eq (call place_reference_target &records node/type))))) (then (return false))))
+											((call place_reference_target &records node/type).not-eq (call place_reference_target &records fact/type))))) (then (return false))))
 								(else (if (fact/type.not-eq node/type) (then (return false)))))))
 					(for
 						(:doc "Only original demanded children enter this value product; unrequested reference siblings remain opaque leaves.")
@@ -97,64 +134,55 @@
 						(body
 							(let child (call reference_contract_node &graph identity))
 							(if ((child/parent.not-eq work/contract).or child/needed.not) (then (continue)))
+							(let mode (work/exclusive.and child/exclusive))
+							(let-mut next work/slot)
 							(if
-								(:doc "Only an already resolved exact identity result may reuse this current source target in the requirement product. This checks downstream obligations without claiming that the callee has returned or acquiring its caller lease.")
+								(:doc "A selected helper result uses its exact certificate under this current source state. The logical result wrapper retains the selected physical owner, primary pointer and inline prefix for all later demands.")
 								(child/kind.eq contract_result)
 								(then
 									(let result (call reference_result &graph child/ordinal))
-									(if ((result/resolved.not.or work/address).or
-										((result/parameter.not-eq child/parameter).or ((result/type.not-eq child/type).or (result/lender.not-eq node/type)))) (then (return false)))
-									(let reduced ((call is_mutable_place_reference fact/type).and ((call is_mutable_place_reference child/type).not)))
-									(if ((call enqueue_reference_check (&mut checks) identity work/value false reduced (work/exclusive.and child/exclusive) work/selector work/access).not) (then (return false)))
-									(continue)))
-							(let-mut next work/value)
-							(let-mut address false)
-							(let-mut reborrow false)
-							(let mode (work/exclusive.and child/exclusive))
-							(let-mut selector work/selector)
-							(let-mut access work/access)
-							(if
-								(:doc "Field ordinals select only the exact represented value graph, never a pointer-containing slot as a referenced target.")
-								(child/kind.eq contract_field)
-								(then
-									(if (work/address.or (call is_place_reference fact/type)) (then (return false)))
-									(set next (call lookup_component_value &context/values work/value child/ordinal)))
+									(if
+										(:doc "A virtual selected result requires this exact resolved callee source/output contract and cannot escalate the current effective mode.")
+										((result/resolved.not.or (result/parameter.not-eq child/parameter)).or
+										((result/type.not-eq child/type).or ((result/lender.not-eq node/type).or
+											((call is_mutable_place_reference child/type).and mode.not)))) (then (return false)))
+									(let cursor (ReferenceRouteCursor:new (node result/slot) (environment 0u32) (dereference true) (type result/target)))
+									(set next (call checked_actual_reference_route_in_slot (&mut context) &graph &records &expressions (&mut environments) (&mut accesses) (&mut parents)
+										cursor result/parameter work/slot result/lender mode))
+									(if next/known.not (then (return false)))
+									(set next/representation 1u8)
+									(set next/type child/type))
 								(else
 									(if
-										(:doc "The exact captured address/dereference pair cancels only its own representation step. Every real pointer requires independent current target validation.")
-										(child/kind.eq contract_dereference)
+										(:doc "Fields and physical dereferences reuse the same exact current-slot interpreter as actual result publication, including every complete Carrier field and enclosing pointer access.")
+										((child/kind.eq contract_field).or (child/kind.eq contract_dereference))
 										(then
-											(if
-												(:doc "Every real stored pointer validates its actual current target and product-local containing-selector spine. A virtual address cancels only its own representation step.")
-												work/address.not
-												(then
-													(let selected (call checked_reference_target (&mut context) &records &expressions (&mut accesses) work/value child/type mode work/selector work/access))
-													(set next selected/payload)
-													(set selector selected/selector)
-													(set access selected/access))))
+											(let step (ReferenceRouteStep:new (known true) (kind child/kind) (type child/type) (ordinal child/ordinal) (parameter child/parameter)
+												(next (ReferenceRouteCursor:new (node 0u32) (environment 0u32) (dereference false) (type 0u32)))))
+											(set next (call apply_actual_reference_step (&mut context) &records &expressions (&mut accesses) (&mut parents) work/slot step mode)))
 										(else
 											(if
-												(:doc "Only canonical checked named Carrier address producers can represent a later callee-local slot. Their source/acquisition identity remains in the graph and actual loans are checked at their own ordered call.")
-												((child/kind.eq contract_address).and (work/address.not.and (child/source.not-ltz.and child/site.not-ltz)))
-												(then (set address true))
+												(:doc "Only canonical checked address producers may create a virtual pointer to the exact represented current Carrier subtree. Its real slot facts remain unchanged.")
+												((child/kind.eq contract_address).and ((work/slot/representation.eqz.and ((call is_place_reference node/type).not)).and (child/source.not-ltz.and child/site.not-ltz)))
+												(then (set next/representation 1u8) (set next/type child/type))
 												(else
 													(if
-														(:doc "Only an original checked pointer reborrow reduces permission; it preserves the real pointer hop and exact original producer.")
-														((child/kind.eq contract_reborrow).and (work/address.not.and (child/source.not-ltz.and child/site.not-ltz)))
-														(then (set reborrow true))
+														(:doc "An original permission-reducing reborrow preserves its actual representation. Only an already virtual producer stays virtual; real mutable pointers retain a separately checked physical hop.")
+														((child/kind.eq contract_reborrow).and ((call is_place_reference node/type).and (child/source.not-ltz.and child/site.not-ltz)))
+														(then
+															(set next/type child/type)
+															(if ((next/representation.not-eq 1u8).and (fact/type.not-eq child/type)) (then (set next/representation 2u8))))
 														(else (return false)))))))))
-							(if ((call enqueue_reference_check (&mut checks) identity next address reborrow mode selector access).not) (then (return false)))))
+							(if ((call enqueue_reference_check (&mut checks) identity next mode).not) (then (return false)))))
 					(for
-						(:doc "Exact downstream ordinary-call requirements reuse this actual value association without unfolding a tree for every call path.")
+						(:doc "Exact downstream ordinary-call requirements reuse the whole current product state without unfolding a tree for every call path or merging selected siblings.")
 						(let edge) &graph/substitutions
 						(body
 							(if (edge/source.not-eq work/contract) (then (continue)))
 							(let target (call reference_contract_node &graph edge/target))
 							(if target/needed.not (then (continue)))
 							(if (target/exclusive.and work/exclusive.not) (then (return false)))
-							(if ((call enqueue_reference_check (&mut checks) edge/target work/value work/address work/reborrow (work/exclusive.and target/exclusive) work/selector work/access).not) (then (return false)))))
-					(set work/done true)
-					(checks/rows.set index work)
+							(if ((call enqueue_reference_check (&mut checks) edge/target work/slot (work/exclusive.and target/exclusive)).not) (then (return false)))))
 					(set index index.inc)))
 			(return true)))
 )

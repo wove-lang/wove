@@ -1,0 +1,90 @@
+(module scalar_reference_result_scope_routes
+	(:copyright "Copyright (c) 2026 wove contributors")
+	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(:doc "Replay only resolved selected-slot metadata on original incoming shape occurrences. Exact pointer leases select shared target rows; no original body, alias binding or current caller value is reconstructed.")
+
+	(use wove-file "../../../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../../../source/bindings.wove" (only (type BindingView)))
+	(use wove-file "../../../function_rows.wove" (only (type ScalarFunction)))
+	(use wove-file "../../../records.wove" (only (type ScalarRecord) is_place_reference place_reference_target))
+	(use wove-file "../../context.wove" (only (type ProvenanceContext)))
+	(use wove-file "../paths.wove" (only grant_child_path grant_path))
+	(use wove-file "./capture_rows.wove" (only ensure_referenced_target))
+	(use wove-file "./locations.wove" (only (type ReferenceLocation) absent_reference_location reference_contract_location))
+	(use wove-file "./schema.wove" (only (type ReferenceResultLocation) retain_reference_result_location))
+	(use wove-file "./graph.wove" (only (type ReferenceContractGraph) reference_contract_formal reference_contract_count reference_contract_node reference_result
+		(value contract_formal) (value contract_field) (value contract_dereference) (value contract_result)))
+	(use wove-file "./routes.wove" (only (type ReferenceRouteBindings) (type ReferenceRouteBinding) (type ReferenceRouteCursor)
+		(type ReferenceRouteStep) reference_route_steps reference_route_step_count reference_route_step_at))
+
+	(fn capture_reference_route_step
+		(:doc "Materialize one physical selected edge using only an original source occurrence or that exact original pointer field's separate incoming target. Equal nominal targets never select another row.")
+		(params (context (mut ProvenanceContext)) (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
+			(bindings (mut BindingView)) (parent ReferenceLocation) (step ReferenceRouteStep)) (returns ReferenceLocation)
+		(body
+			(let original (call grant_path &context/carrier_shapes/paths parent/field))
+			(if
+				(:doc "An inline selection preserves the containing shape and exact occurrence prefix; it never creates a new pointee owner or substitutes a same-typed sibling.")
+				(step/kind.eq contract_field)
+				(then
+					(if ((call is_place_reference parent/type).or ((original/type.not-eq parent/type).or step/ordinal.ltz)) (then (return (call absent_reference_location))))
+					(let field (call grant_child_path &context/carrier_shapes/paths parent/field step/ordinal.to-u32))
+					(let selected (call grant_path &context/carrier_shapes/paths field))
+					(if (field.eqz.or (selected/type.not-eq step/type)) (then (return (call absent_reference_location))))
+					(return (ReferenceLocation:new (known true) (parameter parent/parameter) (reference parent/reference) (shape parent/shape) (field field) (type step/type)))))
+			(if ((step/kind.not-eq contract_dereference).or ((call is_place_reference parent/type).not)) (then (return (call absent_reference_location))))
+			(if ((call place_reference_target &records parent/type).not-eq step/type) (then (return (call absent_reference_location))))
+			(if
+				(:doc "The original borrowed source already describes its target slot. This representation boundary does not allocate another reference row or reset an inline selected prefix.")
+				(original/type.eq step/type)
+				(then (return (ReferenceLocation:new (known true) (parameter parent/parameter) (reference parent/reference) (shape parent/shape) (field parent/field) (type step/type)))))
+			(if (original/type.not-eq parent/type) (then (return (call absent_reference_location))))
+			(return (call ensure_referenced_target (&mut context) &source &nodes &records (&mut bindings) parent step/type 0u32))))
+
+	(fn capture_reference_route_location
+		(:doc "Materialize one selected incoming route with an iterative query-local continuation. Only this function's exact original signature root may anchor the substituted physical path.")
+		(params (context (mut ProvenanceContext)) (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
+			(bindings (mut BindingView)) (graph &ReferenceContractGraph) (caller ScalarFunction)
+			(environments (mut ReferenceRouteBindings)) (cursor ReferenceRouteCursor)) (returns ReferenceLocation)
+		(body
+			(let steps (call reference_route_steps &graph &records (&mut environments) cursor))
+			(if steps/known.not (then (return (call absent_reference_location))))
+			(let-mut count (call reference_route_step_count &steps))
+			(if count.eqz (then (return (call absent_reference_location))))
+			(let step (call reference_route_step_at &steps count.dec))
+			(if
+				(:doc "After substitutions the incoming root must belong to this function's actual original signature interval.")
+				((step/kind.not-eq contract_formal).or ((step/parameter.lt caller/params).or (step/parameter.not-lt (caller/params.add caller/arity))))
+				(then (return (call absent_reference_location))))
+			(let root (call reference_contract_formal &graph step/parameter))
+			(let original (call reference_contract_node &graph root))
+			(if (original/type.not-eq step/type) (then (return (call absent_reference_location))))
+			(let-mut location (call reference_contract_location &context &graph root (call reference_contract_count &graph)))
+			(if location/known.not (then (return (call absent_reference_location))))
+			(set count count.dec)
+			(while
+				(:doc "Each inline edge preserves its containing prefix; every real stored-pointer hop obtains only its exact original target row and resets to that target's root.")
+				count.not-eqz
+				(body
+					(set count count.dec)
+					(let next (call reference_route_step_at &steps count))
+					(set location (call capture_reference_route_step (&mut context) &source &nodes &records (&mut bindings) location next))
+					(if location/known.not (then (return (call absent_reference_location))))))
+			(return location)))
+
+	(fn capture_reference_result_location
+		(:doc "One original logical call may retain only the source-relative slot reached under its exact actual source recipe. Foreign template node IDs are never attached to a different caller pointer occurrence.")
+		(params (context (mut ProvenanceContext)) (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
+			(bindings (mut BindingView)) (graph &ReferenceContractGraph) (caller ScalarFunction) (identity u32)) (returns bool)
+		(body
+			(let node (call reference_contract_node &graph identity))
+			(if ((node/kind.not-eq contract_result).or node/parent.eqz) (then (return true)))
+			(let certificate (call reference_result &graph node/ordinal))
+			(if certificate/resolved.not (then (return true)))
+			(let-mut environments (ReferenceRouteBindings:new (rows ([]ReferenceRouteBinding:alloc 0))))
+			(let cursor (ReferenceRouteCursor:new (node identity) (environment 0u32) (dereference true) (type certificate/target)))
+			(let selected (call capture_reference_route_location (&mut context) &source &nodes &records (&mut bindings) &graph caller (&mut environments) cursor))
+			(if selected/known.not (then (return true)))
+			(let location (ReferenceResultLocation:new (contract identity) (parameter selected/parameter) (reference selected/reference) (shape selected/shape) (field selected/field) (type node/type)))
+			(return (call retain_reference_result_location (&mut context/references) location))))
+)
