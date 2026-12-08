@@ -66,6 +66,13 @@ lowering; they must not revalidate the
 bridge specification. Every pragma and Wove check applies equally to bundled
 and equivalent user bridges.
 
+Bundled standard and platform header providers expose actual native API names
+and the complete caller-supplied argument contract. Do not invent `c-name`
+companions, bake selectors or null arguments into signatures, or narrow native
+flags to bypass a missing generic capability. Record unsupported raw contracts
+in `stage-2/llvm-libc/GAPS.md` until the required language support lands. Do not
+move removed wrappers into another bridge, module, library or disabled group.
+
 Separate top-level groups inside Wove modules with blank lines. Add a blank
 line before each `use` block, named type declaration (`struct`, `type`, or
 `enum`), and function definition, and between constant/data groups and adjacent
