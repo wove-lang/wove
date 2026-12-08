@@ -813,12 +813,16 @@ def parameter_type(node: Node, records: dict[str, NamedType]) -> Type:
 		# The retained loader borrows an opaque pool through the original owner's slot.
 		if reference.tag == "&" and isinstance(reference.operands[0], Atom) and reference.operands[0].text == "worker-pool":
 			return SUBMISSION
-		# Only record permission forms have this pointer representation.
+		# Named permission forms retain the address of their backing place.
 		if reference.tag not in ("&", "mut"):
 			raise SourceError(node.line)
 		element_node, = reference.operands
-		record = records.get(identifier(element_node))
-		# Ordinary scalar references remain outside the seed subset.
+		element = identifier(element_node)
+		# The graph lookup cursor needs an exclusive reference to an ordinary i32 slot.
+		if reference.tag == "mut" and element == I32:
+			return NativePlaceRef(I32, True)
+		record = records.get(element)
+		# Other ordinary scalar references remain outside this seed slice.
 		if not isinstance(record, Record) or record.native:
 			raise SourceError(element_node.line)
 		return RecordRef(record, reference.tag == "mut")
@@ -935,11 +939,16 @@ class FunctionEmitter:
 		self.workers = workers if workers is not None else {}
 		self.imports = imports
 		self.lines = []
-		self.scopes = [{
-			name: Binding(Value(kind, f"wv_value_{index}"),
-				writable=isinstance(kind, RecordRef) and kind.writable)
-			for index, (name, kind) in enumerate(function.params)
-		}]
+		self.scopes = [{}]
+		# Scalar helper loans expose their caller's place to ordinary reads, writes and reborrows.
+		for index, (name, kind) in enumerate(function.params):
+			value = Value(kind, f"wv_value_{index}")
+			writable = isinstance(kind, RecordRef) and kind.writable
+			# Keep the pointer in the signature while binding the exact scalar lvalue inside the body.
+			if isinstance(kind, NativePlaceRef) and kind.kind == I32:
+				value = Value(I32, f"(*{value.c})")
+				writable = kind.writable
+			self.scopes[0][name] = Binding(value, writable=writable)
 		self.next_value = len(function.params)
 		self.moved: set[Binding] = set()
 		self.loops: list[LoopScope] = []
@@ -1445,7 +1454,7 @@ class FunctionEmitter:
 			elif kind == SUBMISSION:
 				value = borrow_submission(self, argument)
 			elif isinstance(kind, NativePlaceRef):
-				value = self.borrow_native_place(argument, kind, initializing=index in native.initializers)
+				value = self.borrow_native_place(argument, kind, initializing=native is not None and index in native.initializers)
 			elif isinstance(kind, NativeRef) and isinstance(argument, Form):
 				value = self.borrow_native_handle(argument, kind)
 			else:
