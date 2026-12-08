@@ -62,6 +62,10 @@ user options keep their original order. Search paths, response/config files,
 sysroots, unknown options and incomplete option operands retain the contextual
 target query. Established target facts may be reused within one command;
 native AST observations remain specific to their generated source and context.
+Build target queries use the same policy. Creating or replacing entries directly
+in the working directory invalidates retained target facts; outputs in a stable
+child directory can share them. Compilation, linking and native AST arguments
+retain their full entry context.
 
 ```sh
 make
