@@ -620,6 +620,11 @@ preserve the exact target and its complete current field payload. A shared resul
 caps permission; a mutable result retains exclusive access. Each result keeps the
 source slot and all field parents alive, and pointee fields keep their owners.
 The same checks apply to imported, specialized and unused declarations.
+A completed Carrier-reference result may be passed directly to another ordinary
+synchronous helper with the exact reference type. The original source and every
+selected slot parent stay live through the containing operation. Arguments still
+evaluate once from left to right, and later arguments cannot invalidate an earlier
+result's current authority. Shared results cannot satisfy mutable formals.
 
 A helper may also return a selected inline or stored Carrier subobject of its
 declared borrowed source. The checked source-relative route retains every real
