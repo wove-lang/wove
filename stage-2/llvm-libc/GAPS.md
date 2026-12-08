@@ -49,6 +49,8 @@ This scalar tail does not claim support for command-dependent pointer, record
 or union arguments. Native errors and descriptor ownership remain the caller's
 responsibility.
 
+<a id="archived-disabled-material"></a>
+
 ## Other unsupported native contracts
 
 The removal does not implement missing capabilities or broaden other providers.
@@ -78,5 +80,15 @@ expressible. Preserve native status, errno, ownership, failure cleanup and autho
 source diagnostics in meaningful tests. Equivalent user bridges obey the same
 language rules. The header test harness exercises bundled and project providers;
 its registered groups describe tested contracts, not complete header coverage.
+
+## Explicit-locale integer classification descriptors
+
+The existing actual-name `wctype_l` and `iswctype_l` contracts preserve the
+producing locale association of `Class` descriptors. A descriptor must remain
+associated with that live locale; a global or unrelated locale is not a
+substitute. The corresponding transformation contracts retain their own locale
+association. These declarations do not supply a replacement for the removed
+narrowed `newlocale` initializer. Full locale acquisition and ambient-locale
+invalidation remain separate native contracts.
 
 [Native member coverage tracker](https://github.com/wove-lang/wove/issues/318)
