@@ -1272,8 +1272,10 @@ name, any required leading `generic` section, first `params` section and first
 metadata and the remaining fields. It compacts ordinary signature whitespace
 and takes precedence over `--function-lines` for those header sections. Other
 fields retain their order. This applies to actual Wove and C bridge functions,
-not callable types or opaque examples. It is enabled by default and can be
-isolated with `--no-defaults`.
+not callable types or opaque examples. It is off by default. Enable it with
+`--function-headers` or `format.functionHeaders: true`, including when using
+`--no-defaults`. Default function and metadata line rules keep documentation,
+parameters, returns and body sections on their separate lines.
 
 `format --compact-booleans` (profile `format.compactBooleans`) emits `true` and
 `false` for canonical `(bool true)` and `(bool false)` values. It is enabled by
