@@ -661,8 +661,13 @@ retain the same exact selected occurrence and permission limits.
 Reassignment and control-flow joins must still establish a complete unambiguous
 current value independently. Unknown replacements, moved-from locals, active
 children, readonly-to-mutable escalation and escaping local source slots remain
-rejected. An opaque nonaffine shared wrapper cannot forward alongside exclusive
-arguments without its own complete mapping proof.
+rejected. A nonaffine shared wrapper may forward alongside exclusive arguments when its
+finite original-source requirements have a complete current occurrence mapping.
+The ordered call checks each evaluated argument, every referenced target and
+retained backing parent before comparing all argument occurrences. A shared
+wrapper does not establish disjointness by its type, containing slot or forwarding
+witness; unavailable or ambiguous mappings remain rejected. Pure readonly
+forwarding retains its existing compact witness protocol.
 
 An ordinary helper may return the same Carrier target as its declared borrowed
 source. Use `(returns &Window (from window))` with an `&Window` or `(mut Window)`
