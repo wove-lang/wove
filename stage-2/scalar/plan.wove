@@ -324,7 +324,7 @@
 
 	(use wove-file "../source/array_receivers.wove" (only (value array_type_operation_head)))
 
-	(use wove-file "../source/receiver_words.wove" (only checked_receiver_separator (value receiver_chain_head) (value postfix_operation_head) (value type_new_head)))
+	(use wove-file "../source/receiver_words.wove" (only checked_receiver_separator is_inferred_operation_head receiver_operation_start (value receiver_chain_head) (value postfix_operation_head) (value type_new_head)))
 
 	(use wove-file "./receivers.wove" (only resolve_value_operation read_receiver_conversion))
 
@@ -460,7 +460,7 @@
 		is_local_slice_view (value scoped_array_initializer) (value infer_shared_array) (value infer_mut_array) (value infer_shared_record_place) (value indirect_local_place)
 		))
 
-	(use wove-file "./constants.wove" (only constant_operation published_constant_type register_standalone_constants fold_word constant_check))
+	(use wove-file "./constants.wove" (only retain_constant_operations constant_operation published_constant_type register_standalone_constants fold_word constant_check))
 
 	(use wove-file "./fixed.wove" (only static_array_view_type plan_static_array_view plan_fixed_slice_loan plan_fixed_initializer seed_fixed_initializer finish_heap_fixed_access finish_owned_fixed_access finish_fixed_access))
 
@@ -1404,6 +1404,7 @@
 					(let folded (call fold_word &source &nodes (&mut bindings)
 						index file source_base constant_type))
 					(if folded/error.gtz (then (return (call constant_check folded))))
+					(call retain_constant_operations &source &nodes index constant_type (&mut expressions))
 					(if
 						(@doc "Both signed and unsigned constants keep their exact bits outside the source span.")
 						(constant_type.eq 11u32)
@@ -5969,15 +5970,20 @@
 			(let-mut receiver -1i32)
 			(let-mut saved (call expression_row 0u32 0u32 -1i32 -1i32 0u32 0u32 false))
 			(if
-				(@doc "Only an adjacent operation may retain a receiver already completed by the ordinary deferred-value walk.")
+				(@doc "Adjacent and inferred operations retain a first operand already completed by the ordinary deferred-value walk.")
 				(node/kind.eq 40u32)
 				(then
 					(let head nodes[node/first_child.to-u32])
 					(if
-						(@doc "Canonical forms avoid this source view and retain their existing planning order.")
-						(head/kind.eq postfix_operation_head)
+						(@doc "Adjacent and inferred operations retain the first operand after its ordinary deferred-value walk.")
+						((head/kind.eq postfix_operation_head).or
+							(call is_inferred_operation_head &source head/start head/end head/kind))
 						(then
 							(let parts (call form_parts &source &nodes node))
+							(if
+								(@doc "Missing explicit operands fail through the ordinary expression diagnostic without indexing a nonexistent receiver.")
+								parts/operands.ltz
+								(then (return (call entry_at node -1i32 24u32))))
 							(let prior expressions[parts/operands.to-u32])
 							(if
 								(@doc "An unfinished prefix keeps its seeded children; a completed prefix must never be replaced by an unvisited operand row.")
@@ -6330,7 +6336,7 @@
 								&records &statements (&mut expressions)))
 							(let type selected/type)
 							(operation.set (call read_receiver_conversion &source
-								receiver/end.inc head/end type))))
+								(call receiver_operation_start &source head/start head/end head/kind receiver/end) head/end type))))
 					(return (call plan_named_conversion &source &nodes
 						node form/operand index operation expected caller view_start
 						&records (&mut expressions)))))
@@ -9084,8 +9090,8 @@
 				(u32:eq nodes[node/first_child.to-u32]/kind receiver_chain_head)))))
 
 	(fn is_postfix_receiver
-		(@doc "Find an indexed or computed prefix underneath any following field projections.")
-		(params (nodes &[]SourceNode) (receiver i32))
+		(@doc "Find an indexed or computed operand underneath a type-directed operation or field projections.")
+		(params (source &[]u8) (nodes &[]SourceNode) (receiver i32))
 		(returns bool)
 		(body
 			(let-mut cursor receiver)
@@ -9102,7 +9108,9 @@
 							(let parent nodes[value/parent.to-u32])
 							(if
 								(@doc "The compiler-only postfix head identifies this first operand without copying its result or changing place admission.")
-								(u32:eq nodes[parent/first_child.to-u32]/kind postfix_operation_head)
+								((u32:eq nodes[parent/first_child.to-u32]/kind postfix_operation_head).or
+									(call is_inferred_operation_head &source nodes[parent/first_child.to-u32]/start
+										nodes[parent/first_child.to-u32]/end nodes[parent/first_child.to-u32]/kind))
 								(then (return true)))))
 					(let head nodes[value/first_child.to-u32])
 					(if
@@ -9145,7 +9153,7 @@
 			(if
 				(@doc "A checked chain prefix supplies its exact result type without following field links.")
 				((call is_receiver_step &nodes receiver).or
-					(call is_postfix_receiver &nodes receiver))
+					(call is_postfix_receiver &source &nodes receiver))
 				(then (return (ReceiverType:new (type expressions[receiver.to-u32]/type)
 					(checked (call entry_at reference receiver 0u32))))))
 			(while
@@ -9241,7 +9249,7 @@
 				(end head/end) (error checked/error) (related checked/related) (reason checked/reason) (binding checked/binding) (arity checked/arity) (mismatch checked/mismatch) (integer_type checked/integer_type) (declaration_location checked/declaration_location)))))
 
 	(fn resolve_receiver_operation
-		(@doc "Find the canonical operation in the checked receiver type's namespace and retain that decision on every synthetic receiver head before lowering consumes the place.")
+		(@doc "Find the canonical operation in the checked receiver type's namespace and retain that decision on every type-directed head before lowering consumes the place.")
 		(params (source &[]u8) (nodes &[]SourceNode)
 			(node SourceNode) (tag u32) (caller ScalarFunction) (statement i32)
 			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
@@ -9260,6 +9268,10 @@
 				(then (return (call entry_at node tag.to-i32 0u32))))
 			(let parts (call form_parts &source &nodes node))
 			(let receiver parts/operands)
+			(if
+				(@doc "An inferred operation cannot select a type without its explicit first operand.")
+				receiver.ltz
+				(then (return (call entry_at node -1i32 24u32))))
 			(if
 				(@doc "Look up the type qualifier before applying the layout's operation.")
 				(type_new.or type_alloc)
@@ -9299,7 +9311,7 @@
 					(if steps/error.gtz (then (return steps)))))
 			(if
 				(@doc "An indexed or mixed prefix supplies its checked result to type-directed dispatch.")
-				(call is_postfix_receiver &nodes receiver)
+				(call is_postfix_receiver &source &nodes receiver)
 				(then
 					(let checked (call plan_expression &source &nodes
 						caller receiver postfix_receiver_value statement -1i32 &functions
@@ -9322,7 +9334,8 @@
 				(@doc "An unbound receiver preserves the invalid form diagnostic for dotted heads.")
 				type.eqz
 				(then (return (call entry_at node -1i32 24u32))))
-			(let start reference/end.inc)
+			(let head nodes[parts/head.to-u32])
+			(let start (call receiver_operation_start &source head/start head/end head/kind reference/end))
 			(let end nodes[parts/head.to-u32]/end)
 			(let operation (call resolve_value_operation &source start end type
 				&records))
