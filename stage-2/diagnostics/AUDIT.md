@@ -1616,3 +1616,27 @@ UTF-8/CRLF locations, inactive-alternative validation and existing artifacts.
 Packet controls retain namespace/bounds/capacity ownership; supplied selection
 contexts protect valid unknown names, both decimal bounds and Source100.
 Earlier unary/outer counts, unknown predicates and pragma opacity stay separate.
+
+## Pragma directive forms and test markers (#2548)
+
+Reason99 `pragma.directive_form_required` belongs only to select_directive's
+existing non-form-node rejection. Reason100 `test.invalid_marker` belongs only
+to the recognized test marker's existing joint failure: ordinary operands or
+a form where selection is unavailable. Both retain Source21, original node
+spans and checking order. The explanation states the joint requirement without
+claiming which condition failed. Module roots, selected declarations and decls
+groups retain their existing placement and mode behavior; metadata operands
+and unknown pragma payloads retain their original interpretation.
+
+Shared source-failure transport and closed selection normalization retain only
+an explicit cause in its original Source21 namespace. Source error100 for
+unavailable target facts remains independent of owned reason100. One owned
+packet serves JSON and human output, clearing unrelated facts without source
+interpretation, inferred counts or guessed placement evidence.
+
+Paired public fixtures cover declaration/module failures and imported UTF-8/CRLF
+locations. Producer/packet tests separately cover selectable=false and all
+existing selection modes. Public nonselectable body/type/import/native metadata
+adapters can still discard Selection.failure; preserving those owned causes is
+tracked next in #2549. Current public-path coverage does not claim that missing
+transport, and the temporary generic controls are not a permanent constraint.
