@@ -23,6 +23,8 @@ The compiler rejects retired contract heads with replacement guidance; an
 ordinary identifier such as `c_owned` remains valid.
 It recognizes qualified constructors such as `Point:new`, `Point:alloc`, and
 `Status:Ok`.
+Inferred prefix operations such as `(:add left right)` and `(:to-u32 value)`
+share the operation highlighting of explicit type operations.
 Conversion operations such as `i32:to-u32` and `index.to-u32` use the
 same operation highlighting as other qualified or receiver forms.
 Adjacent expression suffixes such as `((a.add b).add c)` and
