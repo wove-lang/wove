@@ -1556,3 +1556,23 @@ Original Source23 primaries and earlier template, composite and argument
 priority stay unchanged. One owned packet serves JSON/human output and optional
 selected formal/template evidence; unrelated type/count facts are cleared.
 No extra lookup, type printer or success-path scan is introduced.
+
+## Outer cfg predicate counts (#2535)
+
+Reason94 `cfg.predicate_count_mismatch` belongs only to the existing
+`select_directive` missing-predicate and extra-predicate guards. Both retain
+Source21 and the whole original cfg directive primary. No predicate is
+reevaluated or counted to explain a failure: the guard proves the requirement
+of exactly one predicate, without establishing a total supplied count.
+
+The existing source-failure transport and shared owned packet retain this
+explicit cause through module and imported-source checks. Closed normalization
+requires the original nonwarning source namespace and valid primary interval,
+clears unrelated evidence and shares constant requirement/help in JSON and
+human output. Unary reason93, selection-placement checks, test markers,
+unknown directives and provider-specific errors retain their own authority.
+
+Focused public cases preserve imported UTF-8/CRLF spans, count-before-predicate
+and exclusion precedence, exact output framing and existing artifacts. Packet
+controls retain owned snapshots, capacity boundaries and malformed-context
+fallbacks; existing semantic controls retain valid all/any and test selection.
