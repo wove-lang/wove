@@ -21,6 +21,7 @@ case "$WOVE_GIT_TEST_MODE" in
 			row=$((row + 1))
 		done
 		printf '?? main.wove\000' ;;
+	nested-directory) printf '?? tests/nested/\000?? main.wove\000' ;;
 	valid-status) printf '?? main.wove\000' ;;
 	missing-rename-origin) printf '?? main.wove\000R  renamed.wove\000' ;;
 	unknown-status) printf 'ZZ main.wove\000' ;;
