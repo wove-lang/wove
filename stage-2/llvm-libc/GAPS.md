@@ -3023,6 +3023,23 @@ This activates no callback, alternate-stack, union-payload or notification
 contract. See the [native acceptance contract](https://man7.org/linux/man-pages/man3/sigwait.3.html)
 and [temporary-mask contract](https://man7.org/linux/man-pages/man2/sigsuspend.2.html).
 
+## Checked `<sys/random.h>` entropy output
+
+The partial `sys/random.h` provider exposes `getentropy` through canonical
+`unistd.Size` and the existing checked mutable-byte/count contract. Its borrow
+ends with the synchronous call. The native library retains its integer status,
+errno, 256-byte limit and other failures; Wove only checks the actual view
+extent before entry. A valid 257-byte view therefore reaches the native error
+path. No statistical property, nonzero data or changed output is promised by
+the bridge, and failure-output contents remain unspecified.
+
+Both fixture origins include the actual declaring header on Darwin and Linux.
+They compare native status/errno and outside canaries for zero, ordinary,
+maximum and over-limit counts, plus post-call reuse, permission rejection and
+original-width count bounds. Other members such as `getrandom` and `GRND_*`
+flags remain separate member coverage; this slice does not claim the entire
+header.
+
 ## Connected socket byte transfers
 
 `sys/socket.h` now exposes `send` and `recv` through the same generic
