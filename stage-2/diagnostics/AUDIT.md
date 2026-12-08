@@ -1540,3 +1540,19 @@ omitted. Literal, unknown-name and resolved-ineligible operands share this
 truthful requirement, while builtin, nominal, native and composite admission
 remain unchanged. No additional lookup, type printer or success-path scan is
 introduced.
+
+## Required generic i32 constants (#2473)
+
+Reason 90, `generic.constant_argument_required`, retains only an existing
+required-i32 type-tag rejection at an explicit function's selected constant
+formal. It states the required i32 constant without inferring an actual checked
+type/value or requiring a particular spelling. Named bounds and forwarded
+checked constants retain their existing acceptance.
+
+The literal reader carries a separate narrow cause through specialization
+context; malformed metadata/forms, unknown tags and precise literal/range
+failures keep their prior diagnostics. Record applications remain excluded.
+Original Source23 primaries and earlier template, composite and argument
+priority stay unchanged. One owned packet serves JSON/human output and optional
+selected formal/template evidence; unrelated type/count facts are cleared.
+No extra lookup, type printer or success-path scan is introduced.

@@ -3,7 +3,7 @@
 	(:license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(:doc `Read explicit generic parameters and classify exact constant and function arguments.`)
 
-	(use wove-file "../diagnostics/context.wove" (only (value invalid_integer_spelling) (value integer_literal_out_of_range)))
+	(use wove-file "../diagnostics/context.wove" (only (value invalid_integer_spelling) (value integer_literal_out_of_range) (value generic_constant_argument_required)))
 	(use wove-file "./scan.wove" (only is_wove_name is_value_name (type SourceNode)))
 	(use wove-file "./module.wove" (only form_parts next_form_operand validate_form_metadata))
 
@@ -27,7 +27,7 @@
 		(fields (name i32) (kind u32) (start u32) (end u32) (error u32)))
 	(struct GenericConstant
 		(:doc "Carry a checked specialization value or its failure span, retaining an identified i32 literal reason for computed-binding consumers.")
-		(fields (value u32) (start u32) (end u32) (error u32) (literal_reason u32)))
+		(fields (argument_reason u32) (value u32) (start u32) (end u32) (error u32) (literal_reason u32)))
 
 	(let checked_type_operand 1u8)
 	(let checked_i32_operand 2u8)
@@ -277,7 +277,7 @@
 		(:doc "Keep the checked constant or its originating argument span.")
 		(params (node SourceNode) (bits u32) (error u32)) (returns GenericConstant)
 		(body
-			(return (GenericConstant:new (value bits) (start node/start)
+			(return (GenericConstant:new (argument_reason 0u32) (value bits) (start node/start)
 				(end node/end) (error error) (literal_reason 0u32)))))
 
 	(fn normalize_generic_word
@@ -300,6 +300,14 @@
 			(if spelling/negative (then (value.set (0u32.sub value))))
 			(return (call constant_at node value 0u32))))
 
+	(fn word_type_failure
+		(:doc "Retain only the existing required-i32 type-tag failure; metadata, missing operands, malformed words and range validation keep their separate outcomes.")
+		(params (node SourceNode) (contextual_type bool) (type u32) (tag_known bool)) (returns GenericConstant)
+		(body
+			(let-mut rejected (call constant_at node 0u32 23u32))
+			(if (contextual_type.not.and ((type.eq 5u32).and tag_known)) (then (rejected/argument_reason.set generic_constant_argument_required)))
+			(return rejected)))
+
 	(fn read_word_constant
 		(:doc "Read an exact word literal, admitting a bare number only when the site supplies its type.")
 		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (contextual_type bool) (type u32)) (returns GenericConstant)
@@ -311,17 +319,16 @@
 					(let parts (call form_parts &source &nodes node))
 					(let head nodes[parts/head.to-u32])
 					(let operand parts/operands)
+					(let head_type (call builtin_type_keyword &source head/start (head/end.sub head/start)))
 					(if
 						(:doc "A form with a different exact type or an operation is not a literal.")
-						(operand.ltz.or
-							((call builtin_type_keyword &source
-								head/start (head/end.sub head/start)).not-eq type))
-						(then (return (call constant_at node 0u32 23u32))))
+						(operand.ltz.or (head_type.not-eq type))
+						(then (return (call word_type_failure node contextual_type type (operand.not-ltz.and head_type.gtz)))))
 					(let selected (call validate_form_metadata &source &nodes node parts))
 					(if
 						(:doc "Selection pragmas cannot remove a compile-time literal operand.")
 						selected/error.gtz
-						(then (return (GenericConstant:new (value 0u32)
+						(then (return (GenericConstant:new (argument_reason 0u32) (value 0u32)
 							(start selected/start) (end selected/end)
 							(error selected/error) (literal_reason 0u32)))))
 					(let literal nodes[operand.to-u32])
@@ -340,7 +347,7 @@
 				(:doc "A bound has its own exact type even when an extent or generic argument provides context.")
 				bound_type.gtz
 				(then
-					(if (bound_type.not-eq type) (then (return (call constant_at node 0u32 23u32))))
+					(if (bound_type.not-eq type) (then (return (call word_type_failure node contextual_type type true))))
 					(return (call normalize_generic_word &source node start end type))))
 			(let atom (call integer_atom &source start end))
 			(let suffix atom/end)
@@ -348,11 +355,11 @@
 				(:doc "The declared exact word type supplies the type of an unsuffixed number.")
 				(contextual_type.and (suffix.eq end))
 				(then (return (call normalize_generic_word &source node start end type))))
+			(let suffix_type (call builtin_type_keyword &source suffix (end.sub suffix)))
 			(if
 				(:doc "Without a contextual type, the atom must carry the requested exact suffix.")
-				((atom/digits.not-lt suffix).or
-					((call builtin_type_keyword &source suffix (end.sub suffix)).not-eq type))
-				(then (return (call constant_at node 0u32 23u32))))
+				((atom/digits.not-lt suffix).or (suffix_type.not-eq type))
+				(then (return (call word_type_failure node contextual_type type ((atom/digits.lt suffix).and suffix_type.gtz)))))
 			(return (call normalize_generic_word &source node start suffix type))))
 
 
@@ -406,7 +413,7 @@
 			(if
 				(:doc "Keep the originating metadata diagnostic for a literal operand.")
 				selected/error.gtz
-				(then (return (GenericConstant:new (value 0u32)
+				(then (return (GenericConstant:new (argument_reason 0u32) (value 0u32)
 					(start selected/start) (end selected/end)
 					(error selected/error) (literal_reason 0u32)))))
 			(let literal nodes[operand.to-u32])
