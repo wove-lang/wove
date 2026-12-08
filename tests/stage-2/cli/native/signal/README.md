@@ -11,6 +11,12 @@ also supplies Darwin's `sigset_t` in strict ANSI mode. The five existing
 Clang's unavailable-function error, rather than expecting the typedef to be absent.
 They cover both provider origins without granting the hidden functions visibility.
 
+`set-native-unavailable.wove` is specific to those Darwin native-call checks,
+where `SignalSet` is a scalar. The original `set-unavailable.wove` stays an
+import-only admission control for Linux ISO profiles, where `SignalSet` is a
+native record. It checks declared Wove imports without constructing a signal
+set or claiming the hidden C functions can be called.
+
 `set-isolated-hidden.wove` separately retains the exact E72 representation-failure
 contract for a signal-only user bridge without that prerequisite. The native
 `sigset_t` error and authored type location remain checked in every C mode.
