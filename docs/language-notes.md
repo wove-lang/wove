@@ -574,6 +574,14 @@ selector and every selected target field; lexical retirement restores access
 only through surviving parents. Imported and specialized pointer fields use
 the same rules, and unused recursive reference types do not expand their targets.
 
+Concrete stored references may form finite nested receiver chains. Each access
+checks its actual containing selectors and referenced slots at every pointer
+boundary. A shared outer pointer caps the complete chain at readonly access.
+New children retain all selected containing and target parents; those lifetime
+restrictions never grant access to unrelated backing or another sibling.
+Ordinary payload reads and writes use the referenced physical slot, while the
+pointer descriptor itself remains in its containing slot.
+
 A helper may receive a direct reborrow of the actual referenced Carrier. The
 complete mutable caller/formal occurrence mapping needed to receive a whole
 Holder and then follow its mutable Carrier field is still an implementation gap.
