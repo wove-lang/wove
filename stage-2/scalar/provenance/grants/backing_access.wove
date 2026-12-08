@@ -17,7 +17,7 @@
 
 	(use wove-file "./types.wove" (only (type GrantOwner) (type GrantFlow) (type GrantState) same_grant_owner valid_grant_owner))
 
-	(use wove-file "./flow.wove" (only grant_state grant_count grant_ancestor grant_parent_suspended has_grant_requirement))
+	(use wove-file "./flow.wove" (only grant_state grant_count grant_ancestor has_grant_requirement))
 
 	(use wove-file "./backing.wove" (only (type GrantBacking) checked_grant_backing grant_backing_relation))
 
@@ -28,6 +28,9 @@
 	(use wove-file "./result_current.wove" (only current_result_group))
 
 	(use wove-file "./result_access.wove" (only result_access_mediates))
+
+	(use wove-file "./mediation.wove" (only (type CarrierMediation) (type CurrentCarrierAccess)
+		capture_current_carrier_access current_selector_suspended))
 
 	(fn backing_access_grant_row
 		(:doc "End the immutable row-array loan before normalizing another backing path in the independent context arena.")
@@ -50,10 +53,11 @@
 			(return (ProvenanceConflict:new (known known) (present true)
 				(site (if recipe/identity.not-eqz (then recipe/site) (else original/site)))))))
 
-	(fn normalized_grant_conflict
-		(:doc "The typed producer must supply the actual current value/alias proof and exact selected outer reference. This worker independently checks occupied owner, covered backing, effective mode, selector suspension, proper backing ancestors and every unrelated active grant. No matching-ID or persistent selector exemption exists.")
+	(fn normalized_grant_conflict_in_access
+		(:doc "The producer supplies the actual current value/alias proof and exact selected reference. Nonempty ephemeral mediation frames require same-access current capture and outside-in validation before this worker. Occupied owner, covered backing, effective mode, other children and every unrelated active grant remain checked; frame membership never exempts a backing row.")
 		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
-			(identity u32) (owner GrantOwner) (requested GrantBacking) (exclusive bool) (selector u32)) (returns ProvenanceConflict)
+			(identity u32) (owner GrantOwner) (requested GrantBacking) (exclusive bool) (selector u32)
+			(frames &[]CarrierMediation)) (returns ProvenanceConflict)
 		(body
 			(if (context/flow/grants/valid.not.or requested/known.not) (then (return (call rejected_grant_access &context identity false))))
 			(if
@@ -80,7 +84,7 @@
 						((outer/active.not.or (selector.eq identity)).or
 							((exclusive.and outer/exclusive.not).or ((outer/exclusive.and outer/occupied.not).or
 								(((call selector_mediates_field &context &records selector selector identity exclusive).not).or
-									(call grant_parent_suspended &context/flow/grants selector exclusive)))))
+									(call current_selector_suspended &context selector exclusive &frames)))))
 						(then (return (call rejected_grant_access &context selector false))))))
 			(let-mut index 0u32)
 			(let count (call grant_count &context/flow/grants))
@@ -117,6 +121,60 @@
 					(let relation (call grant_backing_relation &context requested backing))
 					(if relation.not-eqz (then (return (call rejected_grant_access &context row/identity (relation.not-eq 4u8)))))))
 			(return (ProvenanceConflict:new (known true) (present false) (site -1i32)))))
+
+	(fn normalized_grant_conflict
+		(:doc "Preserve the original normalized query without any containing-selector mediation. Ordinary callers gain no new ancestor or required-parent exemption.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
+			(identity u32) (owner GrantOwner) (requested GrantBacking) (exclusive bool) (selector u32)) (returns ProvenanceConflict)
+		(body
+			(let frames ([]CarrierMediation:alloc 0))
+			(return (call normalized_grant_conflict_in_access (&mut context) &records &expressions identity owner requested exclusive selector &frames))))
+
+	(fn validate_current_carrier_access
+		(:doc "Validate every captured pointer/containing-selector relationship from the outside inward under current flow. Frames supply no reusable permission and cannot excuse any independent child or backing conflict.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
+			(access &CurrentCarrierAccess) (exclusive bool)) (returns bool)
+		(body
+			(if access/known.not (then (return false)))
+			(let frames &access/frames)
+			(let-mut remaining frames.len)
+			(while
+				(:doc "Outer frames must be usable before the next inner pointer may mediate its own selected field. The finite receiver spine is never published in flow.")
+				remaining.not-eqz
+				(body
+					(set remaining remaining.dec)
+					(let frame frames[remaining])
+					(let state (call grant_state &context/flow/grants frame/inner))
+					(let backing (call checked_grant_backing (&mut context) &records &expressions frame/inner))
+					(let conflict (call normalized_grant_conflict_in_access (&mut context) &records &expressions
+						frame/inner state/owner backing exclusive frame/outer &frames))
+					(if (conflict/known.not.or conflict/present) (then (return false)))))
+			(return true)))
+
+	(fn normalized_grant_conflict_with_carrier_access
+		(:doc "Reconstruct this actual current receiver's containing selectors for one query, validate each frame and discard them with the result. Histories and a convenient same-typed receiver cannot supply mediation.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
+			(identity u32) (owner GrantOwner) (requested GrantBacking) (exclusive bool) (selector u32) (source i32)) (returns ProvenanceConflict)
+		(body
+			(if source.ltz (then (return (call normalized_grant_conflict (&mut context) &records &expressions identity owner requested exclusive selector))))
+			(let access (call capture_current_carrier_access &context &records &expressions source exclusive))
+			(if
+				(:doc "The actual receiver must select either this queried pointer occurrence or its exact selected field selector; an unrelated same-typed receiver supplies no mediation.")
+				((access/selector.not-eq selector).and (access/selector.not-eq identity))
+				(then (return (call rejected_grant_access &context identity false))))
+			(if
+				(:doc "Every containing frame is checked in the same unmodified flow before its local suspension relation reaches the requested normalized access.")
+				((call validate_current_carrier_access (&mut context) &records &expressions &access exclusive).not)
+				(then (return (call rejected_grant_access &context identity false))))
+			(return (call normalized_grant_conflict_in_access (&mut context) &records &expressions identity owner requested exclusive selector &access/frames))))
+
+	(fn normalized_grant_access_with_carrier_access
+		(:doc "Expose the same diagnostic-preserving current receiver query to a producer that must finish all checks before publishing a new grant.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
+			(identity u32) (owner GrantOwner) (requested GrantBacking) (exclusive bool) (selector u32) (source i32)) (returns bool)
+		(body
+			(let conflict (call normalized_grant_conflict_with_carrier_access (&mut context) &records &expressions identity owner requested exclusive selector source))
+			(return (conflict/known.and conflict/present.not))))
 
 	(fn normalized_grant_access
 		(:doc "Expose the same diagnostic-preserving normalized authority query to acquisition workers that need a yes/no prepublication gate.")

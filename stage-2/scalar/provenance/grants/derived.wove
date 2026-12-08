@@ -19,15 +19,25 @@
 
 	(use wove-file "./backing_paths.wove" (only append_backing_path))
 
-	(use wove-file "./backing_access.wove" (only normalized_grant_access))
+	(use wove-file "./backing_access.wove" (only normalized_grant_conflict_in_access validate_current_carrier_access))
+
+	(use wove-file "./mediation.wove" (only (type CarrierMediation) (type CurrentCarrierAccess)
+		capture_current_carrier_access current_access_requirements_allowed))
 
 	(use wove-file "./flow.wove" (only grant_state grant_has_child grant_depends_on valid_grant_requirements
-		clear_grant_requirements put_grant_state publish_grant_requirements))
+		clear_grant_requirements put_grant_state publish_grant_requirements seen_grant_dependency))
 
 	(fn acquire_derived_grant
-		(:doc "The typed producer separately proves this recipe's actual evaluated source value, exact selected field/pointer, subset operation and lifetime. All current owner, vacancy, permission, suspension, unrelated overlap and additional-parent checks precede one complete flow publication.")
+		(:doc "Preserve the original derived transition with no access-local containing-selector mediation or new requirement exemptions.")
 		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
 			(identity u32) (parent u32) (owner GrantOwner) (lender GrantOwner) (scope i32) (selector u32) (requirements &[]u32)) (returns bool)
+		(body (return (call acquire_derived_grant_with_carrier_access (&mut context) &records &expressions
+			identity parent owner lender scope selector &requirements -1i32))))
+
+	(fn acquire_derived_grant_with_carrier_access
+		(:doc "The typed producer separately proves this recipe's actual evaluated source value, exact selected field/pointer, subset operation and lifetime. All current owner, vacancy, permission, suspension, unrelated overlap and additional-parent checks precede one complete flow publication.")
+		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
+			(identity u32) (parent u32) (owner GrantOwner) (lender GrantOwner) (scope i32) (selector u32) (required &[]u32) (source i32)) (returns bool)
 		(body
 			(let recipe (call grant_recipe &context/grant_recipes identity))
 			(let original (call provenance_loan &context/loans identity))
@@ -41,7 +51,27 @@
 				(:doc "Every derived lease has an actual distinct primary backing parent; a requirement edge alone is never a substitute for that authority.")
 				(parent.eqz.or ((parent.eq identity).or (call grant_depends_on &context/flow/grants identity parent)))
 				(then (return false)))
-			(if ((call valid_grant_requirements &context/flow/grants identity recipe/exclusive &requirements).not) (then (return false)))
+			(let-mut access (CurrentCarrierAccess:new (known false) (selector 0u32) (frames ([]CarrierMediation:alloc 0))))
+			(let-mut requirements ([]u32:alloc 0))
+			(for
+				(:doc "Keep every original producer requirement while avoiding duplicate publication edges in the private complete candidate.")
+				(let required_parent) &required
+				(body
+					(if required_parent.eqz (then (return false)))
+					(if ((call seen_grant_dependency &requirements required_parent).not) (then (requirements.push required_parent)))))
+			(if
+				(:doc "Only this actual current receiver can supply additional S0 frames. They are revalidated for this acquisition and become retained parents, never persistent overlap exemptions.")
+				source.not-ltz
+				(then
+					(set access (call capture_current_carrier_access &context &records &expressions source recipe/exclusive))
+					(if ((access/selector.not-eq selector).and (access/selector.not-eq parent)) (then (return false)))
+					(if ((call validate_current_carrier_access (&mut context) &records &expressions &access recipe/exclusive).not) (then (return false)))
+					(for
+						(:doc "Every selected containing lease stays suspended for the child's full lifetime, including contexts at more than one pointer hop.")
+						(let frame) &access/frames
+						(body (if ((call seen_grant_dependency &requirements frame/outer).not) (then (requirements.push frame/outer)))))
+					(if ((call current_access_requirements_allowed &context &records &access identity recipe/exclusive &requirements).not) (then (return false))))
+				(else (if ((call valid_grant_requirements &context/flow/grants identity recipe/exclusive &requirements).not) (then (return false)))))
 			(let-mut retains_selector selector.eqz)
 			(for
 				(:doc "An access-local selector exemption must become an actual retained lifetime/permission fence on the new child before publication.")
@@ -55,9 +85,11 @@
 			(let-mut backing (call checked_grant_backing (&mut context) &records &expressions parent))
 			(if backing/known.not (then (return false)))
 			(set backing/path (call append_backing_path (&mut context/backing_paths) backing/path recipe/relative))
+			(let conflict (call normalized_grant_conflict_in_access (&mut context) &records &expressions
+				parent lender backing recipe/exclusive selector &access/frames))
 			(if
 				(:doc "The actual current parent must authorize this exact checked subset against all active children, selector fences and unrelated loans.")
-				((call normalized_grant_access (&mut context) &records &expressions parent lender backing recipe/exclusive selector).not)
+				(conflict/known.not.or conflict/present)
 				(then (return false)))
 			(call clear_grant_requirements (&mut context/flow/grants) identity)
 			(call put_grant_state (&mut context/flow/grants) (GrantState:new (identity identity) (parent parent)
