@@ -179,7 +179,7 @@ NATIVE_HEADER_EXTRA_stdlib := test-native-stdlib-termination
 NATIVE_HEADER_AUX_TARGETS := test-stage-2-header-shards $(foreach group,$(NATIVE_HEADER_GROUPS),$(NATIVE_HEADER_EXTRA_$(group)))
 NATIVE_HEADER_WORK := $(NATIVE_HEADER_TARGETS) $(NATIVE_HEADER_AUX_TARGETS)
 NATIVE_HEADER_PARTITION ?=
-NATIVE_HEADER_PARTITIONS ?= 3
+NATIVE_HEADER_PARTITIONS ?= 4
 # Validate only when the CI recipe is reached, including through another goal.
 NATIVE_HEADER_CI_TARGETS = $(or $(shell $(PYTHON) "$(NATIVE_CLI_FIXTURES)/headers/partitions.py" \
 	"$(NATIVE_HEADER_PARTITION)" "$(NATIVE_HEADER_PARTITIONS)" $(NATIVE_HEADER_WORK)),\
@@ -369,7 +369,7 @@ test: test-stage-1 test-stage-2
 test-stage-2: $(TEST_COMPILER) test-stage-2-language test-stage-2-utilities test-stage-2-native-cli \
 	test-stage-2-interop test-stage-2-runtime test-stage-2-version
 test-stage-2-language: test-stage-2-source test-stage-2-c-ext-vocabulary test-graph-consumer-control $(GRAPH_LANGUAGE_TESTS) $(GRAPH_TRACKED_TESTS)
-test-stage-2-utilities: test-inspect-expressions test-inspect-context test-inspect-modules test-inspect-fields test-inspect-native-retry test-inspect-plan test-inspect-bindings test-native-scalar-observation test-native-owned-u32 test-native-owned-bool test-native-record-field-move test-native-inspect test-stage-2-hashing test-stage-2-json test-stage-2-cli test-stage-2-config \
+UTILITY_WORK += test-inspect-expressions test-inspect-context test-inspect-modules test-inspect-fields test-inspect-native-retry test-inspect-plan test-inspect-bindings test-native-scalar-observation test-native-owned-u32 test-native-owned-bool test-native-record-field-move test-native-inspect test-stage-2-hashing test-stage-2-json test-stage-2-cli test-stage-2-config \
 	test-stage-2-diagnostics test-stage-2-blake2b test-stage-2-cache test-stage-2-byte-spans
 test-stage-2-interop: test-stage-2-interop-headers test-stage-2-interop-native
 test-stage-2-interop-headers: $(NATIVE_HEADER_WORK)
@@ -377,13 +377,13 @@ test-stage-2-interop-headers: $(NATIVE_HEADER_WORK)
 test-stage-2-interop-headers-ci:
 	+$(MAKE) $(NATIVE_HEADER_CI_TARGETS)
 # Offer the independent numeric work before the remaining native inventory.
-test-stage-2-interop-native: test-native-numeric $(GRAPH_INTEROP_TESTS) \
+NATIVE_INTEROP_WORK += test-native-numeric $(GRAPH_INTEROP_TESTS) \
 	$(filter-out test-native-numeric,$(NATIVE_INTEROP_CHECKS)) test-stage-2-clang test-stage-2-f80
-test-stage-2-interop-native: test-native-byte-snapshot-failures test-native-packed-snapshot-failures test-native-generic-integer-facts
+NATIVE_INTEROP_WORK += test-native-byte-snapshot-failures test-native-packed-snapshot-failures test-native-generic-integer-facts
 
 # Exercise native-only prerequisites with both project and bundled provenance through the same graph resolver.
 .PHONY: test-native-header-includes
-test-stage-2-interop-native: test-native-header-includes
+NATIVE_INTEROP_WORK += test-native-header-includes
 test-native-header-includes: $(STAGE2)/source/native-includes
 	"$<"
 
@@ -404,7 +404,7 @@ $(STAGE2)/generics/native-keys: tests/stage-2/generics/native_keys.wove $(TEST_C
 
 # Check native owner nominal keys, graph renumbering and exact collision rejection through checked Wove facts.
 .PHONY: test-native-generic-owner-facts
-test-stage-2-interop-native: test-native-generic-owner-facts
+NATIVE_INTEROP_WORK += test-native-generic-owner-facts
 test-native-generic-owner-facts: $(TEST_COMPILER) $(STAGE2)/generics/owner-keys
 	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/generic-native-owners/facts.jsonc" --value keys "$(abspath $(STAGE2)/generics/owner-keys)"
 
@@ -417,7 +417,7 @@ $(STAGE2)/generics/owner-keys: tests/stage-2/generics/owner_keys.wove $(TEST_COM
 
 # Compare shared four-word constant operations with the existing native 128-bit operators.
 .PHONY: test-stage-2-constant-arithmetic
-test-stage-2-utilities: test-stage-2-constant-arithmetic
+UTILITY_WORK += test-stage-2-constant-arithmetic
 test-stage-2-constant-arithmetic: $(STAGE2)/constant-arithmetic/native
 	@status=0; "$(STAGE2)/constant-arithmetic/native" || status=$$?; test "$$status" -eq 42
 
@@ -430,14 +430,14 @@ $(STAGE2)/constant-arithmetic/native: tests/stage-2/constant_arithmetic/native.w
 
 # Check exact callable keys after changing their storage and generic admission boundary.
 .PHONY: test-stage-2-callable-storage-keys
-test-stage-2-utilities: test-stage-2-callable-storage-keys
+UTILITY_WORK += test-stage-2-callable-storage-keys
 test-stage-2-callable-storage-keys: $(STAGE2)/generics/callable-keys $(STAGE2)/generics/callable-capacity
 	@status=0; "$(STAGE2)/generics/callable-keys" "$(NATIVE_CLI_FIXTURES)/callable-storage/generic.wove" || status=$$?; test "$$status" -eq 42
 	@status=0; "$(STAGE2)/generics/callable-capacity" || status=$$?; test "$$status" -eq 42
 
 # Check catalog-proved numeric spellings, exact raw bytes and unavailable atomicity.
 .PHONY: test-stage-2-numeric-receiver-edits
-test-stage-2-utilities: test-stage-2-numeric-receiver-edits
+UTILITY_WORK += test-stage-2-numeric-receiver-edits
 test-stage-2-numeric-receiver-edits: $(STAGE2)/receiver-edits/numeric
 	@set -e; fixtures=tests/stage-2/receiver_edits; \
 	for spec in 'numeric-explicit numeric-short short ok' \
@@ -658,7 +658,7 @@ $(STAGE2)/generics/callable-keys: tests/stage-2/generics/callable_keys.wove $(TE
 test-stage-2-header-shards: export WOVE_TEST_MAKE = $(MAKE)
 test-stage-2-header-shards:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/headers/check.py" "$(NATIVE_CLI_FIXTURES)"
-	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/headers/check_partitions.py"
+	$(PYTHON) tests/support/check_partitions.py
 test-stage-2-runtime: test-stage-2-foreign-units test-stage-2-array-copy test-stage-2-array-replace test-stage-2-process test-stage-2-workers test-stage-2-inventory test-stage-2-object-jobs test-stage-2-staged-build \
 	test-stage-2-probe-attribution test-stage-2-owned-slot
 test-stage-2-self-host: self-host test-stage-2-version
@@ -825,7 +825,7 @@ test-expression-kinds:
 	$(PYTHON) tests/stage-2/expression-kinds/check.py tools/check-expression-kinds.py stage-2/ir/expression/kinds.wove tests/stage-2/expression-kinds/cases.jsonc
 
 # Preserve encoded operation boundaries and ordinary/deferred lowering through the final compiler.
-test-stage-2-utilities: test-expression-kinds test-expression-kind-operations
+UTILITY_WORK += test-expression-kinds test-expression-kind-operations
 
 .PHONY: test-expression-kind-operations
 test-expression-kind-operations: $(STAGE2)/expression-kinds
@@ -837,7 +837,7 @@ $(STAGE2)/expression-kinds: tests/stage-2/expression-kinds/main.wove $(COMPILER_
 	$(call build_unit_program,)
 
 # Project retained callable-alias identities and import targets through the final compiler.
-test-stage-2-utilities: test-inspect-aliases
+UTILITY_WORK += test-inspect-aliases
 
 .PHONY: test-inspect-aliases
 test-inspect-aliases: $(STAGE2)/inspect/aliases
@@ -905,7 +905,7 @@ test-native-owned-u32: $(TEST_COMPILER)
 # Exercise compiler-needed u64 owners through both producers and the shared cleanup ledger.
 .PHONY: test-seed-owned-u64 test-native-owned-u64
 test-stage-1: test-seed-owned-u64
-test-stage-2-utilities: test-native-owned-u64
+UTILITY_WORK += test-native-owned-u64
 test-seed-owned-u64: $(STAGE1)/owned_u64/main $(STAGE1)/owned_u64/main.tracked
 	sh tests/stage-1/check.sh "$(PYTHON)" "$(STAGE1)/owned_u64" tests/stage-1/owned_u64/cases.tsv
 
@@ -941,7 +941,7 @@ $(SEED_CLI_ENTRY): $(SEED_CLI_ENTRY).c $(STAGE1)/runtime.o
 # Keep the aggregate entry point for installed-compiler and worker checks.
 test-stage-2-native: test-stage-2-native-cli test-stage-2-native-interop test-stage-2-f80 test-stage-2-workers
 
-test-stage-2-native-cli: test-native-parallel $(NATIVE_CLI_TESTS) test-native-discovery test-native-debug test-native-fmt test-native-dependency-plan test-native-emission-metadata test-native-generation-plan test-native-place-set-contracts test-native-expression-receiver-contracts
+NATIVE_CLI_WORK += test-native-parallel $(NATIVE_CLI_TESTS) test-native-discovery test-native-debug test-native-fmt test-native-dependency-plan test-native-emission-metadata test-native-generation-plan test-native-place-set-contracts test-native-expression-receiver-contracts
 
 # Keep the pure generation policy's host and original-role oracles independent of actual runner scheduling.
 .PHONY: test-native-generation-plan
@@ -952,7 +952,7 @@ test-native-generation-plan: test-native-generation-failures test-native-generat
 .PHONY: test-native-generation-failures
 test-native-generation-failures: $(TEST_COMPILER)
 	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/stage-2/generation/faults/cases.jsonc
-test-stage-2-native-cli: test-stage-2-prepared-entry test-stage-2-compile-environment test-native-entries test-native-split
+NATIVE_CLI_WORK += test-stage-2-prepared-entry test-stage-2-compile-environment test-native-entries test-native-split
 
 # Exercise caller-owned C under the actual selected target and SDK with separate generated objects.
 .PHONY: test-native-split
@@ -1062,7 +1062,7 @@ $(EMISSION_FACTS): tests/stage-2/emit/facts/main.wove $(wildcard tests/stage-2/e
 
 # Check complete wait/resource operand order and uniqueness once per provider context.
 .PHONY: test-native-wait-header-facts
-test-stage-2-interop-native: test-native-wait-header-facts
+NATIVE_INTEROP_WORK += test-native-wait-header-facts
 test-native-wait-header-facts: $(TEST_COMPILER) $(EMISSION_FACTS)
 	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/wait_usage/header-facts.jsonc" --value emission_facts "$(abspath $(EMISSION_FACTS))"
 
@@ -1389,7 +1389,7 @@ test-native-enum-array-payloads-ledgers: $(TEST_COMPILER)
 
 # Check owning enum storage against exact allocator ledgers through the existing public emission transport.
 .PHONY: test-native-owning-enum-storage-ledgers
-test-stage-2-interop-native: test-native-owning-enum-storage-ledgers
+NATIVE_INTEROP_WORK += test-native-owning-enum-storage-ledgers
 test-native-owning-enum-storage-ledgers: $(TEST_COMPILER)
 	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
 		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
@@ -1397,7 +1397,7 @@ test-native-owning-enum-storage-ledgers: $(TEST_COMPILER)
 
 # Check exact recursive cleanup of concretely substituted generic owner fields.
 .PHONY: test-native-generic-owned-fields-ledgers
-test-stage-2-native-cli: test-native-generic-owned-fields-ledgers
+NATIVE_CLI_WORK += test-native-generic-owned-fields-ledgers
 test-native-generic-owned-fields-ledgers: $(TEST_COMPILER)
 	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
 		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
@@ -1405,7 +1405,7 @@ test-native-generic-owned-fields-ledgers: $(TEST_COMPILER)
 
 # Check dependent generic field cleanup and authored field/type identity with the normal final compiler.
 .PHONY: test-native-dependent-generic-fields
-test-stage-2-native-cli: test-native-dependent-generic-fields
+NATIVE_CLI_WORK += test-native-dependent-generic-fields
 test-native-dependent-generic-fields: $(TEST_COMPILER) $(STAGE2)/generics/field-frontier
 	@status=0; "$(STAGE2)/generics/field-frontier" || status=$$?; test "$$status" -eq 42
 	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
@@ -1418,7 +1418,7 @@ $(STAGE2)/generics/field-frontier: tests/stage-2/generics/field_frontier.wove $(
 
 # Check colon type constructors through the shared semantic tree and public inspection contract.
 .PHONY: test-native-type-receiver-colon
-test-stage-2-native-cli: test-native-type-receiver-colon
+NATIVE_CLI_WORK += test-native-type-receiver-colon
 test-native-type-receiver-colon: $(TEST_COMPILER) $(STAGE2)/source/type-receivers
 	@status=0; "$(STAGE2)/source/type-receivers" || status=$$?; test "$$status" -eq 42
 	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/type-receiver-colon/inspect.jsonc"
@@ -1431,7 +1431,7 @@ $(STAGE2)/source/type-receivers: tests/stage-2/type_receivers/structure.wove $(T
 
 # Check that generic shared descriptors preserve their backing without taking ownership of it.
 .PHONY: test-native-generic-shared-fields-ledgers
-test-stage-2-native-cli: test-native-generic-shared-fields-ledgers
+NATIVE_CLI_WORK += test-native-generic-shared-fields-ledgers
 test-native-generic-shared-fields-ledgers: $(TEST_COMPILER)
 	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
 		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
@@ -1439,7 +1439,7 @@ test-native-generic-shared-fields-ledgers: $(TEST_COMPILER)
 
 # Check that copied scoped call results retain their original backing without acquiring ownership.
 .PHONY: test-native-scoped-result-storage-ledgers
-test-stage-2-native-cli: test-native-scoped-result-storage-ledgers
+NATIVE_CLI_WORK += test-native-scoped-result-storage-ledgers
 test-native-scoped-result-storage-ledgers: $(TEST_COMPILER)
 	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
 		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
@@ -1447,7 +1447,7 @@ test-native-scoped-result-storage-ledgers: $(TEST_COMPILER)
 
 # Check scoped copy returns through public native, inspection, backing and complete-shape boundaries.
 .PHONY: test-native-scoped-copy-returns
-test-stage-2-native-cli: test-native-scoped-copy-returns
+NATIVE_CLI_WORK += test-native-scoped-copy-returns
 test-native-scoped-copy-returns: $(TEST_COMPILER) $(STAGE2)/provenance/returns
 	@status=0; "$(STAGE2)/provenance/returns" || status=$$?; test "$$status" -eq 42
 	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
@@ -1463,7 +1463,7 @@ $(STAGE2)/provenance/returns: tests/stage-2/provenance_sets/returns.wove $(TEST_
 
 # Check that inline scoped call elements preserve ordered captures and exact backing cleanup.
 .PHONY: test-native-inline-scoped-elements-ledgers
-test-stage-2-native-cli: test-native-inline-scoped-elements-ledgers
+NATIVE_CLI_WORK += test-native-inline-scoped-elements-ledgers
 test-native-inline-scoped-elements-ledgers: $(TEST_COMPILER)
 	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
 		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
@@ -1858,7 +1858,7 @@ $(STAGE2)/source/expression-receivers: tests/stage-2/expression_receivers/struct
 
 # Retain array type constructor structure, guarded capacity, raw formatting and checked source identity.
 .PHONY: test-native-array-type-constructors
-test-stage-2-native-cli: test-native-array-type-constructors
+NATIVE_CLI_WORK += test-native-array-type-constructors
 test-native-array-type-constructors: $(TEST_COMPILER) $(STAGE2)/source/array-type-constructors test-native-array-syntax-ledgers
 	@status=0; "$(STAGE2)/source/array-type-constructors" || status=$$?; test "$$status" -eq 42
 	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/array-type-constructors/inspect.jsonc"
@@ -1875,7 +1875,7 @@ $(STAGE2)/source/array-prefix: tests/stage-2/array_prefix/structure.wove $(TEST_
 
 # Retain compact fixed-array contracts and authored spans in checked declaration inspection.
 .PHONY: test-native-compact-fixed-arrays-inspect
-test-stage-2-native-cli: test-native-compact-fixed-arrays-inspect
+NATIVE_CLI_WORK += test-native-compact-fixed-arrays-inspect
 test-native-compact-fixed-arrays-inspect: $(TEST_COMPILER)
 	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/compact-fixed-arrays/inspect.jsonc"
 
@@ -1898,13 +1898,13 @@ $(STAGE2)/source/bracket-ranges: tests/stage-2/bracket_ranges/structure.wove $(T
 
 # Retain direct literal u32 types and authored byte spans without native observation.
 .PHONY: test-native-contextual-array-u32-inspect
-test-stage-2-native-cli: test-native-contextual-array-u32-inspect
+NATIVE_CLI_WORK += test-native-contextual-array-u32-inspect
 test-native-contextual-array-u32-inspect: $(TEST_COMPILER)
 	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/contextual-array-u32/inspect.jsonc"
 
 # Retain checked range, borrow and endpoint facts without invoking a native frontend.
 .PHONY: test-native-bracket-ranges-inspect
-test-stage-2-native-cli: test-native-bracket-ranges-inspect
+NATIVE_CLI_WORK += test-native-bracket-ranges-inspect
 test-native-bracket-ranges-inspect: $(TEST_COMPILER)
 	$(PYTHON) tests/stage-2/cli/native/inspect/check.py "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/bracket-ranges/inspect.jsonc"
 
@@ -2253,7 +2253,7 @@ test-native-fmt-function-headers: $(TEST_COMPILER) $(SOURCE_SCAN)
 
 # Protect canonical source serialization, explicit literal bytes, idempotence and semantic-gap boundaries.
 .PHONY: test-stage-2-format-canonical
-test-stage-2-utilities: test-stage-2-format-canonical
+UTILITY_WORK += test-stage-2-format-canonical
 test-stage-2-format-canonical: $(STAGE2)/format/canonical
 	"$(STAGE2)/format/canonical" tests/stage-2/format/expanded.wove > "$(STAGE2)/format/expanded.wove"
 	cmp tests/stage-2/format/expanded.canonical.wove "$(STAGE2)/format/expanded.wove"
@@ -2299,3 +2299,34 @@ test-native-fmt-doc-spacing: $(TEST_COMPILER) $(SOURCE_SCAN)
 .PHONY: test-native-fmt-git-changed
 test-native-fmt-git-changed: $(TEST_COMPILER)
 	TMPDIR="$(abspath $(BUILD_DIR))" $(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/git-changed/cases.jsonc"
+
+# Add future Utilities/CLI/native work to these inventories, including declarations above or after this block.
+# Secondary expansion keeps the complete local aggregates aligned with late additions.
+UTILITY_PARTITION ?=
+UTILITY_PARTITIONS ?= 2
+NATIVE_CLI_PARTITION ?=
+NATIVE_CLI_PARTITIONS ?= 3
+NATIVE_INTEROP_PARTITION ?=
+NATIVE_INTEROP_PARTITIONS ?= 2
+CI_PARTITION_TOOL := tests/support/work_partitions.py
+# The CLI constructor parent already owns this same ledger check with identical native settings.
+NATIVE_INTEROP_CI_WORK = $(filter-out test-native-array-syntax-ledgers,$(NATIVE_INTEROP_WORK))
+UTILITY_SELECTED = $(if $(UTILITY_CI),$(or $(shell $(PYTHON) "$(CI_PARTITION_TOOL)" "$(UTILITY_PARTITION)" "$(UTILITY_PARTITIONS)" $(UTILITY_WORK)),$(error Invalid or empty Utilities CI partition)),$(UTILITY_WORK))
+NATIVE_CLI_SELECTED = $(if $(NATIVE_CLI_CI),$(or $(shell $(PYTHON) "$(CI_PARTITION_TOOL)" "$(NATIVE_CLI_PARTITION)" "$(NATIVE_CLI_PARTITIONS)" $(NATIVE_CLI_WORK)),$(error Invalid or empty CLI CI partition)),$(NATIVE_CLI_WORK))
+NATIVE_INTEROP_SELECTED = $(if $(NATIVE_INTEROP_CI),$(or $(shell $(PYTHON) "$(CI_PARTITION_TOOL)" "$(NATIVE_INTEROP_PARTITION)" "$(NATIVE_INTEROP_PARTITIONS)" $(NATIVE_INTEROP_CI_WORK)),$(error Invalid or empty native CI partition)),$(NATIVE_INTEROP_WORK))
+
+.SECONDEXPANSION:
+test-stage-2-utilities: $$(UTILITY_SELECTED)
+test-stage-2-native-cli: $$(NATIVE_CLI_SELECTED)
+test-stage-2-interop-native: $$(NATIVE_INTEROP_SELECTED)
+
+# Reaching these wrappers indirectly still loads the real goal's tagged manifests in the child Make.
+.PHONY: test-stage-2-utilities-ci test-stage-2-native-cli-ci test-stage-2-interop-native-ci
+test-stage-2-utilities-ci:
+	+$(MAKE) UTILITY_CI=1 test-stage-2-utilities
+
+test-stage-2-native-cli-ci:
+	+$(MAKE) NATIVE_CLI_CI=1 test-stage-2-native-cli
+
+test-stage-2-interop-native-ci:
+	+$(MAKE) NATIVE_INTEROP_CI=1 test-stage-2-interop-native
