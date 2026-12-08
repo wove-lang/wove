@@ -1375,7 +1375,11 @@ explicit. The rule is enabled by default and independently selectable.
 `format --array-constructors` (profile `format.arrayConstructors`) emits complete
 array constructor heads: `([]:new ([] u8 8) ...)` becomes
 `(([] u8 8):new ...)`. The independent type compaction rule then produces
-`(([]u8 8):new ...)`. Extents and metadata are retained. The preference is enabled
+`(([]u8 8):new ...)`. The same rule emits `(([]u8 128):repeat value)` for
+`([]:repeat ([]u8 128) value)`, and `([]u8:alloc count)` or
+`([]u8:try-alloc count)` for allocations with an explicit element type.
+Extents and metadata are retained. Nested type spelling remains independently
+controlled by `compactTypes`. The preference is enabled
 by default and can be selected independently after `--no-defaults`.
 
 `format --shared-borrows` (profile `format.sharedBorrows`) emits `&value` for a
