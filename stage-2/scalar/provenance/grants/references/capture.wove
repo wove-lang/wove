@@ -1,7 +1,7 @@
 (module scalar_reference_contract_capture
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(@doc "Capture bounded immutable original-formal paths from finalized canonical IR. Mutable bindings, ambiguous control values, indirect/native calls and unknown associations stay opaque; no lexical alias analysis or source/type replay is introduced.")
+	(@doc "Capture bounded original-formal requirements from finalized canonical IR. Exact consuming locals may contribute demand-only candidates; ambiguous control values, indirect/native calls and unknown associations stay opaque; no lexical alias analysis or source/type replay is introduced.")
 
 	(use wove-file "../../../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../../../function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
@@ -13,10 +13,12 @@
 		(value field_projection_kind) (value direct_call_kind) (value borrowed_field_view_kind)))
 
 	(use wove-file "./graph.wove" (only (type ReferenceContractGraph) new_reference_contract_graph
-		intern_reference_edge require_reference_contract append_reference_substitution_with_access
+		intern_reference_edge require_reference_contract append_reference_substitution_with_candidate
 		resolve_reference_contract_graph (value contract_dereference)))
 
-	(use wove-file "./paths_capture.wove" (only capture_reference_path_with_results))
+	(use wove-file "./paths_capture.wove" (only capture_reference_path_with_results capture_reference_demand_with_results))
+
+	(use wove-file "./candidates.wove" (only capture_reference_candidate))
 
 	(use wove-file "./results_capture.wove" (only capture_reference_result capture_reference_return resolve_reference_results))
 
@@ -57,7 +59,9 @@
 						(@doc "Only record/reference operands can carry this selected pointee contract. Scalar and view-only formals need no project-wide demand metadata.")
 						((call is_place_reference formal/type).or (call is_record_type formal/type))
 						(then
-							(let source (call capture_reference_path_with_results (&mut graph) &nodes &records &statements &expressions &parameters &functions caller argument expressions.len))
+							(let captured (call capture_reference_demand_with_results (&mut graph) &nodes &records &statements &expressions &parameters &functions caller argument expressions.len))
+							(let source captured/contract)
+							(let candidate captured/candidate)
 							(if
 								(@doc "An existing borrowed Carrier formal always requires a complete current target, even when its body does not project a field. Retain the exact caller pointer occurrence rather than strengthening every same-typed reference field.")
 								(source.not-eqz.and (call is_place_reference formal/type))
@@ -69,13 +73,14 @@
 										(then
 											(let demanded (call intern_reference_edge (&mut graph) source 0i32 contract_dereference target))
 											(let required (call require_reference_contract (&mut graph) demanded))))))
-							(if ((call append_reference_substitution_with_access (&mut graph) site parameter argument source formal/type (((call is_place_reference formal/type).not).or (call is_mutable_place_reference formal/type))).not) (then (return false)))))
+							(if ((call append_reference_substitution_with_candidate (&mut graph) site parameter argument source formal/type (((call is_place_reference formal/type).not).or (call is_mutable_place_reference formal/type)) candidate).not) (then (return false)))))
 					(set argument nodes[argument.to-u32]/next_sibling)))
 			(if
 				(@doc "Every original physical Carrier-reference result needs its selected-slot obligation, including a result that is only stored or discarded. Incoming callers materialize its exact route; concrete callers receive no fabricated root association.")
 				((call is_place_reference row/type).and (call is_exclusive_carrier &records (call place_reference_target &records row/type)))
 				(then
-					(let produced (call capture_reference_path_with_results (&mut graph) &nodes &records &statements &expressions &parameters &functions caller site expressions.len))
+					(let captured (call capture_reference_demand_with_results (&mut graph) &nodes &records &statements &expressions &parameters &functions caller site expressions.len))
+					(let produced captured/contract)
 					(let selected (call intern_reference_edge (&mut graph) produced 0i32 contract_dereference (call place_reference_target &records row/type)))
 					(if ((call require_reference_contract (&mut graph) selected).not) (then (return false)))))
 			(return argument.ltz)))
@@ -101,6 +106,7 @@
 						(let site) (range caller/body end)
 						(body
 							(let row expressions[site.to-u32])
+							(call capture_reference_candidate (&mut graph) &nodes &records &statements &expressions &parameters caller site)
 							(if
 								(@doc "The existing canonical body visit also retains each actual reference-result return; no second body or alias walk is introduced.")
 								(reference_result.and (statements[site.to-u32]/kind.eq 7u32))
@@ -118,7 +124,7 @@
 												(@doc "Affinity remains a by-value property; following this checked pointer is an explicit requirement, never eager referenced-type expansion.")
 												((call is_place_reference receiver/type).and
 													(call is_exclusive_carrier &records (call place_reference_target &records receiver/type)))
-												(then (let path (call capture_reference_path_with_results (&mut graph) &nodes &records &statements &expressions &parameters &functions caller site expressions.len))))))))
+												(then (let path (call capture_reference_demand_with_results (&mut graph) &nodes &records &statements &expressions &parameters &functions caller site expressions.len))))))))
 							(if
 								(@doc "Canonical descriptor reborrows retain their checked receiver after replacing the source field-projection kind. Capture the actual Carrier hop rather than losing its demand during that normalization.")
 								((row/kind.eq borrowed_field_view_kind).and (row/first.not-ltz.and (row/first.to-u32.lt expressions.len)))
@@ -129,7 +135,8 @@
 										((call is_place_reference receiver/type).and
 											(call is_exclusive_carrier &records (call place_reference_target &records receiver/type)))
 										(then
-											(let parent (call capture_reference_path_with_results (&mut graph) &nodes &records &statements &expressions &parameters &functions caller row/first expressions.len))
+											(let captured (call capture_reference_demand_with_results (&mut graph) &nodes &records &statements &expressions &parameters &functions caller row/first expressions.len))
+											(let parent captured/contract)
 											(if
 												(@doc "Unknown receivers stay closed; only an exact original path adds its whole referenced target requirement.")
 												parent.not-eqz

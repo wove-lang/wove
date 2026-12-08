@@ -19,3 +19,6 @@ the fixture retains that Clang error and the exact trailing Wove tool span.
 
 Comparison tests retain only the specified sign of nonzero `memcmp` results.
 The independent C control may be folded differently from the Wove call.
+
+[Native erasure](ERASURE.md) uses the existing byte-loan contract for Linux
+`explicit_bzero`, with guarded binary storage and a public C consumer.

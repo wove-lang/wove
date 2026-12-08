@@ -2506,14 +2506,14 @@ class FunctionEmitter:
 				self.emit_line(f"wvrt_array_push_at_span({owner.c}, &{value.c}, -1, {node.line}, {node.line});")
 			return True
 
-		# Truncate the copyable record owners used by the shared compiler's binding view.
+		# Truncate the copyable record and u32 owners used by shared compiler metadata.
 		if statement.tag == "[]:truncate":
 			target, count = form(statement, arity=2).operands
 			binding, owner = self.project(target, named=True)
 			kind = owner.kind
-			# Keep bootstrap admission to the actual binding-row representation, without views or owning tails.
+			# Keep writable ownership mandatory; only actual row and inline-field representations are admitted.
 			if (not binding.writable or not isinstance(kind, BufferType) or kind.access != OWNED
-					or not isinstance(kind.element, Record) or not copyable(kind.element)):
+					or not (kind.element == U32 or (isinstance(kind.element, Record) and copyable(kind.element)))):
 				raise SourceError(target.line)
 			captured = self.temporary(kind, owner.c)
 			length = self.array_u32(count)
