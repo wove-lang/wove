@@ -2271,6 +2271,7 @@ test-stage-2-format-canonical: $(STAGE2)/format/canonical
 	test ! -s "$(STAGE2)/format/gap-output"
 	test "$$(cat "$(STAGE2)/format/gap-diagnostic")" = value.gt
 	"$(STAGE2)/format/canonical" tests/stage-2/cli/native/fmt/canonical/parsed.wove --parsed > "$(STAGE2)/format/parsed.wove"
+	"$(STAGE2)/format/canonical" tests/stage-2/cli/native/fmt/canonical/bounds.wove > "$(STAGE2)/format/bounds.wove"
 
 # Compile the semantic serialization contract through the shared final compiler with native bounds sanitizers.
 $(STAGE2)/format/canonical: tests/stage-2/format/canonical.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile

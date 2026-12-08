@@ -1016,7 +1016,9 @@ types. For example, `items[0u32].eqz` expands to
 constructors also expand before selected formatting rules run. `--no-defaults`
 disables the built-in layout and shorthand preferences; canonical IR expansion
 still applies. Metadata payloads remain descriptive data, and literal contents
-retain their values.
+retain their values. Named integer bounds such as `i32:MIN`, `i32:MAX` and
+`u32:MAX-I32` retain their names in every formatting mode, including
+`--no-defaults`.
 
 Explicit files load their imports for checking without making those imports
 formatting targets. In inactive platform, test or disabled bodies, enabled
