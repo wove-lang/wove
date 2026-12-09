@@ -4,7 +4,8 @@
 	(@doc "Check that a returned array view or scoped record borrows its promised parameter.")
 
 	(use wove-file "../source/bindings.wove" (only (type BindingView)))
-	(use wove-file "../ir/expression/kinds.wove" (only (value array_remove_kind) (value array_replace_kind) (value fixed_replace_kind) (value optional_view_unwrap) (value scoped_field_loan) (value try_slice_kind)))
+	(use wove-file "../ir/expression/kinds.wove" (only (value array_index_kind) (value fixed_index_kind) (value field_projection_kind) (value array_remove_kind) (value array_replace_kind) (value fixed_replace_kind) (value optional_view_unwrap) (value scoped_field_loan) (value try_slice_kind)))
+	(use wove-file "./array/types.wove" (only is_array_owner))
 	(use wove-file "./descriptor/types.wove" (only descriptor_payload))
 	(use wove-file "./descriptor/origin.wove" (only descriptor_origin descriptor_parameter_origin same_origin shared_native_owner_result_origin))
 	(use wove-file "./expression_rows.wove" (only (type ScalarExpression) returned_call_argument binding_initializer is_reference_element_value))
@@ -13,7 +14,7 @@
 	(use wove-file "./flow.wove" (only (type ScalarStatement)))
 	(use wove-file "./function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "./loans.wove" (only is_local_slice_view shared_byte_row_source))
-	(use wove-file "./records.wove" (only is_optional_readonly_view is_writable_slice is_owning_record is_scoped_record))
+	(use wove-file "./records.wove" (only is_optional_readonly_view is_writable_slice is_owning_record is_scoped_record is_initialized_value_layout is_fixed_array fixed_array_element array_owner_element slice_element_type))
 	(use wove-file "./owners.wove" (only owned_field_loan_kind))
 	(use wove-file "./records.wove" (only is_readable_slice is_place_reference is_mutable_place_reference place_borrow_kind read_parameter_type read_parameter_type_in_scope shared_byte_rows_type is_shared_native_owner_borrow (type ScalarRecord) is_exclusive_carrier has_exclusive_borrows record_receiver_type place_reference_target is_record_type record_index is_native_integer is_ordinary_wove_record_reference))
 	(use wove-file "./provenance/types.wove" (only origin_free_value_type))
@@ -278,8 +279,8 @@
 
 			(return false)))
 
-	(fn cleanup_capture_projection (params (records &[]ScalarRecord) (expressions &[]ScalarExpression) (view ScalarExpression)) (returns bool)
-		(@doc "Identify an already checked readonly descriptor field of a cleanup-owning shared-capture value. This role grants no source, initialization or lifetime proof.")
+	(fn readonly_capture_projection (params (records &[]ScalarRecord) (expressions &[]ScalarExpression) (view ScalarExpression)) (returns bool)
+		(@doc "Identify an already checked readonly descriptor field of an admitted shared-capture value. This role grants no source, initialization or lifetime proof, whether the containing value owns cleanup or is copied from an initialized slot.")
 		(body
 			(if
 				(:or
@@ -298,18 +299,90 @@
 
 			(if
 				(:or
-					(:not-eq field/kind 52u32)
+					(:not-eq field/kind field_projection_kind)
 					(:or (:ltz field/first) (:not-lt (:to-u32 field/first) (:len expressions))))
 				(@doc "A field ordinal belongs to its actual checked receiver, never another equal-typed container or a source initializer.")
 				(then (return false)))
 
 			(let type expressions[(:to-u32 field/first)]/type)
+
+			(if (:not (call is_record_type type))
+				(@doc "Only an actual registered record value supplies the containing field contract.")
+				(then (return false)))
+
+			(let index (call record_index type))
+
+			(if (:or (:ltz index) (:not-lt (:to-u32 index) (:len records)))
+				(@doc "An unavailable containing layout cannot be replaced by a default shared-capture classification.")
+				(then (return false)))
+
 			(return
 				(:and
-					(call is_owning_record &records type)
+					(:or
+						(call is_owning_record &records type)
+						(call is_initialized_value_layout records[(:to-u32 index)]))
 					(:and
 						(call is_scoped_record &records type)
 						(:not (call has_exclusive_borrows &records type)))))))
+
+	(fn readonly_element_result (params (records &[]ScalarRecord) (expressions &[]ScalarExpression) (value ScalarExpression)) (returns bool)
+		(@doc "Recognize a canonical by-value load of an admitted nonowning readonly captured element. Exact receiver/element identity only selects mandatory current-value return checking; neither array membership nor classification proves any lender or escape permission.")
+		(body
+			(if (:not (:or (:eq value/kind array_index_kind) (:eq value/kind fixed_index_kind)))
+				(@doc "Only the original finalized by-value array operation may hand its current element to the ordered proof.")
+				(then (return false)))
+
+			(if (:not (call is_record_type value/type))
+				(@doc "Scalar, pointer, descriptor and owned element results keep their existing separate contracts.")
+				(then (return false)))
+
+			(let index (call record_index value/type))
+
+			(if (:or (:ltz index) (:not-lt (:to-u32 index) (:len records)))
+				(@doc "The result must name its actual complete canonical value layout.")
+				(then (return false)))
+
+			(if (:not (call is_initialized_value_layout records[(:to-u32 index)]))
+				(@doc "This handoff grants no cleanup transfer, exclusive copy or unsupported element representation.")
+				(then (return false)))
+
+			(if (:or (:ltz value/first) (:not-lt (:to-u32 value/first) (:len expressions)))
+				(@doc "An exact checked receiver operand is required before decoding the element identity.")
+				(then (return false)))
+
+			(let receiver expressions[(:to-u32 value/first)]/type)
+
+			(if (:eq value/kind array_index_kind)
+				(@doc "Heap owners and their admitted descriptor views preserve the same exact element, without inheriting their allocation lifetime as the value's source.")
+				(then
+					(if (call is_array_owner receiver)
+						(@doc "An owner load retains its canonical registry element identity.")
+						(then
+							(return (:eq (call array_owner_element &records receiver) value/type))))
+
+					(if (call is_readable_slice receiver)
+						(@doc "A view load keeps its checked descriptor element; this static equality supplies no incoming element payload.")
+						(then (return (:eq (call slice_element_type &records receiver) value/type))))
+
+					(return false)))
+
+			(let inline (call record_receiver_type receiver))
+
+			(if (:not (call is_record_type inline))
+				(@doc "A fixed load must refer to an actual checked fixed-value representation.")
+				(then (return false)))
+
+			(let parent (call record_index inline))
+
+			(if (:or (:ltz parent) (:not-lt (:to-u32 parent) (:len records)))
+				(@doc "Missing fixed layout metadata cannot fabricate a complete element.")
+				(then (return false)))
+
+			(let layout records[(:to-u32 parent)])
+			(return
+				(:and
+					(call is_fixed_array layout)
+					(:eq (call fixed_array_element &records layout) value/type)))))
 
 	(fn view_from_parameter (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (records &[]ScalarRecord) (value i32) (parameter i32) (ordered bool)) (returns bool)
 		(@doc "Trace a descriptor to a formal through explicit loans, scoped bindings, and checked Wove calls.")
@@ -322,8 +395,8 @@
 					(let view expressions[(:to-u32 index)])
 					(let kind view/kind)
 
-					(if (:and ordered (call cleanup_capture_projection &records &expressions view))
-						(@doc "A cleanup owner's readonly field uses mandatory complete current-value and actual-loan return proof. Historical constructor tracing cannot certify a moved or updated containing value.")
+					(if (:and ordered (call readonly_capture_projection &records &expressions view))
+						(@doc "A readonly captured field uses mandatory exact current-component and actual-loan return proof. Historical constructor tracing cannot certify a moved container or a value loaded from current array storage.")
 						(then (return true)))
 
 					(if (call is_place_reference view/type)
@@ -543,6 +616,10 @@
 			(if (:ltz origin)
 				(then (return value)))
 			(let result expressions[(:to-u32 origin)])
+
+			(if (:and ordered (call readonly_element_result &records &expressions result))
+				(@doc "A whole readonly element must prove its complete current shape and every retained component against the declared source. Its array origin alone supplies no return authority.")
+				(then (return -1i32)))
 
 			(if (:eq result/kind 50u32)
 				(@doc "A returned record constructor must prove the origin of every borrowed field.")

@@ -549,6 +549,12 @@ escape that slot merely because its underlying buffer remains live. Shared
 access grants no mutation, and every argument evaluates once in source order
 while earlier arguments retain their loans through later argument effects.
 
+A readonly captured value loaded from an initialized array or inline fixed array
+can be returned under its ordinary `from` contract. Returning one of its views
+keeps that field's actual backing parents; returning the whole value keeps every
+retained component. The container's storage supplies no permission to outlive a
+lender.
+
 A local record can own fields while retaining readonly array views. Moving its
 complete initialized value transfers the owned storage and preserves the views'
 actual backing parents; the old local becomes unavailable. A live loan of an
