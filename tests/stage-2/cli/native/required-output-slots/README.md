@@ -18,6 +18,8 @@ self-source, copied exact-input descriptors and shared backing; and once-evaluat
 descriptors when a later argument changes the lender. Replacement length is checked both successfully
 and at the authored out-of-bounds index. A later exact-parameter call must
 check the replacement length at runtime rather than reuse the old bound.
+A native File borrow-return and a required output slot coexist in one graph,
+retaining their separate native-owner and descriptor identities.
 
 Separate negatives cover missing fallthrough/branch/early-return/zero-iteration
 writes, reads before initialization, wrong lenders and forwarding, local escape,
