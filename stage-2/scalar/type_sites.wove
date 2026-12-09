@@ -1,511 +1,752 @@
 (module scalar_type_sites
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(@doc "Locate checked uses of a native numeric type in emitted expressions, signatures, and layouts.")
+	(@doc "Locate checked uses of a native numeric type in emitted expressions, signatures, and layouts. Numeric classifications read the immutable checked record table.")
 
 	(use wove-file "../source/bindings.wove" (only (type BindingView)))
-
-	(use wove-file "../ir/expression/kinds.wove" (only
-		(value integer_fits)))
-
+	(use wove-file "../ir/expression/kinds.wove" (only (value integer_fits)))
 	(use wove-file "./expression_rows.wove" (only (type ScalarExpression)))
-
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
-
 	(use wove-file "../source/module.wove" (only form_parts))
-
 	(use wove-file "../source/functions.wove" (only function_field_tag))
-
-
 	(use wove-file "../source/types.wove" (only is_128bit_integer is_256bit_integer (value i128_type) (value i256_type) (value u128_type) (value u256_type) (value f16_type) (value f80_type) (value f128_type)))
-
 	(use wove-file "./flow.wove" (only (type ScalarStatement)))
-
 	(use wove-file "./function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
-
 	(use wove-file "./records.wove" (only callable_leaf_type callable_leaf_next))
-
 	(use wove-file "./array/types.wove" (only is_array_owner is_optional_owner optional_owner_payload))
-
-	(use wove-file "./records.wove" (only is_owned_row_layout fixed_array_element is_callable_type callable_index callable_layout_shape is_callable_alias array_owner_element is_fixed_array
-		is_enum_layout is_payload_enum is_native_record is_place_reference is_record_type is_typed_slice
-		member_value_type native_field_type place_reference_target record_index slice_element_type (type ScalarRecord)))
-
+	(use wove-file "./records.wove" (only is_owned_row_layout fixed_array_element is_callable_type callable_index callable_layout_shape is_callable_alias array_owner_element is_fixed_array is_enum_layout is_payload_enum is_native_record is_place_reference is_record_type is_typed_slice member_value_type native_field_type place_reference_target record_index slice_element_type (type ScalarRecord)))
 	(use wove-file "./optional/types.wove" (only optional_record_payload))
 
-	(fn target_numeric_type
+	(fn target_numeric_type (params (records &[]ScalarRecord) (type u32) (wanted u32)) (returns bool)
 		(@doc "Recognize a required numeric capability through checked presence, storage and callable types.")
-		(params (records &[]ScalarRecord) (type u32) (wanted u32)) (returns bool)
 		(body
-			(if (type.eq wanted) (then (return true)))
-			(if
-				(@doc "Both signednesses of the wide integer require the same target capability.")
-				(((wanted.eq i128_type).and (call is_128bit_integer type)).or
-					((wanted.eq i256_type).and (call is_256bit_integer type)))
+			(if (:eq? type wanted)
+				(@doc "An exact requested type needs no payload or layout traversal.")
 				(then (return true)))
+
+			(if
+				(:or?
+					(:and? (:eq? wanted i128_type) (call is_128bit_integer type))
+					(:and? (:eq? wanted i256_type) (call is_256bit_integer type)))
+				(@doc "Both signednesses of the wide integer require the same target capability.")
+				(then (return true)))
+
 			(let payload (call optional_record_payload &records type))
-			(if payload.gtz (then (return (call target_numeric_type &records payload wanted))))
-			(if
+
+			(if payload.gtz?
+				(@doc "A checked optional payload delegates classification to its retained type.")
+				(then (return (call target_numeric_type &records payload wanted))))
+
+			(if (call is_callable_type type)
 				(@doc "A callable payload retains its complete checked prototype requirements.")
-				(call is_callable_type type)
 				(then (return (call callable_uses_numeric_type &records type wanted))))
-			(if
+
+			(if (call is_optional_owner type)
 				(@doc "Optional array presence leaves its exact payload capability unchanged.")
-				(call is_optional_owner type)
-				(then (return (call target_numeric_type &records (call optional_owner_payload type) wanted))))
-			(if
-				(@doc "An owning array carries the type of each aligned element.")
-				(call is_array_owner type)
-				(then (return (call target_numeric_type &records (call array_owner_element &records type) wanted))))
-			(if
-				(@doc "Typed slices carry their checked element type.")
-				(call is_typed_slice type)
-				(then (return (call target_numeric_type &records
-					(call slice_element_type &records type) wanted))))
-			(if
-				(@doc "A native reference retains the exact type of its pointee.")
-				(call is_place_reference type)
-				(then (return (call target_numeric_type &records
-					(call place_reference_target &records type) wanted))))
-			(if
-				(@doc "Inspect inline array elements here. Named layout fields have their own original sites.")
-				(call is_record_type type)
 				(then
-					(let layout records[(call record_index type).to-u32])
-					(if
+					(return
+						(call target_numeric_type
+							&records
+							(call optional_owner_payload type)
+							wanted))))
+
+			(if (call is_array_owner type)
+				(@doc "An owning array carries the type of each aligned element.")
+				(then
+					(return
+						(call target_numeric_type
+							&records
+							(call array_owner_element &records type)
+							wanted))))
+
+			(if (call is_typed_slice type)
+				(@doc "Typed slices carry their checked element type.")
+				(then
+					(return
+						(call target_numeric_type
+							&records
+							(call slice_element_type &records type)
+							wanted))))
+
+			(if (call is_place_reference type)
+				(@doc "A native reference retains the exact type of its pointee.")
+				(then
+					(return
+						(call target_numeric_type
+							&records
+							(call place_reference_target &records type)
+							wanted))))
+
+			(if (call is_record_type type)
+				(@doc "Inspect inline array elements here. Named layout fields have their own original sites.")
+				(then
+					(let layout records[(:to-u32 (call record_index type))])
+
+					(if (call is_fixed_array layout)
 						(@doc "Only inline arrays encode element types directly in the layout.")
-						(call is_fixed_array layout)
-						(then (return (call target_numeric_type &records
-							(call fixed_array_element &records layout) wanted))))))
+						(then
+							(return
+								(call target_numeric_type
+									&records
+									(call fixed_array_element &records layout)
+									wanted))))))
+
 			(return false)))
 
-	(fn callable_uses_numeric_type
+	(fn callable_uses_numeric_type (params (records &[]ScalarRecord) (type u32) (wanted u32)) (returns bool)
 		(@doc "Check a callable formal's full prototype even when the parameter is unused.")
-		(params (records &[]ScalarRecord) (type u32) (wanted u32))
-		(returns bool)
 		(body
-			(if ((call is_callable_type type).not) (then (return false)))
-			(let shape (call callable_layout_shape records[(call callable_index type).to-u32]))
+			(if (:not? (call is_callable_type type))
+				(@doc "Only callable types expose a result and formal list.")
+				(then (return false)))
+
+			(let shape (call callable_layout_shape records[(:to-u32 (call callable_index type))]))
+
 			(if (call target_numeric_type &records shape/result wanted)
+				(@doc "The callable result alone can establish the requested capability.")
 				(then (return true)))
+
 			(let-mut index shape/leaves)
-			(while
+
+			(while index.not-ltz?
 				(@doc "An exact scalar input can require its own target capability.")
-				index.not-ltz
 				(body
 					(let type (call callable_leaf_type &records index))
+
 					(if (call target_numeric_type &records type wanted)
+						(@doc "The first matching formal establishes the callable capability.")
 						(then (return true)))
-					(index.set (call callable_leaf_next &records index))))
+
+					(:set index (call callable_leaf_next &records index))))
+
 			(return false)))
 
 	(struct NumericRequest
 		(@doc "Carry one requested numeric type, its selected source site, and its final low-priority fallback.")
-		(fields (type u32) (capability u32) (site i32) (fallback i32) (derived i32)))
+		(fields
+			(type u32)
+			(capability u32)
+			(site i32)
+			(fallback i32)
+			(derived i32)))
 
-	(fn numeric_capability
+	(fn numeric_capability (params (type u32)) (returns u32)
 		(@doc "Assign independent bits to the five shared target capabilities; other requested types keep the generic search.")
-		(params (type u32)) (returns u32)
 		(body
-			(if (type.eq f16_type) (then (return 1u32)))
-			(if (type.eq f80_type) (then (return 2u32)))
-			(if (type.eq f128_type) (then (return 4u32)))
-			(if (type.eq i128_type) (then (return 8u32)))
-			(if (type.eq i256_type) (then (return 16u32)))
+			(if (:eq? type f16_type)
+				(@doc "The half format has its own independent capability bit.")
+				(then (return 1u32)))
+
+			(if (:eq? type f80_type)
+				(@doc "The extended format has its own independent capability bit.")
+				(then (return 2u32)))
+
+			(if (:eq? type f128_type)
+				(@doc "The quad format has its own independent capability bit.")
+				(then (return 4u32)))
+
+			(if (:eq? type i128_type)
+				(@doc "The signed 128-bit request owns the shared signedness capability.")
+				(then (return 8u32)))
+
+			(if (:eq? type i256_type)
+				(@doc "The signed 256-bit request owns the shared signedness capability.")
+				(then (return 16u32)))
+
 			(return 0u32)))
 
-	(fn numeric_request
+	(fn numeric_request (params (type u32)) (returns NumericRequest)
 		(@doc "Start an independent search for one exact type, sharing signedness only for the existing canonical integer requests.")
-		(params (type u32)) (returns NumericRequest)
-		(body (return (NumericRequest:new (type type) (capability (call numeric_capability type))
-			(site -1i32) (fallback -1i32) (derived -1i32)))))
+		(body
+			(return
+				(NumericRequest:new
+					(type type)
+					(capability (call numeric_capability type))
+					(site -1i32)
+					(fallback -1i32)
+					(derived -1i32)))))
 
-	(fn numeric_type_mask
+	(fn numeric_type_mask (params (records &[]ScalarRecord) (type u32)) (returns u32)
 		(@doc "Classify target capabilities through the exact payloads of presence, storage and callable types.")
-		(params (records &[]ScalarRecord) (type u32)) (returns u32)
 		(body
 			(let direct (call numeric_capability type))
-			(if direct.gtz (then (return direct)))
-			(if (type.eq u128_type) (then (return 8u32)))
-			(if (type.eq u256_type) (then (return 16u32)))
+
+			(if direct.gtz?
+				(@doc "A direct canonical type already supplies its complete capability mask.")
+				(then (return direct)))
+
+			(if (:eq? type u128_type)
+				(@doc "Unsigned 128-bit values share the existing wide-integer capability.")
+				(then (return 8u32)))
+
+			(if (:eq? type u256_type)
+				(@doc "Unsigned 256-bit values share the existing bit-integer capability.")
+				(then (return 16u32)))
+
 			(let payload (call optional_record_payload &records type))
-			(if payload.gtz (then (return (call numeric_type_mask &records payload))))
-			(if
+
+			(if payload.gtz?
+				(@doc "A checked optional payload delegates classification to its retained type.")
+				(then (return (call numeric_type_mask &records payload))))
+
+			(if (call is_callable_type type)
 				(@doc "Presence cannot hide a callable prototype from target selection.")
-				(call is_callable_type type)
 				(then (return (call callable_numeric_mask &records type))))
-			(if
+
+			(if (call is_optional_owner type)
 				(@doc "An optional descriptor retains every native capability required by its payload element.")
-				(call is_optional_owner type)
 				(then (return (call numeric_type_mask &records (call optional_owner_payload type)))))
-			(if
+
+			(if (call is_array_owner type)
 				(@doc "An owning array carries the capability of its element.")
-				(call is_array_owner type)
-				(then (return (call numeric_type_mask &records (call array_owner_element &records type)))))
-			(if
-				(@doc "A slice keeps the exact checked element type.")
-				(call is_typed_slice type)
-				(then (return (call numeric_type_mask &records (call slice_element_type &records type)))))
-			(if
-				(@doc "A reference keeps the native capability of its pointee.")
-				(call is_place_reference type)
-				(then (return (call numeric_type_mask &records (call place_reference_target &records type)))))
-			(if
-				(@doc "Named fields have independent source sites; only inline arrays encode an element here.")
-				(call is_record_type type)
 				(then
-					(let layout records[(call record_index type).to-u32])
+					(return
+						(call numeric_type_mask &records (call array_owner_element &records type)))))
+
+			(if (call is_typed_slice type)
+				(@doc "A slice keeps the exact checked element type.")
+				(then
+					(return
+						(call numeric_type_mask &records (call slice_element_type &records type)))))
+
+			(if (call is_place_reference type)
+				(@doc "A reference keeps the native capability of its pointee.")
+				(then
+					(return
+						(call numeric_type_mask
+							&records
+							(call place_reference_target &records type)))))
+
+			(if (call is_record_type type)
+				(@doc "Named fields have independent source sites; only inline arrays encode an element here.")
+				(then
+					(let layout records[(:to-u32 (call record_index type))])
+
 					(if (call is_fixed_array layout)
-						(then (return (call numeric_type_mask &records (call fixed_array_element &records layout)))))))
+						(@doc "An inline array retains its exact element capability.")
+						(then
+							(return
+								(call numeric_type_mask
+									&records
+									(call fixed_array_element &records layout)))))))
+
 			(return 0u32)))
 
-	(fn callable_numeric_mask
+	(fn callable_numeric_mask (params (records &[]ScalarRecord) (type u32)) (returns u32)
 		(@doc "Classify an unused callable's result and all formals once for the requested native capabilities.")
-		(params (records &[]ScalarRecord) (type u32)) (returns u32)
 		(body
-			(if ((call is_callable_type type).not) (then (return 0u32)))
-			(let shape (call callable_layout_shape records[(call callable_index type).to-u32]))
+			(if (:not? (call is_callable_type type))
+				(@doc "Only callable types expose a result and formal list.")
+				(then (return 0u32)))
+
+			(let shape (call callable_layout_shape records[(:to-u32 (call callable_index type))]))
 			(let-mut mask (call numeric_type_mask &records shape/result))
 			(let-mut index shape/leaves)
-			(while
+
+			(while index.not-ltz?
 				(@doc "Each written formal contributes its exact checked scalar type.")
-				index.not-ltz
 				(body
 					(let type (call callable_leaf_type &records index))
-					(mask.set (mask.or (call numeric_type_mask &records type)))
-					(index.set (call callable_leaf_next &records index))))
+					(:set mask (:or mask (call numeric_type_mask &records type)))
+					(:set index (call callable_leaf_next &records index))))
+
 			(return mask)))
 
-	(fn target_numeric_fields
+	(fn target_numeric_fields (params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView)) (records &[]ScalarRecord) (requests (mut []NumericRequest))) (returns void)
 		(@doc "Resolve each checked member once while locating the first field for every unresolved numeric capability.")
-		(params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView))
-			(records &[]ScalarRecord) (requests (mut []NumericRequest))) (returns void)
 		(body
 			(let-mut remaining 0i32)
 			(let-mut slot 0u32)
-			(while
+
+			(while (:lt? slot requests.len)
 				(@doc "Only capabilities without an earlier expression or signature need layout inspection.")
-				(slot.lt requests.len)
 				(body
-					(if requests[slot]/site.ltz (then (remaining.set remaining.inc)))
-					(slot.set slot.inc)))
+					(if requests[slot]/site.ltz?
+						(@doc "Only an unresolved request contributes to the remaining layout work.")
+						(then (:set remaining remaining.inc)))
+
+					(:set slot slot.inc)))
+
 			(let-mut index 0i32)
-			(while
+
+			(while (:and? remaining.gtz? (:lt? index.to-u32 records.len))
 				(@doc "Visit checked layouts up to their zero-initialized tail.")
-				(remaining.gtz.and (index.to-u32.lt records.len))
 				(body
 					(let record records[index.to-u32])
-					(if record/name.eqz (then (return)))
+
+					(if record/name.eqz?
+						(@doc "The zero-initialized layout tail contains no further authored members.")
+						(then (return)))
+
 					(let-mut alias_mask 0u32)
-					(if
+
+					(if (call is_callable_alias record)
 						(@doc "Share the prototype walk for a standalone callable alias.")
-						(call is_callable_alias record)
-						(then (alias_mask.set (call callable_numeric_mask &records record/alias_of.to-u32))))
-					(slot.set 0u32)
-					(while
+						(then
+							(:set
+								alias_mask
+								(call callable_numeric_mask &records record/alias_of.to-u32))))
+
+					(:set slot 0u32)
+
+					(while (:lt? slot requests.len)
 						(@doc "Callable aliases retain the first source location independently for each capability.")
-						(slot.lt requests.len)
 						(body
 							(if
-								(@doc "An earlier signature or alias already owns a resolved capability's diagnostic.")
-								(bool:and requests[slot]/site.ltz
-									((call is_callable_alias record).and
-										(((alias_mask.and requests[slot]/capability).gtz).or
-											(bool:and requests[slot]/capability.eqz
+								(:and?
+									requests[slot]/site.ltz?
+									(:and?
+										(call is_callable_alias record)
+										(:or?
+											(:gtz? (:and alias_mask requests[slot]/capability))
+											(:and?
+												requests[slot]/capability.eqz?
 												(call callable_uses_numeric_type
-													&records record/alias_of.to-u32 requests[slot]/type)))))
+													&records
+													record/alias_of.to-u32
+													requests[slot]/type)))))
+								(@doc "An earlier signature or alias already owns a resolved capability's diagnostic.")
 								(then
-									([]:set requests slot (NumericRequest:new (type requests[slot]/type) (capability requests[slot]/capability) (site record/first) (fallback requests[slot]/fallback) (derived requests[slot]/derived)))
-									(remaining.set remaining.dec)))
-							(slot.set slot.inc)))
-					(if remaining.eqz (then (return)))
-					(let template ((-1i32.lt record/generic).and
-						record/specialization.ltz))
-					(let simple_enum ((call is_enum_layout record).and ((call is_payload_enum record).not)))
+									(:set
+										requests
+										slot
+										(NumericRequest:new
+											(type requests[slot]/type)
+											(capability requests[slot]/capability)
+											(site record/first)
+											(fallback requests[slot]/fallback)
+											(derived requests[slot]/derived)))
+									(:set remaining remaining.dec)))
+
+							(:set slot slot.inc)))
+
+					(if remaining.eqz?
+						(@doc "Resolved requests require no further field classification.")
+						(then (return)))
+
+					(let template (:and? (:lt? -1i32 record/generic) record/specialization.ltz?))
+					(let simple_enum
+						(:and? (call is_enum_layout record) (:not? (call is_payload_enum record))))
+
 					(if
+						(:not?
+							(:or?
+								(call is_owned_row_layout record)
+								(:or? template (:or? simple_enum (call is_fixed_array record)))))
 						(@doc "Only concrete named layouts have source member rows; structural owner rows carry types instead of source indices.")
-						(((call is_owned_row_layout record).or (template.or (simple_enum.or (call is_fixed_array record)))).not)
 						(then
 							(let-mut field record/first)
 							(let-mut ordinal 0i32)
+
 							(while
+								(:and?
+									remaining.gtz?
+									(:and? (:lt? ordinal record/count) (:lt? -1i32 field)))
 								(@doc "Use the same checked member types as the C record emitter.")
-								(remaining.gtz.and ((ordinal.lt record/count).and (-1i32.lt field)))
 								(body
 									(let node nodes[field.to-u32])
 									(let-mut type 0u32)
-									(if
+
+									(if (call is_native_record record)
 										(@doc "Bridge fields use the resolved C layout instead of the Wove member namespace.")
-										(call is_native_record record)
-										(then (type.set (call native_field_type &source &nodes
-											&records record field)))
-										(else (type.set (call member_value_type &source &nodes
-											&records (&mut bindings) record node))))
+										(then
+											(:set
+												type
+												(call native_field_type
+													&source
+													&nodes
+													&records
+													record
+													field)))
+										(else
+											(:set
+												type
+												(call member_value_type
+													&source
+													&nodes
+													&records
+													(&mut bindings)
+													record
+													node))))
+
 									(let mask (call numeric_type_mask &records type))
-									(slot.set 0u32)
-									(while
+									(:set slot 0u32)
+
+									(while (:lt? slot requests.len)
 										(@doc "Share the resolved member type while preserving each capability's first authored field.")
-										(slot.lt requests.len)
 										(body
 											(if
+												(:and?
+													requests[slot]/site.ltz?
+													(:or?
+														(:gtz?
+															(:and mask requests[slot]/capability))
+														(:and?
+															requests[slot]/capability.eqz?
+															(call target_numeric_type
+																&records
+																type
+																requests[slot]/type))))
 												(@doc "Only an unresolved capability can select this member's original type operand.")
-												(requests[slot]/site.ltz.and
-													(((mask.and requests[slot]/capability).gtz).or
-														(bool:and requests[slot]/capability.eqz (call target_numeric_type &records type requests[slot]/type))))
 												(then
 													(let part (call form_parts &source &nodes node))
 													(let-mut site part/operands)
-													(if site.ltz (then (site.set field)))
-													([]:set requests slot (NumericRequest:new (type requests[slot]/type) (capability requests[slot]/capability) (site site) (fallback requests[slot]/fallback) (derived requests[slot]/derived)))
-													(remaining.set remaining.dec)))
-											(slot.set slot.inc)))
-									(field.set node/next_sibling)
-									(ordinal.set ordinal.inc)))))
-					(index.set index.inc)))
+
+													(if site.ltz?
+														(@doc "A member without an ordinary type operand retains its original field location.")
+														(then (:set site field)))
+
+													(:set
+														requests
+														slot
+														(NumericRequest:new
+															(type requests[slot]/type)
+															(capability requests[slot]/capability)
+															(site site)
+															(fallback requests[slot]/fallback)
+															(derived requests[slot]/derived)))
+													(:set remaining remaining.dec)))
+
+											(:set slot slot.inc)))
+
+									(:set field node/next_sibling)
+									(:set ordinal ordinal.inc)))))
+
+					(:set index index.inc)))
+
 			(return)))
 
-	(fn target_result_site
+	(fn target_result_site (params (source &[]u8) (nodes &[]SourceNode) (function ScalarFunction)) (returns i32)
 		(@doc "Recover the written result type even when the checked declaration has generic fields.")
-		(params (source &[]u8) (nodes &[]SourceNode) (function ScalarFunction))
-		(returns i32)
 		(body
 			(let-mut index nodes[function/name.to-u32]/next_sibling)
-			(while
+
+			(while index.not-ltz?
 				(@doc "A returns field can follow metadata or precede parameters.")
-				index.not-ltz
 				(body
 					(let field nodes[index.to-u32])
-					(if
+
+					(if (:eq? (call function_field_tag &source &nodes field) 2u32)
 						(@doc "Use the original type operand as the location of the target requirement.")
-						((call function_field_tag &source &nodes field).eq 2u32)
-						(then (return (struct:get (call form_parts &source
-							&nodes field) operands))))
-					(index.set field/next_sibling)))
+						(then (return (:get (call form_parts &source &nodes field) operands))))
+
+					(:set index field/next_sibling)))
+
 			(return function/declaration)))
 
 	(struct NumericSite
 		(@doc "Retain a selected expression or signature and the lower-priority fallback after layout inspection.")
-		(fields (site i32) (fallback i32)))
+		(fields
+			(site i32)
+			(fallback i32)))
 
-	(fn target_numeric_prefix
+	(fn target_numeric_prefix (params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView)) (expressions &[]ScalarExpression) (statements &[]ScalarStatement) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (wanted u32)) (returns NumericSite)
 		(@doc "Locate expressions and signatures before shared layout inspection, retaining the final storage or derived fallback.")
-		(params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView))
-			(expressions &[]ScalarExpression) (statements &[]ScalarStatement)
-			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
-			(records &[]ScalarRecord) (wanted u32)) (returns NumericSite)
 		(body
 			(let-mut index 0i32)
 			(let-mut storage -1i32)
 			(let-mut derived -1i32)
-			(let bit_integer (wanted.eq i256_type))
-			(while
+			(let bit_integer (:eq? wanted i256_type))
+
+			(while (:lt? index expressions.len.to-i32)
 				(@doc "Expression and statement rows share their original source node index.")
-				(index.lt expressions.len.to-i32)
 				(body
 					(let expr expressions[index.to-u32])
 					(let statement statements[index.to-u32])
+
 					(if
+						(:or?
+							(call target_numeric_type &records expr/type wanted)
+							(:and?
+								(:or? (:eq? wanted i128_type) bit_integer)
+								(:and?
+									(:eq? expr/kind integer_fits)
+									(call target_numeric_type &records expr/target.to-u32 wanted))))
 						(@doc "A fits expression can require a type even when its argument and Boolean result have other types.")
-						((call target_numeric_type &records expr/type wanted).or
-							(((wanted.eq i128_type).or bit_integer).and
-								((expr/kind.eq integer_fits).and
-									(call target_numeric_type &records
-										expr/target.to-u32 wanted))))
 						(then
 							(if
+								(:or?
+									bit_integer.not?
+									(:or? (:eq? expr/kind 1u32) (:eq? expr/kind integer_fits)))
 								(@doc "Prefer an explicit 256-bit literal or range predicate over a call or read that inherits the type.")
-								(bit_integer.not.or ((expr/kind.eq 1u32).or
-									(expr/kind.eq integer_fits)))
 								(then (return (NumericSite:new (site index) (fallback -1i32)))))
-							(if derived.ltz (then (derived.set index)))))
+
+							(if derived.ltz?
+								(@doc "Keep the first inherited expression until every higher-priority source is exhausted.")
+								(then (:set derived index)))))
+
 					(if
-						(@doc "A storage declaration can require the format even with no initializer expression.")
-						(storage.ltz.and
+						(:and?
+							storage.ltz?
 							(call target_numeric_type &records statement/type wanted))
-						(then (storage.set index)))
-					(index.set index.inc)))
-			(if
+						(@doc "A storage declaration can require the format even with no initializer expression.")
+						(then (:set storage index)))
+
+					(:set index index.inc)))
+
+			(if (:and? bit_integer.not? storage.not-ltz?)
 				(@doc "For 256-bit types, prefer the defining signature or layout over downstream uses.")
-				(bit_integer.not.and storage.not-ltz)
 				(then (return (NumericSite:new (site storage) (fallback -1i32)))))
-			(index.set 0i32)
-			(while
+
+			(:set index 0i32)
+
+			(while (:lt? index parameters.len.to-i32)
 				(@doc "An unused function parameter can still require the target ABI.")
-				(index.lt parameters.len.to-i32)
 				(body
 					(let param parameters[index.to-u32])
-					(if
+
+					(if (call target_numeric_type &records param/type wanted)
 						(@doc "The type follows the formal's original name.")
-						(call target_numeric_type &records param/type wanted)
 						(then
 							(let name param/name)
 							(let type nodes[name.to-u32]/next_sibling)
-							(if (-1i32.lt type) (then (return (NumericSite:new (site type) (fallback -1i32)))))
+
+							(if (:lt? -1i32 type)
+								(@doc "A written parameter type takes precedence over its name as the source site.")
+								(then (return (NumericSite:new (site type) (fallback -1i32)))))
+
 							(return (NumericSite:new (site name) (fallback -1i32)))))
-					(index.set index.inc)))
-			(index.set 0i32)
-			(while
+
+					(:set index index.inc)))
+
+			(:set index 0i32)
+
+			(while (:lt? index functions.len.to-i32)
 				(@doc "Bridge results and unused Wove functions keep their native signatures.")
-				(index.lt functions.len.to-i32)
 				(body
 					(let fn_row functions[index.to-u32])
-					(if
+
+					(if (call target_numeric_type &records fn_row/result wanted)
 						(@doc "Report the original declaration if its result requires the target ABI.")
-						(call target_numeric_type &records fn_row/result wanted)
 						(then
-							(if
+							(if bit_integer
 								(@doc "Keep the result type's own span for the optional C23 ABI.")
-								bit_integer
-								(then (return (NumericSite:new (site (call target_result_site &source
-									&nodes fn_row)) (fallback -1i32)))))
+								(then
+									(return
+										(NumericSite:new
+											(site (call target_result_site &source &nodes fn_row))
+											(fallback -1i32)))))
+
 							(return (NumericSite:new (site fn_row/declaration) (fallback -1i32)))))
-					(index.set index.inc)))
-			(if storage.not-ltz (then (derived.set storage)))
+
+					(:set index index.inc)))
+
+			(if storage.not-ltz?
+				(@doc "An available storage row precedes the remaining inherited expression fallback.")
+				(then (:set derived storage)))
+
 			(return (NumericSite:new (site -1i32) (fallback derived)))))
 
-	(fn target_numeric_sites
+	(fn target_numeric_sites (params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView)) (expressions &[]ScalarExpression) (statements &[]ScalarStatement) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (requests (mut []NumericRequest))) (returns void)
 		(@doc "Walk checked rows and member types once for all canonical target capabilities, retaining each format's original site priority.")
-		(params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView))
-			(expressions &[]ScalarExpression) (statements &[]ScalarStatement)
-			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
-			(records &[]ScalarRecord) (requests (mut []NumericRequest))) (returns void)
 		(body
 			(let-mut remaining 0u32)
-			(for
+
+			(for (let slot) (range 0u32 requests.len)
 				(@doc "Canonical numeric requests share classification; exact noncanonical type requests retain the general predicate.")
-				(let slot) (range 0u32 requests.len)
 				(body
 					(let-mut request (call numeric_request requests[slot]/type))
-					(remaining.set (remaining.or request/capability))
-					(if
+					(:set remaining (:or remaining request/capability))
+
+					(if request/capability.eqz?
 						(@doc "The existing one-type prefix preserves arbitrary exact-type lookup semantics.")
-						request/capability.eqz
 						(then
-							(let found (call target_numeric_prefix &source &nodes (&mut bindings)
-								&expressions &statements &functions &parameters &records request/type))
-							(request/site.set found/site)
-							(request/fallback.set found/fallback)))
-					(requests.set slot request)))
+							(let found
+								(call target_numeric_prefix
+									&source
+									&nodes
+									(&mut bindings)
+									&expressions
+									&statements
+									&functions
+									&parameters
+									&records
+									request/type))
+							(:set request/site found/site)
+							(:set request/fallback found/fallback)))
+
+					(:set requests slot request)))
+
 			(let-mut index 0i32)
-			(while
+
+			(while (:and? remaining.gtz? (:lt? index.to-u32 expressions.len))
 				(@doc "Each expression and storage row is classified once; a later explicit expression still outranks earlier storage.")
-				(remaining.gtz.and (index.to-u32.lt expressions.len))
 				(body
 					(let expr expressions[index.to-u32])
-					(let-mut mask (call numeric_type_mask &records expr/type))
-					(if
+					(let expression_type expr/type)
+					(let expression_mask (call numeric_type_mask &records expression_type))
+					(let-mut mask expression_mask)
+
+					(if (:eq? expr/kind integer_fits)
 						(@doc "A range predicate can require a wide target type independently of its Boolean result.")
-						(expr/kind.eq integer_fits)
-						(then (mask.set (mask.or ((call numeric_type_mask &records expr/target.to-u32).and 24u32)))))
-					(let storage (call numeric_type_mask &records statements[index.to-u32]/type))
-					(for
+						(then
+							(:set
+								mask
+								(:or
+									mask
+									(:and
+										(call numeric_type_mask &records expr/target.to-u32)
+										24u32)))))
+
+					(let storage_type statements[index.to-u32]/type)
+					(let storage
+						(if (:eq? storage_type expression_type)
+							(@doc "Equal type IDs share this row's immutable record table; retain the unmodified expression mask before integer-fits adds expression-only capabilities.")
+							(then expression_mask)
+							(else (call numeric_type_mask &records storage_type))))
+
+					(for (let slot) (range 0u32 requests.len)
 						(@doc "Keep first expression and storage sites independently, delaying inherited 256-bit uses.")
-						(let slot) (range 0u32 requests.len)
 						(body
 							(let-mut request requests[slot])
-							(if
+
+							(if (:and? request/capability.gtz? request/site.ltz?)
 								(@doc "A resolved capability never changes its diagnostic owner.")
-								(request/capability.gtz.and request/site.ltz)
 								(then
-									(if
+									(if (:gtz? (:and mask request/capability))
 										(@doc "Explicit 256-bit literals and fits predicates outrank inherited uses.")
-										((mask.and request/capability).gtz)
 										(then
 											(if
+												(:or?
+													(:ne? request/capability 16u32)
+													(:or?
+														(:eq? expr/kind 1u32)
+														(:eq? expr/kind integer_fits)))
 												(@doc "Other capabilities accept their first checked expression immediately.")
-												((request/capability.not-eq 16u32).or
-													((expr/kind.eq 1u32).or (expr/kind.eq integer_fits)))
 												(then
-													(request/site.set index)
-													(remaining.set (remaining.and (request/capability.xor 31u32))))
-												(else (if request/derived.ltz (then (request/derived.set index)))))))
+													(:set request/site index)
+													(:set
+														remaining
+														(:and
+															remaining
+															(:xor request/capability 31u32))))
+												(else
+													(if request/derived.ltz?
+														(@doc "Retain the first inherited expression without replacing a higher-priority site.")
+														(then (:set request/derived index)))))))
+
 									(if
+										(:and?
+											request/fallback.ltz?
+											(:gtz? (:and storage request/capability)))
 										(@doc "Storage is retained for use only after all higher-priority expression sites.")
-										(request/fallback.ltz.and ((storage.and request/capability).gtz))
-										(then (request/fallback.set index)))
-									(requests.set slot request)))))
-					(index.set index.inc)))
-			(for
+										(then (:set request/fallback index)))
+
+									(:set requests slot request)))))
+
+					(:set index index.inc)))
+
+			(for (let slot) (range 0u32 requests.len)
 				(@doc "For ordinary formats, storage precedes every signature; 256-bit storage waits until after fields.")
-				(let slot) (range 0u32 requests.len)
 				(body
 					(let-mut request requests[slot])
+
 					(if
+						(:and?
+							request/site.ltz?
+							(:and?
+								request/fallback.not-ltz?
+								(:and? request/capability.gtz? (:ne? request/capability 16u32))))
 						(@doc "Only an unresolved canonical non-256-bit request can select its first storage row.")
-						(bool:and request/site.ltz (bool:and request/fallback.not-ltz
-							(bool:and request/capability.gtz (request/capability.not-eq 16u32))))
 						(then
-							(request/site.set request/fallback)
-							(remaining.set (remaining.and (request/capability.xor 31u32)))
-							(requests.set slot request)))))
-			(index.set 0i32)
-			(while
+							(:set request/site request/fallback)
+							(:set remaining (:and remaining (:xor request/capability 31u32)))
+							(:set requests slot request)))))
+
+			(:set index 0i32)
+
+			(while (:and? remaining.gtz? (:lt? index.to-u32 parameters.len))
 				(@doc "Unused parameters and full callable prototypes retain their original written type locations.")
-				(remaining.gtz.and (index.to-u32.lt parameters.len))
 				(body
 					(let param parameters[index.to-u32])
 					(let mask (call numeric_type_mask &records param/type))
-					(for
+
+					(for (let slot) (range 0u32 requests.len)
 						(@doc "Each matching request selects the same formal type or name as the one-type search.")
-						(let slot) (range 0u32 requests.len)
 						(body
 							(let-mut request requests[slot])
-							(if
+
+							(if (:and? request/site.ltz? (:gtz? (:and mask request/capability)))
 								(@doc "A signature never replaces an expression or ordinary storage site.")
-								(request/site.ltz.and ((mask.and request/capability).gtz))
 								(then
-									(request/site.set nodes[param/name.to-u32]/next_sibling)
-									(if request/site.ltz (then (request/site.set param/name)))
-									(remaining.set (remaining.and (request/capability.xor 31u32)))
-									(requests.set slot request)))))
-					(index.set index.inc)))
-			(index.set 0i32)
-			(while
+									(:set request/site nodes[param/name.to-u32]/next_sibling)
+
+									(if request/site.ltz?
+										(@doc "An absent authored site keeps the existing parameter-name or inherited-expression fallback.")
+										(then (:set request/site param/name)))
+
+									(:set
+										remaining
+										(:and remaining (:xor request/capability 31u32)))
+									(:set requests slot request)))))
+
+					(:set index index.inc)))
+
+			(:set index 0i32)
+
+			(while (:and? remaining.gtz? (:lt? index.to-u32 functions.len))
 				(@doc "An unused function result precedes a layout field, even when no call inherits the type.")
-				(remaining.gtz.and (index.to-u32.lt functions.len))
 				(body
 					(let function functions[index.to-u32])
 					(let mask (call numeric_type_mask &records function/result))
-					(for
+
+					(for (let slot) (range 0u32 requests.len)
 						(@doc "The optional 256-bit ABI keeps the result operand's own diagnostic span.")
-						(let slot) (range 0u32 requests.len)
 						(body
 							(let-mut request requests[slot])
-							(if
+
+							(if (:and? request/site.ltz? (:gtz? (:and mask request/capability)))
 								(@doc "Only unresolved matching result types acquire a site.")
-								(request/site.ltz.and ((mask.and request/capability).gtz))
 								(then
-									(request/site.set function/declaration)
-									(if (request/capability.eq 16u32)
-										(then (request/site.set (call target_result_site &source &nodes function))))
-									(remaining.set (remaining.and (request/capability.xor 31u32)))
-									(requests.set slot request)))))
-					(index.set index.inc)))
+									(:set request/site function/declaration)
+
+									(if (:eq? request/capability 16u32)
+										(@doc "The bit-integer request retains its written result operand as the source site.")
+										(then
+											(:set
+												request/site
+												(call target_result_site &source &nodes function))))
+
+									(:set
+										remaining
+										(:and remaining (:xor request/capability 31u32)))
+									(:set requests slot request)))))
+
+					(:set index index.inc)))
+
 			(call target_numeric_fields &source &nodes (&mut bindings) &records (&mut requests))
-			(for
+
+			(for (let slot) (range 0u32 requests.len)
 				(@doc "An absent field leaves 256-bit storage ahead of its first inherited expression.")
-				(let slot) (range 0u32 requests.len)
 				(body
 					(let-mut request requests[slot])
-					(if
+
+					(if request/site.ltz?
 						(@doc "Fallbacks never overwrite an authored expression, signature, or field site.")
-						request/site.ltz
 						(then
-							(request/site.set request/fallback)
-							(if request/site.ltz (then (request/site.set request/derived)))
-							(requests.set slot request)))))
+							(:set request/site request/fallback)
+
+							(if request/site.ltz?
+								(@doc "An absent authored site keeps the existing parameter-name or inherited-expression fallback.")
+								(then (:set request/site request/derived)))
+
+							(:set requests slot request)))))
+
 			(return)))
 
-	(fn target_numeric_site
+	(fn target_numeric_site (params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView)) (expressions &[]ScalarExpression) (statements &[]ScalarStatement) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (wanted u32)) (returns i32)
 		(@doc "Locate one capability with the same diagnostic priorities as a batched search.")
-		(params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView))
-			(expressions &[]ScalarExpression) (statements &[]ScalarStatement)
-			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
-			(records &[]ScalarRecord) (wanted u32)) (returns i32)
 		(body
-			(let-mut requests ([]NumericRequest:alloc 1))
-			([]:set requests 0 (call numeric_request wanted))
-			(call target_numeric_sites &source &nodes (&mut bindings)
-				&expressions &statements &functions &parameters &records (&mut requests))
-			(return requests[0]/site)))
-)
+			(let-mut requests ([]NumericRequest:alloc 1u32))
+			(:set requests 0u32 (call numeric_request wanted))
+			(call target_numeric_sites
+				&source
+				&nodes
+				(&mut bindings)
+				&expressions
+				&statements
+				&functions
+				&parameters
+				&records
+				(&mut requests))
+			(return requests[0u32]/site))))
