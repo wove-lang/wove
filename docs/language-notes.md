@@ -1259,6 +1259,15 @@ producer or exact scoped copy. Same-type assignment replaces its current value;
 existing copies keep their captured lenders, and overwritten values retain the
 ordinary enclosing-block loan history.
 
+An owning array returned by an ordinary direct Wove function can supply the
+same retained native lender as a local allocation when its complete element
+representation retains no borrowed contents. This includes a real copied
+input and a transferred owner. The received owner keeps its own storage
+association: an independent copy does not keep its original input borrowed.
+A retained alias still prevents mutation, replacement or consumption of the
+owner it actually borrows. Nested owning or retaining element contents require
+their separate complete return witness.
+
 A fixed native function can publish a scoped alias into an initialized local:
 
 ```wove
