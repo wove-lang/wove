@@ -1891,3 +1891,21 @@ The formatter now projects these captured Source24 operation facts through its
 failed-plan reporting path with the original same-file suffix snapshot. It still
 blocks every source publication. Inspector semantic diagnostics retain their
 existing primary-only structured contract.
+
+## Extra returns operands in one-result signatures
+
+Reason 112 (`returns.unexpected_operand`) belongs only to the existing
+`allow_from=false` rejection after the first result operand and returns metadata
+have been read. Reached callable and discovered-test contexts retain their
+complete authored returns primary and Source23. The separate earlier source
+guard for malformed operation requirements remains generic Source23. Help states the
+one-result `(returns Type)` shape in this context; named borrowed-return modes
+keep their permitted from clauses and completed reasons 108–110 unchanged.
+
+Only the captured reason crosses local callable syntax/shape/read records and
+test discovery results. Deferred callable failures keep that cause in their closed
+nonemitting failure row, keyed by the original written signature; canonical
+callable identities and successful layouts remain unchanged. No renderer looks
+up a signature, reparses a clause, infers a count/type or borrows provenance from
+an interned layout's arbitrary provider. Closed returns-form normalization clears
+unrelated evidence and preserves its existing namespace/location/bounds rules.

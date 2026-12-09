@@ -4,296 +4,394 @@
 	(@doc "Check named Wove function references and intern the signatures they introduce.")
 
 	(use wove-file "../diagnostics/context.wove" (only no_nominal_type_facts))
-
 	(use wove-file "../source/bindings.wove" (only (type BindingView)))
-
-	(use wove-file "../ir/expression/kinds.wove" (only
-		(value c_adapted_callback_argument)
-		(value c_retained_callback_argument)
-		(value fn_ref_kind)))
-
+	(use wove-file "../ir/expression/kinds.wove" (only (value c_adapted_callback_argument) (value c_retained_callback_argument) (value fn_ref_kind)))
 	(use wove-file "../source/array_extent.wove" (only (type ArrayExtent)))
-
 	(use wove-file "./expression_rows.wove" (only (type ScalarExpression) expression_row))
-
 	(use wove-file "../diagnostics/context.wove" (only no_source_location no_call_arity))
-
 	(use wove-file "./callback_types.wove" (only callback_formal_shape))
-
 	(use wove-file "../source/scan.wove" (only is_metadata_form (type SourceNode)))
-
-
 	(use wove-file "../source/generics.wove" (only (value checked_operation_operand)))
-
 	(use wove-file "../source/types.wove" (only void_type))
-
 	(use wove-file "./foreign_calls.wove" (only foreign_scalar_with_facts fixed_native_scalar_signature))
-
 	(use wove-file "./callables/registration.wove" (only register_function_callable_type))
-
 	(use wove-file "./callable_types.wove" (only callable_type_error (type CallableShape)))
-
 	(use wove-file "./function_rows.wove" (only checked_function_count resolve_call_target (type ScalarFunction) (type ScalarParameter)))
-
-	(use wove-file "./records.wove" (only find_callable_mapping layout_count next_layout_node
-		is_disabled_statement is_record_type record_index is_native_record is_optional_record_borrow optional_record_borrow_reference
-		is_place_reference is_mutable_place_reference place_reference_target (type ScalarRecord)))
-
-	(use wove-file "./syntax.wove" (only no_builtin_mismatch callable_keyword entry_at entry_form is_scalar_name  (type EntryRead)))
-
+	(use wove-file "./records.wove" (only find_callable_mapping layout_count next_layout_node is_disabled_statement is_record_type record_index is_native_record is_optional_record_borrow optional_record_borrow_reference is_place_reference is_mutable_place_reference place_reference_target (type ScalarRecord)))
+	(use wove-file "./syntax.wove" (only no_builtin_mismatch callable_keyword entry_at entry_form is_scalar_name (type EntryRead)))
 	(use wove-file "./value_types.wove" (only value_matches_type))
-
 	(use wove-file "./calls/reference.wove" (only unresolved_function_reference_at))
 
-	(fn read_function_reference
+	(fn read_function_reference (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (caller ScalarFunction) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (bindings (mut BindingView))) (returns EntryRead)
 		(@doc "Resolve a bare fn-ref operand in the current module's function namespace.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)
-			(caller ScalarFunction) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (bindings (mut BindingView)))
-		(returns EntryRead)
 		(body
 			(let form (call entry_form &source &nodes node fn_ref_kind 24u32))
-			(if form/error.gtz (then (return form)))
+			(if (:gtz form/error)
+				(then (return form)))
 			(let operand form/operand)
-			(if operand.ltz (then (return (call entry_at node -1i32 24u32))))
-			(let name nodes[operand.to-u32])
-			(if
+			(if (:ltz operand)
+				(then (return (call entry_at node -1i32 24u32))))
+			(let name nodes[(:to-u32 operand)])
+
+			(if (:or (:not-ltz name/next_sibling) (:not (call is_scalar_name &source name)))
 				(@doc "An extra operand or a non-bare name cannot identify a concrete function.")
-				(name/next_sibling.not-ltz.or
-					((call is_scalar_name &source name).not))
 				(then (return (call entry_at name -1i32 24u32))))
-			(if
+
+			(if (:eq name/generic_kind checked_operation_operand)
 				(@doc "A compile-time operation does not denote a runtime callable value.")
-				(name/generic_kind.eq checked_operation_operand)
 				(then (return (call entry_at name -1i32 24u32))))
-			(let target (call resolve_call_target &source &nodes
-				&functions (&mut bindings) caller name))
-			(if target.ltz (then (return (call unresolved_function_reference_at name))))
-			(let callee functions[target.to-u32])
-			(if
+
+			(let target
+				(call resolve_call_target &source &nodes &functions (&mut bindings) caller name))
+			(if (:ltz target)
+				(then (return (call unresolved_function_reference_at name))))
+			(let callee functions[(:to-u32 target)])
+
+			(if callee/entry
 				(@doc "The entry point has no ordinary callable value ABI.")
-				callee/entry
 				(then (return (call entry_at name -1i32 24u32))))
+
 			(if
+				(:and
+					(:ltz callee/body)
+					(:or
+						callee/c_macro
+						(:or
+							(:not-eqz callee/c_variadic)
+							(:not (call fixed_native_scalar_signature &records callee &parameters)))))
 				(@doc "Native references retain their selected actual address only when the full checked scalar signature needs no adapter or ownership transport; macros and variadics remain excluded.")
-				(callee/body.ltz.and (callee/c_macro.or (callee/c_variadic.not-eqz.or
-					((call fixed_native_scalar_signature &records callee &parameters).not))))
 				(then (return (call entry_at name -1i32 24u32))))
+
 			(return (call entry_at name target 0u32))))
 
-	(fn callback_record_matches
+	(fn callback_record_matches (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (reference u32) (tag_row i32)) (returns bool)
 		(@doc "Check the declared Wove callback receiver and loan shape; Clang owns the authored native tag.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(reference u32) (tag_row i32)) (returns bool)
 		(body
 			(if
+				(:or
+					(:not (call is_place_reference reference))
+					(call is_mutable_place_reference reference))
 				(@doc "The Wove receiver only reads the callback's original record storage.")
-				(((call is_place_reference reference).not).or (call is_mutable_place_reference reference))
 				(then (return false)))
+
 			(let type (call place_reference_target &records reference))
-			(if ((call is_record_type type).not) (then (return false)))
-			(let layout records[(call record_index type).to-u32])
-			(if ((call is_native_record layout).not) (then (return false)))
+			(if (:not (call is_record_type type))
+				(then (return false)))
+			(let layout records[(:to-u32 (call record_index type))])
+			(if (:not (call is_native_record layout))
+				(then (return false)))
 			(return true)))
 
-	(fn plan_adapted_callback
+	(fn plan_adapted_callback (params (source &[]u8) (nodes &[]SourceNode) (operand SourceNode) (caller ScalarFunction) (index i32) (formal i32) (view_start u32) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (bindings (mut BindingView)) (records &[]ScalarRecord) (expressions (mut []ScalarExpression))) (returns EntryRead)
 		(@doc "Resolve a direct fn-ref against the checked borrowed receiver signature.")
-		(params (source &[]u8) (nodes &[]SourceNode) (operand SourceNode)
-			(caller ScalarFunction) (index i32) (formal i32) (view_start u32)
-			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
-			(bindings (mut BindingView)) (records &[]ScalarRecord) (expressions (mut []ScalarExpression)))
-		(returns EntryRead)
 		(body
-			(let receiver (call read_function_reference &source &nodes
-				operand caller &functions &parameters &records (&mut bindings)))
-			(if receiver/error.gtz (then (return receiver)))
+			(let receiver
+				(call read_function_reference
+					&source
+					&nodes
+					operand
+					caller
+					&functions
+					&parameters
+					&records
+					(&mut bindings)))
+			(if (:gtz receiver/error)
+				(then (return receiver)))
 			(let target receiver/operand)
-			(let function functions[target.to-u32])
-			(let shape (call callback_formal_shape &source &nodes
-				parameters[formal.to-u32]/name))
+			(let function functions[(:to-u32 target)])
+			(let shape
+				(call callback_formal_shape &source &nodes parameters[(:to-u32 formal)]/name))
 			(let invalid (call entry_at operand -1i32 24u32))
 			(let arity shape/arity)
-			(if
+
+			(if (:or (:not-eq function/arity arity) (:not-eq function/result 5u32))
 				(@doc "The receiver's result and arity match the C call exactly.")
-				((function/arity.not-eq arity).or
-					(function/result.not-eq 5u32))
 				(then (return invalid)))
+
 			(let first function/params)
-			(let path parameters[first.to-u32])
-			(if
+			(let path parameters[(:to-u32 first)])
+
+			(if (:or (:not-eq path/type 34u32) path/extent/known)
 				(@doc "The callback lends a dynamically sized immutable byte view.")
-				((path/type.not-eq 34u32).or path/extent/known)
 				(then (return invalid)))
-			(let second parameters[first.inc.to-u32]/type)
-			(if
+
+			(let second parameters[(:to-u32 (:inc first))]/type)
+
+			(if (:eq arity 2i32)
 				(@doc "The two-argument receiver takes the original signed error number.")
-				(arity.eq 2i32)
-				(then (if (second.not-eq 5u32) (then (return invalid))))
+				(then (if (:not-eq second 5u32)
+					(then (return invalid))))
 				(else
 					(let status second)
-					(let visit parameters[(first.add 2i32).to-u32]/type)
-					(if
+					(let visit parameters[(:to-u32 (:add first 2i32))]/type)
+
+					(if (:or (:not (call is_optional_record_borrow status)) (:not-eq visit 5u32))
 						(@doc "A walk receiver also takes the optional status and exact signed visit code.")
-						(((call is_optional_record_borrow status).not).or (visit.not-eq 5u32))
 						(then (return invalid)))
+
 					(if
+						(:not
+							(call callback_record_matches
+								&source
+								&nodes
+								&records
+								(call optional_record_borrow_reference status false)
+								shape/status))
 						(@doc "The optional status preserves the declared platform tag, including large-file variants.")
-						((call callback_record_matches &source &nodes &records
-							(call optional_record_borrow_reference status false) shape/status).not)
 						(then (return invalid)))
-					(if
+
+					(if (:eq arity 4i32)
 						(@doc "An extended walk receiver sees the exact fourth record through a shared loan.")
-						(arity.eq 4i32)
 						(then
-							(let walk parameters[(first.add 3i32).to-u32]/type)
+							(let walk parameters[(:to-u32 (:add first 3i32))]/type)
+
 							(if
+								(:not
+									(call callback_record_matches
+										&source
+										&nodes
+										&records
+										walk
+										shape/walk))
 								(@doc "A mutable C parameter grants no write access to the Wove receiver.")
-								((call callback_record_matches &source &nodes &records
-									walk shape/walk).not)
 								(then (return invalid)))))))
+
 			(let source_base caller/source_base)
-			(let start (view_start.add (operand/start.sub source_base)))
-			(let end (view_start.add (operand/end.sub source_base)))
-			(expressions.set index.to-u32
-				(ScalarExpression:new (kind c_adapted_callback_argument) (type 0u32) (target target)
-					(first -1i32) (start start) (end end) (negative false)
-					(borrowed_owner false) (mutable_place false) (projection -1i32)
-					(auxiliary_first caller/file) (auxiliary_second formal) (extent_check -1i32) (word 0u32) (array_extent (ArrayExtent:new (known false) (value 0u32)))
-					(bytes_start 0u32) (bytes_end 0u32)
-					(path_start 0u32) (path_end 0u32) (path_selected false)))
+			(let start (:add view_start (:sub operand/start source_base)))
+			(let end (:add view_start (:sub operand/end source_base)))
+			(:set
+				expressions
+				(:to-u32 index)
+				(ScalarExpression:new
+					(kind c_adapted_callback_argument)
+					(type 0u32)
+					(target target)
+					(first -1i32)
+					(start start)
+					(end end)
+					(negative false)
+					(borrowed_owner false)
+					(mutable_place false)
+					(projection -1i32)
+					(auxiliary_first caller/file)
+					(auxiliary_second formal)
+					(extent_check -1i32)
+					(word 0u32)
+					(array_extent (ArrayExtent:new (known false) (value 0u32)))
+					(bytes_start 0u32)
+					(bytes_end 0u32)
+					(path_start 0u32)
+					(path_end 0u32)
+					(path_selected false)))
 			(return (call entry_at operand index 0u32))))
 
-	(fn function_reference_shape
+	(fn function_reference_shape (params (nodes &[]SourceNode) (records &[]ScalarRecord) (callee ScalarFunction) (parameters &[]ScalarParameter)) (returns CallableShape)
 		(@doc "Confirm that a previously checked definition fits the by-value scalar callable model without resolving its source aliases again.")
-		(params (nodes &[]SourceNode) (records &[]ScalarRecord) (callee ScalarFunction) (parameters &[]ScalarParameter))
-		(returns CallableShape)
 		(body
 			(let result callee/result)
-			(let invalid (call callable_type_error (call entry_at nodes[callee/name.to-u32] -1i32 24u32)))
+			(let invalid
+				(call callable_type_error (call entry_at nodes[(:to-u32 callee/name)] -1i32 24u32)))
+
 			(if
+				(:not
+					(:or
+						(call foreign_scalar_with_facts &records result true)
+						(:eq result (call void_type))))
 				(@doc "The callable ABI retains exact checked scalar identities or void.")
-				(((call foreign_scalar_with_facts &records result true).or (result.eq (call void_type))).not)
 				(then (return invalid)))
+
 			(let base callee/params)
-			(let end (base.add callee/arity))
+			(let end (:add base callee/arity))
 			(let-mut index base)
 			(let-mut first -1i32)
-			(if
-				(@doc "The original parameter form supplies the first named formal.")
-				(base.lt end)
-				(then
-					(let parameter parameters[base.to-u32])
-					(first.set nodes[parameter/name.to-u32]/parent)))
-			(while
-				(@doc "Only already representable by-value scalar formals can be retained without changing their identities.")
-				(index.lt end)
-				(body
-					(let parameter parameters[index.to-u32])
-					(if ((call foreign_scalar_with_facts &records parameter/type true).not) (then (return invalid)))
-					(index.set index.inc)))
-			(return (CallableShape:new (first first) (leaves -1i32) (result result)
-				(named true) (start 0u32) (end 0u32) (error 0u32)))))
 
-	(fn register_function_references
+			(if (:lt base end)
+				(@doc "The original parameter form supplies the first named formal.")
+				(then
+					(let parameter parameters[(:to-u32 base)])
+					(:set first nodes[(:to-u32 parameter/name)]/parent)))
+
+			(while (:lt index end)
+				(@doc "Only already representable by-value scalar formals can be retained without changing their identities.")
+				(body
+					(let parameter parameters[(:to-u32 index)])
+					(if (:not (call foreign_scalar_with_facts &records parameter/type true))
+						(then (return invalid)))
+					(:set index (:inc index))))
+
+			(return
+				(CallableShape:new
+					(reason 0u32)
+					(first first)
+					(leaves -1i32)
+					(result result)
+					(named true)
+					(start 0u32)
+					(end 0u32)
+					(error 0u32)))))
+
+	(fn register_function_references (params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (bindings (mut BindingView)) (records (mut []ScalarRecord))) (returns void)
 		(@doc "Intern inferred signatures before checking a definition's body. Defer diagnostics to the value planner.")
-		(params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction)
-			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
-			(bindings (mut BindingView)) (records (mut []ScalarRecord)))
-		(returns void)
 		(body
 			(let root caller/body)
-			(let-mut index nodes[root.to-u32]/first_child)
-			(while
-				(@doc "Discover references only in ordinary, enabled syntax within the body.")
-				index.not-ltz
-				(body
-					(let node nodes[index.to-u32])
-					(let head node/first_child)
-					(let descend (head.not-ltz.and
-						(((call is_metadata_form &source &nodes node).or
-							(call is_disabled_statement &source &nodes node)).not)))
-					(if
-						(@doc "Only actual fn-ref forms can introduce inferred signatures.")
-						(descend.and
-							((call callable_keyword &source nodes[head.to-u32]).eq fn_ref_kind))
-						(then
-							(let reference (call read_function_reference &source &nodes
-								node caller &functions &parameters &records (&mut bindings)))
-							(if
-								(@doc "Malformed or unresolved targets are still checked in source order by the planner.")
-								reference/error.eqz
-								(then
-									(let callee functions[reference/operand.to-u32])
-									(let next (call layout_count &records))
-									(let registered (call register_function_callable_type &nodes callee &parameters
-										(&mut records) next reference/operand))
-									(if
-										(@doc "Further distinct signatures cannot fit; the planner reports their own spans.")
-										(registered/error.eq 16u32)
-										(then (return)))))))
-					(index.set (call next_layout_node &nodes index root descend))))))
+			(let-mut index nodes[(:to-u32 root)]/first_child)
 
-	(fn register_callable_references
+			(while (:not-ltz index)
+				(@doc "Discover references only in ordinary, enabled syntax within the body.")
+				(body
+					(let node nodes[(:to-u32 index)])
+					(let head node/first_child)
+					(let descend
+						(:and
+							(:not-ltz head)
+							(:not
+								(:or
+									(call is_metadata_form &source &nodes node)
+									(call is_disabled_statement &source &nodes node)))))
+
+					(if
+						(:and
+							descend
+							(:eq (call callable_keyword &source nodes[(:to-u32 head)]) fn_ref_kind))
+						(@doc "Only actual fn-ref forms can introduce inferred signatures.")
+						(then
+							(let reference
+								(call read_function_reference
+									&source
+									&nodes
+									node
+									caller
+									&functions
+									&parameters
+									&records
+									(&mut bindings)))
+
+							(if (:eqz reference/error)
+								(@doc "Malformed or unresolved targets are still checked in source order by the planner.")
+								(then
+									(let callee functions[(:to-u32 reference/operand)])
+									(let next (call layout_count &records))
+									(let registered
+										(call register_function_callable_type
+											&nodes
+											callee
+											&parameters
+											(&mut records)
+											next
+											reference/operand))
+
+									(if (:eq registered/error 16u32)
+										(@doc "Further distinct signatures cannot fit; the planner reports their own spans.")
+										(then (return)))))))
+
+					(:set index (call next_layout_node &nodes index root descend))))))
+
+	(fn register_callable_references (params (source &[]u8) (nodes &[]SourceNode) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (bindings (mut BindingView)) (records (mut []ScalarRecord))) (returns void)
 		(@doc "Complete inferred callable layouts in checked function order before assigning C names or planning bodies.")
-		(params (source &[]u8) (nodes &[]SourceNode)
-			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
-			(bindings (mut BindingView)) (records (mut []ScalarRecord)))
-		(returns void)
 		(body
 			(let count (call checked_function_count &functions))
 			(let-mut index 0i32)
-			(while
-				(@doc "Only Wove bodies contain references that can introduce new callable types.")
-				(index.lt count)
-				(body
-					(let caller functions[index.to-u32])
-					(if
-						(@doc "Native declarations have no Wove body to visit.")
-						caller/body.not-ltz
-						(then (call register_function_references &source &nodes
-							caller &functions &parameters
-							(&mut bindings) (&mut records))))
-					(index.set index.inc)))))
 
-	(fn plan_function_reference
+			(while (:lt index count)
+				(@doc "Only Wove bodies contain references that can introduce new callable types.")
+				(body
+					(let caller functions[(:to-u32 index)])
+
+					(if (:not-ltz caller/body)
+						(@doc "Native declarations have no Wove body to visit.")
+						(then
+							(call register_function_references
+								&source
+								&nodes
+								caller
+								&functions
+								&parameters
+								(&mut bindings)
+								(&mut records))))
+
+					(:set index (:inc index))))))
+
+	(fn plan_function_reference (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (caller ScalarFunction) (index i32) (expected u32) (retained bool) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (bindings (mut BindingView)) (records &[]ScalarRecord) (expressions (mut []ScalarExpression))) (returns EntryRead)
 		(@doc "Produce a copyable value with the defining Wove function's exact signature.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)
-			(caller ScalarFunction) (index i32) (expected u32) (retained bool)
-			(functions &[]ScalarFunction)
-			(parameters &[]ScalarParameter) (bindings (mut BindingView))
-			(records &[]ScalarRecord) (expressions (mut []ScalarExpression)))
-		(returns EntryRead)
 		(body
-			(let reference (call read_function_reference &source &nodes
-				node caller &functions &parameters &records (&mut bindings)))
-			(if reference/error.gtz (then (return reference)))
+			(let reference
+				(call read_function_reference
+					&source
+					&nodes
+					node
+					caller
+					&functions
+					&parameters
+					&records
+					(&mut bindings)))
+			(if (:gtz reference/error)
+				(then (return reference)))
 			(let target reference/operand)
-			(let shape (call function_reference_shape &nodes &records functions[target.to-u32]
-				&parameters))
-			(if
+			(let shape
+				(call function_reference_shape
+					&nodes
+					&records
+					functions[(:to-u32 target)]
+					&parameters))
+
+			(if (:gtz shape/error)
 				(@doc "Unsupported signatures report at the referenced name in the caller.")
-				shape/error.gtz
-				(then (return (EntryRead:new (nominal_types (call no_nominal_type_facts)) (operand -1i32) (start reference/start)
-					(end reference/end) (error 24u32) (related -1i32) (reason 0u32) (binding -1i32) (arity (call no_call_arity)) (mismatch (call no_builtin_mismatch)) (integer_type 0u32) (declaration_location (call no_source_location))))))
+				(then
+					(return
+						(EntryRead:new
+							(nominal_types (call no_nominal_type_facts))
+							(operand -1i32)
+							(start reference/start)
+							(end reference/end)
+							(error 24u32)
+							(related -1i32)
+							(reason 0u32)
+							(binding -1i32)
+							(arity (call no_call_arity))
+							(mismatch (call no_builtin_mismatch))
+							(integer_type 0u32)
+							(declaration_location (call no_source_location))))))
+
 			(let type (call find_callable_mapping &records target true))
-			(if type.eqz (then (return (call entry_at node -1i32 16u32))))
-			(if
+			(if (:eqz type)
+				(then (return (call entry_at node -1i32 16u32))))
+
+			(if (:not (call value_matches_type expected type))
 				(@doc "Passing or replacing a function value requires exact parameters and result.")
-				((call value_matches_type expected type).not)
 				(then (return (call entry_at node -1i32 24u32))))
-			(if
+
+			(if retained
 				(@doc "Keep the original span when C may retain the checked function address.")
-				retained
 				(then
 					(let base caller/source_base)
-					(expressions.set index.to-u32
-						(ScalarExpression:new (kind c_retained_callback_argument) (type type) (target target)
-							(first -1i32) (start (node/start.sub base)) (end (node/end.sub base))
-							(negative false) (borrowed_owner false) (mutable_place false)
-							(projection -1i32) (auxiliary_first caller/file) (auxiliary_second 0i32) (extent_check -1i32) (word 0u32) (array_extent (ArrayExtent:new (known false) (value 0u32)))
-							(bytes_start 0u32) (bytes_end 0u32)
-							(path_start 0u32) (path_end 0u32) (path_selected false))))
+					(:set
+						expressions
+						(:to-u32 index)
+						(ScalarExpression:new
+							(kind c_retained_callback_argument)
+							(type type)
+							(target target)
+							(first -1i32)
+							(start (:sub node/start base))
+							(end (:sub node/end base))
+							(negative false)
+							(borrowed_owner false)
+							(mutable_place false)
+							(projection -1i32)
+							(auxiliary_first caller/file)
+							(auxiliary_second 0i32)
+							(extent_check -1i32)
+							(word 0u32)
+							(array_extent (ArrayExtent:new (known false) (value 0u32)))
+							(bytes_start 0u32)
+							(bytes_end 0u32)
+							(path_start 0u32)
+							(path_end 0u32)
+							(path_selected false))))
 				(else
-					(expressions.set index.to-u32
+					(:set
+						expressions
+						(:to-u32 index)
 						(call expression_row fn_ref_kind type target -1i32 0u32 0u32 false))))
-			(return (call entry_at node index 0u32))))
-)
+
+			(return (call entry_at node index 0u32)))))

@@ -4,185 +4,343 @@
 	(@doc "Check explicit compile-time operation signatures using substituted types and already registered concrete functions.")
 
 	(use wove-file "../../diagnostics/context.wove" (only (type SourceLocation) no_source_location))
-
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
-
 	(use wove-file "../../source/bindings.wove" (only (type BindingView)))
-
 	(use wove-file "../../source/module.wove" (only form_parts))
-
 	(use wove-file "../../source/functions.wove" (only collect_function_fields))
-
 	(use wove-file "../../source/generics.wove" (only generic_argument_kind (value generic_operation_kind)))
-
 	(use wove-file "../../source/array_extent.wove" (only (type ArrayExtent) no_array_extent))
-
 	(use wove-file "../records.wove" (only (type ScalarRecord) (type TypeScope) read_view_parameter_extent is_readable_slice))
-
 	(use wove-file "../signature_types.wove" (only read_signature_result read_wove_parameter_type wove_parameter_owner_mode))
-
 	(use wove-file "../signatures.wove" (only read_signature_head))
-
 	(use wove-file "./carriers.wove" (only (type InstantiationCursor)))
-
 	(use wove-file "../specializations.wove" (only register_clone_type_layouts specialization_progress specialization_failure (type SpecializationRead)))
-
 	(use wove-file "../syntax.wove" (only entry_at))
-
 	(use wove-file "../descriptor/types.wove" (only descriptor_payload))
-
 	(use wove-file "../function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
 
 	(struct OperationParameter
 		(@doc "Retain exact ordered type, owner permission, extent and supported source-parameter contract while the checked type table is live.")
-		(fields (type u32) (mode u8) (extent ArrayExtent) (borrowed_from i32)))
+		(fields
+			(type u32)
+			(mode u8)
+			(extent ArrayExtent)
+			(borrowed_from i32)))
 
 	(struct OperationRequirementRead
 		(@doc "Own the complete expected/actual parameter facts; type codes require capture before the caller releases its checked type table.")
-		(fields (file i32) (start u32) (end u32) (error u32) (actual_known bool)
-			(required SourceLocation) (declaration SourceLocation)
-			(expected_count u32) (actual_count u32) (expected_result u32) (actual_result u32)
-			(actual_return_source i32) (actual_return_scratch i32) (parameters []OperationParameter)))
+		(fields
+			(file i32)
+			(start u32)
+			(end u32)
+			(error u32)
+			(actual_known bool)
+			(required SourceLocation)
+			(declaration SourceLocation)
+			(expected_count u32)
+			(actual_count u32)
+			(expected_result u32)
+			(actual_result u32)
+			(actual_return_source i32)
+			(actual_return_scratch i32)
+			(parameters []OperationParameter)))
 
-	(fn requirement_read
+	(fn requirement_read (params (scope TypeScope) (node SourceNode) (error u32)) (returns OperationRequirementRead)
 		(@doc "Keep unresolved or unsupported contracts distinct from a resolved signature mismatch.")
-		(params (scope TypeScope) (node SourceNode) (error u32)) (returns OperationRequirementRead)
 		(body
-			(return (OperationRequirementRead:new (file scope/file)
-				(start (node/start.sub scope/source_base)) (end (node/end.sub scope/source_base))
-				(error error) (actual_known false) (required (call no_source_location))
-				(declaration (call no_source_location)) (expected_count 0u32) (actual_count 0u32)
-				(expected_result 0u32) (actual_result 0u32) (actual_return_source -1i32)
-				(actual_return_scratch -1i32) (parameters ([]OperationParameter:alloc 0))))))
+			(return
+				(OperationRequirementRead:new
+					(file scope/file)
+					(start (:sub node/start scope/source_base))
+					(end (:sub node/end scope/source_base))
+					(error error)
+					(actual_known false)
+					(required (call no_source_location))
+					(declaration (call no_source_location))
+					(expected_count 0u32)
+					(actual_count 0u32)
+					(expected_result 0u32)
+					(actual_result 0u32)
+					(actual_return_source -1i32)
+					(actual_return_scratch -1i32)
+					(parameters ([]OperationParameter:alloc 0u32))))))
 
-	(fn requirement_span
+	(fn requirement_span (params (node SourceNode) (start u32) (end u32)) (returns SourceNode)
 		(@doc "Carry a shared reader's exact authored field range without changing the original tree row.")
-		(params (node SourceNode) (start u32) (end u32)) (returns SourceNode)
 		(body
 			(let-mut located node)
-			(located/start.set start)
-			(located/end.set end)
+			(:set located/start start)
+			(:set located/end end)
 			(return located)))
 
-	(fn operation_requirement
+	(fn operation_requirement (params (source &[]u8) (nodes &[]SourceNode) (parameter SourceNode)) (returns i32)
 		(@doc "An untyped operation has no requirement; a typed declaration retains its single authored fn-type row.")
-		(params (source &[]u8) (nodes &[]SourceNode) (parameter SourceNode)) (returns i32)
 		(body
-			(if ((call generic_argument_kind &source &nodes parameter).not-eq generic_operation_kind) (then (return -1i32)))
+			(if
+				(:not-eq
+					(call generic_argument_kind &source &nodes parameter)
+					generic_operation_kind)
+				(then (return -1i32)))
 			(let parts (call form_parts &source &nodes parameter))
 			(return parts/operands)))
 
-	(fn register_requirement_layouts
+	(fn register_requirement_layouts (params (source &[]u8) (nodes (mut []SourceNode)) (records (mut []ScalarRecord)) (bindings (mut BindingView)) (scope TypeScope) (formal i32) (delta i32) (start i32) (cursor (mut []InstantiationCursor))) (returns SpecializationRead)
 		(@doc "Intern only the substituted parameter/result types, without creating a runtime callable type for the outer requirement.")
-		(params (source &[]u8) (nodes (mut []SourceNode)) (records (mut []ScalarRecord))
-			(bindings (mut BindingView)) (scope TypeScope) (formal i32) (delta i32) (start i32) (cursor (mut []InstantiationCursor)))
-		(returns SpecializationRead)
 		(body
 			(let-mut current formal)
 			(let-mut next start)
-			(while
+
+			(while (:not-ltz current)
 				(@doc "The generic declaration order determines the first malformed required signature.")
-				current.not-ltz
 				(body
-					(let parameter nodes[current.to-u32])
+					(let parameter nodes[(:to-u32 current)])
 					(let required (call operation_requirement &source &nodes parameter))
-					(if
+
+					(if (:not-ltz required)
 						(@doc "Only an explicitly typed operation introduces additional signature type roots.")
-						required.not-ltz
 						(then
-							(let node nodes[(required.add delta).to-u32])
+							(let node nodes[(:to-u32 (:add required delta))])
 							(let parts (call form_parts &source &nodes node))
-							(let shape (call read_signature_head &source &nodes node parts/operands false false))
-							(if shape/error.gtz (then (return (call specialization_failure scope (call entry_at (call requirement_span node shape/start shape/end) -1i32 shape/error)))))
-							(if shape/body.not-ltz (then (return (call specialization_failure scope (call entry_at nodes[shape/body.to-u32] -1i32 23u32)))))
-							(let fields (call collect_function_fields &source &nodes parts/operands false))
-							(let params (call register_clone_type_layouts &source (&mut nodes) (&mut records)
-								(&mut bindings) scope fields/params next (&mut cursor)))
-							(if params/error.gtz (then (return params)))
-							(let result (call register_clone_type_layouts &source (&mut nodes) (&mut records)
-								(&mut bindings) scope fields/result params/next (&mut cursor)))
-							(if result/error.gtz (then (return result)))
-							(next.set result/next)))
-					(current.set parameter/next_sibling)))
+							(let shape
+								(call read_signature_head
+									&source
+									&nodes
+									node
+									parts/operands
+									false
+									false))
+							(if (:gtz shape/error)
+								(then
+									(return
+										(call specialization_failure
+											scope
+											(call entry_at
+												(call requirement_span node shape/start shape/end)
+												-1i32
+												shape/error)))))
+							(if (:not-ltz shape/body)
+								(then
+									(return
+										(call specialization_failure
+											scope
+											(call entry_at nodes[(:to-u32 shape/body)] -1i32 23u32)))))
+							(let fields
+								(call collect_function_fields &source &nodes parts/operands false))
+							(let params
+								(call register_clone_type_layouts
+									&source
+									(&mut nodes)
+									(&mut records)
+									(&mut bindings)
+									scope
+									fields/params
+									next
+									(&mut cursor)))
+							(if (:gtz params/error)
+								(then (return params)))
+							(let result
+								(call register_clone_type_layouts
+									&source
+									(&mut nodes)
+									(&mut records)
+									(&mut bindings)
+									scope
+									fields/result
+									params/next
+									(&mut cursor)))
+							(if (:gtz result/error)
+								(then (return result)))
+							(:set next result/next)))
+
+					(:set current parameter/next_sibling)))
+
 			(return (call specialization_progress next))))
 
-	(fn check_operation_requirement
+	(fn check_operation_requirement (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (definition_scope TypeScope) (required i32) (site_scope TypeScope) (argument i32) (callee ScalarFunction) (parameters &[]ScalarParameter)) (returns OperationRequirementRead)
 		(@doc "Compare a substituted explicit signature with the supplied concrete function independently of body calls.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(bindings (mut BindingView)) (definition_scope TypeScope) (required i32)
-			(site_scope TypeScope) (argument i32) (callee ScalarFunction) (parameters &[]ScalarParameter))
-		(returns OperationRequirementRead)
 		(body
-			(let node nodes[required.to-u32])
+			(let node nodes[(:to-u32 required)])
 			(let parts (call form_parts &source &nodes node))
 			(let shape (call read_signature_head &source &nodes node parts/operands false false))
-			(if shape/error.gtz (then (return (call requirement_read definition_scope (call requirement_span node shape/start shape/end) shape/error))))
-			(if shape/body.not-ltz (then (return (call requirement_read definition_scope nodes[shape/body.to-u32] 23u32))))
-			(let result (call read_signature_result &source &nodes shape &records (&mut bindings) definition_scope false))
-			(if
+			(if (:gtz shape/error)
+				(then
+					(return
+						(call requirement_read
+							definition_scope
+							(call requirement_span node shape/start shape/end)
+							shape/error))))
+			(if (:not-ltz shape/body)
+				(then
+					(return
+						(call requirement_read definition_scope nodes[(:to-u32 shape/body)] 23u32))))
+			(let result
+				(call read_signature_result
+					&source
+					&nodes
+					shape
+					&records
+					(&mut bindings)
+					definition_scope
+					false))
+
+			(if (:or (:eqz result) (:gtz (call descriptor_payload &records result)))
 				(@doc "The current unnamed fn-type cannot promise a borrowed result source; it must not erase a direct function's required provenance.")
-				(result.eqz.or ((call descriptor_payload &records result).gtz))
-				(then (return (call requirement_read definition_scope nodes[shape/type_node.to-u32] 23u32))))
+				(then
+					(return
+						(call requirement_read
+							definition_scope
+							nodes[(:to-u32 shape/type_node)]
+							23u32))))
+
 			(let-mut count 0u32)
 			(let-mut current shape/params)
-			(while current.not-ltz (body (count.set count.inc) (current.set nodes[current.to-u32]/next_sibling)))
-			(let actual_count callee/arity.to-u32)
-			(let-mut facts ([]OperationParameter:alloc (count.add actual_count)))
-			(current.set shape/params)
+			(while (:not-ltz current)
+				(body
+					(:set count (:inc count))
+					(:set current nodes[(:to-u32 current)]/next_sibling)))
+			(let actual_count (:to-u32 callee/arity))
+			(let-mut facts ([]OperationParameter:alloc (:add count actual_count)))
+			(:set current shape/params)
 			(let-mut ordinal 0u32)
-			(let-mut mismatch ((count.not-eq actual_count).or (result.not-eq callee/result)))
-			(if (callee/return_source.not-ltz.or callee/return_scratch.not-ltz) (then (mismatch.set true)))
-			(while
+			(let-mut mismatch (:or (:not-eq count actual_count) (:not-eq result callee/result)))
+			(if (:or (:not-ltz callee/return_source) (:not-ltz callee/return_scratch))
+				(then (:set mismatch true)))
+
+			(while (:not-ltz current)
 				(@doc "Every required parameter is resolved once in its template's defining namespace and retained before comparison.")
-				current.not-ltz
 				(body
-					(let type (call read_wove_parameter_type &source &nodes &records (&mut bindings) definition_scope current))
-					(if type/error.gtz (then (return (call requirement_read definition_scope (call requirement_span nodes[current.to-u32] type/start type/end) type/error))))
-					(let-mut extent (call no_array_extent))
-					(if
-						(@doc "A written exact view extent belongs to the signature contract as well as its element and access mode.")
-						(call is_readable_slice type/type)
+					(let type
+						(call read_wove_parameter_type
+							&source
+							&nodes
+							&records
+							(&mut bindings)
+							definition_scope
+							current))
+					(if (:gtz type/error)
 						(then
-							(let size (call read_view_parameter_extent &source &nodes nodes[current.to-u32]
-								(&mut bindings) definition_scope/file definition_scope/source_base))
-							(if size/error.gtz (then (return (call requirement_read definition_scope (call requirement_span nodes[current.to-u32] size/start size/end) size/error))))
-							(extent.set size/extent)))
-					(facts.set ordinal (OperationParameter:new (type type/type)
-						(mode (call wove_parameter_owner_mode &source &nodes type/type type/owner_access))
-						(extent extent) (borrowed_from -1i32)))
-					(ordinal.set ordinal.inc)
-					(current.set nodes[current.to-u32]/next_sibling)))
-			(for
+							(return
+								(call requirement_read
+									definition_scope
+									(call requirement_span
+										nodes[(:to-u32 current)]
+										type/start
+										type/end)
+									type/error))))
+					(let-mut extent (call no_array_extent))
+
+					(if (call is_readable_slice type/type)
+						(@doc "A written exact view extent belongs to the signature contract as well as its element and access mode.")
+						(then
+							(let size
+								(call read_view_parameter_extent
+									&source
+									&nodes
+									nodes[(:to-u32 current)]
+									(&mut bindings)
+									definition_scope/file
+									definition_scope/source_base))
+							(if (:gtz size/error)
+								(then
+									(return
+										(call requirement_read
+											definition_scope
+											(call requirement_span
+												nodes[(:to-u32 current)]
+												size/start
+												size/end)
+											size/error))))
+							(:set extent size/extent)))
+
+					(:set
+						facts
+						ordinal
+						(OperationParameter:new
+							(type type/type)
+							(mode
+								(call wove_parameter_owner_mode
+									&source
+									&nodes
+									type/type
+									type/owner_access))
+							(extent extent)
+							(borrowed_from -1i32)))
+					(:set ordinal (:inc ordinal))
+					(:set current nodes[(:to-u32 current)]/next_sibling)))
+
+			(for (let index) (range 0u32 actual_count)
 				(@doc "Retain every actual formal even on arity mismatch, without guessing facts for a missing operand.")
-				(let index) (range 0u32 actual_count)
 				(body
-					(let actual parameters[(callee/params.add index.to-i32).to-u32])
+					(let actual parameters[(:to-u32 (:add callee/params (:to-i32 index)))])
 					(let-mut origin -1i32)
-					(if actual/borrowed_from.not-ltz (then (origin.set (actual/borrowed_from.sub callee/params))))
-					(facts.set (count.add index) (OperationParameter:new (type actual/type) (mode actual/c_mode)
-						(extent actual/extent) (borrowed_from origin)))
-					(if
+					(if (:not-ltz actual/borrowed_from)
+						(then (:set origin (:sub actual/borrowed_from callee/params))))
+					(:set
+						facts
+						(:add count index)
+						(OperationParameter:new
+							(type actual/type)
+							(mode actual/c_mode)
+							(extent actual/extent)
+							(borrowed_from origin)))
+
+					(if (:lt index count)
 						(@doc "Equal positions preserve exact type, ownership mode, optional extent and source-parameter dependency.")
-						(index.lt count)
 						(then
 							(let expected facts[index])
+
 							(if
+								(:or
+									(:or
+										(:or
+											(:not-eq expected/type actual/type)
+											(:not-eq expected/mode actual/c_mode))
+										(:or
+											(:or
+												(:and
+													expected/extent/known
+													(:not actual/extent/known))
+												(:and
+													(:not expected/extent/known)
+													actual/extent/known))
+											(:not-ltz origin)))
+									(:and
+										expected/extent/known
+										(:not-eq expected/extent/value actual/extent/value)))
 								(@doc "Neither nominal identity nor a permission/extent/provenance difference can compare equal by representation alone.")
-								((((expected/type.not-eq actual/type).or (expected/mode.not-eq actual/c_mode)).or
-									(((expected/extent/known.and actual/extent/known.not).or (expected/extent/known.not.and actual/extent/known)).or origin.not-ltz)).or
-									(expected/extent/known.and (expected/extent/value.not-eq actual/extent/value)))
-								(then (mismatch.set true)))))))
-			(let supplied nodes[argument.to-u32])
-			(let name nodes[callee/name.to-u32])
+								(then (:set mismatch true)))))))
+
+			(let supplied nodes[(:to-u32 argument)])
+			(let name nodes[(:to-u32 callee/name)])
 			(let-mut returned -1i32)
 			(let-mut scratch -1i32)
-			(if callee/return_source.not-ltz (then (returned.set (callee/return_source.sub callee/params))))
-			(if callee/return_scratch.not-ltz (then (scratch.set (callee/return_scratch.sub callee/params))))
-			(return (OperationRequirementRead:new (file site_scope/file)
-				(start (supplied/start.sub site_scope/source_base)) (end (supplied/end.sub site_scope/source_base))
-				(error (if mismatch (then 24u32) (else 0u32))) (actual_known true)
-				(required (SourceLocation:new (file definition_scope/file) (start (node/start.sub definition_scope/source_base)) (end (node/end.sub definition_scope/source_base))))
-				(declaration (SourceLocation:new (file callee/file) (start (name/start.sub callee/source_base)) (end (name/end.sub callee/source_base))))
-				(expected_count count) (actual_count actual_count) (expected_result result) (actual_result callee/result)
-				(actual_return_source returned) (actual_return_scratch scratch) (parameters (move facts))))))
-)
+			(if (:not-ltz callee/return_source)
+				(then (:set returned (:sub callee/return_source callee/params))))
+			(if (:not-ltz callee/return_scratch)
+				(then (:set scratch (:sub callee/return_scratch callee/params))))
+			(return
+				(OperationRequirementRead:new
+					(file site_scope/file)
+					(start (:sub supplied/start site_scope/source_base))
+					(end (:sub supplied/end site_scope/source_base))
+					(error (if mismatch
+						(then 24u32)
+						(else 0u32)))
+					(actual_known true)
+					(required
+						(SourceLocation:new
+							(file definition_scope/file)
+							(start (:sub node/start definition_scope/source_base))
+							(end (:sub node/end definition_scope/source_base))))
+					(declaration
+						(SourceLocation:new
+							(file callee/file)
+							(start (:sub name/start callee/source_base))
+							(end (:sub name/end callee/source_base))))
+					(expected_count count)
+					(actual_count actual_count)
+					(expected_result result)
+					(actual_result callee/result)
+					(actual_return_source returned)
+					(actual_return_scratch scratch)
+					(parameters (move facts)))))))
