@@ -3,179 +3,268 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Retain actual C declaration dependencies separately from operation and ownership-helper closures; descriptor and owned-array fields do not embed their elements.")
 
-	(use wove-file "../../prepared/selection.wove" (only value_layout_selection has_struct_tag slot_helpers_selected
-		(value record_value_layout) (value payload_value_layout) (value fixed_value_layout)
-		(value optional_value_layout)))
-
+	(use wove-file "../../prepared/selection.wove" (only value_layout_selection has_struct_tag slot_helpers_selected (value record_value_layout) (value payload_value_layout) (value fixed_value_layout) (value optional_value_layout)))
 	(use wove-file "../../prepared/helpers.wove" (only (type PreparedHelpers)))
-
-	(use wove-file "../../../scalar/records.wove" (only (type ScalarRecord) layout_count
-		is_native_integer native_integer_index is_callable_type callable_index
-		is_place_reference place_reference_target is_optional_record_borrow optional_record_borrow_reference
-		is_record_type record_index record_type is_specialization_alias is_owned_row_layout is_reference_element_layout decode_place_type
-		is_buffered_record is_optional_buffered_record is_native_owner_layout is_native_pointer_owner_layout fixed_array_element))
-
+	(use wove-file "../../../scalar/records.wove" (only (type ScalarRecord) layout_count is_native_integer native_integer_index is_callable_type callable_index is_place_reference place_reference_target is_optional_record_borrow optional_record_borrow_reference is_record_type record_index record_type is_specialization_alias is_owned_row_layout is_output_slot_layout is_reference_element_layout decode_place_type is_buffered_record is_optional_buffered_record is_native_owner_layout is_native_pointer_owner_layout fixed_array_element))
 	(use wove-file "../../../scalar/native_owner_types.wove" (only is_native_owner native_owner_declaration))
-
 	(use wove-file "../../../scalar/descriptor/types.wove" (only descriptor_payload))
-
 	(use wove-file "../../../scalar/optional/types.wove" (only optional_record_layout_payload))
-
 	(use wove-file "../layouts.wove" (only (value forward_layout) (value complete_layout)))
 
 	(struct CTypeUse
 		(@doc "Identify a checked value's required C type or native header row; negative one explicitly means a builtin representation with no layout dependency.")
-		(fields (row i32) (need u8) (valid bool)))
+		(fields
+			(row i32)
+			(need u8)
+			(valid bool)))
 
 	(struct DeclarationDependencies
 		(@doc "Offsets retain actual member/wrapper declaration dependencies by checked layout row, independently of helper-body operations or module imports.")
-		(fields (offsets []u32) (entries []CTypeUse) (slots []CTypeUse) (complete bool)))
+		(fields
+			(offsets []u32)
+			(entries []CTypeUse)
+			(slots []CTypeUse)
+			(complete bool)))
 
-	(fn no_c_type_use
+	(fn no_c_type_use (params) (returns CTypeUse)
 		(@doc "Runtime and builtin scalar representations need no additional generated layout declaration.")
-		(params) (returns CTypeUse)
-		(body (return (CTypeUse:new (row -1i32) (need 0u8) (valid true)))))
-
-	(fn c_type_use_row
-		(@doc "Validate an existing checked row and distinguish tag-only references from aliases that require an owning definition.")
-		(params (records &[]ScalarRecord) (flags &[]u8) (row i32) (need u8)) (returns CTypeUse)
 		(body
-			(if
+			(return (CTypeUse:new (row -1i32) (need 0u8) (valid true)))))
+
+	(fn c_type_use_row (params (records &[]ScalarRecord) (flags &[]u8) (row i32) (need u8)) (returns CTypeUse)
+		(@doc "Validate an existing checked row and distinguish tag-only references from aliases that require an owning definition.")
+		(body
+			(if (:or? row.ltz? (:or? (:not-lt? row.to-u32 flags.len) records[row.to-u32]/name.eqz?))
 				(@doc "Only initialized checked rows may supply a generated type or native header provenance.")
-				(bool:or row.ltz (bool:or (row.to-u32.not-lt flags.len) records[row.to-u32]/name.eqz))
 				(then (return (CTypeUse:new (row -1i32) (need 0u8) (valid false)))))
+
 			(let kind (call value_layout_selection records[row.to-u32] flags[row.to-u32]))
-			(let required (if
+			(let required (if (call has_struct_tag kind)
 				(@doc "Only Wove struct representations can be named before their complete declaration; enums, callables and native aliases retain their existing defining context.")
-				(call has_struct_tag kind)
-				(then need) (else complete_layout)))
+				(then need)
+				(else complete_layout)))
 			(return (CTypeUse:new (row row) (need required) (valid true)))))
 
-	(fn native_owner_declaration_use
+	(fn native_owner_declaration_use (params (records &[]ScalarRecord) (flags &[]u8) (type u32)) (returns CTypeUse)
 		(@doc "Match the retained nominal owner contract: pointer carriers require their declared native context, while storage loans use only the shared runtime wrapper.")
-		(params (records &[]ScalarRecord) (flags &[]u8) (type u32)) (returns CTypeUse)
 		(body
 			(let declaration (call native_owner_declaration type))
-			(for
+
+			(for (let index row) &records
 				(@doc "Join the exact checked defining row without resolving a spelling or requiring an array lifecycle slot for native storage.")
-				(let index row) &records
 				(body
-					(if row/name.eqz (then (break)))
-					(if ((row/first.not-eq declaration).or ((call is_native_owner_layout row).not)) (then (continue)))
+					(if row/name.eqz?
+						(then (break)))
 					(if
+						(:or?
+							(:ne? row/first declaration)
+							(:not? (call is_native_owner_layout row)))
+						(then (continue)))
+
+					(if (call is_native_pointer_owner_layout row)
 						(@doc "A pointer retains its original header obligation; the distinct storage contract lowers to wvrt_c_storage* without a generated value declaration.")
-						(call is_native_pointer_owner_layout row)
-						(then (return (call c_type_use_row &records &flags index.to-i32 complete_layout))))
+						(then
+							(return
+								(call c_type_use_row &records &flags index.to-i32 complete_layout))))
+
 					(return (call no_c_type_use))))
+
 			(return (CTypeUse:new (row -1i32) (need 0u8) (valid false)))))
 
-	(fn c_declaration_type
+	(fn c_declaration_type (params (records &[]ScalarRecord) (flags &[]u8) (type u32)) (returns CTypeUse)
 		(@doc "Follow the C type writer's checked representation without following array elements or parsing native spellings.")
-		(params (records &[]ScalarRecord) (flags &[]u8) (type u32)) (returns CTypeUse)
 		(body
-			(let-mut current type) (let-mut need complete_layout)
-			(for
+			(let-mut current type)
+			(let-mut need complete_layout)
+
+			(for (let step) (range 0u32 records.len.inc)
 				(@doc "Canonical wrappers shorten at every step; the existing checked workspace bounds malformed internal chains.")
-				(let step) (range 0u32 records.len.inc)
 				(body
 					(let payload (call descriptor_payload &records current))
-					(if payload.gtz (then (return (call c_type_use_row &records &flags (call record_index payload) complete_layout))))
-					(if (call is_native_integer current) (then (return (call c_type_use_row &records &flags (call native_integer_index current) complete_layout))))
-					(if (call is_callable_type current) (then (return (call c_type_use_row &records &flags (call callable_index current) complete_layout))))
+					(if payload.gtz?
+						(then
+							(return
+								(call c_type_use_row
+									&records
+									&flags
+									(call record_index payload)
+									complete_layout))))
+					(if (call is_native_integer current)
+						(then
+							(return
+								(call c_type_use_row
+									&records
+									&flags
+									(call native_integer_index current)
+									complete_layout))))
+					(if (call is_callable_type current)
+						(then
+							(return
+								(call c_type_use_row
+									&records
+									&flags
+									(call callable_index current)
+									complete_layout))))
+
 					(if
+						(:or?
+							(call is_buffered_record current)
+							(call is_optional_buffered_record current))
 						(@doc "Caller-backed native records use an opaque runtime descriptor, without naming the underlying native record in C.")
-						(bool:or (call is_buffered_record current) (call is_optional_buffered_record current))
 						(then (return (call no_c_type_use))))
-					(if
+
+					(if (call is_optional_record_borrow current)
 						(@doc "Nullable native borrows use exactly the same checked pointer representation as their present reference.")
-						(call is_optional_record_borrow current)
-						(then (set current (call optional_record_borrow_reference current false)) (continue)))
-					(if
+						(then
+							(set current (call optional_record_borrow_reference current false))
+							(continue)))
+
+					(if (call is_place_reference current)
 						(@doc "A pointer requires only the referenced type's declaration, not its storage layout.")
-						(call is_place_reference current)
-						(then (set current (call place_reference_target &records current)) (set need forward_layout) (continue)))
-					(if
+						(then
+							(set current (call place_reference_target &records current))
+							(set need forward_layout)
+							(continue)))
+
+					(if (call is_native_owner current)
 						(@doc "Native pointer carriers and storage runtime wrappers retain their distinct checked representation contracts.")
-						(call is_native_owner current)
 						(then (return (call native_owner_declaration_use &records &flags current))))
-					(if
+
+					(if (:not? (call is_record_type current))
 						(@doc "Only nominal Wove values have a generated C name; array owners and view descriptors stop at their runtime representation.")
-						((call is_record_type current).not)
 						(then (return (call no_c_type_use))))
+
 					(let row (call record_index current))
-					(if
+
+					(if (:or? row.ltz? (:not-lt? row.to-u32 records.len))
 						(@doc "Reject a malformed internal nominal row before using it as a declaration dependency.")
-						(bool:or row.ltz (row.to-u32.not-lt records.len))
 						(then (return (CTypeUse:new (row -1i32) (need 0u8) (valid false)))))
+
 					(let layout records[row.to-u32])
-					(if
+
+					(if (call is_specialization_alias layout)
 						(@doc "Application aliases keep the already checked canonical target rather than defining another C type.")
-						(call is_specialization_alias layout)
-						(then (set current (call record_type layout/alias_of)) (continue)))
+						(then
+							(set current (call record_type layout/alias_of))
+							(continue)))
+
 					(if
+						(:or?
+							(call is_owned_row_layout layout)
+							(:or?
+								(call is_output_slot_layout layout)
+								(call is_reference_element_layout layout)))
 						(@doc "A structural owned row lowers to its canonical descriptor or pointer representation, not an element definition.")
-						((call is_owned_row_layout layout).or (call is_reference_element_layout layout))
-						(then (set current (call decode_place_type &records current)) (continue)))
+						(then
+							(set current (call decode_place_type &records current))
+							(continue)))
+
 					(return (call c_type_use_row &records &flags row need))))
+
 			(return (CTypeUse:new (row -1i32) (need 0u8) (valid false)))))
 
-	(fn empty_declaration_dependencies
+	(fn empty_declaration_dependencies (params) (returns DeclarationDependencies)
 		(@doc "No partial type graph may select header ownership or publication.")
-		(params) (returns DeclarationDependencies)
-		(body (return (DeclarationDependencies:new (offsets ([]u32:alloc 0)) (entries ([]CTypeUse:alloc 0)) (slots ([]CTypeUse:alloc 0)) (complete false)))))
-
-	(fn prepare_declaration_dependencies
-		(@doc "Visit each retained inline member or wrapper exactly once and keep the original checked layout order for subsequent ownership planning.")
-		(params (records &[]ScalarRecord) (helpers &PreparedHelpers)) (returns DeclarationDependencies)
 		(body
-			(let count (call layout_count &records)) (let members &helpers/members)
-			(if (bool:or count.ltz members/complete.not) (then (return (call empty_declaration_dependencies))))
-			(let member_offsets &members/offsets) (let member_types &members/types) (let flags &helpers/layouts)
-			(let capacity (member_types.len.to-u64.add (count.to-u64.mul 2u64)))
-			(if
-				(@doc "The existing one-GiB resource budget bounds the scalar dependency rows before allocating them.")
-				(capacity.gt 134217728u64)
+			(return
+				(DeclarationDependencies:new
+					(offsets ([]u32:alloc 0u32))
+					(entries ([]CTypeUse:alloc 0u32))
+					(slots ([]CTypeUse:alloc 0u32))
+					(complete false)))))
+
+	(fn prepare_declaration_dependencies (params (records &[]ScalarRecord) (helpers &PreparedHelpers)) (returns DeclarationDependencies)
+		(@doc "Visit each retained inline member or wrapper exactly once and keep the original checked layout order for subsequent ownership planning.")
+		(body
+			(let count (call layout_count &records))
+			(let members &helpers/members)
+			(if (:or? count.ltz? members/complete.not?)
 				(then (return (call empty_declaration_dependencies))))
+			(let member_offsets &members/offsets)
+			(let member_types &members/types)
+			(let flags &helpers/layouts)
+			(let capacity (:add member_types.len.to-u64 (:mul count.to-u64 2u64)))
+
+			(if (:gt? capacity 134217728u64)
+				(@doc "The existing one-GiB resource budget bounds the scalar dependency rows before allocating them.")
+				(then (return (call empty_declaration_dependencies))))
+
 			(let-mut slots ([]CTypeUse:alloc count.to-u32))
-			(let-mut offsets ([]u32:alloc count.to-u32.inc)) (let-mut entries ([]CTypeUse:alloc capacity.to-u32)) (let-mut cursor 0u32)
-			(for
+			(let-mut offsets ([]u32:alloc count.to-u32.inc))
+			(let-mut entries ([]CTypeUse:alloc capacity.to-u32))
+			(let-mut cursor 0u32)
+
+			(for (let row) (range 0u32 count.to-u32)
 				(@doc "Only real C value definitions contribute field edges; descriptor unwrap helpers remain with their current function owner.")
-				(let row) (range 0u32 count.to-u32)
 				(body
-					(offsets.set row cursor)
-					(let layout records[row]) (let kind (call value_layout_selection layout flags[row]))
-					(if
+					(:set offsets row cursor)
+					(let layout records[row])
+					(let kind (call value_layout_selection layout flags[row]))
+
+					(if (call slot_helpers_selected layout flags[row])
 						(@doc "The occupied heap slot embeds its exact canonical value, which can require a typedef even when the lifecycle row itself is structural.")
-						(call slot_helpers_selected layout flags[row])
 						(then
-							(let use (call c_declaration_type &records &flags (call record_type row.to-i32)))
-							(if use/valid.not (then (return (call empty_declaration_dependencies))))
-							(slots.set row use)))
-					(if
+							(let use
+								(call c_declaration_type
+									&records
+									&flags
+									(call record_type row.to-i32)))
+							(if use/valid.not?
+								(then (return (call empty_declaration_dependencies))))
+							(:set slots row use)))
+
+					(if (:or? (:eq? kind record_value_layout) (:eq? kind payload_value_layout))
 						(@doc "Wove records and payload enums retain their exact prepared field types, including concrete generic applications.")
-						(bool:or (kind.eq record_value_layout) (kind.eq payload_value_layout))
 						(then
-							(for
+							(for (let member) (range member_offsets[row] member_offsets[row.inc])
 								(@doc "Each actual member contributes at most one nominal declaration or native header dependency.")
-								(let member) (range member_offsets[row] member_offsets[row.inc])
 								(body
-									(let use (call c_declaration_type &records &flags member_types[member]))
-									(if use/valid.not (then (return (call empty_declaration_dependencies))))
-									(if use/row.not-ltz (then (entries.set cursor use) (set cursor cursor.inc)))))))
-					(if
+									(let use
+										(call c_declaration_type
+											&records
+											&flags
+											member_types[member]))
+									(if use/valid.not?
+										(then (return (call empty_declaration_dependencies))))
+									(if use/row.not-ltz?
+										(then
+											(:set entries cursor use)
+											(set cursor cursor.inc)))))))
+
+					(if (:eq? kind fixed_value_layout)
 						(@doc "Even a zero-extent inline array uses the element's exact alignment and therefore needs its complete representation.")
-						(kind.eq fixed_value_layout)
 						(then
-							(let use (call c_declaration_type &records &flags (call fixed_array_element &records layout)))
-							(if use/valid.not (then (return (call empty_declaration_dependencies))))
-							(if use/row.not-ltz (then (entries.set cursor use) (set cursor cursor.inc)))))
-					(if
+							(let use
+								(call c_declaration_type
+									&records
+									&flags
+									(call fixed_array_element &records layout)))
+							(if use/valid.not?
+								(then (return (call empty_declaration_dependencies))))
+							(if use/row.not-ltz?
+								(then
+									(:set entries cursor use)
+									(set cursor cursor.inc)))))
+
+					(if (:eq? kind optional_value_layout)
 						(@doc "A record option embeds its exact payload by value after the presence flag.")
-						(kind.eq optional_value_layout)
 						(then
-							(let use (call c_declaration_type &records &flags (call optional_record_layout_payload layout)))
-							(if use/valid.not (then (return (call empty_declaration_dependencies))))
-							(if use/row.not-ltz (then (entries.set cursor use) (set cursor cursor.inc)))))))
-			(offsets.set count.to-u32 cursor)
-			(return (DeclarationDependencies:new (offsets (move offsets)) (entries (move entries)) (slots (move slots)) (complete true)))))
-)
+							(let use
+								(call c_declaration_type
+									&records
+									&flags
+									(call optional_record_layout_payload layout)))
+							(if use/valid.not?
+								(then (return (call empty_declaration_dependencies))))
+							(if use/row.not-ltz?
+								(then
+									(:set entries cursor use)
+									(set cursor cursor.inc)))))))
+
+			(:set offsets count.to-u32 cursor)
+			(return
+				(DeclarationDependencies:new
+					(offsets (move offsets))
+					(entries (move entries))
+					(slots (move slots))
+					(complete true))))))

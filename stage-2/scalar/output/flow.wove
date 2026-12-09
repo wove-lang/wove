@@ -1,0 +1,197 @@
+(module scalar_output_flow
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Prove output-only initialization and publish complete readonly descriptor effects into exact original slots after ordered operands finish normally.")
+
+	(use wove-file "./schema.wove" (only (type OutputFormal) output_formal output_formals_count output_formals_at output_calls_count output_calls_at))
+	(use wove-file "../provenance/context.wove" (only (type ProvenanceContext)))
+	(use wove-file "../provenance/flow.wove" (only (type ProvenanceBinding) put_binding_fact provenance_binding))
+	(use wove-file "../provenance/values.wove" (only (type LoanOrigins) provenance_value))
+	(use wove-file "../provenance/capture.wove" (only capture_value_loans))
+	(use wove-file "../provenance/loans.wove" (only provenance_loan_count))
+	(use wove-file "../provenance/results.wove" (only checked_source_loans))
+	(use wove-file "../provenance/effects.wove" (only replace_binding_provenance))
+	(use wove-file "../provenance/lifetime.wove" (only loans_outlive_local))
+	(use wove-file "../provenance/evaluation.wove" (only evaluated_provenance))
+	(use wove-file "../provenance/call.wove" (only completed_readonly_lender))
+	(use wove-file "../records.wove" (only (type ScalarRecord) place_reference_target place_borrow_kind))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../flow.wove" (only (type ScalarStatement)))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+
+	(fn seed_output_slots (params (context (mut ProvenanceContext))) (returns bool)
+		(@doc "Output-only formals enter without readable contents. Each branch independently tracks its first guaranteed write in the existing flow map.")
+		(body
+			(let count (call output_formals_count &context/outputs))
+
+			(for (let index) (range 0u32 count)
+				(@doc "No initialized payload, lender loan or fake backing is invented at entry.")
+				(body
+					(let formal (call output_formals_at &context/outputs index))
+
+					(if
+						(:not?
+							(call put_binding_fact
+								(&mut context/flow)
+								(ProvenanceBinding:new
+									(identity formal/name.to-u32.inc)
+									(declaration formal/name)
+									(scope -1i32)
+									(type formal/payload)
+									(has_value false)
+									(value 0u32)
+									(history (LoanOrigins:new (identity 0u32))))))
+						(@doc "An inconsistent original output identity cannot seed a partial initialization map.")
+						(then (return false)))))
+
+			(return true)))
+
+	(fn outputs_written (params (context &ProvenanceContext)) (returns bool)
+		(@doc "Every required output must have complete current contents on a reachable normal exit; dead execution has no write obligation.")
+		(body
+			(if context/flow/reachable.not?
+				(@doc "Diverging or trapped execution does not return an unwritten output.")
+				(then (return true)))
+
+			(let count (call output_formals_count &context/outputs))
+
+			(for (let index) (range 0u32 count)
+				(@doc "The ordinary flow join retains a value only when every reachable predecessor wrote the exact slot.")
+				(body
+					(let formal (call output_formals_at &context/outputs index))
+					(let binding (call provenance_binding &context/flow formal/name.to-u32.inc))
+					(let fact (call provenance_value &context/values binding/value))
+
+					(if
+						(:or?
+							binding/has_value.not?
+							(:or? fact/checked_shape.not? (:ne? fact/type formal/payload)))
+						(@doc "Absent, partial or differently typed writes cannot discharge the required effect.")
+						(then (return false)))))
+
+			(return true)))
+
+	(fn store_formal_output (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (formal OutputFormal) (incoming u32)) (returns bool)
+		(@doc "After the RHS completes, require the exact declared lender independently of lifetime/type compatibility before initializing or replacing the output slot.")
+		(body
+			(let fact (call provenance_value &context/values incoming))
+
+			(if
+				(:or?
+					formal/parameter.ltz?
+					(:or? fact/checked_shape.not? (:ne? fact/type formal/payload)))
+				(@doc "Only this exact complete output payload can replace its caller-owned slot.")
+				(then (return false)))
+
+			(let captured
+				(call capture_value_loans
+					(&mut context/values)
+					&context/flow
+					incoming
+					(LoanOrigins:new (identity 0u32))))
+			(let remaining (:inc (call provenance_loan_count &context/loans)))
+
+			(if
+				(:not?
+					(call checked_source_loans
+						(&mut context)
+						&records
+						captured
+						remaining
+						formal/lender))
+				(@doc "Another live formal or a local allocation is not the promised lender, even with compatible type and lexical lifetime.")
+				(then (return false)))
+
+			(return
+				(call replace_binding_provenance (&mut context) formal/name.to-u32.inc incoming))))
+
+	(fn publish_output_calls (params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32)) (returns bool)
+		(@doc "Publish required effects only after normal call completion, substituting the original evaluated lender and exact once-captured descriptor address. Previous origins remain conservatively retained.")
+		(body
+			(let count (call output_calls_count &context/outputs))
+
+			(for (let index) (range 0u32 count)
+				(@doc "Only this exact original direct call's complete associations can update a destination.")
+				(body
+					(let effect (call output_calls_at &context/outputs index))
+
+					(if (:ne? effect/site site)
+						(@doc "Other canonical calls have independent evaluation snapshots and effects.")
+						(then (continue)))
+
+					(let address expressions[effect/argument.to-u32])
+					(let captured (call evaluated_provenance &context/evaluation effect/argument))
+					(let pointer (call provenance_value &context/values captured))
+
+					(if
+						(:or?
+							(:ne? address/kind (call place_borrow_kind))
+							(:or?
+								(:ne? address/type effect/reference)
+								(:or?
+									address/projection.not-ltz?
+									(:or?
+										pointer/checked_shape.not?
+										(:ne? pointer/type effect/reference)))))
+						(@doc "Only an evaluated exact named slot address can publish; fields, indexed slots and reconstructed destinations stay closed.")
+						(then (return false)))
+
+					(let source (call evaluated_provenance &context/evaluation effect/lender))
+					(let payload (call place_reference_target &records effect/reference))
+					(let lender (call provenance_value &context/values source))
+
+					(if (:ne? lender/type payload)
+						(@doc "The canonical lender actual retains the exact complete readonly-view identity.")
+						(then (return false)))
+
+					(let completed
+						(call completed_readonly_lender (&mut context) &records source payload))
+
+					(if completed/known.not?
+						(@doc "Unknown backing cannot be published merely because the callee promises a write.")
+						(then (return false)))
+
+					(if address/borrowed_owner
+						(@doc "An exact caller local receives its checked current descriptor after post-RHS lifetime validation; this transfers no ownership of its backing.")
+						(then
+							(let loans
+								(call capture_value_loans
+									(&mut context/values)
+									&context/flow
+									completed/value
+									(LoanOrigins:new (identity 0u32))))
+							(let lifetime
+								(call loans_outlive_local
+									&context
+									&nodes
+									&statements
+									context/function_body
+									address/target
+									loans))
+
+							(if (:or? lifetime/known.not? lifetime/valid.not?)
+								(@doc "The evaluated lender must outlive the original destination declaration, including later-operand effects.")
+								(then (return false)))
+
+							(if
+								(:not?
+									(call replace_binding_provenance
+										(&mut context)
+										address/target.to-u32.inc
+										completed/value))
+								(@doc "Only the current exact local binding can receive the completed effect.")
+								(then (return false))))
+						(else
+							(let formal (call output_formal &context/outputs address/target))
+
+							(if
+								(:not?
+									(call store_formal_output
+										(&mut context)
+										&records
+										formal
+										completed/value))
+								(@doc "Forwarding an output formal preserves its own exact promised lender and discharges its guaranteed-write obligation only after normal completion.")
+								(then (return false)))))))
+
+			(return true))))
