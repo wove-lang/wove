@@ -131,6 +131,8 @@ need exact `u32` types; element values and function arguments keep their own typ
 | Borrow a place/expression | `&row/bytes`, `&rows[i]/field`, `&(struct:get row bytes)`; the whole operand is borrowed and evaluated once. Keep `(& operand)` for metadata. |
 | Lend a range | `&data[start..end]` = `&([]:range data start end)`; both endpoints are required `u32`, half-open. |
 | Return a view | `(returns &[]u8 (from bytes))`: the named parameter supplies the loan. |
+| Rebind a shared descriptor | `(let-mut window &bytes)`, `(set window &other)`; backing stays shared. |
+| Required output descriptor | `(out (mut &[]u8) (from input) (writes always))`; pass `(&mut window)` to a direct Wove helper. |
 | Transfer ownership | `(move data)` invalidates the original place; scope exit drops remaining owners. |
 | Loan lifetime | Direct call borrow: through the call. A named borrow: through its block; overlapping mutation/move conflicts. |
 | Optional owner | `(optional:none []u8)`, `(optional:some (move data))`, `result.is-null`, `(move result.unwrap)`. |

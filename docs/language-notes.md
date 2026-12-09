@@ -308,6 +308,45 @@ construction, mutation, move and recursive cleanup rules as their concrete
 counterparts. The containing owner remains noncopyable; existing type-argument,
 layout and loan requirements still apply.
 
+A required readonly-view local can be rebindable: `(let-mut window &bytes)`
+and `(set window &other)` replace its descriptor. Copies retain their original
+backing; rebinding grants no element-write permission and keeps conservative
+loans of previously held backing through the binding's enclosing block.
+
+An ordinary direct helper can write such a descriptor through a required
+output-only parameter with an unbounded shared-view payload:
+
+```wove
+(fn select (params (input &[]u8)
+                  (out (mut &[]u8) (from input) (writes always)))
+    (returns void)
+    (body (set out &input)))
+
+(let-mut window &original)
+(call select &bytes (&mut window))
+```
+
+The exclusive argument borrows `window`'s descriptor slot. Its elements remain
+shared. The complete payload type must match, including nominal element
+identity, imported aliases and generic specialization. The lender must be an
+exact readonly-view parameter of that type. The helper must write every output
+on every reachable normal return or fallthrough; an output cannot be read
+before its first guaranteed write. Checked helpers may forward their output
+formal to another required-output helper while preserving the promised lender.
+
+Lender and destination operands are evaluated once in ordinary argument order.
+After normal completion, the caller retains the evaluated lender's backing and
+the destination's previous loan history. A copied view does not borrow its
+predecessor descriptor's storage, but overlapping actual slot loans and access
+through a slot held by an earlier call argument conflict. Backing lifetime,
+mutation and retirement checks still apply.
+
+This output role supports exact named rebindable locals and forwarding an
+admitted output formal. Field and indexed destinations, optional outputs,
+native functions and indirect/function-reference transports are unsupported.
+Exact outer output extents remain unsupported. An unqualified `(mut &[]T)`
+does not acquire an output effect.
+
 An ordinary Wove struct can store a shared array view with the element types
 admitted for ordinary Wove views, including `&[]bool`, `&[]u32`, and `&[]Item`.
 The canonical `(& ([] Item))` spelling has the same field contract. A generic

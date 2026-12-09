@@ -10,144 +10,220 @@
 	(use wove-file "./flow.wove" (only provenance_binding))
 	(use wove-file "./capture.wove" (only capture_value_loans))
 	(use wove-file "../records.wove" (only (type ScalarRecord) is_readable_slice is_optional_readonly_view))
-
 	(use wove-file "./grants/lifetime_paths.wove" (only collect_lifetime_paths lifetime_path_count lifetime_path_at))
-
 	(use wove-file "./grants/flow.wove" (only grant_state))
-
 	(use wove-file "./grants/recipes.wove" (only grant_recipe))
-
 	(use wove-file "./grants/origins.wove" (only checked_grant_origin is_incoming_grant_origin))
-
 	(use wove-file "./grants/schema.wove" (only formal_carrier (value consuming_carrier_formal)))
-
 	(use wove-file "./grants/types.wove" (only (type GrantState) (value formal_grant_owner)))
-
-	(use wove-file "./grants/references/schema.wove" (only referenced_loan referenced_record referenced_owner_kind
-		(value referenced_grant_owner) (value mutable_referenced_grant_owner)))
-
+	(use wove-file "./grants/references/schema.wove" (only referenced_loan referenced_record referenced_owner_kind (value referenced_grant_owner) (value mutable_referenced_grant_owner)))
 	(use wove-file "./grants/references/sources.wove" (only incoming_borrowed_reference_source))
-
 	(use wove-file "./sets.wove" (only singleton_origin_set))
-
-	(use wove-file "./grants/result_schema.wove" (only result_group
-		(value result_leaf_grant_origin)))
-
+	(use wove-file "./grants/result_schema.wove" (only result_group (value result_leaf_grant_origin)))
 	(use wove-file "./grants/result_current.wove" (only current_result_group current_result_leaf))
 
-	(fn checked_return_loans
+	(fn checked_source_loans (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (origins LoanOrigins) (remaining u32) (source i32)) (returns bool)
 		(@doc "Resolve a checked descriptor lease to its concrete backing loans. Each recursive step consumes a registered loan, so malformed cycles cannot certify a return.")
-		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (origins LoanOrigins) (remaining u32)) (returns bool)
 		(body
 			(if
+				(:or?
+					remaining.eqz?
+					(:not? (call known_origin_set &context/values/loan_sets origins/identity)))
 				(@doc "Unknown provenance cannot become a vacuous return proof.")
-				(bool:or remaining.eqz (bool:not (call known_origin_set &context/values/loan_sets origins/identity)))
 				(then (return false)))
+
 			(let row (call origin_set_row &context/values/loan_sets origins/identity))
-			(for
+
+			(for (let index) (range 0u32 row/count)
 				(@doc "All possible captured loans must match the one already checked source contract; an empty set retains the existing origin-free return path.")
-				(let index) (range 0u32 row/count)
 				(body
-					(let identity (call origin_set_member &context/values/loan_sets (row/first.add index)))
+					(let identity
+						(call origin_set_member &context/values/loan_sets (:add row/first index)))
 					(let loan (call provenance_loan &context/loans identity))
-					(if
+
+					(if (:or? loan/known.not? source.ltz?)
 						(@doc "Missing loans and absent formal contracts cannot authorize borrowed backing.")
-						(bool:or loan/known.not context/return_source.ltz)
 						(then (return false)))
-					(if
+
+					(if loan/origin/local
 						(@doc "A shared projection of a local exclusive descriptor retains that descriptor's lease during execution. Its copied result must retain the descriptor's original backing, rather than escaping the descriptor slot itself.")
-						loan/origin/local
 						(then
-							(let binding (call provenance_binding &context/flow loan/origin/target.to-u32.inc))
+							(let binding
+								(call provenance_binding
+									&context/flow
+									loan/origin/target.to-u32.inc))
+
 							(if
+								(:or?
+									binding/has_value.not?
+									(:not?
+										(:or?
+											(call is_readable_slice binding/type)
+											(call is_optional_readonly_view &records binding/type))))
 								(@doc "Only a checked readable descriptor is a transparent lease; an owned array, record, missing value or other local storage cannot be returned by following its contents.")
-								(bool:or binding/has_value.not
-									(bool:not (bool:or (call is_readable_slice binding/type) (call is_optional_readonly_view &records binding/type))))
 								(then (return false)))
-							(if
+
+							(if (call is_optional_readonly_view &records binding/type)
 								(@doc "A synthetic optional carrier is transparent only after its complete initialized representation has been checked; raw origin summaries cannot certify an escape.")
-								(call is_optional_readonly_view &records binding/type)
 								(then
 									(let fact (call provenance_value &context/values binding/value))
-									(if (fact/checked_shape.not.or (fact/type.not-eq binding/type)) (then (return false)))))
-							(let backing (call capture_value_loans (&mut context/values) &context/flow binding/value (LoanOrigins:new (identity 0u32))))
-							(if (bool:not (call checked_return_loans (&mut context) &records backing remaining.dec)) (then (return false))))
-						(else
+									(if (:or? fact/checked_shape.not? (:ne? fact/type binding/type))
+										(then (return false)))))
+
+							(let backing
+								(call capture_value_loans
+									(&mut context/values)
+									&context/flow
+									binding/value
+									(LoanOrigins:new (identity 0u32))))
 							(if
-								(@doc "Every ultimate formal loan must match the one already validated return source, including its original namespace.")
-								(loan/origin/target.not-eq context/return_source)
-								(then (return false)))))))
+								(:not?
+									(call checked_source_loans
+										(&mut context)
+										&records
+										backing
+										remaining.dec
+										source))
+								(then (return false))))
+						(else (if (:ne? loan/origin/target source)
+							(@doc "Every ultimate formal loan must match the one already validated return source, including its original namespace.")
+							(then (return false)))))))
+
 			(return true)))
 
-	(fn incoming_reference_return_parent
-		(@doc "Recognize only this exact current incoming referenced-field occurrence under the declared borrowed Carrier source. A local or temporary stored-field parent remains bounded independently of its ultimate backing; the caller still traverses every source-slot and backing parent.")
-		(params (context &ProvenanceContext) (identity u32) (state GrantState)) (returns bool)
+	(fn checked_return_loans (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (origins LoanOrigins) (remaining u32)) (returns bool)
+		(@doc "Preserve the existing return contract while sharing exact backing-source conformance with required descriptor outputs.")
 		(body
-			(if (((state/owner/kind.not-eq referenced_grant_owner).and (state/owner/kind.not-eq mutable_referenced_grant_owner)).or state/scope.not-ltz) (then (return false)))
-			(if ((call incoming_borrowed_reference_source &context context/return_source).not) (then (return false)))
+			(let source context/return_source)
+			(return (call checked_source_loans (&mut context) &records origins remaining source))))
+
+	(fn incoming_reference_return_parent (params (context &ProvenanceContext) (identity u32) (state GrantState)) (returns bool)
+		(@doc "Recognize only this exact current incoming referenced-field occurrence under the declared borrowed Carrier source. A local or temporary stored-field parent remains bounded independently of its ultimate backing; the caller still traverses every source-slot and backing parent.")
+		(body
+			(if
+				(:or?
+					(:and?
+						(:ne? state/owner/kind referenced_grant_owner)
+						(:ne? state/owner/kind mutable_referenced_grant_owner))
+					state/scope.not-ltz?)
+				(then (return false)))
+			(if (:not? (call incoming_borrowed_reference_source &context context/return_source))
+				(then (return false)))
 			(let leaf (call referenced_loan &context/references identity))
 			(let row (call referenced_record &context/references leaf/reference))
 			(let original (call checked_grant_origin &context identity))
-			(return ((state/active.and (call is_incoming_grant_origin original)).and
-				(((original/parameter.eq context/return_source).and (row/parameter.eq context/return_source)).and
-					((leaf/identity.eq identity).and ((row/identity.not-eqz.and (row/identity.to-i32.eq state/owner/site)).and
-						((leaf/field.eq state/owner/field).and ((call referenced_owner_kind row).eq state/owner/kind)))))))))
+			(return
+				(:and?
+					(:and? state/active (call is_incoming_grant_origin original))
+					(:and?
+						(:and?
+							(:eq? original/parameter context/return_source)
+							(:eq? row/parameter context/return_source))
+						(:and?
+							(:eq? leaf/identity identity)
+							(:and?
+								(:and?
+									row/identity.nez?
+									(:eq? row/identity.to-i32 state/owner/site))
+								(:and?
+									(:eq? leaf/field state/owner/field)
+									(:eq? (call referenced_owner_kind row) state/owner/kind)))))))))
 
-	(fn checked_grant_return_loans
+	(fn checked_grant_return_loans (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (origins LoanOrigins) (remaining u32)) (returns bool)
 		(@doc "The actual current result and its complete primary/additional parent frontier must remain backed only by the declared nonconsuming source. A local Carrier's physical stored-field parent and every consumed Carrier child-only escape remain closed, while ordinary descriptor/reference lease chains preserve their original transparent backing semantics.")
-		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (origins LoanOrigins) (remaining u32)) (returns bool)
 		(body
 			(let paths (call collect_lifetime_paths &context origins))
-			(if paths/known.not (then (return false)))
-			(if paths/expanded.not (then (return (call checked_return_loans (&mut context) &records origins remaining))))
-			(for
+			(if paths/known.not?
+				(then (return false)))
+			(if paths/expanded.not?
+				(then
+					(return (call checked_return_loans (&mut context) &records origins remaining))))
+
+			(for (let index) (range 0u32 (call lifetime_path_count &context &paths))
 				(@doc "Every original source and actual required parent is checked, including unprojected outer slot fences; derived metadata is never mistaken for independent caller-backed storage.")
-				(let index) (range 0u32 (call lifetime_path_count &context &paths))
 				(body
 					(let entry (call lifetime_path_at &context &paths index))
 					(let state (call grant_state &context/flow/grants entry/identity))
 					(let group (call result_group &context/result_schemas entry/identity))
-					(if
+
+					(if group/identity.nez?
 						(@doc "A result collector is nonphysical and cannot be mistaken for a proper temporary Carrier field. Its current real source parents remain separately present in this mandatory declared-source frontier.")
-						group/identity.not-eqz
 						(then
-							(if ((call current_result_group &context entry/identity).not) (then (return false)))
+							(if (:not? (call current_result_group &context entry/identity))
+								(then (return false)))
 							(continue)))
-					(if
+
+					(if (:and? entry/proper state/owner/field.nez?)
 						(@doc "A proper stored-field capability belongs to a physical Carrier. Only the exact declared borrowed formal's caller-owned slot may survive this return; a local/temporary or consumed parent cannot be hidden behind its longer-lived backing.")
-						(entry/proper.and state/owner/field.not-eqz)
+						(then
+							(if (:eq? state/owner/kind formal_grant_owner)
+								(@doc "Original borrowed formal fields keep their existing exact source rule. Separately captured targets require their own current canonical referenced-owner and incoming-origin proof.")
+								(then
+									(let formal
+										(call formal_carrier
+											&context/formal_grants
+											state/owner/site))
+									(if
+										(:or?
+											state/scope.not-ltz?
+											(:or?
+												(:ne? formal/parameter context/return_source)
+												(:eq? formal/role consuming_carrier_formal)))
+										(then (return false))))
+								(else
+									(if
+										(:not?
+											(call incoming_reference_return_parent
+												&context
+												entry/identity
+												state))
+										(then (return false)))))))
+
+					(let recipe (call grant_recipe &context/grant_recipes entry/identity))
+					(if recipe/identity.nez?
+						(then (continue)))
+					(let original (call checked_grant_origin &context entry/identity))
+					(if original/known.not?
+						(then (return false)))
+
+					(if (:eq? original/kind result_leaf_grant_origin)
+						(@doc "An actual opaque leaf must still retain its complete original collector and all checked source parents. Its invalid concrete sentinel is never interpreted as caller storage or a new return-source parameter.")
+						(then
+							(if (:not? (call current_result_leaf &context entry/identity))
+								(then (return false)))
+							(continue)))
+
+					(if (call is_incoming_grant_origin original)
+						(@doc "Complete incoming Carrier fields and outer slots must all come from the exact declared borrowed formal. Bare consumed Carrier returns use their separate exact whole-forwarding proof.")
 						(then
 							(if
-								(@doc "Original borrowed formal fields keep their existing exact source rule. Separately captured targets require their own current canonical referenced-owner and incoming-origin proof.")
-								(state/owner/kind.eq formal_grant_owner)
-								(then
-									(let formal (call formal_carrier &context/formal_grants state/owner/site))
-									(if (state/scope.not-ltz.or ((formal/parameter.not-eq context/return_source).or (formal/role.eq consuming_carrier_formal))) (then (return false))))
-								(else (if ((call incoming_reference_return_parent &context entry/identity state).not) (then (return false)))))))
-					(let recipe (call grant_recipe &context/grant_recipes entry/identity))
-					(if recipe/identity.not-eqz (then (continue)))
-					(let original (call checked_grant_origin &context entry/identity))
-					(if original/known.not (then (return false)))
-					(if
-						(@doc "An actual opaque leaf must still retain its complete original collector and all checked source parents. Its invalid concrete sentinel is never interpreted as caller storage or a new return-source parameter.")
-						(original/kind.eq result_leaf_grant_origin)
-						(then
-							(if ((call current_result_leaf &context entry/identity).not) (then (return false)))
-							(continue)))
-					(if
-						(@doc "Complete incoming Carrier fields and outer slots must all come from the exact declared borrowed formal. Bare consumed Carrier returns use their separate exact whole-forwarding proof.")
-						(call is_incoming_grant_origin original)
-						(then
-							(if ((original/parameter.not-eq context/return_source).or ((call incoming_borrowed_reference_source &context original/parameter).not)) (then (return false))))
+								(:or?
+									(:ne? original/parameter context/return_source)
+									(:not?
+										(call incoming_borrowed_reference_source
+											&context
+											original/parameter)))
+								(then (return false))))
 						(else
-							(let one (LoanOrigins:new (identity (call singleton_origin_set (&mut context/values/loan_sets) entry/identity))))
-							(if ((call checked_return_loans (&mut context) &records one remaining).not) (then (return false)))))))
+							(let one
+								(LoanOrigins:new
+									(identity
+										(call singleton_origin_set
+											(&mut context/values/loan_sets)
+											entry/identity))))
+							(if
+								(:not?
+									(call checked_return_loans
+										(&mut context)
+										&records
+										one
+										remaining))
+								(then (return false)))))))
+
 			(return true)))
 
-	(fn loans_match_return_source
+	(fn loans_match_return_source (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (origins LoanOrigins)) (returns bool)
 		(@doc "The original planner has already validated each canonical return against its declared formal. Discharge its ordered backing obligations without introducing new return syntax, transport or storage eligibility.")
-		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (origins LoanOrigins)) (returns bool)
 		(body
-			(let remaining (u32:inc (call provenance_loan_count &context/loans)))
-			(return (call checked_grant_return_loans (&mut context) &records origins remaining))))
-)
+			(let remaining (:inc (call provenance_loan_count &context/loans)))
+			(return (call checked_grant_return_loans (&mut context) &records origins remaining)))))

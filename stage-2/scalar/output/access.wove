@@ -1,0 +1,192 @@
+(module scalar_output_access
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Distinguish a live loan of an admitted descriptor slot from copied readonly backing obligations, using the original canonical producer and existing captured-loan domains.")
+
+	(use wove-file "./schema.wove" (only output_formal))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_output_slot_reference is_readable_slice is_writable_slice place_borrow_kind))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../flow.wove" (only (type ScalarStatement) (value parameter_assignment)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value local_reference_kind) (value local_slice_view) (value local_slice_projection) (value parameter_reference_kind)))
+	(use wove-file "../places.wove" (only (type PlaceOrigin) same_binding paths_overlap))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../provenance/context.wove" (only (type ProvenanceContext)))
+	(use wove-file "../provenance/flow.wove" (only provenance_binding))
+	(use wove-file "../provenance/loans.wove" (only (type ProvenanceConflict) provenance_loan))
+	(use wove-file "../provenance/sets.wove" (only known_origin_set origin_set_row origin_set_member))
+	(use wove-file "../provenance/values.wove" (only (type LoanOrigins)))
+
+	(fn output_slot_loan (params (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site i32)) (returns bool)
+		(@doc "Only an original exact named required-output address loan has physical descriptor-slot meaning. Other shared captures retain their original backing semantics.")
+		(body
+			(if (:or? site.ltz? (:not-lt? site.to-u32 expressions.len))
+				(@doc "An absent or malformed source site cannot identify an output address.")
+				(then (return false)))
+
+			(let row expressions[site.to-u32])
+			(return
+				(:and?
+					(:eq? row/kind (call place_borrow_kind))
+					(:and?
+						(call is_output_slot_reference &records row/type)
+						(:and? row/target.not-ltz? row/projection.ltz?))))))
+
+	(fn valid_descriptor_slot_access (params (context &ProvenanceContext) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32) (boundary u8) (origin PlaceOrigin) (exclusive bool)) (returns bool)
+		(@doc "Validate the bounded canonical role against its original named address, initialized mutable descriptor read or checked whole-slot assignment; field/indexed and effect-erasing forms cannot acquire physical slot authority.")
+		(body
+			(if (:or? origin/target.ltz? (:ne? origin/path -1i32))
+				(@doc "This slice has only exact whole named slots.")
+				(then (return false)))
+
+			(if boundary.eqz?
+				(@doc "Address acquisition and descriptor reads happen before later operands, without reading an output-only payload for its address.")
+				(then
+					(let row expressions[site.to-u32])
+
+					(if (call output_slot_loan &records &expressions site)
+						(@doc "The address retains the exact original checked namespace and mutable-slot type.")
+						(then
+							(return
+								(:and?
+									exclusive
+									(:and?
+										(:eq? row/target origin/target)
+
+										(if row/borrowed_owner
+											(@doc "The address keeps its original local or formal namespace.")
+											(then origin/local)
+											(else origin/local.not?)))))))
+
+					(if
+						(:or?
+							exclusive
+							(:or?
+								row/mutable_place.not?
+								(:or?
+									(:not? (call is_readable_slice row/type))
+									(call is_writable_slice row/type))))
+						(@doc "A value read proves readonly payload permission separately from slot writability.")
+						(then (return false)))
+
+					(if origin/local
+						(@doc "A mutable local descriptor has its original checked declaration and current exact contents.")
+						(then
+							(let binding
+								(call provenance_binding &context/flow origin/target.to-u32.inc))
+							(return
+								(:and?
+									(:eq? row/target origin/target)
+									(:and?
+										(:or?
+											(:eq? row/kind local_reference_kind)
+											(:or?
+												(:eq? row/kind local_slice_view)
+												(:eq? row/kind local_slice_projection)))
+										(:and? binding/has_value (:eq? binding/type row/type)))))))
+
+					(let formal (call output_formal &context/outputs origin/target))
+					(return
+						(:and?
+							formal/parameter.not-ltz?
+							(:and?
+								(:eq? row/target origin/target)
+								(:and?
+									(:or?
+										(:eq? row/kind parameter_reference_kind)
+										(:eq? row/kind 35u32))
+									(:eq? row/type formal/payload)))))))
+
+			(let statement statements[site.to-u32])
+
+			(if
+				(:or?
+					exclusive.not?
+					(:or?
+						(:not? (call is_readable_slice statement/type))
+						(call is_writable_slice statement/type)))
+				(@doc "Completed slot writes retain an exact readonly descriptor type, never mutable backing or optional storage.")
+				(then (return false)))
+
+			(if origin/local
+				(@doc "A completed lexical assignment writes only the exact existing local binding.")
+				(then
+					(let binding (call provenance_binding &context/flow origin/target.to-u32.inc))
+					(return
+						(:and?
+							(:eq? statement/kind 17u32)
+							(:and?
+								(:eq? statement/target origin/target)
+								(:and? binding/has_value (:eq? binding/type statement/type)))))))
+
+			(if (:ne? statement/kind parameter_assignment)
+				(@doc "Only the required output formal assignment has this nonlocal descriptor-slot role.")
+				(then (return false)))
+
+			(let place expressions[statement/target.to-u32])
+			(let formal (call output_formal &context/outputs origin/target))
+			(return
+				(:and?
+					formal/parameter.not-ltz?
+					(:and?
+						(:eq? place/kind parameter_reference_kind)
+						(:and?
+							(:eq? place/target origin/target)
+							(:eq? formal/payload statement/type)))))))
+
+	(fn descriptor_slot_history_conflict (params (context &ProvenanceContext) (origins LoanOrigins) (nodes &[]SourceNode) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (place PlaceOrigin) (exclusive bool)) (returns ProvenanceConflict)
+		(@doc "Query only actual live required-output address loans in existing captured sets. Copied readonly backing and its conservative history remain intact in their separate access domain.")
+		(body
+			(if (:not? (call known_origin_set &context/values/loan_sets origins/identity))
+				(@doc "Unknown captured facts cannot become an empty physical-slot loan set.")
+				(then
+					(return
+						(ProvenanceConflict:new
+							(keeper -1i32)
+							(known false)
+							(present true)
+							(site -1i32)))))
+
+			(let roots (call origin_set_row &context/values/loan_sets origins/identity))
+
+			(for (let offset) (range 0u32 roots/count)
+				(@doc "Every real captured loan keeps its original producer, namespace, permission and acquisition anchor.")
+				(body
+					(let identity
+						(call origin_set_member &context/values/loan_sets (:add roots/first offset)))
+					(let loan (call provenance_loan &context/loans identity))
+
+					(if loan/known.not?
+						(@doc "A missing loan cannot supply disjointness evidence.")
+						(then
+							(return
+								(ProvenanceConflict:new
+									(keeper -1i32)
+									(known false)
+									(present true)
+									(site loan/site)))))
+
+					(if (:not? (call output_slot_loan &records &expressions loan/site))
+						(@doc "A copied backing lease is not a loan of its predecessor descriptor's physical storage.")
+						(then (continue)))
+
+					(if
+						(:and?
+							(:or? exclusive loan/exclusive)
+							(:and?
+								(call same_binding
+									place/target
+									place/local
+									loan/origin/target
+									loan/origin/local)
+								(call paths_overlap &nodes &expressions place/path loan/origin/path)))
+						(@doc "Two aliased output actuals or a read/write through a pending exclusive slot loan remain conflicting.")
+						(then
+							(return
+								(ProvenanceConflict:new
+									(keeper -1i32)
+									(known true)
+									(present true)
+									(site loan/site)))))))
+
+			(return
+				(ProvenanceConflict:new (keeper -1i32) (known true) (present false) (site -1i32))))))

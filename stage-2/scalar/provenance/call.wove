@@ -6,79 +6,160 @@
 	(use wove-file "../records.wove" (only (type ScalarRecord) is_shared_wove_reference))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression) returned_call_argument))
 	(use wove-file "../calls/shapes.wove" (only call_result_shape call_shape_field call_shape_field_count))
-
 	(use wove-file "../calls/shapes.wove" (only (value ordinary_record_result_shape) (value readonly_value_result_shape)))
 	(use wove-file "./context.wove" (only (type ProvenanceContext)))
 	(use wove-file "./evaluation.wove" (only evaluated_provenance))
-	(use wove-file "./values.wove" (only (type ValueComponent) (type LoanOrigins) (type StorageOrigins)
-		provenance_value intern_provenance_value retain_checked_shape retain_provenance_history))
+	(use wove-file "./values.wove" (only (type ValueComponent) (type LoanOrigins) (type StorageOrigins) provenance_value intern_provenance_value retain_checked_shape retain_provenance_history))
 	(use wove-file "./sets.wove" (only known_origin_set))
 	(use wove-file "./capture.wove" (only capture_value_loans))
-
 	(use wove-file "./backing.wove" (only capture_backing_loans))
 	(use wove-file "./leaf.wove" (only (type ProvenanceTransfer) unknown_provenance_transfer known_origin_transfer checked_formal_view_shape))
-
 	(use wove-file "./reference.wove" (only checked_shared_reference_value))
 
-	(fn completed_call_result_provenance
+	(fn completed_readonly_lender (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (source u32) (payload u32)) (returns ProvenanceTransfer)
+		(@doc "Substitute one already evaluated complete lender into an exact readonly view shape, preserving its original backing and all conservative captured history.")
+		(body
+			(let proof (call known_origin_transfer &context source))
+			(let fact (call provenance_value &context/values source))
+
+			(if (:or? proof/known.not? fact/checked_shape.not?)
+				(@doc "An origin summary or current binding lookup cannot replace the original complete evaluated operand.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let backing
+				(call capture_backing_loans
+					(&mut context/values)
+					&context/flow
+					&records
+					source
+					payload))
+
+			(if (:not? (call known_origin_set &context/values/loan_sets backing/identity))
+				(@doc "Unknown backing never becomes an empty source substitution.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let value (call checked_formal_view_shape (&mut context) &records payload backing))
+			(let checked (call provenance_value &context/values value))
+
+			(if (:or? checked/checked_shape.not? (:ne? checked/type payload))
+				(@doc "The complete payload representation retains its exact resolved element identity.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let loans
+				(call capture_value_loans
+					(&mut context/values)
+					&context/flow
+					source
+					(LoanOrigins:new (identity 0u32))))
+			(let retained (call retain_provenance_history (&mut context/values) value loans))
+			(return (call known_origin_transfer &context retained))))
+
+	(fn completed_call_result_provenance (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (row ScalarExpression) (site i32)) (returns ProvenanceTransfer)
 		(@doc "Apply the already checked declared-from contract only to a fully represented evaluated lender. Resolved captured loans flow into supported readonly field shapes; no live storage identity or retaining representation is invented.")
-		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (row ScalarExpression) (site i32)) (returns ProvenanceTransfer)
 		(body
 			(let schema (call call_result_shape &context/call_shapes site))
+
 			(if
+				(:or?
+					(:ne? schema/site site)
+					(:or?
+						(:ne? schema/result row/type)
+						(:ne? schema/argument (call returned_call_argument row))))
 				(@doc "A missing schema, changed result or different evaluated operand cannot borrow another call's shape authority.")
-				(bool:or (schema/site.not-eq site)
-					(bool:or (schema/result.not-eq row/type) (schema/argument.not-eq (call returned_call_argument row))))
 				(then (return (call unknown_provenance_transfer))))
+
 			(let source (call evaluated_provenance &context/evaluation schema/argument))
 			(let proof (call known_origin_transfer &context source))
 			(let fact (call provenance_value &context/values source))
+
 			(if
+				(:or?
+					proof/known.not?
+					(:or? fact/checked_shape.not? (:ne? fact/type schema/lender)))
 				(@doc "Known origins alone are insufficient: the exact lending formal needs an independently checked complete representation.")
-				(bool:or proof/known.not (fact/checked_shape.not.or (fact/type.not-eq schema/lender)))
 				(then (return (call unknown_provenance_transfer))))
-			(let loans (call capture_value_loans (&mut context/values) &context/flow source (LoanOrigins:new (identity 0u32))))
-			(if (bool:not (call known_origin_set &context/values/loan_sets loans/identity)) (then (return (call unknown_provenance_transfer))))
-			(if
+
+			(let loans
+				(call capture_value_loans
+					(&mut context/values)
+					&context/flow
+					source
+					(LoanOrigins:new (identity 0u32))))
+			(if (:not? (call known_origin_set &context/values/loan_sets loans/identity))
+				(then (return (call unknown_provenance_transfer))))
+
+			(if (:eq? schema/kind readonly_value_result_shape)
 				(@doc "The already checked callee source contract substitutes the whole actual carrier's captured obligations into a complete readonly result, including multiple concrete native backing lenders.")
-				(schema/kind.eq readonly_value_result_shape)
 				(then
-					(let backing (call capture_backing_loans (&mut context/values) &context/flow &records source schema/result))
-					(if ((call known_origin_set &context/values/loan_sets backing/identity).not) (then (return (call unknown_provenance_transfer))))
-					(let value (call checked_formal_view_shape (&mut context) &records schema/result backing))
-					(let checked (call provenance_value &context/values value))
-					(if
-						(@doc "Source substitution preserves exact complete result representation rather than publishing an origin-only summary.")
-						(checked/checked_shape.not.or (checked/type.not-eq schema/result))
-						(then (return (call unknown_provenance_transfer))))
-					(let retained (call retain_provenance_history (&mut context/values) value loans))
-					(return (call known_origin_transfer &context retained))))
-			(if (schema/kind.not-eq ordinary_record_result_shape) (then (return (call unknown_provenance_transfer))))
-			(let limit (call call_shape_field_count &context/call_shapes))
-			(if
-				(@doc "Bound the complete schema interval before reading any child row or allocating completion scratch.")
-				(bool:or schema/count.eqz (bool:or (schema/first.gt limit) (schema/count.gt (limit.sub schema/first))))
+					(return
+						(call completed_readonly_lender
+							(&mut context)
+							&records
+							source
+							schema/result))))
+
+			(if (:ne? schema/kind ordinary_record_result_shape)
 				(then (return (call unknown_provenance_transfer))))
-			(let-mut components ([]ValueComponent:alloc 0))
-			(for
+			(let limit (call call_shape_field_count &context/call_shapes))
+
+			(if
+				(:or?
+					schema/count.eqz?
+					(:or? (:gt? schema/first limit) (:gt? schema/count (:sub limit schema/first))))
+				(@doc "Bound the complete schema interval before reading any child row or allocating completion scratch.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let-mut components ([]ValueComponent:alloc 0u32))
+
+			(for (let ordinal) (range 0u32 schema/count)
 				(@doc "Complete every exact field type with its own current typed backing query. A containing result record is not a descriptor or pointer field, and passive lifetime history never substitutes for either field's physical backing.")
-				(let ordinal) (range 0u32 schema/count)
 				(body
-					(let type (call call_shape_field &context/call_shapes (schema/first.add ordinal)))
-					(let backing (call capture_backing_loans (&mut context/values) &context/flow &records source type))
-					(if ((call known_origin_set &context/values/loan_sets backing/identity).not) (then (return (call unknown_provenance_transfer))))
+					(let type
+						(call call_shape_field &context/call_shapes (:add schema/first ordinal)))
+					(let backing
+						(call capture_backing_loans
+							(&mut context/values)
+							&context/flow
+							&records
+							source
+							type))
+					(if (:not? (call known_origin_set &context/values/loan_sets backing/identity))
+						(then (return (call unknown_provenance_transfer))))
 					(let-mut child 0u32)
-					(if
+
+					(if (call is_shared_wove_reference &records type)
 						(@doc "A checked source contract proves an initialized pointer and all actual lender obligations. Equal nominal pointer types do not prove pointer identity, so unavailable callee-selected pointee components stay opaque.")
-						(call is_shared_wove_reference &records type)
-						(then (set child (call checked_shared_reference_value (&mut context) &records type backing (StorageOrigins:new (identity 0u32)) 0u32)))
-						(else (set child (call checked_formal_view_shape (&mut context) &records type backing))))
+						(then
+							(set
+								child
+								(call checked_shared_reference_value
+									(&mut context)
+									&records
+									type
+									backing
+									(StorageOrigins:new (identity 0u32))
+									0u32)))
+						(else
+							(set
+								child
+								(call checked_formal_view_shape
+									(&mut context)
+									&records
+									type
+									backing))))
+
 					(let checked (call provenance_value &context/values child))
-					(if (checked/checked_shape.not.or (checked/type.not-eq type)) (then (return (call unknown_provenance_transfer))))
-					(components.push (ValueComponent:new (key ordinal.to-i32) (value child)))))
-			(let assembled (call intern_provenance_value (&mut context/values) schema/result
-				(LoanOrigins:new (identity 0u32)) (StorageOrigins:new (identity 0u32)) &components))
+					(if (:or? checked/checked_shape.not? (:ne? checked/type type))
+						(then (return (call unknown_provenance_transfer))))
+					(:push components (ValueComponent:new (key ordinal.to-i32) (value child)))))
+
+			(let assembled
+				(call intern_provenance_value
+					(&mut context/values)
+					schema/result
+					(LoanOrigins:new (identity 0u32))
+					(StorageOrigins:new (identity 0u32))
+					&components))
 			(let checked (call retain_checked_shape (&mut context/values) assembled true))
 			(let retained (call retain_provenance_history (&mut context/values) checked loans))
-			(return (call known_origin_transfer &context retained))))
-)
+			(return (call known_origin_transfer &context retained)))))

@@ -5,7 +5,7 @@
 
 	(use wove-file "./types.wove" (only descriptor_payload descriptor_owner_type))
 	(use wove-file "./origin.wove" (only descriptor_origin owner_loan_origin same_origin unknown_origin))
-	(use wove-file "../records.wove" (only (type ScalarRecord)))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_output_slot_reference))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../flow.wove" (only (type ScalarStatement)))
 	(use wove-file "../function_rows.wove" (only find_parameter parameter_with_borrowed_from (type ScalarParameter) (type ScalarFunction)))
@@ -14,107 +14,150 @@
 	(use wove-file "../../source/functions.wove" (only read_return_origin))
 	(use wove-file "../../source/type_forms.wove" (only reference_mode))
 
-	(fn shared_owner_formal
+	(fn shared_owner_formal (params (source &[]u8) (nodes &[]SourceNode) (parameters &[]ScalarParameter) (formal i32) (owner u32)) (returns bool)
 		(@doc "Require the explicit nonnullable shared Owner source shape as well as its resolved canonical type and existing access mode.")
-		(params (source &[]u8) (nodes &[]SourceNode)
-			(parameters &[]ScalarParameter) (formal i32) (owner u32)) (returns bool)
 		(body
 			(let parameter parameters[formal.to-u32])
-			(if ((parameter/type.not-eq owner).or parameter/c_mode.not-eqz) (then (return false)))
+			(if (:or? (:ne? parameter/type owner) parameter/c_mode.nez?)
+				(then (return false)))
 			(let declaration nodes[parameter/name.to-u32]/parent)
 			(let parts (call form_parts &source &nodes nodes[declaration.to-u32]))
 			(let type parts/operands)
-			(if type.ltz (then (return false)))
+			(if type.ltz?
+				(then (return false)))
 			(let shape (call form_parts &source &nodes nodes[type.to-u32]))
-			(return ((call reference_mode &source &nodes shape/head).eq 1u32))))
+			(return (:eq? (call reference_mode &source &nodes shape/head) 1u32))))
 
-	(fn descriptor_parameter_interval
+	(fn descriptor_parameter_interval (params (records &[]ScalarRecord) (parameters &[]ScalarParameter) (first i32) (limit i32)) (returns bool)
 		(@doc "Recognize an exact borrowed category anywhere in a checked formal interval, before applying a native ABI boundary.")
-		(params (records &[]ScalarRecord) (parameters &[]ScalarParameter) (first i32) (limit i32)) (returns bool)
 		(body
-			(for
+			(for (let formal) (range first limit)
 				(@doc "Only this signature's contiguous typed formal rows contribute to its borrowing contract.")
-				(let formal) (range first limit)
 				(body
-					(if ((call descriptor_payload &records parameters[formal.to-u32]/type).gtz) (then (return true)))))
+					(if (:gtz? (call descriptor_payload &records parameters[formal.to-u32]/type))
+						(then (return true)))))
+
 			(return false)))
 
-	(fn resolve_descriptor_formals
+	(fn resolve_descriptor_formals (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (parameters (mut []ScalarParameter)) (first i32) (limit i32)) (returns i32)
 		(@doc "Resolve supported pairing clauses against the complete formal interval; return the original rejected source row, or -1.")
-		(params (source &[]u8) (nodes &[]SourceNode)
-			(records &[]ScalarRecord) (parameters (mut []ScalarParameter)) (first i32) (limit i32)) (returns i32)
 		(body
-			(for
+			(for (let formal) (range first limit)
 				(@doc "A later Owner formal is already available before any pairing name is resolved.")
-				(let formal) (range first limit)
 				(body
 					(let parameter parameters[formal.to-u32])
 					(let declaration nodes[parameter/name.to-u32]/parent)
 					(let parts (call form_parts &source &nodes nodes[declaration.to-u32]))
 					(let type parts/operands)
 					(let clause nodes[type.to-u32]/next_sibling)
+
 					(if
+						(:and?
+							clause.not-ltz?
+							(:not? (call is_output_slot_reference &records parameter/type)))
 						(@doc "Only a bare descriptor formal may add a pairing clause; ordinary formals retain their existing one-type arity.")
-						clause.not-ltz
 						(then
 							(let payload (call descriptor_payload &records parameter/type))
-							(if (bool:or payload.eqz (payload.not-eq parameter/type)) (then (return declaration)))
-							(let origin (call read_return_origin &source &nodes nodes[clause.to-u32] nodes[declaration.to-u32]))
-							(if origin/error.gtz (then (return clause)))
-							(let source_formal (call find_parameter &source &nodes nodes[origin/operand.to-u32]
-								&parameters first limit))
-							(if source_formal.ltz (then (return origin/operand)))
-							(let owner (call descriptor_owner_type &records payload))
-							(if
-								(@doc "A pairing source is a shared formal of this exact Owner type, never another descriptor, mutable owner, or consumed slot.")
-								((call shared_owner_formal &source &nodes &parameters source_formal owner).not)
+							(if (:or? payload.eqz? (:ne? payload parameter/type))
+								(then (return declaration)))
+							(let origin
+								(call read_return_origin
+									&source
+									&nodes
+									nodes[clause.to-u32]
+									nodes[declaration.to-u32]))
+							(if origin/error.gtz?
+								(then (return clause)))
+							(let source_formal
+								(call find_parameter
+									&source
+									&nodes
+									nodes[origin/operand.to-u32]
+									&parameters
+									first
+									limit))
+							(if source_formal.ltz?
 								(then (return origin/operand)))
-							(parameters.set formal.to-u32 (call parameter_with_borrowed_from parameter source_formal))))))
+							(let owner (call descriptor_owner_type &records payload))
+
+							(if
+								(:not?
+									(call shared_owner_formal
+										&source
+										&nodes
+										&parameters
+										source_formal
+										owner))
+								(@doc "A pairing source is a shared formal of this exact Owner type, never another descriptor, mutable owner, or consumed slot.")
+								(then (return origin/operand)))
+
+							(:set
+								parameters
+								formal.to-u32
+								(call parameter_with_borrowed_from parameter source_formal))))))
+
 			(return -1i32)))
 
-	(fn descriptor_pair_mismatch
+	(fn descriptor_pair_mismatch (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (records &[]ScalarRecord) (parameters &[]ScalarParameter) (callee ScalarFunction) (first i32)) (returns i32)
 		(@doc "Check all descriptor actual origins and any paired Owner independently of native macro/extent guards after operands have checked types; return the rejected descriptor actual, or -1.")
-		(params (nodes &[]SourceNode) (statements &[]ScalarStatement)
-			(expressions &[]ScalarExpression) (records &[]ScalarRecord)
-			(parameters &[]ScalarParameter) (callee ScalarFunction) (first i32)) (returns i32)
 		(body
 			(let-mut actual first)
-			(let limit (callee/params.add callee/arity))
-			(for
+			(let limit (:add callee/params callee/arity))
+
+			(for (let formal) (range callee/params limit)
 				(@doc "The checked call maps the value formals to their original actual sibling order.")
-				(let formal) (range callee/params limit)
 				(body
-					(if actual.ltz (then (return first)))
+					(if actual.ltz?
+						(then (return first)))
 					(let parameter parameters[formal.to-u32])
 					(let payload (call descriptor_payload &records parameter/type))
 					(let-mut borrowed (call unknown_origin))
-					(if
+
+					(if payload.gtz?
 						(@doc "Every descriptor actual needs a complete origin even when the callee has no paired Owner argument or other native guard.")
-						payload.gtz
 						(then
-							(if (u32:not-eq expressions[actual.to-u32]/type parameter/type) (then (return actual)))
-							(borrowed.set (call descriptor_origin &nodes &statements &expressions
-								&records &parameters actual))
-							(if borrowed/status.eqz (then (return actual)))))
+							(if (:ne? expressions[actual.to-u32]/type parameter/type)
+								(then (return actual)))
+							(:set
+								borrowed
+								(call descriptor_origin
+									&nodes
+									&statements
+									&expressions
+									&records
+									&parameters
+									actual))
+							(if borrowed/status.eqz?
+								(then (return actual)))))
+
 					(let source parameter/borrowed_from)
-					(if
+
+					(if source.not-ltz?
 						(@doc "A pairing source may occur later, so locate its actual without depending on evaluation or validation order.")
-						source.not-ltz
 						(then
-							(if ((source.lt callee/params).or (source.not-lt limit)) (then (return actual)))
+							(if (:or? (:lt? source callee/params) (:not-lt? source limit))
+								(then (return actual)))
 							(let-mut owner_actual first)
-							(for
+
+							(for (let index) (range callee/params source)
 								(@doc "Look up the paired actual in the same complete call interval.")
-								(let index) (range callee/params source)
 								(body
-									(if owner_actual.ltz (then (return actual)))
-									(owner_actual.set nodes[owner_actual.to-u32]/next_sibling)))
-							(if owner_actual.ltz (then (return actual)))
-							(if (u32:not-eq expressions[actual.to-u32]/type parameter/type) (then (return actual)))
+									(if owner_actual.ltz?
+										(then (return actual)))
+									(:set owner_actual nodes[owner_actual.to-u32]/next_sibling)))
+
+							(if owner_actual.ltz?
+								(then (return actual)))
+							(if (:ne? expressions[actual.to-u32]/type parameter/type)
+								(then (return actual)))
 							(let owner (call descriptor_owner_type &records parameter/type))
-							(if owner.eqz (then (return actual)))
-							(let supplied (call owner_loan_origin &expressions &records owner_actual owner))
-							(if ((call same_origin &nodes &expressions borrowed supplied).not) (then (return actual)))))
-					(actual.set nodes[actual.to-u32]/next_sibling)))
-			(return -1i32)))
-)
+							(if owner.eqz?
+								(then (return actual)))
+							(let supplied
+								(call owner_loan_origin &expressions &records owner_actual owner))
+							(if (:not? (call same_origin &nodes &expressions borrowed supplied))
+								(then (return actual)))))
+
+					(:set actual nodes[actual.to-u32]/next_sibling)))
+
+			(return -1i32))))
