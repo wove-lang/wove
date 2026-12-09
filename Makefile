@@ -1380,6 +1380,17 @@ test-native-expression-receiver-contracts: $(TEST_COMPILER)
 # Verify inferred operation typing, ordered evaluation, diagnostics and exact formatter IR output.
 .PHONY: test-native-inferred-operations
 NATIVE_CLI_WORK += test-native-inferred-operations
+# Check compatibility aliases through the ordinary compiler and canonical serializer.
+.PHONY: test-native-boolean-operators
+NATIVE_CLI_WORK += test-native-boolean-operators
+test-native-boolean-operators: $(TEST_COMPILER) $(STAGE2)/boolean-operators/heads
+	"$(STAGE2)/boolean-operators/heads"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/boolean-operators/cases.jsonc"
+
+$(STAGE2)/boolean-operators/heads: tests/stage-2/boolean_operators.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	$(call shell_quote,$(TEST_COMPILER)) build "$<" --jobs 1 --clear-cflags --cflag=-std=c11 --cflag=-O2 -o "$@"
+
 test-native-inferred-operations: $(TEST_COMPILER)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/inferred-operations/cases.jsonc"
 

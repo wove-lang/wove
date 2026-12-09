@@ -1,133 +1,159 @@
 (module source_integer_compare
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(@doc `Recognize exact integer predicates and recover their comparison shape.`)
+	(@doc "Recognize exact integer predicates and recover their comparison shape.")
 
-	(use wove-file "../ir/expression/kinds.wove" (only
-		(value comparison_base)
-		(value comparison_limit)))
-
+	(use wove-file "../ir/expression/kinds.wove" (only (value comparison_base) (value comparison_limit)))
 	(use wove-file "./types.wove" (only builtin_type_keyword is_builtin_integer_value numeric_prefix_width integer_operator_slot integer_operator_type))
-
 	(use wove-file "../text/match.wove" (only is_byte_at is_three_bytes))
+	(use wove-file "./boolean_aliases.wove" (only boolean_alias_spelling (value alias_names)))
 
 	(let zero_flag 8u32)
 	(let negated_flag 16u32)
 	(let comparison_symbols "=<L>G")
 
-	(fn comparison_predicate
-		(@doc `Map a checked two-byte predicate spelling to its C operator slot.`)
-		(params (source &[]u8) (start u32))
-		(returns i32)
+	(fn comparison_predicate (params (source &[]u8) (start u32)) (returns i32)
+		(@doc "Map a checked two-byte predicate spelling to its C operator slot.")
 		(body
 			(let first source[start])
 			(let second source[start.inc])
-			(if ((first.eq 101u8).and (second.eq 113u8)) (then (return 0i32)))
-			(if
+			(if (:and? (:eq? first 101u8) (:eq? second 113u8))
+				(then (return 0i32)))
+
+			(if (:eq? second 116u8)
 				(@doc "The t suffix selects strict ordering.")
-				(second.eq 116u8)
 				(then
-					(if (first.eq 108u8) (then (return 1i32)))
-					(if (first.eq 103u8) (then (return 3i32)))))
-			(if
+					(if (:eq? first 108u8)
+						(then (return 1i32)))
+					(if (:eq? first 103u8)
+						(then (return 3i32)))))
+
+			(if (:eq? second 101u8)
 				(@doc "The e suffix selects inclusive ordering.")
-				(second.eq 101u8)
 				(then
-					(if (first.eq 108u8) (then (return 2i32)))
-					(if (first.eq 103u8) (then (return 4i32)))))
+					(if (:eq? first 108u8)
+						(then (return 2i32)))
+					(if (:eq? first 103u8)
+						(then (return 4i32)))))
+
 			(return -1i32)))
 
-	(fn integer_comparison_keyword
+	(fn integer_comparison_keyword (params (source &[]u8) (start u32) (end u32)) (returns u32)
 		(@doc `Read T.predicate or T.not-predicate, optionally ending in z.
 
 		The opcode carries a compact integer type above the five predicate and
 		modifier bits. Type zero marks int:eq and int:not-eq, which name the
 		integer type in their first argument.`)
-		(params (source &[]u8) (start u32) (end u32))
-		(returns u32)
 		(body
-			(let width (end.sub start))
-			(if ((width.lt 5u32).or (12u32.lt width)) (then (return 0u32)))
+			(let width (:sub end start))
+			(if (:or? (:lt? width 5u32) (:lt? 14u32 width))
+				(then (return 0u32)))
 			(let prefix (call numeric_prefix_width &source start end))
-			(if prefix.eqz (then (return 0u32)))
+			(if prefix.eqz?
+				(then (return 0u32)))
 			(let type (call builtin_type_keyword &source start prefix))
-			(let explicit_type ((prefix.eq 3u32).and
-				(call is_three_bytes &source start 105u8 110u8 116u8)))
-			(if ((explicit_type.or (call is_builtin_integer_value type)).not) (then (return 0u32)))
-			(return (call integer_comparison_operation &source
-				(start.add prefix.inc) end type explicit_type))))
+			(let explicit_type
+				(:and? (:eq? prefix 3u32) (call is_three_bytes &source start 105u8 110u8 116u8)))
+			(if (:not? (:or? explicit_type (call is_builtin_integer_value type)))
+				(then (return 0u32)))
+			(return
+				(call integer_comparison_operation
+					&source
+					(:add start prefix.inc)
+					end
+					type
+					explicit_type))))
 
-	(fn integer_comparison_operation
+	(fn integer_comparison_operation (params (source &[]u8) (start u32) (end u32) (type u32) (explicit_type bool)) (returns u32)
+		(@doc "Normalize Boolean-result aliases before the existing exact comparison matcher allocates its unchanged opcode.")
+		(body
+			(let alias (call boolean_alias_spelling &source start end))
+
+			(if (:gt? alias/end alias/start)
+				(@doc "The same type and explicit-type boundary apply to both source spellings.")
+				(then
+					(return
+						(call integer_comparison_plain
+							&alias_names
+							alias/start
+							alias/end
+							type
+							explicit_type))))
+
+			(return (call integer_comparison_plain &source start end type explicit_type))))
+
+	(fn integer_comparison_plain (params (source &[]u8) (start u32) (end u32) (type u32) (explicit_type bool)) (returns u32)
 		(@doc "Select the canonical comparison for an exact type and suffix.")
-		(params (source &[]u8) (start u32) (end u32) (type u32) (explicit_type bool))
-		(returns u32)
 		(body
 			(let-mut suffix start)
 			(let-mut flags 0u32)
+
 			(if
-				(@doc "Strip the optional not- prefix so both spellings use the same predicate lookup.")
-				((5u32.lt (end.sub suffix)).and
-					((call is_three_bytes &source suffix 110u8 111u8 116u8).and
+				(:and?
+					(:lt? 5u32 (:sub end suffix))
+					(:and?
+						(call is_three_bytes &source suffix 110u8 111u8 116u8)
 						(call is_byte_at &source suffix 3u32 45u8)))
+				(@doc "Strip the optional not- prefix so both spellings use the same predicate lookup.")
 				(then
-					(suffix.set (suffix.add 4u32))
-					(flags.set negated_flag)))
-			(let length (end.sub suffix))
-			(if
+					(:set suffix (:add suffix 4u32))
+					(:set flags negated_flag)))
+
+			(let length (:sub end suffix))
+
+			(if (:ne? length 2u32)
 				(@doc "Only a final z gives a comparison its implicit zero operand.")
-				(length.not-eq 2u32)
 				(then
 					(if
+						(:not?
+							(:and? (:eq? length 3u32) (call is_byte_at &source suffix 2u32 122u8)))
 						(@doc "Reject a suffix whose remaining bytes cannot spell a predicate.")
-						(((length.eq 3u32).and
-							(call is_byte_at &source suffix 2u32 122u8)).not)
 						(then (return 0u32)))
-					(flags.set (flags.or zero_flag))))
+
+					(:set flags (:or flags zero_flag))))
+
 			(let predicate (call comparison_predicate &source suffix))
-			(if
+
+			(if (:or? predicate.ltz? (:and? explicit_type (:or? predicate.nez? (:ne? length 2u32))))
 				(@doc "The explicit-type family supplies binary equality, including its negation.")
-				(predicate.ltz.or
-					(explicit_type.and (predicate.not-eqz.or
-						(length.not-eq 2u32))))
 				(then (return 0u32)))
-			(return (comparison_base.add (((call integer_operator_slot type).shl 5i32).or (flags.or predicate.to-u32))))))
 
-	(fn is_integer_comparison
-		(@doc `Identify opcodes in the reserved integer comparison range.`)
-		(params (kind u32))
-		(returns bool)
-		(body (return ((kind.not-lt comparison_base).and
-			(kind.lt comparison_limit)))))
+			(return
+				(:add
+					comparison_base
+					(:or (:shl (call integer_operator_slot type) 5i32) (:or flags predicate.to-u32))))))
 
-	(fn comparison_operand_type
-		(@doc `Recover the exact type from a checked integer comparison opcode.`)
-		(params (kind u32))
-		(returns u32)
-		(body (return (call integer_operator_type ((kind.sub comparison_base).shr 5i32)))))
+	(fn is_integer_comparison (params (kind u32)) (returns bool)
+		(@doc "Identify opcodes in the reserved integer comparison range.")
+		(body
+			(return (:and? (:not-lt? kind comparison_base) (:lt? kind comparison_limit)))))
 
-	(fn is_explicit_integer_equality
-		(@doc `Identify the equality forms that take a written type before their values.`)
-		(params (kind u32))
-		(returns bool)
-		(body (return ((kind.eq comparison_base).or
-			(kind.eq (comparison_base.add negated_flag))))))
+	(fn comparison_operand_type (params (kind u32)) (returns u32)
+		(@doc "Recover the exact type from a checked integer comparison opcode.")
+		(body
+			(return (call integer_operator_type (:shr (:sub kind comparison_base) 5i32)))))
 
-	(fn comparison_is_zero
-		(@doc `Check whether the right operand is implicit zero.`)
-		(params (kind u32))
-		(returns bool)
-		(body (return ((call is_integer_comparison kind).and
-			((kind.and zero_flag).eq zero_flag)))))
+	(fn is_explicit_integer_equality (params (kind u32)) (returns bool)
+		(@doc "Identify the equality forms that take a written type before their values.")
+		(body
+			(return
+				(:or? (:eq? kind comparison_base) (:eq? kind (:add comparison_base negated_flag))))))
 
-	(fn comparison_is_negated
-		(@doc `Check whether boolean negation follows the comparison.`)
-		(params (kind u32))
-		(returns bool)
-		(body (return ((call is_integer_comparison kind).and
-			((kind.and negated_flag).eq negated_flag)))))
+	(fn comparison_is_zero (params (kind u32)) (returns bool)
+		(@doc "Check whether the right operand is implicit zero.")
+		(body
+			(return
+				(:and? (call is_integer_comparison kind) (:eq? (:and kind zero_flag) zero_flag)))))
 
-	(fn comparison_symbol
-		(@doc `Select the C comparison marker from a checked opcode. L and G denote inclusive comparisons.`)
-		(params (kind u32))
-		(returns u8)
-		(body (return comparison_symbols[(kind.and 7u32)]))))
+	(fn comparison_is_negated (params (kind u32)) (returns bool)
+		(@doc "Check whether boolean negation follows the comparison.")
+		(body
+			(return
+				(:and?
+					(call is_integer_comparison kind)
+					(:eq? (:and kind negated_flag) negated_flag)))))
+
+	(fn comparison_symbol (params (kind u32)) (returns u8)
+		(@doc "Select the C comparison marker from a checked opcode. L and G denote inclusive comparisons.")
+		(body
+			(return comparison_symbols[(:and kind 7u32)]))))

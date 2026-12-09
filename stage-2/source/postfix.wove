@@ -4,110 +4,126 @@
 	(@doc "Recognize binding and expression boundaries for adjacent receiver chains.")
 
 	(use wove-file "../text/position.wove" (only byte_position no_byte_position (type BytePosition)))
-
 	(use wove-file "../c/identifiers.wove" (only is_c_identifier_start is_c_identifier_byte))
 
 	(let index_get_head 126u32)
 	(let index_range_head 130u32)
 
-	(fn source_bracket_count
+	(fn source_bracket_count (params (source &[]u8)) (returns u32)
 		(@doc "Bound bracket and expression-result regions before lexical filtering; quoted bytes can only overestimate storage.")
-		(params (source &[]u8))
-		(returns u32)
 		(body
 			(let length source.len)
 			(let-mut cursor 0u32)
 			(let-mut count 0u32)
-			(while
+
+			(while (:lt? cursor length)
 				(@doc "Quoted opening brackets only overestimate the required slots.")
-				(cursor.lt length)
 				(body
 					(if
+						(:or?
+							(:eq? source[cursor] 91u8)
+							(:and?
+								(:eq? source[cursor] 41u8)
+								(:and?
+									(:lt? cursor.inc length)
+									(:or?
+										(:eq? source[cursor.inc] 46u8)
+										(:eq? source[cursor.inc] 58u8)))))
 						(@doc "An attached form operation suffix needs one cached region, just like an opening bracket.")
-						((source[cursor].eq 91u8).or
-							((source[cursor].eq 41u8).and
-								((cursor.inc.lt length).and ((source[cursor.inc].eq 46u8).or (source[cursor.inc].eq 58u8)))))
-						(then (count.set count.inc)))
-					(cursor.set cursor.inc)))
+						(then (:set count count.inc)))
+
+					(:set cursor cursor.inc)))
+
 			(return count)))
 
-	(fn has_expression_postfix
+	(fn has_expression_postfix (params (source &[]u8)) (returns bool)
 		(@doc "Gate parenthesis workspace on an adjacent close-and-operation pair; opaque literals only cause a harmless overestimate.")
-		(params (source &[]u8)) (returns bool)
 		(body
-			(for
+			(for (let cursor) (range 1u32 source.len)
 				(@doc "The previous byte exists for every visited position.")
-				(let cursor) (range 1u32 source.len)
 				(body
-					(if ((source[cursor.dec].eq 41u8).and ((source[cursor].eq 46u8).or (source[cursor].eq 58u8)))
+					(if
+						(:and?
+							(:eq? source[cursor.dec] 41u8)
+							(:or? (:eq? source[cursor] 46u8) (:eq? source[cursor] 58u8)))
 						(then (return true)))))
+
 			(return false)))
 
-	(fn source_open_form_count
+	(fn source_open_form_count (params (source &[]u8)) (returns u32)
 		(@doc "Bound the temporary opening stack without allocating one entry per source byte.")
-		(params (source &[]u8)) (returns u32)
 		(body
 			(let-mut count 0u32)
-			(for
+
+			(for (let cursor) (range 0u32 source.len)
 				(@doc "Quoted openers only reserve unused stack entries.")
-				(let cursor) (range 0u32 source.len)
-				(body (if (source[cursor].eq 40u8) (then (count.set count.inc)))))
+				(body
+					(if (:eq? source[cursor] 40u8)
+						(then (:set count count.inc)))))
+
 			(return count)))
 
-	(fn postfix_name_end
+	(fn postfix_name_end (params (source &[]u8) (start u32) (limit u32) (operation bool)) (returns u32)
 		(@doc "Read a binding or field identifier, allowing hyphens only in a written operation.")
-		(params (source &[]u8) (start u32) (limit u32) (operation bool))
-		(returns u32)
 		(body
-			(if
+			(if (:or? (:not-lt? start limit) (:not? (call is_c_identifier_start source[start])))
 				(@doc "A complete segment starts with an identifier byte.")
-				((start.not-lt limit).or ((call is_c_identifier_start source[start]).not))
 				(then (return start)))
+
 			(let-mut cursor start.inc)
-			(while
+
+			(while (:lt? cursor limit)
 				(@doc "Leave the following suffix or delimiter for its own reader.")
-				(cursor.lt limit)
 				(body
 					(let byte source[cursor])
+
 					(if
+						(:not?
+							(:or?
+								(call is_c_identifier_byte byte)
+								(:and? operation (:eq? byte 45u8))))
 						(@doc "Only operation names can contain hyphens.")
-						(((call is_c_identifier_byte byte).or (operation.and (byte.eq 45u8))).not)
 						(then (break)))
-					(cursor.set cursor.inc)))
+
+					(:set cursor cursor.inc)))
+
+			(if (:and? operation (:and? (:lt? cursor limit) (:eq? source[cursor] 63u8)))
+				(@doc "Only an operation component may consume one terminal Boolean-result marker.")
+				(then (:set cursor cursor.inc)))
+
 			(return cursor)))
 
-	(fn attached_bracket_root
+	(fn attached_bracket_root (params (source &[]u8) (start u32) (end u32) (limit u32)) (returns BytePosition)
 		(@doc "Recognize an atom immediately followed by an index in the executable token stream.")
-		(params (source &[]u8) (start u32) (end u32) (limit u32))
-		(returns BytePosition)
 		(body
-			(if
+			(if (:and? (:lt? end limit) (:eq? source[end] 91u8))
 				(@doc "Only an adjacent opening bracket introduces the mixed chain.")
-				((end.lt limit).and (source[end].eq 91u8))
 				(then
 					(let root (call postfix_name_end &source start end false))
-					(if (root.gt start) (then (return (call byte_position root))))))
+					(if (:gt? root start)
+						(then (return (call byte_position root))))))
+
 			(return (call no_byte_position))))
 
-	(fn bracket_root
+	(fn bracket_root (params (source &[]u8) (start u32) (end u32)) (returns BytePosition)
 		(@doc "Find the end of the initial binding in an atom containing the first bracket.")
-		(params (source &[]u8) (start u32) (end u32))
-		(returns BytePosition)
 		(body
 			(let root (call postfix_name_end &source start end false))
-			(if (root.eq start) (then (return (call no_byte_position))))
+			(if (:eq? root start)
+				(then (return (call no_byte_position))))
 			(let-mut cursor root)
-			(while
+
+			(while (:lt? cursor end)
 				(@doc "Only a bracket in the current atom switches syntax before reading later tokens.")
-				(cursor.lt end)
 				(body
-					(if (source[cursor].eq 91u8) (then (return (call byte_position root))))
-					(cursor.set cursor.inc)))
+					(if (:eq? source[cursor] 91u8)
+						(then (return (call byte_position root))))
+					(:set cursor cursor.inc)))
+
 			(return (call no_byte_position))))
-	(fn has_bracket_root
+
+	(fn has_bracket_root (params (source &[]u8) (start u32) (end u32)) (returns bool)
 		(@doc "Test for a bracketed binding without giving absence a byte position.")
-		(params (source &[]u8) (start u32) (end u32)) (returns bool)
 		(body
 			(let root (call bracket_root &source start end))
-			(return root/known)))
-)
+			(return root/known))))

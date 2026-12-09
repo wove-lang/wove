@@ -84,12 +84,13 @@ Operators use `type:operation`: `(u32:lt width 256u32)` = `(width.lt 256u32)`; `
 | Checked arithmetic | `add-checked`, `sub-checked`, `mul-checked` trap on overflow; `div`, `rem` trap on zero divisors. |
 | Recoverable arithmetic | `(u32:try_add a b (&mut out))` returns `bool`; also `try_sub`, `try_mul`, `try_div`, `try_rem`. Failure preserves `out`. |
 | Integer comparison | `eq`, `lt`, `le`, `gt`, `ge`; zero forms `eqz`, `ltz`, `lez`, `gtz`, `gez`. Prefix `not-` to negate. |
+| Boolean-result aliases | `eq?`, `ne?`, `lt?`, `lte?`, `gt?`, `gte?`; integer zero forms `eqz?`, `nez?`, `ltz?`, `ltez?`, `gtz?`, `gtez?` and existing `not-` variants. Typed `(u32:gte? a b)`, inferred `(:gte? a b)` and receiver `(a.gte? b)` forms share the same operation. Old names and `ge?` / `le?` / `not-eq?` remain valid. |
 | Integer bits | `and`, `or`, `xor`, `not`; `shl`, `shr`, `rotl`, `rotr` take `i32` counts; `clz`, `ctz`, `popcnt` return `i32`. |
 | Integer conversion | `(int:convert u8 value)`, `(u8:from-u32 value)`, `value.to-u8` check range and trap on failure. `(u8:fits value)` tests it. |
 | Endian bytes | `to-le-bytes`, `to-be-bytes` produce fixed bytes; `from-le-bytes`, `from-be-bytes` require exact-length shared bytes. |
 | Float operations | `add`, `sub`, `mul`, `div`, `neg`; `eq`, `not-eq`, `lt`, `le`, `gt`, `ge`. |
 | Float conversion | `(f64:from-f32 x)` widens; `(i32:from-f64 x)` truncates toward zero and checks range. `from-bits` / `to-bits`: `f16/u16`, `f32/u32`, `f64/u64`. |
-| Booleans | `true`, `false` (also `(bool true)`, `(bool false)`), `bool:not`; `bool:and` / `bool:or` short-circuit. |
+| Booleans | `true`, `false` (also `(bool true)`, `(bool false)`), `bool:not` / `bool:not?`; `bool:and` / `bool:and?` and `bool:or` / `bool:or?` short-circuit. |
 
 `true` and `false` are reserved as value-binding names; type and field names retain their ordinary identifier rules.
 
