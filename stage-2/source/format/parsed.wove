@@ -3,12 +3,14 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Retain admitted parsed operation roles only when their shorthand preference permits an unresolved spelling.")
 
-	(use wove-file "../scan.wove" (only (type SourceNode)))
+	(use wove-file "../scan.wove" (only (type SourceNode) first_ordinary_child))
 	(use wove-file "../module.wove" (only form_parts))
 	(use wove-file "../generics.wove" (only function_generic_list))
 	(use wove-file "../receiver_words.wove" (only is_value_receiver_head checked_receiver_separator (value type_new_head)))
 	(use wove-file "../types.wove" (only integer_operator_type is_builtin_integer_value))
 	(use wove-file "../../scalar/syntax.wove" (only scalar_receiver_operation))
+	(use wove-file "./compact/numeric.wove" (only integer_receiver_atom))
+	(use wove-file "./headers.wove" (only condition_last))
 	(use wove-file "./compact/model.wove" (only (type CompactOptions)))
 	(use wove-file "../../text/bytes.wove" (only same_bytes write_byte))
 	(use wove-file "../../text/write_result.wove" (only (type WriteResult)))
@@ -20,83 +22,150 @@
 
 	(struct ParsedHead
 		(@doc "Schedule one implicit operand before its suffix without copying the original compound source bytes.")
-		(fields (operand i32) (start u32) (end u32) (nominal bool) (bare bool) (inferred bool)))
+		(fields
+			(operand i32)
+			(start u32)
+			(end u32)
+			(nominal bool)
+			(bare bool)
+			(inferred bool)))
 
-	(fn no_parsed_head
+	(fn no_parsed_head (params) (returns ParsedHead)
 		(@doc "An absent plan leaves strict canonical serialization responsible for the original diagnostic.")
-		(params) (returns ParsedHead)
-		(body (return (ParsedHead:new (operand -1i32) (start 0u32) (end 0u32) (nominal false) (bare false) (inferred false)))))
-
-	(fn parsed_scalar_suffix
-		(@doc "Recognize an admitted scalar suffix through the existing catalogs without selecting or inventing its receiver type.")
-		(params (source &[]u8) (start u32) (end u32) (compound bool)) (returns bool)
 		(body
-			(if (compound.and (u32:not-eqz (call scalar_receiver_operation &source start end 12u32))) (then (return true)))
-			(for
+			(return
+				(ParsedHead:new
+					(operand -1i32)
+					(start 0u32)
+					(end 0u32)
+					(nominal false)
+					(bare false)
+					(inferred false)))))
+
+	(fn parsed_scalar_suffix (params (source &[]u8) (start u32) (end u32) (compound bool)) (returns bool)
+		(@doc "Recognize an admitted scalar suffix through the existing catalogs without selecting or inventing its receiver type.")
+		(body
+			(if (:and compound (:not-eqz (call scalar_receiver_operation &source start end 12u32)))
+				(then (return true)))
+
+			(for (let slot) (range 0u32 64u32)
 				(@doc "Packed integer slots cover every supported signedness and width, including the two wide slots.")
-				(let slot) (range 0u32 64u32)
 				(body
 					(let type (call integer_operator_type slot))
+
 					(if
+						(:and
+							(call is_builtin_integer_value type)
+							(:not-eqz (call scalar_receiver_operation &source start end type)))
 						(@doc "Catalog membership admits the existing operation token without publishing a guessed type fact.")
-						((call is_builtin_integer_value type).and (u32:not-eqz (call scalar_receiver_operation &source start end type)))
 						(then (return true)))))
+
 			(return false)))
 
-	(fn parsed_format_head
+	(fn parsed_format_head (params (source &[]u8) (nodes &[]SourceNode) (form SourceNode) (options CompactOptions)) (returns ParsedHead)
 		(@doc "Use parsed receiver and nominal-construction roles only under their selected preference; explicit expansion still needs checked facts.")
-		(params (source &[]u8) (nodes &[]SourceNode) (form SourceNode) (options CompactOptions)) (returns ParsedHead)
 		(body
 			(let absent (call no_parsed_head))
-			(if ((form/kind.not-eq 40u32).or form/first_child.ltz) (then (return absent)))
+			(if (:or (:not-eq form/kind 40u32) form/first_child.ltz)
+				(then (return absent)))
 			(let-mut owner form/parent)
-			(while
+
+			(while owner.gtz
 				(@doc "The inactive-source permission does not change the existing unspecialized generic-template boundary.")
-				owner.gtz
 				(body
 					(let parent nodes[owner.to-u32])
-					(if ((call function_generic_list &source &nodes parent).not-ltz) (then (return absent)))
-					(owner.set parent/parent)))
+					(if (:not-ltz (call function_generic_list &source &nodes parent))
+						(then (return absent)))
+					(:set owner parent/parent)))
+
 			(let parts (call form_parts &source &nodes form))
-			(if parts/operands.ltz (then (return absent)))
+			(if parts/operands.ltz
+				(then (return absent)))
 			(let head nodes[parts/head.to-u32])
 			(let operand nodes[parts/operands.to-u32])
-			(if
+
+			(if (:eq head/kind type_new_head)
 				(@doc "The parser already separated one simple nominal qualifier; its unresolved layout must not select struct versus enum.")
-				(head/kind.eq type_new_head)
 				(then
-					(if ((options/struct_constructors.not).or (operand/kind.not-eq 1u32)) (then (return absent)))
-					(return (ParsedHead:new (operand parts/operands) (start (head/end.sub new_word.len)) (end head/end) (nominal true) (bare false) (inferred false)))))
-			(if ((call is_value_receiver_head &source head/start head/end head/kind).not) (then (return absent)))
+					(if (:or options/struct_constructors.not (:not-eq operand/kind 1u32))
+						(then (return absent)))
+					(return
+						(ParsedHead:new
+							(operand parts/operands)
+							(start (:sub head/end new_word.len))
+							(end head/end)
+							(nominal true)
+							(bare false)
+							(inferred false)))))
+
+			(if (:not (call is_value_receiver_head &source head/start head/end head/kind))
+				(then (return absent)))
 			(let separator (call checked_receiver_separator &source head/start head/end head/kind))
-			(if separator/known.not (then (return absent)))
+			(if separator/known.not
+				(then (return absent)))
 			(let start separator/value.inc)
-			(let compound ((operand/kind.eq 40u32).and (source[operand/start].eq 40u8)))
+			(let compound (:and (:eq operand/kind 40u32) (:eq source[operand/start] 40u8)))
+			(let last nodes[(:to-u32 (call condition_last &source &nodes parts/operands))])
+			(let unary
+				(:and
+					options/unary_receivers
+					(:and
+						(call integer_receiver_atom &source operand)
+						(:ltz (call first_ordinary_child &source &nodes last)))))
 			(let-mut enabled false)
+
 			(if (call same_bytes &source start head/end &set_word 0u32 set_word.len)
 				(@doc "Assignment and length have independent preferences from scalar receiver operations.")
-				(then (enabled.set options/set_receivers))
+				(then (:set enabled options/set_receivers))
 				(else
 					(if (call same_bytes &source start head/end &len_word 0u32 len_word.len)
 						(@doc "A parsed length suffix retains its own preference even without the inactive receiver's type.")
-						(then (enabled.set options/array_lengths))
+						(then (:set enabled (:or options/array_lengths unary)))
 						(else
-							(if (if compound (then options/compound_receivers) (else options/integer_receivers))
+							(if (if compound
+								(then options/compound_receivers)
+								(else (:or options/integer_receivers unary)))
 								(@doc "Keep atomic and computed receiver permissions independently selectable.")
-								(then (enabled.set (call parsed_scalar_suffix &source start head/end compound))))))))
-			(if
-				(@doc "An inferred prefix retains the parser's first-operand role and suffix without supplying an unchecked namespace; selected receiver spellings keep priority.")
-				enabled.not
-				(then
-					(if options/inferred_operations.not (then (return absent)))
-					(return (ParsedHead:new (operand -1i32) (start start) (end head/end) (nominal false) (bare false) (inferred true)))))
-			(return (ParsedHead:new (operand parts/operands) (start start) (end head/end) (nominal false)
-				(bare (parts/metadata.ltz.and operand/next_sibling.ltz)) (inferred false)))))
+								(then
+									(:set
+										enabled
+										(call parsed_scalar_suffix
+											&source
+											start
+											head/end
+											(:or compound unary)))))))))
 
-	(fn write_parsed_suffix
+			(if enabled.not
+				(@doc "An inferred prefix retains the parser's first-operand role and suffix without supplying an unchecked namespace; selected receiver spellings keep priority.")
+				(then
+					(if options/inferred_operations.not
+						(then (return absent)))
+					(return
+						(ParsedHead:new
+							(operand -1i32)
+							(start start)
+							(end head/end)
+							(nominal false)
+							(bare false)
+							(inferred true)))))
+
+			(return
+				(ParsedHead:new
+					(operand parts/operands)
+					(start start)
+					(end head/end)
+					(nominal false)
+					(bare (:and parts/metadata.ltz operand/next_sibling.ltz))
+					(inferred false)))))
+
+	(fn write_parsed_suffix (params (source &[]u8) (plan ParsedHead) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
 		(@doc "Write only the parsed operation token after the independently serialized implicit operand.")
-		(params (source &[]u8) (plan ParsedHead) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
 		(body
-			(let separator (call write_byte (&mut output) start (if (plan/nominal.or plan/inferred) (then 58u8) (else 46u8))))
-			(return (call write_fragment (&mut output) separator &source[plan/start..plan/end]))))
-)
+			(let separator
+				(call write_byte
+					(&mut output)
+					start
+					(if (:or plan/nominal plan/inferred)
+						(then 58u8)
+						(else 46u8))))
+			(return (call write_fragment (&mut output) separator &source[plan/start..plan/end])))))

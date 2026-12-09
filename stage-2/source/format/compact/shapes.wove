@@ -16,100 +16,163 @@
 	(use wove-file "./numeric.wove" (only compact_integer_receiver write_integer_receiver))
 	(use wove-file "./inferred.wove" (only inferred_candidate write_inferred_head))
 	(use wove-file "./conversions.wove" (only compact_checked_conversion write_checked_conversion))
+	(use wove-file "./unary.wove" (only compact_unary_receiver write_unary_receiver))
 	(use wove-file "./model.wove" (only (type CompactOptions)))
 
-	(let bool_word "bool") (let true_word "true") (let false_word "false")
+	(let bool_word "bool")
+	(let true_word "true")
+	(let false_word "false")
 
-	(fn compact_candidate
+	(fn compact_candidate (params (source &[]u8) (nodes &[]SourceNode) (index i32) (options CompactOptions)) (returns u32)
 		(@doc "Select metadata-free canonical literal forms while retaining field wrappers and opaque descriptive payloads.")
-		(params (source &[]u8) (nodes &[]SourceNode) (index i32) (options CompactOptions)) (returns u32)
 		(body
 			(let node nodes[index.to-u32])
-			(if ((node/kind.not-eq 40u32).or ((call outside_metadata &source &nodes index).not)) (then (return 0u32)))
+			(if (:or (:not-eq node/kind 40u32) (:not (call outside_metadata &source &nodes index)))
+				(then (return 0u32)))
 			(let parts (call form_parts &source &nodes node))
-			(if parts/operands.ltz (then (return 0u32)))
+			(if parts/operands.ltz
+				(then (return 0u32)))
 			(let head nodes[parts/head.to-u32])
 			(let value nodes[parts/operands.to-u32])
 			(let conversion (call compact_checked_conversion &source &nodes index options))
-			(if conversion.gtz (then (return conversion)))
+			(if conversion.gtz
+				(then (return conversion)))
+
 			(if
+				(:and
+					options/struct_constructors
+					(call compact_struct_constructor &source &nodes index head value))
 				(@doc "A named record constructor can retain all metadata while moving its visible type into the head.")
-				(options/struct_constructors.and (call compact_struct_constructor &source &nodes index head value))
 				(then (return 6u32)))
+
 			(if
+				(:and
+					options/array_constructors
+					(call compact_array_constructor &source &nodes index head value))
 				(@doc "The complete fixed-array descriptor can become the compound constructor head with its original metadata intact.")
-				(options/array_constructors.and (call compact_array_constructor &source &nodes index head value))
 				(then (return 7u32)))
+
 			(if
+				(:and
+					options/set_receivers
+					(call compact_set_receiver &source &nodes index head value))
 				(@doc "Variable assignment and indexed writes retain attached metadata while selecting the same receiver spelling.")
-				(options/set_receivers.and (call compact_set_receiver &source &nodes index head value))
 				(then (return 9u32)))
+
 			(if
+				(:and
+					options/integer_receivers
+					(call compact_integer_receiver &source &nodes index value))
 				(@doc "Integer operation receivers retain their metadata; only already atomic first operands can introduce a receiver chain.")
-				(options/integer_receivers.and (call compact_integer_receiver &source &nodes index value))
 				(then (return 11u32)))
+
 			(if
+				(:and
+					options/compound_receivers
+					(call compact_compound_receiver &source &nodes index value))
 				(@doc "An operation containing a compound value can use receiver syntax when its receiver or every following value is already atomic.")
-				(options/compound_receivers.and (call compact_compound_receiver &source &nodes index value))
 				(then (return 12u32)))
-			(if parts/metadata.not-ltz (then (return (call inferred_candidate &source &nodes index options/inferred_operations))))
-			(if
-				(@doc "Array length follows the same checked named-place spelling as selected field and index preferences.")
-				(options/array_lengths.and (call compact_array_length &source head value))
-				(then (return 10u32)))
-			(if
-				(@doc "Field access composes only complete named receivers and member identities.")
-				(options/field_paths.and (call compact_field_path &source &nodes head value))
-				(then (return 3u32)))
-			(if
-				(@doc "An index keeps its complete operand expression while joining a named array receiver.")
-				(options/array_indexes.and (call compact_array_index &source &nodes head value))
-				(then (return 4u32)))
-			(if
-				(@doc "A range joins only complete named receivers and visible scalar bounds.")
-				(options/array_ranges.and (call compact_array_range &source &nodes head value))
-				(then (return 5u32)))
-			(if
-				(@doc "Shared value borrows join independently from compact type spellings and mutable access.")
-				(options/shared_borrows.and (call compact_shared_borrow &source &nodes index head value))
-				(then (return 8u32)))
-			(if
-				(@doc "A literal has exactly one atomic payload, with no trailing operands or metadata.")
-				(value/next_sibling.ltz.and (value/kind.eq 1u32))
+
+			(if (:and options/unary_receivers (call compact_unary_receiver &source &nodes index))
+				(@doc "A single atomic operand may use a bare suffix and compose with earlier unary shorthand passes.")
+				(then (return 16u32)))
+
+			(if parts/metadata.not-ltz
 				(then
-					(if
+					(return
+						(call inferred_candidate &source &nodes index options/inferred_operations))))
+
+			(if (:and options/array_lengths (call compact_array_length &source head value))
+				(@doc "Array length follows the same checked named-place spelling as selected field and index preferences.")
+				(then (return 10u32)))
+
+			(if (:and options/field_paths (call compact_field_path &source &nodes head value))
+				(@doc "Field access composes only complete named receivers and member identities.")
+				(then (return 3u32)))
+
+			(if (:and options/array_indexes (call compact_array_index &source &nodes head value))
+				(@doc "An index keeps its complete operand expression while joining a named array receiver.")
+				(then (return 4u32)))
+
+			(if (:and options/array_ranges (call compact_array_range &source &nodes head value))
+				(@doc "A range joins only complete named receivers and visible scalar bounds.")
+				(then (return 5u32)))
+
+			(if
+				(:and
+					options/shared_borrows
+					(call compact_shared_borrow &source &nodes index head value))
+				(@doc "Shared value borrows join independently from compact type spellings and mutable access.")
+				(then (return 8u32)))
+
+			(if (:and value/next_sibling.ltz (:eq value/kind 1u32))
+				(@doc "A literal has exactly one atomic payload, with no trailing operands or metadata.")
+				(then
+					(if (:and options/compact_integers (call compact_integer &source head value))
 						(@doc "The ordinary integer token reader admits complete magnitudes only, excluding field wrappers and characters.")
-						(options/compact_integers.and (call compact_integer &source head value))
 						(then (return 2u32)))
+
 					(if
+						(:and
+							options/compact_booleans
+							(:and
+								(call head_matches &source head &bool_word)
+								(:and
+									(:not (call constructor_field &source &nodes node))
+									(:or
+										(call head_matches &source value &true_word)
+										(call head_matches &source value &false_word)))))
 						(@doc "A bool-named record initializer remains a field even after its inner literal becomes bare.")
-						(options/compact_booleans.and ((call head_matches &source head &bool_word).and
-							((call constructor_field &source &nodes node).not.and
-								((call head_matches &source value &true_word).or (call head_matches &source value &false_word)))))
 						(then (return 1u32)))))
+
 			(return (call inferred_candidate &source &nodes index options/inferred_operations))))
 
-	(fn write_compact_candidate
+	(fn write_compact_candidate (params (source &[]u8) (nodes &[]SourceNode) (index i32) (kind u32) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
 		(@doc "Write one complete selected shorthand without evaluating it or touching neighboring source.")
-		(params (source &[]u8) (nodes &[]SourceNode) (index i32) (kind u32)
-			(output (mut []u8)) (start WriteResult)) (returns WriteResult)
 		(body
 			(let node nodes[index.to-u32])
 			(let head nodes[node/first_child.to-u32])
 			(let parts (call form_parts &source &nodes node))
 			(let value nodes[parts/operands.to-u32])
-			(if ((kind.eq 14u32).or (kind.eq 15u32)) (then (return (call write_checked_conversion &source &nodes index kind (&mut output) start))))
-			(if (kind.eq 3u32) (then (return (call write_field_path &source &nodes value (&mut output) start))))
-			(if (kind.eq 4u32) (then (return (call write_array_index &source &nodes value (&mut output) start))))
-			(if (kind.eq 5u32) (then (return (call write_array_range &source &nodes value (&mut output) start))))
-			(if ((kind.eq 6u32).or (kind.eq 7u32)) (then (return (call write_constructor &source node head value (&mut output) start))))
-			(if (kind.eq 8u32) (then (return (call write_shared_borrow &source value (&mut output) start))))
-			(if (kind.eq 9u32) (then (return (call write_set_receiver &source &nodes node head value (&mut output) start))))
-			(if (kind.eq 10u32) (then (return (call write_array_length &source value (&mut output) start))))
-			(if (kind.eq 11u32) (then (return (call write_integer_receiver &source &nodes index (&mut output) start))))
-			(if (kind.eq 12u32) (then (return (call write_compound_receiver &source &nodes index (&mut output) start))))
-			(if (kind.eq 13u32) (then (return (call write_inferred_head &source &nodes index (&mut output) start))))
+			(if (:or (:eq kind 14u32) (:eq kind 15u32))
+				(then
+					(return
+						(call write_checked_conversion
+							&source
+							&nodes
+							index
+							kind
+							(&mut output)
+							start))))
+			(if (:eq kind 3u32)
+				(then (return (call write_field_path &source &nodes value (&mut output) start))))
+			(if (:eq kind 4u32)
+				(then (return (call write_array_index &source &nodes value (&mut output) start))))
+			(if (:eq kind 5u32)
+				(then (return (call write_array_range &source &nodes value (&mut output) start))))
+			(if (:or (:eq kind 6u32) (:eq kind 7u32))
+				(then (return (call write_constructor &source node head value (&mut output) start))))
+			(if (:eq kind 8u32)
+				(then (return (call write_shared_borrow &source value (&mut output) start))))
+			(if (:eq kind 9u32)
+				(then
+					(return
+						(call write_set_receiver &source &nodes node head value (&mut output) start))))
+			(if (:eq kind 10u32)
+				(then (return (call write_array_length &source value (&mut output) start))))
+			(if (:eq kind 11u32)
+				(then
+					(return (call write_integer_receiver &source &nodes index (&mut output) start))))
+			(if (:eq kind 12u32)
+				(then
+					(return (call write_compound_receiver &source &nodes index (&mut output) start))))
+			(if (:eq kind 16u32)
+				(then (return (call write_unary_receiver &source &nodes index (&mut output) start))))
+			(if (:eq kind 13u32)
+				(then (return (call write_inferred_head &source &nodes index (&mut output) start))))
 			(let payload (call write_fragment (&mut output) start &source[value/start..value/end]))
-			(if (kind.eq 2u32) (then (return (call write_fragment (&mut output) payload &source[head/start..head/end]))))
-			(return payload)))
-)
+			(if (:eq kind 2u32)
+				(then
+					(return
+						(call write_fragment (&mut output) payload &source[head/start..head/end]))))
+			(return payload))))
