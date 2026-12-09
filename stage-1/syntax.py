@@ -87,7 +87,7 @@ INFERRED_OPERATIONS = frozenset((
 	"add", "sub", "mul", "div", "rem", "inc", "dec", "and", "or", "xor", "not",
 	"eq", "not-eq", "lt", "le", "gt", "ge", "not-lt", "not-gt",
 	"eqz", "not-eqz", "ltz", "not-ltz", "gtz", "not-gtz", "lez", "shl", "shr",
-	"to-i32", "to-u32", "to-i64", "to-u64", "len", "set", "push", "get", "remove",
+	"to-i32", "to-u8", "to-u32", "to-i64", "to-u64", "len", "set", "push", "get", "remove",
 	"is-null", "unwrap",
 ))
 NUL_OR_ESCAPED_BACKSLASH = re.compile(r"\\\\|\\0")
