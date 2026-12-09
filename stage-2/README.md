@@ -406,7 +406,7 @@ program using that compiler.
 
 The final release compiler builds the ordinary
 [Wove source transport](../tests/support/source_probe/main.wove) for general
-scanner, source, supplied-graph and standalone test-runner checks. Run
+scanner, source, supplied-graph and production inline-test checks. Run
 `make test-stage-2` to compare scanner streams with the Stage 1 lexer. The
 [layout fixtures](../tests/stage-2/lexer_layouts.tsv) supply indentation, line
 endings, and parent view bytes. The parity check compares token kinds and raw
@@ -608,24 +608,23 @@ to emit a test executable from the same supplied graph. The generated
 entry uses the discovery order and keeps the ordinary Wove `main` as
 an internal function. An empty inventory is valid.
 
-Build the test runtime archive and link it with the emitted C.
+Run inline tests through the installed compiler:
 
 ```sh
-make build/stage-2/test/libwove_test.a
-clang -std=c11 -I runtime -I stage-2/test emitted.c build/stage-2/test/libwove_test.a -o ./wove-tests
-./wove-tests
+build/wovec test path/to/module.wove
+build/wovec test --list path/to/module.wove
 ```
 
-With no arguments the executable runs each test in a fresh process and
-reports status, defining path, function name, and child status in
-tab-separated rows. On macOS and Linux, child launches use the running
-executable even when the invocation supplies a separate display name.
-A failed test leaves later tests runnable and makes
-the overall status nonzero. Child stdout is drained and stderr is
-inherited. The Wove runner obtains the ordered labels from the generated
-entry's `--list` command, which writes an escaped file and name pair per
-line. Pass one zero-based decimal test index to run that test directly,
-with status 2 for an invalid selection.
+The Wove parent captures the complete escaped inventory, runs each test in a
+fresh child, drains child stdout, inherits child stderr and continues after
+failures. Any failed child or report makes the aggregate status nonzero.
+
+The generated native entry is only the shared internal child contract. It
+writes the inventory for `--list` or calls one test for its canonical zero-based
+decimal token. Every other invocation, including no arguments, returns 2;
+there is no standalone parent or numeric parser. Labels are escaped by the
+Wove emitter, and the same entry is emitted for serial and partitioned layouts.
+Ordinary builds retain the source program's normal main.
 
 ## Compile-time file embeds
 

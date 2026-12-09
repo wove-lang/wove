@@ -1,122 +1,133 @@
 (module emit_test_entry
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(@doc `Emit the native dispatch table in the resolved inventory order.
-
-	The original file and declaration identify each checked test body. The
-	runtime entry can execute one test or launch the complete inventory.`)
+	(@doc "Prepare escaped inventory bytes and finite native child dispatch in the resolved test order.")
 
 	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
-
-	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
-
+	(use wove-file "../text/write_result.wove" (only (type WriteResult) written_offset))
+	(use wove-file "../text/decimal_write.wove" (only write_decimal_u32))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../scalar/function_rows.wove" (only find_defining_function (type ScalarFunction)))
 	(use wove-file "../scalar/tests.wove" (only (type DiscoveredTest)))
 	(use wove-file "./function_names.wove" (only write_function_name))
-	(use wove-file "./text.wove" (only c_byte c_hex_byte c_include_prefix))
+	(use wove-file "./text.wove" (only c_byte c_hex_byte c_literal_text))
 
-	(fn write_test_label
-		(@doc `Quote exact label bytes with fixed hexadecimal escapes in the generated C string.`)
-		(params (arena &[]u8) (start u32) (end u32) (output (mut []u8)) (offset WriteResult) (writing bool))
-		(returns WriteResult)
+	(let entry_prefix "#include <stdio.h>\n#include <string.h>\nint main(int argc,char **argv){\nstatic const char wvrt_inventory[]=\"")
+	(let inventory_end "\";\nif(argc!=2)return 2;\nif(strcmp(argv[1],\"--list\")==0){size_t n=sizeof(wvrt_inventory)-1;return fwrite(wvrt_inventory,1,n,stdout)!=n||fflush(stdout)==EOF||ferror(stdout);}\n")
+	(let selection_prefix "if(strcmp(argv[1],\"")
+	(let selection_end "\")==0){")
+	(let dispatch_end "();return 0;}\n")
+	(let entry_end "return 2;}\n")
+
+	(fn write_inventory_byte (params (byte u8) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(@doc "Quote one prepared inventory byte with an independent C hexadecimal escape.")
 		(body
-			(let-mut cursor (call c_byte (&mut output) offset 34u8 writing))
-			(let-mut index start)
-			(while
-				(@doc "Every byte starts a new escape, so adjacent hex digits cannot merge.")
-				(index.lt end)
+			(let slash (call c_byte (&mut output) offset 92u8 writing))
+			(let prefix (call c_byte (&mut output) slash 120u8 writing))
+			(return (call c_hex_byte byte (&mut output) prefix writing))))
+
+	(fn write_inventory_label (params (arena &[]u8) (start u32) (end u32) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(@doc "Escape separators and backslashes in Wove before native execution; retain every other byte, including UTF-8.")
+		(body
+			(let-mut cursor offset)
+
+			(for (let index) (range start end)
+				(@doc "An empty label contributes no bytes, while each control byte gets one complete protocol escape.")
 				(body
-					(cursor.set (call c_byte (&mut output) cursor 92u8 writing))
-					(cursor.set (call c_byte (&mut output) cursor 120u8 writing))
-					(cursor.set (call c_hex_byte arena[index]
-						(&mut output) cursor writing))
-					(index.set index.inc)))
-			(return (call c_byte (&mut output) cursor 34u8 writing))))
+					(let byte arena[index])
+					(let-mut escaped byte)
 
-	(fn write_test_row
-		(@doc `Bind the defining file and original test name to the checked C function.`)
-		(params (arena &[]u8) (nodes &[]SourceNode) (function ScalarFunction)
-			(input SuppliedFile) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
-		(returns WriteResult)
-		(body
-			(let name nodes[function/name.to-u32])
-			(let open (call c_byte (&mut output) offset 123u8 writing))
-			(let path (call write_test_label &arena input/path_start
-				input/path_end (&mut output) open writing))
-			(let comma (call c_byte (&mut output) path 44u8 writing))
-			(let label (call write_test_label &arena name/start
-				name/end (&mut output) comma writing))
-			(let target (call c_byte (&mut output) label 44u8 writing))
-			(let symbol (call write_function_name &arena &nodes function
-				(&mut output) target &name_plan writing))
-			(let end (call c_byte (&mut output) symbol 125u8 writing))
-			(let separator (call c_byte (&mut output) end 44u8 writing))
-			(return (call c_byte (&mut output) separator 10u8 writing))))
+					(if
+						(:or?
+							(:eq? byte 92u8)
+							(:or? (:eq? byte 9u8) (:or? (:eq? byte 13u8) (:eq? byte 10u8))))
+						(@doc "Only the inventory protocol's four separators need an escape prefix.")
+						(then
+							(:set
+								cursor
+								(call write_inventory_byte 92u8 (&mut output) cursor writing))
 
-	(fn write_test_entry
-		(@doc `Append the runtime entry and one row per discovered test to the measured C unit.`)
-		(params (arena &[]u8) (files &[]SuppliedFile) (nodes &[]SourceNode)
-			(functions &[]ScalarFunction) (tests &[]DiscoveredTest) (count i32)
-			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
-		(returns WriteResult)
+							(if (:eq? byte 9u8)
+								(@doc "Encode horizontal tabs as a printable protocol escape.")
+								(then (:set escaped 116u8)))
+
+							(if (:eq? byte 13u8)
+								(@doc "Encode carriage returns without creating physical records.")
+								(then (:set escaped 114u8)))
+
+							(if (:eq? byte 10u8)
+								(@doc "Encode line feeds without creating physical records.")
+								(then (:set escaped 110u8)))))
+
+					(:set cursor (call write_inventory_byte escaped (&mut output) cursor writing))))
+
+			(return cursor)))
+
+	(fn write_test_entry (params (arena &[]u8) (files &[]SuppliedFile) (nodes &[]SourceNode) (functions &[]ScalarFunction) (tests &[]DiscoveredTest) (count i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Emit only the host child contract: prepared listing or one canonical decimal selection, never parent orchestration.")
 		(body
-			(let-mut cursor (call c_include_prefix (&mut output) offset writing))
-			(cursor.set (call c_byte (&mut output) cursor 34u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 119u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 111u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 118u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 101u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 95u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 116u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 101u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 115u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 116u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 46u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 104u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 34u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 10u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 87u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 86u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 82u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 84u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 95u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 84u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 69u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 83u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 84u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 95u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 66u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 69u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 71u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 73u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 78u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 10u8 writing))
-			(let-mut index 0i32)
-			(while
-				(@doc "Discovery and planning share one resolved graph, so each test has a defining function row.")
-				(index.lt count)
+			(let-mut cursor (call c_literal_text &entry_prefix (&mut output) offset writing))
+
+			(for (let index) (range 0i32 count)
+				(@doc "The compiled inventory follows the same discovered rows used by direct dispatch.")
 				(body
 					(let test tests[index.to-u32])
-					(let file test/file)
-					(let target (call find_defining_function &functions file
-						test/declaration))
-					(cursor.set (call write_test_row &arena &nodes
-						functions[target.to-u32] files[file.to-u32]
-						(&mut output) cursor &name_plan writing))
-					(index.set index.inc)))
-			(cursor.set (call c_byte (&mut output) cursor 87u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 86u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 82u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 84u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 95u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 84u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 69u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 83u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 84u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 95u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 69u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 78u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 68u8 writing))
-			(return (call c_byte (&mut output) cursor 10u8 writing)))))
+					(let target (call find_defining_function &functions test/file test/declaration))
+					(let function functions[target.to-u32])
+					(let input files[test/file.to-u32])
+					(let name nodes[function/name.to-u32])
+					(:set
+						cursor
+						(call write_inventory_label
+							&arena
+							input/path_start
+							input/path_end
+							(&mut output)
+							cursor
+							writing))
+					(:set cursor (call write_inventory_byte 9u8 (&mut output) cursor writing))
+					(:set
+						cursor
+						(call write_inventory_label
+							&arena
+							name/start
+							name/end
+							(&mut output)
+							cursor
+							writing))
+					(:set cursor (call write_inventory_byte 10u8 (&mut output) cursor writing))))
+
+			(:set cursor (call c_literal_text &inventory_end (&mut output) cursor writing))
+			(let-mut token ([]u8:alloc 10u32))
+
+			(for (let index) (range 0i32 count)
+				(@doc "Generate finite exact token matches instead of a second runtime argument parser.")
+				(body
+					(let test tests[index.to-u32])
+					(let target (call find_defining_function &functions test/file test/declaration))
+					(let width
+						(call write_decimal_u32
+							(&mut token)
+							(call written_offset 0u32)
+							index.to-u32))
+					(:set
+						cursor
+						(call c_literal_text &selection_prefix (&mut output) cursor writing))
+					(:set
+						cursor
+						(call c_literal_text &token[0u32..width/next] (&mut output) cursor writing))
+					(:set cursor (call c_literal_text &selection_end (&mut output) cursor writing))
+					(:set
+						cursor
+						(call write_function_name
+							&arena
+							&nodes
+							functions[target.to-u32]
+							(&mut output)
+							cursor
+							&name_plan
+							writing))
+					(:set cursor (call c_literal_text &dispatch_end (&mut output) cursor writing))))
+
+			(return (call c_literal_text &entry_end (&mut output) cursor writing)))))
