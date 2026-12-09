@@ -7,77 +7,141 @@
 	(use wove-file "../source/types.wove" (only void_type))
 	(use wove-file "./syntax.wove" (only entry_at entry_form entry_keyword scalar_type (value fn_type_kind) (type EntryRead)))
 	(use wove-file "./signatures.wove" (only read_signature_head))
+	(use wove-file "../diagnostics/returns_forms.wove" (only retained_returns_operand_reason))
 
 	(struct CallableShape
 		(@doc "Keep the source formal chain for diagnostics and a separate checked semantic leaf chain after interning.")
-		(fields (first i32) (leaves i32) (result u32) (named bool) (start u32) (end u32) (error u32)))
+		(fields
+			(reason u32)
+			(first i32)
+			(leaves i32)
+			(result u32)
+			(named bool)
+			(start u32)
+			(end u32)
+			(error u32)))
 
-	(fn callable_type_error
+	(fn callable_type_error (params (error EntryRead)) (returns CallableShape)
 		(@doc "Retain the exact operand that made the signature invalid.")
-		(params (error EntryRead)) (returns CallableShape)
 		(body
-			(return (CallableShape:new (first -1i32) (leaves -1i32) (result 0u32) (named false)
-				(start error/start) (end error/end) (error error/error)))))
+			(return
+				(CallableShape:new
+					(reason (call retained_returns_operand_reason error/error error/reason))
+					(first -1i32)
+					(leaves -1i32)
+					(result 0u32)
+					(named false)
+					(start error/start)
+					(end error/end)
+					(error error/error)))))
 
 	(struct CallableSyntax
 		(@doc "Retain the original callable parameter chain and result operand before the owning semantic scope resolves their types.")
-		(fields (first i32) (result i32) (start u32) (end u32) (error u32)))
+		(fields
+			(reason u32)
+			(first i32)
+			(result i32)
+			(start u32)
+			(end u32)
+			(error u32)))
 
-	(fn callable_syntax_error
+	(fn callable_syntax_error (params (error EntryRead)) (returns CallableSyntax)
 		(@doc "Keep the existing signature field diagnostic without assigning any checked leaf type.")
-		(params (error EntryRead)) (returns CallableSyntax)
-		(body (return (CallableSyntax:new (first -1i32) (result -1i32)
-			(start error/start) (end error/end) (error error/error)))))
+		(body
+			(return
+				(CallableSyntax:new
+					(reason 0u32)
+					(first -1i32)
+					(result -1i32)
+					(start error/start)
+					(end error/end)
+					(error error/error)))))
 
-	(fn read_callable_syntax
+	(fn read_callable_syntax (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns CallableSyntax)
 		(@doc "Read the shared callable grammar once; native and Wove type resolution belongs to the later checked signature boundary.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns CallableSyntax)
 		(body
 			(let form (call entry_form &source &nodes node fn_type_kind 23u32))
-			(if form/error.gtz (then (return (call callable_syntax_error form))))
+			(if (:gtz form/error)
+				(then (return (call callable_syntax_error form))))
 			(let head (call read_signature_head &source &nodes node form/operand false false))
-			(if
-				(@doc "Preserve the shared grammar reader's exact originating field.")
-				head/error.gtz
-				(then (return (CallableSyntax:new (first -1i32) (result -1i32)
-					(start head/start) (end head/end) (error head/error)))))
-			(if
-				(@doc "A callable type cannot introduce a function body.")
-				head/body.not-ltz
-				(then (return (call callable_syntax_error (call entry_at nodes[head/body.to-u32] -1i32 23u32)))))
-			(return (CallableSyntax:new (first head/params) (result head/type_node)
-				(start node/start) (end node/end) (error 0u32)))))
 
-	(fn read_callable_type
+			(if (:gtz head/error)
+				(@doc "Preserve the shared grammar reader's exact originating field.")
+				(then
+					(return
+						(CallableSyntax:new
+							(reason (call retained_returns_operand_reason head/error head/reason))
+							(first -1i32)
+							(result -1i32)
+							(start head/start)
+							(end head/end)
+							(error head/error)))))
+
+			(if (:not-ltz head/body)
+				(@doc "A callable type cannot introduce a function body.")
+				(then
+					(return
+						(call callable_syntax_error
+							(call entry_at nodes[(:to-u32 head/body)] -1i32 23u32)))))
+
+			(return
+				(CallableSyntax:new
+					(reason 0u32)
+					(first head/params)
+					(result head/type_node)
+					(start node/start)
+					(end node/end)
+					(error 0u32)))))
+
+	(fn read_callable_type (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns CallableShape)
 		(@doc "Retain the legacy builtin-only diagnostic for an uncaptured or adapted signature; successful checked signatures never use this reader for semantic identity.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode))
-		(returns CallableShape)
 		(body
 			(let syntax (call read_callable_syntax &source &nodes node))
-			(if
+
+			(if (:gtz syntax/error)
 				(@doc "The shared syntax reader retains grammar failures before scalar admission.")
-				syntax/error.gtz
-				(then (return (CallableShape:new (first -1i32) (leaves -1i32) (result 0u32) (named false)
-					(start syntax/start) (end syntax/end) (error syntax/error)))))
+				(then
+					(return
+						(CallableShape:new
+							(reason syntax/reason)
+							(first -1i32)
+							(leaves -1i32)
+							(result 0u32)
+							(named false)
+							(start syntax/start)
+							(end syntax/end)
+							(error syntax/error)))))
+
 			(let type_node syntax/result)
 			(let-mut result (call scalar_type &source &nodes type_node))
-			(if
+
+			(if (:eq (call entry_keyword &source &nodes type_node) (call void_type))
 				(@doc "Void is valid only as the result type.")
-				((call entry_keyword &source &nodes type_node).eq
-					(call void_type))
-				(then (result.set (call void_type))))
-			(if result.eqz (then (return (call callable_type_error (call entry_at nodes[type_node.to-u32] -1i32 23u32)))))
+				(then (:set result (call void_type))))
+
+			(if (:eqz result)
+				(then
+					(return
+						(call callable_type_error
+							(call entry_at nodes[(:to-u32 type_node)] -1i32 23u32)))))
 			(let first syntax/first)
 			(let-mut index first)
-			(while
-				(@doc "Check the unnamed parameter types in written order.")
-				index.not-ltz
-				(body
-					(let item nodes[index.to-u32])
-					(if ((call scalar_type &source &nodes index).eqz)
-						(then (return (call callable_type_error (call entry_at item -1i32 23u32)))))
-					(index.set item/next_sibling)))
-			(return (CallableShape:new (first first) (leaves -1i32) (result result) (named false)
-				(start node/start) (end node/end) (error 0u32)))))
 
-)
+			(while (:not-ltz index)
+				(@doc "Check the unnamed parameter types in written order.")
+				(body
+					(let item nodes[(:to-u32 index)])
+					(if (:eqz (call scalar_type &source &nodes index))
+						(then (return (call callable_type_error (call entry_at item -1i32 23u32)))))
+					(:set index item/next_sibling)))
+
+			(return
+				(CallableShape:new
+					(reason 0u32)
+					(first first)
+					(leaves -1i32)
+					(result result)
+					(named false)
+					(start node/start)
+					(end node/end)
+					(error 0u32))))))
