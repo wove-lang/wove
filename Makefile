@@ -286,6 +286,7 @@ TEST_PROGRAMS := $(shell awk '$$1 ~ /^(run|run-argv|tracked|bounds-trap|conversi
 	}' "$(OWNERSHIP_CASES)")
 
 STAGE1_FIXTURE_C := $(addprefix $(STAGE1)/,$(addsuffix .c,$(sort $(filter-out %.tracked,$(TEST_PROGRAMS)))))
+STAGE1_FIXTURE_OBJECTS := $(STAGE1_FIXTURE_C:.c=.fixture.o) $(STAGE1_FIXTURE_C:.c=.tracked.o)
 SEED_GRAPH_C := $(SEED_SOURCE_ABI).c $(STAGE1_FIXTURE_C) $(SEED_BLAKE2B_PROBE).c $(SEED_CLI_ENTRY).c
 
 # Add a "# suite: <group>" comment to schedule a TSV fixture in one of these groups.
@@ -326,7 +327,8 @@ NATIVE_INTEROP_CHECKS := $(NATIVE_INTEROP_TESTS) test-native-numeric test-native
 .PHONY: test-stage-2-c-ext-vocabulary
 .PHONY: test-stage-2-native-cli test-stage-2-native-interop test-stage-2-self-host-incremental $(GRAPH_TESTS)
 .DELETE_ON_ERROR:
-.SECONDARY:
+# Retain generated intermediates without marking compiler inputs or executables intermediate.
+.SECONDARY: $(SEED_GRAPH_C) $(STAGE1_FIXTURE_OBJECTS)
 
 all: $(FINAL_COMPILER)
 
@@ -2103,7 +2105,7 @@ $(STAGE1)/native_integer/predicates.c: $(OWNERSHIP_TESTS)/native_integer/fixture
 C_HEADER_PROJECT_HEADERS := $(addprefix $(OWNERSHIP_TESTS)/imports/c_headers/,project.h link lookup.h tree/lookup.h tree/leaf/value.h)
 $(STAGE1)/imports.c_headers.c: $(C_HEADER_PROJECT_HEADERS)
 
-# Force the compiler to report missing inputs that Make can skip under .SECONDARY.
+# Let the compiler report missing declared inputs through its normal diagnostics.
 REQUIRED_BUILD_SOURCES := $(COMPILER_ROOT) $(SOURCE_PROBE_ROOT) $(SOURCE_PROBE_SHARED_INPUTS) $(SEED_SOURCE_ABI_ROOT) $(BLAKE2B_SHARED_INPUTS) $(BYTE_SPAN_SHARED_INPUTS) \
 	$(NATIVE_INCLUDE_ROOT) $(NATIVE_INCLUDE_SHARED_INPUTS) \
 	tests/stage-2/generics/field_frontier.wove tests/stage-2/type_receivers/structure.wove \
