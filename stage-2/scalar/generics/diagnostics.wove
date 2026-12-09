@@ -6,7 +6,7 @@
 	(use wove-file "./requirements.wove" (only (type OperationParameter) (type OperationRequirementRead)))
 	(use wove-file "./type_text.wove" (only text number checked_type_text))
 	(use wove-file "../records.wove" (only (type ScalarRecord)))
-	(use wove-file "../../c/arguments.wove" (only c_storage_shared_mode c_storage_mut_mode c_storage_consume_mode c_handle_mut_mode))
+	(use wove-file "../../c/arguments.wove" (only (value c_storage_shared_mode) (value c_storage_mut_mode) (value c_storage_consume_mode) (value c_handle_mut_mode)))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../../diagnostics/captured.wove" (only (type CapturedDiagnosticFacts) no_captured_diagnostic_facts))
@@ -25,104 +25,211 @@
 	(let result_origin_prefix " (from ")
 	(let scratch_prefix " (scratch ")
 	(let signature_end "))")
-
 	(let shared_storage_word "shared-storage")
 	(let mutable_storage_word "mutable-storage")
 	(let consume_storage_word "consume-storage")
 	(let mutable_handle_word "mutable-handle")
 
-	(fn write_owner_mode
+	(fn write_owner_mode (params (mode u8) (output (mut []u8)) (offset WriteResult) (measure bool)) (returns WriteResult)
 		(@doc "Translate the checked access contract into words rather than exposing internal mode codes in a user diagnostic.")
-		(params (mode u8) (output (mut []u8)) (offset WriteResult) (measure bool)) (returns WriteResult)
 		(body
-			(if (mode.eq (call c_storage_shared_mode)) (then (return (call text &shared_storage_word (&mut output) offset measure))))
-			(if (mode.eq (call c_storage_mut_mode)) (then (return (call text &mutable_storage_word (&mut output) offset measure))))
-			(if (mode.eq (call c_storage_consume_mode)) (then (return (call text &consume_storage_word (&mut output) offset measure))))
-			(if (mode.eq (call c_handle_mut_mode)) (then (return (call text &mutable_handle_word (&mut output) offset measure))))
+			(if (:eq mode c_storage_shared_mode)
+				(then (return (call text &shared_storage_word (&mut output) offset measure))))
+			(if (:eq mode c_storage_mut_mode)
+				(then (return (call text &mutable_storage_word (&mut output) offset measure))))
+			(if (:eq mode c_storage_consume_mode)
+				(then (return (call text &consume_storage_word (&mut output) offset measure))))
+			(if (:eq mode c_handle_mut_mode)
+				(then (return (call text &mutable_handle_word (&mut output) offset measure))))
 			(return (call write_failed))))
 
-	(fn write_parameter_text
+	(fn write_parameter_text (params (arena &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (files &[]SuppliedFile) (parameter OperationParameter) (output (mut []u8)) (offset WriteResult) (measure bool)) (returns WriteResult)
 		(@doc "Retain exact type, native access, full unsigned extent and paired lender facts without erasing any dependency to make a signature look equal.")
-		(params (arena &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (files &[]SuppliedFile) (parameter OperationParameter)
-			(output (mut []u8)) (offset WriteResult) (measure bool)) (returns WriteResult)
 		(body
-			(let annotated ((parameter/mode.not-eqz.or parameter/extent/known).or parameter/borrowed_from.not-ltz))
+			(let annotated
+				(:or
+					(:or (:not-eqz parameter/mode) parameter/extent/known)
+					(:not-ltz parameter/borrowed_from)))
 			(let-mut cursor offset)
-			(if annotated (then (cursor.set (call text &parameter_prefix (&mut output) cursor measure))))
-			(cursor.set (call checked_type_text &arena &nodes &records &files parameter/type (&mut output) cursor measure 0u32))
-			(if
+			(if annotated
+				(then (:set cursor (call text &parameter_prefix (&mut output) cursor measure))))
+			(:set
+				cursor
+				(call checked_type_text
+					&arena
+					&nodes
+					&records
+					&files
+					parameter/type
+					(&mut output)
+					cursor
+					measure
+					0u32))
+
+			(if (:not-eqz parameter/mode)
 				(@doc "Native modes remain explicit even when the owner declaration is identical.")
-				parameter/mode.not-eqz
 				(then
-					(cursor.set (call text &mode_prefix (&mut output) cursor measure))
-					(cursor.set (call write_owner_mode parameter/mode (&mut output) cursor measure))
-					(cursor.set (call text &close_form (&mut output) cursor measure))))
-			(if
+					(:set cursor (call text &mode_prefix (&mut output) cursor measure))
+					(:set
+						cursor
+						(call write_owner_mode parameter/mode (&mut output) cursor measure))
+					(:set cursor (call text &close_form (&mut output) cursor measure))))
+
+			(if parameter/extent/known
 				(@doc "Known zero and u32 maximum extents remain distinguishable from an unknown extent.")
-				parameter/extent/known
 				(then
-					(cursor.set (call text &extent_prefix (&mut output) cursor measure))
-					(cursor.set (call number parameter/extent/value (&mut output) cursor measure))
-					(cursor.set (call text &close_form (&mut output) cursor measure))))
-			(if
+					(:set cursor (call text &extent_prefix (&mut output) cursor measure))
+					(:set cursor (call number parameter/extent/value (&mut output) cursor measure))
+					(:set cursor (call text &close_form (&mut output) cursor measure))))
+
+			(if (:not-ltz parameter/borrowed_from)
 				(@doc "The checked relative formal ordinal names the retained lender; no source name is reconstructed.")
-				parameter/borrowed_from.not-ltz
 				(then
-					(cursor.set (call text &origin_prefix (&mut output) cursor measure))
-					(cursor.set (call number parameter/borrowed_from.to-u32 (&mut output) cursor measure))
-					(cursor.set (call text &close_form (&mut output) cursor measure))))
-			(if annotated (then (cursor.set (call text &close_form (&mut output) cursor measure))))
+					(:set cursor (call text &origin_prefix (&mut output) cursor measure))
+					(:set
+						cursor
+						(call number (:to-u32 parameter/borrowed_from) (&mut output) cursor measure))
+					(:set cursor (call text &close_form (&mut output) cursor measure))))
+
+			(if annotated
+				(then (:set cursor (call text &close_form (&mut output) cursor measure))))
 			(return cursor)))
 
-	(fn write_signature_text
+	(fn write_signature_text (params (arena &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (files &[]SuppliedFile) (parameters &[]OperationParameter) (first u32) (count u32) (result u32) (return_source i32) (return_scratch i32) (output (mut []u8)) (offset WriteResult) (measure bool)) (returns WriteResult)
 		(@doc "Use one structural writer for measurement and output, preserving every ordered parameter and result provenance fact.")
-		(params (arena &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (files &[]SuppliedFile)
-			(parameters &[]OperationParameter) (first u32) (count u32) (result u32) (return_source i32) (return_scratch i32)
-			(output (mut []u8)) (offset WriteResult) (measure bool)) (returns WriteResult)
 		(body
-			(if ((first.gt parameters.len).or (count.gt (parameters.len.sub first))) (then (return (call write_failed))))
+			(if (:or (:gt first (:len parameters)) (:gt count (:sub (:len parameters) first)))
+				(then (return (call write_failed))))
 			(let-mut cursor (call text &signature_prefix (&mut output) offset measure))
-			(for
+
+			(for (let index) (range 0u32 count)
 				(@doc "Every checked parameter contributes its full type and contract in declaration order, including unmatched actual parameters on arity errors.")
-				(let index) (range 0u32 count)
 				(body
-					(cursor.set (call text &separator (&mut output) cursor measure))
-					(cursor.set (call write_parameter_text &arena &nodes &records &files parameters[(first.add index)] (&mut output) cursor measure))))
-			(cursor.set (call text &result_prefix (&mut output) cursor measure))
-			(cursor.set (call checked_type_text &arena &nodes &records &files result (&mut output) cursor measure 0u32))
-			(if
+					(:set cursor (call text &separator (&mut output) cursor measure))
+					(:set
+						cursor
+						(call write_parameter_text
+							&arena
+							&nodes
+							&records
+							&files
+							parameters[(:add first index)]
+							(&mut output)
+							cursor
+							measure))))
+
+			(:set cursor (call text &result_prefix (&mut output) cursor measure))
+			(:set
+				cursor
+				(call checked_type_text
+					&arena
+					&nodes
+					&records
+					&files
+					result
+					(&mut output)
+					cursor
+					measure
+					0u32))
+
+			(if (:not-ltz return_source)
 				(@doc "A concrete result's lender remains visible even though the unnamed requirement cannot express it.")
-				return_source.not-ltz
 				(then
-					(cursor.set (call text &result_origin_prefix (&mut output) cursor measure))
-					(cursor.set (call number return_source.to-u32 (&mut output) cursor measure))
-					(cursor.set (call text &close_form (&mut output) cursor measure))))
-			(if
+					(:set cursor (call text &result_origin_prefix (&mut output) cursor measure))
+					(:set cursor (call number (:to-u32 return_source) (&mut output) cursor measure))
+					(:set cursor (call text &close_form (&mut output) cursor measure))))
+
+			(if (:not-ltz return_scratch)
 				(@doc "A caller-backed result additionally preserves the exact scratch formal rather than presenting it as an ordinary borrowed value.")
-				return_scratch.not-ltz
 				(then
-					(cursor.set (call text &scratch_prefix (&mut output) cursor measure))
-					(cursor.set (call number return_scratch.to-u32 (&mut output) cursor measure))
-					(cursor.set (call text &close_form (&mut output) cursor measure))))
+					(:set cursor (call text &scratch_prefix (&mut output) cursor measure))
+					(:set
+						cursor
+						(call number (:to-u32 return_scratch) (&mut output) cursor measure))
+					(:set cursor (call text &close_form (&mut output) cursor measure))))
+
 			(return (call text &signature_end (&mut output) cursor measure))))
 
-	(fn capture_operation_signatures
+	(fn capture_operation_signatures (params (facts &OperationRequirementRead) (arena &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (files &[]SuppliedFile)) (returns CapturedDiagnosticFacts)
 		(@doc "Own both complete signatures while checked layouts are live; unsupported or incomplete text retains the truthful generic mismatch without partial type evidence.")
-		(params (facts &OperationRequirementRead) (arena &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (files &[]SuppliedFile)) (returns CapturedDiagnosticFacts)
 		(body
-			(if (facts/actual_known.not.or (facts/error.not-eq 24u32)) (then (return (call no_captured_diagnostic_facts))))
-			(let-mut empty ([]u8:alloc 0))
-			(let expected (call write_signature_text &arena &nodes &records &files &facts/parameters 0u32 facts/expected_count facts/expected_result -1i32 -1i32 (&mut empty) (call written_offset 0u32) true))
-			(let actual (call write_signature_text &arena &nodes &records &files &facts/parameters facts/expected_count facts/actual_count facts/actual_result facts/actual_return_source facts/actual_return_scratch (&mut empty) expected true))
-			(if (expected/complete.not.or actual/complete.not) (then (return (call no_captured_diagnostic_facts))))
-			(let-mut bytes ([]u8:alloc actual/next))
-			(let first (call write_signature_text &arena &nodes &records &files &facts/parameters 0u32 facts/expected_count facts/expected_result -1i32 -1i32 (&mut bytes) (call written_offset 0u32) false))
-			(let second (call write_signature_text &arena &nodes &records &files &facts/parameters facts/expected_count facts/actual_count facts/actual_result facts/actual_return_source facts/actual_return_scratch (&mut bytes) first false))
-			(if
-				(@doc "Only complete writes with exactly measured boundaries may publish owned type ranges.")
-				((first/complete.not.or second/complete.not).or ((first/next.not-eq expected/next).or (second/next.not-eq actual/next)))
+			(if (:or (:not facts/actual_known) (:not-eq facts/error 24u32))
 				(then (return (call no_captured_diagnostic_facts))))
-			(return (CapturedDiagnosticFacts:new (reason generic_operation_signature_mismatch)
-				(expected (call diagnostic_text_range 0u32 first/next))
-				(actual (call diagnostic_text_range first/next second/next)) (bytes (move bytes))))))
-)
+			(let-mut empty ([]u8:alloc 0u32))
+			(let expected
+				(call write_signature_text
+					&arena
+					&nodes
+					&records
+					&files
+					&facts/parameters
+					0u32
+					facts/expected_count
+					facts/expected_result
+					-1i32
+					-1i32
+					(&mut empty)
+					(call written_offset 0u32)
+					true))
+			(let actual
+				(call write_signature_text
+					&arena
+					&nodes
+					&records
+					&files
+					&facts/parameters
+					facts/expected_count
+					facts/actual_count
+					facts/actual_result
+					facts/actual_return_source
+					facts/actual_return_scratch
+					(&mut empty)
+					expected
+					true))
+			(if (:or (:not expected/complete) (:not actual/complete))
+				(then (return (call no_captured_diagnostic_facts))))
+			(let-mut bytes ([]u8:alloc actual/next))
+			(let first
+				(call write_signature_text
+					&arena
+					&nodes
+					&records
+					&files
+					&facts/parameters
+					0u32
+					facts/expected_count
+					facts/expected_result
+					-1i32
+					-1i32
+					(&mut bytes)
+					(call written_offset 0u32)
+					false))
+			(let second
+				(call write_signature_text
+					&arena
+					&nodes
+					&records
+					&files
+					&facts/parameters
+					facts/expected_count
+					facts/actual_count
+					facts/actual_result
+					facts/actual_return_source
+					facts/actual_return_scratch
+					(&mut bytes)
+					first
+					false))
+
+			(if
+				(:or
+					(:or (:not first/complete) (:not second/complete))
+					(:or (:not-eq first/next expected/next) (:not-eq second/next actual/next)))
+				(@doc "Only complete writes with exactly measured boundaries may publish owned type ranges.")
+				(then (return (call no_captured_diagnostic_facts))))
+
+			(return
+				(CapturedDiagnosticFacts:new
+					(reason generic_operation_signature_mismatch)
+					(expected (call diagnostic_text_range 0u32 first/next))
+					(actual (call diagnostic_text_range first/next second/next))
+					(bytes (move bytes)))))))
