@@ -2077,3 +2077,29 @@ unbound literal-null Source34 remain outside this slice and open in #2664.
   type and ownership contracts. Owned packet controls protect snapshot release,
   strict namespace/bounds normalization and exact/short writer capacities. The
   wider pre-resolution/nullability family in #2664 remains open.
+
+## Exhausted ordinary parameter type lookup (#2671)
+
+- Reason 122 `unresolved_type` / `name.unresolved_type` belongs only to a
+  completed namespace-one lookup miss at an ordinary Wove bare function
+  parameter type. The producer requires a valid unsubstituted identifier and a
+  complete nonempty published BindingView. It never interprets a zero layout,
+  native representation failure or generic template as an absent type.
+- Existing ParameterTypeRead retains the exact original name span and Source23
+  through parameter_type_diagnostic and the closed admission projection. Legacy
+  identity-only, result, native and storage readers keep their separate outcomes.
+  No renderer lookup, new provenance record or guessed declaration is added.
+- Strict nonwarning Source23/source-primary normalization clears unrelated facts.
+  Both owned presentations use the original bounded spelling and the `type`
+  reference namespace. Unavailable source retains the cause without inventing
+  text. Help asks for the intended declaration or explicit module selection,
+  without implying that valid forward declarations require textual ordering.
+- Exact paired CLI controls preserve forward/import-renamed/generic successes,
+  missing-export Source29, earlier metadata/name/shape failures, nonconcrete
+  generic templates, unknown return/field/body/nested types and genuine Clang72.
+  Graph controls retain reason122 and original imported UTF-8/CRLF primaries
+  without inventing binding or declaration evidence. Producer/packet controls
+  distinguish empty/incomplete views, selected zero layouts, invalid/substituted
+  names, code namespaces, unavailable snapshots and exact/short writer capacity.
+  The broader #2664 family and unrelated type-reader roles remain outside this
+  bounded diagnostic.
