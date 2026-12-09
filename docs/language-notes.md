@@ -299,6 +299,13 @@ to be available on every reachable path. These rules also apply when the taken
 field owns an array of readonly records. Existing reference, indexed-place,
 exclusive Carrier and result-origin restrictions still apply.
 
+A mutable local cleanup-owning struct can be replaced as a whole when its
+readonly captures remain valid for the destination. The replacement keeps its
+exact declared type and ordinary move rules. Live loans of the destination or
+its owned fields still exclude replacement. An incoming view cannot rely on an
+old owned payload that replacement would destroy; a previously detached payload
+is checked against its actual surviving owner and lifetime.
+
 An enum with an owning payload can be stored in a struct field, fixed array,
 or heap array. Initialize it from a fresh value or an explicit move; owning
 enums remain noncopyable. A consuming match extracts the active payload. A
