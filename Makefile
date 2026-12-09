@@ -1245,6 +1245,7 @@ test-native-fmt: test-native-fmt-inferred-operations test-native-fmt-git-changed
 .PHONY: test-native-fmt-inferred-operations
 test-native-fmt-inferred-operations: $(TEST_COMPILER)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/compact/inferred-heads.jsonc"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/compact/unary-receivers.jsonc"
 
 test-native-fmt-line-width: $(TEST_COMPILER) $(SOURCE_SCAN)
 	$(PYTHON) tests/stage-2/check_streams.py --render-fixtures --render-width "$(SOURCE_SCAN)" "$(NATIVE_CLI_FIXTURES)/fmt/layout/line-width.tsv"

@@ -1518,6 +1518,16 @@ is `format.arrayLengths`; it is off by default, enabled by
 `--array-lengths` or a profile setting, and disabled by
 `--no-array-lengths` or `--no-defaults`.
 
+`format.unaryReceivers` is enabled by default. It uses receiver suffixes for
+single-argument operations on atomic values: `(:inc i)` becomes `i.inc`,
+`(:to-u32 byte)` becomes `byte.to-u32`, and `(:to-u64 (:len data))` becomes
+`data.len.to-u64`. Names, paths, indices, integer literals and existing bare
+chains qualify. Binary operations and parenthesized operands retain prefix
+heads. Metadata stays attached to its operation. Disable this preference with
+`--no-unary-receivers`, `--no-defaults`, or `--numeric-receivers explicit`;
+select it independently with `--unary-receivers` or the profile field.
+Destination-sensitive predicates such as `u32:fits` remain qualified.
+
 `wovec format --integer-receivers` uses the ordinary integer operation catalog
 for every signed/unsigned width from 8 through 256 bits. Named, field, indexed
 and suffixed-literal receivers can shorten. Metadata-free operations without
@@ -1559,8 +1569,8 @@ is enabled by default and disabled by `--no-inferred-operations`,
 
 Checked integer conversions with a builtin destination also use this rule:
 `(int:convert i64 value)` becomes `(:to-i64 value)`, including native integer
-sources. Explicitly enabling integer or compound receivers selects the
-corresponding `.to-i64` spelling when its operand qualifies. Metadata remains
+sources. The default unary preference selects `.to-i64` for atomic operands;
+explicitly enabling compound receivers also permits a parenthesized operand. Metadata remains
 attached to the conversion and the destination type is unchanged.
 
 Constructors, conversions to native or other non-builtin targets, byte
