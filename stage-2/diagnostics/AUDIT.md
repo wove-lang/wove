@@ -1744,3 +1744,34 @@ Imported UTF-8/CRLF provider controls exercise file-relative normalization;
 a build rejection preserves the existing executable and retained artifacts.
 Paired formatter controls preserve every input and compare all explanation
 fields plus the complete human frame independently of the temporary path.
+
+
+## Lexical binding-introduction identifiers (#2563)
+
+Reason105 `binding.invalid_name` belongs to the existing invalid local
+let/let-mut name guards. Reason106 `iteration.invalid_binding_name` belongs
+to the existing canonical for item's or array index/item name guards. Early
+source admission rejects malformed ASCII spellings; later semantic guards
+reject Boolean names only after their established shape checks. Each cause
+retains Source34 and its exact original token span. Missing names, initializer
+and loop shapes, range pair restrictions, duplicate lexical names, assignment
+targets, unresolved references and match-payload binders keep their contracts.
+
+The first active case operand is ambiguous before enum/type checking. Its
+early malformed-name failures, and names through disabled case forms, remain
+unclassified. Later ordinary case statements and already proved semantic local
+declarations use their own introduction cause. No name or type search is added
+to renderers, and the admission helper uses only existing name modes and
+ordinary source-node slots. Shadowing and valid metadata remain unchanged.
+
+Existing source-failure and entry/context carriers retain each explicit cause
+through graph, body-target, loop and formatter completion. Closed Source34
+normalization requires a nonwarning source location, known file and usable
+bounds, clearing unrelated binding, count, type and related evidence. Help
+identifies the actual let/let-mut or canonical for name slots and existing
+ASCII/Boolean rules without inventing a replacement spelling.
+
+Paired public fixtures preserve original primaries, lexical versus semantic
+shape precedence, accepted shadowing/metadata and case-pattern exclusions.
+Owned packet fixtures protect both roles, source availability, namespace/code
+mismatches, stale facts, bounds and exact/short publication capacity.
