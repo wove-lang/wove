@@ -3,65 +3,80 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Own prepared expected and actual type text across checker workspace release, without retaining semantic table identities.")
 
+	(use wove-file "./reason.wove" (only (type DiagnosticReason) reason_is_none same_diagnostic_reason))
 	(use wove-file "./record.wove" (only (type DiagnosticTextRange) diagnostic_text_range))
-
 	(use wove-file "../text/copy.wove" (only write_bytes))
-
 	(use wove-file "../text/write_result.wove" (only written_offset))
 
 	(struct CapturedDiagnosticFacts
 		(@doc "A reason identifies the checked fact pair; both complete ranges index this single owner's exact bytes.")
-		(fields (reason u32) (expected DiagnosticTextRange) (actual DiagnosticTextRange) (bytes []u8)))
+		(fields
+			(reason DiagnosticReason)
+			(expected DiagnosticTextRange)
+			(actual DiagnosticTextRange)
+			(bytes []u8)))
 
-	(fn no_captured_diagnostic_facts
+	(fn no_captured_diagnostic_facts (params) (returns CapturedDiagnosticFacts)
 		(@doc "A successful or retryable attempt carries no prepared type evidence and no borrowed checker state.")
-		(params) (returns CapturedDiagnosticFacts)
 		(body
-			(return (CapturedDiagnosticFacts:new (reason 0u32)
-				(expected (call diagnostic_text_range 0u32 0u32))
-				(actual (call diagnostic_text_range 0u32 0u32)) (bytes ([]u8:alloc 0))))))
+			(return
+				(CapturedDiagnosticFacts:new
+					(reason DiagnosticReason:None)
+					(expected (call diagnostic_text_range 0u32 0u32))
+					(actual (call diagnostic_text_range 0u32 0u32))
+					(bytes ([]u8:alloc 0u32))))))
 
-	(fn valid_captured_type_ranges
+	(fn valid_captured_type_ranges (params (reason DiagnosticReason) (required_reason DiagnosticReason) (length u32) (expected DiagnosticTextRange) (actual DiagnosticTextRange)) (returns bool)
 		(@doc "Accept only a complete nonempty pair for the requested reason; malformed, short or unrelated payloads supply no invented type text.")
-		(params (reason u32) (required_reason u32) (length u32)
-			(expected DiagnosticTextRange) (actual DiagnosticTextRange)) (returns bool)
 		(body
-			(return (((required_reason.gtz.and (reason.eq required_reason)).and
-				((expected/start.eqz.and expected/end.gtz).and (expected/end.eq actual/start))).and
-				((actual/end.gt actual/start).and (actual/end.eq length))))))
+			(return
+				(:and?
+					(:and?
+						(:and?
+							(:not? (call reason_is_none required_reason))
+							(call same_diagnostic_reason reason required_reason))
+						(:and?
+							(:and? expected/start.eqz? expected/end.gtz?)
+							(:eq? expected/end actual/start)))
+					(:and? (:gt? actual/end actual/start) (:eq? actual/end length))))))
 
-	(fn store_captured_diagnostic_facts
+	(fn store_captured_diagnostic_facts (params (facts (mut CapturedDiagnosticFacts)) (next CapturedDiagnosticFacts)) (returns void)
 		(@doc "Replace the caller's payload through its existing writable fields; publish the reason only after the new owner and both ranges are complete.")
-		(params (facts (mut CapturedDiagnosticFacts)) (next CapturedDiagnosticFacts)) (returns void)
 		(body
-			(facts/reason.set 0u32)
-			(facts/bytes.set (move next/bytes))
-			(facts/expected.set next/expected)
-			(facts/actual.set next/actual)
-			(facts/reason.set next/reason)))
+			(:set facts/reason DiagnosticReason:None)
+			(:set facts/bytes (move next/bytes))
+			(:set facts/expected next/expected)
+			(:set facts/actual next/actual)
+			(:set facts/reason next/reason)))
 
-	(fn clear_captured_diagnostic_facts
+	(fn clear_captured_diagnostic_facts (params (facts (mut CapturedDiagnosticFacts))) (returns void)
 		(@doc "Release a previous attempt's payload and leave no evidence available to a retry or successful check.")
-		(params (facts (mut CapturedDiagnosticFacts))) (returns void)
-		(body (call store_captured_diagnostic_facts (&mut facts) (call no_captured_diagnostic_facts))))
-
-	(fn capture_diagnostic_type_facts
-		(@doc "Copy one already resolved type pair while its producer's views remain live; capacity failure returns an empty owner instead of partial facts.")
-		(params (reason u32) (expected &[]u8) (actual &[]u8)) (returns CapturedDiagnosticFacts)
 		(body
-			(let length (expected.len.to-u64.add actual.len.to-u64))
+			(call store_captured_diagnostic_facts (&mut facts) (call no_captured_diagnostic_facts))))
+
+	(fn capture_diagnostic_type_facts (params (reason DiagnosticReason) (expected &[]u8) (actual &[]u8)) (returns CapturedDiagnosticFacts)
+		(@doc "Copy one already resolved type pair while its producer's views remain live; capacity failure returns an empty owner instead of partial facts.")
+		(body
+			(let length (:add expected.len.to-u64 actual.len.to-u64))
+
 			(if
+				(:or?
+					(:or? (call reason_is_none reason) expected.len.eqz?)
+					(:or? actual.len.eqz? (:gt? length u64:MAX-U32)))
 				(@doc "Invalid or unrepresentable text retains the diagnostic's ordinary generic fallback; allocation itself keeps the existing runtime policy.")
-				((reason.eqz.or expected.len.eqz).or (actual.len.eqz.or (length.gt u64:MAX-U32)))
 				(then (return (call no_captured_diagnostic_facts))))
+
 			(let-mut bytes ([]u8:alloc length.to-u32))
 			(let first (call write_bytes &expected (&mut bytes) (call written_offset 0u32)))
 			(let second (call write_bytes &actual (&mut bytes) first))
-			(if
+
+			(if (:or? second/complete.not? (:ne? second/next length.to-u32))
 				(@doc "Never publish a range pair after an incomplete write or a mismatched complete extent.")
-				(second/complete.not.or (second/next.not-eq length.to-u32))
 				(then (return (call no_captured_diagnostic_facts))))
-			(return (CapturedDiagnosticFacts:new (reason reason)
-				(expected (call diagnostic_text_range 0u32 first/next))
-				(actual (call diagnostic_text_range first/next second/next)) (bytes (move bytes))))))
-)
+
+			(return
+				(CapturedDiagnosticFacts:new
+					(reason reason)
+					(expected (call diagnostic_text_range 0u32 first/next))
+					(actual (call diagnostic_text_range first/next second/next))
+					(bytes (move bytes)))))))

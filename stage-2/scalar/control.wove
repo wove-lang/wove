@@ -8,583 +8,644 @@
 	edges. Literal conditions can exclude an edge even though the branch is
 	still checked and emitted.`)
 
-	(use wove-file "../ir/expression/kinds.wove" (only
-		(value aggregate_unfilled_value)))
-
+	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason)))
+	(use wove-file "../ir/expression/kinds.wove" (only (value aggregate_unfilled_value)))
 	(use wove-file "./places.wove" (only path_covers paths_overlap))
-
 	(use wove-file "./expression_rows.wove" (only (type ScalarExpression)))
-
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
-
-	(use wove-file "../diagnostics/context.wove"
-		(only (value use_after_move) (value uninitialized_owner) (value consumed_owner)))
-
 	(use wove-file "../source/module.wove" (only skip_disabled_siblings))
-
-	(use wove-file "./syntax.wove" (only entry_form entry_at  (type EntryRead)))
-
+	(use wove-file "./syntax.wove" (only entry_form entry_at (type EntryRead)))
 	(use wove-file "../source/enum_forms.wove" (only (value match_statement)))
-
-	(use wove-file "./flow.wove" (only within_scope is_loop block_statement (type ScalarStatement) (value for_statement)
-		(value next_path) (value break_path) (value continue_path) (value owner_assignment) (value owner_field_assignment)))
-
+	(use wove-file "./flow.wove" (only within_scope is_loop block_statement (type ScalarStatement) (value for_statement) (value next_path) (value break_path) (value continue_path) (value owner_assignment) (value owner_field_assignment)))
 	(use wove-file "./conditional.wove" (only conditional_transfer_reaches))
-
 	(use wove-file "./owners.wove" (only native_handle_consume_kind is_owner_take optional_unwrap_kind))
 
-	(fn plan_control_blocks
-		(@doc `Check one required control block and the optional else of an if.`)
-		(params (source &[]u8) (nodes &[]SourceNode) (statements (mut []ScalarStatement))
-			(node SourceNode) (condition i32) (loop bool))
-		(returns EntryRead)
+	(fn plan_control_blocks (params (source &[]u8) (nodes &[]SourceNode) (statements (mut []ScalarStatement)) (node SourceNode) (condition i32) (loop bool)) (returns EntryRead)
+		(@doc "Check one required control block and the optional else of an if.")
 		(body
 			(let first nodes[condition.to-u32]/next_sibling)
-			(if
+
+			(if first.ltz?
 				(@doc "The control header must be followed by the first block.")
-				first.ltz
 				(then (return (call entry_at node -1i32 24u32))))
+
 			(let-mut expected 23u32)
-			(if
+
+			(if loop
 				(@doc "A loop has a body. An if starts with then.")
-				loop
-				(then (expected.set 6u32)))
+				(then (:set expected 6u32)))
+
 			(let first_node nodes[first.to-u32])
-			(let first_block (call entry_form &source &nodes
-				first_node expected 24u32))
-			(if
+			(let first_block (call entry_form &source &nodes first_node expected 24u32))
+
+			(if first_block/error.gtz?
 				(@doc "Keep the original first-block form or metadata diagnostic.")
-				first_block/error.gtz
 				(then (return first_block)))
-			(let then_start (call skip_disabled_siblings &source &nodes
-				first_block/operand))
-			(statements.set first.to-u32
-				(call block_statement then_start -1i32 -1i32 true))
+
+			(let then_start (call skip_disabled_siblings &source &nodes first_block/operand))
+			(:set statements first.to-u32 (call block_statement then_start -1i32 -1i32 true))
 			(let alternate first_node/next_sibling)
-			(if
+
+			(if alternate.not-ltz?
 				(@doc "An explicit else must be the final arm and supplies its own first statement.")
-				alternate.not-ltz
 				(then
 					(let else_node nodes[alternate.to-u32])
-					(if
+
+					(if loop
 						(@doc "A loop accepts a single body block.")
-						loop
 						(then (return (call entry_at else_node -1i32 24u32))))
-					(let else_arm (call entry_form &source &nodes
-						else_node 24u32 24u32))
-					(if
+
+					(let else_arm (call entry_form &source &nodes else_node 24u32 24u32))
+
+					(if else_arm/error.gtz?
 						(@doc "Keep the original else-arm form or metadata diagnostic.")
-						else_arm/error.gtz
 						(then (return else_arm)))
+
 					(let extra else_node/next_sibling)
-					(if
+
+					(if extra.not-ltz?
 						(@doc "Point at the first operand beyond the optional else.")
-						extra.not-ltz
 						(then (return (call entry_at nodes[extra.to-u32] -1i32 24u32))))
-					(let else_start (call skip_disabled_siblings &source &nodes
-						else_arm/operand))
-					(statements.set alternate.to-u32
+
+					(let else_start (call skip_disabled_siblings &source &nodes else_arm/operand))
+					(:set
+						statements
+						alternate.to-u32
 						(call block_statement else_start -1i32 -1i32 true))))
+
 			(return (call entry_at node first 0u32))))
 
-	(fn has_path
-		(@doc `Test whether any of the requested edges are possible.`)
-		(params (paths u32) (mask u32))
-		(returns bool)
-		(body (return ((paths.and mask).gtz))))
+	(fn has_path (params (paths u32) (mask u32)) (returns bool)
+		(@doc "Test whether any of the requested edges are possible.")
+		(body
+			(return (:gtz? (:and paths mask)))))
 
-	(fn repeats_loop
-		(@doc `Both ordinary body completion and continue reach the next condition check.`)
-		(params (paths u32))
-		(returns bool)
-		(body (return (call has_path paths (next_path.or continue_path)))))
+	(fn repeats_loop (params (paths u32)) (returns bool)
+		(@doc "Both ordinary body completion and continue reach the next condition check.")
+		(body
+			(return (call has_path paths (:or next_path continue_path)))))
 
-	(fn enclosing_loop
-		(@doc `Find the nearest checked loop in the source ancestry of a statement.`)
-		(params (nodes &[]SourceNode) (statements &[]ScalarStatement) (index i32) (outer i32))
-		(returns i32)
+	(fn enclosing_loop (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (index i32) (outer i32)) (returns i32)
+		(@doc "Find the nearest checked loop in the source ancestry of a statement.")
 		(body
 			(let-mut row nodes[index.to-u32]/parent)
-			(while
+
+			(while (:ne? row outer)
 				(@doc "Stop at the function body before inspecting declarations outside it.")
-				(row.not-eq outer)
 				(body
-					(if
+					(if (call is_loop statements[row.to-u32]/kind)
 						(@doc "The first enclosing loop is the target.")
-						(call is_loop statements[row.to-u32]/kind)
 						(then (return row)))
-					(row.set nodes[row.to-u32]/parent)))
+
+					(:set row nodes[row.to-u32]/parent)))
+
 			(return -1i32)))
 
-	(fn sequence_paths
+	(fn sequence_paths (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (initial u32) (first i32) (stop i32)) (returns u32)
 		(@doc `Follow sibling statements while the incoming path can continue.
 
 		An optional stop row limits the walk to statements completed before
 		the use, which may be inside one of the remaining siblings.`)
-		(params (nodes &[]SourceNode) (statements &[]ScalarStatement)
-			(initial u32) (first i32) (stop i32))
-		(returns u32)
 		(body
 			(let-mut paths initial)
 			(let-mut index first)
-			(while
+
+			(while (:and? (:lt? -1i32 index) (call has_path paths next_path))
 				(@doc "A terminal sequence contributes its accumulated loop exits.")
-				((-1i32.lt index).and (call has_path paths next_path))
 				(body
 					(let node nodes[index.to-u32])
+
 					(if
+						(:and?
+							(:lt? -1i32 stop)
+							(:or? (:not-lt? index stop) (call within_scope node nodes[stop.to-u32])))
 						(@doc "Leave the destination statement and any statement containing it unprocessed.")
-						((-1i32.lt stop).and
-							((index.not-lt stop).or
-								(call within_scope node nodes[stop.to-u32])))
 						(then (return paths)))
+
 					(let row statements[index.to-u32])
-					(if
+
+					(if row/kind.gtz?
 						(@doc "Disabled siblings have no checked statement and leave the path intact.")
-						row/kind.gtz
-						(then (paths.set ((paths.and next_path.not).or
-							row/paths))))
-					(index.set node/next_sibling)))
+						(then (:set paths (:or (:and paths next_path.not) row/paths))))
+
+					(:set index node/next_sibling)))
+
 			(return paths)))
 
-	(fn predicate_literal
-		(@doc `Read the checked literal kind of an if or while predicate. Return zero for other control forms.`)
-		(params (control ScalarStatement) (expressions &[]ScalarExpression))
-		(returns u32)
+	(fn predicate_literal (params (control ScalarStatement) (expressions &[]ScalarExpression)) (returns u32)
+		(@doc "Read the checked literal kind of an if or while predicate. Return zero for other control forms.")
 		(body
 			(let kind control/kind)
-			(if
+
+			(if (:or? (:eq? kind 22u32) (:eq? kind 25u32))
 				(@doc "Only conditionals and loops have boolean predicates.")
-				((kind.eq 22u32).or (kind.eq 25u32))
 				(then (return expressions[control/value.to-u32]/kind)))
+
 			(return 0u32)))
 
-	(fn control_paths
-		(@doc `Join a completed control statement's arms and keep only exits that reach past it.`)
-		(params (nodes &[]SourceNode) (statements &[]ScalarStatement)
-			(expressions &[]ScalarExpression) (control ScalarStatement))
-		(returns u32)
+	(fn control_paths (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (control ScalarStatement)) (returns u32)
+		(@doc "Join a completed control statement's arms and keep only exits that reach past it.")
 		(body
-			(if
+			(if (:eq? control/kind for_statement)
 				(@doc "A finite iterator may be empty, so it can always reach its successor.")
-				(control/kind.eq for_statement)
 				(then (return next_path)))
+
 			(let first control/first)
 			(let paths statements[first.to-u32]/paths)
 			(let literal (call predicate_literal control &expressions))
-			(if
+
+			(if (:eq? control/kind 25u32)
 				(@doc "A loop can end on a false condition or a reachable break from its own body.")
-				(control/kind.eq 25u32)
 				(then
-					(if
+					(if (:or? (:ne? literal 5u32) (call has_path paths break_path))
 						(@doc "An always-true loop reaches its successor only through break.")
-						((literal.not-eq 5u32).or (call has_path paths break_path))
 						(then (return next_path)))
+
 					(return 0u32)))
-			(if
+
+			(if (:eq? control/kind match_statement)
 				(@doc "An exhaustive match joins the reachable edges of all its cases.")
-				(control/kind.eq match_statement)
 				(then
 					(let-mut result 0u32)
 					(let-mut arm first)
-					(while
+
+					(while (:lt? -1i32 arm)
 						(@doc "Each case can be selected at runtime.")
-						(-1i32.lt arm)
 						(body
-							(result.set (result.or statements[arm.to-u32]/paths))
-							(arm.set nodes[arm.to-u32]/next_sibling)))
+							(:set result (:or result statements[arm.to-u32]/paths))
+							(:set arm nodes[arm.to-u32]/next_sibling)))
+
 					(return result)))
-			(if (literal.eq 5u32) (then (return paths)))
+
+			(if (:eq? literal 5u32)
+				(then (return paths)))
 			(let alternate nodes[first.to-u32]/next_sibling)
 			(let-mut other next_path)
-			(if
+
+			(if (:lt? -1i32 alternate)
 				(@doc "An omitted else can continue without executing a statement.")
-				(-1i32.lt alternate)
-				(then (other.set statements[alternate.to-u32]/paths)))
-			(if (literal.eq 4u32) (then (return other)))
-			(return (paths.or other))))
+				(then (:set other statements[alternate.to-u32]/paths)))
 
-	(fn block_can_run
-		(@doc `Exclude an arm or loop body that its literal predicate cannot enter.`)
-		(params (control ScalarStatement) (block i32) (literal u32))
-		(returns bool)
+			(if (:eq? literal 4u32)
+				(then (return other)))
+			(return (:or paths other))))
+
+	(fn block_can_run (params (control ScalarStatement) (block i32) (literal u32)) (returns bool)
+		(@doc "Exclude an arm or loop body that its literal predicate cannot enter.")
 		(body
-			(let first (block.eq control/first))
-			(return (((first.and (literal.eq 4u32)).or
-				(first.not.and (literal.eq 5u32))).not))))
+			(let first (:eq? block control/first))
+			(return
+				(:not?
+					(:or? (:and? first (:eq? literal 4u32)) (:and? first.not? (:eq? literal 5u32)))))))
 
-	(fn statement_can_run
-		(@doc `Check that the prefix of a statement's own block can reach it.`)
-		(params (nodes &[]SourceNode) (statements &[]ScalarStatement) (index i32) (block i32))
-		(returns bool)
+	(fn statement_can_run (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (index i32) (block i32)) (returns bool)
+		(@doc "Check that the prefix of a statement's own block can reach it.")
 		(body
 			(let first nodes[block.to-u32]/first_child)
-			(return (call has_path (call sequence_paths &nodes &statements
-				next_path first index) next_path))))
+			(return
+				(call has_path
+					(call sequence_paths &nodes &statements next_path first index)
+					next_path))))
 
-	(fn restores_owner
+	(fn restores_owner (params (nodes &[]SourceNode) (expressions &[]ScalarExpression) (row ScalarStatement) (moved TransferPlace)) (returns bool)
 		(@doc "An assignment reinitializes the recorded slot when it writes that slot or an enclosing owner.")
-		(params (nodes &[]SourceNode) (expressions &[]ScalarExpression)
-			(row ScalarStatement) (moved TransferPlace))
-		(returns bool)
 		(body
 			(let target row/target)
 			(let kind row/kind)
-			(if
+
+			(if (:eq? kind owner_assignment)
 				(@doc "Replacing a whole local restores every field within it.")
-				(kind.eq owner_assignment)
-				(then (return (target.eq moved/target))))
-			(if
+				(then (return (:eq? target moved/target))))
+
+			(if (:ne? kind owner_field_assignment)
 				(@doc "Only a checked owning-field write can fill a projected vacancy.")
-				(kind.not-eq owner_field_assignment)
 				(then (return false)))
+
 			(let root expressions[target.to-u32]/projection)
 			(let binding expressions[root.to-u32])
-			(return (((binding/kind.eq 6u32).and
-					(binding/target.eq moved/target)).and
-				(call path_covers &nodes &expressions
-					target moved/path false)))))
+			(return
+				(:and?
+					(:and? (:eq? binding/kind 6u32) (:eq? binding/target moved/target))
+					(call path_covers &nodes &expressions target moved/path false)))))
 
-	(fn retained_arm_prefix
+	(fn retained_arm_prefix (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (control ScalarStatement) (use i32) (moved TransferPlace)) (returns u32)
 		(@doc "Follow the arm containing a use and test whether any entering path still lacks the owner.")
-		(params (nodes &[]SourceNode) (statements &[]ScalarStatement)
-			(expressions &[]ScalarExpression) (control ScalarStatement) (use i32) (moved TransferPlace))
-		(returns u32)
 		(body
 			(let site nodes[use.to-u32])
 			(let-mut arm control/first)
-			(while
+
+			(while arm.not-ltz?
 				(@doc "Only a single sibling block can enclose the use.")
-				arm.not-ltz
 				(body
 					(let block nodes[arm.to-u32])
-					(if
+
+					(if (call within_scope block site)
 						(@doc "Scan the checked statement prefix of the matching block.")
-						(call within_scope block site)
-						(then (return (call retained_owner_paths &nodes
-							&statements &expressions moved
-							next_path statements[arm.to-u32]/first use))))
-					(arm.set block/next_sibling)))
+						(then
+							(return
+								(call retained_owner_paths
+									&nodes
+									&statements
+									&expressions
+									moved
+									next_path
+									statements[arm.to-u32]/first
+									use))))
+
+					(:set arm block/next_sibling)))
+
 			(return next_path)))
 
-	(fn retained_control_paths
+	(fn retained_control_paths (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (row ScalarStatement) (moved TransferPlace)) (returns u32)
 		(@doc "Join control exits that can continue with the tracked slot still moved.")
-		(params (nodes &[]SourceNode) (statements &[]ScalarStatement)
-			(expressions &[]ScalarExpression) (row ScalarStatement) (moved TransferPlace))
-		(returns u32)
 		(body
 			(let kind row/kind)
 			(let literal (call predicate_literal row &expressions))
 			(let loop (call is_loop kind))
-			(if
+
+			(if (:and? loop (:ne? literal 5u32))
 				(@doc "A loop with a possible zero-iteration path preserves the incoming vacancy.")
-				(loop.and (literal.not-eq 5u32))
 				(then (return next_path)))
+
 			(let-mut arm row/first)
 			(let-mut retained 0u32)
-			(if
+
+			(if (:and? (:eq? kind 22u32) (:ne? literal 5u32))
 				(@doc "A possible missing else leaves the incoming owner state in place.")
-				((kind.eq 22u32).and (literal.not-eq 5u32))
-				(then
-					(if (i32:ltz nodes[arm.to-u32]/next_sibling)
-						(then (retained.set next_path)))))
-			(while
+				(then (if nodes[arm.to-u32]/next_sibling.ltz?
+					(then (:set retained next_path)))))
+
+			(while arm.not-ltz?
 				(@doc "Process only arms that can be selected by the checked predicate.")
-				arm.not-ltz
 				(body
-					(if
+					(if (call block_can_run row arm literal)
 						(@doc "An arm may restore the slot on some exits and leave it moved on others.")
-						(call block_can_run row arm literal)
 						(then
-							(let paths (call retained_owner_paths &nodes
-								&statements &expressions moved
-								next_path statements[arm.to-u32]/first -1i32))
-							(retained.set (retained.or paths))))
-					(arm.set nodes[arm.to-u32]/next_sibling)))
-			(if
+							(let paths
+								(call retained_owner_paths
+									&nodes
+									&statements
+									&expressions
+									moved
+									next_path
+									statements[arm.to-u32]/first
+									-1i32))
+							(:set retained (:or retained paths))))
+
+					(:set arm nodes[arm.to-u32]/next_sibling)))
+
+			(if loop
 				(@doc "An always-true loop reaches its successor through its own break only.")
-				loop
 				(then
-					(if (call has_path retained break_path) (then (return next_path)))
+					(if (call has_path retained break_path)
+						(then (return next_path)))
 					(return 0u32)))
+
 			(return retained)))
 
-	(fn retained_statement_paths
+	(fn retained_statement_paths (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (row ScalarStatement) (moved TransferPlace)) (returns u32)
 		(@doc "Carry an existing vacancy through a completed statement, including the control whose header moved it.")
-		(params (nodes &[]SourceNode) (statements &[]ScalarStatement)
-			(expressions &[]ScalarExpression) (row ScalarStatement) (moved TransferPlace))
-		(returns u32)
 		(body
-			(if
+			(if (call restores_owner &nodes &expressions row moved)
 				(@doc "A matching assignment restores the owner once its right-hand side finishes.")
-				(call restores_owner &nodes &expressions
-					row moved)
 				(then (return 0u32)))
+
 			(let kind row/kind)
-			(if
+
+			(if (:or? (call is_loop kind) (:or? (:eq? kind 22u32) (:eq? kind match_statement)))
 				(@doc "Control statements can restore the owner on individual continuing arms.")
-				((call is_loop kind).or
-					((kind.eq 22u32).or (kind.eq match_statement)))
-				(then (return (call retained_control_paths &nodes
-					&statements &expressions row moved))))
+				(then
+					(return (call retained_control_paths &nodes &statements &expressions row moved))))
+
 			(return row/paths)))
 
-	(fn retained_owner_paths
+	(fn retained_owner_paths (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (moved TransferPlace) (initial u32) (first i32) (stop i32)) (returns u32)
 		(@doc "Track the exits where a move survives the checked sequence without a matching reinitialization.")
-		(params (nodes &[]SourceNode) (statements &[]ScalarStatement)
-			(expressions &[]ScalarExpression) (moved TransferPlace) (initial u32) (first i32) (stop i32))
-		(returns u32)
 		(body
 			(let-mut paths initial)
 			(let-mut index first)
-			(while
+
+			(while (:and? index.not-ltz? (call has_path paths next_path))
 				(@doc "Keep terminal edges while advancing the surviving fallthrough path.")
-				(index.not-ltz.and (call has_path paths next_path))
 				(body
-					(if
+					(if (:and? stop.not-ltz? (:not-lt? index stop))
 						(@doc "The use itself happens before any assignment performed by that statement.")
-						(stop.not-ltz.and (index.not-lt stop))
 						(then (return paths)))
+
 					(let node nodes[index.to-u32])
 					(let row statements[index.to-u32])
 					(let kind row/kind)
-					(if
+
+					(if (:and? stop.not-ltz? (call within_scope node nodes[stop.to-u32]))
 						(@doc "A nested use observes assignments already executed in its own arm.")
-						(stop.not-ltz.and
-							(call within_scope node nodes[stop.to-u32]))
-						(then (return (call retained_arm_prefix &nodes
-							&statements &expressions
-							row stop moved))))
-					(if
-						(@doc "Disabled statements leave the incoming state intact.")
-						kind.not-eqz
 						(then
-							(let exits (call retained_statement_paths &nodes
-								&statements &expressions row moved))
-							(paths.set ((paths.and next_path.not).or exits))))
-					(index.set node/next_sibling)))
+							(return
+								(call retained_arm_prefix
+									&nodes
+									&statements
+									&expressions
+									row
+									stop
+									moved))))
+
+					(if kind.nez?
+						(@doc "Disabled statements leave the incoming state intact.")
+						(then
+							(let exits
+								(call retained_statement_paths
+									&nodes
+									&statements
+									&expressions
+									row
+									moved))
+							(:set paths (:or (:and paths next_path.not) exits))))
+
+					(:set index node/next_sibling)))
+
 			(return paths)))
 
-	(fn native_transfer_paths
+	(fn native_transfer_paths (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (moved TransferPlace) (transfer i32) (use i32) (back_edge bool)) (returns u32)
 		(@doc `Find the edges that carry a move to a later use or loop back edge.
 
 		Follow the rest of the origin's block and then climb through the
 		controls it actually exits. A break joins after the loop it targets.
 		A continue contributes to that loop's next condition, never to
 		later statements in the same iteration.`)
-		(params (nodes &[]SourceNode) (statements &[]ScalarStatement)
-			(expressions &[]ScalarExpression) (moved TransferPlace) (transfer i32) (use i32) (back_edge bool))
-		(returns u32)
 		(body
 			(let-mut prior nodes[transfer.to-u32]/parent)
-			(while
+
+			(while (:and? (:ne? prior use) statements[prior.to-u32]/kind.eqz?)
 				(@doc "Climb from the argument to its checked statement or the statement still being checked.")
-				((prior.not-eq use).and
-					(u32:eqz statements[prior.to-u32]/kind))
-				(body (prior.set nodes[prior.to-u32]/parent)))
-			(if (prior.eq use) (then (return next_path)))
+				(body
+					(:set prior nodes[prior.to-u32]/parent)))
+
+			(if (:eq? prior use)
+				(then (return next_path)))
 			(let site nodes[use.to-u32])
 			(let origin nodes[prior.to-u32])
 			(let-mut block origin/parent)
-			(if
+
+			(if (:not? (call statement_can_run &nodes &statements prior block))
 				(@doc "A preceding terminal path can exclude an otherwise checked transfer.")
-				((call statement_can_run &nodes &statements
-					prior block).not)
 				(then (return 0u32)))
+
 			(let initial statements[prior.to-u32])
-			(if
+
+			(if (:and? back_edge (:eq? prior site/parent))
 				(@doc "A transfer in the loop predicate precedes every body path.")
-				(back_edge.and (prior.eq site/parent))
-				(then (return (call retained_owner_paths &nodes &statements
-					&expressions moved next_path
-					statements[use.to-u32]/first -1i32))))
-			(if
+				(then
+					(return
+						(call retained_owner_paths
+							&nodes
+							&statements
+							&expressions
+							moved
+							next_path
+							statements[use.to-u32]/first
+							-1i32))))
+
+			(if (call within_scope origin site)
 				(@doc "A control predicate's transfer precedes a use in any of its arms.")
-				(call within_scope origin site)
-				(then (return (call retained_arm_prefix &nodes &statements
-					&expressions initial use moved))))
-			(let-mut paths (call retained_statement_paths &nodes
-				&statements &expressions initial moved))
-			(while
+				(then
+					(return
+						(call retained_arm_prefix &nodes &statements &expressions initial use moved))))
+
+			(let-mut paths
+				(call retained_statement_paths &nodes &statements &expressions initial moved))
+
+			(while (:not? (call within_scope nodes[block.to-u32] site))
 				(@doc "Climb only across blocks outside the use's scope.")
-				((call within_scope nodes[block.to-u32] site).not)
 				(body
 					(let control nodes[block.to-u32]/parent)
 					(let row statements[control.to-u32])
 					(let here nodes[control.to-u32])
 					(let literal (call predicate_literal row &expressions))
+
 					(if
+						(:or?
+							(call within_scope here site)
+							(:not? (call block_can_run row block literal)))
 						(@doc "Neither a sibling arm nor a statically excluded path can carry the transfer to this use.")
-						((call within_scope here site).or
-							((call block_can_run row block literal).not))
 						(then (return 0u32)))
-					(paths.set (call retained_owner_paths &nodes &statements
-						&expressions moved paths
-						nodes[prior.to-u32]/next_sibling -1i32))
-					(if
+
+					(:set
+						paths
+						(call retained_owner_paths
+							&nodes
+							&statements
+							&expressions
+							moved
+							paths
+							nodes[prior.to-u32]/next_sibling
+							-1i32))
+
+					(if (call is_loop row/kind)
 						(@doc "Only a break or a later false condition can carry the transfer out of the loop.")
-						(call is_loop row/kind)
 						(then
 							(if
+								(:or?
+									(call has_path paths break_path)
+									(:and? (:ne? literal 5u32) (call repeats_loop paths)))
 								(@doc "Consume this loop's exits before continuing toward the enclosing use.")
-								((call has_path paths break_path).or
-									((literal.not-eq 5u32).and (call repeats_loop paths)))
-								(then (paths.set next_path))
-								(else (paths.set 0u32)))))
-					(if paths.eqz (then (return 0u32)))
-					(prior.set control)
-					(block.set here/parent)
-					(if
+								(then (:set paths next_path))
+								(else (:set paths 0u32)))))
+
+					(if paths.eqz?
+						(then (return 0u32)))
+					(:set prior control)
+					(:set block here/parent)
+
+					(if (:not? (call statement_can_run &nodes &statements prior block))
 						(@doc "A terminal prefix in the enclosing block can exclude the whole control.")
-						((call statement_can_run &nodes &statements
-							prior block).not)
 						(then (return 0u32)))))
+
 			(let-mut stop use)
-			(if back_edge (then (stop.set -1i32)))
-			(return (call retained_owner_paths &nodes &statements
-				&expressions moved paths
-				nodes[prior.to-u32]/next_sibling stop))))
+			(if back_edge
+				(then (:set stop -1i32)))
+			(return
+				(call retained_owner_paths
+					&nodes
+					&statements
+					&expressions
+					moved
+					paths
+					nodes[prior.to-u32]/next_sibling
+					stop))))
 
-	(fn unavailable_owner_reason
+	(fn unavailable_owner_reason (params (kind u32)) (returns DiagnosticReason)
 		(@doc "Distinguish a move from uninitialized storage and a consuming native operation using the checked origin.")
-		(params (kind u32)) (returns u32)
 		(body
-			(if
+			(if (:eq? kind aggregate_unfilled_value)
 				(@doc "An owning allocation starts unfilled until its first whole-value assignment.")
-				(kind.eq aggregate_unfilled_value)
-				(then (return uninitialized_owner)))
-			(if
-				(@doc "A native consuming argument need not leave a receiving owner in Wove.")
-				(kind.eq (call native_handle_consume_kind))
-				(then (return consumed_owner)))
-			(return use_after_move)))
+				(then (return DiagnosticReason:UninitializedOwner)))
 
-	(fn owner_transfer_site
+			(if (:eq? kind (call native_handle_consume_kind))
+				(@doc "A native consuming argument need not leave a receiving owner in Wove.")
+				(then (return DiagnosticReason:ConsumedOwner)))
+
+			(return DiagnosticReason:UseAfterMove)))
+
+	(fn owner_transfer_site (params (nodes &[]SourceNode) (expressions &[]ScalarExpression) (index i32)) (returns i32)
 		(@doc "Use the entire move as related context, even when an unwrap captured its source slot separately.")
-		(params (nodes &[]SourceNode) (expressions &[]ScalarExpression) (index i32))
-		(returns i32)
 		(body
 			(let parent nodes[index.to-u32]/parent)
-			(if
+
+			(if (:eq? expressions[parent.to-u32]/kind (call optional_unwrap_kind))
 				(@doc "Only a capture nested under an unwrap is smaller than the original move.")
-				(u32:eq expressions[parent.to-u32]/kind (call optional_unwrap_kind))
 				(then (return parent)))
+
 			(return index)))
 
 	(struct TransferPlace
 		(@doc "Track the root binding and optional field path of a place consumed by a move or native call.")
-		(fields (target i32) (path i32)))
+		(fields
+			(target i32)
+			(path i32)))
 
-	(fn owner_transfer_place
+	(fn owner_transfer_place (params (expressions &[]ScalarExpression) (row ScalarExpression)) (returns TransferPlace)
 		(@doc "Recover the original binding and field path from a move or consuming native argument.")
-		(params (expressions &[]ScalarExpression) (row ScalarExpression))
-		(returns TransferPlace)
 		(body
-			(if
+			(if (:ne? row/kind (call native_handle_consume_kind))
 				(@doc "Evaluating moves already carry the original slot identity.")
-				(row/kind.not-eq (call native_handle_consume_kind))
-				(then (return (TransferPlace:new
-					(target row/target) (path row/projection)))))
+				(then (return (TransferPlace:new (target row/target) (path row/projection)))))
+
 			(let place row/first)
 			(let pointer expressions[place.to-u32])
-			(if
+
+			(if (:eq? pointer/kind 52u32)
 				(@doc "A consumed field belongs to the local at the start of its projection.")
-				(pointer/kind.eq 52u32)
 				(then
 					(let root expressions[pointer/projection.to-u32])
 					(return (TransferPlace:new (target root/target) (path place)))))
+
 			(return (TransferPlace:new (target pointer/target) (path -1i32)))))
 
-	(fn transfer_overlaps
+	(fn transfer_overlaps (params (nodes &[]SourceNode) (expressions &[]ScalarExpression) (moved TransferPlace) (target i32) (place i32) (whole_only bool) (ancestor_only bool)) (returns bool)
 		(@doc "Compare an owner transfer only with paths rooted at the same binding.")
-		(params (nodes &[]SourceNode) (expressions &[]ScalarExpression)
-			(moved TransferPlace) (target i32) (place i32) (whole_only bool) (ancestor_only bool))
-		(returns bool)
 		(body
 			(let path moved/path)
-			(if
-				(@doc "A whole-only read tolerates vacancies in individual fields.")
-				((moved/target.not-eq target).or
-					(whole_only.and path.not-ltz))
-				(then (return false)))
-			(if
-				(@doc "A field replacement needs its enclosing storage even when the field itself is vacant.")
-				ancestor_only
-				(then (return (call path_covers &nodes
-					&expressions path place true))))
-			(return (call paths_overlap &nodes &expressions
-				place path))))
 
-	(fn unavailable_owner_site
+			(if (:or? (:ne? moved/target target) (:and? whole_only path.not-ltz?))
+				(@doc "A whole-only read tolerates vacancies in individual fields.")
+				(then (return false)))
+
+			(if ancestor_only
+				(@doc "A field replacement needs its enclosing storage even when the field itself is vacant.")
+				(then (return (call path_covers &nodes &expressions path place true))))
+
+			(return (call paths_overlap &nodes &expressions place path))))
+
+	(fn unavailable_owner_site (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (target i32) (place i32) (whole_only bool) (ancestor_only bool) (site i32) (statement i32)) (returns i32)
 		(@doc "Find where this overlapping owner place became unavailable on a continuing path.")
-		(params (nodes &[]SourceNode) (statements &[]ScalarStatement)
-			(expressions &[]ScalarExpression) (target i32) (place i32) (whole_only bool) (ancestor_only bool) (site i32) (statement i32))
-		(returns i32)
 		(body
 			(let-mut cursor target.inc)
-			(while
+
+			(while (:lt? cursor site)
 				(@doc "Check moves and unfilled allocations in their original source order.")
-				(cursor.lt site)
 				(body
 					(let row expressions[cursor.to-u32])
 					(let kind row/kind)
+
 					(if
+						(:or?
+							(:eq? kind aggregate_unfilled_value)
+							(:or?
+								(call is_owner_take kind)
+								(:eq? kind (call native_handle_consume_kind))))
 						(@doc "Unfilled allocations, moves, and consuming arguments make a slot unavailable until assignment.")
-						((kind.eq aggregate_unfilled_value).or
-							((call is_owner_take kind).or (kind.eq (call native_handle_consume_kind))))
 						(then
 							(let moved (call owner_transfer_place &expressions row))
+
 							(if
+								(call transfer_overlaps
+									&nodes
+									&expressions
+									moved
+									target
+									place
+									whole_only
+									ancestor_only)
 								(@doc "A sibling field has a different path and is still available.")
-								(call transfer_overlaps &nodes &expressions
-									moved target place whole_only ancestor_only)
 								(then
 									(if
+										(:and?
+											(call conditional_transfer_reaches
+												&nodes
+												&expressions
+												cursor
+												site)
+											(call has_path
+												(call native_transfer_paths
+													&nodes
+													&statements
+													&expressions
+													moved
+													cursor
+													statement
+													false)
+												next_path))
 										(@doc "Only a move that can run and reach this use affects its ownership.")
-										((call conditional_transfer_reaches &nodes
-											&expressions cursor site).and
-											(call has_path (call native_transfer_paths &nodes
-												&statements &expressions
-												moved cursor statement false) next_path))
-										(then (return (call owner_transfer_site &nodes &expressions cursor))))))))
-					(cursor.set cursor.inc)))
+										(then
+											(return
+												(call owner_transfer_site
+													&nodes
+													&expressions
+													cursor))))))))
+
+					(:set cursor cursor.inc)))
+
 			(return -1i32)))
 
-	(fn consumption_on_back_edge
+	(fn consumption_on_back_edge (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (loop i32) (block i32) (limit i32)) (returns i32)
 		(@doc `Find a consuming argument that can reach the next iteration with an outer owner missing.
 
 		A local introduced inside the loop is recreated before its next use.
 		Transfers in return paths never reach the back edge.`)
-		(params (nodes &[]SourceNode) (statements &[]ScalarStatement)
-			(expressions &[]ScalarExpression) (loop i32) (block i32) (limit i32))
-		(returns i32)
 		(body
 			(let-mut cursor loop)
-			(if
+
+			(if (:eq? statements[loop.to-u32]/kind for_statement)
 				(@doc "A for prepares its source once, so only transfers in its body can repeat.")
-				(u32:eq statements[loop.to-u32]/kind for_statement)
-				(then (cursor.set block)))
+				(then (:set cursor block)))
+
 			(let end nodes[block.to-u32]/end)
-			(while
+
+			(while (:and? (:lt? cursor limit) (:lt? nodes[cursor.to-u32]/start end))
 				(@doc "Inspect the repeating part of the loop.")
-				((cursor.lt limit).and
-					(u32:lt nodes[cursor.to-u32]/start end))
 				(body
 					(let row expressions[cursor.to-u32])
+
 					(if
-						(@doc "Only a transfer of an enclosing local can deplete the next iteration's owners.")
-						((row/kind.eq (call native_handle_consume_kind)).or
+						(:or?
+							(:eq? row/kind (call native_handle_consume_kind))
 							(call is_owner_take row/kind))
+						(@doc "Only a transfer of an enclosing local can deplete the next iteration's owners.")
 						(then
 							(let moved (call owner_transfer_place &expressions row))
 							(let name moved/target)
+
 							(if
+								(:and?
+									(:lt? name loop)
+									(:and?
+										(call conditional_transfer_reaches
+											&nodes
+											&expressions
+											cursor
+											block)
+										(call repeats_loop
+											(call native_transfer_paths
+												&nodes
+												&statements
+												&expressions
+												moved
+												cursor
+												block
+												true))))
 								(@doc "Use the loop body as the scope reached by a continuing back edge.")
-								((name.lt loop).and
-									((call conditional_transfer_reaches &nodes
-										&expressions cursor block).and
-										(call repeats_loop (call native_transfer_paths &nodes &statements
-											&expressions moved cursor block true))))
-								(then (return (call owner_transfer_site &nodes &expressions cursor))))))
-					(cursor.set cursor.inc)))
+								(then
+									(return (call owner_transfer_site &nodes &expressions cursor))))))
+
+					(:set cursor cursor.inc)))
+
 			(return -1i32))))

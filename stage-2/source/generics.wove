@@ -1,14 +1,12 @@
 (module source_generics
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(@doc `Read explicit generic parameters and classify exact constant and function arguments.`)
+	(@doc "Read explicit generic parameters and classify exact constant and function arguments.")
 
-	(use wove-file "../diagnostics/context.wove" (only (value invalid_integer_spelling) (value integer_literal_out_of_range) (value generic_constant_argument_required)))
+	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason)))
 	(use wove-file "./scan.wove" (only is_wove_name is_value_name (type SourceNode)))
 	(use wove-file "./module.wove" (only form_parts next_form_operand validate_form_metadata))
-
 	(use wove-file "./functions.wove" (only collect_function_fields))
-
 	(use wove-file "./types.wove" (only builtin_type_keyword is_reserved_type_name))
 	(use wove-file "./integer_words.wove" (only integer_atom))
 	(use wove-file "./literals.wove" (only integer_scalar read_integer_magnitude integer_bound_type))
@@ -24,10 +22,22 @@
 
 	(struct GenericParameter
 		(@doc "Distinguish an authored type parameter from a constant parameter and retain its declaration span.")
-		(fields (name i32) (kind u32) (start u32) (end u32) (error u32)))
+		(fields
+			(name i32)
+			(kind u32)
+			(start u32)
+			(end u32)
+			(error u32)))
+
 	(struct GenericConstant
 		(@doc "Carry a checked specialization value or its failure span, retaining an identified i32 literal reason for computed-binding consumers.")
-		(fields (argument_reason u32) (value u32) (start u32) (end u32) (error u32) (literal_reason u32)))
+		(fields
+			(argument_reason DiagnosticReason)
+			(value u32)
+			(start u32)
+			(end u32)
+			(error u32)
+			(literal_reason DiagnosticReason)))
 
 	(let checked_type_operand 1u8)
 	(let checked_i32_operand 2u8)
@@ -44,388 +54,518 @@
 	(let normalized_i32_literal -3i32)
 	(let normalized_u32_literal -4i32)
 
-	(fn generic_i32_value
+	(fn generic_i32_value (params (bits u32)) (returns i32)
 		(@doc "Recover a signed constant from its checked bits without an out-of-range conversion.")
-		(params (bits u32)) (returns i32)
 		(body
-			(if
+			(if (:lt? 2147483647u32 bits)
 				(@doc "Negative values are one less than the complement of their magnitude.")
-				(2147483647u32.lt bits)
-				(then (return (-1i32.sub (4294967295u32.sub bits).to-i32))))
+				(then (return (:sub -1i32 (:to-i32 (:sub 4294967295u32 bits))))))
+
 			(return bits.to-i32)))
 
-	(fn with_generic_operand
+	(fn with_generic_operand (params (node SourceNode) (kind u8) (value u32)) (returns SourceNode)
 		(@doc "Attach a checked operand to a compiler-owned node without changing its original span or links.")
-		(params (node SourceNode) (kind u8) (value u32)) (returns SourceNode)
 		(body
-			(return (SourceNode:new (kind node/kind)
-				(start node/start) (end node/end)
-				(parent node/parent) (first_child node/first_child)
-				(next_sibling node/next_sibling)
-				(bridge_project node/bridge_project) (bridge_default node/bridge_default)
-				(generic_kind kind) (generic_value value) (generic_type node/generic_type)
-				(c_ordinal node/c_ordinal)))))
+			(return
+				(SourceNode:new
+					(kind node/kind)
+					(start node/start)
+					(end node/end)
+					(parent node/parent)
+					(first_child node/first_child)
+					(next_sibling node/next_sibling)
+					(bridge_project node/bridge_project)
+					(bridge_default node/bridge_default)
+					(generic_kind kind)
+					(generic_value value)
+					(generic_type node/generic_type)
+					(c_ordinal node/c_ordinal)))))
 
-	(fn with_checked_generic_argument
+	(fn with_checked_generic_argument (params (node SourceNode) (kind u8) (type u32) (value u32)) (returns SourceNode)
 		(@doc "Retain the authoritative normalized argument's kind, exact type and value without changing its authored bytes or links.")
-		(params (node SourceNode) (kind u8) (type u32) (value u32)) (returns SourceNode)
 		(body
 			(let-mut checked (call with_generic_operand node kind value))
-			(checked/generic_type.set type)
+			(:set checked/generic_type type)
 			(return checked)))
 
-	(fn function_generic_list
+	(fn function_generic_list (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns i32)
 		(@doc "Find a function's optional explicit generic list before its ordinary signature fields.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns i32)
 		(body
 			(let parts (call form_parts &source &nodes node))
 			(let operand parts/operands)
+
 			(if
+				(:and?
+					(:lt? -1i32 parts/name)
+					(:and?
+						(:lt? -1i32 operand)
+						(call has_generic_head &source &nodes nodes[operand.to-u32])))
 				(@doc "Only a named function whose first ordinary field is generic is a template.")
-				((-1i32.lt parts/name).and
-					((-1i32.lt operand).and
-						(call has_generic_head &source &nodes
-							nodes[operand.to-u32])))
 				(then (return operand)))
+
 			(return -1i32)))
 
-	(fn generic_spelling
+	(fn generic_spelling (params (source &[]u8) (node SourceNode) (word &[]u8)) (returns bool)
 		(@doc "Compare an ordinary source atom to a generic syntax keyword.")
-		(params (source &[]u8) (node SourceNode) (word &[]u8)) (returns bool)
 		(body
-			(return ((node/kind.eq 1u32).and
-				(call same_bytes &source node/start node/end
-					&word 0u32 word.len)))))
+			(return
+				(:and?
+					(:eq? node/kind 1u32)
+					(call same_bytes &source node/start node/end &word 0u32 word.len)))))
 
-	(fn has_generic_head
+	(fn has_generic_head (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
 		(@doc "Recognize a generic list at the position before a record's fields.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
 		(body
-			(return ((node/kind.eq 40u32).and
-				(call generic_spelling &source
-					nodes[node/first_child.to-u32] &generic_head)))))
+			(return
+				(:and?
+					(:eq? node/kind 40u32)
+					(call generic_spelling &source nodes[node/first_child.to-u32] &generic_head)))))
 
-	(fn has_specialization_head
+	(fn has_specialization_head (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
 		(@doc "Recognize the explicit type application form.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
 		(body
-			(return ((node/kind.eq 40u32).and
-				(call generic_spelling &source
-					nodes[node/first_child.to-u32] &specialization_head)))))
+			(return
+				(:and?
+					(:eq? node/kind 40u32)
+					(call generic_spelling
+						&source
+						nodes[node/first_child.to-u32]
+						&specialization_head)))))
 
-	(fn generic_parameter_at
+	(fn generic_parameter_at (params (node SourceNode) (name i32) (kind u32) (error u32)) (returns GenericParameter)
 		(@doc "Keep the parameter's kind and the source span of its validation result.")
-		(params (node SourceNode) (name i32) (kind u32) (error u32)) (returns GenericParameter)
 		(body
-			(return (GenericParameter:new (name name) (kind kind)
-				(start node/start) (end node/end) (error error)))))
+			(return
+				(GenericParameter:new
+					(name name)
+					(kind kind)
+					(start node/start)
+					(end node/end)
+					(error error)))))
 
-	(fn parameter_kind
+	(fn parameter_kind (params (source &[]u8) (node SourceNode)) (returns u32)
 		(@doc "Distinguish the type, const, and fn parameter declaration tags.")
-		(params (source &[]u8) (node SourceNode)) (returns u32)
 		(body
-			(if (call generic_spelling &source node &type_parameter) (then (return 1u32)))
-			(if (call generic_spelling &source node &const_parameter) (then (return 2u32)))
-			(if
+			(if (call generic_spelling &source node &type_parameter)
+				(then (return 1u32)))
+			(if (call generic_spelling &source node &const_parameter)
+				(then (return 2u32)))
+
+			(if (call generic_spelling &source node &operation_parameter)
 				(@doc "A function parameter is a compile-time operation with no runtime slot.")
-				(call generic_spelling &source node &operation_parameter)
 				(then (return generic_operation_kind)))
+
 			(return 0u32)))
 
-	(fn is_checked_non_type_operand
+	(fn is_checked_non_type_operand (params (annotation u8)) (returns bool)
 		(@doc "Recognize a substituted constant or operation that cannot fall through to a type or module binding.")
-		(params (annotation u8)) (returns bool)
-		(body (return ((annotation.eq checked_i32_operand).or
-			((annotation.eq checked_bool_operand).or
-				((annotation.eq checked_enum_operand).or
-					((annotation.eq checked_operation_operand).or
-						(annotation.eq checked_u32_operand))))))))
-
-	(fn constant_parameter_kind
-		(@doc "Classify a built-in constant type or a name to resolve in the defining module.")
-		(params (source &[]u8) (node SourceNode)) (returns u32)
 		(body
-			(if (node/kind.not-eq 1u32) (then (return 0u32)))
+			(return
+				(:or?
+					(:eq? annotation checked_i32_operand)
+					(:or?
+						(:eq? annotation checked_bool_operand)
+						(:or?
+							(:eq? annotation checked_enum_operand)
+							(:or?
+								(:eq? annotation checked_operation_operand)
+								(:eq? annotation checked_u32_operand))))))))
+
+	(fn constant_parameter_kind (params (source &[]u8) (node SourceNode)) (returns u32)
+		(@doc "Classify a built-in constant type or a name to resolve in the defining module.")
+		(body
+			(if (:ne? node/kind 1u32)
+				(then (return 0u32)))
 			(let start node/start)
-			(let type (call builtin_type_keyword &source
-				start (node/end.sub start)))
-			(if (type.eq 5u32) (then (return 2u32)))
-			(if (type.eq 11u32) (then (return generic_u32_kind)))
-			(if (type.eq 12u32) (then (return generic_bool_kind)))
+			(let type (call builtin_type_keyword &source start (:sub node/end start)))
+			(if (:eq? type 5u32)
+				(then (return 2u32)))
+			(if (:eq? type 11u32)
+				(then (return generic_u32_kind)))
+			(if (:eq? type 12u32)
+				(then (return generic_bool_kind)))
 			(let end node/end)
+
 			(if
+				(:and?
+					(call is_wove_name &source node)
+					(:not? (call is_reserved_type_name &source start end)))
 				(@doc "Only a non-reserved identifier can name a fieldless enum.")
-				((call is_wove_name &source node).and
-					((call is_reserved_type_name &source start end).not))
 				(then (return generic_enum_kind)))
+
 			(return 0u32)))
 
-	(fn generic_argument_kind
+	(fn generic_argument_kind (params (source &[]u8) (nodes &[]SourceNode) (parameter SourceNode)) (returns u32)
 		(@doc "Read a validated parameter's exact application kind for checking and hashing.")
-		(params (source &[]u8) (nodes &[]SourceNode) (parameter SourceNode)) (returns u32)
 		(body
 			(let head nodes[parameter/first_child.to-u32])
 			(let kind (call parameter_kind &source head))
-			(if (kind.not-eq 2u32) (then (return kind)))
-			(return (call constant_parameter_kind &source
-				nodes[(call constant_type_operand &source
-					&nodes parameter).to-u32]))))
+			(if (:ne? kind 2u32)
+				(then (return kind)))
+			(return
+				(call constant_parameter_kind
+					&source
+					nodes[(:to-u32 (call constant_type_operand &source &nodes parameter))]))))
 
-	(fn constant_type_operand
+	(fn constant_type_operand (params (source &[]u8) (nodes &[]SourceNode) (parameter SourceNode)) (returns i32)
 		(@doc "Locate the declared type of a syntactically checked constant parameter.")
-		(params (source &[]u8) (nodes &[]SourceNode) (parameter SourceNode)) (returns i32)
 		(body
 			(let parts (call form_parts &source &nodes parameter))
 			(return parts/operands)))
 
-	(fn is_i32_spelling
+	(fn is_i32_spelling (params (source &[]u8) (start u32) (end u32)) (returns bool)
 		(@doc "Check the exact builtin type spelling over a byte interval.")
-		(params (source &[]u8) (start u32) (end u32)) (returns bool)
-		(body (return ((call builtin_type_keyword &source
-			start (end.sub start)).eq 5u32))))
+		(body
+			(return (:eq? (call builtin_type_keyword &source start (:sub end start)) 5u32))))
 
-	(fn read_generic_parameter
+	(fn read_generic_parameter (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns GenericParameter)
 		(@doc "Check a type, exact constant, or function declaration and preserve its original parameter name.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns GenericParameter)
 		(body
 			(let parts (call form_parts &source &nodes node))
 			(let head parts/head)
 			(let name parts/name)
-			(if
+
+			(if (:or? head.ltz? name.ltz?)
 				(@doc "A generic parameter is a tagged form with a bare name operand.")
-				(head.ltz.or name.ltz)
 				(then (return (call generic_parameter_at node -1i32 0u32 22u32))))
+
 			(let kind (call parameter_kind &source nodes[head.to-u32]))
-			(if
+
+			(if kind.eqz?
 				(@doc "Only the supported parameter kinds have explicit argument syntax.")
-				kind.eqz
 				(then (return (call generic_parameter_at nodes[head.to-u32] -1i32 0u32 22u32))))
+
 			(let selected (call validate_form_metadata &source &nodes node parts))
-			(if
+
+			(if selected/error.gtz?
 				(@doc "Generic parameters cannot change by target selection.")
-				selected/error.gtz
-				(then (return (GenericParameter:new (name -1i32) (kind 0u32)
-					(start selected/start) (end selected/end)
-					(error selected/error)))))
+				(then
+					(return
+						(GenericParameter:new
+							(name -1i32)
+							(kind 0u32)
+							(start selected/start)
+							(end selected/end)
+							(error selected/error)))))
+
 			(let spelling nodes[name.to-u32])
 			(let start spelling/start)
 			(let end spelling/end)
+
 			(if
-				(@doc "A parameter name cannot shadow a built-in type spelling.")
-				(((call is_wove_name &source spelling).not).or
+				(:or?
+					(:not? (call is_wove_name &source spelling))
 					(call is_reserved_type_name &source start end))
+				(@doc "A parameter name cannot shadow a built-in type spelling.")
 				(then (return (call generic_parameter_at spelling -1i32 0u32 22u32))))
-			(if
+
+			(if (:and? (:ne? kind 1u32) (:not? (call is_value_name &source spelling)))
 				(@doc "Generic value and operation parameters cannot hide Boolean literal keywords.")
-				((kind.not-eq 1u32).and ((call is_value_name &source spelling).not))
 				(then (return (call generic_parameter_at spelling -1i32 0u32 22u32))))
+
 			(let type parts/operands)
-			(if
+
+			(if (:ne? kind 2u32)
 				(@doc "A type parameter has no annotation; a compile-time operation may declare one exact fn-type requirement without becoming a runtime value.")
-				(kind.not-eq 2u32)
 				(then
-					(if
+					(if type.not-ltz?
 						(@doc "Preserve untyped operations while admitting only the existing signature vocabulary in the optional requirement slot.")
-						type.not-ltz
 						(then
 							(let requirement nodes[type.to-u32])
 							(let shape (call form_parts &source &nodes requirement))
+
 							(if
+								(:or?
+									(:or? (:ne? kind generic_operation_kind) shape/head.ltz?)
+									(:not?
+										(call generic_spelling
+											&source
+											nodes[shape/head.to-u32]
+											&operation_signature)))
 								(@doc "Only an operation accepts a complete fn-type form as its single annotation.")
-								(((kind.not-eq generic_operation_kind).or shape/head.ltz).or
-									((call generic_spelling &source nodes[shape/head.to-u32] &operation_signature).not))
-								(then (return (call generic_parameter_at requirement -1i32 0u32 22u32))))
-							(let selected_requirement (call validate_form_metadata &source &nodes requirement shape))
-							(if
+								(then
+									(return
+										(call generic_parameter_at requirement -1i32 0u32 22u32))))
+
+							(let selected_requirement
+								(call validate_form_metadata &source &nodes requirement shape))
+
+							(if selected_requirement/error.gtz?
 								(@doc "The signature annotation shares the declaration's selection and cannot hide its contract through metadata.")
-								selected_requirement/error.gtz
-								(then (return (GenericParameter:new (name -1i32) (kind 0u32)
-									(start selected_requirement/start) (end selected_requirement/end) (error selected_requirement/error)))))
-							(let signature (call collect_function_fields &source &nodes shape/operands false))
-							(if
+								(then
+									(return
+										(GenericParameter:new
+											(name -1i32)
+											(kind 0u32)
+											(start selected_requirement/start)
+											(end selected_requirement/end)
+											(error selected_requirement/error)))))
+
+							(let signature
+								(call collect_function_fields &source &nodes shape/operands false))
+
+							(if signature/error.gtz?
 								(@doc "Validate repeated or unknown signature fields even when no specialization is requested.")
-								signature/error.gtz
-								(then (return (call generic_parameter_at nodes[signature/site.to-u32] -1i32 0u32 signature/error))))
+								(then
+									(return
+										(call generic_parameter_at
+											nodes[signature/site.to-u32]
+											-1i32
+											0u32
+											signature/error))))
+
 							(if
+								(:or?
+									(:or? signature/params.ltz? signature/result.ltz?)
+									signature/body.not-ltz?)
 								(@doc "A required fn-type declares params and returns but never a body or native target.")
-								((signature/params.ltz.or signature/result.ltz).or signature/body.not-ltz)
-								(then (return (call generic_parameter_at requirement -1i32 0u32 22u32))))
-							(let returned (call form_parts &source &nodes nodes[signature/result.to-u32]))
-							(if
+								(then
+									(return
+										(call generic_parameter_at requirement -1i32 0u32 22u32))))
+
+							(let returned
+								(call form_parts &source &nodes nodes[signature/result.to-u32]))
+
+							(if returned/operands.ltz?
 								(@doc "The unnamed requirement has one result type and no provenance clause, even before a specialization is requested.")
-								returned/operands.ltz
-								(then (return (call generic_parameter_at nodes[signature/result.to-u32] -1i32 0u32 23u32))))
-							(if
+								(then
+									(return
+										(call generic_parameter_at
+											nodes[signature/result.to-u32]
+											-1i32
+											0u32
+											23u32))))
+
+							(if nodes[returned/operands.to-u32]/next_sibling.not-ltz?
 								(@doc "A result provenance clause cannot appear in the unnamed signature's single type slot.")
-								nodes[returned/operands.to-u32]/next_sibling.not-ltz
-								(then (return (call generic_parameter_at nodes[signature/result.to-u32] -1i32 0u32 23u32))))
+								(then
+									(return
+										(call generic_parameter_at
+											nodes[signature/result.to-u32]
+											-1i32
+											0u32
+											23u32))))
+
 							(let extra (call next_form_operand &source &nodes requirement))
-							(if extra.not-ltz (then (return (call generic_parameter_at nodes[extra.to-u32] -1i32 0u32 22u32))))))
+							(if extra.not-ltz?
+								(then
+									(return
+										(call generic_parameter_at
+											nodes[extra.to-u32]
+											-1i32
+											0u32
+											22u32))))))
+
 					(return (call generic_parameter_at node name kind 0u32))))
-			(if type.ltz (then (return (call generic_parameter_at node -1i32 0u32 22u32))))
+
+			(if type.ltz?
+				(then (return (call generic_parameter_at node -1i32 0u32 22u32))))
 			(let declared nodes[type.to-u32])
 			(let constant (call constant_parameter_kind &source declared))
-			(if
+
+			(if constant.eqz?
 				(@doc "A constant annotation must name a supported exact value type.")
-				constant.eqz
 				(then (return (call generic_parameter_at declared -1i32 0u32 23u32))))
+
 			(let extra (call next_form_operand &source &nodes declared))
-			(if (-1i32.lt extra) (then (return (call generic_parameter_at nodes[extra.to-u32] -1i32 0u32 22u32))))
+			(if (:lt? -1i32 extra)
+				(then (return (call generic_parameter_at nodes[extra.to-u32] -1i32 0u32 22u32))))
 			(return (call generic_parameter_at node name constant 0u32))))
 
-	(fn constant_at
+	(fn constant_at (params (node SourceNode) (bits u32) (error u32)) (returns GenericConstant)
 		(@doc "Keep the checked constant or its originating argument span.")
-		(params (node SourceNode) (bits u32) (error u32)) (returns GenericConstant)
 		(body
-			(return (GenericConstant:new (argument_reason 0u32) (value bits) (start node/start)
-				(end node/end) (error error) (literal_reason 0u32)))))
+			(return
+				(GenericConstant:new
+					(argument_reason DiagnosticReason:None)
+					(value bits)
+					(start node/start)
+					(end node/end)
+					(error error)
+					(literal_reason DiagnosticReason:None)))))
 
-	(fn normalize_generic_word
+	(fn normalize_generic_word (params (source &[]u8) (node SourceNode) (start u32) (end u32) (type u32)) (returns GenericConstant)
 		(@doc "Normalize one exact i32 or u32 literal after checking its own type bounds.")
-		(params (source &[]u8) (node SourceNode) (start u32) (end u32) (type u32)) (returns GenericConstant)
 		(body
 			(let spelling (call integer_scalar &source start end type))
 			(let digits spelling/digits)
-			(if
+
+			(if spelling/issue.gtz?
 				(@doc "The exact i32 validator distinguishes malformed spelling from a complete out-of-range value.")
-				spelling/issue.gtz
 				(then
 					(let-mut rejected (call constant_at node 0u32 25u32))
-					(rejected/literal_reason.set invalid_integer_spelling)
-					(if (spelling/issue.eq 2u32) (then (rejected/literal_reason.set integer_literal_out_of_range)))
+					(:set rejected/literal_reason DiagnosticReason:InvalidIntegerSpelling)
+					(if (:eq? spelling/issue 2u32)
+						(then
+							(:set rejected/literal_reason DiagnosticReason:IntegerLiteralOutOfRange)))
 					(return rejected)))
-			(let magnitude (call read_integer_magnitude &source
-				digits end spelling/radix false))
+
+			(let magnitude (call read_integer_magnitude &source digits end spelling/radix false))
 			(let-mut value magnitude/low)
-			(if spelling/negative (then (value.set (0u32.sub value))))
+			(if spelling/negative
+				(then (:set value (:sub 0u32 value))))
 			(return (call constant_at node value 0u32))))
 
-	(fn word_type_failure
+	(fn word_type_failure (params (node SourceNode) (contextual_type bool) (type u32) (tag_known bool)) (returns GenericConstant)
 		(@doc "Retain only the existing required-i32 type-tag failure; metadata, missing operands, malformed words and range validation keep their separate outcomes.")
-		(params (node SourceNode) (contextual_type bool) (type u32) (tag_known bool)) (returns GenericConstant)
 		(body
 			(let-mut rejected (call constant_at node 0u32 23u32))
-			(if (contextual_type.not.and ((type.eq 5u32).and tag_known)) (then (rejected/argument_reason.set generic_constant_argument_required)))
+			(if (:and? contextual_type.not? (:and? (:eq? type 5u32) tag_known))
+				(then
+					(:set rejected/argument_reason DiagnosticReason:GenericConstantArgumentRequired)))
 			(return rejected)))
 
-	(fn read_word_constant
+	(fn read_word_constant (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (contextual_type bool) (type u32)) (returns GenericConstant)
 		(@doc "Read an exact word literal, admitting a bare number only when the site supplies its type.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (contextual_type bool) (type u32)) (returns GenericConstant)
 		(body
-			(if
+			(if (:eq? node/kind 40u32)
 				(@doc "An explicit literal form contains one bare magnitude and keeps the original argument span.")
-				(node/kind.eq 40u32)
 				(then
 					(let parts (call form_parts &source &nodes node))
 					(let head nodes[parts/head.to-u32])
 					(let operand parts/operands)
-					(let head_type (call builtin_type_keyword &source head/start (head/end.sub head/start)))
-					(if
+					(let head_type
+						(call builtin_type_keyword &source head/start (:sub head/end head/start)))
+
+					(if (:or? operand.ltz? (:ne? head_type type))
 						(@doc "A form with a different exact type or an operation is not a literal.")
-						(operand.ltz.or (head_type.not-eq type))
-						(then (return (call word_type_failure node contextual_type type (operand.not-ltz.and head_type.gtz)))))
+						(then
+							(return
+								(call word_type_failure
+									node
+									contextual_type
+									type
+									(:and? operand.not-ltz? head_type.gtz?)))))
+
 					(let selected (call validate_form_metadata &source &nodes node parts))
-					(if
+
+					(if selected/error.gtz?
 						(@doc "Selection pragmas cannot remove a compile-time literal operand.")
-						selected/error.gtz
-						(then (return (GenericConstant:new (argument_reason 0u32) (value 0u32)
-							(start selected/start) (end selected/end)
-							(error selected/error) (literal_reason 0u32)))))
+						(then
+							(return
+								(GenericConstant:new
+									(argument_reason DiagnosticReason:None)
+									(value 0u32)
+									(start selected/start)
+									(end selected/end)
+									(error selected/error)
+									(literal_reason DiagnosticReason:None)))))
+
 					(let literal nodes[operand.to-u32])
-					(if
+
+					(if (:or? (:ne? literal/kind 1u32) (:lt? -1i32 literal/next_sibling))
 						(@doc "The literal form takes exactly one raw numeric operand.")
-						((literal/kind.not-eq 1u32).or
-							(-1i32.lt literal/next_sibling))
 						(then (return (call constant_at node 0u32 23u32))))
-					(return (call normalize_generic_word &source node
-						literal/start literal/end type))))
-			(if (node/kind.not-eq 1u32) (then (return (call constant_at node 0u32 23u32))))
+
+					(return
+						(call normalize_generic_word &source node literal/start literal/end type))))
+
+			(if (:ne? node/kind 1u32)
+				(then (return (call constant_at node 0u32 23u32))))
 			(let start node/start)
 			(let end node/end)
 			(let bound_type (call integer_bound_type &source start end))
-			(if
+
+			(if bound_type.gtz?
 				(@doc "A bound has its own exact type even when an extent or generic argument provides context.")
-				bound_type.gtz
 				(then
-					(if (bound_type.not-eq type) (then (return (call word_type_failure node contextual_type type true))))
+					(if (:ne? bound_type type)
+						(then (return (call word_type_failure node contextual_type type true))))
 					(return (call normalize_generic_word &source node start end type))))
+
 			(let atom (call integer_atom &source start end))
 			(let suffix atom/end)
-			(if
+
+			(if (:and? contextual_type (:eq? suffix end))
 				(@doc "The declared exact word type supplies the type of an unsuffixed number.")
-				(contextual_type.and (suffix.eq end))
 				(then (return (call normalize_generic_word &source node start end type))))
-			(let suffix_type (call builtin_type_keyword &source suffix (end.sub suffix)))
-			(if
+
+			(let suffix_type (call builtin_type_keyword &source suffix (:sub end suffix)))
+
+			(if (:or? (:not-lt? atom/digits suffix) (:ne? suffix_type type))
 				(@doc "Without a contextual type, the atom must carry the requested exact suffix.")
-				((atom/digits.not-lt suffix).or (suffix_type.not-eq type))
-				(then (return (call word_type_failure node contextual_type type ((atom/digits.lt suffix).and suffix_type.gtz)))))
+				(then
+					(return
+						(call word_type_failure
+							node
+							contextual_type
+							type
+							(:and? (:lt? atom/digits suffix) suffix_type.gtz?)))))
+
 			(return (call normalize_generic_word &source node start suffix type))))
 
-
-	(fn read_i32_constant
+	(fn read_i32_constant (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (contextual_type bool)) (returns GenericConstant)
 		(@doc "Read an exact signed constant without changing the existing generic i32 contract.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (contextual_type bool))
-		(returns GenericConstant)
-		(body (return (call read_word_constant &source &nodes node contextual_type 5u32))))
-
-	(fn read_u32_constant
-		(@doc "Read a full-width unsigned constant or a bare array extent with an explicit contextual type.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (contextual_type bool))
-		(returns GenericConstant)
-		(body (return (call read_word_constant &source &nodes node contextual_type 11u32))))
-
-	(fn read_generic_u32
-		(@doc "Require the exact u32 type in an unsigned generic constant argument.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode))
-		(returns GenericConstant)
-		(body (return (call read_u32_constant &source &nodes node false))))
-
-	(fn read_generic_i32
-		(@doc "Require the exact i32 type in a generic constant argument.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode))
-		(returns GenericConstant)
-		(body (return (call read_i32_constant &source &nodes
-			node false))))
-
-	(fn read_generic_bool
-		(@doc "Normalize one explicit bool literal to a checked zero or one without losing its source span.")
-		(@expect (tests "stage-2/generic_booleans/cases.tsv") (issues "gh:wove-lang/wove:99"))
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns GenericConstant)
 		(body
-			(if (node/kind.eq 1u32)
+			(return (call read_word_constant &source &nodes node contextual_type 5u32))))
+
+	(fn read_u32_constant (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (contextual_type bool)) (returns GenericConstant)
+		(@doc "Read a full-width unsigned constant or a bare array extent with an explicit contextual type.")
+		(body
+			(return (call read_word_constant &source &nodes node contextual_type 11u32))))
+
+	(fn read_generic_u32 (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns GenericConstant)
+		(@doc "Require the exact u32 type in an unsigned generic constant argument.")
+		(body
+			(return (call read_u32_constant &source &nodes node false))))
+
+	(fn read_generic_i32 (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns GenericConstant)
+		(@doc "Require the exact i32 type in a generic constant argument.")
+		(body
+			(return (call read_i32_constant &source &nodes node false))))
+
+	(fn read_generic_bool (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns GenericConstant)
+		(@doc "Normalize one explicit bool literal to a checked zero or one without losing its source span.")
+		(@expect
+			(tests "stage-2/generic_booleans/cases.tsv")
+			(issues "gh:wove-lang/wove:99"))
+		(body
+			(if (:eq? node/kind 1u32)
 				(then
 					(let value (call read_boolean_word &source node/start node/end))
-					(if value.not-ltz (then (return (call constant_at node value.to-u32 0u32))))))
-			(if
+					(if value.not-ltz?
+						(then (return (call constant_at node value.to-u32 0u32))))))
+
+			(if (:ne? node/kind 40u32)
 				(@doc "Other bare words do not supply a Boolean literal.")
-				(node/kind.not-eq 40u32)
 				(then (return (call constant_at node 0u32 23u32))))
+
 			(let parts (call form_parts &source &nodes node))
 			(let head nodes[parts/head.to-u32])
 			(let operand parts/operands)
+
 			(if
+				(:or?
+					operand.ltz?
+					(:ne? (call constant_parameter_kind &source head) generic_bool_kind))
 				(@doc "Only an explicit bool form can supply a Boolean argument.")
-				(operand.ltz.or
-					((call constant_parameter_kind &source head).not-eq generic_bool_kind))
 				(then (return (call constant_at node 0u32 23u32))))
+
 			(let selected (call validate_form_metadata &source &nodes node parts))
-			(if
+
+			(if selected/error.gtz?
 				(@doc "Keep the originating metadata diagnostic for a literal operand.")
-				selected/error.gtz
-				(then (return (GenericConstant:new (argument_reason 0u32) (value 0u32)
-					(start selected/start) (end selected/end)
-					(error selected/error) (literal_reason 0u32)))))
+				(then
+					(return
+						(GenericConstant:new
+							(argument_reason DiagnosticReason:None)
+							(value 0u32)
+							(start selected/start)
+							(end selected/end)
+							(error selected/error)
+							(literal_reason DiagnosticReason:None)))))
+
 			(let literal nodes[operand.to-u32])
-			(if
+
+			(if (:lt? -1i32 literal/next_sibling)
 				(@doc "A Boolean literal has exactly one operand.")
-				(-1i32.lt literal/next_sibling)
 				(then (return (call constant_at node 0u32 23u32))))
-			(if
+
+			(if (:ne? literal/kind 1u32)
 				(@doc "Only a bare true or false operand has a Boolean value.")
-				(literal/kind.not-eq 1u32)
 				(then (return (call constant_at literal 0u32 25u32))))
+
 			(let value (call read_boolean_word &source literal/start literal/end))
-			(if value.ltz (then (return (call constant_at literal 0u32 25u32))))
-			(return (call constant_at node value.to-u32 0u32))))
-)
+			(if value.ltz?
+				(then (return (call constant_at literal 0u32 25u32))))
+			(return (call constant_at node value.to-u32 0u32)))))

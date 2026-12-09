@@ -3,16 +3,12 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Normalize and present only the canonical declaration pair retained by the existing constructor-result rejection, without resolving or parsing types.")
 
-	(use wove-file "./context.wove" (only (type DiagnosticContext) (type SourceLocation) no_diagnostic_context has_nominal_constructor_type_facts (value constructor_result_type_mismatch)))
-
+	(use wove-file "./reason.wove" (only (type DiagnosticReason)))
+	(use wove-file "./context.wove" (only (type DiagnosticContext) (type SourceLocation) no_diagnostic_context has_nominal_constructor_type_facts))
 	(use wove-file "./record.wove" (only (type Diagnostic)))
-
 	(use wove-file "../text/utf8.wove" (only has_invalid_utf8))
-
 	(use wove-file "../text/bytes.wove" (only same_bytes))
-
 	(use wove-file "../text/copy.wove" (only write_bytes))
-
 	(use wove-file "../text/write_result.wove" (only (type WriteResult) written_offset))
 
 	(let reason_name "constructor.result_type_mismatch")
@@ -24,73 +20,105 @@
 	(let expected_label "required type declared here")
 	(let actual_label "constructed type declared here")
 
-	(fn safe_nominal_name
+	(fn safe_nominal_name (params (source &[]u8) (location SourceLocation)) (returns bool)
 		(@doc "Validate a complete bounded UTF8 declaration name for display; reject controls and whitespace without interpreting type syntax or looking up a spelling.")
-		(params (source &[]u8) (location SourceLocation)) (returns bool)
 		(body
-			(if ((location/start.not-lt location/end).or (location/end.gt source.len)) (then (return false)))
+			(if (:or? (:not-lt? location/start location/end) (:gt? location/end source.len))
+				(then (return false)))
 			(let name &source[location/start..location/end])
-			(if (call has_invalid_utf8 &name) (then (return false)))
-			(for
+			(if (call has_invalid_utf8 &name)
+				(then (return false)))
+
+			(for (let index) (range 0u32 name.len)
 				(@doc "Authored name snapshots cannot inject terminal controls, line breaks or an empty whitespace label.")
-				(let index) (range 0u32 name.len)
-				(body (let byte name[index]) (if ((byte.le 32u8).or (byte.eq 127u8)) (then (return false)))))
+				(body
+					(let byte name[index])
+					(if (:or? (:lte? byte 32u8) (:eq? byte 127u8))
+						(then (return false)))))
+
 			(return true)))
 
-	(fn normalize_nominal_constructor_context
+	(fn normalize_nominal_constructor_context (params (diagnostic Diagnostic) (primary_length u32) (primary_available bool) (expected_file &[]u8) (expected_source &[]u8) (expected_available bool) (actual_file &[]u8) (actual_source &[]u8) (actual_available bool)) (returns DiagnosticContext)
 		(@doc "Require the dedicated nonwarning Source24 cause and both exact defining snapshots, then retain only the complete canonical declaration pair; every incomplete or unrelated packet falls back generically.")
-		(params (diagnostic Diagnostic) (primary_length u32) (primary_available bool)
-			(expected_file &[]u8) (expected_source &[]u8) (expected_available bool)
-			(actual_file &[]u8) (actual_source &[]u8) (actual_available bool)) (returns DiagnosticContext)
 		(body
 			(let-mut context (call no_diagnostic_context))
+
 			(if
+				(:or?
+					diagnostic/warning
+					(:or?
+						(:ne? diagnostic/code 24u32)
+						(:or?
+							(:ne? diagnostic/location 1u32)
+							(:or?
+								diagnostic/file.ltz?
+								(:or?
+									(:not-lt? diagnostic/start diagnostic/end)
+									(:or?
+										(:and?
+											primary_available
+											(:gt? diagnostic/end primary_length))
+										(:not?
+											(call has_nominal_constructor_type_facts
+												diagnostic/context))))))))
 				(@doc "Numeric matches, warnings, argv locations, invalid original spans and unsupported fact shapes never invent nominal authority.")
-				(diagnostic/warning.or ((diagnostic/code.not-eq 24u32).or ((diagnostic/location.not-eq 1u32).or
-					(diagnostic/file.ltz.or ((diagnostic/start.not-lt diagnostic/end).or
-						((primary_available.and (diagnostic/end.gt primary_length)).or ((call has_nominal_constructor_type_facts diagnostic/context).not)))))))
 				(then (return context)))
+
 			(let facts diagnostic/context/nominal_types)
+
 			(if
+				(:or?
+					expected_available.not?
+					(:or?
+						actual_available.not?
+						(:or?
+							expected_file.len.eqz?
+							(:or?
+								actual_file.len.eqz?
+								(:or?
+									(:not? (call safe_nominal_name &expected_source facts/expected))
+									(:not? (call safe_nominal_name &actual_source facts/actual)))))))
 				(@doc "Both identities and their own complete safe name snapshots are mandatory; partial evidence does not borrow the primary or alias text.")
-				(expected_available.not.or (actual_available.not.or (expected_file.len.eqz.or (actual_file.len.eqz.or
-					(((call safe_nominal_name &expected_source facts/expected).not).or ((call safe_nominal_name &actual_source facts/actual).not))))))
 				(then (return context)))
-			(context/nominal_types.set facts)
-			(context/reason.set constructor_result_type_mismatch)
+
+			(:set context/nominal_types facts)
+			(:set context/reason DiagnosticReason:ConstructorResultTypeMismatch)
 			(return context)))
 
-	(fn write_nominal_constructor_message
+	(fn write_nominal_constructor_message (params (expected &[]u8) (actual &[]u8) (output (mut []u8))) (returns WriteResult)
 		(@doc "Write canonical prepared names; equal spelling changes wording only, while distinct retained declarations remain the mismatch authority.")
-		(params (expected &[]u8) (actual &[]u8) (output (mut []u8))) (returns WriteResult)
 		(body
 			(let prefix (call write_bytes &message_prefix (&mut output) (call written_offset 0u32)))
 			(let found (call write_bytes &actual (&mut output) prefix))
 			(let same (call same_bytes &expected 0u32 expected.len &actual 0u32 actual.len))
 			(let-mut required found)
-			(if (@doc "Equal prepared spellings require distinct-declaration wording; the retained declaration pair already supplies mismatch authority.") same (then (required.set (call write_bytes &same_prefix (&mut output) found)))
-				(else (required.set (call write_bytes &expected_prefix (&mut output) found))))
+
+			(if same
+				(@doc "Equal prepared spellings require distinct-declaration wording; the retained declaration pair already supplies mismatch authority.")
+				(then (:set required (call write_bytes &same_prefix (&mut output) found)))
+				(else (:set required (call write_bytes &expected_prefix (&mut output) found))))
+
 			(let-mut named (call write_bytes &expected (&mut output) required))
-			(if same (then (named.set (call write_bytes &same_suffix (&mut output) named))))
+			(if same
+				(then (:set named (call write_bytes &same_suffix (&mut output) named))))
 			(return named)))
 
-	(fn write_nominal_constructor_reason
+	(fn write_nominal_constructor_reason (params (output (mut []u8)) (offset WriteResult)) (returns WriteResult)
 		(@doc "Publish the original constructor-result reason shared by JSON and human presentation.")
-		(params (output (mut []u8)) (offset WriteResult)) (returns WriteResult)
-		(body (return (call write_bytes &reason_name (&mut output) offset))))
+		(body
+			(return (call write_bytes &reason_name (&mut output) offset))))
 
-	(fn write_nominal_constructor_help
+	(fn write_nominal_constructor_help (params (output (mut []u8)) (offset WriteResult)) (returns WriteResult)
 		(@doc "Suggest a value of the required declared type without an invented cast, missing field or acceptance change.")
-		(params (output (mut []u8)) (offset WriteResult)) (returns WriteResult)
-		(body (return (call write_bytes &help_text (&mut output) offset))))
+		(body
+			(return (call write_bytes &help_text (&mut output) offset))))
 
-	(fn write_nominal_expected_label
+	(fn write_nominal_expected_label (params (output (mut []u8)) (offset WriteResult)) (returns WriteResult)
 		(@doc "Label only the exact required nominal definition retained by the checker.")
-		(params (output (mut []u8)) (offset WriteResult)) (returns WriteResult)
-		(body (return (call write_bytes &expected_label (&mut output) offset))))
+		(body
+			(return (call write_bytes &expected_label (&mut output) offset))))
 
-	(fn write_nominal_actual_label
+	(fn write_nominal_actual_label (params (output (mut []u8)) (offset WriteResult)) (returns WriteResult)
 		(@doc "Label only the exact constructed nominal definition retained by the checker.")
-		(params (output (mut []u8)) (offset WriteResult)) (returns WriteResult)
-		(body (return (call write_bytes &actual_label (&mut output) offset))))
-)
+		(body
+			(return (call write_bytes &actual_label (&mut output) offset)))))
