@@ -5,28 +5,17 @@
 
 	(use wove-file "../source/bindings.wove" (only (type BindingView) binding_view_len binding_view_row))
 	(use wove-file "./prepared/members.wove" (only (type PreparedMemberTypes)))
-
 	(use wove-file "./prepared/helpers.wove" (only (type PreparedHelpers)))
-
 	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
-
 	(use wove-file "../text/write_result.wove" (only written_offset write_failed (type WriteResult)))
-
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../hashing/base62.wove" (only write_base62_filename))
-	(use wove-file "../c/arguments.wove" (only (value c_storage_init_always_mode) c_checked_string_mode c_consume_mode c_handle_mut_mode
-		(value c_nullable_native_reference_mode) (value c_nullable_storage_shared_mode) is_c_nullable_array_mode
-		is_c_array_mode is_c_bytes_mode is_c_null_mode is_c_storage_mode
-		is_c_value_mode is_c_vector_mode (value c_open_variadic_tail)))
+	(use wove-file "../c/arguments.wove" (only (value c_storage_init_always_mode) (value c_checked_string_mode) (value c_consume_mode) (value c_handle_mut_mode) (value c_nullable_native_reference_mode) (value c_nullable_storage_shared_mode) is_c_nullable_array_mode is_c_array_mode is_c_bytes_mode is_c_null_mode is_c_storage_mode is_c_value_mode is_c_vector_mode (value c_open_variadic_tail)))
 	(use wove-file "../scalar/flow.wove" (only (type ScalarStatement)))
 	(use wove-file "../scalar/native_owner_types.wove" (only is_native_owner native_owner_type))
 	(use wove-file "../scalar/array/types.wove" (only optional_byte_owner_type))
-	(use wove-file "../scalar/function_rows.wove" (only checked_function_count is_record_input
-		(type ScalarFunction) (type ScalarParameter)))
-	(use wove-file "../scalar/records.wove" (only find_native_definition is_native_integer
-		is_native_record is_writable_slice slice_element_type is_place_reference is_mutable_place_reference
-		place_reference_target is_record_type record_index
-		(type ScalarRecord)))
+	(use wove-file "../scalar/function_rows.wove" (only checked_function_count is_record_input (type ScalarFunction) (type ScalarParameter)))
+	(use wove-file "../scalar/records.wove" (only find_native_definition is_native_integer is_native_record is_writable_slice slice_element_type is_place_reference is_mutable_place_reference place_reference_target is_record_type record_index (type ScalarRecord)))
 	(use wove-file "../scalar/syntax.wove" (only is_byte_view_type))
 	(use wove-file "../scalar/trees.wove" (only (type ScalarTree)))
 	(use wove-file "../source/graph.wove" (only includes_c_header (type GraphBinding) (value c_dependency_provider)))
@@ -51,11 +40,14 @@
 
 	(struct UnitIndex
 		(@doc "Store a numbered-unit identity independently of byte output boundaries.")
-		(fields (value i32)))
+		(fields
+			(value i32)))
 
 	(struct UnitBoundary
 		(@doc "Publish a complete byte end independently of an unused output slot or a signed unit identity.")
-		(fields (end u32) (written bool)))
+		(fields
+			(end u32)
+			(written bool)))
 
 	(let max_unit_name_length 21u32)
 	(let unit_prefix "unit-")
@@ -63,884 +55,1251 @@
 	(let program_include "#include \"program.h\"\n")
 	(let numbered_preamble_replay 3u8)
 
-	(fn write_unit_name
+	(fn write_unit_name (params (ordinal i32) (output (mut []u8))) (returns WriteResult)
 		(@doc "Write a numbered C filename using a case-safe seven-digit Base62 ordinal.")
-		(params (ordinal i32) (output (mut []u8))) (returns WriteResult)
 		(body
-			(if ordinal.ltz (then (return (call write_failed))))
-			(let-mut digits ([]u8:alloc 14))
-			(let written (call write_base62_filename ordinal.to-u32 (&mut digits) 0u32 7u32))
-			(if written/complete.not (then (return (call write_failed))))
-			(let count written/next)
-			(if
-				(@doc "Reserve the full spelling before writing the first output byte.")
-				(output.len.lt ((unit_prefix.len.add count).add unit_extension.len))
+			(if (:ltz ordinal)
 				(then (return (call write_failed))))
-			(let start (call c_literal_text &unit_prefix (&mut output) (call written_offset 0u32) true))
-			(let end (call c_literal_text &digits[0..count] (&mut output) start true))
+			(let-mut digits ([]u8:alloc 14u32))
+			(let written (call write_base62_filename (:to-u32 ordinal) (&mut digits) 0u32 7u32))
+			(if (:not written/complete)
+				(then (return (call write_failed))))
+			(let count written/next)
+
+			(if (:lt (:len output) (:add (:add (:len unit_prefix) count) (:len unit_extension)))
+				(@doc "Reserve the full spelling before writing the first output byte.")
+				(then (return (call write_failed))))
+
+			(let start
+				(call c_literal_text &unit_prefix (&mut output) (call written_offset 0u32) true))
+			(let end (call c_literal_text &digits[0u32..count] (&mut output) start true))
 			(return (call c_literal_text &unit_extension (&mut output) end true))))
 
-	(fn balance_groups
+	(fn balance_groups (params (units i32) (groups (mut []UnitIndex))) (returns void)
 		(@doc "Distribute the items over a positive unit count, giving the first groups any extra items.")
-		(params (units i32) (groups (mut []UnitIndex))) (returns void)
 		(body
-			(let items groups.len)
-			(let count units.to-u32)
-			(let share (items.div count).to-i32)
-			(let extra (items.rem count).to-i32)
+			(let items (:len groups))
+			(let count (:to-u32 units))
+			(let share (:to-i32 (:div items count)))
+			(let extra (:to-i32 (:rem items count)))
 			(let-mut unit 0i32)
 			(let-mut item 0i32)
-			(while
-				(@doc "Distribute the remainder over the first groups in order.")
-				(unit.lt units)
-				(body
-					(let-mut stop (item.add share))
-					(if (unit.lt extra) (then (stop.set stop.inc)))
-					(while
-						(@doc "Give every item in the contiguous range the same unit.")
-						(item.lt stop)
-						(body
-							(groups.set item.to-u32 (UnitIndex:new (value unit)))
-							(item.set item.inc)))
-					(unit.set unit.inc)))))
 
-	(fn plan_unit_assignments
+			(while (:lt unit units)
+				(@doc "Distribute the remainder over the first groups in order.")
+				(body
+					(let-mut stop (:add item share))
+					(if (:lt unit extra)
+						(then (:set stop (:inc stop))))
+
+					(while (:lt item stop)
+						(@doc "Give every item in the contiguous range the same unit.")
+						(body
+							(:set groups (:to-u32 item) (UnitIndex:new (value unit)))
+							(:set item (:inc item))))
+
+					(:set unit (:inc unit))))))
+
+	(fn plan_unit_assignments (params (functions &[]ScalarFunction) (files i32) (requested i32) (assignments (mut []UnitIndex))) (returns i32)
 		(@doc "Balance whole body-owning modules where possible, then fall back to declaration ranges.")
-		(@expect (tests "stage-2/numbered_units/cases.jsonc") (issues "gh:wove-lang/wove:206"))
-		(params (functions &[]ScalarFunction) (files i32) (requested i32) (assignments (mut []UnitIndex)))
-		(returns i32)
+		(@expect
+			(tests "stage-2/numbered_units/cases.jsonc")
+			(issues "gh:wove-lang/wove:206"))
 		(body
-			(let-mut modules ([]UnitIndex:alloc files.to-u32))
+			(let-mut modules ([]UnitIndex:alloc (:to-u32 files)))
 			(let-mut active 0i32)
 			(let-mut bodies 0i32)
 			(let-mut index 0i32)
-			(while
+
+			(while (:lt index (:to-i32 (:len assignments)))
 				(@doc "Rank body-owning files by first checked definition, including files with specialized bodies.")
-				(index.lt assignments.len.to-i32)
 				(body
-					(let function functions[index.to-u32])
-					(if
+					(let function functions[(:to-u32 index)])
+
+					(if (:not-ltz function/body)
 						(@doc "A foreign prototype does not consume a body's share of the work.")
-						function/body.not-ltz
 						(then
 							(let file function/file)
-							(if
+
+							(if (:eqz modules[(:to-u32 file)]/value)
 								(@doc "A file keeps one rank even when additional specializations are appended later.")
-								(i32:eqz modules[file.to-u32]/value)
 								(then
-									(active.set active.inc)
-									(modules.set file.to-u32 (UnitIndex:new (value active)))))
-							(bodies.set bodies.inc)))
-					(index.set index.inc)))
+									(:set active (:inc active))
+									(:set modules (:to-u32 file) (UnitIndex:new (value active)))))
+
+							(:set bodies (:inc bodies))))
+
+					(:set index (:inc index))))
+
 			(let-mut width requested)
-			(if (bodies.lt width) (then (width.set bodies)))
-			(if (1i32.not-lt width) (then (return width)))
-			(let by_module (active.not-lt width))
+			(if (:lt bodies width)
+				(then (:set width bodies)))
+			(if (:not-lt 1i32 width)
+				(then (return width)))
+			(let by_module (:not-lt active width))
 			(let-mut items bodies)
-			(if by_module (then (items.set active)))
-			(let-mut groups ([]UnitIndex:alloc items.to-u32))
+			(if by_module
+				(then (:set items active)))
+			(let-mut groups ([]UnitIndex:alloc (:to-u32 items)))
 			(call balance_groups width (&mut groups))
-			(index.set 0i32)
-			(bodies.set 0i32)
-			(while
+			(:set index 0i32)
+			(:set bodies 0i32)
+
+			(while (:lt index (:to-i32 (:len assignments)))
 				(@doc "Keep assignments as a parallel table so every reference retains its exact checked function row.")
-				(index.lt assignments.len.to-i32)
 				(body
-					(let function functions[index.to-u32])
-					(if
+					(let function functions[(:to-u32 index)])
+
+					(if (:not-ltz function/body)
 						(@doc "Only Wove body rows receive a unit number.")
-						function/body.not-ltz
 						(then
 							(let-mut item bodies)
-							(if
+
+							(if by_module
 								(@doc "All definitions from the same file use its original rank when grouping modules.")
-								by_module
-								(then (item.set (i32:dec modules[function/file.to-u32]/value))))
-							(assignments.set index.to-u32
-								groups[item.to-u32])
-							(bodies.set bodies.inc)))
-					(index.set index.inc)))
+								(then (:set item (:dec modules[(:to-u32 function/file)]/value))))
+
+							(:set assignments (:to-u32 index) groups[(:to-u32 item)])
+							(:set bodies (:inc bodies))))
+
+					(:set index (:inc index))))
+
 			(return width)))
 
-	(fn direct_scalar_abi
+	(fn direct_scalar_abi (params (type u32)) (returns bool)
 		(@doc "Built-in scalars and checked native integer aliases use direct C value passing.")
-		(params (type u32)) (returns bool)
-		(body (return ((call is_builtin_scalar type).or (call is_native_integer type)))))
+		(body
+			(return (:or (call is_builtin_scalar type) (call is_native_integer type)))))
 
-	(fn numbered_owner_binding
+	(fn numbered_owner_binding (params (source &[]u8) (nodes &[]SourceNode) (binding GraphBinding) (trees &[]ScalarTree)) (returns i32)
 		(@doc "Recover the exact owner declaration from a selected type and its defining file.")
-		(params (source &[]u8) (nodes &[]SourceNode)
-			(binding GraphBinding) (trees &[]ScalarTree)) (returns i32)
 		(body
 			(if
+				(:or
+					(:not-eq binding/namespace 1u32)
+					(:or (:not-gtz binding/native_type) (:not binding/drop_known)))
 				(@doc "A native type import must name its own destructor to select an owner witness.")
-				((binding/namespace.not-eq 1u32).or
-					(binding/native_type.not-gtz.or binding/drop_known.not))
 				(then (return -1i32)))
-			(let tree trees[binding/native_file.to-u32])
-			(let declaration (tree/base.add binding/native_type))
+
+			(let tree trees[(:to-u32 binding/native_file)])
+			(let declaration (:add tree/base binding/native_type))
+
 			(if
-				(@doc "Both native owner forms keep their defining declaration separate from value layout rows.")
-				((call is_numbered_storage_owner &source &nodes
-						(call native_owner_type declaration)).or
-					(call is_numbered_pointer_owner &source &nodes
+				(:or
+					(call is_numbered_storage_owner
+						&source
+						&nodes
+						(call native_owner_type declaration))
+					(call is_numbered_pointer_owner
+						&source
+						&nodes
 						(call native_owner_type declaration)))
+				(@doc "Both native owner forms keep their defining declaration separate from value layout rows.")
 				(then (return declaration)))
+
 			(return -1i32)))
 
-	(fn numbered_bridge_binding
+	(fn numbered_bridge_binding (params (source &[]u8) (nodes &[]SourceNode) (binding GraphBinding) (records &[]ScalarRecord) (trees &[]ScalarTree) (statements &[]ScalarStatement)) (returns u8)
 		(@doc "Classify a Wove declaration for the private numbered-output catalog; this does not verify its C declaration.")
-		(params (source &[]u8) (nodes &[]SourceNode)
-			(binding GraphBinding) (records &[]ScalarRecord)
-			(trees &[]ScalarTree) (statements &[]ScalarStatement)) (returns u8)
 		(body
-			(if binding/optional (then (return 0u8)))
-			(if
+			(if binding/optional
+				(then (return 0u8)))
+
+			(if binding/null_value
 				(@doc "A declared null symbol requires its native includes in the private output shape.")
-				binding/null_value
 				(then (return numbered_preamble_replay)))
+
 			(let namespace binding/namespace)
-			(if
+
+			(if (:or (:eqz namespace) (:eq binding/provider c_dependency_provider))
 				(@doc "Dependencies contribute ordered includes; later classification uses declared Wove signatures and types.")
-				(namespace.eqz.or (binding/provider.eq c_dependency_provider))
 				(then (return 1u8)))
-			(if
+
+			(if (:eq namespace 2u32)
 				(@doc "Checked integer constants and shared pointer values require the complete preamble context.")
-				(namespace.eq 2u32)
 				(then
-					(if binding/value_macro (then (return 0u8)))
-					(let base trees[binding/file.to-u32]/base)
-					(let definition (base.add binding/declaration))
-					(let row statements[definition.to-u32])
-					(if
+					(if binding/value_macro
+						(then (return 0u8)))
+					(let base trees[(:to-u32 binding/file)]/base)
+					(let definition (:add base binding/declaration))
+					(let row statements[(:to-u32 definition)])
+
+					(if (:or (call is_c_integer_constant row) (call is_writable_c_integer row))
 						(@doc "All selected aliases retain their checked constant or writable integer contract.")
-						((call is_c_integer_constant row).or (call is_writable_c_integer row))
 						(then (return numbered_preamble_replay)))
+
 					(if
+						(:or
+							(call is_c_vector_snapshot row)
+							(:and (:gtz binding/native_type) binding/drop_known))
 						(@doc "Replay live native pointer resources and the source of each read-only vector snapshot.")
-						((call is_c_vector_snapshot row).or
-							(binding/native_type.gtz.and
-								binding/drop_known))
 						(then (return 2u8)))
+
 					(return 0u8)))
-			(if (namespace.not-eq 1u32) (then (return 0u8)))
-			(if
+
+			(if (:not-eq namespace 1u32)
+				(then (return 0u8)))
+
+			(if (:not-ltz (call numbered_owner_binding &source &nodes binding &trees))
 				(@doc "A native owner uses the same native type and destructor in every unit.")
-				((call numbered_owner_binding &source &nodes
-					binding &trees).not-ltz)
 				(then (return numbered_preamble_replay)))
-			(let row (call find_native_definition &records
-				binding/native_file binding/native_type))
-			(if row.ltz (then (return 0u8)))
-			(let layout records[row.to-u32])
-			(if
+
+			(let row (call find_native_definition &records binding/native_file binding/native_type))
+			(if (:ltz row)
+				(then (return 0u8)))
+			(let layout records[(:to-u32 row)])
+
+			(if (:and (:gtz layout/native) (:eq layout/count -1i32))
 				(@doc "A native integer typedef needs its original literal in the shared header.")
-				(layout/native.gtz.and (layout/count.eq -1i32))
 				(then (return 1u8)))
-			(if
+
+			(if (:and (call is_native_record layout) (:gtz layout/count))
 				(@doc "A nonempty native record view checks real C members and uses the header's complete layout.")
-				((call is_native_record layout).and layout/count.gtz)
 				(then (return numbered_preamble_replay)))
+
 			(return 0u8)))
 
-	(fn checked_shared_cstr_parameter
+	(fn checked_shared_cstr_parameter (params (parameter ScalarParameter)) (returns bool)
 		(@doc "Use the existing NUL-checked conversion for an immutable input view.")
-		(params (parameter ScalarParameter)) (returns bool)
 		(body
 			(let type parameter/type)
-			(return ((parameter/c_mode.eq (call c_checked_string_mode)).and
-				((call is_byte_view_type type).and ((call is_writable_slice type).not))))))
+			(return
+				(:and
+					(:eq parameter/c_mode c_checked_string_mode)
+					(:and (call is_byte_view_type type) (:not (call is_writable_slice type)))))))
 
-	(fn numbered_owned_cstr_call
+	(fn numbered_owned_cstr_call (params (function ScalarFunction) (parameters &[]ScalarParameter)) (returns bool)
 		(@doc "Admit one checked shared C string and one explicit null into a released nullable text result.")
-		(params (function ScalarFunction) (parameters &[]ScalarParameter)) (returns bool)
 		(body
 			(if
+				(:or
+					(:not function/c_snapshot)
+					(:or
+						(:ltz function/c_snapshot_drop)
+						(:or
+							(:not-ltz function/c_snapshot_field)
+							(:or
+								(:not-ltz function/c_snapshot_record)
+								(:not-eq function/result (call optional_byte_owner_type))))))
 				(@doc "Only a whole-string copy with a named release has this ownership contract.")
-				(function/c_snapshot.not.or
-					(function/c_snapshot_drop.ltz.or
-						(function/c_snapshot_field.not-ltz.or
-							(function/c_snapshot_record.not-ltz.or
-								(function/result.not-eq (call optional_byte_owner_type))))))
 				(then (return false)))
+
 			(if
+				(:or
+					(:or
+						(:not-eq function/arity 2i32)
+						(:or (:not-eq function/c_strings 1i32) (:not-eq function/c_nulls 1i32)))
+					(:or
+						(:or (:not-eqz function/c_variadic) (:gtz function/c_extents))
+						(:or function/c_storage (call has_c_other_arguments function true))))
 				(@doc "The fixed two-argument form has exactly one checked conversion and one null slot.")
-				(((function/arity.not-eq 2i32).or
-						((function/c_strings.not-eq 1i32).or
-							(function/c_nulls.not-eq 1i32))).or
-					((function/c_variadic.not-eqz.or
-							function/c_extents.gtz).or
-						(function/c_storage.or (call has_c_other_arguments function true))))
 				(then (return false)))
+
 			(let first function/params)
-			(let input parameters[first.to-u32])
-			(let output parameters[first.inc.to-u32])
+			(let input parameters[(:to-u32 first)])
+			(let output parameters[(:to-u32 (:inc first))])
 			(let output_type output/type)
-			(return ((call checked_shared_cstr_parameter input).and
-				((call is_c_null_mode output/c_mode).and
-					((call is_byte_view_type output_type).and (call is_writable_slice output_type)))))))
+			(return
+				(:and
+					(call checked_shared_cstr_parameter input)
+					(:and
+						(call is_c_null_mode output/c_mode)
+						(:and
+							(call is_byte_view_type output_type)
+							(call is_writable_slice output_type)))))))
 
-	(fn numbered_native_record_reference
+	(fn numbered_native_record_reference (params (records &[]ScalarRecord) (type u32)) (returns bool)
 		(@doc "Resolve an ordinary shared or mutable loan to its complete checked native record.")
-		(params (records &[]ScalarRecord) (type u32)) (returns bool)
 		(body
-			(if ((call is_place_reference type).not) (then (return false)))
+			(if (:not (call is_place_reference type))
+				(then (return false)))
 			(let target (call place_reference_target &records type))
-			(if ((call is_record_type target).not) (then (return false)))
-			(let layout records[(call record_index target).to-u32])
-			(return ((call is_native_record layout).and layout/count.gtz))))
+			(if (:not (call is_record_type target))
+				(then (return false)))
+			(let layout records[(:to-u32 (call record_index target))])
+			(return (:and (call is_native_record layout) (:gtz layout/count)))))
 
-	(fn checked_mutable_cstr_parameter
+	(fn checked_mutable_cstr_parameter (params (parameter ScalarParameter)) (returns bool)
 		(@doc "Use the checked conversion and copyback only for a mutable byte slice.")
-		(params (parameter ScalarParameter)) (returns bool)
 		(body
 			(let type parameter/type)
-			(return ((parameter/c_mode.eq (call c_checked_string_mode)).and
-				((call is_byte_view_type type).and (call is_writable_slice type))))))
+			(return
+				(:and
+					(:eq parameter/c_mode c_checked_string_mode)
+					(:and (call is_byte_view_type type) (call is_writable_slice type))))))
 
-	(fn numbered_borrowed_cstr_call
+	(fn numbered_borrowed_cstr_call (params (function ScalarFunction) (parameters &[]ScalarParameter)) (returns bool)
 		(@doc "Admit a whole-string snapshot from fixed shared strings or one checked mutable string.")
-		(params (function ScalarFunction) (parameters &[]ScalarParameter)) (returns bool)
 		(body
 			(if
+				(:or
+					(:not function/c_snapshot)
+					(:or
+						(:or
+							(:not-ltz function/c_snapshot_drop)
+							(:not-ltz function/c_snapshot_field))
+						(:or
+							(:or
+								(:not-ltz function/c_snapshot_record)
+								(:not-ltz function/c_snapshot_extent))
+							(:or
+								function/c_snapshot_source
+								(:not-eq function/result (call optional_byte_owner_type))))))
 				(@doc "The optional result copies a direct C string without a field, extent, source loan, or release.")
-				(function/c_snapshot.not.or
-					((function/c_snapshot_drop.not-ltz.or
-							function/c_snapshot_field.not-ltz).or
-						((function/c_snapshot_record.not-ltz.or
-								function/c_snapshot_extent.not-ltz).or
-							(function/c_snapshot_source.or
-								(function/result.not-eq (call optional_byte_owner_type))))))
 				(then (return false)))
+
 			(let arity function/arity)
+
 			(if
-				(@doc "Every formal must use the checked string conversion without any other adaptation.")
-				((arity.not-gtz.or (arity.not-eq function/c_strings)).or
-					((function/c_nulls.not-eqz.or
-							function/c_variadic.not-eqz).or
-						((function/c_storage.or function/c_extents.gtz).or
+				(:or
+					(:or (:not-gtz arity) (:not-eq arity function/c_strings))
+					(:or
+						(:or (:not-eqz function/c_nulls) (:not-eqz function/c_variadic))
+						(:or
+							(:or function/c_storage (:gtz function/c_extents))
 							(call has_c_other_arguments function true))))
+				(@doc "Every formal must use the checked string conversion without any other adaptation.")
 				(then (return false)))
+
 			(let-mut index function/params)
-			(let end (index.add arity))
+			(let end (:add index arity))
+
 			(if
+				(:and
+					(:eq arity 1i32)
+					(call checked_mutable_cstr_parameter parameters[(:to-u32 index)]))
 				(@doc "With one mutable string, the existing scratch stays live through the result copy and copyback.")
-				((arity.eq 1i32).and (call checked_mutable_cstr_parameter parameters[index.to-u32]))
 				(then (return true)))
-			(while
+
+			(while (:lt index end)
 				(@doc "Use the existing checked conversion only for immutable byte views.")
-				(index.lt end)
 				(body
-					(if ((call checked_shared_cstr_parameter parameters[index.to-u32]).not)
+					(if (:not (call checked_shared_cstr_parameter parameters[(:to-u32 index)]))
 						(then (return false)))
-					(index.set index.inc)))
+					(:set index (:inc index))))
+
 			(return true)))
 
-	(fn numbered_field_snapshot_call
+	(fn numbered_field_snapshot_call (params (source &[]u8) (nodes &[]SourceNode) (function ScalarFunction) (parameters &[]ScalarParameter)) (returns bool)
 		(@doc "Admit one original writable native pointer loan and a bounded inline-field result copy.")
-		(params (source &[]u8) (nodes &[]SourceNode)
-			(function ScalarFunction) (parameters &[]ScalarParameter)) (returns bool)
 		(body
 			(if
+				(:or
+					(:or (:not function/c_snapshot) (:ltz function/c_snapshot_field))
+					(:or
+						(:or (:ltz function/c_snapshot_extent) (:not-ltz function/c_snapshot_drop))
+						(:or
+							(:or function/c_snapshot_source (:not-ltz function/c_snapshot_record))
+							(:not-eq function/result (call optional_byte_owner_type)))))
 				(@doc "The native call returns the record to copy directly, with a field and reported byte extent.")
-				((function/c_snapshot.not.or function/c_snapshot_field.ltz).or
-					((function/c_snapshot_extent.ltz.or function/c_snapshot_drop.not-ltz).or
-						((function/c_snapshot_source.or function/c_snapshot_record.not-ltz).or
-							(function/result.not-eq (call optional_byte_owner_type)))))
 				(then (return false)))
-			(if
-				(@doc "A single loan is the only argument to this fixed native snapshot.")
-				(((function/arity.not-eq 1i32).or function/c_strings.not-eqz).or
-					((function/c_nulls.not-eqz.or function/c_storage).or
-						((function/c_variadic.not-eqz.or function/c_extents.not-eqz).or
-							((call has_c_other_arguments function true).or (call is_record_input function)))))
-				(then (return false)))
-			(let owner parameters[function/params.to-u32])
-			(return ((owner/c_mode.eq (call c_handle_mut_mode)).and
-				(call is_numbered_pointer_owner &source &nodes owner/type)))))
 
-	(fn numbered_adapted_fixed_call
+			(if
+				(:or
+					(:or (:not-eq function/arity 1i32) (:not-eqz function/c_strings))
+					(:or
+						(:or (:not-eqz function/c_nulls) function/c_storage)
+						(:or
+							(:or (:not-eqz function/c_variadic) (:not-eqz function/c_extents))
+							(:or
+								(call has_c_other_arguments function true)
+								(call is_record_input function)))))
+				(@doc "A single loan is the only argument to this fixed native snapshot.")
+				(then (return false)))
+
+			(let owner parameters[(:to-u32 function/params)])
+			(return
+				(:and
+					(:eq owner/c_mode c_handle_mut_mode)
+					(call is_numbered_pointer_owner &source &nodes owner/type)))))
+
+	(fn numbered_adapted_fixed_call (params (function ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord)) (returns bool)
 		(@doc "Admit fixed calls with checked immutable strings or complete native record loans and ordinary scalar values.")
-		(params (function ScalarFunction) (parameters &[]ScalarParameter)
-			(records &[]ScalarRecord)) (returns bool)
 		(body
 			(let result function/result)
+
 			(if
+				(:or
+					(:or
+						function/c_snapshot
+						(:or (:gtz function/c_nulls) (:not-eqz function/c_variadic)))
+					(:or
+						(:or function/c_storage (:gtz function/c_extents))
+						(:or
+							(:or
+								(call has_c_other_arguments function true)
+								(call is_record_input function))
+							(:and
+								(:not-eq result (call void_type))
+								(:not (call direct_scalar_abi result))))))
 				(@doc "Other native adaptations and indirect results do not belong to this call contract.")
-				((function/c_snapshot.or
-						(function/c_nulls.gtz.or function/c_variadic.not-eqz)).or
-					((function/c_storage.or function/c_extents.gtz).or
-						(((call has_c_other_arguments function true).or (call is_record_input function)).or
-							((result.not-eq (call void_type)).and ((call direct_scalar_abi result).not)))))
 				(then (return false)))
+
 			(let-mut index function/params)
-			(let limit (index.add function/arity))
+			(let limit (:add index function/arity))
 			(let-mut record false)
 			(let-mut string false)
-			(while
-				(@doc "Keep the full native type and each formal's original access mode.")
-				(index.lt limit)
-				(body
-					(let parameter parameters[index.to-u32])
-					(let type parameter/type)
-					(if
-						(@doc "A checked string uses its existing scratch conversion. Other parameters must pass directly.")
-						(call checked_shared_cstr_parameter parameter)
-						(then (string.set true))
-						(else
-							(if ((call is_c_value_mode parameter/c_mode).not) (then (return false)))
-							(if
-								(@doc "A native record formal keeps its complete layout and original storage.")
-								(call numbered_native_record_reference &records type)
-								(then (record.set true))
-								(else (if ((call direct_scalar_abi type).not) (then (return false)))))))
-					(index.set index.inc)))
-			(return (record.or (string.and (call direct_scalar_abi result))))))
 
-	(fn numbered_fixed_pointer_owner_call
+			(while (:lt index limit)
+				(@doc "Keep the full native type and each formal's original access mode.")
+				(body
+					(let parameter parameters[(:to-u32 index)])
+					(let type parameter/type)
+
+					(if (call checked_shared_cstr_parameter parameter)
+						(@doc "A checked string uses its existing scratch conversion. Other parameters must pass directly.")
+						(then (:set string true))
+						(else
+							(if (:not (call is_c_value_mode parameter/c_mode))
+								(then (return false)))
+
+							(if (call numbered_native_record_reference &records type)
+								(@doc "A native record formal keeps its complete layout and original storage.")
+								(then (:set record true))
+								(else
+									(if (:not (call direct_scalar_abi type))
+										(then (return false)))))))
+
+					(:set index (:inc index))))
+
+			(return (:or record (:and string (call direct_scalar_abi result))))))
+
+	(fn numbered_fixed_pointer_owner_call (params (source &[]u8) (nodes &[]SourceNode) (function ScalarFunction) (parameters &[]ScalarParameter)) (returns bool)
 		(@doc "Open a nullable native owner with a direct integer or two checked immutable C strings.")
-		(params (source &[]u8) (nodes &[]SourceNode)
-			(function ScalarFunction) (parameters &[]ScalarParameter)) (returns bool)
 		(body
 			(let arity function/arity)
 			(let strings function/c_strings)
-			(let scalar ((arity.eq 1i32).and strings.eqz))
-			(let text ((arity.eq 2i32).and (strings.eq 2i32)))
+			(let scalar (:and (:eq arity 1i32) (:eqz strings)))
+			(let text (:and (:eq arity 2i32) (:eq strings 2i32)))
+
 			(if
+				(:or
+					(:not (:or scalar text))
+					(:or
+						(:or (:not-eqz function/c_nulls) function/c_snapshot)
+						(:or
+							(:or function/c_storage (:not-eqz function/c_extents))
+							(:or
+								(:not-eqz function/c_variadic)
+								(:or
+									(call has_c_other_arguments function true)
+									(call is_record_input function))))))
 				(@doc "The private catalog models these declared fixed constructor shapes.")
-				(((scalar.or text).not).or
-					((function/c_nulls.not-eqz.or function/c_snapshot).or
-						((function/c_storage.or function/c_extents.not-eqz).or
-							(function/c_variadic.not-eqz.or
-								((call has_c_other_arguments function true).or (call is_record_input function))))))
 				(then (return false)))
-			(if
+
+			(if (:not (call is_numbered_pointer_owner &source &nodes function/result))
 				(@doc "Both constructors return a pointer owner with its original native cleanup contract.")
-				((call is_numbered_pointer_owner &source &nodes
-					function/result).not)
 				(then (return false)))
+
 			(let first function/params)
-			(let input parameters[first.to-u32])
-			(if
+			(let input parameters[(:to-u32 first)])
+
+			(if scalar
 				(@doc "A descriptor is a direct integer operand with its original native width and signedness.")
-				scalar
 				(then
 					(let type input/type)
-					(return ((call is_c_value_mode input/c_mode).and
-						((call is_builtin_integer type).or (call is_native_integer type))))))
-			(return ((call checked_shared_cstr_parameter input).and
-				(call checked_shared_cstr_parameter parameters[first.inc.to-u32])))))
+					(return
+						(:and
+							(call is_c_value_mode input/c_mode)
+							(:or (call is_builtin_integer type) (call is_native_integer type))))))
 
-	(fn numbered_nullable_storage_parameter
+			(return
+				(:and
+					(call checked_shared_cstr_parameter input)
+					(call checked_shared_cstr_parameter parameters[(:to-u32 (:inc first))])))))
+
+	(fn numbered_nullable_storage_parameter (params (source &[]u8) (nodes &[]SourceNode) (parameter ScalarParameter)) (returns bool)
 		(@doc "A nullable shared formal keeps the declared native owner type and destructor.")
-		(params (source &[]u8) (nodes &[]SourceNode) (parameter ScalarParameter))
-		(returns bool)
 		(body
-			(return ((parameter/c_mode.eq c_nullable_storage_shared_mode).and
-				(call is_numbered_storage_owner &source &nodes parameter/type)))))
+			(return
+				(:and
+					(:eq parameter/c_mode c_nullable_storage_shared_mode)
+					(call is_numbered_storage_owner &source &nodes parameter/type)))))
 
-	(fn numbered_pointer_owner_consume
+	(fn numbered_pointer_owner_consume (params (source &[]u8) (nodes &[]SourceNode) (function ScalarFunction) (parameters &[]ScalarParameter)) (returns bool)
 		(@doc "Pass one native pointer owner to its declared destructor and preserve the direct scalar result.")
-		(params (source &[]u8) (nodes &[]SourceNode)
-			(function ScalarFunction) (parameters &[]ScalarParameter)) (returns bool)
 		(body
 			(if
+				(:or
+					(:or
+						(:not-eq function/arity 1i32)
+						(:not (call direct_scalar_abi function/result)))
+					(:or
+						(:or function/c_storage (:not-eqz function/c_extents))
+						(:or
+							(:not-eqz function/c_variadic)
+							(:or
+								(call has_c_other_arguments function false)
+								(call is_record_input function)))))
 				(@doc "The declaration must be fixed and leave both the captured pointer and returned status unchanged.")
-				(((function/arity.not-eq 1i32).or
-						((call direct_scalar_abi function/result).not)).or
-					((function/c_storage.or function/c_extents.not-eqz).or
-						(function/c_variadic.not-eqz.or
-							((call has_c_other_arguments function false).or (call is_record_input function)))))
 				(then (return false)))
-			(let formal parameters[function/params.to-u32])
-			(let type formal/type)
-			(if
-				(@doc "The private catalog models the checked move of an ordinary native pointer owner.")
-				(((formal/c_mode.eq (call c_consume_mode)).and
-					(call is_numbered_pointer_owner &source &nodes type)).not)
-				(then (return false)))
-			(let owner (call native_owner_contract &source &nodes type))
-			(let drop nodes[owner/drop.to-u32])
-			(let symbol nodes[function/name.to-u32])
-			(return (call same_bytes &source (call native_symbol_start symbol) (call native_symbol_end symbol)
-				&source drop/start drop/end))))
 
-	(fn numbered_nullable_integer_call
+			(let formal parameters[(:to-u32 function/params)])
+			(let type formal/type)
+
+			(if
+				(:not
+					(:and
+						(:eq formal/c_mode c_consume_mode)
+						(call is_numbered_pointer_owner &source &nodes type)))
+				(@doc "The private catalog models the checked move of an ordinary native pointer owner.")
+				(then (return false)))
+
+			(let owner (call native_owner_contract &source &nodes type))
+			(let drop nodes[(:to-u32 owner/drop)])
+			(let symbol nodes[(:to-u32 function/name)])
+			(return
+				(call same_bytes
+					&source
+					(call native_symbol_start symbol)
+					(call native_symbol_end symbol)
+					&source
+					drop/start
+					drop/end))))
+
+	(fn numbered_nullable_integer_call (params (function ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord)) (returns bool)
 		(@doc "Admit a single nullable writable native integer place among direct scalar formals.")
-		(params (function ScalarFunction) (parameters &[]ScalarParameter)
-			(records &[]ScalarRecord)) (returns bool)
 		(body
 			(if
+				(:or
+					(:or
+						(:not-eq function/c_nulls 1i32)
+						(:not (call direct_scalar_abi function/result)))
+					(:or
+						(:or (:not-eqz function/c_strings) function/c_snapshot)
+						(:or
+							(:or function/c_storage (:not-eqz function/c_extents))
+							(:or
+								(:not-eqz function/c_variadic)
+								(:or
+									(call has_c_other_arguments function true)
+									(call is_record_input function))))))
 				(@doc "Only the nullable integer loan adapts the fixed native signature.")
-				(((function/c_nulls.not-eq 1i32).or
-						((call direct_scalar_abi function/result).not)).or
-					((function/c_strings.not-eqz.or function/c_snapshot).or
-						((function/c_storage.or function/c_extents.not-eqz).or
-							(function/c_variadic.not-eqz.or
-								((call has_c_other_arguments function true).or (call is_record_input function))))))
 				(then (return false)))
+
 			(let-mut index function/params)
-			(let end (index.add function/arity))
+			(let end (:add index function/arity))
 			(let-mut nullable false)
-			(while
+
+			(while (:lt index end)
 				(@doc "Preserve each direct value and require the nullable formal to write to an integer place.")
-				(index.lt end)
 				(body
-					(let parameter parameters[index.to-u32])
+					(let parameter parameters[(:to-u32 index)])
 					(let type parameter/type)
 					(let mode parameter/c_mode)
-					(if
+
+					(if (:eq mode c_nullable_native_reference_mode)
 						(@doc "The one nullable argument uses the same native pointer for either call form.")
-						(mode.eq c_nullable_native_reference_mode)
 						(then
-							(if (nullable.or ((call is_mutable_place_reference type).not))
+							(if (:or nullable (:not (call is_mutable_place_reference type)))
 								(then (return false)))
 							(let pointee (call place_reference_target &records type))
-							(if (((call is_builtin_integer pointee).or (call is_native_integer pointee)).not)
+							(if
+								(:not
+									(:or
+										(call is_builtin_integer pointee)
+										(call is_native_integer pointee)))
 								(then (return false)))
-							(nullable.set true))
+							(:set nullable true))
 						(else
-							(if (((call is_c_value_mode mode).and (call direct_scalar_abi type)).not)
+							(if
+								(:not
+									(:and (call is_c_value_mode mode) (call direct_scalar_abi type)))
 								(then (return false)))))
-					(index.set index.inc)))
+
+					(:set index (:inc index))))
+
 			(return nullable)))
 
-	(fn numbered_vector_pair_call
+	(fn numbered_vector_pair_call (params (source &[]u8) (nodes &[]SourceNode) (function ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord)) (returns bool)
 		(@doc "Admit a native integer output and checked filename with two nullable storage loans and two terminated vectors.")
-		(params (source &[]u8) (nodes &[]SourceNode)
-			(function ScalarFunction) (parameters &[]ScalarParameter)
-			(records &[]ScalarRecord)) (returns bool)
 		(body
-			(let unsupported ((function/c_macro.or function/c_variadic.not-eqz).or
-				((function/c_void_pointer.or function/c_handle_out).or
-					((function/c_fixed.or function/c_snapshot).or
-						(function/c_extents.not-eqz.or (call is_record_input function))))))
-			(if
-				(@doc "The six original formals must have only the expected adapters and an i32 status result.")
-				(unsupported.or ((function/arity.not-eq 6i32).or
-					((function/result.not-eq 5u32).or
-						((function/c_strings.not-eq 1i32).or
-							(function/c_nulls.not-eq 2i32)))))
-				(then (return false)))
-			(let first function/params)
-			(let output parameters[first.to-u32])
-			(let output_type output/type)
-			(if
-				(@doc "C writes through the caller's original mutable native integer place.")
-				(((call is_c_value_mode output/c_mode).and
-					((call is_mutable_place_reference output_type).and
-						(call is_native_integer (call place_reference_target &records output_type)))).not)
-				(then (return false)))
-			(return ((call checked_shared_cstr_parameter parameters[first.inc.to-u32]).and
-				((call numbered_nullable_storage_parameter &source &nodes
-						parameters[(first.add 2i32).to-u32]).and
-					((call numbered_nullable_storage_parameter &source &nodes
-							parameters[(first.add 3i32).to-u32]).and
-						((call is_c_vector_mode parameters[(first.add 4i32).to-u32]/c_mode).and
-							(call is_c_vector_mode parameters[(first.add 5i32).to-u32]/c_mode))))))))
+			(let unsupported
+				(:or
+					(:or function/c_macro (:not-eqz function/c_variadic))
+					(:or
+						(:or function/c_void_pointer function/c_handle_out)
+						(:or
+							(:or function/c_fixed function/c_snapshot)
+							(:or (:not-eqz function/c_extents) (call is_record_input function))))))
 
-	(fn numbered_literal_array_call
+			(if
+				(:or
+					unsupported
+					(:or
+						(:not-eq function/arity 6i32)
+						(:or
+							(:not-eq function/result 5u32)
+							(:or (:not-eq function/c_strings 1i32) (:not-eq function/c_nulls 2i32)))))
+				(@doc "The six original formals must have only the expected adapters and an i32 status result.")
+				(then (return false)))
+
+			(let first function/params)
+			(let output parameters[(:to-u32 first)])
+			(let output_type output/type)
+
+			(if
+				(:not
+					(:and
+						(call is_c_value_mode output/c_mode)
+						(:and
+							(call is_mutable_place_reference output_type)
+							(call is_native_integer
+								(call place_reference_target &records output_type)))))
+				(@doc "C writes through the caller's original mutable native integer place.")
+				(then (return false)))
+
+			(return
+				(:and
+					(call checked_shared_cstr_parameter parameters[(:to-u32 (:inc first))])
+					(:and
+						(call numbered_nullable_storage_parameter
+							&source
+							&nodes
+							parameters[(:to-u32 (:add first 2i32))])
+						(:and
+							(call numbered_nullable_storage_parameter
+								&source
+								&nodes
+								parameters[(:to-u32 (:add first 3i32))])
+							(:and
+								(call is_c_vector_mode
+									parameters[(:to-u32 (:add first 4i32))]/c_mode)
+								(call is_c_vector_mode
+									parameters[(:to-u32 (:add first 5i32))]/c_mode))))))))
+
+	(fn numbered_literal_array_call (params (function ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord)) (returns bool)
 		(@doc "Admit one writable integer view with a literal element bound and direct scalar operands.")
-		(params (function ScalarFunction) (parameters &[]ScalarParameter)
-			(records &[]ScalarRecord)) (returns bool)
 		(body
 			(if
+				(:or
+					(:or (:not-eq function/c_extents 1i32) (:not-eqz function/c_variadic))
+					(:or
+						(:or function/c_storage (call is_record_input function))
+						(:or
+							(call has_c_other_arguments function false)
+							(:not (call direct_scalar_abi function/result)))))
 				(@doc "The array is the only adapter and the native result is a scalar value.")
-				(((function/c_extents.not-eq 1i32).or
-						function/c_variadic.not-eqz).or
-					((function/c_storage.or (call is_record_input function)).or
-						((call has_c_other_arguments function false).or
-							((call direct_scalar_abi function/result).not))))
 				(then (return false)))
+
 			(let-mut index function/params)
-			(let end (index.add function/arity))
+			(let end (:add index function/arity))
 			(let-mut array_formal false)
-			(while
+
+			(while (:lt index end)
 				(@doc "Check the array layout and leave the other formals as ordinary C values.")
-				(index.lt end)
 				(body
-					(let parameter parameters[index.to-u32])
+					(let parameter parameters[(:to-u32 index)])
 					(let mode parameter/c_mode)
 					(let type parameter/type)
-					(if
+
+					(if (call is_c_array_mode mode)
 						(@doc "Only a fixed literal count can use the numbered native array contract.")
-						(call is_c_array_mode mode)
 						(then
 							(if
+								(:or
+									(call is_c_nullable_array_mode mode)
+									(:or
+										(:not (call is_writable_slice type))
+										(:or
+											(:not-ltz parameter/c_count)
+											(:or
+												(:not-eqz parameter/c_size)
+												(:eqz parameter/c_literal_count)))))
 								(@doc "Only a present writable view with a positive literal count can use this route.")
-								((call is_c_nullable_array_mode mode).or
-									(((call is_writable_slice type).not).or
-										(parameter/c_count.not-ltz.or
-											(parameter/c_size.not-eqz.or parameter/c_literal_count.eqz))))
 								(then (return false)))
+
 							(let element (call slice_element_type &records type))
+
 							(if
+								(:not
+									(:or
+										(call is_builtin_integer element)
+										(call is_native_integer element)))
 								(@doc "The C call receives a pointer to the same checked integer element type.")
-								(((call is_builtin_integer element).or (call is_native_integer element)).not)
 								(then (return false)))
-							(array_formal.set true))
+
+							(:set array_formal true))
 						(else
 							(if
+								(:not
+									(:and (call is_c_value_mode mode) (call direct_scalar_abi type)))
 								(@doc "Scalar flags and other values must already use the direct native ABI.")
-								(((call is_c_value_mode mode).and (call direct_scalar_abi type)).not)
 								(then (return false)))))
-					(index.set index.inc)))
+
+					(:set index (:inc index))))
+
 			(return array_formal)))
 
-	(fn numbered_macro_call
+	(fn numbered_macro_call (params (function ScalarFunction) (parameters &[]ScalarParameter)) (returns bool)
 		(@doc "Check the fixed scalar argument and value result contract for an expression macro.")
-		(params (function ScalarFunction) (parameters &[]ScalarParameter)) (returns bool)
 		(body
 			(if
+				(:or
+					(:not function/c_macro)
+					(:or
+						(:not (call direct_scalar_abi function/result))
+						(:or
+							(call has_c_argument_adapters function false false)
+							(:or
+								function/c_storage
+								(:or
+									(:not-eqz function/c_variadic)
+									(:or (:gtz function/c_extents) (call is_record_input function)))))))
 				(@doc "Statements and signatures with independent native adaptations stay serial.")
-				(function/c_macro.not.or
-					(((call direct_scalar_abi function/result).not).or
-						((call has_c_argument_adapters function false false).or
-							(function/c_storage.or
-								(function/c_variadic.not-eqz.or
-									(function/c_extents.gtz.or (call is_record_input function)))))))
 				(then (return false)))
+
 			(let-mut index function/params)
-			(let end (index.add function/arity))
-			(while
+			(let end (:add index function/arity))
+
+			(while (:lt index end)
 				(@doc "Each macro argument must be captured as its exact scalar C type.")
-				(index.lt end)
 				(body
-					(let parameter parameters[index.to-u32])
+					(let parameter parameters[(:to-u32 index)])
+
 					(if
+						(:not
+							(:and
+								(call is_c_value_mode parameter/c_mode)
+								(call direct_scalar_abi parameter/type)))
 						(@doc "The probe uses the existing value passing ABI for every formal.")
-						(((call is_c_value_mode parameter/c_mode).and
-							(call direct_scalar_abi parameter/type)).not)
 						(then (return false)))
-					(index.set index.inc)))
+
+					(:set index (:inc index))))
+
 			(return true)))
 
 	(struct NumberedVariadicCall
 		(@doc "Locate the command and argument within a bounded variadic call selected for native replay.")
-		(fields (prefix i32) (command i32) (operand i32)))
+		(fields
+			(prefix i32)
+			(command i32)
+			(operand i32)))
 
-	(fn numbered_named_variadic_call
+	(fn numbered_named_variadic_call (params (source &[]u8) (nodes &[]SourceNode) (function ScalarFunction) (parameters &[]ScalarParameter)) (returns NumberedVariadicCall)
 		(@doc "Find the native prefix and any checked header command of a closed named C tail.")
-		(params (source &[]u8) (nodes &[]SourceNode) (function ScalarFunction)
-			(parameters &[]ScalarParameter)) (returns NumberedVariadicCall)
 		(body
 			(let rejected (NumberedVariadicCall:new (prefix -1i32) (command -1i32) (operand -1i32)))
 			(let tail function/c_variadic)
 			(let result function/result)
 			(let fixed function/c_fixed)
+
 			(if
+				(:or
+					(:or (:not-gtz tail) (:eq tail c_open_variadic_tail))
+					(:or
+						(:or function/c_macro function/c_snapshot)
+						(:or
+							(:or function/c_storage (call is_record_input function))
+							(:or
+								(:or (:gtz function/c_extents) (:gtz function/c_nulls))
+								(:or
+									(call has_c_argument_adapters function (:not fixed) true)
+									(:and
+										(:not-eq result (call void_type))
+										(:not (call direct_scalar_abi result))))))))
 				(@doc "Admit direct captures. A fixed command uses scalar operands without string conversion.")
-				((tail.not-gtz.or (tail.eq c_open_variadic_tail)).or
-					((function/c_macro.or function/c_snapshot).or
-						((function/c_storage.or (call is_record_input function)).or
-							((function/c_extents.gtz.or function/c_nulls.gtz).or
-								((call has_c_argument_adapters function fixed.not true).or
-									((result.not-eq (call void_type)).and
-										((call direct_scalar_abi result).not)))))))
 				(then (return rejected)))
+
 			(let first function/params)
-			(let end (first.add function/arity))
+			(let end (:add first function/arity))
 			(let-mut position first)
 			(let-mut native function/c_formals)
 			(let-mut ordinal 0i32)
 			(let-mut prefix -1i32)
 			(let-mut command -1i32)
 			(let-mut operand -1i32)
-			(while
+
+			(while (:not-ltz native)
 				(@doc "Count the native prefix including the command, which consumes no Wove argument.")
-				native.not-ltz
 				(body
-					(if (native.eq tail) (then (prefix.set ordinal)))
-					(let item nodes[native.to-u32])
+					(if (:eq native tail)
+						(then (:set prefix ordinal)))
+					(let item nodes[(:to-u32 native)])
 					(let parts (call form_parts &source &nodes item))
-					(if
+
+					(if (:and fixed (call is_c_fixed_formal &source &nodes parts))
 						(@doc "Only one plain i32 header constant may appear before the named tail.")
-						(fixed.and (call is_c_fixed_formal &source &nodes parts))
 						(then
 							(let value (call c_fixed_formal_at &source &nodes native))
+
 							(if
+								(:or
+									(:or (:not-ltz prefix) (:not-ltz command))
+									(:or (:ltz value/constant) (:not-ltz value/native_type)))
 								(@doc "A literal, native type annotation, or second hidden operand is outside this private catalog shape.")
-								((prefix.not-ltz.or command.not-ltz).or
-									(value/constant.ltz.or value/native_type.not-ltz))
 								(then (return rejected)))
-							(command.set ordinal)
-							(operand.set native))
+
+							(:set command ordinal)
+							(:set operand native))
 						(else
-							(if (position.not-lt end) (then (return rejected)))
-							(let parameter parameters[position.to-u32])
+							(if (:not-lt position end)
+								(then (return rejected)))
+							(let parameter parameters[(:to-u32 position)])
 							(let type parameter/type)
-							(let scalar ((call is_c_value_mode parameter/c_mode).and
-								(call direct_scalar_abi type)))
+							(let scalar
+								(:and
+									(call is_c_value_mode parameter/c_mode)
+									(call direct_scalar_abi type)))
+
 							(if
+								(:not
+									(:or
+										scalar
+										(:and
+											(:not fixed)
+											(:and
+												(:ltz prefix)
+												(call checked_shared_cstr_parameter parameter)))))
 								(@doc "Only the ordinary fixed prefix can contain a converted NUL-checked string.")
-								((scalar.or (fixed.not.and (prefix.ltz.and
-									(call checked_shared_cstr_parameter parameter)))).not)
 								(then (return rejected)))
+
 							(if
+								(:and
+									(:and fixed (:not-ltz prefix))
+									(:not
+										(:or
+											(call is_builtin_integer type)
+											(call is_native_integer type))))
 								(@doc "A fixed command's tail passes named integer values through Clang's promotions.")
-								((fixed.and prefix.not-ltz).and
-									(((call is_builtin_integer type).or (call is_native_integer type)).not))
 								(then (return rejected)))
-							(position.set position.inc)))
-					(native.set item/next_sibling)
-					(ordinal.set ordinal.inc)))
+
+							(:set position (:inc position))))
+
+					(:set native item/next_sibling)
+					(:set ordinal (:inc ordinal))))
+
 			(if
+				(:or
+					(:or (:not-eq position end) (:not-gtz prefix))
+					(:or (:not-lt prefix ordinal) (:and fixed (:ltz command))))
 				(@doc "The witness needs both a native prefix and a declared tail.")
-				(((position.not-eq end).or prefix.not-gtz).or
-					((prefix.not-lt ordinal).or (fixed.and command.ltz)))
 				(then (return rejected)))
+
 			(return (NumberedVariadicCall:new (prefix prefix) (command command) (operand operand)))))
 
-	(fn ordinary_bridge_signature
+	(fn ordinary_bridge_signature (params (source &[]u8) (nodes &[]SourceNode) (function ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (borrows bool)) (returns bool)
 		(@doc "Admit direct scalar, pointer loan, fixed storage, and bounded byte contracts.")
-		(params (source &[]u8) (nodes &[]SourceNode)
-			(function ScalarFunction) (parameters &[]ScalarParameter)
-			(records &[]ScalarRecord) (borrows bool)) (returns bool)
 		(body
-			(for
+			(for (let parameter) (range function/params (:add function/params function/arity))
 				(@doc "The private numbered-output catalog does not model finite initializer captures.")
-				(let parameter) (range function/params (function/params.add function/arity))
 				(body
-					(if (i32:not-ltz parameters[parameter.to-u32]/c_init_statuses) (then (return false)))))
-			(if
+					(if (:not-ltz parameters[(:to-u32 parameter)]/c_init_statuses)
+						(then (return false)))))
+
+			(if function/c_macro
 				(@doc "The private catalog models only declared fixed macro calls with direct scalar captures.")
-				function/c_macro
 				(then (return (call numbered_macro_call function &parameters))))
-			(if
+
+			(if (:not-eqz function/c_variadic)
 				(@doc "The private catalog requires a named tail with its Wove operands declared.")
-				function/c_variadic.not-eqz
-				(then (return ((struct:get (call numbered_named_variadic_call &source
-					&nodes function &parameters) prefix).gtz))))
+				(then
+					(return
+						(:gtz
+							(:get
+								(call numbered_named_variadic_call
+									&source
+									&nodes
+									function
+									&parameters)
+								prefix)))))
+
 			(if
-				(@doc "Both snapshot contracts use the existing immediate copy and their declared cleanup.")
-				((call numbered_owned_cstr_call function &parameters).or
+				(:or
+					(call numbered_owned_cstr_call function &parameters)
 					(call numbered_borrowed_cstr_call function &parameters))
+				(@doc "Both snapshot contracts use the existing immediate copy and their declared cleanup.")
 				(then (return true)))
-			(if
+
+			(if (call numbered_field_snapshot_call &source &nodes function &parameters)
 				(@doc "Field snapshots use the original loan and witness the return record's native layout.")
-				(call numbered_field_snapshot_call &source &nodes function
-					&parameters)
 				(then (return true)))
-			(if
+
+			(if (call numbered_adapted_fixed_call function &parameters &records)
 				(@doc "Checked fixed calls reuse the existing string preparation or the original record place.")
-				(call numbered_adapted_fixed_call function &parameters &records)
 				(then (return true)))
-			(if
+
+			(if (call numbered_literal_array_call function &parameters &records)
 				(@doc "A fixed integer array passes its original pointer after the existing extent check.")
-				(call numbered_literal_array_call function &parameters &records)
 				(then (return true)))
-			(if
+
+			(if (call numbered_vector_pair_call &source &nodes function &parameters &records)
 				(@doc "The checked vector pair uses the existing file, storage, and vector preparations.")
-				(call numbered_vector_pair_call &source &nodes function
-					&parameters &records)
 				(then (return true)))
-			(if
+
+			(if (call numbered_nullable_integer_call function &parameters &records)
 				(@doc "A checked nullable integer loan uses the exact pointer and the original writable address.")
-				(call numbered_nullable_integer_call function &parameters &records)
 				(then (return true)))
+
 			(if
+				(:or
+					(call numbered_fixed_pointer_owner_call &source &nodes function &parameters)
+					(call numbered_pointer_owner_consume &source &nodes function &parameters))
 				(@doc "Constructing or explicitly closing a pointer owner uses its declared Wove owner and destructor shape.")
-				((call numbered_fixed_pointer_owner_call &source &nodes function
-						&parameters).or
-					(call numbered_pointer_owner_consume &source &nodes function
-						&parameters))
 				(then (return true)))
+
 			(let result function/result)
+
 			(if
+				(:or
+					(call has_c_other_arguments function false)
+					(:and (:not-eq result (call void_type)) (:not (call direct_scalar_abi result))))
 				(@doc "Void and direct scalar results need no ownership adapter.")
-				((call has_c_other_arguments function false).or
-					((result.not-eq (call void_type)).and ((call direct_scalar_abi result).not)))
 				(then (return false)))
+
 			(let-mut index function/params)
-			(let end (index.add function/arity))
-			(while
+			(let end (:add index function/arity))
+
+			(while (:lt index end)
 				(@doc "Classify each declared scalar value or existing shared pointer loan for the private catalog.")
-				(index.lt end)
 				(body
-					(let parameter parameters[index.to-u32])
+					(let parameter parameters[(:to-u32 index)])
 					(let type parameter/type)
 					(let mode parameter/c_mode)
-					(let borrowed (borrows.and ((call is_native_owner type).and
-						(call is_c_value_mode mode))))
-					(let storage (((call is_c_storage_mode mode).and
-							(mode.not-eq c_storage_init_always_mode)).and
-						(call is_numbered_storage_owner &source &nodes type)))
-					(let bytes ((call is_c_bytes_mode mode).and (call is_byte_view_type type)))
-					(let scalar ((call is_c_value_mode mode).and (call direct_scalar_abi type)))
-					(if
+					(let borrowed
+						(:and
+							borrows
+							(:and (call is_native_owner type) (call is_c_value_mode mode))))
+					(let storage
+						(:and
+							(:and
+								(call is_c_storage_mode mode)
+								(:not-eq mode c_storage_init_always_mode))
+							(call is_numbered_storage_owner &source &nodes type)))
+					(let bytes (:and (call is_c_bytes_mode mode) (call is_byte_view_type type)))
+					(let scalar (:and (call is_c_value_mode mode) (call direct_scalar_abi type)))
+
+					(if (:not (:or (:or borrowed storage) (:or bytes scalar)))
 						(@doc "Each argument must have a supported mode and keep its original native representation.")
-						(((borrowed.or storage).or (bytes.or scalar)).not)
 						(then (return false)))
-					(index.set index.inc)))
+
+					(:set index (:inc index))))
+
 			(return true)))
 
-	(fn numbered_program_preamble
+	(fn numbered_program_preamble (params (source &[]u8) (nodes &[]SourceNode) (bindings &BindingView) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (trees &[]ScalarTree) (statements &[]ScalarStatement)) (returns u8)
 		(@doc "Classify the includes needed by declared Wove bindings for private numbered-output fixtures.")
-		(params (source &[]u8) (nodes &[]SourceNode)
-			(bindings &BindingView) (functions &[]ScalarFunction)
-			(parameters &[]ScalarParameter) (records &[]ScalarRecord)
-			(trees &[]ScalarTree) (statements &[]ScalarStatement)) (returns u8)
 		(body
 			(let-mut index 0i32)
 			(let-mut has_bridge false)
 			(let-mut mode 1u8)
-			(while
+
+			(while (:lt index (:to-i32 (call binding_view_len &bindings)))
 				(@doc "Classify declared binding contracts without comparing them with native headers.")
-				(index.lt (call binding_view_len &bindings).to-i32)
 				(body
-					(let binding (call binding_view_row &bindings index.to-u32))
-					(if
+					(let binding (call binding_view_row &bindings (:to-u32 index)))
+
+					(if (call includes_c_header binding)
 						(@doc "Each selected native binding contributes its declared include requirements.")
-						(call includes_c_header binding)
 						(then
-							(let admitted (call numbered_bridge_binding &source &nodes
-								binding &records
-								&trees &statements))
-							(if admitted.eqz (then (return 0u8)))
-							(if
-								(@doc "The declared borrowed pointer shape already records the implicit header.")
-								((1u8.lt admitted).and (mode.not-eq 2u8))
-								(then (mode.set admitted)))
-							(has_bridge.set true)))
-					(index.set index.inc)))
-			(let count (call checked_function_count &functions))
-			(index.set 0i32)
-			(while
-				(@doc "Classify declared Wove signatures for the private numbered-output subset.")
-				(has_bridge.and (index.lt count))
-				(body
-					(let function functions[index.to-u32])
-					(if
-						(@doc "The private subset uses the argument and result contracts declared in Wove.")
-						function/body.ltz
-						(then
-							(if
-								(@doc "A Wove signature outside the private subset declines numbered-output classification.")
-								((call ordinary_bridge_signature &source &nodes
-									function &parameters &records (mode.eq 2u8)).not)
+							(let admitted
+								(call numbered_bridge_binding
+									&source
+									&nodes
+									binding
+									&records
+									&trees
+									&statements))
+							(if (:eqz admitted)
 								(then (return 0u8)))
+
+							(if (:and (:lt 1u8 admitted) (:not-eq mode 2u8))
+								(@doc "The declared borrowed pointer shape already records the implicit header.")
+								(then (:set mode admitted)))
+
+							(:set has_bridge true)))
+
+					(:set index (:inc index))))
+
+			(let count (call checked_function_count &functions))
+			(:set index 0i32)
+
+			(while (:and has_bridge (:lt index count))
+				(@doc "Classify declared Wove signatures for the private numbered-output subset.")
+				(body
+					(let function functions[(:to-u32 index)])
+
+					(if (:ltz function/body)
+						(@doc "The private subset uses the argument and result contracts declared in Wove.")
+						(then
 							(if
+								(:not
+									(call ordinary_bridge_signature
+										&source
+										&nodes
+										function
+										&parameters
+										&records
+										(:eq mode 2u8)))
+								(@doc "A Wove signature outside the private subset declines numbered-output classification.")
+								(then (return 0u8)))
+
+							(if
+								(:and
+									(:eq mode 1u8)
+									(:or
+										(:or
+											function/c_snapshot
+											(:or function/c_storage (:gtz function/c_extents)))
+										(:or
+											(:or function/c_macro (:gtz function/c_variadic))
+											(:or
+												(:gtz function/c_nulls)
+												(:or
+													(call numbered_adapted_fixed_call
+														function
+														&parameters
+														&records)
+													(:or
+														(call numbered_fixed_pointer_owner_call
+															&source
+															&nodes
+															function
+															&parameters)
+														(call numbered_pointer_owner_consume
+															&source
+															&nodes
+															function
+															&parameters)))))))
 								(@doc "Checked native adapters require the effective preamble even without a selected type.")
-								((mode.eq 1u8).and ((function/c_snapshot.or
-										(function/c_storage.or function/c_extents.gtz)).or
-									((function/c_macro.or function/c_variadic.gtz).or
-										(function/c_nulls.gtz.or
-											((call numbered_adapted_fixed_call function &parameters &records).or
-												((call numbered_fixed_pointer_owner_call &source &nodes
-														function &parameters).or
-													(call numbered_pointer_owner_consume &source &nodes
-														function &parameters)))))))
-								(then (mode.set numbered_preamble_replay)))))
-					(index.set index.inc)))
+								(then (:set mode numbered_preamble_replay)))))
+
+					(:set index (:inc index))))
+
 			(return mode)))
 
-	(fn write_unit_bodies
+	(fn write_unit_bodies (params (source &[]u8) (nodes &[]SourceNode) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (statements &[]ScalarStatement) (records &[]ScalarRecord) (members &PreparedMemberTypes) (expressions &[]ScalarExpression) (assignments &[]UnitIndex) (unit i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Render each contiguous run of bodies assigned to this unit through the shared emitter.")
-		(params (source &[]u8) (nodes &[]SourceNode)
-			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
-			(statements &[]ScalarStatement) (records &[]ScalarRecord) (members &PreparedMemberTypes) (expressions &[]ScalarExpression)
-			(assignments &[]UnitIndex) (unit i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
-		(returns WriteResult)
 		(body
 			(let-mut cursor offset)
 			(let-mut index 0i32)
-			(while
+
+			(while (:lt index (:to-i32 (:len assignments)))
 				(@doc "Retain checked row order even when a specialization follows bodies from other units.")
-				(index.lt assignments.len.to-i32)
 				(body
-					(if
+					(if (:eq assignments[(:to-u32 index)]/value unit)
 						(@doc "Emit a run of this unit's definitions, skipping the other units' rows.")
-						(i32:eq assignments[index.to-u32]/value unit)
 						(then
 							(let first index)
+
 							(while
+								(:and
+									(:lt index (:to-i32 (:len assignments)))
+									(:eq assignments[(:to-u32 index)]/value unit))
 								(@doc "Advance to the next partition boundary or the end of the plan.")
-								((index.lt assignments.len.to-i32).and
-									(i32:eq assignments[index.to-u32]/value unit))
-								(body (index.set index.inc)))
-							(cursor.set (call write_program_bodies &source
-								&nodes &functions &parameters
-								&statements &records &members &expressions
-								first index (&mut output) cursor false
-								&name_plan writing)))
-						(else (index.set index.inc)))))
+								(body
+									(:set index (:inc index))))
+
+							(:set
+								cursor
+								(call write_program_bodies
+									&source
+									&nodes
+									&functions
+									&parameters
+									&statements
+									&records
+									&members
+									&expressions
+									first
+									index
+									(&mut output)
+									cursor
+									false
+									&name_plan
+									writing)))
+						(else (:set index (:inc index))))))
+
 			(return cursor)))
 
-	(fn write_numbered_pass
+	(fn write_numbered_pass (params (source &[]u8) (files &[]SuppliedFile) (nodes &[]SourceNode) (members &PreparedMemberTypes) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (statements &[]ScalarStatement) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (assignments &[]UnitIndex) (count i32) (helpers &PreparedHelpers) (name_plan &NamePlan) (paths &[]u8) (includes &[]CInclude) (headers Includes) (tests &[]DiscoveredTest) (test_count i32) (library bool) (foreign bool) (output (mut []u8)) (ends (mut []UnitBoundary)) (writing bool)) (returns WriteResult)
 		(@doc "Measure or write the common header, numbered C bodies, and any test or library entry points.")
-		(params (source &[]u8) (files &[]SuppliedFile) (nodes &[]SourceNode) (members &PreparedMemberTypes)
-			(functions &[]ScalarFunction) (parameters &[]ScalarParameter)
-			(statements &[]ScalarStatement) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
-			(assignments &[]UnitIndex) (count i32) (helpers &PreparedHelpers) (name_plan &NamePlan)
-			(paths &[]u8) (includes &[]CInclude) (headers Includes)
-			(tests &[]DiscoveredTest) (test_count i32) (library bool)
-			(foreign bool) (output (mut []u8)) (ends (mut []UnitBoundary)) (writing bool))
-		(returns WriteResult)
 		(body
-			(let-mut cursor (call write_program_preamble &source &nodes
-				&functions &parameters &statements
-				&records &members &expressions
-				(&mut output) (call written_offset 0u32) (headers/stdint.and foreign.not) (headers/runtime.and foreign.not) false
-				declared_module_bindings declared_worker_adapters &helpers &name_plan writing))
-			(if
+			(let-mut cursor
+				(call write_program_preamble
+					&source
+					&nodes
+					&functions
+					&parameters
+					&statements
+					&records
+					&members
+					&expressions
+					(&mut output)
+					(call written_offset 0u32)
+					(:and headers/stdint (:not foreign))
+					(:and headers/runtime (:not foreign))
+					false
+					declared_module_bindings
+					declared_worker_adapters
+					&helpers
+					&name_plan
+					writing))
+
+			(if foreign
 				(@doc "Body units see only the generated prototypes for routed native calls.")
-				foreign
-				(then (cursor.set (call write_foreign_entries &source &nodes
-					&functions &parameters &records false
-					(&mut output) cursor &name_plan writing))))
-			(if writing (then (ends.set 0 (UnitBoundary:new (end cursor/next) (written cursor/complete)))))
-			(let-mut unit 0i32)
-			(while
-				(@doc "Write the declared includes at translation-unit depth before generated declarations.")
-				(unit.lt count)
-				(body
-					(if
-						(@doc "The private foreign shape puts all selected native includes in its foreign unit.")
-						foreign.not
-						(then (cursor.set (call append_includes &paths &includes
-							headers/count (&mut output) cursor writing))))
-					(cursor.set (call c_literal_text &program_include
-						(&mut output) cursor writing))
-					(if
-						(@doc "Unit zero owns the shared immutable data, worker adapters, and erased worker drop callbacks.")
-						unit.eqz
-						(then
-							(cursor.set (call write_module_bindings
-								&source &nodes &statements
-								&expressions &records linked_module_bindings
-								(&mut output) cursor &name_plan writing))
-							(cursor.set (call write_worker_adapters &source &nodes
-								&records &functions &helpers
-								linked_worker_adapters (&mut output) cursor &name_plan writing))))
-					(cursor.set (call write_unit_bodies &source &nodes
-						&functions &parameters &statements
-						&records &members &expressions &assignments
-						unit (&mut output) cursor &name_plan writing))
-					(unit.set unit.inc)
-					(if
-						(@doc "Append the serial dispatch to the last body unit with declarations for every test body.")
-						((unit.eq count).and test_count.not-ltz)
-						(then (cursor.set (call write_test_entry &source
-							&files &nodes &functions
-							&tests test_count (&mut output)
-							cursor &name_plan writing))))
-					(if
-						(@doc "The last unit defines every public wrapper once and calls checked bodies through the common header.")
-						((unit.eq count).and library)
-						(then (cursor.set (call write_library_abi &source &nodes
-							&functions &parameters (&mut output)
-							cursor &name_plan 0u32 writing))))
-					(if writing (then (ends.set unit.to-u32 (UnitBoundary:new (end cursor/next) (written cursor/complete)))))))
-			(if
-				(@doc "Append the one foreign unit with its ordered native includes at translation-unit depth.")
-				foreign
 				(then
-					(cursor.set (call append_includes &paths &includes
-						headers/count (&mut output) cursor writing))
-					(cursor.set (call c_literal_text &program_include (&mut output) cursor writing))
-					(cursor.set (call write_foreign_entries &source &nodes
-						&functions &parameters &records true
-						(&mut output) cursor &name_plan writing))
-					(if writing (then (ends.set count.inc.to-u32 (UnitBoundary:new (end cursor/next) (written cursor/complete)))))))
-			(return cursor)))
-)
+					(:set
+						cursor
+						(call write_foreign_entries
+							&source
+							&nodes
+							&functions
+							&parameters
+							&records
+							false
+							(&mut output)
+							cursor
+							&name_plan
+							writing))))
+
+			(if writing
+				(then
+					(:set ends 0u32 (UnitBoundary:new (end cursor/next) (written cursor/complete)))))
+			(let-mut unit 0i32)
+
+			(while (:lt unit count)
+				(@doc "Write the declared includes at translation-unit depth before generated declarations.")
+				(body
+					(if (:not foreign)
+						(@doc "The private foreign shape puts all selected native includes in its foreign unit.")
+						(then
+							(:set
+								cursor
+								(call append_includes
+									&paths
+									&includes
+									headers/count
+									(&mut output)
+									cursor
+									writing))))
+
+					(:set
+						cursor
+						(call c_literal_text &program_include (&mut output) cursor writing))
+
+					(if (:eqz unit)
+						(@doc "Unit zero owns the shared immutable data, worker adapters, and erased worker drop callbacks.")
+						(then
+							(:set
+								cursor
+								(call write_module_bindings
+									&source
+									&nodes
+									&statements
+									&expressions
+									&records
+									linked_module_bindings
+									(&mut output)
+									cursor
+									&name_plan
+									writing))
+							(:set
+								cursor
+								(call write_worker_adapters
+									&source
+									&nodes
+									&records
+									&functions
+									&helpers
+									linked_worker_adapters
+									(&mut output)
+									cursor
+									&name_plan
+									writing))))
+
+					(:set
+						cursor
+						(call write_unit_bodies
+							&source
+							&nodes
+							&functions
+							&parameters
+							&statements
+							&records
+							&members
+							&expressions
+							&assignments
+							unit
+							(&mut output)
+							cursor
+							&name_plan
+							writing))
+					(:set unit (:inc unit))
+
+					(if (:and (:eq unit count) (:not-ltz test_count))
+						(@doc "Append the serial dispatch to the last body unit with declarations for every test body.")
+						(then
+							(:set
+								cursor
+								(call write_test_entry
+									&source
+									&files
+									&nodes
+									&functions
+									&tests
+									test_count
+									(&mut output)
+									cursor
+									&name_plan
+									writing))))
+
+					(if (:and (:eq unit count) library)
+						(@doc "The last unit defines every public wrapper once and calls checked bodies through the common header.")
+						(then
+							(:set
+								cursor
+								(call write_library_abi
+									&source
+									&nodes
+									&functions
+									&parameters
+									(&mut output)
+									cursor
+									&name_plan
+									0u32
+									writing))))
+
+					(if writing
+						(then
+							(:set
+								ends
+								(:to-u32 unit)
+								(UnitBoundary:new (end cursor/next) (written cursor/complete)))))))
+
+			(if foreign
+				(@doc "Append the one foreign unit with its ordered native includes at translation-unit depth.")
+				(then
+					(:set
+						cursor
+						(call append_includes
+							&paths
+							&includes
+							headers/count
+							(&mut output)
+							cursor
+							writing))
+					(:set
+						cursor
+						(call c_literal_text &program_include (&mut output) cursor writing))
+					(:set
+						cursor
+						(call write_foreign_entries
+							&source
+							&nodes
+							&functions
+							&parameters
+							&records
+							true
+							(&mut output)
+							cursor
+							&name_plan
+							writing))
+					(if writing
+						(then
+							(:set
+								ends
+								(:to-u32 (:inc count))
+								(UnitBoundary:new (end cursor/next) (written cursor/complete)))))))
+
+			(return cursor))))
