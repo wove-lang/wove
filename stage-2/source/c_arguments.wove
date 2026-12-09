@@ -18,7 +18,7 @@
 	(use wove-file "./c_init.wove" (only read_init_statuses))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 	(use wove-file "../text/decimal.wove" (only read_decimal_digits))
-	(use wove-file "../c/arguments.wove" (only (value c_value_mode) (value c_checked_string_mode) (value c_raw_string_mode) (value c_bytes_mode) is_c_value_mode is_c_bytes_mode (value c_null_mode) is_c_null_mode (value c_nullable_mode) is_c_nullable_mode accepts_c_null is_c_string_mode (value c_vector_mode) is_c_vector_mode (value c_array_mode) is_c_array_mode is_c_extent_mode (value c_storage_init_mode) is_c_storage_init_mode (value c_handle_init_mode) is_c_handle_init_mode is_c_init_mode (value c_open_variadic_tail) (value c_constant_array_count) (value c_void_pointer_mode) (value c_shared_handle_slot_mode) (value c_record_storage_mode) (value c_storage_init_always_mode) (value c_nullable_native_reference_mode) (value c_nullable_array_mode) (value c_nullable_zero_array_mode) is_c_nullable_array_mode (value c_storage_shared_mode) (value c_nullable_storage_shared_mode) (value c_nullable_handle_shared_mode) is_c_void_pointer_mode is_c_nonpositive_bytes_mode (value c_void_bytes_mode) (value c_nonpositive_bytes_mode) (value c_nonpositive_void_bytes_mode) (value c_marked_handle_out_mode) (value c_owner_marker_flag_mode) (value c_string_offset_mode) (value c_terminated_array_mode) (value c_terminated_array_offset_mode) (value c_nullable_string_mode) (value c_static_string_mode) (value c_sync_callback_mode) (value c_nullable_sync_callback_mode) is_c_sync_callback_mode (value c_retained_callback_mode)))
+	(use wove-file "../c/arguments.wove" (only (value c_value_mode) (value c_checked_string_mode) (value c_raw_string_mode) (value c_bytes_mode) is_c_value_mode is_c_bytes_mode (value c_null_mode) is_c_null_mode (value c_nullable_mode) is_c_nullable_mode accepts_c_null is_c_string_mode (value c_vector_mode) is_c_vector_mode (value c_array_mode) is_c_array_mode is_c_extent_mode (value c_storage_init_mode) is_c_storage_init_mode (value c_handle_init_mode) is_c_handle_init_mode is_c_init_mode (value c_open_variadic_tail) (value c_constant_array_count) (value c_void_pointer_mode) (value c_shared_handle_slot_mode) (value c_record_storage_mode) (value c_storage_init_always_mode) (value c_nullable_native_reference_mode) (value c_nullable_array_mode) (value c_nullable_zero_array_mode) is_c_nullable_array_mode (value c_storage_shared_mode) (value c_nullable_storage_shared_mode) (value c_nullable_handle_shared_mode) is_c_void_pointer_mode is_c_nonpositive_bytes_mode (value c_void_bytes_mode) (value c_nonpositive_bytes_mode) (value c_nonpositive_void_bytes_mode) (value c_marked_handle_out_mode) (value c_owner_marker_flag_mode) (value c_string_offset_mode) (value c_terminated_array_mode) (value c_terminated_array_offset_mode) (value c_nullable_string_mode) (value c_static_string_mode) (value c_sync_callback_mode) (value c_nullable_sync_callback_mode) is_c_sync_callback_mode (value c_retained_callback_mode) (value c_string_view_mode) (value c_nullable_string_view_mode) is_c_string_view_mode))
 
 	(struct CArgument
 		(@doc "Describe one native argument. init_statuses is the first finite activation-status atom or -1; nullable_count is a conditional policy formal ordinal or -1; other payloads stay unchanged.")
@@ -72,6 +72,7 @@
 	(let nonpositive_bytes_directive "c-ext-bytes-nonpositive")
 	(let checked_string_directive "c-ext-cstr")
 	(let raw_string_directive "c-ext-cstr-raw")
+	(let string_view_directive "c-ext-cstr-view")
 	(let void_pointer_directive "c-ext-void-ptr")
 	(let record_storage_directive "c-ext-record-storage")
 	(let vector_directive "c-ext-cstrs")
@@ -210,6 +211,10 @@
 				(@doc "Checked strings require the entire canonical contract head.")
 				(then (return c_checked_string_mode)))
 
+			(if (call matches_pragma &source head &string_view_directive)
+				(@doc "An original-backing string view is checked without constructing scratch.")
+				(then (return c_string_view_mode)))
+
 			(if (call matches_pragma &source head &raw_string_directive)
 				(@doc "Raw strings require the entire hyphenated suffix and never accept a checked-string prefix.")
 				(then (return c_raw_string_mode)))
@@ -326,8 +331,8 @@
 				(@doc "C string vectors borrow the rows through a shared projection.")
 				(then (return (:eq rows 34u32))))
 
-			(if (:eq mode c_terminated_array_mode)
-				(@doc "A terminated input borrows an ordinary shared view.")
+			(if (:or (:eq mode c_terminated_array_mode) (call is_c_string_view_mode mode))
+				(@doc "A terminated input borrows an ordinary shared view; resolved string-view elements are checked later.")
 				(then
 					(return
 						(:eq (:get (call read_c_view_type &source &nodes type false) access) 34u32))))
@@ -710,10 +715,11 @@
 					0u32))))
 
 	(fn read_c_pointer_list (params (source &[]u8) (nodes &[]SourceNode) (first i32) (begin i32) (mode u8) (contracts (mut []CArgument))) (returns CArguments)
-		(@doc "Bind string, null, and initialization contracts to named pointer formals.")
+		(@doc "Bind copied strings, bounded original string views, null, and initialization contracts to named pointer formals.")
 		(body
 			(let-mut index begin)
 			(let-mut count 0i32)
+			(let-mut extents 0i32)
 
 			(while (:not-ltz index)
 				(@doc "Each operand names one pointer formal.")
@@ -833,15 +839,16 @@
 								(@doc "Stop at a conflicting conversion.")
 								(then (return bound)))
 
+							(:set extents (:add extents bound/extents))
 							(:set count (:add count (:add bound/strings bound/nulls)))))
 
 					(:set index name/next_sibling)))
 
 			(if (call accepts_c_null mode)
 				(@doc "Count null-capable slots separately from converted strings.")
-				(then (return (call checked_c_arguments 0i32 0i32 count false 0i32))))
+				(then (return (call checked_c_arguments 0i32 extents count false 0i32))))
 
-			(return (call checked_c_arguments count 0i32 0i32 false 0i32))))
+			(return (call checked_c_arguments count extents 0i32 false 0i32))))
 
 	(fn read_c_nullable_zero (params (source &[]u8) (nodes &[]SourceNode) (first i32) (directive SourceNode) (begin i32) (contracts (mut []CArgument))) (returns CArguments)
 		(@doc "Bind conditional nullability to a typed view and one by-value integer formal, retaining identity until all bounds are read.")
@@ -1489,6 +1496,13 @@
 						(@doc "A terminated native array requires an exact fixed prototype and a shared input.")
 						(then (return (call c_argument_error_at type))))
 
+					(if
+						(:and
+							(call is_c_string_view_mode mode)
+							(:or arguments/macro (:not-eqz arguments/variadic)))
+						(@doc "Original-backing strings require a fixed synchronous C prototype.")
+						(then (return (call c_argument_error_at type))))
+
 					(if (:and (call is_c_array_mode mode) (:not-ltz count))
 						(@doc "An in-out array count always passes a concrete typed pointer. Check this after all adaptations have bound.")
 						(then
@@ -1536,6 +1550,12 @@
 									(:eq (call c_byte_slice_type &source &nodes type false) 34u32))
 								(@doc "Only the existing shared byte-string shape gains the nullable string mode.")
 								(then (:set mode c_nullable_string_mode)))
+
+							(if (:eq mode c_string_view_mode)
+								(@doc "Nullable original-backing views retain their present source contract without allocating scratch.")
+								(then
+									(:set mode c_nullable_string_view_mode)
+									(:set nullable_adaptations (:inc nullable_adaptations))))
 
 							(if (:eq mode c_sync_callback_mode)
 								(@doc "Count nullable callbacks as native arguments that may need a null constant.")

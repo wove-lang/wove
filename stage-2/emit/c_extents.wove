@@ -10,7 +10,7 @@
 	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
 	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
-	(use wove-file "../c/arguments.wove" (only is_c_array_mode is_c_extent_mode is_c_nonpositive_bytes_mode (value c_constant_array_count) (value c_nullable_zero_array_mode)))
+	(use wove-file "../c/arguments.wove" (only is_c_array_mode is_c_extent_mode is_c_nonpositive_bytes_mode (value c_constant_array_count) (value c_nullable_zero_array_mode) is_c_string_view_mode))
 	(use wove-file "../source/types.wove" (only is_128bit_integer))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
@@ -27,6 +27,7 @@
 			(type u32)))
 
 	(let byte_check "wvrt_check_c_bytes")
+	(let string_view_check "wvrt_check_c_cstr_view(")
 	(let literal_array_check "wvrt_check_c_array(")
 	(let named_array_check "wvrt_check_c_array_native(")
 	(let const_pointer "const ")
@@ -86,6 +87,23 @@
 				(then (:set cursor (call c_byte (&mut output) cursor 41u8 writing))))
 
 			(return cursor)))
+
+	(fn write_c_string_view_check (params (nodes &[]SourceNode) (argument i32) (caller ScalarFunction) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Check termination in the captured original view before any native side effects.")
+		(body
+			(let open (call c_literal_text &string_view_check (&mut output) offset writing))
+			(let view
+				(call write_temporary_name &nodes argument (&mut output) open &name_plan writing))
+			(let node nodes[(:to-u32 argument)])
+			(let close
+				(call close_runtime_call
+					(&mut output)
+					view
+					caller/file
+					(:sub node/start caller/source_base)
+					(:sub node/end caller/source_base)
+					writing))
+			(return (call c_byte (&mut output) close 59u8 writing))))
 
 	(fn map_c_actuals (params (nodes &[]SourceNode) (first i32) (parameters &[]ScalarParameter) (parameter_start i32) (output (mut []CActual))) (returns void)
 		(@doc "Index the captured expression rows by their positions in the signature.")
@@ -316,7 +334,7 @@
 					(let argument actuals[(:to-u32 index)]/node)
 					(let absent
 						(:and
-							(call is_c_array_mode mode)
+							(:or (call is_c_array_mode mode) (call is_c_string_view_mode mode))
 							(:eq expressions[(:to-u32 argument)]/kind c_null_argument_kind)))
 
 					(if (:and absent (:eq mode c_nullable_zero_array_mode))
@@ -338,36 +356,50 @@
 					(if (:and (call is_c_extent_mode mode) (:not absent))
 						(@doc "Only a present bounded actual has a captured descriptor to check before entering C.")
 						(then
-							(if (call is_c_array_mode mode)
-								(@doc "Array extents count elements. Byte extents check their product in bytes.")
+							(if (call is_c_string_view_mode mode)
+								(@doc "Original string views search only their captured extent, without a count or scratch copy.")
 								(then
 									(:set
 										cursor
-										(call write_c_array_check
-											&source
+										(call write_c_string_view_check
 											&nodes
-											&records
-											&actuals
 											argument
-											parameter
 											caller
 											(&mut output)
 											cursor
 											&name_plan
 											writing)))
 								(else
-									(:set
-										cursor
-										(call write_c_byte_check
-											&nodes
-											&actuals
-											argument
-											parameter
-											caller
-											(&mut output)
-											cursor
-											&name_plan
-											writing))))))
+									(if (call is_c_array_mode mode)
+										(@doc "Array extents count elements. Byte extents check their product in bytes.")
+										(then
+											(:set
+												cursor
+												(call write_c_array_check
+													&source
+													&nodes
+													&records
+													&actuals
+													argument
+													parameter
+													caller
+													(&mut output)
+													cursor
+													&name_plan
+													writing)))
+										(else
+											(:set
+												cursor
+												(call write_c_byte_check
+													&nodes
+													&actuals
+													argument
+													parameter
+													caller
+													(&mut output)
+													cursor
+													&name_plan
+													writing))))))))
 
 					(:set index (:inc index))))
 

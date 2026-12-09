@@ -489,6 +489,26 @@ void wvrt_check_c_array(wvrt_slice wvrtview, size_t wvrtelement_size, int64_t wv
 	}
 }
 
+// Validate an original character view without copying, appending, or changing native errno.
+void wvrt_check_c_cstr_view(wvrt_slice wvrtview,
+	int32_t wvrtfile, uint32_t wvrtstart, uint32_t wvrtend) {
+	// An empty present view cannot contain its required terminator.
+	if (wvrtview.wvrt_length == 0) {
+		wvrt_trap_at_span(wvrtfile, wvrtstart, wvrtend, "missing NUL in C string view");
+	}
+	// The admitted Wove element must still have its expected runtime representation.
+	if (wvrtview.wvrt_items == NULL || wvrtview.wvrt_element_size != 1) {
+		wvrt_trap_at_span(wvrtfile, wvrtstart, wvrtend, "invalid C string view");
+	}
+	int wvrt_saved_errno = errno;
+	const void *wvrt_zero = memchr(wvrtview.wvrt_items, 0, wvrtview.wvrt_length);
+	errno = wvrt_saved_errno;
+	// Only the supplied view contributes storage to the bounded search.
+	if (wvrt_zero == NULL) {
+		wvrt_trap_at_span(wvrtfile, wvrtstart, wvrtend, "missing NUL in C string view");
+	}
+}
+
 // Copy a nonempty fixed value while the result pointer's declared storage is live.
 void wvrt_copy_c_array_snapshot_at_span(void *wvrt_destination, const void *wvrt_source, size_t wvrt_bytes,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
