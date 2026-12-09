@@ -2054,3 +2054,26 @@ snapshots never invent text. Both presentations own their bytes. Help requires
 the selected Wove declaration without claiming native API nullability or
 recommending adding nullable. Pre-resolution view/ref borrow-shape errors and
 unbound literal-null Source34 remain outside this slice and open in #2664.
+
+## Exhausted storage-role value lookup (#2666)
+
+- Reserved reason 121 `storage_value_unresolved` / `name.unresolved_storage_value`
+  for the existing non-warning Source34 miss after `plan_local` has exhausted its
+  local, parameter and selected module values in `storage_value_lookup` mode.
+  The actual namespace remains `value`; the role is not limited to native calls.
+- Retain only the existing authored primary and explicit reason through fresh
+  context transport. Own its bounded spelling before renderer use. Malformed
+  code/location/file/bounds or warning packets fall back to their generic form;
+  unavailable snapshots retain the cause without inventing a name. Clear stale
+  declaration, argument, type, count and other evidence. No lookup is repeated.
+- Wove view borrows, named embeds and worker storage operands share this cause
+  with native owner/storage lookups. Selected wrong kinds, earlier borrow-shape
+  and ownership failures, selected native null aliases and nullable call slots,
+  ordinary/field receiver resolution and callable fallback keep their existing
+  precedence, codes and spans. Help qualifies type, storage and ownership needs;
+  an unbound `null` spelling establishes no native-null acceptance claim.
+- Dedicated paired CLI controls cover exact JSON/human output, original imported
+  provenance with quoted UTF-8/CRLF, lexical/parameter shadows and separate call,
+  type and ownership contracts. Owned packet controls protect snapshot release,
+  strict namespace/bounds normalization and exact/short writer capacities. The
+  wider pre-resolution/nullability family in #2664 remains open.

@@ -1,122 +1,150 @@
 (module scalar_locals
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(@doc `Resolve local names against checked declarations and the enclosing body scopes.`)
+	(@doc "Resolve local names against checked declarations and the enclosing body scopes.")
 
 	(use wove-file "../diagnostics/context.wove" (only no_nominal_type_facts))
-
 	(use wove-file "../source/scan.wove" (only is_value_name (type SourceNode)))
 	(use wove-file "../source/module.wove" (only skip_disabled_siblings))
 	(use wove-file "../source/enum_forms.wove" (only (value match_statement)))
 	(use wove-file "./flow.wove" (only (type ScalarStatement) (value for_statement) (value case_payload_binding)))
 	(use wove-file "./loops.wove" (only find_iteration_binding))
 	(use wove-file "./syntax.wove" (only no_builtin_mismatch entry_at is_scalar_name same_name (type EntryRead)))
-	(use wove-file "../diagnostics/context.wove" (only no_source_location (value unresolved_value) no_call_arity))
+	(use wove-file "../diagnostics/context.wove" (only no_source_location (value unresolved_value) (value storage_value_unresolved) no_call_arity))
 
 	(let storage_value_lookup 0u32)
 	(let ordinary_value_lookup 1u32)
 	(let callable_value_lookup 2u32)
 
-	(fn unresolved_value_at
+	(fn unresolved_value_at (params (name SourceNode)) (returns EntryRead)
 		(@doc "Record a completed ordinary-value lookup miss at its checked authored name, without declaration evidence.")
-		(params (name SourceNode)) (returns EntryRead)
-		(body (return (EntryRead:new (nominal_types (call no_nominal_type_facts)) (operand -1i32) (start name/start) (end name/end)
-			(error 34u32) (related -1i32) (reason unresolved_value) (binding -1i32) (arity (call no_call_arity)) (mismatch (call no_builtin_mismatch)) (integer_type 0u32) (declaration_location (call no_source_location))))))
+		(body
+			(return
+				(EntryRead:new
+					(nominal_types (call no_nominal_type_facts))
+					(operand -1i32)
+					(start name/start)
+					(end name/end)
+					(error 34u32)
+					(related -1i32)
+					(reason unresolved_value)
+					(binding -1i32)
+					(arity (call no_call_arity))
+					(mismatch (call no_builtin_mismatch))
+					(integer_type 0u32)
+					(declaration_location (call no_source_location))))))
 
-	(fn find_local
+	(fn unresolved_storage_value_at (params (name SourceNode)) (returns EntryRead)
+		(@doc "Record only an exhausted storage-role value lookup at its existing authored name; no declaration or native-null inference follows from a miss.")
+		(body
+			(let-mut result (call entry_at name -1i32 34u32))
+			(:set result/reason storage_value_unresolved)
+			(return result)))
+
+	(fn find_local (params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (first i32) (statement i32) (name SourceNode)) (returns i32)
 		(@doc `Find the nearest declaration visible before a statement.
 
 		Search earlier siblings in the current block. At a block boundary,
 		check iteration and case bindings before resuming in the enclosing block.
 		Statements follow their previous siblings in the node table.`)
-		(params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement)
-			(first i32) (statement i32) (name SourceNode))
-		(returns i32)
 		(body
 			(let outer nodes[first.to-u32]/parent)
 			(let-mut limit statement)
-			(while
+
+			(while limit.not-ltz?
 				(@doc "One search interval covers the visible declarations of one scope.")
-				limit.not-ltz
 				(body
 					(let block nodes[limit.to-u32]/parent)
-					(let top (block.eq outer))
+					(let top (:eq? block outer))
 					(let-mut index first)
-					(if
+
+					(if top.not?
 						(@doc "A nested block starts after its head and metadata.")
-						top.not
-						(then (index.set statements[block.to-u32]/first)))
-					(while
+						(then (:set index statements[block.to-u32]/first)))
+
+					(while (:lt? index limit)
 						(@doc "Stop before the current statement or the control that enters the inner scope.")
-						(index.lt limit)
 						(body
 							(let checked statements[index.to-u32])
 							(let kind checked/kind)
-							(if
+
+							(if (:or? (:eq? kind 15u32) (:eq? kind 16u32))
 								(@doc "Only let and let-mut introduce names.")
-								((kind.eq 15u32).or (kind.eq 16u32))
 								(then
 									(let declaration nodes[checked/target.to-u32])
-									(if
+
+									(if (call same_name &source declaration name)
 										(@doc "Compare the original identifier bytes in this scope.")
-										(call same_name &source declaration name)
 										(then (return index)))))
-							(index.set (call skip_disabled_siblings &source &nodes
-								nodes[index.to-u32]/next_sibling))))
-					(if
+
+							(:set
+								index
+								(call skip_disabled_siblings
+									&source
+									&nodes
+									nodes[index.to-u32]/next_sibling))))
+
+					(if top
 						(@doc "Parameters are resolved separately once all statement scopes have been searched.")
-						top
 						(then (return -1i32)))
+
 					(let parent nodes[block.to-u32]/parent)
 					(let kind statements[parent.to-u32]/kind)
-					(if
+
+					(if (:eq? kind for_statement)
 						(@doc "Header names are visible only after entering the loop body.")
-						(kind.eq for_statement)
 						(then
-							(let binding (call find_iteration_binding &source &nodes
-								statements[block.to-u32]/target name))
-							(if (-1i32.lt binding) (then (return binding)))))
-					(if
+							(let binding
+								(call find_iteration_binding
+									&source
+									&nodes
+									statements[block.to-u32]/target
+									name))
+							(if (:lt? -1i32 binding)
+								(then (return binding)))))
+
+					(if (:eq? kind match_statement)
 						(@doc "A case name is visible only inside its own arm.")
-						(kind.eq match_statement)
 						(then
 							(let binding statements[block.to-u32]/value)
+
 							(if
-								(@doc "Unit and discard arms have no name to compare.")
-								((-1i32.lt binding).and
-									((u32:eq statements[binding.to-u32]/kind case_payload_binding).and
+								(:and?
+									(:lt? -1i32 binding)
+									(:and?
+										(:eq? statements[binding.to-u32]/kind case_payload_binding)
 										(call same_name &source nodes[binding.to-u32] name)))
+								(@doc "Unit and discard arms have no name to compare.")
 								(then (return binding)))))
-					(limit.set parent)))
+
+					(:set limit parent)))
+
 			(return -1i32)))
 
-	(fn check_binding_name
+	(fn check_binding_name (params (source &[]u8) (name SourceNode)) (returns EntryRead)
 		(@doc "Validate the written place without consulting its lexical or module binding.")
-		(params (source &[]u8) (name SourceNode))
-		(returns EntryRead)
 		(body
-			(if
+			(if (:ne? name/kind 1u32)
 				(@doc "Only an unquoted name can stand for a whole binding.")
-				(name/kind.not-eq 1u32)
 				(then (return (call entry_at name -1i32 24u32))))
-			(if
+
+			(if (:not? (call is_scalar_name &source name))
 				(@doc "An invalid identifier keeps the byte span of the written operand.")
-				((call is_scalar_name &source name).not)
 				(then (return (call entry_at name -1i32 34u32))))
+
 			(return (call entry_at name -1i32 0u32))))
 
-	(fn read_single_pattern_name
-		(@doc `Check the single name in a payload binding pattern.`)
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (name_row i32) (operand i32))
-		(returns EntryRead)
+	(fn read_single_pattern_name (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (name_row i32) (operand i32)) (returns EntryRead)
+		(@doc "Check the single name in a payload binding pattern.")
 		(body
-			(if
+			(if (:or? name_row.ltz? operand.not-ltz?)
 				(@doc "A case payload pattern takes exactly one name.")
-				(name_row.ltz.or operand.not-ltz)
 				(then (return (call entry_at node -1i32 24u32))))
+
 			(let name nodes[name_row.to-u32])
-			(if
+
+			(if (:not? (call is_value_name &source name))
 				(@doc "A malformed pattern name keeps the operand span.")
-				((call is_value_name &source name).not)
 				(then (return (call entry_at name -1i32 34u32))))
+
 			(return (call entry_at name name_row 0u32)))))
