@@ -1439,6 +1439,14 @@ test-native-shared-capture-owner-ledgers: $(TEST_COMPILER)
 		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
 		"$(NATIVE_CLI_FIXTURES)/shared-capture-owner-moves/tracked.tsv" "$(STAGE2)/shared-capture-owner-ledgers"
 
+# Check selected readonly field/whole-value results against their original backing and exact cleanup.
+.PHONY: test-native-readonly-element-result-ledgers
+NATIVE_CLI_WORK += test-native-readonly-element-result-ledgers
+test-native-readonly-element-result-ledgers: $(TEST_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"$(NATIVE_CLI_FIXTURES)/readonly-element-results/tracked.tsv" "$(STAGE2)/readonly-element-result-ledgers"
+
 # Check dependent generic field cleanup and authored field/type identity with the normal final compiler.
 .PHONY: test-native-dependent-generic-fields
 NATIVE_CLI_WORK += test-native-dependent-generic-fields
