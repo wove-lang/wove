@@ -6,8 +6,8 @@
 	Decode the declarations once, preserve system and project lookup,
 	and keep one row per emitted include operand in selection order.`)
 
+	(use wove-file "../source/token_kind.wove" (only (type TokenKind)))
 	(use wove-file "../text/write_result.wove" (only written_offset (type WriteResult)))
-
 	(use wove-file "../c/headers.wove" (only c_header_form))
 	(use wove-file "../source/graph.wove" (only includes_c_header (type GraphBinding)))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
@@ -19,294 +19,402 @@
 
 	(struct CInclude
 		(@doc "Retain a native header spelling and its delimiter for rendering the required include.")
-		(fields (start u32) (end u32) (delimiter u8)))
+		(fields
+			(start u32)
+			(end u32)
+			(delimiter u8)))
+
 	(struct IncludeCapacity
 		(@doc "Measure the header-name bytes and include rows required before collecting imports.")
-		(fields (bytes u32) (rows i32) (valid bool)))
+		(fields
+			(bytes u32)
+			(rows i32)
+			(valid bool)))
+
 	(struct Includes
 		(@doc "Summarize the selected include prefixes and whether generated C needs the runtime or stdint header.")
-		(fields (count i32) (length u32) (file i32) (start u32) (end u32) (error u32) (stdint bool) (runtime bool)))
+		(fields
+			(count i32)
+			(length u32)
+			(file i32)
+			(start u32)
+			(end u32)
+			(error u32)
+			(stdint bool)
+			(runtime bool)))
 
 	(struct IncludeAddition
 		(@doc "Keep the normalized header index alongside the resulting include prefix, including deduplicated spellings.")
-		(fields (plan Includes) (row i32)))
+		(fields
+			(plan Includes)
+			(row i32)))
 
-	(fn first_header_index
+	(fn first_header_index (params (bindings &[]GraphBinding) (first i32) (index i32) (binding GraphBinding)) (returns i32)
 		(@doc "Find the first binding of a declaring header literal without decoding the literal again.")
-		(params (bindings &[]GraphBinding) (first i32) (index i32) (binding GraphBinding)) (returns i32)
 		(body
-			(for
+			(for (let previous) (range first index)
 				(@doc "A literal is identified by its defining file and original source offset.")
-				(let previous) (range first index)
 				(body
 					(let earlier bindings[previous.to-u32])
+
 					(if
+						(:and?
+							(call includes_c_header earlier)
+							(:and?
+								(:eq? earlier/header_file binding/header_file)
+								(:eq? earlier/header_start binding/header_start)))
 						(@doc "Aliases of the same original literal share its decoded include index.")
-						(bool:and (call includes_c_header earlier)
-						(bool:and (earlier/header_file.eq binding/header_file) (earlier/header_start.eq binding/header_start)))
 						(then (return previous)))))
+
 			(return index)))
 
-	(fn first_header_binding
+	(fn first_header_binding (params (bindings &[]GraphBinding) (first i32) (index i32) (binding GraphBinding)) (returns bool)
 		(@doc "Identify the first binding selecting a bridge header literal within the requested range.")
-		(params (bindings &[]GraphBinding) (first i32) (index i32) (binding GraphBinding)) (returns bool)
-		(body (return (bool:and (call includes_c_header binding)
-			(i32:eq index (call first_header_index &bindings first index binding))))))
+		(body
+			(return
+				(:and?
+					(call includes_c_header binding)
+					(:eq? index (call first_header_index &bindings first index binding))))))
 
-	(fn include_capacity
-		(@doc `Size the includes for a binding range and bound decoded storage by the original literal widths.`)
-		(params (bindings &[]GraphBinding) (first i32) (limit i32))
-		(returns IncludeCapacity)
+	(fn include_capacity (params (bindings &[]GraphBinding) (first i32) (limit i32)) (returns IncludeCapacity)
+		(@doc "Size the includes for a binding range and bound decoded storage by the original literal widths.")
 		(body
 			(let-mut length 0u32)
 			(let-mut count 0i32)
 			(let-mut index first)
-			(while
+
+			(while (:lt? index limit)
 				(@doc "Count each literal once regardless of the number of selected functions and aliases.")
-				(index.lt limit)
 				(body
 					(let row bindings[index.to-u32])
-					(if
+
+					(if (call first_header_binding &bindings first index row)
 						(@doc "Decoded path bytes always fit in the literal's original byte width.")
-						(call first_header_binding &bindings first index row)
 						(then
-							(let width (row/header_end.sub row/header_start))
-							(if
+							(let width (:sub row/header_end row/header_start))
+
+							(if (:lt? (:sub u32:MAX length) width)
 								(@doc "Overlapping supplied views may exceed the unsigned byte arena.")
-								((u32:MAX.sub length).lt width)
-								(then (return (IncludeCapacity:new (bytes 0u32) (rows 0i32) (valid false)))))
-							(length.set (length.add width))
-							(count.set count.inc)))
-					(index.set index.inc)))
+								(then
+									(return
+										(IncludeCapacity:new (bytes 0u32) (rows 0i32) (valid false)))))
+
+							(:set length (:add length width))
+							(:set count count.inc)))
+
+					(:set index index.inc)))
+
 			(return (IncludeCapacity:new (bytes length) (rows count) (valid true)))))
 
-	(fn implicit_header_kind
-		(@doc `Identify the two headers the C writer can also add automatically.`)
-		(params (path &[]u8) (start u32) (end u32) (delimiter u8))
-		(returns u32)
+	(fn implicit_header_kind (params (path &[]u8) (start u32) (end u32) (delimiter u8)) (returns u32)
+		(@doc "Identify the two headers the C writer can also add automatically.")
 		(body
-			(let width (end.sub start))
+			(let width (:sub end start))
+
 			(if
+				(:and?
+					(:eq? delimiter 60u8)
+					(:and?
+						(:eq? width 8u32)
+						(:and?
+							(call is_three_bytes &path start 115u8 116u8 100u8)
+							(:and?
+								(call is_three_bytes &path (:add start 3u32) 105u8 110u8 116u8)
+								(:and?
+									(call is_head_byte &path start 6u32 46u8)
+									(call is_head_byte &path start 7u32 104u8))))))
 				(@doc "The generated fixed-width types use the system header stdint.h.")
-				((delimiter.eq 60u8).and ((width.eq 8u32).and
-					((call is_three_bytes &path start 115u8 116u8 100u8).and
-						((call is_three_bytes &path (start.add 3u32) 105u8 110u8 116u8).and
-							((call is_head_byte &path start 6u32 46u8).and
-								(call is_head_byte &path start 7u32 104u8))))))
 				(then (return 1u32)))
+
 			(if
+				(:and?
+					(:eq? delimiter 34u8)
+					(:and?
+						(:eq? width 14u32)
+						(:and?
+							(call is_three_bytes &path start 119u8 111u8 118u8)
+							(:and?
+								(call is_three_bytes &path (:add start 3u32) 101u8 95u8 114u8)
+								(:and?
+									(call is_three_bytes &path (:add start 6u32) 117u8 110u8 116u8)
+									(:and?
+										(call is_three_bytes
+											&path
+											(:add start 9u32)
+											105u8
+											109u8
+											101u8)
+										(:and?
+											(call is_head_byte &path start 12u32 46u8)
+											(call is_head_byte &path start 13u32 104u8))))))))
 				(@doc "The runtime writer uses the project include wove_runtime.h.")
-				((delimiter.eq 34u8).and ((width.eq 14u32).and
-					((call is_three_bytes &path start 119u8 111u8 118u8).and
-						((call is_three_bytes &path (start.add 3u32) 101u8 95u8 114u8).and
-							((call is_three_bytes &path (start.add 6u32) 117u8 110u8 116u8).and
-								((call is_three_bytes &path (start.add 9u32) 105u8 109u8 101u8).and
-									((call is_head_byte &path start 12u32 46u8).and
-										(call is_head_byte &path start 13u32 104u8))))))))
 				(then (return 2u32)))
+
 			(return 0u32)))
 
-	(fn add_include
-		(@doc `Add a checked include operand, combining equivalent bare and quoted project paths.`)
-		(params (path &[]u8) (start u32) (end u32) (delimiter u8) (previous Includes)
-			(bytes (mut []u8)) (headers (mut []CInclude)))
-		(returns IncludeAddition)
+	(fn add_include (params (path &[]u8) (start u32) (end u32) (delimiter u8) (previous Includes) (bytes (mut []u8)) (headers (mut []CInclude))) (returns IncludeAddition)
+		(@doc "Add a checked include operand, combining equivalent bare and quoted project paths.")
 		(body
 			(let count previous/count)
 			(let-mut index 0i32)
-			(while
+
+			(while (:lt? index count)
 				(@doc "Only exact paths with the same include lookup rules share a row.")
-				(index.lt count)
 				(body
 					(let prior headers[index.to-u32])
+
 					(if
+						(:and?
+							(:eq? prior/delimiter delimiter)
+							(call same_bytes &bytes prior/start prior/end &path start end))
 						(@doc "A bare project path and its explicitly quoted form emit the same include.")
-						((prior/delimiter.eq delimiter).and
-							(call same_bytes &bytes
-								prior/start prior/end
-								&path start end))
 						(then (return (IncludeAddition:new (plan previous) (row index)))))
-					(index.set index.inc)))
+
+					(:set index index.inc)))
+
 			(let offset previous/length)
-			(let limit (call c_span &path start end
-				(&mut bytes) (call written_offset offset) true))
-			(if
+			(let limit (call c_span &path start end (&mut bytes) (call written_offset offset) true))
+
+			(if limit/complete.not?
 				(@doc "A failed header copy never publishes an incomplete include range.")
-				limit/complete.not
-				(then (return (IncludeAddition:new (plan (Includes:new (count 0i32) (length 0u32)
-					(file -1i32) (start 0u32) (end 0u32) (error 16u32)
-					(stdint false) (runtime false))) (row -1i32)))))
+				(then
+					(return
+						(IncludeAddition:new
+							(plan
+								(Includes:new
+									(count 0i32)
+									(length 0u32)
+									(file -1i32)
+									(start 0u32)
+									(end 0u32)
+									(error 16u32)
+									(stdint false)
+									(runtime false)))
+							(row -1i32)))))
+
 			(let length limit/next)
-			(headers.set count.to-u32
+			(:set
+				headers
+				count.to-u32
 				(CInclude:new (start offset) (end length) (delimiter delimiter)))
 			(let implicit (call implicit_header_kind &path start end delimiter))
-			(return (IncludeAddition:new (plan (Includes:new (count count.inc) (length length)
-				(file -1i32) (start 0u32) (end 0u32) (error 0u32)
-				(stdint (previous/stdint.or (implicit.eq 1u32)))
-				(runtime (previous/runtime.or (implicit.eq 2u32))))) (row count)))))
+			(return
+				(IncludeAddition:new
+					(plan
+						(Includes:new
+							(count count.inc)
+							(length length)
+							(file -1i32)
+							(start 0u32)
+							(end 0u32)
+							(error 0u32)
+							(stdint (:or? previous/stdint (:eq? implicit 1u32)))
+							(runtime (:or? previous/runtime (:eq? implicit 2u32)))))
+					(row count)))))
 
-	(fn add_decoded_include
-		(@doc `Check and trim the delimiters off a decoded header before recording its path.`)
-		(params (path &[]u8) (binding GraphBinding) (previous Includes)
-			(bytes (mut []u8)) (headers (mut []CInclude)))
-		(returns IncludeAddition)
+	(fn add_decoded_include (params (path &[]u8) (binding GraphBinding) (previous Includes) (bytes (mut []u8)) (headers (mut []CInclude))) (returns IncludeAddition)
+		(@doc "Check and trim the delimiters off a decoded header before recording its path.")
 		(body
 			(let form (call c_header_form &path))
-			(if
+
+			(if form.eqz?
 				(@doc "A malformed operand points at the original declaring literal.")
-				form.eqz
-				(then (return (IncludeAddition:new (plan (Includes:new (count 0i32) (length 0u32)
-					(file binding/header_file) (start binding/header_start)
-					(end binding/header_end) (error 26u32)
-					(stdint false) (runtime false))) (row -1i32)))))
+				(then
+					(return
+						(IncludeAddition:new
+							(plan
+								(Includes:new
+									(count 0i32)
+									(length 0u32)
+									(file binding/header_file)
+									(start binding/header_start)
+									(end binding/header_end)
+									(error 26u32)
+									(stdint false)
+									(runtime false)))
+							(row -1i32)))))
+
 			(let-mut start 0u32)
 			(let-mut end path.len)
 			(let-mut delimiter 34u8)
-			(if
+
+			(if (:eq? path[0u32] 60u8)
 				(@doc "An angle-bracket header keeps its system search mode.")
-				(path[0].eq 60u8)
-				(then (delimiter.set 60u8)))
-			(if
+				(then (:set delimiter 60u8)))
+
+			(if (:eq? form 2u32)
 				(@doc "The include writer will add the checked form's delimiters.")
-				(form.eq 2u32)
 				(then
-					(start.set 1u32)
-					(end.set end.dec)))
-			(return (call add_include &path start end delimiter previous
-				(&mut bytes) (&mut headers)))))
+					(:set start 1u32)
+					(:set end end.dec)))
 
-	(fn include_plan
-		(@doc `Package the initialized include prefix and the compiler headers it already contains.`)
-		(params (count i32) (length u32) (stdint bool) (runtime bool))
-		(returns Includes)
+			(return
+				(call add_include &path start end delimiter previous (&mut bytes) (&mut headers)))))
+
+	(fn include_plan (params (count i32) (length u32) (stdint bool) (runtime bool)) (returns Includes)
+		(@doc "Package the initialized include prefix and the compiler headers it already contains.")
 		(body
-			(return (Includes:new (count count) (length length) (file -1i32)
-				(start 0u32) (end 0u32) (error 0u32) (stdint stdint) (runtime runtime)))))
+			(return
+				(Includes:new
+					(count count)
+					(length length)
+					(file -1i32)
+					(start 0u32)
+					(end 0u32)
+					(error 0u32)
+					(stdint stdint)
+					(runtime runtime)))))
 
-	(fn prepare_includes_indexed
-		(@doc `Prepare and validate one include per selected header in a binding range.`)
-		(params (arena &[]u8) (files &[]SuppliedFile) (bindings &[]GraphBinding)
-			(first i32) (limit i32) (bytes (mut []u8)) (headers (mut []CInclude)) (indices (mut []i32)))
-		(returns Includes)
+	(fn prepare_includes_indexed (params (arena &[]u8) (files &[]SuppliedFile) (bindings &[]GraphBinding) (first i32) (limit i32) (bytes (mut []u8)) (headers (mut []CInclude)) (indices (mut []i32))) (returns Includes)
+		(@doc "Prepare and validate one include per selected header in a binding range.")
 		(body
 			(let-mut count 0i32)
 			(let-mut length 0u32)
 			(let-mut stdint false)
 			(let-mut runtime false)
 			(let-mut index first)
-			(while
+
+			(while (:lt? index limit)
 				(@doc "Visit distinct bridge literals in resolved selection order.")
-				(index.lt limit)
 				(body
 					(let row bindings[index.to-u32])
-					(if (indices.len.gtz) (then (indices.set index.to-u32 -1i32)))
-					(if
+					(if indices.len.gtz?
+						(then (:set indices index.to-u32 -1i32)))
+
+					(if (:not? (call includes_c_header row))
 						(@doc "Ordinary Wove bindings never search the native-literal index.")
-						((call includes_c_header row).not)
-						(then (set index index.inc) (continue)))
+						(then
+							(set index index.inc)
+							(continue)))
+
 					(let prior (call first_header_index &bindings first index row))
-					(if
+
+					(if (:eq? prior index)
 						(@doc "Use the key in the defining file, independent of import and alias spelling.")
-						(prior.eq index)
 						(then
 							(let base files[row/header_file.to-u32]/source_start)
-							(let start (base.add row/header_start))
-							(let end (base.add row/header_end))
-							(let-mut path ([]u8:alloc (end.sub start)))
-							(let decoded (call decode_string &arena
-								(Token:new (kind 2u32) (start start) (end end) (error 0u32) (reason 0u32))
-								(&mut path)))
+							(let start (:add base row/header_start))
+							(let end (:add base row/header_end))
+							(let-mut path ([]u8:alloc (:sub end start)))
+							(let decoded
+								(call decode_string
+									&arena
+									(Token:new
+										(kind TokenKind:String)
+										(start start)
+										(end end)
+										(error 0u32)
+										(reason 0u32))
+									(&mut path)))
 							(let previous (call include_plan count length stdint runtime))
-							(let added (call add_decoded_include
-								&path[0..decoded/written]
-								row previous (&mut bytes) (&mut headers)))
+							(let added
+								(call add_decoded_include
+									&path[0u32..decoded/written]
+									row
+									previous
+									(&mut bytes)
+									(&mut headers)))
 							(let plan added/plan)
-							(if (indices.len.gtz) (then (indices.set index.to-u32 added/row)))
-							(if
+							(if indices.len.gtz?
+								(then (:set indices index.to-u32 added/row)))
+
+							(if plan/error.gtz?
 								(@doc "Propagate an invalid header operand without exposing partial C.")
-								plan/error.gtz
 								(then (return plan)))
-							(count.set plan/count)
-							(length.set plan/length)
-							(stdint.set plan/stdint)
-							(runtime.set plan/runtime))
+
+							(:set count plan/count)
+							(:set length plan/length)
+							(:set stdint plan/stdint)
+							(:set runtime plan/runtime))
 						(else
-							(if
+							(if indices.len.gtz?
 								(@doc "Aliases reuse the cached normalized operand index of their first literal binding.")
-								indices.len.gtz
-								(then (indices.set index.to-u32 indices[prior.to-u32])))))
-					(index.set index.inc)))
+								(then (:set indices index.to-u32 indices[prior.to-u32])))))
+
+					(:set index index.inc)))
+
 			(return (call include_plan count length stdint runtime))))
 
-	(fn prepare_includes
+	(fn prepare_includes (params (arena &[]u8) (files &[]SuppliedFile) (bindings &[]GraphBinding) (first i32) (limit i32) (bytes (mut []u8)) (headers (mut []CInclude))) (returns Includes)
 		(@doc "Preserve the combined emitter's ordered include API without retaining a binding index.")
-		(params (arena &[]u8) (files &[]SuppliedFile) (bindings &[]GraphBinding)
-			(first i32) (limit i32) (bytes (mut []u8)) (headers (mut []CInclude))) (returns Includes)
 		(body
-			(let-mut indices ([]i32:alloc 0))
-			(return (call prepare_includes_indexed &arena &files &bindings first limit (&mut bytes) (&mut headers) (&mut indices)))))
+			(let-mut indices ([]i32:alloc 0u32))
+			(return
+				(call prepare_includes_indexed
+					&arena
+					&files
+					&bindings
+					first
+					limit
+					(&mut bytes)
+					(&mut headers)
+					(&mut indices)))))
 
-	(fn include_position
+	(fn include_position (params (bytes &[]u8) (headers &[]CInclude) (count i32) (header &[]u8)) (returns i32)
 		(@doc "Find the emitted position of a fully delimited header, including equivalent project spellings.")
-		(params (bytes &[]u8) (headers &[]CInclude) (count i32) (header &[]u8))
-		(returns i32)
 		(body
-			(let delimiter header[0])
+			(let delimiter header[0u32])
 			(let end header.len.dec)
 			(let-mut index 0i32)
-			(while
+
+			(while (:lt? index count)
 				(@doc "Match the exact include search mode and normalized path.")
-				(index.lt count)
 				(body
 					(let row headers[index.to-u32])
+
 					(if
+						(:and?
+							(:eq? row/delimiter delimiter)
+							(call same_bytes &bytes row/start row/end &header 1u32 end))
 						(@doc "Duplicate spellings already share their first emitted position.")
-						((row/delimiter.eq delimiter).and
-							(call same_bytes &bytes row/start
-								row/end &header 1u32 end))
 						(then (return index)))
-					(index.set index.inc)))
+
+					(:set index index.inc)))
+
 			(return -1i32)))
 
-	(fn write_includes
+	(fn write_includes (params (bytes &[]u8) (headers &[]CInclude) (count i32) (output (mut []u8)) (writing bool)) (returns WriteResult)
 		(@doc "Emit the selected include prefix at the start of a serial output.")
-		(params (bytes &[]u8) (headers &[]CInclude) (count i32)
-			(output (mut []u8)) (writing bool)) (returns WriteResult)
-		(body (return (call append_includes &bytes &headers
-			count (&mut output) (call written_offset 0u32) writing))))
+		(body
+			(return
+				(call append_includes
+					&bytes
+					&headers
+					count
+					(&mut output)
+					(call written_offset 0u32)
+					writing))))
 
-	(fn append_includes
+	(fn append_includes (params (bytes &[]u8) (headers &[]CInclude) (count i32) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Append the selected prefix starting with the first planned include.")
-		(params (bytes &[]u8) (headers &[]CInclude) (count i32)
-			(output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
-		(body (return (call append_include_range &bytes &headers
-			0i32 count (&mut output) offset writing))))
+		(body
+			(return
+				(call append_include_range &bytes &headers 0i32 count (&mut output) offset writing))))
 
-	(fn append_include_range
+	(fn append_include_range (params (bytes &[]u8) (headers &[]CInclude) (first i32) (count i32) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Measure and write an ordered portion of the include plan.")
-		(params (bytes &[]u8) (headers &[]CInclude) (first i32) (count i32)
-			(output (mut []u8)) (offset WriteResult) (writing bool))
-		(returns WriteResult)
 		(body
 			(let-mut cursor offset)
 			(let-mut index first)
-			(while
+
+			(while (:lt? index count)
 				(@doc "Emit one complete preprocessing directive for each planned include.")
-				(index.lt count)
 				(body
 					(let row headers[index.to-u32])
 					(let open row/delimiter)
 					(let-mut close 34u8)
-					(if
+
+					(if (:eq? open 60u8)
 						(@doc "Angle brackets select system search while quotes preserve project lookup.")
-						(open.eq 60u8)
-						(then (close.set 62u8)))
-					(cursor.set (call c_include_prefix (&mut output) cursor writing))
-					(cursor.set (call c_byte (&mut output) cursor open writing))
-					(cursor.set (call c_span &bytes
-						row/start row/end
-						(&mut output) cursor writing))
-					(cursor.set (call c_byte (&mut output) cursor close writing))
-					(cursor.set (call c_byte (&mut output) cursor 10u8 writing))
-					(index.set index.inc)))
+						(then (:set close 62u8)))
+
+					(:set cursor (call c_include_prefix (&mut output) cursor writing))
+					(:set cursor (call c_byte (&mut output) cursor open writing))
+					(:set
+						cursor
+						(call c_span &bytes row/start row/end (&mut output) cursor writing))
+					(:set cursor (call c_byte (&mut output) cursor close writing))
+					(:set cursor (call c_byte (&mut output) cursor 10u8 writing))
+					(:set index index.inc)))
+
 			(return cursor))))

@@ -3,6 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Choose doc delimiters from decoded text while preserving its exact value and bounded output contract.")
 
+	(use wove-file "../token_kind.wove" (only (type TokenKind)))
 	(use wove-file "../scan.wove" (only (type SourceNode) (type Token) head_matches))
 	(use wove-file "../strings.wove" (only decode_string))
 	(use wove-file "../../json/text.wove" (only json_quoted))
@@ -12,99 +13,129 @@
 
 	(let doc_word "@doc")
 
-	(fn is_doc_string
+	(fn is_doc_string (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
 		(@doc "Select only strings directly attached to a doc metadata entry, leaving other literal roles unchanged.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
 		(body
-			(if ((node/kind.not-eq 2u32).or node/parent.ltz) (then (return false)))
+			(if (:or? (:ne? node/kind 2u32) node/parent.ltz?)
+				(then (return false)))
 			(let owner nodes[node/parent.to-u32])
-			(if (owner/kind.not-eq 40u32) (then (return false)))
+			(if (:ne? owner/kind 40u32)
+				(then (return false)))
 			(return (call head_matches &source nodes[owner/first_child.to-u32] &doc_word))))
 
-	(fn raw_doc_value
+	(fn raw_doc_value (params (value &[]u8)) (returns bool)
 		(@doc "Use raw delimiters for multiline values that raw decoding can preserve exactly.")
-		(params (value &[]u8)) (returns bool)
 		(body
 			(let-mut newline false)
 			(let-mut index 0u32)
-			(while
+
+			(while (:lt? index value.len)
 				(@doc "A decoded carriage return must remain escaped because raw strings normalize it to LF.")
-				(index.lt value.len)
 				(body
 					(let byte value[index])
-					(if (byte.eq 13u8) (then (return false)))
-					(if (byte.eq 10u8) (then (newline.set true)))
-					(index.set index.inc)))
+					(if (:eq? byte 13u8)
+						(then (return false)))
+					(if (:eq? byte 10u8)
+						(then (:set newline true)))
+					(:set index index.inc)))
+
 			(return newline)))
 
-	(fn doc_token_width
+	(fn doc_token_width (params (value &[]u8) (raw bool)) (returns u64)
 		(@doc "Measure delimiters and the existing JSON or raw escaping convention before touching the destination.")
-		(params (value &[]u8) (raw bool)) (returns u64)
 		(body
 			(let-mut width 2u64)
 			(let-mut index 0u32)
-			(while
+
+			(while (:lt? index value.len)
 				(@doc "UTF-8 bytes copy unchanged; only delimiter, backslash and ASCII control escapes grow.")
-				(index.lt value.len)
 				(body
 					(let byte value[index])
 					(let-mut count 1u64)
-					(if
+
+					(if raw
 						(@doc "Raw payloads double backticks, while quoted payloads use the shared JSON writer.")
-						raw
-						(then (if (byte.eq 96u8) (then (count.set 2u64))))
+						(then (if (:eq? byte 96u8)
+							(then (:set count 2u64))))
 						(else
-							(if
+							(if (:lt? byte 32u8)
 								(@doc "JSON represents each control byte with a complete six-byte Unicode escape.")
-								(byte.lt 32u8)
-								(then (count.set 6u64))
-								(else (if ((byte.eq 34u8).or (byte.eq 92u8)) (then (count.set 2u64)))))))
-					(width.set (width.add count))
-					(index.set index.inc)))
+								(then (:set count 6u64))
+								(else
+									(if (:or? (:eq? byte 34u8) (:eq? byte 92u8))
+										(then (:set count 2u64)))))))
+
+					(:set width (:add width count))
+					(:set index index.inc)))
+
 			(return width)))
 
-	(fn render_doc_token
+	(fn render_doc_token (params (source &[]u8) (node SourceNode) (output (mut []u8)) (gap RenderGap) (written u32)) (returns RenderResult)
 		(@doc "Decode a doc token once and atomically publish its complete new spelling with the requested gap.")
-		(params (source &[]u8) (node SourceNode) (output (mut []u8)) (gap RenderGap) (written u32))
-		(returns RenderResult)
 		(body
-			(let-mut decoded ([]:alloc u8 (node/end.sub node/start)))
-			(let token (Token:new (kind 2u32) (start node/start) (end node/end) (error 0u32) (reason 0u32)))
+			(let-mut decoded ([]u8:alloc (:sub node/end node/start)))
+			(let token
+				(Token:new
+					(kind TokenKind:String)
+					(start node/start)
+					(end node/end)
+					(error 0u32)
+					(reason 0u32)))
 			(let result (call decode_string &source token (&mut decoded)))
-			(if
+
+			(if result/error.nez?
 				(@doc "A lexically admitted but invalid scalar keeps its authored bytes for the normal diagnostic path.")
-				result/error.not-eqz
-				(then (return (call render_source_token &source (&mut output) node/start node/end gap written))))
-			(let value (& decoded[0u32..result/written]))
-			(let raw (call raw_doc_value &value))
-			(let width ((call doc_token_width &value raw).add (gap/lines.to-u64.add gap/padding.to-u64)))
-			(if
-				(@doc "Neither the gap nor a partial regenerated string is written when the complete token cannot fit.")
-				((written.gt output.len).or (width.gt (output.len.sub written).to-u64))
-				(then (return (RenderResult:new (written written) (error 16u32)))))
-			(let spacing (call render_source_token &source (&mut output) node/start node/start gap written))
-			(if
-				(@doc "Single-line values and values requiring escaped CR use the shared quoted-string encoder.")
-				raw.not
 				(then
-					(let encoded (call json_quoted (&mut output) (call written_offset spacing/written) &value))
+					(return
+						(call render_source_token
+							&source
+							(&mut output)
+							node/start
+							node/end
+							gap
+							written))))
+
+			(let value &decoded[0u32..result/written])
+			(let raw (call raw_doc_value &value))
+			(let width
+				(:add (call doc_token_width &value raw) (:add gap/lines.to-u64 gap/padding.to-u64)))
+
+			(if (:or? (:gt? written output.len) (:gt? width (:to-u64 (:sub output.len written))))
+				(@doc "Neither the gap nor a partial regenerated string is written when the complete token cannot fit.")
+				(then (return (RenderResult:new (written written) (error 16u32)))))
+
+			(let spacing
+				(call render_source_token &source (&mut output) node/start node/start gap written))
+
+			(if raw.not?
+				(@doc "Single-line values and values requiring escaped CR use the shared quoted-string encoder.")
+				(then
+					(let encoded
+						(call json_quoted
+							(&mut output)
+							(call written_offset spacing/written)
+							&value))
 					(return (RenderResult:new (written encoded/next) (error 0u32)))))
+
 			(let-mut cursor spacing/written)
-			(output.set cursor 96u8)
-			(cursor.set cursor.inc)
+			(:set output cursor 96u8)
+			(:set cursor cursor.inc)
 			(let-mut index 0u32)
-			(while
+
+			(while (:lt? index value.len)
 				(@doc "Keep decoded physical newlines and double each payload backtick inside the raw delimiters.")
-				(index.lt value.len)
 				(body
 					(let byte value[index])
-					(output.set cursor byte)
-					(cursor.set cursor.inc)
-					(if
+					(:set output cursor byte)
+					(:set cursor cursor.inc)
+
+					(if (:eq? byte 96u8)
 						(@doc "A payload backtick is represented by two consecutive delimiter bytes.")
-						(byte.eq 96u8)
-						(then (output.set cursor byte) (cursor.set cursor.inc)))
-					(index.set index.inc)))
-			(output.set cursor 96u8)
-			(return (RenderResult:new (written cursor.inc) (error 0u32)))))
-)
+						(then
+							(:set output cursor byte)
+							(:set cursor cursor.inc)))
+
+					(:set index index.inc)))
+
+			(:set output cursor 96u8)
+			(return (RenderResult:new (written cursor.inc) (error 0u32))))))

@@ -3,106 +3,114 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Validate exact bytes already available in the checked field write.")
 
-	(use wove-file "../ir/expression/kinds.wove" (only
-		(value fixed_list_kind)))
-
+	(use wove-file "../source/token_kind.wove" (only (type TokenKind)))
+	(use wove-file "../ir/expression/kinds.wove" (only (value fixed_list_kind)))
 	(use wove-file "./expression_rows.wove" (only (type ScalarExpression)))
-
 	(use wove-file "../source/scan.wove" (only (type SourceNode) (type Token)))
-
 	(use wove-file "../source/strings.wove" (only decode_string))
-
 	(use wove-file "../text/utf8.wove" (only has_invalid_utf8))
-
 	(use wove-file "./flow.wove" (only (type ScalarStatement)))
-
 	(use wove-file "./invariant_values.wove" (only invariant_literal_integer invariant_value_origin))
-
 	(use wove-file "./records.wove" (only is_record_type record_index is_fixed_array (type ScalarRecord)))
-
-	(use wove-file "./syntax.wove" (only is_fixed_initializer ))
+	(use wove-file "./syntax.wove" (only is_fixed_initializer))
 
 	(let utf8_unknown 0u8)
 	(let utf8_valid 1u8)
 	(let utf8_invalid 2u8)
 
-	(fn validate_utf8_bytes
+	(fn validate_utf8_bytes (params (bytes &[]u8)) (returns u8)
 		(@doc "Apply the existing UTF-8 scalar validator to the complete byte view.")
-		(params (bytes &[]u8)) (returns u8)
 		(body
-			(if
+			(if (call has_invalid_utf8 &bytes)
 				(@doc "A malformed sequence has a known lead-byte offset.")
-				(call has_invalid_utf8 &bytes)
 				(then (return utf8_invalid)))
+
 			(return utf8_valid)))
 
-	(fn check_literal_byte_array
+	(fn check_literal_byte_array (params (source &[]u8) (nodes &[]SourceNode) (expressions &[]ScalarExpression) (row ScalarExpression) (count u32)) (returns u8)
 		(@doc "Validate a checked inline byte array whose elements all have exact literal values.")
-		(params (source &[]u8) (nodes &[]SourceNode)
-			(expressions &[]ScalarExpression) (row ScalarExpression) (count u32))
-		(returns u8)
 		(body
-			(if count.eqz (then (return utf8_valid)))
+			(if count.eqz?
+				(then (return utf8_valid)))
 			(let-mut width 1i32)
-			(if
+
+			(if (:eq? row/kind fixed_list_kind)
 				(@doc "A literal list is bounded by the signed source arena; a repeat needs only its single byte.")
-				(row/kind.eq fixed_list_kind)
 				(then
-					(if (count.gt u32:MAX-I32) (then (return utf8_unknown)))
-					(width.set count.to-i32)))
-			(if
+					(if (:gt? count u32:MAX-I32)
+						(then (return utf8_unknown)))
+					(:set width count.to-i32)))
+
+			(if (:ne? row/kind fixed_list_kind)
 				(@doc "A repeated byte is valid UTF-8 exactly when the single byte is valid. Repeated non-ASCII bytes cannot supply a lead and its continuation.")
-				(row/kind.not-eq fixed_list_kind)
-				(then (width.set 1i32)))
+				(then (:set width 1i32)))
+
 			(let-mut bytes ([]u8:alloc width.to-u32))
 			(let-mut operand row/first)
 			(let-mut index 0i32)
-			(while
+
+			(while (:lt? index width)
 				(@doc "Collect the full sequence before making a claim about its format.")
-				(index.lt width)
 				(body
 					(let item expressions[operand.to-u32])
-					(if
+
+					(if (:or? (:ne? item/kind 1u32) (:ne? item/type 10u32))
 						(@doc "Only a checked byte literal carries known bits here.")
-						((item/kind.not-eq 1u32).or (item/type.not-eq 10u32))
 						(then (return utf8_unknown)))
+
 					(let literal (call invariant_literal_integer &source item))
-					(bytes.set index.to-u32 literal/magnitude/low.to-u8)
-					(operand.set nodes[operand.to-u32]/next_sibling)
-					(index.set index.inc)))
+					(:set bytes index.to-u32 literal/magnitude/low.to-u8)
+					(:set operand nodes[operand.to-u32]/next_sibling)
+					(:set index index.inc)))
+
 			(return (call validate_utf8_bytes &bytes))))
 
-	(fn known_field_utf8
+	(fn known_field_utf8 (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (value i32)) (returns u8)
 		(@doc "Recover literal arrays, decoded strings and loaded assets from their checked origins.")
-		(params (source &[]u8) (nodes &[]SourceNode)
-			(records &[]ScalarRecord) (statements &[]ScalarStatement)
-			(expressions &[]ScalarExpression) (value i32)) (returns u8)
 		(body
-			(let origin (call invariant_value_origin &nodes &statements
-				expressions[value.to-u32] value))
-			(if origin.ltz (then (return utf8_unknown)))
+			(let origin
+				(call invariant_value_origin &nodes &statements expressions[value.to-u32] value))
+			(if origin.ltz?
+				(then (return utf8_unknown)))
 			(let row expressions[origin.to-u32])
-			(if
+
+			(if (:eq? row/kind 60u32)
 				(@doc "The driver binds embed spans to the actual asset bytes before checking invariants.")
-				(row/kind.eq 60u32)
 				(then (return (call validate_utf8_bytes &source[row/bytes_start..row/bytes_end]))))
+
 			(if
+				(:and?
+					(:and? row/kind.eqz? (:eq? row/type 34u32))
+					(:eq? nodes[origin.to-u32]/kind 2u32))
 				(@doc "A checked string initializer uses the ordinary Wove decoder before UTF-8 validation.")
-				((row/kind.eqz.and (row/type.eq 34u32)).and (u32:eq nodes[origin.to-u32]/kind 2u32))
 				(then
-					(let-mut bytes ([]u8:alloc (row/end.sub row/start)))
-					(let token (Token:new (kind 2u32) (start row/start) (end row/end) (error 0u32) (reason 0u32)))
+					(let-mut bytes ([]u8:alloc (:sub row/end row/start)))
+					(let token
+						(Token:new
+							(kind TokenKind:String)
+							(start row/start)
+							(end row/end)
+							(error 0u32)
+							(reason 0u32)))
 					(let decoded (call decode_string &source token (&mut bytes)))
-					(if decoded/error.gtz (then (return utf8_unknown)))
-					(return (call validate_utf8_bytes &bytes[0..decoded/written]))))
-			(if
+					(if decoded/error.gtz?
+						(then (return utf8_unknown)))
+					(return (call validate_utf8_bytes &bytes[0u32..decoded/written]))))
+
+			(if (:and? (call is_fixed_initializer row/kind) (call is_record_type row/type))
 				(@doc "The checked fixed layout supplies the exact byte extent and element type.")
-				((call is_fixed_initializer row/kind).and (call is_record_type row/type))
 				(then
-					(let layout records[(call record_index row/type).to-u32])
-					(if
+					(let layout records[(:to-u32 (call record_index row/type))])
+
+					(if (:and? (call is_fixed_array layout) (:eq? layout/first 10i32))
 						(@doc "Other integer and aggregate arrays have no UTF-8 byte proof.")
-						((call is_fixed_array layout).and (layout/first.eq 10i32))
-						(then (return (call check_literal_byte_array &source &nodes
-							&expressions row layout/fixed_extent))))))
+						(then
+							(return
+								(call check_literal_byte_array
+									&source
+									&nodes
+									&expressions
+									row
+									layout/fixed_extent))))))
+
 			(return utf8_unknown))))

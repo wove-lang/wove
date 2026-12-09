@@ -3,6 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Track only the authored immutable module initializer role shared by receiver row counting and tree construction.")
 
+	(use wove-file "./token_kind.wove" (only (type TokenKind)))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 	(use wove-file "../c/identifiers.wove" (only is_c_identifier))
 
@@ -13,106 +14,182 @@
 
 	(struct ReceiverContext
 		(@doc "Keep lexical depth and the first initializer boundary without a second tree or any evaluation state.")
-		(fields (depth i32) (head bool) (root u32) (scope i32) (blocked i32) (declaration i32) (phase u32)))
+		(fields
+			(depth i32)
+			(head bool)
+			(root u32)
+			(scope i32)
+			(blocked i32)
+			(declaration i32)
+			(phase u32)))
 
-	(fn receiver_context
+	(fn receiver_context (params) (returns ReceiverContext)
 		(@doc "Begin outside a named module and outside every initializer.")
-		(params) (returns ReceiverContext)
-		(body (return (ReceiverContext:new (depth 0i32) (head false)
-			(root 0u32) (scope -1i32) (blocked -1i32) (declaration -1i32) (phase 0u32)))))
+		(body
+			(return
+				(ReceiverContext:new
+					(depth 0i32)
+					(head false)
+					(root 0u32)
+					(scope -1i32)
+					(blocked -1i32)
+					(declaration -1i32)
+					(phase 0u32)))))
 
-	(fn constant_receiver_context
+	(fn constant_receiver_context (params (context ReceiverContext) (kind TokenKind)) (returns bool)
 		(@doc "Only an initializer opening form and its contents admit receivers; bare initializer atoms retain their original lexical and normalization behavior.")
-		(params (context ReceiverContext) (kind u32)) (returns bool)
 		(body
-			(return (context/declaration.not-ltz.and
-				((((context/phase.eq 1u32).and (kind.eq 40u32)).or (context/phase.eq 2u32)).and
-					((kind.not-eq 41u32).or (context/depth.gt context/declaration)))))))
+			(let-mut kind_is_close_paren false)
+			(let-mut kind_is_open_paren false)
 
-	(fn advance_receiver_context
+			(match
+				(@doc "Classify this original nominal token once; context-dependent ordered checks reuse these facts without out-of-line predicate calls or numeric conversion.")
+				kind
+				(case CloseParen (:set kind_is_close_paren true))
+				(case OpenParen (:set kind_is_open_paren true))
+				(case _))
+
+			(return
+				(:and?
+					context/declaration.not-ltz?
+					(:and?
+						(:or?
+							(:and? (:eq? context/phase 1u32) kind_is_open_paren)
+							(:eq? context/phase 2u32))
+						(:or? kind_is_close_paren.not? (:gt? context/depth context/declaration)))))))
+
+	(fn advance_receiver_context (params (source &[]u8) (context ReceiverContext) (kind TokenKind) (start u32) (end u32) (opaque bool)) (returns ReceiverContext)
 		(@doc "Advance once per authored token; metadata remains opaque and only the first value after an immutable module name is an initializer.")
-		(params (source &[]u8) (context ReceiverContext) (kind u32)
-			(start u32) (end u32) (opaque bool)) (returns ReceiverContext)
 		(body
-			(if kind.eqz (then (return context)))
+			(let-mut kind_is_atom false)
+			(let-mut kind_is_close_paren false)
+			(let-mut kind_is_end false)
+			(let-mut kind_is_open_paren false)
+
+			(match
+				(@doc "Classify this original nominal token once; context-dependent ordered checks reuse these facts without out-of-line predicate calls or numeric conversion.")
+				kind
+				(case Atom (:set kind_is_atom true))
+				(case CloseParen (:set kind_is_close_paren true))
+				(case End (:set kind_is_end true))
+				(case OpenParen (:set kind_is_open_paren true))
+				(case _))
+
+			(if kind_is_end
+				(then (return context)))
 			(let-mut next context)
-			(if
+
+			(if (:and? (:and? kind_is_atom opaque.not?) context/blocked.ltz?)
 				(@doc "Only complete bare tags and names outside metadata establish declaration roles.")
-				(((kind.eq 1u32).and opaque.not).and context/blocked.ltz)
 				(then
 					(if
-						(@doc "A root module must own its following declaration names.")
-						((context/head.and (context/depth.eq 1i32)).and
+						(:and?
+							(:and? context/head (:eq? context/depth 1i32))
 							(call same_bytes &source start end &module_word 0u32 module_word.len))
-						(then (next/root.set 1u32))
+						(@doc "A root module must own its following declaration names.")
+						(then (:set next/root 1u32))
 						(else
 							(if
+								(:and?
+									(:and? (:eq? context/root 1u32) (:eq? context/depth 1i32))
+									(:and?
+										context/head.not?
+										(call is_c_identifier &source start end)))
 								(@doc "Require the module's actual unquoted name before admitting its child declarations.")
-								(((context/root.eq 1u32).and (context/depth.eq 1i32)).and
-									(context/head.not.and (call is_c_identifier &source start end)))
 								(then
-									(next/root.set 2u32)
-									(next/scope.set context/depth)))))
+									(:set next/root 2u32)
+									(:set next/scope context/depth)))))
+
 					(if
+						(:and?
+							(:and? (:eq? context/root 2u32) context/declaration.ltz?)
+							(:and? context/head (:eq? context/depth context/scope.inc)))
 						(@doc "Only transparent declaration groups extend a named module's scope; bridge, function and type children block module initializer roles.")
-						(((context/root.eq 2u32).and context/declaration.ltz).and
-							(context/head.and (context/depth.eq context/scope.inc)))
 						(then
-							(if
+							(if (call same_bytes &source start end &let_word 0u32 let_word.len)
 								(@doc "An immutable Wove let owns one value initializer, independently of selection or metadata.")
-								(call same_bytes &source start end &let_word 0u32 let_word.len)
 								(then
-									(next/declaration.set context/depth)
-									(next/phase.set 0u32))
+									(:set next/declaration context/depth)
+									(:set next/phase 0u32))
 								(else
 									(if
+										(:or?
+											(call same_bytes
+												&source
+												start
+												end
+												&decls_word
+												0u32
+												decls_word.len)
+											(call same_bytes
+												&source
+												start
+												end
+												&disabled_word
+												0u32
+												disabled_word.len))
 										(@doc "Groups preserve syntax roles while the existing declaration selector still decides whether their values are active.")
-										((call same_bytes &source start end &decls_word 0u32 decls_word.len).or
-											(call same_bytes &source start end &disabled_word 0u32 disabled_word.len))
-										(then (next/scope.set context/depth))
-										(else (next/blocked.set context/depth)))))))
+										(then (:set next/scope context/depth))
+										(else (:set next/blocked context/depth)))))))
+
 					(if
+						(:and?
+							(:and?
+								context/declaration.not-ltz?
+								(:eq? context/depth context/declaration))
+							(:and?
+								(:and? context/phase.eqz? context/head.not?)
+								(call is_c_identifier &source start end)))
 						(@doc "The declaration name itself remains a raw name, never an expression receiver.")
-						((context/declaration.not-ltz.and (context/depth.eq context/declaration)).and
-							((context/phase.eqz.and context/head.not).and (call is_c_identifier &source start end)))
-						(then (next/phase.set 1u32)))
+						(then (:set next/phase 1u32)))
+
 					(if
+						(:and?
+							(:and? (:eq? context/phase 2u32) context/head)
+							(:and?
+								(:eq? context/depth context/declaration.inc)
+								(:eq? source[start] 64u8)))
 						(@doc "A leading-at-sign form after the name is metadata, so its matching closer must leave the initializer pending.")
-						(((context/phase.eq 2u32).and context/head).and
-							((context/depth.eq context/declaration.inc).and (source[start].eq 64u8)))
-						(then (next/phase.set 1u32)))))
+						(then (:set next/phase 1u32)))))
+
 			(if
+				(:and?
+					(:and? (:eq? context/phase 1u32) (:eq? context/depth context/declaration))
+					(:and? opaque.not? kind_is_close_paren.not?))
 				(@doc "Only a pending value at declaration depth starts the single initializer; nested metadata cannot consume it.")
-				(((context/phase.eq 1u32).and (context/depth.eq context/declaration)).and
-					(opaque.not.and (kind.not-eq 41u32)))
 				(then
-					(next/phase.set 3u32)
-					(if (kind.eq 40u32) (then (next/phase.set 2u32)))))
+					(:set next/phase 3u32)
+					(if kind_is_open_paren
+						(then (:set next/phase 2u32)))))
+
 			(if
+				(:and?
+					(:and? (:eq? context/phase 2u32) kind_is_close_paren)
+					(:eq? context/depth context/declaration.inc))
 				(@doc "Closing the initializer's own form ends its role; an attached suffix is handled by the caller on this same token.")
-				(((context/phase.eq 2u32).and (kind.eq 41u32)).and
-					(context/depth.eq context/declaration.inc))
-				(then (next/phase.set 3u32)))
-			(next/head.set (kind.eq 40u32))
-			(if next/head (then (next/depth.set context/depth.inc)))
-			(if
+				(then (:set next/phase 3u32)))
+
+			(:set next/head kind_is_open_paren)
+			(if next/head
+				(then (:set next/depth context/depth.inc)))
+
+			(if kind_is_close_paren
 				(@doc "The declaration boundary resets the pending name and initializer state together.")
-				(kind.eq 41u32)
 				(then
-					(next/depth.set context/depth.dec)
-					(if
+					(:set next/depth context/depth.dec)
+
+					(if (:lt? next/depth context/blocked)
 						(@doc "Leaving a nondeclaration child restores its original containing declaration scope without keeping another stack.")
-						(next/depth.lt context/blocked)
-						(then (next/blocked.set -1i32)))
-					(if
+						(then (:set next/blocked -1i32)))
+
+					(if (:lt? next/depth context/scope)
 						(@doc "Every entered scope is a direct transparent child, so closing it returns to the preceding declaration depth.")
-						(next/depth.lt context/scope)
-						(then (next/scope.set next/depth)))
-					(if
+						(then (:set next/scope next/depth)))
+
+					(if (:lt? next/depth context/declaration)
 						(@doc "No later module declaration inherits the preceding initializer's context.")
-						(next/depth.lt context/declaration)
 						(then
-							(next/declaration.set -1i32)
-							(next/phase.set 0u32)))))
-			(return next)))
-)
+							(:set next/declaration -1i32)
+							(:set next/phase 0u32)))))
+
+			(return next))))

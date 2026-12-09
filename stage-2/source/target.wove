@@ -7,6 +7,7 @@
 	major * 10000 + minor * 100 + patch, with -1 for unavailable metadata.
 	No predicate consults the host running the compiler.`)
 
+	(use wove-file "./token_kind.wove" (only (type TokenKind)))
 	(use wove-file "../c/identifiers.wove" (only (as is_c_identifier is_target_identifier)))
 	(use wove-file "../text/match.wove" (only (as is_byte_at byte_at) is_three_bytes))
 	(use wove-file "../text/decimal.wove" (only read_decimal_digits))
@@ -19,104 +20,119 @@
 
 	(struct SelectionContext
 		(@doc "Carry the compilation mode and target features used to evaluate source configuration.")
-		(fields (mode u32) (os u8) (arch u8) (deployment i32)))
+		(fields
+			(mode u32)
+			(os u8)
+			(arch u8)
+			(deployment i32)))
 
-	(fn default_selection
-		(@doc `Create a mode-only context for callers without a supplied target.`)
-		(params (mode u32))
-		(returns SelectionContext)
-		(body (return (SelectionContext:new
-			(mode mode) (os 0u8) (arch 0u8) (deployment -1i32)))))
-
-	(fn target_os
-		(@doc `Map canonical target names to OS codes. Linux is 1 and macOS is 2.`)
-		(params (bytes &[]u8))
-		(returns u8)
+	(fn default_selection (params (mode u32)) (returns SelectionContext)
+		(@doc "Create a mode-only context for callers without a supplied target.")
 		(body
-			(if
+			(return (SelectionContext:new (mode mode) (os 0u8) (arch 0u8) (deployment -1i32)))))
+
+	(fn target_os (params (bytes &[]u8)) (returns u8)
+		(@doc "Map canonical target names to OS codes. Linux is 1 and macOS is 2.")
+		(body
+			(if (:ne? bytes.len 5u32)
 				(@doc "Neither supported OS has a name longer or shorter than five bytes.")
-				(bytes.len.not-eq 5u32)
 				(then (return 0u8)))
+
 			(if
-				(@doc "Match linux exactly.")
-				((call is_three_bytes &bytes 0u32 108u8 105u8 110u8).and
-					((call byte_at &bytes 0u32 3u32 117u8).and
+				(:and?
+					(call is_three_bytes &bytes 0u32 108u8 105u8 110u8)
+					(:and?
+						(call byte_at &bytes 0u32 3u32 117u8)
 						(call byte_at &bytes 0u32 4u32 120u8)))
+				(@doc "Match linux exactly.")
 				(then (return 1u8)))
+
 			(if
-				(@doc "The archived cfg spelling for Darwin is macos.")
-				((call is_three_bytes &bytes 0u32 109u8 97u8 99u8).and
-					((call byte_at &bytes 0u32 3u32 111u8).and
+				(:and?
+					(call is_three_bytes &bytes 0u32 109u8 97u8 99u8)
+					(:and?
+						(call byte_at &bytes 0u32 3u32 111u8)
 						(call byte_at &bytes 0u32 4u32 115u8)))
+				(@doc "The archived cfg spelling for Darwin is macos.")
 				(then (return 2u8)))
+
 			(return 0u8)))
 
-	(fn target_arch
-		(@doc `Map canonical architecture names to codes. aarch64 is 1 and x86_64 is 2.`)
-		(params (bytes &[]u8))
-		(returns u8)
+	(fn target_arch (params (bytes &[]u8)) (returns u8)
+		(@doc "Map canonical architecture names to codes. aarch64 is 1 and x86_64 is 2.")
 		(body
 			(let width bytes.len)
+
 			(if
-				(@doc "Match aarch64 including its final digit.")
-				((width.eq 7u32).and
-					((call is_three_bytes &bytes 0u32 97u8 97u8 114u8).and
-						((call is_three_bytes &bytes 3u32 99u8 104u8 54u8).and
+				(:and?
+					(:eq? width 7u32)
+					(:and?
+						(call is_three_bytes &bytes 0u32 97u8 97u8 114u8)
+						(:and?
+							(call is_three_bytes &bytes 3u32 99u8 104u8 54u8)
 							(call byte_at &bytes 0u32 6u32 52u8))))
+				(@doc "Match aarch64 including its final digit.")
 				(then (return 1u8)))
+
 			(if
-				(@doc "Match the underscore in the canonical x86_64 spelling.")
-				((width.eq 6u32).and
-					((call is_three_bytes &bytes 0u32 120u8 56u8 54u8).and
+				(:and?
+					(:eq? width 6u32)
+					(:and?
+						(call is_three_bytes &bytes 0u32 120u8 56u8 54u8)
 						(call is_three_bytes &bytes 3u32 95u8 54u8 52u8)))
+				(@doc "Match the underscore in the canonical x86_64 spelling.")
 				(then (return 2u8)))
+
 			(return 0u8)))
 
-	(fn cfg_target_name
-		(@doc `Decode an OS or architecture operand. Return -1 for malformed syntax and zero for other names.`)
-		(params (source &[]u8) (node SourceNode) (architecture bool))
-		(returns i32)
+	(fn cfg_target_name (params (source &[]u8) (node SourceNode) (architecture bool)) (returns i32)
+		(@doc "Decode an OS or architecture operand. Return -1 for malformed syntax and zero for other names.")
 		(body
-			(if
+			(if (:ne? node/kind 2u32)
 				(@doc "Platform names are string operands.")
-				(node/kind.not-eq 2u32)
 				(then (return -1i32)))
+
 			(let start node/start)
 			(let end node/end)
-			(let-mut decoded ([]u8:alloc (end.sub start)))
-			(let result (call decode_string &source
-				(Token:new (kind 2u32) (start start) (end end) (error 0u32) (reason 0u32))
-				(&mut decoded)))
-			(if
-				(@doc "A rejected escape has no decoded name to compare.")
-				result/error.gtz
-				(then (return -1i32)))
-			(let written result/written)
-			(if
-				(@doc "The archive requires a nonempty ASCII identifier inside the target string.")
-				((call is_target_identifier &decoded 0u32 written).not)
-				(then (return -1i32)))
-			(if
-				(@doc "Architecture codes are independent of operating system codes.")
-				architecture
-				(then (return (call target_arch
-					&decoded[0..written]).to-i32)))
-			(return (call target_os
-				&decoded[0..written]).to-i32)))
+			(let-mut decoded ([]u8:alloc (:sub end start)))
+			(let result
+				(call decode_string
+					&source
+					(Token:new
+						(kind TokenKind:String)
+						(start start)
+						(end end)
+						(error 0u32)
+						(reason 0u32))
+					(&mut decoded)))
 
-	(fn cfg_deployment_limit
-		(@doc `Read the archive's nonnegative i32 deployment limit, or return -1 for a malformed operand.`)
-		(params (source &[]u8) (node SourceNode))
-		(returns i32)
+			(if result/error.gtz?
+				(@doc "A rejected escape has no decoded name to compare.")
+				(then (return -1i32)))
+
+			(let written result/written)
+
+			(if (:not? (call is_target_identifier &decoded 0u32 written))
+				(@doc "The archive requires a nonempty ASCII identifier inside the target string.")
+				(then (return -1i32)))
+
+			(if architecture
+				(@doc "Architecture codes are independent of operating system codes.")
+				(then (return (:to-i32 (call target_arch &decoded[0u32..written])))))
+
+			(return (:to-i32 (call target_os &decoded[0u32..written])))))
+
+	(fn cfg_deployment_limit (params (source &[]u8) (node SourceNode)) (returns i32)
+		(@doc "Read the archive's nonnegative i32 deployment limit, or return -1 for a malformed operand.")
 		(body
-			(if
+			(if (:ne? node/kind 1u32)
 				(@doc "A deployment limit is an unquoted decimal atom.")
-				(node/kind.not-eq 1u32)
 				(then (return -1i32)))
-			(let read (call read_decimal_digits &source
-				node/start node/end 214748364u32 7u32))
-			(if
+
+			(let read (call read_decimal_digits &source node/start node/end 214748364u32 7u32))
+
+			(if read/valid.not?
 				(@doc "Reject invalid digits and values above INT32_MAX.")
-				read/valid.not
 				(then (return -1i32)))
+
 			(return read/magnitude.to-i32))))
