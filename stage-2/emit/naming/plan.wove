@@ -4,243 +4,415 @@
 	(@doc "Own one invocation's canonical module tokens and declaration spellings before any C measurement or rendering.")
 
 	(use wove-file "./drops.wove" (only (type NativeDrops) empty_native_drops prepare_native_drops native_drop_owner))
-
 	(use wove-file "./native.wove" (only (type NativeTargets) empty_native_targets prepare_native_targets_for_mode))
-
 	(use wove-file "../prepared/helpers.wove" (only (type PreparedHelpers)))
-
 	(use wove-file "./types.wove" (only (type ModuleNames) (value invalid_name_input)))
-
 	(use wove-file "./encoding.wove" (only (type NameBuffer) new_name_buffer name_width name_byte name_ordinal repeat_name_span))
-
 	(use wove-file "./canonical.wove" (only append_function_key append_record_key append_raw_owner))
-
-	(use wove-file "./ranks.wove" (only prepare_name_ranks))
-
+	(use wove-file "./ranks.wove" (only prepare_canonical_name_ranks))
 	(use wove-file "./inputs.wove" (only graph_module_name_inputs))
-
 	(use wove-file "./modules.wove" (only prepare_module_names empty_module_names))
-
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
-
 	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
-
 	(use wove-file "../../scalar/trees.wove" (only (type ScalarTree) tree_owner))
-
 	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter) checked_function_count))
-
 	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord)))
-
 	(use wove-file "../../scalar/flow.wove" (only (type ScalarStatement) (value c_constant_binding)))
-
 	(use wove-file "../../scalar/expression_rows.wove" (only (type ScalarExpression)))
 
 	(struct NameRange
 		(@doc "Locate one complete cached canonical spelling; the empty interval denotes an unused lookup slot.")
-		(fields (start u32) (end u32)))
+		(fields
+			(start u32)
+			(end u32)))
 
 	(struct NamePlan
 		(@doc "Keep ownership outside writer APIs; table indices select existing names but never enter their bytes.")
-		(fields (modules ModuleNames) (spellings NameBuffer)
-			(functions ([] NameRange)) (records ([] NameRange)) (nodes ([] NameRange))
-			(error u32) (file i32) (start u32) (end u32) (native NativeTargets) (drops NativeDrops)))
+		(fields
+			(modules ModuleNames)
+			(spellings NameBuffer)
+			(functions []NameRange)
+			(records []NameRange)
+			(nodes []NameRange)
+			(error u32)
+			(file i32)
+			(start u32)
+			(end u32)
+			(native NativeTargets)
+			(drops NativeDrops)))
 
-	(fn empty_name_plan
+	(fn empty_name_plan (params) (returns NamePlan)
 		(@doc "Represent an unavailable or intentionally unprepared naming context without a fake module identity.")
-		(params) (returns NamePlan)
 		(body
-			(return (NamePlan:new (modules (call empty_module_names 0u32)) (spellings (call new_name_buffer)) (native (call empty_native_targets)) (drops (call empty_native_drops))
-				(functions ([]NameRange:alloc 0)) (records ([]NameRange:alloc 0)) (nodes ([]NameRange:alloc 0))
-				(error 0u32) (file -1i32) (start 0u32) (end 0u32)))))
+			(return
+				(NamePlan:new
+					(modules (call empty_module_names 0u32))
+					(spellings (call new_name_buffer))
+					(native (call empty_native_targets))
+					(drops (call empty_native_drops))
+					(functions ([]NameRange:alloc 0u32))
+					(records ([]NameRange:alloc 0u32))
+					(nodes ([]NameRange:alloc 0u32))
+					(error 0u32)
+					(file -1i32)
+					(start 0u32)
+					(end 0u32)))))
 
-	(fn store_name_range
+	(fn store_name_range (params (ranges (mut []NameRange)) (slot u32) (start u32) (end u32)) (returns void)
 		(@doc "End the short table-field loan before another field of the owning plan is used.")
-		(params (ranges (mut ([] NameRange))) (slot u32) (start u32) (end u32)) (returns void)
-		(body (ranges.set slot (NameRange:new (start start) (end end)))))
-
-	(fn read_name_range
-		(@doc "Read a POD interval without retaining its owner borrow across a subsequent key append.")
-		(params (ranges &([] NameRange)) (slot u32)) (returns NameRange)
-		(body (return ranges[slot])))
-
-	(fn name_plan_failure
-		(@doc "Record the first preparation error at its actual declaration, preserving an earlier module-token failure.")
-		(params (plan (mut NamePlan)) (error u32) (file i32) (node SourceNode)) (returns void)
 		(body
-			(if plan/error.not-eqz (then (return)))
-			(plan/error.set error) (plan/file.set file) (plan/start.set node/start) (plan/end.set node/end)))
+			(:set ranges slot (NameRange:new (start start) (end end)))))
 
-	(fn prepare_binding_name
+	(fn read_name_range (params (ranges &[]NameRange) (slot u32)) (returns NameRange)
+		(@doc "Read a POD interval without retaining its owner borrow across a subsequent key append.")
+		(body
+			(return ranges[slot])))
+
+	(fn name_plan_failure (params (plan (mut NamePlan)) (error u32) (file i32) (node SourceNode)) (returns void)
+		(@doc "Record the first preparation error at its actual declaration, preserving an earlier module-token failure.")
+		(body
+			(if (:not-eqz plan/error)
+				(then (return)))
+			(:set plan/error error)
+			(:set plan/file file)
+			(:set plan/start node/start)
+			(:set plan/end node/end)))
+
+	(fn prepare_binding_name (params (arena &[]u8) (nodes &[]SourceNode) (trees &[]ScalarTree) (statements &[]ScalarStatement) (ranks &[]u32) (plan (mut NamePlan)) (selected u32)) (returns void)
 		(@doc "Cache only a selected referenced binding's original declaration, shared by its storage and all references.")
-		(params (arena &([] u8)) (nodes &([] SourceNode)) (trees &([] ScalarTree))
-			(statements &[]ScalarStatement) (ranks &[]u32) (plan (mut NamePlan)) (selected u32)) (returns void)
 		(body
 			(let name statements[selected]/target)
-			(if (bool:or name.ltz (name.to-u32.not-lt nodes.len)) (then (plan/error.set invalid_name_input) (return)))
-			(let saved (call read_name_range &plan/nodes name.to-u32))
-			(if (saved/end.gt saved/start) (then (return)))
-			(let node nodes[name.to-u32])
+			(if (:or (:ltz name) (:not-lt (:to-u32 name) (:len nodes)))
+				(then
+					(:set plan/error invalid_name_input)
+					(return)))
+			(let saved (call read_name_range &plan/nodes (:to-u32 name)))
+			(if (:gt saved/end saved/start)
+				(then (return)))
+			(let node nodes[(:to-u32 name)])
 			(let file (call tree_owner &trees name))
 			(let start (call name_width &plan/spellings))
-			(call append_raw_owner &arena &nodes &plan/modules file node/parent ranks[selected] (&mut plan/spellings))
+			(call append_raw_owner
+				&arena
+				&nodes
+				&plan/modules
+				file
+				node/parent
+				ranks[selected]
+				(&mut plan/spellings))
 			(let end (call name_width &plan/spellings))
 			(let error plan/spellings/error)
-			(if
-				(@doc "No incomplete declaration key becomes visible through its node slot.")
-				error.not-eqz
-				(then (call name_plan_failure (&mut plan) error file node) (return)))
-			(call store_name_range (&mut plan/nodes) name.to-u32 start end)))
 
-	(fn callback_owner
+			(if (:not-eqz error)
+				(@doc "No incomplete declaration key becomes visible through its node slot.")
+				(then
+					(call name_plan_failure (&mut plan) error file node)
+					(return)))
+
+			(call store_name_range (&mut plan/nodes) (:to-u32 name) start end)))
+
+	(fn callback_owner (params (nodes &[]SourceNode) (functions &[]ScalarFunction) (argument i32)) (returns i32)
 		(@doc "Recover the concrete owning function from the already assigned body-local capture ordinal.")
-		(params (nodes &([] SourceNode)) (functions &([] ScalarFunction)) (argument i32)) (returns i32)
 		(body
-			(let ordinal nodes[argument.to-u32]/c_ordinal)
-			(if ordinal.ltz (then (return -1i32)))
-			(let declaration (argument.sub ordinal))
-			(for
+			(let ordinal nodes[(:to-u32 argument)]/c_ordinal)
+			(if (:ltz ordinal)
+				(then (return -1i32)))
+			(let declaration (:sub argument ordinal))
+
+			(for (let index) (range 0i32 (call checked_function_count &functions))
 				(@doc "Each concrete clone owns a distinct declaration row even when its template and source spans are shared.")
-				(let index) (range 0i32 (call checked_function_count &functions))
-				(body (if (functions[index.to-u32]/declaration.eq declaration) (then (return index)))))
+				(body
+					(if (:eq functions[(:to-u32 index)]/declaration declaration)
+						(then (return index)))))
+
 			(return -1i32)))
 
-	(fn prepare_helper_name
+	(fn prepare_helper_name (params (plan (mut NamePlan)) (function i32) (site i32) (ordinal u32)) (returns void)
 		(@doc "Prefix the already cached owning function spelling with its existing function-local helper site, without hashing or encoding generic operands.")
-		(params (plan (mut NamePlan)) (function i32) (site i32) (ordinal u32)) (returns void)
 		(body
-			(let saved (call read_name_range &plan/nodes site.to-u32))
-			(if (saved/end.gt saved/start) (then (return)))
-			(let owner (call read_name_range &plan/functions function.to-u32))
+			(let saved (call read_name_range &plan/nodes (:to-u32 site)))
+			(if (:gt saved/end saved/start)
+				(then (return)))
+			(let owner (call read_name_range &plan/functions (:to-u32 function)))
 			(let start (call name_width &plan/spellings))
 			(call name_ordinal (&mut plan/spellings) ordinal)
 			(call name_byte (&mut plan/spellings) 95u8)
 			(call repeat_name_span (&mut plan/spellings) owner/start owner/end)
 			(let end (call name_width &plan/spellings))
-			(call store_name_range (&mut plan/nodes) site.to-u32 start end)))
+			(call store_name_range (&mut plan/nodes) (:to-u32 site) start end)))
 
-	(fn prepare_name_plan_mode
+	(fn prepare_name_plan_mode (params (arena &[]u8) (files &[]SuppliedFile) (trees &[]ScalarTree) (nodes &[]SourceNode) (functions &[]ScalarFunction) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (helpers &PreparedHelpers) (drops NativeDrops) (module_mode bool)) (returns NamePlan)
 		(@doc "Prepare module tokens and every selected global declaration/helper key once, then lend the same immutable plan to all writer passes.")
-		(params (arena &([] u8)) (files &([] SuppliedFile)) (trees &([] ScalarTree)) (nodes &([] SourceNode))
-			(functions &([] ScalarFunction)) (records &([] ScalarRecord))
-			(statements &([] ScalarStatement)) (expressions &([] ScalarExpression)) (helpers &PreparedHelpers) (drops NativeDrops) (module_mode bool)) (returns NamePlan)
 		(body
 			(let inputs (call graph_module_name_inputs &arena &files &trees &nodes))
 			(let modules (call prepare_module_names &arena &inputs))
-			(let error modules/error) (let file modules/file) (let start modules/start) (let end modules/end)
-			(let native (call prepare_native_targets_for_mode &nodes &functions &expressions module_mode))
+			(let error modules/error)
+			(let file modules/file)
+			(let start modules/start)
+			(let end modules/end)
+			(let native
+				(call prepare_native_targets_for_mode &nodes &functions &expressions module_mode))
 			(let native_complete native/complete)
-			(let-mut plan (NamePlan:new (modules (move modules)) (spellings (call new_name_buffer)) (native (move native)) (drops (move drops))
-				(functions ([]NameRange:alloc functions.len)) (records ([]NameRange:alloc records.len))
-				(nodes ([]NameRange:alloc nodes.len)) (error error) (file file) (start start) (end end)))
-			(if error.not-eqz (then (return (move plan))))
-			(if native_complete.not (then (set plan/error invalid_name_input) (return (move plan))))
-			(let function_ranks (call prepare_name_ranks &arena &nodes &trees &records (& plan/modules) &functions &statements &expressions 0u32))
-			(if
-				(@doc "No function spelling is published when any authoritative retained argument or declaration fact is inconsistent.")
-				function_ranks/error.not-eqz
+			(let-mut plan
+				(NamePlan:new
+					(modules (move modules))
+					(spellings (call new_name_buffer))
+					(native (move native))
+					(drops (move drops))
+					(functions ([]NameRange:alloc (:len functions)))
+					(records ([]NameRange:alloc (:len records)))
+					(nodes ([]NameRange:alloc (:len nodes)))
+					(error error)
+					(file file)
+					(start start)
+					(end end)))
+			(if (:not-eqz error)
+				(then (return (move plan))))
+			(if (:not native_complete)
 				(then
-					(plan/error.set function_ranks/error)
-					(if
-						(@doc "A failed individual retained fact keeps its existing defining source location.")
-						function_ranks/row.not-ltz
-						(then
-							(let function functions[function_ranks/row.to-u32])
-							(plan/file.set function/file)
-							(let name nodes[function/name.to-u32]) (plan/start.set name/start) (plan/end.set name/end)))
+					(set plan/error invalid_name_input)
 					(return (move plan))))
-			(let function_values (& function_ranks/values))
-			(for
+			(let function_ranks
+				(call prepare_canonical_name_ranks
+					&arena
+					&nodes
+					&trees
+					&records
+					&plan/modules
+					&functions
+					&statements
+					&expressions
+					0u32))
+
+			(if (:not-eqz function_ranks/error)
+				(@doc "No function spelling is published when any authoritative retained argument or declaration fact is inconsistent.")
+				(then
+					(:set plan/error function_ranks/error)
+
+					(if (:not-ltz function_ranks/row)
+						(@doc "A failed individual retained fact keeps its existing defining source location.")
+						(then
+							(let function functions[(:to-u32 function_ranks/row)])
+							(:set plan/file function/file)
+							(let name nodes[(:to-u32 function/name)])
+							(:set plan/start name/start)
+							(:set plan/end name/end)))
+
+					(return (move plan))))
+
+			(let function_values &function_ranks/values)
+
+			(for (let index) (range 0i32 (call checked_function_count &functions))
 				(@doc "Store one stem per checked function; negative foreign-wrapper ordinals remain lookup-only views of the same slot.")
-				(let index) (range 0i32 (call checked_function_count &functions))
 				(body
-					(let function functions[index.to-u32])
+					(let function functions[(:to-u32 index)])
 					(let start (call name_width &plan/spellings))
-					(call append_function_key &arena &nodes &plan/modules function function_values[index.to-u32] (&mut plan/spellings))
+					(call append_function_key
+						&arena
+						&nodes
+						&plan/modules
+						function
+						function_values[(:to-u32 index)]
+						(&mut plan/spellings))
 					(let end (call name_width &plan/spellings))
 					(let error plan/spellings/error)
-					(if
+
+					(if (:not-eqz error)
 						(@doc "A failed complete function key cannot publish a lookup interval.")
-						error.not-eqz
-						(then (call name_plan_failure (&mut plan) error function/file nodes[function/name.to-u32]) (return (move plan))))
-					(call store_name_range (&mut plan/functions) index.to-u32 start end)))
-			(let record_ranks (call prepare_name_ranks &arena &nodes &trees &records (& plan/modules) &functions &statements &expressions 1u32))
-			(if
+						(then
+							(call name_plan_failure
+								(&mut plan)
+								error
+								function/file
+								nodes[(:to-u32 function/name)])
+							(return (move plan))))
+
+					(call store_name_range (&mut plan/functions) (:to-u32 index) start end)))
+
+			(let record_ranks
+				(call prepare_canonical_name_ranks
+					&arena
+					&nodes
+					&trees
+					&records
+					&plan/modules
+					&functions
+					&statements
+					&expressions
+					1u32))
+
+			(if (:not-eqz record_ranks/error)
 				(@doc "All checked layouts share one fact-based rank preparation across aliases and emitted units.")
-				record_ranks/error.not-eqz
-				(then (plan/error.set record_ranks/error) (return (move plan))))
-			(let record_values (& record_ranks/values))
-			(for
+				(then
+					(:set plan/error record_ranks/error)
+					(return (move plan))))
+
+			(let record_values &record_ranks/values)
+
+			(for (let index layout) &records
 				(@doc "Checked layouts retain compact owner-local ranks independently of discovery or requester order.")
-				(let index layout) &records
 				(body
-					(if layout/name.eqz (then (break)))
+					(if (:eqz layout/name)
+						(then (break)))
 					(let start (call name_width &plan/spellings))
-					(call append_record_key &arena &nodes &trees &records &plan/modules index.to-i32 record_values[index] (&mut plan/spellings))
+					(call append_record_key
+						&arena
+						&nodes
+						&trees
+						&records
+						&plan/modules
+						(:to-i32 index)
+						record_values[index]
+						(&mut plan/spellings))
 					(let end (call name_width &plan/spellings))
-					(if
+
+					(if (:not-eqz plan/spellings/error)
 						(@doc "A failed layout key retains its preparation failure instead of publishing a partial stem.")
-						plan/spellings/error.not-eqz
-						(then (plan/error.set plan/spellings/error) (plan/file.set layout/file) (return (move plan))))
+						(then
+							(:set plan/error plan/spellings/error)
+							(:set plan/file layout/file)
+							(return (move plan))))
+
 					(call store_name_range (&mut plan/records) index start end)))
-			(let binding_ranks (call prepare_name_ranks &arena &nodes &trees &records &plan/modules &functions &statements &expressions 2u32))
-			(if binding_ranks/error.not-eqz (then (plan/error.set binding_ranks/error) (return (move plan))))
-			(let binding_values (& binding_ranks/values))
-			(for
+
+			(let binding_ranks
+				(call prepare_canonical_name_ranks
+					&arena
+					&nodes
+					&trees
+					&records
+					&plan/modules
+					&functions
+					&statements
+					&expressions
+					2u32))
+			(if (:not-eqz binding_ranks/error)
+				(then
+					(:set plan/error binding_ranks/error)
+					(return (move plan))))
+			(let binding_values &binding_ranks/values)
+
+			(for (let index row) &statements
 				(@doc "Only actual used module storage and native string bindings need file-scope node names.")
-				(let index row) &statements
 				(body
-					(if
+					(if (:and (:eq row/kind 62u32) (:eq expressions[index]/kind 62u32))
 						(@doc "Both declaration and planned use select immutable Wove module storage.")
-						((row/kind.eq 62u32).and (expressions[index]/kind.eq 62u32))
-						(then (call prepare_binding_name &arena &nodes &trees &statements &binding_values (&mut plan) index)))
-					(if
+						(then
+							(call prepare_binding_name
+								&arena
+								&nodes
+								&trees
+								&statements
+								&binding_values
+								(&mut plan)
+								index)))
+
+					(if (:and (:eq row/kind c_constant_binding) (:eq row/type 34u32))
 						(@doc "Native integer and object declarations retain their actual C names; only C strings acquire a Wove view.")
-						((row/kind.eq c_constant_binding).and (row/type.eq 34u32))
-						(then (call prepare_binding_name &arena &nodes &trees &statements &binding_values (&mut plan) index)))))
+						(then
+							(call prepare_binding_name
+								&arena
+								&nodes
+								&trees
+								&statements
+								&binding_values
+								(&mut plan)
+								index)))))
+
 			(let callbacks &helpers/callbacks)
-			(for
+
+			(for (let selected) (range 0u32 helpers/callback_count)
 				(@doc "Callback keys consume the same actual site list as the preamble rather than reselecting adapters.")
-				(let selected) (range 0u32 helpers/callback_count)
 				(body
 					(let index callbacks[selected])
 					(let owner (call callback_owner &nodes &functions index))
-					(if owner.ltz (then (plan/error.set invalid_name_input) (return (move plan))))
-					(call prepare_helper_name (&mut plan) owner index nodes[index.to-u32]/c_ordinal.to-u32)))
+					(if (:ltz owner)
+						(then
+							(:set plan/error invalid_name_input)
+							(return (move plan))))
+					(call prepare_helper_name
+						(&mut plan)
+						owner
+						index
+						(:to-u32 nodes[(:to-u32 index)]/c_ordinal))))
+
 			(let snapshots &helpers/snapshots)
-			(for
+
+			(for (let selected) (range 0u32 helpers/snapshot_count)
 				(@doc "Prepared snapshot rows retain the exact owning function and authored drop node used by the writer.")
-				(let selected) (range 0u32 helpers/snapshot_count)
 				(body
 					(let row snapshots[selected])
 					(call prepare_helper_name (&mut plan) row/function row/drop 0u32)))
-			(if plan/spellings/error.not-eqz (then (plan/error.set plan/spellings/error)))
+
+			(if (:not-eqz plan/spellings/error)
+				(then (:set plan/error plan/spellings/error)))
 			(return (move plan))))
 
-	(fn prepare_name_plan
+	(fn prepare_name_plan (params (arena &[]u8) (files &[]SuppliedFile) (trees &[]ScalarTree) (nodes &[]SourceNode) (functions &[]ScalarFunction) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (helpers &PreparedHelpers)) (returns NamePlan)
 		(@doc "Prepare existing combined-unit names through the same authoritative key and collision machinery.")
-		(params (arena &[]u8) (files &[]SuppliedFile) (trees &[]ScalarTree) (nodes &[]SourceNode)
-			(functions &[]ScalarFunction) (records &[]ScalarRecord) (statements &[]ScalarStatement)
-			(expressions &[]ScalarExpression) (helpers &PreparedHelpers)) (returns NamePlan)
-		(body (return (call prepare_name_plan_mode &arena &files &trees &nodes &functions &records &statements &expressions &helpers (call empty_native_drops) false))))
-
-	(fn prepare_module_name_plan
-		(@doc "Reuse the same cached function keys and registry while preparing exact cross-owner native target uses for independent module emission.")
-		(params (arena &[]u8) (files &[]SuppliedFile) (trees &[]ScalarTree) (nodes &[]SourceNode)
-			(functions &[]ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement)
-			(expressions &[]ScalarExpression) (helpers &PreparedHelpers)) (returns NamePlan)
 		(body
-			(let drops (call prepare_native_drops &arena &trees &nodes &records &functions &parameters &statements &expressions &helpers))
+			(return
+				(call prepare_name_plan_mode
+					&arena
+					&files
+					&trees
+					&nodes
+					&functions
+					&records
+					&statements
+					&expressions
+					&helpers
+					(call empty_native_drops)
+					false))))
+
+	(fn prepare_module_name_plan (params (arena &[]u8) (files &[]SuppliedFile) (trees &[]ScalarTree) (nodes &[]SourceNode) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (helpers &PreparedHelpers)) (returns NamePlan)
+		(@doc "Reuse the same cached function keys and registry while preparing exact cross-owner native target uses for independent module emission.")
+		(body
+			(let drops
+				(call prepare_native_drops
+					&arena
+					&trees
+					&nodes
+					&records
+					&functions
+					&parameters
+					&statements
+					&expressions
+					&helpers))
 			(let complete drops/complete)
-			(let-mut plan (call prepare_name_plan_mode &arena &files &trees &nodes &functions &records &statements &expressions &helpers (move drops) true))
-			(if complete.not (then (set plan/error invalid_name_input) (return (move plan))))
-			(for
+			(let-mut plan
+				(call prepare_name_plan_mode
+					&arena
+					&files
+					&trees
+					&nodes
+					&functions
+					&records
+					&statements
+					&expressions
+					&helpers
+					(move drops)
+					true))
+			(if (:not complete)
+				(then
+					(set plan/error invalid_name_input)
+					(return (move plan))))
+
+			(for (let row) &plan/drops/rows
 				(@doc "Cache each selected native type's original defining key once; its drop address uses a dedicated role of that key.")
-				(let row) &plan/drops/rows
 				(body
 					(let start (call name_width &plan/spellings))
-					(call append_raw_owner &arena &nodes &plan/modules (call native_drop_owner &plan/drops row) row.to-i32 0u32 (&mut plan/spellings))
+					(call append_raw_owner
+						&arena
+						&nodes
+						&plan/modules
+						(call native_drop_owner &plan/drops row)
+						(:to-i32 row)
+						0u32
+						(&mut plan/spellings))
 					(let end (call name_width &plan/spellings))
 					(call store_name_range (&mut plan/nodes) row start end)))
-			(if plan/spellings/error.not-eqz (then (set plan/error plan/spellings/error)))
-			(return (move plan))))
-)
+
+			(if (:not-eqz plan/spellings/error)
+				(then (set plan/error plan/spellings/error)))
+			(return (move plan)))))
