@@ -68,8 +68,19 @@ static inline int32_t fixture_strtol_observe(long observed, int32_t observed_err
     if (kind == 1) { return observed == 42 && observed_errno == 0 && end == (char *)input + 2 ? 42 : 2; }
     if (kind == 2) { return observed == 0 && end == (char *)input ? 42 : 3; }
     if (kind == 3) { return observed == LONG_MAX && observed_errno == ERANGE && end == (char *)input + length - 1 ? 42 : 4; }
-    if (kind == 4) { return observed == 0 && observed_errno == EINVAL && (end == old || end == (char *)input) ? 42 : 5; }
     return 6;
+}
+// Invalid bases leave end-pointer contents unspecified; compare only defined native observations, never read either end slot.
+static inline int32_t fixture_strtol_invalid(long observed, int32_t observed_errno, char *old,
+    const uint8_t *input, uint32_t length, int32_t base) {
+    (void)length;
+    int saved_errno = errno;
+    char *native_end = old;
+    errno = 0;
+    long expected = strtol((const char *)input, &native_end, base);
+    int expected_errno = errno;
+    errno = saved_errno;
+    return observed == expected && observed_errno == expected_errno && expected == 0 && expected_errno == EINVAL ? 42 : 1;
 }
 // A real null endptr preserves the initialized caller value and the native scalar/error result.
 static inline int32_t fixture_strtol_absent(long observed, int32_t observed_errno, char *current, char *old,
