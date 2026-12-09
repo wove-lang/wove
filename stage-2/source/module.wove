@@ -16,6 +16,7 @@
 	(use wove-file "../text/match.wove" (only (as is_byte_at is_head_byte) is_three_bytes))
 	(use wove-file "./scan.wove" (only is_wove_name is_metadata_form is_disabled_form declaration_head form_name_mode_classified second_form_name first_ordinary_child read_c_bridge_opening_classified (type SourceNode) (type FormCheck)))
 	(use wove-file "./target.wove" (only default_selection cfg_target_name cfg_deployment_limit (value unresolved_target) (type SelectionContext)))
+	(use wove-file "./entry_selection.wove" (only (type CfgEntryExclusion) cfg_excluded_main))
 
 	(struct FormParts
 		(@doc "Expose a form's original head, metadata, and operand rows with absent slots represented by -1.")
@@ -43,11 +44,13 @@
 			(end u32)
 			(error u32)
 			(mode u32)
-			(failure SourceFailure)))
+			(failure SourceFailure)
+			(cfg_entry CfgEntryExclusion)))
 
 	(struct Selection
 		(@doc "Carry the active/test decisions and original branch-proven source failure for an authored form.")
 		(fields
+			(cfg_excluded bool)
 			(active bool)
 			(start u32)
 			(end u32)
@@ -229,6 +232,7 @@
 		(body
 			(return
 				(Selection:new
+					(cfg_excluded false)
 					(failure (call no_source_failure))
 					(active active)
 					(error error)
@@ -527,7 +531,7 @@
 				(@doc "A cfg accepts exactly one predicate.")
 				(then (return (call cfg_predicate_count_error node))))
 
-			(let choice (call cfg_selection &source &nodes operand context 0i32 &flags))
+			(let-mut choice (call cfg_selection &source &nodes operand context 0i32 &flags))
 
 			(if
 				(:and
@@ -535,6 +539,10 @@
 					(:or (:eqz choice/error) (:eq choice/error unresolved_target)))
 				(@doc "A valid cfg is still invalid where declaration selection is unavailable.")
 				(then (return (call selection_at node false 21u32 false))))
+
+			(if (:and (:eqz choice/error) (:not choice/active))
+				(@doc "This successful cfg directive itself proved exclusion; malformed predicates and unresolved facts supply no witness.")
+				(then (:set choice/cfg_excluded true)))
 
 			(return choice)))
 
@@ -570,6 +578,7 @@
 				(then
 					(return
 						(Selection:new
+							(cfg_excluded false)
 							(failure (call no_source_failure))
 							(active false)
 							(error environment/error)
@@ -577,6 +586,7 @@
 							(start environment/start)
 							(end environment/end)))))
 
+			(let-mut cfg_excluded false)
 			(let-mut active true)
 			(let-mut test false)
 			(let-mut retired -1i32)
@@ -615,7 +625,11 @@
 												(then (return result)))
 											(if (:eqz unresolved/error)
 												(then (:set unresolved result))))
-										(else (:set active (:and active result/active))))
+										(else
+											(:set active (:and active result/active))
+											(:set
+												cfg_excluded
+												(:or cfg_excluded result/cfg_excluded))))
 
 									(:set test (:or test result/test))
 
@@ -652,7 +666,9 @@
 					(return
 						(call selection_at nodes[(:to-u32 retired)] false retired_c_contract false))))
 
-			(return (call selection_at node active 0u32 test))))
+			(let-mut selected (call selection_at node active 0u32 test))
+			(:set selected/cfg_excluded (:and cfg_excluded (:not active)))
+			(return selected)))
 
 	(fn validate_form_metadata (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (parts FormParts)) (returns Selection)
 		(@doc "Validate metadata where selection directives are forbidden regardless of compilation mode.")
@@ -696,6 +712,7 @@
 		(body
 			(return
 				(ModuleRead:new
+					(cfg_entry (struct:alloc CfgEntryExclusion))
 					(name name)
 					(count count)
 					(active active)
@@ -802,6 +819,7 @@
 				(then (return selected)))
 
 			(let name selected/name)
+			(let-mut cfg_entry (struct:alloc CfgEntryExclusion))
 			(let-mut count 0i32)
 			(let-mut index parts/operands)
 
@@ -834,6 +852,21 @@
 									choice/error))
 							(:set rejected/failure choice/failure)
 							(return rejected)))
+
+					(if
+						(:and
+							(:not cfg_entry/known)
+							(:and
+								choice/cfg_excluded
+								(:and (:not-ltz item_parts/head) (:not-ltz item_parts/name))))
+						(@doc "Retain the first directly visited cfg-excluded main deterministically without descending into excluded groups or publishing its signature.")
+						(then
+							(:set
+								cfg_entry
+								(call cfg_excluded_main
+									&source
+									nodes[(:to-u32 item_parts/head)]
+									nodes[(:to-u32 item_parts/name)]))))
 
 					(let-mut next -1i32)
 
@@ -869,4 +902,6 @@
 
 					(:set index next)))
 
-			(return (call module_result mode name count true start end 0u32)))))
+			(let-mut result (call module_result mode name count true start end 0u32))
+			(:set result/cfg_entry cfg_entry)
+			(return result))))

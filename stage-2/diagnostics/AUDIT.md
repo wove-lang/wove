@@ -1909,3 +1909,19 @@ callable identities and successful layouts remain unchanged. No renderer looks
 up a signature, reparses a clause, infers a count/type or borrows provenance from
 an interned layout's arbitrary provider. Closed returns-form normalization clears
 unrelated evidence and preserves its existing namespace/location/bounds rules.
+
+## Direct cfg-excluded executable entries (#2605)
+
+Reason 113 `entry.cfg_excluded` belongs only to the existing public Source22
+missing executable entry guard. Successful cfg evaluation retains a separate
+positive exclusion witness, and module selection captures the first directly
+visited fn main name in source order. The selected declaration list, signature
+checking, whole-module primary and rejection order remain unchanged. No disabled
+group/module contents are traversed and test-only exclusion supplies no cause.
+
+An optional captured same-file name inside the module labels one excluded main;
+wording does not claim uniqueness or promise that changing one flag will make
+the program valid. Library acceptance, selected-entry checks and malformed cfg
+causes retain their existing contracts. Closed normalization clears unrelated
+context and namespace/location/bounds mismatches; renderers perform no search,
+source reparse, target inference or flag-value recommendation.
