@@ -10,7 +10,7 @@
 	(use wove-file "../diagnostics/context.wove" (only (value control_unreachable_statement)))
 	(use wove-file "../diagnostics/context.wove" (only (type NominalTypeFacts)))
 	(use wove-file "../diagnostics/context.wove" (only no_nominal_type_facts))
-	(use wove-file "../source/operation_failure.wove" (only (type NumericOperationFailure)))
+	(use wove-file "../source/operation_failure.wove" (only (type OperationLookupFailure)))
 	(use wove-file "../ir/expression/kinds.wove" (only (value array_alloc_kind) (value array_index_kind) (value array_length_kind) (value array_range_kind) (value array_replace_kind) (value array_store_kind) (value array_try_alloc_kind) (value array_try_copy_kind) (value boolean_and_kind) (value boolean_not_kind) (value boolean_or_kind) (value checked_conversion_kind) (value conditional_else) (value conditional_then) (value conditional_value) (value direct_call_kind) (value enum_constructor) (value field_projection_kind) (value fixed_index_kind) (value fixed_list_kind) (value fixed_owned_replace_kind) (value fixed_owner_borrow) (value fixed_owner_store) (value fixed_owner_take) (value fixed_repeat_kind) (value fixed_replace_kind) (value fixed_store_kind) (value fixed_subarray_place) (value fn_ref_kind) (value mutable_view_loan_kind) (value (as native_alloc_kind native_alloc_code)) (value native_cstrs_len_kind) (value native_cstrs_load_kind) (value native_cstrs_view_kind) (value (as native_empty_kind native_empty_code)) (value native_tail_load_kind) (value native_tail_report_kind) (value optional_none) (value optional_some) (value record_constructor_kind) (value shared_view_loan_kind) (value worker_join_all_kind) (value worker_join_kind) (value worker_len_kind) (value worker_map_kind) (value worker_open_lazy_pool_kind) (value worker_open_pool_kind) (value worker_pop_front_kind) (value worker_has_ready_kind) (value worker_pop_ready_kind) (value worker_push_kind) (value worker_queue_kind) (value worker_reserve_wait_kind) (value worker_spawn_join_kind) (value worker_spawn_kind) (value worker_spawn_on_kind) (value worker_try_close_kind) (value worker_try_reserve_kind) (value worker_try_spawn_on_kind) (value worker_try_spawn_kind)))
 	(use wove-file "../source/array_replace.wove" (only))
 	(use wove-file "../text/position.wove" (only byte_position no_byte_position (type BytePosition)))
@@ -42,14 +42,14 @@
 	(use wove-file "../source/array_words.wove" (only array_family_end))
 
 	(struct BuiltinMismatchRead
-		(@doc "Retain the exact failing scalar check without classifying its surrounding expression. The explicit non-callable and unknown numeric operation reasons use only actual as a closed name, with no mismatch node or expected type.")
+		(@doc "Retain the exact failing scalar check without classifying its surrounding expression. The explicit non-callable and unknown builtin operation reasons use only actual as a closed name, with no mismatch node or expected type.")
 		(fields
 			(node i32)
 			(expected u32)
 			(actual u32)))
 
 	(struct EntryRead
-		(@doc "Return a checked operand or the failing primary span and evidence retained at its rejecting check. The reason selects an original related location for an integer requirement, struct field lookup, resolved non-callable binding or first authored constructor initializer. Unknown numeric operations retain an actual-only canonical name and original arity/spelling location. The dedicated nominal constructor reason instead retains only its already selected declaration-name pair in nominal_types.")
+		(@doc "Return a checked operand or the failing primary span and evidence retained at its rejecting check. The reason selects an original related location for an integer requirement, struct field lookup, resolved non-callable binding or first authored constructor initializer. Unknown builtin operations retain an actual-only canonical name and original arity/spelling location; unknown arrays retain only that spelling location. The dedicated nominal constructor reason instead retains only its already selected declaration-name pair in nominal_types.")
 		(fields
 			(nominal_types NominalTypeFacts)
 			(operand i32)
@@ -238,6 +238,12 @@
 			(return (call array_growth_operation &source start end))))
 
 	(fn array_keyword (params (source &[]u8) (start u32) (end u32)) (returns u32)
+		(@doc "Keep existing array opcode readers on the original lookup and discard diagnostic-only facts.")
+		(body
+			(let-mut failure (struct:alloc OperationLookupFailure))
+			(return (call array_keyword_with_failure &source start end (&mut failure)))))
+
+	(fn array_keyword_with_failure (params (source &[]u8) (start u32) (end u32) (failure (mut OperationLookupFailure))) (returns u32)
 		(@doc "Recognize array declarations, constructors, and qualified receiver operations.")
 		(body
 			(let prefix_end (call array_family_end &source start end))
@@ -257,7 +263,16 @@
 			(let constructor (call array_constructor_operation &source suffix end))
 			(if (:gtz constructor)
 				(then (return constructor)))
-			(return (call array_operation &source suffix end))))
+			(let kind (call array_operation &source suffix end))
+
+			(if (:and (:eqz kind) (:lt suffix end))
+				(@doc "Only an original known array prefix with a nonempty unsupported suffix records the array namespace.")
+				(then
+					(:set failure/array true)
+					(:set failure/start suffix)
+					(:set failure/end end)))
+
+			(return kind)))
 
 	(fn array_constructor_operation (params (source &[]u8) (suffix u32) (end u32)) (returns u32)
 		(@doc "The canonical array family and complete type receivers share exactly the existing constructor operation catalog.")
@@ -323,21 +338,39 @@
 			(return (call same_bytes &source left/start left/end &source right/start right/end))))
 
 	(fn logical_keyword (params (source &[]u8) (start u32) (width u32)) (returns u32)
-		(@doc "Recognize the three exact bool operator spellings.")
+		(@doc "Keep existing opcode-only bool readers on the same lookup while discarding diagnostic evidence.")
 		(body
-			(if
-				(:or
-					(:not (:or (:eq width 7u32) (:eq width 8u32)))
-					(:not
-						(:and
-							(call is_three_bytes &source start 98u8 111u8 111u8)
-							(:and
-								(call is_head_byte &source start 3u32 108u8)
-								(call is_head_byte &source start 4u32 58u8)))))
-				(@doc "Only a full bool prefix and supported suffix width can make an operator.")
+			(let-mut failure (struct:alloc OperationLookupFailure))
+			(return (call logical_keyword_with_failure &source start width (&mut failure)))))
+
+	(fn logical_keyword_with_failure (params (source &[]u8) (start u32) (width u32) (failure (mut OperationLookupFailure))) (returns u32)
+		(@doc "Retain the original known bool namespace when its complete operation catalog returns zero.")
+		(body
+			(if (:le width 5u32)
+				(@doc "An absent suffix cannot establish an unknown operation spelling.")
 				(then (return 0u32)))
 
-			(return (call logical_operation &source (:add start 5u32) (:sub width 5u32)))))
+			(if
+				(:not
+					(:and
+						(call is_three_bytes &source start 98u8 111u8 111u8)
+						(:and
+							(call is_head_byte &source start 3u32 108u8)
+							(call is_head_byte &source start 4u32 58u8))))
+				(@doc "Only the original complete bool prefix selects this namespace.")
+				(then (return 0u32)))
+
+			(let suffix (:add start 5u32))
+			(let kind (call logical_operation &source suffix (:sub width 5u32)))
+
+			(if (:eqz kind)
+				(@doc "The same catalog's unsupported result records its suffix and exact builtin type without evaluating operands.")
+				(then
+					(:set failure/type 12u32)
+					(:set failure/start suffix)
+					(:set failure/end (:add start width))))
+
+			(return kind)))
 
 	(fn logical_operation (params (source &[]u8) (mnemonic u32) (width u32)) (returns u32)
 		(@doc "Look up the complete suffix of a boolean operation.")
@@ -739,10 +772,10 @@
 	(fn entry_keyword (params (source &[]u8) (nodes &[]SourceNode) (index i32)) (returns u32)
 		(@doc "Keep every existing keyword-only caller on the original catalogs and grammar while discarding diagnostic-only failure facts.")
 		(body
-			(let-mut failure (struct:alloc NumericOperationFailure))
-			(return (call entry_keyword_with_numeric_failure &source &nodes index (&mut failure)))))
+			(let-mut failure (struct:alloc OperationLookupFailure))
+			(return (call entry_keyword_with_operation_failure &source &nodes index (&mut failure)))))
 
-	(fn entry_keyword_with_numeric_failure (params (source &[]u8) (nodes &[]SourceNode) (index i32) (failure (mut NumericOperationFailure))) (returns u32)
+	(fn entry_keyword_with_operation_failure (params (source &[]u8) (nodes &[]SourceNode) (index i32) (failure (mut OperationLookupFailure))) (returns u32)
 		(@doc `Read a keyword or canonical operation at an admitted source row.
 
 		Synthetic source heads, declaration tags and primitive type codes keep
@@ -751,6 +784,7 @@
 		existing meaning. An absent or unrecognized node returns zero.`)
 		(body
 			(:set failure/type 0u32)
+			(:set failure/array false)
 			(:set failure/start 0u32)
 			(:set failure/end 0u32)
 
@@ -764,7 +798,17 @@
 			(if (:eq shape array_type_operation_head)
 				(@doc "A complete array type receiver delegates only to the same canonical constructor catalog.")
 				(then
-					(return (call array_constructor_operation &source (:inc node/start) node/end))))
+					(let suffix (:inc node/start))
+					(let kind (call array_constructor_operation &source suffix node/end))
+
+					(if (:and (:eqz kind) (:lt suffix node/end))
+						(@doc "A normalized complete array type already selects the constructor namespace; unknown suffixes carry no guessed element type.")
+						(then
+							(:set failure/array true)
+							(:set failure/start suffix)
+							(:set failure/end node/end)))
+
+					(return kind)))
 
 			(if (:eq shape shared_type_prefix_head)
 				(@doc "Compound shared TYPE prefixes do not introduce new compact value borrow operands.")
@@ -1112,7 +1156,7 @@
 				(@doc "Return an exact mask, shift, rotate, or bit-count keyword.")
 				(then (return bit)))
 
-			(let logical (call logical_keyword &source start width))
+			(let logical (call logical_keyword_with_failure &source start width (&mut failure)))
 
 			(if (:gtz logical)
 				(@doc "A complete bool connective selects its logical evaluation.")
@@ -1130,13 +1174,13 @@
 				(@doc "Recognize complete record keywords.")
 				(then (return record)))
 
-			(let array (call array_keyword &source start node/end))
+			(let array (call array_keyword_with_failure &source start node/end (&mut failure)))
 
 			(if (:gtz array)
 				(@doc "Distinguish fixed arrays from heap-backed allocation.")
 				(then (return array)))
 
-			(let-mut integer_failure (struct:alloc NumericOperationFailure))
+			(let-mut integer_failure (struct:alloc OperationLookupFailure))
 			(let integer
 				(call read_integer_operator_with_failure
 					&source
@@ -1218,7 +1262,7 @@
 				(@doc "A blocking batch borrows its context until all admitted jobs have drained.")
 				(then (return worker_map_kind)))
 
-			(let-mut floating_failure (struct:alloc NumericOperationFailure))
+			(let-mut floating_failure (struct:alloc OperationLookupFailure))
 			(let floating
 				(call float_operator_keyword_with_failure &source node (&mut floating_failure)))
 			(if (:gtz floating)
@@ -1255,11 +1299,11 @@
 					parts
 					(call entry_keyword &source &nodes parts/head)))))
 
-	(fn value_keyword_with_numeric_failure (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (parts FormParts) (failure (mut NumericOperationFailure))) (returns u32)
-		(@doc "Retain the original catalog's numeric proof before applying the same existing colon/enum fallback; no second lookup is added.")
+	(fn value_keyword_with_operation_failure (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (parts FormParts) (failure (mut OperationLookupFailure))) (returns u32)
+		(@doc "Retain the original catalog's builtin or array proof before applying the same existing colon/enum fallback; no second lookup is added.")
 		(body
 			(let tag
-				(call entry_keyword_with_numeric_failure &source &nodes parts/head (&mut failure)))
+				(call entry_keyword_with_operation_failure &source &nodes parts/head (&mut failure)))
 			(return (call value_keyword_after_entry &source &nodes node parts tag))))
 
 	(fn value_keyword_after_entry (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (parts FormParts) (tag u32)) (returns u32)
