@@ -2378,6 +2378,7 @@ $(STAGE2)/format/canonical: tests/stage-2/format/canonical.wove $(TEST_COMPILER)
 test-native-fmt-doc-spacing: $(TEST_COMPILER) $(SOURCE_SCAN)
 	$(PYTHON) tests/stage-2/check_streams.py --render-fixtures --render-doc-spacing "$(SOURCE_SCAN)" "$(NATIVE_CLI_FIXTURES)/fmt/layout/doc-spacing.tsv"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/layout/doc-spacing.jsonc"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/layout/declaration-prefixes.jsonc"
 
 # Verify Git-scoped selection, inherited exclusions, index preservation and failed-query input preservation.
 .PHONY: test-native-fmt-git-changed
