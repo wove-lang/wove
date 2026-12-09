@@ -4,28 +4,43 @@
 	(@doc "Prepare escaped inventory bytes and finite native child dispatch in the resolved test order.")
 
 	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
-	(use wove-file "../text/write_result.wove" (only (type WriteResult) written_offset))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult) written_offset write_failed))
+	(use wove-file "../text/bytes.wove" (only same_bytes))
 	(use wove-file "../text/decimal_write.wove" (only write_decimal_u32))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../scalar/function_rows.wove" (only find_defining_function (type ScalarFunction)))
 	(use wove-file "../scalar/tests.wove" (only (type DiscoveredTest)))
 	(use wove-file "./function_names.wove" (only write_function_name))
-	(use wove-file "./text.wove" (only c_byte c_hex_byte c_literal_text))
+	(use wove-file "./text.wove" (only c_literal_text c_span write_asset_byte))
 
-	(let entry_prefix "#include <stdio.h>\n#include <string.h>\nint main(int argc,char **argv){\nstatic const char wvrt_inventory[]=\"")
-	(let inventory_end "\";\nif(argc!=2)return 2;\nif(strcmp(argv[1],\"--list\")==0){size_t n=sizeof(wvrt_inventory)-1;return fwrite(wvrt_inventory,1,n,stdout)!=n||fflush(stdout)==EOF||ferror(stdout);}\n")
-	(let selection_prefix "if(strcmp(argv[1],\"")
-	(let selection_end "\")==0){")
-	(let dispatch_end "();return 0;}\n")
-	(let entry_end "return 2;}\n")
+	(let entry_template (embed "./templates/test_entry.tmpl.c"))
+	(let entry_marker "@entry-begin@\n")
+	(let inventory_marker "@inventory@")
+	(let dispatch_begin "@dispatch-begin@")
+	(let dispatch_end "@dispatch-end@")
+	(let selection_marker "@selection@")
+	(let function_marker "@function@")
 
-	(fn write_inventory_byte (params (byte u8) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
-		(@doc "Quote one prepared inventory byte with an independent C hexadecimal escape.")
+	(fn test_template_marker (params (template &[]u8) (marker &[]u8) (start u32)) (returns u32)
+		(@doc "Find one explicit insertion point in the fixed embedded template, returning the view length if absent.")
 		(body
-			(let slash (call c_byte (&mut output) offset 92u8 writing))
-			(let prefix (call c_byte (&mut output) slash 120u8 writing))
-			(return (call c_hex_byte byte (&mut output) prefix writing))))
+			(let-mut at start)
+
+			(while (:lt? at template.len)
+				(@doc "Only complete marker bytes are compared; no C syntax is interpreted.")
+				(body
+					(if (:gt? marker.len (:sub template.len at))
+						(@doc "The remaining suffix cannot contain a complete insertion point.")
+						(then (return template.len)))
+
+					(if (call same_bytes &template at (:add at marker.len) &marker 0u32 marker.len)
+						(@doc "Each caller selects the next specific insertion point in template order.")
+						(then (return at)))
+
+					(:set at at.inc)))
+
+			(return template.len)))
 
 	(fn write_inventory_label (params (arena &[]u8) (start u32) (end u32) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Escape separators and backslashes in Wove before native execution; retain every other byte, including UTF-8.")
@@ -44,9 +59,7 @@
 							(:or? (:eq? byte 9u8) (:or? (:eq? byte 13u8) (:eq? byte 10u8))))
 						(@doc "Only the inventory protocol's four separators need an escape prefix.")
 						(then
-							(:set
-								cursor
-								(call write_inventory_byte 92u8 (&mut output) cursor writing))
+							(:set cursor (call write_asset_byte 92u8 (&mut output) cursor writing))
 
 							(if (:eq? byte 9u8)
 								(@doc "Encode horizontal tabs as a printable protocol escape.")
@@ -60,14 +73,53 @@
 								(@doc "Encode line feeds without creating physical records.")
 								(then (:set escaped 110u8)))))
 
-					(:set cursor (call write_inventory_byte escaped (&mut output) cursor writing))))
+					(:set cursor (call write_asset_byte escaped (&mut output) cursor writing))))
 
 			(return cursor)))
 
 	(fn write_test_entry (params (arena &[]u8) (files &[]SuppliedFile) (nodes &[]SourceNode) (functions &[]ScalarFunction) (tests &[]DiscoveredTest) (count i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Emit only the host child contract: prepared listing or one canonical decimal selection, never parent orchestration.")
 		(body
-			(let-mut cursor (call c_literal_text &entry_prefix (&mut output) offset writing))
+			(let entry (call test_template_marker &entry_template &entry_marker 0u32))
+			(let inventory (call test_template_marker &entry_template &inventory_marker 0u32))
+			(let rows
+				(call test_template_marker
+					&entry_template
+					&dispatch_begin
+					(:add inventory inventory_marker.len)))
+			(let end
+				(call test_template_marker
+					&entry_template
+					&dispatch_end
+					(:add rows dispatch_begin.len)))
+
+			(if
+				(:or?
+					(:or? (:eq? entry entry_template.len) (:eq? inventory entry_template.len))
+					(:or? (:eq? rows entry_template.len) (:eq? end entry_template.len)))
+				(@doc "A malformed fixed scaffold cannot produce a partial native entry; template attribution stays outside generated source.")
+				(then (return (call write_failed))))
+
+			(let row &entry_template[(:add rows dispatch_begin.len)..end])
+			(let selection (call test_template_marker &row &selection_marker 0u32))
+			(let function
+				(call test_template_marker
+					&row
+					&function_marker
+					(:add selection selection_marker.len)))
+
+			(if (:or? (:eq? selection row.len) (:eq? function row.len))
+				(@doc "Both dynamic values must have explicit insertion points before rendering starts.")
+				(then (return (call write_failed))))
+
+			(let-mut cursor
+				(call c_span
+					&entry_template
+					(:add entry entry_marker.len)
+					inventory
+					(&mut output)
+					offset
+					writing))
 
 			(for (let index) (range 0i32 count)
 				(@doc "The compiled inventory follows the same discovered rows used by direct dispatch.")
@@ -86,7 +138,7 @@
 							(&mut output)
 							cursor
 							writing))
-					(:set cursor (call write_inventory_byte 9u8 (&mut output) cursor writing))
+					(:set cursor (call write_asset_byte 9u8 (&mut output) cursor writing))
 					(:set
 						cursor
 						(call write_inventory_label
@@ -96,9 +148,17 @@
 							(&mut output)
 							cursor
 							writing))
-					(:set cursor (call write_inventory_byte 10u8 (&mut output) cursor writing))))
+					(:set cursor (call write_asset_byte 10u8 (&mut output) cursor writing))))
 
-			(:set cursor (call c_literal_text &inventory_end (&mut output) cursor writing))
+			(:set
+				cursor
+				(call c_span
+					&entry_template
+					(:add inventory inventory_marker.len)
+					rows
+					(&mut output)
+					cursor
+					writing))
 			(let-mut token ([]u8:alloc 10u32))
 
 			(for (let index) (range 0i32 count)
@@ -111,13 +171,19 @@
 							(&mut token)
 							(call written_offset 0u32)
 							index.to-u32))
-					(:set
-						cursor
-						(call c_literal_text &selection_prefix (&mut output) cursor writing))
+					(:set cursor (call c_span &row 0u32 selection (&mut output) cursor writing))
 					(:set
 						cursor
 						(call c_literal_text &token[0u32..width/next] (&mut output) cursor writing))
-					(:set cursor (call c_literal_text &selection_end (&mut output) cursor writing))
+					(:set
+						cursor
+						(call c_span
+							&row
+							(:add selection selection_marker.len)
+							function
+							(&mut output)
+							cursor
+							writing))
 					(:set
 						cursor
 						(call write_function_name
@@ -128,6 +194,21 @@
 							cursor
 							&name_plan
 							writing))
-					(:set cursor (call c_literal_text &dispatch_end (&mut output) cursor writing))))
+					(:set
+						cursor
+						(call c_span
+							&row
+							(:add function function_marker.len)
+							row.len
+							(&mut output)
+							cursor
+							writing))))
 
-			(return (call c_literal_text &entry_end (&mut output) cursor writing)))))
+			(return
+				(call c_span
+					&entry_template
+					(:add end dispatch_end.len)
+					entry_template.len
+					(&mut output)
+					cursor
+					writing)))))
