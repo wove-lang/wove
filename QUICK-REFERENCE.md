@@ -232,6 +232,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Native-only prerequisite | Inside a bridge: `(include c-header "<header.h>")`; includes before that bridge's header without importing a Wove provider. |
 | Native scalar typedef | `(type Sample (c-type "sample_t"))`; exact native identity/ABI. |
 | Scoped native value | `(type Cursor (@pragma (c-ext-scoped)) (c-type "cursor_t"))`; direct by-value loans require `(returns Cursor (from input))`. |
+| Native scoped output | `(out (mut Cursor) (from input) (writes always))` writes an initialized `(&mut cursor)`; `c-ext-nullable out` permits native `null`. |
 | Native inline field | `(struct Record (c-type "NativeRecord") (fields (words ([] Sample 4))))`; immediate `len`/`get`/`set`, no escaping view. |
 | Byte access | `(@pragma (c-ext-bytes buffer count))`; `c-ext-bytes-nonpositive buffer count` checks zero accessed bytes for a nonpositive count. |
 | Native record argument | `(params (value Pair))`; pass a complete non-owning native record by value under its declared C ABI. |

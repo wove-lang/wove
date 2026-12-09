@@ -1254,10 +1254,36 @@ Even a result whose native bits are null retains the declared conservative
 loan. The lender cannot be mutated, moved, replaced or retired while that
 loan is live; its binding's enclosing scope determines the loan duration.
 
-This initial role excludes defaults and independent native factories,
-mutable local slots, aggregates, arrays, reference wrappers, pointer-output
-publication, macros and variadic result contracts. Native Owner borrowing
-continues to use its existing separate contracts.
+A mutable local may hold a scoped alias after initialization from a checked
+producer or exact scoped copy. Same-type assignment replaces its current value;
+existing copies keep their captured lenders, and overwritten values retain the
+ordinary enclosing-block loan history.
+
+A fixed native function can publish a scoped alias into an initialized local:
+
+```wove
+(fn advance (@pragma (c-ext-cstr-view input) (c-ext-nullable out))
+    (params (input &[]u8)
+            (out (mut Cursor) (from input) (writes always)))
+    (returns i32))
+```
+
+A present `(&mut cursor)` lends the exact native value slot exclusively for the
+call, preserving the native `Cursor*` ABI. On normal completion, its new value
+captures the actual evaluated source's lenders. The authored `writes always`
+promise must hold on every normal return when the destination is present; an
+API with error paths that leave the output untouched does not satisfy it.
+`c-ext-nullable out` permits the explicit native `null` argument without an
+ordinary optional wrapper. Absence still evaluates the other inputs once but
+publishes no value or retained loan. The source must use the original native
+preparation described above; detached string copies cannot escape through an
+output. Aliased destinations and overlapping argument access remain rejected.
+
+Defaults, uninitialized slots, independent native factories, aggregates, arrays,
+ordinary reference wrappers, field/indexed/computed output destinations,
+conditional initialization, may-write contracts, macros and variadic scoped
+output/result contracts remain excluded. Native Owner borrowing continues to
+use its existing separate contracts.
 
 Native owner parameters borrow the caller's resource for the call. Shared loans
 permit reads; mutable loans require writable ownership and exclude overlapping
