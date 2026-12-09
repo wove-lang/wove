@@ -1960,3 +1960,21 @@ The shared packet owns the bounded directive/operand text and function note;
 renderers do not reparse metadata, rescan signatures, resolve another function,
 or consult foreign headers or prototypes. Missing snapshots use static wording
 and absent optional evidence is omitted without inventing parameter names.
+
+
+### #2644 — incompatible copying-cstr formal shape
+
+Reason 116 `bridge.cstr_parameter_shape` belongs only to the existing false
+`accepts_c_formal` result for a matched `c-ext-cstr` parameter. The predicate
+requires an ordinary shared or mutable view of built-in u8 with no fixed extent.
+The successful lookup's already-read declaration bounds and matched-shape proof
+join the existing POD directive witness; the original Source23 type interval,
+physical owner, error order and acceptance are preserved without another search.
+
+The shared packet owns the parameter name, recognized directive and exact written
+type text, with a static expected Wove shape. Native aliases are never classified
+from their displayed spelling. Unknown-formal reason115, earlier native-parameter
+admission and unknown types, malformed/count paths, raw copying, and original-
+backing view/alias contracts retain their distinct existing behavior. Renderers
+copy bounded snapshots only; no native type/header/prototype validation, source
+reparse or signature rescan is introduced.
