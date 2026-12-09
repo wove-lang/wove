@@ -166,6 +166,36 @@ The obsolete type-dot constructor aliases are rejected; this spelling alignment
 adds no storage, ownership, initialization or borrowing capability.
 
 
+## Boolean-result operation aliases
+
+Numeric comparisons accept explicit Boolean-result aliases in typed, inferred
+and receiver positions: `(u32:gte? a b)`, `(:gte? a b)` and `(a.gte? b)` select
+the same existing typed operation as `u32:ge`. Preferred comparison names are
+`eq?`, `ne?`, `lt?`, `lte?`, `gt?` and `gte?`. Suffixed compatibility names
+`le?`, `ge?` and `not-eq?` also work; all unsuffixed spellings remain supported.
+
+Every existing integer zero and negated predicate has a corresponding alias.
+For example, `eqz?`, `nez?`, `ltez?`, `gtez?`, `not-lt?` and `not-gtez?`
+normalize to `eqz`, `not-eqz`, `lez`, `gez`, `not-lt` and `not-gez` respectively.
+Negation and implicit zero stay part of the existing opcode. The `int:eq?`
+and `int:ne?` family retains its explicit operand type.
+
+Float aliases cover exactly the existing six comparisons. They preserve IEEE
+comparison behavior, including NaNs; integer-only zero predicates and negated
+ordering names do not add floating operations.
+
+Boolean `and?`, `or?` and `not?` require Boolean operands. `and?` and `or?`
+retain short-circuit behavior; neither performs truthiness conversion. Integer
+`and`, `or`, `xor` and `not` keep their bitwise meaning. There is no Boolean
+`xor?`, and this alias family does not rename predicates such as `fits`.
+A terminal `?` belongs to a built-in operation component, including a component
+of a receiver chain; it does not extend declared identifiers or metadata names.
+
+The seed accepts aliases for its existing supported operation/type subset.
+Both frontends normalize aliases to established typed opcodes and retain the
+same operand checks, evaluation order, ownership and emission. Supporting both
+spellings permits migration as files are touched without a bulk rewrite.
+
 ## Integer bounds
 
 Each primitive integer type provides case-sensitive `TYPE:MIN` and `TYPE:MAX`
