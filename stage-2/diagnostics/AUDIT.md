@@ -1775,3 +1775,34 @@ Paired public fixtures preserve original primaries, lexical versus semantic
 shape precedence, accepted shadowing/metadata and case-pattern exclusions.
 Owned packet fixtures protect both roles, source availability, namespace/code
 mismatches, stale facts, bounds and exact/short publication capacity.
+
+
+## Named parameter-entry forms (#2569)
+
+Reason107 `parameter.invalid_form` belongs only to existing named-entry
+admission: missing head/type in the ordinary parameter reader, its later
+extra-sibling rejection for an already checked nonpairable ordinary type,
+and the equivalent ordinary native missing-type guard. Each retains Source23
+and the original whole entry or bare-entry span. IDs108–109 remain unused.
+
+Name/type/result/body precedence is unchanged. Unknown first types and invalid
+parameter names keep their earlier diagnostics; supported descriptor pairing,
+fixed/native marker forms, and native extra-entry descriptor/type failures stay
+separate. Callable signatures retain unnamed parameter types, and discovered
+tests retain their earlier empty-params requirement. Empty params, metadata
+leniency and section reordering remain accepted. Returns still require their
+actual type operand and permit from only in the reader modes that support it;
+returns/body/type/value failures acquire no parameter-form cause.
+
+Existing reason fields carry the explicit cause through signature and native
+graph completion. The native unavailable-plan adapter retains only this closed
+cause before formatter/inspection reporting. Fresh Source23 normalization
+requires the original nonwarning source category, known file and usable span,
+clearing unrelated counts, type, name, section and related evidence. Neither
+presentation reparses syntax or fabricates cardinality facts. Help shows the
+named entry and empty-list forms proved by the guards.
+
+Exact public and graph fixtures preserve original primaries and neighboring
+precedence/acceptance contracts. Owned packet checks cover source availability,
+namespace/code boundaries, unused IDs, stale evidence, bounds and exact/short
+publication capacity.
