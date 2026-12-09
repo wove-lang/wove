@@ -3,7 +3,8 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Measure flat expression groups and choose operand boundaries for width-sensitive layout.")
 
-	(use wove-file "../scan.wove" (only (type SourceNode) head_matches first_ordinary_child is_metadata_form inside_function_body inside_module_initializer))
+	(use wove-file "../scan.wove" (only (type SourceNode) head_matches first_ordinary_child is_metadata_form inside_function_body inside_module_initializer (value case_head)))
+	(use wove-file "./headers.wove" (only case_operand))
 	(use wove-file "./types.wove" (only outside_metadata compact_type_context))
 	(use wove-file "./compact/constructors.wove" (only constructor_field))
 	(use wove-file "./model.wove" (only (type RenderGap)))
@@ -20,140 +21,203 @@
 	(let while_word "while")
 	(let for_word "for")
 
-	(fn format_column
+	(fn format_column (params (source &[]u8) (start u32) (end u32) (initial u64)) (returns u64)
 		(@doc "Advance a display column over validated rendered bytes, using four-column tab stops and the shared Unicode cell table.")
-		(params (source &[]u8) (start u32) (end u32) (initial u64)) (returns u64)
 		(body
 			(let-mut column initial)
 			(let-mut cursor start)
-			(while
+
+			(while (:lt cursor end)
 				(@doc "Literal newlines reset the column; every multibyte scalar advances by its display cells once.")
-				(cursor.lt end)
 				(body
 					(let byte source[cursor])
-					(if ((byte.eq 10u8).or (byte.eq 13u8)) (then (column.set 0u64) (cursor.set cursor.inc) (continue)))
-					(if (byte.eq 9u8) (then (column.set ((column.div 4u64).inc.mul 4u64)) (cursor.set cursor.inc) (continue)))
-					(if
+					(if (:or (:eq byte 10u8) (:eq byte 13u8))
+						(then
+							(:set column 0u64)
+							(:set cursor (:inc cursor))
+							(continue)))
+					(if (:eq byte 9u8)
+						(then
+							(:set column (:mul (:inc (:div column 4u64)) 4u64))
+							(:set cursor (:inc cursor))
+							(continue)))
+
+					(if (:lt byte 128u8)
 						(@doc "The shared table measures complete multibyte scalars without splitting their byte sequence.")
-						(byte.lt 128u8)
-						(then (column.set column.inc))
+						(then (:set column (:inc column)))
 						(else
 							(let bytes (call utf8_width byte))
-							(column.set (column.add (call utf8_cells &source cursor bytes).to-u64))
-							(cursor.set (cursor.add bytes.dec))))
-					(cursor.set cursor.inc)))
+							(:set
+								column
+								(:add column (:to-u64 (call utf8_cells &source cursor bytes))))
+							(:set cursor (:add cursor (:dec bytes)))))
+
+					(:set cursor (:inc cursor))))
+
 			(return column)))
 
-	(fn width_candidate
+	(fn width_candidate (params (source &[]u8) (nodes &[]SourceNode) (index i32)) (returns bool)
 		(@doc "Wrap executable value forms without treating type descriptors, control sections, fields or metadata as ordinary operand groups.")
-		(params (source &[]u8) (nodes &[]SourceNode) (index i32)) (returns bool)
 		(body
-			(let node nodes[index.to-u32])
-			(if (node/kind.not-eq 40u32) (then (return false)))
-			(if ((call outside_metadata &source &nodes index).not) (then (return false)))
-			(if (call constructor_field &source &nodes node) (then (return false)))
-			(if (call compact_type_context &source &nodes index) (then (return false)))
-			(if (((call inside_function_body &source &nodes index).or (call inside_module_initializer &source &nodes index)).not) (then (return false)))
-			(let head nodes[node/first_child.to-u32])
-			(return (((call head_matches &source head &body_word).or ((call head_matches &source head &if_word).or
-				((call head_matches &source head &while_word).or (call head_matches &source head &for_word)))).not))))
+			(let node nodes[(:to-u32 index)])
+			(if (:not-eq node/kind 40u32)
+				(then (return false)))
+			(if (:not (call outside_metadata &source &nodes index))
+				(then (return false)))
+			(if (call constructor_field &source &nodes node)
+				(then (return false)))
+			(if (call compact_type_context &source &nodes index)
+				(then (return false)))
+			(if
+				(:not
+					(:or
+						(call inside_function_body &source &nodes index)
+						(call inside_module_initializer &source &nodes index)))
+				(then (return false)))
+			(let head nodes[(:to-u32 node/first_child)])
+			(return
+				(:not
+					(:or
+						(call head_matches &source head &body_word)
+						(:or
+							(call head_matches &source head &if_word)
+							(:or
+								(call head_matches &source head &while_word)
+								(call head_matches &source head &for_word))))))))
 
-	(fn flat_widths
+	(fn flat_widths (params (source &[]u8) (nodes &[]SourceNode) (enabled bool)) (returns []u64)
 		(@doc "Measure each raw subtree once in reverse row order, ignoring authored gaps and opaque metadata when fitting executable groups.")
-		(params (source &[]u8) (nodes &[]SourceNode) (enabled bool)) (returns []u64)
 		(body
-			(if enabled.not (then (return ([]u64:alloc 0u32))))
-			(let-mut widths ([]u64:alloc nodes.len))
-			(let-mut index nodes.len)
-			(while
+			(if (:not enabled)
+				(then (return ([]u64:alloc 0u32))))
+			(let-mut widths ([]u64:alloc (:len nodes)))
+			(let-mut index (:len nodes))
+
+			(while (:gtz index)
 				(@doc "Children follow their owner in source order, so every child width is available before its enclosing form.")
-				index.gtz
 				(body
-					(index.set index.dec)
+					(:set index (:dec index))
 					(let node nodes[index])
-					(if (call is_metadata_form &source &nodes node) (then (continue)))
-					(if
+					(if (call is_metadata_form &source &nodes node)
+						(then (continue)))
+
+					(if (:not-eq node/kind 40u32)
 						(@doc "Complete token spellings supply their own width without interpreting their text as nested forms.")
-						(node/kind.not-eq 40u32)
-						(then (widths.set index (call format_column &source node/start node/end 0u64)) (continue)))
+						(then
+							(:set
+								widths
+								index
+								(call format_column &source node/start node/end 0u64))
+							(continue)))
+
 					(let-mut width 2u64)
 					(let-mut child node/first_child)
-					(let-mut end node/start.inc)
-					(while
+					(let-mut end (:inc node/start))
+
+					(while (:not-ltz child)
 						(@doc "Only authored adjacency joins tokens; all other flattened gaps contribute one column.")
-						child.not-ltz
 						(body
-							(let item nodes[child.to-u32])
-							(if
+							(let item nodes[(:to-u32 child)])
+
+							(if (:gtz widths[(:to-u32 child)])
 								(@doc "Opaque metadata contributes no width to the executable operand group.")
-								widths[child.to-u32].gtz
 								(then
-									(if (item/start.gt end) (then (width.set width.inc)))
-									(width.set (width.add widths[child.to-u32]))))
-							(end.set item/end)
-							(child.set item/next_sibling)))
-					(widths.set index width)))
+									(if (:gt item/start end)
+										(then (:set width (:inc width))))
+									(:set width (:add width widths[(:to-u32 child)]))))
+
+							(:set end item/end)
+							(:set child item/next_sibling)))
+
+					(:set widths index width)))
+
 			(return (move widths))))
 
-	(fn width_operand
+	(fn width_operand (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32) (expanded &[]bool) (case_headers bool)) (returns bool)
 		(@doc "Break ordinary operands of expanded groups while retaining opening heads, declared names, call targets and explicit constructor types.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32) (expanded &[]bool)) (returns bool)
 		(body
-			(if ((kind.eq 41u32).or node/parent.ltz) (then (return false)))
-			(if expanded[node/parent.to-u32].not (then (return false)))
-			(let owner nodes[node/parent.to-u32])
-			(let head nodes[owner/first_child.to-u32])
-			(if (node/start.eq head/start) (then (return false)))
-			(if (call is_metadata_form &source &nodes node) (then (return false)))
+			(if (:or (:eq kind 41u32) (:ltz node/parent))
+				(then (return false)))
+			(if (:not expanded[(:to-u32 node/parent)])
+				(then (return false)))
+			(let owner nodes[(:to-u32 node/parent)])
+			(let head nodes[(:to-u32 owner/first_child)])
+			(if (:eq node/start head/start)
+				(then (return false)))
+			(if (call is_metadata_form &source &nodes node)
+				(then (return false)))
 			(let first (call first_ordinary_child &source &nodes head))
-			(if
+
+			(if (:and (:not-ltz first) (:eq node/start nodes[(:to-u32 first)]/start))
 				(@doc "Named prefixes remain on their opening line even when an initializer or argument list wraps.")
-				((first.not-ltz).and (node/start.eq nodes[first.to-u32]/start))
 				(then
 					(if
+						(:and
+							case_headers
+							(:and
+								(call head_matches &source head &case_head)
+								(:eq (call case_operand &source &nodes owner) first)))
+						(@doc "An enabled case selector belongs beside its tag even when the arm's body wraps.")
+						(then (return false)))
+
+					(if
+						(:or
+							(call head_matches &source head &let_word)
+							(:or
+								(call head_matches &source head &mut_word)
+								(:or
+									(call head_matches &source head &call_word)
+									(:or
+										(call head_matches &source head &struct_new_word)
+										(call head_matches &source head &array_new_word)))))
 						(@doc "These ordinary identity slots belong beside their tag rather than on an operand line.")
-						((call head_matches &source head &let_word).or ((call head_matches &source head &mut_word).or
-						((call head_matches &source head &call_word).or ((call head_matches &source head &struct_new_word).or (call head_matches &source head &array_new_word)))))
 						(then (return false)))))
+
 			(return true)))
 
-	(fn visual_container
+	(fn visual_container (params (blocks &[]bool) (widths &[]bool) (index u32)) (returns bool)
 		(@doc "Combine existing mandatory blocks with width-sensitive value ancestors without indexing disabled empty tables.")
-		(params (blocks &[]bool) (widths &[]bool) (index u32)) (returns bool)
 		(body
-			(if (index.lt blocks.len) (then (if blocks[index] (then (return true)))))
-			(if (index.lt widths.len) (then (return widths[index])))
+			(if (:lt index (:len blocks))
+				(then (if blocks[index]
+					(then (return true)))))
+			(if (:lt index (:len widths))
+				(then (return widths[index])))
 			(return false)))
 
-	(fn width_gap
+	(fn width_gap (params (source &[]u8) (nodes &[]SourceNode) (index i32) (kind u32) (depth i32) (width u32) (column u64) (base RenderGap) (flat &[]u64) (expanded (mut []bool)) (case_headers bool)) (returns RenderGap)
 		(@doc "Expand a group that exceeds the remaining columns and put its ordinary operands on individual indented lines.")
-		(params (source &[]u8) (nodes &[]SourceNode) (index i32) (kind u32) (depth i32)
-			(width u32) (column u64) (base RenderGap) (flat &[]u64) (expanded (mut []bool))) (returns RenderGap)
 		(body
-			(if width.eqz (then (return base)))
-			(let node nodes[index.to-u32])
+			(if (:eqz width)
+				(then (return base)))
+			(let node nodes[(:to-u32 index)])
 			(let-mut gap base)
-			(if
+
+			(if (:and (:eqz gap/lines) (:gtz gap/padding))
 				(@doc "A zero-padding gap binds a complete prefix, head or postfix and cannot become a wrapping boundary.")
-				((gap/lines.eqz).and gap/padding.gtz)
 				(then
-					(if
+					(if (call width_operand &source &nodes node kind &expanded case_headers)
 						(@doc "An already expanded owner separates each ordinary direct operand at the current visual depth.")
-						(call width_operand &source &nodes node kind &expanded)
-						(then (gap.set (RenderGap:new (lines 1u32) (padding depth.to-u32)))))))
-			(if
+						(then (:set gap (RenderGap:new (lines 1u32) (padding (:to-u32 depth))))))))
+
+			(if (:and (:eq kind 40u32) (call width_candidate &source &nodes index))
 				(@doc "Fit complete expression groups from their actual rendered column rather than raw nesting depth.")
-				((kind.eq 40u32).and (call width_candidate &source &nodes index))
 				(then
-					(let start (if gap/lines.gtz (then (gap/padding.to-u64.mul 4u64)) (else (column.add gap/padding.to-u64))))
-					(if
+					(let start
+						(if (:gtz gap/lines)
+							(then (:mul (:to-u64 gap/padding) 4u64))
+							(else (:add column (:to-u64 gap/padding)))))
+
+					(if (:gt (:add start flat[(:to-u32 index)]) (:to-u64 width))
 						(@doc "A long token stays whole; only legal operand gaps are introduced by this preference.")
-						((start.add flat[index.to-u32]).gt width.to-u64)
 						(then
-							(expanded.set index.to-u32 true)
-							(if
+							(:set expanded (:to-u32 index) true)
+
+							(if (:and (:eqz gap/lines) (:gtz gap/padding))
 								(@doc "An overflowing nested group begins below the containing header while attached syntax remains tight.")
-								((gap/lines.eqz).and gap/padding.gtz)
-								(then (gap.set (RenderGap:new (lines 1u32) (padding depth.to-u32)))))))))
-			(return gap)))
-)
+								(then
+									(:set
+										gap
+										(RenderGap:new (lines 1u32) (padding (:to-u32 depth))))))))))
+
+			(return gap))))

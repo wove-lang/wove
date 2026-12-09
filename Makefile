@@ -2329,6 +2329,7 @@ test-metadata-positions: $(TEST_COMPILER) $(STAGE1)/metadata_positions/main $(ST
 test-native-fmt-condition-headers: $(TEST_COMPILER) $(SOURCE_SCAN)
 	$(PYTHON) tests/stage-2/check_streams.py --render-rewrites --render-condition-headers "$(SOURCE_SCAN)" "$(NATIVE_CLI_FIXTURES)/fmt/layout/condition-headers.tsv"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/layout/condition-headers.jsonc"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/layout/cases.jsonc"
 
 # Verify exact function-headers output and independent command/profile selection.
 .PHONY: test-native-fmt-function-headers

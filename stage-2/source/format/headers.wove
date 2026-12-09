@@ -3,251 +3,442 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Select authored header operands without modifying source-tree links or spans.")
 
-	(use wove-file "../scan.wove" (only (type SourceNode) head_matches first_ordinary_child
-		inside_function_body inside_module_initializer is_metadata_form declaration_context is_wove_name (value fn_head) (value for_head)))
+	(use wove-file "../scan.wove" (only (type SourceNode) head_matches first_ordinary_child inside_function_body inside_module_initializer is_metadata_form declaration_context is_wove_name (value fn_head) (value for_head) (value case_head)))
 	(use wove-file "./model.wove" (only (type RenderOptions)))
 
 	(let if_word "if")
 	(let while_word "while")
+	(let match_word "match")
 
-	(fn condition_operand
-		(@doc "Find the first ordinary operand of an executable if, while or for, excluding metadata examples and record fields.")
-		(params (source &[]u8) (nodes &[]SourceNode) (owner SourceNode) (options RenderOptions)) (returns i32)
+	(fn case_operand (params (source &[]u8) (nodes &[]SourceNode) (owner SourceNode)) (returns i32)
+		(@doc "Select a case label only after the scrutinee of a real executable match, keeping record fields and metadata examples opaque.")
 		(body
-			(if ((options/condition_headers.not).or (owner/kind.not-eq 40u32)) (then (return -1i32)))
-			(let head nodes[owner/first_child.to-u32])
-			(if ((((call head_matches &source head &if_word).or (call head_matches &source head &while_word)).or (call head_matches &source head &for_head)).not) (then (return -1i32)))
+			(if (:ltz owner/parent)
+				(@doc "A case needs a direct match owner before its label can become a header operand.")
+				(then (return -1i32)))
+
+			(let container nodes[(:to-u32 owner/parent)])
+
+			(if (:or (:not-eq container/kind 40u32) (:ltz container/first_child))
+				(@doc "Only complete match forms introduce case selectors.")
+				(then (return -1i32)))
+
+			(let head nodes[(:to-u32 container/first_child)])
+
+			(if (:not (call head_matches &source head &match_word))
+				(@doc "A field named case in another form is not a match arm.")
+				(then (return -1i32)))
+
+			(let scrutinee (call first_ordinary_child &source &nodes head))
+
+			(if (:or (:ltz scrutinee) (:lt owner/start nodes[(:to-u32 scrutinee)]/end))
+				(@doc "A one-value field named match cannot turn its case-shaped value into an arm.")
+				(then (return -1i32)))
+
+			(if
+				(:not
+					(:or
+						(call inside_function_body &source &nodes owner/parent)
+						(call inside_module_initializer &source &nodes owner/parent)))
+				(@doc "Executable matches occur in function bodies or module initializers, never inside metadata payloads.")
+				(then (return -1i32)))
+
+			(return (call first_ordinary_child &source &nodes nodes[(:to-u32 owner/first_child)]))))
+
+	(fn condition_operand (params (source &[]u8) (nodes &[]SourceNode) (owner SourceNode) (options RenderOptions)) (returns i32)
+		(@doc "Find an executable condition, for binding or case selector while excluding metadata examples and record fields.")
+		(body
+			(if (:or (:not options/condition_headers) (:not-eq owner/kind 40u32))
+				(then (return -1i32)))
+			(let head nodes[(:to-u32 owner/first_child)])
+
+			(if (call head_matches &source head &case_head)
+				(@doc "Case labels include variant names, integer patterns and the wildcard, including arms with no body.")
+				(then (return (call case_operand &source &nodes owner))))
+
+			(if
+				(:not
+					(:or
+						(:or
+							(call head_matches &source head &if_word)
+							(call head_matches &source head &while_word))
+						(call head_matches &source head &for_head)))
+				(then (return -1i32)))
 			(let operand (call first_ordinary_child &source &nodes head))
-			(if operand.ltz (then (return -1i32)))
+			(if (:ltz operand)
+				(then (return -1i32)))
+
 			(if
+				(:ltz
+					(call first_ordinary_child
+						&source
+						&nodes
+						nodes[(:to-u32 (call condition_last &source &nodes operand))]))
 				(@doc "A one-value record initializer named after a control tag does not have a control arm.")
-				((call first_ordinary_child &source &nodes nodes[(call condition_last &source &nodes operand).to-u32]).ltz)
 				(then (return -1i32)))
+
 			(if
+				(:not
+					(:or
+						(call inside_function_body &source &nodes nodes[(:to-u32 operand)]/parent)
+						(call inside_module_initializer
+							&source
+							&nodes
+							nodes[(:to-u32 operand)]/parent)))
 				(@doc "Actual executable control forms occur inside function bodies or module initializers.")
-				(((call inside_function_body &source &nodes nodes[operand.to-u32]/parent).or
-					(call inside_module_initializer &source &nodes nodes[operand.to-u32]/parent)).not)
 				(then (return -1i32)))
+
 			(return operand)))
 
-	(fn condition_last
+	(fn condition_last (params (source &[]u8) (nodes &[]SourceNode) (first i32)) (returns i32)
 		(@doc "Keep adjacent raw receiver suffixes with their complete condition instead of treating them as control fields.")
-		(params (source &[]u8) (nodes &[]SourceNode) (first i32)) (returns i32)
 		(body
 			(let-mut current first)
-			(while
+
+			(while (:not-ltz current)
 				(@doc "Each attached suffix is an existing next sibling whose dot follows the preceding source span without whitespace.")
-				current.not-ltz
 				(body
-					(let node nodes[current.to-u32])
+					(let node nodes[(:to-u32 current)])
 					(let next node/next_sibling)
-					(if next.ltz (then (break)))
-					(let suffix nodes[next.to-u32])
-					(if
-						(@doc "Only an adjacent operation suffix continues the same raw expression; a following branch opener does not.")
-						(((suffix/kind.eq 1u32).and ((suffix/start.eq node/end).and
-							((source[suffix/start].eq 46u8).or (source[suffix/start].eq 58u8)))).not)
+					(if (:ltz next)
 						(then (break)))
-					(current.set next)))
+					(let suffix nodes[(:to-u32 next)])
+
+					(if
+						(:not
+							(:and
+								(:eq suffix/kind 1u32)
+								(:and
+									(:eq suffix/start node/end)
+									(:or
+										(:eq source[suffix/start] 46u8)
+										(:eq source[suffix/start] 58u8)))))
+						(@doc "Only an adjacent operation suffix continues the same raw expression; a following branch opener does not.")
+						(then (break)))
+
+					(:set current next)))
+
 			(return current)))
 
-	(fn iteration_operand
-		(@doc "Select the iterable after a for binding, skipping metadata attached to the loop.")
-		(params (source &[]u8) (nodes &[]SourceNode) (owner SourceNode) (first i32)) (returns i32)
+	(fn case_trivia_start (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (previous_end u32) (options RenderOptions)) (returns u32)
+		(@doc "Skip a case label already moved ahead of metadata when measuring the following body's original whitespace.")
 		(body
-			(if ((call head_matches &source nodes[owner/first_child.to-u32] &for_head).not) (then (return -1i32)))
-			(return (call first_ordinary_child &source &nodes nodes[(call condition_last &source &nodes first).to-u32]))))
+			(if (:or (:not options/condition_headers) (:ltz node/parent))
+				(@doc "Only enabled case headers can reorder this gap.")
+				(then (return previous_end)))
 
-	(fn selected_control_operand
-		(@doc "Match one selected control operand or its attached receiver suffixes by original span.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (first i32)) (returns bool)
+			(let owner nodes[(:to-u32 node/parent)])
+
+			(if (:or (:not-eq owner/kind 40u32) (:ltz owner/first_child))
+				(@doc "The synthetic root and empty forms establish no case label.")
+				(then (return previous_end)))
+
+			(if (:not (call head_matches &source nodes[(:to-u32 owner/first_child)] &case_head))
+				(@doc "Unrelated containers keep their original whitespace bounds.")
+				(then (return previous_end)))
+
+			(let selected (call case_operand &source &nodes owner))
+
+			(if (:ltz selected)
+				(@doc "Malformed and opaque case-shaped forms establish no selected label.")
+				(then (return previous_end)))
+
+			(let label nodes[(:to-u32 selected)])
+
+			(if (:and (:le previous_end label/start) (:le label/end node/start))
+				(@doc "Metadata originally before the emitted label must not count that label's old lines a second time.")
+				(then (return label/end)))
+
+			(return previous_end)))
+
+	(fn iteration_operand (params (source &[]u8) (nodes &[]SourceNode) (owner SourceNode) (first i32)) (returns i32)
+		(@doc "Select the iterable after a for binding, skipping metadata attached to the loop.")
 		(body
-			(if first.ltz (then (return false)))
-			(return ((node/start.not-lt nodes[first.to-u32]/start).and
-				(node/start.not-gt nodes[(call condition_last &source &nodes first).to-u32]/start)))))
+			(if (:not (call head_matches &source nodes[(:to-u32 owner/first_child)] &for_head))
+				(then (return -1i32)))
+			(return
+				(call first_ordinary_child
+					&source
+					&nodes
+					nodes[(:to-u32 (call condition_last &source &nodes first))]))))
+
+	(fn selected_control_operand (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (first i32)) (returns bool)
+		(@doc "Match one selected control operand or its attached receiver suffixes by original span.")
+		(body
+			(if (:ltz first)
+				(then (return false)))
+			(return
+				(:and
+					(:not-lt node/start nodes[(:to-u32 first)]/start)
+					(:not-gt
+						node/start
+						nodes[(:to-u32 (call condition_last &source &nodes first))]/start)))))
 
 	(struct FunctionHeader
 		(@doc "Select existing name, generic, parameter and return siblings for an actual function declaration.")
-		(fields (name i32) (generic i32) (parameters i32) (returns i32) (active bool)))
+		(fields
+			(name i32)
+			(generic i32)
+			(parameters i32)
+			(returns i32)
+			(active bool)))
 
 	(let generic_word "generic")
 	(let params_word "params")
 	(let returns_word "returns")
 
-	(fn function_header
+	(fn function_header (params (source &[]u8) (nodes &[]SourceNode) (owner SourceNode) (options RenderOptions)) (returns FunctionHeader)
 		(@doc "Find the first signature sections without changing duplicate fields or opaque fn-shaped payloads.")
-		(params (source &[]u8) (nodes &[]SourceNode) (owner SourceNode) (options RenderOptions)) (returns FunctionHeader)
 		(body
-			(if ((options/function_headers.not).or (owner/kind.not-eq 40u32)) (then (return FunctionHeader:alloc)))
-			(let head nodes[owner/first_child.to-u32])
+			(if (:or (:not options/function_headers) (:not-eq owner/kind 40u32))
+				(then (return (struct:alloc FunctionHeader))))
+			(let head nodes[(:to-u32 owner/first_child)])
+
 			(if
+				(:or
+					(:not (call head_matches &source head &fn_head))
+					(:eqz (call declaration_context &source &nodes owner 2u32)))
 				(@doc "Only actual Wove and C function declarations have a named signature header.")
-				(((call head_matches &source head &fn_head).not).or
-					((call declaration_context &source &nodes owner 2u32).eqz))
-				(then (return FunctionHeader:alloc)))
+				(then (return (struct:alloc FunctionHeader))))
+
 			(let name (call first_ordinary_child &source &nodes head))
-			(if (name.ltz.or ((call is_wove_name &source nodes[name.to-u32]).not)) (then (return FunctionHeader:alloc)))
+			(if (:or (:ltz name) (:not (call is_wove_name &source nodes[(:to-u32 name)])))
+				(then (return (struct:alloc FunctionHeader))))
 			(let-mut generic -1i32)
-			(let first (call first_ordinary_child &source &nodes nodes[name.to-u32]))
-			(if
+			(let first (call first_ordinary_child &source &nodes nodes[(:to-u32 name)]))
+
+			(if (:and (:not-ltz first) (:eq nodes[(:to-u32 first)]/kind 40u32))
 				(@doc "A required generic opening stays before signature sections; later misplaced generic forms are never promoted.")
-				(first.not-ltz.and (nodes[first.to-u32]/kind.eq 40u32))
 				(then
-					(if (call head_matches &source nodes[nodes[first.to-u32]/first_child.to-u32] &generic_word)
-						(then (generic.set first)))))
+					(if
+						(call head_matches
+							&source
+							nodes[(:to-u32 nodes[(:to-u32 first)]/first_child)]
+							&generic_word)
+						(then (:set generic first)))))
+
 			(let-mut parameters -1i32)
 			(let-mut returns -1i32)
-			(let-mut child nodes[name.to-u32]/next_sibling)
-			(while
+			(let-mut child nodes[(:to-u32 name)]/next_sibling)
+
+			(while (:not-ltz child)
 				(@doc "Choose each section once while leaving all other children, including duplicates, in their authored order.")
-				child.not-ltz
 				(body
-					(let field nodes[child.to-u32])
-					(if
+					(let field nodes[(:to-u32 child)])
+
+					(if (:eq field/kind 40u32)
 						(@doc "A signature section is a direct complete form with its exact tag.")
-						(field/kind.eq 40u32)
 						(then
-							(let tag nodes[field/first_child.to-u32])
-							(if (parameters.ltz.and (call head_matches &source tag &params_word)) (then (parameters.set child)))
-							(if (returns.ltz.and (call head_matches &source tag &returns_word)) (then (returns.set child)))))
-					(child.set field/next_sibling)))
-			(return (FunctionHeader:new (name name) (generic generic) (parameters parameters) (returns returns) (active true)))))
+							(let tag nodes[(:to-u32 field/first_child)])
+							(if
+								(:and
+									(:ltz parameters)
+									(call head_matches &source tag &params_word))
+								(then (:set parameters child)))
+							(if (:and (:ltz returns) (call head_matches &source tag &returns_word))
+								(then (:set returns child)))))
 
-	(fn selected_header_node
+					(:set child field/next_sibling)))
+
+			(return
+				(FunctionHeader:new
+					(name name)
+					(generic generic)
+					(parameters parameters)
+					(returns returns)
+					(active true)))))
+
+	(fn selected_header_node (params (nodes &[]SourceNode) (node SourceNode) (index i32)) (returns bool)
 		(@doc "Match an optional selected sibling by its unique authored opening span.")
-		(params (nodes &[]SourceNode) (node SourceNode) (index i32)) (returns bool)
-		(body (return (index.not-ltz.and (node/start.eq nodes[index.to-u32]/start)))))
+		(body
+			(return (:and (:not-ltz index) (:eq node/start nodes[(:to-u32 index)]/start)))))
 
-	(fn function_remainder
+	(fn function_remainder (params (nodes &[]SourceNode) (first i32) (header FunctionHeader)) (returns i32)
 		(@doc "Skip the selected name and signature sections while retaining every other original sibling exactly once.")
-		(params (nodes &[]SourceNode) (first i32) (header FunctionHeader)) (returns i32)
 		(body
 			(let-mut next first)
-			(while
+
+			(while (:not-ltz next)
 				(@doc "Each skip follows one original successor; a nonselected child resumes ordinary traversal.")
-				next.not-ltz
 				(body
-					(if ((((next.eq header/name).or (next.eq header/generic)).or ((next.eq header/parameters).or (next.eq header/returns))).not)
+					(if
+						(:not
+							(:or
+								(:or (:eq next header/name) (:eq next header/generic))
+								(:or (:eq next header/parameters) (:eq next header/returns))))
 						(then (return next)))
-					(next.set nodes[next.to-u32]/next_sibling)))
+					(:set next nodes[(:to-u32 next)]/next_sibling)))
+
 			(return next)))
 
-	(fn function_header_next
+	(fn function_header_next (params (nodes &[]SourceNode) (owner SourceNode) (node SourceNode) (header FunctionHeader)) (returns i32)
 		(@doc "Schedule tag, name, required generics, params and returns before the untouched remainder of a function declaration.")
-		(params (nodes &[]SourceNode) (owner SourceNode) (node SourceNode) (header FunctionHeader)) (returns i32)
 		(body
-			(let head nodes[owner/first_child.to-u32])
-			(if (node/start.eq head/start) (then (return header/name)))
-			(if
+			(let head nodes[(:to-u32 owner/first_child)])
+			(if (:eq node/start head/start)
+				(then (return header/name)))
+
+			(if (:and (call selected_header_node &nodes node header/name) (:not-ltz header/generic))
 				(@doc "An existing leading generic section must precede every parameter and return section.")
-				((call selected_header_node &nodes node header/name).and header/generic.not-ltz)
 				(then (return header/generic)))
+
 			(if
+				(:or
+					(call selected_header_node &nodes node header/name)
+					(call selected_header_node &nodes node header/generic))
 				(@doc "The name or completed generic opening advances to the first available signature section.")
-				((call selected_header_node &nodes node header/name).or (call selected_header_node &nodes node header/generic))
 				(then
-					(if header/parameters.not-ltz (then (return header/parameters)))
-					(if header/returns.not-ltz (then (return header/returns)))
+					(if (:not-ltz header/parameters)
+						(then (return header/parameters)))
+					(if (:not-ltz header/returns)
+						(then (return header/returns)))
 					(return (call function_remainder &nodes head/next_sibling header))))
-			(if
+
+			(if (call selected_header_node &nodes node header/parameters)
 				(@doc "Parameter completion advances to returns even when the authored sections were reversed.")
-				(call selected_header_node &nodes node header/parameters)
 				(then
-					(if header/returns.not-ltz (then (return header/returns)))
+					(if (:not-ltz header/returns)
+						(then (return header/returns)))
 					(return (call function_remainder &nodes head/next_sibling header))))
-			(if
+
+			(if (call selected_header_node &nodes node header/returns)
 				(@doc "After the signature, resume the original direct-child chain and skip only selected header nodes.")
-				(call selected_header_node &nodes node header/returns)
 				(then (return (call function_remainder &nodes head/next_sibling header))))
+
 			(return (call function_remainder &nodes node/next_sibling header))))
 
-	(fn header_gap
+	(fn header_gap (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32) (options RenderOptions)) (returns i32)
 		(@doc "Return zero for an attached header operand, one for a remaining field, two for an attached suffix, and minus one for ordinary layout.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32) (options RenderOptions)) (returns i32)
 		(body
-			(if ((kind.eq 41u32).or node/parent.ltz) (then (return -1i32)))
-			(let owner nodes[node/parent.to-u32])
+			(if (:or (:eq kind 41u32) (:ltz node/parent))
+				(then (return -1i32)))
+			(let owner nodes[(:to-u32 node/parent)])
 			(let header (call function_header &source &nodes owner options))
-			(if
+
+			(if header/active
 				(@doc "Function header slots take precedence over separate-field layout and authored line breaks.")
-				header/active
 				(then
-					(if (node/start.eq nodes[owner/first_child.to-u32]/start) (then (return -1i32)))
+					(if (:eq node/start nodes[(:to-u32 owner/first_child)]/start)
+						(then (return -1i32)))
+
 					(if
+						(:or
+							(:or
+								(call selected_header_node &nodes node header/name)
+								(call selected_header_node &nodes node header/generic))
+							(:or
+								(call selected_header_node &nodes node header/parameters)
+								(call selected_header_node &nodes node header/returns)))
 						(@doc "The name, required generics and selected signature sections share the opening line.")
-						(((call selected_header_node &nodes node header/name).or (call selected_header_node &nodes node header/generic)).or
-							((call selected_header_node &nodes node header/parameters).or (call selected_header_node &nodes node header/returns)))
 						(then (return 0i32)))
+
 					(return 1i32)))
+
 			(let condition (call condition_operand &source &nodes owner options))
-			(if condition.ltz (then (return -1i32)))
-			(if (node/start.eq nodes[owner/first_child.to-u32]/start) (then (return -1i32)))
-			(if (node/start.eq nodes[condition.to-u32]/start) (then (return 0i32)))
+			(if (:ltz condition)
+				(then (return -1i32)))
+			(if (:eq node/start nodes[(:to-u32 owner/first_child)]/start)
+				(then (return -1i32)))
+			(if (:eq node/start nodes[(:to-u32 condition)]/start)
+				(then (return 0i32)))
 			(let iterable (call iteration_operand &source &nodes owner condition))
-			(if (iterable.not-ltz.and (node/start.eq nodes[iterable.to-u32]/start)) (then (return 0i32)))
-			(if ((call selected_control_operand &source &nodes node condition).or
-				(call selected_control_operand &source &nodes node iterable))
+			(if (:and (:not-ltz iterable) (:eq node/start nodes[(:to-u32 iterable)]/start))
+				(then (return 0i32)))
+			(if
+				(:or
+					(call selected_control_operand &source &nodes node condition)
+					(call selected_control_operand &source &nodes node iterable))
 				(then (return 2i32)))
+
+			(if (call head_matches &source nodes[(:to-u32 owner/first_child)] &case_head)
+				(@doc "Selecting a case label does not impose a new layout on its bindings or body statements.")
+				(then (return -1i32)))
+
 			(return 1i32)))
 
-	(fn header_next
+	(fn header_next (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (options RenderOptions)) (returns i32)
 		(@doc "Visit selected control operands before metadata, then preserve every remaining sibling in authored order.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (options RenderOptions)) (returns i32)
 		(body
-			(if node/parent.ltz (then (return node/next_sibling)))
-			(let owner nodes[node/parent.to-u32])
+			(if (:ltz node/parent)
+				(then (return node/next_sibling)))
+			(let owner nodes[(:to-u32 node/parent)])
 			(let header (call function_header &source &nodes owner options))
-			(if header/active (then (return (call function_header_next &nodes owner node header))))
+			(if header/active
+				(then (return (call function_header_next &nodes owner node header))))
 			(let condition (call condition_operand &source &nodes owner options))
-			(if condition.ltz (then (return node/next_sibling)))
-			(let head nodes[owner/first_child.to-u32])
-			(if (node/start.eq head/start) (then (return condition)))
+			(if (:ltz condition)
+				(then (return node/next_sibling)))
+			(let head nodes[(:to-u32 owner/first_child)])
+			(if (:eq node/start head/start)
+				(then (return condition)))
 			(let first_last (call condition_last &source &nodes condition))
 			(let iterable (call iteration_operand &source &nodes owner condition))
-			(if
+
+			(if (:and (:not-ltz iterable) (:eq node/start nodes[(:to-u32 first_last)]/start))
 				(@doc "A for header continues from its completed binding to the iterable before any loop metadata.")
-				(iterable.not-ltz.and (node/start.eq nodes[first_last.to-u32]/start))
 				(then (return iterable)))
-			(let last (if iterable.ltz (then first_last) (else (call condition_last &source &nodes iterable))))
+
+			(let last
+				(if (:ltz iterable)
+					(then first_last)
+					(else (call condition_last &source &nodes iterable))))
 			(let-mut next node/next_sibling)
-			(if
+
+			(if (:eq node/start nodes[(:to-u32 last)]/start)
 				(@doc "Completing the control header resumes the original sibling chain immediately after the tag.")
-				(node/start.eq nodes[last.to-u32]/start)
-				(then (next.set head/next_sibling)))
-			(if
+				(then (:set next head/next_sibling)))
+
+			(if (:eq next condition)
 				(@doc "The first operand is emitted exactly once even when it originally followed metadata.")
-				(next.eq condition)
-				(then (next.set nodes[first_last.to-u32]/next_sibling)))
-			(if
+				(then (:set next nodes[(:to-u32 first_last)]/next_sibling)))
+
+			(if (:and (:not-ltz iterable) (:eq next iterable))
 				(@doc "Skip the already emitted iterable while retaining metadata between the binding and iterable.")
-				(iterable.not-ltz.and (next.eq iterable))
-				(then (next.set nodes[last.to-u32]/next_sibling)))
+				(then (:set next nodes[(:to-u32 last)]/next_sibling)))
+
 			(return next)))
 
-	(fn inside_header_operand
+	(fn inside_header_operand (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (options RenderOptions)) (returns bool)
 		(@doc "Flatten authored whitespace inside a selected header operand while preserving nested metadata boundaries.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (options RenderOptions)) (returns bool)
 		(body
-			(if (options/condition_headers.not.and options/function_headers.not) (then (return false)))
+			(if (:and (:not options/condition_headers) (:not options/function_headers))
+				(then (return false)))
 			(let-mut current node)
-			(while
+
+			(while (:gtz current/parent)
 				(@doc "Only the selected operand's descendants share its header line; metadata keeps its own layout rules.")
-				current/parent.gtz
 				(body
-					(if (call is_metadata_form &source &nodes current) (then (return false)))
-					(let owner nodes[current/parent.to-u32])
+					(if (call is_metadata_form &source &nodes current)
+						(then (return false)))
+					(let owner nodes[(:to-u32 current/parent)])
 					(let header (call function_header &source &nodes owner options))
+
 					(if
+						(:and
+							header/active
+							(:or
+								(:or
+									(call selected_header_node &nodes current header/generic)
+									(call selected_header_node &nodes current header/parameters))
+								(call selected_header_node &nodes current header/returns)))
 						(@doc "Selected generic, parameter and return sections compact ordinary inner gaps while nested metadata remains independently formatted.")
-						(header/active.and (((call selected_header_node &nodes current header/generic).or (call selected_header_node &nodes current header/parameters)).or
-							(call selected_header_node &nodes current header/returns)))
 						(then (return true)))
+
 					(let condition (call condition_operand &source &nodes owner options))
+
 					(if
+						(:and
+							(:not-ltz condition)
+							(:or
+								(call selected_control_operand &source &nodes current condition)
+								(call selected_control_operand
+									&source
+									&nodes
+									current
+									(call iteration_operand &source &nodes owner condition))))
 						(@doc "Original spans identify the condition or both selected for operands without absorbing intervening metadata.")
-						(condition.not-ltz.and ((call selected_control_operand &source &nodes current condition).or
-							(call selected_control_operand &source &nodes current (call iteration_operand &source &nodes owner condition))))
 						(then (return true)))
-					(current.set owner)))
-			(return false)))
-)
+
+					(:set current owner)))
+
+			(return false))))

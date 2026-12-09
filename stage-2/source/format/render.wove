@@ -6,79 +6,115 @@
 	(use wove-file "../scan.wove" (only (type SourceNode)))
 	(use wove-file "./model.wove" (only (type RenderGap) (type RenderResult) (type RenderOptions)))
 	(use wove-file "./layout.wove" (only render_source_gap))
-
 	(use wove-file "./tokens.wove" (only render_source_token))
 	(use wove-file "./doc_strings.wove" (only is_doc_string render_doc_token))
-
 	(use wove-file "./headers.wove" (only header_next))
 	(use wove-file "./blocks.wove" (only render_block_containers block_following_line))
-
 	(use wove-file "./width.wove" (only flat_widths width_gap format_column visual_container))
 	(use wove-file "./types.wove" (only (type CompactType) compact_type_plan compact_operand))
 
-	(fn render_compact_type
+	(fn render_compact_type (params (source &[]u8) (nodes &[]SourceNode) (index i32) (plan CompactType) (output (mut []u8)) (gap RenderGap) (written u32)) (returns RenderResult)
 		(@doc "Reserve the complete joined prefix and terminal token before copying any part of the compact spelling.")
-		(params (source &[]u8) (nodes &[]SourceNode) (index i32) (plan CompactType)
-			(output (mut []u8)) (gap RenderGap) (written u32)) (returns RenderResult)
 		(body
-			(let terminal nodes[plan/terminal.to-u32])
-			(let end (if (terminal/kind.eq 40u32) (then terminal/start.inc) (else terminal/end)))
-			(let width ((plan/prefix_bytes.to-u64.add (end.sub terminal/start).to-u64).add
-				(gap/lines.to-u64.add gap/padding.to-u64)))
-			(if
+			(let terminal nodes[(:to-u32 plan/terminal)])
+			(let end
+				(if (:eq terminal/kind 40u32)
+					(then (:inc terminal/start))
+					(else terminal/end)))
+			(let width
+				(:add
+					(:add (:to-u64 plan/prefix_bytes) (:to-u64 (:sub end terminal/start)))
+					(:add (:to-u64 gap/lines) (:to-u64 gap/padding))))
+
+			(if (:or (:gt written (:len output)) (:gt width (:to-u64 (:sub (:len output) written))))
 				(@doc "A short destination retains its previous complete prefix and every unwritten guard byte.")
-				((written.gt output.len).or (width.gt (output.len.sub written).to-u64))
 				(then (return (RenderResult:new (written written) (error 16u32)))))
+
 			(let-mut current index)
 			(let-mut cursor written)
 			(let-mut spacing gap)
-			(while
+
+			(while (:not-eq current plan/terminal)
 				(@doc "Copy existing prefix heads and any already compact attached prefix in their original order.")
-				(current.not-eq plan/terminal)
 				(body
-					(let node nodes[current.to-u32])
+					(let node nodes[(:to-u32 current)])
 					(let-mut token node)
-					(if
+
+					(if (:eq node/kind 40u32)
 						(@doc "Removed wrappers contribute their head bytes and descend to their target.")
-						(node/kind.eq 40u32)
 						(then
 							(let operand (call compact_operand &source &nodes node))
-							(if
-								(@doc "A fully compact unary head contributes its bytes once as the terminal or attached prefix.")
-								(operand.eq node/first_child)
-								(then (current.set operand) (continue)))
-							(token.set nodes[node/first_child.to-u32])
-							(current.set (call compact_operand &source &nodes node)))
-						(else (current.set node/next_sibling)))
-					(let next (call render_source_token &source (&mut output) token/start token/end spacing cursor))
-					(cursor.set next/written)
-					(spacing.set RenderGap:alloc)))
-			(return (call render_source_token &source (&mut output) terminal/start end spacing cursor))))
 
-	(fn render_tree_gap
+							(if (:eq operand node/first_child)
+								(@doc "A fully compact unary head contributes its bytes once as the terminal or attached prefix.")
+								(then
+									(:set current operand)
+									(continue)))
+
+							(:set token nodes[(:to-u32 node/first_child)])
+							(:set current (call compact_operand &source &nodes node)))
+						(else (:set current node/next_sibling)))
+
+					(let next
+						(call render_source_token
+							&source
+							(&mut output)
+							token/start
+							token/end
+							spacing
+							cursor))
+					(:set cursor next/written)
+					(:set spacing (struct:alloc RenderGap))))
+
+			(return
+				(call render_source_token &source (&mut output) terminal/start end spacing cursor))))
+
+	(fn render_tree_gap (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32) (start u32) (previous u32) (previous_end u32) (previous_node SourceNode) (depth i32) (options RenderOptions) (containers &[]bool)) (returns RenderGap)
 		(@doc "Retain existing gap precedence and start following siblings at their own depth after a selected call or constructor block.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32)
-			(start u32) (previous u32) (previous_end u32) (previous_node SourceNode)
-			(depth i32) (options RenderOptions) (containers &[]bool)) (returns RenderGap)
 		(body
-			(let gap (call render_source_gap &source &nodes node kind start previous previous_end previous_node depth options))
-			(if
+			(let gap
+				(call render_source_gap
+					&source
+					&nodes
+					node
+					kind
+					start
+					previous
+					previous_end
+					previous_node
+					depth
+					options))
+
+			(if (:and (:or options/constructor_lines options/call_lines) (:eqz gap/lines))
 				(@doc "Other selected rules keep their existing blank lines; a compact follower gets one new line.")
-				((options/constructor_lines.or options/call_lines).and gap/lines.eqz)
 				(then
 					(if
+						(call block_following_line
+							&source
+							&nodes
+							node
+							kind
+							start
+							previous
+							previous_end
+							previous_node
+							&containers)
 						(@doc "Block-containing sibling expressions finish before their following ordinary operands.")
-						(call block_following_line &source &nodes node kind start previous previous_end previous_node &containers)
-						(then (return (RenderGap:new (lines 1u32) (padding depth.to-u32)))))))
+						(then (return (RenderGap:new (lines 1u32) (padding (:to-u32 depth))))))))
+
 			(return gap)))
 
-	(fn render_source_tree
+	(fn render_source_tree (params (source &[]u8) (nodes &[]SourceNode) (output (mut []u8))) (returns RenderResult)
 		(@doc "Preserve the established raw layout for callers that do not select optional formatting rules.")
-		(params (source &[]u8) (nodes &[]SourceNode) (output (mut []u8)))
-		(returns RenderResult)
-		(body (return (call render_source_tree_with_options &source &nodes (&mut output) RenderOptions:alloc))))
+		(body
+			(return
+				(call render_source_tree_with_options
+					&source
+					&nodes
+					(&mut output)
+					(struct:alloc RenderOptions)))))
 
-	(fn render_source_tree_with_options
+	(fn render_source_tree_with_options (params (source &[]u8) (nodes &[]SourceNode) (output (mut []u8)) (options RenderOptions)) (returns RenderResult)
 		(@doc `Render the validated tree by visiting its links against the original byte view.
 
 		Use LF and nesting-based indentation on existing lines, with a blank line
@@ -87,10 +123,8 @@
 		(@expect
 			(tests "stage-2/source_renderings.tsv")
 			(issues "gh:wove-lang/wove:47" "gh:wove-lang/wove:95"))
-		(params (source &[]u8) (nodes &[]SourceNode) (output (mut []u8)) (options RenderOptions))
-		(returns RenderResult)
 		(body
-			(let root nodes[0])
+			(let root nodes[0u32])
 			(let-mut index root/first_child)
 			(let-mut closing false)
 			(let-mut previous 0u32)
@@ -99,111 +133,233 @@
 			(let-mut depth 0i32)
 			(let-mut written 0u32)
 			(let-mut line_indent 0u32)
-			(let containers (call render_block_containers &source &nodes options/constructor_lines options/call_lines false))
-			(let width_containers (call render_block_containers &source &nodes false false options/line_width.gtz))
-			(let flat (call flat_widths &source &nodes options/line_width.gtz))
-			(let-mut expanded ([]bool:alloc (if options/line_width.gtz (then nodes.len) (else 0u32))))
+			(let containers
+				(call render_block_containers
+					&source
+					&nodes
+					options/constructor_lines
+					options/call_lines
+					false))
+			(let width_containers
+				(call render_block_containers &source &nodes false false (:gtz options/line_width)))
+			(let flat (call flat_widths &source &nodes (:gtz options/line_width)))
+			(let-mut expanded
+				([]bool:alloc (if (:gtz options/line_width)
+					(then (:len nodes))
+					(else 0u32))))
 			(let-mut column 0u64)
-			(let-mut block_shifts ([]i32:alloc (if ((options/constructor_lines.or options/call_lines).or options/line_width.gtz) (then nodes.len) (else 0u32))))
-			(while
+			(let-mut block_shifts
+				([]i32:alloc
+					(if
+						(:or
+							(:or options/constructor_lines options/call_lines)
+							(:gtz options/line_width))
+						(then (:len nodes))
+						(else 0u32))))
+
+			(while (:gtz index)
 				(@doc "Parent links schedule pending closers without recursion or a separate stack.")
-				index.gtz
 				(body
-					(let-mut node nodes[index.to-u32])
+					(let-mut node nodes[(:to-u32 index)])
 					(let-mut kind node/kind)
 					(let-mut start node/start)
 					(let-mut end node/end)
-					(let plan (if
-						(@doc "Type compaction is independent of every layout rule and is attempted only on entry.")
-						(options/compact_types.and closing.not)
-						(then (call compact_type_plan &source &nodes index))
-						(else CompactType:alloc)))
-					(if
+					(let plan
+						(if (:and options/compact_types (:not closing))
+							(@doc "Type compaction is independent of every layout rule and is attempted only on entry.")
+							(then (call compact_type_plan &source &nodes index))
+							(else (struct:alloc CompactType))))
+
+					(if plan/active
 						(@doc "A compact chain emits one whole atom or its prefix plus compound opener.")
-						plan/active
 						(then
-							(let base_gap (call render_tree_gap &source &nodes node kind start previous previous_end previous_node depth options &containers))
-							(let gap (call width_gap &source &nodes index kind depth options/line_width column base_gap &flat (&mut expanded)))
-							(if gap/lines.gtz (then (set line_indent gap/padding)))
-							(let next (call render_compact_type &source &nodes index plan (&mut output) gap written))
-							(if next/error.gtz (then (return next)))
-							(if options/line_width.gtz (then (column.set (call format_column &output written next/written column))))
-							(written.set next/written)
-							(let terminal nodes[plan/terminal.to-u32])
-							(if
+							(let base_gap
+								(call render_tree_gap
+									&source
+									&nodes
+									node
+									kind
+									start
+									previous
+									previous_end
+									previous_node
+									depth
+									options
+									&containers))
+							(let gap
+								(call width_gap
+									&source
+									&nodes
+									index
+									kind
+									depth
+									options/line_width
+									column
+									base_gap
+									&flat
+									(&mut expanded)
+									options/condition_headers))
+							(if (:gtz gap/lines)
+								(then (set line_indent gap/padding)))
+							(let next
+								(call render_compact_type
+									&source
+									&nodes
+									index
+									plan
+									(&mut output)
+									gap
+									written))
+							(if (:gtz next/error)
+								(then (return next)))
+							(if (:gtz options/line_width)
+								(then
+									(:set
+										column
+										(call format_column &output written next/written column))))
+							(:set written next/written)
+							(let terminal nodes[(:to-u32 plan/terminal)])
+
+							(if (:eq terminal/kind 40u32)
 								(@doc "A compound terminal keeps ordinary traversal and all nested layout rules at its emitted depth.")
-								(terminal/kind.eq 40u32)
 								(then
-									(previous.set 40u32)
-									(previous_end.set terminal/start.inc)
-									(previous_node.set terminal)
-									(depth.set depth.inc)
-									(index.set terminal/first_child)
+									(:set previous 40u32)
+									(:set previous_end (:inc terminal/start))
+									(:set previous_node terminal)
+									(:set depth (:inc depth))
+									(:set index terminal/first_child)
 									(continue)))
-							(kind.set 41u32))
+
+							(:set kind 41u32))
 						(else
-							(if
+							(if closing
 								(@doc "Normal forms emit their opener on entry and their closer after the children.")
-								closing
 								(then
-									(kind.set 41u32)
-									(start.set end.dec)
-									(depth.set depth.dec))
-								(else (if (kind.eq 40u32) (then (end.set start.inc)))))
-							(let base_gap (call render_tree_gap &source &nodes node kind start previous previous_end previous_node depth options &containers))
-							(let gap (call width_gap &source &nodes index kind depth options/line_width column base_gap &flat (&mut expanded)))
-							(if gap/lines.gtz (then (set line_indent gap/padding)))
-							(let next (if
-								(@doc "Only doc payload strings choose a delimiter; every other token keeps its original spelling.")
-								(options/doc_strings.and (call is_doc_string &source &nodes node))
-								(then (call render_doc_token &source node (&mut output) gap written))
-								(else (call render_source_token &source (&mut output) start end gap written))))
-							(if next/error.gtz (then (return next)))
-							(if options/line_width.gtz (then (column.set (call format_column &output written next/written column))))
-							(written.set next/written)))
+									(:set kind 41u32)
+									(:set start (:dec end))
+									(:set depth (:dec depth)))
+								(else (if (:eq kind 40u32)
+									(then (:set end (:inc start))))))
+
+							(let base_gap
+								(call render_tree_gap
+									&source
+									&nodes
+									node
+									kind
+									start
+									previous
+									previous_end
+									previous_node
+									depth
+									options
+									&containers))
+							(let gap
+								(call width_gap
+									&source
+									&nodes
+									index
+									kind
+									depth
+									options/line_width
+									column
+									base_gap
+									&flat
+									(&mut expanded)
+									options/condition_headers))
+							(if (:gtz gap/lines)
+								(then (set line_indent gap/padding)))
+							(let next
+								(if
+									(:and
+										options/doc_strings
+										(call is_doc_string &source &nodes node))
+									(@doc "Only doc payload strings choose a delimiter; every other token keeps its original spelling.")
+									(then
+										(call render_doc_token
+											&source
+											node
+											(&mut output)
+											gap
+											written))
+									(else
+										(call render_source_token
+											&source
+											(&mut output)
+											start
+											end
+											gap
+											written))))
+							(if (:gtz next/error)
+								(then (return next)))
+							(if (:gtz options/line_width)
+								(then
+									(:set
+										column
+										(call format_column &output written next/written column))))
+							(:set written next/written)))
+
 					(if
+						(:or
+							(:or options/constructor_lines options/call_lines)
+							(:gtz options/line_width))
 						(@doc "Call- and constructor-containing forms indent from their actual header line; restore surrounding expression depth after each closer.")
-						((options/constructor_lines.or options/call_lines).or options/line_width.gtz)
 						(then
 							(if
+								(:and
+									(:eq kind 40u32)
+									(call visual_container
+										&containers
+										&width_containers
+										(:to-u32 index)))
 								(@doc "Inline calls, bindings and field wrappers share their block's visual header depth without changing unrelated expressions.")
-								((kind.eq 40u32).and (call visual_container &containers &width_containers index.to-u32))
 								(then
-									(block_shifts.set index.to-u32 (depth.sub line_indent.to-i32))
-									(set depth line_indent.to-i32)))
-							(if (kind.eq 41u32) (then (set depth (depth.add block_shifts[index.to-u32]))))))
-					(previous.set kind)
-					(previous_end.set end)
-					(previous_node.set node)
-					(if
+									(:set
+										block_shifts
+										(:to-u32 index)
+										(:sub depth (:to-i32 line_indent)))
+									(set depth (:to-i32 line_indent))))
+
+							(if (:eq kind 41u32)
+								(then (set depth (:add depth block_shifts[(:to-u32 index)]))))))
+
+					(:set previous kind)
+					(:set previous_end end)
+					(:set previous_node node)
+
+					(if (:eq kind 40u32)
 						(@doc "Every entered raw form has a head, while completed tokens advance through sibling and parent links.")
-						(kind.eq 40u32)
 						(then
-							(depth.set depth.inc)
-							(index.set node/first_child))
+							(:set depth (:inc depth))
+							(:set index node/first_child))
 						(else
-							(if
+							(if options/compact_types
 								(@doc "Removed prefix wrappers have no emitted closers and contribute no indentation depth.")
-								options/compact_types
 								(then
 									(let terminal_index index)
-									(while
+
+									(while (:gtz node/parent)
 										(@doc "Only wrappers whose measured terminal just completed can be skipped.")
-										node/parent.gtz
 										(body
-											(let parent_plan (call compact_type_plan &source &nodes node/parent))
-											(if ((parent_plan/active.not).or (parent_plan/terminal.not-eq terminal_index)) (then (break)))
-											(index.set node/parent)
-											(node.set nodes[index.to-u32])
-											(previous.set 41u32)
-											(previous_end.set node/end)
-											(previous_node.set node)))))
+											(let parent_plan
+												(call compact_type_plan &source &nodes node/parent))
+											(if
+												(:or
+													(:not parent_plan/active)
+													(:not-eq parent_plan/terminal terminal_index))
+												(then (break)))
+											(:set index node/parent)
+											(:set node nodes[(:to-u32 index)])
+											(:set previous 41u32)
+											(:set previous_end node/end)
+											(:set previous_node node)))))
+
 							(let sibling (call header_next &source &nodes node options))
-							(closing.set sibling.ltz)
-							(if
+							(:set closing (:ltz sibling))
+
+							(if closing
 								(@doc "Returning to the synthetic source root ends the nonrecursive walk.")
-								closing
-								(then (index.set node/parent))
-								(else (index.set sibling)))))))
-			(return (RenderResult:new (written written) (error 0u32)))))
-)
+								(then (:set index node/parent))
+								(else (:set index sibling)))))))
+
+			(return (RenderResult:new (written written) (error 0u32))))))
