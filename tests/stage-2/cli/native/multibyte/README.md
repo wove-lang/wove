@@ -3,12 +3,18 @@ Copyright (c) 2026 wove contributors
 SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 
-# Whole-string multibyte conversion
+# Multibyte conversion
 
 Bundled and project declarations call native mbstowcs and wcstombs directly. Reuse canonical WChar/Size from stddef and Char from stdio. Count wide output in elements and narrow output in bytes; retain raw Size results, native error sentinels and errno, with no output snapshot or implicit NUL promise.
 
-Only explicit Darwin C17 POSIX recipes execute. Each origin has one ASan/UBSan aggregate with normal/early runs, three fatal capacity/termination controls and seven exact type/null rejections. Null destinations at zero/nonzero capacities and concrete allocated output with count zero are distinct tests. Exact/larger views and truncated/non-NUL output retain both-sided guards.
+The whole-string recipes execute only in explicit Darwin C17 POSIX contexts. Each origin has one ASan/UBSan aggregate with normal/early runs, three fatal capacity/termination controls and seven exact type/null rejections. Null destinations at zero/nonzero capacities and concrete allocated output with count zero are distinct tests. Exact/larger views and truncated/non-NUL output retain both-sided guards.
 
 The mandatory C-locale phase covers ASCII, empty and high-byte native parity plus the native invalid-wide error. Darwin C accepts byte 0xff; this is deliberately not labelled an invalid byte sequence. A separately selected UTF-8 phase proves the invalid-byte Size sentinel/errno path on this tested host. A native owned scope copies and restores LC_CTYPE/errno, with exact destruction counts on ordinary/early exits. Fatal/rejection cases never alter locale. No restartable state/reset API or ps=NULL path is used.
 
 NULL sizing follows the documented POSIX/platform contract rather than a universal ISO C assumption. No native Linux or other-target runtime qualification is inferred from the runner's generic banner.
+
+Character conversion calls actual `mblen` and `mbtowc` through bundled and equivalent project declarations. Inputs are bounded native `Char` views, counts retain native `Size`, and the optional scalar output is canonical `WChar`. Explicit null inputs reset libc's hidden state with caller-supplied counts, including `SIZE_MAX`; nullable `mbtowc` output omits the write. Present empty input/count zero remains distinct from null reset. An undersized source extent fails at its authored input argument before entering libc.
+
+These character recipes execute under ISO, POSIX, X/Open and extension profiles in C11/C17/C23 with strict O3, ASan and UBSan. Portable C-locale cases cover ASCII and NUL. Named UTF-8 locales exercise a complete character, a truncated prefix and an invalid byte through direct native result/errno oracles; the C17 extension context requires an installed named UTF-8 locale so those checks cannot silently become vacuous. Output is compared only after a successful non-reset conversion. Failure/reset paths never read the output. Each independent conversion resets its native anonymous state, and the fixture restores C locale at completion. Callers must coordinate these native stateful calls and LC_CTYPE changes; no Wove-owned conversion state is introduced.
+
+The native [mblen](https://man7.org/linux/man-pages/man3/mblen.3.html) and [mbtowc](https://man7.org/linux/man-pages/man3/mbtowc.3.html) contracts define result, reset and initialization behavior.
