@@ -1431,6 +1431,14 @@ test-native-generic-owned-fields-ledgers: $(TEST_COMPILER)
 		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
 		"$(NATIVE_CLI_FIXTURES)/generic-owned-fields/tracked.tsv" "$(STAGE2)/generic-owned-fields-ledgers"
 
+# Preserve independent borrowed backing and exact cleanup after whole readonly-capture owner moves.
+.PHONY: test-native-shared-capture-owner-ledgers
+NATIVE_CLI_WORK += test-native-shared-capture-owner-ledgers
+test-native-shared-capture-owner-ledgers: $(TEST_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"$(NATIVE_CLI_FIXTURES)/shared-capture-owner-moves/tracked.tsv" "$(STAGE2)/shared-capture-owner-ledgers"
+
 # Check dependent generic field cleanup and authored field/type identity with the normal final compiler.
 .PHONY: test-native-dependent-generic-fields
 NATIVE_CLI_WORK += test-native-dependent-generic-fields

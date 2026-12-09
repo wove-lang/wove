@@ -549,6 +549,14 @@ escape that slot merely because its underlying buffer remains live. Shared
 access grants no mutation, and every argument evaluates once in source order
 while earlier arguments retain their loans through later argument effects.
 
+A local record can own fields while retaining readonly array views. Moving its
+complete initialized value transfers the owned storage and preserves the views'
+actual backing parents; the old local becomes unavailable. A live loan of an
+owned field still prevents that move. A captured readonly view may be projected
+and returned under its ordinary `from` contract, preserving its actual source
+through the move. The record's separately owned allocation keeps its local
+cleanup lifetime.
+
 ### Move-only borrowed Carriers
 
 An ordinary Wove struct can retain mutable array views and mutable references
