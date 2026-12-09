@@ -53,7 +53,7 @@ _Static_assert(_Generic(&strtold, long double (*)(const char *, char **): 1, def
 
 // Compare each installed bridge form with an independent native conversion.
 static inline bool fixture_strtold_matches(const char *text, long double with_end,
-	long double without_end, int32_t position, int32_t with_errno, int32_t without_errno)
+	long double without_end, char *position, uint32_t expected_position, int32_t with_errno, int32_t without_errno)
 {
 	char *end = NULL;
 	errno = 0;
@@ -61,7 +61,7 @@ static inline bool fixture_strtold_matches(const char *text, long double with_en
 	int expected_errno = errno;
 	errno = 0;
 	long double expected_without = strtold(text, NULL);
-	return position == end - text && with_errno == expected_errno && without_errno == errno
+	return position == end && position == text + expected_position && with_errno == expected_errno && without_errno == errno
 		&& with_end == expected && !!signbit(with_end) == !!signbit(expected)
 		&& without_end == expected_without && !!signbit(without_end) == !!signbit(expected_without);
 }
@@ -71,7 +71,7 @@ _Static_assert(_Generic(&strtof, float (*)(const char *, char **): 1, default: 0
 
 // Compare both float bridge forms with independent native conversions.
 static inline bool fixture_strtof_matches(const char *text, float with_end,
-	float without_end, int32_t position, int32_t with_errno, int32_t without_errno)
+	float without_end, char *position, uint32_t expected_position, int32_t with_errno, int32_t without_errno)
 {
 	char *end = NULL;
 	errno = 0;
@@ -79,7 +79,7 @@ static inline bool fixture_strtof_matches(const char *text, float with_end,
 	int expected_errno = errno;
 	errno = 0;
 	float expected_without = strtof(text, NULL);
-	return position == end - text && with_errno == expected_errno && without_errno == errno
+	return position == end && position == text + expected_position && with_errno == expected_errno && without_errno == errno
 		&& with_end == expected && !!signbit(with_end) == !!signbit(expected)
 		&& without_end == expected_without && !!signbit(without_end) == !!signbit(expected_without);
 }
@@ -89,7 +89,7 @@ _Static_assert(_Generic(&strtod, double (*)(const char *, char **): 1, default: 
 
 // Compare both double bridge forms with independent native conversions.
 static inline bool fixture_strtod_matches(const char *text, double with_end,
-	double without_end, int32_t position, int32_t with_errno, int32_t without_errno)
+	double without_end, char *position, uint32_t expected_position, int32_t with_errno, int32_t without_errno)
 {
 	char *end = NULL;
 	errno = 0;
@@ -97,7 +97,7 @@ static inline bool fixture_strtod_matches(const char *text, double with_end,
 	int expected_errno = errno;
 	errno = 0;
 	double expected_without = strtod(text, NULL);
-	return position == end - text && with_errno == expected_errno && without_errno == errno
+	return position == end && position == text + expected_position && with_errno == expected_errno && without_errno == errno
 		&& with_end == expected && !!signbit(with_end) == !!signbit(expected)
 		&& without_end == expected_without && !!signbit(without_end) == !!signbit(expected_without);
 }
@@ -113,7 +113,7 @@ _Static_assert(_Generic(&strtoull, unsigned long long (*)(const char *, char **,
 
 // Compare both signed bridge forms after the exact native calls.
 static inline bool fixture_signed_matches(const char *text, int32_t base, int64_t with_end,
-	int64_t without_end, int32_t position, int32_t with_errno, int32_t without_errno,
+	int64_t without_end, char *position, int32_t with_errno, int32_t without_errno,
 	int32_t expected_position, int32_t required_errno, bool long_long)
 {
 	char *end = NULL;
@@ -123,7 +123,7 @@ static inline bool fixture_signed_matches(const char *text, int32_t base, int64_
 	errno = 0;
 	int64_t expected_without = long_long ? strtoll(text, NULL, base) : strtol(text, NULL, base);
 	// Negative expectations leave the position or errno to the active C header and library.
-	return position == end - text && (expected_position < 0 || position == expected_position)
+	return position == end && (expected_position < 0 || position == text + expected_position)
 		&& with_errno == expected_errno && without_errno == errno
 		&& (required_errno < 0 || (with_errno == required_errno && without_errno == required_errno))
 		&& with_end == expected && without_end == expected_without;
@@ -131,7 +131,7 @@ static inline bool fixture_signed_matches(const char *text, int32_t base, int64_
 
 // Compare both unsigned bridge forms after the exact native calls.
 static inline bool fixture_unsigned_matches(const char *text, int32_t base, uint64_t with_end,
-	uint64_t without_end, int32_t position, int32_t with_errno, int32_t without_errno,
+	uint64_t without_end, char *position, int32_t with_errno, int32_t without_errno,
 	int32_t expected_position, int32_t required_errno, bool long_long)
 {
 	char *end = NULL;
@@ -141,7 +141,7 @@ static inline bool fixture_unsigned_matches(const char *text, int32_t base, uint
 	errno = 0;
 	uint64_t expected_without = long_long ? strtoull(text, NULL, base) : strtoul(text, NULL, base);
 	// Negative expectations leave the position or errno to the active C header and library.
-	return position == end - text && (expected_position < 0 || position == expected_position)
+	return position == end && (expected_position < 0 || position == text + expected_position)
 		&& with_errno == expected_errno && without_errno == errno
 		&& (required_errno < 0 || (with_errno == required_errno && without_errno == required_errno))
 		&& with_end == expected && without_end == expected_without;

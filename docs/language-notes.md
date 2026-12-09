@@ -1268,6 +1268,24 @@ A retained alias still prevents mutation, replacement or consumption of the
 owner it actually borrows. Nested owning or retaining element contents require
 their separate complete return witness.
 
+The bundled `string.h`, `stdlib.h` and `inttypes.h` providers share the opaque
+`CharCursor` declared by `stddef.h`. The four terminated string searches return
+the native pointer, including null, borrowed from their searched text. The nine
+standard narrow `strto*` functions accept every native argument and retain their
+native numeric result and errno. Pass `null` to omit the end destination, or
+pass an initialized mutable `CharCursor` slot. Its `(writes maybe)` contract
+retains both the old slot's lenders and the new input's lenders, even after an
+errno or return-value test. Copies retain their captured lenders after the slot
+is overwritten.
+
+These APIs use the original NUL-terminated input view. A caller can make an
+ordinary owning copy, append NUL and lend that real owner. The copy does not
+borrow its original source. Argument views supplied to `main` exclude the host
+NUL, so they require explicit preparation before these calls. Invalid-base
+integer conversions leave the end pointer unspecified; do not read that slot
+after such a call. A user-authored checked offset adapter can instead produce
+an independent numeric position, under its separate adapter contract.
+
 A fixed native function can publish a scoped alias into an initialized local:
 
 ```wove

@@ -33,11 +33,34 @@ that capability is not a policy for bundled standard header APIs.
 | `locale.h` | `newlocale` with a hidden null base. The actual base parameter needs nullable handle representation and correct ownership transitions for existing locales. |
 | `math.h` | Type-suffixed companions for native classification and comparison macros. Actual-name type-generic declarations need supported native operand/result selection without renamed APIs. |
 | `stdio.h` | Runtime-owned stream companions for `flockfile`, `ftrylockfile` and `funlockfile`. Actual-name operations retain explicit stream arguments. |
-| `stdlib.h` | Conversion companions that omit end pointers. Raw `strto*` contracts need caller-visible nullable end-pointer storage and an alias into the input with the correct lifetime, alongside native numeric results and errno. |
 | `sys/sem.h` | Fixed-command `semctl` companions. The complete raw API needs command-dependent variadic union contracts and native resource lifecycle rules. |
 | `sys/time.h` | Fixed-null `gettimeofday` and renamed timezone companion. Raw nullable output and timezone arguments must retain their native types and target-specific contract. |
 | `ulimit.h` | Fixed-command query/set companions. The actual API needs caller-selected commands and a matching native variadic tail and result. |
 | `wordexp.h` | Fresh `wordexp` with hidden `WRDE_DOOFFS`. Raw flags require correct offsets, callback-free native execution semantics, partial-result ownership and append/reuse transitions. Existing release/type declarations do not imply an available initializer. |
+
+## Actual terminated character APIs
+
+`strtol`, `strtoll`, `strtoul`, `strtoull`, `strtof`, `strtod`, `strtold`,
+`strtoimax` and `strtoumax` retain every native argument and numeric result.
+Their nullable end-pointer argument accepts either `null` or an initialized
+mutable `CharCursor` slot. The native call may leave that slot unchanged, so
+the checker conservatively retains both its prior lenders and the input's
+lenders. Native errno and return values do not refine that lifetime contract.
+An invalid-base call must not read its unspecified end pointer.
+
+`strchr`, `strrchr`, `strpbrk` and `strstr` return the actual native pointer,
+including native null, as a `CharCursor` borrowed from the original text.
+The shared opaque `char *` identity is declared in `stddef.h` and reused by
+the string, stdlib and inttypes providers. Secondary search inputs are
+call-scoped; the result retains the searched text. These declarations require
+a NUL within the supplied input view. Callers may prepare an ordinary owned
+terminated copy and must keep that actual owner alive while its alias lives.
+Entry argument extents retain their existing meaning and exclude the host NUL.
+
+Conversion companions that omit end pointers remain removed. This batch does
+not activate wide-character searches, tokenizers, mutable pointer access or
+other string and conversion families. Explicit user-authored checked offset
+adapters remain a separate capability; bundled searches expose native aliases.
 
 ## Actual descriptor control
 
