@@ -10,12 +10,71 @@ import sys
 from tempfile import TemporaryDirectory
 
 
+# Prove inventory-backed call groups reject missing, extra and mismatched native work.
+def check_generation_calls(runner, fixtures):
+	from copy import deepcopy
+	with TemporaryDirectory(prefix="native-phase-inventory-") as directory:
+		root = Path(directory).resolve()
+		stage = root / "build/.wovec-bin.control"
+		modules = stage / "modules"
+		modules.mkdir(parents=True)
+		# Opaque artifact names deliberately differ from the former numbered-unit spelling.
+		files = [{"name": name, "input": True, "object": name[:-2] + ".o", "module": None, "support": 0}
+			for name in ("body.with-dot.c", "runtime.c")]
+		for row in files:
+			(modules / row["name"]).write_bytes(b"")
+			(modules / row["object"]).write_bytes(b"")
+		manifest = modules / "modules.json"
+		manifest.write_text(json.dumps({"version": 2, "files": files, "sources": [row["name"] for row in files]}))
+		base = ["-D_GNU_SOURCE", "-D_DARWIN_C_SOURCE", "-I", str(modules), "-O1"]
+		dot = ["-Xclang", "-dependency-dot", "-Xclang", "-"]
+		compiles = [[*base, "-Qunused-arguments", "-c", "-x", "c", str(modules / row["name"]),
+			"-o", str(modules / row["object"]), *dot] for row in files]
+		objects = [str(modules / row["object"]) for row in files]
+		link = [*base, "-MJ", "/dev/null", "-Qunused-arguments", "-x", "none", *objects,
+			*(["-lm"] if sys.platform == "linux" else []), "-o", str(stage / "program"), *dot]
+		calls = [*compiles, link]
+		# Both phase manifests require complete pairs and ordered linking without fixed cardinality.
+		for reference in ({"file": "phases/calls.jsonc", "case": "archive-console-stdin-and-argv"},
+			{"file": "bin/module-calls.jsonc", "case": "numbered"}):
+			options = {"arguments": reference}
+			log = root / "clang.jsonl"
+			# Compile order may race; object order remains the manifest order.
+			for valid in (calls, [compiles[1], compiles[0], link]):
+				log.write_text("\n".join(json.dumps(call) for call in valid))
+				runner.check_tool_calls(root, options, fixtures, manifest.relative_to(root).as_posix())
+			mutations = {"missing-compile": [compiles[0], link], "extra-compile": [*compiles, compiles[0], link],
+				"duplicate-compile": [compiles[0], compiles[0], link], "missing-link": compiles,
+				"extra-link": [*calls, link]}
+			# Keep each altered argv independent so a different defect cannot mask its intended rejection.
+			for label, word, replacement in (("wrong-source", files[0]["name"], "bodyXwith-dot.c"),
+				("wrong-object", files[0]["object"], files[1]["object"]),
+				("wrong-flags", "-O1", "-O3"), ("wrong-dependency-option", "-dependency-dot", "-other")):
+				changed = deepcopy(calls)
+				changed[0] = [argument.replace(word, replacement) for argument in changed[0]]
+				mutations[label] = changed
+			changed = deepcopy(calls)
+			first = changed[-1].index(objects[0])
+			changed[-1][first:first + 2] = list(reversed(objects))
+			mutations["reordered-link-objects"] = changed
+			for label, changed in mutations.items():
+				log.write_text("\n".join(json.dumps(call) for call in changed))
+				try:
+					runner.check_tool_calls(root, options, fixtures, manifest.relative_to(root).as_posix())
+				except AssertionError:
+					pass
+				else:
+					raise AssertionError((reference, label))
+		print("published-generation-call-inventory")
+
+
 # Load the production phase runner independently of this control script's filename.
 def main():
 	fixtures = Path(__file__).resolve().parent
 	spec = importlib.util.spec_from_file_location("native_phase_runner", fixtures.parent / "check.py")
 	runner = importlib.util.module_from_spec(spec)
 	spec.loader.exec_module(runner)
+	check_generation_calls(runner, fixtures.parent)
 	original = runner.check_phase
 	observations = []
 

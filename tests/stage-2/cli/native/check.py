@@ -253,10 +253,11 @@ def check_tool_calls(root, options, fixtures, retained=None):
 	# Binary cases also verify their final build invocation and platform link flags.
 	if "arguments" in options:
 		builds = options.get(sys.platform, options["arguments"])
-		# External call groups bind complete commands to a finite host-bounded unit inventory.
+		# External call groups bind complete commands to fixture or published generation inventories.
 		if isinstance(builds, dict):
 			from tool_calls import load_calls
-			expected.extend(load_calls(builds, fixtures, root, calls))
+			manifest = root / artifact_path(root, retained) if retained not in (None, "-") else None
+			expected.extend(load_calls(builds, fixtures, root, calls, manifest))
 		# Multi-entry cases assert each native compilation before publication.
 		elif builds and isinstance(builds[0], list):
 			expected.extend(builds)
