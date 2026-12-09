@@ -23,6 +23,11 @@ static inline bool fixture_character_utf8_locale(void) {
 }
 // Return the native full-width count value for ignored-count reset tests.
 static inline size_t fixture_character_size_max(void) { return SIZE_MAX; }
+// Observe actual native pointer presence without reading a zero-extent input.
+static inline bool fixture_character_input_present(const char *input, size_t count) {
+    (void)count;
+    return input != NULL;
+}
 // Populate fixed test bytes without depending on the target's signed char conversion rules.
 static inline bool fixture_character_pattern(char *output, size_t capacity, int32_t scenario) {
     static const unsigned char valid[] = {0xc3, 0xa9};
@@ -44,7 +49,7 @@ static inline bool fixture_character_mblen_matches(const char *input, size_t cou
 static inline bool fixture_character_mbtowc_matches(const char *input, size_t count, bool output_present,
         int32_t observed, int32_t error, const wchar_t *actual) {
     (void)mbtowc(NULL, NULL, 0);
-    wchar_t expected;
+    wchar_t expected = 0;
     errno = 0;
     int result = mbtowc(output_present ? &expected : NULL, input, count);
     int expected_error = errno;
