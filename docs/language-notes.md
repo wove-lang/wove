@@ -523,6 +523,15 @@ optional unwrap and helper forwarding. A local or materialized source record
 cannot escape through a result whose source contract names another value.
 Mutable transport, storage and cleanup retain their existing type rules.
 
+An ordinary struct field can own an array of readonly captured values, such as
+`Envelope { rows: []Window }` with `Window { values: &[]u32 }`. Ordinary and
+concretely specialized fields preserve the exact element identity. Constructing
+and moving the whole owner keeps every captured lender alive; borrowing its
+array storage does not transfer ownership of the captured backing. Nested
+readonly values and fixed arrays retain the same obligations. A readonly value
+loaded from an element can return through its declared source only when all of
+its actual retained lenders satisfy that source contract.
+
 An ordinary struct can store a shared reference to a nonowning readonly capture,
 including a target containing nested readonly records or fixed arrays:
 

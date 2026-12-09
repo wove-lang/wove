@@ -4207,7 +4207,29 @@
 					(&mut bindings)
 					scope))))
 
+	(fn field_array_element (params (records &[]ScalarRecord) (type u32)) (returns bool)
+		(@doc "Select existing independent slots or complete readonly retained-element slots only for field storage. This static capability supplies no initialization, backing, copy or lifetime proof and does not widen signatures, statics or native transport.")
+		(body
+			(return
+				(:or
+					(call independent_array_element &records type)
+					(call is_scoped_array_element &records type)))))
+
 	(fn read_owned_array_from_parts (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (parts FormParts) (records &[]ScalarRecord) (bindings (mut BindingView)) (scope TypeScope)) (returns u32)
+		(@doc "Preserve the independent owner role for ordinary signatures, statics, discovery and non-field value readers.")
+		(body
+			(return
+				(call read_owned_array_with_role
+					&source
+					&nodes
+					node
+					parts
+					&records
+					(&mut bindings)
+					scope
+					false))))
+
+	(fn read_owned_array_with_role (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (parts FormParts) (records &[]ScalarRecord) (bindings (mut BindingView)) (scope TypeScope) (field bool)) (returns u32)
 		(@doc "Reuse only the outer owner opening; nested element shapes and semantic resolution stay in their original contexts.")
 		(body
 			(let-mut leaf (call owned_element_from_parts &source &nodes node parts))
@@ -4223,18 +4245,54 @@
 					(:set depth (:inc depth))
 					(:set nested (call owned_element_node &source &nodes nodes[(:to-u32 leaf)]))))
 
-			(let-mut type
-				(call owned_array_leaf_type
-					&source
-					&nodes
-					&records
-					(&mut bindings)
-					scope/file
-					scope/source_base
-					leaf))
+			(let-mut type 0u32)
 
-			(if (:not (call independent_array_element &records type))
-				(@doc "Declared owners retain the same scalar and Wove value layouts as array allocations; the shared leaf reader has already rejected scoped or unsupported owning elements.")
+			(if field
+				(@doc "A field keeps its exact existing element identity before the field-only capability and mandatory current-value proof are applied.")
+				(then
+					(set
+						type
+						(call storage_operand_type
+							&source
+							&nodes
+							&records
+							(&mut bindings)
+							scope/file
+							scope/source_base
+							leaf))
+
+					(if (:eqz type)
+						(@doc "Readonly descriptor and nominal-reference elements reuse the existing local retained-element reader rather than a new type grammar.")
+						(then
+							(set
+								type
+								(call scoped_array_element_type
+									&source
+									&nodes
+									&records
+									(&mut bindings)
+									scope/file
+									scope/source_base
+									leaf)))))
+				(else
+					(set
+						type
+						(call owned_array_leaf_type
+							&source
+							&nodes
+							&records
+							(&mut bindings)
+							scope/file
+							scope/source_base
+							leaf))))
+
+			(if
+				(:not
+					(if field
+						(@doc "The caller's explicit storage role selects the shared capability boundary after exact leaf normalization.")
+						(then (call field_array_element &records type))
+						(else (call independent_array_element &records type))))
+				(@doc "Only an explicit field role admits existing retained-element slots. Every other owner consumer keeps its original independent storage boundary.")
 				(then (return 0u32)))
 
 			(while (:and (:gtz depth) (:gtz type))
@@ -5194,6 +5252,19 @@
 	(fn specialized_storage_type (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (layout ScalarRecord) (operand i32)) (returns u32)
 		(@doc "Resolve a field type recursively in its concrete application, preserving ordinary element eligibility, exact nominal identity and the existing extent reader at every array layer.")
 		(body
+			(return
+				(call specialized_storage_type_in_role
+					&source
+					&nodes
+					&records
+					(&mut bindings)
+					layout
+					operand
+					(:not (call is_payload_enum layout))))))
+
+	(fn specialized_storage_type_in_role (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (layout ScalarRecord) (operand i32) (field bool)) (returns u32)
+		(@doc "Normalize exact substituted storage with an explicit transport role. Optional owners and enum payloads retain their existing independent boundary, including every nested owner layer.")
+		(body
 			(let node nodes[(:to-u32 operand)])
 			(let owner (call owned_element_node &source &nodes node))
 
@@ -5201,15 +5272,24 @@
 				(@doc "A written descriptor wraps its fully substituted immediate element, including a fixed layout or another descriptor.")
 				(then
 					(let element
-						(call specialized_storage_type
+						(call specialized_storage_type_in_role
 							&source
 							&nodes
 							&records
 							(&mut bindings)
 							layout
-							owner))
-					(if (:not (call independent_array_element &records element))
+							owner
+							field))
+
+					(if
+						(:not
+							(if field
+								(@doc "Concrete ordinary fields use the same capability as ordinary fields; other transports keep their independent role.")
+								(then (call field_array_element &records element))
+								(else (call independent_array_element &records element))))
+						(@doc "A concrete field uses the same retained-element capability as an ordinary field, preserving exact substituted identity.")
 						(then (return 0u32)))
+
 					(return (call owning_array_type &records element))))
 
 			(let optional (call optional_type_operand &source &nodes node))
@@ -5218,13 +5298,14 @@
 				(@doc "An optional field wraps its fully substituted admitted payload through the same owner or value-option identity lookup.")
 				(then
 					(let payload
-						(call specialized_storage_type
+						(call specialized_storage_type_in_role
 							&source
 							&nodes
 							&records
 							(&mut bindings)
 							layout
-							optional))
+							optional
+							false))
 					(let owner (call optional_owner_type payload))
 					(if (:gtz owner)
 						(then (return owner)))
@@ -5241,13 +5322,14 @@
 				(then
 					(let child (call fixed_element_operand &source &nodes node))
 					(let element
-						(call specialized_storage_type
+						(call specialized_storage_type_in_role
 							&source
 							&nodes
 							&records
 							(&mut bindings)
 							layout
-							child))
+							child
+							field))
 					(if
 						(:not
 							(:or
@@ -5568,6 +5650,53 @@
 			(tests "stage-2/cli/native/enum-array-payloads/cases.tsv" "stage-2/owning_enums/tracked.tsv")
 			(issues "gh:wove-lang/wove:1259"))
 		(body
+			(return
+				(call member_type_in_role
+					&source
+					&nodes
+					&records
+					(&mut bindings)
+					layout
+					member
+					false))))
+
+	(fn field_capture_value (params (records &[]ScalarRecord) (type u32)) (returns bool)
+		(@doc "Select existing readonly captured values and ordinary local cleanup values for by-value Wove field storage. This static role grants neither initialized payload nor retained backing; exclusive and foreign transports keep their own contracts.")
+		(body
+			(if (:not (call is_record_type type))
+				(@doc "Only an actual concrete record representation has this captured-value field role.")
+				(then (return false)))
+
+			(let index (call record_index type))
+
+			(if (:or (:ltz index) (:not-lt (:to-u32 index) (:len records)))
+				(@doc "Missing canonical layout facts cannot supply storage permission.")
+				(then (return false)))
+
+			(let layout records[(:to-u32 index)])
+
+			(if
+				(:or
+					(:not-eqz layout/native)
+					(:or (:not layout/borrows_bytes) layout/exclusive_borrows))
+				(@doc "The readonly field extension does not alter native or affine value transport.")
+				(then (return false)))
+
+			(return
+				(:or
+					(call is_initialized_value_layout layout)
+					(:and
+						(:gtz layout/name)
+						(:and
+							layout/owns_arrays
+							(:not
+								(:or
+									(call is_generic_template layout)
+									(call is_specialization_alias layout)))))))))
+
+	(fn member_type_in_role (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (layout ScalarRecord) (member SourceNode) (retention bool)) (returns u32)
+		(@doc "Reuse the canonical field grammar and exact namespace for admission or retained-content identity. Classification may inspect an exact identity before its transport capability is checked, so newly completed flags cannot change the dependency graph.")
+		(body
 			(let parts (call form_parts &source &nodes member))
 			(let operand parts/operands)
 			(if (:ltz operand)
@@ -5613,13 +5742,15 @@
 										(call scope_at layout/file layout/source_base))))))
 
 					(let owner
-						(call read_owned_array_type
+						(call read_owned_array_with_role
 							&source
 							&nodes
 							spelling
+							(call form_parts &source &nodes spelling)
 							&records
 							(&mut bindings)
-							(call scope_at layout/file layout/source_base)))
+							(call scope_at layout/file layout/source_base)
+							(:not payload)))
 					(if (:gtz owner)
 						(then (return owner)))))
 
@@ -5662,11 +5793,18 @@
 
 			(if
 				(:and
-					(call is_scoped_record &records type)
-					(:or
-						(:or payload (:not-eqz layout/native))
-						(:or layout/owns_arrays (call is_owning_record &records type))))
-				(@doc "Only an ordinary nonowning Wove field may provisionally retain another nonowning scoped value. Enum, native and owning transports keep their existing closed boundary; runtime constructors must discharge ordered lifetime obligations.")
+					(:not retention)
+					(:and
+						(call is_scoped_record &records type)
+						(:and
+							(:or
+								(:or payload (:not-eqz layout/native))
+								(:or layout/owns_arrays (call is_owning_record &records type)))
+							(:not
+								(:and
+									(:not (:or payload (:not-eqz layout/native)))
+									(call field_capture_value &records type))))))
+				(@doc "Ordinary Wove fields may retain admitted readonly values, including cleanup owners, only under complete current-payload proof. Existing nested affine values keep their original role; enum and native extensions remain closed.")
 				(then (return 0u32)))
 
 			(if
@@ -6520,6 +6658,80 @@
 						(:or (:eqz layout/native) (call is_payload_enum layout))
 						layout/owns_arrays)
 					(call is_owned_array_field &source &nodes member)))))
+
+	(fn retained_member_type (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (layout ScalarRecord) (member SourceNode)) (returns u32)
+		(@doc "Resolve the exact retained-content dependency of a registered field without granting array storage admission. Owned descriptor layers contribute their canonical leaf identity rather than a C inline-layout edge.")
+		(body
+			(if (:not (call is_array_descriptor_member &source &nodes layout member))
+				(@doc "Ordinary value and reference members keep their existing checked namespace and substitution reader.")
+				(then
+					(return
+						(call member_type_in_role
+							&source
+							&nodes
+							&records
+							(&mut bindings)
+							layout
+							member
+							true))))
+
+			(let parts (call form_parts &source &nodes member))
+
+			(if (:ltz parts/operands)
+				(@doc "An absent owner operand cannot supply a retained-content identity.")
+				(then (return 0u32)))
+
+			(let-mut owner parts/operands)
+			(let optional (call optional_array_operand &source &nodes nodes[(:to-u32 owner)]))
+
+			(if (:not-ltz optional)
+				(@doc "Presence does not erase the contained owning descriptor's retained contents.")
+				(then (set owner optional)))
+
+			(let leaf (call owned_array_leaf_node &source &nodes owner))
+
+			(if (:not-ltz layout/specialization)
+				(@doc "An applied field uses the actual checked type argument and its original defining namespace.")
+				(then
+					(return
+						(call specialized_storage_type
+							&source
+							&nodes
+							&records
+							(&mut bindings)
+							layout
+							leaf))))
+
+			(let type
+				(call storage_operand_type
+					&source
+					&nodes
+					&records
+					(&mut bindings)
+					layout/file
+					layout/source_base
+					leaf))
+
+			(if (:not-eqz type)
+				(@doc "An ordinary named or structural leaf already has its registered semantic identity; borrowing eligibility is checked separately.")
+				(then (return type)))
+
+			(let view
+				(call read_parameter_type
+					&source
+					&nodes
+					&records
+					(&mut bindings)
+					layout/file
+					layout/source_base
+					leaf
+					true))
+
+			(if (:eqz view/error)
+				(@doc "A descriptor or nominal reference keeps its own loan role, including exclusive facts needed to reject unsupported field transport.")
+				(then (return view/type)))
+
+			(return 0u32)))
 
 	(fn is_array_field_value (params (type u32)) (returns bool)
 		(@doc "Accept the exact owning array or its nullable counterpart after deferred field resolution.")
