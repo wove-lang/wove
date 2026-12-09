@@ -1735,3 +1735,12 @@ primaries and neighboring generic, lexical and accepted metadata controls.
 Owned packet checks cover both roles, native/ordinary field code pairs,
 namespace and code mismatch, stale facts, unavailable source, primary bounds
 and exact/short publication capacity.
+
+The emitter's type-preparation completion retains the captured child-name
+context before literal fallback. Canonical formatting retains only these
+closed child-name causes from the same semantic plan, with its canonical file
+path and source bounds; unrelated unavailable-plan diagnostics stay unchanged.
+Imported UTF-8/CRLF provider controls exercise file-relative normalization;
+a build rejection preserves the existing executable and retained artifacts.
+Paired formatter controls preserve every input and compare all explanation
+fields plus the complete human frame independently of the temporary path.
