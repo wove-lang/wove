@@ -1925,3 +1925,20 @@ the program valid. Library acceptance, selected-entry checks and malformed cfg
 causes retain their existing contracts. Closed normalization clears unrelated
 context and namespace/location/bounds mismatches; renderers perform no search,
 source reparse, target inference or flag-value recommendation.
+
+## Verified imported-source read failures (#2626)
+
+Reason 114 `source.import_read_failed` belongs only to the existing failed
+verified-read guard that already reserved its canonical-path prefix. The failed
+path is copied once into that owned prefix and retained by POD ranges through
+DiskRead and the existing error edge. Check-only advances its initialized byte
+prefix before deferring the same error; ordinary growth preserves it. Existing
+matched reporting and duplicate suppression retain their order and identity.
+
+The shared owned message includes the actual attempted UTF-8 canonical path.
+Source27 and its entire authored importer primary remain unchanged. Root read,
+resolve/stat failures, earlier errors and unrelated process/publication failures
+keep their original contracts. No errno or missing/permission cause is inferred;
+the producer knows only a failed verified-read attempt. No additional graph
+lookup, source reparse, filesystem operation, success-path path copy/allocation
+or growth-forwarding framework is introduced.
