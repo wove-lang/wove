@@ -20,6 +20,9 @@
 	(let le_word "le")
 	(let gt_word "gt")
 	(let ge_word "ge")
+	(let ne_word "ne")
+	(let lte_word "lte")
+	(let gte_word "gte")
 	(let int_word "int")
 
 	(fn is_boolean_operation (params (kind u32)) (returns bool)
@@ -36,20 +39,70 @@
 							(call is_float_operator kind)
 							(:not-lt? (call float_operator_slot kind) 5i32)))))))
 
-	(fn write_boolean_suffix (params (kind u32) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
-		(@doc "Decode the existing comparison shape and Boolean logical opcode without consulting authored operation bytes.")
+	(fn finish_boolean_suffix (params (question bool) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
+		(@doc "Apply the selected terminal marker without changing the resolved operation or its namespace.")
+		(body
+			(if question
+				(@doc "Only the selected Boolean-result spelling adds a question mark.")
+				(then (return (call write_byte (&mut output) start 63u8))))
+
+			(return start)))
+
+	(fn write_comparison_word (params (symbol u8) (negated bool) (question bool) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
+		(@doc "Choose the comparison name for an already decoded relation, keeping inclusive and negated relations explicit.")
+		(body
+			(if (:eq? symbol 61u8)
+				(@doc "Preferred inequality is ne; canonical inequality retains not- plus eq.")
+				(then
+					(if (:and? question negated)
+						(@doc "The ne alias carries the existing equality negation without an extra prefix.")
+						(then (return (call write_fragment (&mut output) start &ne_word))))
+
+					(return (call write_fragment (&mut output) start &eq_word))))
+
+			(if (:eq? symbol 60u8)
+				(@doc "Strict less-than keeps its established name.")
+				(then (return (call write_fragment (&mut output) start &lt_word))))
+
+			(if (:eq? symbol 62u8)
+				(@doc "Strict greater-than keeps its established name.")
+				(then (return (call write_fragment (&mut output) start &gt_word))))
+
+			(if (:eq? symbol 76u8)
+				(@doc "Inclusive less-than selects lte under the preferred spelling.")
+				(then
+					(if question
+						(@doc "The longer alias retains the same inclusive opcode.")
+						(then (return (call write_fragment (&mut output) start &lte_word))))
+
+					(return (call write_fragment (&mut output) start &le_word))))
+
+			(if question
+				(@doc "The remaining checked relation is inclusive greater-than, spelled gte by preference.")
+				(then (return (call write_fragment (&mut output) start &gte_word))))
+
+			(return (call write_fragment (&mut output) start &ge_word))))
+
+	(fn write_boolean_suffix (params (kind u32) (question bool) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
+		(@doc "Decode existing logical and comparison opcodes without consulting authored operation bytes.")
 		(body
 			(if (:eq? kind boolean_and_kind)
 				(@doc "Logical conjunction remains distinct from integer bitwise conjunction.")
-				(then (return (call write_fragment (&mut output) start &and_word))))
+				(then
+					(let word (call write_fragment (&mut output) start &and_word))
+					(return (call finish_boolean_suffix question (&mut output) word))))
 
 			(if (:eq? kind boolean_or_kind)
 				(@doc "Logical disjunction keeps its existing short-circuit opcode.")
-				(then (return (call write_fragment (&mut output) start &or_word))))
+				(then
+					(let word (call write_fragment (&mut output) start &or_word))
+					(return (call finish_boolean_suffix question (&mut output) word))))
 
 			(if (:eq? kind boolean_not_kind)
 				(@doc "Boolean negation never names integer bitwise complement.")
-				(then (return (call write_fragment (&mut output) start &not_word))))
+				(then
+					(let word (call write_fragment (&mut output) start &not_word))
+					(return (call finish_boolean_suffix question (&mut output) word))))
 
 			(let integer (call is_integer_comparison kind))
 			(let-mut symbol
@@ -64,43 +117,24 @@
 					(else (:eq? symbol 33u8))))
 
 			(if (:eq? symbol 33u8)
-				(@doc "Float inequality has an equality predicate with the catalog's existing inequality marker.")
+				(@doc "Float inequality retains the existing equality relation and its inequality marker.")
 				(then (:set symbol 61u8)))
 
 			(let prefix
-				(if negated
-					(@doc "Retain the comparison opcode's explicit negation before its predicate name.")
+				(if (:and? negated (:not? (:and? question (:eq? symbol 61u8))))
+					(@doc "Add a separate negation prefix unless the preferred ne spelling already carries it.")
 					(then (call write_fragment (&mut output) start &negate_word))
 					(else start)))
-			(let-mut written prefix)
-
-			(if (:eq? symbol 61u8)
-				(@doc "Equality and its negation share the same predicate.")
-				(then (:set written (call write_fragment (&mut output) written &eq_word))))
-
-			(if (:eq? symbol 60u8)
-				(@doc "Strict less-than preserves its original comparison relation.")
-				(then (:set written (call write_fragment (&mut output) written &lt_word))))
-
-			(if (:eq? symbol 76u8)
-				(@doc "Inclusive less-than preserves its original comparison relation.")
-				(then (:set written (call write_fragment (&mut output) written &le_word))))
-
-			(if (:eq? symbol 62u8)
-				(@doc "Strict greater-than preserves its original comparison relation.")
-				(then (:set written (call write_fragment (&mut output) written &gt_word))))
-
-			(if (:eq? symbol 71u8)
-				(@doc "Inclusive greater-than preserves its original comparison relation.")
-				(then (:set written (call write_fragment (&mut output) written &ge_word))))
+			(let-mut written
+				(call write_comparison_word symbol negated question (&mut output) prefix))
 
 			(if (:and? integer (call comparison_is_zero kind))
 				(@doc "Only integer zero predicates elide their right operand.")
-				(then (return (call write_byte (&mut output) written 122u8))))
+				(then (:set written (call write_byte (&mut output) written 122u8))))
 
-			(return written)))
+			(return (call finish_boolean_suffix question (&mut output) written))))
 
-	(fn write_boolean_head (params (kind u32) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
+	(fn write_boolean_head (params (kind u32) (question bool) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
 		(@doc "Write the exact operand namespace and canonical suffix retained by the resolved operation.")
 		(body
 			(let integer (call is_integer_comparison kind))
@@ -119,4 +153,4 @@
 					(then (call write_fragment (&mut output) start &int_word))
 					(else (call write_receiver_namespace 0u32 type (&mut output) start))))
 			(let colon (call write_byte (&mut output) prefix 58u8))
-			(return (call write_boolean_suffix kind (&mut output) colon)))))
+			(return (call write_boolean_suffix kind question (&mut output) colon)))))
