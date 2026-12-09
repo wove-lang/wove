@@ -3,9 +3,8 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Retain existing concrete scalar mismatch facts only at the checked return operand root.")
 
-	(use wove-file "../../diagnostics/context.wove"
-		(only (value scalar_return_type_mismatch) (type DiagnosticContext) (type ArgumentTypeFacts)
-			(type SourceLocation) no_diagnostic_context no_source_location))
+	(use wove-file "../../diagnostics/reason.wove" (only (type DiagnosticReason) reason_is_none))
+	(use wove-file "../../diagnostics/context.wove" (only (type DiagnosticContext) (type ArgumentTypeFacts) (type SourceLocation) no_diagnostic_context no_source_location))
 	(use wove-file "../../diagnostics/scalars.wove" (only scalar_name_valid))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../../source/module.wove" (only form_parts))
@@ -15,60 +14,95 @@
 	(use wove-file "../calls/type_names.wove" (only builtin_name_key))
 	(use wove-file "../calls/types.wove" (only checked_location))
 
-	(fn result_annotation
+	(fn result_annotation (params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction) (expected u32)) (returns SourceLocation)
 		(@doc "Label only a direct builtin annotation in this actual function's original signature, without resolving a type again.")
-		(params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction) (expected u32))
-		(returns SourceLocation)
 		(body
-			(if
+			(if (:or? caller/name.ltz? (:not-lt? caller/name.to-u32 nodes.len))
 				(@doc "A missing original name cannot supply a signature location.")
-				(bool:or caller/name.ltz (u32:not-lt caller/name.to-u32 nodes.len))
 				(then (return (call no_source_location))))
+
 			(let-mut field nodes[caller/name.to-u32]/next_sibling)
-			(while
+
+			(while (:and? field.not-ltz? (:lt? field.to-u32 nodes.len))
 				(@doc "Inspect only direct checked signature fields after the selected function name on this error path.")
-				(bool:and field.not-ltz (u32:lt field.to-u32 nodes.len))
 				(body
 					(let node nodes[field.to-u32])
-					(if
+
+					(if (:eq? (call function_field_tag &source &nodes node) 2u32)
 						(@doc "The authored returns form already belongs to this function; an alias or substituted spelling supplies no builtin annotation evidence.")
-						((call function_field_tag &source &nodes node).eq 2u32)
 						(then
 							(let parts (call form_parts &source &nodes node))
 							(let type parts/operands)
+
 							(if
+								(:and?
+									type.not-ltz?
+									(:and?
+										(:lt? type.to-u32 nodes.len)
+										(:eq?
+											(call builtin_name_key
+												(call entry_keyword &source &nodes type))
+											expected)))
 								(@doc "Only the same closed builtin spelling can label the captured concrete result type.")
-								(bool:and type.not-ltz ((u32:lt type.to-u32 nodes.len).and
-									((call builtin_name_key (call entry_keyword &source &nodes type)).eq expected)))
-								(then (return (call checked_location caller/file caller/source_base nodes[type.to-u32]))))
+								(then
+									(return
+										(call checked_location
+											caller/file
+											caller/source_base
+											nodes[type.to-u32]))))
+
 							(return (call no_source_location))))
-					(field.set node/next_sibling)))
+
+					(:set field node/next_sibling)))
+
 			(return (call no_source_location))))
 
-	(fn return_type_context
+	(fn return_type_context (params (source &[]u8) (nodes &[]SourceNode) (problem EntryRead) (index i32) (root i32) (caller ScalarFunction)) (returns DiagnosticContext)
 		(@doc "Preserve a failed return root's already captured scalar types; child, rewritten-span and unrelated failures keep their existing precedence.")
-		(params (source &[]u8) (nodes &[]SourceNode) (problem EntryRead)
-			(index i32) (root i32) (caller ScalarFunction)) (returns DiagnosticContext)
 		(body
 			(let proof problem/mismatch)
+
 			(if
+				(:or?
+					(:ne? problem/error 24u32)
+					(:or?
+						(:not? (call reason_is_none problem/reason))
+						(:or?
+							problem/related.not-ltz?
+							(:or?
+								index.ltz?
+								(:or?
+									(:ne? index root)
+									(:or? (:ne? proof/node index) (:not-lt? index.to-u32 nodes.len)))))))
 				(@doc "A numeric code alone cannot establish a concrete return mismatch or displace another semantic reason.")
-				((problem/error.not-eq 24u32).or (bool:or problem/reason.gtz
-					(bool:or problem/related.not-ltz (bool:or index.ltz ((index.not-eq root).or
-						((proof/node.not-eq index).or (u32:not-lt index.to-u32 nodes.len)))))))
 				(then (return (call no_diagnostic_context))))
+
 			(let node nodes[index.to-u32])
 			(let expected (call builtin_name_key caller/result))
+
 			(if
+				(:or?
+					(:ne? problem/start node/start)
+					(:or?
+						(:ne? problem/end node/end)
+						(:or?
+							expected.eqz?
+							(:or?
+								(:ne? expected proof/expected)
+								(:or?
+									(:eq? expected proof/actual)
+									(:not? (call scalar_name_valid proof/actual)))))))
 				(@doc "The checked signature confirms the exact captured expectation; optional provenance is never inferred from an unknown type.")
-				((problem/start.not-eq node/start).or ((problem/end.not-eq node/end).or
-					(bool:or expected.eqz ((expected.not-eq proof/expected).or
-						((expected.eq proof/actual).or ((call scalar_name_valid proof/actual).not))))))
 				(then (return (call no_diagnostic_context))))
+
 			(let-mut context (call no_diagnostic_context))
-			(context/reason.set scalar_return_type_mismatch)
-			(context/argument_types.set (ArgumentTypeFacts:new (index 0i32) (expected expected)
-				(actual proof/actual) (parameter_name (call no_source_location))))
-			(context/related.set (call result_annotation &source &nodes caller expected))
-			(return context)))
-)
+			(:set context/reason DiagnosticReason:ScalarReturnTypeMismatch)
+			(:set
+				context/argument_types
+				(ArgumentTypeFacts:new
+					(index 0i32)
+					(expected expected)
+					(actual proof/actual)
+					(parameter_name (call no_source_location))))
+			(:set context/related (call result_annotation &source &nodes caller expected))
+			(return context))))

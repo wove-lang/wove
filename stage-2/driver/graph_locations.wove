@@ -3,6 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Resolve graph diagnostics against the original file and requested path style.")
 
+	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason)))
 	(use wove-file "./diagnostics.wove" (only report_source report_file report_path_location report_packet))
 	(use wove-file "./files.wove" (only canonical_path))
 	(use wove-file "./paths.wove" (only relative_provider_start))
@@ -11,7 +12,6 @@
 	(use wove-file "../diagnostics/record.wove" (only diagnostic_source diagnostic_with_context diagnostic_text_range (type DiagnosticPacket) (type DiagnosticTextRange)))
 	(use wove-file "../diagnostics/description.wove" (only describe_captured_diagnostic))
 	(use wove-file "../diagnostics/captured.wove" (only (type CapturedDiagnosticFacts)))
-
 	(use wove-file "../io/process.wove" (only copy_argument))
 
 	(let current_directory ".")
@@ -19,66 +19,95 @@
 
 	(struct DiagnosticSourceRange
 		(@doc "Select a retained source snapshot only when its own file identity and arena span are available.")
-		(fields (start u32) (end u32) (available bool)))
+		(fields
+			(start u32)
+			(end u32)
+			(available bool)))
 
-	(fn diagnostic_source_range
+	(fn diagnostic_source_range (params (length u32) (files &[]SuppliedFile) (file i32)) (returns DiagnosticSourceRange)
 		(@doc "Resolve an already recorded file identity by indexed lookup without revisiting the compiler graph.")
-		(params (length u32) (files &[]SuppliedFile) (file i32)) (returns DiagnosticSourceRange)
 		(body
-			(if
+			(if (:and? file.not-ltz? (:lt? file files.len.to-i32))
 				(@doc "Missing evidence never borrows the entry file's source coordinates.")
-				(file.not-ltz.and (file.lt files.len.to-i32))
 				(then
 					(let row files[file.to-u32])
+
 					(if
+						(:and?
+							(:not-lt? row/source_end row/source_start)
+							(:not-lt? length row/source_end))
 						(@doc "Only a complete loaded source range can supply an excerpt.")
-						((row/source_end.not-lt row/source_start).and (length.not-lt row/source_end))
-						(then (return (DiagnosticSourceRange:new (start row/source_start) (end row/source_end) (available true)))))))
+						(then
+							(return
+								(DiagnosticSourceRange:new
+									(start row/source_start)
+									(end row/source_end)
+									(available true)))))))
+
 			(return (DiagnosticSourceRange:new (start 0u32) (end 0u32) (available false)))))
 
-	(fn diagnostic_source_path
+	(fn diagnostic_source_path (params (path &[]u8) (cwd &[]u8) (arena &[]u8) (files &[]SuppliedFile) (file i32)) (returns []u8)
 		(@doc "Keep each evidence path in the same absolute or relative style as the requested entry.")
-		(params (path &[]u8) (cwd &[]u8) (arena &[]u8)
-			(files &[]SuppliedFile) (file i32)) (returns []u8)
 		(body
-			(if (file.eqz) (then (return (call copy_argument &path))))
-			(if
+			(if file.eqz?
+				(then (return (call copy_argument &path))))
+
+			(if (:or? file.ltz? (:not-lt? file files.len.to-i32))
 				(@doc "A missing origin has no invented display path.")
-				(file.ltz.or (file.not-lt files.len.to-i32))
 				(then (return (call copy_argument &unavailable_path))))
+
 			(let row files[file.to-u32])
 			(let provider &arena[row/path_start..row/path_end])
 			(let-mut start 0u32)
-			(if
+
+			(if (:not? (:and? path.len.gtz? (:eq? path[0u32] 47u8)))
 				(@doc "An absolute entry preserves absolute provider paths for every labeled location.")
-				((path.len.gtz.and (path[0].eq 47u8)).not)
-				(then (start.set (call relative_provider_start &provider &cwd))))
+				(then (:set start (call relative_provider_start &provider &cwd))))
+
 			(return (call copy_argument &provider[start..provider.len]))))
 
-	(fn report_graph_context
+	(fn report_graph_context (params (path &[]u8) (arena &[]u8) (files &[]SuppliedFile) (file i32) (error u32) (start u32) (end u32) (message &[]u8) (context DiagnosticContext) (human bool)) (returns i32)
 		(@doc "Report one ordinary owned packet through the indexed graph snapshot path without allocating placeholder captured text.")
-		(params (path &[]u8) (arena &[]u8) (files &[]SuppliedFile)
-			(file i32) (error u32) (start u32) (end u32) (message &[]u8) (context DiagnosticContext) (human bool)) (returns i32)
 		(body
-			(let packet (call prepare_graph_diagnostic &path &arena &files file error start end &message context
-				0u32 (call diagnostic_text_range 0u32 0u32) (call diagnostic_text_range 0u32 0u32) &unavailable_path))
+			(let packet
+				(call prepare_graph_diagnostic
+					&path
+					&arena
+					&files
+					file
+					error
+					start
+					end
+					&message
+					context
+					DiagnosticReason:None
+					(call diagnostic_text_range 0u32 0u32)
+					(call diagnostic_text_range 0u32 0u32)
+					&unavailable_path))
 			(return (call report_packet &packet human))))
 
-	(fn report_graph_context_with_facts
+	(fn report_graph_context_with_facts (params (path &[]u8) (arena &[]u8) (files &[]SuppliedFile) (file i32) (error u32) (start u32) (end u32) (message &[]u8) (context DiagnosticContext) (facts &CapturedDiagnosticFacts) (human bool)) (returns i32)
 		(@doc "Borrow captured text while the same indexed snapshot path owns its complete packet before the failed workspace is released.")
-		(params (path &[]u8) (arena &[]u8) (files &[]SuppliedFile)
-			(file i32) (error u32) (start u32) (end u32) (message &[]u8) (context DiagnosticContext)
-			(facts &CapturedDiagnosticFacts) (human bool)) (returns i32)
 		(body
-			(let packet (call prepare_graph_diagnostic &path &arena &files file error start end &message context
-				facts/reason facts/expected facts/actual &facts/bytes))
+			(let packet
+				(call prepare_graph_diagnostic
+					&path
+					&arena
+					&files
+					file
+					error
+					start
+					end
+					&message
+					context
+					facts/reason
+					facts/expected
+					facts/actual
+					&facts/bytes))
 			(return (call report_packet &packet human))))
 
-	(fn prepare_graph_diagnostic
+	(fn prepare_graph_diagnostic (params (path &[]u8) (arena &[]u8) (files &[]SuppliedFile) (file i32) (error u32) (start u32) (end u32) (message &[]u8) (context DiagnosticContext) (captured_reason DiagnosticReason) (expected DiagnosticTextRange) (actual DiagnosticTextRange) (captured &[]u8)) (returns DiagnosticPacket)
 		(@doc "Build one owned diagnostic from the exact primary and two reason-selected semantic evidence snapshots before releasing the arena.")
-		(params (path &[]u8) (arena &[]u8) (files &[]SuppliedFile)
-			(file i32) (error u32) (start u32) (end u32) (message &[]u8) (context DiagnosticContext)
-			(captured_reason u32) (expected DiagnosticTextRange) (actual DiagnosticTextRange) (captured &[]u8)) (returns DiagnosticPacket)
 		(body
 			(let cwd (call canonical_path &current_directory))
 			(let primary_path (call diagnostic_source_path &path &cwd &arena &files file))
@@ -89,45 +118,78 @@
 			(let primary (call diagnostic_source_range arena.len &files file))
 			(let binding (call diagnostic_source_range arena.len &files binding_file))
 			(let related (call diagnostic_source_range arena.len &files formal_file))
-			(let diagnostic (call diagnostic_with_context (call diagnostic_source error start end) file context))
-			(let packet (call describe_captured_diagnostic diagnostic &message captured_reason expected actual &captured &unavailable_path &unavailable_path
-				&primary_path &arena[primary/start..primary/end] primary/available
-				&binding_path &arena[binding/start..binding/end] binding/available
-				&related_path &arena[related/start..related/end] related/available))
+			(let diagnostic
+				(call diagnostic_with_context (call diagnostic_source error start end) file context))
+			(let packet
+				(call describe_captured_diagnostic
+					diagnostic
+					&message
+					captured_reason
+					expected
+					actual
+					&captured
+					&unavailable_path
+					&unavailable_path
+					&primary_path
+					&arena[primary/start..primary/end]
+					primary/available
+					&binding_path
+					&arena[binding/start..binding/end]
+					binding/available
+					&related_path
+					&arena[related/start..related/end]
+					related/available))
 			(return (move packet))))
 
-	(fn report_graph_location
-		(@doc `Use the entry's argv spelling or the identity of the provider where a diagnostic originated.`)
-		(params (path &[]u8) (arena &[]u8) (files &[]SuppliedFile)
-			(file i32) (error u32) (start u32) (end u32) (message &[]u8) (human bool))
-		(returns i32)
+	(fn report_graph_location (params (path &[]u8) (arena &[]u8) (files &[]SuppliedFile) (file i32) (error u32) (start u32) (end u32) (message &[]u8) (human bool)) (returns i32)
+		(@doc "Use the entry's argv spelling or the identity of the provider where a diagnostic originated.")
 		(body
-			(if
+			(if files.len.eqz?
 				(@doc "An empty file table has no source view for the entry spelling.")
-				files.len.eqz
-				(then (return (call report_file &path error start end
-					&message human))))
-			(if
+				(then (return (call report_file &path error start end &message human))))
+
+			(if (:and? file.gtz? (:lt? file files.len.to-i32))
 				(@doc "A provider has its own path and byte coordinates.")
-				(file.gtz.and (file.lt files.len.to-i32))
 				(then
 					(let provider files[file.to-u32])
 					(let first provider/path_start)
 					(let last provider/path_end)
 					(let source_start provider/source_start)
 					(let source_end provider/source_end)
-					(if
+
+					(if (:and? path.len.gtz? (:eq? path[0u32] 47u8))
 						(@doc "Preserve absolute output when the entry was supplied as an absolute path.")
-						(path.len.gtz.and (path[0].eq 47u8))
-						(then (return (call report_source &arena[first..last]
-							error start end &message
-							&arena[source_start..source_end] human))))
+						(then
+							(return
+								(call report_source
+									&arena[first..last]
+									error
+									start
+									end
+									&message
+									&arena[source_start..source_end]
+									human))))
+
 					(let cwd (call canonical_path &current_directory))
-					(return (call report_path_location &arena[first..last]
-						&cwd error start end &message
-						&arena[source_start..source_end] true human))))
-			(let entry files[0])
-			(return (call report_source &path error start end &message
-				&arena[entry/source_start..entry/source_end]
-				human))))
-)
+					(return
+						(call report_path_location
+							&arena[first..last]
+							&cwd
+							error
+							start
+							end
+							&message
+							&arena[source_start..source_end]
+							true
+							human))))
+
+			(let entry files[0u32])
+			(return
+				(call report_source
+					&path
+					error
+					start
+					end
+					&message
+					&arena[entry/source_start..entry/source_end]
+					human)))))

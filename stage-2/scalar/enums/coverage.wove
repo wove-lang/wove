@@ -3,108 +3,133 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Project the first actually missing enum variant only after the existing coverage check rejects.")
 
-	(use wove-file "../../diagnostics/context.wove"
-		(only (type SourceLocation) (type DiagnosticContext) (type ArgumentCounts)
-			(value missing_enum_case) no_source_location no_diagnostic_context no_call_arity))
-
+	(use wove-file "../../diagnostics/reason.wove" (only (type DiagnosticReason) reason_is_missing_enum_case))
+	(use wove-file "../../diagnostics/context.wove" (only (type SourceLocation) (type DiagnosticContext) (type ArgumentCounts) no_source_location no_diagnostic_context no_call_arity))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
-
 	(use wove-file "../../source/enum_forms.wove" (only (value enum_declaration) (value non_exhaustive_match)))
-
 	(use wove-file "../syntax.wove" (only (type EntryRead) entry_at is_scalar_name))
-
 	(use wove-file "../records.wove" (only (type ScalarRecord) is_enum_layout declaration_kind))
 
-	(fn first_missing_variant_location
+	(fn first_missing_variant_location (params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord) (seen &[]u8)) (returns SourceLocation)
 		(@doc "Walk the already checked member chain against retained seen bits on failure only, in declaration order, without resolving names or payload types.")
-		(params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord) (seen &[]u8))
-		(returns SourceLocation)
 		(body
 			(if
+				(:or?
+					layout/file.ltz?
+					(:or? layout/name.ltz? (:not-lt? layout/name nodes.len.to-i32)))
 				(@doc "Only an actual selected enum with an arena-wide name and a defining file can supply original variant provenance.")
-				((layout/file.ltz).or ((layout/name.ltz).or (layout/name.not-lt nodes.len.to-i32)))
 				(then (return (call no_source_location))))
+
 			(let declaration nodes[layout/name.to-u32]/parent)
-			(if
+
+			(if (:or? declaration.ltz? (:not-lt? declaration nodes.len.to-i32))
 				(@doc "The name's parent is an arena row; the layout's file-local declaration key must never index this arena.")
-				((declaration.ltz).or (declaration.not-lt nodes.len.to-i32))
 				(then (return (call no_source_location))))
-			(if
+
+			(if (:ne? (call declaration_kind &source &nodes declaration) enum_declaration)
 				(@doc "Classify the selected declaration's existing form rather than searching for another provider.")
-				((call declaration_kind &source &nodes declaration).not-eq enum_declaration)
 				(then (return (call no_source_location))))
+
 			(let definition nodes[declaration.to-u32])
 			(let-mut member layout/first)
 			(let-mut ordinal 0i32)
-			(while
+
+			(while (:lt? ordinal layout/count)
 				(@doc "Only this rejected match scans coverage, and the first unseen ordinal determines the singular actionable variant.")
-				(ordinal.lt layout/count)
 				(body
 					(if
+						(:or?
+							(:not-lt? ordinal seen.len.to-i32)
+							(:or? member.ltz? (:not-lt? member nodes.len.to-i32)))
 						(@doc "Broken optional member or seen evidence is omitted before any indexing.")
-						((ordinal.not-lt seen.len.to-i32).or ((member.ltz).or (member.not-lt nodes.len.to-i32)))
 						(then (return (call no_source_location))))
+
 					(let row nodes[member.to-u32])
-					(if
+
+					(if (:eq? seen[ordinal.to-u32] 0u8)
 						(@doc "The existing checked seen slot identifies a missing variant without a spelling lookup.")
-						(seen[ordinal.to-u32].eq 0u8)
 						(then
 							(let head row/first_child)
-							(if
+
+							(if (:or? head.ltz? (:not-lt? head nodes.len.to-i32))
 								(@doc "A variant head must be a real node before its original source interval is read.")
-								((head.ltz).or (head.not-lt nodes.len.to-i32))
 								(then (return (call no_source_location))))
+
 							(let token nodes[head.to-u32])
+
 							(if
+								(:or?
+									(:lt? token/start layout/source_base)
+									(:or?
+										(:not-lt? token/start token/end)
+										(:or?
+											(:gt? token/end source.len)
+											(:or?
+												(:lt? token/start definition/start)
+												(:gt? token/end definition/end)))))
 								(@doc "Normalize only a nonempty name inside the selected original enum and its defining source pool.")
-								((token/start.lt layout/source_base).or ((token/start.not-lt token/end).or
-									((token/end.gt source.len).or ((token/start.lt definition/start).or (token/end.gt definition/end)))))
 								(then (return (call no_source_location))))
-							(if
+
+							(if (:not? (call is_scalar_name &source token))
 								(@doc "The checked member head must still be a plain Wove variant identifier; malformed optional evidence never invents text.")
-								((call is_scalar_name &source token).not)
 								(then (return (call no_source_location))))
-							(return (SourceLocation:new (file layout/file)
-								(start (token/start.sub layout/source_base)) (end (token/end.sub layout/source_base))))))
+
+							(return
+								(SourceLocation:new
+									(file layout/file)
+									(start (:sub token/start layout/source_base))
+									(end (:sub token/end layout/source_base))))))
+
 					(let next row/next_sibling)
-					(if
+
+					(if (:not-lt? member next)
 						(@doc "Declaration siblings advance in preorder; a broken chain cannot identify a later variant.")
-						(member.not-lt next)
 						(then (return (call no_source_location))))
-					(member.set next)
-					(ordinal.set ordinal.inc)))
+
+					(:set member next)
+					(:set ordinal ordinal.inc)))
+
 			(return (call no_source_location))))
 
-	(fn missing_enum_case_at
+	(fn missing_enum_case_at (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (layout ScalarRecord) (seen &[]u8) (covered i32)) (returns EntryRead)
 		(@doc "Retain the resolved enum's failed coverage, exact original match span, fixed total/covered counts and optional first missing variant before seen storage expires.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)
-			(layout ScalarRecord) (seen &[]u8) (covered i32)) (returns EntryRead)
 		(body
 			(let-mut problem (call entry_at node -1i32 non_exhaustive_match))
+
 			(if
+				(:or?
+					(:not? (call is_enum_layout layout))
+					(:or?
+						covered.ltz?
+						(:or? (:not-lt? covered layout/count) (:ne? layout/count seen.len.to-i32))))
 				(@doc "Only the existing resolved-enum coverage proof supplies this reason; malformed optional fixed facts keep their old failure.")
-				(((call is_enum_layout layout).not).or ((covered.ltz).or
-					((covered.not-lt layout/count).or (layout/count.not-eq seen.len.to-i32))))
 				(then (return problem)))
-			(problem/reason.set missing_enum_case)
+
+			(:set problem/reason DiagnosticReason:MissingEnumCase)
 			(let-mut retained (call no_call_arity))
-			(retained/arguments.set (ArgumentCounts:new (expected layout/count) (supplied covered)))
-			(problem/arity.set retained)
-			(problem/declaration_location.set (call first_missing_variant_location &source &nodes layout &seen))
+			(:set
+				retained/arguments
+				(ArgumentCounts:new (expected layout/count) (supplied covered)))
+			(:set problem/arity retained)
+			(:set
+				problem/declaration_location
+				(call first_missing_variant_location &source &nodes layout &seen))
 			(return problem)))
 
-	(fn missing_enum_case_context
+	(fn missing_enum_case_context (params (problem EntryRead)) (returns DiagnosticContext)
 		(@doc "Translate only the explicit coverage cause, with a variant declaration as a named subject and related evidence; this is never a call or binding-resolution query.")
-		(params (problem EntryRead)) (returns DiagnosticContext)
 		(body
 			(let-mut context (call no_diagnostic_context))
+
 			(if
+				(:or?
+					(:ne? problem/error non_exhaustive_match)
+					(:not? (call reason_is_missing_enum_case problem/reason)))
 				(@doc "Integer fallback, early empty value matches and other Source78 causes stay unrelated.")
-				((problem/error.not-eq non_exhaustive_match).or (problem/reason.not-eq missing_enum_case))
 				(then (return context)))
-			(context/reason.set missing_enum_case)
-			(context/arguments.set problem/arity/arguments)
-			(context/binding.set problem/declaration_location)
-			(context/related.set problem/declaration_location)
-			(return context)))
-)
+
+			(:set context/reason DiagnosticReason:MissingEnumCase)
+			(:set context/arguments problem/arity/arguments)
+			(:set context/binding problem/declaration_location)
+			(:set context/related problem/declaration_location)
+			(return context))))

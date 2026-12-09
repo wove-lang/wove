@@ -3,14 +3,11 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Fold exact integer expressions before checking layouts and static initializers.")
 
+	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason)))
 	(use wove-file "../diagnostics/context.wove" (only no_nominal_type_facts))
-
 	(use wove-file "../source/bindings.wove" (only (type BindingView) binding_view_len binding_view_row find_view_binding_use))
-
 	(use wove-file "../source/array_extent.wove" (only array_extent))
-
 	(use wove-file "../diagnostics/context.wove" (only no_source_location no_call_arity))
-
 	(use wove-file "../source/scan.wove" (only (type SourceNode) is_metadata_form (value character_token)))
 	(use wove-file "../source/module.wove" (only form_parts))
 	(use wove-file "../source/generics.wove" (only read_i32_constant read_u32_constant (value checked_i32_operand) (value checked_u32_operand)))
@@ -23,7 +20,6 @@
 	(use wove-file "./trees.wove" (only (type ScalarTree)))
 	(use wove-file "./generics/workspace.wove" (only subtree_limit))
 	(use wove-file "./constant_arithmetic.wove" (only apply_word_constant_operation))
-
 	(use wove-file "./expression_rows.wove" (only (type ScalarExpression) receiver_fact))
 
 	(let constant_cycle 87u32)
@@ -31,330 +27,416 @@
 
 	(struct ConstantResult
 		(@doc "Return checked constant bits or the original failure span, with a retained literal reason distinct from arithmetic-evaluation failures.")
-		(fields (bits u32) (file i32) (start u32) (end u32) (error u32) (literal_reason u32)))
+		(fields
+			(bits u32)
+			(file i32)
+			(start u32)
+			(end u32)
+			(error u32)
+			(literal_reason DiagnosticReason)))
+
 	(struct ConstantSlot
 		(@doc "Cache a constant's word and distinguish unseen, evaluating, and completed definitions.")
-		(fields (state u32) (bits u32) (type u32)))
+		(fields
+			(state u32)
+			(bits u32)
+			(type u32)))
+
 	(struct ConstantFrame
 		(@doc "Suspend one constant evaluation while its operands or referenced definition are resolved.")
-		(fields (node i32) (file i32) (definition bool)
-			(phase u32) (operation u32) (site i32) (right i32) (left u32)))
+		(fields
+			(node i32)
+			(file i32)
+			(definition bool)
+			(phase u32)
+			(operation u32)
+			(site i32)
+			(right i32)
+			(left u32)))
 
-	(fn constant_result
+	(fn constant_result (params (bits u32) (file i32) (start u32) (end u32) (error u32)) (returns ConstantResult)
 		(@doc "Retain the exact result or its original arena span.")
-		(params (bits u32) (file i32) (start u32) (end u32) (error u32)) (returns ConstantResult)
 		(body
-			(return (ConstantResult:new (bits bits) (file file)
-				(start start) (end end) (error error) (literal_reason 0u32)))))
+			(return
+				(ConstantResult:new
+					(bits bits)
+					(file file)
+					(start start)
+					(end end)
+					(error error)
+					(literal_reason DiagnosticReason:None)))))
 
-	(fn constant_at_node
+	(fn constant_at_node (params (bits u32) (file i32) (node SourceNode) (error u32)) (returns ConstantResult)
 		(@doc "Associate a result with one token or expression.")
-		(params (bits u32) (file i32) (node SourceNode) (error u32)) (returns ConstantResult)
-		(body (return (call constant_result bits file
-			node/start node/end error))))
+		(body
+			(return (call constant_result bits file node/start node/end error))))
 
-	(fn constant_check
+	(fn constant_check (params (result ConstantResult)) (returns EntryRead)
 		(@doc "Forward a constant diagnostic to the single-source checker.")
-		(params (result ConstantResult)) (returns EntryRead)
-		(body (return (EntryRead:new (nominal_types (call no_nominal_type_facts)) (operand -1i32) (start result/start)
-			(end result/end) (error result/error) (related -1i32) (reason result/literal_reason) (binding -1i32) (arity (call no_call_arity)) (mismatch (call no_builtin_mismatch)) (integer_type 3u32) (declaration_location (call no_source_location))))))
+		(body
+			(return
+				(EntryRead:new
+					(nominal_types (call no_nominal_type_facts))
+					(operand -1i32)
+					(start result/start)
+					(end result/end)
+					(error result/error)
+					(related -1i32)
+					(reason result/literal_reason)
+					(binding -1i32)
+					(arity (call no_call_arity))
+					(mismatch (call no_builtin_mismatch))
+					(integer_type 3u32)
+					(declaration_location (call no_source_location))))))
 
-	(fn constant_operation
+	(fn constant_operation (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (type u32)) (returns u32)
 		(@doc "Recognize module value references and the supported exact word operation heads.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (type u32)) (returns u32)
 		(body
 			(if
+				(:or?
+					(:eq? node/generic_kind checked_i32_operand)
+					(:eq? node/generic_kind checked_u32_operand))
 				(@doc "A substituted exact constant is a literal value and cannot resolve as a module name.")
-				((node/generic_kind.eq checked_i32_operand).or (node/generic_kind.eq checked_u32_operand))
 				(then (return 0u32)))
 
-			(if
+			(if (call is_scalar_name &source node)
 				(@doc "A bare name in a constant expression resolves in the module value namespace.")
-				(call is_scalar_name &source node)
 				(then (return binding_reference)))
+
 			(let index node/first_child)
-			(if index.ltz (then (return 0u32)))
+			(if index.ltz?
+				(then (return 0u32)))
 			(let head nodes[index.to-u32])
-			(if
+
+			(if (call is_value_receiver_head &source head/start head/end head/kind)
 				(@doc "A type-directed head selects only the exact word arithmetic already admitted by canonical constant heads.")
-				(call is_value_receiver_head &source head/start head/end head/kind)
 				(then
-					(if ((type.not-eq 5u32).and (type.not-eq 11u32)) (then (return 0u32)))
-					(let separator (call checked_receiver_separator &source head/start head/end head/kind))
-					(if separator/known.not (then (return 0u32)))
-					(return (call integer_arithmetic_operation &source separator/value.inc head/end type))))
-			(let operation (call read_integer_operator &source
-				head/start head/end))
-			(if
+					(if (:and? (:ne? type 5u32) (:ne? type 11u32))
+						(then (return 0u32)))
+					(let separator
+						(call checked_receiver_separator &source head/start head/end head/kind))
+					(if separator/known.not?
+						(then (return 0u32)))
+					(return
+						(call integer_arithmetic_operation
+							&source
+							separator/value.inc
+							head/end
+							type))))
+
+			(let operation (call read_integer_operator &source head/start head/end))
+
+			(if operation.gtz?
 				(@doc "Only arithmetic in the requested exact word type belongs to this evaluation.")
-				operation.gtz
 				(then
-					(if
+					(if (:eq? (:get (call integer_operator operation) operand) type)
 						(@doc "The decoded operand type must match the requested signed or unsigned word.")
-						((struct:get (call integer_operator operation) operand).eq type)
 						(then (return operation)))
+
 					(return 0u32)))
+
 			(return 0u32)))
 
-	(fn retain_constant_operations
+	(fn retain_constant_operations (params (source &[]u8) (nodes &[]SourceNode) (root i32) (type u32) (expressions (mut []ScalarExpression))) (returns void)
 		(@doc "Keep the exact homogeneous word type already validated by constant folding on inferred operation heads for canonical IR serialization.")
-		(params (source &[]u8) (nodes &[]SourceNode) (root i32) (type u32)
-			(expressions (mut []ScalarExpression))) (returns void)
 		(body
 			(let-mut index root)
-			(while
+
+			(while index.not-ltz?
 				(@doc "Follow checked tree links within this initializer; source coordinates in neighboring files cannot extend its ownership.")
-				index.not-ltz
 				(body
 					(let node nodes[index.to-u32])
+
 					(if
+						(:and?
+							(:eq? node/kind 40u32)
+							(:not? (call is_metadata_form &source &nodes node)))
 						(@doc "Metadata remains opaque descriptive data and supplies no checked operation facts.")
-						((node/kind.eq 40u32).and ((call is_metadata_form &source &nodes node).not))
 						(then
 							(let head nodes[node/first_child.to-u32])
-							(if
-								(@doc "Only receiver-selected heads need the already validated word namespace.")
-								(call is_value_receiver_head &source head/start head/end head/kind)
-								(then
-									(let operation (call constant_operation &source &nodes node type))
-									(expressions.set node/first_child.to-u32 (call receiver_fact operation 0u32 type))))
-							(index.set node/first_child)
-							(continue)))
-					(let-mut prior index)
-					(while
-						(@doc "Stop at the exact initializer root before following a sibling into another declaration or file.")
-						true
-						(body
-							(if (prior.eq root) (then (return)))
-							(let previous nodes[prior.to-u32])
-							(if
-								(@doc "A sibling continues this same checked parent's value sequence.")
-								previous/next_sibling.not-ltz
-								(then (index.set previous/next_sibling) (break)))
-							(prior.set previous/parent)))))))
 
-	(fn constant_receiver_operand
+							(if (call is_value_receiver_head &source head/start head/end head/kind)
+								(@doc "Only receiver-selected heads need the already validated word namespace.")
+								(then
+									(let operation
+										(call constant_operation &source &nodes node type))
+									(:set
+										expressions
+										node/first_child.to-u32
+										(call receiver_fact operation 0u32 type))))
+
+							(:set index node/first_child)
+							(continue)))
+
+					(let-mut prior index)
+
+					(while true
+						(@doc "Stop at the exact initializer root before following a sibling into another declaration or file.")
+						(body
+							(if (:eq? prior root)
+								(then (return)))
+							(let previous nodes[prior.to-u32])
+
+							(if previous/next_sibling.not-ltz?
+								(@doc "A sibling continues this same checked parent's value sequence.")
+								(then
+									(:set index previous/next_sibling)
+									(break)))
+
+							(:set prior previous/parent)))))))
+
+	(fn constant_receiver_operand (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns i32)
 		(@doc "Follow the original first operand of a receiver or inferred prefix without evaluating or resolving it.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns i32)
 		(body
 			(let head node/first_child)
-			(if head.ltz (then (return -1i32)))
-			(if ((call is_value_receiver_head &source nodes[head.to-u32]/start nodes[head.to-u32]/end nodes[head.to-u32]/kind).not) (then (return -1i32)))
+			(if head.ltz?
+				(then (return -1i32)))
+			(if
+				(:not?
+					(call is_value_receiver_head
+						&source
+						nodes[head.to-u32]/start
+						nodes[head.to-u32]/end
+						nodes[head.to-u32]/kind))
+				(then (return -1i32)))
 			(let parts (call form_parts &source &nodes node))
 			(return parts/operands)))
 
-	(fn published_constant_type
+	(fn published_constant_type (params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView)) (node SourceNode) (file i32) (source_base u32)) (returns u32)
 		(@doc "Select unsigned arithmetic or a published unsigned binding while retaining the signed constant path.")
-		(params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView))
-			(node SourceNode) (file i32) (source_base u32)) (returns u32)
 		(body
 			(let-mut value node)
 			(let-mut remaining nodes.len)
-			(while
+
+			(while remaining.gtz?
 				(@doc "The receiver's exact word type comes from its original value, not from guessing an unsigned suffix.")
-				remaining.gtz
 				(body
-					(remaining.set remaining.dec)
+					(:set remaining remaining.dec)
 					(let receiver (call constant_receiver_operand &source &nodes value))
-					(if receiver.ltz (then (break)))
-					(value.set nodes[receiver.to-u32])))
-			(if
+					(if receiver.ltz?
+						(then (break)))
+					(:set value nodes[receiver.to-u32])))
+
+			(if (:not? (call is_scalar_name &source value))
 				(@doc "An arithmetic head declares its operand type without resolving a name.")
-				((call is_scalar_name &source value).not)
 				(then
 					(let literal (call read_u32_constant &source &nodes value false))
-					(if literal/error.eqz (then (return 11u32)))
-					(if
-						(@doc "An unsigned arithmetic head supplies the exact word type before any value is folded.")
-						 ((call constant_operation &source &nodes value 11u32).gtz)
+					(if literal/error.eqz?
 						(then (return 11u32)))
+
+					(if (:gtz? (call constant_operation &source &nodes value 11u32))
+						(@doc "An unsigned arithmetic head supplies the exact word type before any value is folded.")
+						(then (return 11u32)))
+
 					(return 5u32)))
-			(let target (call find_view_binding_use &source &source
-				value/start value/end (&mut bindings) file source_base 2u32))
-			(if
+
+			(let target
+				(call find_view_binding_use
+					&source
+					&source
+					value/start
+					value/end
+					(&mut bindings)
+					file
+					source_base
+					2u32))
+
+			(if target.not-ltz?
 				(@doc "An unsigned binding's count fact was checked in the defining module before static planning.")
-				target.not-ltz
 				(then
 					(let binding (call binding_view_row &bindings target.to-u32))
-					(if
+
+					(if binding/extent/known
 						(@doc "The selected row retains its current derived extent fact.")
-						binding/extent/known
 						(then (return 11u32)))))
+
 			(return 5u32)))
 
-	(fn constant_operands
+	(fn constant_operands (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (row i32) (operation u32)) (returns EntryRead)
 		(@doc "Keep a bare reference on its source row and read the operand list only for arithmetic.")
-		(params (source &[]u8) (nodes &[]SourceNode)
-			(node SourceNode) (row i32) (operation u32)) (returns EntryRead)
 		(body
-			(if (operation.eq binding_reference) (then (return (call entry_at node row 0u32))))
-			(if
+			(if (:eq? operation binding_reference)
+				(then (return (call entry_at node row 0u32))))
+
+			(if (:not-ltz? (call constant_receiver_operand &source &nodes node))
 				(@doc "The exact arithmetic suffix is already selected; retain the shared metadata reader and the evaluator's existing arity checks.")
-				((call constant_receiver_operand &source &nodes node).not-ltz)
 				(then
 					(let parts (call form_parts &source &nodes node))
 					(return (call entry_operands &source &nodes node parts))))
+
 			(return (call entry_form &source &nodes node operation 24u32))))
 
-	(fn constant_character
+	(fn constant_character (params (source &[]u8) (node SourceNode) (file i32)) (returns ConstantResult)
 		(@doc "Read an unconverted character with its inferred i32 type.")
-		(params (source &[]u8) (node SourceNode) (file i32)) (returns ConstantResult)
 		(body
-			(let value (call decode_character &source
-				node/start node/end))
-			(if value.ltz (then (return (call constant_at_node 0u32 file node 23u32))))
+			(let value (call decode_character &source node/start node/end))
+			(if value.ltz?
+				(then (return (call constant_at_node 0u32 file node 23u32))))
 			(return (call constant_at_node value.to-u32 file node 0u32))))
 
-	(fn literal_i32_constant
+	(fn literal_i32_constant (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (file i32)) (returns ConstantResult)
 		(@doc "Read a literal with the same exact i32 spelling rules as constant generic arguments.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (file i32))
-		(returns ConstantResult)
 		(body
-			(if
+			(if (:eq? node/kind character_token)
 				(@doc "An unconverted character has type i32.")
-				(node/kind.eq character_token)
 				(then (return (call constant_character &source node file))))
-			(if
+
+			(if (:eq? node/kind 40u32)
 				(@doc "The ordinary i32 constructor can also contain a character token.")
-				(node/kind.eq 40u32)
 				(then
-					(if
+					(if node/first_child.ltz?
 						(@doc "An empty form has no literal head.")
-						node/first_child.ltz
 						(then (return (call constant_at_node 0u32 file node 23u32))))
+
 					(let form (call entry_form &source &nodes node 5u32 23u32))
 					(let operand form/operand)
-					(if
+
+					(if operand.not-ltz?
 						(@doc "Recognize only a complete one-operand i32 constructor.")
-						operand.not-ltz
 						(then
 							(let child nodes[operand.to-u32])
-							(if
+
+							(if (:and? child/next_sibling.ltz? (:eq? child/kind character_token))
 								(@doc "Use the child character only within the exact literal form.")
-								(child/next_sibling.ltz.and
-									(child/kind.eq character_token))
 								(then (return (call constant_character &source child file))))))))
+
 			(let literal (call read_i32_constant &source &nodes node false))
-			(let-mut result (call constant_result literal/value file literal/start literal/end literal/error))
-			(result/literal_reason.set literal/literal_reason)
+			(let-mut result
+				(call constant_result literal/value file literal/start literal/end literal/error))
+			(:set result/literal_reason literal/literal_reason)
 			(return result)))
 
-	(fn literal_word_constant
+	(fn literal_word_constant (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (file i32) (type u32)) (returns ConstantResult)
 		(@doc "Read one literal or substituted generic constant in its exact signed or unsigned type.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (file i32) (type u32))
-		(returns ConstantResult)
 		(body
-			(if
+			(if (:eq? type 5u32)
 				(@doc "The existing signed reader retains character and signed-minimum handling.")
-				(type.eq 5u32)
 				(then
-					(if
+					(if (:eq? node/generic_kind checked_i32_operand)
 						(@doc "A substituted constant keeps its checked exact type and bits instead of resolving as a module name.")
-						 (node/generic_kind.eq checked_i32_operand)
 						(then (return (call constant_at_node node/generic_value file node 0u32))))
-					(return (call literal_i32_constant &source &nodes node file))))
-			(if
-				(@doc "A substituted constant keeps its checked exact type and bits instead of resolving as a module name.")
-				 (node/generic_kind.eq checked_u32_operand)
-				(then (return (call constant_at_node node/generic_value file node 0u32))))
-			(let literal (call read_u32_constant &source &nodes node false))
-			(return (call constant_result literal/value file literal/start literal/end literal/error))))
 
-	(fn constant_expression_type
+					(return (call literal_i32_constant &source &nodes node file))))
+
+			(if (:eq? node/generic_kind checked_u32_operand)
+				(@doc "A substituted constant keeps its checked exact type and bits instead of resolving as a module name.")
+				(then (return (call constant_at_node node/generic_value file node 0u32))))
+
+			(let literal (call read_u32_constant &source &nodes node false))
+			(return
+				(call constant_result literal/value file literal/start literal/end literal/error))))
+
+	(fn constant_expression_type (params (source &[]u8) (nodes &[]SourceNode) (files &[]SuppliedFile) (trees &[]ScalarTree) (bindings (mut BindingView)) (root i32) (file i32) (source_base u32)) (returns u32)
 		(@doc "Find the exact word type of an initializer, following aliases in their defining file before evaluation.")
-		(params (source &[]u8) (nodes &[]SourceNode) (files &[]SuppliedFile)
-			(trees &[]ScalarTree) (bindings (mut BindingView)) (root i32) (file i32) (source_base u32))
-		(returns u32)
 		(body
 			(let-mut row root)
 			(let-mut owner file)
 			(let-mut remaining nodes.len)
-			(while
+
+			(while remaining.gtz?
 				(@doc "Each alias consumes one source row; a cycle is diagnosed later by the evaluator's active slots.")
-				remaining.gtz
 				(body
-					(remaining.set remaining.dec)
+					(:set remaining remaining.dec)
 					(let node nodes[row.to-u32])
 					(let receiver (call constant_receiver_operand &source &nodes node))
-					(if
+
+					(if receiver.not-ltz?
 						(@doc "Receiver wrappers retain their first operand's type and defining-file namespace before ordinary alias traversal.")
-						receiver.not-ltz
 						(then
-							(row.set receiver)
+							(:set row receiver)
 							(continue)))
-					(if
+
+					(if (:not? (call is_scalar_name &source node))
 						(@doc "A non-reference has an explicit unsigned literal or unsigned operation head, otherwise the existing signed path applies.")
-						((call is_scalar_name &source node).not)
 						(then
 							(let literal (call read_u32_constant &source &nodes node false))
-							(if literal/error.eqz (then (return 11u32)))
-							(if
-								(@doc "An unsigned operation declares its word type independently of the result bits.")
-								 ((call constant_operation &source &nodes node 11u32).gtz)
+							(if literal/error.eqz?
 								(then (return 11u32)))
+
+							(if (:gtz? (call constant_operation &source &nodes node 11u32))
+								(@doc "An unsigned operation declares its word type independently of the result bits.")
+								(then (return 11u32)))
+
 							(return 5u32)))
+
 					(let-mut base source_base)
-					(if files.len.gtz (then (base.set files[owner.to-u32]/source_start)))
-					(let target (call find_view_binding_use &source &source
-						node/start node/end (&mut bindings) owner base 2u32))
-					(if target.ltz (then (return 5u32)))
+					(if files.len.gtz?
+						(then (:set base files[owner.to-u32]/source_start)))
+					(let target
+						(call find_view_binding_use
+							&source
+							&source
+							node/start
+							node/end
+							(&mut bindings)
+							owner
+							base
+							2u32))
+					(if target.ltz?
+						(then (return 5u32)))
 					(let binding (call binding_view_row &bindings target.to-u32))
-					(if ((call module_integer_source binding).not) (then (return 5u32)))
+					(if (:not? (call module_integer_source binding))
+						(then (return 5u32)))
 					(let init (call constant_initializer &source &nodes &trees binding))
-					(if init.ltz (then (return 5u32)))
-					(row.set init)
-					(owner.set binding/file)))
+					(if init.ltz?
+						(then (return 5u32)))
+					(:set row init)
+					(:set owner binding/file)))
+
 			(return 5u32)))
 
-	(fn constant_initializer
+	(fn constant_initializer (params (source &[]u8) (nodes &[]SourceNode) (trees &[]ScalarTree) (binding GraphBinding)) (returns i32)
 		(@doc "Find the original initializer shared by the local spelling and every imported alias.")
-		(params (source &[]u8) (nodes &[]SourceNode) (trees &[]ScalarTree)
-			(binding GraphBinding)) (returns i32)
 		(body
 			(let-mut row binding/declaration)
-			(if
+
+			(if trees.len.gtz?
 				(@doc "Graph declarations use rows relative to their defining file.")
-				trees.len.gtz
-				(then (row.set (row.add trees[binding/file.to-u32]/base))))
+				(then (:set row (:add row trees[binding/file.to-u32]/base))))
+
 			(let parts (call form_parts &source &nodes nodes[row.to-u32]))
 			(return parts/operands)))
 
-	(fn constant_frame
+	(fn constant_frame (params (node i32) (file i32) (definition bool) (phase u32) (operation u32) (site i32) (right i32) (left u32)) (returns ConstantFrame)
 		(@doc "Store the pending work for one expression or referenced definition.")
-		(params (node i32) (file i32) (definition bool) (phase u32) (operation u32) (site i32) (right i32) (left u32))
-		(returns ConstantFrame)
-		(body (return (ConstantFrame:new (node node) (file file) (definition definition)
-			(phase phase) (operation operation) (site site) (right right) (left left)))))
+		(body
+			(return
+				(ConstantFrame:new
+					(node node)
+					(file file)
+					(definition definition)
+					(phase phase)
+					(operation operation)
+					(site site)
+					(right right)
+					(left left)))))
 
-	(fn module_integer_source
+	(fn module_integer_source (params (binding GraphBinding)) (returns bool)
 		(@doc "Only an immutable Wove value has an initializer available for constant evaluation.")
-		(params (binding GraphBinding)) (returns bool)
-		(body (return ((binding/namespace.eq 2u32).and
-			(binding/provider.eq 3u32)))))
+		(body
+			(return (:and? (:eq? binding/namespace 2u32) (:eq? binding/provider 3u32)))))
 
-	(fn evaluate_word
+	(fn evaluate_word (params (source &[]u8) (nodes &[]SourceNode) (files &[]SuppliedFile) (trees &[]ScalarTree) (bindings (mut BindingView)) (root i32) (file i32) (source_base u32) (type u32) (slots (mut []ConstantSlot)) (stack (mut []ConstantFrame))) (returns ConstantResult)
 		(@doc `Evaluate operands left to right with a bounded frame stack.
 
 		During definition discovery each original initializer has one cache
 		slot. A pending slot records the active dependency path for cycle
 		detection. Later layout and static-value checks read the published
 		results through their existing value bindings.`)
-		(params (source &[]u8) (nodes &[]SourceNode)
-			(files &[]SuppliedFile) (trees &[]ScalarTree) (bindings (mut BindingView))
-			(root i32) (file i32) (source_base u32) (type u32) (slots (mut []ConstantSlot)) (stack (mut []ConstantFrame)))
-		(returns ConstantResult)
 		(body
-			(let resolving slots.len.gtz)
-			(if
+			(let resolving slots.len.gtz?)
+
+			(if resolving
 				(@doc "The first definition participates in cycle detection just like any dependency.")
-				resolving
-				(then (slots.set root.to-u32 (ConstantSlot:new (state 1u32) (bits 0u32) (type type)))))
-			(stack.set 0 (call constant_frame root file resolving 0u32 0u32 -1i32 -1i32 0u32))
+				(then
+					(:set slots root.to-u32 (ConstantSlot:new (state 1u32) (bits 0u32) (type type)))))
+
+			(:set stack 0u32 (call constant_frame root file resolving 0u32 0u32 -1i32 -1i32 0u32))
 			(let-mut top 0i32)
 			(let-mut result 0u32)
-			(while
+
+			(while top.not-ltz?
 				(@doc "A completed child returns its value to the suspended parent in result.")
-				top.not-ltz
 				(body
 					(let frame stack[top.to-u32])
 					(let row frame/node)
@@ -372,241 +454,416 @@
 					(let-mut next_right right)
 					(let-mut left frame/left)
 					(let node nodes[row.to-u32])
-					(if
+
+					(if phase.eqz?
 						(@doc "An unvisited operand is a literal, a reference, or one exact arithmetic form.")
-						phase.eqz
 						(then
-							(operation.set (call constant_operation &source &nodes node type))
-							(if
+							(:set operation (call constant_operation &source &nodes node type))
+
+							(if operation.eqz?
 								(@doc "Literal admission keeps the operand's own type and source span.")
-								operation.eqz
 								(then
-									(let literal (call literal_word_constant &source &nodes node owner type))
-									(if literal/error.gtz (then (return literal)))
-									(result.set literal/bits))
+									(let literal
+										(call literal_word_constant &source &nodes node owner type))
+									(if literal/error.gtz?
+										(then (return literal)))
+									(:set result literal/bits))
 								(else
-									(let reference (operation.eq binding_reference))
-									(let form (call constant_operands &source &nodes node row operation))
-									(if
+									(let reference (:eq? operation binding_reference))
+									(let form
+										(call constant_operands &source &nodes node row operation))
+
+									(if form/error.gtz?
 										(@doc "Preserve metadata errors on the expression that contains them.")
-										form/error.gtz
-										(then (return (call constant_result 0u32 owner form/start
-											form/end form/error))))
+										(then
+											(return
+												(call constant_result
+													0u32
+													owner
+													form/start
+													form/end
+													form/error))))
+
 									(let first form/operand)
-									(if first.ltz (then (return (call constant_at_node 0u32 owner node 24u32))))
+									(if first.ltz?
+										(then
+											(return (call constant_at_node 0u32 owner node 24u32))))
 									(let operand nodes[first.to-u32])
 									(let-mut second -1i32)
-									(if
+
+									(if reference.not?
 										(@doc "Only a form has an operand list. Siblings of a bare reference belong to the enclosing expression.")
-										reference.not
-										(then (second.set operand/next_sibling)))
-									(let unary (reference.or (call is_integer_step operation)))
+										(then (:set second operand/next_sibling)))
+
+									(let unary (:or? reference (call is_integer_step operation)))
+
 									(if
+										(:or?
+											(:and? unary second.not-ltz?)
+											(:and?
+												unary.not?
+												(:or?
+													second.ltz?
+													nodes[second.to-u32]/next_sibling.not-ltz?)))
 										(@doc "Check operand arity before attempting any lookup or evaluation.")
-										((unary.and second.not-ltz).or
-											(unary.not.and
-												(second.ltz.or (i32:not-ltz nodes[second.to-u32]/next_sibling))))
-										(then (return (call constant_at_node 0u32 owner node 24u32))))
-									(if
+										(then
+											(return (call constant_at_node 0u32 owner node 24u32))))
+
+									(if reference
 										(@doc "A module lookup uses the source namespace of this operand's defining file.")
-										reference
 										(then
 											(let-mut base source_base)
-											(if
+
+											(if files.len.gtz?
 												(@doc "Graph lookups rebase names into their defining file's byte range.")
-												files.len.gtz
-												(then (base.set files[owner.to-u32]/source_start)))
-											(let target (call find_view_binding_use &source &source
-												operand/start operand/end
-												(&mut bindings) owner base 2u32))
-											(if target.ltz (then (return (call constant_at_node 0u32 owner operand 24u32))))
-											(let binding (call binding_view_row &bindings target.to-u32))
-											(if
-												(@doc "C values and noninteger Wove values cannot supply an exact word constant.")
-												((call module_integer_source binding).not)
-												(then (return (call constant_at_node 0u32 owner node 23u32))))
-											(if
-												(@doc "During discovery follow the canonical row, including forward and imported references.")
-												resolving
+												(then (:set base files[owner.to-u32]/source_start)))
+
+											(let target
+												(call find_view_binding_use
+													&source
+													&source
+													operand/start
+													operand/end
+													(&mut bindings)
+													owner
+													base
+													2u32))
+											(if target.ltz?
 												(then
-													(let init (call constant_initializer &source &nodes
-														&trees binding))
-													(if init.ltz (then (return (call constant_at_node 0u32 owner node 24u32))))
+													(return
+														(call constant_at_node
+															0u32
+															owner
+															operand
+															24u32))))
+											(let binding
+												(call binding_view_row &bindings target.to-u32))
+
+											(if (:not? (call module_integer_source binding))
+												(@doc "C values and noninteger Wove values cannot supply an exact word constant.")
+												(then
+													(return
+														(call constant_at_node
+															0u32
+															owner
+															node
+															23u32))))
+
+											(if resolving
+												(@doc "During discovery follow the canonical row, including forward and imported references.")
+												(then
+													(let init
+														(call constant_initializer
+															&source
+															&nodes
+															&trees
+															binding))
+													(if init.ltz?
+														(then
+															(return
+																(call constant_at_node
+																	0u32
+																	owner
+																	node
+																	24u32))))
 													(let slot slots[init.to-u32])
 													(let state slot/state)
-													(if
+
+													(if (:eq? state 1u32)
 														(@doc "Reaching a pending initializer closes a dependency cycle at this reference.")
-														(state.eq 1u32)
-														(then (return (call constant_at_node 0u32 owner operand constant_cycle))))
-													(if
+														(then
+															(return
+																(call constant_at_node
+																	0u32
+																	owner
+																	operand
+																	constant_cycle))))
+
+													(if (:eq? state 2u32)
 														(@doc "An already evaluated initializer supplies its exact bits.")
-														(state.eq 2u32)
 														(then
-															(if
+															(if (:ne? slot/type type)
 																(@doc "A cached value retains its exact signedness even when the bits would fit either word.")
-																(slot/type.not-eq type)
-																(then (return (call constant_at_node 0u32 owner node 23u32))))
-															(result.set slot/bits))
+																(then
+																	(return
+																		(call constant_at_node
+																			0u32
+																			owner
+																			node
+																			23u32))))
+
+															(:set result slot/bits))
 														(else
-															(child.set init)
-															(child_file.set binding/file)
-															(child_definition.set true)
-															(next_phase.set 3u32)
-															(slots.set init.to-u32 (ConstantSlot:new (state 1u32) (bits 0u32) (type type))))))
+															(:set child init)
+															(:set child_file binding/file)
+															(:set child_definition true)
+															(:set next_phase 3u32)
+															(:set
+																slots
+																init.to-u32
+																(ConstantSlot:new
+																	(state 1u32)
+																	(bits 0u32)
+																	(type type))))))
 												(else
-													(if
+													(if (:eq? type 11u32)
 														(@doc "Unsigned definitions publish full-width extent facts; signed definitions keep their existing constant bits.")
-														(type.eq 11u32)
 														(then
-															(if binding/extent/known.not (then (return (call constant_at_node 0u32 owner node 23u32))))
-															(result.set binding/extent/value))
+															(if binding/extent/known.not?
+																(then
+																	(return
+																		(call constant_at_node
+																			0u32
+																			owner
+																			node
+																			23u32))))
+															(:set result binding/extent/value))
 														(else
-															(if binding/integer_constant.not (then (return (call constant_at_node 0u32 owner node 23u32))))
-															(result.set binding/constant_bits))))))
+															(if binding/integer_constant.not?
+																(then
+																	(return
+																		(call constant_at_node
+																			0u32
+																			owner
+																			node
+																			23u32))))
+															(:set result binding/constant_bits))))))
 										(else
-											(child.set first)
-											(next_phase.set 1u32)
-											(next_site.set node/first_child)
-											(next_right.set second))))))
+											(:set child first)
+											(:set next_phase 1u32)
+											(:set next_site node/first_child)
+											(:set next_right second))))))
 						(else
-							(if
+							(if (:eq? phase 1u32)
 								(@doc "After the first operand either visit the second or apply a unary step.")
-								(phase.eq 1u32)
 								(then
-									(if
+									(if right.ltz?
 										(@doc "A unary step uses the same wrapping addition or subtraction with one.")
-										right.ltz
 										(then
-											(result.set (struct:get (call apply_word_constant_operation operation type result.to-u64 1u64) bits).to-u32))
+											(:set
+												result
+												(:to-u32
+													(:get
+														(call apply_word_constant_operation
+															operation
+															type
+															result.to-u64
+															1u64)
+														bits))))
 										(else
-											(left.set result)
-											(child.set right)
-											(next_phase.set 2u32))))
+											(:set left result)
+											(:set child right)
+											(:set next_phase 2u32))))
 								(else
-									(if
+									(if (:eq? phase 2u32)
 										(@doc "Binary failures select the operation head. A completed reference just forwards the result.")
-										(phase.eq 2u32)
 										(then
-											(let folded (call apply_word_constant_operation operation type left.to-u64 result.to-u64))
-											(if
+											(let folded
+												(call apply_word_constant_operation
+													operation
+													type
+													left.to-u64
+													result.to-u64))
+
+											(if folded/valid.not?
 												(@doc "The original operation token explains a rejected arithmetic result.")
-												folded/valid.not
-												(then (return (call constant_at_node 0u32 owner nodes[site.to-u32] constant_arithmetic_failed))))
-											(result.set folded/bits.to-u32)))))))
-					(if
+												(then
+													(return
+														(call constant_at_node
+															0u32
+															owner
+															nodes[site.to-u32]
+															constant_arithmetic_failed))))
+
+											(:set result folded/bits.to-u32)))))))
+
+					(if child.not-ltz?
 						(@doc "Suspend the parent while visiting a child, or publish the completed definition before popping.")
-						child.not-ltz
 						(then
-							(stack.set top.to-u32 (call constant_frame row owner definition
-								next_phase operation next_site next_right left))
-							(top.set top.inc)
-							(stack.set top.to-u32 (call constant_frame child child_file child_definition 0u32 0u32 -1i32 -1i32 0u32)))
+							(:set
+								stack
+								top.to-u32
+								(call constant_frame
+									row
+									owner
+									definition
+									next_phase
+									operation
+									next_site
+									next_right
+									left))
+							(:set top top.inc)
+							(:set
+								stack
+								top.to-u32
+								(call constant_frame
+									child
+									child_file
+									child_definition
+									0u32
+									0u32
+									-1i32
+									-1i32
+									0u32)))
 						(else
-							(if
+							(if definition
 								(@doc "Remember each definition once for all of its importing names.")
-								definition
-								(then (slots.set row.to-u32 (ConstantSlot:new (state 2u32) (bits result) (type type)))))
-							(top.set top.dec)))))
+								(then
+									(:set
+										slots
+										row.to-u32
+										(ConstantSlot:new (state 2u32) (bits result) (type type)))))
+
+							(:set top top.dec)))))
+
 			(return (call constant_result result file 0u32 0u32 0u32))))
 
-	(fn fold_word
+	(fn fold_word (params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView)) (root i32) (file i32) (source_base u32) (type u32)) (returns ConstantResult)
 		(@doc "Fold one static value using already checked module bindings.")
-		(params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView))
-			(root i32) (file i32) (source_base u32) (type u32)) (returns ConstantResult)
 		(body
-			(let empty_files ([]SuppliedFile:alloc 0))
-			(let empty_trees ([]ScalarTree:alloc 0))
-			(let-mut slots ([]ConstantSlot:alloc 0))
+			(let empty_files ([]SuppliedFile:alloc 0u32))
+			(let empty_trees ([]ScalarTree:alloc 0u32))
+			(let-mut slots ([]ConstantSlot:alloc 0u32))
 			(let limit (call subtree_limit &nodes root nodes.len.to-i32))
-			(let-mut stack ([]ConstantFrame:alloc (limit.sub root).to-u32))
-			(return (call evaluate_word &source &nodes
-				&empty_files &empty_trees (&mut bindings)
-				root file source_base type (&mut slots) (&mut stack)))))
+			(let-mut stack ([]ConstantFrame:alloc (:to-u32 (:sub limit root))))
+			(return
+				(call evaluate_word
+					&source
+					&nodes
+					&empty_files
+					&empty_trees
+					(&mut bindings)
+					root
+					file
+					source_base
+					type
+					(&mut slots)
+					(&mut stack)))))
 
-	(fn fold_i32
+	(fn fold_i32 (params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView)) (root i32) (file i32) (source_base u32)) (returns ConstantResult)
 		(@doc "Fold an exact signed constant using the existing signed module facts.")
-		(params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView))
-			(root i32) (file i32) (source_base u32)) (returns ConstantResult)
-		(body (return (call fold_word &source &nodes (&mut bindings) root file source_base 5u32))))
+		(body
+			(return (call fold_word &source &nodes (&mut bindings) root file source_base 5u32))))
 
-	(fn fold_u32
+	(fn fold_u32 (params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView)) (root i32) (file i32) (source_base u32)) (returns ConstantResult)
 		(@doc "Fold an exact unsigned extent without passing its high bit through a signed payload.")
-		(params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView))
-			(root i32) (file i32) (source_base u32)) (returns ConstantResult)
-		(body (return (call fold_word &source &nodes (&mut bindings) root file source_base 11u32))))
+		(body
+			(return (call fold_word &source &nodes (&mut bindings) root file source_base 11u32))))
 
-	(fn register_integer_constants
-		(@doc `Resolve immutable values before array layouts and publish a result for every local spelling.`)
-		(params (source &[]u8) (nodes &[]SourceNode) (files &[]SuppliedFile)
-			(trees &[]ScalarTree) (bindings (mut BindingView))) (returns ConstantResult)
+	(fn register_integer_constants (params (source &[]u8) (nodes &[]SourceNode) (files &[]SuppliedFile) (trees &[]ScalarTree) (bindings (mut BindingView))) (returns ConstantResult)
+		(@doc "Resolve immutable values before array layouts and publish a result for every local spelling.")
 		(body
 			(let-mut slots ([]ConstantSlot:alloc nodes.len))
 			(let-mut stack ([]ConstantFrame:alloc nodes.len))
 			(let-mut index 0i32)
-			(while
+
+			(while (:lt? index (:to-i32 (call binding_view_len &bindings)))
 				(@doc "Evaluate each computed definition once, allowing dependencies in either file or declaration order.")
-				(index.lt (call binding_view_len &bindings).to-i32)
 				(body
 					(let binding (call binding_view_row &bindings index.to-u32))
-					(if
+
+					(if (call module_integer_source binding)
 						(@doc "An alias may precede its definition, but both use the defining initializer slot.")
-						(call module_integer_source binding)
 						(then
 							(let init (call constant_initializer &source &nodes &trees binding))
-							(if
+
+							(if (:and? init.not-ltz? slots[init.to-u32]/state.eqz?)
 								(@doc "Leave incomplete declarations and unrelated values to ordinary static validation.")
-								(init.not-ltz.and (u32:eqz slots[init.to-u32]/state))
 								(then
 									(let node nodes[init.to-u32])
 									(let file binding/file)
-									(let type (call constant_expression_type &source &nodes
-										&files &trees (&mut bindings) init file 0u32))
-									(if
+									(let type
+										(call constant_expression_type
+											&source
+											&nodes
+											&files
+											&trees
+											(&mut bindings)
+											init
+											file
+											0u32))
+
+									(if (:gtz? (call constant_operation &source &nodes node type))
 										(@doc "Computed expressions require evaluation in their exact i32 or u32 type.")
-										((call constant_operation &source &nodes node type).gtz)
 										(then
-											(let checked (call evaluate_word &source &nodes
-												&files &trees (&mut bindings)
-												init file 0u32 type (&mut slots) (&mut stack)))
-											(if checked/error.gtz (then (return checked))))
+											(let checked
+												(call evaluate_word
+													&source
+													&nodes
+													&files
+													&trees
+													(&mut bindings)
+													init
+													file
+													0u32
+													type
+													(&mut slots)
+													(&mut stack)))
+											(if checked/error.gtz?
+												(then (return checked))))
 										(else
-											(let literal (call literal_word_constant &source &nodes node file type))
-											(if
+											(let literal
+												(call literal_word_constant
+													&source
+													&nodes
+													node
+													file
+													type))
+
+											(if literal/error.eqz?
 												(@doc "A successful literal publishes its exact word type and bits.")
-												literal/error.eqz
-												(then (slots.set init.to-u32
-													(ConstantSlot:new (state 2u32) (bits literal/bits) (type type)))))))))))
-					(index.set index.inc)))
-			(index.set 0i32)
-			(while
+												(then
+													(:set
+														slots
+														init.to-u32
+														(ConstantSlot:new
+															(state 2u32)
+															(bits literal/bits)
+															(type type)))))))))))
+
+					(:set index index.inc)))
+
+			(:set index 0i32)
+
+			(while (:lt? index (:to-i32 (call binding_view_len &bindings)))
 				(@doc "Every alias receives the defining value in its own exact word domain.")
-				(index.lt (call binding_view_len &bindings).to-i32)
 				(body
 					(let binding (call binding_view_row &bindings index.to-u32))
-					(if
+
+					(if (call module_integer_source binding)
 						(@doc "Only checked Wove word definitions have completed slots.")
-						(call module_integer_source binding)
 						(then
 							(let init (call constant_initializer &source &nodes &trees binding))
-							(if
+
+							(if (:and? init.not-ltz? (:eq? slots[init.to-u32]/state 2u32))
 								(@doc "Other static values keep their previous type and extent handling.")
-								(init.not-ltz.and (u32:eq slots[init.to-u32]/state 2u32))
 								(then
 									(let bits slots[init.to-u32]/bits)
-									(if
+
+									(if (:eq? slots[init.to-u32]/type 11u32)
 										(@doc "Signed constant facts and unsigned array extent facts remain distinct even for equal bit patterns.")
-										(u32:eq slots[init.to-u32]/type 11u32)
-										(then (bindings/rows.set index.to-u32 (call binding_with_array_extent binding (call array_extent bits))))
-										(else (bindings/rows.set index.to-u32 (call binding_with_integer_constant binding bits))))))))
-					(index.set index.inc)))
+										(then
+											(:set
+												bindings/rows
+												index.to-u32
+												(call binding_with_array_extent
+													binding
+													(call array_extent bits))))
+										(else
+											(:set
+												bindings/rows
+												index.to-u32
+												(call binding_with_integer_constant binding bits))))))))
+
+					(:set index index.inc)))
+
 			(return (call constant_result 0u32 0i32 0u32 0u32 0u32))))
 
-	(fn register_standalone_constants
+	(fn register_standalone_constants (params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView))) (returns EntryRead)
 		(@doc "Use the same defining-row evaluation for the single-source emitter and caller inspection.")
-		(params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView))) (returns EntryRead)
 		(body
-			(let files ([]SuppliedFile:alloc 0))
-			(let trees ([]ScalarTree:alloc 0))
-			(return (call constant_check (call register_integer_constants &source &nodes
-				&files &trees (&mut bindings))))))
-)
+			(let files ([]SuppliedFile:alloc 0u32))
+			(let trees ([]ScalarTree:alloc 0u32))
+			(return
+				(call constant_check
+					(call register_integer_constants &source &nodes &files &trees (&mut bindings)))))))

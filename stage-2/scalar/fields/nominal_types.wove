@@ -3,63 +3,88 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Retain only already selected named Wove struct or enum declaration identities at the original rejected constructor-result check.")
 
-	(use wove-file "../../diagnostics/context.wove" (only (type SourceLocation) (type NominalTypeFacts) (type DiagnosticContext) no_source_location no_diagnostic_context valid_nominal_type_facts (value constructor_result_type_mismatch)))
-
+	(use wove-file "../../diagnostics/reason.wove" (only (type DiagnosticReason) reason_is_constructor_result_type_mismatch))
+	(use wove-file "../../diagnostics/context.wove" (only (type SourceLocation) (type NominalTypeFacts) (type DiagnosticContext) no_source_location no_diagnostic_context valid_nominal_type_facts))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
-
 	(use wove-file "../records.wove" (only (type ScalarRecord) is_record_type record_index is_enum_layout))
-
 	(use wove-file "../syntax.wove" (only (type EntryRead) entry_at))
 
-	(fn constructor_nominal_layout
+	(fn constructor_nominal_layout (params (record ScalarRecord)) (returns bool)
 		(@doc "Select only original named nongeneric Wove structs or either enum storage kind; native, specialized, synthetic and descriptor identities stay unsupported.")
-		(params (record ScalarRecord)) (returns bool)
-		(body (return (record/name.gtz.and (record/declaration.not-ltz.and
-			(record/generic.ltz.and (record/specialization.ltz.and
-				(record/native.eqz.or (call is_enum_layout record)))))))))
-
-	(fn nominal_declaration_location
-		(@doc "Index a checked named nongeneric Wove struct or enum row and normalize its canonical name with its own file/base, never an alias spelling, another provider or the file-local declaration key as an arena index.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (type u32)) (returns SourceLocation)
 		(body
-			(if ((call is_record_type type).not) (then (return (call no_source_location))))
-			(let index (call record_index type))
-			(if (index.ltz.or (index.to-u32.not-lt records.len)) (then (return (call no_source_location))))
-			(let layout records[index.to-u32])
-			(if
-				(@doc "Native, generic, synthetic, absent and unsupported identities retain the original generic rejection.")
-				(((call constructor_nominal_layout layout).not).or (layout/file.ltz.or (layout/name.to-u32.not-lt nodes.len)))
-				(then (return (call no_source_location))))
-			(let name nodes[layout/name.to-u32])
-			(if
-				(@doc "A canonical name must be a nonempty original atom entirely inside the available flattened source and its defining file base.")
-				((name/kind.not-eq 1u32).or ((name/start.lt layout/source_base).or ((name/start.not-lt name/end).or (name/end.gt source.len))))
-				(then (return (call no_source_location))))
-			(return (SourceLocation:new (file layout/file) (start (name/start.sub layout/source_base)) (end (name/end.sub layout/source_base))))))
+			(return
+				(:and?
+					record/name.gtz?
+					(:and?
+						record/declaration.not-ltz?
+						(:and?
+							record/generic.ltz?
+							(:and?
+								record/specialization.ltz?
+								(:or? record/native.eqz? (call is_enum_layout record)))))))))
 
-	(fn nominal_constructor_mismatch_at
+	(fn nominal_declaration_location (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (type u32)) (returns SourceLocation)
+		(@doc "Index a checked named nongeneric Wove struct or enum row and normalize its canonical name with its own file/base, never an alias spelling, another provider or the file-local declaration key as an arena index.")
+		(body
+			(if (:not? (call is_record_type type))
+				(then (return (call no_source_location))))
+			(let index (call record_index type))
+			(if (:or? index.ltz? (:not-lt? index.to-u32 records.len))
+				(then (return (call no_source_location))))
+			(let layout records[index.to-u32])
+
+			(if
+				(:or?
+					(:not? (call constructor_nominal_layout layout))
+					(:or? layout/file.ltz? (:not-lt? layout/name.to-u32 nodes.len)))
+				(@doc "Native, generic, synthetic, absent and unsupported identities retain the original generic rejection.")
+				(then (return (call no_source_location))))
+
+			(let name nodes[layout/name.to-u32])
+
+			(if
+				(:or?
+					(:ne? name/kind 1u32)
+					(:or?
+						(:lt? name/start layout/source_base)
+						(:or? (:not-lt? name/start name/end) (:gt? name/end source.len))))
+				(@doc "A canonical name must be a nonempty original atom entirely inside the available flattened source and its defining file base.")
+				(then (return (call no_source_location))))
+
+			(return
+				(SourceLocation:new
+					(file layout/file)
+					(start (:sub name/start layout/source_base))
+					(end (:sub name/end layout/source_base))))))
+
+	(fn nominal_constructor_mismatch_at (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (node SourceNode) (expected u32) (actual u32)) (returns EntryRead)
 		(@doc "Enrich only the existing rejected constructor result with a complete distinct declaration pair; preserve code24 and the whole original constructor span on every fallback.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (node SourceNode) (expected u32) (actual u32)) (returns EntryRead)
 		(body
 			(let-mut problem (call entry_at node -1i32 24u32))
-			(let facts (NominalTypeFacts:new
-				(expected (call nominal_declaration_location &source &nodes &records expected))
-				(actual (call nominal_declaration_location &source &nodes &records actual))))
-			(if ((call valid_nominal_type_facts facts).not) (then (return problem)))
-			(problem/nominal_types.set facts)
-			(problem/reason.set constructor_result_type_mismatch)
+			(let facts
+				(NominalTypeFacts:new
+					(expected (call nominal_declaration_location &source &nodes &records expected))
+					(actual (call nominal_declaration_location &source &nodes &records actual))))
+			(if (:not? (call valid_nominal_type_facts facts))
+				(then (return problem)))
+			(:set problem/nominal_types facts)
+			(:set problem/reason DiagnosticReason:ConstructorResultTypeMismatch)
 			(return problem)))
 
-	(fn nominal_constructor_context
+	(fn nominal_constructor_context (params (problem EntryRead)) (returns DiagnosticContext)
 		(@doc "Project the explicit original rejection into a fresh closed context, without reading layouts or repeating target resolution.")
-		(params (problem EntryRead)) (returns DiagnosticContext)
 		(body
 			(let-mut context (call no_diagnostic_context))
+
 			(if
+				(:or?
+					(:ne? problem/error 24u32)
+					(:or?
+						(:not? (call reason_is_constructor_result_type_mismatch problem/reason))
+						(:not? (call valid_nominal_type_facts problem/nominal_types))))
 				(@doc "Unrelated errors and malformed or incomplete pairs have no nominal explanation.")
-				((problem/error.not-eq 24u32).or ((problem/reason.not-eq constructor_result_type_mismatch).or ((call valid_nominal_type_facts problem/nominal_types).not)))
 				(then (return context)))
-			(context/nominal_types.set problem/nominal_types)
-			(context/reason.set constructor_result_type_mismatch)
-			(return context)))
-)
+
+			(:set context/nominal_types problem/nominal_types)
+			(:set context/reason DiagnosticReason:ConstructorResultTypeMismatch)
+			(return context))))
