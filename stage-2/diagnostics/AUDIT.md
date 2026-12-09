@@ -2139,3 +2139,23 @@ metadata, ownership and result-origin precedence remains unchanged.
   makes no NULL provenance, native compatibility or nullability claim. Completed
   reasons119/120/121 remain separate; broader #2664 stays open for its remaining
   non-borrow-form boundaries.
+
+
+## Declared literal-only argument (#2664)
+
+- Reason124 ArgumentNullLiteral / call.argument_null_literal marks only the
+  existing selected fixed-native is_c_null_mode && !literal rejection in
+  plan_call. It stays at the immediate pre-publication point: a nonliteral
+  can reject before extra arity and before an earlier deferred scalar error.
+  Unknown-target and result-compatibility precedence, exact Source24 root spans
+  and nested/variadic exclusions remain unchanged.
+- Existing EntryRead.reason transports the cause. The already selected formal's
+  own parent can retain a physical SourceLocation in declaration_location;
+  DiagnosticContext.related carries only that optional parameter declaration.
+  It is not a recovered directive span. No new fields, record, lookup, scan,
+  early call-row publication or reuse of scalar/count/permission payloads occurs.
+- Both owned presentations state the declared Wove literal requirement and show
+  null. They infer no native null identity or native API nullability and offer
+  no c-ext-nullable advice. Fresh nonwarning Source24/source-primary bounds
+  normalization clears stale facts and retains only bounded optional declaration
+  evidence. Other reasons and wrong namespaces remain separate.
