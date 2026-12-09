@@ -5,145 +5,135 @@
 
 	(use wove-file "../text/bytes.wove" (only write_byte))
 	(use wove-file "../text/write_result.wove" (only written_offset))
-	(use wove-file "../driver/timing.wove" (only begin_command_timing (type CommandTiming) time_phase (value discovery_phase) (value testing_phase)))
+	(use wove-file "../driver/timing.wove" (only (type CommandTiming) time_phase (value discovery_phase) (value testing_phase)))
 	(use wove-file "../io/process.wove" (only run_process_capture))
 	(use wove-file "../io/stdio.wove" (only write_stdout write_stderr_line))
 	(use wove-file "../text/decimal_write.wove" (only write_decimal_u32 write_decimal_i32))
-
 
 	(let list_argument "--list\0")
 	(let list_error "could not list Wove tests")
 	(let passed "pass\t")
 	(let failed "fail\t")
 
-	(fn report_result
+	(fn report_result (params (inventory &[]u8) (start u32) (end u32) (status i32)) (returns bool)
 		(@doc "Write the escaped label and normalized status in the existing tab-separated format.")
-		(params (inventory &[]u8) (start u32) (end u32) (status i32))
-		(returns bool)
 		(body
 			(let-mut prefix_written false)
-			(if
+
+			(if status.eqz?
 				(@doc "Select the report prefix from the child status.")
-				status.eqz
-				(then (prefix_written.set (call write_stdout &passed)))
-				(else (prefix_written.set (call write_stdout &failed))))
+				(then (:set prefix_written (call write_stdout &passed)))
+				(else (:set prefix_written (call write_stdout &failed))))
+
 			(let label_written (call write_stdout &inventory[start..end]))
-			(let-mut suffix ([]u8:alloc 13))
-			(suffix.set 0 9u8)
+			(let-mut suffix ([]u8:alloc 13u32))
+			(:set suffix 0u32 9u8)
 			(let length (call write_decimal_i32 (&mut suffix) (call written_offset 1u32) status))
 			(let complete (call write_byte (&mut suffix) length 10u8))
-			(if complete/complete.not (then (return false)))
-			(let status_written (call write_stdout
-				&suffix[0..complete/next]))
-			(return (prefix_written.and (label_written.and status_written)))))
 
-	(fn listing_failed
+			(if complete/complete.not?
+				(@doc "A complete status suffix must fit before its byte view can be reported.")
+				(then (return false)))
+
+			(let status_written (call write_stdout &suffix[0u32..complete/next]))
+			(return (:and? prefix_written (:and? label_written status_written)))))
+
+	(fn listing_failed (params) (returns i32)
 		(@doc "Report a child listing or inventory framing failure through inherited stderr.")
-		(params)
-		(returns i32)
 		(body
 			(let written (call write_stderr_line &list_error))
 			(return 1i32)))
 
-	(fn execute_inventory
+	(fn execute_inventory (params (program &[]u8) (inventory &[]u8)) (returns i32)
 		(@doc "Run each listed test once in discovery order, even after earlier child failures.")
-		(params (program &[]u8) (inventory &[]u8))
-		(returns i32)
 		(body
-			(let-mut selection ([]u8:alloc 11))
-			(let-mut discard ([]u8:alloc 0))
+			(let-mut selection ([]u8:alloc 11u32))
+			(let-mut discard ([]u8:alloc 0u32))
 			(let length inventory.len)
 			(let-mut start 0u32)
 			(let-mut index 0u32)
 			(let-mut unsuccessful false)
-			(while
+
+			(while (:lt? start length)
 				(@doc "One LF terminates each escaped file and name pair.")
-				(start.lt length)
 				(body
 					(let-mut end start)
-					(while
+
+					(while (:and? (:lt? end length) (:ne? inventory[end] 10u8))
 						(@doc "Find the next record boundary without interpreting escaped label bytes.")
-						((end.lt length).and
-							(inventory[end].not-eq 10u8))
-						(body (end.set end.inc)))
-					(if
+						(body
+							(:set end end.inc)))
+
+					(if (:eq? end length)
 						(@doc "A truncated record cannot name a dispatch slot.")
-						(end.eq length)
 						(then (return (call listing_failed))))
-					(let width (call write_decimal_u32 (&mut selection) (call written_offset 0u32) index))
+
+					(let width
+						(call write_decimal_u32 (&mut selection) (call written_offset 0u32) index))
 					(let selected (call write_byte (&mut selection) width 0u8))
-					(if selected/complete.not (then (return (call listing_failed))))
-					(let child (call run_process_capture &program
-						&selection[0..selected/next]
-						(&mut discard)))
+
+					(if selected/complete.not?
+						(@doc "The canonical selection and its terminal NUL must fit before launching a child.")
+						(then (return (call listing_failed))))
+
+					(let child
+						(call run_process_capture
+							&program
+							&selection[0u32..selected/next]
+							(&mut discard)))
 					(let status child/status)
 					(let written (call report_result &inventory start end status))
-					(unsuccessful.set (unsuccessful.or
-						(written.not.or status.not-eqz)))
-					(index.set index.inc)
-					(start.set end.inc)))
-			(if
+					(:set unsuccessful (:or? unsuccessful (:or? written.not? status.nez?)))
+					(:set index index.inc)
+					(:set start end.inc)))
+
+			(if unsuccessful
 				(@doc "Any child failure or report write failure makes the aggregate status nonzero.")
-				unsuccessful
 				(then (return 1i32)))
+
 			(return 0i32)))
 
-	(fn run_inventory
+	(fn run_inventory (params (program &[]u8) (list_only bool) (timer (mut []CommandTiming))) (returns i32)
 		(@doc "Capture a complete inventory before displaying it or dispatching any tests.")
-		(params (program &[]u8) (list_only bool)
-			(timer (mut []CommandTiming)))
-		(returns i32)
 		(body
 			(call time_phase (&mut timer) discovery_phase)
 			(let-mut capacity 256u32)
-			(while
+
+			(while true
 				(@doc "A too-small view is dropped before retrying with more room.")
-				true
 				(body
 					(let-mut inventory ([]u8:alloc capacity))
-					(let listed (call run_process_capture &program
-						&list_argument (&mut inventory)))
-					(if
-						(@doc "A nonzero list status invalidates even a fully captured prefix.")
-						listed/status.not-eqz
-						(then (return (call listing_failed))))
-					(if
-						(@doc "Use the same complete list for inventory output and isolated execution.")
-						listed/overflow.not
-						(then
-							(let complete &inventory[0..listed/length])
-							(if
-								(@doc "Listing leaves every test body unexecuted.")
-								list_only
-								(then
-									(if (call write_stdout &complete) (then (return 0i32)))
-									(return (call listing_failed))))
-							(if
-								(@doc "Listing an empty inventory does not run a test body.")
-								complete.len.gtz
-								(then (call time_phase (&mut timer) testing_phase)))
-							(return (call execute_inventory &program &complete))))
-					(if
-						(@doc "The full unsigned inventory domain has no larger retry buffer.")
-						(capacity.eq u32:MAX)
-						(then (return (call listing_failed))))
-					(if
-						(@doc "Double within the unsigned domain, then make one final maximum-capacity attempt.")
-						(u32:MAX-I32.lt capacity)
-						(then (capacity.set u32:MAX))
-						(else (capacity.set (capacity.add capacity))))))))
+					(let listed (call run_process_capture &program &list_argument (&mut inventory)))
 
-	(fn main
-		(@doc "Accept the running executable's resolved path from the generated test entry.")
-		(params (argv &[]&[]u8))
-		(returns i32)
-		(body
-			(if
-				(@doc "The test wrapper passes the display name followed by the resolved executable path.")
-				(argv.len.to-i32.not-eq 2i32)
-				(then (return 2i32)))
-			(let program argv[1])
-			(if program.len.eqz (then (return 2i32)))
-			(let-mut timer (call begin_command_timing false))
-			(return (call run_inventory &program false (&mut timer)))))
-)
+					(if listed/status.nez?
+						(@doc "A nonzero list status invalidates even a fully captured prefix.")
+						(then (return (call listing_failed))))
+
+					(if listed/overflow.not?
+						(@doc "Use the same complete list for inventory output and isolated execution.")
+						(then
+							(let complete &inventory[0u32..listed/length])
+
+							(if list_only
+								(@doc "Listing leaves every test body unexecuted.")
+								(then
+									(if (call write_stdout &complete)
+										(@doc "A listing succeeds only when its complete escaped inventory was written.")
+										(then (return 0i32)))
+
+									(return (call listing_failed))))
+
+							(if complete.len.gtz?
+								(@doc "Listing an empty inventory does not run a test body.")
+								(then (call time_phase (&mut timer) testing_phase)))
+
+							(return (call execute_inventory &program &complete))))
+
+					(if (:eq? capacity u32:MAX)
+						(@doc "The full unsigned inventory domain has no larger retry buffer.")
+						(then (return (call listing_failed))))
+
+					(if (:lt? u32:MAX-I32 capacity)
+						(@doc "Double within the unsigned domain, then make one final maximum-capacity attempt.")
+						(then (:set capacity u32:MAX))
+						(else (:set capacity (:add capacity capacity)))))))))

@@ -140,21 +140,6 @@ mv "$scanner_alias" "$work/scanner-hardlink"
 check_missing_scanner_import
 mv "$work/scanner-hardlink" "$scanner_alias"
 
-# The standalone archive retains the existing supplied-graph dependency sidecar protocol.
-runner="$output/stage-2/test/runner.c"
-runner_deps="$runner.d"
-build_fixture "$output/stage-2/test/libwove_test.a"
-cp -p "$runner_deps" "$work/runner-deps"
-mv "$runner_deps" "$work/missing-runner-deps"
-build_fixture "$runner"
-cmp "$runner_deps" "$work/runner-deps"
-# Bring the object/archive up to date after deliberately regenerating their C input.
-build_fixture "$output/stage-2/test/libwove_test.a"
-products="stage-2/test/runner.c stage-2/test/runner.c.d stage-2/test/runner.o stage-2/test/libwove_test.a"
-save_products
-build_fixture -W "$runner_deps" "$output/stage-2/test/libwove_test.a"
-check_unchanged
-
 # Utility executables keep final-bin source inventory and independent unchanged behavior.
 hash=stage-2/hashing/fnv1a
 json=stage-2/json/utf8

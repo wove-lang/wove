@@ -207,9 +207,6 @@ PROCESS_CASES := $(PROCESS_FIXTURES)/cases.tsv
 PROCESS_DESCRIPTOR_CASES := $(PROCESS_FIXTURES)/descriptors.tsv
 PROCESS_INHERITANCE_CASES := $(PROCESS_FIXTURES)/inheritance.tsv
 PROCESS_OUTCOME_CASES := $(PROCESS_FIXTURES)/outcomes.tsv
-TEST_RUNNER_ROOT := stage-2/test/runner.wove
-TEST_RUNNER := $(STAGE2)/test/runner
-TEST_RUNTIME := $(STAGE2)/test/libwove_test.a
 CLANG_FIXTURES := tests/stage-2/clang
 CLANG_TEMPLATE := stage-2/clang/templates/probe_header.tmpl.h
 AST_LIVE := $(STAGE2)/ast/live
@@ -267,7 +264,6 @@ NATIVE_INCLUDE_SHARED_INPUTS := tests/stage-2/cli/native/native-includes/main.wo
 NATIVE_INCLUDE_INPUTS := $(NATIVE_INCLUDE_FIXTURES)/. $(shell find $(NATIVE_INCLUDE_FIXTURES) -name __pycache__ -prune -o -print | LC_ALL=C sort | sed 's/ /\\ /g') $(NATIVE_INCLUDE_SHARED_INPUTS)
 UNIT_PROGRAMS := $(AGGREGATION_CHECK) $(HASHING_PROGRAMS) $(CHARACTER_PROGRAM) $(JSON_PROGRAMS) $(BYTE_SPAN_PROGRAMS) $(C_EXT_VOCABULARY_PROGRAM) $(CLI_PROGRAMS) $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_ARGV_OPTIONS) $(DIAGNOSTIC_ARGV_READER) $(DIAGNOSTIC_ARGV_PROFILES) $(DIAGNOSTIC_PACKET) $(DIAGNOSTIC_REFERENCE) $(DIAGNOSTIC_CALL_REFERENCE) $(DIAGNOSTIC_ARGUMENT_TYPES) $(DIAGNOSTIC_LEXICAL) $(DIAGNOSTIC_INTEGERS) $(DIAGNOSTIC_DECLARATIONS) $(DIAGNOSTIC_RETURNS) $(DIAGNOSTIC_INITIALIZER_VALUES) $(DIAGNOSTIC_FIELD_REFERENCE) $(DIAGNOSTIC_INDIRECT_ARITY) $(DIAGNOSTIC_GENERIC_ARITY) $(DIAGNOSTIC_GENERIC_TYPE_ARGUMENTS) $(DIAGNOSTIC_GENERIC_CONSTANT_ARGUMENTS) $(DIAGNOSTIC_RETURN_TYPES) $(DIAGNOSTIC_OPERATOR_TYPES) $(DIAGNOSTIC_UNKNOWN_OPERATIONS) $(DIAGNOSTIC_ARRAY_INDEX_TYPES) $(DIAGNOSTIC_ARRAY_STORE_TYPES) $(DIAGNOSTIC_STRUCT_FIELD_STORE_TYPES) $(DIAGNOSTIC_CONTROL_CONDITION_TYPES) $(DIAGNOSTIC_CONTROL_RANGE_BOUND_TYPES) $(DIAGNOSTIC_CONTROL_RANGE_TYPES) $(DIAGNOSTIC_FUNCTION_SECTIONS) $(DIAGNOSTIC_FUNCTION_SECTION_READER) $(DIAGNOSTIC_CONFIG_READER) $(DIAGNOSTIC_CONFIGURATION) $(DIAGNOSTIC_CONFIG_SYNTAX) $(DIAGNOSTIC_STRUCT_FIELD_INITIALIZER_TYPES) $(DIAGNOSTIC_ASSIGNMENT_OWNERSHIP) $(DIAGNOSTIC_LOCAL_ASSIGNMENT_TYPES) $(DIAGNOSTIC_INDIRECT_ARGUMENT_TYPES) $(DIAGNOSTIC_CONVERSION_WARNINGS) $(DIAGNOSTIC_NON_CALLABLE) $(SCALAR_KIND_CHECK) $(BORROWED_TYPE_CHECK) $(DESCRIPTOR_PROVENANCE_CHECK) $(DESCRIPTOR_FORMAL_CHECK) $(NUMERIC_SITE_CHECK) $(DIAGNOSTIC_FUNCTION_REFERENCE) $(DIAGNOSTIC_ASSIGNMENT_TARGET) $(DIAGNOSTIC_ARRAY_RANGE_BOUND_TYPES) $(DIAGNOSTIC_ARRAY_ALLOCATION_COUNT_TYPES) $(DIAGNOSTIC_ARRAY_REPEAT_VALUE_TYPES) $(DIAGNOSTIC_ARRAY_LIST_ELEMENT_TYPES) $(DIAGNOSTIC_ARRAY_PUSH_VALUE_TYPES) $(DIAGNOSTIC_ARRAY_RESERVE_CAPACITY_TYPES) $(DIAGNOSTIC_ARRAY_MUTATION_OPERAND_TYPES) $(DIAGNOSTIC_ENUM_PAYLOAD_TYPES) $(DIAGNOSTIC_ENUM_PAYLOAD_ARITY) $(DIAGNOSTIC_REQUIRED_FIELDS) $(DIAGNOSTIC_RECURSIVE_LAYOUTS) $(DIAGNOSTIC_MATCH_FORMS) $(DIAGNOSTIC_MATCH_BINDERS) $(DIAGNOSTIC_ENUM_VARIANTS) $(DIAGNOSTIC_NOMINAL_TYPE_FACTS) $(DIAGNOSTIC_NOMINAL_TYPES) $(DIAGNOSTIC_DUPLICATE_ENUM_CASES) $(DIAGNOSTIC_MISSING_ENUM_CASES) $(DIAGNOSTIC_DUPLICATE_STRUCT_INITIALIZERS) $(DIAGNOSTIC_CAPTURED_FACTS) $(DIAGNOSTIC_OPERATION_SIGNATURES) $(DIAGNOSTIC_MISSING_RETURN) $(DIAGNOSTIC_UNREACHABLE)
 DIAGNOSTIC_PROGRAMS := $(filter $(STAGE2)/diagnostics/%,$(UNIT_PROGRAMS))
-NATIVE_FIXTURE_C := $(addsuffix .c,$(TEST_RUNNER))
 SEED_TARGET := stage-1/target.py
 SEED := stage-1/wovec.py stage-1/boolean_aliases.py stage-1/syntax.py stage-1/compiler.py stage-1/workers.py stage-1/worker_outcomes.py stage-1/tag_enums.py stage-1/bridge_types.py stage-1/environment.py stage-1/inputs.py stage-1/make_deps.py $(SEED_TARGET)
 # Quote the seed executable and its separate native argument list for the shell.
@@ -290,7 +286,7 @@ TEST_PROGRAMS := $(shell awk '$$1 ~ /^(run|run-argv|tracked|bounds-trap|conversi
 	}' "$(OWNERSHIP_CASES)")
 
 STAGE1_FIXTURE_C := $(addprefix $(STAGE1)/,$(addsuffix .c,$(sort $(filter-out %.tracked,$(TEST_PROGRAMS)))))
-SEED_GRAPH_C := $(SEED_SOURCE_ABI).c $(NATIVE_FIXTURE_C) $(STAGE1_FIXTURE_C) $(SEED_BLAKE2B_PROBE).c $(SEED_CLI_ENTRY).c
+SEED_GRAPH_C := $(SEED_SOURCE_ABI).c $(STAGE1_FIXTURE_C) $(SEED_BLAKE2B_PROBE).c $(SEED_CLI_ENTRY).c
 
 # Add a "# suite: <group>" comment to schedule a TSV fixture in one of these groups.
 # Read the comments only for goals that schedule graph or native manifests.
@@ -1755,28 +1751,13 @@ test-stage-2-config: $(CONFIG_PROGRAM) $(STAGE2)/config/paths
 $(STAGE2)/config/paths: $(CONFIG_FIXTURES)/paths.wove stage-2/config/paths.wove $(TEST_COMPILER)
 	"$(TEST_COMPILER)" build "$<" -o "$@"
 
-# Run the generated inline-test entry against the separate Wove runner archive.
+# Exercise the shared generated child contract with the ordinary runtime.
 test-stage-2-inventory: export WOVE_TEST_CLANG = $(CLANG)
 test-stage-2-inventory: export WOVE_TEST_CFLAGS = $(CFLAGS)
-test-stage-2-inventory: export WOVE_TEST_RUNTIME = $(TEST_RUNTIME)
-test-stage-2-inventory: $(SOURCE_SCAN) $(TEST_RUNTIME)
+test-stage-2-inventory: export WOVE_TEST_RUNTIME = $(STAGE1)/runtime.o
+test-stage-2-inventory: $(SOURCE_SCAN) $(STAGE1)/runtime.o
 	$(PYTHON) tests/stage-2/check_graphs.py "$(SOURCE_SCAN)" tests/stage-2/test_execution.tsv
 	$(PYTHON) tests/stage-2/check_units.py "$(SOURCE_SCAN)" tests/stage-2/numbered_units/test_dispatch.jsonc
-
-# Keep generated runner helpers local to their translation unit.
-$(TEST_RUNNER).c: $(TEST_RUNNER_ROOT) $(NATIVE_FIXTURE_TOOLS)
-	$(call emit_seed_graph,$(EMIT_NATIVE_FIXTURE) --private-helpers)
-
-# Expose only the host argument entry under the test-specific C name.
-$(TEST_RUNNER).o: $(TEST_RUNNER).c $(RUNTIME_HEADER)
-	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -D_XOPEN_SOURCE=700 -D_DARWIN_C_SOURCE -D_GNU_SOURCE -Dmain=wvrt_test_parent -I runtime -c "$<" -o "$@"
-
-$(STAGE2)/test/wove_test.o: stage-2/test/wove_test.c stage-2/test/wove_test.h
-	mkdir -p "$(@D)"
-	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -c "$<" -o "$@"
-
-$(TEST_RUNTIME): $(STAGE2)/test/wove_test.o $(TEST_RUNNER).o $(STAGE1)/runtime.o
-	$(AR) rcs "$@" $^
 
 # Check runtime array copy directly with a C fixture.
 test-stage-2-array-copy: $(STAGE2)/array-copy-runtime
@@ -2130,7 +2111,7 @@ REQUIRED_BUILD_SOURCES := $(COMPILER_ROOT) $(SOURCE_PROBE_ROOT) $(SOURCE_PROBE_S
 	$(DESCRIPTOR_SHARED_INPUTS) \
 	$(CLI_UNIT_SHARED_INPUTS) \
 	$(CONFIG_FIXTURES)/project.wove $(CLI_FIXTURES)/command.wove $(CONFIG_COMMAND_SHARED_INPUTS) \
-	$(TEST_RUNNER_ROOT) $(AST_FIXTURES)/live.wove $(AST_FIXTURES)/probe.wove $(BLAKE2B_FIXTURES)/probe.wove \
+	$(AST_FIXTURES)/live.wove $(AST_FIXTURES)/probe.wove $(BLAKE2B_FIXTURES)/probe.wove \
 	$(patsubst $(STAGE2)/hashing/native/%,$(HASHING_FIXTURES)/%.wove,$(HASHING_NATIVE_PROGRAMS)) \
 	$(patsubst $(STAGE2)/%,tests/stage-2/%.wove,$(UNIT_PROGRAMS)) \
 	$(patsubst $(STAGE1)/%.c,$(OWNERSHIP_TESTS)/%.wove,$(STAGE1_FIXTURE_C)) $(C_HEADER_PROJECT_HEADERS)
