@@ -1942,3 +1942,21 @@ keep their original contracts. No errno or missing/permission cause is inferred;
 the producer knows only a failed verified-read attempt. No additional graph
 lookup, source reparse, filesystem operation, success-path path copy/allocation
 or growth-forwarding framework is introduced.
+
+
+### #2639 — unknown Wove bridge directive parameter names
+
+Reason 115 `bridge.unknown_parameter` belongs only to the existing exhausted
+bare-name lookup for `c-ext-cstr`, `c-ext-array` data formals and
+`c-ext-nullable`. The recognized directive head and actual Wove function name
+are retained as POD source bounds; the primary remains the original Source23
+operand. A resolved but incompatible formal, quoted/malformed operand, array
+count/native-constant path and earlier parameter/type/pragma failures retain
+their original checks, spans and precedence.
+
+The selected physical owner from the existing C-scope error path rebases this
+one witness. Existing graph/source-failure transport keeps it through recovery.
+The shared packet owns the bounded directive/operand text and function note;
+renderers do not reparse metadata, rescan signatures, resolve another function,
+or consult foreign headers or prototypes. Missing snapshots use static wording
+and absent optional evidence is omitted without inventing parameter names.

@@ -14,6 +14,7 @@
 	(use wove-file "./owned.wove" (only is_byte_owner_descriptor))
 	(use wove-file "./c_owners.wove" (only is_native_name read_c_type_form))
 	(use wove-file "./c_markers.wove" (only matches_pragma (value macro_directive)))
+	(use wove-file "../diagnostics/c_argument_reference_facts.wove" (only (type CArgumentReference) no_c_argument_reference))
 	(use wove-file "./c_formals.wove" (only next_c_value_formal))
 	(use wove-file "./c_init.wove" (only read_init_statuses))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
@@ -39,6 +40,8 @@
 	(struct CArguments
 		(@doc "Summarize the declared function signature and argument adaptations.")
 		(fields
+			(unknown_formal bool)
+			(reference CArgumentReference)
 			(strings i32)
 			(vectors bool)
 			(extents i32)
@@ -53,8 +56,9 @@
 			(error u32)))
 
 	(struct CFormal
-		(@doc "Locate a native formal's authored type and signature position for matching referenced parameters.")
+		(@doc "Locate a formal's authored type and position; unknown marks only an exhausted portable identifier lookup, independently of incompatible types or malformed operands.")
 		(fields
+			(unknown bool)
 			(row i32)
 			(position i32)
 			(type_node i32)
@@ -229,6 +233,8 @@
 		(body
 			(return
 				(CArguments:new
+					(unknown_formal false)
+					(reference (call no_c_argument_reference))
 					(strings 0i32)
 					(vectors false)
 					(extents 0i32)
@@ -252,6 +258,8 @@
 		(body
 			(return
 				(CArguments:new
+					(unknown_formal false)
+					(reference (call no_c_argument_reference))
 					(strings strings)
 					(vectors false)
 					(extents extents)
@@ -270,6 +278,7 @@
 		(body
 			(return
 				(CFormal:new
+					(unknown false)
 					(row row)
 					(position position)
 					(type_node type_node)
@@ -422,7 +431,9 @@
 					(:set parameter (call next_c_value_formal &source &nodes node/next_sibling))
 					(:set index index.inc)))
 
-			(return (call c_formal -1i32 -1i32 -1i32 name))))
+			(let-mut missing (call c_formal -1i32 -1i32 -1i32 name))
+			(:set missing/unknown (call is_native_name &source name))
+			(return missing)))
 
 	(fn find_c_formal (params (source &[]u8) (nodes &[]SourceNode) (first i32) (name SourceNode) (mode u8) (contracts &[]CArgument)) (returns CFormal)
 		(@doc "Check the named formal's type for the requested argument adaptation.")
@@ -652,7 +663,7 @@
 
 			(if view/position.ltz
 				(@doc "Keep the defining span of an invalid array formal.")
-				(then (return (call c_argument_error view/start view/end))))
+				(then (return (call c_formal_reference_error view))))
 
 			(let count nodes[count_node.to-u32])
 			(let literal (call read_decimal_digits &source count/start count/end 429496729u32 5u32))
@@ -731,6 +742,32 @@
 					formal/position
 					0u32))))
 
+	(fn c_formal_reference_error (params (formal CFormal)) (returns CArguments)
+		(@doc "Keep a proved exhausted bare-name lookup separate from an invalid operand or incompatible formal type at the same existing rejection.")
+		(body
+			(let-mut rejected (call c_argument_error formal/start formal/end))
+			(:set rejected/unknown_formal formal/unknown)
+			(return rejected)))
+
+	(fn retain_c_argument_directive (params (checked CArguments) (directive SourceNode) (enabled bool)) (returns CArguments)
+		(@doc "Retain the head already read by the recognized directive dispatcher only for this bounded unknown-formal family.")
+		(body
+			(let-mut retained checked)
+
+			(if (:and enabled (:and checked/unknown_formal (:eq checked/error 23u32)))
+				(@doc "Malformed and quoted operands, native count atoms and incompatible declared types cannot create this witness.")
+				(then
+					(:set
+						retained/reference
+						(CArgumentReference:new
+							(directive_start directive/start)
+							(directive_end directive/end)
+							(function_start 0u32)
+							(function_end 0u32)
+							(known true)))))
+
+			(return retained)))
+
 	(fn read_c_pointer_list (params (source &[]u8) (nodes &[]SourceNode) (first i32) (begin i32) (mode u8) (contracts (mut []CArgument))) (returns CArguments)
 		(@doc "Bind copied strings, bounded original string views, null, and initialization contracts to named pointer formals.")
 		(body
@@ -746,7 +783,7 @@
 
 					(if formal/position.ltz
 						(@doc "Preserve the first invalid named formal at its own span.")
-						(then (return (call c_argument_error formal/start formal/end))))
+						(then (return (call c_formal_reference_error formal))))
 
 					(let position formal/position)
 					(let slot contracts[position.to-u32])
@@ -1379,9 +1416,24 @@
 				(@doc "A typed native view checks the count in elements.")
 				(then
 					(return
-						(call read_c_array_extent &source &nodes first node begin (&mut contracts)))))
+						(call retain_c_argument_directive
+							(call read_c_array_extent
+								&source
+								&nodes
+								first
+								node
+								begin
+								(&mut contracts))
+							name
+							(call matches_pragma &source name &array_directive)))))
 
-			(return (call read_c_pointer_list &source &nodes first begin mode (&mut contracts)))))
+			(return
+				(call retain_c_argument_directive
+					(call read_c_pointer_list &source &nodes first begin mode (&mut contracts))
+					name
+					(:or
+						(call matches_pragma &source name &checked_string_directive)
+						(call matches_pragma &source name &nullable_directive))))))
 
 	(fn read_c_argument_pragmas (params (source &[]u8) (nodes &[]SourceNode) (function FormParts) (first i32) (null_pass bool) (contracts (mut []CArgument))) (returns CArguments)
 		(@doc "Apply one pass of native pragma contracts to the resolved formals.")
@@ -1724,6 +1776,8 @@
 
 			(return
 				(CArguments:new
+					(unknown_formal false)
+					(reference (call no_c_argument_reference))
 					(strings arguments/strings)
 					(vectors vectors)
 					(extents arguments/extents)
