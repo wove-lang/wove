@@ -1,0 +1,95 @@
+(module scalar_storage_field_reads
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Read declared public scalars through the original active managed native owner.")
+
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../source/types.wove" (only is_builtin_scalar))
+	(use wove-file "../../source/c_records.wove" (only is_c_record))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value native_storage_field_read_kind)))
+	(use wove-file "../fields.wove" (only resolve_field_member))
+	(use wove-file "../../source/bindings.wove" (only (type BindingView)))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_native_storage_owner native_scalar_kind))
+	(use wove-file "../native_owner_types.wove" (only native_owner_declaration))
+	(use wove-file "../function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
+	(use wove-file "../flow.wove" (only (type ScalarStatement)))
+	(use wove-file "../loans.wove" (only runtime_expression find_conflicting_loan loan_conflict_at))
+	(use wove-file "../provenance/context.wove" (only (type ProvenanceContext)))
+	(use wove-file "../value_types.wove" (only value_matches_type))
+	(use wove-file "../syntax.wove" (only entry_at (type EntryRead)))
+
+	(fn plan_native_storage_field (params (source &[]u8) (nodes &[]SourceNode) (index i32) (receiver i32) (member i32) (expected u32) (caller ScalarFunction) (statement i32) (view_start u32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (bindings (mut BindingView)) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
+		(@doc "Keep the exact native field identity while checking the original owner's shared access, without producing a record value or addressable member loan.")
+		(body
+			(let node nodes[index.to-u32])
+			(let owner expressions[receiver.to-u32])
+			(let declaration (call native_owner_declaration owner/type))
+
+			(if
+				(:or?
+					(:not? (call is_native_storage_owner &records owner/type))
+					(:not? (call is_c_record &source &nodes nodes[declaration.to-u32])))
+				(@doc "Pointer owners and opaque storage aliases do not expose a native record view.")
+				(then (return (call entry_at nodes[receiver.to-u32] -1i32 24u32))))
+
+			(let field
+				(call resolve_field_member
+					&source
+					&nodes
+					nodes[receiver.to-u32]
+					nodes[member.to-u32]
+					owner/type
+					&records
+					(&mut bindings)))
+
+			(if field/checked/error.gtz?
+				(@doc "Semantic field lookup preserves the exact declared native type and authored failure span for all caller spellings.")
+				(then (return field/checked)))
+
+			(if (:or? field/buffered (:or? field/extent/known field/extent_node.not-ltz?))
+				(@doc "Pointers and inline arrays need their own lifetime and access contracts; this read grants only scalar values.")
+				(then (return (call entry_at nodes[member.to-u32] -1i32 24u32))))
+
+			(let type field/type)
+			(let native (call native_scalar_kind &records type))
+
+			(if (:not? (:or? (call is_builtin_scalar type) (:and? native.gtz? (:lt? native 5u8))))
+				(@doc "The existing canonical numeric scalar types copy as values; nested records, owners and borrowed representations remain closed.")
+				(then (return (call entry_at nodes[member.to-u32] -1i32 24u32))))
+
+			(if (:not? (call value_matches_type expected type))
+				(@doc "The consumer must accept the exact declared field type, including native typedef identity.")
+				(then (return (call entry_at node -1i32 24u32))))
+
+			(let conflict
+				(call find_conflicting_loan
+					&nodes
+					&expressions
+					&statements
+					index
+					statement
+					owner/target
+					(:eq? owner/kind 6u32)
+					-1i32
+					false
+					&records
+					&parameters
+					(&mut loan_context)))
+
+			(if conflict/present
+				(@doc "A field read is a shared access to the whole native owner and cannot overlap an earlier exclusive loan.")
+				(then (return (call loan_conflict_at nodes[receiver.to-u32] conflict))))
+
+			(let-mut read
+				(call runtime_expression
+					native_storage_field_read_kind
+					type
+					node
+					receiver
+					caller
+					view_start))
+			(:set read/auxiliary_first read/target)
+			(:set read/target field/target)
+			(:set expressions index.to-u32 read)
+			(return (call entry_at node index 0u32)))))

@@ -1210,6 +1210,35 @@ For example, a project bridge can declare the actual `regerror` arguments with
 `c-ext-init-read preg` and independently nullable `preg` and output buffer;
 failed `regcomp` does not thereby authorize `regexec` or `regfree`.
 
+An authored native `struct` may combine its public field declarations with the
+existing managed-storage lifecycle metadata. For example, inside a project
+`<regex.h>` bridge that imports canonical `<stddef.h>` `Size`:
+
+```wove
+(struct Regex (@pragma (c-ext-owned (drop regfree) storage))
+  (c-type "regex_t") (fields (re_nsub Size)))
+```
+
+This is one canonical native storage owner. `native:alloc`, native initialization,
+moves, helper loans and cleanup keep the original object and its native address;
+it does not also acquire a copyable record representation or a field-only payload.
+`regex/re_nsub` and `(struct:get regex re_nsub)` read the declared scalar through a
+const pointer only while that owner is active. The result retains the exact
+declared type, including native typedef identity. Imported owner and field-type
+aliases and shared/mutable helper owner parameters use the same field lookup.
+These immediate scalar reads obey whole-owner shared/exclusive access rules and
+finish before subsequent ownership transfer or mutation.
+
+Allocation and a failed-only initialization do not authorize ordinary field reads.
+A moved or consumed binding remains unusable, and a declaration permitting a
+native diagnostic consumer to inspect failed initialization does not grant field
+access. Field reads do not activate the owner or change destructor obligations.
+Pointer and inline-array fields, nested record values, member addresses, member
+writes and pre-initialization preparation retain their separate unsupported
+contracts. Managed native storage remains unavailable as an implicitly copyable
+native aggregate or ordinary owning array element. Clang owns native field
+existence, type compatibility and representation; Wove trusts the authored bridge.
+
 Checked function signatures and exact formal queries expose shared and mutable
 native storage parameters as `reference` descriptors with a canonical
 `native_owner` element and `storage: true`. Imported aliases retain the defining

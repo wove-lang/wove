@@ -4,330 +4,484 @@
 	(@doc "Resolve record field projections and track whether the original owner path is still live.")
 
 	(use wove-file "../diagnostics/context.wove" (only no_nominal_type_facts))
-
 	(use wove-file "../source/bindings.wove" (only (type BindingView)))
-
-	(use wove-file "../ir/expression/kinds.wove" (only
-		(value field_projection_kind)
-		(value pending_field_read)))
-
+	(use wove-file "../ir/expression/kinds.wove" (only (value field_projection_kind) (value pending_field_read)))
 	(use wove-file "./fields/reference.wove" (only unresolved_struct_field_at))
-
 	(use wove-file "../source/array_extent.wove" (only no_array_extent (type ArrayExtent)))
-
 	(use wove-file "./optional/types.wove" (only is_optional_record_layout))
-
+	(use wove-file "./native_owner_types.wove" (only is_native_owner native_owner_declaration))
+	(use wove-file "../source/c_records.wove" (only is_c_record read_c_record))
 	(use wove-file "./expression_rows.wove" (only (type ScalarExpression) expression_row is_indexed_record_place))
-
 	(use wove-file "../diagnostics/context.wove" (only no_source_location no_call_arity))
-
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
-
-
 	(use wove-file "../source/c_records.wove" (only read_c_inline_field c_pointer_field_kind (value cstrs_field_kind) (value nullable_cstr_field_kind)))
-
 	(use wove-file "./optional/types.wove" (only optional_record_type))
-
 	(use wove-file "../source/receiver_words.wove" (only checked_receiver_separator))
-
 	(use wove-file "../source/module.wove" (only form_parts))
-
-	(use wove-file "./syntax.wove" (only no_builtin_mismatch entry_at entry_form entry_keyword is_scalar_name array_operation
-		(value receiver_operation_kind) (value buffered_cstrs_type) (type EntryRead)))
-
+	(use wove-file "./syntax.wove" (only no_builtin_mismatch entry_at entry_form entry_keyword is_scalar_name array_operation (value receiver_operation_kind) (value buffered_cstrs_type) (type EntryRead)))
 	(use wove-file "./loans.wove" (only writable_place buffered_field_projection (value native_inline_projection_tag)))
-
 	(use wove-file "./flow.wove" (only (type ScalarStatement)))
-
 	(use wove-file "./control.wove" (only unavailable_owner_site unavailable_owner_reason))
-
-	(use wove-file "./conditional.wove" (only is_pending_value ))
-
+	(use wove-file "./conditional.wove" (only is_pending_value))
 	(use wove-file "./value_types.wove" (only value_matches_type))
+	(use wove-file "./records.wove" (only record_receiver_type is_record_type is_owning_record record_index is_exclusive_carrier is_writable_slice is_mutable_place_reference is_fixed_array is_enum_layout find_member is_buffered_record is_native_record native_field_type member_value_type typed_slice_type is_typed_slice slice_element_type native_scalar_kind is_shared_wove_reference native_owner_layout_index is_native_storage_owner (type ScalarRecord)))
 
-	(use wove-file "./records.wove" (only record_receiver_type is_record_type is_owning_record record_index
-		is_exclusive_carrier is_writable_slice is_mutable_place_reference is_fixed_array is_enum_layout find_member is_buffered_record is_native_record native_field_type member_value_type
-		typed_slice_type is_typed_slice slice_element_type native_scalar_kind is_shared_wove_reference (type ScalarRecord)))
-
-	(fn read_field_projection
-		(@doc `Validate one projection before using its receiver or the field's name.`)
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode))
-		(returns EntryRead)
+	(fn read_field_projection (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns EntryRead)
+		(@doc "Validate one projection before using its receiver or the field's name.")
 		(body
 			(let form (call entry_form &source &nodes node 52u32 24u32))
-			(if form/error.gtz (then (return form)))
+			(if form/error.gtz?
+				(then (return form)))
 			(let receiver form/operand)
-			(if
+
+			(if receiver.ltz?
 				(@doc "A projection needs a receiver before its field name.")
-				receiver.ltz
 				(then (return (call entry_at node -1i32 24u32))))
+
 			(let member nodes[receiver.to-u32]/next_sibling)
-			(if
+
+			(if (:or? member.ltz? nodes[member.to-u32]/next_sibling.not-ltz?)
 				(@doc "Require exactly one field name after the receiver.")
-				(member.ltz.or
-					(i32:not-ltz nodes[member.to-u32]/next_sibling))
 				(then (return (call entry_at node -1i32 24u32))))
+
 			(return form)))
 
-	(fn check_owned_record_path
+	(fn check_owned_record_path (params (nodes &[]SourceNode) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (node SourceNode) (binding ScalarExpression) (place i32) (index i32) (statement i32) (ancestor_only bool)) (returns EntryRead)
 		(@doc "Diagnose an unavailable owning record or projected member.")
-		(params (nodes &[]SourceNode) (records &[]ScalarRecord) (statements &[]ScalarStatement)
-			(expressions &[]ScalarExpression) (node SourceNode) (binding ScalarExpression)
-			(place i32) (index i32) (statement i32) (ancestor_only bool))
-		(returns EntryRead)
 		(body
-			(if
+			(if (:and? (:eq? binding/kind 6u32) (call is_owning_record &records binding/type))
 				(@doc "Only a local owning record can have fields transferred out of it.")
-				((binding/kind.eq 6u32).and
-					(call is_owning_record &records binding/type))
 				(then
-					(let moved (call unavailable_owner_site &nodes &statements
-						&expressions binding/target place false ancestor_only index statement))
-					(if
+					(let moved
+						(call unavailable_owner_site
+							&nodes
+							&statements
+							&expressions
+							binding/target
+							place
+							false
+							ancestor_only
+							index
+							statement))
+
+					(if (:lt? -1i32 moved)
 						(@doc "Keep the attempted use and the origin of the unavailable slot.")
-						(-1i32.lt moved)
-						(then (return (EntryRead:new (nominal_types (call no_nominal_type_facts)) (operand -1i32) (start node/start)
-							(end node/end) (error 39u32) (related moved)
-							(reason (call unavailable_owner_reason expressions[moved.to-u32]/kind)) (binding binding/target) (arity (call no_call_arity)) (mismatch (call no_builtin_mismatch)) (integer_type 0u32) (declaration_location (call no_source_location))))))))
+						(then
+							(return
+								(EntryRead:new
+									(nominal_types (call no_nominal_type_facts))
+									(operand -1i32)
+									(start node/start)
+									(end node/end)
+									(error 39u32)
+									(related moved)
+									(reason
+										(call unavailable_owner_reason
+											expressions[moved.to-u32]/kind))
+									(binding binding/target)
+									(arity (call no_call_arity))
+									(mismatch (call no_builtin_mismatch))
+									(integer_type 0u32)
+									(declaration_location (call no_source_location))))))))
+
 			(return (call entry_at node index 0u32))))
 
 	(struct FieldMember
 		(@doc "Resolve a record member's type and storage target with the bounds information for a subsequent access.")
-		(fields (type u32) (target i32) (extent ArrayExtent) (extent_node i32) (buffered bool) (checked EntryRead)))
+		(fields
+			(type u32)
+			(target i32)
+			(extent ArrayExtent)
+			(extent_node i32)
+			(buffered bool)
+			(checked EntryRead)))
 
-	(fn field_member_failure
+	(fn field_member_failure (params (site SourceNode) (error u32)) (returns FieldMember)
 		(@doc "Retain the rejected receiver or member span before checking the requested operation.")
-		(params (site SourceNode) (error u32))
-		(returns FieldMember)
 		(body
-			(return (FieldMember:new (type 0u32) (target -1i32) (extent (call no_array_extent)) (extent_node -1i32)
-				(buffered false) (checked (call entry_at site -1i32 error))))))
+			(return
+				(FieldMember:new
+					(type 0u32)
+					(target -1i32)
+					(extent (call no_array_extent))
+					(extent_node -1i32)
+					(buffered false)
+					(checked (call entry_at site -1i32 error))))))
 
-	(fn resolve_field_member
+	(fn resolve_field_member (params (source &[]u8) (nodes &[]SourceNode) (reference SourceNode) (name SourceNode) (receiver_type u32) (records &[]ScalarRecord) (bindings (mut BindingView))) (returns FieldMember)
 		(@doc "Look up the exact member type and its lowering information without reading the receiver.")
-		(params (source &[]u8) (nodes &[]SourceNode)
-			(reference SourceNode) (name SourceNode) (receiver_type u32)
-			(records &[]ScalarRecord) (bindings (mut BindingView)))
-		(returns FieldMember)
 		(body
 			(let type (call record_receiver_type receiver_type))
-			(if
+			(let storage (call is_native_owner type))
+
+			(if (:and? (:not? (call is_record_type type)) storage.not?)
 				(@doc "Only a record layout can expose named members.")
-				((call is_record_type type).not)
 				(then (return (call field_member_failure reference 24u32))))
-			(let layout records[(call record_index type).to-u32])
+
+			(let-mut owner_row -1i32)
+
+			(if storage
+				(@doc "A managed native struct keeps its existing canonical owner layout; an opaque storage or pointer owner exposes no public fields.")
+				(then
+					(if
+						(:or?
+							(:not? (call is_native_storage_owner &records type))
+							(:not?
+								(call is_c_record
+									&source
+									&nodes
+									nodes[(:to-u32 (call native_owner_declaration type))])))
+						(@doc "Only an authored native struct can declare field names on an owner.")
+						(then (return (call field_member_failure reference 24u32))))
+
+					(:set owner_row (call native_owner_layout_index &records type)))
+				(else (:set owner_row (call record_index type))))
+
+			(let layout records[owner_row.to-u32])
+			(let-mut first layout/first)
+			(let-mut count layout/count)
+
+			(if storage
+				(@doc "Use the original declared field rows without creating an unmanaged layout or copying native storage.")
+				(then
+					(let fields
+						(call read_c_record
+							&source
+							&nodes
+							nodes[(:to-u32 (call native_owner_declaration type))]))
+					(:set first fields/first)
+					(:set count fields/count)))
+
 			(if
+				(:or?
+					(call is_optional_record_layout layout)
+					(:or? (call is_fixed_array layout) (call is_enum_layout layout)))
 				(@doc "Fixed arrays and enums do not expose named record fields.")
-				((call is_optional_record_layout layout).or ((call is_fixed_array layout).or (call is_enum_layout layout)))
 				(then (return (call field_member_failure reference 24u32))))
-			(let field (call find_member &source &nodes
-				layout/first layout/count name))
+
+			(let field (call find_member &source &nodes first count name))
 			(let target field/ordinal)
-			(if
+
+			(if target.ltz?
 				(@doc "A completed missing-field lookup preserves its identifier span and any ordinary Wove struct declaration.")
-				target.ltz
 				(then
 					(let-mut failed (call field_member_failure name 34u32))
-					(failed/checked.set (call unresolved_struct_field_at &source &nodes layout name))
+					(:set
+						failed/checked
+						(call unresolved_struct_field_at &source &nodes layout name))
 					(return failed)))
+
 			(let row field/row)
 			(let node nodes[row.to-u32])
 			(let checked (call entry_at name row 0u32))
-			(if
+
+			(if (:and? (:not? (call is_native_record layout)) storage.not?)
 				(@doc "Wove members are resolved in the defining layout's scope.")
-				((call is_native_record layout).not)
 				(then
-					(let result (call member_value_type &source &nodes
-						&records (&mut bindings) layout node))
-					(return (FieldMember:new (type result) (target target)
-						(extent (call no_array_extent)) (extent_node -1i32) (buffered false) (checked checked)))))
+					(let result
+						(call member_value_type &source &nodes &records (&mut bindings) layout node))
+					(return
+						(FieldMember:new
+							(type result)
+							(target target)
+							(extent (call no_array_extent))
+							(extent_node -1i32)
+							(buffered false)
+							(checked checked)))))
+
 			(let native_target node/first_child)
 			(let field_parts (call form_parts &source &nodes node))
 			(let operand nodes[field_parts/operands.to-u32])
 			(let pointer (call c_pointer_field_kind &source &nodes operand))
-			(if
+
+			(if pointer.gtz?
 				(@doc "A bounded native pointer field advertises its shared descriptor type.")
-				pointer.gtz
 				(then
 					(let-mut result 34u32)
-					(if (pointer.eq cstrs_field_kind) (then (result.set buffered_cstrs_type)))
-					(if
+					(if (:eq? pointer cstrs_field_kind)
+						(then (:set result buffered_cstrs_type)))
+
+					(if (:eq? pointer nullable_cstr_field_kind)
 						(@doc "Nullable text materializes the same canonical ordinary readonly byte option used by user helpers.")
-						(pointer.eq nullable_cstr_field_kind)
-						(then (result.set (call optional_record_type &records 34u32))))
-					(return (FieldMember:new (type result) (target native_target)
-						(extent (call no_array_extent)) (extent_node -1i32) (buffered true) (checked checked)))))
+						(then (:set result (call optional_record_type &records 34u32))))
+
+					(return
+						(FieldMember:new
+							(type result)
+							(target native_target)
+							(extent (call no_array_extent))
+							(extent_node -1i32)
+							(buffered true)
+							(checked checked)))))
+
 			(let inline (call read_c_inline_field &source &nodes operand))
 			(let extent inline/extent)
 			(let-mut result 34u32)
-			(if
+
+			(if (:and? (:or? extent/known inline/extent_node.not-ltz?) inline/native_element)
 				(@doc "A native scalar array keeps its element's defining alias in a typed immediate view.")
-				((extent/known.or inline/extent_node.not-ltz).and inline/native_element)
 				(then
 					(let element (call native_field_type &source &nodes &records layout row))
 					(let scalar (call native_scalar_kind &records element))
-					(if (scalar.eqz.or (scalar.gt 4u8)) (then (return (call field_member_failure nodes[inline/element.to-u32] 23u32))))
-					(result.set (call typed_slice_type element false))))
-			(if
-				(@doc "A native scalar or record field uses the defining C bridge's checked type.")
-				((extent/known.or inline/extent_node.not-ltz).not)
-				(then (result.set (call native_field_type &source &nodes
-					&records layout row))))
-			(return (FieldMember:new (type result) (target native_target)
-				(extent extent) (extent_node inline/extent_node) (buffered false) (checked checked)))))
+					(if (:or? scalar.eqz? (:gt? scalar 4u8))
+						(then
+							(return (call field_member_failure nodes[inline/element.to-u32] 23u32))))
+					(:set result (call typed_slice_type element false))))
 
-	(fn plan_c_inline_field
+			(if (:not? (:or? extent/known inline/extent_node.not-ltz?))
+				(@doc "A native scalar or record field uses the defining C bridge's checked type.")
+				(then (:set result (call native_field_type &source &nodes &records layout row))))
+
+			(return
+				(FieldMember:new
+					(type result)
+					(target native_target)
+					(extent extent)
+					(extent_node inline/extent_node)
+					(buffered false)
+					(checked checked)))))
+
+	(fn plan_c_inline_field (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (records &[]ScalarRecord) (index i32) (receiver i32) (binding ScalarExpression) (field i32) (extent ArrayExtent) (extent_node i32) (field_type u32) (expected u32) (expressions (mut []ScalarExpression))) (returns EntryRead)
 		(@doc "Lend the original native scalar storage only to the immediately enclosing checked array access.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)
-			(records &[]ScalarRecord) (index i32) (receiver i32) (binding ScalarExpression)
-			(field i32) (extent ArrayExtent) (extent_node i32) (field_type u32) (expected u32)
-			(expressions (mut []ScalarExpression)))
-		(returns EntryRead)
 		(body
 			(let parent nodes[node/parent.to-u32])
 			(let parts (call form_parts &source &nodes parent))
-			(let-mut kind (call entry_keyword &source &nodes
-				parts/head))
-			(if
+			(let-mut kind (call entry_keyword &source &nodes parts/head))
+
+			(if (:eq? kind receiver_operation_kind)
 				(@doc "The inline member has an array receiver type. Read its parent's canonical array operation.")
-				(kind.eq receiver_operation_kind)
 				(then
 					(let head nodes[parts/head.to-u32])
-					(let dot (call checked_receiver_separator &source head/start head/end head/kind))
-					(kind.set (call array_operation &source dot/value.inc head/end))))
-			(let write (kind.eq 40u32))
-			(let access (write.or ((kind.eq 36u32).or (kind.eq 37u32))))
-			(if
+					(let dot
+						(call checked_receiver_separator &source head/start head/end head/kind))
+					(:set kind (call array_operation &source dot/value.inc head/end))))
+
+			(let write (:eq? kind 40u32))
+			(let access (:or? write (:or? (:eq? kind 36u32) (:eq? kind 37u32))))
+
+			(if (:not? (:and? access (:eq? parts/operands index)))
 				(@doc "The descriptor never escapes as a standalone value or an implicit loan.")
-				((access.and (parts/operands.eq index)).not)
 				(then (return (call entry_at node -1i32 24u32))))
+
 			(let origin binding/kind)
-			(let declared ((origin.eq 6u32).or (origin.eq 2u32)))
-			(if
+			(let declared (:or? (:eq? origin 6u32) (:eq? origin 2u32)))
+
+			(if declared.not?
 				(@doc "A native member must remain in the caller's named record or its existing reference.")
-				declared.not
 				(then (return (call entry_at nodes[receiver.to-u32] -1i32 24u32))))
-			(if
+
+			(if (:and? write (:not? (call writable_place binding)))
 				(@doc "Updating an inline member needs mutable record storage or an exclusive record reference.")
-				(write.and ((call writable_place binding).not))
 				(then (return (call entry_at nodes[receiver.to-u32] -1i32 37u32))))
+
 			(let-mut type field_type)
-			(if
+
+			(if write
 				(@doc "A store changes only descriptor permission, retaining the exact native element identity.")
-				write
 				(then
-					(type.set 38u32)
-					(if
+					(:set type 38u32)
+
+					(if (call is_typed_slice field_type)
 						(@doc "The typed descriptor changes permission without erasing its nominal element.")
-						(call is_typed_slice field_type)
-						(then (type.set (call typed_slice_type
-							(call slice_element_type &records field_type) true))))))
-			(if
+						(then
+							(:set
+								type
+								(call typed_slice_type
+									(call slice_element_type &records field_type)
+									true))))))
+
+			(if (:not? (call value_matches_type expected type))
 				(@doc "Require the access planner's readable or writable descriptor expectation.")
-				((call value_matches_type expected type).not)
 				(then (return (call entry_at node -1i32 24u32))))
+
 			(let-mut symbol -1i32)
-			(if
+
+			(if extent_node.not-ltz?
 				(@doc "Only a symbolic extent retains a source operand in the descriptor; literal lengths remain immediate.")
-				extent_node.not-ltz
-				(then (symbol.set extent_node)))
-			(expressions.set index.to-u32
-				(ScalarExpression:new (kind field_projection_kind) (type type) (target field)
-					(first receiver) (start 0u32) (end 0u32) (negative false)
-					(borrowed_owner false) (mutable_place false) (projection receiver)
-					(auxiliary_first symbol) (auxiliary_second native_inline_projection_tag) (extent_check -1i32) (word 0u32) (array_extent extent)
-					(bytes_start 0u32) (bytes_end 0u32)
-					(path_start 0u32) (path_end 0u32) (path_selected false)))
+				(then (:set symbol extent_node)))
+
+			(:set
+				expressions
+				index.to-u32
+				(ScalarExpression:new
+					(kind field_projection_kind)
+					(type type)
+					(target field)
+					(first receiver)
+					(start 0u32)
+					(end 0u32)
+					(negative false)
+					(borrowed_owner false)
+					(mutable_place false)
+					(projection receiver)
+					(auxiliary_first symbol)
+					(auxiliary_second native_inline_projection_tag)
+					(extent_check -1i32)
+					(word 0u32)
+					(array_extent extent)
+					(bytes_start 0u32)
+					(bytes_end 0u32)
+					(path_start 0u32)
+					(path_end 0u32)
+					(path_selected false)))
 			(return (call entry_at node index 0u32))))
 
-	(fn plan_field_read
-		(@doc `Resolve one field of an already checked receiver and retain its exact type and ordinal.`)
-		(params (source &[]u8) (nodes &[]SourceNode)
-			(index i32) (receiver i32) (expected u32) (bindings (mut BindingView))
-			(records &[]ScalarRecord) (expressions (mut []ScalarExpression)))
-		(returns EntryRead)
+	(fn plan_field_read (params (source &[]u8) (nodes &[]SourceNode) (index i32) (receiver i32) (expected u32) (bindings (mut BindingView)) (records &[]ScalarRecord) (expressions (mut []ScalarExpression))) (returns EntryRead)
+		(@doc "Resolve one field of an already checked receiver and retain its exact type and ordinal.")
 		(body
 			(let node nodes[index.to-u32])
 			(let reference nodes[receiver.to-u32])
 			(let member reference/next_sibling)
 			(let name nodes[member.to-u32])
-			(if
+
+			(if (:not? (call is_scalar_name &source name))
 				(@doc "Field selection uses a bare identifier.")
-				((call is_scalar_name &source name).not)
 				(then (return (call entry_at name -1i32 34u32))))
+
 			(let value expressions[receiver.to-u32])
-			(if
+
+			(if (call is_pending_value value/kind)
 				(@doc "Wait for the receiver's exact result type before selecting its field.")
-				(call is_pending_value value/kind)
 				(then
-					(expressions.set index.to-u32
-						(call expression_row pending_field_read expected -1i32 receiver 0u32 0u32 false))
+					(:set
+						expressions
+						index.to-u32
+						(call expression_row
+							pending_field_read
+							expected
+							-1i32
+							receiver
+							0u32
+							0u32
+							false))
 					(return (call entry_at node index 0u32))))
+
 			(let type (call record_receiver_type value/type))
-			(if
+
+			(if (:not? (call is_record_type type))
 				(@doc "A resolved field receiver must name a record layout.")
-				((call is_record_type type).not)
 				(then (return (call entry_at reference -1i32 24u32))))
+
 			(let kind value/kind)
-			(let named ((kind.eq 6u32).or (kind.eq 2u32)))
+			(let named (:or? (:eq? kind 6u32) (:eq? kind 2u32)))
+
 			(if
+				(:and?
+					(call is_owning_record &records type)
+					(:not?
+						(:or?
+							(call is_indexed_record_place value)
+							(:or? named (:and? (:eq? kind 52u32) value/projection.not-ltz?)))))
 				(@doc "An owning receiver needs a named place, a checked indexed address, or a projection of that storage.")
-				((call is_owning_record &records type).and
-					(((call is_indexed_record_place value).or (named.or
-						((kind.eq 52u32).and value/projection.not-ltz))).not))
 				(then (return (call entry_at reference -1i32 24u32))))
-			(let field (call resolve_field_member &source &nodes
-				reference name value/type &records (&mut bindings)))
+
+			(let field
+				(call resolve_field_member
+					&source
+					&nodes
+					reference
+					name
+					value/type
+					&records
+					(&mut bindings)))
 			(let checked field/checked)
-			(if checked/error.gtz (then (return checked)))
+			(if checked/error.gtz?
+				(then (return checked)))
 			(let target field/target)
 			(let result field/type)
-			(if
+
+			(if field/buffered
 				(@doc "Only a present caller-backed record can lend a native pointer field.")
-				field/buffered
 				(then
-					(if
+					(if (:not? (:and? named (call is_buffered_record value/type)))
 						(@doc "A named unwrapped view supplies the original scratch bounds for pointer fields.")
-						((named.and (call is_buffered_record value/type)).not)
 						(then (return (call entry_at name -1i32 24u32))))
+
 					(if
+						(:not?
+							(:or? (:eq? expected 42u32) (call value_matches_type expected result)))
 						(@doc "A pointer field yields only a shared byte view or an immutable table binding.")
-						(((expected.eq 42u32).or
-							(call value_matches_type expected result)).not)
 						(then (return (call entry_at node -1i32 24u32))))
-					(expressions.set index.to-u32
+
+					(:set
+						expressions
+						index.to-u32
 						(call buffered_field_projection result target receiver 0i32 0u32 0u32))
 					(return (call entry_at node index 0u32))))
+
 			(let extent field/extent)
-			(if
+
+			(if (:or? extent/known field/extent_node.not-ltz?)
 				(@doc "Keep inline scalar elements in native storage and run the original access and permission checks.")
-				(extent/known.or field/extent_node.not-ltz)
-				(then (return (call plan_c_inline_field &source &nodes
-					node &records index receiver value target extent field/extent_node result expected (&mut expressions)))))
-			(let layout records[(call record_index type).to-u32])
-			(if
-				(@doc "A destination discovers the exact field type. A read must match its expected type.")
-				(expected.not-eqz.and
-					(bool:not (bool:or (call value_matches_type expected result)
-						(bool:and (expected.eq 42u32) ((call is_shared_wove_reference &records result).or
-							((call is_exclusive_carrier &records type).and ((call is_writable_slice result).or (call is_mutable_place_reference result))))))))
-				(then (return (call entry_at node -1i32 24u32))))
-			(let-mut root -1i32)
-			(if
-				(@doc "Wove fields of a named place retain its root for loan checking and direct emission.")
-				((call is_native_record layout).not)
 				(then
-					(if
+					(return
+						(call plan_c_inline_field
+							&source
+							&nodes
+							node
+							&records
+							index
+							receiver
+							value
+							target
+							extent
+							field/extent_node
+							result
+							expected
+							(&mut expressions)))))
+
+			(let layout records[(:to-u32 (call record_index type))])
+
+			(if
+				(:and?
+					expected.nez?
+					(:not?
+						(:or?
+							(call value_matches_type expected result)
+							(:and?
+								(:eq? expected 42u32)
+								(:or?
+									(call is_shared_wove_reference &records result)
+									(:and?
+										(call is_exclusive_carrier &records type)
+										(:or?
+											(call is_writable_slice result)
+											(call is_mutable_place_reference result))))))))
+				(@doc "A destination discovers the exact field type. A read must match its expected type.")
+				(then (return (call entry_at node -1i32 24u32))))
+
+			(let-mut root -1i32)
+
+			(if (:not? (call is_native_record layout))
+				(@doc "Wove fields of a named place retain its root for loan checking and direct emission.")
+				(then
+					(if (:or? named (call is_indexed_record_place value))
 						(@doc "A parameter, local, or checked indexed address starts the emitted field path.")
-						(named.or (call is_indexed_record_place value))
-						(then (root.set receiver))
-						(else (root.set value/projection)))))
-			(expressions.set index.to-u32
-				(ScalarExpression:new (kind field_projection_kind) (type result) (target target)
-					(first receiver) (start 0u32) (end 0u32) (negative false)
-					(borrowed_owner false) (mutable_place false) (projection root)
-					(auxiliary_first 0i32) (auxiliary_second 0i32) (extent_check -1i32) (word 0u32) (array_extent (ArrayExtent:new (known false) (value 0u32)))
-					(bytes_start 0u32) (bytes_end 0u32)
-					(path_start 0u32) (path_end 0u32) (path_selected false)))
-			(return (call entry_at node index 0u32))))
-)
+						(then (:set root receiver))
+						(else (:set root value/projection)))))
+
+			(:set
+				expressions
+				index.to-u32
+				(ScalarExpression:new
+					(kind field_projection_kind)
+					(type result)
+					(target target)
+					(first receiver)
+					(start 0u32)
+					(end 0u32)
+					(negative false)
+					(borrowed_owner false)
+					(mutable_place false)
+					(projection root)
+					(auxiliary_first 0i32)
+					(auxiliary_second 0i32)
+					(extent_check -1i32)
+					(word 0u32)
+					(array_extent (ArrayExtent:new (known false) (value 0u32)))
+					(bytes_start 0u32)
+					(bytes_end 0u32)
+					(path_start 0u32)
+					(path_end 0u32)
+					(path_selected false)))
+			(return (call entry_at node index 0u32)))))

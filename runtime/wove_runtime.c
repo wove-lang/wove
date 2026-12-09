@@ -888,6 +888,13 @@ void *wvrt_c_storage_data(wvrt_c_storage *wvrt_storage) {
 	return wvrt_storage->wvrt_data;
 }
 
+// Read a public scalar from the same native allocation only while its owner is active.
+const void *wvrt_c_storage_active_data(wvrt_c_storage *wvrt_storage,
+	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
+	wvrt_c_storage_access(wvrt_storage, 0, wvrt_file, wvrt_start, wvrt_end);
+	return wvrt_storage->wvrt_data;
+}
+
 // Parent scope cleanup ignores inactive and already consumed owners.
 _Bool wvrt_c_storage_active(const wvrt_c_storage *wvrt_storage) {
 	return wvrt_storage != NULL && wvrt_storage->wvrt_active;

@@ -235,6 +235,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Terminated original input | `(@pragma (c-ext-cstr-view text))`; shared `u8` or authored native `char` view contains NUL within its extent. Add `c-ext-nullable` for explicit absence. |
 | Owned handle | `(type File (@pragma (c-ext-owned (drop fclose))) (c-type "FILE *"))`. |
 | Read diagnostics after initialization | `(c-ext-init-read object)` on a fixed native function’s `&Storage` formal permits reads after a completed successful or failed initialization attempt; add `c-ext-nullable` for explicit `null`. |
+| Managed native scalar field | Combine native `struct` fields with `c-ext-owned ... storage`; `owner/field` reads the declared scalar from the active native object. |
 | Native array call bound | `(c-ext-array buffer COUNT)` accepts a literal, integer parameter or selected native integer constant. Parameter names win; imported constant aliases keep the original C name. Present capacity is checked before C without narrowing. Add `(c-ext-nullable buffer)` on a fixed prototype to also accept explicit `null`. |
 | Null only at zero count | Pair `(c-ext-nullable-when-zero buffer count)` with `(c-ext-array buffer count)` on a fixed prototype. The same by-value integer formal must be zero for explicit null; present views retain capacity and loan checks. |
 | Helper borrows | `&Sample` / `(mut Sample)` lend an exact native value or owner; forward with `&` / `&mut`. |
