@@ -20,10 +20,12 @@
 	(use wove-file "../provenance/lifetime.wove" (only loans_outlive_local))
 	(use wove-file "../provenance/evaluation.wove" (only evaluated_provenance))
 	(use wove-file "../provenance/call.wove" (only completed_readonly_lender))
-	(use wove-file "../records.wove" (only (type ScalarRecord) place_reference_target required_output_slot_reference is_optional_output_slot_reference))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_scoped_native_value place_reference_target required_output_slot_reference is_optional_output_slot_reference))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../flow.wove" (only (type ScalarStatement)))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../scoped_native/values.wove" (only completed_scoped_native_lender))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value c_null_argument_kind)))
 
 	(fn seed_output_slots (params (context (mut ProvenanceContext))) (returns bool)
 		(@doc "Output-only formals enter without readable contents. Each branch independently tracks its first guaranteed write in the existing flow map.")
@@ -364,6 +366,15 @@
 						(@doc "Other call sites retain independent evaluated operands and effects.")
 						(then (continue)))
 
+					(if
+						(:and?
+							(call is_scoped_native_value
+								&records
+								(call place_reference_target &records effect/reference))
+							(:eq? expressions[effect/argument.to-u32]/kind c_null_argument_kind))
+						(@doc "An admitted explicit native null has no slot address or write; ordinary source operands have already evaluated exactly once.")
+						(then (continue)))
+
 					(let captured (call evaluated_provenance &context/evaluation effect/argument))
 					(let pointer (call provenance_value &context/values captured))
 
@@ -465,12 +476,28 @@
 					(let payload (call place_reference_target &records effect/reference))
 					(let lender (call provenance_value &context/values source))
 
-					(if (:ne? lender/type payload)
+					(if
+						(:and?
+							(:not? (call is_scoped_native_value &records payload))
+							(:ne? lender/type payload))
 						(@doc "The evaluated lender retains its exact complete readonly descriptor identity.")
 						(then (return false)))
 
 					(let completed
-						(call completed_readonly_lender (&mut context) &records source payload))
+						(if (call is_scoped_native_value &records payload)
+							(@doc "The checked fixed native effect publishes the same opaque actual-lender substitution as a direct marked result.")
+							(then
+								(call completed_scoped_native_lender
+									(&mut context)
+									&records
+									source
+									payload))
+							(else
+								(call completed_readonly_lender
+									(&mut context)
+									&records
+									source
+									payload))))
 
 					(if completed/known.not?
 						(@doc "Unknown backing cannot be published merely because a callee promises a write.")
