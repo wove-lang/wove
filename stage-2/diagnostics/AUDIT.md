@@ -1896,13 +1896,14 @@ existing primary-only structured contract.
 
 Reason 112 (`returns.unexpected_operand`) belongs only to the existing
 `allow_from=false` rejection after the first result operand and returns metadata
-have been read. Callable, discovered-test and operation-requirement contexts
-retain their complete authored returns primary and Source23. Help states the
+have been read. Reached callable and discovered-test contexts retain their
+complete authored returns primary and Source23. The separate earlier source
+guard for malformed operation requirements remains generic Source23. Help states the
 one-result `(returns Type)` shape in this context; named borrowed-return modes
-keep their permitted from clauses and completed reasons108–110 unchanged.
+keep their permitted from clauses and completed reasons 108–110 unchanged.
 
 Only the captured reason crosses local callable syntax/shape/read records and
-requirement failures. Deferred callable failures keep that cause in their closed
+test discovery results. Deferred callable failures keep that cause in their closed
 nonemitting failure row, keyed by the original written signature; canonical
 callable identities and successful layouts remain unchanged. No renderer looks
 up a signature, reparses a clause, infers a count/type or borrows provenance from
