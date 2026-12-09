@@ -2111,3 +2111,31 @@ generic; only complete single-operand forms consume the new witness. Four existi
 ordinary parameter leaves in child-name, parameter-form, duplicate-parameter and
 return-origin suites gain this explanation; their earlier/later structural,
 metadata, ownership and result-origin precedence remains unchanged.
+
+
+## Fixed argument borrow forms (#2664)
+
+- Reason 123 `argument_borrow_form` / `call.argument_borrow_form` marks only
+  the existing plan_view borrow opening or exactly-one-storage-operand rejection.
+  Other read_borrow_source callers, metadata failures and later storage/type
+  checks keep their separate causes and original primaries. No operand lookup
+  completes merely because this pre-resolution shape guard rejected it.
+- A dedicated fieldless BorrowPermission (None/Shared/Exclusive) adds one
+  four-byte nonowning field to EntryRead and DiagnosticContext. The actual
+  rejecting shared/exclusive guard captures this fact; fresh constructors use
+  None, and the two real EntryRead copy adapters preserve it. Scalar keys,
+  counts, byte offsets and numeric diagnostic codes never encode permission.
+- An error-only bounded zip enriches only the exact argument root of an already
+  published ordinary/native fixed direct-call row and its canonical visible
+  ScalarParameter interval. It retains the actual ordinal, optional written
+  call/formal names and raw Wove annotation. Nested, indirect, worker, variadic,
+  missing/extra-arity and earlier-argument failures supply no borrowed evidence.
+- Fresh nonwarning Source24 normalization requires the selected ordinal and a
+  known typed permission. It clears stale counts, types and unrelated facts;
+  forged reason123 with None stays generic. Optional original snapshots are
+  copied into the owned packet, without a renderer lookup or invented type.
+- Shared advice uses (& value); exclusive advice uses (&mut value). These are
+  existing value forms, independent of the (mut T) type form. The explanation
+  makes no NULL provenance, native compatibility or nullability claim. Completed
+  reasons119/120/121 remain separate; broader #2664 stays open for its remaining
+  non-borrow-form boundaries.
