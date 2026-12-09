@@ -1006,6 +1006,34 @@ keep separate namespaces. Callable and mutable-global imports remain outside
 this bridge-local constant rule.
 
 
+### Terminated original character inputs
+
+`(@pragma (c-ext-cstr-view text))` on a fixed synchronous bridge function lends
+an ordinary shared view through `const char *` after checking that its supplied
+extent contains NUL. The formal is `&[]u8` or a shared view of a resolved Wove
+native alias explicitly declared with `(c-type "char")`. Imported and renamed
+aliases retain their defining identity. Other integer/record elements and
+mutable formals are rejected; arbitrary native typedefs are not classified by
+assumed width or by inspecting C headers. A mutable owner may supply its normal
+shared projection, subject to all existing access and lifetime checks.
+
+The view extent includes its own terminator. The check searches only that
+extent, preserves errno, and passes the original whole-view or subview address.
+It allocates no argument storage, copies nothing and appends nothing. NUL may
+occur before the end: trailing bytes and the original view extent remain
+unchanged. A present empty or unterminated view traps at the authored input
+argument before native code runs, even if neighboring backing contains NUL.
+
+An explicit `(c-ext-nullable text)` may appear in either metadata order. An
+absent argument passes native NULL without scanning storage or adding a loan;
+a present empty view still fails. Without that declaration, null is rejected.
+All operands retain existing single-evaluation, element-identity, lender and
+loan rules. The contract is call-scoped: it grants no writable access, retained
+pointer, borrowed result or output-origin permission. Existing copied
+`c-ext-cstr`, `c-ext-cstr-raw`, static-string and pointer-offset adapters retain
+their separate contracts; they are not implicitly composed with this mode.
+
+
 Native call array bounds use the same canonical native integer constant
 contract: `(c-ext-array buffer COUNT)` accepts a constant in the defining
 bridge, including a bridge-local imported or renamed constant. A same-named

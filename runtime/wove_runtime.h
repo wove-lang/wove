@@ -203,6 +203,9 @@ void wvrt_check_c_bytes(wvrt_slice wvrt_view, int64_t wvrt_size, int64_t wvrt_co
 void wvrt_check_c_array(wvrt_slice wvrt_view, size_t wvrt_element_size, int64_t wvrt_count,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 
+void wvrt_check_c_cstr_view(wvrt_slice wvrt_view,
+	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
+
 // Check the already typed zero comparison before an absent array enters native code.
 void wvrt_check_c_null_array(bool wvrt_zero, int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 
