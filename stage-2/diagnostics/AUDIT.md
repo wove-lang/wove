@@ -1978,3 +1978,25 @@ admission and unknown types, malformed/count paths, raw copying, and original-
 backing view/alias contracts retain their distinct existing behavior. Renderers
 copy bounded snapshots only; no native type/header/prototype validation, source
 reparse or signature rescan is introduced.
+
+
+### #2650 — incompatible c-ext-array DATA formal shape
+
+Reason 117 `bridge.array_parameter_shape` belongs only to the existing false
+`accepts_c_formal` result retained by the recognized `c-ext-array` DATA dispatcher.
+Its array predicate requires an ordinary shared or mutable view without a fixed
+extent and excludes owned byte rows. Existing native element admission, scalar
+alias identity and complete-record handling remain separate authorities; no
+native compatibility is reconstructed from a displayed alias name.
+
+The successful lookup's already-read declaration bounds and original type span
+reuse the existing POD directive witness, selected physical owner and source
+failure route. The owned packet states the static array-view requirement and
+copies only bounded written type, parameter and directive snapshots. Source23,
+its primary and all acceptance and first-failure order remain unchanged.
+
+Unknown-formal115, copying-cstr116, earlier malformed/name/type/count failures,
+later count-formal/native-constant checks, nullable composition, typed caller
+element identity and other bridge modes keep their existing contracts. No new
+formal search, native lookup, renderer parse or broad bridge-mode framework is
+introduced.
