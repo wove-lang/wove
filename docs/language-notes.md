@@ -1335,12 +1335,13 @@ at their containing level. Metadata payloads and fields named `call` retain thei
 layout. The profile field is `format.callLines`; this rule is off by default.
 Enable it explicitly to force every call onto a new line, independently of width.
 
-`wovec format --struct-lines` puts direct struct sections and each entry in
-`fields` on their own lines and surrounds declarations with blank lines between
-sibling sections. An enclosing closer stays attached. It keeps the opening `struct` and name together,
-preserves field order and type spelling, and leaves empty `fields` unchanged.
+`wovec format --struct-lines` puts direct struct and enum sections, each entry in
+`fields`, and each variant in `variants` on their own lines. It surrounds these
+declarations with blank lines between sibling sections. An enclosing closer stays
+attached. The opening tag and name stay together, entry order and payload type
+spelling are preserved, and empty `fields` or `variants` stay empty.
 It applies to Wove and native declarations, including disabled groups, without
-expanding struct-shaped metadata payloads or parameters named `fields`.
+expanding type-shaped metadata payloads or fields named `fields` or `variants`.
 The profile field is `format.structLines`; `--no-struct-lines` overrides a
 profile that enables it.
 
