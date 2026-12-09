@@ -1,53 +1,114 @@
 (module format_doc_spacing
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(@doc "Separate sibling forms that directly own documentation without widening metadata payloads or expression bindings.")
+	(@doc "Separate declaration headers and documented sibling forms without widening metadata payloads or expression bindings.")
 
-	(use wove-file "../scan.wove" (only (type SourceNode) head_matches is_metadata_form))
+	(use wove-file "../scan.wove" (only (type SourceNode) head_matches is_metadata_form declaration_context (value module_head) (value bridge_head)))
 
 	(let doc_head "@doc")
 
-	(fn documented_form
-		(@doc "Recognize directly attached documentation in any operand position while keeping enclosing metadata payloads opaque.")
-		(params (source &[]u8) (nodes &[]SourceNode) (form SourceNode)) (returns bool)
+	(fn declaration_prefix_boundary (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32) (previous u32) (previous_node SourceNode)) (returns bool)
+		(@doc "Separate a real module or C bridge header from its first declaration, keeping adjacent declarations grouped.")
 		(body
-			(if ((form/kind.not-eq 40u32).or form/first_child.ltz) (then (return false)))
-			(if (call is_metadata_form &source &nodes form) (then (return false)))
+			(if
+				(:or
+					(:not-eq kind 40u32)
+					(:or (:ltz node/parent) (call is_metadata_form &source &nodes node)))
+				(@doc "Only ordinary declarations can start the body; metadata stays attached to its container header.")
+				(then (return false)))
+
+			(let owner nodes[(:to-u32 node/parent)])
+
+			(if (:or (:not-eq owner/kind 40u32) (:ltz owner/first_child))
+				(@doc "The synthetic source root has no declaration header to separate.")
+				(then (return false)))
+
+			(let head nodes[(:to-u32 owner/first_child)])
+
+			(if
+				(:not
+					(:and
+						(:or
+							(call head_matches &source head &module_head)
+							(call head_matches &source head &bridge_head))
+						(:not-eqz (call declaration_context &source &nodes node 0u32))))
+				(@doc "Executable blocks, declaration subgroups and opaque examples do not establish module or bridge header boundaries.")
+				(then (return false)))
+
+			(return
+				(:or
+					(:not-eq previous 41u32)
+					(:or
+						(:not-eq previous_node/parent node/parent)
+						(call is_metadata_form &source &nodes previous_node))))))
+
+	(fn documented_form (params (source &[]u8) (nodes &[]SourceNode) (form SourceNode)) (returns bool)
+		(@doc "Recognize directly attached documentation in any operand position while keeping enclosing metadata payloads opaque.")
+		(body
+			(if (:or (:not-eq form/kind 40u32) (:ltz form/first_child))
+				(then (return false)))
+			(if (call is_metadata_form &source &nodes form)
+				(then (return false)))
 			(let-mut owner form/parent)
-			(while
+
+			(while (:gtz owner)
 				(@doc "Example data may contain doc-shaped forms without introducing executable spacing boundaries.")
-				owner.gtz
 				(body
-					(let parent nodes[owner.to-u32])
-					(if (call is_metadata_form &source &nodes parent) (then (return false)))
-					(owner.set parent/parent)))
-			(let-mut child nodes[form/first_child.to-u32]/next_sibling)
-			(while
+					(let parent nodes[(:to-u32 owner)])
+					(if (call is_metadata_form &source &nodes parent)
+						(then (return false)))
+					(:set owner parent/parent)))
+
+			(let-mut child nodes[(:to-u32 form/first_child)]/next_sibling)
+
+			(while (:not-ltz child)
 				(@doc "Only this form's immediate metadata entries document it; nested children retain their separate owners.")
-				child.not-ltz
 				(body
-					(let entry nodes[child.to-u32])
-					(if
+					(let entry nodes[(:to-u32 child)])
+
+					(if (call is_metadata_form &source &nodes entry)
 						(@doc "Attached doc metadata can follow names, operands or other metadata.")
-						(call is_metadata_form &source &nodes entry)
 						(then
-							(if (call head_matches &source nodes[entry/first_child.to-u32] &doc_head) (then (return true)))))
-					(child.set entry/next_sibling)))
+							(if
+								(call head_matches
+									&source
+									nodes[(:to-u32 entry/first_child)]
+									&doc_head)
+								(then (return true)))))
+
+					(:set child entry/next_sibling)))
+
 			(return false)))
 
-	(fn render_doc_boundary
+	(fn render_doc_boundary (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32) (start u32) (previous u32) (previous_end u32) (previous_node SourceNode)) (returns bool)
 		(@doc "Insert one blank line between peers when either owns a doc entry, retaining tight closers and attached postfix operations.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)
-			(kind u32) (start u32) (previous u32) (previous_end u32) (previous_node SourceNode)) (returns bool)
 		(body
+			(if (call declaration_prefix_boundary &source &nodes node kind previous previous_node)
+				(@doc "Container headers end with their name, native operand or metadata, independently of the first declaration's tag.")
+				(then (return true)))
+
 			(if
+				(:or
+					(:not-eq previous 41u32)
+					(:or
+						(:eq kind 41u32)
+						(:or (:ltz node/parent) (:not-eq node/parent previous_node/parent))))
 				(@doc "Only a completed sibling form can establish a boundary; headers, parent returns and container closers do not.")
-				((previous.not-eq 41u32).or ((kind.eq 41u32).or ((node/parent.ltz).or (node/parent.not-eq previous_node/parent))))
 				(then (return false)))
-			(if (call is_metadata_form &source &nodes node) (then (return false)))
+
+			(if (call is_metadata_form &source &nodes node)
+				(then (return false)))
+
 			(if
+				(:and
+					(:eq kind 1u32)
+					(:and
+						(:eq start previous_end)
+						(:or (:eq source[start] 46u8) (:eq source[start] 58u8))))
 				(@doc "A computed receiver and its adjacent dot or colon suffix remain one syntactic value.")
-				((kind.eq 1u32).and ((start.eq previous_end).and ((source[start].eq 46u8).or (source[start].eq 58u8))))
 				(then (return false)))
-			(return ((call documented_form &source &nodes node).or (call documented_form &source &nodes previous_node)))))
-)
+
+			(return
+				(:or
+					(call documented_form &source &nodes node)
+					(call documented_form &source &nodes previous_node))))))

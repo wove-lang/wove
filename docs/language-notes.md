@@ -1253,6 +1253,10 @@ by default, disabled by `--no-doc-spacing` or `--no-defaults`, and independent
 of function spacing and metadata-line selection. Nested documentation does not
 document its containing statement, and metadata examples remain opaque. Container
 closers and attached receiver suffixes stay tight.
+It also separates a root module or C bridge header, including its metadata,
+from its first declaration. Consecutive undocumented declarations stay grouped;
+this boundary applies whether the first declaration is a `let`, `const`, `use`
+or another member. Empty containers and metadata payloads remain unchanged.
 
 `wovec format --metadata-lines` places each metadata entry on its own line,
 including `@callers`, unknown entries and metadata inside functions. Ordinary
