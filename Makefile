@@ -1447,6 +1447,21 @@ test-native-readonly-element-result-ledgers: $(TEST_COMPILER)
 		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
 		"$(NATIVE_CLI_FIXTURES)/readonly-element-results/tracked.tsv" "$(STAGE2)/readonly-element-result-ledgers"
 
+# Check retained-content closure separately from runtime storage and exact allocator cleanup.
+.PHONY: test-native-retained-array-fields
+NATIVE_CLI_WORK += test-native-retained-array-fields
+test-native-retained-array-fields: $(TEST_COMPILER) $(STAGE2)/retention/closure
+	@status=0; "$(STAGE2)/retention/closure" || status=$$?; test "$$status" -eq 42
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"$(NATIVE_CLI_FIXTURES)/retained-array-fields/tracked.tsv" "$(STAGE2)/retained-array-fields-ledgers"
+
+$(STAGE2)/retention/closure: tests/stage-2/retention/closure.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags \
+		--cflag=-std=c11 --cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
 # Check dependent generic field cleanup and authored field/type identity with the normal final compiler.
 .PHONY: test-native-dependent-generic-fields
 NATIVE_CLI_WORK += test-native-dependent-generic-fields
