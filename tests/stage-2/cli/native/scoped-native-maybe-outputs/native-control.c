@@ -10,10 +10,18 @@ static int observe(const char *label, const char *input, int base, int kind) {
     errno = 0;
     long value = strtol(input, &end, base);
     int error = errno;
-    printf("%s: value=%ld errno=%d end=%p input=%p old=%p null=%d\n", label, value, error,
-        (void *)end, (const void *)input, (void *)old, end == NULL);
-    int result = fixture_strtol_observe(value, error, end, old, (const uint8_t *)input,
-        (uint32_t)strlen(input) + 1, base, kind);
+    int result;
+    // Unsupported-base slots are deliberately never evaluated, including in diagnostic arguments.
+    if (kind == 4) {
+        printf("%s: value=%ld errno=%d end=unspecified-not-read\n", label, value, error);
+        result = fixture_strtol_invalid(value, error, old, (const uint8_t *)input,
+            (uint32_t)strlen(input) + 1, base);
+    } else {
+        printf("%s: value=%ld errno=%d end=%p input=%p old=%p null=%d\n", label, value, error,
+            (void *)end, (const void *)input, (void *)old, end == NULL);
+        result = fixture_strtol_observe(value, error, end, old, (const uint8_t *)input,
+            (uint32_t)strlen(input) + 1, base, kind);
+    }
     printf("%s: fixture oracle=%d\n", label, result);
     return result == 42 ? 0 : 1;
 }
