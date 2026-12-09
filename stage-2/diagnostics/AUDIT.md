@@ -1806,3 +1806,29 @@ Exact public and graph fixtures preserve original primaries and neighboring
 precedence/acceptance contracts. Owned packet checks cover source availability,
 namespace/code boundaries, unused IDs, stale evidence, bounds and exact/short
 publication capacity.
+
+
+### #2573 — missing named returns result type
+
+- Reserved108 `returns_missing_type` / `returns.missing_type` belongs only to
+  the existing missing-result operand guards. Reserved109 remains unused.
+- `scalar/signatures::read_signature_head` captures it only when its existing
+  named-function `allow_from` mode is true, after returns form/metadata checks.
+  `source/c_headers::read_c_function` captures the equivalent native missing
+  result operand after its import-form/metadata checks. Both retain Source23
+  and the complete original returns-section interval; no rejecting guard changes.
+- Existing EntryRead/SignatureHead/ScalarSignature/CMemberRead reasons carry the
+  cause through closed source admission and explicit native failed-plan/format
+  completion. Owned normalization clears unrelated facts and rejects wrong
+  namespaces/codes, warnings, unknown files and invalid available-source bounds.
+  Rendering does no source parsing, name resolution or reason inference.
+- `(returns Type)` and supported `(returns Type (from parameter_name))` keep
+  metadata leniency. Explicit void is the empty result; an empty void body is
+  accepted. Unknown result-type precedence, extra operands, malformed from
+  clauses, origin names/type/loan checks, callable/test restrictions, missing or
+  duplicate sections, empty nonvoid bodies and owned missing-return91 remain
+  separate. The help does not propose changing those contracts.
+- Paired parent JSON/human baselines reuse the genuine normal final69abdca,
+  whose complete tree equals actual da7ea70; no attribution-only parent build.
+  Dedicated check/build/format, imported UTF-8/CRLF, source graph and owned packet
+  namespace/stale-facts/bounds/publication controls retain exact primaries.

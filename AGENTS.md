@@ -134,6 +134,12 @@ that purpose explicitly.
 | Inject a fault at the fixture's recorded owned path, prove it fired, then check the intended error and preserved bytes. | Guess a generated filename or accept any nonzero exit as proof of the intended failure. |
 | Compare complete published artifacts using their existing inventory and verify prior inputs survive failure. | Freeze a generation manifest or assert a private file layout in an unrelated behavior test. |
 
+Prefer an existing stock Make test target when available: it supplies the runtime,
+toolchain and fixture values, including tracked runtimes and `emission_facts`.
+A direct filtered invocation must preserve that exact resolved contract. Reproduce
+a reported harness failure through the stock target before classifying it as a
+compiler or ledger defect.
+
 Dedicated diagnostic fixtures keep exact JSON and human output when wording,
 serialization or explanatory evidence is their stated contract. Feature rejection
 fixtures may opt into focused assertions for their intended boundary: retain the
