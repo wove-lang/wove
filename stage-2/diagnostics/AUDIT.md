@@ -1832,3 +1832,34 @@ publication capacity.
   whose complete tree equals actual da7ea70; no attribution-only parent build.
   Dedicated check/build/format, imported UTF-8/CRLF, source graph and owned packet
   namespace/stale-facts/bounds/publication controls retain exact primaries.
+
+
+### #2579 — result-origin form and owning-parameter admission
+
+- 109 `return_origin_invalid_form` / `returns.invalid_origin` captures only the
+  existing `source/functions::read_return_origin` missing/wrong head, name
+  cardinality/final-operand, and `is_wove_name` guards. Original Source23 whole
+  returns/clause/name intervals remain unchanged. Metadata keeps its existing
+  branch and cause. The local ReturnOrigin reason field retains this evidence;
+  only ordinary named and native result paths forward it. Descriptor-formal
+  pairing callers keep their generic outcomes and never acquire a result cause.
+- 110 `return_origin_unresolved_parameter` / `returns.unresolved_origin` is set
+  only at the two existing negative find_parameter guards in scalar/plan and
+  scalar/graph result registration. The complete owning Wove formal interval
+  proves absence before later known-name type/mode/lifetime/loan checks.
+- Existing EntryRead/CMemberRead/DiagnosticContext reasons carry closed Source23
+  projections. Owned normalization clears unrelated facts and rejects wrong
+  namespaces/codes, warnings, unknown files and invalid available-source bounds.
+  Static help owns no fabricated declaration, count or type evidence and does no
+  renderer-side parsing or lookup. Public JSON schema stays unchanged.
+- A final ordinary `(from parameter_name)` clause follows the result type and
+  permits supported metadata around its one bare name. Boolean words retain
+  the existing name grammar and may later fail real parameter lookup. Callable
+  and discovered-test mode restrictions, separate native snapshot/offset
+  grammars, unknown result/type/parameter precedence, missing result108,
+  missing-return91, metadata errors and every ownership/loan proof stay intact.
+- 43 paired parent baselines reuse genuine0b4165e, whose full tree equals actual
+  master8deec64. Native fixtures are reused through their existing setup; no
+  attribution-only parent pipeline or foreign-source inspection is required.
+  All-alias exact/focused/regex consumers and selected/unselected native pairing
+  controls prevent blanket Source23 decoration or weakening of prior contracts.
