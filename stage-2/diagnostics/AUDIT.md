@@ -2000,3 +2000,29 @@ later count-formal/native-constant checks, nullable composition, typed caller
 element identity and other bridge modes keep their existing contracts. No new
 formal search, native lookup, renderer parse or broad bridge-mode framework is
 introduced.
+
+
+### #2658 — incompatible existing c-ext-array COUNT formal
+
+Reason 118 `bridge.array_count_parameter_type` belongs only to the existing
+matched COUNT predicate in `read_c_array_extent`: the formal's admitted integer
+classification and either value access, or mutable reference access with mutable
+DATA. It does not claim that every integer spelling/width or native alias is an
+admitted count. Builtin 256-bit integers remain distinct from the existing
+through-128-bit flag; native/deferred classification remains the original
+authority, without reconstructing typedef semantics from native spelling.
+
+The same successful COUNT lookup already read its declaration and type bounds.
+Its original Source23 type primary and already-computed DATA access class join
+the existing POD witness and selected-owner/source-failure route. A focused
+ArrayCountFacts field distinguishes unavailable, shared and mutable DATA; no
+unrelated arity or integer-literal field is reused. Owned messages and expected
+type text select the actual value-only or value-or-mutable-reference contract
+from that fact. Actual type and optional COUNT/directive evidence are copied
+from bounded snapshots without another lookup or renderer parse.
+
+DATA117, unknown-formal115, earlier arity/type/name/nullable errors, literals,
+missing-formal native-constant requests, selected constants, imports/visibility
+and later native scalar/lowering failures retain their existing behavior. No
+acceptance predicate, count conversion, foreign proof or broad bridge-mode
+framework is added.
