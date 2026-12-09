@@ -7,9 +7,7 @@
 	can require rows even when the importer selects only a function.`)
 
 	(use wove-file "../diagnostics/context.wove" (only no_nominal_type_facts))
-
 	(use wove-file "../diagnostics/context.wove" (only no_source_location no_call_arity))
-
 	(use wove-file "../source/type_forms.wove" (only reference_mode))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/module.wove" (only form_parts))
@@ -31,271 +29,471 @@
 	(use wove-file "./records.wove" (only find_native_definition native_value_type native_scalar_kind is_borrowed_descriptor_layout (value native_pointer_owner_tag) (value native_storage_owner_tag) (value native_long_double_count) (value native_nullptr_count) (value native_borrowed_descriptor_count) (type ScalarRecord)))
 	(use wove-file "./syntax.wove" (only no_builtin_mismatch scalar_type entry_at (type EntryRead)))
 
-	(fn bridge_member_identity
+	(fn bridge_member_identity (params (arena &[]u8) (nodes &[]SourceNode) (file SuppliedFile) (declaration SourceNode) (name SourceNode) (role u8)) (returns u32)
 		(@doc "Hash a bridge member's original defining file, header and declared name in the chosen generated role.")
-		(params (arena &[]u8) (nodes &[]SourceNode) (file SuppliedFile)
-			(declaration SourceNode) (name SourceNode) (role u8)) (returns u32)
 		(body
 			(let path (call source_identity &arena file/path_start file/path_end))
 			(let bridge (call declaring_c_bridge &arena &nodes declaration))
-			(let header nodes[(struct:get (call form_parts &arena
-				&nodes nodes[bridge.to-u32]) header).to-u32])
+			(let header
+				nodes[(:to-u32 (:get (call form_parts &arena &nodes nodes[bridge.to-u32]) header))])
 			(let owner (call hash_spelling &arena header/start header/end path))
 			(return (call child_identity &arena name/start name/end owner role))))
 
-	(fn remember_native_type
-		(@doc `Register a checked native value or owner type by its canonical defining row.`)
-		(params (arena &[]u8) (nodes &[]SourceNode) (file i32) (base i32)
-			(input SuppliedFile) (declaration i32) (records (mut []ScalarRecord)) (next i32)
-			(context SelectionContext) (flags &[]u8))
-		(returns i32)
+	(fn remember_native_type (params (arena &[]u8) (nodes &[]SourceNode) (file i32) (base i32) (input SuppliedFile) (declaration i32) (records (mut []ScalarRecord)) (next i32) (context SelectionContext) (flags &[]u8)) (returns i32)
+		(@doc "Register a checked native value or owner type by its canonical defining row.")
 		(body
-			(let relative (declaration.sub base))
-			(if
+			(let relative (:sub declaration base))
+
+			(if (:lt? -1i32 (call find_native_definition &records file relative))
 				(@doc "All local spellings share the same canonical type row.")
-				(-1i32.lt (call find_native_definition &records file relative))
 				(then (return next)))
+
 			(let node nodes[declaration.to-u32])
 			(let parts (call form_parts &arena &nodes node))
 			(let name parts/name)
 			(let-mut literal 0i32)
 			(let-mut first -1i32)
 			(let-mut count -1i32)
-			(if
+
+			(if (call is_c_record &arena &nodes node)
 				(@doc "A native view retains the C type and all declared member rows.")
-				(call is_c_record &arena &nodes node)
 				(then
 					(let record (call read_c_record &arena &nodes node))
-					(literal.set record/native)
-					(first.set record/first)
-					(count.set record/count))
+					(:set literal record/native)
+					(:set first record/first)
+					(:set count record/count))
 				(else
 					(let alias (call read_c_type &arena &nodes node))
-					(literal.set alias/native)
-					(if
+					(:set literal alias/native)
+
+					(if (:or? alias/storage alias/drop.not-ltz?)
 						(@doc "Native owners retain their exact flattened declaration for ordinary Wove reference lookup.")
-						(alias/storage.or alias/drop.not-ltz)
 						(then
-							(first.set declaration)
-							(literal.set native_pointer_owner_tag)
-							(if
+							(:set first declaration)
+							(:set literal native_pointer_owner_tag)
+
+							(if alias/storage
 								(@doc "A storage owner stays distinct from a transferable pointer handle and a copyable native value.")
-								alias/storage
-								(then (literal.set native_storage_owner_tag))))
+								(then (:set literal native_storage_owner_tag))))
 						(else
 							(let exact (call c_type_exact &arena &nodes alias))
-							(if
+
+							(if (:eq? exact c_exact_long_double)
 								(@doc "Exact native scalar aliases keep their own category and C spelling.")
-								(exact.eq c_exact_long_double)
-								(then (count.set native_long_double_count)))
-							(if
+								(then (:set count native_long_double_count)))
+
+							(if (:eq? exact c_exact_nullptr)
 								(@doc "C23 null values bind to the distinct native null type.")
-								(exact.eq c_exact_nullptr)
-								(then (count.set native_nullptr_count)))))))
-			(let borrowed (call read_c_borrowed &arena &nodes parts))
-			(if
-				(@doc "The source graph has checked this marker; retain the original C spelling and canonical flattened owner independently.")
-				borrowed/present
+								(then (:set count native_nullptr_count)))))))
+
+			(if (call is_c_record &arena &nodes node)
+				(@doc "The same authored struct remains one canonical storage owner when lifecycle metadata is present; its members are source declarations, not an unmanaged value view.")
 				(then
-					(let owner (call find_c_borrowed_owner &arena &nodes
-						declaration context &flags))
-					(first.set owner/declaration)
-					(count.set native_borrowed_descriptor_count)))
+					(let owner (call read_c_type &arena &nodes node))
+
+					(if owner/storage
+						(@doc "Preserve the existing declaration-encoded owner identity and wrapper representation.")
+						(then
+							(:set first declaration)
+							(:set count -1i32)
+							(:set literal native_storage_owner_tag)))))
+
+			(let borrowed (call read_c_borrowed &arena &nodes parts))
+
+			(if borrowed/present
+				(@doc "The source graph has checked this marker; retain the original C spelling and canonical flattened owner independently.")
+				(then
+					(let owner
+						(call find_c_borrowed_owner &arena &nodes declaration context &flags))
+					(:set first owner/declaration)
+					(:set count native_borrowed_descriptor_count)))
+
 			(let-mut identity 0u32)
+
 			(if
+				(:and?
+					(:or? (:eq? count -1i32) (:eq? count native_borrowed_descriptor_count))
+					literal.gtz?)
 				(@doc "Ordinary integers and borrowed descriptors retain distinct logical identities even when their native C spellings agree.")
-				(((count.eq -1i32).or (count.eq native_borrowed_descriptor_count)).and literal.gtz)
-				(then (identity.set (call bridge_member_identity &arena &nodes
-					input node nodes[name.to-u32] record_role))))
-			(records.set next.to-u32
-				(ScalarRecord:new (context_layout -1i32) (context_site -1i32) (c_name_ordinal 0i32) (name name) (file file) (identity identity)
-					(first first) (count count) (declaration relative) (native literal)
-					(source_base input/source_start) (emit_row 0i32) (owns_arrays false) (borrows_bytes false) (nested_borrows false) (exclusive_borrows false)
-					(generic -1i32) (specialization -1i32) (argument_file -1i32) (argument_base 0i32) (argument_source_base 0u32) (alias_of -1i32) (fixed_extent 0u32)))
+				(then
+					(:set
+						identity
+						(call bridge_member_identity
+							&arena
+							&nodes
+							input
+							node
+							nodes[name.to-u32]
+							record_role))))
+
+			(:set
+				records
+				next.to-u32
+				(ScalarRecord:new
+					(context_layout -1i32)
+					(context_site -1i32)
+					(c_name_ordinal 0i32)
+					(name name)
+					(file file)
+					(identity identity)
+					(first first)
+					(count count)
+					(declaration relative)
+					(native literal)
+					(source_base input/source_start)
+					(emit_row 0i32)
+					(owns_arrays false)
+					(borrows_bytes false)
+					(nested_borrows false)
+					(exclusive_borrows false)
+					(generic -1i32)
+					(specialization -1i32)
+					(argument_file -1i32)
+					(argument_base 0i32)
+					(argument_source_base 0u32)
+					(alias_of -1i32)
+					(fixed_extent 0u32)))
 			(return next.inc)))
 
-	(fn register_borrowed_owner
+	(fn register_borrowed_owner (params (arena &[]u8) (nodes &[]SourceNode) (row ScalarRecord) (files &[]SuppliedFile) (trees &[]ScalarTree) (context SelectionContext) (records (mut []ScalarRecord)) (next i32) (flags &[]u8)) (returns i32)
 		(@doc "Register the canonical lending handle privately so selecting only a descriptor still checks its original owner contract.")
-		(params (arena &[]u8) (nodes &[]SourceNode) (row ScalarRecord)
-			(files &[]SuppliedFile) (trees &[]ScalarTree) (context SelectionContext)
-			(records (mut []ScalarRecord)) (next i32) (flags &[]u8)) (returns i32)
 		(body
-			(if ((call is_borrowed_descriptor_layout row).not) (then (return next)))
+			(if (:not? (call is_borrowed_descriptor_layout row))
+				(then (return next)))
 			(let owner row/first)
 			(let file (call tree_owner &trees owner))
-			(return (call remember_native_type &arena &nodes
-				file trees[file.to-u32]/base files[file.to-u32] owner (&mut records) next context &flags))))
+			(return
+				(call remember_native_type
+					&arena
+					&nodes
+					file
+					trees[file.to-u32]/base
+					files[file.to-u32]
+					owner
+					(&mut records)
+					next
+					context
+					&flags))))
 
-	(fn register_callable_native_leaf
+	(fn register_callable_native_leaf (params (arena &[]u8) (nodes &[]SourceNode) (index i32) (bridge i32) (files &[]SuppliedFile) (trees &[]ScalarTree) (context SelectionContext) (records (mut []ScalarRecord)) (start i32) (flags &[]u8)) (returns i32)
 		(@doc "Collect an unowned bare native scalar alias used only by a callback before the existing Clang scalar-category observation.")
-		(params (arena &[]u8) (nodes &[]SourceNode) (index i32) (bridge i32)
-			(files &[]SuppliedFile) (trees &[]ScalarTree) (context SelectionContext) (records (mut []ScalarRecord)) (start i32) (flags &[]u8))
-		(returns i32)
 		(body
-			(if index.ltz (then (return start)))
+			(if index.ltz?
+				(then (return start)))
 			(let spelling nodes[index.to-u32])
-			(if
+
+			(if (:or? (:ne? spelling/kind 1u32) (:gtz? (call scalar_type &arena &nodes index)))
 				(@doc "Existing adapters keep compound references and strings; only a plain nonbuiltin name can introduce a scalar alias here.")
-				((spelling/kind.not-eq 1u32).or ((call scalar_type &arena &nodes index).gtz))
 				(then (return start)))
+
 			(let found (call read_c_native_parameter &arena &nodes spelling bridge context &flags))
+
 			(if
+				(:or?
+					found/error.gtz?
+					(:or? found/declaration.ltz? (:or? found/drop_known found/scalar_typedef.not?)))
 				(@doc "The normal signature checker retains unsupported names, owners and record contracts; this pass only registers native scalar typedef facts.")
-				(found/error.gtz.or (found/declaration.ltz.or (found/drop_known.or found/scalar_typedef.not)))
 				(then (return start)))
+
 			(let file (call tree_owner &trees found/declaration))
 			(let base trees[file.to-u32]/base)
-			(return (call remember_native_type &arena &nodes file base files[file.to-u32]
-				found/declaration (&mut records) start context &flags))))
+			(return
+				(call remember_native_type
+					&arena
+					&nodes
+					file
+					base
+					files[file.to-u32]
+					found/declaration
+					(&mut records)
+					start
+					context
+					&flags))))
 
-	(fn register_callback_native_types
+	(fn register_callback_native_types (params (arena &[]u8) (nodes &[]SourceNode) (spelling SourceNode) (bridge i32) (files &[]SuppliedFile) (trees &[]ScalarTree) (context SelectionContext) (records (mut []ScalarRecord)) (start i32) (flags &[]u8)) (returns i32)
 		(@doc "Visit the declared callback result and ordered inputs without inventing any callable ABI or native wrapper.")
-		(params (arena &[]u8) (nodes &[]SourceNode) (spelling SourceNode) (bridge i32)
-			(files &[]SuppliedFile) (trees &[]ScalarTree) (context SelectionContext) (records (mut []ScalarRecord)) (start i32) (flags &[]u8))
-		(returns i32)
 		(body
 			(let syntax (call read_callable_syntax &arena &nodes spelling))
-			(if syntax/error.gtz (then (return start)))
-			(let-mut next (call register_callable_native_leaf &arena &nodes syntax/result bridge &files &trees context (&mut records) start &flags))
+			(if syntax/error.gtz?
+				(then (return start)))
+			(let-mut next
+				(call register_callable_native_leaf
+					&arena
+					&nodes
+					syntax/result
+					bridge
+					&files
+					&trees
+					context
+					(&mut records)
+					start
+					&flags))
 			(let-mut index syntax/first)
-			(while
+
+			(while index.not-ltz?
 				(@doc "Only required native alias rows enter the existing observation registry; source syntax remains unchanged.")
-				index.not-ltz
 				(body
-					(next.set (call register_callable_native_leaf &arena &nodes index bridge &files &trees context (&mut records) next &flags))
-					(index.set nodes[index.to-u32]/next_sibling)))
+					(:set
+						next
+						(call register_callable_native_leaf
+							&arena
+							&nodes
+							index
+							bridge
+							&files
+							&trees
+							context
+							(&mut records)
+							next
+							&flags))
+					(:set index nodes[index.to-u32]/next_sibling)))
+
 			(return next)))
 
-	(fn register_parameter_native_types
-		(@doc `Register unowned native types required by a C signature, including unselected record names.`)
-		(params (arena &[]u8) (nodes &[]SourceNode) (declaration i32)
-			(files &[]SuppliedFile) (trees &[]ScalarTree) (context SelectionContext) (records (mut []ScalarRecord)) (start i32) (flags &[]u8))
-		(returns i32)
+	(fn register_parameter_native_types (params (arena &[]u8) (nodes &[]SourceNode) (declaration i32) (files &[]SuppliedFile) (trees &[]ScalarTree) (context SelectionContext) (records (mut []ScalarRecord)) (start i32) (flags &[]u8)) (returns i32)
+		(@doc "Register unowned native types required by a C signature, including unselected record names.")
 		(body
 			(let node nodes[declaration.to-u32])
 			(let parts (call form_parts &arena &nodes node))
 			(let native (call c_function_opening &arena &nodes parts))
 			(let bridge (call declaring_c_bridge &arena &nodes node))
 			(let params nodes[native/params.to-u32])
-			(let first (struct:get (call form_parts &arena &nodes params) operands))
+			(let first (:get (call form_parts &arena &nodes params) operands))
 			(let-mut cursor (call next_c_value_formal &arena &nodes first))
 			(let-mut next start)
-			(while
+
+			(while (:lt? -1i32 cursor)
 				(@doc "Each parameter can introduce a native scalar alias or record view.")
-				(-1i32.lt cursor)
 				(body
 					(let item nodes[cursor.to-u32])
-					(let type (struct:get (call form_parts &arena &nodes item) operands))
+					(let type (:get (call form_parts &arena &nodes item) operands))
 					(let spelling nodes[type.to-u32])
-					(if
+
+					(if (call is_c_callback_type &arena &nodes spelling)
 						(@doc "A selected callback can require native scalar facts before its semantic signature is retained after observation.")
-						(call is_c_callback_type &arena &nodes spelling)
-						(then (next.set (call register_callback_native_types &arena &nodes spelling bridge
-							&files &trees context (&mut records) next &flags))))
+						(then
+							(:set
+								next
+								(call register_callback_native_types
+									&arena
+									&nodes
+									spelling
+									bridge
+									&files
+									&trees
+									context
+									(&mut records)
+									next
+									&flags))))
+
 					(let type_form (call form_parts &arena &nodes spelling))
 					(let mode (call reference_mode &arena &nodes type_form/head))
 					(let view (call read_c_view_type &arena &nodes spelling false))
+
 					(if
+						(:or?
+							(:or? mode.gtz? view/access.gtz?)
+							(:and?
+								(:eq? spelling/kind 1u32)
+								(:eqz? (call scalar_type &arena &nodes type))))
 						(@doc "References, array elements, and bare names can introduce native value type rows.")
-						((mode.gtz.or view/access.gtz).or
-							((spelling/kind.eq 1u32).and
-								((call scalar_type &arena &nodes type).eqz)))
 						(then
-							(let found (call read_c_native_parameter &arena &nodes
-								spelling bridge context &flags))
-							(if
+							(let found
+								(call read_c_native_parameter
+									&arena
+									&nodes
+									spelling
+									bridge
+									context
+									&flags))
+
+							(if (:and? found/error.eqz? (:lt? -1i32 found/declaration))
 								(@doc "The graph has already checked the formal and identified any native type.")
-								(found/error.eqz.and
-									(-1i32.lt found/declaration))
 								(then
 									(let type_row found/declaration)
-									(if
+
+									(if found/drop_known.not?
 										(@doc "Record copyable types and pointer typedef owners that need a C check.")
-										found/drop_known.not
 										(then
 											(let file (call tree_owner &trees type_row))
 											(let base trees[file.to-u32]/base)
-											(next.set (call remember_native_type &arena &nodes
-												file base files[file.to-u32]
-												type_row (&mut records) next context &flags))))))))
-					(cursor.set (call next_c_value_formal &arena &nodes
-						item/next_sibling))))
+											(:set
+												next
+												(call remember_native_type
+													&arena
+													&nodes
+													file
+													base
+													files[file.to-u32]
+													type_row
+													(&mut records)
+													next
+													context
+													&flags))))))))
+
+					(:set cursor (call next_c_value_formal &arena &nodes item/next_sibling))))
+
 			(return next)))
 
-	(fn register_record_dependencies
-		(@doc `Resolve a native record's field types in its defining bridge and register each required representation.`)
-		(params (arena &[]u8) (nodes (mut []SourceNode)) (row ScalarRecord) (base i32)
-			(files &[]SuppliedFile) (trees &[]ScalarTree) (context SelectionContext) (records (mut []ScalarRecord)) (start i32) (flags &[]u8))
-		(returns EntryRead)
+	(fn register_record_dependencies (params (arena &[]u8) (nodes (mut []SourceNode)) (row ScalarRecord) (base i32) (files &[]SuppliedFile) (trees &[]ScalarTree) (context SelectionContext) (records (mut []ScalarRecord)) (start i32) (flags &[]u8)) (returns EntryRead)
+		(@doc "Resolve a native record's field types in its defining bridge and register each required representation.")
 		(body
-			(let declaration (base.add row/declaration))
-			(let bridge (call declaring_c_bridge &arena &nodes
-				nodes[declaration.to-u32]))
+			(let declaration (:add base row/declaration))
+			(let bridge (call declaring_c_bridge &arena &nodes nodes[declaration.to-u32]))
 			(let-mut field row/first)
+
+			(if (:eq? row/native native_storage_owner_tag)
+				(@doc "A managed struct keeps the declaration as its owner key; visit its authored fields without registering a second record representation.")
+				(then
+					(:set
+						field
+						(:get (call read_c_record &arena &nodes nodes[declaration.to-u32]) first))))
+
 			(let-mut next start)
-			(while
+
+			(while (:lt? -1i32 field)
 				(@doc "Walk the view's original fields without making their names visible in the importing file.")
-				(-1i32.lt field)
 				(body
 					(let node nodes[field.to-u32])
 					(let parts (call form_parts &arena &nodes node))
 					(let-mut operand parts/operands)
 					(let builtin (call scalar_type &arena &nodes operand))
-					(let inline (call read_c_inline_field &arena &nodes
-						nodes[operand.to-u32]))
+					(let inline (call read_c_inline_field &arena &nodes nodes[operand.to-u32]))
+
 					(if
+						(:and?
+							inline/extent_node.not-ltz?
+							(:not?
+								(call is_c_count_request
+									&arena
+									&nodes
+									nodes[inline/extent_node.to-u32])))
 						(@doc "A symbolic extent retains its canonical selected constant and any native type dependency.")
-						(inline/extent_node.not-ltz.and
-							((call is_c_count_request &arena &nodes nodes[inline/extent_node.to-u32]).not))
 						(then
-							(let constant (call resolve_c_extent &arena (&mut nodes)
-								inline/extent_node bridge context &flags))
-							(if
+							(let constant
+								(call resolve_c_extent
+									&arena
+									(&mut nodes)
+									inline/extent_node
+									bridge
+									context
+									&flags))
+
+							(if constant/error.gtz?
 								(@doc "The requested extent keeps its original source span when no eligible constant resolves.")
-								constant/error.gtz
-								(then (return (EntryRead:new (nominal_types (call no_nominal_type_facts)) (operand -1i32) (start constant/start) (end constant/end)
-									(error constant/error) (related -1i32) (reason 0u32) (binding -1i32) (arity (call no_call_arity)) (mismatch (call no_builtin_mismatch)) (integer_type 0u32) (declaration_location (call no_source_location))))))
-							(if
+								(then
+									(return
+										(EntryRead:new
+											(nominal_types (call no_nominal_type_facts))
+											(operand -1i32)
+											(start constant/start)
+											(end constant/end)
+											(error constant/error)
+											(related -1i32)
+											(reason 0u32)
+											(binding -1i32)
+											(arity (call no_call_arity))
+											(mismatch (call no_builtin_mismatch))
+											(integer_type 0u32)
+											(declaration_location (call no_source_location))))))
+
+							(if constant/native_type.gtz?
 								(@doc "A constant's native integer alias uses the usual selected representation observation.")
-								constant/native_type.gtz
 								(then
 									(let definition constant/native_type)
 									(let file (call tree_owner &trees definition))
-									(next.set (call remember_native_type &arena &nodes
-										file trees[file.to-u32]/base files[file.to-u32] definition (&mut records) next context &flags))))))
-					(if
+									(:set
+										next
+										(call remember_native_type
+											&arena
+											&nodes
+											file
+											trees[file.to-u32]/base
+											files[file.to-u32]
+											definition
+											(&mut records)
+											next
+											context
+											&flags))))))
+
+					(if inline/native_element
 						(@doc "Inline scalar aliases resolve in the record's defining bridge, including unselected imported aliases.")
-						inline/native_element
-						(then (operand.set inline/element)))
+						(then (:set operand inline/element)))
+
 					(if
+						(:or?
+							inline/native_element
+							(:and?
+								(:and?
+									builtin.eqz?
+									(:not? (:or? inline/extent/known inline/extent_node.not-ltz?)))
+								(:eqz?
+									(call c_pointer_field_kind &arena &nodes nodes[operand.to-u32]))))
 						(@doc "Native inline aliases add the same dependency as an ordinary named scalar member; byte arrays do not.")
-						(bool:or inline/native_element
-							((bool:and builtin.eqz ((inline/extent/known.or inline/extent_node.not-ltz).not)).and
-								((call c_pointer_field_kind &arena &nodes nodes[operand.to-u32]).eqz)))
 						(then
-							(let type (call read_c_named_field_type &arena &nodes
-								nodes[operand.to-u32] bridge context &flags))
-							(if
+							(let type
+								(call read_c_named_field_type
+									&arena
+									&nodes
+									nodes[operand.to-u32]
+									bridge
+									context
+									&flags))
+
+							(if type/error.gtz?
 								(@doc "Keep the defining provider span when a native field type cannot be resolved.")
-								type/error.gtz
-								(then (return (EntryRead:new (nominal_types (call no_nominal_type_facts)) (operand -1i32) (start type/start)
-									(end type/end) (error type/error) (related -1i32) (reason 0u32) (binding -1i32) (arity (call no_call_arity)) (mismatch (call no_builtin_mismatch)) (integer_type 0u32) (declaration_location (call no_source_location))))))
+								(then
+									(return
+										(EntryRead:new
+											(nominal_types (call no_nominal_type_facts))
+											(operand -1i32)
+											(start type/start)
+											(end type/end)
+											(error type/error)
+											(related -1i32)
+											(reason 0u32)
+											(binding -1i32)
+											(arity (call no_call_arity))
+											(mismatch (call no_builtin_mismatch))
+											(integer_type 0u32)
+											(declaration_location (call no_source_location))))))
+
 							(let type_row type/declaration)
 							(let file (call tree_owner &trees type_row))
 							(let owner_base trees[file.to-u32]/base)
-							(next.set (call remember_native_type &arena &nodes
-								file owner_base files[file.to-u32]
-								type_row (&mut records) next context &flags))
-							(if
+							(:set
+								next
+								(call remember_native_type
+									&arena
+									&nodes
+									file
+									owner_base
+									files[file.to-u32]
+									type_row
+									(&mut records)
+									next
+									context
+									&flags))
+
+							(if inline/native_element
 								(@doc "Inline arrays retain admitted scalar values; records, owners, borrowed descriptors and null-only aliases stay closed.")
-								inline/native_element
 								(then
-									(let row (call find_native_definition &records file (type_row.sub owner_base)))
-									(let scalar (call native_scalar_kind &records
-										(call native_value_type &records row)))
-									(if
+									(let row
+										(call find_native_definition
+											&records
+											file
+											(:sub type_row owner_base)))
+									(let scalar
+										(call native_scalar_kind
+											&records
+											(call native_value_type &records row)))
+
+									(if (:or? scalar.eqz? (:gt? scalar 4u8))
 										(@doc "An element must already belong to an admitted native numeric scalar category.")
-										(scalar.eqz.or (scalar.gt 4u8))
-										(then (return (call entry_at nodes[operand.to-u32] -1i32 23u32))))))))
-					(field.set node/next_sibling)))
+										(then
+											(return
+												(call entry_at nodes[operand.to-u32] -1i32 23u32))))))))
+
+					(:set field node/next_sibling)))
+
 			(return (call entry_at nodes[declaration.to-u32] next 0u32)))))
