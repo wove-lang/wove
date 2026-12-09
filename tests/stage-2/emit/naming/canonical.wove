@@ -6,7 +6,7 @@
 	(use wove-file "../../../../stage-2/driver/files.wove" (only canonical_path))
 	(use wove-file "../../../../stage-2/source/target.wove" (only default_selection))
 	(use wove-file "../../../../stage-2/emit/naming/inputs.wove" (only graph_module_name_inputs))
-	(use wove-file "../../../../stage-2/emit/naming/modules.wove" (only prepare_module_names empty_module_names))
+	(use wove-file "../../../../stage-2/emit/naming/modules.wove" (only prepare_module_names empty_module_names read_module_slot store_module_slot))
 	(use wove-file "../../../../stage-2/emit/naming/encoding.wove" (only new_name_buffer (type NameBuffer)))
 	(use wove-file "../../../../stage-2/emit/naming/canonical.wove" (only append_function_key append_record_key))
 	(use wove-file "../../../../stage-2/emit/prepared/helpers.wove" (only empty_prepared_helpers))
@@ -16,9 +16,9 @@
 
 	(use wove-file "../../../../stage-2/text/bytes.wove" (only same_bytes))
 	(use wove-file "../../../../stage-2/source/scan.wove" (only (type SourceNode)))
-	(use wove-file "../../../../stage-2/emit/naming/ranks.wove" (only prepare_name_ranks))
+	(use wove-file "../../../../stage-2/emit/naming/ranks.wove" (only prepare_name_ranks prepare_canonical_name_ranks compare_name_reference (type NameReference)))
 
-	(use wove-file "../../../../stage-2/emit/naming/types.wove" (only (type ModuleNames) (value invalid_name_input)))
+	(use wove-file "../../../../stage-2/emit/naming/types.wove" (only (type ModuleNames) (type ModuleIdentity) (value invalid_name_input)))
 
 	(use wove-file "../../../../stage-2/scalar/trees.wove" (only (type ScalarTree)))
 
@@ -50,6 +50,113 @@
 			(if ignored/error.not-eqz (then (return false)))
 			(let values &ignored/values)
 			(return (bool:and (values.len.eq 1u32) values[0u32].eqz))))
+
+
+	(fn same_rank_fields
+		(params (left_error u32) (left_row i32) (left &[]u32) (right_error u32) (right_row i32) (right &[]u32)) (returns bool)
+		(body
+			(if ((left_error.not-eq right_error).or ((left_row.not-eq right_row).or (left.len.not-eq right.len))) (then (return false)))
+			(for (let index) (range 0u32 left.len) (body (if (left[index].not-eq right[index]) (then (return false)))))
+			(return true)))
+
+	(fn module_row_at (params (rows &[]ModuleIdentity) (slot u32)) (returns ModuleIdentity)
+		(body (return rows[slot])))
+
+	(fn set_module_row (params (rows (mut []ModuleIdentity)) (slot u32) (row ModuleIdentity)) (returns void)
+		(body (rows.set slot row)))
+
+	(fn module_file_count (params (modules &ModuleNames)) (returns u32)
+		(body (let files &modules/files) (return files.len)))
+
+	(fn reverse_canonical_slots
+		(@doc "Permute only the constructor's unique initialized rows and remap every alias; the full key and token for each defining file stay unchanged.")
+		(params (modules (mut ModuleNames))) (returns void)
+		(body
+			(for (let slot) (range 0u32 (modules/count.div 2u32))
+				(body
+					(let other (modules/count.dec.sub slot))
+					(let a (call module_row_at &modules/rows slot)) (let b (call module_row_at &modules/rows other))
+					(call set_module_row (&mut modules/rows) slot b) (call set_module_row (&mut modules/rows) other a)))
+			(for (let file) (range 0u32 (call module_file_count &modules))
+				(body
+					(let prior (call read_module_slot &modules/files file))
+					(if prior.not-ltz (then (call store_module_slot (&mut modules/files) file (modules/count.dec.sub prior.to-u32).to-i32)))))))
+
+	(fn same_grouped_ranks
+		(@doc "Exact original-row ranks and function spellings survive both constructor-only grouping and a permutation of all canonical slots.")
+		(params (arena &[]u8) (nodes &[]SourceNode) (trees &[]ScalarTree) (records &[]ScalarRecord)
+			(modules &ModuleNames) (other &ModuleNames) (functions &[]ScalarFunction) (statements &[]ScalarStatement) (expressions &[]ScalarExpression)) (returns bool)
+		(body
+			(for (let kind) (range 0u32 3u32)
+				(body
+					(let expected (call prepare_name_ranks &arena &nodes &trees &records &modules &functions &statements &expressions kind))
+					(let actual (call prepare_canonical_name_ranks &arena &nodes &trees &records &other &functions &statements &expressions kind))
+					(if ((call same_rank_fields expected/error expected/row &expected/values actual/error actual/row &actual/values).not) (then (return false)))
+					(if kind.eqz
+						(then
+							(let left &expected/values) (let right &actual/values)
+							(for (let index) (range 0u32 left.len)
+								(body
+									(let-mut first (call new_name_buffer)) (let-mut second (call new_name_buffer))
+									(call append_function_key &arena &nodes &modules functions[index] left[index] (&mut first))
+									(call append_function_key &arena &nodes &other functions[index] right[index] (&mut second))
+									(let a &first/bytes) (let b &second/bytes)
+									(if ((first/error.not-eqz).or ((second/error.not-eqz).or ((call same_bytes &a 0u32 a.len &b 0u32 b.len).not))) (then (return false)))))))))
+			(return true)))
+
+	(let main_word "main")
+
+	(fn supplied_module_tables
+		(@doc "Unproved duplicate keys still form one semantic owner; invalid used spans/slots fail at their original boundaries and unused malformed rows remain irrelevant.")
+		(params (arena &[]u8) (nodes &[]SourceNode) (trees &[]ScalarTree) (records &[]ScalarRecord)
+			(modules (mut ModuleNames)) (functions &[]ScalarFunction) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (count u32)) (returns i32)
+		(body
+			(let-mut first -1i32) (let-mut second -1i32) (let-mut other_file -1i32)
+			(for (let index) (range 0u32 count)
+				(body
+					(let a functions[index]) (let name nodes[a/name.to-u32])
+					(if (call same_bytes &arena name/start name/end &main_word 0u32 main_word.len) (then (other_file.set a/file)))
+					(if (first.not-ltz.or a/specialization.ltz) (then (continue)))
+					(for (let next) (range index.inc count)
+						(body
+							(let b functions[next])
+							(if (b/specialization.ltz.or (a/origin.not-eq b/origin)) (then (continue)))
+							(let x (NameReference:new (row index.to-i32) (file -1i32))) (let y (NameReference:new (row next.to-i32) (file -1i32)))
+							(let order (call compare_name_reference &arena &nodes &trees &records &modules &functions &statements &expressions 0u32 x y))
+							(if (order.not-eqz.and (order.not-eq 2i32)) (then (first.set index.to-i32) (second.set next.to-i32) (break)))))))
+			(if (first.ltz.or (second.ltz.or other_file.ltz)) (then (return 1i32)))
+			(let a functions[first.to-u32]) (let-mut b functions[second.to-u32])
+			(let first_slot (call read_module_slot &modules/files a/file.to-u32))
+			(let second_slot (call read_module_slot &modules/files other_file.to-u32))
+			(if ((first_slot.eq second_slot).or (first_slot.ltz.or second_slot.ltz)) (then (return 2i32)))
+			(let key (call module_row_at &modules/rows first_slot.to-u32))
+			(let-mut duplicate (call module_row_at &modules/rows second_slot.to-u32))
+			(duplicate/key_start.set key/key_start) (duplicate/key_end.set key/key_end)
+			(call set_module_row (&mut modules/rows) second_slot.to-u32 duplicate)
+			(b/file.set other_file)
+			(let pair (([]ScalarFunction 2):new a b))
+			(let x (NameReference:new (row 0i32) (file -1i32))) (let y (NameReference:new (row 1i32) (file -1i32)))
+			(let order (call compare_name_reference &arena &nodes &trees &records &modules &pair &statements &expressions 0u32 x y))
+			(if (order.eqz.or (order.eq 2i32)) (then (return 3i32)))
+			(let left (if order.ltz (then 1u32) (else 2u32))) (let right (if order.ltz (then 2u32) (else 1u32)))
+			(let ranks (call prepare_name_ranks &arena &nodes &trees &records &modules &pair &statements &expressions 0u32))
+			(let values &ranks/values)
+			(if ((ranks/error.not-eqz).or ((values.len.not-eq 2u32).or ((values[0u32].not-eq left).or (values[1u32].not-eq right)))) (then (return 4i32)))
+			(duplicate/key_start.set 1u32) (duplicate/key_end.set 0u32)
+			(call set_module_row (&mut modules/rows) second_slot.to-u32 duplicate)
+			(let invalid (call prepare_name_ranks &arena &nodes &trees &records &modules &pair &statements &expressions 0u32))
+			(if ((invalid/error.not-eq invalid_name_input).or (invalid/row.not-eq -1i32)) (then (return 5i32)))
+			(call store_module_slot (&mut modules/files) other_file.to-u32 -1i32)
+			(let absent (call prepare_name_ranks &arena &nodes &trees &records &modules &pair &statements &expressions 0u32))
+			(if ((absent/error.not-eq invalid_name_input).or (absent/row.not-eq 1i32)) (then (return 6i32)))
+			(call store_module_slot (&mut modules/files) other_file.to-u32 modules/count.to-i32)
+			(let beyond (call prepare_name_ranks &arena &nodes &trees &records &modules &pair &statements &expressions 0u32))
+			(if ((beyond/error.not-eq invalid_name_input).or (beyond/row.not-eq 1i32)) (then (return 7i32)))
+			(call store_module_slot (&mut modules/files) other_file.to-u32 first_slot)
+			(let ignored (call prepare_name_ranks &arena &nodes &trees &records &modules &pair &statements &expressions 0u32))
+			(let kept &ignored/values)
+			(if ((ignored/error.not-eqz).or ((kept.len.not-eq 2u32).or ((kept[0u32].not-eq left).or (kept[1u32].not-eq right)))) (then (return 8i32)))
+			(return 0i32)))
 
 	(fn readable_key
 		(params (arena &[]u8) (nodes &[]SourceNode)
@@ -99,6 +206,14 @@
 			(let reversed_ranks (call prepare_name_ranks &arena (& plan/nodes) (& plan/trees) &records &modules &reversed (& plan/statements) (& plan/expressions) 0u32))
 			(let record_ranks (call prepare_name_ranks &arena (& plan/nodes) (& plan/trees) &records &modules &functions (& plan/statements) (& plan/expressions) 1u32))
 			(if (bool:or function_ranks/error.not-eqz (bool:or reversed_ranks/error.not-eqz record_ranks/error.not-eqz)) (then (return 37i32)))
+			(if ((call same_grouped_ranks &arena &plan/nodes &plan/trees &records &modules &modules &functions &plan/statements &plan/expressions).not) (then (return 60i32)))
+			(let-mut permuted (call prepare_module_names &arena &inputs))
+			(if permuted/error.not-eqz (then (return 61i32)))
+			(call reverse_canonical_slots (&mut permuted))
+			(if ((call same_grouped_ranks &arena &plan/nodes &plan/trees &records &modules &permuted &functions &plan/statements &plan/expressions).not) (then (return 62i32)))
+			(let-mut supplied (call prepare_module_names &arena &inputs))
+			(let legacy (call supplied_module_tables &arena &plan/nodes &plan/trees &records (&mut supplied) &functions &plan/statements &plan/expressions plan/signatures/functions.to-u32))
+			(if legacy.not-eqz (then (return (80i32.add legacy))))
 			(let function_values (& function_ranks/values)) (let reversed_values (& reversed_ranks/values)) (let record_values (& record_ranks/values))
 			(let-mut keys ([]:alloc NameBuffer plan/signatures/functions.to-u32))
 			(for (let index) (range 0i32 plan/signatures/functions)
