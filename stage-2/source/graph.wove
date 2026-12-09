@@ -56,7 +56,7 @@
 					(checked (struct:alloc FormCheck))))))
 
 	(struct GraphModule
-		(@doc "Save graph traversal order, pending import range, and whether a source module is active and usable.")
+		(@doc "Save traversal and import state with the original-definition publication interval. Collection completes this interval before imports begin; frame updates and capacity resumes preserve its binding ordinals.")
 		(fields
 			(state u32)
 			(path i32)
@@ -64,6 +64,8 @@
 			(parent i32)
 			(next_use i32)
 			(end_use i32)
+			(definition_first i32)
+			(definition_limit i32)
 			(active bool)
 			(failed bool)
 			(form GraphForm)))
@@ -1466,11 +1468,39 @@
 			(return (call graph_read (:inc index) 0u32 0u32 0u32))))
 
 	(fn bind_edge (params (source &[]u8) (provider_source &[]u8) (importer i32) (provider i32) (edge GraphUse) (selectors &[]GraphSelector) (bindings (mut []GraphBinding)) (offset i32)) (returns GraphRead)
-		(@doc "Bind one resolved edge in the importer's namespace using the provider's own declarations.")
+		(@doc "Bind an independent edge against its ordinary full publication prefix when no provider interval is known.")
+		(body
+			(return
+				(call bind_edge_with_definition_range
+					&source
+					&provider_source
+					importer
+					provider
+					edge
+					&selectors
+					(&mut bindings)
+					offset
+					0i32
+					-1i32))))
+
+	(fn bind_edge_with_definition_range (params (source &[]u8) (provider_source &[]u8) (importer i32) (provider i32) (edge GraphUse) (selectors &[]GraphSelector) (bindings (mut []GraphBinding)) (offset i32) (definition_first i32) (definition_limit i32)) (returns GraphRead)
+		(@doc "Bind selectors in authored order, searching only the provider's established original-definition interval; a negative limit retains the standalone growing-prefix behavior.")
 		(body
 			(let-mut count offset)
 			(let-mut index edge/first)
 			(let-mut firsts (([]i32 3):new 0i32 0i32 0i32))
+			(let bounded
+				(:and
+					(:not-ltz definition_first)
+					(:and
+						(:not-lt definition_limit definition_first)
+						(:and
+							(:not-lt offset definition_limit)
+							(:not-lt (:len bindings) (:to-u32 offset))))))
+			(let lower (if bounded
+				(@doc "Unavailable or truncated provider intervals retain ordinary full-prefix lookup rather than hiding a declaration.")
+				(then definition_first)
+				(else 0i32)))
 
 			(while (:lt index edge/limit)
 				(@doc "Process selectors left to right so each alias reserves its name for the next.")
@@ -1489,35 +1519,41 @@
 									(call graph_read count original_start original_end error)
 									selector/reason))))
 
+					(let limit (if bounded
+						(@doc "Independent callers retain the complete current prefix, including earlier selectors on this edge.")
+						(then definition_limit)
+						(else count)))
 					(let-mut definition
-						(call find_binding
+						(call find_binding_from
 							&provider_source
 							&source
 							original_start
 							original_end
 							&bindings
-							count
+							limit
 							provider
 							true
 							0u32
-							namespace))
+							namespace
+							lower))
 
 					(if (:and (:eqz namespace) (:ltz definition))
 						(@doc "An unqualified selector uses a module value when no defining function matches.")
 						(then
 							(:set
 								definition
-								(call find_binding
+								(call find_binding_from
 									&provider_source
 									&source
 									original_start
 									original_end
 									&bindings
-									count
+									limit
 									provider
 									true
 									0u32
-									2u32))))
+									2u32
+									lower))))
 
 					(if (:ltz definition)
 						(@doc "An unavailable declaration points at its original requested name.")
@@ -2952,6 +2988,8 @@
 					(parent frame/parent)
 					(next_use next)
 					(end_use frame/end_use)
+					(definition_first frame/definition_first)
+					(definition_limit frame/definition_limit)
 					(active frame/active)
 					(failed failed)
 					(form frame/form)))))
@@ -3195,6 +3233,8 @@
 							(parent -1i32)
 							(next_use 0i32)
 							(end_use 0i32)
+							(definition_first 0i32)
+							(definition_limit 0i32)
 							(active false)
 							(failed false)
 							(form (call no_graph_form))))
@@ -3240,6 +3280,7 @@
 								(&mut facts/selections)
 								context
 								&flags)
+							(let definition_first binding_count)
 							(let loaded
 								(call read_graph_file_views
 									&arena[source_start..source_end]
@@ -3291,6 +3332,8 @@
 													(parent pending_parent)
 													(next_use use_count)
 													(end_use use_count)
+													(definition_first 0i32)
+													(definition_limit 0i32)
 													(active false)
 													(failed true)
 													(form (call no_graph_form))))
@@ -3359,6 +3402,8 @@
 									(parent pending_parent)
 									(next_use use_count)
 									(end_use end_use)
+									(definition_first definition_first)
+									(definition_limit loaded/bindings)
 									(active active)
 									(failed false)
 									(form
@@ -3615,7 +3660,7 @@
 											(let from files[(:to-u32 importer)])
 											(let target files[(:to-u32 provider)])
 											(let bound
-												(call bind_edge
+												(call bind_edge_with_definition_range
 													&arena[from/source_start..from/source_end]
 													&arena[target/source_start..target/source_end]
 													importer
@@ -3623,7 +3668,9 @@
 													edge
 													&selectors
 													(&mut bindings)
-													binding_count))
+													binding_count
+													modules[(:to-u32 provider)]/definition_first
+													modules[(:to-u32 provider)]/definition_limit))
 											(let error bound/error)
 
 											(if (:eq error 16u32)
