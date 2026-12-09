@@ -7,189 +7,237 @@
 	the native pointer, and caller-owned storage uses a lifetime wrapper.`)
 
 	(use wove-file "./names.wove" (only (value native_drop_pointer_role)))
-
 	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
-
 	(use wove-file "../text/write_result.wove" (only (type WriteResult) write_failed))
-
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression) is_indexed_record_place))
 	(use wove-file "../source/scan.wove" (only (type SourceNode) (type Token)))
 	(use wove-file "../source/c_owners.wove" (only read_c_owner (type COwnerRead)))
 	(use wove-file "../source/strings.wove" (only decode_string))
+	(use wove-file "../c/arguments.wove" (only (value c_storage_init_read_mode) (value c_nullable_storage_init_read_mode)))
 	(use wove-file "../scalar/owners.wove" (only native_storage_init_borrow_kind))
 	(use wove-file "../scalar/native_owner_types.wove" (only is_native_owner native_owner_declaration))
 	(use wove-file "../scalar/records.wove" (only shared_native_owner_borrow_owner (type ScalarRecord)))
 	(use wove-file "./runtime.wove" (only close_runtime_call))
 	(use wove-file "./text.wove" (only c_byte c_span c_literal_text c_type_text write_temporary_name get_name (type CNameRole) (type CNameSpelling)))
 
-	(fn native_owner_contract
-		(@doc `Recover the checked operands from the owner's defining tree row.`)
-		(params (source &[]u8) (nodes &[]SourceNode) (type u32))
-		(returns COwnerRead)
-		(body (return (call read_c_owner &source &nodes
-			nodes[(call native_owner_declaration type).to-u32]))))
+	(fn native_owner_contract (params (source &[]u8) (nodes &[]SourceNode) (type u32)) (returns COwnerRead)
+		(@doc "Recover the checked operands from the owner's defining tree row.")
+		(body
+			(return
+				(call read_c_owner
+					&source
+					&nodes
+					nodes[(:to-u32 (call native_owner_declaration type))]))))
 
-	(fn is_numbered_storage_owner
+	(fn is_numbered_storage_owner (params (source &[]u8) (nodes &[]SourceNode) (type u32)) (returns bool)
 		(@doc "Recognize fixed native storage with a named destructor and no variable-sized members.")
-		(params (source &[]u8) (nodes &[]SourceNode) (type u32))
-		(returns bool)
 		(body
-			(if ((call is_native_owner type).not) (then (return false)))
+			(if (:not (call is_native_owner type))
+				(then (return false)))
 			(let owner (call native_owner_contract &source &nodes type))
-			(return ((owner/storage.and owner/drop.not-ltz).and
-				(owner/tail.ltz.and owner/vector.ltz)))))
+			(return
+				(:and
+					(:and owner/storage owner/drop.not-ltz)
+					(:and owner/tail.ltz owner/vector.ltz)))))
 
-	(fn is_numbered_pointer_owner
+	(fn is_numbered_pointer_owner (params (source &[]u8) (nodes &[]SourceNode) (type u32)) (returns bool)
 		(@doc "Select an ordinary nullable native pointer with a destructor for its exact pointer type.")
-		(params (source &[]u8) (nodes &[]SourceNode) (type u32))
-		(returns bool)
 		(body
-			(if ((call is_native_owner type).not) (then (return false)))
+			(if (:not (call is_native_owner type))
+				(then (return false)))
 			(let owner (call native_owner_contract &source &nodes type))
 			(let drop owner/drop)
-			(if
+
+			(if (:or (:or owner/storage drop.ltz) (:or owner/tail.not-ltz owner/vector.not-ltz))
 				(@doc "Storage owners and owners with extra layout contracts have separate proofs.")
-				((owner/storage.or drop.ltz).or
-					(owner/tail.not-ltz.or owner/vector.not-ltz))
 				(then (return false)))
-			(return (i32:ltz nodes[drop.to-u32]/next_sibling))))
+
+			(return nodes[drop.to-u32]/next_sibling.ltz)))
 
 	(let storage_owner_type "wvrt_c_storage*")
 
-	(fn write_bridge_result_type
-		(@doc `Write a bridge result in its native scalar or checked pointer representation.`)
-		(params (source &[]u8) (nodes &[]SourceNode) (type u32)
-			(output (mut []u8)) (offset WriteResult) (writing bool))
-		(returns WriteResult)
+	(fn write_bridge_result_type (params (source &[]u8) (nodes &[]SourceNode) (type u32) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(@doc "Write a bridge result in its native scalar or checked pointer representation.")
 		(body
-			(if
+			(if (:not (call is_native_owner type))
 				(@doc "Use ordinary C type names for scalar results.")
-				((call is_native_owner type).not)
 				(then (return (call c_type_text (&mut output) offset type writing))))
-			(let owner (call native_owner_contract &source &nodes type))
-			(if
-				(@doc "A storage owner carries its native address and initialization state together.")
-				owner/storage
-				(then (return (call c_literal_text &storage_owner_type
-					(&mut output) offset writing))))
-			(return (call write_native_type &source
-				nodes[owner/native.to-u32]
-				(&mut output) offset writing))))
 
-	(fn write_native_type
-		(@doc `Write the decoded C representation checked in the defining bridge.`)
-		(params (source &[]u8) (literal SourceNode)
-			(output (mut []u8)) (offset WriteResult) (writing bool))
-		(returns WriteResult)
+			(let owner (call native_owner_contract &source &nodes type))
+
+			(if owner/storage
+				(@doc "A storage owner carries its native address and initialization state together.")
+				(then
+					(return (call c_literal_text &storage_owner_type (&mut output) offset writing))))
+
+			(return
+				(call write_native_type
+					&source
+					nodes[owner/native.to-u32]
+					(&mut output)
+					offset
+					writing))))
+
+	(fn write_native_type (params (source &[]u8) (literal SourceNode) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(@doc "Write the decoded C representation checked in the defining bridge.")
 		(body
 			(let start literal/start)
 			(let end literal/end)
-			(let-mut decoded ([]u8:alloc (end.sub start)))
-			(let value (call decode_string &source
-				(Token:new (kind 2u32) (start start) (end end) (error 0u32) (reason 0u32))
-				(&mut decoded)))
-			(return (call c_span &decoded 0u32 value/written
-				(&mut output) offset writing))))
+			(let-mut decoded ([]u8:alloc (:sub end start)))
+			(let value
+				(call decode_string
+					&source
+					(Token:new (kind 2u32) (start start) (end end) (error 0u32) (reason 0u32))
+					(&mut decoded)))
+			(return (call c_span &decoded 0u32 value/written (&mut output) offset writing))))
 
-	(fn write_native_destructor_name
+	(fn write_native_destructor_name (params (source &[]u8) (nodes &[]SourceNode) (owner COwnerRead) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Write the original C destructor symbol from the resource contract.")
-		(params (source &[]u8) (nodes &[]SourceNode) (owner COwnerRead)
-			(output (mut []u8)) (offset WriteResult) (writing bool))
-		(returns WriteResult)
 		(body
 			(let drop nodes[owner/drop.to-u32])
-			(return (call c_span &source drop/start drop/end
-				(&mut output) offset writing))))
+			(return (call c_span &source drop/start drop/end (&mut output) offset writing))))
 
-	(fn write_native_drop_name
+	(fn write_native_drop_name (params (declaration u32) (output (mut []u8)) (offset WriteResult) (names &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Copy the cached authored type key in the dedicated native-drop address role.")
-		(params (declaration u32) (output (mut []u8)) (offset WriteResult) (names &NamePlan) (writing bool)) (returns WriteResult)
-		(body (return (call get_name declaration (CNameRole:new (scope 3u8) (tag native_drop_pointer_role))
-			CNameSpelling:alloc &storage_owner_type (&mut output) offset &names writing))))
+		(body
+			(return
+				(call get_name
+					declaration
+					(CNameRole:new (scope 3u8) (tag native_drop_pointer_role))
+					(struct:alloc CNameSpelling)
+					&storage_owner_type
+					(&mut output)
+					offset
+					&names
+					writing))))
 
-	(fn write_native_destructor
+	(fn write_native_destructor (params (source &[]u8) (nodes &[]SourceNode) (type u32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Invoke every declared destructor as a function, uniformly protecting it from function-like macro shadowing.")
-		(params (source &[]u8) (nodes &[]SourceNode) (type u32)
-			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
-		(returns WriteResult)
 		(body
 			(let declaration (call native_owner_declaration type))
 			(let owners &name_plan/drops/owners)
-			(if
+
+			(if owners.len.not-eqz
 				(@doc "Module-mode implicit cleanup invokes the type provider's address, preserving its native state and avoiding a consumer-local raw symbol.")
-				owners.len.not-eqz
 				(then
-					(if (bool:or declaration.ltz (declaration.to-u32.not-lt owners.len)) (then (return (call write_failed))))
-					(if owners[declaration.to-u32].ltz (then (return (call write_failed))))
-					(return (call write_native_drop_name declaration.to-u32 (&mut output) offset &name_plan writing))))
+					(if (:or declaration.ltz (:not-lt declaration.to-u32 owners.len))
+						(then (return (call write_failed))))
+					(if owners[declaration.to-u32].ltz
+						(then (return (call write_failed))))
+					(return
+						(call write_native_drop_name
+							declaration.to-u32
+							(&mut output)
+							offset
+							&name_plan
+							writing))))
+
 			(let owner (call native_owner_contract &source &nodes type))
-
 			(let opening (call c_byte (&mut output) offset 40u8 writing))
-			(let symbol (call write_native_destructor_name &source &nodes
-				owner (&mut output) opening writing))
+			(let symbol
+				(call write_native_destructor_name
+					&source
+					&nodes
+					owner
+					(&mut output)
+					opening
+					writing))
 			(return (call c_byte (&mut output) symbol 41u8 writing))))
-
-
-
-
 
 	(let c_handle_check "wvrt_check_c_handle(")
 	(let c_storage_access "wvrt_c_storage_access(")
+	(let c_storage_init_read_access "wvrt_c_storage_init_read_access(")
 
-	(fn write_native_handle_check
-		(@doc `Validate a captured owner before lending or transferring its native address.`)
-		(params (source &[]u8) (nodes &[]SourceNode) (site ScalarExpression) (capture i32) (indirect bool)
-			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
-		(returns WriteResult)
+	(fn write_native_handle_check (params (source &[]u8) (nodes &[]SourceNode) (site ScalarExpression) (capture i32) (indirect bool) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Validate a captured owner before lending or transferring its native address.")
 		(body
 			(let owner (call native_owner_contract &source &nodes site/type))
 			(let storage owner/storage)
+			(let init_read
+				(:or
+					(:eq site/auxiliary_second c_storage_init_read_mode.to-i32)
+					(:eq site/auxiliary_second c_nullable_storage_init_read_mode.to-i32)))
 			(let-mut cursor offset)
-			(if
-				(@doc "Storage checks activation as well as the presence of the wrapper.")
-				storage
-				(then (cursor.set (call c_literal_text &c_storage_access
-					(&mut output) cursor writing)))
-				(else (cursor.set (call c_literal_text &c_handle_check
-					(&mut output) cursor writing))))
-			(if
-				(@doc "An indexed owner loan captures the address of the original occupied slot before reading its pointer.")
-				indirect (then (cursor.set (call c_byte (&mut output) cursor 42u8 writing))))
-			(cursor.set (call write_temporary_name &nodes capture (&mut output) cursor &name_plan writing))
-			(if
-				(@doc "Only the c-ext-init path accepts an inactive allocation.")
-				storage
-				(then
-					(cursor.set (call c_byte (&mut output) cursor 44u8 writing))
-					(let-mut flag 48u8)
-					(if
-						(@doc "Set the initializing bit only for an initializing loan.")
-						(site/kind.eq (call native_storage_init_borrow_kind))
-						(then (flag.set 49u8)))
-					(cursor.set (call c_byte (&mut output) cursor flag writing))))
-			(return (call close_runtime_call (&mut output) cursor
-				site/target site/start site/end writing))))
 
-	(fn write_native_handle_borrow
-		(@doc `Check and capture the owner at the borrow's original span before evaluating later arguments.`)
-		(params (source &[]u8) (nodes &[]SourceNode) (site ScalarExpression) (expressions &[]ScalarExpression) (records &[]ScalarRecord)
-			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
-		(returns WriteResult)
+			(if storage
+				(@doc "Storage checks activation as well as the presence of the wrapper.")
+				(then
+					(if init_read
+						(@doc "The checked readonly permission observes completed attempts while retaining the same native payload.")
+						(then
+							(:set
+								cursor
+								(call c_literal_text
+									&c_storage_init_read_access
+									(&mut output)
+									cursor
+									writing)))
+						(else
+							(:set
+								cursor
+								(call c_literal_text &c_storage_access (&mut output) cursor writing)))))
+				(else
+					(:set cursor (call c_literal_text &c_handle_check (&mut output) cursor writing))))
+
+			(if indirect
+				(@doc "An indexed owner loan captures the address of the original occupied slot before reading its pointer.")
+				(then (:set cursor (call c_byte (&mut output) cursor 42u8 writing))))
+
+			(:set
+				cursor
+				(call write_temporary_name &nodes capture (&mut output) cursor &name_plan writing))
+
+			(if (:and storage init_read.not)
+				(@doc "The ordinary state check distinguishes initialization from active access; diagnostic access uses its own completed-attempt gate.")
+				(then
+					(:set cursor (call c_byte (&mut output) cursor 44u8 writing))
+					(let-mut flag 48u8)
+
+					(if (:eq site/kind (call native_storage_init_borrow_kind))
+						(@doc "Set the initializing bit only for an initializing loan.")
+						(then (:set flag 49u8)))
+
+					(:set cursor (call c_byte (&mut output) cursor flag writing))))
+
+			(return
+				(call close_runtime_call
+					(&mut output)
+					cursor
+					site/target
+					site/start
+					site/end
+					writing))))
+
+	(fn write_native_handle_borrow (params (source &[]u8) (nodes &[]SourceNode) (site ScalarExpression) (expressions &[]ScalarExpression) (records &[]ScalarRecord) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Check and capture the owner at the borrow's original span before evaluating later arguments.")
 		(body
 			(let indirect (call is_indexed_record_place expressions[site/first.to-u32]))
 			(let open (call c_byte (&mut output) offset 40u8 writing))
 			(let-mut carrier site)
 			(let owner (call shared_native_owner_borrow_owner &records site/type))
-			(if
+
+			(if owner.gtz
 				(@doc "The nonowning result keeps its distinct checked type, while the existing presence guard reads the original native pointer contract.")
-				owner.gtz
-				(then (carrier/type.set owner)))
-			(let checked (call write_native_handle_check &source &nodes carrier site/first indirect
-				(&mut output) open &name_plan writing))
+				(then (:set carrier/type owner)))
+
+			(let checked
+				(call write_native_handle_check
+					&source
+					&nodes
+					carrier
+					site/first
+					indirect
+					(&mut output)
+					open
+					&name_plan
+					writing))
 			(let comma (call c_byte (&mut output) checked 44u8 writing))
 			(let-mut value comma)
-			(if
+
+			(if indirect
 				(@doc "Return the same checked native pointer without copying or reevaluating its indexed place.")
-				indirect (then (value.set (call c_byte (&mut output) value 42u8 writing))))
-			(let pointer (call write_temporary_name &nodes site/first (&mut output) value &name_plan writing))
+				(then (:set value (call c_byte (&mut output) value 42u8 writing))))
+
+			(let pointer
+				(call write_temporary_name &nodes site/first (&mut output) value &name_plan writing))
 			(return (call c_byte (&mut output) pointer 41u8 writing)))))

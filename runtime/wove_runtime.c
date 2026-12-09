@@ -752,6 +752,7 @@ _Noreturn void wvrt_c_terminated_array_embedded_zero(void *wvrtcopy,
 struct wvrt_c_storage {
 	void *wvrt_data;
 	_Bool wvrt_active;
+	_Bool wvrt_init_completed;
 	size_t wvrt_tail_capacity;
 	size_t wvrt_tail_offset;
 	size_t wvrt_count_offset;
@@ -773,6 +774,7 @@ wvrt_c_storage *wvrt_c_storage_new(size_t wvrt_size, size_t wvrt_alignment,
 		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "could not allocate C storage");
 	}
 	wvrt_storage->wvrt_active = 0;
+	wvrt_storage->wvrt_init_completed = 0;
 	wvrt_storage->wvrt_tail_capacity = 0;
 	wvrt_storage->wvrt_tail_offset = 0;
 	wvrt_storage->wvrt_count_offset = SIZE_MAX;
@@ -856,6 +858,19 @@ void wvrt_c_storage_access(wvrt_c_storage *wvrt_storage, _Bool wvrt_initializing
 	}
 }
 
+// Permit a declared read-only consumer only after an initializer has actually returned.
+void wvrt_c_storage_init_read_access(const wvrt_c_storage *wvrt_storage,
+	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
+	// Missing or retired storage retains the ordinary presence guard.
+	if (wvrt_storage == NULL) {
+		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "missing C storage");
+	}
+	// Completion grants diagnostic access, never activation or a destructor obligation.
+	if (!wvrt_storage->wvrt_init_completed) {
+		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "C storage initialization has not completed");
+	}
+}
+
 // Load one byte from a successfully initialized, bounded native tail.
 uint8_t wvrt_c_storage_tail_at(wvrt_c_storage *wvrt_storage, uint32_t wvrt_index,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
@@ -878,8 +893,9 @@ _Bool wvrt_c_storage_active(const wvrt_c_storage *wvrt_storage) {
 	return wvrt_storage != NULL && wvrt_storage->wvrt_active;
 }
 
-// A failed C initializer leaves the storage inactive and eligible for another attempt.
+// A completed native initializer records diagnostic eligibility without changing its activation rule.
 void wvrt_c_storage_finish_init(wvrt_c_storage *wvrt_storage, int32_t wvrt_status) {
+	wvrt_storage->wvrt_init_completed = 1;
 	wvrt_storage->wvrt_active = wvrt_status == 0;
 }
 

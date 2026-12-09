@@ -1178,6 +1178,38 @@ before entering the helper. A borrowed parameter cannot copy, consume, destroy,
 initialize or replace ownership, or return an escaping reference. The caller
 retains responsibility for the owner's lifetime and exactly one destruction.
 
+A fixed native bridge function may explicitly declare
+`(@pragma (c-ext-init-read object))` on an exact shared managed native storage
+formal, such as `(params (object &Regex))`. This permits the native function to
+read diagnostic state after a completed initialization attempt, including a
+failed attempt. The bridge author promises that the native API accepts that
+state. It is a read-only, call-scoped loan of the original object at its original
+address, with the same canonical owner type and ordinary overlap rules.
+
+Allocation alone does not grant this access. Wove records completion only after
+the declared native initializer actually returns; its return value is preserved.
+The ordinary activation contract remains separate: `c-ext-init` activates on
+success, its finite `statuses` form uses the declared accepted values, and
+`c-ext-init-always` activates on every completed return. A failed initialization
+remains inactive and eligible for retry. A diagnostic read does not activate the
+object, initialize its native fields, reset any tail bounds, or create a
+destructor obligation. Unattempted and failed owners are freed without calling
+the native destructor. An active owner retains its existing single destruction.
+
+Moves preserve the same object and completed-attempt evidence; the old binding
+or a consumed owner remains unusable. Ordinary shared/mutable operations and
+Wove helper loans still require an active owner. A mutable, consuming,
+pointer-owner, ordinary scalar, macro or variadic formal cannot use
+`c-ext-init-read`. This declaration adds no native field access or retained
+reference.
+
+An explicit `c-ext-nullable object` composes in either metadata order. An absent
+argument uses the declared native pointer type without inspecting storage or
+creating a loan. A present argument must still have completed initialization.
+For example, a project bridge can declare the actual `regerror` arguments with
+`c-ext-init-read preg` and independently nullable `preg` and output buffer;
+failed `regcomp` does not thereby authorize `regexec` or `regfree`.
+
 Checked function signatures and exact formal queries expose shared and mutable
 native storage parameters as `reference` descriptors with a canonical
 `native_owner` element and `storage: true`. Imported aliases retain the defining
