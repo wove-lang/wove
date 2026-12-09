@@ -2103,3 +2103,11 @@ unbound literal-null Source34 remain outside this slice and open in #2664.
   names, code namespaces, unavailable snapshots and exact/short writer capacity.
   The broader #2664 family and unrelated type-reader roles remain outside this
   bounded diagnostic.
+
+The first focused qualification caught an extra-type ordering exclusion: a
+completed type miss does not decorate a parameter that still has another ordinary
+type operand. Its original earlier type rejection, code and exact primary stay
+generic; only complete single-operand forms consume the new witness. Four existing
+ordinary parameter leaves in child-name, parameter-form, duplicate-parameter and
+return-origin suites gain this explanation; their earlier/later structural,
+metadata, ownership and result-origin precedence remains unchanged.
