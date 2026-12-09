@@ -3,14 +3,11 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Select canonical operation families from the static type of a receiver.")
 
-	(use wove-file "./syntax.wove" (only array_operation record_operation scalar_receiver_operation
-		owner_operation optional_operation native_vector_operation worker_operation
-		(value native_cstrs_type) (value buffered_cstrs_type)))
+	(use wove-file "./records.wove" (only is_optional_output_slot_reference))
+	(use wove-file "./syntax.wove" (only array_operation record_operation scalar_receiver_operation owner_operation optional_operation native_vector_operation worker_operation (value native_cstrs_type) (value buffered_cstrs_type)))
 	(use wove-file "./optional/types.wove" (only optional_record_payload))
 	(use wove-file "./array/types.wove" (only is_array_owner is_optional_owner))
-	(use wove-file "./records.wove" (only is_readable_slice is_record_type
-		is_fixed_array is_native_integer record_index record_receiver_type is_optional_record_borrow
-		is_optional_buffered_record is_worker_pool_reference (type ScalarRecord)))
+	(use wove-file "./records.wove" (only is_readable_slice is_record_type is_fixed_array is_native_integer record_index record_receiver_type is_optional_record_borrow is_optional_buffered_record is_worker_pool_reference (type ScalarRecord)))
 	(use wove-file "./owners.wove" (only is_worker_owner is_nullable_worker_owner))
 	(use wove-file "./native_owner_types.wove" (only is_native_owner))
 	(use wove-file "./descriptor/types.wove" (only is_optional_descriptor))
@@ -24,69 +21,113 @@
 	(let worker_receiver_family 4u32)
 	(let native_receiver_family 5u32)
 	(let record_receiver_family 6u32)
+
 	(struct ReceiverOperation
 		(@doc "Keep the canonical operation and the namespace selected by the receiver type.")
-		(fields (kind u32) (family u32)))
+		(fields
+			(kind u32)
+			(family u32)))
 
-	(fn read_receiver_conversion
+	(fn read_receiver_conversion (params (source &[]u8) (start u32) (end u32) (type u32)) (returns NamedConversion)
 		(@doc "Authorize declared native integers for the existing builtin-destination conversion only.")
-		(params (source &[]u8) (start u32) (end u32) (type u32))
-		(returns NamedConversion)
 		(body
 			(if (call is_native_integer type)
 				(then (return (call read_integer_conversion &source start end type))))
 			(return (call read_source_conversion &source start end type))))
 
-	(fn resolve_value_operation
+	(fn resolve_value_operation (params (source &[]u8) (start u32) (end u32) (type u32) (records &[]ScalarRecord)) (returns ReceiverOperation)
 		(@doc "Resolve the complete suffix together with the explicit namespace for its exact receiver type.")
-		(params (source &[]u8) (start u32) (end u32) (type u32)
-			(records &[]ScalarRecord))
-		(returns ReceiverOperation)
 		(body
+			(if (call is_optional_output_slot_reference &records type)
+				(@doc "An admitted nullable output pointer selects optional operations before any descriptor payload normalization.")
+				(then
+					(return
+						(ReceiverOperation:new
+							(kind (call optional_operation &source start end))
+							(family optional_receiver_family)))))
+
 			(if
+				(:or?
+					(call is_array_owner type)
+					(:or?
+						(call is_readable_slice type)
+						(:and?
+							(call is_record_type type)
+							(call is_fixed_array records[(:to-u32 (call record_index type))]))))
 				(@doc "Array storage and views share the canonical array family.")
-				((call is_array_owner type).or
-					((call is_readable_slice type).or
-						((call is_record_type type).and
-							(call is_fixed_array records[(call record_index type).to-u32]))))
-				(then (return (ReceiverOperation:new (kind (call array_operation &source start end))
-					(family array_receiver_family)))))
+				(then
+					(return
+						(ReceiverOperation:new
+							(kind (call array_operation &source start end))
+							(family array_receiver_family)))))
+
 			(if
+				(:or?
+					(:gtz? (call optional_record_payload &records type))
+					(:or?
+						(call is_native_owner type)
+						(:or? (call is_optional_owner type) (call is_nullable_worker_owner type))))
 				(@doc "Native, optional, and worker owners can expose their nullable handle.")
-				(((call optional_record_payload &records type).gtz).or
-					((call is_native_owner type).or
-						((call is_optional_owner type).or (call is_nullable_worker_owner type))))
 				(then
 					(let owner (call owner_operation &source start end))
-					(if owner.gtz (then (return (ReceiverOperation:new (kind owner) (family owner_receiver_family)))))))
+					(if owner.gtz?
+						(then
+							(return
+								(ReceiverOperation:new (kind owner) (family owner_receiver_family)))))))
+
 			(if
+				(:or?
+					(:or?
+						(:gtz? (call optional_record_payload &records type))
+						(call is_optional_descriptor &records type))
+					(:or?
+						(call is_optional_owner type)
+						(:or?
+							(:eq? type optional_view_type)
+							(:or?
+								(call is_optional_record_borrow type)
+								(call is_optional_buffered_record type)))))
 				(@doc "Owning and borrowed optionals can inspect or extract their payload in the canonical context.")
-				((((call optional_record_payload &records type).gtz).or (call is_optional_descriptor &records type)).or ((call is_optional_owner type).or
-					((type.eq optional_view_type).or
-						((call is_optional_record_borrow type).or (call is_optional_buffered_record type)))))
-				(then (return (ReceiverOperation:new (kind (call optional_operation &source start end))
-					(family optional_receiver_family)))))
-			(if
+				(then
+					(return
+						(ReceiverOperation:new
+							(kind (call optional_operation &source start end))
+							(family optional_receiver_family)))))
+
+			(if (:or? (call is_worker_owner type) (call is_worker_pool_reference type))
 				(@doc "Worker owners and submission references share operation lookup; each operation retains its exact owner or borrow check.")
-				((call is_worker_owner type).or (call is_worker_pool_reference type))
-				(then (return (ReceiverOperation:new (kind (call worker_operation &source start end))
-					(family worker_receiver_family)))))
-			(if
+				(then
+					(return
+						(ReceiverOperation:new
+							(kind (call worker_operation &source start end))
+							(family worker_receiver_family)))))
+
+			(if (:or? (:eq? type native_cstrs_type) (:eq? type buffered_cstrs_type))
 				(@doc "Native string vectors retain their own bounded descriptor operations.")
-				((type.eq native_cstrs_type).or (type.eq buffered_cstrs_type))
-				(then (return (ReceiverOperation:new (kind (call native_vector_operation &source start end))
-					(family native_receiver_family)))))
-			(if
+				(then
+					(return
+						(ReceiverOperation:new
+							(kind (call native_vector_operation &source start end))
+							(family native_receiver_family)))))
+
+			(if (call is_record_type (call record_receiver_type type))
 				(@doc "A record value or reference selects the record namespace.")
-				(call is_record_type (call record_receiver_type type))
-				(then (return (ReceiverOperation:new (kind (call record_operation &source start end))
-					(family record_receiver_family)))))
-			(if
+				(then
+					(return
+						(ReceiverOperation:new
+							(kind (call record_operation &source start end))
+							(family record_receiver_family)))))
+
+			(if (call is_native_integer type)
 				(@doc "Native integers expose numeric conversion, with arithmetic and byte encoders unchanged.")
-				(call is_native_integer type)
 				(then
 					(let conversion (call read_receiver_conversion &source start end type))
-					(return (ReceiverOperation:new (kind conversion/kind) (family scalar_receiver_family)))))
-			(return (ReceiverOperation:new (kind (call scalar_receiver_operation &source start end type))
-				(family scalar_receiver_family)))))
-)
+					(return
+						(ReceiverOperation:new
+							(kind conversion/kind)
+							(family scalar_receiver_family)))))
+
+			(return
+				(ReceiverOperation:new
+					(kind (call scalar_receiver_operation &source start end type))
+					(family scalar_receiver_family))))))

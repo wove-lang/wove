@@ -3,18 +3,24 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Prove output-only initialization and publish complete readonly descriptor effects into exact original slots after ordered operands finish normally.")
 
+	(use wove-file "./access.wove" (only output_slot_origin))
+	(use wove-file "./roles.wove" (only (value output_forward_use)))
+	(use wove-file "../places.wove" (only (type PlaceOrigin) same_binding))
+	(use wove-file "../provenance/sets.wove" (only known_origin_set origin_set_row origin_set_member))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value parameter_reference_kind)))
+	(use wove-file "./states.wove" (only (type OutputState) output_state put_output_state (value output_absent_path) (value output_unwritten_path) (value output_written_path)))
 	(use wove-file "./schema.wove" (only (type OutputFormal) output_formal output_formals_count output_formals_at output_calls_count output_calls_at))
 	(use wove-file "../provenance/context.wove" (only (type ProvenanceContext)))
 	(use wove-file "../provenance/flow.wove" (only (type ProvenanceBinding) put_binding_fact provenance_binding))
-	(use wove-file "../provenance/values.wove" (only (type LoanOrigins) provenance_value))
+	(use wove-file "../provenance/values.wove" (only (type LoanOrigins) provenance_value join_provenance_values output_reference_fact (value reference_absent)))
 	(use wove-file "../provenance/capture.wove" (only capture_value_loans))
-	(use wove-file "../provenance/loans.wove" (only provenance_loan_count))
+	(use wove-file "../provenance/loans.wove" (only provenance_loan_count provenance_loan))
 	(use wove-file "../provenance/results.wove" (only checked_source_loans))
-	(use wove-file "../provenance/effects.wove" (only replace_binding_provenance))
+	(use wove-file "../provenance/effects.wove" (only replace_binding_provenance freeze_binding_provenance))
 	(use wove-file "../provenance/lifetime.wove" (only loans_outlive_local))
 	(use wove-file "../provenance/evaluation.wove" (only evaluated_provenance))
 	(use wove-file "../provenance/call.wove" (only completed_readonly_lender))
-	(use wove-file "../records.wove" (only (type ScalarRecord) place_reference_target place_borrow_kind))
+	(use wove-file "../records.wove" (only (type ScalarRecord) place_reference_target required_output_slot_reference is_optional_output_slot_reference))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../flow.wove" (only (type ScalarStatement)))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
@@ -28,6 +34,21 @@
 				(@doc "No initialized payload, lender loan or fake backing is invented at entry.")
 				(body
 					(let formal (call output_formals_at &context/outputs index))
+
+					(if formal/optional
+						(@doc "Entry may be absent or present-unwritten; neither possibility fabricates initialized descriptor contents.")
+						(then
+							(if
+								(:not?
+									(call put_output_state
+										(&mut context/flow/outputs)
+										(OutputState:new
+											(parameter formal/parameter)
+											(paths (:or output_absent_path output_unwritten_path))
+											(value 0u32)
+											(history (LoanOrigins:new (identity 0u32))))))
+								(@doc "Missing original formal identity cannot seed conditional write authority.")
+								(then (return false)))))
 
 					(if
 						(:not?
@@ -59,6 +80,34 @@
 				(@doc "The ordinary flow join retains a value only when every reachable predecessor wrote the exact slot.")
 				(body
 					(let formal (call output_formals_at &context/outputs index))
+
+					(if formal/optional
+						(@doc "A present path must be written, while a proved absent path contributes no descriptor payload to the exit obligation.")
+						(then
+							(let state (call output_state &context/flow/outputs formal/parameter))
+
+							(if
+								(:or?
+									state/paths.eqz?
+									(:nez? (:and state/paths output_unwritten_path)))
+								(@doc "Unknown state and any reachable present-unwritten path retain the conditional write obligation.")
+								(then (return false)))
+
+							(if (:nez? (:and state/paths output_written_path))
+								(@doc "Only actual written paths supply a complete exact payload; absence cannot stand in for one.")
+								(then
+									(let written
+										(call provenance_value &context/values state/value))
+
+									(if
+										(:or?
+											written/checked_shape.not?
+											(:ne? written/type formal/payload))
+										(@doc "Presence correlation never weakens the exact descriptor identity requirement.")
+										(then (return false)))))
+
+							(continue)))
+
 					(let binding (call provenance_binding &context/flow formal/name.to-u32.inc))
 					(let fact (call provenance_value &context/values binding/value))
 
@@ -71,8 +120,8 @@
 
 			(return true)))
 
-	(fn store_formal_output (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (formal OutputFormal) (incoming u32)) (returns bool)
-		(@doc "After the RHS completes, require the exact declared lender independently of lifetime/type compatibility before initializing or replacing the output slot.")
+	(fn valid_output_lender (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (formal OutputFormal) (incoming u32)) (returns bool)
+		(@doc "Every actual possible output write keeps the complete exact descriptor payload and promised original lender, independently of whether that destination is conditionally selected.")
 		(body
 			(let fact (call provenance_value &context/values incoming))
 
@@ -102,38 +151,314 @@
 				(@doc "Another live formal or a local allocation is not the promised lender, even with compatible type and lexical lifetime.")
 				(then (return false)))
 
+			(return true)))
+
+	(fn store_formal_output (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (formal OutputFormal) (incoming u32)) (returns bool)
+		(@doc "After the RHS completes, require the exact declared lender independently of lifetime/type compatibility before initializing or replacing the output slot.")
+		(body
+			(if formal/optional
+				(@doc "A direct store through a checked optional unwrap requires proved presence on this normal successor.")
+				(then
+					(let state (call output_state &context/flow/outputs formal/parameter))
+
+					(if (:or? state/paths.eqz? (:nez? (:and state/paths output_absent_path)))
+						(@doc "Unknown or possibly absent destinations cannot acquire unconditional write authority.")
+						(then (return false)))))
+
+			(if (:not? (call valid_output_lender (&mut context) &records formal incoming))
+				(@doc "Conditional presence never weakens type, lifetime-origin or declared lender authority.")
+				(then (return false)))
+
+			(if
+				(:not?
+					(call replace_binding_provenance (&mut context) formal/name.to-u32.inc incoming))
+				(@doc "The exact original caller-owned slot must exist before publishing a completed write.")
+				(then (return false)))
+
+			(if formal/optional
+				(@doc "Normal completion replaces all present alternatives with a written value and retains the binding's conservative backing histories.")
+				(then
+					(let binding (call provenance_binding &context/flow formal/name.to-u32.inc))
+					(return
+						(call put_output_state
+							(&mut context/flow/outputs)
+							(OutputState:new
+								(parameter formal/parameter)
+								(paths output_written_path)
+								(value incoming)
+								(history binding/history))))))
+
+			(return true)))
+
+	(fn publish_formal_alternative (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (formal OutputFormal) (incoming u32) (correlated bool)) (returns bool)
+		(@doc "A selected formal receives only a possible write unless exact nullable forwarding correlates the child's presence with that same original formal. Required unwritten paths remain unwritten.")
+		(body
+			(if (:not? (call valid_output_lender (&mut context) &records formal incoming))
+				(@doc "Every possible completed formal write retains its own original promised lender.")
+				(then (return false)))
+
+			(let old (call provenance_binding &context/flow formal/name.to-u32.inc))
+
+			(if old/identity.eqz?
+				(@doc "A missing output-entry binding cannot become initialized by a conditional effect.")
+				(then (return false)))
+
+			(let previous (call freeze_binding_provenance (&mut context) old/identity))
+			(let history
+				(call capture_value_loans (&mut context/values) &context/flow incoming previous))
+			(let-mut current incoming)
+			(let-mut initialized old/has_value)
+
+			(if formal/optional
+				(@doc "Nullable formals retain separate absent, unwritten-present and written-present alternatives; only actual written alternatives contribute a current payload.")
+				(then
+					(let old_state (call output_state &context/flow/outputs formal/parameter))
+
+					(if
+						(:or?
+							old_state/paths.eqz?
+							(:eqz?
+								(:and
+									old_state/paths
+									(:or output_unwritten_path output_written_path))))
+						(@doc "Unknown state or a proved absent formal cannot receive an actual address write.")
+						(then (return false)))
+
+					(if (:nez? (:and old_state/paths output_written_path))
+						(@doc "Earlier actual writes and this possible replacement retain both complete values.")
+						(then
+							(set
+								current
+								(call join_provenance_values
+									(&mut context/values)
+									old_state/value
+									incoming))))
+
+					(let-mut paths (:or old_state/paths output_written_path))
+
+					(if correlated
+						(@doc "Exact forwarding writes every present alternative of the same original optional formal and leaves its absent alternative address-free.")
+						(then
+							(set
+								paths
+								(:or (:and old_state/paths output_absent_path) output_written_path))))
+
+					(set initialized (:eq? paths output_written_path))
+
+					(if
+						(:not?
+							(call put_output_state
+								(&mut context/flow/outputs)
+								(OutputState:new
+									(parameter formal/parameter)
+									(paths paths)
+									(value current)
+									(history history))))
+						(@doc "Presence/write correlation remains mandatory before descriptor readability can be published.")
+						(then (return false))))
+				(else
+					(if old/has_value
+						(@doc "An already written required formal retains old or new contents; a previously unwritten required formal gains no unconditional write.")
+						(then
+							(set
+								current
+								(call join_provenance_values
+									(&mut context/values)
+									old/value
+									incoming))))))
+
+			(let-mut value 0u32)
+
+			(if initialized
+				(@doc "Only all-written normal predecessors restore readable current descriptor contents.")
+				(then (set value current)))
+
 			(return
-				(call replace_binding_provenance (&mut context) formal/name.to-u32.inc incoming))))
+				(call put_binding_fact
+					(&mut context/flow)
+					(ProvenanceBinding:new
+						(identity old/identity)
+						(declaration old/declaration)
+						(scope old/scope)
+						(type formal/payload)
+						(has_value initialized)
+						(value value)
+						(history history))))))
+
+	(fn publish_output_destination (params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord) (statements &[]ScalarStatement) (origin PlaceOrigin) (incoming u32) (conditional bool) (correlated bool)) (returns bool)
+		(@doc "Publish into one original possible named destination only after its complete lender and lexical lifetime are known; conditional destinations retain old/new contents and conservative histories.")
+		(body
+			(if origin/local
+				(@doc "A lexical descriptor slot must outlive every actual possible incoming lender, even when only one branch selects it.")
+				(then
+					(let loans
+						(call capture_value_loans
+							(&mut context/values)
+							&context/flow
+							incoming
+							(LoanOrigins:new (identity 0u32))))
+					(let lifetime
+						(call loans_outlive_local
+							&context
+							&nodes
+							&statements
+							context/function_body
+							origin/target
+							loans))
+
+					(if (:or? lifetime/known.not? lifetime/valid.not?)
+						(@doc "Possible selection cannot bypass the original destination's lexical lifetime.")
+						(then (return false)))
+
+					(let-mut value incoming)
+
+					(if conditional
+						(@doc "A possibly unselected caller local keeps its actual old contents as a complete alternative.")
+						(then
+							(let old
+								(call provenance_binding &context/flow origin/target.to-u32.inc))
+
+							(if old/has_value.not?
+								(@doc "Unknown or uninitialized lexical destinations cannot acquire a fabricated old value.")
+								(then (return false)))
+
+							(set
+								value
+								(call join_provenance_values
+									(&mut context/values)
+									old/value
+									incoming))))
+
+					(return
+						(call replace_binding_provenance
+							(&mut context)
+							origin/target.to-u32.inc
+							value))))
+
+			(let formal (call output_formal &context/outputs origin/target))
+
+			(if (:or? conditional correlated)
+				(@doc "Only an actual exact nullable forward can discharge correlated present writes; independently conditional selection retains possible unwritten predecessors.")
+				(then
+					(return
+						(call publish_formal_alternative
+							(&mut context)
+							&records
+							formal
+							incoming
+							correlated))))
+
+			(return (call store_formal_output (&mut context) &records formal incoming))))
 
 	(fn publish_output_calls (params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32)) (returns bool)
-		(@doc "Publish required effects only after normal call completion, substituting the original evaluated lender and exact once-captured descriptor address. Previous origins remain conservatively retained.")
+		(@doc "After normal completion, use evaluated nullable/reference facts and finite original address loans. None publishes nothing; conditional selection joins old/new contents without claiming an unconditional write.")
 		(body
 			(let count (call output_calls_count &context/outputs))
 
 			(for (let index) (range 0u32 count)
-				(@doc "Only this exact original direct call's complete associations can update a destination.")
+				(@doc "Only this exact canonical direct call contributes completed output effects.")
 				(body
 					(let effect (call output_calls_at &context/outputs index))
 
 					(if (:ne? effect/site site)
-						(@doc "Other canonical calls have independent evaluation snapshots and effects.")
+						(@doc "Other call sites retain independent evaluated operands and effects.")
 						(then (continue)))
 
-					(let address expressions[effect/argument.to-u32])
 					(let captured (call evaluated_provenance &context/evaluation effect/argument))
 					(let pointer (call provenance_value &context/values captured))
 
+					(if (:or? pointer/checked_shape.not? (:ne? pointer/type effect/reference))
+						(@doc "Only an evaluated exact complete role value can supply any output destination.")
+						(then (return false)))
+
+					(let-mut address captured)
+					(let-mut maybe_absent false)
+					(let optional
+						(call is_optional_output_slot_reference &records effect/reference))
+
+					(if optional
+						(@doc "The nullable shell carries actual presence alternatives separately from its required address child.")
+						(then
+							(let fact (call output_reference_fact &context/values captured))
+
+							(if fact/valid.not?
+								(@doc "Unknown presence or an erased role cannot become a missing destination exemption.")
+								(then (return false)))
+
+							(if (:eq? fact/paths reference_absent)
+								(@doc "Known None has no destination, output write, slot lease or publication lifetime; ordinary inputs already evaluated under their normal contracts.")
+								(then (continue)))
+
+							(set address fact/address)
+							(set maybe_absent (:nez? (:and fact/paths reference_absent)))))
+
+					(let target (call provenance_value &context/values address))
+					(let required (call required_output_slot_reference &records effect/reference))
+
+					(if (:or? target/checked_shape.not? (:ne? target/type required))
+						(@doc "A real initialized complete required-address child is mandatory on every possible present path.")
+						(then (return false)))
+
 					(if
-						(:or?
-							(:ne? address/kind (call place_borrow_kind))
-							(:or?
-								(:ne? address/type effect/reference)
+						(:not?
+							(call known_origin_set
+								&context/values/loan_sets
+								target/direct_loans/identity))
+						(@doc "Unknown addresses cannot be reconstructed from source spelling or representation bits.")
+						(then (return false)))
+
+					(let roots
+						(call origin_set_row &context/values/loan_sets target/direct_loans/identity))
+					(let-mut destinations ([]PlaceOrigin:alloc 0u32))
+
+					(for (let offset) (range 0u32 roots/count)
+						(@doc "Each finite possible destination comes from a genuine original exclusive descriptor-address producer, with no field/indexed or ordinary backing lease substitution.")
+						(body
+							(let identity
+								(call origin_set_member
+									&context/values/loan_sets
+									(:add roots/first offset)))
+							(let loan (call provenance_loan &context/loans identity))
+							(let source (call output_slot_origin &records &expressions loan/site))
+
+							(if
 								(:or?
-									address/projection.not-ltz?
+									loan/known.not?
 									(:or?
-										pointer/checked_shape.not?
-										(:ne? pointer/type effect/reference)))))
-						(@doc "Only an evaluated exact named slot address can publish; fields, indexed slots and reconstructed destinations stay closed.")
+										loan/exclusive.not?
+										(:or?
+											source/target.ltz?
+											(:or?
+												(:ne? loan/origin/path -1i32)
+												(:not?
+													(call same_binding
+														source/target
+														source/local
+														loan/origin/target
+														loan/origin/local))))))
+								(@doc "Every address keeps its original exact physical slot namespace and exclusive role.")
+								(then (return false)))
+
+							(let-mut seen false)
+
+							(for (let destination) &destinations
+								(@doc "Multiple canonical child sites for the same original slot do not create multiple possible physical destinations.")
+								(body
+									(if
+										(call same_binding
+											destination/target
+											destination/local
+											source/target
+											source/local)
+										(@doc "Identity is the checked namespace and binding, never equal C representation.")
+										(then (set seen true)))))
+
+							(if seen.not?
+								(@doc "Retain each actual possible slot once for conditional publication.")
+								(then (:push destinations source)))))
+
+					(if destinations.len.eqz?
+						(@doc "A possible present destination cannot have an empty real address set.")
 						(then (return false)))
 
 					(let source (call evaluated_provenance &context/evaluation effect/lender))
@@ -141,57 +466,49 @@
 					(let lender (call provenance_value &context/values source))
 
 					(if (:ne? lender/type payload)
-						(@doc "The canonical lender actual retains the exact complete readonly-view identity.")
+						(@doc "The evaluated lender retains its exact complete readonly descriptor identity.")
 						(then (return false)))
 
 					(let completed
 						(call completed_readonly_lender (&mut context) &records source payload))
 
 					(if completed/known.not?
-						(@doc "Unknown backing cannot be published merely because the callee promises a write.")
+						(@doc "Unknown backing cannot be published merely because a callee promises a write.")
 						(then (return false)))
 
-					(if address/borrowed_owner
-						(@doc "An exact caller local receives its checked current descriptor after post-RHS lifetime validation; this transfers no ownership of its backing.")
-						(then
-							(let loans
-								(call capture_value_loans
-									(&mut context/values)
-									&context/flow
-									completed/value
-									(LoanOrigins:new (identity 0u32))))
-							(let lifetime
-								(call loans_outlive_local
-									&context
-									&nodes
-									&statements
-									context/function_body
-									address/target
-									loans))
+					(let argument expressions[effect/argument.to-u32])
+					(let correlated
+						(:and?
+							optional
+							(:and?
+								(:eq? argument/kind parameter_reference_kind)
+								(:eq? argument/word output_forward_use))))
+					(let conditional (:or? maybe_absent (:gt? destinations.len 1u32)))
 
-							(if (:or? lifetime/known.not? lifetime/valid.not?)
-								(@doc "The evaluated lender must outlive the original destination declaration, including later-operand effects.")
+					(for (let destination) &destinations
+						(@doc "All possible writes retain exact lender/lifetime checks; a selected runtime address is never reread from a later-mutated source expression.")
+						(body
+							(if
+								(:and?
+									correlated
+									(:or?
+										destination/local
+										(:ne? destination/target argument/target)))
+								(@doc "A forwarding correlation belongs only to that same original nullable formal.")
 								(then (return false)))
 
 							(if
 								(:not?
-									(call replace_binding_provenance
+									(call publish_output_destination
 										(&mut context)
-										address/target.to-u32.inc
-										completed/value))
-								(@doc "Only the current exact local binding can receive the completed effect.")
-								(then (return false))))
-						(else
-							(let formal (call output_formal &context/outputs address/target))
-
-							(if
-								(:not?
-									(call store_formal_output
-										(&mut context)
+										&nodes
 										&records
-										formal
-										completed/value))
-								(@doc "Forwarding an output formal preserves its own exact promised lender and discharges its guaranteed-write obligation only after normal completion.")
+										&statements
+										destination
+										completed/value
+										conditional
+										correlated))
+								(@doc "Any unsupported destination, missing write correlation or lifetime/lender failure rejects the entire publication.")
 								(then (return false)))))))
 
 			(return true))))

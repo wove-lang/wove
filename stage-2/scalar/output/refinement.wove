@@ -1,0 +1,151 @@
+(module scalar_output_refinement
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Refine one original optional output formal without confusing absence with unknown state or initialized descriptor contents.")
+
+	(use wove-file "./schema.wove" (only (type OutputFormal) output_formal))
+	(use wove-file "./states.wove" (only (type OutputState) output_state put_output_state (value output_absent_path) (value output_unwritten_path) (value output_written_path)))
+	(use wove-file "../provenance/context.wove" (only (type ProvenanceContext)))
+	(use wove-file "../provenance/flow.wove" (only (type ProvenanceBinding) provenance_binding put_binding_fact))
+	(use wove-file "../provenance/values.wove" (only (type LoanOrigins) provenance_value))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value boolean_not_kind) (value optional_view_absent) (value parameter_reference_kind)))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_optional_output_slot_reference))
+
+	(fn refine_output_formal (params (context (mut ProvenanceContext)) (formal OutputFormal) (present bool)) (returns bool)
+		(@doc "A canonical predicate or checked unwrap selects the same formal's possible presence paths. Contradiction removes an edge; missing state remains an error.")
+		(body
+			(if context/flow/reachable.not?
+				(@doc "A dead predecessor contributes no new presence, value or loan authority.")
+				(then (return true)))
+
+			(if (:or? formal/parameter.ltz? formal/optional.not?)
+				(@doc "Only an admitted original nullable output association supplies this refinement domain.")
+				(then (return false)))
+
+			(let state (call output_state &context/flow/outputs formal/parameter))
+
+			(if state/paths.eqz?
+				(@doc "Unknown state is not a contradictory or absent edge and must remain rejected.")
+				(then (return false)))
+
+			(let mask
+				(if present
+					(@doc "Presence retains both unwritten and written alternatives until a real checked store completes.")
+					(then (:or output_unwritten_path output_written_path))
+					(else output_absent_path)))
+			(let paths (:and state/paths mask))
+
+			(if paths.eqz?
+				(@doc "Only a known nonempty predecessor can prove that this selected successor is unreachable.")
+				(then
+					(set context/flow/reachable false)
+					(return true)))
+
+			(let initialized (:eq? paths output_written_path))
+			(let-mut value 0u32)
+			(let-mut history (LoanOrigins:new (identity 0u32)))
+
+			(if present
+				(@doc "A present slot retains conservative prior writes even when one path is still uninitialized; absence itself has no physical slot or payload.")
+				(then
+					(set history state/history)
+
+					(if initialized
+						(@doc "All remaining present predecessors must have completed their promised write before contents become readable.")
+						(then (set value state/value)))))
+
+			(if initialized
+				(@doc "Only the exact completed written payload can restore readable descriptor contents on the present successor.")
+				(then
+					(let fact (call provenance_value &context/values value))
+
+					(if (:or? fact/checked_shape.not? (:ne? fact/type formal/payload))
+						(@doc "Invalid or differently typed facts never become initialized merely because a path bit was set.")
+						(then (return false)))))
+
+			(let carried (if present
+				(@doc "An absent path has no descriptor payload even when its joined predecessor also had a written present alternative.")
+				(then state/value)
+				(else 0u32)))
+			(let binding (call provenance_binding &context/flow formal/name.to-u32.inc))
+
+			(if binding/identity.eqz?
+				(@doc "Refinement cannot invent a descriptor binding missing from the original output-entry map.")
+				(then (return false)))
+
+			(if
+				(:not?
+					(call put_binding_fact
+						(&mut context/flow)
+						(ProvenanceBinding:new
+							(identity binding/identity)
+							(declaration binding/declaration)
+							(scope binding/scope)
+							(type formal/payload)
+							(has_value initialized)
+							(value value)
+							(history history))))
+				(@doc "Update only this formal's conditional descriptor contents; caller locals and other holders keep their independent histories.")
+				(then (return false)))
+
+			(return
+				(call put_output_state
+					(&mut context/flow/outputs)
+					(OutputState:new
+						(parameter formal/parameter)
+						(paths paths)
+						(value carried)
+						(history history))))))
+
+	(fn refine_output_condition (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (condition i32) (truth bool)) (returns bool)
+		(@doc "Only a canonical absence predicate of an exact original optional output formal, under existing Boolean negation, refines its presence domain.")
+		(body
+			(let-mut cursor condition)
+			(let-mut selected truth)
+			(let-mut remaining expressions.len)
+
+			(while remaining.nez?
+				(@doc "Canonical expression edges are finite; malformed cycles cannot fabricate a presence proof.")
+				(body
+					(if (:or? cursor.ltz? (:not-lt? cursor.to-u32 expressions.len))
+						(@doc "A missing condition cannot authorize a branch refinement.")
+						(then (return false)))
+
+					(let row expressions[cursor.to-u32])
+
+					(if (:eq? row/kind boolean_not_kind)
+						(@doc "Negation changes the selected truth edge without changing the operand's original formal identity.")
+						(then
+							(set selected selected.not?)
+							(set cursor row/first)
+							(set remaining remaining.dec)
+							(continue)))
+
+					(if (:ne? row/kind optional_view_absent)
+						(@doc "Unrelated Boolean expressions supply no new optional-output facts.")
+						(then (return true)))
+
+					(if (:or? row/first.ltz? (:not-lt? row/first.to-u32 expressions.len))
+						(@doc "The admitted predicate must retain its actual checked receiver.")
+						(then (return false)))
+
+					(let receiver expressions[row/first.to-u32])
+
+					(if (:not? (call is_optional_output_slot_reference &records receiver/type))
+						(@doc "Ordinary options and native nullability keep their existing separate flow semantics.")
+						(then (return true)))
+
+					(if (:ne? receiver/kind parameter_reference_kind)
+						(@doc "A computed optional reference cannot be mistaken for an original formal; absence of a match grants no refinement.")
+						(then (return true)))
+
+					(let formal (call output_formal &context/outputs receiver/target))
+
+					(if (:or? formal/optional.not? (:ne? formal/reference receiver/type))
+						(@doc "The canonical source identity and full nullable descriptor type must agree before selecting its paths.")
+						(then (return false)))
+
+					(return (call refine_output_formal (&mut context) formal selected.not?))))
+
+			(return false))))

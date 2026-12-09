@@ -3,27 +3,16 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Emit explicit-presence record values without allocating a private payload wrapper.")
 
-	(use wove-file "../ir/expression/kinds.wove" (only
-		(value optional_none)
-		(value optional_some)
-		(value optional_view_absent)))
-
+	(use wove-file "../scalar/output/roles.wove" (only (value output_unwrap_read_use)))
+	(use wove-file "../ir/expression/kinds.wove" (only (value optional_none) (value optional_some) (value optional_view_absent)))
 	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
-
 	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
-
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
-
 	(use wove-file "../scalar/records.wove" (only (type ScalarRecord)))
-
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
-
-	(use wove-file "../source/slice_options.wove" (only ))
-
+	(use wove-file "../source/slice_options.wove" (only))
 	(use wove-file "./records.wove" (only write_value_type))
-
 	(use wove-file "./text.wove" (only c_literal_text c_byte write_temporary_name))
-
 	(use wove-file "./runtime.wove" (only close_runtime_call))
 
 	(let none_end "){0}")
@@ -33,35 +22,106 @@
 	(let require_open "(wvrt_optional_require_present_at_span(")
 	(let require_end ",")
 
-	(fn write_record_option
+	(fn write_record_option (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (row ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Read the explicit presence fact independently of all payload bits and trap at the original unwrap span before accessing the captured payload.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(row ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
 			(let kind row/kind)
-			(if
+
+			(if (:or? (:eq? kind optional_none) (:eq? kind optional_some))
 				(@doc "Both constructors produce exact typed aggregate values; none evaluates no payload expression.")
-				((kind.eq optional_none).or (kind.eq optional_some))
 				(then
 					(let open (call c_byte (&mut output) offset 40u8 writing))
-					(let type (call write_value_type &source &nodes &records row/type
-						(&mut output) open &name_plan writing))
-					(if (kind.eq optional_none) (then (return (call c_literal_text &none_end (&mut output) type writing))))
+					(let type
+						(call write_value_type
+							&source
+							&nodes
+							&records
+							row/type
+							(&mut output)
+							open
+							&name_plan
+							writing))
+					(if (:eq? kind optional_none)
+						(then (return (call c_literal_text &none_end (&mut output) type writing))))
 					(let value (call c_literal_text &some_open (&mut output) type writing))
-					(let payload (call write_temporary_name &nodes row/first (&mut output) value &name_plan writing))
+					(let payload
+						(call write_temporary_name
+							&nodes
+							row/first
+							(&mut output)
+							value
+							&name_plan
+							writing))
 					(return (call c_byte (&mut output) payload 125u8 writing))))
-			(if
+
+			(if (:eq? kind optional_view_absent)
 				(@doc "A presence read neither copies ownership nor creates a loan of payload storage.")
-				(kind.eq optional_view_absent)
 				(then
 					(let test (call c_byte (&mut output) offset 33u8 writing))
-					(let value (call write_temporary_name &nodes row/first (&mut output) test &name_plan writing))
+					(let value
+						(call write_temporary_name
+							&nodes
+							row/first
+							(&mut output)
+							test
+							&name_plan
+							writing))
 					(return (call c_literal_text &present_field (&mut output) value writing))))
+
 			(let open (call c_literal_text &require_open (&mut output) offset writing))
-			(let value (call write_temporary_name &nodes row/first (&mut output) open &name_plan writing))
+			(let value
+				(call write_temporary_name &nodes row/first (&mut output) open &name_plan writing))
 			(let presence (call c_literal_text &present_field (&mut output) value writing))
-			(let check (call close_runtime_call (&mut output) presence row/target row/start row/end writing))
+			(let check
+				(call close_runtime_call
+					(&mut output)
+					presence
+					row/target
+					row/start
+					row/end
+					writing))
 			(let comma (call c_literal_text &require_end (&mut output) check writing))
-			(let payload (call write_temporary_name &nodes row/first (&mut output) comma &name_plan writing))
+			(let payload
+				(call write_temporary_name &nodes row/first (&mut output) comma &name_plan writing))
 			(return (call c_literal_text &payload_field (&mut output) payload writing))))
-)
+
+	(fn write_output_reference (params (nodes &[]SourceNode) (row ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "A nullable output is the existing descriptor pointer itself. Presence inspects that pointer; unwrap guards its once-evaluated address at the authored span before any dereference or child use.")
+		(body
+			(if (:eq? row/kind optional_view_absent)
+				(@doc "No wrapper, allocation or descriptor payload read is needed to test the nullable address.")
+				(then
+					(let test (call c_byte (&mut output) offset 33u8 writing))
+					(return
+						(call write_temporary_name
+							&nodes
+							row/first
+							(&mut output)
+							test
+							&name_plan
+							writing))))
+
+			(let open (call c_literal_text &require_open (&mut output) offset writing))
+			(let value
+				(call write_temporary_name &nodes row/first (&mut output) open &name_plan writing))
+			(let present (call c_literal_text &pointer_present (&mut output) value writing))
+			(let check
+				(call close_runtime_call (&mut output) present row/target row/start row/end writing))
+			(let comma (call c_literal_text &require_end (&mut output) check writing))
+			(let-mut payload comma)
+
+			(if (:eq? row/word output_unwrap_read_use)
+				(@doc "After the authored presence guard, a normal value unwrap snapshots the readonly descriptor rather than its address.")
+				(then (set payload (call c_byte (&mut output) payload 42u8 writing))))
+
+			(let address
+				(call write_temporary_name
+					&nodes
+					row/first
+					(&mut output)
+					payload
+					&name_plan
+					writing))
+			(return (call c_byte (&mut output) address 41u8 writing))))
+
+	(let pointer_present " != 0"))

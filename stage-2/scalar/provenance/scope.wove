@@ -3,169 +3,258 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Retire facts only at checked lexical exits and retain heap captures reachable through surviving values or explicitly live temporaries.")
 
-	(use wove-file "./sets.wove" (only (value unknown_origin_set)
-		known_origin_set origin_set_row origin_set_member join_origin_sets))
-	(use wove-file "./values.wove" (only (type ProvenanceValues) (type StorageOrigins) (type LoanOrigins)
-		provenance_value))
-	(use wove-file "./flow.wove" (only (type ProvenanceFlow)
-		new_provenance_flow copy_provenance_flow provenance_storage put_binding_fact put_storage_fact))
-
+	(use wove-file "../output/states.wove" (only copy_output_states (value output_written_path)))
+	(use wove-file "./sets.wove" (only (value unknown_origin_set) known_origin_set origin_set_row origin_set_member join_origin_sets))
+	(use wove-file "./values.wove" (only (type ProvenanceValues) (type StorageOrigins) (type LoanOrigins) provenance_value))
+	(use wove-file "./flow.wove" (only (type ProvenanceFlow) new_provenance_flow copy_provenance_flow provenance_storage put_binding_fact put_storage_fact))
 	(use wove-file "./grants/flow.wove" (only copy_grant_flow))
 	(use wove-file "./grants/transfer.wove" (only leave_grant_scope prune_scope_grants))
 
-	(fn live_storage_origins
+	(fn live_storage_origins (params (values (mut ProvenanceValues)) (flow &ProvenanceFlow) (retained StorageOrigins)) (returns StorageOrigins)
 		(@doc "Resolve stable heap references through current capture maps. This is liveness over already checked summaries, not proof of copyability, initialized access or complete type shape.")
-		(params (values (mut ProvenanceValues)) (flow &ProvenanceFlow) (retained StorageOrigins))
-		(returns StorageOrigins)
 		(body
 			(let-mut current retained/identity)
-			(for
+
+			(for (let binding) &flow/bindings
 				(@doc "Current binding contents root real heap descriptors; concrete historical loans deliberately do not invent live references to former containers.")
-				(let binding) &flow/bindings
 				(body
-					(if
+					(if binding/has_value
 						(@doc "An authoritative move may retire current contents while the binding's historical block-duration loans remain active.")
-						binding/has_value
 						(then
 							(let value (call provenance_value &values binding/value))
-							(set current (call join_origin_sets (&mut values/storage_sets) current value/storage/identity))))))
-			(return (call storage_origin_closure (&mut values) &flow (StorageOrigins:new (identity current))))))
+							(set
+								current
+								(call join_origin_sets
+									(&mut values/storage_sets)
+									current
+									value/storage/identity))))))
 
-	(fn storage_origin_closure
+			(for (let state) &flow/outputs/rows
+				(@doc "A real possibly written output payload remains a live storage root even when an absent sibling prevents unconditional descriptor readability.")
+				(body
+					(if (:nez? (:and state/paths output_written_path))
+						(@doc "Only actual written alternatives retain current payload storage; None creates no roots.")
+						(then
+							(let value (call provenance_value &values state/value))
+							(set
+								current
+								(call join_origin_sets
+									(&mut values/storage_sets)
+									current
+									value/storage/identity))))))
+
+			(return
+				(call storage_origin_closure
+					(&mut values)
+					&flow
+					(StorageOrigins:new (identity current))))))
+
+	(fn storage_origin_closure (params (values (mut ProvenanceValues)) (flow &ProvenanceFlow) (retained StorageOrigins)) (returns StorageOrigins)
 		(@doc "Resolve only the supplied storage roots through current capture maps. Value capture must not inherit unrelated bindings merely because scope liveness also uses this closure.")
-		(params (values (mut ProvenanceValues)) (flow &ProvenanceFlow) (retained StorageOrigins))
-		(returns StorageOrigins)
 		(body
 			(let-mut current retained/identity)
 			(let-mut changing true)
-			(while
+
+			(while changing
 				(@doc "Canonical sets converge over finite checked allocation identities, including cycles; no recursive expansion or fresh union-node identity is used.")
-				changing
 				(body
-					(if
+					(if (:not? (call known_origin_set &values/storage_sets current))
 						(@doc "An incomplete current reference graph cannot justify dropping any capture entry.")
-						(bool:not (call known_origin_set &values/storage_sets current))
 						(then (return (StorageOrigins:new (identity unknown_origin_set)))))
+
 					(let previous current)
 					(let row (call origin_set_row &values/storage_sets current))
-					(for
+
+					(for (let index) (range 0u32 row/count)
 						(@doc "Read the immutable previous frontier while newly reached stable references are interned separately.")
-						(let index) (range 0u32 row/count)
 						(body
-							(let identity (call origin_set_member &values/storage_sets (row/first.add index)))
+							(let identity
+								(call origin_set_member &values/storage_sets (:add row/first index)))
 							(let storage (call provenance_storage &flow identity))
-							(if
+
+							(if storage/identity.eqz?
 								(@doc "Missing capture metadata is unknown, even when other reachable allocations are represented.")
-								storage/identity.eqz
 								(then (return (StorageOrigins:new (identity unknown_origin_set)))))
-							(if
+
+							(if storage/has_elements
 								(@doc "No initialized element contributes no references; an initialized unknown value instead makes the closure unknown.")
-								storage/has_elements
 								(then
 									(let value (call provenance_value &values storage/value))
-									(set current (call join_origin_sets (&mut values/storage_sets) current value/storage/identity))))))
-					(set changing (current.not-eq previous))))
+									(set
+										current
+										(call join_origin_sets
+											(&mut values/storage_sets)
+											current
+											value/storage/identity))))))
+
+					(set changing (:ne? current previous))))
+
 			(return (StorageOrigins:new (identity current)))))
 
-	(fn storage_origin_member
+	(fn storage_origin_member (params (values &ProvenanceValues) (origins StorageOrigins) (identity u32)) (returns bool)
 		(@doc "Test exact stable allocation membership in a previously validated immutable storage-reference set.")
-		(params (values &ProvenanceValues) (origins StorageOrigins) (identity u32)) (returns bool)
 		(body
 			(let row (call origin_set_row &values/storage_sets origins/identity))
-			(for
+
+			(for (let index) (range 0u32 row/count)
 				(@doc "Sorted exact members establish liveness independently of hash collisions or capture-map insertion order.")
-				(let index) (range 0u32 row/count)
 				(body
-					(let member (call origin_set_member &values/storage_sets (row/first.add index)))
-					(if (member.eq identity) (then (return true)))
-					(if (member.gt identity) (then (return false)))))
+					(let member
+						(call origin_set_member &values/storage_sets (:add row/first index)))
+					(if (:eq? member identity)
+						(then (return true)))
+					(if (:gt? member identity)
+						(then (return false)))))
+
 			(return false)))
 
-	(fn leave_provenance_scope
+	(fn leave_provenance_scope (params (values (mut ProvenanceValues)) (flow &ProvenanceFlow) (scope i32) (retained StorageOrigins)) (returns ProvenanceFlow)
 		(@doc "Callers without a complete temporary-loan frontier cannot shorten any shared child lease. Existing noncarrier scope behavior stays unchanged.")
-		(params (values (mut ProvenanceValues)) (flow &ProvenanceFlow) (scope i32) (retained StorageOrigins))
-		(returns ProvenanceFlow)
-		(body (return (call leave_provenance_scope_with_loans (&mut values) &flow scope retained
-			(LoanOrigins:new (identity unknown_origin_set))))))
-
-	(fn leave_provenance_scope_with_loans
-		(@doc "Remove only bindings at an actual checked lexical exit. The caller supplies surviving temporary/escaping roots after existing lifetime and cleanup-order checks; this operation grants no escape permission.")
-		(params (values (mut ProvenanceValues)) (flow &ProvenanceFlow) (scope i32) (retained StorageOrigins) (retained_loans LoanOrigins))
-		(returns ProvenanceFlow)
 		(body
-			(if flow/reachable.not (then (return (call new_provenance_flow false))))
-			(if
+			(return
+				(call leave_provenance_scope_with_loans
+					(&mut values)
+					&flow
+					scope
+					retained
+					(LoanOrigins:new (identity unknown_origin_set))))))
+
+	(fn leave_provenance_scope_with_loans (params (values (mut ProvenanceValues)) (flow &ProvenanceFlow) (scope i32) (retained StorageOrigins) (retained_loans LoanOrigins)) (returns ProvenanceFlow)
+		(@doc "Remove only bindings at an actual checked lexical exit. The caller supplies surviving temporary/escaping roots after existing lifetime and cleanup-order checks; this operation grants no escape permission.")
+		(body
+			(if flow/reachable.not?
+				(then (return (call new_provenance_flow false))))
+
+			(if scope.ltz?
 				(@doc "An absent checked scope identity cannot authorize retiring any binding or historical obligation.")
-				scope.ltz
 				(then (return (call copy_provenance_flow &flow))))
+
 			(let-mut surviving (call new_provenance_flow true))
-			(for
+			(set surviving/outputs (call copy_output_states &flow/outputs))
+
+			(for (let budget) &flow/result_budgets
 				(@doc "Actual opaque source envelopes survive this edge independently of binding retirement; current child/grant state still governs all use.")
-				(let budget) &flow/result_budgets
-				(body (surviving/result_budgets.push budget)))
-			(for
-				(@doc "Scope identity, rather than depth or source order, determines exactly which block-duration obligations end on this edge.")
-				(let binding) &flow/bindings
 				(body
-					(if
+					(:push surviving/result_budgets budget)))
+
+			(for (let binding) &flow/bindings
+				(@doc "Scope identity, rather than depth or source order, determines exactly which block-duration obligations end on this edge.")
+				(body
+					(if (:ne? binding/scope scope)
 						(@doc "Outer copies and moved destinations keep their own facts after a temporary descriptor's block ends.")
-						(binding/scope.not-eq scope)
 						(then (let stored (call put_binding_fact (&mut surviving) binding))))))
+
 			(let-mut histories retained_loans/identity)
 			(let-mut current retained_loans/identity)
-			(for
+
+			(for (let binding) &surviving/bindings
 				(@doc "Readonly aliases and replacements keep the old shared child restriction through their existing historical boundary, independently of current value contents.")
-				(let binding) &surviving/bindings
 				(body
-					(set histories (call join_origin_sets (&mut values/loan_sets) histories binding/history/identity))
-					(if
+					(set
+						histories
+						(call join_origin_sets
+							(&mut values/loan_sets)
+							histories
+							binding/history/identity))
+
+					(if binding/has_value
 						(@doc "Moved-from history retains readonly child edges separately; only actual current contents root an expired exclusive temporary directly.")
-						binding/has_value
 						(then
 							(let fact (call provenance_value &values binding/value))
-							(set current (call join_origin_sets (&mut values/loan_sets) current fact/loans/identity))))))
-			(for
+							(set
+								current
+								(call join_origin_sets
+									(&mut values/loan_sets)
+									current
+									fact/loans/identity))))))
+
+			(for (let state) &surviving/outputs/rows
+				(@doc "Possible written descriptor contents retain their actual grant and loan roots across an absent sibling, independently of unconditional binding initialization.")
+				(body
+					(set
+						histories
+						(call join_origin_sets
+							(&mut values/loan_sets)
+							histories
+							state/history/identity))
+
+					(if (:nez? (:and state/paths output_written_path))
+						(@doc "An absent path has no fabricated current value, while every real written alternative remains an actual possible holder.")
+						(then
+							(let fact (call provenance_value &values state/value))
+							(set
+								current
+								(call join_origin_sets
+									(&mut values/loan_sets)
+									current
+									fact/loans/identity))))))
+
+			(for (let storage) &flow/storage
 				(@doc "Resolve liveness against all original capture entries before deciding which allocation sites are genuinely dead.")
-				(let storage) &flow/storage
-				(body (let stored (call put_storage_fact (&mut surviving) storage))))
+				(body
+					(let stored (call put_storage_fact (&mut surviving) storage))))
+
 			(let live (call live_storage_origins (&mut values) &surviving retained))
-			(if
+
+			(if (call known_origin_set &values/storage_sets live/identity)
 				(@doc "A shared child stored through a live heap alias retains its parent through the existing backing history; unknown live storage conservatively retains every child.")
-				(call known_origin_set &values/storage_sets live/identity)
 				(then
 					(let row (call origin_set_row &values/storage_sets live/identity))
-					(for
+
+					(for (let index) (range 0u32 row/count)
 						(@doc "The existing closure includes every transitive live allocation and retained operand root, independently of the descriptor binding's initial snapshot.")
-						(let index) (range 0u32 row/count)
 						(body
-							(let identity (call origin_set_member &values/storage_sets (row/first.add index)))
+							(let identity
+								(call origin_set_member &values/storage_sets (:add row/first index)))
 							(let storage (call provenance_storage &surviving identity))
-							(set histories (call join_origin_sets (&mut values/loan_sets) histories storage/history/identity))
-							(set current (call join_origin_sets (&mut values/loan_sets) current storage/history/identity)))))
-				(else (set histories unknown_origin_set) (set current unknown_origin_set)))
-			(let candidates (call prune_scope_grants &flow/grants &values (LoanOrigins:new (identity current)) (LoanOrigins:new (identity histories)) scope))
+							(set
+								histories
+								(call join_origin_sets
+									(&mut values/loan_sets)
+									histories
+									storage/history/identity))
+							(set
+								current
+								(call join_origin_sets
+									(&mut values/loan_sets)
+									current
+									storage/history/identity)))))
+				(else
+					(set histories unknown_origin_set)
+					(set current unknown_origin_set)))
+
+			(let candidates
+				(call prune_scope_grants
+					&flow/grants
+					&values
+					(LoanOrigins:new (identity current))
+					(LoanOrigins:new (identity histories))
+					scope))
 			(set surviving/grants (call leave_grant_scope &candidates scope))
-			(if
+
+			(if (:not? (call known_origin_set &values/storage_sets live/identity))
 				(@doc "Unknown references retain every allocation summary; they never become an empty graph or permit reuse to clear an escaped loop instance.")
-				(bool:not (call known_origin_set &values/storage_sets live/identity))
 				(then (return (move surviving))))
+
 			(let-mut filtered (call new_provenance_flow true))
+			(set filtered/outputs (call copy_output_states &surviving/outputs))
 			(set filtered/grants (call copy_grant_flow &surviving/grants))
-			(for
+
+			(for (let budget) &surviving/result_budgets
 				(@doc "Filtering genuinely dead heap captures cannot erase a retained opaque result's original actual source alternatives.")
-				(let budget) &surviving/result_budgets
-				(body (filtered/result_budgets.push budget)))
-			(for
-				(@doc "The returned map owns independent binding entries, retaining all surviving concrete historical loans unchanged.")
-				(let binding) &surviving/bindings
-				(body (let stored (call put_binding_fact (&mut filtered) binding))))
-			(for
-				(@doc "Only an unreachable allocation is retired; future replay may reset a genuinely dead site while every escaped prior instance remains weakly summarized.")
-				(let storage) &surviving/storage
 				(body
-					(if
+					(:push filtered/result_budgets budget)))
+
+			(for (let binding) &surviving/bindings
+				(@doc "The returned map owns independent binding entries, retaining all surviving concrete historical loans unchanged.")
+				(body
+					(let stored (call put_binding_fact (&mut filtered) binding))))
+
+			(for (let storage) &surviving/storage
+				(@doc "Only an unreachable allocation is retired; future replay may reset a genuinely dead site while every escaped prior instance remains weakly summarized.")
+				(body
+					(if (call storage_origin_member &values live storage/identity)
 						(@doc "Current transitive heap roots, including explicit live temporaries, preserve the original storage identity and capture history.")
-						(call storage_origin_member &values live storage/identity)
 						(then (let stored (call put_storage_fact (&mut filtered) storage))))))
-			(return (move filtered))))
-)
+
+			(return (move filtered)))))

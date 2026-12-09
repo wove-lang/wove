@@ -341,11 +341,31 @@ predecessor descriptor's storage, but overlapping actual slot loans and access
 through a slot held by an earlier call argument conflict. Backing lifetime,
 mutation and retirement checks still apply.
 
+An optional output uses `(out (optional (mut &[]T)) (from input) (writes always))`.
+Pass `(optional:none (mut &[]T))` when no destination is needed, or
+`(optional:some (&mut window))` for a named rebindable descriptor. Checked
+value conditionals may select these alternatives or different named slots.
+The ordinary lender arguments still evaluate once when the destination is None.
+The native representation is NULL or a descriptor pointer; it has no separate
+presence wrapper or allocation.
+
+Inside the helper, `out.is-none` (or `(optional:is-none out)`) inspects only
+presence. A checked store `(set out.unwrap &input)` (or
+`(set (optional:unwrap out) &input)`) traps on absence before evaluating the
+right-hand side. Every reachable present normal path must complete its promised
+write. Absence discharges only that conditional obligation; a possibly unwritten
+present path remains unreadable. After a guaranteed write, an ordinary unwrap
+value copies the readonly descriptor and retains its actual backing loans.
+An exact optional formal may forward to another optional-output helper; a checked
+unwrap in a required-output argument context reborrows the original slot until
+the child call completes. Presence inspection and a store destination do not
+hold such a child lease across the right-hand side.
+
 This output role supports exact named rebindable locals and forwarding an
-admitted output formal. Field and indexed destinations, optional outputs,
-native functions and indirect/function-reference transports are unsupported.
-Exact outer output extents remain unsupported. An unqualified `(mut &[]T)`
-does not acquire an output effect.
+admitted output formal. Field and indexed destinations, retained optional
+reference locals, native functions and indirect/function-reference transports
+are unsupported. Exact outer output extents remain unsupported. Unqualified
+`(mut &[]T)` and `(optional (mut &[]T))` do not acquire an output effect.
 
 An ordinary Wove struct can store a shared array view with the element types
 admitted for ordinary Wove views, including `&[]bool`, `&[]u32`, and `&[]Item`.
