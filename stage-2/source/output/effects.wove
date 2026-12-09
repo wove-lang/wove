@@ -11,26 +11,43 @@
 		(@doc "Keep the authored lender operand and first malformed clause without granting a partial output contract.")
 		(fields
 			(lender i32)
-			(error i32)))
+			(error i32)
+			(writes u32)
+			(policy i32)))
 
 	(let from_word "from")
 	(let writes_word "writes")
 	(let always_word "always")
+	(let maybe_word "maybe")
+	(let output_writes_always 1u32)
+	(let output_writes_maybe 2u32)
 
 	(fn output_effect (params (source &[]u8) (nodes &[]SourceNode) (type i32)) (returns OutputParameterEffect)
-		(@doc "Require exactly one bare from name followed by writes always, with no trailing role-erasing operands.")
+		(@doc "Require exactly one bare from name followed by an explicit always or maybe policy, retaining source diagnostics without choosing any payload or ABI.")
 		(body
 			(let clause nodes[type.to-u32]/next_sibling)
 
 			(if clause.ltz?
 				(@doc "A mutable descriptor target alone carries no lifetime or guaranteed-write authority.")
-				(then (return (OutputParameterEffect:new (lender -1i32) (error type)))))
+				(then
+					(return
+						(OutputParameterEffect:new
+							(lender -1i32)
+							(error type)
+							(writes 0u32)
+							(policy -1i32)))))
 
 			(let origin (call form_parts &source &nodes nodes[clause.to-u32]))
 
 			(if (:or? origin/head.ltz? origin/operands.ltz?)
 				(@doc "The origin clause must contain a keyword and one lender.")
-				(then (return (OutputParameterEffect:new (lender -1i32) (error clause)))))
+				(then
+					(return
+						(OutputParameterEffect:new
+							(lender -1i32)
+							(error clause)
+							(writes 0u32)
+							(policy -1i32)))))
 
 			(let tag nodes[origin/head.to-u32])
 			(let lender nodes[origin/operands.to-u32])
@@ -41,13 +58,25 @@
 						(call same_bytes &source tag/start tag/end &from_word 0u32 from_word.len))
 					(:or? (:not? (call is_wove_name &source lender)) lender/next_sibling.not-ltz?))
 				(@doc "An exact bare formal name supplies the lender; expressions and extra names cannot be substituted.")
-				(then (return (OutputParameterEffect:new (lender -1i32) (error clause)))))
+				(then
+					(return
+						(OutputParameterEffect:new
+							(lender -1i32)
+							(error clause)
+							(writes 0u32)
+							(policy -1i32)))))
 
 			(let policy nodes[clause.to-u32]/next_sibling)
 
 			(if policy.ltz?
-				(@doc "Required output slots explicitly promise a write on every normal return.")
-				(then (return (OutputParameterEffect:new (lender -1i32) (error clause)))))
+				(@doc "Every output role explicitly declares its write guarantee.")
+				(then
+					(return
+						(OutputParameterEffect:new
+							(lender -1i32)
+							(error clause)
+							(writes 0u32)
+							(policy -1i32)))))
 
 			(let writes (call form_parts &source &nodes nodes[policy.to-u32]))
 
@@ -56,10 +85,32 @@
 					writes/head.ltz?
 					(:or? writes/operands.ltz? nodes[policy.to-u32]/next_sibling.not-ltz?))
 				(@doc "Only the complete terminal writes policy is admitted in this slice.")
-				(then (return (OutputParameterEffect:new (lender -1i32) (error policy)))))
+				(then
+					(return
+						(OutputParameterEffect:new
+							(lender -1i32)
+							(error policy)
+							(writes 0u32)
+							(policy -1i32)))))
 
 			(let written nodes[writes/head.to-u32])
-			(let always nodes[writes/operands.to-u32])
+			(let written_policy nodes[writes/operands.to-u32])
+			(let always
+				(call same_bytes
+					&source
+					written_policy/start
+					written_policy/end
+					&always_word
+					0u32
+					always_word.len))
+			(let maybe
+				(call same_bytes
+					&source
+					written_policy/start
+					written_policy/end
+					&maybe_word
+					0u32
+					maybe_word.len))
 
 			(if
 				(:or?
@@ -71,17 +122,22 @@
 							&writes_word
 							0u32
 							writes_word.len))
-					(:or?
-						(:not?
-							(call same_bytes
-								&source
-								always/start
-								always/end
-								&always_word
-								0u32
-								always_word.len))
-						always/next_sibling.not-ltz?))
-				(@doc "Conditional, absent and unknown write effects remain unsupported rather than being erased.")
-				(then (return (OutputParameterEffect:new (lender -1i32) (error policy)))))
+					(:or? (:not? (:or? always maybe)) written_policy/next_sibling.not-ltz?))
+				(@doc "Only the two explicit native guarantees are parsed; role admission keeps ordinary outputs always-write and rejects all other policies.")
+				(then
+					(return
+						(OutputParameterEffect:new
+							(lender -1i32)
+							(error policy)
+							(writes 0u32)
+							(policy -1i32)))))
 
-			(return (OutputParameterEffect:new (lender origin/operands) (error -1i32))))))
+			(return
+				(OutputParameterEffect:new
+					(lender origin/operands)
+					(error -1i32)
+					(writes (if maybe
+						(@doc "A normalized coarse policy supplies no runtime status predicate or conditional initialization authority.")
+						(then output_writes_maybe)
+						(else output_writes_always)))
+					(policy policy))))))

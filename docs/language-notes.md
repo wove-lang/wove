@@ -1273,6 +1273,15 @@ call, preserving the native `Cursor*` ABI. On normal completion, its new value
 captures the actual evaluated source's lenders. The authored `writes always`
 promise must hold on every normal return when the destination is present; an
 API with error paths that leave the output untouched does not satisfy it.
+A native `(writes maybe)` contract instead permits either the old initialized
+value or an alias of the declared input. After the call, the slot and copies
+made from it retain both possible lenders. This coarse guarantee applies
+regardless of the native return value, literal input flags or `errno`; no
+status test narrows those alternatives. An always-write call retains its
+stronger replacement guarantee. Existing enclosing-block loan history still
+applies after later replacements. Both policies require an already initialized
+slot and preserve the exact native pointer ABI.
+
 `c-ext-nullable out` permits the explicit native `null` argument without an
 ordinary optional wrapper. Absence still evaluates the other inputs once but
 publishes no value or retained loan. The source must use the original native
@@ -1281,7 +1290,7 @@ output. Aliased destinations and overlapping argument access remain rejected.
 
 Defaults, uninitialized slots, independent native factories, aggregates, arrays,
 ordinary reference wrappers, field/indexed/computed output destinations,
-conditional initialization, may-write contracts, macros and variadic scoped
+conditional initialization, ordinary descriptor may-write contracts, macros and variadic scoped
 output/result contracts remain excluded. Native Owner borrowing continues to
 use its existing separate contracts.
 
