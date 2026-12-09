@@ -1707,3 +1707,40 @@ the existing type-prefix wrapper before the same allocation dispatch. Separate
 native bootstrap fixtures exercise inferred/canonical optional operations and
 formatted/compact empty/populated nested allocations; no type or representation
 model is added.
+
+
+## Parameter and field child-head identifiers (#2561)
+
+Reason103 `parameter.invalid_name` belongs to the existing parameter
+`is_value_name` guard and the ordinary native formal identifier guard.
+Reason104 `field.invalid_name` belongs to the existing ordinary field-head
+and native record field-name guards. Parameters exclude Boolean literal
+keywords; fields retain the existing ASCII grammar, including `true` and
+`false`. Field help applies to both declarations and initializers without
+claiming that every field operand is a type. Fixed native operand forms,
+lexical heads, indexed patterns and declaration-tag name slots are separate.
+
+Original Source23/24 codes, token primaries and checking order are unchanged.
+Earlier missing/extra operands and native type failures keep precedence;
+unknown types, duplicate names and unresolved fields keep their own outcomes.
+Existing reason fields carry the causes through signature, record, expression
+and native graph completion. Closed normalization accepts only explicit
+parameter Source23 and field Source23/24 pairs with nonwarning source
+locations, known files and usable original bounds. It clears unrelated
+binding, count, type and related evidence. No source recovery, native proof,
+new syntax or carrier schema is added.
+
+Public fixtures compare exact JSON/human explanations with retained baseline
+primaries and neighboring generic, lexical and accepted metadata controls.
+Owned packet checks cover both roles, native/ordinary field code pairs,
+namespace and code mismatch, stale facts, unavailable source, primary bounds
+and exact/short publication capacity.
+
+The emitter's type-preparation completion retains the captured child-name
+context before literal fallback. Canonical formatting retains only these
+closed child-name causes from the same semantic plan, with its canonical file
+path and source bounds; unrelated unavailable-plan diagnostics stay unchanged.
+Imported UTF-8/CRLF provider controls exercise file-relative normalization;
+a build rejection preserves the existing executable and retained artifacts.
+Paired formatter controls preserve every input and compare all explanation
+fields plus the complete human frame independently of the temporary path.
