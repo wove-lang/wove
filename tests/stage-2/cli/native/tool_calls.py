@@ -48,7 +48,7 @@ def sequence(entries, values, groups, inventories):
 
 
 # Resolve host observations and fixture data before constructing the exact expected call set.
-def load_calls(reference, fixtures, root, calls):
+def load_calls(reference, fixtures, root, calls, manifest=None):
 	path = fixtures / reference["file"]
 	document = json.loads("\n".join(line for line in path.read_text().splitlines()
 		if not line.lstrip().startswith("//")))
@@ -70,6 +70,16 @@ def load_calls(reference, fixtures, root, calls):
 	inventories = {}
 	# The data bounds cardinality independently of the observed trace; unknown extra calls cannot enlarge it.
 	for name, inventory in case.get("inventories", {}).items():
+		# Published source/object pairs replace private unit-count assumptions for successful builds.
+		if inventory.get("generation"):
+			from artifacts import module_inventory
+			assert manifest is not None, reference
+			module_inventory(manifest)
+			generation = json.loads(manifest.read_text())
+			files = {row["name"]: row for row in generation["files"]}
+			inventories[name] = [{"source": re.escape(source), "object": re.escape(files[source]["object"])}
+				for source in generation["sources"]]
+			continue
 		items = inventory["items"]
 		if "online_cpus" in inventory:
 			limit = inventory["online_cpus"]
