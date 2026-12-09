@@ -9,6 +9,8 @@ from dataclasses import dataclass, replace
 import json
 import re
 
+from boolean_aliases import boolean_alias
+
 
 class SourceError(Exception):
 	# Keep the source line and, once known, its defining file available to the CLI.
@@ -73,12 +75,13 @@ INDEX_BASE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:/[A-Za-z_][A-Za-z0-9_]*)*")
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*")
 QUALIFIED_PART = r"[A-Za-z_][A-Za-z0-9_-]*"
-INDEX_SUFFIX = re.compile(rf"(?P<fields>(?:/{IDENTIFIER.pattern})*)(?P<operations>(?:\.{QUALIFIED_PART})*)")
-PATH_RECEIVER_HEAD = re.compile(rf"{IDENTIFIER.pattern}(?:/{IDENTIFIER.pattern})+(?:\.{QUALIFIED_PART})+")
+OPERATION_PART = QUALIFIED_PART + r"\??"
+INDEX_SUFFIX = re.compile(rf"(?P<fields>(?:/{IDENTIFIER.pattern})*)(?P<operations>(?:\.{OPERATION_PART})*)")
+PATH_RECEIVER_HEAD = re.compile(rf"{IDENTIFIER.pattern}(?:/{IDENTIFIER.pattern})+(?:\.{OPERATION_PART})+")
 # Keep literal head admission to the decimal/hex integer types adopted by compiler source.
-LITERAL_RECEIVER_HEAD = re.compile(rf"-?(?:0[xX][0-9a-fA-F]+|[0-9]+)(?:i32|u32|i64|u64|u8)(?:\.{QUALIFIED_PART})+")
-TAG = re.compile("@?" + WORD.pattern + "|" + QUALIFIED_PART + ":" + QUALIFIED_PART
-	+ rf"(?:\.{QUALIFIED_PART})*"
+LITERAL_RECEIVER_HEAD = re.compile(rf"-?(?:0[xX][0-9a-fA-F]+|[0-9]+)(?:i32|u32|i64|u64|u8)(?:\.{OPERATION_PART})+")
+TAG = re.compile("@?" + WORD.pattern + "|" + QUALIFIED_PART + ":" + OPERATION_PART
+	+ rf"(?:\.{OPERATION_PART})*|{QUALIFIED_PART}(?:\.{OPERATION_PART})+"
 	+ r"|\[\](?::" + QUALIFIED_PART + r")?|&(?:mut)?")
 # Only compiler-needed constructor spellings enter the existing array family.
 ARRAY_CONSTRUCTOR_OPERATIONS = frozenset(("new", "repeat", "alloc", "try-alloc"))
@@ -238,7 +241,7 @@ def read_form(children: list[Node], line: int, parents: list[tuple[int, list[Nod
 		tag = identifier(head, LITERAL_RECEIVER_HEAD)
 	# Inferred executable heads do not reopen the obsolete colon metadata grammar.
 	elif (isinstance(head, Atom) and not head.quoted
-			and head.text.startswith(":") and head.text[1:] in INFERRED_OPERATIONS):
+			and head.text.startswith(":") and (head.text[1:] in INFERRED_OPERATIONS or boolean_alias(head.text[1:]) in INFERRED_OPERATIONS)):
 		tag = head.text
 	else:
 		tag = identifier(head, TAG)
