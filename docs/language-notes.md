@@ -1229,6 +1229,36 @@ type. Mutable loans require writable storage; overlapping loans retain the
 ordinary access rules. These call-scoped formals add no returned reference,
 stored-reference field, callable-signature or owning transport capability.
 
+An unowned native alias may declare `(@pragma (c-ext-scoped))` to carry
+shared lender obligations while keeping its exact native by-value ABI:
+
+```wove
+(type Cursor (@pragma (c-ext-scoped)) (c-type "cursor_t"))
+(fn select (@pragma (c-ext-cstr-view input))
+    (params (input &[]u8)) (returns Cursor (from input)))
+```
+
+A fixed native function supplies the trusted result contract. An ordinary
+Wove helper returning this type must declare its source and prove that every
+returned loan derives from that exact parameter. Direct by-value parameters,
+immutable local copies and helpers such as
+`(fn relay (params (cursor Cursor)) (returns Cursor (from cursor)) ... )`
+retain the caller's actual captured lenders. They grant no ownership,
+pointee layout, bounds or dereference rights. Another raw alias with the same
+C representation cannot erase the scoped capability.
+
+A native source must use the original readonly byte/array view or
+`c-ext-cstr-view`, or be another scoped alias passed by value. Detached
+`c-ext-cstr` copies and unadapted raw inputs cannot lend a retained result.
+Even a result whose native bits are null retains the declared conservative
+loan. The lender cannot be mutated, moved, replaced or retired while that
+loan is live; its binding's enclosing scope determines the loan duration.
+
+This initial role excludes defaults and independent native factories,
+mutable local slots, aggregates, arrays, reference wrappers, pointer-output
+publication, macros and variadic result contracts. Native Owner borrowing
+continues to use its existing separate contracts.
+
 Native owner parameters borrow the caller's resource for the call. Shared loans
 permit reads; mutable loans require writable ownership and exclude overlapping
 loans. The same rules apply to managed native storage: helpers borrow the active

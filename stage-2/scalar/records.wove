@@ -103,6 +103,7 @@
 			(native i32)
 			(source_base u32)
 			(emit_row i32)
+			(native_scope bool)
 			(owns_arrays bool)
 			(borrows_bytes bool)
 			(nested_borrows bool)
@@ -231,6 +232,7 @@
 					(native entry/native)
 					(source_base entry/source_base)
 					(emit_row entry/emit_row)
+					(native_scope entry/native_scope)
 					(owns_arrays entry/owns_arrays)
 					(borrows_bytes entry/borrows_bytes)
 					(nested_borrows entry/nested_borrows)
@@ -264,6 +266,7 @@
 					(native entry/native)
 					(source_base entry/source_base)
 					(emit_row entry/emit_row)
+					(native_scope entry/native_scope)
 					(owns_arrays entry/owns_arrays)
 					(borrows_bytes entry/borrows_bytes)
 					(nested_borrows entry/nested_borrows)
@@ -508,6 +511,7 @@
 					(native -7i32)
 					(source_base 0u32)
 					(emit_row index)
+					(native_scope false)
 					(owns_arrays false)
 					(borrows_bytes false)
 					(nested_borrows false)
@@ -545,6 +549,7 @@
 					(native -3i32)
 					(source_base 0u32)
 					(emit_row index)
+					(native_scope false)
 					(owns_arrays false)
 					(borrows_bytes false)
 					(nested_borrows false)
@@ -648,6 +653,7 @@
 					(native -7i32)
 					(source_base start)
 					(emit_row index)
+					(native_scope false)
 					(owns_arrays false)
 					(borrows_bytes false)
 					(nested_borrows false)
@@ -680,6 +686,7 @@
 					(native -7i32)
 					(source_base 0u32)
 					(emit_row index)
+					(native_scope false)
 					(owns_arrays false)
 					(borrows_bytes false)
 					(nested_borrows false)
@@ -951,6 +958,10 @@
 	(fn has_default_allocation (params (records &[]ScalarRecord) (type u32)) (returns bool)
 		(@doc "Keep existing zero defaults and unfilled plain aggregate layouts separate from the ability to move a value between container slots.")
 		(body
+			(if (call is_scoped_native_value &records type)
+				(@doc "A scoped native value needs an actual checked borrowed producer; this slice admits no zero or default construction.")
+				(then (return false)))
+
 			(if (:not? (call is_record_type type))
 				(then (return false)))
 			(let layout records[(:to-u32 (call record_index type))])
@@ -1719,6 +1730,7 @@
 					(native 0i32)
 					(source_base 0u32)
 					(emit_row next)
+					(native_scope false)
 					(owns_arrays false)
 					(borrows_bytes false)
 					(nested_borrows false)
@@ -1793,6 +1805,7 @@
 					(native 0i32)
 					(source_base 0u32)
 					(emit_row next)
+					(native_scope false)
 					(owns_arrays false)
 					(borrows_bytes true)
 					(nested_borrows false)
@@ -2017,6 +2030,7 @@
 					(native 0i32)
 					(source_base 0u32)
 					(emit_row 0i32)
+					(native_scope false)
 					(owns_arrays false)
 					(borrows_bytes borrows)
 					(nested_borrows borrows)
@@ -2502,9 +2516,29 @@
 
 			(return 0u32)))
 
+	(fn is_scoped_native_value (params (records &[]ScalarRecord) (type u32)) (returns bool)
+		(@doc "Only an explicitly marked nominal unowned native alias carries shared lender obligations; its value remains the original opaque native ABI with no pointee contents.")
+		(body
+			(if (:not? (call is_record_type type))
+				(@doc "Primitive and integer encodings cannot acquire this nominal scoped capability.")
+				(then (return false)))
+
+			(let index (call record_index type))
+
+			(if (:or? index.ltz? (:not-lt? index.to-u32 records.len))
+				(@doc "Missing canonical rows grant no borrowing capability.")
+				(then (return false)))
+
+			(let row records[index.to-u32])
+			(return (:and? row/native_scope (:and? row/name.gtz? row/native.gtz?)))))
+
 	(fn is_borrowed_value_type (params (records &[]ScalarRecord) (type u32)) (returns bool)
 		(@doc "Recognize borrowed descriptors and their exact optional rows so generic, storage, and ordinary copyability readers cannot launder their lifetime category.")
 		(body
+			(if (call is_scoped_native_value &records type)
+				(@doc "General storage and generic value readers cannot erase the nominal native lender capability through ordinary scalar admission.")
+				(then (return true)))
+
 			(if (:not? (call is_record_type type))
 				(then (return false)))
 			(let row (call record_index type))
@@ -2520,7 +2554,10 @@
 	(fn pending_native_scalar (params (row ScalarRecord)) (returns bool)
 		(@doc "Observe only native scalar categories that determine available Wove operations.")
 		(body
-			(return (:and? row/native.gtz? (:and? (:eq? row/count -1i32) row/first.ltz?)))))
+			(return
+				(:and?
+					row/native_scope.not?
+					(:and? row/native.gtz? (:and? (:eq? row/count -1i32) row/first.ltz?))))))
 
 	(fn native_scalar_category (params (category u8)) (returns i32)
 		(@doc "Translate a Clang-observed scalar category to the nominal layout marker.")
@@ -2562,6 +2599,10 @@
 	(fn native_scalar_kind (params (records &[]ScalarRecord) (type u32)) (returns u8)
 		(@doc "Normalize native integer, floating and null aliases across their distinct nominal type encodings.")
 		(body
+			(if (call is_scoped_native_value &records type)
+				(@doc "A marked alias is an opaque loan-carrying value before any native numeric or origin-free classification.")
+				(then (return 0u8)))
+
 			(if (call is_native_integer type)
 				(then (return 1u8)))
 			(let exact (call native_exact_scalar_type &records type))
@@ -2597,6 +2638,10 @@
 		(@doc "Keep exact native scalars and records in the layout range and preserve the integer alias range.")
 		(body
 			(let layout records[row.to-u32])
+
+			(if layout/native_scope
+				(@doc "Keep the nominal scoped value outside the integer interval even when its native representation is scalar-shaped.")
+				(then (return (call record_type row))))
 
 			(if (:eq? layout/count -1i32)
 				(@doc "Only an ordinary scalar alias with the integer marker uses the integer code.")
@@ -4265,6 +4310,7 @@
 					(native 0i32)
 					(source_base 0u32)
 					(emit_row 0i32)
+					(native_scope false)
 					(owns_arrays false)
 					(borrows_bytes false)
 					(nested_borrows false)
@@ -4317,6 +4363,7 @@
 					(native 0i32)
 					(source_base 0u32)
 					(emit_row 0i32)
+					(native_scope false)
 					(owns_arrays false)
 					(borrows_bytes false)
 					(nested_borrows false)
@@ -4625,6 +4672,7 @@
 					(native 0i32)
 					(source_base 0u32)
 					(emit_row next)
+					(native_scope false)
 					(owns_arrays false)
 					(borrows_bytes false)
 					(nested_borrows false)
@@ -4836,6 +4884,10 @@
 	(fn resolved_wove_reference (params (records &[]ScalarRecord) (node SourceNode) (element_node SourceNode) (type u32) (mode u32) (carrier_formal bool)) (returns ParameterTypeRead)
 		(@doc "Apply canonical reference target authority after defining/specialization resolution. Only readers with an explicit complete Carrier target contract may carry an affine pointee; reference results keep that separate producer boundary closed.")
 		(body
+			(if (call is_scoped_native_value &records type)
+				(@doc "The first scoped native contract transports the complete opaque value by value only; reference wrappers cannot publish pointer outputs or bypass its captured lenders.")
+				(then (return (call parameter_type_at element_node 0u32 23u32))))
+
 			(if (:and? (call is_exclusive_carrier &records type) carrier_formal.not?)
 				(@doc "An affine pointee requires its complete stored-field/slot bundle. Ordinary helper formals and stored Wove fields have distinct checked producers; initialized pointer syntax alone cannot authorize a returned affine reference.")
 				(then (return (call parameter_type_at element_node 0u32 23u32))))
@@ -5086,7 +5138,12 @@
 							file
 							source_base
 							index))
-					(if (call is_exclusive_carrier &records carrier)
+
+					(if
+						(:or?
+							(call is_exclusive_carrier &records carrier)
+							(call is_scoped_native_value &records carrier))
+						(@doc "Only a direct helper value formal admits the exact marked native loan carrier; storage and callable readers retain their separate exclusions.")
 						(then (return (call parameter_type_at node carrier 0u32))))))
 
 			(let value
@@ -5740,6 +5797,7 @@
 					(native 0i32)
 					(source_base template/source_base)
 					(emit_row 0i32)
+					(native_scope template/native_scope)
 					(owns_arrays template/owns_arrays)
 					(borrows_bytes template/borrows_bytes)
 					(nested_borrows template/nested_borrows)
@@ -6504,6 +6562,7 @@
 					(native native)
 					(source_base source_base)
 					(emit_row 0i32)
+					(native_scope false)
 					(owns_arrays owns_arrays)
 					(borrows_bytes borrows_bytes)
 					(nested_borrows false)
@@ -6580,6 +6639,7 @@
 					(native -4i32)
 					(source_base 0u32)
 					(emit_row next)
+					(native_scope false)
 					(owns_arrays false)
 					(borrows_bytes false)
 					(nested_borrows false)
@@ -6920,6 +6980,7 @@
 					(native entry/native)
 					(source_base entry/source_base)
 					(emit_row emitted)
+					(native_scope entry/native_scope)
 					(owns_arrays owns)
 					(borrows_bytes entry/borrows_bytes)
 					(nested_borrows entry/nested_borrows)
