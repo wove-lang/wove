@@ -3,11 +3,13 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Distinguish a live loan of an admitted descriptor slot from copied readonly backing obligations, using the original canonical producer and existing captured-loan domains.")
 
+	(use wove-file "./roles.wove" (only (value output_presence_use) (value output_forward_use) (value output_unwrap_argument_use) (value output_unwrap_read_use) (value output_unwrap_destination_use)))
+	(use wove-file "./states.wove" (only output_state (value output_absent_path)))
 	(use wove-file "./schema.wove" (only output_formal))
-	(use wove-file "../records.wove" (only (type ScalarRecord) is_output_slot_reference is_readable_slice is_writable_slice place_borrow_kind))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_output_slot_reference is_optional_output_slot_reference required_output_slot_reference is_readable_slice is_writable_slice place_borrow_kind))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../flow.wove" (only (type ScalarStatement) (value parameter_assignment)))
-	(use wove-file "../../ir/expression/kinds.wove" (only (value local_reference_kind) (value local_slice_view) (value local_slice_projection) (value parameter_reference_kind)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value local_reference_kind) (value local_slice_view) (value local_slice_projection) (value parameter_reference_kind) (value optional_view_unwrap)))
 	(use wove-file "../places.wove" (only (type PlaceOrigin) same_binding paths_overlap))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../provenance/context.wove" (only (type ProvenanceContext)))
@@ -16,20 +18,170 @@
 	(use wove-file "../provenance/sets.wove" (only known_origin_set origin_set_row origin_set_member))
 	(use wove-file "../provenance/values.wove" (only (type LoanOrigins)))
 
-	(fn output_slot_loan (params (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site i32)) (returns bool)
-		(@doc "Only an original exact named required-output address loan has physical descriptor-slot meaning. Other shared captures retain their original backing semantics.")
+	(fn output_slot_origin (params (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site i32)) (returns PlaceOrigin)
+		(@doc "Only original required named addresses, contextual optional forwarding and guarded child unwraps identify physical descriptor leases.")
 		(body
+			(let missing (PlaceOrigin:new (target -1i32) (local false) (path -1i32)))
+
 			(if (:or? site.ltz? (:not-lt? site.to-u32 expressions.len))
-				(@doc "An absent or malformed source site cannot identify an output address.")
-				(then (return false)))
+				(@doc "Absent or malformed source sites supply no address authority.")
+				(then (return missing)))
 
 			(let row expressions[site.to-u32])
-			(return
+
+			(if
 				(:and?
 					(:eq? row/kind (call place_borrow_kind))
 					(:and?
 						(call is_output_slot_reference &records row/type)
-						(:and? row/target.not-ltz? row/projection.ltz?))))))
+						(:and?
+							(:not? (call is_optional_output_slot_reference &records row/type))
+							row/projection.ltz?)))
+				(@doc "A required named address retains its original local or formal namespace.")
+				(then
+					(return
+						(PlaceOrigin:new
+							(target row/target)
+							(local row/borrowed_owner)
+							(path -1i32)))))
+
+			(if
+				(:and?
+					(:eq? row/kind parameter_reference_kind)
+					(:and?
+						(:eq? row/word output_forward_use)
+						(call is_optional_output_slot_reference &records row/type)))
+				(@doc "A nullable formal forward may acquire a child lease only on its possible present path.")
+				(then (return (PlaceOrigin:new (target row/target) (local false) (path -1i32)))))
+
+			(if
+				(:and?
+					(:eq? row/kind optional_view_unwrap)
+					(:and? (:eq? row/word output_unwrap_argument_use) row/first.not-ltz?))
+				(@doc "A guarded child argument unwrap retains its original nullable formal, not the diagnostic file stored in the wrapper's target.")
+				(then
+					(let source expressions[row/first.to-u32])
+
+					(if
+						(:and?
+							(:eq? source/kind parameter_reference_kind)
+							(:and?
+								(:eq? source/word output_presence_use)
+								(:and?
+									(call is_optional_output_slot_reference &records source/type)
+									(:eq?
+										row/type
+										(call required_output_slot_reference &records source/type)))))
+						(@doc "The complete exact required target is canonical before its original formal identity is used.")
+						(then
+							(return
+								(PlaceOrigin:new (target source/target) (local false) (path -1i32)))))))
+
+			(return missing)))
+
+	(fn output_destination_origin (params (context &ProvenanceContext) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site i32)) (returns PlaceOrigin)
+		(@doc "A checked destination retains only its original nullable formal after the authored guard; it does not mint a child loan lasting across the RHS.")
+		(body
+			(let missing (PlaceOrigin:new (target -1i32) (local false) (path -1i32)))
+			(let row expressions[site.to-u32])
+
+			(if
+				(:or?
+					(:ne? row/kind optional_view_unwrap)
+					(:or? (:ne? row/word output_unwrap_destination_use) row/first.ltz?))
+				(@doc "Other expressions never become output-slot store destinations.")
+				(then (return missing)))
+
+			(let source expressions[row/first.to-u32])
+			(let formal (call output_formal &context/outputs source/target))
+
+			(if
+				(:or?
+					(:ne? source/kind parameter_reference_kind)
+					(:or?
+						(:ne? source/word output_presence_use)
+						(:or?
+							formal/optional.not?
+							(:or?
+								(:ne? formal/reference source/type)
+								(:ne?
+									row/type
+									(call required_output_slot_reference &records source/type))))))
+				(@doc "The exact original formal, complete nullable type and required target must agree.")
+				(then (return missing)))
+
+			(return (PlaceOrigin:new (target formal/parameter) (local false) (path -1i32)))))
+
+	(fn output_payload_origin (params (context &ProvenanceContext) (expressions &[]ScalarExpression) (site i32)) (returns PlaceOrigin)
+		(@doc "Only the checked readonly unwrap of an original optional output reads its physical descriptor slot; backing loans remain the copied value's provenance.")
+		(body
+			(let missing (PlaceOrigin:new (target -1i32) (local false) (path -1i32)))
+			(let row expressions[site.to-u32])
+
+			(if
+				(:or?
+					(:ne? row/kind optional_view_unwrap)
+					(:or? (:ne? row/word output_unwrap_read_use) row/first.ltz?))
+				(@doc "No unrelated producer receives descriptor read authority.")
+				(then (return missing)))
+
+			(let source expressions[row/first.to-u32])
+			(let formal (call output_formal &context/outputs source/target))
+
+			(if
+				(:or?
+					(:ne? source/kind parameter_reference_kind)
+					(:or?
+						(:ne? source/word output_presence_use)
+						(:or?
+							formal/optional.not?
+							(:or?
+								(:ne? formal/reference source/type)
+								(:ne? formal/payload row/type)))))
+				(@doc "The original nullable reference and full readonly payload identity must both match.")
+				(then (return missing)))
+
+			(return (PlaceOrigin:new (target formal/parameter) (local false) (path -1i32)))))
+
+	(fn output_slot_loan (params (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site i32)) (returns bool)
+		(@doc "Presence reads and non-lending guarded store destinations are not descriptor-slot loans; only canonical child/address producers enter this domain.")
+		(body
+			(let origin (call output_slot_origin &records &expressions site))
+			(return origin/target.not-ltz?)))
+
+	(fn absent_output_slot_access (params (context &ProvenanceContext) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site i32)) (returns bool)
+		(@doc "Only a proved absent original formal forward or mandatory trapping unwrap skips physical slot access; unknown and maybe-present paths keep ordinary exclusive checks.")
+		(body
+			(let row expressions[site.to-u32])
+			(let-mut origin (call output_slot_origin &records &expressions site))
+
+			(if origin/target.ltz?
+				(@doc "A guarded store destination has a separate non-lending role but the same original optional-formal identity.")
+				(then
+					(set
+						origin
+						(call output_destination_origin &context &records &expressions site))))
+
+			(if origin/target.ltz?
+				(@doc "A payload read on a known absent formal traps before dereferencing any storage.")
+				(then (set origin (call output_payload_origin &context &expressions site))))
+
+			(if (:or? origin/target.ltz? origin/local)
+				(@doc "A lexical slot or unrelated producer never acquires an absence exemption.")
+				(then (return false)))
+
+			(let formal (call output_formal &context/outputs origin/target))
+
+			(if formal/optional.not?
+				(@doc "Required descriptor slots always have physical storage.")
+				(then (return false)))
+
+			(if (:and? (:eq? row/kind parameter_reference_kind) (:ne? formal/reference row/type))
+				(@doc "Forwarding retains the complete exact nullable-formal key.")
+				(then (return false)))
+
+			(let state (call output_state &context/flow/outputs formal/parameter))
+			(return (:eq? state/paths output_absent_path))))
 
 	(fn valid_descriptor_slot_access (params (context &ProvenanceContext) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32) (boundary u8) (origin PlaceOrigin) (exclusive bool)) (returns bool)
 		(@doc "Validate the bounded canonical role against its original named address, initialized mutable descriptor read or checked whole-slot assignment; field/indexed and effect-erasing forms cannot acquire physical slot authority.")
@@ -44,18 +196,40 @@
 					(let row expressions[site.to-u32])
 
 					(if (call output_slot_loan &records &expressions site)
-						(@doc "The address retains the exact original checked namespace and mutable-slot type.")
+						(@doc "Every admitted child address keeps its exact original checked namespace and mutable-slot role.")
+						(then
+							(let source (call output_slot_origin &records &expressions site))
+							(return
+								(:and?
+									exclusive
+									(:and?
+										(:eq? source/target origin/target)
+										(:or?
+											(:and? source/local origin/local)
+											(:and? source/local.not? origin/local.not?)))))))
+
+					(let destination
+						(call output_destination_origin &context &records &expressions site))
+
+					(if destination/target.not-ltz?
+						(@doc "Guarded store capture checks the original slot without retaining a self-conflicting child lease through RHS evaluation.")
 						(then
 							(return
 								(:and?
 									exclusive
 									(:and?
-										(:eq? row/target origin/target)
+										origin/local.not?
+										(:eq? destination/target origin/target))))))
 
-										(if row/borrowed_owner
-											(@doc "The address keeps its original local or formal namespace.")
-											(then origin/local)
-											(else origin/local.not?)))))))
+					(let payload (call output_payload_origin &context &expressions site))
+
+					(if payload/target.not-ltz?
+						(@doc "A readonly snapshot checks pending exclusive slot loans but acquires no child address lease; initialization is proved separately by value transfer.")
+						(then
+							(return
+								(:and?
+									exclusive.not?
+									(:and? origin/local.not? (:eq? origin/target payload/target))))))
 
 					(if
 						(:or?
@@ -123,6 +297,20 @@
 				(then (return false)))
 
 			(let place expressions[statement/target.to-u32])
+			(let destination
+				(call output_destination_origin &context &records &expressions statement/target))
+
+			(if destination/target.not-ltz?
+				(@doc "Completed guarded writes recheck the same original optional-formal slot after the RHS, independently of any child calls that have already ended.")
+				(then
+					(let formal (call output_formal &context/outputs destination/target))
+					(return
+						(:and?
+							origin/local.not?
+							(:and?
+								(:eq? origin/target destination/target)
+								(:eq? statement/type formal/payload))))))
+
 			(let formal (call output_formal &context/outputs origin/target))
 			(return
 				(:and?

@@ -133,6 +133,7 @@ need exact `u32` types; element values and function arguments keep their own typ
 | Return a view | `(returns &[]u8 (from bytes))`: the named parameter supplies the loan. |
 | Rebind a shared descriptor | `(let-mut window &bytes)`, `(set window &other)`; backing stays shared. |
 | Required output descriptor | `(out (mut &[]u8) (from input) (writes always))`; pass `(&mut window)` to a direct Wove helper. |
+| Optional output descriptor | `(out (optional (mut &[]u8)) (from input) (writes always))`; pass `(optional:none (mut &[]u8))` or `(optional:some (&mut window))`; write with `(set out.unwrap &input)`. |
 | Transfer ownership | `(move data)` invalidates the original place; scope exit drops remaining owners. |
 | Loan lifetime | Direct call borrow: through the call. A named borrow: through its block; overlapping mutation/move conflicts. |
 | Optional owner | `(optional:none []u8)`, `(optional:some (move data))`, `result.is-null`, `(move result.unwrap)`. |

@@ -1,0 +1,191 @@
+(module scalar_output_states
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Keep optional output presence correlated with guaranteed writes on each reachable path, independently of by-value descriptor initialization.")
+
+	(use wove-file "../provenance/values.wove" (only (type ProvenanceValues) (type LoanOrigins) join_provenance_values))
+	(use wove-file "../provenance/sets.wove" (only (value unknown_origin_set) join_origin_sets))
+
+	(let output_absent_path 1u32)
+	(let output_unwritten_path 2u32)
+	(let output_written_path 4u32)
+
+	(struct OutputState
+		(@doc "A finite path set distinguishes absence, present-unwritten and present-written. Only written paths have a complete descriptor value; absence never invents one.")
+		(fields
+			(parameter i32)
+			(paths u32)
+			(value u32)
+			(history LoanOrigins)))
+
+	(struct OutputStates
+		(@doc "Own the sparse optional-formal state array so insertion grows actual compiler flow storage rather than a borrowed array view.")
+		(fields
+			(rows []OutputState)))
+
+	(fn new_output_states (params) (returns OutputStates)
+		(@doc "Start an empty independent presence/write state map.")
+		(body
+			(return (OutputStates:new (rows ([]OutputState:alloc 0u32))))))
+
+	(fn copy_output_states (params (source &OutputStates)) (returns OutputStates)
+		(@doc "Every independent control or lexical-exit successor retains original optional-formal presence/write state without sharing mutable rows.")
+		(body
+			(let-mut copied (call new_output_states))
+
+			(for (let state) &source/rows
+				(@doc "Formal identities and immutable value/history facts survive lexical cleanup unchanged.")
+				(body
+					(:push copied/rows state)))
+
+			(return (move copied))))
+
+	(fn output_state_position (params (states &OutputStates) (parameter i32)) (returns i32)
+		(@doc "Use the original formal identity in a small function-local flow map.")
+		(body
+			(for (let index state) &states/rows
+				(@doc "Lookup creates no presence or authority facts.")
+				(body
+					(if (:eq? state/parameter parameter)
+						(@doc "Each admitted formal has one state per independent flow point.")
+						(then (return index.to-i32)))))
+
+			(return -1i32)))
+
+	(fn output_state (params (states &OutputStates) (parameter i32)) (returns OutputState)
+		(@doc "An absent map entry is unknown, not proved absence or a discharged write obligation.")
+		(body
+			(let index (call output_state_position &states parameter))
+
+			(if index.not-ltz?
+				(@doc "Return only a real current formal state.")
+				(then
+					(let rows &states/rows)
+					(return rows[index.to-u32])))
+
+			(return
+				(OutputState:new
+					(parameter -1i32)
+					(paths 0u32)
+					(value 0u32)
+					(history (LoanOrigins:new (identity unknown_origin_set)))))))
+
+	(fn put_output_state (params (states (mut OutputStates)) (state OutputState)) (returns bool)
+		(@doc "Publish an already checked original formal state without sharing mutable storage between branches.")
+		(body
+			(if state/parameter.ltz?
+				(@doc "A missing identity cannot create a fresh authoritative state.")
+				(then (return false)))
+
+			(let index (call output_state_position &states state/parameter))
+
+			(if index.not-ltz?
+				(@doc "The lookup loan ends before this exact slot is replaced.")
+				(then (:set states/rows index.to-u32 state))
+				(else (:push states/rows state)))
+
+			(return true)))
+
+	(fn joined_output_state (params (values (mut ProvenanceValues)) (left OutputState) (right OutputState)) (returns OutputState)
+		(@doc "Join possible presence/write paths and only real written payloads. An absent path contributes no fabricated descriptor, while all retained backing histories remain conservative.")
+		(body
+			(if
+				(:or?
+					left/parameter.ltz?
+					(:or?
+						(:ne? left/parameter right/parameter)
+						(:or? left/paths.eqz? right/paths.eqz?)))
+				(@doc "Mismatched reachable domains remain unknown and cannot discharge a present write.")
+				(then
+					(return
+						(OutputState:new
+							(parameter left/parameter)
+							(paths 0u32)
+							(value 0u32)
+							(history (LoanOrigins:new (identity unknown_origin_set)))))))
+
+			(let left_written (:nez? (:and left/paths output_written_path)))
+			(let right_written (:nez? (:and right/paths output_written_path)))
+			(let-mut current 0u32)
+
+			(if left_written
+				(@doc "Only an actual written alternative supplies a current descriptor.")
+				(then (set current left/value)))
+
+			(if right_written
+				(@doc "Two written alternatives share the existing immutable value join; an absent alternative adds no payload.")
+				(then
+					(if left_written
+						(@doc "Both reachable written values retain their own source histories.")
+						(then
+							(set
+								current
+								(call join_provenance_values (&mut values) current right/value)))
+						(else (set current right/value)))))
+
+			(let history
+				(call join_origin_sets
+					(&mut values/loan_sets)
+					left/history/identity
+					right/history/identity))
+			(return
+				(OutputState:new
+					(parameter left/parameter)
+					(paths (:or left/paths right/paths))
+					(value current)
+					(history (LoanOrigins:new (identity history)))))))
+
+	(fn join_output_states (params (values (mut ProvenanceValues)) (left &OutputStates) (right &OutputStates)) (returns OutputStates)
+		(@doc "Each reachable predecessor contributes the same original optional-formal domain; unknown or missing facts stay closed.")
+		(body
+			(let-mut joined (call new_output_states))
+
+			(for (let state) &left/rows
+				(@doc "Join each stable left formal with its independent right successor.")
+				(body
+					(let other (call output_state &right state/parameter))
+					(:push joined/rows (call joined_output_state (&mut values) state other))))
+
+			(for (let state) &right/rows
+				(@doc "A right-only state cannot be interpreted as a known-absent left path.")
+				(body
+					(if (:ltz? (call output_state_position &left state/parameter))
+						(@doc "Retain the original identity but no missing predecessor proof.")
+						(then
+							(:push
+								joined/rows
+								(OutputState:new
+									(parameter state/parameter)
+									(paths 0u32)
+									(value 0u32)
+									(history (LoanOrigins:new (identity unknown_origin_set)))))))))
+
+			(return (move joined))))
+
+	(fn same_output_states (params (left &OutputStates) (right &OutputStates)) (returns bool)
+		(@doc "Loop convergence includes presence/write correlation, complete current values and retained histories under each original formal identity.")
+		(body
+			(let left_rows &left/rows)
+			(let right_rows &right/rows)
+
+			(if (:ne? left_rows.len right_rows.len)
+				(@doc "Different domains cannot be the same converged flow point.")
+				(then (return false)))
+
+			(for (let state) &left/rows
+				(@doc "Insertion order never changes formal identity.")
+				(body
+					(let other (call output_state &right state/parameter))
+
+					(if
+						(:or?
+							(:ne? state/parameter other/parameter)
+							(:or?
+								(:ne? state/paths other/paths)
+								(:or?
+									(:ne? state/value other/value)
+									(:ne? state/history/identity other/history/identity))))
+						(@doc "A changed possible unwritten path or backing requires another solver step.")
+						(then (return false)))))
+
+			(return true))))
