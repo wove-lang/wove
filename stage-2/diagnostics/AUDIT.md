@@ -1863,3 +1863,26 @@ publication capacity.
   attribution-only parent pipeline or foreign-source inspection is required.
   All-alias exact/focused/regex consumers and selected/unselected native pairing
   controls prevent blanket Source23 decoration or weakening of prior contracts.
+
+## Unknown bool and array operations
+
+Reason 71 (`operator.unknown_operation`) now also retains the already checked bool
+identity at the same unsupported receiver and canonical bool catalog failures.
+The internal builtin name replaces the old numeric-only name; numeric behavior
+and public reason remain unchanged. The source lookup result is diagnostic-only.
+
+Reason 111 (`array.unknown_operation`) captures only an original array catalog
+failure: canonical `[]:` heads, normalized complete array type heads, or the
+array family selected by the completed receiver lookup. The authored operation
+suffix is mandatory; no complete scalar/element type, expected type, call count
+or declaration is invented. Existing type/metadata gates and whole-form,
+whole-head or chain-suffix primaries stay where they were. Known operations keep
+their arity/type/move/loan failures. Unresolved receivers, ordinary names/fields,
+native/nominal namespaces and malformed source keep their prior outcomes.
+
+Both presentations own the validated original suffix bytes. Closed packet
+normalization requires nonwarning Source24, an original same-file contained
+suffix and available spelling, then clears unrelated evidence. Array packets
+reject scalar/type/argument identities instead of treating a family number as a
+builtin type. No renderer performs a lookup or invents a suggested operation.
+Reason 112 remains unassigned.

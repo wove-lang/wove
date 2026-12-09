@@ -82,10 +82,10 @@
 	(use wove-file "./loops/calls.wove" (only direct_call_range_upper_mismatch call_range_upper_mismatch pending_call_range_upper_context))
 	(use wove-file "../diagnostics/context.wove" (only (value control_range_bound_type_mismatch)))
 	(use wove-file "./loops/range_types.wove" (only unsupported_range_type_context))
-	(use wove-file "../source/operation_failure.wove" (only (type NumericOperationFailure)))
-	(use wove-file "./syntax.wove" (only value_keyword_with_numeric_failure))
-	(use wove-file "./operators/unknown.wove" (only unknown_numeric_operation_at unknown_numeric_operation_context))
-	(use wove-file "../diagnostics/context.wove" (only (value unknown_numeric_operation)))
+	(use wove-file "../source/operation_failure.wove" (only (type OperationLookupFailure)))
+	(use wove-file "./syntax.wove" (only value_keyword_with_operation_failure))
+	(use wove-file "./operators/unknown.wove" (only unknown_builtin_operation_at unknown_array_operation_at unknown_lookup_failure_at unknown_operation_context))
+	(use wove-file "../diagnostics/context.wove" (only is_unknown_operation_reason))
 	(use wove-file "./array/index_types.wove" (only array_index_type_context))
 	(use wove-file "./array/range_types.wove" (only array_range_bound_type_context))
 	(use wove-file "./array/repeat_types.wove" (only array_repeat_value_type_context))
@@ -132,7 +132,7 @@
 	(use wove-file "../source/field_paths.wove" (only (value field_path_get_head)))
 	(use wove-file "../source/array_receivers.wove" (only (value array_type_operation_head)))
 	(use wove-file "../source/receiver_words.wove" (only checked_receiver_separator is_inferred_operation_head receiver_operation_start (value receiver_chain_head) (value postfix_operation_head) (value type_new_head)))
-	(use wove-file "./receivers.wove" (only resolve_value_operation read_receiver_conversion))
+	(use wove-file "./receivers.wove" (only (value array_receiver_family) resolve_value_operation read_receiver_conversion))
 	(use wove-file "./integer_literals.wove" (only plan_integer_value))
 	(use wove-file "./array/literals.wove" (only array_u32_operand_seed (value array_u32_literal_request)))
 	(use wove-file "./match_diagnostics.wove" (only match_form_context))
@@ -8113,7 +8113,7 @@
 				(call expression_row kind type target -1i32 0u32 0u32 false))
 			(return (call entry_at node index 0u32))))
 
-	(fn plan_enum_make (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (expected u32) (caller ScalarFunction) (records &[]ScalarRecord) (bindings (mut BindingView)) (expressions (mut []ScalarExpression)) (numeric_failure NumericOperationFailure)) (returns EntryRead)
+	(fn plan_enum_make (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (expected u32) (caller ScalarFunction) (records &[]ScalarRecord) (bindings (mut BindingView)) (expressions (mut []ScalarExpression)) (operation_failure OperationLookupFailure)) (returns EntryRead)
 		(@doc "Resolve the nominal variant and seed its exact payload if one is declared.")
 		(body
 			(let operands (call enum_operands &source &nodes node 24u32))
@@ -8133,12 +8133,10 @@
 				(@doc "An unrecognized inline qualifier keeps the invalid form error at the original word or form.")
 				(then
 					(return
-						(call unknown_numeric_operation_at
+						(call unknown_lookup_failure_at
 							(call entry_at node -1i32 24u32)
 							caller
-							numeric_failure/type
-							numeric_failure/start
-							numeric_failure/end))))
+							operation_failure))))
 
 			(if
 				(:not
@@ -9855,14 +9853,14 @@
 							(&mut loan_context)))))
 
 			(let parts (call form_parts &source &nodes node))
-			(let-mut numeric_failure (struct:alloc NumericOperationFailure))
+			(let-mut operation_failure (struct:alloc OperationLookupFailure))
 			(let written_tag
-				(call value_keyword_with_numeric_failure
+				(call value_keyword_with_operation_failure
 					&source
 					&nodes
 					node
 					parts
-					(&mut numeric_failure)))
+					(&mut operation_failure)))
 			(let resolved
 				(call resolve_receiver_operation
 					&source
@@ -10196,7 +10194,7 @@
 							&records
 							(&mut bindings)
 							(&mut expressions)
-							numeric_failure))))
+							operation_failure))))
 
 			(if (:eq node/kind 1u32)
 				(@doc "A typed atom retains its own value span when checked against a consumer.")
@@ -10981,7 +10979,19 @@
 				(then
 					(if (:eqz operator_result)
 						(@doc "Only direct typed literals retain a scalar proof; operator validation stays separate.")
-						(then (return (call builtin_mismatch_at node index expected actual))))
+						(then
+							(let rejected (call builtin_mismatch_at node index expected actual))
+
+							(if (:eqz tag)
+								(@doc "Only the original unsupported canonical head/type gate can adopt its retained array lookup; type mismatches of known operations stay unchanged.")
+								(then
+									(return
+										(call unknown_lookup_failure_at
+											rejected
+											caller
+											operation_failure))))
+
+							(return rejected)))
 
 					(return (call entry_at node -1i32 24u32))))
 
@@ -11336,8 +11346,8 @@
 						(then
 							(return (call body_error_with_context caller start end error context))))))
 
-			(if (:and (:eq error 24u32) (:eq problem/reason unknown_numeric_operation))
-				(@doc "Retain only the original numeric catalog failure and suffix spelling; no new receiver lookup or call provenance is inferred.")
+			(if (:and (:eq error 24u32) (call is_unknown_operation_reason problem/reason))
+				(@doc "Retain only the original builtin catalog failure and suffix spelling; no new receiver lookup or call provenance is inferred.")
 				(then
 					(return
 						(call body_error_with_context
@@ -11345,7 +11355,7 @@
 							start
 							end
 							error
-							(call unknown_numeric_operation_context problem)))))
+							(call unknown_operation_context problem)))))
 
 			(if (:and (:eq error 24u32) (:eq problem/reason scalar_operator_arity))
 				(@doc "Retain the original scalar operator arity facts without another operand traversal.")
@@ -16487,6 +16497,22 @@
 			(if (:eqz operation/kind)
 				(@doc "A chain identifies the failed operation without highlighting its already checked prefix.")
 				(then
+					(if (:eq operation/family array_receiver_family)
+						(@doc "The completed receiver lookup already selected the array namespace; retain the exact existing chain suffix or whole-head primary.")
+						(then
+							(let-mut rejected (call entry_at head -1i32 24u32))
+
+							(if
+								(:or
+									(:eq head/kind receiver_chain_head)
+									(:eq head/kind postfix_operation_head))
+								(@doc "Chained forms preserve the same operation-only primary as the existing kind-zero failure.")
+								(then
+									(:set rejected/start start)
+									(:set rejected/end end)))
+
+							(return (call unknown_array_operation_at rejected caller start end))))
+
 					(let head nodes[(:to-u32 parts/head)])
 
 					(if
@@ -16496,7 +16522,7 @@
 						(@doc "Keep the existing single-operation diagnostic span.")
 						(then
 							(return
-								(call unknown_numeric_operation_at
+								(call unknown_builtin_operation_at
 									(EntryRead:new
 										(nominal_types (call no_nominal_type_facts))
 										(operand -1i32)
@@ -16516,7 +16542,7 @@
 									end))))
 
 					(return
-						(call unknown_numeric_operation_at
+						(call unknown_builtin_operation_at
 							(call entry_at head -1i32 24u32)
 							caller
 							type

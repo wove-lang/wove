@@ -8,161 +8,165 @@
 	Slots three and seven increment and decrement with wrapping.
 	Division and remainder have a separate pair of slots per type.`)
 
-	(use wove-file "./operation_failure.wove" (only (type NumericOperationFailure)))
-
-	(use wove-file "../ir/expression/kinds.wove" (only
-		(value arithmetic_base)
-		(value arithmetic_limit)
-		(value division_base)
-		(value division_limit)))
-
+	(use wove-file "./operation_failure.wove" (only (type OperationLookupFailure)))
+	(use wove-file "../ir/expression/kinds.wove" (only (value arithmetic_base) (value arithmetic_limit) (value division_base) (value division_limit)))
 	(use wove-file "./types.wove" (only builtin_type_keyword numeric_prefix_width is_builtin_integer_value integer_operator_slot integer_operator_type))
-
 	(use wove-file "../text/bytes.wove" (only same_bytes))
-
 	(use wove-file "../text/match.wove" (only is_three_bytes))
 
 	(struct IntegerOperator
 		(@doc "Carry the C operator symbol and Wove operand type for integer lowering.")
-		(fields (operand u32) (symbol u8)))
+		(fields
+			(operand u32)
+			(symbol u8)))
 
 	(let trapping_flag 4u32)
 	(let checked_suffix "-checked")
 	(let arithmetic_symbols "+-*++-*-")
 
-	(fn read_integer_operator
+	(fn read_integer_operator (params (source &[]u8) (start u32) (end u32)) (returns u32)
 		(@doc "Keep existing opcode-only readers on the same single catalog lookup while ignoring unavailable diagnostic evidence.")
-		(params (source &[]u8) (start u32) (end u32)) (returns u32)
 		(body
-			(let-mut failure (NumericOperationFailure:alloc))
+			(let-mut failure (struct:alloc OperationLookupFailure))
 			(return (call read_integer_operator_with_failure &source start end (&mut failure)))))
 
-	(fn read_integer_operator_with_failure
+	(fn read_integer_operator_with_failure (params (source &[]u8) (start u32) (end u32) (failure (mut OperationLookupFailure))) (returns u32)
 		(@doc "Match an exact integer type and operation. The low bits encode the operation and overflow mode.")
-		(params (source &[]u8) (start u32) (end u32) (failure (mut NumericOperationFailure)))
-		(returns u32)
 		(body
-			(failure/type.set 0u32) (failure/start.set 0u32) (failure/end.set 0u32)
+			(:set failure/array false)
+			(:set failure/type 0u32)
+			(:set failure/start 0u32)
+			(:set failure/end 0u32)
 			(let prefix (call numeric_prefix_width &source start end))
-			(if prefix.eqz (then (return 0u32)))
+			(if (:eqz prefix)
+				(then (return 0u32)))
 			(let type (call builtin_type_keyword &source start prefix))
-			(if ((call is_builtin_integer_value type).not) (then (return 0u32)))
-			(let first (start.add prefix.inc))
+			(if (:not (call is_builtin_integer_value type))
+				(then (return 0u32)))
+			(let first (:add start (:inc prefix)))
 			(let kind (call integer_arithmetic_operation &source first end type))
-			(if
+
+			(if (:eqz kind)
 				(@doc "Only the original failed catalog lookup retains its already checked integer namespace and written suffix.")
-				kind.eqz
-				(then (failure/type.set type) (failure/start.set first) (failure/end.set end)))
+				(then
+					(:set failure/type type)
+					(:set failure/start first)
+					(:set failure/end end)))
+
 			(return kind)))
 
-	(fn integer_arithmetic_operation
+	(fn integer_arithmetic_operation (params (source &[]u8) (mnemonic u32) (end u32) (type u32)) (returns u32)
 		(@doc "Resolve a complete arithmetic suffix for an exact integer type.")
-		(params (source &[]u8) (mnemonic u32) (end u32) (type u32))
-		(returns u32)
 		(body
-			(let plain_end (mnemonic.add 3u32))
+			(let plain_end (:add mnemonic 3u32))
 			(let-mut flags 0u32)
-			(if
+
+			(if (:not-eq end plain_end)
 				(@doc "Only the complete checked suffix can follow the three-letter operation.")
-				(end.not-eq plain_end)
 				(then
 					(if
+						(:or
+							(:lt end plain_end)
+							(:not
+								(call same_bytes
+									&source
+									plain_end
+									end
+									&checked_suffix
+									0u32
+									(:len checked_suffix))))
 						(@doc "Match the entire suffix before selecting trapping arithmetic.")
-						((end.lt plain_end).or
-							((call same_bytes &source plain_end end
-								&checked_suffix 0u32 checked_suffix.len).not))
 						(then (return 0u32)))
-					(flags.set trapping_flag)))
+
+					(:set flags trapping_flag)))
+
 			(let type_slot (call integer_operator_slot type))
-			(let base (arithmetic_base.add ((type_slot.shl 3i32).or flags)))
-			(if
+			(let base (:add arithmetic_base (:or (:shl type_slot 3i32) flags)))
+
+			(if (call is_three_bytes &source mnemonic 97u8 100u8 100u8)
 				(@doc "Addition occupies slot zero.")
-				(call is_three_bytes &source mnemonic 97u8 100u8 100u8)
 				(then (return base)))
-			(if
+
+			(if (call is_three_bytes &source mnemonic 115u8 117u8 98u8)
 				(@doc "Subtraction occupies slot one.")
-				(call is_three_bytes &source mnemonic 115u8 117u8 98u8)
-				(then (return base.inc)))
-			(if
+				(then (return (:inc base))))
+
+			(if (call is_three_bytes &source mnemonic 109u8 117u8 108u8)
 				(@doc "Multiplication occupies slot two.")
-				(call is_three_bytes &source mnemonic 109u8 117u8 108u8)
-				(then (return (base.add 2u32))))
-			(if
+				(then (return (:add base 2u32))))
+
+			(if (:eqz flags)
 				(@doc "Steps, division, and remainder have no explicit checked spelling.")
-				flags.eqz
 				(then
-					(if
+					(if (call is_three_bytes &source mnemonic 105u8 110u8 99u8)
 						(@doc "Increment uses the first unary slot.")
-						(call is_three_bytes &source mnemonic 105u8 110u8 99u8)
-						(then (return (base.add 3u32))))
-					(if
+						(then (return (:add base 3u32))))
+
+					(if (call is_three_bytes &source mnemonic 100u8 101u8 99u8)
 						(@doc "Decrement uses the second unary slot.")
-						(call is_three_bytes &source mnemonic 100u8 101u8 99u8)
-						(then (return (base.add 7u32))))
-					(let division (division_base.add (type_slot.shl 1i32)))
-					(if
+						(then (return (:add base 7u32))))
+
+					(let division (:add division_base (:shl type_slot 1i32)))
+
+					(if (call is_three_bytes &source mnemonic 100u8 105u8 118u8)
 						(@doc "Division uses the first slot for the exact integer type.")
-						(call is_three_bytes &source mnemonic 100u8 105u8 118u8)
 						(then (return division)))
-					(if
+
+					(if (call is_three_bytes &source mnemonic 114u8 101u8 109u8)
 						(@doc "Remainder uses the paired slot for the same type.")
-						(call is_three_bytes &source mnemonic 114u8 101u8 109u8)
-						(then (return division.inc)))))
+						(then (return (:inc division))))))
+
 			(return 0u32)))
 
-	(fn is_integer_arithmetic
+	(fn is_integer_arithmetic (params (kind u32)) (returns bool)
 		(@doc "Check the opcode range assigned to exact-width arithmetic and unary steps.")
-		(params (kind u32))
-		(returns bool)
-		(body (return ((kind.not-lt arithmetic_base).and
-			(kind.lt arithmetic_limit)))))
+		(body
+			(return (:and (:not-lt kind arithmetic_base) (:lt kind arithmetic_limit)))))
 
-	(fn is_integer_step
+	(fn is_integer_step (params (kind u32)) (returns bool)
 		(@doc "Identify the two arithmetic slots with one written operand.")
-		(params (kind u32))
-		(returns bool)
-		(body (return ((call is_integer_arithmetic kind).and
-			((kind.and 3u32).eq 3u32)))))
+		(body
+			(return (:and (call is_integer_arithmetic kind) (:eq (:and kind 3u32) 3u32)))))
 
-	(fn is_checked_integer_operator
+	(fn is_checked_integer_operator (params (kind u32)) (returns bool)
 		(@doc "Identify the arithmetic operations that retain their source head for a runtime trap.")
-		(params (kind u32))
-		(returns bool)
-		(body (return ((call is_integer_arithmetic kind).and
-			(((call is_integer_step kind).not).and
-				((kind.and trapping_flag).eq trapping_flag))))))
+		(body
+			(return
+				(:and
+					(call is_integer_arithmetic kind)
+					(:and
+						(:not (call is_integer_step kind))
+						(:eq (:and kind trapping_flag) trapping_flag))))))
 
-	(fn is_integer_division
+	(fn is_integer_division (params (kind u32)) (returns bool)
 		(@doc "Identify an exact-width quotient or remainder in its own opcode range.")
 		(@pragma (inline always))
-		(params (kind u32))
-		(returns bool)
-		(body (return ((kind.not-lt division_base).and
-			(kind.lt division_limit)))))
-
-	(fn is_integer_remainder
-		(@doc "Identify the second slot of a division pair.")
-		(params (kind u32))
-		(returns bool)
-		(body (return ((call is_integer_division kind).and
-			((kind.and 1u32).eq 1u32)))))
-
-	(fn integer_operator
-		(@doc "Recover the common operand and result type and the arithmetic symbol from an opcode.")
-		(params (kind u32))
-		(returns IntegerOperator)
 		(body
-			(if
+			(return (:and (:not-lt kind division_base) (:lt kind division_limit)))))
+
+	(fn is_integer_remainder (params (kind u32)) (returns bool)
+		(@doc "Identify the second slot of a division pair.")
+		(body
+			(return (:and (call is_integer_division kind) (:eq (:and kind 1u32) 1u32)))))
+
+	(fn integer_operator (params (kind u32)) (returns IntegerOperator)
+		(@doc "Recover the common operand and result type and the arithmetic symbol from an opcode.")
+		(body
+			(if (call is_integer_division kind)
 				(@doc "Quotients and remainders call the runtime with two exact-width operands.")
-				(call is_integer_division kind)
-				(then (return (IntegerOperator:new (operand (call integer_operator_type ((kind.sub division_base).shr 1i32)))
-					(symbol 0u8)))))
-			(if
+				(then
+					(return
+						(IntegerOperator:new
+							(operand
+								(call integer_operator_type
+									(:shr (:sub kind division_base) 1i32)))
+							(symbol 0u8)))))
+
+			(if (:not (call is_integer_arithmetic kind))
 				(@doc "Unrelated expression kinds have no arithmetic signature.")
-				((call is_integer_arithmetic kind).not)
-				(then (return IntegerOperator:alloc)))
-			(let type (call integer_operator_type ((kind.sub arithmetic_base).shr 3i32)))
-			(let slot (kind.and 7u32).to-i32)
-			(return (IntegerOperator:new (operand type)
-				(symbol arithmetic_symbols[slot.to-u32])))))
-)
+				(then (return (struct:alloc IntegerOperator))))
+
+			(let type (call integer_operator_type (:shr (:sub kind arithmetic_base) 3i32)))
+			(let slot (:to-i32 (:and kind 7u32)))
+			(return
+				(IntegerOperator:new (operand type) (symbol arithmetic_symbols[(:to-u32 slot)]))))))
