@@ -1886,3 +1886,8 @@ suffix and available spelling, then clears unrelated evidence. Array packets
 reject scalar/type/argument identities instead of treating a family number as a
 builtin type. No renderer performs a lookup or invents a suggested operation.
 Reason 112 remains unassigned.
+
+The formatter now projects these captured Source24 operation facts through its
+failed-plan reporting path with the original same-file suffix snapshot. It still
+blocks every source publication. Inspector semantic diagnostics retain their
+existing primary-only structured contract.
