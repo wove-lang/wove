@@ -271,13 +271,13 @@ UNIT_PROGRAMS := $(AGGREGATION_CHECK) $(HASHING_PROGRAMS) $(CHARACTER_PROGRAM) $
 DIAGNOSTIC_PROGRAMS := $(filter $(STAGE2)/diagnostics/%,$(UNIT_PROGRAMS))
 NATIVE_FIXTURE_C := $(addsuffix .c,$(TEST_RUNNER))
 SEED_TARGET := stage-1/target.py
-SEED := stage-1/wovec.py stage-1/syntax.py stage-1/compiler.py stage-1/workers.py stage-1/worker_outcomes.py stage-1/bridge_types.py stage-1/environment.py stage-1/inputs.py stage-1/make_deps.py $(SEED_TARGET)
+SEED := stage-1/wovec.py stage-1/boolean_aliases.py stage-1/syntax.py stage-1/compiler.py stage-1/workers.py stage-1/worker_outcomes.py stage-1/bridge_types.py stage-1/environment.py stage-1/inputs.py stage-1/make_deps.py $(SEED_TARGET)
 # Quote the seed executable and its separate native argument list for the shell.
 shell_quote = '$(subst ','"'"',$(1))'
 SEED_FRONTEND = WOVE_SEED_CLANG=$(call shell_quote,$(CLANG)) WOVE_SEED_CFLAGS=$(call shell_quote,$(CFLAGS))
 SEED_COMPILER = $(SEED_FRONTEND) $(PYTHON) stage-1/wovec.py
 SEED_EMIT := stage-1/emit.py
-SEED_EMIT_SOURCES := $(SEED_EMIT) stage-1/inputs.py stage-1/syntax.py stage-1/make_deps.py stage-1/environment.py
+SEED_EMIT_SOURCES := $(SEED_EMIT) stage-1/boolean_aliases.py stage-1/inputs.py stage-1/syntax.py stage-1/make_deps.py stage-1/environment.py
 NATIVE_FIXTURE_TOOLS := $(SOURCE_SCAN) $(SEED_EMIT_SOURCES)
 EMIT_NATIVE_FIXTURE = $(PYTHON) "$(SEED_EMIT)" "$(SOURCE_SCAN)"
 RUNTIME := runtime/wove_runtime.c

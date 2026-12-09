@@ -16,14 +16,15 @@ import re
 from bridge_types import (
 	NativeType, c_bridges, declarations, native_pragmas, read_native_function, read_native_type,
 )
-from syntax import INDEX_BASE, INDEX_SUFFIX, IDENTIFIER, QUALIFIED_PART, WORD, Atom, Form, IndexedReceiver, Node, SourceError, form, identifier, parse, type_prefix_form
+from boolean_aliases import boolean_alias
+from syntax import INDEX_BASE, INDEX_SUFFIX, IDENTIFIER, QUALIFIED_PART, OPERATION_PART, WORD, Atom, Form, IndexedReceiver, Node, SourceError, form, identifier, parse, type_prefix_form
 from target import compiler_target
 from environment import CompileTimeEnvironment, environment_name
 from workers import WorkerType, POOL, SUBMISSION, PERMIT, C_TYPES as WORKER_C_TYPES, DROPS as WORKER_DROPS
 from workers import borrow_submission, expression as worker_expression, adapters as worker_adapters
 
 
-RECEIVER_OPERATION = re.compile(QUALIFIED_PART)
+RECEIVER_OPERATION = re.compile(OPERATION_PART)
 
 
 @dataclass(frozen=True)
@@ -1029,6 +1030,14 @@ class FunctionEmitter:
 		spelling = node.text if is_atom else node.tag
 		line = node.line if is_atom else node.tag_line
 		qualifier, separator, operation = spelling.partition(":")
+		# Typed aliases retain the same legacy handler and cannot relabel a bitwise result as Boolean.
+		alias = boolean_alias(operation) if separator else None
+		# A typed alias selects its original handler before ordinary operand checking.
+		if alias is not None and not is_atom:
+			# The marker cannot turn an integer bitwise result into a Boolean operation.
+			if alias in {"and", "or", "not"} and qualifier != BOOL:
+				raise SourceError(line)
+			return replace(node, tag=f"{qualifier}:{alias}")
 		# Nominal operations retain the canonical constructor's existing type lookup and eligibility.
 		if separator and operation in {"new", "alloc"} and IDENTIFIER.fullmatch(qualifier) and qualifier not in {"struct", "enum"} and (qualifier, operation) != ("native", "alloc"):
 			# Bare allocation and parenthesized construction share the canonical operand shape.
@@ -1115,6 +1124,14 @@ class FunctionEmitter:
 
 	# Reuse checked conversion for the native-source receivers adopted by compiler source.
 	def receiver_form(self, kind: Type, operation: str, receiver: Node, node: Form) -> Form:
+		alias = boolean_alias(operation)
+		# Logical aliases require bool; comparison aliases still use the existing typed handlers.
+		if alias is not None:
+			# The resolved receiver must already be Boolean for a logical alias.
+			if alias in {"and", "or", "not"} and kind != BOOL:
+				raise SourceError(node.tag_line)
+			operation = alias
+		# Native conversions retain their existing explicit destination handling.
 		if isinstance(kind, NativeType) and operation in {"to-i32", "to-u32", "to-i64", "to-u64"}:
 			tag = "int:convert"
 			operands = (Atom(operation[3:], node.tag_line), receiver, *node.operands)
