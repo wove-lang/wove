@@ -1345,6 +1345,12 @@ expanding type-shaped metadata payloads or fields named `fields` or `variants`.
 The profile field is `format.structLines`; `--no-struct-lines` overrides a
 profile that enables it.
 
+With `--condition-headers` (profile `format.conditionHeaders`), a match arm's
+selector stays beside `case`, including enum variants, integer patterns and `_`.
+Case bindings and statements keep their normal layout and width wrapping.
+This selection applies only to actual match arms, including matches in module
+initializers; case-shaped fields and metadata examples remain unchanged.
+
 `wovec format --compact-types` joins shared and slice type prefixes, for example
 `(& ([] (& ([] u8))))` becomes `&[]&[]u8`. Fixed array heads join their element
 type while retaining their extent and parentheses: `([] u8 8)` becomes
