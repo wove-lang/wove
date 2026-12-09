@@ -10,7 +10,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from check import check_phase, manifest_rows, run_program
+from check import check_phase, diagnostic_expectation, manifest_rows, run_program
 from check_macro_modes import declaration_available, macro_inventory
 from headers.shards import STANDARDS, context_owners, parse_shard
 
@@ -75,6 +75,8 @@ def check_case(compiler, clang, runtime, fixtures, project, header, standard, fl
 			# A phase expectation can require Clang text and the exact trailing Wove tool diagnostic.
 			if isinstance(contract, dict) and "exit" in contract:
 				expected, diagnostic = contract, "-"
+		# Resolve focused primary byte anchors against this origin's staged Wove source.
+		diagnostic = diagnostic_expectation(diagnostic, project, compiler, {})
 		check_phase(project.name, "check", result, expected, fixtures, diagnostic)
 		return
 	artifact = "out-library.dylib" if sys.platform == "darwin" else "out-library.so"
