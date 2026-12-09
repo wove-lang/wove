@@ -1589,6 +1589,19 @@ This preference is independent of
 a profile setting, disabled by `--no-defaults`, and
 suppressed by the explicit numeric receiver policy.
 
+`format.booleanOperators` is enabled by default. The formatter writes numeric
+comparisons and logical Boolean operations with their preferred `?` spelling
+from the already resolved typed opcode, before inferred or receiver shorthand.
+Thus `(:eqz value)` and `value.eqz` become `(:eqz? value)` or `value.eqz?`
+according to the selected receiver preferences. Integer bitwise `and`, `or`,
+`xor`, `not`, and unrelated predicates such as `fits` retain their names.
+
+Use `--no-boolean-operators` or `--no-defaults` for the established canonical
+spellings; select this preference independently with `--boolean-operators`.
+Opaque metadata and unresolved parsed operations retain their original roles.
+An unresolved `:and` does not acquire a Boolean meaning without checked facts.
+The formatter does not add another resolver or change generic fact boundaries.
+
 `format --inferred-operations` (profile `format.inferredOperations`) omits a
 value operation's namespace when the existing first-operand catalog selects
 the same operation. For example, a compound `(u32:add left right)` can become
