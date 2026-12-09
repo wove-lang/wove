@@ -5,11 +5,9 @@
 
 	(use wove-file "../scan.wove" (only (type SourceNode) head_matches declaration_context is_metadata_form inside_function_body inside_module_initializer first_ordinary_child (value fn_head) (value use_head) (value struct_head) (value fields_head) (value body_head) (value while_head) (value for_head)))
 	(use wove-file "./model.wove" (only (type RenderGap) (type RenderOptions)))
-
 	(use wove-file "./headers.wove" (only header_gap inside_header_operand condition_last))
 	(use wove-file "./calls.wove" (only call_line))
 	(use wove-file "./constructors.wove" (only constructor_line))
-
 	(use wove-file "./types.wove" (only compact_element_gap))
 	(use wove-file "./doc_spacing.wove" (only render_doc_boundary))
 
@@ -20,331 +18,423 @@
 	(let then_word "then")
 	(let else_word "else")
 
-	(fn render_line_breaks
+	(fn render_line_breaks (params (source &[]u8) (start u32) (end u32)) (returns u32)
 		(@doc "Count physical line breaks in the trivia between complete raw tokens.")
-		(params (source &[]u8) (start u32) (end u32)) (returns u32)
 		(body
 			(let-mut cursor start)
 			(let-mut lines 0u32)
 			(let-mut previous_cr false)
-			(while
+
+			(while (:lt cursor end)
 				(@doc "A CRLF pair counts as one break, and each lone CR or LF counts as one.")
-				(cursor.lt end)
 				(body
 					(let byte source[cursor])
-					(let cr (byte.eq 13u8))
-					(if (cr.or ((byte.eq 10u8).and previous_cr.not)) (then (lines.set lines.inc)))
-					(previous_cr.set cr)
-					(cursor.set cursor.inc)))
+					(let cr (:eq byte 13u8))
+					(if (:or cr (:and (:eq byte 10u8) (:not previous_cr)))
+						(then (:set lines (:inc lines))))
+					(:set previous_cr cr)
+					(:set cursor (:inc cursor))))
+
 			(return lines)))
 
-	(fn render_metadata_line
+	(fn render_metadata_line (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32) (previous u32) (previous_node SourceNode)) (returns bool)
 		(@doc "Separate each metadata entry from the opening names and adjacent operands without splitting its payload.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)
-			(kind u32) (previous u32) (previous_node SourceNode)) (returns bool)
 		(body
-			(if
+			(if (:and (:eq kind 40u32) (call is_metadata_form &source &nodes node))
 				(@doc "Every at-sign entry starts on its own line, including interleaved and nested metadata.")
-				((kind.eq 40u32).and (call is_metadata_form &source &nodes node))
 				(then (return true)))
-			(return ((kind.not-eq 41u32).and ((previous.eq 41u32).and
-				(call is_metadata_form &source &nodes previous_node))))))
 
-	(fn render_use_declaration
-		(@doc "Recognize imports in Wove declaration containers while leaving opaque use-tagged payloads alone.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
+			(return
+				(:and
+					(:not-eq kind 41u32)
+					(:and (:eq previous 41u32) (call is_metadata_form &source &nodes previous_node))))))
+
+	(fn render_use_declaration (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
+		(@doc "Recognize imports in Wove and C declaration containers while leaving opaque use-tagged payloads alone.")
 		(body
-			(if
+			(if (:not-eq node/kind 40u32)
 				(@doc "Only complete forms with the use head can start an import group.")
-				(node/kind.not-eq 40u32)
 				(then (return false)))
-			(return ((call head_matches &source nodes[node/first_child.to-u32] &use_head).and
-				((call declaration_context &source &nodes node 0u32).eq 1u32)))))
 
-	(fn render_use_lines
+			(return
+				(:and
+					(call head_matches &source nodes[(:to-u32 node/first_child)] &use_head)
+					(:not-eqz (call declaration_context &source &nodes node 0u32))))))
+
+	(fn render_use_lines (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32) (previous u32) (previous_node SourceNode)) (returns u32)
 		(@doc "Keep consecutive imports together with one line between them and a blank line at either group boundary.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)
-			(kind u32) (previous u32) (previous_node SourceNode)) (returns u32)
 		(body
-			(let before ((previous.eq 41u32).and (call render_use_declaration &source &nodes previous_node)))
-			(let after ((kind.eq 40u32).and (call render_use_declaration &source &nodes node)))
-			(if
+			(let before
+				(:and
+					(:eq previous 41u32)
+					(call render_use_declaration &source &nodes previous_node)))
+			(let after (:and (:eq kind 40u32) (call render_use_declaration &source &nodes node)))
+
+			(if (:and before after)
 				(@doc "Adjacent sibling imports keep their authored order and collapse excess blank lines.")
-				(before.and after)
 				(then (return 1u32)))
-			(if
+
+			(if (:or before after)
 				(@doc "Separate the group from other declarations, opening names, and an enclosing closer.")
-				(before.or after)
 				(then (return 2u32)))
+
 			(return 0u32)))
 
-	(fn render_named_declaration_line
+	(fn render_named_declaration_line (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32) (tag &[]u8) (declaration u32)) (returns bool)
 		(@doc "Recognize direct operands after a declaration name while preserving its nested operand layout.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32)
-			(tag &[]u8) (declaration u32)) (returns bool)
 		(body
-			(if
+			(if (:or (:eq kind 41u32) (:ltz node/parent))
 				(@doc "Closing parentheses and the synthetic root never start a declaration operand.")
-				((kind.eq 41u32).or node/parent.ltz)
 				(then (return false)))
-			(let owner nodes[node/parent.to-u32])
-			(if (owner/kind.not-eq 40u32) (then (return false)))
-			(let head nodes[owner/first_child.to-u32])
+
+			(let owner nodes[(:to-u32 node/parent)])
+			(if (:not-eq owner/kind 40u32)
+				(then (return false)))
+			(let head nodes[(:to-u32 owner/first_child)])
+
 			(if
+				(:or
+					(:not (call head_matches &source head &tag))
+					(:eqz (call declaration_context &source &nodes owner declaration)))
 				(@doc "Type expressions and opaque metadata payloads do not establish declaration contexts.")
-				(((call head_matches &source head &tag).not).or
-					((call declaration_context &source &nodes owner declaration).eqz))
 				(then (return false)))
+
 			(let name (call first_ordinary_child &source &nodes head))
-			(if name.ltz (then (return false)))
-			(return (node/start.not-lt nodes[name.to-u32]/end))))
+			(if (:ltz name)
+				(then (return false)))
+			(return (:not-lt node/start nodes[(:to-u32 name)]/end))))
 
-	(fn render_function_line
+	(fn render_function_line (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32)) (returns bool)
 		(@doc "Start each direct function field on a new line while keeping the opening name together.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32)) (returns bool)
-		(body (return (call render_named_declaration_line &source &nodes node kind &fn_head 2u32))))
+		(body
+			(return (call render_named_declaration_line &source &nodes node kind &fn_head 2u32))))
 
-	(fn render_struct_line
+	(fn render_struct_line (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32)) (returns bool)
 		(@doc "Separate struct sections and their field entries in authored order without changing type spelling.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32)) (returns bool)
 		(body
-			(if
+			(if (call render_named_declaration_line &source &nodes node kind &struct_head 7u32)
 				(@doc "Each section after the struct name starts on its own line.")
-				(call render_named_declaration_line &source &nodes node kind &struct_head 7u32)
 				(then (return true)))
-			(if ((kind.eq 41u32).or node/parent.ltz) (then (return false)))
-			(let owner nodes[node/parent.to-u32])
-			(if ((owner/kind.not-eq 40u32).or owner/parent.ltz) (then (return false)))
-			(let head nodes[owner/first_child.to-u32])
-			(if
+
+			(if (:or (:eq kind 41u32) (:ltz node/parent))
+				(then (return false)))
+			(let owner nodes[(:to-u32 node/parent)])
+			(if (:or (:not-eq owner/kind 40u32) (:ltz owner/parent))
+				(then (return false)))
+			(let head nodes[(:to-u32 owner/first_child)])
+
+			(if (:or (:not (call head_matches &source head &fields_head)) (:lt node/start head/end))
 				(@doc "Only entries following a fields tag are candidates for field layout.")
-				(((call head_matches &source head &fields_head).not).or (node/start.lt head/end))
 				(then (return false)))
-			(let container nodes[owner/parent.to-u32])
-			(if (container/kind.not-eq 40u32) (then (return false)))
-			(return ((call head_matches &source nodes[container/first_child.to-u32] &struct_head).and
-				((call declaration_context &source &nodes container 7u32).not-eqz)))))
 
-	(fn render_struct_declaration
+			(let container nodes[(:to-u32 owner/parent)])
+			(if (:not-eq container/kind 40u32)
+				(then (return false)))
+			(return
+				(:and
+					(call head_matches &source nodes[(:to-u32 container/first_child)] &struct_head)
+					(:not-eqz (call declaration_context &source &nodes container 7u32))))))
+
+	(fn render_struct_declaration (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
 		(@doc "Select actual named Wove and native struct declarations while keeping struct-shaped values and metadata opaque.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
 		(body
-			(if (node/kind.not-eq 40u32) (then (return false)))
-			(return ((call head_matches &source nodes[node/first_child.to-u32] &struct_head).and
-				((call declaration_context &source &nodes node 7u32).not-eqz)))))
-
-	(fn render_struct_boundary
-		(@doc "Surround struct declarations with blank lines between sibling sections without detaching an enclosing closer.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)
-			(kind u32) (previous u32) (previous_node SourceNode)) (returns bool)
-		(body
-			(if (kind.eq 41u32) (then (return false)))
-			(return (((kind.eq 40u32).and (call render_struct_declaration &source &nodes node)).or
-				((previous.eq 41u32).and (call render_struct_declaration &source &nodes previous_node))))))
-
-	(fn render_body_block
-		(@doc "Recognize executable function and loop body blocks without treating body-named fields or metadata examples as statements.")
-		(params (source &[]u8) (nodes &[]SourceNode) (owner SourceNode)) (returns bool)
-		(body
-			(if ((owner/kind.not-eq 40u32).or owner/parent.ltz) (then (return false)))
-			(let head nodes[owner/first_child.to-u32])
-			(if ((call head_matches &source head &body_head).not) (then (return false)))
-			(let container nodes[owner/parent.to-u32])
-			(if (container/kind.not-eq 40u32) (then (return false)))
-			(let tag nodes[container/first_child.to-u32])
-			(if
-				(@doc "Function declarations supply their existing declaration context, including disabled declarations.")
-				(call head_matches &source tag &fn_head)
-				(then (return ((call declaration_context &source &nodes container 2u32).eq 1u32))))
-			(if
-				(@doc "While and both forms of for use body blocks only within executable function bodies.")
-				(((call head_matches &source tag &while_head).or (call head_matches &source tag &for_head)).not)
+			(if (:not-eq node/kind 40u32)
 				(then (return false)))
+			(return
+				(:and
+					(call head_matches &source nodes[(:to-u32 node/first_child)] &struct_head)
+					(:not-eqz (call declaration_context &source &nodes node 7u32))))))
+
+	(fn render_struct_boundary (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32) (previous u32) (previous_node SourceNode)) (returns bool)
+		(@doc "Surround struct declarations with blank lines between sibling sections without detaching an enclosing closer.")
+		(body
+			(if (:eq kind 41u32)
+				(then (return false)))
+			(return
+				(:or
+					(:and (:eq kind 40u32) (call render_struct_declaration &source &nodes node))
+					(:and
+						(:eq previous 41u32)
+						(call render_struct_declaration &source &nodes previous_node))))))
+
+	(fn render_body_block (params (source &[]u8) (nodes &[]SourceNode) (owner SourceNode)) (returns bool)
+		(@doc "Recognize executable function and loop body blocks without treating body-named fields or metadata examples as statements.")
+		(body
+			(if (:or (:not-eq owner/kind 40u32) (:ltz owner/parent))
+				(then (return false)))
+			(let head nodes[(:to-u32 owner/first_child)])
+			(if (:not (call head_matches &source head &body_head))
+				(then (return false)))
+			(let container nodes[(:to-u32 owner/parent)])
+			(if (:not-eq container/kind 40u32)
+				(then (return false)))
+			(let tag nodes[(:to-u32 container/first_child)])
+
+			(if (call head_matches &source tag &fn_head)
+				(@doc "Function declarations supply their existing declaration context, including disabled declarations.")
+				(then (return (:eq (call declaration_context &source &nodes container 2u32) 1u32))))
+
+			(if
+				(:not
+					(:or
+						(call head_matches &source tag &while_head)
+						(call head_matches &source tag &for_head)))
+				(@doc "While and both forms of for use body blocks only within executable function bodies.")
+				(then (return false)))
+
 			(return (call inside_function_body &source &nodes owner/parent))))
 
-	(fn render_declaration_line
+	(fn render_declaration_line (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
 		(@doc "Separate ordinary items in actual module, bridge and declaration-group bodies without expanding metadata payloads.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
 		(body
-			(if ((node/kind.not-eq 40u32).or node/parent.ltz) (then (return false)))
-			(if (call is_metadata_form &source &nodes node) (then (return false)))
-			(return (call declaration_context &source &nodes node 0u32).not-eqz)))
-
-	(fn render_body_line
-		(@doc "Separate declaration-container items and direct function, loop and conditional-arm statements at their own nesting depth.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32)) (returns bool)
-		(body
-			(if
-				(@doc "Closing parentheses remain attached, and the synthetic root has no owning block.")
-				((kind.eq 41u32).or node/parent.ltz)
+			(if (:or (:not-eq node/kind 40u32) (:ltz node/parent))
 				(then (return false)))
-			(let owner nodes[node/parent.to-u32])
-			(if (call render_declaration_line &source &nodes node) (then (return true)))
+			(if (call is_metadata_form &source &nodes node)
+				(then (return false)))
+			(return (:not-eqz (call declaration_context &source &nodes node 0u32)))))
+
+	(fn render_body_line (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32)) (returns bool)
+		(@doc "Separate declaration-container items and direct function, loop and conditional-arm statements at their own nesting depth.")
+		(body
+			(if (:or (:eq kind 41u32) (:ltz node/parent))
+				(@doc "Closing parentheses remain attached, and the synthetic root has no owning block.")
+				(then (return false)))
+
+			(let owner nodes[(:to-u32 node/parent)])
+			(if (call render_declaration_line &source &nodes node)
+				(then (return true)))
+
 			(if
+				(:or
+					(call render_body_block &source &nodes owner)
+					(:and
+						(call render_branch_line &source &nodes owner 40u32)
+						(:not (call render_single_arm &source &nodes owner))))
 				(@doc "Direct function and loop operands expand; conditional arms expand only when they have several children.")
-				((call render_body_block &source &nodes owner).or
-					((call render_branch_line &source &nodes owner 40u32).and ((call render_single_arm &source &nodes owner).not)))
-				(then (return (node/start.not-lt nodes[owner/first_child.to-u32]/end))))
+				(then (return (:not-lt node/start nodes[(:to-u32 owner/first_child)]/end))))
+
 			(return false)))
 
-	(fn render_single_arm
+	(fn render_single_arm (params (source &[]u8) (nodes &[]SourceNode) (owner SourceNode)) (returns bool)
 		(@doc "Recognize an actual conditional arm with exactly one ordinary value, keeping attached receiver suffixes with that value.")
-		(params (source &[]u8) (nodes &[]SourceNode) (owner SourceNode)) (returns bool)
 		(body
-			(if ((call render_branch_line &source &nodes owner 40u32).not) (then (return false)))
-			(let first (call first_ordinary_child &source &nodes nodes[owner/first_child.to-u32]))
-			(if first.ltz (then (return false)))
+			(if (:not (call render_branch_line &source &nodes owner 40u32))
+				(then (return false)))
+			(let first
+				(call first_ordinary_child &source &nodes nodes[(:to-u32 owner/first_child)]))
+			(if (:ltz first)
+				(then (return false)))
 			(let last (call condition_last &source &nodes first))
-			(return (call first_ordinary_child &source &nodes nodes[last.to-u32]).ltz)))
+			(return (:ltz (call first_ordinary_child &source &nodes nodes[(:to-u32 last)])))))
 
-	(fn render_inline_arm_child
+	(fn render_inline_arm_child (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32)) (returns bool)
 		(@doc "Collapse the gap before one arm child while leaving metadata boundaries and closing parentheses to their existing rules.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32)) (returns bool)
 		(body
-			(if ((kind.eq 41u32).or node/parent.ltz) (then (return false)))
-			(let owner nodes[node/parent.to-u32])
-			(if ((call render_single_arm &source &nodes owner).not) (then (return false)))
-			(let head nodes[owner/first_child.to-u32])
+			(if (:or (:eq kind 41u32) (:ltz node/parent))
+				(then (return false)))
+			(let owner nodes[(:to-u32 node/parent)])
+			(if (:not (call render_single_arm &source &nodes owner))
+				(then (return false)))
+			(let head nodes[(:to-u32 owner/first_child)])
 			(let first (call first_ordinary_child &source &nodes head))
-			(if (node/start.not-eq nodes[first.to-u32]/start) (then (return false)))
-			(if (head/next_sibling.not-eq first) (then (return false)))
+			(if (:not-eq node/start nodes[(:to-u32 first)]/start)
+				(then (return false)))
+			(if (:not-eq head/next_sibling first)
+				(then (return false)))
 			(let last (call condition_last &source &nodes first))
-			(return nodes[last.to-u32]/next_sibling.ltz)))
+			(return (:ltz nodes[(:to-u32 last)]/next_sibling))))
 
-	(fn render_branch_line
+	(fn render_branch_line (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32)) (returns bool)
 		(@doc "Separate direct then and else arms of executable if expressions without expanding their contents.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32)) (returns bool)
 		(body
-			(if ((kind.not-eq 40u32).or node/parent.ltz) (then (return false)))
-			(let tag nodes[node/first_child.to-u32])
+			(if (:or (:not-eq kind 40u32) (:ltz node/parent))
+				(then (return false)))
+			(let tag nodes[(:to-u32 node/first_child)])
+
 			(if
+				(:not
+					(:or
+						(call head_matches &source tag &then_word)
+						(call head_matches &source tag &else_word)))
 				(@doc "Only complete branch forms can introduce an arm boundary.")
-				(((call head_matches &source tag &then_word).or (call head_matches &source tag &else_word)).not)
 				(then (return false)))
-			(let owner nodes[node/parent.to-u32])
-			(if (owner/kind.not-eq 40u32) (then (return false)))
-			(let head nodes[owner/first_child.to-u32])
-			(if ((call head_matches &source head &if_head).not) (then (return false)))
+
+			(let owner nodes[(:to-u32 node/parent)])
+			(if (:not-eq owner/kind 40u32)
+				(then (return false)))
+			(let head nodes[(:to-u32 owner/first_child)])
+			(if (:not (call head_matches &source head &if_head))
+				(then (return false)))
 			(let condition (call first_ordinary_child &source &nodes head))
-			(if
+
+			(if (:or (:ltz condition) (:eq node/start nodes[(:to-u32 condition)]/start))
 				(@doc "A record field named if with one initializer is not a conditional expression.")
-				(condition.ltz.or (node/start.eq nodes[condition.to-u32]/start))
 				(then (return false)))
-			(return ((call inside_function_body &source &nodes node/parent).or
-				(call inside_module_initializer &source &nodes node/parent)))))
 
-	(fn render_expect_line
+			(return
+				(:or
+					(call inside_function_body &source &nodes node/parent)
+					(call inside_module_initializer &source &nodes node/parent)))))
+
+	(fn render_expect_line (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32)) (returns bool)
 		(@doc "Separate tests and issues directly owned by expectation metadata while retaining each entry's payload.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32)) (returns bool)
 		(body
-			(if ((kind.not-eq 40u32).or node/parent.ltz) (then (return false)))
-			(let tag nodes[node/first_child.to-u32])
-			(if
-				(@doc "Unrelated fields and other expectation payload entries retain their original layout.")
-				(((call head_matches &source tag &tests_word).or (call head_matches &source tag &issues_word)).not)
+			(if (:or (:not-eq kind 40u32) (:ltz node/parent))
 				(then (return false)))
-			(let owner nodes[node/parent.to-u32])
-			(if (owner/kind.not-eq 40u32) (then (return false)))
-			(return (call head_matches &source nodes[owner/first_child.to-u32] &expect_word))))
+			(let tag nodes[(:to-u32 node/first_child)])
 
-	(fn render_source_gap
+			(if
+				(:not
+					(:or
+						(call head_matches &source tag &tests_word)
+						(call head_matches &source tag &issues_word)))
+				(@doc "Unrelated fields and other expectation payload entries retain their original layout.")
+				(then (return false)))
+
+			(let owner nodes[(:to-u32 node/parent)])
+			(if (:not-eq owner/kind 40u32)
+				(then (return false)))
+			(return (call head_matches &source nodes[(:to-u32 owner/first_child)] &expect_word))))
+
+	(fn render_source_gap (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32) (start u32) (previous u32) (previous_end u32) (previous_node SourceNode) (depth i32) (options RenderOptions)) (returns RenderGap)
 		(@doc "Choose indentation and line breaks between consecutive tokens in the raw tree.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)
-			(kind u32) (start u32) (previous u32) (previous_end u32)
-			(previous_node SourceNode) (depth i32) (options RenderOptions)) (returns RenderGap)
 		(body
-			(if
+			(if (:or (:eqz previous) (:eq previous 40u32))
 				(@doc "The first token and the head immediately after each opener stay tight.")
-				(previous.eqz.or (previous.eq 40u32))
-				(then (return RenderGap:alloc)))
-			(if
-				(@doc "Documented siblings receive a blank line independently of header, function and body line preferences.")
-				(options/doc_spacing.and (call render_doc_boundary &source &nodes node kind start previous previous_end previous_node))
-				(then (return (RenderGap:new (lines 2u32) (padding depth.to-u32)))))
-			(if
-				(@doc "Selected executable calls start below their containing header, including calls inside conditions or other operands.")
-				(options/call_lines.and (call call_line &source &nodes node kind))
-				(then (return (RenderGap:new (lines 1u32) (padding depth.to-u32)))))
-			(if
-				(@doc "A single conditional-arm child shares its header line until width-sensitive layout requires expansion.")
-				(options/body_lines.and (call render_inline_arm_child &source &nodes node kind))
-				(then (return (RenderGap:new (lines 0u32) (padding 1u32)))))
-			(let header (call header_gap &source &nodes node kind options))
-			(if
-				(@doc "Header selection attaches the condition and separates the remaining fields before other layout rules.")
-				header.not-ltz
-				(then
-					(if (header.eq 2i32) (then (return RenderGap:alloc)))
-					(return (RenderGap:new (lines header.to-u32)
-					(padding (if header.eqz (then 1u32) (else depth.to-u32)))))))
-			(if
-				(@doc "Fixed array type heads share their line with the complete first type operand.")
-				(options/compact_types.and (call compact_element_gap &source &nodes node kind))
-				(then (return RenderGap:alloc)))
-			(if
-				(@doc "Preserve adjacency that binds a unary prefix to its complete parenthesized type.")
-				((kind.eq 40u32).and ((previous.eq 1u32).and
-					((start.eq previous_end).and (start.gtz.and ((source[start.dec].eq 93u8).or (source[start.dec].eq 38u8))))))
-				(then (return RenderGap:alloc)))
-			(if
-				(@doc "An attached operation remains adjacent to its complete parenthesized receiver after formatting.")
-				((previous.eq 41u32).and ((kind.eq 1u32).and
-					((start.eq previous_end).and ((source[start].eq 46u8).or (source[start].eq 58u8)))))
-				(then (return RenderGap:alloc)))
-			(let use_lines (if
-				(@doc "Disabled grouping leaves all existing import gaps to the ordinary renderer.")
-				options/group_uses
-				(then (call render_use_lines &source &nodes node kind previous previous_node))
-				(else 0u32)))
-			(if
-				(@doc "Import groups own their boundaries regardless of the authored whitespace.")
-				use_lines.gtz
-				(then (return (RenderGap:new (lines use_lines) (padding depth.to-u32)))))
-			(if
-				(@doc "The struct rule owns both declaration boundaries, including a following constant or another type.")
-				(options/struct_lines.and (call render_struct_boundary &source &nodes node kind previous previous_node))
-				(then (return (RenderGap:new (lines 2u32) (padding depth.to-u32)))))
-			(if
-				(@doc "Exactly one blank line precedes a function in a declaration context.")
-				((kind.eq 40u32).and
-					((call head_matches &source nodes[node/first_child.to-u32] &fn_head).and
-						((call declaration_context &source
-							&nodes node 2u32).not-eqz)))
-				(then (return (RenderGap:new (lines 2u32) (padding depth.to-u32)))))
-			(if
-				(@doc "Constructor parameters begin beneath their header; array elements share their first parameter line.")
-				(options/constructor_lines.and (call constructor_line &source &nodes node kind))
-				(then (return (RenderGap:new (lines 1u32) (padding depth.to-u32)))))
-			(let lines (if
-				(@doc "A selected header operand collapses authored line breaks without overriding semantic line rules or literal content.")
-				(call inside_header_operand &source &nodes node options)
-				(then 0u32) (else (call render_line_breaks &source previous_end start))))
-			(if lines.gtz (then (return (RenderGap:new (lines lines) (padding depth.to-u32)))))
-			(if
-				(@doc "Conditional arms start on separate lines while keeping their expressions intact.")
-				(options/branch_lines.and (call render_branch_line &source &nodes node kind))
-				(then (return (RenderGap:new (lines 1u32) (padding depth.to-u32)))))
-			(if
-				(@doc "Expectation entries each begin on a line without splitting tests or issue lists.")
-				(options/expect_lines.and (call render_expect_line &source &nodes node kind))
-				(then (return (RenderGap:new (lines 1u32) (padding depth.to-u32)))))
-			(if
-				(@doc "Struct layout separates sections and field entries while preserving their original order.")
-				(options/struct_lines.and (call render_struct_line &source &nodes node kind))
-				(then (return (RenderGap:new (lines 1u32) (padding depth.to-u32)))))
-			(if
-				(@doc "Body expansion separates direct statements but preserves their nested expression layout.")
-				(options/body_lines.and (call render_body_line &source &nodes node kind))
-				(then (return (RenderGap:new (lines 1u32) (padding depth.to-u32)))))
-			(if
-				(@doc "Function layout changes only the gaps before direct fields of actual declarations.")
-				(options/function_lines.and (call render_function_line &source &nodes node kind))
-				(then (return (RenderGap:new (lines 1u32) (padding depth.to-u32)))))
-			(if
-				(@doc "Metadata boundaries introduce a line only when the authored gap has none.")
-				(options/metadata_lines.and (call render_metadata_line &source &nodes node kind previous previous_node))
-				(then (return (RenderGap:new (lines 1u32) (padding depth.to-u32)))))
-			(if (kind.eq 41u32) (then (return RenderGap:alloc)))
-			(return (RenderGap:new (lines 0u32) (padding 1u32)))))
+				(then (return (struct:alloc RenderGap))))
 
-)
+			(if
+				(:and
+					options/doc_spacing
+					(call render_doc_boundary
+						&source
+						&nodes
+						node
+						kind
+						start
+						previous
+						previous_end
+						previous_node))
+				(@doc "Documented siblings receive a blank line independently of header, function and body line preferences.")
+				(then (return (RenderGap:new (lines 2u32) (padding (:to-u32 depth))))))
+
+			(if (:and options/call_lines (call call_line &source &nodes node kind))
+				(@doc "Selected executable calls start below their containing header, including calls inside conditions or other operands.")
+				(then (return (RenderGap:new (lines 1u32) (padding (:to-u32 depth))))))
+
+			(if (:and options/body_lines (call render_inline_arm_child &source &nodes node kind))
+				(@doc "A single conditional-arm child shares its header line until width-sensitive layout requires expansion.")
+				(then (return (RenderGap:new (lines 0u32) (padding 1u32)))))
+
+			(let header (call header_gap &source &nodes node kind options))
+
+			(if (:not-ltz header)
+				(@doc "Header selection attaches the condition and separates the remaining fields before other layout rules.")
+				(then
+					(if (:eq header 2i32)
+						(then (return (struct:alloc RenderGap))))
+					(return
+						(RenderGap:new
+							(lines (:to-u32 header))
+							(padding (if (:eqz header)
+								(then 1u32)
+								(else (:to-u32 depth))))))))
+
+			(if (:and options/compact_types (call compact_element_gap &source &nodes node kind))
+				(@doc "Fixed array type heads share their line with the complete first type operand.")
+				(then (return (struct:alloc RenderGap))))
+
+			(if
+				(:and
+					(:eq kind 40u32)
+					(:and
+						(:eq previous 1u32)
+						(:and
+							(:eq start previous_end)
+							(:and
+								(:gtz start)
+								(:or
+									(:eq source[(:dec start)] 93u8)
+									(:eq source[(:dec start)] 38u8))))))
+				(@doc "Preserve adjacency that binds a unary prefix to its complete parenthesized type.")
+				(then (return (struct:alloc RenderGap))))
+
+			(if
+				(:and
+					(:eq previous 41u32)
+					(:and
+						(:eq kind 1u32)
+						(:and
+							(:eq start previous_end)
+							(:or (:eq source[start] 46u8) (:eq source[start] 58u8)))))
+				(@doc "An attached operation remains adjacent to its complete parenthesized receiver after formatting.")
+				(then (return (struct:alloc RenderGap))))
+
+			(let use_lines
+				(if options/group_uses
+					(@doc "Disabled grouping leaves all existing import gaps to the ordinary renderer.")
+					(then (call render_use_lines &source &nodes node kind previous previous_node))
+					(else 0u32)))
+
+			(if (:gtz use_lines)
+				(@doc "Import groups own their boundaries regardless of the authored whitespace.")
+				(then (return (RenderGap:new (lines use_lines) (padding (:to-u32 depth))))))
+
+			(if
+				(:and
+					options/struct_lines
+					(call render_struct_boundary &source &nodes node kind previous previous_node))
+				(@doc "The struct rule owns both declaration boundaries, including a following constant or another type.")
+				(then (return (RenderGap:new (lines 2u32) (padding (:to-u32 depth))))))
+
+			(if
+				(:and
+					(:eq kind 40u32)
+					(:and
+						(call head_matches &source nodes[(:to-u32 node/first_child)] &fn_head)
+						(:not-eqz (call declaration_context &source &nodes node 2u32))))
+				(@doc "Exactly one blank line precedes a function in a declaration context.")
+				(then (return (RenderGap:new (lines 2u32) (padding (:to-u32 depth))))))
+
+			(if (:and options/constructor_lines (call constructor_line &source &nodes node kind))
+				(@doc "Constructor parameters begin beneath their header; array elements share their first parameter line.")
+				(then (return (RenderGap:new (lines 1u32) (padding (:to-u32 depth))))))
+
+			(let lines
+				(if (call inside_header_operand &source &nodes node options)
+					(@doc "A selected header operand collapses authored line breaks without overriding semantic line rules or literal content.")
+					(then 0u32)
+					(else (call render_line_breaks &source previous_end start))))
+			(if (:gtz lines)
+				(then (return (RenderGap:new (lines lines) (padding (:to-u32 depth))))))
+
+			(if (:and options/branch_lines (call render_branch_line &source &nodes node kind))
+				(@doc "Conditional arms start on separate lines while keeping their expressions intact.")
+				(then (return (RenderGap:new (lines 1u32) (padding (:to-u32 depth))))))
+
+			(if (:and options/expect_lines (call render_expect_line &source &nodes node kind))
+				(@doc "Expectation entries each begin on a line without splitting tests or issue lists.")
+				(then (return (RenderGap:new (lines 1u32) (padding (:to-u32 depth))))))
+
+			(if (:and options/struct_lines (call render_struct_line &source &nodes node kind))
+				(@doc "Struct layout separates sections and field entries while preserving their original order.")
+				(then (return (RenderGap:new (lines 1u32) (padding (:to-u32 depth))))))
+
+			(if (:and options/body_lines (call render_body_line &source &nodes node kind))
+				(@doc "Body expansion separates direct statements but preserves their nested expression layout.")
+				(then (return (RenderGap:new (lines 1u32) (padding (:to-u32 depth))))))
+
+			(if (:and options/function_lines (call render_function_line &source &nodes node kind))
+				(@doc "Function layout changes only the gaps before direct fields of actual declarations.")
+				(then (return (RenderGap:new (lines 1u32) (padding (:to-u32 depth))))))
+
+			(if
+				(:and
+					options/metadata_lines
+					(call render_metadata_line &source &nodes node kind previous previous_node))
+				(@doc "Metadata boundaries introduce a line only when the authored gap has none.")
+				(then (return (RenderGap:new (lines 1u32) (padding (:to-u32 depth))))))
+
+			(if (:eq kind 41u32)
+				(then (return (struct:alloc RenderGap))))
+			(return (RenderGap:new (lines 0u32) (padding 1u32))))))

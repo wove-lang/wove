@@ -1286,6 +1286,7 @@ test-native-fmt-group-uses: $(TEST_COMPILER) $(SOURCE_SCAN)
 	$(PYTHON) tests/stage-2/check_streams.py --render-fixtures --render-layout "$(SOURCE_SCAN)" "$(NATIVE_CLI_FIXTURES)/fmt/layout/combined.tsv"
 	$(PYTHON) tests/stage-2/check_streams.py --render-fixtures --render-metadata-lines "$(SOURCE_SCAN)" "$(NATIVE_CLI_FIXTURES)/fmt/layout/metadata-uses.tsv"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/layout/uses.jsonc"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/layout/bridge-uses.jsonc"
 
 # Exercise function fields without changing nested body or parameter layout.
 .PHONY: test-native-fmt-function-lines
