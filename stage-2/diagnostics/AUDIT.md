@@ -2026,3 +2026,31 @@ missing-formal native-constant requests, selected constants, imports/visibility
 and later native scalar/lowering failures retain their existing behavior. No
 acceptance predicate, count conversion, foreign proof or broad bridge-mode
 framework is added.
+
+
+### #2664 — positively resolved native null values and fixed arguments
+
+Reason 119 `value.native_null_context` belongs only to the existing
+`plan_local` rejection after the selected declaration has proved
+`c_null_value_binding`, with lexical shadows and earlier failures unchanged.
+It is a standalone leaf for ordinary values, stores, returns, nested uses and
+variadic positions; spelling or numeric Source24/34 never proves this cause.
+
+Reason 120 `call.native_null_argument` enriches only that same exact failed
+argument root against an already published fixed-native direct-call parent,
+its selected callable and its checked visible ScalarParameter interval. The
+existing parameter registration omits hidden const C operands, so an error-only
+ordinal zip cannot accidentally select a hidden operand or native c-name alias.
+The original Source24 primary and arity/result/type/ownership precedence remain
+unchanged. No call-frame redesign, new binding/signature search or graph rescan
+is added.
+
+Existing EntryRead.reason and owned call/formal roles carry the closed proof,
+ordinal, optional written callee/formal names and bounded raw declaration type.
+Canonical scalar-name keys remain unavailable under this dedicated reason; no
+native/ref type is assigned a guessed scalar ID. Dedicated normalization clears
+wrong namespaces, invalid required facts and unrelated data; unavailable optional
+snapshots never invent text. Both presentations own their bytes. Help requires
+the selected Wove declaration without claiming native API nullability or
+recommending adding nullable. Pre-resolution view/ref borrow-shape errors and
+unbound literal-null Source34 remain outside this slice and open in #2664.
