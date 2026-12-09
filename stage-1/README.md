@@ -50,9 +50,11 @@ The native command consumer also uses ready-queue queries and transfers, pooled
 fallible admission, and its ordinary two-variant submission outcome. The seed
 accepts exactly one empty variant and one copyable ordinary record payload,
 created by pooled try-submit and handled by an exhaustive statement match.
-It preserves nominal payload identity and ordinary lexical arm cleanup. General
-enum constructors, owning enum payloads and match expressions are outside this
-actual-use slice. Pool and permit absence checks borrow their lexical slots.
+It preserves nominal payload identity and ordinary lexical arm cleanup. The compiler also uses generic nominal copyable fieldless enums: nullary
+variant values, zero/default-first construction, typed fields/arrays and
+parameter/results, and exhaustive or final-wildcard statement matches lower
+with the same signed ordinal representation as Stage 2. Owning enum payloads
+and match expressions remain outside this actual-use slice. Pool and permit absence checks borrow their lexical slots.
 
 Shared value prefixes reuse canonical borrow checking: `&row/field`,
 `&rows[index]`, `&rows[index]/field`, and `&(expression)` preserve the

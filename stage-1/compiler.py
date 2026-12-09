@@ -185,6 +185,7 @@ class Record:
 	fields: dict[str, RecordField]
 	native: bool = False
 	worker_variants: tuple[tuple[str, bool], ...] | None = None
+	tag_variants: tuple[str, ...] | None = None
 
 
 NamedType = Record | NativeType
@@ -661,6 +662,9 @@ def read_record(node: Form, index: int) -> tuple[str, Record]:
 
 # Give each named record a distinct C type with its fields in declaration order.
 def record_definition(record: Record) -> list[str]:
+	# A fieldless enum retains nominal identity without adding record or payload storage.
+	if record.tag_variants is not None:
+		return [f"typedef int32_t {record.c_name};", ""]
 	fields = [
 		f"    {c_type(field.kind)} {field.c_name};"
 		for field in record.fields.values()
@@ -1767,6 +1771,11 @@ class FunctionEmitter:
 			# Only the original prefix form has a cached probe result.
 			if value is not None:
 				return value
+		from tag_enums import construct
+		variant = construct(self, node)
+		# Nullary nominal values use their own type rather than entering scalar or record dispatch.
+		if variant is not None:
+			return variant
 		node = self.access_form(node)
 		if isinstance(node, Atom) and not node.quoted and node.text in ("true", "false"):
 			node = value_form(node)
@@ -2332,6 +2341,10 @@ class FunctionEmitter:
 			raise SourceError(node.line)
 		subject_node, *written = node.operands
 		value = self.expression(subject_node)
+		# Fieldless enums use nominal signed ordinals and ordinary lexical match arms.
+		if isinstance(value.kind, Record) and value.kind.tag_variants is not None:
+			from tag_enums import emit_match
+			return emit_match(self, self.temporary(value.kind, value.c), written, node)
 		# The native PID consumer uses only exhaustive matches on its copyable submission outcome.
 		if isinstance(value.kind, Record) and value.kind.worker_variants is not None:
 			from worker_outcomes import emit_match
@@ -2832,10 +2845,10 @@ def read_module(
 				uses.append(node)
 			# Collect nominal record names before resolving any field type.
 			elif node.tag in ("struct", "enum"):
-				# Only the actual native consumer's copyable submission outcome extends the seed.
+				# Compiler-used fieldless enums and the retained worker outcome preserve nominal identity.
 				if node.tag == "enum":
-					from worker_outcomes import read_outcome
-					name, record = read_outcome(node, record_index + len(records))
+					from tag_enums import read_enum
+					name, record = read_enum(node, record_index + len(records))
 				else:
 					name, record = read_record(node, record_index + len(records))
 				# A file has one declaration per record name.
