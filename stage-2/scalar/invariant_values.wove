@@ -3,401 +3,514 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Recover exact integers and lengths from existing checker facts.")
 
+	(use wove-file "../source/token_kind.wove" (only (type TokenKind)))
 	(use wove-file "../source/bindings.wove" (only (type BindingView)))
-
-	(use wove-file "../ir/expression/kinds.wove" (only
-		(value array_try_alloc_kind)))
-
+	(use wove-file "../ir/expression/kinds.wove" (only (value array_try_alloc_kind)))
 	(use wove-file "../source/array_extent.wove" (only array_extent no_array_extent (type ArrayExtent)))
-
 	(use wove-file "./expression_rows.wove" (only (type ScalarExpression)))
-
 	(use wove-file "../source/scan.wove" (only (type SourceNode) (type Token)))
-
 	(use wove-file "../source/strings.wove" (only decode_string))
-
 	(use wove-file "../source/types.wove" (only builtin_type_keyword is_builtin_integer is_128bit_integer))
-
 	(use wove-file "../source/integer_words.wove" (only integer_atom))
 	(use wove-file "../source/literals.wove" (only integer_scalar integer_bound_type read_integer_magnitude (type IntegerMagnitude)))
-
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
-
-
 	(use wove-file "../source/generics.wove" (only generic_i32_value (value normalized_i32_literal) (value normalized_u32_literal)))
-
 	(use wove-file "../source/integer_ops.wove" (only integer_operator is_integer_step))
-
 	(use wove-file "./constants.wove" (only fold_word))
-
 	(use wove-file "./constant_arithmetic.wove" (only apply_integer_constant_operation constant_integer_mask constant_integer_sign))
-
 	(use wove-file "./constant_words.wove" (only integer_from_word integer_zero integer_less integer_mask integer_negate))
-
 	(use wove-file "./generics/workspace.wove" (only subtree_limit))
-
 	(use wove-file "./trees.wove" (only source_span_owner))
-
 	(use wove-file "./plan.wove" (only known_loan_extent))
-
 	(use wove-file "./flow.wove" (only (type ScalarStatement)))
-
 	(use wove-file "./function_rows.wove" (only (type ScalarParameter)))
-
 	(use wove-file "./array/types.wove" (only optional_owner_payload))
-
 	(use wove-file "./records.wove" (only is_record_type record_index is_fixed_array array_owner_element (type ScalarRecord)))
 
 	(struct InvariantInteger
 		(@doc "Represent a possibly unknown integer with an exact sign and magnitude for comparison.")
-		(fields (known bool) (negative bool) (magnitude IntegerMagnitude)))
+		(fields
+			(known bool)
+			(negative bool)
+			(magnitude IntegerMagnitude)))
+
 	(struct InvariantAllocation
 		(@doc "Pair a checked allocation type with whether its extent is known to the invariant checker.")
-		(fields (type u32) (known_extent bool)))
+		(fields
+			(type u32)
+			(known_extent bool)))
+
 	(struct InvariantWordFrame
 		(@doc "Resume an exact-width invariant expression after evaluating its deferred operand.")
-		(fields (kind u32) (right i32) (left IntegerMagnitude)))
+		(fields
+			(kind u32)
+			(right i32)
+			(left IntegerMagnitude)))
 
-	(fn small_integer
+	(fn small_integer (params (value i32) (known bool)) (returns InvariantInteger)
 		(@doc "Represent a signed i32 without negating its minimum in the signed lane.")
-		(params (value i32) (known bool)) (returns InvariantInteger)
 		(body
-			(let negative value.ltz)
+			(let negative value.ltz?)
 			(let-mut magnitude 0u32)
-			(if
+
+			(if negative
 				(@doc "The unsigned magnitude also holds the absolute value of the signed minimum.")
-				negative
-				(then (magnitude.set ((-1i32.sub value).to-u32.inc)))
-				(else (magnitude.set value.to-u32)))
-			(return (InvariantInteger:new (known known) (negative negative)
-				(magnitude (IntegerMagnitude:new (highest 0u32) (upper 0u32) (high 0u32) (low magnitude)))))))
+				(then (:set magnitude (:inc (:to-u32 (:sub -1i32 value)))))
+				(else (:set magnitude value.to-u32)))
 
-	(fn unsigned_integer
+			(return
+				(InvariantInteger:new
+					(known known)
+					(negative negative)
+					(magnitude
+						(IntegerMagnitude:new
+							(highest 0u32)
+							(upper 0u32)
+							(high 0u32)
+							(low magnitude)))))))
+
+	(fn unsigned_integer (params (value u32) (known bool)) (returns InvariantInteger)
 		(@doc "Keep an optional array length as an exact nonnegative invariant value.")
-		(params (value u32) (known bool)) (returns InvariantInteger)
-		(body (return (InvariantInteger:new (known known) (negative false)
-			(magnitude (IntegerMagnitude:new (highest 0u32) (upper 0u32) (high 0u32) (low value)))))))
+		(body
+			(return
+				(InvariantInteger:new
+					(known known)
+					(negative false)
+					(magnitude
+						(IntegerMagnitude:new
+							(highest 0u32)
+							(upper 0u32)
+							(high 0u32)
+							(low value)))))))
 
-	(fn invariant_word
+	(fn invariant_word (params (bits IntegerMagnitude) (type u32)) (returns InvariantInteger)
 		(@doc "Interpret every proved result bit at its exact width, retaining signed minima and all four magnitude words.")
-		(params (bits IntegerMagnitude) (type u32)) (returns InvariantInteger)
 		(body
 			(let sign (call constant_integer_sign type))
-			(let negative (((call integer_zero sign).not).and ((call integer_less bits sign).not)))
+			(let negative
+				(:and? (:not? (call integer_zero sign)) (:not? (call integer_less bits sign))))
 			(let-mut magnitude bits)
-			(if
+
+			(if negative
 				(@doc "A negative result's exact-width two's complement supplies its unsigned magnitude, including MIN.")
-				negative
-				(then (magnitude.set (call integer_mask (call integer_negate bits) (call constant_integer_mask type)))))
+				(then
+					(:set
+						magnitude
+						(call integer_mask
+							(call integer_negate bits)
+							(call constant_integer_mask type)))))
+
 			(return (InvariantInteger:new (known true) (negative negative) (magnitude magnitude)))))
 
-	(fn literal_integer
+	(fn literal_integer (params (source &[]u8) (start u32) (end u32) (radix i32) (type u32) (negative bool)) (returns InvariantInteger)
 		(@doc "Read an already validated magnitude using the source literal reader.")
-		(params (source &[]u8) (start u32) (end u32) (radix i32) (type u32) (negative bool))
-		(returns InvariantInteger)
 		(body
-			(return (InvariantInteger:new (known true) (negative negative)
-				(magnitude (call read_integer_magnitude &source
-					start end radix (call is_128bit_integer type)))))))
+			(return
+				(InvariantInteger:new
+					(known true)
+					(negative negative)
+					(magnitude
+						(call read_integer_magnitude
+							&source
+							start
+							end
+							radix
+							(call is_128bit_integer type)))))))
 
-	(fn invariant_bound
+	(fn invariant_bound (params (source &[]u8) (nodes &[]SourceNode) (bound i32) (type u32)) (returns InvariantInteger)
 		(@doc "Read a bound with the exact type spelled as a suffix or as the literal head.")
-		(params (source &[]u8) (nodes &[]SourceNode) (bound i32) (type u32))
-		(returns InvariantInteger)
 		(body
 			(let unknown (call small_integer 0i32 false))
-			(if ((call is_builtin_integer type).not) (then (return unknown)))
+			(if (:not? (call is_builtin_integer type))
+				(then (return unknown)))
 			(let node nodes[bound.to-u32])
 			(let bound_type (call integer_bound_type &source node/start node/end))
-			(if
+
+			(if (:and? (:eq? node/kind 1u32) (:eq? bound_type type))
 				(@doc "Named primitive bounds participate in the same exact-type invariant proof as numeric literals.")
-				((node/kind.eq 1u32).and (bound_type.eq type))
 				(then
 					(let spelling (call integer_scalar &source node/start node/end type))
-					(return (call literal_integer &source spelling/digits node/end spelling/radix type spelling/negative))))
+					(return
+						(call literal_integer
+							&source
+							spelling/digits
+							node/end
+							spelling/radix
+							type
+							spelling/negative))))
+
 			(let-mut start node/start)
 			(let-mut end node/end)
 			(let-mut type_start end)
 			(let-mut type_end end)
-			(if
+
+			(if (:eq? node/kind 1u32)
 				(@doc "A bare bound uses an explicit suffix. A parenthesized bound uses one literal operand.")
-				(node/kind.eq 1u32)
 				(then
 					(let atom (call integer_atom &source start end))
-					(type_start.set atom/end)
-					(end.set type_start))
+					(:set type_start atom/end)
+					(:set end type_start))
 				(else
 					(let head node/first_child)
-					(if head.ltz (then (return unknown)))
-					(let operand nodes[head.to-u32]/next_sibling)
-					(if operand.ltz (then (return unknown)))
-					(let literal nodes[operand.to-u32])
-					(if
-						(@doc "Only a complete typed integer literal supplies a bound.")
-						((u32:not-eq nodes[head.to-u32]/kind 1u32).or
-							((literal/kind.not-eq 1u32).or literal/next_sibling.not-ltz))
+					(if head.ltz?
 						(then (return unknown)))
-					(type_start.set nodes[head.to-u32]/start)
-					(type_end.set nodes[head.to-u32]/end)
-					(start.set literal/start)
-					(end.set literal/end)))
-			(let actual (call builtin_type_keyword &source type_start (type_end.sub type_start)))
-			(if (actual.not-eq type) (then (return unknown)))
-			(let spelling (call integer_scalar &source start end type))
-			(if spelling/issue.gtz (then (return unknown)))
-			(return (call literal_integer &source spelling/digits end spelling/radix type spelling/negative))))
+					(let operand nodes[head.to-u32]/next_sibling)
+					(if operand.ltz?
+						(then (return unknown)))
+					(let literal nodes[operand.to-u32])
 
-	(fn invariant_literal_integer
+					(if
+						(:or?
+							(:ne? nodes[head.to-u32]/kind 1u32)
+							(:or? (:ne? literal/kind 1u32) literal/next_sibling.not-ltz?))
+						(@doc "Only a complete typed integer literal supplies a bound.")
+						(then (return unknown)))
+
+					(:set type_start nodes[head.to-u32]/start)
+					(:set type_end nodes[head.to-u32]/end)
+					(:set start literal/start)
+					(:set end literal/end)))
+
+			(let actual (call builtin_type_keyword &source type_start (:sub type_end type_start)))
+			(if (:ne? actual type)
+				(then (return unknown)))
+			(let spelling (call integer_scalar &source start end type))
+			(if spelling/issue.gtz?
+				(then (return unknown)))
+			(return
+				(call literal_integer
+					&source
+					spelling/digits
+					end
+					spelling/radix
+					type
+					spelling/negative))))
+
+	(fn invariant_literal_integer (params (source &[]u8) (row ScalarExpression)) (returns InvariantInteger)
 		(@doc "Use the exact sign and magnitude already checked for an integer literal.")
-		(params (source &[]u8) (row ScalarExpression)) (returns InvariantInteger)
 		(body
 			(let format row/target)
-			(if
-				(@doc "A substituted unsigned literal uses its full-width payload rather than a signed source span.")
-				 (format.eq normalized_u32_literal)
-				(then (return (call unsigned_integer row/word true))))
-			(if
-				(@doc "A substituted constant stores its signed bits directly instead of a source digit span.")
-				(format.eq normalized_i32_literal)
-				(then (return (call small_integer (call generic_i32_value row/word) true))))
-			(if format.not-ltz (then (return (call small_integer format true))))
-			(return (call literal_integer &source row/start row/end
-				(0i32.sub format) row/type row/negative))))
 
-	(fn invariant_value_origin
+			(if (:eq? format normalized_u32_literal)
+				(@doc "A substituted unsigned literal uses its full-width payload rather than a signed source span.")
+				(then (return (call unsigned_integer row/word true))))
+
+			(if (:eq? format normalized_i32_literal)
+				(@doc "A substituted constant stores its signed bits directly instead of a source digit span.")
+				(then (return (call small_integer (call generic_i32_value row/word) true))))
+
+			(if format.not-ltz?
+				(then (return (call small_integer format true))))
+			(return
+				(call literal_integer
+					&source
+					row/start
+					row/end
+					(:sub 0i32 format)
+					row/type
+					row/negative))))
+
+	(fn invariant_value_origin (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (row ScalarExpression) (value i32)) (returns i32)
 		(@doc "Follow only an exact reference to immutable module storage, including imported aliases.")
-		(params (nodes &[]SourceNode) (statements &[]ScalarStatement)
-			(row ScalarExpression) (value i32)) (returns i32)
 		(body
-			(if (row/kind.not-eq 62u32) (then (return value)))
+			(if (:ne? row/kind 62u32)
+				(then (return value)))
 			(let name row/target)
 			(let declaration statements[nodes[name.to-u32]/parent.to-u32])
-			(if
+
+			(if (:and? (:eq? declaration/kind 62u32) (:eq? declaration/target name))
 				(@doc "The checked name identifies a module initializer in its defining file.")
-				((declaration/kind.eq 62u32).and (declaration/target.eq name))
 				(then (return declaration/value)))
+
 			(return -1i32)))
 
-	(fn known_invariant_integer
+	(fn known_invariant_integer (params (source &[]u8) (nodes &[]SourceNode) (files &[]SuppliedFile) (bindings (mut BindingView)) (value i32) (row ScalarExpression)) (returns InvariantInteger)
 		(@doc "Use checked literal rows and exact signed or unsigned module words. Local or foreign reads have no proof.")
-		(params (source &[]u8) (nodes &[]SourceNode) (files &[]SuppliedFile)
-			(bindings (mut BindingView)) (value i32) (row ScalarExpression))
-		(returns InvariantInteger)
 		(body
 			(let unknown (call small_integer 0i32 false))
 			(let type row/type)
-			(if ((call is_builtin_integer type).not) (then (return unknown)))
-			(if
+			(if (:not? (call is_builtin_integer type))
+				(then (return unknown)))
+
+			(if (:eq? row/kind 1u32)
 				(@doc "The checked literal already carries its type, sign and significant digits.")
-				(row/kind.eq 1u32)
-				(then
-					(return (call invariant_literal_integer &source row))))
-			(if
+				(then (return (call invariant_literal_integer &source row))))
+
+			(if (:and? (:eq? row/kind 62u32) (:or? (:eq? type 5u32) (:eq? type 11u32)))
 				(@doc "A checked module value can reuse the constant evaluator without confusing a local shadow for a constant.")
-				((row/kind.eq 62u32).and ((type.eq 5u32).or (type.eq 11u32)))
 				(then
 					(let file (call source_span_owner &files nodes[value.to-u32]/start -1i32))
-					(if file.ltz (then (return unknown)))
-					(let folded (call fold_word &source &nodes
-						(&mut bindings) value file files[file.to-u32]/source_start type))
-					(if
+					(if file.ltz?
+						(then (return unknown)))
+					(let folded
+						(call fold_word
+							&source
+							&nodes
+							(&mut bindings)
+							value
+							file
+							files[file.to-u32]/source_start
+							type))
+
+					(if folded/error.eqz?
 						(@doc "Only a successful constant result is an exact value for a bound comparison.")
-						folded/error.eqz
-						(then (return (call invariant_word (call integer_from_word folded/bits.to-u64) type))))))
+						(then
+							(return
+								(call invariant_word
+									(call integer_from_word folded/bits.to-u64)
+									type))))))
+
 			(return unknown)))
 
-	(fn fold_field_word
+	(fn fold_field_word (params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (root i32) (type u32)) (returns InvariantInteger)
 		(@doc "Evaluate checked field arithmetic with the shared exact-width constant operation rules.")
-		(params (source &[]u8) (nodes &[]SourceNode)
-			(statements &[]ScalarStatement) (expressions &[]ScalarExpression) (root i32) (type u32))
-		(returns InvariantInteger)
 		(body
 			(let unknown (call small_integer 0i32 false))
 			(let limit (call subtree_limit &nodes root nodes.len.to-i32))
-			(let capacity (limit.sub root))
-			(if capacity.not-gtz (then (return unknown)))
+			(let capacity (:sub limit root))
+			(if capacity.not-gtz?
+				(then (return unknown)))
 			(let-mut stack ([]InvariantWordFrame:alloc capacity.to-u32))
 			(let-mut depth 0i32)
 			(let-mut index root)
-			(let-mut result IntegerMagnitude:alloc)
-			(while
+			(let-mut result (struct:alloc IntegerMagnitude))
+
+			(while true
 				(@doc "Descend through checked operand links and return each completed word to its parent frame.")
-				true
 				(body
-					(if
+					(if index.not-ltz?
 						(@doc "A nonnegative row is the next operand to evaluate.")
-						index.not-ltz
 						(then
 							(let row expressions[index.to-u32])
-							(if (row/type.not-eq type) (then (return unknown)))
+							(if (:ne? row/type type)
+								(then (return unknown)))
 							(let kind row/kind)
 							(let operator (call integer_operator kind))
-							(if
+
+							(if (:eq? operator/operand type)
 								(@doc "The resolved opcode and first operand cover both prefix and receiver spellings.")
-								(operator/operand.eq type)
 								(then
 									(let first row/first)
-									(if (first.ltz.or (depth.not-lt capacity)) (then (return unknown)))
-									(let-mut right -1i32)
-									(if
-										(@doc "A binary operation retains its right operand while evaluating its left.")
-										((call is_integer_step kind).not)
-										(then
-											(right.set nodes[first.to-u32]/next_sibling)
-											(if right.ltz (then (return unknown)))))
-									(stack.set depth.to-u32 (InvariantWordFrame:new (kind kind) (right right) (left IntegerMagnitude:alloc)))
-									(depth.set depth.inc)
-									(index.set first))
-								(else
-									(let origin (call invariant_value_origin &nodes
-										&statements row index))
-									(if origin.ltz (then (return unknown)))
-									(let literal expressions[origin.to-u32])
-									(if
-										(@doc "An operand must already be a checked literal or an evaluated immutable module initializer.")
-										((literal/kind.not-eq 1u32).or (literal/type.not-eq type))
+									(if (:or? first.ltz? (:not-lt? depth capacity))
 										(then (return unknown)))
+									(let-mut right -1i32)
+
+									(if (:not? (call is_integer_step kind))
+										(@doc "A binary operation retains its right operand while evaluating its left.")
+										(then
+											(:set right nodes[first.to-u32]/next_sibling)
+											(if right.ltz?
+												(then (return unknown)))))
+
+									(:set
+										stack
+										depth.to-u32
+										(InvariantWordFrame:new
+											(kind kind)
+											(right right)
+											(left (struct:alloc IntegerMagnitude))))
+									(:set depth depth.inc)
+									(:set index first))
+								(else
+									(let origin
+										(call invariant_value_origin &nodes &statements row index))
+									(if origin.ltz?
+										(then (return unknown)))
+									(let literal expressions[origin.to-u32])
+
+									(if (:or? (:ne? literal/kind 1u32) (:ne? literal/type type))
+										(@doc "An operand must already be a checked literal or an evaluated immutable module initializer.")
+										(then (return unknown)))
+
 									(let word (call invariant_literal_integer &source literal))
-									(result.set word/magnitude)
-									(if word/negative (then (result.set (call integer_negate result))))
-									(index.set -1i32))))
+									(:set result word/magnitude)
+									(if word/negative
+										(then (:set result (call integer_negate result))))
+									(:set index -1i32))))
 						(else
-							(if depth.eqz (then (return (call invariant_word result type))))
+							(if depth.eqz?
+								(then (return (call invariant_word result type))))
 							(let top depth.dec)
 							(let frame stack[top.to-u32])
 							(let kind frame/kind)
-							(if
+
+							(if frame/right.not-ltz?
 								(@doc "A pending right operand starts after the left word has been saved.")
-								frame/right.not-ltz
 								(then
-									(stack.set top.to-u32 (InvariantWordFrame:new (kind kind) (right -1i32) (left result)))
-									(index.set frame/right))
+									(:set
+										stack
+										top.to-u32
+										(InvariantWordFrame:new
+											(kind kind)
+											(right -1i32)
+											(left result)))
+									(:set index frame/right))
 								(else
 									(let step (call is_integer_step kind))
-									(let left (if step (then result) (else frame/left)))
-									(let right (if step (then (call integer_from_word 1u64)) (else result)))
-									(let folded (call apply_integer_constant_operation kind type left right))
-									(if folded/valid.not (then (return unknown)))
-									(result.set folded/bits)
-									(depth.set top)))))))))
+									(let left (if step
+										(then result)
+										(else frame/left)))
+									(let right
+										(if step
+											(then (call integer_from_word 1u64))
+											(else result)))
+									(let folded
+										(call apply_integer_constant_operation kind type left right))
+									(if folded/valid.not?
+										(then (return unknown)))
+									(:set result folded/bits)
+									(:set depth top)))))))))
 
-	(fn known_field_integer
+	(fn known_field_integer (params (source &[]u8) (nodes &[]SourceNode) (files &[]SuppliedFile) (bindings (mut BindingView)) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (value i32)) (returns InvariantInteger)
 		(@doc "Use checked arithmetic and exact literal-backed values to prove field bounds.")
-		(params (source &[]u8) (nodes &[]SourceNode) (files &[]SuppliedFile)
-			(bindings (mut BindingView)) (statements &[]ScalarStatement)
-			(expressions &[]ScalarExpression) (value i32)) (returns InvariantInteger)
 		(body
 			(let row expressions[value.to-u32])
 			(let type row/type)
+
 			(if
+				(:and?
+					(:not? (call integer_zero (call constant_integer_mask type)))
+					(:eq? (:get (call integer_operator row/kind) operand) type))
 				(@doc "Only field writes request arithmetic proofs from checked operands.")
-				(((call integer_zero (call constant_integer_mask type)).not).and
-					((struct:get (call integer_operator row/kind) operand).eq type))
-				(then (return (call fold_field_word &source &nodes
-					&statements &expressions value type))))
-			(if
+				(then
+					(return
+						(call fold_field_word &source &nodes &statements &expressions value type))))
+
+			(if (:or? (:ne? row/kind 62u32) (:eq? type 5u32))
 				(@doc "Direct expressions and the existing i32 evaluator keep their established proof path.")
-				((row/kind.not-eq 62u32).or (type.eq 5u32))
-				(then (return (call known_invariant_integer &source &nodes
-					&files (&mut bindings) value row))))
+				(then
+					(return
+						(call known_invariant_integer
+							&source
+							&nodes
+							&files
+							(&mut bindings)
+							value
+							row))))
+
 			(let unknown (call small_integer 0i32 false))
-			(if ((call is_builtin_integer type).not) (then (return unknown)))
+			(if (:not? (call is_builtin_integer type))
+				(then (return unknown)))
 			(let origin (call invariant_value_origin &nodes &statements row value))
-			(if origin.ltz (then (return unknown)))
+			(if origin.ltz?
+				(then (return unknown)))
 			(let initializer expressions[origin.to-u32])
-			(if
+
+			(if (:and? (:eq? initializer/kind 1u32) (:eq? initializer/type type))
 				(@doc "Only a literal of the binding's exact integer type supplies a sign and magnitude.")
-				((initializer/kind.eq 1u32).and (initializer/type.eq type))
 				(then (return (call invariant_literal_integer &source initializer))))
+
 			(return unknown)))
 
-	(fn invariant_literal_length
+	(fn invariant_literal_length (params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (value i32)) (returns ArrayExtent)
 		(@doc "Count decoded bytes only for a checked string literal or its exact immutable module origin, including selected imported aliases.")
-		(params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement)
-			(expressions &[]ScalarExpression) (value i32)) (returns ArrayExtent)
 		(body
-			(let origin (call invariant_value_origin &nodes &statements
-				expressions[value.to-u32] value))
-			(if origin.ltz (then (return (call no_array_extent))))
-			(let row expressions[origin.to-u32])
-			(if
-				(@doc "Local aliases, formals, calls and mutable storage cannot acquire a literal proof from their spelling or current contents.")
-				(((row/kind.eqz.and (row/type.eq 34u32)).and
-					(nodes[origin.to-u32]/kind.eq 2u32)).not)
+			(let origin
+				(call invariant_value_origin &nodes &statements expressions[value.to-u32] value))
+			(if origin.ltz?
 				(then (return (call no_array_extent))))
-			(let-mut bytes ([]u8:alloc (row/end.sub row/start)))
-			(let token (Token:new (kind 2u32) (start row/start) (end row/end) (error 0u32) (reason 0u32)))
+			(let row expressions[origin.to-u32])
+
+			(if
+				(:not?
+					(:and?
+						(:and? row/kind.eqz? (:eq? row/type 34u32))
+						(:eq? nodes[origin.to-u32]/kind 2u32)))
+				(@doc "Local aliases, formals, calls and mutable storage cannot acquire a literal proof from their spelling or current contents.")
+				(then (return (call no_array_extent))))
+
+			(let-mut bytes ([]u8:alloc (:sub row/end row/start)))
+			(let token
+				(Token:new
+					(kind TokenKind:String)
+					(start row/start)
+					(end row/end)
+					(error 0u32)
+					(reason 0u32)))
 			(let decoded (call decode_string &source token (&mut bytes)))
-			(if decoded/error.gtz (then (return (call no_array_extent))))
+			(if decoded/error.gtz?
+				(then (return (call no_array_extent))))
 			(return (call array_extent decoded/written))))
 
-	(fn invariant_length
+	(fn invariant_length (params (source &[]u8) (nodes &[]SourceNode) (files &[]SuppliedFile) (bindings (mut BindingView)) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (value i32)) (returns ArrayExtent)
 		(@doc "Use existing exact extents, then decode a literal-backed immutable byte view when its length is otherwise unknown.")
-		(params (source &[]u8) (nodes &[]SourceNode) (files &[]SuppliedFile)
-			(bindings (mut BindingView)) (parameters &[]ScalarParameter) (records &[]ScalarRecord)
-			(statements &[]ScalarStatement) (expressions &[]ScalarExpression) (value i32))
-		(returns ArrayExtent)
 		(body
 			(let row expressions[value.to-u32])
-			(if
-				(@doc "The checked fixed-array type determines length independently of the stored elements.")
-				(call is_record_type row/type)
-				(then
-					(let layout records[(call record_index row/type).to-u32])
-					(if (call is_fixed_array layout) (then (return (call array_extent layout/fixed_extent))))))
-			(if (row/kind.eq 60u32) (then (return (call array_extent (row/bytes_end.sub row/bytes_start)))))
-			(if
-				(@doc "On a fresh allocation, a known nonnegative count is the allocated length.")
-				(row/kind.eq 41u32)
-				(then
-					(let count (call known_invariant_integer &source &nodes
-						&files (&mut bindings) row/first expressions[row/first.to-u32]))
-					(if
-						(@doc "Only a valid nonnegative exact count supplies a length.")
-						(count/known.and count/negative.not)
-						(then (return (call array_extent count/magnitude/low))))
-					(return (call no_array_extent))))
-			(let extent (call known_loan_extent &source &nodes
-				row &parameters &expressions))
-			(if extent/known (then (return extent)))
-			(return (call invariant_literal_length &source &nodes
-				&statements &expressions value))))
 
-	(fn invariant_allocation
+			(if (call is_record_type row/type)
+				(@doc "The checked fixed-array type determines length independently of the stored elements.")
+				(then
+					(let layout records[(:to-u32 (call record_index row/type))])
+					(if (call is_fixed_array layout)
+						(then (return (call array_extent layout/fixed_extent))))))
+
+			(if (:eq? row/kind 60u32)
+				(then (return (call array_extent (:sub row/bytes_end row/bytes_start)))))
+
+			(if (:eq? row/kind 41u32)
+				(@doc "On a fresh allocation, a known nonnegative count is the allocated length.")
+				(then
+					(let count
+						(call known_invariant_integer
+							&source
+							&nodes
+							&files
+							(&mut bindings)
+							row/first
+							expressions[row/first.to-u32]))
+
+					(if (:and? count/known count/negative.not?)
+						(@doc "Only a valid nonnegative exact count supplies a length.")
+						(then (return (call array_extent count/magnitude/low))))
+
+					(return (call no_array_extent))))
+
+			(let extent (call known_loan_extent &source &nodes row &parameters &expressions))
+			(if extent/known
+				(then (return extent)))
+			(return (call invariant_literal_length &source &nodes &statements &expressions value))))
+
+	(fn invariant_allocation (params (source &[]u8) (nodes &[]SourceNode) (files &[]SuppliedFile) (bindings (mut BindingView)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (row ScalarExpression)) (returns InvariantAllocation)
 		(@doc "Identify the layout an allocator initializes on success and whether the extent is known to be positive.")
-		(params (source &[]u8) (nodes &[]SourceNode) (files &[]SuppliedFile)
-			(bindings (mut BindingView)) (records &[]ScalarRecord)
-			(expressions &[]ScalarExpression) (row ScalarExpression))
-		(returns InvariantAllocation)
 		(body
-			(if
+			(if (:and? (:eq? row/kind 50u32) row/first.ltz?)
 				(@doc "An owning slot uses a distinct checked kind. An empty constructor has no fields to visit.")
-				((row/kind.eq 50u32).and row/first.ltz)
 				(then (return (InvariantAllocation:new (type row/type) (known_extent true)))))
+
 			(let none (InvariantAllocation:new (type 0u32) (known_extent false)))
-			(let recoverable (row/kind.eq array_try_alloc_kind))
-			(if ((recoverable.or (row/kind.eq 41u32)).not) (then (return none)))
-			(let-mut owner row/type)
-			(if recoverable (then (owner.set (call optional_owner_payload owner))))
-			(let type (call array_owner_element &records owner))
-			(if ((call is_record_type type).not) (then (return none)))
-			(let count (call known_invariant_integer &source &nodes
-				&files (&mut bindings) row/first expressions[row/first.to-u32]))
-			(if
-				(@doc "Zero is empty and a known negative count cannot produce a live element.")
-				(count/known.and (count/negative.or count/magnitude/low.eqz))
+			(let recoverable (:eq? row/kind array_try_alloc_kind))
+			(if (:not? (:or? recoverable (:eq? row/kind 41u32)))
 				(then (return none)))
+			(let-mut owner row/type)
+			(if recoverable
+				(then (:set owner (call optional_owner_payload owner))))
+			(let type (call array_owner_element &records owner))
+			(if (:not? (call is_record_type type))
+				(then (return none)))
+			(let count
+				(call known_invariant_integer
+					&source
+					&nodes
+					&files
+					(&mut bindings)
+					row/first
+					expressions[row/first.to-u32]))
+
+			(if (:and? count/known (:or? count/negative count/magnitude/low.eqz?))
+				(@doc "Zero is empty and a known negative count cannot produce a live element.")
+				(then (return none)))
+
 			(return (InvariantAllocation:new (type type) (known_extent count/known)))))
 
-
-	(fn invariant_integer_lt
+	(fn invariant_integer_lt (params (left InvariantInteger) (right InvariantInteger)) (returns bool)
 		(@doc "Apply exact signed ordering to normalized sign and magnitude pairs.")
-		(params (left InvariantInteger) (right InvariantInteger)) (returns bool)
 		(body
-			(if
+			(if left/negative
 				(@doc "When both values are negative, greater magnitude sorts first.")
-				left/negative
-				(then (return (right/negative.not.or
-					(call integer_less right/magnitude left/magnitude)))))
-			(return (right/negative.not.and
-				(call integer_less left/magnitude right/magnitude))))))
+				(then
+					(return
+						(:or?
+							right/negative.not?
+							(call integer_less right/magnitude left/magnitude)))))
+
+			(return (:and? right/negative.not? (call integer_less left/magnitude right/magnitude))))))

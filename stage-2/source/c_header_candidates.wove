@@ -6,6 +6,7 @@
 	A clear bit makes no claim. Matching hash buckets and ambiguous
 	openings go through ordinary tree-based provider selection.`)
 
+	(use wove-file "./token_kind.wove" (only token_is_atom token_is_open_paren token_is_string))
 	(use wove-file "./scan.wove" (only source_invalid scan_token (type Token) (value bridge_head) (value c_header_provider)))
 	(use wove-file "./strings.wove" (only decode_string))
 	(use wove-file "../hashing/fnv1a.wove" (only (value fnv1a_seed) fnv1a_span))
@@ -13,76 +14,82 @@
 
 	(let all_header_bits 0xffffffffffffffffu64)
 
-	(fn c_header_key_bit
+	(fn c_header_key_bit (params (key &[]u8)) (returns u64)
 		(@doc "Map equal decoded header keys to the same bit, allowing collisions.")
-		(params (key &[]u8)) (returns u64)
 		(body
 			(let hash (call fnv1a_span fnv1a_seed &key 0u32 key.len))
-			(return (1u64.shl (hash.and 63u32).to-i32))))
+			(return (:shl 1u64 (:to-i32 (:and hash 63u32))))))
 
-	(fn token_matches
+	(fn token_matches (params (source &[]u8) (token Token) (word &[]u8)) (returns bool)
 		(@doc "Compare the exact bare spelling of a token with an opening keyword.")
-		(params (source &[]u8) (token Token) (word &[]u8)) (returns bool)
 		(body
-			(return ((token/kind.eq 1u32).and
-				(call same_bytes &source token/start token/end
-					&word 0u32 word.len)))))
+			(return
+				(:and?
+					(call token_is_atom token/kind)
+					(call same_bytes &source token/start token/end &word 0u32 word.len)))))
 
-	(fn bridge_header_bits
+	(fn bridge_header_bits (params (source &[]u8) (cursor u32)) (returns u64)
 		(@doc "Read a bridge's two fixed slots or defer misplaced metadata to the tree reader.")
-		(params (source &[]u8) (cursor u32)) (returns u64)
 		(body
 			(let provider (call scan_token &source cursor))
-			(if
-				(@doc "The tree reader can recover a provider keyword after a misplaced metadata form.")
-				(provider/kind.eq 40u32)
-				(then (return all_header_bits)))
-			(if
-				(@doc "An ordinary token naming another provider cannot introduce a C header.")
-				((call token_matches &source provider &c_header_provider).not)
-				(then (return 0u64)))
-			(let header (call scan_token &source provider/end))
-			(if
-				(@doc "The tree reader can recover the header after misplaced metadata as well.")
-				(header/kind.eq 40u32)
-				(then (return all_header_bits)))
-			(if
-				(@doc "The resolver only compares successfully decoded string tokens.")
-				(header/kind.not-eq 2u32)
-				(then (return 0u64)))
-			(let-mut decoded ([]u8:alloc (header/end.sub header/start)))
-			(let result (call decode_string &source header (&mut decoded)))
-			(if result/error.gtz (then (return 0u64)))
-			(return (call c_header_key_bit &decoded[0..result/written]))))
 
-	(fn excluded_c_header_bits
+			(if (call token_is_open_paren provider/kind)
+				(@doc "The tree reader can recover a provider keyword after a misplaced metadata form.")
+				(then (return all_header_bits)))
+
+			(if (:not? (call token_matches &source provider &c_header_provider))
+				(@doc "An ordinary token naming another provider cannot introduce a C header.")
+				(then (return 0u64)))
+
+			(let header (call scan_token &source provider/end))
+
+			(if (call token_is_open_paren header/kind)
+				(@doc "The tree reader can recover the header after misplaced metadata as well.")
+				(then (return all_header_bits)))
+
+			(if (:not? (call token_is_string header/kind))
+				(@doc "The resolver only compares successfully decoded string tokens.")
+				(then (return 0u64)))
+
+			(let-mut decoded ([]u8:alloc (:sub header/end header/start)))
+			(let result (call decode_string &source header (&mut decoded)))
+			(if result/error.gtz?
+				(then (return 0u64)))
+			(return (call c_header_key_bit &decoded[0u32..result/written]))))
+
+	(fn excluded_c_header_bits (params (source &[]u8)) (returns u64)
 		(@doc `Record a conservative exclusion mask after reading the immutable source.
 
 		An actual C bridge is a declaration outside executable bodies, so its
 		parenthesis and fixed slots have the raw token spelling. Scanning other
 		contexts can only add possible keys. Quoted and backtick text and
 		character literals each consume one token.`)
-		(params (source &[]u8)) (returns u64)
 		(body
-			(if
+			(if (call source_invalid &source)
 				(@doc "Only use the raw scanner and decoder on an admitted UTF-8 view.")
-				(call source_invalid &source)
 				(then (return 0u64)))
+
 			(let-mut possible 0u64)
 			(let-mut cursor 0u32)
 			(let-mut opening false)
-			(while
+
+			(while (:lt? cursor source.len)
 				(@doc "Walk token boundaries so quoted payloads do not create bridge heads.")
-				(cursor.lt source.len)
 				(body
 					(let token (call scan_token &source cursor))
-					(if token/error.gtz (then (return 0u64)))
-					(if
+					(if token/error.gtz?
+						(then (return 0u64)))
+
+					(if (:and? opening (call token_matches &source token &bridge_head))
 						(@doc "Only a bare bridge head directly after an opener can own a C header.")
-						(opening.and (call token_matches &source token &bridge_head))
 						(then
-							(possible.set (possible.or (call bridge_header_bits &source token/end)))
-							(if (possible.eq all_header_bits) (then (return 0u64)))))
-					(opening.set (token/kind.eq 40u32))
-					(cursor.set token/end)))
-			(return (possible.xor all_header_bits)))))
+							(:set
+								possible
+								(:or possible (call bridge_header_bits &source token/end)))
+							(if (:eq? possible all_header_bits)
+								(then (return 0u64)))))
+
+					(:set opening (call token_is_open_paren token/kind))
+					(:set cursor token/end)))
+
+			(return (:xor possible all_header_bits)))))

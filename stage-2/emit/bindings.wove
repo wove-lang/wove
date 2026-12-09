@@ -3,38 +3,22 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Write C storage and declarations for referenced immutable module bindings.")
 
-	(use wove-file "../ir/expression/kinds.wove" (only
-		(value module_binding_key_kind)))
-
+	(use wove-file "../source/token_kind.wove" (only (type TokenKind)))
+	(use wove-file "../ir/expression/kinds.wove" (only (value module_binding_key_kind)))
 	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
-
 	(use wove-file "../text/write_result.wove" (only (type WriteResult) write_failed))
-
 	(use wove-file "./c_constant_text.wove" (only write_c_value_name))
-
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
-
 	(use wove-file "../values/kinds.wove" (only is_static_bytes))
-
 	(use wove-file "../source/scan.wove" (only (type SourceNode) (type Token)))
-
 	(use wove-file "../source/strings.wove" (only decode_string))
-
 	(use wove-file "../scalar/flow.wove" (only is_c_value_binding (type ScalarStatement) (value c_constant_binding)))
-
 	(use wove-file "../scalar/records.wove" (only is_record_type (type ScalarRecord)))
-
-	(use wove-file "./c_values.wove"
-		(only is_borrowed_c_value is_c_integer_constant is_writable_c_integer write_c_value_declaration))
-
+	(use wove-file "./c_values.wove" (only is_borrowed_c_value is_c_integer_constant is_writable_c_integer write_c_value_declaration))
 	(use wove-file "./names.wove" (only module_storage_role (value bridge_string_backing_role) (value bridge_string_view_role)))
-
 	(use wove-file "./runtime.wove" (only write_site_number))
-
 	(use wove-file "./records.wove" (only write_value_type))
-
 	(use wove-file "./static.wove" (only write_static_initializer))
-
 	(use wove-file "./text.wove" (only c_byte c_literal_text get_name c_type_text open_static_storage open_static_value write_static_bytes (type CNameRole) (type CNameSpelling)))
 
 	(let c_extension "__extension__ ")
@@ -47,283 +31,491 @@
 	(let c_string_limit_end ")-1<=UINT32_MAX,\"Wove C byte string must fit a shared array\");\n")
 	(let c_string_length ",(uint32_t)__builtin_strlen(")
 	(let c_string_view_end "),1};\n")
-
 	(let static_module_bindings 0u8)
 	(let declared_module_bindings 1u8)
 	(let linked_module_bindings 2u8)
 
-	(fn open_binding_storage
+	(fn open_binding_storage (params (mode u8) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Use matching const qualifiers for the shared declaration and its unique definition.")
-		(params (mode u8) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
-			(if
+			(if (:eq? mode declared_module_bindings)
 				(@doc "The common header declares the binding without reserving storage.")
-				(mode.eq declared_module_bindings)
-				(then (return (call c_literal_text &c_extern_const
-					(&mut output) offset writing))))
-			(if
+				(then (return (call c_literal_text &c_extern_const (&mut output) offset writing))))
+
+			(if (:eq? mode linked_module_bindings)
 				(@doc "Only the designated numbered unit defines externally linked storage.")
-				(mode.eq linked_module_bindings)
-				(then (return (call c_literal_text &c_const
-					(&mut output) offset writing))))
+				(then (return (call c_literal_text &c_const (&mut output) offset writing))))
+
 			(return (call open_static_storage (&mut output) offset writing))))
 
-	(fn write_binding_name
+	(fn write_binding_name (params (source &[]u8) (nodes &[]SourceNode) (name i32) (key ScalarExpression) (backing bool) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Use the defining Wove binding or bridge declaration key for both the value and its backing storage.")
-		(params (source &[]u8) (nodes &[]SourceNode) (name i32) (key ScalarExpression) (backing bool)
-			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
-		(returns WriteResult)
 		(body
 			(let node nodes[name.to-u32])
-			(let spelling (CNameSpelling:new (start node/start)
-				(end node/end) (trailing 0u8)))
+			(let spelling (CNameSpelling:new (start node/start) (end node/end) (trailing 0u8)))
 			(let-mut tag bridge_string_view_role)
-			(if
-				(@doc "Choose the generated role for the defining binding and its private storage.")
-				(key/kind.eq module_binding_key_kind)
-				(then (tag.set (call module_storage_role backing)))
-				(else (if backing (then (tag.set bridge_string_backing_role)))))
-			(return (call get_name name.to-u32
-				(CNameRole:new (scope 3u8) (tag tag)) spelling
-				&source (&mut output) offset &name_plan writing))))
 
-	(fn write_binding_bytes
+			(if (:eq? key/kind module_binding_key_kind)
+				(@doc "Choose the generated role for the defining binding and its private storage.")
+				(then (:set tag (call module_storage_role backing)))
+				(else (if backing
+					(then (:set tag bridge_string_backing_role)))))
+
+			(return
+				(call get_name
+					name.to-u32
+					(CNameRole:new (scope 3u8) (tag tag))
+					spelling
+					&source
+					(&mut output)
+					offset
+					&name_plan
+					writing))))
+
+	(fn write_binding_bytes (params (source &[]u8) (nodes &[]SourceNode) (name i32) (key ScalarExpression) (bytes &[]u8) (mode u8) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Write the exact byte table and its shared descriptor without adding a terminator.")
-		(params (source &[]u8) (nodes &[]SourceNode) (name i32) (key ScalarExpression) (bytes &[]u8) (mode u8)
-			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
-		(returns WriteResult)
 		(body
 			(let length bytes.len)
 			(let-mut cursor offset)
-			(if
+
+			(if length.gtz?
 				(@doc "Keep the bytes private to the translation unit that defines their descriptor.")
-				length.gtz
 				(then
-					(cursor.set (call open_static_value (&mut output) cursor 10u32 writing))
-					(cursor.set (call write_binding_name &source &nodes
-						name key true (&mut output) cursor &name_plan writing))
-					(cursor.set (call write_static_bytes &bytes 0u32 length
-						(&mut output) cursor writing))
-					(cursor.set (call c_byte (&mut output) cursor 10u8 writing))))
-			(cursor.set (call open_binding_storage mode (&mut output) cursor writing))
-			(cursor.set (call c_type_text (&mut output) cursor 34u32 writing))
-			(cursor.set (call c_byte (&mut output) cursor 32u8 writing))
-			(cursor.set (call write_binding_name &source &nodes
-				name key false (&mut output) cursor &name_plan writing))
-			(cursor.set (call c_byte (&mut output) cursor 61u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 123u8 writing))
-			(if
+					(:set cursor (call open_static_value (&mut output) cursor 10u32 writing))
+					(:set
+						cursor
+						(call write_binding_name
+							&source
+							&nodes
+							name
+							key
+							true
+							(&mut output)
+							cursor
+							&name_plan
+							writing))
+					(:set
+						cursor
+						(call write_static_bytes &bytes 0u32 length (&mut output) cursor writing))
+					(:set cursor (call c_byte (&mut output) cursor 10u8 writing))))
+
+			(:set cursor (call open_binding_storage mode (&mut output) cursor writing))
+			(:set cursor (call c_type_text (&mut output) cursor 34u32 writing))
+			(:set cursor (call c_byte (&mut output) cursor 32u8 writing))
+			(:set
+				cursor
+				(call write_binding_name
+					&source
+					&nodes
+					name
+					key
+					false
+					(&mut output)
+					cursor
+					&name_plan
+					writing))
+			(:set cursor (call c_byte (&mut output) cursor 61u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 123u8 writing))
+
+			(if length.eqz?
 				(@doc "An empty descriptor carries a null pointer and has no backing allocation.")
-				length.eqz
-				(then (cursor.set (call c_byte (&mut output) cursor 48u8 writing)))
-				(else (cursor.set (call write_binding_name &source &nodes
-					name key true (&mut output) cursor &name_plan writing))))
-			(cursor.set (call write_site_number (&mut output) cursor
-				length.to-i32 writing))
-			(cursor.set (call c_byte (&mut output) cursor 44u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 49u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 125u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 59u8 writing))
+				(then (:set cursor (call c_byte (&mut output) cursor 48u8 writing)))
+				(else
+					(:set
+						cursor
+						(call write_binding_name
+							&source
+							&nodes
+							name
+							key
+							true
+							(&mut output)
+							cursor
+							&name_plan
+							writing))))
+
+			(:set cursor (call write_site_number (&mut output) cursor length.to-i32 writing))
+			(:set cursor (call c_byte (&mut output) cursor 44u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 49u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 125u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 59u8 writing))
 			(return (call c_byte (&mut output) cursor 10u8 writing))))
 
-	(fn write_c_string_view_name
+	(fn write_c_string_view_name (params (source &[]u8) (nodes &[]SourceNode) (name i32) (key ScalarExpression) (mode u8) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Give an existing native string view matching declaration/definition linkage while retaining its private literal backing.")
-		(params (source &[]u8) (nodes &[]SourceNode) (name i32) (key ScalarExpression) (mode u8)
-			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
 			(let prefix (call open_binding_storage mode (&mut output) offset writing))
 			(let type (call c_type_text (&mut output) prefix 34u32 writing))
 			(let space (call c_byte (&mut output) type 32u8 writing))
-			(return (call write_binding_name &source &nodes name key false (&mut output) space &name_plan writing))))
+			(return
+				(call write_binding_name
+					&source
+					&nodes
+					name
+					key
+					false
+					(&mut output)
+					space
+					&name_plan
+					writing))))
 
-	(fn write_c_string_binding
+	(fn write_c_string_binding (params (source &[]u8) (nodes &[]SourceNode) (name i32) (key ScalarExpression) (used bool) (mode u8) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "The defining unit expands a literal once into private backing; other units declare only the immutable shared view.")
-		(params (source &[]u8) (nodes &[]SourceNode) (name i32) (key ScalarExpression) (used bool) (mode u8)
-			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
-		(returns WriteResult)
 		(body
-			(if
+			(if (:eq? mode declared_module_bindings)
 				(@doc "A header needs neither the native literal expansion nor a second backing object.")
-				(mode.eq declared_module_bindings)
 				(then
-					(if used.not (then (return offset)))
-					(let declared (call write_c_string_view_name &source &nodes name key mode (&mut output) offset &name_plan writing))
+					(if used.not?
+						(then (return offset)))
+					(let declared
+						(call write_c_string_view_name
+							&source
+							&nodes
+							name
+							key
+							mode
+							(&mut output)
+							offset
+							&name_plan
+							writing))
 					(return (call c_literal_text &c_binding_end (&mut output) declared writing))))
+
 			(let literal nodes[name.to-u32])
 			(let-mut cursor (call c_literal_text &c_string_backing (&mut output) offset writing))
-			(cursor.set (call write_binding_name &source &nodes
-				name key true (&mut output) cursor &name_plan writing))
-			(cursor.set (call c_literal_text &c_string_array (&mut output) cursor writing))
-			(cursor.set (call write_c_value_name &source literal (&mut output) cursor writing))
-			(cursor.set (call c_literal_text &c_binding_end (&mut output) cursor writing))
-			(cursor.set (call c_literal_text &c_string_limit (&mut output) cursor writing))
-			(cursor.set (call write_binding_name &source &nodes
-				name key true (&mut output) cursor &name_plan writing))
-			(cursor.set (call c_literal_text &c_string_limit_end (&mut output) cursor writing))
-			(if
+			(:set
+				cursor
+				(call write_binding_name
+					&source
+					&nodes
+					name
+					key
+					true
+					(&mut output)
+					cursor
+					&name_plan
+					writing))
+			(:set cursor (call c_literal_text &c_string_array (&mut output) cursor writing))
+			(:set cursor (call write_c_value_name &source literal (&mut output) cursor writing))
+			(:set cursor (call c_literal_text &c_binding_end (&mut output) cursor writing))
+			(:set cursor (call c_literal_text &c_string_limit (&mut output) cursor writing))
+			(:set
+				cursor
+				(call write_binding_name
+					&source
+					&nodes
+					name
+					key
+					true
+					(&mut output)
+					cursor
+					&name_plan
+					writing))
+			(:set cursor (call c_literal_text &c_string_limit_end (&mut output) cursor writing))
+
+			(if used.not?
 				(@doc "Check all selected literals. Only referenced bindings need a Wove slice descriptor.")
-				used.not
 				(then (return cursor)))
-			(cursor.set (call write_c_string_view_name &source &nodes name key mode (&mut output) cursor &name_plan writing))
-			(cursor.set (call c_byte (&mut output) cursor 61u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 123u8 writing))
-			(cursor.set (call write_binding_name &source &nodes
-				name key true (&mut output) cursor &name_plan writing))
-			(cursor.set (call c_literal_text &c_string_length (&mut output) cursor writing))
-			(cursor.set (call write_binding_name &source &nodes
-				name key true (&mut output) cursor &name_plan writing))
+
+			(:set
+				cursor
+				(call write_c_string_view_name
+					&source
+					&nodes
+					name
+					key
+					mode
+					(&mut output)
+					cursor
+					&name_plan
+					writing))
+			(:set cursor (call c_byte (&mut output) cursor 61u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 123u8 writing))
+			(:set
+				cursor
+				(call write_binding_name
+					&source
+					&nodes
+					name
+					key
+					true
+					(&mut output)
+					cursor
+					&name_plan
+					writing))
+			(:set cursor (call c_literal_text &c_string_length (&mut output) cursor writing))
+			(:set
+				cursor
+				(call write_binding_name
+					&source
+					&nodes
+					name
+					key
+					true
+					(&mut output)
+					cursor
+					&name_plan
+					writing))
 			(return (call c_literal_text &c_string_view_end (&mut output) cursor writing))))
 
-	(fn write_binding_view
+	(fn write_binding_view (params (source &[]u8) (nodes &[]SourceNode) (name i32) (key ScalarExpression) (value ScalarExpression) (mode u8) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Use the original asset bytes or the decoded bytes of a checked string literal.")
-		(params (source &[]u8) (nodes &[]SourceNode) (name i32) (key ScalarExpression) (value ScalarExpression) (mode u8)
-			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
-		(returns WriteResult)
 		(body
-			(if
+			(if (call is_static_bytes value/kind)
 				(@doc "A bound embed already points to the exact byte range in the source arena.")
-				(call is_static_bytes value/kind)
-				(then (return (call write_binding_bytes &source &nodes
-					name key &source[value/bytes_start..value/bytes_end] mode
-					(&mut output) offset &name_plan writing))))
+				(then
+					(return
+						(call write_binding_bytes
+							&source
+							&nodes
+							name
+							key
+							&source[value/bytes_start..value/bytes_end]
+							mode
+							(&mut output)
+							offset
+							&name_plan
+							writing))))
+
 			(let start value/start)
 			(let end value/end)
-			(let-mut bytes ([]u8:alloc (end.sub start)))
-			(let decoded (call decode_string &source
-				(Token:new (kind 2u32) (start start) (end end) (error 0u32) (reason 0u32))
-				(&mut bytes)))
-			(return (call write_binding_bytes &source &nodes
-				name key &bytes[0..decoded/written] mode
-				(&mut output) offset &name_plan writing))))
+			(let-mut bytes ([]u8:alloc (:sub end start)))
+			(let decoded
+				(call decode_string
+					&source
+					(Token:new
+						(kind TokenKind:String)
+						(start start)
+						(end end)
+						(error 0u32)
+						(reason 0u32))
+					(&mut bytes)))
+			(return
+				(call write_binding_bytes
+					&source
+					&nodes
+					name
+					key
+					&bytes[0u32..decoded/written]
+					mode
+					(&mut output)
+					offset
+					&name_plan
+					writing))))
 
-	(fn write_typed_binding
+	(fn write_typed_binding (params (source &[]u8) (nodes &[]SourceNode) (name i32) (key ScalarExpression) (value i32) (expressions &[]ScalarExpression) (records &[]ScalarRecord) (mode u8) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Declare or define the checked C object type. Byte views have a separate definition path.")
-		(params (source &[]u8) (nodes &[]SourceNode) (name i32) (key ScalarExpression) (value i32)
-			(expressions &[]ScalarExpression) (records &[]ScalarRecord) (mode u8)
-			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
-		(returns WriteResult)
 		(body
 			(let type expressions[value.to-u32]/type)
-			(let declaring (mode.eq declared_module_bindings))
+			(let declaring (:eq? mode declared_module_bindings))
 			(let-mut start offset)
-			(if
+
+			(if (:and? declaring.not? (call is_record_type type))
 				(@doc "Clang accepts aggregate range initializers under strict flags with this qualifier.")
-				(declaring.not.and (call is_record_type type))
-				(then (start.set (call c_literal_text &c_extension
-					(&mut output) start writing))))
+				(then (:set start (call c_literal_text &c_extension (&mut output) start writing))))
+
 			(let prefix (call open_binding_storage mode (&mut output) start writing))
-			(let typed (call write_value_type &source &nodes
-				&records type (&mut output) prefix &name_plan writing))
+			(let typed
+				(call write_value_type
+					&source
+					&nodes
+					&records
+					type
+					(&mut output)
+					prefix
+					&name_plan
+					writing))
 			(let space (call c_byte (&mut output) typed 32u8 writing))
-			(let named (call write_binding_name &source &nodes
-				name key false (&mut output) space &name_plan writing))
-			(if
+			(let named
+				(call write_binding_name
+					&source
+					&nodes
+					name
+					key
+					false
+					(&mut output)
+					space
+					&name_plan
+					writing))
+
+			(if declaring
 				(@doc "The header needs the exact object type and no initializer or backing bytes.")
-				declaring
-				(then (return (call c_literal_text &c_binding_end
-					(&mut output) named writing))))
+				(then (return (call c_literal_text &c_binding_end (&mut output) named writing))))
+
 			(let equal (call c_byte (&mut output) named 61u8 writing))
-			(let initialized (call write_static_initializer &source &nodes
-				&expressions &records value
-				(&mut output) equal &name_plan writing))
+			(let initialized
+				(call write_static_initializer
+					&source
+					&nodes
+					&expressions
+					&records
+					value
+					(&mut output)
+					equal
+					&name_plan
+					writing))
 			(let end (call c_byte (&mut output) initialized 59u8 writing))
 			(return (call c_byte (&mut output) end 10u8 writing))))
 
-	(fn emits_module_storage
+	(fn emits_module_storage (params (row ScalarStatement) (use ScalarExpression)) (returns bool)
 		(@doc "Select a checked immutable declaration that has at least one generated use.")
-		(params (row ScalarStatement) (use ScalarExpression))
-		(returns bool)
 		(body
-			(return ((row/kind.eq 62u32).and
-				(use/kind.eq 62u32)))))
+			(return (:and? (:eq? row/kind 62u32) (:eq? use/kind 62u32)))))
 
-	(fn binding_has_bytes
+	(fn binding_has_bytes (params (source &[]u8) (value ScalarExpression)) (returns bool)
 		(@doc "Share the existing Wove decoder's nonempty-backing decision with naming and ownership preparation.")
-		(params (source &[]u8) (value ScalarExpression)) (returns bool)
 		(body
-			(if (call is_static_bytes value/kind) (then (return (value/bytes_start.lt value/bytes_end))))
-			(let-mut bytes ([]u8:alloc (value/end.sub value/start)))
-			(let decoded (call decode_string &source
-				(Token:new (kind 2u32) (start value/start) (end value/end) (error 0u32) (reason 0u32)) (&mut bytes)))
-			(return decoded/written.gtz)))
+			(if (call is_static_bytes value/kind)
+				(then (return (:lt? value/bytes_start value/bytes_end))))
+			(let-mut bytes ([]u8:alloc (:sub value/end value/start)))
+			(let decoded
+				(call decode_string
+					&source
+					(Token:new
+						(kind TokenKind:String)
+						(start value/start)
+						(end value/end)
+						(error 0u32)
+						(reason 0u32))
+					(&mut bytes)))
+			(return decoded/written.gtz?)))
 
-	(fn write_module_bindings
+	(fn write_module_bindings (params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (records &[]ScalarRecord) (mode u8) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Emit referenced module declarations or definitions in their original tree order.")
-		(params (source &[]u8) (nodes &[]SourceNode)
-			(statements &[]ScalarStatement) (expressions &[]ScalarExpression)
-			(records &[]ScalarRecord) (mode u8)
-			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
-		(returns WriteResult)
 		(body
-			(return (call write_module_binding_modes &source &nodes
-					&statements &expressions &records mode mode
-					(&mut output) offset &name_plan writing))))
+			(return
+				(call write_module_binding_modes
+					&source
+					&nodes
+					&statements
+					&expressions
+					&records
+					mode
+					mode
+					(&mut output)
+					offset
+					&name_plan
+					writing))))
 
-	(fn write_module_binding_at
+	(fn write_module_binding_at (params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (records &[]ScalarRecord) (index u32) (mode u8) (storage_mode u8) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Render one original checked statement row through the same native/storage decisions used by the complete binding writer.")
-		(params (source &[]u8) (nodes &[]SourceNode)
-			(statements &[]ScalarStatement) (expressions &[]ScalarExpression) (records &[]ScalarRecord)
-			(index u32) (mode u8) (storage_mode u8)
-			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
-			(if (bool:or (index.not-lt statements.len) (index.not-lt expressions.len)) (then (return (call write_failed))))
+			(if (:or? (:not-lt? index statements.len) (:not-lt? index expressions.len))
+				(then (return (call write_failed))))
 			(let-mut cursor offset)
 			(let row statements[index])
-			(let native_string ((row/kind.eq c_constant_binding).and (row/type.eq 34u32)))
-			(if
-				(@doc "The native bridge supplies values and objects without allocating Wove storage.")
-				(native_string.or
-					(((mode.eq static_module_bindings).and
-						(call is_c_value_binding row/kind)).or
-						((mode.eq declared_module_bindings).and
-							((call is_borrowed_c_value row).or
-								((call is_c_integer_constant row).or (call is_writable_c_integer row))))))
-				(then
+			(let native_string (:and? (:eq? row/kind c_constant_binding) (:eq? row/type 34u32)))
 
-					(if
-						(@doc "Native byte strings need one immutable view shared by every Wove alias.")
-						native_string
-						(then (cursor.set (call write_c_string_binding &source &nodes
-							row/target expressions[row/target.to-u32]
-							(u32:eq expressions[index]/kind 62u32) mode
-							(&mut output) cursor &name_plan writing)))
-						(else (cursor.set (call write_c_value_declaration &source &nodes
-							&records row
-							(&mut output) cursor &name_plan writing))))))
 			(if
+				(:or?
+					native_string
+					(:or?
+						(:and?
+							(:eq? mode static_module_bindings)
+							(call is_c_value_binding row/kind))
+						(:and?
+							(:eq? mode declared_module_bindings)
+							(:or?
+								(call is_borrowed_c_value row)
+								(:or?
+									(call is_c_integer_constant row)
+									(call is_writable_c_integer row))))))
+				(@doc "The native bridge supplies values and objects without allocating Wove storage.")
+				(then
+					(if native_string
+						(@doc "Native byte strings need one immutable view shared by every Wove alias.")
+						(then
+							(:set
+								cursor
+								(call write_c_string_binding
+									&source
+									&nodes
+									row/target
+									expressions[row/target.to-u32]
+									(:eq? expressions[index]/kind 62u32)
+									mode
+									(&mut output)
+									cursor
+									&name_plan
+									writing)))
+						(else
+							(:set
+								cursor
+								(call write_c_value_declaration
+									&source
+									&nodes
+									&records
+									row
+									(&mut output)
+									cursor
+									&name_plan
+									writing))))))
+
+			(if (call emits_module_storage row expressions[index])
 				(@doc "Unused immutable storage has no generated references or side effects.")
-				(call emits_module_storage row expressions[index])
 				(then
 					(let name row/target)
 					(let value expressions[row/value.to-u32])
 					(let type value/type)
-					(if
+
+					(if (:and? (:eq? type 34u32) (:ne? storage_mode declared_module_bindings))
 						(@doc "Only the defining unit decodes and emits the backing payload for byte views.")
-						((type.eq 34u32).and
-							(storage_mode.not-eq declared_module_bindings))
-						(then (cursor.set (call write_binding_view &source
-									&nodes name expressions[name.to-u32] value storage_mode
-							(&mut output) cursor &name_plan writing)))
-						(else (cursor.set (call write_typed_binding &source &nodes
-									name expressions[name.to-u32] row/value &expressions &records storage_mode
-							(&mut output) cursor &name_plan writing))))))
+						(then
+							(:set
+								cursor
+								(call write_binding_view
+									&source
+									&nodes
+									name
+									expressions[name.to-u32]
+									value
+									storage_mode
+									(&mut output)
+									cursor
+									&name_plan
+									writing)))
+						(else
+							(:set
+								cursor
+								(call write_typed_binding
+									&source
+									&nodes
+									name
+									expressions[name.to-u32]
+									row/value
+									&expressions
+									&records
+									storage_mode
+									(&mut output)
+									cursor
+									&name_plan
+									writing))))))
+
 			(return cursor)))
 
-	(fn write_module_binding_modes
+	(fn write_module_binding_modes (params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (records &[]ScalarRecord) (mode u8) (storage_mode u8) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Select Wove storage linkage independently of native value contracts in the original context.")
-		(params (source &[]u8) (nodes &[]SourceNode)
-			(statements &[]ScalarStatement) (expressions &[]ScalarExpression)
-			(records &[]ScalarRecord) (mode u8) (storage_mode u8)
-			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
-		(returns WriteResult)
 		(body
 			(let-mut cursor offset)
 			(let-mut index 0i32)
-			(while
+
+			(while (:lt? index statements.len.to-i32)
 				(@doc "The checked declaration row and its use mark select the only C definition.")
-				(index.lt statements.len.to-i32)
 				(body
-					(cursor.set (call write_module_binding_at &source &nodes &statements &expressions &records
-						index.to-u32 mode storage_mode (&mut output) cursor &name_plan writing))
-					(index.set index.inc)))
+					(:set
+						cursor
+						(call write_module_binding_at
+							&source
+							&nodes
+							&statements
+							&expressions
+							&records
+							index.to-u32
+							mode
+							storage_mode
+							(&mut output)
+							cursor
+							&name_plan
+							writing))
+					(:set index index.inc)))
+
 			(return cursor))))
