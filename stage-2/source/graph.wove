@@ -1287,7 +1287,13 @@
 			(return (call graph_read target 0u32 0u32 0u32))))
 
 	(fn resolve_disk_edge (params (file i32) (edge GraphUse) (edges &[]DiskEdge)) (returns GraphRead)
-		(@doc "Use the disk loader's target for this exact source use. An absent row requests a load.")
+		(@doc "Keep standalone disk targets on the original full-prefix first-match search, including duplicate keys.")
+		(body
+			(let-mut hint -1i32)
+			(return (call resolve_disk_edge_with_hint file edge &edges (&mut hint)))))
+
+	(fn resolve_disk_edge_with_hint (params (file i32) (edge GraphUse) (edges &[]DiskEdge) (hint (mut i32))) (returns GraphRead)
+		(@doc "Use a local exact-key hint only for a loader-owned prefix whose producer has proved key uniqueness. Negative hints preserve standalone first-match behavior; a mismatch always restarts the full scan.")
 		(body
 			(let error edge/error)
 
@@ -1301,6 +1307,15 @@
 
 			(let-mut index 0i32)
 
+			(if (:and (:not-ltz hint) (:lt (:to-u32 hint) (:len edges)))
+				(@doc "A hint belongs only to this borrowed prefix; bounds and the complete original key are checked before using it.")
+				(then
+					(let candidate edges[(:to-u32 hint)])
+
+					(if (:and (:eq candidate/file file) (:eq candidate/start edge/start))
+						(@doc "Only producer uniqueness makes an exact hinted key equivalent to the original first match.")
+						(then (:set index hint)))))
+
 			(while (:lt index (:to-i32 (:len edges)))
 				(@doc "Bind by the importing file and use span, independently of lexical path spelling.")
 				(body
@@ -1309,6 +1324,10 @@
 					(if (:and (:eq target/file file) (:eq target/start edge/start))
 						(@doc "A published disk edge supplies the row of a canonical provider.")
 						(then
+							(if (:not-ltz hint)
+								(@doc "Remember the next physical row only within the current resolver call; standalone searches leave the disabled sentinel unchanged.")
+								(then (:set hint (:inc index))))
+
 							(if (:gtz target/error)
 								(@doc "A failed disk read is already known. Keep its diagnostic distinct from an unresolved edge.")
 								(then
@@ -1334,6 +1353,15 @@
 			(if disk
 				(@doc "Disk targets are keyed by the original use within the importing file.")
 				(then (return (call resolve_disk_edge file edge &edges))))
+
+			(return (call resolve_edge &arena &files &source path edge))))
+
+	(fn resolve_graph_edge_with_hint (params (arena &[]u8) (files &[]SuppliedFile) (source &[]u8) (file i32) (path i32) (edge GraphUse) (disk bool) (edges &[]DiskEdge) (hint (mut i32))) (returns GraphRead)
+		(@doc "Resolve a loader-owned edge through the local cursor while retaining ordinary virtual-path resolution.")
+		(body
+			(if disk
+				(@doc "Disk targets are keyed by the original use within the importing file.")
+				(then (return (call resolve_disk_edge_with_hint file edge &edges (&mut hint)))))
 
 			(return (call resolve_edge &arena &files &source path edge))))
 
@@ -3149,6 +3177,53 @@
 					&flags))))
 
 	(fn resolve_disk_graph (params (arena &[]u8) (files &[]SuppliedFile) (entry i32) (context SelectionContext) (modules (mut []GraphModule)) (bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector)) (edges &[]DiskEdge) (progress (mut []GraphProgress)) (facts (mut SourceFacts)) (recover bool) (flags &[]u8)) (returns GraphResult)
+		(@doc "Resolve externally supplied edge prefixes with unchanged full-prefix first-match semantics.")
+		(body
+			(let-mut hint -1i32)
+			(return
+				(call resolve_disk_graph_with_hint
+					&arena
+					&files
+					entry
+					context
+					(&mut modules)
+					(&mut bindings)
+					(&mut uses)
+					(&mut selectors)
+					&edges
+					(&mut progress)
+					(&mut facts)
+					recover
+					&flags
+					(&mut hint)))))
+
+	(fn resolve_loader_disk_graph (params (arena &[]u8) (files &[]SuppliedFile) (entry i32) (context SelectionContext) (modules (mut []GraphModule)) (bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector)) (edges &[]DiskEdge) (progress (mut []GraphProgress)) (facts (mut SourceFacts)) (recover bool) (flags &[]u8)) (returns GraphResult)
+		(@doc "Borrow the canonical loader's unique append-only edge prefix with a cursor that cannot survive this call. Discovery starts at the last appended request; a new binding pass starts at zero.")
+		(body
+			(let-mut hint 0i32)
+
+			(if (:and (:not progress[0u32]/binding) (:gtz (:len edges)))
+				(@doc "Only a resumed discovery request is expected to match the newest published row; exact-key validation still controls use.")
+				(then (:set hint (:dec (:to-i32 (:len edges))))))
+
+			(return
+				(call resolve_disk_graph_with_hint
+					&arena
+					&files
+					entry
+					context
+					(&mut modules)
+					(&mut bindings)
+					(&mut uses)
+					(&mut selectors)
+					&edges
+					(&mut progress)
+					(&mut facts)
+					recover
+					&flags
+					(&mut hint)))))
+
+	(fn resolve_disk_graph_with_hint (params (arena &[]u8) (files &[]SuppliedFile) (entry i32) (context SelectionContext) (modules (mut []GraphModule)) (bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector)) (edges &[]DiskEdge) (progress (mut []GraphProgress)) (facts (mut SourceFacts)) (recover bool) (flags &[]u8) (hint (mut i32))) (returns GraphResult)
 		(@doc `Continue the depth-first disk walk or request the first active use with no cached target.
 
 		The caller keeps the progress cell and initialized rows across requests and
@@ -3162,7 +3237,7 @@
 				(@doc "Resolve Wove imports before validating C header operations against the complete file table.")
 				(then
 					(let loaded
-						(call walk_graph
+						(call walk_graph_with_hint
 							&arena
 							&files
 							entry
@@ -3177,11 +3252,16 @@
 							&edges
 							(&mut progress)
 							(&mut facts)
-							&flags))
+							&flags
+							(&mut hint)))
 
 					(if (:gtz loaded/error)
 						(@doc "The resolver can resume after the driver appends the requested edge or reserves space.")
 						(then (return loaded)))
+
+					(if (:not-ltz hint)
+						(@doc "A header-aware traversal starts from the same immutable prefix at row zero instead of inheriting discovery's final cursor.")
+						(then (:set hint 0i32)))
 
 					(call save_graph_progress
 						(&mut progress)
@@ -3196,7 +3276,7 @@
 						0i32)))
 
 			(return
-				(call walk_graph
+				(call walk_graph_with_hint
 					&arena
 					&files
 					entry
@@ -3211,7 +3291,8 @@
 					&edges
 					(&mut progress)
 					(&mut facts)
-					&flags))))
+					&flags
+					(&mut hint)))))
 
 	(fn save_graph_progress (params (progress (mut []GraphProgress)) (files i32) (binding bool) (current i32) (pending_path i32) (pending_parent i32) (modules i32) (bindings i32) (uses i32) (selectors i32)) (returns void)
 		(@doc "Checkpoint table prefixes and the current operation so a short attempt can be retried in place.")
@@ -3254,6 +3335,29 @@
 			(return (call graph_result context reached partial file start end error))))
 
 	(fn walk_graph (params (arena &[]u8) (files &[]SuppliedFile) (entry i32) (context SelectionContext) (modules (mut []GraphModule)) (bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector)) (disk bool) (loading bool) (recover bool) (edges &[]DiskEdge) (progress (mut []GraphProgress)) (facts (mut SourceFacts)) (flags &[]u8)) (returns GraphResult)
+		(@doc "Preserve standalone supplied-graph traversal without asserting unique disk-edge provenance.")
+		(body
+			(let-mut hint -1i32)
+			(return
+				(call walk_graph_with_hint
+					&arena
+					&files
+					entry
+					context
+					(&mut modules)
+					(&mut bindings)
+					(&mut uses)
+					(&mut selectors)
+					disk
+					loading
+					recover
+					&edges
+					(&mut progress)
+					(&mut facts)
+					&flags
+					(&mut hint)))))
+
+	(fn walk_graph_with_hint (params (arena &[]u8) (files &[]SuppliedFile) (entry i32) (context SelectionContext) (modules (mut []GraphModule)) (bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector)) (disk bool) (loading bool) (recover bool) (edges &[]DiskEdge) (progress (mut []GraphProgress)) (facts (mut SourceFacts)) (flags &[]u8) (hint (mut i32))) (returns GraphResult)
 		(@doc `Resolve the reachable graph and publish file-local function bindings.
 
 		Entry is a supplied path row. The module table has room for every supplied
@@ -3608,7 +3712,7 @@
 								(else
 									(let disk_edge (:and disk (:not file/bundled)))
 									(let resolved
-										(call resolve_graph_edge
+										(call resolve_graph_edge_with_hint
 											&arena
 											&files
 											&arena[source_start..source_end]
@@ -3616,7 +3720,8 @@
 											frame/path
 											edge
 											disk_edge
-											&edges))
+											&edges
+											(&mut hint)))
 
 									(if
 										(:and
