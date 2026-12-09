@@ -290,6 +290,15 @@ The existing field-invariant applicability rules also apply to these views.
 Mutable view fields, borrowed type arguments, and native/enum view-field transports
 keep their existing restrictions.
 
+A supported owning field can be moved out of a local struct that also retains
+readonly views. Other fields remain usable and keep their original backing
+loans. The taken field cannot be read or moved again until an exact typed
+replacement succeeds. Replacing it preserves disjoint fields, including across
+nested static field paths; moving the whole struct requires every owning field
+to be available on every reachable path. These rules also apply when the taken
+field owns an array of readonly records. Existing reference, indexed-place,
+exclusive Carrier and result-origin restrictions still apply.
+
 An enum with an owning payload can be stored in a struct field, fixed array,
 or heap array. Initialize it from a fresh value or an explicit move; owning
 enums remain noncopyable. A consuming match extracts the active payload. A

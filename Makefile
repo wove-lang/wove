@@ -589,6 +589,13 @@ $(STAGE2)/provenance/leaf: tests/stage-2/provenance_sets/leaf.wove stage-2/scala
 		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
 		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
 
+# Preserve certified partial record domains without inventing fields, origins or whole-value completeness.
+$(STAGE2)/provenance/partial-record: tests/stage-2/provenance_sets/partial_record.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags \
+		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
+		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
 # Assemble checked nominal fields from current operand snapshots and reject incomplete receiver extraction.
 $(STAGE2)/provenance/record: tests/stage-2/provenance_sets/record.wove stage-2/scalar/provenance/record.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	mkdir -p "$(@D)"
@@ -1461,6 +1468,15 @@ $(STAGE2)/retention/closure: tests/stage-2/retention/closure.wove $(TEST_COMPILE
 	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags \
 		--cflag=-std=c11 --cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
 		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
+
+# Keep exact partial-field transfer cleanup separate from representation-domain controls.
+.PHONY: test-native-partial-owner-fields
+test-native-partial-owner-fields: $(TEST_COMPILER) $(STAGE2)/provenance/partial-record
+	@status=0; "$(STAGE2)/provenance/partial-record" || status=$$?; test "$$status" -eq 42
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"$(NATIVE_CLI_FIXTURES)/partial-owner-fields/tracked.tsv" "$(STAGE2)/partial-owner-fields-ledgers"
+NATIVE_CLI_WORK += test-native-partial-owner-fields
 
 # Check dependent generic field cleanup and authored field/type identity with the normal final compiler.
 .PHONY: test-native-dependent-generic-fields

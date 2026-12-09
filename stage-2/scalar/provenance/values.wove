@@ -4,7 +4,7 @@
 	(@doc "Retain immutable checked component facts separately from live storage captures; only flow transfers resolve the latter.")
 
 	(use wove-file "./sets.wove" (only (type OriginSets) (value unknown_origin_set) new_origin_sets known_origin_set singleton_origin_set join_origin_sets))
-	(use wove-file "../records.wove" (only is_place_reference is_mutable_place_reference place_reference_code))
+	(use wove-file "../records.wove" (only is_record_type is_place_reference is_mutable_place_reference place_reference_code))
 	(use wove-file "./result_bounds.wove" (only (type ResultBounds) new_result_bounds))
 
 	(let unknown_inline_elements 0u8)
@@ -28,12 +28,13 @@
 			(value u32)))
 
 	(struct ValueProvenance
-		(@doc "Direct origins describe this value’s actual backing; passive loans retain restrictive histories without capability or backing authority. Summaries retain both domains, exact inline children and live heap references. Element zero makes no array-shape assertion; a nonzero element distinguishes possible inline contents from no inline elements. Checked shape is an independent typed-construction premise, not permission to copy, store or escape. Value zero is unknown, never proven empty.")
+		(@doc "Direct origins describe this value’s actual backing; passive loans retain restrictive histories without capability or backing authority. Summaries retain both domains, exact inline children and live heap references. Element zero makes no array-shape assertion; a nonzero element distinguishes possible inline contents from no inline elements. Checked shape is an independent typed-construction premise, not permission to copy, store or escape. Record fields -1 carries no structural certificate; a nonnegative exact canonical field domain can represent a checked partial record without proving whole-value completeness. Value zero is unknown, never proven empty.")
 		(fields
 			(type u32)
 			(element u32)
 			(inline_state u8)
 			(checked_shape bool)
+			(record_fields i32)
 			(direct_loans LoanOrigins)
 			(passive_loans LoanOrigins)
 			(direct_storage StorageOrigins)
@@ -60,6 +61,7 @@
 					(element 0u32)
 					(inline_state unknown_inline_elements)
 					(checked_shape false)
+					(record_fields -1i32)
 					(direct_loans (LoanOrigins:new (identity unknown_origin_set)))
 					(passive_loans (LoanOrigins:new (identity unknown_origin_set)))
 					(direct_storage (StorageOrigins:new (identity unknown_origin_set)))
@@ -126,7 +128,41 @@
 	(fn intern_provenance_shape_history (params (values (mut ProvenanceValues)) (type u32) (element u32) (inline_state u8) (checked bool) (direct_loans LoanOrigins) (direct_storage StorageOrigins) (passive_loans LoanOrigins) (components &[]ValueComponent)) (returns u32)
 		(@doc "Intern caller-supplied checked shape facts, preserving unknown children, inline-array initialization state and separately typed origin domains. Interning alone does not establish a complete checked type shape.")
 		(body
+			(return
+				(call intern_provenance_shape_domain
+					(&mut values)
+					type
+					element
+					inline_state
+					checked
+					-1i32
+					direct_loans
+					direct_storage
+					passive_loans
+					&components))))
+
+	(fn intern_provenance_shape_domain (params (values (mut ProvenanceValues)) (type u32) (element u32) (inline_state u8) (checked bool) (record_fields i32) (direct_loans LoanOrigins) (direct_storage StorageOrigins) (passive_loans LoanOrigins) (components &[]ValueComponent)) (returns u32)
+		(@doc "Intern caller-supplied checked shape facts, preserving unknown children, inline-array initialization state and separately typed origin domains. The explicit record domain is supplied only by canonical constructor or proof-preserving current-component factories; interning grants no availability or lifetime authority.")
+		(body
 			(if (:eqz type)
+				(then (return 0u32)))
+
+			(if (:lt record_fields -1i32)
+				(@doc "Only absent certification or a real nonnegative record field domain is representable.")
+				(then (return 0u32)))
+
+			(if
+				(:and
+					(:not-ltz record_fields)
+					(:or (:not-eqz element) (:not (call is_record_type type))))
+				(@doc "Only an actual nominal record code can carry a field domain; array summaries, scalars and references keep their separate representation roles.")
+				(then (return 0u32)))
+
+			(if
+				(:and
+					(:and (:not-ltz record_fields) checked)
+					(:not-eq (:len components) (:to-u32 record_fields)))
+				(@doc "A complete certified record must represent every required field; partial structure alone cannot supply checked shape.")
 				(then (return 0u32)))
 
 			(if
@@ -156,6 +192,20 @@
 					(let child components[index])
 					(if (:or (:not-gt child/key previous) (:not-lt child/value count))
 						(then (return 0u32)))
+
+					(if (:not-ltz record_fields)
+						(@doc "Certified present components use only exact canonical field ordinals and actual typed children. Missing fields are absent, never fabricated empty children.")
+						(then
+							(if (:or (:ltz child/key) (:not-lt child/key record_fields))
+								(@doc "A duplicate, negative or out-of-domain member cannot certify a nominal record structure.")
+								(then (return 0u32)))
+
+							(let fact (call provenance_value &values child/value))
+
+							(if (:or (:eqz fact/type) (:and checked (:not fact/checked_shape)))
+								(@doc "A complete record requires every actual child complete; a partial certificate still cannot invent a typed child from unknown zero.")
+								(then (return 0u32)))))
+
 					(set previous child/key)))
 
 			(if (:eqz element)
@@ -201,7 +251,9 @@
 							(:and (:eq row/type type) (:eq row/element element))
 							(:and
 								(:and
-									(:eq row/inline_state inline_state)
+									(:and
+										(:eq row/inline_state inline_state)
+										(:eq row/record_fields record_fields))
 									(if checked
 										(then row/checked_shape)
 										(else (:not row/checked_shape))))
@@ -252,6 +304,7 @@
 					(element element)
 					(inline_state inline_state)
 					(checked_shape checked)
+					(record_fields record_fields)
 					(direct_loans direct_loans)
 					(passive_loans passive_loans)
 					(direct_storage direct_storage)
@@ -299,12 +352,13 @@
 					(:push components (call provenance_component &values (:add row/first index)))))
 
 			(return
-				(call intern_provenance_shape_history
+				(call intern_provenance_shape_domain
 					(&mut values)
 					row/type
 					row/element
 					row/inline_state
 					row/checked_shape
+					row/record_fields
 					row/direct_loans
 					row/direct_storage
 					passive
@@ -338,12 +392,13 @@
 					(:push components (call provenance_component &values (:add row/first index)))))
 
 			(return
-				(call intern_provenance_shape_history
+				(call intern_provenance_shape_domain
 					(&mut values)
 					row/type
 					row/element
 					row/inline_state
 					true
+					row/record_fields
 					row/direct_loans
 					row/direct_storage
 					row/passive_loans
@@ -446,6 +501,218 @@
 
 			(return 0u32)))
 
+	(fn complete_record_components (params (values &ProvenanceValues) (components &[]ValueComponent) (fields i32)) (returns bool)
+		(@doc "Derive whole-record completeness from every actual required ordinal and its complete child, independently of structural certification and ordered access permission.")
+		(body
+			(if (:or (:ltz fields) (:not-eq (:len components) (:to-u32 fields)))
+				(@doc "A partial field interval cannot prove a complete initialized record.")
+				(then (return false)))
+
+			(for (let index) (range 0u32 (:len components))
+				(@doc "Completeness requires exactly the canonical ordinal sequence and every real initialized child.")
+				(body
+					(let component components[index])
+					(let child (call provenance_value &values component/value))
+
+					(if (:or (:not-eq component/key (:to-i32 index)) (:not child/checked_shape))
+						(@doc "A gap, different key or incomplete child keeps the whole value incomplete.")
+						(then (return false)))))
+
+			(return true)))
+
+	(fn certify_record_structure (params (values (mut ProvenanceValues)) (identity u32) (fields i32)) (returns u32)
+		(@doc "Retain the exact registered field domain only after a canonical constructor has proved a complete initialized value. Raw sparse metadata cannot acquire this certificate.")
+		(body
+			(let row (call provenance_value &values identity))
+
+			(if (:or (:not row/checked_shape) (:not-eqz row/element))
+				(@doc "Only an already complete nonarray constructor can seed the record structure premise.")
+				(then (return 0u32)))
+
+			(let-mut components ([]ValueComponent:alloc row/count))
+
+			(for (let index) (range 0u32 row/count)
+				(@doc "Certification preserves the actual canonical constructor children without filling a missing slot.")
+				(body
+					(:set
+						components
+						index
+						(call provenance_component &values (:add row/first index)))))
+
+			(if (:not (call complete_record_components &values &components fields))
+				(@doc "The caller's registered domain must agree with the complete original field interval.")
+				(then (return 0u32)))
+
+			(return
+				(call intern_provenance_shape_domain
+					(&mut values)
+					row/type
+					0u32
+					0u8
+					true
+					fields
+					row/direct_loans
+					row/direct_storage
+					row/passive_loans
+					&components))))
+
+	(fn preserve_record_structure (params (values (mut ProvenanceValues)) (identity u32) (source u32)) (returns u32)
+		(@doc "Copy an existing structural certificate across an exact proof-preserving origin/history attachment. This cannot certify a different nominal type, changed field or raw sparse predecessor.")
+		(body
+			(let prior (call provenance_value &values source))
+
+			(if (:ltz prior/record_fields)
+				(@doc "An uncertified predecessor supplies no new record premise.")
+				(then (return identity)))
+
+			(let row (call provenance_value &values identity))
+
+			(if
+				(:or
+					(:not-eq row/type prior/type)
+					(:or (:not-eqz row/element) (:not-eq row/count prior/count)))
+				(@doc "Structural proof follows only the exact existing nominal representation and component interval.")
+				(then (return 0u32)))
+
+			(let-mut components ([]ValueComponent:alloc row/count))
+
+			(for (let index) (range 0u32 row/count)
+				(@doc "Every original key and child identity must survive this attachment unchanged.")
+				(body
+					(let before (call provenance_component &values (:add prior/first index)))
+					(let after (call provenance_component &values (:add row/first index)))
+
+					(if (:or (:not-eq before/key after/key) (:not-eq before/value after/value))
+						(@doc "A component mutation needs its own accepted take or assignment factory.")
+						(then (return 0u32)))
+
+					(:set components index after)))
+
+			(return
+				(call intern_provenance_shape_domain
+					(&mut values)
+					row/type
+					0u32
+					0u8
+					row/checked_shape
+					prior/record_fields
+					row/direct_loans
+					row/direct_storage
+					row/passive_loans
+					&components))))
+
+	(fn take_record_component_value (params (values (mut ProvenanceValues)) (identity u32) (key i32) (expected u32)) (returns u32)
+		(@doc "After an accepted exact field take, remove only that actual complete child from a certified current record. Remaining siblings and direct origins survive; no empty child or whole-value completeness is invented.")
+		(body
+			(let row (call provenance_value &values identity))
+
+			(if (:or (:ltz row/record_fields) (:or (:ltz key) (:not-lt key row/record_fields)))
+				(@doc "Only an actual registered ordinal of an already certified current record can be retired.")
+				(then (return 0u32)))
+
+			(let selected
+				(call provenance_value &values (call lookup_component_value &values identity key)))
+
+			(if
+				(:or
+					(:eqz expected)
+					(:or (:not-eq selected/type expected) (:not selected/checked_shape)))
+				(@doc "A missing, differently typed or incomplete child cannot supply a valid whole-field move.")
+				(then (return 0u32)))
+
+			(let-mut components ([]ValueComponent:alloc 0u32))
+
+			(for (let index) (range 0u32 row/count)
+				(@doc "Only the selected component disappears; each live sibling keeps its exact original immutable fact.")
+				(body
+					(let component (call provenance_component &values (:add row/first index)))
+
+					(if (:not-eq component/key key)
+						(@doc "The removed field has no placeholder that could look initialized or loan-free.")
+						(then (:push components component)))))
+
+			(return
+				(call intern_provenance_shape_domain
+					(&mut values)
+					row/type
+					0u32
+					0u8
+					false
+					row/record_fields
+					row/direct_loans
+					row/direct_storage
+					row/passive_loans
+					&components))))
+
+	(fn put_record_component_value (params (values (mut ProvenanceValues)) (identity u32) (key i32) (expected u32) (incoming u32)) (returns u32)
+		(@doc "Mirror an accepted exact field assignment or ancestor reconstruction in a certified current record. Restore only the actual canonical child and derive complete value shape from all required children.")
+		(body
+			(let row (call provenance_value &values identity))
+			(let child (call provenance_value &values incoming))
+
+			(if (:or (:ltz row/record_fields) (:or (:ltz key) (:not-lt key row/record_fields)))
+				(@doc "A raw or out-of-domain interval cannot acquire structure through an arbitrary component write.")
+				(then (return 0u32)))
+
+			(if
+				(:or
+					(:eqz expected)
+					(:or
+						(:not-eq child/type expected)
+						(:and (:not child/checked_shape) (:ltz child/record_fields))))
+				(@doc "A reconstructed ancestor may retain a certified partial child; an unrepresented or differently typed value supplies no field proof.")
+				(then (return 0u32)))
+
+			(let previous (call lookup_component_value &values identity key))
+
+			(if (:not-eqz previous)
+				(@doc "Replacing a present member must agree with its exact original canonical field type.")
+				(then
+					(let old (call provenance_value &values previous))
+
+					(if (:not-eq old/type expected)
+						(@doc "A coincident field key does not permit nominal retagging.")
+						(then (return 0u32)))))
+
+			(let-mut inserted false)
+			(let-mut components ([]ValueComponent:alloc 0u32))
+
+			(for (let index) (range 0u32 row/count)
+				(@doc "Rebuild the canonical ordered interval, preserving every disjoint current sibling rather than an earlier evaluated parent snapshot.")
+				(body
+					(let component (call provenance_component &values (:add row/first index)))
+
+					(if (:and (:not inserted) (:gt component/key key))
+						(@doc "A previously taken member returns at its original ordinal before the next present sibling.")
+						(then
+							(:push components (ValueComponent:new (key key) (value incoming)))
+							(set inserted true)))
+
+					(if (:eq component/key key)
+						(@doc "An existing exact member is replaced once after the checked right-hand side completes.")
+						(then
+							(:push components (ValueComponent:new (key key) (value incoming)))
+							(set inserted true))
+						(else (:push components component)))))
+
+			(if (:not inserted)
+				(@doc "Restoring the final or only field appends it without manufacturing any other member.")
+				(then (:push components (ValueComponent:new (key key) (value incoming)))))
+
+			(let complete (call complete_record_components &values &components row/record_fields))
+			(return
+				(call intern_provenance_shape_domain
+					(&mut values)
+					row/type
+					0u32
+					0u8
+					complete
+					row/record_fields
+					row/direct_loans
+					row/direct_storage
+					row/passive_loans
+					&components))))
+
 	(fn replace_component_value (params (values (mut ProvenanceValues)) (identity u32) (key i32) (replacement u32)) (returns u32)
 		(@doc "Strongly replace an exactly overwritten field while retaining prior immutable copies. Partial array writes and ambiguous heap targets require a weak join in the ordered transfer.")
 		(body
@@ -454,6 +721,26 @@
 			(if (:or (:eqz row/type) (:or (:not-eqz row/element) (:ltz key)))
 				(@doc "The conservative array element key is never a strongly replaceable field; its existing possible values require the dedicated weak transfer.")
 				(then (return 0u32)))
+
+			(if (:not-ltz row/record_fields)
+				(@doc "A present certified record member preserves its original structural premise through the same exact current-component factory; absent fields need an accepted assignment with their explicit checked type.")
+				(then
+					(let before
+						(call provenance_value
+							&values
+							(call lookup_component_value &values identity key)))
+
+					(if (:eqz before/type)
+						(@doc "This existing-member API cannot restore a missing field by guessing its type.")
+						(then (return 0u32)))
+
+					(return
+						(call put_record_component_value
+							(&mut values)
+							identity
+							key
+							before/type
+							replacement))))
 
 			(let-mut found false)
 			(let-mut components ([]ValueComponent:alloc 0u32))
@@ -678,6 +965,71 @@
 					(StorageOrigins:new (identity storage))
 					&components))))
 
+	(fn join_record_component_values (params (values (mut ProvenanceValues)) (left ValueProvenance) (right ValueProvenance) (loans LoanOrigins) (storage StorageOrigins) (remaining u32)) (returns u32)
+		(@doc "Join two compatible certified current record structures. Only fields present on both reachable predecessors remain represented; the existing checked control facts still own availability and no unknown input gains certification.")
+		(body
+			(if (:or (:ltz left/record_fields) (:not-eq left/record_fields right/record_fields))
+				(@doc "A raw or incompatible predecessor cannot provide the same exact registered field domain.")
+				(then (return 0u32)))
+
+			(let-mut first 0u32)
+			(let-mut second 0u32)
+			(let-mut components ([]ValueComponent:alloc 0u32))
+
+			(while (:and (:lt first left/count) (:lt second right/count))
+				(@doc "Intersect exact present ordinals. A field taken on any reachable path cannot become definitely present through its sibling branch.")
+				(body
+					(let a (call provenance_component &values (:add left/first first)))
+					(let b (call provenance_component &values (:add right/first second)))
+
+					(if (:lt a/key b/key)
+						(@doc "This left-only field is unavailable on the right predecessor.")
+						(then
+							(set first (:inc first))
+							(continue)))
+
+					(if (:lt b/key a/key)
+						(@doc "This right-only field is unavailable on the left predecessor.")
+						(then
+							(set second (:inc second))
+							(continue)))
+
+					(let x (call provenance_value &values a/value))
+					(let y (call provenance_value &values b/value))
+
+					(if (:or (:eqz x/type) (:not-eq x/type y/type))
+						(@doc "The same ordinal must retain the exact original checked child type on every predecessor.")
+						(then (return 0u32)))
+
+					(let joined
+						(call join_component_values (&mut values) a/value b/value (:dec remaining)))
+					(let fact (call provenance_value &values joined))
+
+					(if (:not-eq fact/type x/type)
+						(@doc "A failed child join cannot certify a fabricated initialized or empty member.")
+						(then (return 0u32)))
+
+					(:push components (ValueComponent:new (key a/key) (value joined)))
+					(set first (:inc first))
+					(set second (:inc second))))
+
+			(let complete
+				(:and
+					(:and left/checked_shape right/checked_shape)
+					(call complete_record_components &values &components left/record_fields)))
+			(return
+				(call intern_provenance_shape_domain
+					(&mut values)
+					left/type
+					0u32
+					0u8
+					complete
+					left/record_fields
+					loans
+					storage
+					(LoanOrigins:new (identity 0u32))
+					&components))))
+
 	(fn join_component_values_unchecked (params (values (mut ProvenanceValues)) (left u32) (right u32) (remaining u32)) (returns u32)
 		(@doc "Join one acyclic inline component graph; stable heap IDs remain leaves and are never expanded into mutable storage captures here.")
 		(body
@@ -720,6 +1072,18 @@
 				(then
 					(return
 						(call join_inline_array_values
+							(&mut values)
+							a
+							b
+							(LoanOrigins:new (identity loans))
+							(StorageOrigins:new (identity storage))
+							remaining))))
+
+			(if (:and (:not-ltz a/record_fields) (:not-ltz b/record_fields))
+				(@doc "Compatible certified partial records use their exact present-member intersection; raw metadata stays on the original unknown-preserving join path.")
+				(then
+					(return
+						(call join_record_component_values
 							(&mut values)
 							a
 							b
