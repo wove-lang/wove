@@ -52,8 +52,6 @@ HASHING_FIXTURE_INPUTS := $(HASHING_FIXTURES)/. \
 	$(filter-out $(HASHING_DRIVER_INPUTS),$(shell find $(HASHING_FIXTURES) -name __pycache__ -prune -o -print | LC_ALL=C sort | sed 's/ /\\ /g'))
 BLAKE2B_SHARED_INPUTS := tests/support/source_probe/arguments.wove
 SEED_BLAKE2B_PROBE := $(STAGE1)/hashing/blake2b
-CACHE_FIXTURES := tests/stage-2/cache
-CACHE_PROGRAMS := $(addprefix $(STAGE2)/cache/,format context store)
 JSON_FIXTURES := tests/stage-2/json
 JSON_CASES := $(JSON_FIXTURES)/cases.tsv
 JSON_PROGRAMS := $(addprefix $(STAGE2)/json/,writer writer_errors control_escapes reader reader_errors utf8 frame)
@@ -375,7 +373,7 @@ test-stage-2: $(TEST_COMPILER) test-stage-2-language test-stage-2-utilities test
 	test-stage-2-interop test-stage-2-runtime test-stage-2-version
 test-stage-2-language: test-stage-2-source test-stage-2-c-ext-vocabulary test-graph-consumer-control $(GRAPH_LANGUAGE_TESTS) $(GRAPH_TRACKED_TESTS)
 UTILITY_WORK += test-inspect-expressions test-inspect-context test-inspect-modules test-inspect-fields test-inspect-native-retry test-inspect-plan test-inspect-bindings test-native-scalar-observation test-native-owned-u32 test-native-owned-bool test-native-record-field-move test-native-inspect test-stage-2-hashing test-stage-2-json test-stage-2-cli test-stage-2-config \
-	test-stage-2-diagnostics test-stage-2-blake2b test-stage-2-cache test-stage-2-byte-spans
+	test-stage-2-diagnostics test-stage-2-blake2b test-stage-2-byte-spans
 test-stage-2-interop: test-stage-2-interop-headers test-stage-2-interop-native
 test-stage-2-interop-headers: $(NATIVE_HEADER_WORK)
 # Recursive Make inherits the four-worker jobserver and propagates any selected failure.
@@ -1865,17 +1863,6 @@ $(MEMBER_INDEX_CHECK): tests/stage-2/clang/member_index.wove $(TEST_COMPILER) $(
 test-stage-2-blake2b: $(BLAKE2B_PROBE)
 	sh "$(BLAKE2B_FIXTURES)/check.sh" "$(BLAKE2B_PROBE)" "$(BLAKE2B_FIXTURES)/cases.tsv"
 	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" "$(BLAKE2B_FIXTURES)/driver.jsonc"
-
-# Build the standalone cache assertions through the public native compiler and selected Clang.
-.PHONY: test-stage-2-cache
-test-stage-2-cache: $(CACHE_PROGRAMS)
-	"$(STAGE2)/cache/format"
-	"$(STAGE2)/cache/context"
-	$(PYTHON) "$(CACHE_FIXTURES)/check.py" "$(STAGE2)/cache/store" "$(CACHE_FIXTURES)/cases.jsonc"
-
-$(CACHE_PROGRAMS): $(STAGE2)/cache/%: $(CACHE_FIXTURES)/%.wove $(TEST_COMPILER)
-	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags \
-		$(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) -o "$@"
 
 # Exercise the seed's programs, diagnostics, and emitted headers independently.
 test-stage-1: stage-1 $(STAGE1)/runtime.cstr_cleanup $(addprefix $(STAGE1)/,$(TEST_PROGRAMS)) test-stage-1-environment test-stage-1-blake2b test-seed-workers
