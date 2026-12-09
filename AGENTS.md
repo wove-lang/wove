@@ -47,6 +47,12 @@ Split reusable logic into focused modules. Organize related modules in
 directories named for their purpose, with short module filenames inside
 each group. For example, keep the Stage 2 scanner in `stage-2/source/scan.wove`.
 
+Keep fixed generated C scaffolding in embedded template files with explicit
+insertion points for Wove-prepared data. Do not store boilerplate C functions,
+declarations or control-flow blocks in Wove string literals or reconstruct that
+fixed scaffold byte by byte. Ordinary IR-driven punctuation, operators, names,
+literals and statements remain emitter logic.
+
 Write declared names immediately after their tag, including declarations inside
 C bridges and the names in generic and binding patterns. Both names of an indexed
 iteration pattern precede its metadata. Named forms may interleave metadata with
