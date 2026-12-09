@@ -12,9 +12,11 @@ projection of a mutable view. `unknown.wove` keeps a dynamic range and a field
 read after holder replacement unknown.
 
 `typed-mismatch.wove` rejects a known three-element bool view passed to an exact
-two-element formal. `mutable-descriptor.wove` protects the existing result-type
-rule that prevents even an indirect view copy entering a mutable descriptor
-binding; initializer facts therefore remain authoritative.
+two-element formal. `mutable-descriptor.wove` copies and rebinds a readonly
+descriptor from two to three elements while preserving a saved copy. Its field invariant must
+remain unknown to static checking after rebinding; native execution verifies
+the replacement length and contents. The original initializer is no longer
+authoritative for that mutable descriptor.
 
 `runtime.wove` checks the same counts as native values, including bool and
 record view formals and a holder replacement. Its deliberately too-short field
