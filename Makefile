@@ -60,7 +60,7 @@ JSON_PROGRAMS := $(addprefix $(STAGE2)/json/,writer writer_errors control_escape
 # JSON helpers import production modules and retain only their own fixture membership here.
 JSON_UNIT_INPUTS := $(JSON_FIXTURES)/. $(shell find $(JSON_FIXTURES) -name __pycache__ -prune -o -print | LC_ALL=C sort | sed 's/ /\\ /g')
 BYTE_SPAN_FIXTURES := tests/stage-2/byte_spans
-BYTE_SPAN_PROGRAMS := $(addprefix $(STAGE2)/byte_spans/,writer c_writer capacity diagnostic tree preparation prepared_graph provider_facts selection binding_interval provider_definitions binding_view function_lookup completions published template_candidates summaries probe_context equality heads comparison_faults coordinates)
+BYTE_SPAN_PROGRAMS := $(addprefix $(STAGE2)/byte_spans/,writer c_writer capacity diagnostic tree preparation prepared_graph provider_facts selection binding_interval provider_definitions publication_frontier binding_view function_lookup completions published template_candidates summaries probe_context equality heads comparison_faults coordinates)
 BYTE_SPAN_RUNTIME := $(STAGE2)/byte_spans/runtime
 BYTE_SPAN_MACROS := $(STAGE2)/byte_spans/runtime_macros.o
 # Runtime manifests and direct native consumers are separate from compiled Wove fixtures.
