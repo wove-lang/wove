@@ -1478,6 +1478,14 @@ test-native-partial-owner-fields: $(TEST_COMPILER) $(STAGE2)/provenance/partial-
 		"$(NATIVE_CLI_FIXTURES)/partial-owner-fields/tracked.tsv" "$(STAGE2)/partial-owner-fields-ledgers"
 NATIVE_CLI_WORK += test-native-partial-owner-fields
 
+# Verify whole readonly cleanup-owner replacement transfers and original backing destruction rules.
+.PHONY: test-native-readonly-owner-replacement
+NATIVE_CLI_WORK += test-native-readonly-owner-replacement
+test-native-readonly-owner-replacement: $(TEST_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"$(NATIVE_CLI_FIXTURES)/readonly-owner-replacement/tracked.tsv" "$(STAGE2)/readonly-owner-replacement-ledgers"
+
 # Check dependent generic field cleanup and authored field/type identity with the normal final compiler.
 .PHONY: test-native-dependent-generic-fields
 NATIVE_CLI_WORK += test-native-dependent-generic-fields
