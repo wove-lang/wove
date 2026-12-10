@@ -25,16 +25,18 @@ static inline bool fixture_division_fields(const imaxdiv_t *observed)
 }
 
 // Compare the active C dialect's treatment of an auto-base binary prefix.
-static inline bool fixture_binary_prefix(intmax_t signed_value, int32_t signed_end,
-	uintmax_t unsigned_value, int32_t unsigned_end)
+static inline bool fixture_binary_prefix(const char *text, intmax_t signed_value, char *signed_end,
+	uintmax_t unsigned_value, char *unsigned_end)
 {
-	const char text[] = "0b101!";
 	char *signed_stop;
 	char *unsigned_stop;
 	const intmax_t native_signed = strtoimax(text, &signed_stop, 0);
 	const uintmax_t native_unsigned = strtoumax(text, &unsigned_stop, 0);
-	return signed_value == native_signed && signed_end == signed_stop - text &&
-		unsigned_value == native_unsigned && unsigned_end == unsigned_stop - text;
+	return signed_value == native_signed && signed_end == signed_stop &&
+		unsigned_value == native_unsigned && unsigned_end == unsigned_stop;
 }
+
+// Observe an actual original-input pointer at a fixture-owned expected location.
+static inline bool fixture_cursor_at(char *cursor, const char *text, uint32_t offset) { return cursor == text + offset; }
 
 #endif

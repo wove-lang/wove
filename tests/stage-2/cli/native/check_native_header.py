@@ -46,7 +46,8 @@ def stage_project(fixtures, project, header, source, standard, flags, macro=None
 	# Header-local native sources use the ordinary public link-file profile setting.
 	if links.is_file():
 		build["links"] = [row[0] for row in manifest_rows(links)]
-	config = {"profiles": [{"name": "default", "build": {"default": build}}]}
+	# Header shards own parallelism; keep each staged native build to one compiler child.
+	config = {"profiles": [{"name": "default", "jobs": 1, "build": {"default": build}}]}
 	# Native consumers exercise Wove exports through the ordinary public library entry profile.
 	if library:
 		config["profiles"][0]["entry"] = {"lib": {"main.wove": None}}
