@@ -247,6 +247,21 @@ use the same compile-time dependency and range checks as canonical typed forms.
 This does not admit runtime calls, conversions, borrowing or arbitrary grouping
 in module constants.
 
+A colon operation can attach unary result operations directly to its head:
+`(:or.to-u32 a b)` means `(:to-u32 (:or a b))`, and
+`(u64:or.to-u32 a b)` retains the explicit base namespace. Every written operand
+belongs to the base operation; each dotted suffix consumes the complete preceding
+result and takes no additional operands. `(:add.to-u64.inc a b)` adds first,
+converts the result, then increments it. A binary suffix such as `:add.add` is
+rejected for its missing right operand. Existing ordinary receiver chains retain
+their final-operation argument rule.
+
+Metadata written inside the fused form belongs to the base operation. To annotate
+a result operation independently, retain its separate enclosing form. Both forms
+normalize to the existing nested typed operations, preserving short-circuiting,
+evaluation count, ownership, range checks and target restrictions. Numeric bounds
+such as `(u32:MAX.sub delta)` keep their existing atomic receiver meaning.
+
 ## Numeric field invariants
 
 In check mode, inclusive `min-val` and `max-val` field bounds can be proved

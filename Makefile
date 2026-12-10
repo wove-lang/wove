@@ -1382,6 +1382,13 @@ test-native-expression-receiver-contracts: $(TEST_COMPILER)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/inspect/check.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/expression-receiver/inspect.jsonc"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/expression-receiver/fmt.jsonc"
 
+# Check unary result-head normalization, canonical IR and exact malformed-suffix boundaries.
+.PHONY: test-native-head-chains
+NATIVE_CLI_WORK += test-native-head-chains
+test-native-head-chains: $(TEST_COMPILER) $(STAGE2)/source/expression-receivers
+	"$(STAGE2)/source/expression-receivers"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/head-chains/cases.jsonc"
+
 # Verify inferred operation typing, ordered evaluation, diagnostics and exact formatter IR output.
 .PHONY: test-native-inferred-operations
 NATIVE_CLI_WORK += test-native-inferred-operations
