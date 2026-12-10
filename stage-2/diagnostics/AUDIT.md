@@ -2378,3 +2378,41 @@ metadata, ownership and result-origin precedence remains unchanged.
   repaired program returns 42 through the stock native runner. Derive intentional
   rejected field spellings from the formatter's valid repaired fixture, since
   canonical semantic formatting correctly rejects the unknown field itself.
+
+
+## Selected fn-ref declaration evidence at arity failures (#2750)
+
+- Ordinary direct and checked lexical-binding arity explanations already retain
+  useful counts and declarations: the source inventory has 44 direct and 60
+  indirect JSON records. Six generic native Source35 controls and sixteen header
+  profile rows remain separate native contracts. All 131 public baseline outcomes
+  pass before changing any expectation; invalid UTF-8 loader controls remain
+  earlier failures outside this scope.
+- Accepted inline fn-ref calls already retain exact counts but omit the selected
+  signature's declaration. Their completed fn_ref_kind expression owns the actual
+  ScalarFunction index. Use that selected row's own name node, file and source
+  base only at the two existing missing/extra rejections. An interned layout's
+  first provider, a returned callable's producing function and dynamic expression
+  targets supply no such authority. Missing or malformed optional authority keeps
+  the existing counts-only result.
+- Pass the existing function table through all three indirect-call callers. Reuse
+  reason33, counts/location transport and owned related evidence; keep the inline
+  message unnamed and lexical declarations unchanged. No new cause, payload,
+  resolver search, renderer lookup, native compatibility check or evaluation pass
+  is introduced. Source35, original spans, first-error and ownership order remain.
+- Actual captures prove exactly thirteen JSON declaration-note additions and
+  eleven human note additions, preserving every old message, count, primary and
+  other record. Two Source35/reason33 graph evidence rows change; the other 42
+  complete Source35 frames remain exact. Native minimum/extra argument rules and
+  genuine missing-name/type/null errors keep their previous diagnostics.
+- Four exact imported-alias outcomes select the right provider despite an earlier
+  same-signature reference to the left provider. A returned-callable control with
+  a valid producing-function index keeps its original counts-only output. Five
+  real native programs return 42: both callable repairs, a fixed native fn-ref,
+  and native variadic minimum/extra-argument comparisons with exact output.
+- The existing indirect packet utility adds an unnamed call with a retained
+  declaration, overwrites every input snapshot before rendering, and derives its
+  exact-fit/short buffers. Existing unavailable/malformed provenance, conditional
+  targets, UTF-8/physical CRLF and earlier result/name/type/ownership controls stay
+  on their original paths. New rejection fixtures derive from formatted valid
+  programs; the stock runners and artifact/publication contracts are unchanged.
