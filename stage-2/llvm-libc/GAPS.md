@@ -225,9 +225,23 @@ with `srand` and `rand` remain native behavior. Header and feature profiles sele
 availability; no alternate generator or seed is substituted. See the
 [Apple manual](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/sranddev.3.html).
 
-These existing scalar/snapshot adapters add no collection comparator contract.
-`qsort`, `bsearch` and related interfaces still require explicit callback element
-width and source authority; synchronous execution alone does not provide it.
+## Native sorting and binary search
+
+`qsort<T>` exposes the original mutable base, count, native `Size` width and
+comparator. `bsearch<K,T>` keeps its key independent from the element type and
+exposes all five native operands. The explicit source/element-size contracts
+retain original array elements and key identity for readonly invocations.
+Positive counts check the caller's width against target-native `sizeof(T)`;
+zero counts access no data and invoke no comparator. Native pointer validity
+and comparator ordering remain caller obligations, including at zero count.
+See the [C searching/sorting contract](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n3220.pdf#page=383).
+
+These generic declarations use the currently admitted primitive/native scalar
+receiver categories. `bsearch` returns an opaque `SearchResult` retaining the
+base lender, with null-state inspection only. Readable result projection remains
+[issue #2714](https://github.com/wove-lang/wove/issues/2714). Related context-aware
+and composite-receiver sorting/search APIs retain their separate missing
+capabilities; no callback context, wrapper or hidden native operand is added.
 
 <a id="archived-disabled-material"></a>
 

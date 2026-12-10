@@ -1495,6 +1495,16 @@ A retained alias still prevents mutation, replacement or consumption of the
 owner it actually borrows. Nested owning or retaining element contents require
 their separate complete return witness.
 
+The bundled `stdlib.h` provider exposes `qsort<T>` with all four native operands
+and `bsearch<K,T>` with all five. Supply the original array view, explicit native
+`Size` count and width, and a direct readonly comparator. The key K may differ
+from T. The comparator must implement the native ordering contract; bsearch's
+array must already be sorted under that comparison. Zero count accesses no data
+and invokes no comparator, while native pointer-validity obligations remain.
+`SearchResult` exposes only null-state checks and retains the original base loan.
+It grants no element access or ownership. End its enclosing block before
+mutating or consuming the borrowed base; the key's call loan ends on return.
+
 The bundled `string.h`, `stdlib.h` and `inttypes.h` providers share the opaque
 `CharCursor` declared by `stddef.h`. The four terminated string searches return
 the native pointer, including null, borrowed from their searched text. The nine
