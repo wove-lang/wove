@@ -8,10 +8,10 @@
 	The caller supplies file ranges inside an immutable byte arena and separate
 	writable storage for module rows, local bindings, edges, and selectors.`)
 
-	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason) reason_is_none))
+	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason) reason_is_none reason_is_import_cycle))
 	(use wove-file "./token_kind.wove" (only (type TokenKind)))
 	(use wove-file "../text/position.wove" (only no_byte_position))
-	(use wove-file "../diagnostics/context.wove" (only (type SourceLocation) (type DeclarationConflict) (type DiagnosticContext) no_declaration_conflict declaration_conflict_context))
+	(use wove-file "../diagnostics/context.wove" (only (type SourceLocation) (type DeclarationConflict) (type DiagnosticContext) no_declaration_conflict declaration_conflict_context no_source_location no_diagnostic_context))
 	(use wove-file "../diagnostics/c_argument_reference_facts.wove" (only (type CArgumentReference) no_c_argument_reference rebase_c_argument_reference is_c_argument_reference_reason))
 	(use wove-file "./failure.wove" (only source_failure_context no_source_failure source_failure admission_reason_context (type SourceFailure)))
 	(use wove-file "./flags.wove" (only (value no_cfg_flags)))
@@ -334,6 +334,7 @@
 			(provider_use i32)
 			(failure SourceFailure)
 			(conflict DeclarationConflict)
+			(dependency_entry SourceLocation)
 			(path_state u8)))
 
 	(struct DiskEdge
@@ -525,6 +526,7 @@
 					(provider_use -1i32)
 					(failure (call no_source_failure))
 					(conflict (call no_declaration_conflict))
+					(dependency_entry (call no_source_location))
 					(path_state 0u8)))))
 
 	(fn graph_with_source_failure (params (result GraphResult) (failure SourceFailure) (conflict DeclarationConflict)) (returns GraphResult)
@@ -538,10 +540,98 @@
 	(fn graph_diagnostic_context (params (result GraphResult)) (returns DiagnosticContext)
 		(@doc "Expose captured declaration, lexical or selection evidence without reading source, resolving names or reclassifying numeric codes.")
 		(body
+			(if
+				(:and?
+					(:eq? result/error 28u32)
+					(call reason_is_import_cycle result/failure/reason))
+				(@doc "Only this explicit Wove guard projects the dedicated entry location; other numeric28 failures remain separate.")
+				(then
+					(let-mut context (call no_diagnostic_context))
+					(:set context/reason DiagnosticReason:ImportCycle)
+					(:set context/related result/dependency_entry)
+					(return context)))
+
 			(let conflict (call declaration_conflict_context result/conflict))
 			(if (:not? (call reason_is_none conflict/reason))
 				(then (return conflict)))
 			(return (call source_failure_context result/file result/failure))))
+
+	(fn graph_cycle_entry (params (width u32) (files &[]SuppliedFile) (modules &[]GraphModule) (uses &[]GraphUse) (current i32) (target i32)) (returns SourceLocation)
+		(@doc "Snapshot the known parent entry before recovery changes active frames; self cycles have no predecessor edge inside their cycle.")
+		(body
+			(let absent (call no_source_location))
+
+			(if
+				(:or?
+					(:eq? current target)
+					(:or? current.ltz? (:not-lt? current modules.len.to-i32)))
+				(@doc "A self cycle or unavailable current frame cannot justify optional cross-file evidence.")
+				(then (return absent)))
+
+			(if
+				(:or?
+					(:ne? modules[current.to-u32]/state 1u32)
+					(:or? target.ltz? (:not-lt? target modules.len.to-i32)))
+				(@doc "Only the still-active current frame and a representable resolved target can supply this optional snapshot.")
+				(then (return absent)))
+
+			(let parent modules[current.to-u32]/parent)
+
+			(if
+				(:or?
+					(:or? parent.ltz? (:eq? parent current))
+					(:or? (:not-lt? parent modules.len.to-i32) (:not-lt? parent files.len.to-i32)))
+				(@doc "Bounds precede every parent-table access.")
+				(then (return absent)))
+
+			(let frame modules[parent.to-u32])
+
+			(if
+				(:or?
+					(:ne? frame/state 1u32)
+					(:or?
+						frame/next_use.gtz?.not?
+						(:or?
+							(:gt? frame/next_use frame/end_use)
+							(:gt? frame/next_use uses.len.to-i32))))
+				(@doc "The suspended active parent's incremented next_use identifies one initialized entry edge without a traversal.")
+				(then (return absent)))
+
+			(let file files[parent.to-u32])
+
+			(if
+				(:or?
+					(:ne? file/identity parent)
+					(:or? (:gt? file/source_start file/source_end) (:gt? file/source_end width)))
+				(@doc "The note belongs to this canonical parent's original physical source view.")
+				(then (return absent)))
+
+			(let edge uses[frame/next_use.dec.to-u32])
+
+			(if
+				(:or?
+					(:not-lt? edge/start edge/end)
+					(:gt? edge/end (:sub file/source_end file/source_start)))
+				(@doc "Only nonempty in-view entry spans can become optional evidence.")
+				(then (return absent)))
+
+			(return (SourceLocation:new (file parent) (start edge/start) (end edge/end)))))
+
+	(fn graph_with_import_cycle (params (result GraphResult) (entry SourceLocation)) (returns GraphResult)
+		(@doc "Attach only the actual canonical Wove cycle cause and already captured optional entry to the unchanged graph failure.")
+		(body
+			(let-mut reported result)
+			(:set reported/dependency_entry (call no_source_location))
+
+			(if (:eq? result/error 28u32)
+				(@doc "The call site owns the Wove active-state witness; a numeric error alone never invokes this adapter elsewhere.")
+				(then
+					(:set
+						reported/failure
+						(call source_failure DiagnosticReason:ImportCycle (call no_byte_position)))
+					(:set reported/dependency_entry entry)))
+
+			(return reported)))
 
 	(fn graph_failure_at_use (params (result GraphResult) (provider_use i32)) (returns GraphResult)
 		(@doc "Retain a Wove provider spelling without changing recovery state or the requested export span.")
@@ -563,6 +653,7 @@
 					(provider_use provider_use)
 					(failure result/failure)
 					(conflict result/conflict)
+					(dependency_entry result/dependency_entry)
 					(path_state result/path_state)))))
 
 	(fn graph_selection (params (graph GraphResult)) (returns SelectionContext)
@@ -1446,6 +1537,7 @@
 					(provider_use -1i32)
 					(failure (call no_source_failure))
 					(conflict (call no_declaration_conflict))
+					(dependency_entry (call no_source_location))
 					(path_state 1u8)))))
 
 	(fn publish_binding (params (source &[]u8) (selector GraphSelector) (importer i32) (target GraphBinding) (bindings (mut []GraphBinding)) (index i32)) (returns GraphRead)
@@ -3208,6 +3300,7 @@
 					(provider_use -1i32)
 					(failure (call no_source_failure))
 					(conflict (call no_declaration_conflict))
+					(dependency_entry (call no_source_location))
 					(path_state 2u8)))))
 
 	(fn resolve_graph (params (arena &[]u8) (files &[]SuppliedFile) (entry i32) (mode u32) (modules (mut []GraphModule)) (bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector))) (returns GraphResult)
@@ -3854,25 +3947,35 @@
 									(if (:eq? state 1u32)
 										(@doc "An edge into a visiting identity closes an active cycle.")
 										(then
+											(let entry
+												(call graph_cycle_entry
+													arena.len
+													&files
+													&modules
+													&uses
+													current
+													target))
 											(return
-												(call finish_edge_error
-													context
-													recover
-													28u32
-													current
-													edge/start
-													edge/end
-													current
-													next.inc
-													length.to-i32
-													binding
-													module_count
-													binding_count
-													binding_count
-													use_count
-													selector_count
-													(&mut modules)
-													(&mut progress)))))
+												(call graph_with_import_cycle
+													(call finish_edge_error
+														context
+														recover
+														28u32
+														current
+														edge/start
+														edge/end
+														current
+														next.inc
+														length.to-i32
+														binding
+														module_count
+														binding_count
+														binding_count
+														use_count
+														selector_count
+														(&mut modules)
+														(&mut progress))
+													entry))))
 
 									(if (:eq? state 2u32)
 										(@doc "Bind immediately for a completed provider or suspend this importer for a new one.")
