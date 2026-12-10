@@ -3,17 +3,16 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Stage the checked record inputs on the original C place for exactly one invocation.")
 
-	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
-
-	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
-
-	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../c/arguments.wove" (only is_c_array_mode))
-	(use wove-file "../source/scan.wove" (only (type SourceNode)))
-	(use wove-file "../source/types.wove" (only void_type))
+	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "../scalar/records.wove" (only is_writable_slice (type ScalarRecord)))
-	(use wove-file "./c_extents.wove" (only map_c_actuals write_c_array_pointer_type (type CActual)))
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../source/types.wove" (only void_type))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
+	(use wove-file "./c_actuals.wove" (only map_c_actuals (type CActual)))
+	(use wove-file "./c_extents.wove" (only write_c_array_pointer_type))
+	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
 	(use wove-file "./records.wove" (only write_value_type))
 	(use wove-file "./text.wove" (only c_byte c_literal_text c_span write_temporary_name))
 
@@ -27,84 +26,124 @@
 	(let yield_result "wvrt_record_input_result;")
 	(let input_close "});")
 
-	(fn write_record_input_fields
+	(fn write_record_input_fields (params (source &[]u8) (nodes &[]SourceNode) (callee ScalarFunction) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Use the C field names from the mapping verbatim.")
-		(params (source &[]u8) (nodes &[]SourceNode) (callee ScalarFunction)
-			(output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
 			(let name nodes[callee/c_input_pointer_name.to-u32])
 			(let count nodes[callee/c_input_count_name.to-u32])
-			(let pointer (call c_span &source name/start name/end
-				(&mut output) offset writing))
+			(let pointer (call c_span &source name/start name/end (&mut output) offset writing))
 			(let comma (call c_byte (&mut output) pointer 44u8 writing))
-			(return (call c_span &source count/start count/end
-				(&mut output) comma writing))))
+			(return (call c_span &source count/start count/end (&mut output) comma writing))))
 
-	(fn open_record_input
+	(fn open_record_input (params (source &[]u8) (nodes &[]SourceNode) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (expression ScalarExpression) (caller ScalarFunction) (callee ScalarFunction) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Use the captured record address, slice, and count after their normal call checks.")
-		(params (source &[]u8) (nodes &[]SourceNode) (parameters &[]ScalarParameter)
-			(records &[]ScalarRecord) (expression ScalarExpression) (caller ScalarFunction)
-			(callee ScalarFunction) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
-		(returns WriteResult)
 		(body
 			(let first callee/params)
 			(let-mut actuals ([]CActual:alloc callee/arity.to-u32))
-			(call map_c_actuals &nodes expression/first
-				&parameters first (&mut actuals))
-			(let record actuals[(callee/c_input_record.sub first).to-u32])
-			(let data actuals[(callee/c_input_data.sub first).to-u32])
-			(let count actuals[(callee/c_input_count.sub first).to-u32])
+			(call map_c_actuals &nodes expression/first &parameters first (&mut actuals))
+			(let record actuals[(:sub.to-u32 callee/c_input_record first)])
+			(let data actuals[(:sub.to-u32 callee/c_input_data first)])
+			(let count actuals[(:sub.to-u32 callee/c_input_count first)])
 			(let begin (call c_literal_text &input_open (&mut output) offset writing))
-			(let address (call write_temporary_name &nodes record/node (&mut output) begin &name_plan writing))
+			(let address
+				(call write_temporary_name
+					&nodes
+					record/node
+					(&mut output)
+					begin
+					&name_plan
+					writing))
 			(let comma (call c_byte (&mut output) address 44u8 writing))
-			(let names (call write_record_input_fields &source &nodes
-				callee (&mut output) comma writing))
+			(let names
+				(call write_record_input_fields &source &nodes callee (&mut output) comma writing))
 			(let-mut cursor (call c_byte (&mut output) names 44u8 writing))
 			(let mode parameters[callee/c_input_data.to-u32]/c_mode)
 			(let type data/type)
-			(if
+
+			(if (call is_c_array_mode mode)
 				(@doc "Element loans use their exact typed C pointer, while byte loans use the matching void pointer.")
-				(call is_c_array_mode mode)
-				(then (cursor.set (call write_c_array_pointer_type &source &nodes
-					&records type (&mut output) cursor &name_plan writing)))
-				(else
-					(if
-						(@doc "Preserve the byte view's read or write capability in the native field check.")
-						(call is_writable_slice type)
-						(then (cursor.set (call c_literal_text &mutable_bytes
-							(&mut output) cursor writing)))
-						(else (cursor.set (call c_literal_text &shared_bytes
-							(&mut output) cursor writing))))))
-			(cursor.set (call c_byte (&mut output) cursor 44u8 writing))
-			(cursor.set (call write_value_type &source &nodes &records
-				count/type (&mut output) cursor &name_plan writing))
-			(cursor.set (call c_byte (&mut output) cursor 44u8 writing))
-			(cursor.set (call write_temporary_name &nodes data/node (&mut output) cursor &name_plan writing))
-			(cursor.set (call c_literal_text &view_items (&mut output) cursor writing))
-			(cursor.set (call write_temporary_name &nodes count/node (&mut output) cursor &name_plan writing))
-			(cursor.set (call c_literal_text &after_bind (&mut output) cursor writing))
-			(let result callee/result)
-			(if
-				(@doc "Save any value before restoring the original record members.")
-				(result.not-eq (call void_type))
 				(then
-					(cursor.set (call write_value_type &source &nodes &records
-						result (&mut output) cursor &name_plan writing))
-					(cursor.set (call c_literal_text &save_result (&mut output) cursor writing))))
+					(:set
+						cursor
+						(call write_c_array_pointer_type
+							&source
+							&nodes
+							&records
+							type
+							(&mut output)
+							cursor
+							&name_plan
+							writing)))
+				(else
+					(if (call is_writable_slice type)
+						(@doc "Preserve the byte view's read or write capability in the native field check.")
+						(then
+							(:set
+								cursor
+								(call c_literal_text &mutable_bytes (&mut output) cursor writing)))
+						(else
+							(:set
+								cursor
+								(call c_literal_text &shared_bytes (&mut output) cursor writing))))))
+
+			(:set cursor (call c_byte (&mut output) cursor 44u8 writing))
+			(:set
+				cursor
+				(call write_value_type
+					&source
+					&nodes
+					&records
+					count/type
+					(&mut output)
+					cursor
+					&name_plan
+					writing))
+			(:set cursor (call c_byte (&mut output) cursor 44u8 writing))
+			(:set
+				cursor
+				(call write_temporary_name &nodes data/node (&mut output) cursor &name_plan writing))
+			(:set cursor (call c_literal_text &view_items (&mut output) cursor writing))
+			(:set
+				cursor
+				(call write_temporary_name
+					&nodes
+					count/node
+					(&mut output)
+					cursor
+					&name_plan
+					writing))
+			(:set cursor (call c_literal_text &after_bind (&mut output) cursor writing))
+			(let result callee/result)
+
+			(if (:ne? result (call void_type))
+				(@doc "Save any value before restoring the original record members.")
+				(then
+					(:set
+						cursor
+						(call write_value_type
+							&source
+							&nodes
+							&records
+							result
+							(&mut output)
+							cursor
+							&name_plan
+							writing))
+					(:set cursor (call c_literal_text &save_result (&mut output) cursor writing))))
+
 			(return cursor)))
 
-	(fn close_record_input
+	(fn close_record_input (params (source &[]u8) (nodes &[]SourceNode) (callee ScalarFunction) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Restore the two native fields before making the invocation's result available.")
-		(params (source &[]u8) (nodes &[]SourceNode) (callee ScalarFunction)
-			(output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
 			(let begin (call c_literal_text &restore (&mut output) offset writing))
-			(let fields (call write_record_input_fields &source &nodes
-				callee (&mut output) begin writing))
+			(let fields
+				(call write_record_input_fields &source &nodes callee (&mut output) begin writing))
 			(let-mut cursor (call c_literal_text &after_bind (&mut output) fields writing))
-			(if
+
+			(if (:ne? callee/result (call void_type))
 				(@doc "The last expression publishes the saved status after cleanup.")
-				(callee/result.not-eq (call void_type))
-				(then (cursor.set (call c_literal_text &yield_result (&mut output) cursor writing))))
-			(return (call c_literal_text &input_close (&mut output) cursor writing))))
-)
+				(then
+					(:set cursor (call c_literal_text &yield_result (&mut output) cursor writing))))
+
+			(return (call c_literal_text &input_close (&mut output) cursor writing)))))

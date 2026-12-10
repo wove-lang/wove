@@ -1,0 +1,169 @@
+(module emit_c_extent_counts
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Read each original checked native count pointer once at its first present bound, retaining its exact width/sign and the unchanged pointer passed to C.")
+	(@expect
+		(tests "stage-2/cli/native/count-products/cases.tsv" "stage-2/byte_spans/cases.tsv")
+		(issues "gh:wove-lang/wove:2808"))
+
+	(use wove-file "../c/arguments.wove" (only is_c_extent_mode))
+	(use wove-file "../ir/expression/kinds.wove" (only (value c_null_argument_kind)))
+	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
+	(use wove-file "../scalar/records.wove" (only is_mutable_place_reference))
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../text/search.wove" (only find_bytes))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult) write_failed))
+	(use wove-file "./c_actuals.wove" (only (type CActual)))
+	(use wove-file "./names.wove" (only (value temporary_role)))
+	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
+	(use wove-file "./text.wove" (only c_span get_name write_temporary_name scoped_name_role scoped_name_ordinal (type CNameSpelling)))
+
+	(let count_template (embed "./templates/extent_count.tmpl.c"))
+	(let begin_marker "@begin@")
+	(let name_marker "@name@")
+	(let pointer_marker "@pointer@")
+	(let end_marker "@end@")
+	(let empty_name "")
+
+	(fn write_extent_count_name (params (nodes &[]SourceNode) (argument i32) (output (mut []u8)) (offset WriteResult) (names &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "A count snapshot uses the original argument temporary's body ordinal with its own scratch suffix, independently of source spelling.")
+		(body
+			(let ordinal nodes[argument.to-u32]/c_ordinal)
+			(return
+				(call get_name
+					(call scoped_name_ordinal ordinal argument)
+					(call scoped_name_role temporary_role ordinal)
+					(CNameSpelling:new (start 0u32) (end 0u32) (trailing 99u8))
+					&empty_name
+					(&mut output)
+					offset
+					&names
+					writing))))
+
+	(fn write_extent_count_value (params (nodes &[]SourceNode) (actual CActual) (output (mut []u8)) (offset WriteResult) (names &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Bounds consume the once-observed pointee snapshot for an admitted original reference; by-value dimensions retain their original captured temporary.")
+		(body
+			(if (call is_mutable_place_reference actual/type)
+				(@doc "Only the existing mutable integer reference role has a count snapshot.")
+				(then
+					(return
+						(call write_extent_count_name
+							&nodes
+							actual/node
+							(&mut output)
+							offset
+							&names
+							writing))))
+
+			(return
+				(call write_temporary_name &nodes actual/node (&mut output) offset &names writing))))
+
+	(fn extent_count_snapshot_needed (params (parameters &[]ScalarParameter) (actuals &[]CActual) (expressions &[]ScalarExpression) (callee ScalarFunction) (position i32)) (returns bool)
+		(@doc "Select exactly the first present bounded DATA use of one original mutable COUNT formal. Equal pointee types and absent DATA do not substitute for that count identity or an actual prior read.")
+		(body
+			(let current parameters[(:add.to-u32 callee/params position)])
+
+			(if
+				(:or?
+					(:not? (call is_c_extent_mode current/c_mode))
+					(:eq?
+						expressions[actuals[position.to-u32]/node.to-u32]/kind
+						c_null_argument_kind))
+				(@doc "Unbounded native formals and absent DATA operands must not read an unneeded metadata count.")
+				(then (return false)))
+
+			(let parameter parameters[(:add.to-u32 callee/params position)])
+			(let count parameter/c_count)
+
+			(if
+				(:or?
+					count.ltz?
+					(:not? (call is_mutable_place_reference actuals[count.to-u32]/type)))
+				(@doc "Unneeded metadata, literal bounds and ordinary scalar counts cause no pointee read.")
+				(then (return false)))
+
+			(for (let index) (range 0i32 position)
+				(@doc "Only an earlier present bounded DATA use supplies the snapshot. An absent nullable DATA operand did not read COUNT.")
+				(body
+					(let earlier parameters[(:add.to-u32 callee/params index)])
+
+					(if
+						(:and?
+							(call is_c_extent_mode earlier/c_mode)
+							(:eq? earlier/c_count count)
+							(:ne?
+								expressions[actuals[index.to-u32]/node.to-u32]/kind
+								c_null_argument_kind))
+						(@doc "Reuse by exact original formal ordinal, without assuming different pointer actuals or equal native types share a count.")
+						(then (return false)))))
+
+			(return true)))
+
+	(fn write_first_extent_count_snapshot (params (nodes &[]SourceNode) (parameters &[]ScalarParameter) (actuals &[]CActual) (expressions &[]ScalarExpression) (callee ScalarFunction) (position i32) (output (mut []u8)) (offset WriteResult) (names &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Observe the live checked actual pointer at its first present DATA bound, after all argument evaluation and every preceding bound; later bounds for that same original formal reuse this value.")
+		(body
+			(if
+				(:not?
+					(call extent_count_snapshot_needed
+						&parameters
+						&actuals
+						&expressions
+						callee
+						position))
+				(@doc "The shared selection contract owns first-use, presence and exact original formal identity in both writer passes.")
+				(then (return offset)))
+
+			(let count parameters[(:add.to-u32 callee/params position)]/c_count)
+			(let first (call find_bytes &count_template &begin_marker 0u32))
+			(let name (call find_bytes &count_template &name_marker 0u32))
+			(let pointer (call find_bytes &count_template &pointer_marker 0u32))
+			(let end (call find_bytes &count_template &end_marker 0u32))
+
+			(if (:or? first/known.not? name/known.not? pointer/known.not? end/known.not?)
+				(@doc "The fixed template must retain all ordered insertion points before either emitter pass can publish it.")
+				(then (return (call write_failed))))
+
+			(let-mut cursor
+				(call c_span
+					&count_template
+					(:add first/value begin_marker.len)
+					name/value
+					(&mut output)
+					offset
+					writing))
+			(set
+				cursor
+				(call write_extent_count_name
+					&nodes
+					actuals[count.to-u32]/node
+					(&mut output)
+					cursor
+					&names
+					writing))
+			(set
+				cursor
+				(call c_span
+					&count_template
+					(:add name/value name_marker.len)
+					pointer/value
+					(&mut output)
+					cursor
+					writing))
+			(set
+				cursor
+				(call write_temporary_name
+					&nodes
+					actuals[count.to-u32]/node
+					(&mut output)
+					cursor
+					&names
+					writing))
+			(return
+				(call c_span
+					&count_template
+					(:add pointer/value pointer_marker.len)
+					end/value
+					(&mut output)
+					cursor
+					writing)))))
