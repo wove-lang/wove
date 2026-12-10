@@ -217,3 +217,50 @@ bool calendar_observe_ctime(char *result) {
 // The result still denotes the original output after its unrelated scalar input is overwritten.
 bool calendar_ctime_pointer(char *result) { return result == expected_ctime_pointer; }
 #endif
+
+#if defined(WOVE_CAL_CONVERSION)
+static const time_t *conversion_input;
+static const struct tm *conversion_output;
+static struct tm *expected_conversion_pointer;
+
+// Native conversion owns the range of time_t; no assumed width or required overflow outcome is imposed.
+time_t calendar_conversion_time(uint32_t index) {
+ // This native integer conversion supplies a boundary candidate, whose actual result may succeed or fail.
+ if (index == 2) { return (time_t)INT64_MAX; }
+ return calendar_seed_time(index);
+}
+
+// Compute the reference from the same input and initialized output under the same ambient timezone and flags.
+void calendar_prepare_conversion(const time_t *timer, const struct tm *output) {
+ conversion_input = timer;
+ conversion_output = output;
+ expected_time = *timer;
+ expected_calendar = *output;
+ errno = EDOM;
+#if defined(WOVE_CAL_LOCAL)
+ struct tm *returned = localtime_r(timer, &expected_calendar);
+#else
+ struct tm *returned = gmtime_r(timer, &expected_calendar);
+#endif
+ expected_errno = errno;
+ expected_conversion_pointer = returned == NULL ? NULL : (struct tm *)output;
+ errno = EDOM;
+}
+
+// Compare real pointer/null and errno first; failed record contents have no invented comparison contract.
+bool calendar_observe_conversion(struct tm *result) {
+ const int actual_errno = errno;
+ return result == expected_conversion_pointer && actual_errno == expected_errno &&
+  *conversion_input == expected_time &&
+  (result == NULL || same_calendar(conversion_output, &expected_calendar));
+}
+
+// Retiring or overwriting the unrelated time scalar must not change the retained output pointer.
+bool calendar_conversion_pointer(struct tm *result) { return result == expected_conversion_pointer; }
+
+// Only a successful native conversion permits the caller's subsequent standard-field comparisons.
+bool calendar_conversion_succeeded(void) { return expected_conversion_pointer != NULL; }
+
+// Expose the successful reference's named fields without comparing padding or platform extensions.
+int32_t calendar_conversion_field(uint32_t index) { return calendar_field(&expected_calendar, index); }
+#endif

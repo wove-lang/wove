@@ -27,4 +27,10 @@ bool calendar_prepare_ctime(const time_t *timer, const char *output,
  size_t length, size_t start);
 bool calendar_observe_ctime(char *result);
 bool calendar_ctime_pointer(char *result);
+time_t calendar_conversion_time(uint32_t index);
+void calendar_prepare_conversion(const time_t *timer, const struct tm *output);
+bool calendar_observe_conversion(struct tm *result);
+bool calendar_conversion_pointer(struct tm *result);
+bool calendar_conversion_succeeded(void);
+int32_t calendar_conversion_field(uint32_t index);
 #endif
