@@ -1,144 +1,308 @@
 (module scalar_call_capture
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(@doc "Capture exact supported scoped result field types at the existing canonical call-planning boundary; this creates schemas rather than evaluated loans.")
+	(@doc "Capture exact supported scoped or owning result witnesses at the canonical ordinary call boundary; schemas never manufacture evaluated loans or storage.")
 
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../../source/bindings.wove" (only (type BindingView)))
-	(use wove-file "../records.wove" (only (type ScalarRecord) is_record_type record_index is_generic_template is_nested_scoped_record
-		is_scoped_record is_scoped_storage_value is_readable_slice is_writable_slice member_value_type is_shared_wove_reference))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_record_type record_index is_generic_template is_nested_scoped_record is_scoped_record is_scoped_storage_value is_readable_slice is_writable_slice member_value_type is_shared_wove_reference))
 	(use wove-file "../borrowed_results.wove" (only readonly_inline_result_source))
-
 	(use wove-file "../provenance/inline/shapes.wove" (only (type InlineShapes) find_inline_shape inline_shape))
-
 	(use wove-file "../provenance/types.wove" (only origin_free_value_type))
-	(use wove-file "./shapes.wove" (only (type CallResultShape) (type CallShapes) call_shape_field_count call_result_shape))
-
+	(use wove-file "./shapes.wove" (only (type CallResultShape) (type CallShapes) call_shape_field_count call_shape_field call_result_shape (value owned_array_result_shape)))
 	(use wove-file "./shapes.wove" (only (value ordinary_record_result_shape) (value readonly_value_result_shape)))
-
 	(use wove-file "../records.wove" (only is_optional_readonly_view))
-
 	(use wove-file "./shapes.wove" (only (value native_buffered_result_shape)))
+	(use wove-file "../records.wove" (only is_optional_buffered_record buffered_record_layout is_mutable_place_reference place_reference_target is_native_record slice_element_type))
+	(use wove-file "../array/types.wove" (only is_array_owner))
+	(use wove-file "../records.wove" (only array_owner_element))
 
-	(use wove-file "../records.wove" (only is_optional_buffered_record buffered_record_layout is_mutable_place_reference
-		place_reference_target is_native_record slice_element_type))
-
-	(fn capture_inline_readonly_result_shape
-		(@doc "Reuse the existing readonly result producer only for this exact canonical call and complete shared inline source schema. Metadata never fills a missing caller payload or approves a mutable/source-incompatible result.")
-		(params (shapes (mut CallShapes)) (records &[]ScalarRecord) (inline &InlineShapes)
-			(site i32) (result u32) (argument i32) (lender u32)) (returns bool)
+	(fn supports_owned_result_shape (params (records &[]ScalarRecord) (result u32)) (returns bool)
+		(@doc "Only complete nonretaining element representations can be described without an additional returned-content transfer witness.")
 		(body
-			(if (site.ltz.or argument.ltz) (then (return false)))
-			(if ((call readonly_inline_result_source &records result lender).not) (then (return false)))
+			(if (:not? (call is_array_owner result))
+				(@doc "A nonowner has no owning-result role.")
+				(then (return false)))
+
+			(return
+				(call origin_free_value_type &records (call array_owner_element &records result)))))
+
+	(fn capture_owned_result_shape (params (shapes (mut CallShapes)) (records &[]ScalarRecord) (site i32) (producer i32) (result u32)) (returns bool)
+		(@doc "The ordinary fixed Wove-call planner supplies its exact selected callee and result. Only complete nonretaining array elements need no additional returned-content transfer contract.")
+		(body
+			(if
+				(:or?
+					site.ltz?
+					(:or? producer.ltz? (:not? (call supports_owned_result_shape &records result))))
+				(@doc "No source spelling, native ABI or unrelated type key establishes an owning result witness.")
+				(then (return false)))
+
+			(let element (call array_owner_element &records result))
+			(let old (call call_result_shape &shapes site))
+
+			(if old/site.not-ltz?
+				(@doc "A repeated planning visit must retain the identical producer, canonical result and complete element schema.")
+				(then
+					(if
+						(:or?
+							(:ne? old/kind owned_array_result_shape)
+							(:or?
+								(:ne? old/producer producer)
+								(:or?
+									(:ne? old/result result)
+									(:or?
+										(:ne? old/count 1u32)
+										(:not-lt? old/first (call call_shape_field_count &shapes))))))
+						(@doc "Another role or malformed interval cannot be accepted as an already captured owned call.")
+						(then (return false)))
+
+					(return (:eq? (call call_shape_field &shapes old/first) element))))
+
+			(let first (call call_shape_field_count &shapes))
+			(:push shapes/fields element)
+			(:push
+				shapes/calls
+				(CallResultShape:new
+					(site site)
+					(producer producer)
+					(result result)
+					(argument -1i32)
+					(lender 0u32)
+					(kind owned_array_result_shape)
+					(first first)
+					(count 1u32)
+					(scratch -1i32)
+					(scratch_type 0u32)
+					(extent -1i32)
+					(extent_type 0u32)))
+			(return true)))
+
+	(fn capture_inline_readonly_result_shape (params (shapes (mut CallShapes)) (records &[]ScalarRecord) (inline &InlineShapes) (site i32) (result u32) (argument i32) (lender u32)) (returns bool)
+		(@doc "Reuse the existing readonly result producer only for this exact canonical call and complete shared inline source schema. Metadata never fills a missing caller payload or approves a mutable/source-incompatible result.")
+		(body
+			(if (:or? site.ltz? argument.ltz?)
+				(then (return false)))
+			(if (:not? (call readonly_inline_result_source &records result lender))
+				(then (return false)))
 			(let target (call place_reference_target &records lender))
 			(let identity (call find_inline_shape &inline target))
 			(let schema (call inline_shape &inline identity))
-			(if (identity.eqz.or (schema/type.not-eq target)) (then (return false)))
+			(if (:or? identity.eqz? (:ne? schema/type target))
+				(then (return false)))
 			(let old (call call_result_shape &shapes site))
-			(if
+
+			(if old/site.not-ltz?
 				(@doc "A repeated planning visit cannot replace another source or result contract with an equal-looking schema.")
-				old/site.not-ltz
-				(then (return ((old/kind.eq readonly_value_result_shape).and
-					((old/result.eq result).and ((old/argument.eq argument).and (old/lender.eq lender)))))))
-			(shapes/calls.push (CallResultShape:new (site site) (result result) (argument argument) (lender lender)
-				(kind readonly_value_result_shape) (first 0u32) (count 0u32)
-				(scratch -1i32) (scratch_type 0u32) (extent -1i32) (extent_type 0u32)))
+				(then
+					(return
+						(:and?
+							(:eq? old/kind readonly_value_result_shape)
+							(:and?
+								(:eq? old/result result)
+								(:and? (:eq? old/argument argument) (:eq? old/lender lender)))))))
+
+			(:push
+				shapes/calls
+				(CallResultShape:new
+					(site site)
+					(producer -1i32)
+					(result result)
+					(argument argument)
+					(lender lender)
+					(kind readonly_value_result_shape)
+					(first 0u32)
+					(count 0u32)
+					(scratch -1i32)
+					(scratch_type 0u32)
+					(extent -1i32)
+					(extent_type 0u32)))
 			(return true)))
 
-	(fn capture_buffered_result_shape
+	(fn capture_buffered_result_shape (params (shapes (mut CallShapes)) (records &[]ScalarRecord) (site i32) (result u32) (argument i32) (lender u32) (scratch i32) (scratch_type u32) (extent i32) (extent_type u32)) (returns bool)
 		(@doc "Record the original checked native record-out constructor, including both exact lending actuals and the declared count actual; no evaluated origins or native referent layout are invented.")
-		(params (shapes (mut CallShapes)) (records &[]ScalarRecord) (site i32) (result u32)
-			(argument i32) (lender u32) (scratch i32) (scratch_type u32) (extent i32) (extent_type u32)) (returns bool)
 		(body
 			(if
+				(:or?
+					(:or? site.ltz? (:or? argument.ltz? scratch.ltz?))
+					(:or? extent.ltz? extent_type.eqz?))
 				(@doc "Every input belongs to this one resolved native constructor, with no missing actual or erased type.")
-				((site.ltz.or (argument.ltz.or scratch.ltz)).or (extent.ltz.or extent_type.eqz))
 				(then (return false)))
+
 			(if
+				(:or?
+					(:not? (call is_optional_buffered_record result))
+					(:or?
+						(:not? (call is_mutable_place_reference lender))
+						(:or?
+							(:not? (call is_writable_slice scratch_type))
+							(:ne? (call slice_element_type &records scratch_type) 10u32))))
 				(@doc "Only the existing caller-backed native result and exclusive record/byte formals establish this schema; an ordinary native reference has no scratch extent.")
-				((bool:not (call is_optional_buffered_record result)).or
-					((bool:not (call is_mutable_place_reference lender)).or
-						((bool:not (call is_writable_slice scratch_type)).or
-							((call slice_element_type &records scratch_type).not-eq 10u32))))
 				(then (return false)))
+
 			(let record (call place_reference_target &records lender))
+
 			(if
+				(:or?
+					(:not? (call is_record_type record))
+					(:ne? (call buffered_record_layout result) record))
 				(@doc "The opaque original record address must retain exactly the native layout encoded by the buffered result.")
-				((bool:not (call is_record_type record)).or ((call buffered_record_layout result).not-eq record))
 				(then (return false)))
+
 			(let index (call record_index record))
-			(if (index.ltz.or (index.to-u32.not-lt records.len)) (then (return false)))
-			(if (bool:not (call is_native_record records[index.to-u32])) (then (return false)))
+			(if (:or? index.ltz? (:not-lt? index.to-u32 records.len))
+				(then (return false)))
+			(if (:not? (call is_native_record records[index.to-u32]))
+				(then (return false)))
 			(let old (call call_result_shape &shapes site))
-			(if old/site.not-ltz (then (return (old/kind.eq native_buffered_result_shape))))
-			(shapes/calls.push (CallResultShape:new (site site) (result result) (argument argument) (lender lender)
-				(kind native_buffered_result_shape) (first 0u32) (count 0u32)
-				(scratch scratch) (scratch_type scratch_type) (extent extent) (extent_type extent_type)))
+			(if old/site.not-ltz?
+				(then (return (:eq? old/kind native_buffered_result_shape))))
+			(:push
+				shapes/calls
+				(CallResultShape:new
+					(site site)
+					(producer -1i32)
+					(result result)
+					(argument argument)
+					(lender lender)
+					(kind native_buffered_result_shape)
+					(first 0u32)
+					(count 0u32)
+					(scratch scratch)
+					(scratch_type scratch_type)
+					(extent extent)
+					(extent_type extent_type)))
 			(return true)))
 
-	(fn capture_call_result_shape
+	(fn capture_call_result_shape (params (shapes (mut CallShapes)) (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (site i32) (result u32) (argument i32) (lender u32)) (returns bool)
 		(@doc "Publish a complete immutable ordinary-record schema only after the original resolver has selected the call, result and lending formal. Unsupported representations keep their existing closed boundary.")
-		(params (shapes (mut CallShapes)) (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(bindings (mut BindingView)) (site i32) (result u32) (argument i32) (lender u32)) (returns bool)
 		(body
-			(let readonly_lender (bool:or (call is_optional_readonly_view &records lender)
-				(bool:and (call is_readable_slice lender) (bool:not (call is_writable_slice lender)))))
-			(let readonly_result (bool:or (call is_optional_readonly_view &records result)
-				(bool:and (call is_optional_readonly_view &records lender)
-					(bool:and (call is_readable_slice result) (bool:not (call is_writable_slice result))))))
+			(let readonly_lender
+				(:or?
+					(call is_optional_readonly_view &records lender)
+					(:and? (call is_readable_slice lender) (:not? (call is_writable_slice lender)))))
+			(let readonly_result
+				(:or?
+					(call is_optional_readonly_view &records result)
+					(:and?
+						(call is_optional_readonly_view &records lender)
+						(:and?
+							(call is_readable_slice result)
+							(:not? (call is_writable_slice result))))))
+
 			(if
+				(:and?
+					(:and? readonly_lender readonly_result)
+					(:and? site.not-ltz? argument.not-ltz?))
 				(@doc "A resolved direct readonly-value contract records its exact result and complete lending formal; it does not invent an evaluated shape or lender set.")
-				((readonly_lender.and readonly_result).and (site.not-ltz.and argument.not-ltz))
 				(then
 					(let old (call call_result_shape &shapes site))
-					(if old/site.not-ltz (then (return true)))
-					(shapes/calls.push (CallResultShape:new (site site) (result result) (argument argument) (lender lender)
-						(kind readonly_value_result_shape) (first 0u32) (count 0u32)
-						(scratch -1i32) (scratch_type 0u32) (extent -1i32) (extent_type 0u32)))
+					(if old/site.not-ltz?
+						(then (return true)))
+					(:push
+						shapes/calls
+						(CallResultShape:new
+							(site site)
+							(producer -1i32)
+							(result result)
+							(argument argument)
+							(lender lender)
+							(kind readonly_value_result_shape)
+							(first 0u32)
+							(count 0u32)
+							(scratch -1i32)
+							(scratch_type 0u32)
+							(extent -1i32)
+							(extent_type 0u32)))
 					(return true)))
+
 			(if
+				(:or?
+					(:or? site.ltz? argument.ltz?)
+					(:or?
+						(:not? (call is_scoped_record &records result))
+						(:not?
+							(:or?
+								(call is_shared_wove_reference &records lender)
+								(:and?
+									(call is_readable_slice lender)
+									(:not? (call is_writable_slice lender)))))))
 				(@doc "This slice represents ordinary nonowning record results from shared lending formals, without changing native, owning or mutable contracts.")
-				(bool:or (site.ltz.or argument.ltz)
-					(bool:or (bool:not (call is_scoped_record &records result))
-						(bool:not (bool:or (call is_shared_wove_reference &records lender)
-							(bool:and (call is_readable_slice lender) (bool:not (call is_writable_slice lender)))))))
 				(then (return false)))
+
 			(let old (call call_result_shape &shapes site))
-			(if old/site.not-ltz (then (return true)))
-			(if (bool:not (call is_record_type result)) (then (return false)))
-			(let index (call record_index result))
-			(if (index.ltz.or (index.to-u32.not-lt records.len)) (then (return false)))
-			(let layout records[index.to-u32])
-			(if
-				(@doc "The existing return contract admits ordinary direct scoped records; nested captures, native, template, synthetic and owning layouts retain separate boundaries.")
-				(bool:or (bool:not (call is_scoped_storage_value &records result))
-					(bool:or (call is_nested_scoped_record &records result)
-						(bool:or (call is_generic_template layout) (layout/name.not-gtz.or layout/native.not-eqz))))
+			(if old/site.not-ltz?
+				(then (return true)))
+			(if (:not? (call is_record_type result))
 				(then (return false)))
-			(let-mut fields ([]u32:alloc 0))
+			(let index (call record_index result))
+			(if (:or? index.ltz? (:not-lt? index.to-u32 records.len))
+				(then (return false)))
+			(let layout records[index.to-u32])
+
+			(if
+				(:or?
+					(:not? (call is_scoped_storage_value &records result))
+					(:or?
+						(call is_nested_scoped_record &records result)
+						(:or?
+							(call is_generic_template layout)
+							(:or? layout/name.not-gtz? layout/native.nez?))))
+				(@doc "The existing return contract admits ordinary direct scoped records; nested captures, native, template, synthetic and owning layouts retain separate boundaries.")
+				(then (return false)))
+
+			(let-mut fields ([]u32:alloc 0u32))
 			(let-mut field layout/first)
-			(for
+
+			(for (let ordinal) (range 0i32 layout/count)
 				(@doc "Resolve every field through the existing concrete defining environment and preserve declared ordinal order, including origin-free nested values.")
-				(let ordinal) (range 0i32 layout/count)
 				(body
-					(if (field.ltz.or (field.to-u32.not-lt nodes.len)) (then (return false)))
-					(let member nodes[field.to-u32])
-					(let type (call member_value_type &source &nodes &records (&mut bindings) layout member))
-					(if
-						(@doc "Only origin-free leaves, readonly descriptors and exact shared Wove pointers can be completed from a declared shared lender.")
-						(bool:not (bool:or (call origin_free_value_type &records type)
-							(bool:or (call is_shared_wove_reference &records type)
-								(bool:and (call is_readable_slice type) (bool:not (call is_writable_slice type))))))
+					(if (:or? field.ltz? (:not-lt? field.to-u32 nodes.len))
 						(then (return false)))
-					(fields.push type)
+					(let member nodes[field.to-u32])
+					(let type
+						(call member_value_type
+							&source
+							&nodes
+							&records
+							(&mut bindings)
+							layout
+							member))
+
+					(if
+						(:not?
+							(:or?
+								(call origin_free_value_type &records type)
+								(:or?
+									(call is_shared_wove_reference &records type)
+									(:and?
+										(call is_readable_slice type)
+										(:not? (call is_writable_slice type))))))
+						(@doc "Only origin-free leaves, readonly descriptors and exact shared Wove pointers can be completed from a declared shared lender.")
+						(then (return false)))
+
+					(:push fields type)
 					(set field member/next_sibling)))
+
 			(let first (call call_shape_field_count &shapes))
-			(for
+
+			(for (let type) &fields
 				(@doc "Publish the completed ordered field schema without creating provenance values or evaluated loan facts.")
-				(let type) &fields
-				(body (shapes/fields.push type)))
-			(shapes/calls.push (CallResultShape:new (site site) (result result) (argument argument) (lender lender)
-				(kind ordinary_record_result_shape) (first first) (count fields.len)
-				(scratch -1i32) (scratch_type 0u32) (extent -1i32) (extent_type 0u32)))
-			(return true)))
-)
+				(body
+					(:push shapes/fields type)))
+
+			(:push
+				shapes/calls
+				(CallResultShape:new
+					(site site)
+					(producer -1i32)
+					(result result)
+					(argument argument)
+					(lender lender)
+					(kind ordinary_record_result_shape)
+					(first first)
+					(count fields.len)
+					(scratch -1i32)
+					(scratch_type 0u32)
+					(extent -1i32)
+					(extent_type 0u32)))
+			(return true))))
