@@ -2556,3 +2556,10 @@ metadata, ownership and result-origin precedence remains unchanged.
   retained exact public captures and the namespace-specific expectation inventory
   live under `build/cli-profile-diagnostic-audit/`. No existing exact argv5 native
   manifest expectation was found; unrelated numeric namespaces remain unchanged.
+- Validation: 119 complete CLI contracts pass, with all 87 original public
+  outcomes byte-identical; six fresh diagnostic/argv units and all 225 existing
+  command-resolver cases pass. Success controls use real native target facts
+  without asserting private launch counts; rejected rows retain zero-native-work
+  assertions. The current final release comes from the normal seed-to-final
+  pipeline, with literal version/hash and immutable delivery evidence under
+  `build/cli-profile-diagnostics/`.
