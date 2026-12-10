@@ -2621,3 +2621,40 @@ metadata, ownership and result-origin precedence remains unchanged.
   Source/manifest audit, public captures and delivery evidence live under
   `build/named-return-type-diagnostic-audit/` and
   `build/named-return-type-diagnostics/`.
+
+### Ordinary named mutable-local assignments (#2806, under #826)
+
+- Actual green master `117eeb821` explains primitive assignments but still gives
+  generic Source24 for ordinary named struct/enum values assigned after a local
+  binding's inferred type changes. The existing read rejection retains exact
+  unequal semantic identities; the planner retains the actual selected lexical
+  let-mut declaration and copied expected seed. All three authorities must agree.
+- Reuse reason44 `binding.assignment_type_mismatch` and independently owned
+  canonical type-name capture. Select only original nongeneric Wove nominal
+  declarations or closed builtin names; retain optional binding evidence from the
+  actual selected declaration. No acceptance, assignment, mutability, ownership,
+  borrowing, target resolution or renderer lookup changes.
+- Exact JSON/human controls cover parameter/local values, both enum storage
+  kinds, builtin/nominal mixed pairs, shadowed locals and imported canonical
+  aliases with physical CRLF/UTF-8 quoted files. Two matching programs compute42
+  through the assigned struct field or enum payload under strict sanitizers.
+  Readonly, unresolved, moved-value, constructor, field and unsupported-target
+  failures retain their existing explanations and exact primaries. Homonymous or
+  missing evidence stays generic; formatter retains its existing fallback.
+- The complete Wove-only exact Source24 expectation audit identifies two external
+  writable-C-string assignment roots as native module bindings; both complete
+  stock contracts pass before and after. No foreign-source inspection or blanket
+  expectation regeneration is used.
+- Validation: 561 original complete CLI contracts unchanged (559 byte-identical
+  public streams; two only actual formatter workspace paths normalized), 42 new
+  complete CLI contracts, two external native-module controls, 210 graph cases
+  and four fresh assignment/field/argument/return units. Owned-packet controls
+  cover original seed/declaration agreement, unavailable/foreign authority,
+  optional evidence, independent reason tags, released/overwritten storage and
+  exact/short JSON capacities. No existing expectation edits.
+- Genuine normal release producer `42695ae48`, literal
+  `wovec 0.0.261210.1515-42695ae`, SHA256
+  `7f422defa5e956666acfcd0f39f72faa4f07cf5fa13def19f512bd3addb24ad6`.
+  Before captures and delivery evidence live under
+  `build/named-assignment-type-diagnostic-audit/` and
+  `build/named-assignment-type-diagnostics/`.
