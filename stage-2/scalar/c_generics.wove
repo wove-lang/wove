@@ -3,81 +3,146 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Resolve substituted native signature types through the existing canonical type table.")
 
-	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/bindings.wove" (only (type BindingView)))
+	(use wove-file "../source/c_arguments.wove" (only read_c_view_type))
+	(use wove-file "../source/c_owners.wove" (only is_c_storage_type))
 	(use wove-file "../source/generics.wove" (only (value checked_type_operand)))
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/type_forms.wove" (only read_type_shape))
 	(use wove-file "../source/types.wove" (only is_builtin_scalar))
-	(use wove-file "../source/c_owners.wove" (only is_c_storage_type))
 	(use wove-file "./native_owner_types.wove" (only is_native_owner native_owner_declaration))
 	(use wove-file "./parameter_types.wove" (only (type ParameterTypeRead) parameter_type_at parameter_owner_at))
-	(use wove-file "./records.wove" (only (type ScalarRecord) (type TypeScope) read_parameter_type
-		is_record_type is_native_record record_index native_scalar_kind place_reference_type))
+	(use wove-file "./records.wove" (only (type ScalarRecord) (type TypeScope) read_parameter_type is_record_type is_native_record record_index native_scalar_kind place_reference_type resolved_parameter_view))
 
-	(fn checked_c_parameter
+	(fn checked_c_parameter (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
 		(@doc "Only substituted type operands use the instantiated native reader; ordinary concrete syntax keeps its existing path.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
 		(body
-			(if (node/generic_kind.eq checked_type_operand) (then (return (bool true))))
+			(if (:eq? node/generic_kind checked_type_operand)
+				(then (return true)))
 			(let shape (call read_type_shape &source &nodes node))
-			(return ((shape/error.eqz.and shape/element.not-ltz).and
-				(nodes[shape/element.to-u32]/generic_kind.eq checked_type_operand)))))
+			(return
+				(:and?
+					shape/error.eqz?
+					shape/element.not-ltz?
+					(:eq? nodes[shape/element.to-u32]/generic_kind checked_type_operand)))))
 
-	(fn native_value_argument
+	(fn native_value_argument (params (records &[]ScalarRecord) (type u32)) (returns bool)
 		(@doc "Accept the same primitive, nominal native scalar, plain native record and native owner value categories as concrete bridges.")
-		(params (records &[]ScalarRecord) (type u32)) (returns bool)
 		(body
-			(if ((call is_builtin_scalar type).or (call is_native_owner type)) (then (return (bool true))))
-			(if ((call native_scalar_kind &records type).gtz) (then (return (bool true))))
-			(return ((call is_record_type type).and
-				(call is_native_record records[(call record_index type).to-u32])))))
+			(if (:or? (call is_builtin_scalar type) (call is_native_owner type))
+				(then (return true)))
+			(if (:gtz? (call native_scalar_kind &records type))
+				(then (return true)))
+			(return
+				(:and?
+					(call is_record_type type)
+					(call is_native_record records[(:to-u32 (call record_index type))])))))
 
-	(fn read_instantiated_c_parameter
+	(fn read_instantiated_c_parameter (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (scope TypeScope) (index i32)) (returns ParameterTypeRead)
 		(@doc "Keep exact substituted identities and native owner permissions without resolving the old type-parameter spelling as a bridge name.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(bindings (mut BindingView)) (scope TypeScope) (index i32)) (returns ParameterTypeRead)
 		(body
 			(let node nodes[index.to-u32])
 			(let shape (call read_type_shape &source &nodes node))
-			(if shape/error.gtz (then (return (call parameter_type_at node 0u32 shape/error))))
-			(let reference (shape/access.gtz.and shape/array.not))
-			(let leaf (if reference (then shape/element) (else index)))
+			(if shape/error.gtz?
+				(then (return (call parameter_type_at node 0u32 shape/error))))
+			(let reference (:and? shape/access.gtz? shape/array.not?))
+			(let array (:and? shape/access.gtz? shape/array))
+			(let leaf (if (:or? reference array)
+				(then shape/element)
+				(else index)))
 			(let operand nodes[leaf.to-u32])
-			(let checked (if
-				(@doc "The generic checker already validated an exact native owner argument, including storage owners excluded from copyable value positions.")
-				((operand/generic_kind.eq checked_type_operand).and (call is_native_owner operand/generic_value))
-				(then (call parameter_type_at operand operand/generic_value 0u32))
-				(else (call read_parameter_type &source &nodes &records (&mut bindings)
-					scope/file scope/source_base leaf (bool false)))))
-			(if checked/error.gtz (then (return checked)))
+			(let checked
+				(if
+					(:and?
+						(:eq? operand/generic_kind checked_type_operand)
+						(call is_native_owner operand/generic_value))
+					(@doc "The generic checker already validated an exact native owner argument, including storage owners excluded from copyable value positions.")
+					(then (call parameter_type_at operand operand/generic_value 0u32))
+					(else
+						(call read_parameter_type
+							&source
+							&nodes
+							&records
+							(&mut bindings)
+							scope/file
+							scope/source_base
+							leaf
+							false))))
+			(if checked/error.gtz?
+				(then (return checked)))
 			(let type checked/type)
-			(if
+
+			(if (:not? (call native_value_argument &records type))
 				(@doc "Substitution cannot make a Wove aggregate or owning descriptor into a native by-value ABI.")
-				((call native_value_argument &records type).not)
 				(then (return (call parameter_type_at node 0u32 23u32))))
-			(if
+
+			(if array
+				(@doc "A substituted array keeps the existing native element authority and descriptor access instead of becoming a by-value native argument.")
+				(then
+					(if (call is_native_owner type)
+						(@doc "Native resource owners remain unavailable as borrowed native array elements.")
+						(then (return (call parameter_type_at operand 0u32 23u32))))
+
+					(let view (call read_c_view_type &source &nodes node false))
+
+					(if view/access.eqz?
+						(@doc "The ordinary native array adaptation retains its existing unbounded descriptor shape.")
+						(then (return (call parameter_type_at node 0u32 23u32))))
+
+					(return
+						(call resolved_parameter_view
+							&records
+							node
+							operand
+							type
+							view/access
+							false
+							true))))
+
+			(if (call is_native_owner type)
 				(@doc "Native owners use the same consuming or shared/exclusive representation modes as concrete formals.")
-				(call is_native_owner type)
-				(then (return (call parameter_owner_at node type
-					(if reference (then shape/access) (else 3u32))))))
-			(if
+				(then
+					(return
+						(call parameter_owner_at
+							node
+							type
+							(if reference
+								(then shape/access)
+								(else 3u32))))))
+
+			(if reference
 				(@doc "A scalar or native record reference retains its precise pointee and access permission.")
-				reference
-				(then (return (call parameter_type_at node
-					(call place_reference_type type (shape/access.eq 2u32)) 0u32))))
+				(then
+					(return
+						(call parameter_type_at
+							node
+							(call place_reference_type type (:eq? shape/access 2u32))
+							0u32))))
+
 			(return checked)))
 
-	(fn read_instantiated_c_result
+	(fn read_instantiated_c_result (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (scope TypeScope) (index i32)) (returns ParameterTypeRead)
 		(@doc "A same-type native result preserves its selected nominal identity; storage owners still require an address-based contract.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(bindings (mut BindingView)) (scope TypeScope) (index i32)) (returns ParameterTypeRead)
 		(body
-			(let checked (call read_instantiated_c_parameter &source &nodes &records (&mut bindings) scope index))
-			(if checked/error.gtz (then (return checked)))
+			(let checked
+				(call read_instantiated_c_parameter
+					&source
+					&nodes
+					&records
+					(&mut bindings)
+					scope
+					index))
+			(if checked/error.gtz?
+				(then (return checked)))
+
 			(if
+				(:and?
+					(call is_native_owner checked/type)
+					(call is_c_storage_type
+						&source
+						&nodes
+						(call native_owner_declaration checked/type)))
 				(@doc "A by-value result cannot manufacture an owning native object allocation.")
-				((call is_native_owner checked/type).and
-					(call is_c_storage_type &source &nodes (call native_owner_declaration checked/type)))
 				(then (return (call parameter_type_at nodes[index.to-u32] 0u32 23u32))))
-			(return checked)))
-)
+
+			(return checked))))
