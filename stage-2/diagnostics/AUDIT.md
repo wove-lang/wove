@@ -2590,3 +2590,34 @@ metadata, ownership and result-origin precedence remains unchanged.
   short-f32 presentations receive only the precise explanation/suffix addition.
   Both real native f80/f128 capability failures remain byte-identical in JSON and
   human output. Formatter coverage uses the same reason and preserves its input.
+
+### Ordinary named Wove value returns (#2801, under #826)
+
+- Actual green master `691688e1d` still gives generic Source24 for ordinary
+  struct/enum parameter or local returns after a declared result type changes.
+  The existing read rejection retains exact unequal semantic type identities;
+  the checked caller result confirms the expected identity at the return root.
+- Reuse reason34 `return.type_mismatch` and the existing owned tagged type-text
+  pair. Select original nongeneric Wove nominal declarations or closed builtin
+  names, with no alias inference, semantic pass or renderer lookup. Optional
+  annotation evidence comes from this actual function's authored result operand.
+  Keep code, span, ownership, borrow and first-error behavior unchanged.
+- Exact JSON/human controls cover struct locals/parameters, both enum storage
+  kinds, builtin/nominal pairs, multiple returns, canonical imported aliases and
+  physical CRLF/UTF-8 quoted paths. Missing/ambiguous names, borrowed origins,
+  native/scoped types, specializations, calls and constructor failures keep their
+  existing paths. Owned-packet controls release/overwrite source and captured
+  storage and protect complete capture, reason tags and JSON capacities.
+- Validation retains all 638 complete owning CLI contracts: 624 public streams
+  are byte-identical and 14 existing formatter cases differ only in their actual
+  per-run absolute source paths. Add 32 focused CLI rows, including two strict
+  sanitized native programs computing 42 and two unchanged formatter fallbacks.
+  All 168 owning graph cases and both fresh return/argument units pass. The two
+  surviving exact native/borrow escape primaries also pass their full original
+  stock contracts with before and after compilers. No old expectation changes.
+- The genuine after release comes from normal self-host source `2df28febb`,
+  literal `wovec 0.0.261210.1418-2df28fe`, SHA256
+  `92ab3a7feed57b334e180a8585ff852f848f55180f59cd796f0d8419d9948259`.
+  Source/manifest audit, public captures and delivery evidence live under
+  `build/named-return-type-diagnostic-audit/` and
+  `build/named-return-type-diagnostics/`.
