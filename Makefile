@@ -282,7 +282,7 @@ OWNERSHIP_TESTS := tests/stage-1
 OWNERSHIP_CASES := $(OWNERSHIP_TESTS)/cases.tsv
 
 # Build native programs for executable cases. The runner handles compile-only rejections.
-TEST_PROGRAMS := $(shell awk '$$1 ~ /^(run|run-argv|tracked|bounds-trap|conversion-trap|range-trap|range-span-trap|shift-trap|shift-span-trap|division-trap|division-span-trap|arithmetic-trap|byte-width-trap|truncate-span-trap)$$/ { \
+TEST_PROGRAMS := $(shell awk '$$1 ~ /^(run|run-argv|tracked|bounds-trap|conversion-trap|range-trap|range-span-trap|shift-trap|shift-span-trap|division-trap|division-span-trap|arithmetic-trap|byte-width-trap|truncate-span-trap|nonnull-byte-span-trap)$$/ { \
 	name = $$2; sub(/\.wove$$/, "", name); print name; \
 	if ($$1 == "tracked") print name ".tracked" \
 	}' "$(OWNERSHIP_CASES)")

@@ -140,6 +140,10 @@ while read -r mode source expected origin extra <&3 || [ -n "${mode:-}" ]; do
 		reject)
 			check_rejected "$fixtures/$source" "$expected" "$location"
 			;;
+		# Require the named native pointer fact at its original argument line, even at zero count.
+		nonnull-byte-span-trap)
+			check_span_trap "$expected" "$program" "null C byte pointer"
+			;;
 		# Check the exact diagnostic from a runtime bounds trap.
 		bounds-trap)
 			check_trap "$location" "$expected" "$program" "slice index out of bounds"
