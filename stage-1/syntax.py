@@ -220,6 +220,20 @@ def read_form(children: list[Node], line: int, parents: list[tuple[int, list[Nod
 	if not children:
 		raise SourceError(line)
 	head, *children = children
+	# A colon operation owns all written operands; attached unary suffixes wrap its complete result.
+	head_operations = ()
+	# Opaque metadata and value-root receiver words retain their existing interpretation.
+	if isinstance(head, Atom) and not head.quoted and not opaque_metadata and ":" in head.text and "." in head.text:
+		base, *suffixes = head.text.split(".")
+		# Keep this normalization within the seed's supported operation subset.
+		if (base.startswith(":") and (base[1:] in INFERRED_OPERATIONS or boolean_alias(base[1:]) in INFERRED_OPERATIONS)
+				or not base.startswith(":") and TAG.fullmatch(base)
+				and (base.partition(":")[2] in INFERRED_OPERATIONS or boolean_alias(base.partition(":")[2]) in INFERRED_OPERATIONS)):
+			# Every result operation must be a complete existing suffix component.
+			if not suffixes or any(re.fullmatch(OPERATION_PART, suffix) is None for suffix in suffixes):
+				raise SourceError(head.line)
+			head_operations = tuple(suffixes)
+			head = replace(head, text=base)
 	# A formatted outer array prefix wraps the already parsed nested allocation receiver.
 	if (isinstance(head, Atom) and not head.quoted and head.text == "[]"
 			and children and isinstance(children[0], ArrayConstructorHead)
@@ -287,6 +301,10 @@ def read_form(children: list[Node], line: int, parents: list[tuple[int, list[Nod
 	if indexed is not None:
 		return replace(indexed, operands=node.operands, line=node.line, metadata=node.metadata,
 			names=node.names, tag_line=node.tag_line)
+	# Existing computed receivers check every unary suffix without adding runtime evaluation.
+	if head_operations:
+		return IndexedReceiver("index:receiver", (), node.line, tag_line=node.tag_line,
+			receiver=node, operations=head_operations)
 	return node
 
 
