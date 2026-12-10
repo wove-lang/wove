@@ -5,7 +5,7 @@
 
 	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason)))
 	(use wove-file "./scan.wove" (only (type SourceNode)))
-	(use wove-file "./module.wove" (only form_parts validate_form_metadata))
+	(use wove-file "./module.wove" (only form_parts validate_form_metadata (type FormParts)))
 	(use wove-file "./types.wove" (only borrow_type_keyword is_array_type_name))
 	(use wove-file "./borrows.wove" (only (value bare_shared_borrow_head)))
 
@@ -61,25 +61,64 @@
 					(end end)
 					(error error)))))
 
-	(fn read_type_structure (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns TypeShape)
-		(@doc "Distinguish one-operand owners, fixed values and borrowed array targets by their original arity.")
+	(struct TypeOpening
+		(@doc "Keep the original bare-head classification local to one structural type read, before any metadata is validated.")
+		(fields
+			(access u32)
+			(array bool)))
+
+	(struct TypeStructureParts
+		(@doc "Keep the original nested decomposition only for this reader call; a successful shape with an inner row proves that the inner parts were established.")
+		(fields
+			(inner FormParts)))
+
+	(fn read_type_opening (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns TypeOpening)
+		(@doc "Reject unrelated node/head shapes before decomposing operands or metadata, preserving the original structural fast path.")
 		(body
 			(if (:ne? node/kind 40u32)
-				(then (return (call type_shape_at node 0u32))))
-			(let head nodes[node/first_child.to-u32])
-			(let access (call type_borrow_access &source head))
-			(let direct (call is_array_type_name &source head/start (:sub head/end head/start)))
+				(@doc "Non-form types retain no borrow or array opening.")
+				(then (return (TypeOpening:new (access 0u32) (array false)))))
 
-			(if (:and? access.eqz? direct.not?)
-				(@doc "Non-type heads need no declaration, name, or metadata decomposition.")
+			(let head nodes[node/first_child.to-u32])
+			(return
+				(TypeOpening:new
+					(access (call type_borrow_access &source head))
+					(array (call is_array_type_name &source head/start (:sub head/end head/start)))))))
+
+	(fn read_type_structure (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns TypeShape)
+		(@doc "Keep the structural-only API and its original diagnostic precedence without validating metadata.")
+		(body
+			(let opening (call read_type_opening &source &nodes node))
+
+			(if (:and? opening/access.eqz? opening/array.not?)
+				(@doc "Unrelated shapes require no decomposition or retained-part scratch.")
 				(then (return (call type_shape_at node 0u32))))
 
 			(let parts (call form_parts &source &nodes node))
+			(let-mut retained (struct:alloc TypeStructureParts))
+			(return
+				(call read_type_structure_with_parts
+					&source
+					&nodes
+					node
+					parts
+					opening/access
+					opening/array
+					(&mut retained)))))
+
+	(fn read_type_structure_with_parts (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (parts FormParts) (access u32) (direct bool) (retained (mut TypeStructureParts))) (returns TypeShape)
+		(@doc "Use this exact opening once and preserve any nested opening for the following metadata consumer, keeping all structural guards and source spans unchanged.")
+		(body
 			(if parts/head.ltz?
+				(@doc "An absent opening retains the original unrecognized-shape result.")
 				(then (return (call type_shape_at node 0u32))))
+
 			(let-mut element parts/operands)
+
 			(if element.ltz?
+				(@doc "A recognized type without its required operand retains the original structural error.")
 				(then (return (call type_shape_at node 23u32))))
+
 			(let-mut array direct)
 			(let-mut inner -1i32)
 
@@ -87,9 +126,12 @@
 				(@doc "A permission wrapper owns exactly one target; its array payload supplies any extent.")
 				(then
 					(if nodes[element.to-u32]/next_sibling.not-ltz?
+						(@doc "A permission wrapper still requires exactly one original target.")
 						(then (return (call type_shape_at node 23u32))))
+
 					(let target nodes[element.to-u32])
 					(let nested (call form_parts &source &nodes target))
+					(:set retained/inner nested)
 
 					(if nested/head.not-ltz?
 						(@doc "Only an explicit array target denotes a sequence view; named targets keep reference resolution.")
@@ -108,7 +150,9 @@
 									(:set array true)))))))
 
 			(if element.ltz?
+				(@doc "A recognized type without its required operand retains the original structural error.")
 				(then (return (call type_shape_at node 23u32))))
+
 			(let extent (if array
 				(then nodes[element.to-u32]/next_sibling)
 				(else -1i32)))
@@ -132,12 +176,32 @@
 	(fn read_type_shape (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns TypeShape)
 		(@doc "Validate metadata after structural recognition so native contract discovery keeps its diagnostic precedence.")
 		(body
-			(let shape (call read_type_structure &source &nodes node))
-			(if (:or? shape/error.gtz? shape/element.ltz?)
-				(then (return shape)))
+			(let opening (call read_type_opening &source &nodes node))
+
+			(if (:and? opening/access.eqz? opening/array.not?)
+				(@doc "The original structural reader rejects unrelated forms before any metadata admission.")
+				(then (return (call type_shape_at node 0u32))))
+
 			(let parts (call form_parts &source &nodes node))
+			(let-mut retained (struct:alloc TypeStructureParts))
+			(let shape
+				(call read_type_structure_with_parts
+					&source
+					&nodes
+					node
+					parts
+					opening/access
+					opening/array
+					(&mut retained)))
+
+			(if (:or? shape/error.gtz? shape/element.ltz?)
+				(@doc "The original structural failure or unrelated shape precedes both metadata consumers.")
+				(then (return shape)))
+
 			(let checked (call validate_form_metadata &source &nodes node parts))
+
 			(if checked/error.gtz?
+				(@doc "Outer metadata retains its original priority over nested metadata.")
 				(then
 					(return
 						(call type_shape_error
@@ -150,9 +214,11 @@
 				(@doc "A borrowed array target is a separate type form with its own metadata prefix.")
 				(then
 					(let target nodes[shape/inner.to-u32])
-					(let nested (call form_parts &source &nodes target))
+					(let nested retained/inner)
 					(let valid (call validate_form_metadata &source &nodes target nested))
+
 					(if valid/error.gtz?
+						(@doc "The nested validator retains its original primary span and reason.")
 						(then
 							(return
 								(call type_shape_error
