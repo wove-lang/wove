@@ -3,80 +3,120 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Render exact prepared adapter entities at their checked owners, sharing declarations across modules without cloning stateful or addressable definitions.")
 
-	(use wove-file "./types.wove" (only (type ModuleOwnership) (value worker_entity) (value callback_entity)
-		(value snapshot_entity) (value layout_helper_entity)))
-
+	(use wove-file "./types.wove" (only (type ModuleOwnership) (value worker_entity) (value callback_entity) (value snapshot_entity) (value layout_helper_entity)))
 	(use wove-file "./sections.wove" (only (type ModuleSections)))
-
 	(use wove-file "../prepared/helpers.wove" (only (type PreparedHelpers)))
-
 	(use wove-file "../naming/plan.wove" (only (type NamePlan)))
-
 	(use wove-file "../names.wove" (only (value worker_drop_role)))
-
-	(use wove-file "../workers.wove" (only write_worker_adapter write_worker_drop
-		(value declared_worker_adapters) (value linked_worker_adapters)))
-
-	(use wove-file "../c_callbacks.wove" (only write_callback_adapter))
-
+	(use wove-file "../workers.wove" (only write_worker_adapter write_worker_drop (value declared_worker_adapters) (value linked_worker_adapters)))
+	(use wove-file "../c_callbacks.wove" (only write_checked_callback_adapter))
 	(use wove-file "../c_snapshots.wove" (only write_snapshot_release_at))
-
 	(use wove-file "../linkage.wove" (only (value external_declaration) (value external_definition)))
-
 	(use wove-file "../../text/write_result.wove" (only (type WriteResult) write_failed))
-
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
-
 	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord)))
-
 	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
-
 	(use wove-file "../../scalar/expression_rows.wove" (only (type ScalarExpression)))
 
-	(use wove-file "../../scalar/callback_types.wove" (only callback_formal_shape))
-
-	(fn write_module_adapters
+	(fn write_module_adapters (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (expressions &[]ScalarExpression) (catalog &ModuleOwnership) (sections &ModuleSections) (helpers &PreparedHelpers) (names &NamePlan) (unit u32) (definitions bool) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Consume only the owner's catalog range and indexed worker facts; synchronous callbacks remain private to their concrete capture module.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (functions &[]ScalarFunction)
-			(parameters &[]ScalarParameter) (expressions &[]ScalarExpression) (catalog &ModuleOwnership)
-			(sections &ModuleSections) (helpers &PreparedHelpers) (names &NamePlan) (unit u32) (definitions bool)
-			(output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
-			(if (bool:or sections/complete.not (unit.not-lt sections/count)) (then (return (call write_failed))))
-			(let entities &sections/entities) (let offsets &entities/offsets) (let rows &entities/rows)
-			(let facts &catalog/entities) (let worker_index &sections/worker_by_function) (let workers &helpers/workers)
-			(let worker_mode (if definitions (then linked_worker_adapters) (else declared_worker_adapters)))
-			(let mode (if definitions (then external_definition) (else external_declaration)))
+			(if (:or? sections/complete.not? (:not-lt? unit sections/count))
+				(then (return (call write_failed))))
+			(let entities &sections/entities)
+			(let offsets &entities/offsets)
+			(let rows &entities/rows)
+			(let facts &catalog/entities)
+			(let worker_index &sections/worker_by_function)
+			(let workers &helpers/workers)
+			(let worker_mode
+				(if definitions
+					(then linked_worker_adapters)
+					(else declared_worker_adapters)))
+			(let mode (if definitions
+				(then external_definition)
+				(else external_declaration)))
 			(let-mut cursor offset)
-			(for
+
+			(for (let position) (range offsets[unit] offsets[unit.inc])
 				(@doc "Each retained helper entity selects one authoritative checked identity and one owner, independent of launch or import order.")
-				(let position) (range offsets[unit] offsets[unit.inc])
 				(body
 					(let fact facts[rows[position]])
-					(if
+
+					(if (:eq? fact/kind worker_entity)
 						(@doc "The worker prefix already selected the exact immutable context and owned transport types.")
-						(fact/kind.eq worker_entity)
 						(then
 							(let index worker_index[fact/row.to-u32])
-							(if (bool:or index.ltz (index.to-u32.not-lt helpers/worker_count)) (then (return (call write_failed))))
+							(if (:or? index.ltz? (:not-lt? index.to-u32 helpers/worker_count))
+								(then (return (call write_failed))))
 							(let worker workers[index.to-u32])
-							(set cursor (call write_worker_adapter &source &nodes &records functions[fact/row.to-u32] worker/context worker/job worker_mode
-								(&mut output) cursor &names writing))))
-					(if
+							(set
+								cursor
+								(call write_worker_adapter
+									&source
+									&nodes
+									&records
+									functions[fact/row.to-u32]
+									worker/context
+									worker/job
+									worker_mode
+									(&mut output)
+									cursor
+									&names
+									writing))))
+
+					(if (:eq? fact/kind snapshot_entity)
 						(@doc "A selected erased release callback has one external body and the same declaration in its owner's header.")
-						(fact/kind.eq snapshot_entity)
-						(then (set cursor (call write_snapshot_release_at &source &nodes fact/row mode (&mut output) cursor &names writing))))
-					(if
-						(@doc "An erased record destructor belongs to its exact payload layout, separately from any worker handler that first used it.")
-						(bool:and (fact/kind.eq layout_helper_entity) (fact/symbol.eq worker_drop_role))
-						(then (set cursor (call write_worker_drop &source &nodes &records records[fact/row.to-u32] worker_mode (&mut output) cursor &names writing))))
-					(if
-						(@doc "The adapted callback's native shape and selected target are already checked at this exact concrete site.")
-						(bool:and definitions (fact/kind.eq callback_entity))
 						(then
-							(let row expressions[fact/row.to-u32]) (let parameter parameters[row/auxiliary_second.to-u32])
-							(let shape (call callback_formal_shape &source &nodes parameter/name))
-							(set cursor (call write_callback_adapter &source &nodes shape functions[row/target.to-u32] row fact/row
-								(&mut output) cursor &names writing))))))
-			(return cursor)))
-)
+							(set
+								cursor
+								(call write_snapshot_release_at
+									&source
+									&nodes
+									fact/row
+									mode
+									(&mut output)
+									cursor
+									&names
+									writing))))
+
+					(if
+						(:and?
+							(:eq? fact/kind layout_helper_entity)
+							(:eq? fact/symbol worker_drop_role))
+						(@doc "An erased record destructor belongs to its exact payload layout, separately from any worker handler that first used it.")
+						(then
+							(set
+								cursor
+								(call write_worker_drop
+									&source
+									&nodes
+									&records
+									records[fact/row.to-u32]
+									worker_mode
+									(&mut output)
+									cursor
+									&names
+									writing))))
+
+					(if (:and? definitions (:eq? fact/kind callback_entity))
+						(@doc "The adapted callback's native shape and selected target are already checked at this exact concrete site.")
+						(then
+							(let row expressions[fact/row.to-u32])
+							(let parameter parameters[row/auxiliary_second.to-u32])
+							(set
+								cursor
+								(call write_checked_callback_adapter
+									&source
+									&nodes
+									&records
+									parameter
+									functions[row/target.to-u32]
+									row
+									fact/row
+									(&mut output)
+									cursor
+									&names
+									writing))))))
+
+			(return cursor))))

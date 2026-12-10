@@ -62,6 +62,26 @@ contracts, hidden fixed operands, string conversion or snapshot ownership.
 Those declarations retain their ordinary direct-call
 behavior and reject a function reference instead of discarding their contracts.
 
+A native `c-ext-callback-sync` signature may also use readonly references to
+native scalar aliases, for example `(fn-type (params &Scalar &Scalar i32)
+(returns i32))` with `(type Scalar (c-type "int"))`. This is a native callback
+adaptation role. It does not make reference-bearing signatures eligible for
+stored function values, retained callbacks or worker endpoints. Scalar value
+inputs and scalar or `void` results use their usual exact types; each receiver
+reference must have the same canonical native scalar type and readonly mode.
+
+Writing `&Scalar` in that trusted native callback declaration promises a
+nonnull, correctly aligned, live, initialized object of that exact type, readable
+for the whole receiver invocation. The receiver can use bounded local aliases
+and synchronous helper reborrows. Readonly input pointers may alias. Their
+leases end with the invocation, including during repeated or reentrant calls;
+there is no captured owner or implicit caller-side parent. Nullable callback
+slots are independent of nullable pointees: `c-ext-nullable` can permit an absent
+callback, while a present callback still receives nonnull `&Scalar` operands.
+Native prototypes are emitted from the authored types and checked by Clang.
+This does not supply the pointee type, extent or lender mapping needed by
+`const void *` collection comparators.
+
 ## Generic struct fields
 
 A field application can use the enclosing struct's generic parameters. For
