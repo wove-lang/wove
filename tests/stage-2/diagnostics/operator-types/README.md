@@ -51,3 +51,10 @@ or duplicate native header execution are needed.
 
 The ordinary call-result control is subsequently adopted by #1704 using this
 same reason and projector after retaining its already checked result facts.
+
+
+Issue [#2781](https://github.com/wove-lang/wove/issues/2781) subsequently adds the
+existing checked floating family to this same parent reader and owned type
+transport. The dedicated floating suite retains the former float fallback
+primary while adopting reason35; all other exclusions and precedence controls
+remain unchanged.

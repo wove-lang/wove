@@ -2499,3 +2499,41 @@ metadata, ownership and result-origin precedence remains unchanged.
   authority stay generic; old reason86 still clears injected related evidence.
   Exact/short JSON capacities derive from fixture bytes. The nominal encoder and
   checked test boundary explicitly retain wire 126 without ordinal conversion.
+
+
+## Floating operator operand types (#2781)
+
+- Extend only the diagnostic shared completed-parent whitelist to the existing
+  width-generic floating opcode decoder. Preserve its checked result, unary or
+  binary arity, exact failed node, expected-type proof and bounded ordinal zip.
+  Reuse reason35 and owned closed expected/actual/operand facts. No admission,
+  conversion/overload policy, semantic pass, renderer lookup or schema changes.
+- Original canonical/inferred/receiver/head-chain integer and Boolean edits
+  already explain their operands. Corresponding floating arithmetic/comparison
+  edits and all five language float widths expose the proved generic gap.
+  Matching syntax neighbors pass. All eight integer/Boolean form pairs retain
+  their exact original JSON/human bytes with the new compiler.
+- All 365 original outcomes pass through the complete four stock owning suites:
+  359 remain byte-identical; only float-control, direct float-call result and
+  callable float-parent JSON/human pairs gain the existing explanation. Their
+  three graph rows retain exact primaries and absent binding/declaration roles,
+  changing only context 0 to 35. No other original expectation is regenerated.
+- Eighteen new negative programs preserve their original physical primaries:
+  fifteen typed floating failures and three byte-identical earlier name, move
+  and named-loan failures. Exact public and graph frames cover current forms,
+  unary/first operands, all widths, aliases/imported bodies and UTF-8/CRLF bytes.
+  One ordinary build preserves previous opaque output. Two strict sanitized
+  native repairs return 42, including a call evaluated once; check-only wide
+  failures make no guessed native capability claim.
+- The existing operator packet root owns generic all-width arithmetic/unary/
+  comparison parent checks, invalid-result and conversion exclusions, and three
+  exact owned float packets covering all five scalar names. Existing copied
+  source/path lifetime, malformed/unavailable facts, warning/argv boundaries,
+  exact/short/zero writes and Boolean short-circuit controls are reused.
+- Four targeted transitive source consumers retain exact original outcomes at
+  earlier assignment or excluded conversion guards. The eighty float-bearing
+  header/profile negatives are native parameter/result/alias/overlap contracts;
+  the changed float-parent predicate does not admit those paths. The structured
+  library's generic records use other source codes. No native header parsing,
+  compatibility reconstruction, broad duplicate header execution or blanket
+  expectation refresh is used.

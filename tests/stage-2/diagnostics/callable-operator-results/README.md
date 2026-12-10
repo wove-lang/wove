@@ -30,3 +30,10 @@ The CLI manifest checks exact JSON/human output, poisoned output preservation,
 rejected publication to explicit output paths and strict accepted execution.
 The 53 graph cases include a reused legacy Boolean result-before-arity control.
 Existing operator packet units cover unchanged transport and presentation.
+
+
+Issue [#2781](https://github.com/wove-lang/wove/issues/2781) subsequently adds the
+existing checked floating family to this same parent reader and owned type
+transport. The dedicated floating suite retains the former float fallback
+primary while adopting reason35; all other exclusions and precedence controls
+remain unchanged.
