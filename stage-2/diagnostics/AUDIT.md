@@ -2346,3 +2346,35 @@ metadata, ownership and result-origin precedence remains unchanged.
   eleven other focused ownership consumers retain no packet-wide equality
   assertion affected by the new optional binding. Keep dedicated exact packet
   and human wording coverage in local-loan-subject-diagnostics.tsv.
+
+
+## Canonical owners in ordinary field lookup messages (#2746)
+
+- A working field renamed from value to payload leaves a rejected old use in
+  canonical access, path/receiver access, named constructors and imported forms.
+  All six maintenance baselines pass before the rename and after repair. Their
+  completed Source34 / UnresolvedStructField rejection already retains the
+  selected canonical struct-name interval through declaration_location and
+  context.related; the prior message only says "this struct".
+- Prepare the optional owner spelling from that interval's own available related
+  snapshot. Require the exact non-warning Source34 source role, a real related
+  path and bounded nonempty interval. Copy the name into the existing owned
+  message with u64 capacity accounting; unavailable provenance keeps the existing
+  wording. No checker, cause, schema, semantic pass or renderer lookup changes.
+- Audit all 45 exact JSON and 41 exact human wording consumers. Actual captures
+  prove message-only updates for 42 JSON and 40 human rows; three JSON and one
+  human unavailable-owner controls remain byte-identical. Recovery's unrelated
+  return-type error, primary spans, related declaration locations, reference
+  namespace, status, framing, help, input preservation and other causes remain
+  exact. No other structured or focused wording consumer was found. All eleven
+  Source34 / serialized reason32 graph frames keep their existing contracts.
+- Retain the existing owned packet checks after overwriting caller and provider
+  sources, malformed/unavailable declaration and path bounds, unknown reasons,
+  argv namespace, long field/path strings and derived exact-fit/short buffers.
+  Add a distinct long canonical owner to exercise the additional message copy.
+- Four exact JSON/human maintenance controls distinguish imported canonical
+  Ledger from its Account alias after a field rename, for path access and a named
+  constructor. Both failures preserve prior output and inventory bytes; the real
+  repaired program returns 42 through the stock native runner. Derive intentional
+  rejected field spellings from the formatter's valid repaired fixture, since
+  canonical semantic formatting correctly rejects the unknown field itself.
