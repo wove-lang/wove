@@ -6,25 +6,21 @@
 	Extent checks read the borrowed descriptors. The native call itself
 	uses their original backing pointers.`)
 
-	(use wove-file "../ir/expression/kinds.wove" (only (value c_null_argument_kind)))
-	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
-	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
-	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../c/arguments.wove" (only is_c_array_mode is_c_extent_mode is_c_nonpositive_bytes_mode (value c_constant_array_count) (value c_nullable_zero_array_mode) is_c_string_view_mode))
-	(use wove-file "../source/types.wove" (only is_128bit_integer))
-	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../ir/expression/kinds.wove" (only (value c_null_argument_kind)))
+	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "../scalar/records.wove" (only is_native_integer is_writable_slice is_mutable_place_reference slice_element_type (type ScalarRecord)))
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../source/types.wove" (only is_128bit_integer))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
+	(use wove-file "./c_actuals.wove" (only (type CActual) map_c_actuals))
+	(use wove-file "./c_extent_counts.wove" (only write_extent_count_value write_first_extent_count_snapshot))
+	(use wove-file "./inline_extents.wove" (only write_c_native_extent))
+	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
+	(use wove-file "./records.wove" (only write_value_type write_array_layout_argument))
 	(use wove-file "./runtime.wove" (only open_native_suffix open_shared_projection close_runtime_call write_c_count write_slice_items))
 	(use wove-file "./text.wove" (only c_byte c_literal_text write_temporary_name))
-	(use wove-file "./records.wove" (only write_value_type write_array_layout_argument))
-	(use wove-file "./inline_extents.wove" (only write_c_native_extent))
-
-	(struct CActual
-		(@doc "Pair a C call's checked argument type with the source node used to validate its extent.")
-		(fields
-			(node i32)
-			(type u32)))
 
 	(let byte_check "wvrt_check_c_bytes")
 	(let nonnull_byte_check "wvrt_check_c_nonnull_byte_pointer(")
@@ -106,20 +102,6 @@
 					writing))
 			(return (call c_byte (&mut output) close 59u8 writing))))
 
-	(fn map_c_actuals (params (nodes &[]SourceNode) (first i32) (parameters &[]ScalarParameter) (parameter_start i32) (output (mut []CActual))) (returns void)
-		(@doc "Index the captured expression rows by their positions in the signature.")
-		(body
-			(let-mut argument first)
-			(let-mut index 0i32)
-
-			(while (:lt? index output.len.to-i32)
-				(@doc "Arity checking established one actual for each formal.")
-				(body
-					(let formal parameters[(:to-u32 (:add parameter_start index))])
-					(:set output index.to-u32 (CActual:new (node argument) (type formal/type)))
-					(:set argument nodes[argument.to-u32]/next_sibling)
-					(:set index index.inc)))))
-
 	(fn keeps_native_extent (params (type u32)) (returns bool)
 		(@doc "Route native aliases and 128-bit dimensions through the width-preserving product check.")
 		(body
@@ -134,6 +116,7 @@
 			(let native
 				(:or?
 					(call keeps_native_extent count/type)
+					(call is_mutable_place_reference count/type)
 					(:and? (:lt? -1i32 size) (call keeps_native_extent actuals[size.to-u32]/type))))
 			(let open (call open_c_byte_check (&mut output) offset native writing))
 			(let-mut cursor
@@ -180,13 +163,7 @@
 
 			(:set
 				cursor
-				(call write_temporary_name
-					&nodes
-					count/node
-					(&mut output)
-					cursor
-					&name_plan
-					writing))
+				(call write_extent_count_value &nodes count (&mut output) cursor &name_plan writing))
 
 			(if (call is_c_nonpositive_bytes_mode parameter/c_mode)
 				(@doc "Finish the check-only conditional without narrowing the positive native integer.")
@@ -272,16 +249,11 @@
 									writing)))))
 				(else
 					(let actual actuals[count.to-u32])
-
-					(if (call is_mutable_place_reference actual/type)
-						(@doc "Read an in-out count before the call without changing the original pointer passed to C.")
-						(then (:set cursor (call c_byte (&mut output) cursor 42u8 writing))))
-
 					(:set
 						cursor
-						(call write_temporary_name
+						(call write_extent_count_value
 							&nodes
-							actual/node
+							actual
 							(&mut output)
 							cursor
 							&name_plan
@@ -330,7 +302,7 @@
 			(while (:lt? index arity.to-i32)
 				(@doc "Check each bounded view before entering the native call.")
 				(body
-					(let parameter parameters[(:to-u32 (:add callee/params index))])
+					(let parameter parameters[(:add.to-u32 callee/params index)])
 					(let mode parameter/c_mode)
 					(let argument actuals[index.to-u32]/node)
 					(let absent
@@ -349,6 +321,23 @@
 									argument
 									parameter
 									caller
+									(&mut output)
+									cursor
+									&name_plan
+									writing))))
+
+					(if (:and? (call is_c_extent_mode mode) absent.not?)
+						(@doc "Only a present bounded DATA operand may observe its original reference count. A first-use snapshot remains after every preceding bound failure and is reused for this formal's later checks.")
+						(then
+							(set
+								cursor
+								(call write_first_extent_count_snapshot
+									&nodes
+									&parameters
+									&actuals
+									&expressions
+									callee
+									index
 									(&mut output)
 									cursor
 									&name_plan
@@ -415,7 +404,7 @@
 			(while (:lt? index actuals.len)
 				(@doc "Every check reads the same captured descriptor used by the unmodified native call.")
 				(body
-					(let parameter parameters[(:to-u32 (:add callee/params index.to-i32))])
+					(let parameter parameters[(:add.to-u32 callee/params index.to-i32)])
 
 					(if parameter/c_nonnull
 						(@doc "Unannotated native APIs keep their existing NULL-plus-zero behavior.")

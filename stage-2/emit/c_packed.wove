@@ -2,19 +2,19 @@
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Validate captured dimensions before C and copy packed rows before any argument loan or scratch expires.")
-	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
 
-	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
-
-	(use wove-file "../source/c_packed.wove" (only read_packed_snapshot))
-	(use wove-file "../source/c_dimensions.wove" (only snapshot_contract_extent))
-	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../scalar/c_packed.wove" (only packed_dimension_parameter))
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
-	(use wove-file "./c_extents.wove" (only map_c_actuals (type CActual)))
+	(use wove-file "../source/c_dimensions.wove" (only snapshot_contract_extent))
+	(use wove-file "../source/c_packed.wove" (only read_packed_snapshot))
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
+	(use wove-file "./c_actuals.wove" (only map_c_actuals (type CActual)))
 	(use wove-file "./c_byte_macros.wove" (only open_byte_macro finish_byte_macro_capture close_byte_macro))
-	(use wove-file "./text.wove" (only c_literal_text c_byte write_temporary_name))
+	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
 	(use wove-file "./runtime.wove" (only write_c_count close_runtime_call))
+	(use wove-file "./text.wove" (only c_literal_text c_byte write_temporary_name))
+
 	(let count_suffix "_packed_count")
 	(let bound_suffix "_packed_bound")
 	(let dimension_type "const uint32_t ")
@@ -25,90 +25,165 @@
 	(let bounded ",true")
 	(let unbounded ",false")
 
-	(fn write_packed_dimension_name
+	(fn write_packed_dimension_name (params (nodes &[]SourceNode) (index i32) (bound bool) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Use the call's unique temporary identity for both checked dimensions.")
-		(params (nodes &[]SourceNode) (index i32) (bound bool)
-			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
-			(let first (call write_temporary_name &nodes index (&mut output) offset &name_plan writing))
-			(if bound (then (return (call c_literal_text &bound_suffix (&mut output) first writing))))
+			(let first
+				(call write_temporary_name &nodes index (&mut output) offset &name_plan writing))
+			(if bound
+				(then (return (call c_literal_text &bound_suffix (&mut output) first writing))))
 			(return (call c_literal_text &count_suffix (&mut output) first writing))))
 
-	(fn write_packed_dimension
+	(fn write_packed_dimension (params (source &[]u8) (nodes &[]SourceNode) (dimension i32) (bound bool) (actuals &[]CActual) (callee ScalarFunction) (caller ScalarFunction) (index i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Normalize a literal or read one existing operand capture, checking its original width before narrowing.")
-		(params (source &[]u8) (nodes &[]SourceNode) (dimension i32) (bound bool)
-			(actuals &[]CActual) (callee ScalarFunction) (caller ScalarFunction) (index i32)
-			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
 			(let first (call c_literal_text &dimension_type (&mut output) offset writing))
-			(let name (call write_packed_dimension_name &nodes index bound (&mut output) first &name_plan writing))
-			(if dimension.ltz (then (return (call c_literal_text &empty_bound (&mut output) name writing))))
+			(let name
+				(call write_packed_dimension_name
+					&nodes
+					index
+					bound
+					(&mut output)
+					first
+					&name_plan
+					writing))
+			(if dimension.ltz?
+				(then (return (call c_literal_text &empty_bound (&mut output) name writing))))
 			(let-mut cursor (call c_literal_text &dimension_check (&mut output) name writing))
 			(let literal (call snapshot_contract_extent &source nodes[dimension.to-u32]))
-			(if
+
+			(if literal/known
 				(@doc "The signature pass established either a fitting decimal or an ordinary integer formal ordinal.")
-				literal/known
-				(then (cursor.set (call write_c_count (&mut output) cursor literal/value writing)))
+				(then (:set cursor (call write_c_count (&mut output) cursor literal/value writing)))
 				(else
-					(let ordinal (call packed_dimension_parameter &source &nodes callee/c_formals dimension))
-					(cursor.set (call write_temporary_name &nodes actuals[ordinal.to-u32]/node
-						(&mut output) cursor &name_plan writing))))
+					(let ordinal
+						(call packed_dimension_parameter &source &nodes callee/c_formals dimension))
+					(:set
+						cursor
+						(call write_temporary_name
+							&nodes
+							actuals[ordinal.to-u32]/node
+							(&mut output)
+							cursor
+							&name_plan
+							writing))))
+
 			(let site nodes[index.to-u32])
-			(let closed (call close_runtime_call (&mut output) cursor caller/file
-				(site/start.sub caller/source_base) (site/end.sub caller/source_base) writing))
+			(let closed
+				(call close_runtime_call
+					(&mut output)
+					cursor
+					caller/file
+					(:sub site/start caller/source_base)
+					(:sub site/end caller/source_base)
+					writing))
 			(return (call c_byte (&mut output) closed 59u8 writing))))
 
-	(fn write_packed_dimensions
+	(fn write_packed_dimensions (params (source &[]u8) (nodes &[]SourceNode) (parameters &[]ScalarParameter) (first i32) (caller ScalarFunction) (callee ScalarFunction) (index i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Validate both dimensions before scratch allocation or native entry, reusing the ordinary actual/formal mapping.")
-		(params (source &[]u8) (nodes &[]SourceNode) (parameters &[]ScalarParameter)
-			(first i32) (caller ScalarFunction) (callee ScalarFunction) (index i32)
-			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
-			(let contract (call read_packed_snapshot &source &nodes
-				nodes[callee/c_snapshot_packed.to-u32] callee/c_snapshot_packed))
+			(let contract
+				(call read_packed_snapshot
+					&source
+					&nodes
+					nodes[callee/c_snapshot_packed.to-u32]
+					callee/c_snapshot_packed))
 			(let-mut actuals ([]CActual:alloc callee/arity.to-u32))
 			(call map_c_actuals &nodes first &parameters callee/params (&mut actuals))
-			(let count (call write_packed_dimension &source &nodes contract/count false
-				&actuals callee caller index (&mut output) offset &name_plan writing))
-			(return (call write_packed_dimension &source &nodes contract/bound true
-				&actuals callee caller index (&mut output) count &name_plan writing))))
+			(let count
+				(call write_packed_dimension
+					&source
+					&nodes
+					contract/count
+					false
+					&actuals
+					callee
+					caller
+					index
+					(&mut output)
+					offset
+					&name_plan
+					writing))
+			(return
+				(call write_packed_dimension
+					&source
+					&nodes
+					contract/bound
+					true
+					&actuals
+					callee
+					caller
+					index
+					(&mut output)
+					count
+					&name_plan
+					writing))))
 
-	(fn open_packed_snapshot
+	(fn open_packed_snapshot (params (macro bool) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Keep the original native call or macro expansion inside the complete snapshot expression.")
-		(params (macro bool) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
-			(if macro (then (return (call open_byte_macro (&mut output) offset writing))))
+			(if macro
+				(then (return (call open_byte_macro (&mut output) offset writing))))
 			(return (call c_literal_text &open_copy (&mut output) offset writing))))
 
-	(fn close_packed_snapshot
+	(fn close_packed_snapshot (params (source &[]u8) (nodes &[]SourceNode) (callee ScalarFunction) (caller ScalarFunction) (index i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Supply the already checked dimensions and source span before releasing captured native arguments.")
-		(params (source &[]u8) (nodes &[]SourceNode) (callee ScalarFunction) (caller ScalarFunction)
-			(index i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
-			(let contract (call read_packed_snapshot &source &nodes
-				nodes[callee/c_snapshot_packed.to-u32] callee/c_snapshot_packed))
+			(let contract
+				(call read_packed_snapshot
+					&source
+					&nodes
+					nodes[callee/c_snapshot_packed.to-u32]
+					callee/c_snapshot_packed))
 			(let site nodes[index.to-u32])
-			(let start (site/start.sub caller/source_base))
-			(let end (site/end.sub caller/source_base))
+			(let start (:sub site/start caller/source_base))
+			(let end (:sub site/end caller/source_base))
 			(let-mut cursor offset)
-			(if
+
+			(if callee/c_macro
 				(@doc "A macro's actual expansion is captured once and checked in the same native batch as ordinary function results.")
-				callee/c_macro
 				(then
-					(cursor.set (call finish_byte_macro_capture caller/file start end (&mut output) cursor writing))
-					(cursor.set (call c_literal_text &captured_copy (&mut output) cursor writing))))
-			(cursor.set (call c_byte (&mut output) cursor 44u8 writing))
-			(cursor.set (call write_packed_dimension_name &nodes index false
-				(&mut output) cursor &name_plan writing))
-			(cursor.set (call c_byte (&mut output) cursor 44u8 writing))
-			(cursor.set (call write_packed_dimension_name &nodes index true
-				(&mut output) cursor &name_plan writing))
-			(if
+					(:set
+						cursor
+						(call finish_byte_macro_capture
+							caller/file
+							start
+							end
+							(&mut output)
+							cursor
+							writing))
+					(:set cursor (call c_literal_text &captured_copy (&mut output) cursor writing))))
+
+			(:set cursor (call c_byte (&mut output) cursor 44u8 writing))
+			(:set
+				cursor
+				(call write_packed_dimension_name
+					&nodes
+					index
+					false
+					(&mut output)
+					cursor
+					&name_plan
+					writing))
+			(:set cursor (call c_byte (&mut output) cursor 44u8 writing))
+			(:set
+				cursor
+				(call write_packed_dimension_name
+					&nodes
+					index
+					true
+					(&mut output)
+					cursor
+					&name_plan
+					writing))
+
+			(if contract/bound.not-ltz?
 				(@doc "Bound zero remains an actual readable extent; an omitted bound is a distinct explicit promise.")
-				contract/bound.not-ltz
-				(then (cursor.set (call c_literal_text &bounded (&mut output) cursor writing)))
-				(else (cursor.set (call c_literal_text &unbounded (&mut output) cursor writing))))
-			(let closed (call close_runtime_call (&mut output) cursor caller/file start end writing))
-			(if callee/c_macro (then (return (call close_byte_macro (&mut output) closed writing))))
-			(return closed)))
-)
+				(then (:set cursor (call c_literal_text &bounded (&mut output) cursor writing)))
+				(else (:set cursor (call c_literal_text &unbounded (&mut output) cursor writing))))
+
+			(let closed
+				(call close_runtime_call (&mut output) cursor caller/file start end writing))
+			(if callee/c_macro
+				(then (return (call close_byte_macro (&mut output) closed writing))))
+			(return closed))))
