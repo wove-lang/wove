@@ -1243,7 +1243,7 @@ ordinary access rules. These call-scoped formals add no returned reference,
 stored-reference field, callable-signature or owning transport capability.
 
 An unowned native alias may declare `(@pragma (c-ext-scoped))` to carry
-shared lender obligations while keeping its exact native by-value ABI:
+lender obligations while keeping its exact native by-value ABI:
 
 ```wove
 (type Cursor (@pragma (c-ext-scoped)) (c-type "cursor_t"))
@@ -1260,8 +1260,17 @@ retain the caller's actual captured lenders. They grant no ownership,
 pointee layout, bounds or dereference rights. Another raw alias with the same
 C representation cannot erase the scoped capability.
 
-A native source must use the original readonly byte/array view or
-`c-ext-cstr-view`, or be another scoped alias passed by value. Detached
+A native result source must use an original byte/array view or
+readonly `c-ext-cstr-view`, or be another scoped alias passed by value. An
+original mutable byte/array view retains its exclusive source restrictions
+through the opaque result; it does not make that result a mutable view or
+transfer an exclusive access grant. Copies, helpers, replacement histories
+and null tests preserve the caller's actual captured restrictions and all
+applicable parent lifetimes. Ending the argument's temporary occupancy does
+not release a restriction still retained by a result or copy. Existing native
+alias-output declarations keep their separate readonly source admission;
+passing an already scoped value preserves its actual captured restrictions.
+Detached
 `c-ext-cstr` copies and unadapted raw inputs cannot lend a retained result.
 Even a result whose native bits are null retains the declared conservative
 loan. The lender cannot be mutated, moved, replaced or retired while that
