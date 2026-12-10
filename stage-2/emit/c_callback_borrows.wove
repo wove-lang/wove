@@ -3,21 +3,22 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Render exact authored scalar and readonly scalar-reference callback ABIs without casts or captured state.")
 	(@expect
-		(tests "stage-2/cli/native/callbacks/cases.tsv")
-		(issues "gh:wove-lang/wove:2807"))
+		(tests "stage-2/cli/native/callbacks/cases.tsv" "stage-2/cli/native/callback-void-pointers/cases.tsv")
+		(issues "gh:wove-lang/wove:2807" "gh:wove-lang/wove:2823"))
 
-	(use wove-file "../source/scan.wove" (only (type SourceNode)))
-	(use wove-file "../scalar/records.wove" (only (type ScalarRecord) callable_leaf is_place_reference))
-	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction)))
+	(use wove-file "../scalar/callback_borrows.wove" (only callback_borrow_leaf))
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction)))
+	(use wove-file "../scalar/records.wove" (only (type ScalarRecord) is_place_reference))
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/types.wove" (only void_type))
-	(use wove-file "../text/write_result.wove" (only (type WriteResult) write_failed))
 	(use wove-file "../text/search.wove" (only find_bytes))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult) write_failed))
+	(use wove-file "./function_names.wove" (only write_function_name))
 	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
 	(use wove-file "./records.wove" (only write_value_type))
-	(use wove-file "./text.wove" (only c_literal_text c_span c_byte write_callback_adapter_name))
-	(use wove-file "./function_names.wove" (only write_function_name))
 	(use wove-file "./runtime.wove" (only close_runtime_call write_c_count))
+	(use wove-file "./text.wove" (only c_literal_text c_span c_byte write_callback_adapter_name))
 
 	(let scaffold (embed "./templates/callback_borrow.tmpl.c"))
 	(let definition_begin "@definition@")
@@ -31,6 +32,7 @@
 	(let end_begin "@end@")
 	(let end_end "@end-end@")
 	(let argument_prefix "wvrt_arg")
+	(let readonly_void_pointer "const void *")
 
 	(fn write_borrow_callback_fragment (params (begin &[]u8) (end &[]u8) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Emit one literal scaffold section between explicit insertion points, excluding template attribution and other sections.")
@@ -59,6 +61,10 @@
 	(fn write_borrow_callback_adapter (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (signature ScalarRecord) (function ScalarFunction) (row ScalarExpression) (index i32) (output (mut []u8)) (offset WriteResult) (names &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Each adapter invocation forwards original readonly pointers and scalar values to the exact ordinary receiver. Null pointees fail the existing native guard; nullable callback slots remain a separate call-site contract.")
 		(body
+			(if (:ne? row/word signature/identity)
+				(@doc "The adapter site retains the exact private semantic-and-ABI signature identity selected during checking.")
+				(then (return (call write_failed))))
+
 			(let-mut cursor
 				(call write_borrow_callback_fragment
 					&definition_begin
@@ -91,18 +97,31 @@
 						(@doc "Separate only actual ABI operands.")
 						(then (set cursor (call c_byte (&mut output) cursor 44u8 writing))))
 
-					(let parameter (call callable_leaf &records leaf))
-					(set
-						cursor
-						(call write_value_type
-							&source
-							&nodes
-							&records
-							parameter/type
-							(&mut output)
-							cursor
-							&names
-							writing))
+					(let parameter (call callback_borrow_leaf &records leaf))
+
+					(if parameter/erased
+						(@doc "Only an explicitly checked private readonly leaf changes its native prototype spelling; its semantic reference type remains unchanged.")
+						(then
+							(set
+								cursor
+								(call c_literal_text
+									&readonly_void_pointer
+									(&mut output)
+									cursor
+									writing)))
+						(else
+							(set
+								cursor
+								(call write_value_type
+									&source
+									&nodes
+									&records
+									parameter/type
+									(&mut output)
+									cursor
+									&names
+									writing))))
+
 					(set cursor (call c_byte (&mut output) cursor 32u8 writing))
 					(set
 						cursor
@@ -127,7 +146,7 @@
 			(for (let position) (range 0i32 signature/count)
 				(@doc "The authored one-value reference contract requires a present pointee independently for every invocation and operand; readonly aliases are permitted.")
 				(body
-					(let parameter (call callable_leaf &records leaf))
+					(let parameter (call callback_borrow_leaf &records leaf))
 
 					(if (call is_place_reference parameter/type)
 						(@doc "Only reference operands require the existing nonnull native-input guard.")

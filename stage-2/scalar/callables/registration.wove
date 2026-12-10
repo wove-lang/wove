@@ -4,22 +4,21 @@
 	(@doc "Resolve callable leaves once through the existing Wove namespace or declaring C bridge, then publish only checked semantic signature data.")
 
 	(use wove-file "../../diagnostics/reason.wove" (only (type DiagnosticReason)))
-	(use wove-file "../callable_types.wove" (only read_callable_syntax (type CallableShape)))
-	(use wove-file "./signatures.wove" (only find_checked_callable_type checked_callable_identity))
-	(use wove-file "../records.wove" (only value_type find_native_node native_value_type callable_leaf_row callable_layout_row callable_type find_callable_mapping callable_mapping_row callable_source_failure callable_failure_row next_layout_node is_disabled_statement (type ScalarRecord)))
-	(use wove-file "../callback_borrows.wove" (only callback_borrow_signature callback_borrow_row))
-	(use wove-file "../../source/type_forms.wove" (only reference_mode))
-	(use wove-file "../records.wove" (only place_reference_type native_scalar_kind))
-	(use wove-file "../foreign_calls.wove" (only foreign_scalar_with_facts))
-	(use wove-file "../syntax.wove" (only scalar_type entry_at entry_keyword callable_keyword (value fn_type_kind) (type EntryRead)))
-	(use wove-file "../function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
-	(use wove-file "../../source/scan.wove" (only is_metadata_form (type SourceNode)))
-	(use wove-file "../../source/module.wove" (only form_parts))
 	(use wove-file "../../source/bindings.wove" (only (type BindingView)))
 	(use wove-file "../../source/c_headers.wove" (only read_c_native_parameter))
-	(use wove-file "../../source/target.wove" (only (type SelectionContext)))
-	(use wove-file "../../source/types.wove" (only void_type))
 	(use wove-file "../../source/c_scope.wove" (only declaring_c_bridge))
+	(use wove-file "../../source/module.wove" (only form_parts next_form_operand))
+	(use wove-file "../../source/scan.wove" (only is_metadata_form (type SourceNode)))
+	(use wove-file "../../source/target.wove" (only (type SelectionContext)))
+	(use wove-file "../../source/type_forms.wove" (only reference_mode))
+	(use wove-file "../../source/types.wove" (only void_type))
+	(use wove-file "../callable_types.wove" (only read_callable_syntax (type CallableShape)))
+	(use wove-file "../callback_borrows.wove" (only callback_borrow_signature callback_borrow_row callback_borrow_leaf_row callback_borrow_identity read_callback_borrow_abi))
+	(use wove-file "../foreign_calls.wove" (only foreign_scalar_with_facts))
+	(use wove-file "../function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
+	(use wove-file "../records.wove" (only value_type find_native_node native_value_type callable_leaf_row callable_layout_row callable_type find_callable_mapping callable_mapping_row callable_source_failure callable_failure_row next_layout_node is_disabled_statement (type ScalarRecord) place_reference_type native_scalar_kind))
+	(use wove-file "../syntax.wove" (only scalar_type entry_at entry_keyword callable_keyword (value fn_type_kind) (type EntryRead)))
+	(use wove-file "./signatures.wove" (only find_checked_callable_type checked_callable_identity))
 
 	(struct CallableRead
 		(@doc "A completed callable type and the next registry row, or its original signature diagnostic with no published partial value.")
@@ -384,7 +383,7 @@
 				(:or?
 					(:ne? (call reference_mode &source &nodes parts/head) 1u32)
 					parts/operands.ltz?
-					nodes[parts/operands.to-u32]/next_sibling.not-ltz?)
+					(:not-ltz? (call next_form_operand &source &nodes nodes[parts/operands.to-u32])))
 				(@doc "Only an exact readonly reference operand can establish the one-value read contract; mutable and composite operands remain unsupported.")
 				(then (return (call entry_at node -1i32 23u32))))
 
@@ -429,6 +428,12 @@
 				(@doc "The existing shared grammar owns malformed signatures.")
 				(then (return (call entry_at node start 0u32))))
 
+			(let signature_abi (call read_callback_borrow_abi &source &nodes node))
+
+			(if (:or? signature_abi/present signature_abi/error.gtz?)
+				(@doc "Object-pointer ABI erasure belongs to one complete readonly reference leaf, never the whole private signature.")
+				(then (return (call entry_at node -1i32 23u32))))
+
 			(let-mut result (call void_type))
 
 			(if (:ne? (call entry_keyword &source &nodes syntax/result) (call void_type))
@@ -461,6 +466,17 @@
 			(while formal.not-ltz?
 				(@doc "Every original ordered parameter contributes one exact semantic leaf before the private header is published.")
 				(body
+					(let abi (call read_callback_borrow_abi &source &nodes nodes[formal.to-u32]))
+
+					(if abi/error.gtz?
+						(@doc "A malformed explicit ABI marker fails at its authored directive without publishing partial private facts.")
+						(then
+							(call discard_callable_leaves (&mut records) start cursor)
+							(let-mut failure (call entry_at nodes[formal.to-u32] -1i32 abi/error))
+							(set failure/start abi/start)
+							(set failure/end abi/end)
+							(return failure)))
+
 					(let checked
 						(call read_callback_borrow_leaf
 							&source
@@ -496,7 +512,12 @@
 					(:set
 						records
 						cursor.to-u32
-						(call callable_leaf_row cursor checked/operand.to-u32 formal following))
+						(call callback_borrow_leaf_row
+							cursor
+							checked/operand.to-u32
+							formal
+							following
+							abi))
 
 					(if (:ne? nodes[formal.to-u32]/kind 1u32)
 						(@doc "A compound accepted leaf is the readonly reference role, not an ordinary storable scalar signature.")
@@ -512,7 +533,9 @@
 					(call discard_callable_leaves (&mut records) start cursor)
 					(return (call entry_at node start 0u32))))
 
-			(:set records cursor.to-u32 (call callback_borrow_row cursor index result start arity))
+			(let-mut signature (call callback_borrow_row cursor index result start arity))
+			(set signature/identity (call callback_borrow_identity &records result start))
+			(:set records cursor.to-u32 signature)
 			(return (call entry_at node cursor.inc 0u32))))
 
 	(fn register_declaration_callables (params (source &[]u8) (nodes &[]SourceNode) (declaration i32) (records (mut []ScalarRecord)) (start i32) (bindings (mut BindingView)) (file i32) (source_base u32) (context SelectionContext) (flags &[]u8)) (returns EntryRead)
