@@ -2583,3 +2583,10 @@ metadata, ownership and result-origin precedence remains unchanged.
 - Wrong struct fields, unresolved families, original parse/order/span contracts
   and genuine native f80/f128 capability failures remain separate. Audit evidence
   lives under `build/unknown-short-float-operation-audit/`.
+- Validation: 175 complete CLI cases, 39 graph cases and both fresh source-scan /
+  unknown-operation units pass. Of 147 prior CLI outcomes, 145 contracts remain
+  unchanged: 141 streams are byte-identical and four existing formatter cases
+  differ only in their documented per-run absolute workspace paths. The two
+  short-f32 presentations receive only the precise explanation/suffix addition.
+  Both real native f80/f128 capability failures remain byte-identical in JSON and
+  human output. Formatter coverage uses the same reason and preserves its input.
