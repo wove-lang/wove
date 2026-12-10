@@ -3,6 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Keep mutable provenance maps local to a checked flow point; immutable value facts remain shared across independent branch snapshots.")
 
+	(use wove-file "../native_owner_types.wove" (only is_native_owner))
 	(use wove-file "./sets.wove" (only (value unknown_origin_set) join_origin_sets))
 	(use wove-file "./values.wove" (only (type ProvenanceValues) (type LoanOrigins) provenance_value join_provenance_values))
 	(use wove-file "./grants/types.wove" (only (type GrantFlow) new_grant_flow))
@@ -22,10 +23,14 @@
 			(value u32)
 			(history LoanOrigins)))
 
+	(let array_storage_kind 1u32)
+	(let native_resource_storage_kind 2u32)
+
 	(struct ProvenanceStorage
-		(@doc "An allocation-site identity has an independent current element summary and retained backing loans. No initialized elements is distinct from an unknown element value.")
+		(@doc "An abstract producer association has an explicit array or opaque-native-resource kind. Element identifies the array element or exact native Owner type for that kind; opaque resources have no element summary or native contents proof. Associations imply neither fresh allocation nor runtime pointer identity. Historical loans remain restrictive only.")
 		(fields
 			(identity u32)
+			(kind u32)
 			(element u32)
 			(has_elements bool)
 			(value u32)
@@ -157,11 +162,9 @@
 			(return
 				(:and?
 					(:eq? left/group right/group)
-					(:and?
-						(:eq? left/readonly/identity right/readonly/identity)
-						(:and?
-							(:eq? left/mutable/identity right/mutable/identity)
-							(:eq? left/history/identity right/history/identity)))))))
+					(:eq? left/readonly/identity right/readonly/identity)
+					(:eq? left/mutable/identity right/mutable/identity)
+					(:eq? left/history/identity right/history/identity)))))
 
 	(fn binding_position (params (flow &ProvenanceFlow) (identity u32)) (returns i32)
 		(@doc "Look up a checked stable binding identity in the function-local sparse map.")
@@ -217,6 +220,7 @@
 					(return
 						(ProvenanceStorage:new
 							(identity 0u32)
+							(kind 0u32)
 							(element 0u32)
 							(has_elements false)
 							(value 0u32)
@@ -272,17 +276,62 @@
 
 			(if old/identity.nez?
 				(@doc "A stable checked site keeps one exact element type across solver passes and runtime instances.")
-				(then (return (:eq? old/element element))))
+				(then
+					(return (:and? (:eq? old/kind array_storage_kind) (:eq? old/element element)))))
 
 			(return
 				(call put_storage_fact
 					(&mut flow)
 					(ProvenanceStorage:new
 						(identity identity)
+						(kind array_storage_kind)
 						(element element)
 						(has_elements false)
 						(value 0u32)
 						(history (LoanOrigins:new (identity 0u32))))))))
+
+	(fn register_native_resource_fact (params (flow (mut ProvenanceFlow)) (identity u32) (owner u32)) (returns bool)
+		(@doc "Associate one positively checked owning native result with its exact nominal Owner. This abstract received-resource association includes null and repeated evaluations, and grants no allocation identity, native contents, borrowing or destruction permission.")
+		(body
+			(if (:or? identity.eqz? (:not? (call is_native_owner owner)))
+				(@doc "Missing producer identity or a nonowner cannot create an opaque owning association.")
+				(then (return false)))
+
+			(let old (call provenance_storage &flow identity))
+
+			(if old/identity.nez?
+				(@doc "Replaying a checked producer must preserve both its storage kind and exact nominal owner type.")
+				(then
+					(return
+						(:and?
+							(call valid_storage_kind old)
+							(:eq? old/kind native_resource_storage_kind)
+							(:eq? old/element owner)))))
+
+			(return
+				(call put_storage_fact
+					(&mut flow)
+					(ProvenanceStorage:new
+						(identity identity)
+						(kind native_resource_storage_kind)
+						(element owner)
+						(has_elements false)
+						(value 0u32)
+						(history (LoanOrigins:new (identity 0u32))))))))
+
+	(fn valid_storage_kind (params (fact ProvenanceStorage)) (returns bool)
+		(@doc "Validate the storage role before any closure interprets contents. Unknown/foreign tags and malformed opaque payloads fail closed; an opaque resource is never an empty array.")
+		(body
+			(if (:eq? fact/kind array_storage_kind)
+				(@doc "An array association requires its exact nonzero element type; occupancy and contents retain their existing separate checks.")
+				(then (return fact/element.nez?)))
+
+			(return
+				(:and?
+					(:eq? fact/kind native_resource_storage_kind)
+					(call is_native_owner fact/element)
+					fact/has_elements.not?
+					fact/value.eqz?))))
 
 	(fn weak_store_provenance (params (flow (mut ProvenanceFlow)) (values (mut ProvenanceValues)) (identity u32) (incoming u32) (captured LoanOrigins)) (returns bool)
 		(@doc "After the authoritative initialization, access and lifetime checks, weakly retain every possible element and its resolved concrete backing obligations.")
@@ -290,8 +339,11 @@
 			(if flow/reachable.not?
 				(then (return true)))
 			(let old (call provenance_storage &flow identity))
-			(if old/identity.eqz?
+
+			(if (:or? old/identity.eqz? (:ne? old/kind array_storage_kind))
+				(@doc "Only actual array storage accepts an element store; an opaque resource cannot be repurposed as backing even when its nominal code matches.")
 				(then (return false)))
+
 			(let value (call provenance_value &values incoming))
 
 			(if (:ne? value/type old/element)
@@ -302,6 +354,7 @@
 							(&mut flow)
 							(ProvenanceStorage:new
 								(identity identity)
+								(kind old/kind)
 								(element old/element)
 								(has_elements true)
 								(value 0u32)
@@ -324,6 +377,7 @@
 					(&mut flow)
 					(ProvenanceStorage:new
 						(identity identity)
+						(kind old/kind)
 						(element old/element)
 						(has_elements true)
 						(value summary)
@@ -404,9 +458,9 @@
 					(if
 						(:or?
 							(:ne? left/identity right/identity)
-							(:or?
-								(:ne? left/declaration right/declaration)
-								(:or? (:ne? left/scope right/scope) (:ne? left/type right/type))))
+							(:ne? left/declaration right/declaration)
+							(:ne? left/scope right/scope)
+							(:ne? left/type right/type))
 						(@doc "A metadata mismatch is an incomplete fact rather than a guessed common declaration.")
 						(then (set history unknown_origin_set))
 						(else
@@ -440,12 +494,17 @@
 			(if right/identity.eqz?
 				(then (return left)))
 
-			(if (:or? (:ne? left/identity right/identity) (:ne? left/element right/element))
+			(if
+				(:or?
+					(:ne? left/kind right/kind)
+					(:ne? left/identity right/identity)
+					(:ne? left/element right/element))
 				(@doc "A stable site never changes its checked element type; inconsistent metadata fails closed.")
 				(then
 					(return
 						(ProvenanceStorage:new
 							(identity left/identity)
+							(kind 0u32)
 							(element left/element)
 							(has_elements true)
 							(value 0u32)
@@ -474,6 +533,7 @@
 			(return
 				(ProvenanceStorage:new
 					(identity left/identity)
+					(kind left/kind)
 					(element left/element)
 					(has_elements (:or? left/has_elements right/has_elements))
 					(value current)
@@ -545,15 +605,11 @@
 			(if
 				(:or?
 					(:ne? left/identity right/identity)
-					(:or?
-						(:ne? left/declaration right/declaration)
-						(:or?
-							(:ne? left/scope right/scope)
-							(:or?
-								(:ne? left/type right/type)
-								(:or?
-									(:ne? left/value right/value)
-									(:ne? left/history/identity right/history/identity))))))
+					(:ne? left/declaration right/declaration)
+					(:ne? left/scope right/scope)
+					(:ne? left/type right/type)
+					(:ne? left/value right/value)
+					(:ne? left/history/identity right/history/identity))
 				(@doc "Canonical immutable fact identities and exact scope metadata determine the binding's abstract state.")
 				(then (return false)))
 
@@ -567,11 +623,10 @@
 			(if
 				(:or?
 					(:ne? left/identity right/identity)
-					(:or?
-						(:ne? left/element right/element)
-						(:or?
-							(:ne? left/value right/value)
-							(:ne? left/history/identity right/history/identity))))
+					(:ne? left/kind right/kind)
+					(:ne? left/element right/element)
+					(:ne? left/value right/value)
+					(:ne? left/history/identity right/history/identity))
 				(@doc "An initialized element summary is distinct from known no-elements even when its value row is zero.")
 				(then (return false)))
 

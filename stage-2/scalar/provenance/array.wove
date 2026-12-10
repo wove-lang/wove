@@ -5,76 +5,94 @@
 
 	(use wove-file "./context.wove" (only (type ProvenanceContext)))
 	(use wove-file "./sets.wove" (only known_origin_set origin_set_row origin_set_member))
-	(use wove-file "./values.wove" (only (type LoanOrigins) (type StorageOrigins)
-		(value unknown_inline_elements) (value some_inline_elements) provenance_value
-		lookup_component_value join_provenance_values))
-	(use wove-file "./flow.wove" (only provenance_storage))
+	(use wove-file "./values.wove" (only (type LoanOrigins) (type StorageOrigins) (value unknown_inline_elements) (value some_inline_elements) provenance_value lookup_component_value join_provenance_values))
+	(use wove-file "./flow.wove" (only (value array_storage_kind) provenance_storage))
 	(use wove-file "./capture.wove" (only attach_value_obligations))
 	(use wove-file "./leaf.wove" (only (type ProvenanceTransfer) unknown_provenance_transfer known_origin_transfer))
 
-	(fn checked_array_element_provenance
+	(fn checked_array_element_provenance (params (context (mut ProvenanceContext)) (receiver u32) (checked_type u32) (element u32) (required LoanOrigins) (storage StorageOrigins)) (returns ProvenanceTransfer)
 		(@doc "After the existing checked receiver, index and access evaluation, resolve possible normal element values. The caller supplies canonical type/element and required retained obligations for its access mode; this does not approve a copy, move or lifetime escape.")
-		(params (context (mut ProvenanceContext)) (receiver u32) (checked_type u32) (element u32)
-			(required LoanOrigins) (storage StorageOrigins)) (returns ProvenanceTransfer)
 		(body
-			(if
+			(if context/flow/reachable.not?
 				(@doc "A prior mandatory trap has no normal element value.")
-				context/flow/reachable.not
 				(then (return (ProvenanceTransfer:new (normal false) (known false) (value 0u32)))))
+
 			(let parent (call known_origin_transfer &context receiver))
-			(if parent/known.not (then (return (call unknown_provenance_transfer))))
+			(if parent/known.not?
+				(then (return (call unknown_provenance_transfer))))
 			(let array (call provenance_value &context/values receiver))
-			(if
+
+			(if (:or? (:ne? array/type checked_type) element.eqz? (:ne? array/element element))
 				(@doc "A missing checked array shape cannot acquire provenance from a coincidentally named element or an unrelated nested heap reference.")
-				(bool:or (array/type.not-eq checked_type)
-					(bool:or element.eqz (array/element.not-eq element)))
 				(then (return (call unknown_provenance_transfer))))
-			(if
+
+			(if (:eq? array/inline_state unknown_inline_elements)
 				(@doc "Unknown inline possibilities are not evidence of vacancy and cannot be replaced by one selected known heap alternative.")
-				(array/inline_state.eq unknown_inline_elements)
 				(then (return (call unknown_provenance_transfer))))
+
 			(let-mut present false)
 			(let-mut current 0u32)
-			(if
+
+			(if (:eq? array/inline_state some_inline_elements)
 				(@doc "A fixed value or a snapshot-backed view contributes its immutable conservative element summary.")
-				(array/inline_state.eq some_inline_elements)
 				(then
 					(set present true)
 					(set current (call lookup_component_value &context/values receiver -1i32))))
+
 			(if
+				(:not?
+					(call known_origin_set
+						&context/values/storage_sets
+						array/direct_storage/identity))
 				(@doc "Only this descriptor's direct live heap references identify its backing; payload references in the whole-value summary belong to the elements themselves.")
-				(bool:not (call known_origin_set &context/values/storage_sets array/direct_storage/identity))
 				(then (return (call unknown_provenance_transfer))))
-			(let roots (call origin_set_row &context/values/storage_sets array/direct_storage/identity))
-			(for
+
+			(let roots
+				(call origin_set_row &context/values/storage_sets array/direct_storage/identity))
+
+			(for (let index) (range 0u32 roots/count)
 				(@doc "Every possible genuine backing contributes its current initialized element summary, so aliases observe later checked captures.")
-				(let index) (range 0u32 roots/count)
 				(body
-					(let identity (call origin_set_member &context/values/storage_sets (roots/first.add index)))
+					(let identity
+						(call origin_set_member
+							&context/values/storage_sets
+							(:add roots/first index)))
 					(let entry (call provenance_storage &context/flow identity))
+
 					(if
+						(:or?
+							(:ne? entry/kind array_storage_kind)
+							entry/identity.eqz?
+							(:ne? entry/element element))
 						(@doc "Missing metadata or a mismatched canonical element is unknown, never a proved empty allocation.")
-						(bool:or entry/identity.eqz (entry/element.not-eq element))
 						(then (return (call unknown_provenance_transfer))))
-					(if
+
+					(if entry/has_elements
 						(@doc "A no-element predecessor contributes no normal value; it does not poison a populated alternative with unknown zero.")
-						entry/has_elements
 						(then
-							(if
+							(if present
 								(@doc "Only two actual initialized alternatives require a value join.")
-								present
-								(then (set current (call join_provenance_values (&mut context/values) current entry/value)))
+								(then
+									(set
+										current
+										(call join_provenance_values
+											(&mut context/values)
+											current
+											entry/value)))
 								(else (set current entry/value)))
+
 							(set present true)))))
-			(if
+
+			(if present.not?
 				(@doc "After all operands run, a checked read of only known vacant/empty alternatives reaches its existing runtime guard, not a fabricated loan-free element.")
-				present.not
 				(then (return (ProvenanceTransfer:new (normal false) (known false) (value 0u32)))))
+
 			(let fact (call provenance_value &context/values current))
-			(if
+
+			(if (:ne? fact/type element)
 				(@doc "A normal but unsupported element remains unknown rather than being interpreted as no normal successor.")
-				(fact/type.not-eq element)
 				(then (return (call unknown_provenance_transfer))))
-			(let value (call attach_value_obligations (&mut context/values) current required storage))
-			(return (call known_origin_transfer &context value))))
-)
+
+			(let value
+				(call attach_value_obligations (&mut context/values) current required storage))
+			(return (call known_origin_transfer &context value)))))

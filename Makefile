@@ -553,7 +553,7 @@ $(STAGE2)/provenance/capture: tests/stage-2/provenance_sets/capture.wove stage-2
 		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
 
 # Keep current result backing distinct from passive history through optional unwrap and another helper.
-$(STAGE2)/provenance/backing: tests/stage-2/provenance_sets/backing.wove tests/stage-2/provenance_sets/owned_results.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+$(STAGE2)/provenance/backing: tests/stage-2/provenance_sets/backing.wove tests/stage-2/provenance_sets/owned_results.wove tests/stage-2/provenance_sets/native_owners.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	mkdir -p "$(@D)"
 	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags \
 		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
@@ -630,7 +630,7 @@ $(STAGE2)/provenance/complete: tests/stage-2/provenance_sets/complete.wove stage
 		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
 
 # Check actual ordered conflicts, nested consumer release, repeated scratch and disjoint expression branches.
-$(STAGE2)/provenance/walk: tests/stage-2/provenance_sets/walk.wove stage-2/scalar/provenance/walk.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+$(STAGE2)/provenance/walk: tests/stage-2/provenance_sets/walk.wove tests/stage-2/provenance_sets/native_owner_walk.wove stage-2/scalar/provenance/walk.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	mkdir -p "$(@D)"
 	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags \
 		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
