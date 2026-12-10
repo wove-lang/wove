@@ -1254,6 +1254,21 @@ Even a result whose native bits are null retains the declared conservative
 loan. The lender cannot be mutated, moved, replaced or retired while that
 loan is live; its binding's enclosing scope determines the loan duration.
 
+A scoped alias whose author declares native pointer/null authority may use
+`(@pragma (c-ext-scoped pointer))`. This qualifier is an explicit bridge
+contract, trusted equally for user and bundled declarations; Wove does not
+infer it from C spelling or revalidate it against a header. Bare
+`(c-ext-scoped)` remains an opaque scoped value and may represent a native
+integer or aggregate as well as a pointer.
+
+The pointer-qualified value supports `cursor.is-null`, `(cursor.is-null)`,
+`(:is-null cursor)` and `(owner:is-null cursor)`. A computed operand is evaluated
+once through the ordinary initialized-value path. The result is a bool and
+preserves exact nominal identity, captured lenders and old/new possible lender
+history. Testing null does not release loans on either branch or grant ownership,
+conversion, dereference, bounds or a readable uninitialized slot. Repeated,
+unknown or conflicting pointer qualifiers are Wove pragma errors.
+
 A mutable local may hold a scoped alias after initialization from a checked
 producer or exact scoped copy. Same-type assignment replaces its current value;
 existing copies keep their captured lenders, and overwritten values retain the
