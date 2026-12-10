@@ -6,10 +6,8 @@
 	(use wove-file "./state.wove" (only (type PreparedEntry)))
 	(use wove-file "../../diagnostics/context.wove" (only no_diagnostic_context))
 	(use wove-file "../native/work.wove" (only native_publication_status))
-	(use wove-file "./inputs.wove" (only record_input create_input_journal seal_inputs))
-	(use wove-file "../bin/build.wove" (only stage_directory selected_stage_directory append_path prepare_in_directory preparation_failure preparation_failure_context
-		publish_clang_result finish_binary_stage report_clang_status (type NativeBuild)
-		(value main_suffix) (value source_suffix) (value header_suffix) (value binary_suffix)))
+	(use wove-file "./inputs.wove" (only record_source_input create_input_journal seal_inputs))
+	(use wove-file "../bin/build.wove" (only stage_directory selected_stage_directory append_path prepare_in_directory preparation_failure preparation_failure_context publish_clang_result finish_binary_stage report_clang_status (type NativeBuild) (value main_suffix) (value source_suffix) (value header_suffix) (value binary_suffix)))
 	(use wove-file "../native/debug.wove" (only discard_debug_owner))
 	(use wove-file "../native/parents.wove" (only discard_debug_parents close_debug_parents))
 	(use wove-file "../bin/cleanup.wove" (only discard_private_stage))
@@ -17,12 +15,11 @@
 	(use wove-file "../bin/links.wove" (only check_link_inputs))
 	(use wove-file "../source.wove" (only compile_input))
 	(use wove-file "../target_scope/scope.wove" (only (type TargetScope)))
-
 	(use wove-file "../target.wove" (only (type TargetObservation)))
 	(use wove-file "../target_report.wove" (only complete_selection))
 	(use wove-file "../output.wove" (only retain_checked_unit))
 	(use wove-file "../protection.wove" (only preparing_inputs protected_input report_input_collision (type BuildProtection)))
-	(use wove-file "../diagnostics.wove" (only report_argv))
+	(use wove-file "../diagnostics.wove" (only report_argv (value project_file)))
 	(use wove-file "../timing.wove" (only (type CommandTiming)))
 	(use wove-file "../../source/target.wove" (only (type SelectionContext)))
 	(use wove-file "../../io/process.wove" (only copy_argument))
@@ -34,224 +31,386 @@
 	(let empty "")
 	(let preparation_failure_message "could not prepare build inputs")
 
-	(fn failed_prepared_entry
+	(fn failed_prepared_entry (params (path &[]u8) (target &[]u8) (retained &[]u8) (public_header &[]u8) (target_index i32) (binary bool) (library_os u8) (status i32)) (returns PreparedEntry)
 		(@doc "A failed reservation retains its original diagnostic index and has no stage to discard.")
-		(params (path &[]u8) (target &[]u8) (retained &[]u8)
-			(public_header &[]u8) (target_index i32) (binary bool) (library_os u8) (status i32)) (returns PreparedEntry)
-		(body (return (PreparedEntry:new
-			(path (call copy_argument &path)) (target (call copy_argument &target))
-			(retained (call copy_argument &retained)) (public_header (call copy_argument &public_header))
-			(directory ([]u8:alloc 0)) (debug ([]u8:alloc 0)) (inputs ([]u8:alloc 0))
-			(native (call preparation_failure status)) (target_index target_index) (binary binary) (library_os library_os)))))
+		(body
+			(return
+				(PreparedEntry:new
+					(path (call copy_argument &path))
+					(target (call copy_argument &target))
+					(retained (call copy_argument &retained))
+					(public_header (call copy_argument &public_header))
+					(directory ([]u8:alloc 0u32))
+					(debug ([]u8:alloc 0u32))
+					(inputs ([]u8:alloc 0u32))
+					(native (call preparation_failure status))
+					(target_index target_index)
+					(binary binary)
+					(library_os library_os)))))
 
-	(fn prepare_cc
+	(fn prepare_cc (params (path &[]u8) (target &[]u8) (retained &[]u8) (protection BuildProtection) (target_index i32) (options &[]u8) (context SelectionContext) (observation &TargetObservation) (human bool) (flags &[]u8) (timer (mut []CommandTiming)) (environment &[]u8)) (returns PreparedEntry)
 		(@doc "Use the ordinary checked emitter with a private destination, retaining its selected input inventory.")
-		(params (path &[]u8) (target &[]u8) (retained &[]u8)
-			(protection BuildProtection) (target_index i32) (options &[]u8) (context SelectionContext)
-			(observation &TargetObservation) (human bool) (flags &[]u8) (timer (mut []CommandTiming)) (environment &[]u8)) (returns PreparedEntry)
 		(body
 			(let directory (call stage_directory &target))
-			(if
+
+			(if directory.len.eqz?
 				(@doc "Only a reserved directory can own deferred C output.")
-				directory.len.eqz
-				(then (return (call failed_prepared_entry &path &target
-					&retained &empty target_index false 0u8
-					(call report_argv 65u32 target_index &preparation_failure_message human)))))
+				(then
+					(return
+						(call failed_prepared_entry
+							&path
+							&target
+							&retained
+							&empty
+							target_index
+							false
+							0u8
+							(call report_argv 65u32 target_index &preparation_failure_message human)))))
+
 			(let journal (call create_input_journal))
 			(let descriptor journal/descriptor)
-			(if
+
+			(if descriptor.ltz?
 				(@doc "A failed open leaves no borrowed descriptor or private files with the caller.")
-				descriptor.ltz
 				(then
 					(let sealed (call seal_inputs &journal))
 					(call discard_private_stage &directory)
-					(return (call failed_prepared_entry &path &target
-						&retained &empty target_index false 0u8
-						(call report_argv 65u32 target_index &preparation_failure_message human)))))
+					(return
+						(call failed_prepared_entry
+							&path
+							&target
+							&retained
+							&empty
+							target_index
+							false
+							0u8
+							(call report_argv 65u32 target_index &preparation_failure_message human)))))
+
 			(let unit (call append_path &directory &main_suffix))
-			(let outputs (call preparing_inputs protection descriptor true))
-			(let-mut status (call record_input descriptor &path human))
+			(let outputs (call preparing_inputs protection descriptor true &directory))
+			(let-mut status (call record_source_input descriptor &path human))
 			(let-mut unresolved false)
 			(let-mut diagnostic_context (call no_diagnostic_context))
-			(if
-				(@doc "Keep the existing requested-entry guard before loading any source.")
-				(status.eqz.and (call protected_input &path protection))
-				(then (status.set (call report_input_collision &path human))))
-			(if
-				(@doc "The completed private unit replaces no public output.")
-				status.eqz
-				(then
-					(let emission (call compile_input &path &retained
-						&unit &empty &options &empty
-						context outputs target_index false 0i32 human &flags (&mut timer) &environment))
-					(unresolved.set emission/unresolved_selection)
-					(diagnostic_context.set emission/context)
-					(status.set (call complete_selection &observation emission/unresolved_selection emission/status human))))
-			(let sealed (call seal_inputs &journal))
-			(let-mut inputs ([]u8:alloc 0))
-			(if
-				(@doc "Preserve the first source or I/O diagnostic while still closing the journal.")
-				sealed.is-null
-				(then
-					(if
-						(@doc "A journal failure adds no secondary error after a source diagnostic.")
-						status.eqz
-						(then (status.set (call report_argv 65u32 target_index
-							&preparation_failure_message human)))))
-				(else (inputs.set (move sealed.unwrap))))
-			(let-mut native (call preparation_failure_context status diagnostic_context))
-			(native/unresolved_selection.set unresolved)
-			(return (PreparedEntry:new
-				(path (call copy_argument &path)) (target (call copy_argument &target))
-				(retained (call copy_argument &retained)) (public_header ([]u8:alloc 0))
-				(directory (move directory)) (debug ([]u8:alloc 0)) (inputs (move inputs))
-				(native (move native)) (target_index target_index) (binary false) (library_os 0u8)))))
 
-	(fn prepare_binary
+			(if (:and? status.eqz? (call protected_input &path protection))
+				(@doc "Keep the existing requested-entry guard before loading any source.")
+				(then (:set status (call report_input_collision &path human))))
+
+			(if status.eqz?
+				(@doc "The completed private unit replaces no public output.")
+				(then
+					(let emission
+						(call compile_input
+							&path
+							&retained
+							&unit
+							&empty
+							&options
+							&empty
+							context
+							outputs
+							target_index
+							false
+							0i32
+							human
+							&flags
+							(&mut timer)
+							&environment))
+					(:set unresolved emission/unresolved_selection)
+					(:set diagnostic_context emission/context)
+					(:set
+						status
+						(call complete_selection
+							&observation
+							emission/unresolved_selection
+							emission/status
+							human))))
+
+			(let sealed (call seal_inputs &journal))
+			(let-mut inputs ([]u8:alloc 0u32))
+
+			(if sealed.is-null
+				(@doc "Preserve the first source or I/O diagnostic while still closing the journal.")
+				(then
+					(if status.eqz?
+						(@doc "A journal failure adds no secondary error after a source diagnostic.")
+						(then
+							(:set
+								status
+								(call report_argv
+									65u32
+									target_index
+									&preparation_failure_message
+									human)))))
+				(else (:set inputs (move sealed.unwrap))))
+
+			(let-mut native (call preparation_failure_context status diagnostic_context))
+			(:set native/unresolved_selection unresolved)
+			(return
+				(PreparedEntry:new
+					(path (call copy_argument &path))
+					(target (call copy_argument &target))
+					(retained (call copy_argument &retained))
+					(public_header ([]u8:alloc 0u32))
+					(directory (move directory))
+					(debug ([]u8:alloc 0u32))
+					(inputs (move inputs))
+					(native (move native))
+					(target_index target_index)
+					(binary false)
+					(library_os 0u8)))))
+
+	(fn prepare_binary (params (path &[]u8) (target &[]u8) (public_header &[]u8) (retained &[]u8) (protection BuildProtection) (target_index i32) (library_context SelectionContext) (bytes &[]u8) (config &[]u8) (invocation CommandInvocation) (arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting) (human bool) (timer (mut []CommandTiming)) (environment &[]u8) (reserved &[]u8) (targets (mut TargetScope))) (returns PreparedEntry)
 		(@doc "Run graph resolution, probes, emission and native compilation once while keeping every artifact private.")
-		(params (path &[]u8) (target &[]u8) (public_header &[]u8) (retained &[]u8)
-			(protection BuildProtection) (target_index i32) (library_context SelectionContext) (bytes &[]u8) (config &[]u8)
-			(invocation CommandInvocation) (arguments &[]CommandArgument)
-			(nodes &[]JsonNode) (settings &[]ProjectSetting) (human bool)
-			(timer (mut []CommandTiming)) (environment &[]u8) (reserved &[]u8) (targets (mut TargetScope))) (returns PreparedEntry)
 		(body
 			(let directory (call selected_stage_directory &target &reserved))
-			(if
+
+			(if directory.len.eqz?
 				(@doc "A failed reservation owns no native stage.")
-				directory.len.eqz
-				(then (return (call failed_prepared_entry &path &target
-					&retained &public_header target_index true library_context/os
-					(call report_argv 69u32 target_index &preparation_failure_message human)))))
+				(then
+					(return
+						(call failed_prepared_entry
+							&path
+							&target
+							&retained
+							&public_header
+							target_index
+							true
+							library_context/os
+							(call report_argv 69u32 target_index &preparation_failure_message human)))))
+
 			(let journal (call create_input_journal))
 			(let descriptor journal/descriptor)
-			(if
+
+			(if descriptor.ltz?
 				(@doc "The stage remains locally owned until its input journal is open.")
-				descriptor.ltz
 				(then
 					(let sealed (call seal_inputs &journal))
 					(call discard_private_stage &directory)
-					(return (call failed_prepared_entry &path &target
-						&retained &public_header target_index true library_context/os
-						(call report_argv 69u32 target_index &preparation_failure_message human)))))
+					(return
+						(call failed_prepared_entry
+							&path
+							&target
+							&retained
+							&public_header
+							target_index
+							true
+							library_context/os
+							(call report_argv 69u32 target_index &preparation_failure_message human)))))
+
 			(let unit (call append_path &directory &main_suffix))
 			(let runtime (call append_path &directory &source_suffix))
 			(let header (call append_path &directory &header_suffix))
 			(let binary (call append_path &directory &binary_suffix))
-			(let-mut debug ([]u8:alloc 0))
-			(debug.set (call debug_directory &target &retained &directory invocation/mode))
-			(let outputs (call preparing_inputs protection descriptor false))
-			(let-mut status (call record_input descriptor &path human))
-			(if
+			(let-mut debug ([]u8:alloc 0u32))
+			(:set debug (call debug_directory &target &retained &directory invocation/mode))
+			(let outputs (call preparing_inputs protection descriptor false &directory))
+			(let-mut status (call record_source_input descriptor &path human))
+
+			(if (:and? status.eqz? config.len.gtz?)
+				(@doc "Only an actually loaded project document contributes a physical configuration prerequisite.")
+				(then (:set status (call record_source_input descriptor &project_file human))))
+
+			(if (:and? status.eqz? (call protected_input &path protection))
 				(@doc "Apply the ordinary entry protection before source loading.")
-				(status.eqz.and (call protected_input &path protection))
-				(then (status.set (call report_input_collision &path human))))
-			(if
+				(then (:set status (call report_input_collision &path human))))
+
+			(if status.eqz?
 				(@doc "Explicit link inputs are part of the prepared command even though they are outside the Wove graph.")
-				status.eqz
-				(then (status.set (call check_link_inputs &bytes &config
-					invocation &arguments &nodes &settings outputs human))))
-			(let-mut native (call preparation_failure status))
-			(if
-				(@doc "The native result and complete dependency traces remain inside the private stage.")
-				status.eqz
-				(then (native.set (call prepare_in_directory &path &target &retained
-					outputs target_index library_context &public_header &directory
-					&debug &unit &runtime &header
-					&binary
-					&bytes &config invocation &arguments
-					&nodes &settings human (&mut timer) &environment (&mut targets)))))
-			(let sealed (call seal_inputs &journal))
-			(let-mut inputs ([]u8:alloc 0))
-			(if
-				(@doc "Even a failed graph or native invocation closes its inventory descriptor exactly once.")
-				sealed.is-null
 				(then
-					(if
+					(:set
+						status
+						(call check_link_inputs
+							&bytes
+							&config
+							invocation
+							&arguments
+							&nodes
+							&settings
+							outputs
+							human))))
+
+			(let-mut native (call preparation_failure status))
+
+			(if status.eqz?
+				(@doc "The native result and complete dependency traces remain inside the private stage.")
+				(then
+					(:set
+						native
+						(call prepare_in_directory
+							&path
+							&target
+							&retained
+							outputs
+							target_index
+							library_context
+							&public_header
+							&directory
+							&debug
+							&unit
+							&runtime
+							&header
+							&binary
+							&bytes
+							&config
+							invocation
+							&arguments
+							&nodes
+							&settings
+							human
+							(&mut timer)
+							&environment
+							(&mut targets)))))
+
+			(let sealed (call seal_inputs &journal))
+			(let-mut inputs ([]u8:alloc 0u32))
+
+			(if sealed.is-null
+				(@doc "Even a failed graph or native invocation closes its inventory descriptor exactly once.")
+				(then
+					(if native/status.eqz?
 						(@doc "Keep an existing graph or verification failure as the sole preparation diagnostic.")
-						native/status.eqz
-						(then (native/status.set (call report_argv 69u32 target_index &preparation_failure_message human)))))
-				(else (inputs.set (move sealed.unwrap))))
-			(return (PreparedEntry:new
-				(path (call copy_argument &path)) (target (call copy_argument &target))
-				(retained (call copy_argument &retained)) (public_header (call copy_argument &public_header))
-				(directory (move directory)) (debug (move debug)) (inputs (move inputs))
-				(native (move native)) (target_index target_index) (binary true) (library_os library_context/os)))))
-
-	(fn check_prepared_inputs
-		(@doc "Check the sealed input spellings against any entry's planned publication identities.")
-		(params (entry &PreparedEntry) (protection BuildProtection) (human bool)) (returns i32)
-		(body
-			(if
-				(@doc "An incomplete inventory keeps its original preparation failure instead of authorizing publication.")
-				entry/native/status.gtz
-				(then (return entry/native/status)))
-			(let inputs &(struct:get entry inputs))
-			(let-mut start 0i32)
-			(for
-				(@doc "Every complete packed path is checked in discovery order using the existing protection rules.")
-				(let end byte) &inputs
-				(body
-					(if
-						(@doc "The private writer emits one terminator after each complete path.")
-						byte.eqz
 						(then
-							(if
+							(:set
+								native/status
+								(call report_argv
+									69u32
+									target_index
+									&preparation_failure_message
+									human)))))
+				(else (:set inputs (move sealed.unwrap))))
+
+			(return
+				(PreparedEntry:new
+					(path (call copy_argument &path))
+					(target (call copy_argument &target))
+					(retained (call copy_argument &retained))
+					(public_header (call copy_argument &public_header))
+					(directory (move directory))
+					(debug (move debug))
+					(inputs (move inputs))
+					(native (move native))
+					(target_index target_index)
+					(binary true)
+					(library_os library_context/os)))))
+
+	(fn check_prepared_inputs (params (entry &PreparedEntry) (protection BuildProtection) (human bool)) (returns i32)
+		(@doc "Check the sealed input spellings against any entry's planned publication identities.")
+		(body
+			(if entry/native/status.gtz?
+				(@doc "An incomplete inventory keeps its original preparation failure instead of authorizing publication.")
+				(then (return entry/native/status)))
+
+			(let inputs &entry/inputs)
+			(let-mut start 0i32)
+
+			(for (let end byte) &inputs
+				(@doc "Every complete packed path is checked in discovery order using the existing protection rules.")
+				(body
+					(if byte.eqz?
+						(@doc "The private writer emits one terminator after each complete path.")
+						(then
+							(if (call protected_input &inputs[start.inc.to-u32..end] protection)
 								(@doc "A cross-entry collision leaves all prepared artifacts private.")
-								(call protected_input &inputs[start.to-u32..end] protection)
-								(then (return (call report_input_collision &inputs[start.to-u32..end] human))))
-							(start.set end.inc.to-i32)))))
+								(then
+									(return
+										(call report_input_collision
+											&inputs[start.inc.to-u32..end]
+											human))))
+
+							(:set start end.inc.to-i32)))))
+
 			(return 0i32)))
 
-	(fn prepared_entry_status
+	(fn prepared_entry_status (params (entry &PreparedEntry) (human bool)) (returns i32)
 		(@doc "Report an unreported native failure without publication; a group calls once and discards the failed entry.")
-		(params (entry &PreparedEntry) (human bool)) (returns i32)
 		(body
-			(if entry/native/status.gtz (then (return entry/native/status)))
+			(if entry/native/status.gtz?
+				(then (return entry/native/status)))
 			(let status (call native_publication_status &entry/native/receipt))
-			(if
+
+			(if (:and? entry/binary status.nez?)
 				(@doc "Preparation diagnostics are already emitted, while a native process failure still needs its ordinary report.")
-				((struct:get entry binary).and status.not-eqz)
-				(then (return (call report_clang_status status entry/native/receipt/failed_unit &entry/native/work human))))
+				(then
+					(return
+						(call report_clang_status
+							status
+							entry/native/receipt/failed_unit
+							&entry/native/work
+							human))))
+
 			(return 0i32)))
 
-	(fn discard_prepared_entry
+	(fn discard_prepared_entry (params (entry (mut PreparedEntry))) (returns void)
 		(@doc "Discard only the reserved private stage while the command retains ownership of its path records.")
-		(params (entry (mut PreparedEntry))) (returns void)
 		(body
-			(call discard_debug_owner &entry/native/work/debug_owner entry/native/work/debug_identity &entry/native/work/debug_parents)
+			(call discard_debug_owner
+				&entry/native/work/debug_owner
+				entry/native/work/debug_identity
+				&entry/native/work/debug_parents)
 			(call discard_debug_parents &entry/native/work/debug_parents)
 			(call close_debug_parents (&mut entry/native/work/debug_parents))
 			(call discard_private_stage &entry/directory)))
 
-	(fn publish_prepared_entry
+	(fn publish_prepared_entry (params (entry (mut PreparedEntry)) (human bool) (timer (mut []CommandTiming))) (returns i32)
 		(@doc "Publish prepared artifacts through the existing policy while borrowing the command-owned entry.")
-		(params (entry (mut PreparedEntry)) (human bool) (timer (mut []CommandTiming))) (returns i32)
 		(body
 			(let status entry/native/status)
-			(if
+
+			(if status.gtz?
 				(@doc "A failed preparation is already diagnosed and can only discard its stage.")
-				status.gtz
-				(then (call discard_prepared_entry (&mut entry)) (return status)))
-			(let unit (call append_path &entry/directory &main_suffix))
-			(if
-				(@doc "Deferred cc retains the exact emitted bytes after removing the private runtime suffix.")
-				entry/binary.not
 				(then
-					(let published (call retain_checked_unit &entry/path &entry/retained
-						&unit entry/target_index human))
+					(call discard_prepared_entry (&mut entry))
+					(return status)))
+
+			(let unit (call append_path &entry/directory &main_suffix))
+
+			(if entry/binary.not?
+				(@doc "Deferred cc retains the exact emitted bytes after removing the private runtime suffix.")
+				(then
+					(let published
+						(call retain_checked_unit
+							&entry/path
+							&entry/retained
+							&unit
+							entry/target_index
+							human))
 					(call discard_private_stage &entry/directory)
 					(return published)))
+
 			(let binary (call append_path &entry/directory &binary_suffix))
 			(let runtime (call append_path &entry/directory &source_suffix))
 			(let header (call append_path &entry/directory &header_suffix))
-			(let result (call publish_clang_result &entry/path &entry/target
-				&entry/retained &binary &entry/public_header
-				&entry/directory &entry/debug
-				entry/library_os (&mut entry/native) false entry/target_index human (&mut timer)))
-			(let finished (NativeBuild:new (status result/status) (retained result/retained) (plan entry/native/work/plan)))
-			(call finish_binary_stage &entry/directory &entry/retained
-				&unit &runtime &header &binary
+			(let result
+				(call publish_clang_result
+					&entry/path
+					&entry/target
+					&entry/retained
+					&binary
+					&entry/public_header
+					&entry/directory
+					&entry/debug
+					entry/library_os
+					(&mut entry/native)
+					false
+					entry/target_index
+					human
+					(&mut timer)))
+			(let finished
+				(NativeBuild:new
+					(status result/status)
+					(retained result/retained)
+					(plan entry/native/work/plan)))
+			(call finish_binary_stage
+				&entry/directory
+				&entry/retained
+				&unit
+				&runtime
+				&header
+				&binary
 				entry/library_os
-				(if entry/native/debug_build (then 1u32) (else 0u32)) finished)
-			(return result/status)))
-)
+				(if entry/native/debug_build
+					(then 1u32)
+					(else 0u32))
+				finished)
+			(return result/status))))

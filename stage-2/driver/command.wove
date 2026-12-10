@@ -8,34 +8,26 @@
 	in the current directory contributes the selected project profile.`)
 
 	(use wove-file "../cli/command/expected.wove" (only option_expectation))
-
 	(use wove-file "../config/expected.wove" (only config_expectation))
-
 	(use wove-file "./check/entry.wove" (only execute_check))
-
 	(use wove-file "./inspect/command.wove" (only run_inspect_command))
 	(use wove-file "./environment.wove" (only capture_environment))
-	(use wove-file "./diagnostics.wove"
-		(only report_argv report_unknown_profile report_option_arguments report_file report_source report_project_config report_native_argument_failure
-			(value project_file)
-			(value invalid_arguments) (value invalid_config) (value unreadable_file) (value non_utf8_source)
-			(value unknown_command)))
+	(use wove-file "./diagnostics.wove" (only report_argv report_unknown_profile report_option_arguments report_file report_source report_project_config report_native_argument_failure (value project_file) (value invalid_arguments) (value invalid_config) (value unreadable_file) (value non_utf8_source) (value unknown_command)))
 	(use wove-file "./help.wove" (only try_help_command))
 	(use wove-file "./config_support.wove" (only check_native_settings))
 	(use wove-file "./version.wove" (only is_version_argument print_version))
 	(use wove-file "./format.wove" (only run_format_command))
-	(use wove-file "./timing.wove" (only (type CommandTiming) begin_command_timing enable_command_timing timing_human time_phase report_timing
-		(value load_phase) (value no_phase)))
+	(use wove-file "./timing.wove" (only (type CommandTiming) begin_command_timing enable_command_timing timing_human time_phase report_timing (value load_phase) (value no_phase)))
 	(use wove-file "../cli/timing.wove" (only find_timing_argument skip_timing_argument))
 	(use wove-file "./sources/select.wove" (only select_source_paths))
 	(use wove-file "./inputs.wove" (only command_with_inputs materialize_command_inputs))
 	(use wove-file "./entries/capacity.wove" (only command_input_capacity))
 	(use wove-file "./entries/group.wove" (only execute_build_group))
+	(use wove-file "./entries/dependency.wove" (only execute_dependency_entry))
 	(use wove-file "./entries/paths.wove" (only resolve_build_paths check_command_inputs discard_build_stage))
 	(use wove-file "./protection.wove" (only protect_destinations))
 	(use wove-file "../source/scan.wove" (only source_invalid))
-	(use wove-file "./target_scope/scope.wove"
-		(only (type TargetScope) create_target_scope))
+	(use wove-file "./target_scope/scope.wove" (only (type TargetScope) create_target_scope))
 	(use wove-file "../text/copy.wove" (only append_bytes))
 	(use wove-file "../io/stdio.wove" (only write_stderr_line))
 	(use wove-file "./bin/build.wove" (only compile_binary compile_tests))
@@ -44,7 +36,7 @@
 	(use wove-file "../cli/argv.wove" (only (type ArgSpan)))
 	(use wove-file "../cli/command/args.wove" (only first_command_argument (type CommandArgument)))
 	(use wove-file "../cli/command/resolve.wove" (only resolve_timed_command command_setting (type CommandInvocation)))
-	(use wove-file "../cli/command/schema.wove" (only (value test_command) (value test_list_rule) (value format_command) (value inspect_command)))
+	(use wove-file "../cli/command/schema.wove" (only (value test_command) (value test_list_rule) (value format_command) (value inspect_command) (value depfile_rule)))
 	(use wove-file "../config/project.wove" (only (type ProjectSetting)))
 	(use wove-file "../config/schema.wove" (only project_compiler_rule))
 	(use wove-file "../json/reader.wove" (only (type JsonNode)))
@@ -60,388 +52,715 @@
 	(let explicit_check_source "check requires at least one source")
 	(let explicit_test_source "test requires exactly one explicit source file")
 
-	(fn report_required_target
-		(@doc `Keep the explicit-operand diagnostic specific to the selected command.`)
-		(params (bin bool) (test bool) (index i32) (human bool)) (returns i32)
+	(fn report_required_target (params (bin bool) (test bool) (index i32) (human bool)) (returns i32)
+		(@doc "Keep the explicit-operand diagnostic specific to the selected command.")
 		(body
-			(if test (then (return (call report_argv 12u32 index &explicit_test_source human))))
-			(if bin (then (return (call report_argv 12u32 index &explicit_bin_target human))))
+			(if test
+				(then (return (call report_argv 12u32 index &explicit_test_source human))))
+			(if bin
+				(then (return (call report_argv 12u32 index &explicit_bin_target human))))
 			(return (call report_argv 12u32 index &explicit_target_required human))))
 
-	(fn admit_source_path
+	(fn admit_source_path (params (path &[]u8) (index i32) (human bool)) (returns i32)
 		(@doc "Require the UTF-8 path spelling used by source and argv diagnostics.")
-		(params (path &[]u8) (index i32) (human bool)) (returns i32)
 		(body
-			(if
+			(if (call source_invalid &path)
 				(@doc "Point an invalid path at its original operand before a file read.")
-				(call source_invalid &path)
 				(then (return (call report_argv 3u32 index &non_utf8_source human))))
+
 			(return 0i32)))
 
-	(fn execute_entry
-		(@doc `Pass the resolved source and profile to checking or compilation.`)
-		(params (first i32) (bytes &[]u8) (config &[]u8)
-			(invocation CommandInvocation) (arguments &[]CommandArgument)
-			(nodes &[]JsonNode) (settings &[]ProjectSetting) (human bool)
-			(timer (mut []CommandTiming)) (environment &[]u8) (targets (mut TargetScope)))
-		(returns i32)
+	(fn execute_entry (params (first i32) (bytes &[]u8) (config &[]u8) (invocation CommandInvocation) (arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting) (human bool) (timer (mut []CommandTiming)) (environment &[]u8) (targets (mut TargetScope))) (returns i32)
+		(@doc "Pass the resolved source and profile to checking or compilation.")
 		(body
 			(let command invocation/command)
-			(let bin (command.eq 2u32))
-			(let test (command.eq test_command))
+			(let bin (:eq? command 2u32))
+			(let test (:eq? command test_command))
 			(let operands invocation/operands)
 			(let rows invocation/rows)
-			(let check_only (command.eq 1u32))
-			(if
+			(let check_only (:eq? command 1u32))
+
+			(if check_only
 				(@doc "Check mode accepts every explicit input and has no publication destination.")
-				check_only
 				(then
-					(if
+					(if first.ltz?
 						(@doc "Report the missing source before preparing options for the entry checks.")
-						first.ltz
 						(then (return (call report_argv 12u32 0i32 &explicit_check_source human))))
+
 					(let input arguments[first.to-u32])
-					(let admitted (call admit_source_path &bytes[input/start..input/end] input/argv_index human))
-					(if admitted.gtz (then (return admitted)))
-					(return (call execute_check first &bytes &config invocation
-						&arguments &nodes &settings human (&mut timer) &environment (&mut targets)))))
-			(if
+					(let admitted
+						(call admit_source_path
+							&bytes[input/start..input/end]
+							input/argv_index
+							human))
+					(if admitted.gtz?
+						(then (return admitted)))
+					(return
+						(call execute_check
+							first
+							&bytes
+							&config
+							invocation
+							&arguments
+							&nodes
+							&settings
+							human
+							(&mut timer)
+							&environment
+							(&mut targets)))))
+
+			(if operands.eqz?
 				(@doc "Each emitting command requires an effective source file.")
-				operands.eqz
 				(then (return (call report_required_target bin test 0i32 human))))
+
 			(let input arguments[first.to-u32])
 			(let path_start input/start)
 			(let path_end input/end)
 			(let path &bytes[path_start..path_end])
-			(if
+
+			(if test
 				(@doc "Tests never use a configured library entry or persistent output path.")
-				test
 				(then
 					(let admitted (call admit_source_path &path input/argv_index human))
-					(if admitted.gtz (then (return admitted)))
+					(if admitted.gtz?
+						(then (return admitted)))
 					(let listed (call first_command_argument &arguments 0i32 rows test_list_rule))
-					(return (call compile_tests &path input/argv_index listed.not-ltz
-						&bytes &config invocation
-						&arguments &nodes &settings human (&mut timer) &environment))))
-			(let paths (call resolve_build_paths input &path &bytes &config
-				invocation &arguments &nodes &settings human (&mut timer) (&mut targets)))
-			(if paths/status.gtz (then (return paths/status)))
+					(return
+						(call compile_tests
+							&path
+							input/argv_index
+							listed.not-ltz?
+							&bytes
+							&config
+							invocation
+							&arguments
+							&nodes
+							&settings
+							human
+							(&mut timer)
+							&environment))))
+
+			(let paths
+				(call resolve_build_paths
+					input
+					&path
+					&bytes
+					&config
+					invocation
+					&arguments
+					&nodes
+					&settings
+					human
+					(&mut timer)
+					(&mut targets)))
+			(if paths/status.gtz?
+				(then (return paths/status)))
 			(let target &paths/target)
 			(let retained &paths/retained)
 			(let header &paths/header)
 			(let target_index paths/target_index)
 			(let context paths/context)
 			(let protection (call protect_destinations &target &retained &header))
-			(let guarded (call check_command_inputs protection &bytes
-				&arguments rows human))
-			(if guarded.gtz (then (call discard_build_stage &paths) (return guarded)))
-			(let link_conflict (call check_link_inputs &bytes &config invocation &arguments &nodes &settings protection human))
-			(if link_conflict.gtz (then (call discard_build_stage &paths) (return link_conflict)))
-			(return (call compile_binary &path &target &header &retained protection target_index context
-				&bytes &config invocation &arguments &nodes &settings human (&mut timer) &environment &paths/stage))))
+			(let guarded (call check_command_inputs protection &bytes &arguments rows human))
+			(if guarded.gtz?
+				(then
+					(call discard_build_stage &paths)
+					(return guarded)))
+			(let link_conflict
+				(call check_link_inputs
+					&bytes
+					&config
+					invocation
+					&arguments
+					&nodes
+					&settings
+					protection
+					human))
+			(if link_conflict.gtz?
+				(then
+					(call discard_build_stage &paths)
+					(return link_conflict)))
+			(return
+				(call compile_binary
+					&path
+					&target
+					&header
+					&retained
+					protection
+					target_index
+					context
+					&bytes
+					&config
+					invocation
+					&arguments
+					&nodes
+					&settings
+					human
+					(&mut timer)
+					&environment
+					&paths/stage))))
 
-	(fn check_discovered_sources
+	(fn check_discovered_sources (params (bytes &[]u8) (config &[]u8) (invocation CommandInvocation) (arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting) (human bool) (timer (mut []CommandTiming)) (environment &[]u8)) (returns i32)
 		(@doc "Check discovered roots through the same single-entry driver without publishing artifacts.")
-		(params (bytes &[]u8) (config &[]u8) (invocation CommandInvocation)
-			(arguments &[]CommandArgument) (nodes &[]JsonNode)
-			(settings &[]ProjectSetting) (human bool) (timer (mut []CommandTiming)) (environment &[]u8)) (returns i32)
 		(body
 			(call time_phase (&mut timer) load_phase)
-			(let selected (call select_source_paths &bytes &config invocation
-				&arguments &nodes &settings human))
+			(let selected
+				(call select_source_paths
+					&bytes
+					&config
+					invocation
+					&arguments
+					&nodes
+					&settings
+					human))
 			(call time_phase (&mut timer) no_phase)
-			(if selected/status.gtz (then (return selected/status)))
-			(if
+			(if selected/status.gtz?
+				(then (return selected/status)))
+
+			(if selected/count.eqz?
 				(@doc "An empty discovered check selection is diagnosed only after resolving the complete effective project.")
-				selected/count.eqz
 				(then (return (call report_argv 12u32 0i32 &explicit_check_source human))))
+
 			(let-mut targets (call create_target_scope selected/count))
 			(let paths &selected/paths)
 			(let order &selected/order)
 			(let-mut status 0i32)
 			(let-mut row 0i32)
-			(while
+
+			(while (:lt? row selected/count)
 				(@doc "Each discovered path gets a temporary argument row while retaining the resolved profile and flags.")
-				(row.lt selected/count)
 				(body
 					(let path &paths[order[row.to-u32].to-u32])
-					(let width (bytes.len.to-u64.add path.len.to-u64))
-					(if (width.gt u64:MAX-U32) (then (return (call report_native_argument_failure human))))
+					(let width (:add bytes.len.to-u64 path.len.to-u64))
+					(if (:gt? width u64:MAX-U32)
+						(then (return (call report_native_argument_failure human))))
 					(let-mut arena ([]u8:alloc width.to-u32))
 					(let start (call append_bytes &bytes (&mut arena) 0u32))
 					(let end (call append_bytes &path (&mut arena) start))
 					(let-mut effective ([]CommandArgument:alloc invocation/rows.inc.to-u32))
 					(let-mut index 0i32)
-					(while
+
+					(while (:lt? index invocation/rows)
 						(@doc "Preserve every resolved argv row before appending this discovered root.")
-						(index.lt invocation/rows)
-						(body (effective.set index.to-u32 arguments[index.to-u32]) (index.set index.inc)))
-					(effective.set index.to-u32 (CommandArgument:new (rule -1i32) (form 0u32) (argv_index 0i32)
-						(start start) (end end) (scalar 0u32) (span_known true)))
+						(body
+							(:set effective index.to-u32 arguments[index.to-u32])
+							(:set index index.inc)))
+
+					(:set
+						effective
+						index.to-u32
+						(CommandArgument:new
+							(rule -1i32)
+							(form 0u32)
+							(argv_index 0i32)
+							(start start)
+							(end end)
+							(scalar 0u32)
+							(span_known true)))
 					(let command (call command_with_inputs invocation index.inc 1i32))
-					(let result (call execute_entry index &arena &config
-						command &effective &nodes &settings human (&mut timer) &environment (&mut targets)))
-					(if (status.lt result) (then (status.set result)))
-					(row.set row.inc)))
+					(let result
+						(call execute_entry
+							index
+							&arena
+							&config
+							command
+							&effective
+							&nodes
+							&settings
+							human
+							(&mut timer)
+							&environment
+							(&mut targets)))
+					(if (:lt? status result)
+						(then (:set status result)))
+					(:set row row.inc)))
+
 			(return status)))
 
-	(fn execute_build
+	(fn execute_build (params (bytes &[]u8) (config &[]u8) (invocation CommandInvocation) (arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting) (human bool) (timer (mut []CommandTiming)) (environment &[]u8)) (returns i32)
 		(@doc "Dispatch single builds, deferred groups, or independent checks with the effective project entries.")
-		(params (bytes &[]u8) (config &[]u8) (invocation CommandInvocation)
-			(arguments &[]CommandArgument) (nodes &[]JsonNode)
-			(settings &[]ProjectSetting) (human bool) (timer (mut []CommandTiming)) (environment &[]u8)) (returns i32)
 		(body
 			(let-mut targets (call create_target_scope invocation/operands))
 			(let rows invocation/rows)
 			(let first (call first_command_argument &arguments 0i32 rows -1i32))
-			(let check_only (invocation/command.eq 1u32))
-			(if
+			(let check_only (:eq? invocation/command 1u32))
+
+			(if (:and? check_only first.ltz?)
 				(@doc "Without explicit or configured roots, check-only commands discover the whole project.")
-				(check_only.and first.ltz)
-				(then (return (call check_discovered_sources &bytes &config invocation
-					&arguments &nodes &settings human (&mut timer) &environment))))
+				(then
+					(return
+						(call check_discovered_sources
+							&bytes
+							&config
+							invocation
+							&arguments
+							&nodes
+							&settings
+							human
+							(&mut timer)
+							&environment))))
+
 			(let output (call first_command_argument &arguments 0i32 rows 19i32))
+			(let dependency (call first_command_argument &arguments 0i32 rows depfile_rule))
+
 			(if
+				(:and?
+					check_only.not?
+					(:and?
+						(:gt? invocation/operands 1i32)
+						(:or?
+							output.not-ltz?
+							(:or? dependency.not-ltz? (:eq? invocation/command test_command)))))
 				(@doc "A single configured or explicit destination cannot represent several emitting roots.")
-				(bool:and check_only.not ((invocation/operands.gt 1i32).and
-					(bool:or output.not-ltz (invocation/command.eq test_command))))
 				(then
 					(let extra (call first_command_argument &arguments first.inc rows -1i32))
-					(if
+
+					(if (:eq? invocation/command test_command)
 						(@doc "Multiple test operands retain the command-specific source diagnostic.")
-						(invocation/command.eq test_command)
-						(then (return (call report_required_target false true arguments[extra.to-u32]/argv_index human))))
-					(return (call report_argv 12u32 arguments[extra.to-u32]/argv_index
-						&multiple_output_target human))))
-			(if
+						(then
+							(return
+								(call report_required_target
+									false
+									true
+									arguments[extra.to-u32]/argv_index
+									human))))
+
+					(return
+						(call report_argv
+							12u32
+							arguments[extra.to-u32]/argv_index
+							&multiple_output_target
+							human))))
+
+			(if (:or? first.ltz? (:eq? invocation/command test_command))
 				(@doc "Missing input and test diagnostics are handled once by the single-entry driver.")
-				(bool:or first.ltz (invocation/command.eq test_command))
-				(then (return (call execute_entry first &bytes &config
-					invocation &arguments &nodes &settings human (&mut timer) &environment (&mut targets)))))
-			(if
+				(then
+					(return
+						(call execute_entry
+							first
+							&bytes
+							&config
+							invocation
+							&arguments
+							&nodes
+							&settings
+							human
+							(&mut timer)
+							&environment
+							(&mut targets)))))
+
+			(if (:and? check_only.not? (:gt? invocation/operands 1i32))
 				(@doc "Multiple emitting entries share deferred preparation so every input survives every output.")
-				(check_only.not.and (invocation/operands.gt 1i32))
-				(then (return (call execute_build_group &bytes &config invocation
-					&arguments &nodes &settings human (&mut timer) &environment (&mut targets)))))
+				(then
+					(return
+						(call execute_build_group
+							&bytes
+							&config
+							invocation
+							&arguments
+							&nodes
+							&settings
+							human
+							(&mut timer)
+							&environment
+							(&mut targets)))))
+
+			(if dependency.not-ltz?
+				(@doc "A single depfile override uses the shared prepared native entry so complete loaded facts and publication rollback stay together.")
+				(then
+					(return
+						(call execute_dependency_entry
+							first
+							dependency
+							&bytes
+							&config
+							invocation
+							&arguments
+							&nodes
+							&settings
+							human
+							(&mut timer)
+							&environment
+							(&mut targets)))))
+
 			(let-mut row first)
 			(let-mut status 0i32)
-			(while
+
+			(while row.not-ltz?
 				(@doc "Check entries independently in configured or explicit order and retain the highest status.")
-				row.not-ltz
 				(body
-					(let result (call execute_entry row &bytes &config
-						invocation &arguments &nodes &settings human (&mut timer) &environment (&mut targets)))
-					(if (status.lt result) (then (status.set result)))
-					(row.set (call first_command_argument &arguments row.inc rows -1i32))))
+					(let result
+						(call execute_entry
+							row
+							&bytes
+							&config
+							invocation
+							&arguments
+							&nodes
+							&settings
+							human
+							(&mut timer)
+							&environment
+							(&mut targets)))
+					(if (:lt? status result)
+						(then (:set status result)))
+					(:set row (call first_command_argument &arguments row.inc rows -1i32))))
+
 			(return status)))
 
-	(fn report_project_read
+	(fn report_project_read (params (bytes &[]u8) (argv &[]ArgSpan) (timing_index i32) (timer (mut []CommandTiming))) (returns i32)
 		(@doc "Report project I/O first, using any explicit diagnostic switch accepted by the argv parser.")
-		(params (bytes &[]u8) (argv &[]ArgSpan) (timing_index i32) (timer (mut []CommandTiming))) (returns i32)
 		(body
-			(let-mut nodes ([]JsonNode:alloc 0))
-			(let-mut settings ([]ProjectSetting:alloc 0))
+			(let-mut nodes ([]JsonNode:alloc 0u32))
+			(let-mut settings ([]ProjectSetting:alloc 0u32))
 			(let-mut arguments ([]CommandArgument:alloc argv.len))
-			(let invocation (call resolve_timed_command &bytes &argv timing_index
-				&no_project_source false (&mut nodes) (&mut settings)
-				(&mut arguments)))
+			(let invocation
+				(call resolve_timed_command
+					&bytes
+					&argv
+					timing_index
+					&no_project_source
+					false
+					(&mut nodes)
+					(&mut settings)
+					(&mut arguments)))
 			(call timing_human (&mut timer) invocation/argv_human)
-			(return (call report_file &project_file 64u32 0u32 0u32
-				&unreadable_file invocation/argv_human))))
+			(return
+				(call report_file
+					&project_file
+					64u32
+					0u32
+					0u32
+					&unreadable_file
+					invocation/argv_human))))
 
-	(fn run_native_build
-		(@doc `Read the optional project and resolve the host argv before opening the requested source.`)
-		(params (bytes &[]u8) (argv &[]ArgSpan) (timing_index i32) (timer (mut []CommandTiming)))
-		(returns i32)
+	(fn run_native_build (params (bytes &[]u8) (argv &[]ArgSpan) (timing_index i32) (timer (mut []CommandTiming))) (returns i32)
+		(@doc "Read the optional project and resolve the host argv before opening the requested source.")
 		(body
 			(let stamp (call file_stamp &project_file))
 			(let size stamp/length)
-			(let has_config ((call file_is_absent stamp).not))
-			(if
+			(let has_config (:not? (call file_is_absent stamp)))
+
+			(if (:and? has_config (:ne? stamp/state 1u8))
 				(@doc "Only a genuinely absent project falls back to built-in defaults.")
-				(has_config.and (stamp/state.not-eq 1u8))
 				(then (return (call report_project_read &bytes &argv timing_index (&mut timer)))))
+
 			(let-mut length 0u32)
-			(if
+
+			(if has_config
 				(@doc "Size the Wove-owned config view from the optional file.")
-				has_config
-				(then (length.set size)))
+				(then (:set length size)))
+
 			(let-mut config ([]u8:alloc length))
-			(if
+
+			(if has_config
 				(@doc "Read the exact project bytes before passing them to the resolver.")
-				has_config
 				(then
 					(let read (call read_source_file &project_file stamp (&mut config)))
-					(if
+
+					(if read.not?
 						(@doc "Read failures belong to the project file.")
-						read.not
-						(then (return (call report_project_read &bytes &argv timing_index (&mut timer)))))))
-			(let capacity (if
+						(then
+							(return
+								(call report_project_read &bytes &argv timing_index (&mut timer)))))))
+
+			(let capacity (if (:not-lt? length u32:MAX-I32)
 				(@doc "Byte length does not limit input admission; this allocation only reserves signed JSON row identities.")
-				(length.not-lt u32:MAX-I32) (then u32:MAX-I32) (else length.inc)))
+				(then u32:MAX-I32)
+				(else length.inc)))
 			(let-mut nodes ([]JsonNode:alloc capacity))
 			(let-mut settings ([]ProjectSetting:alloc capacity))
-			(let arguments_width (argv.len.to-u64.add config.len.to-u64))
-			(let argument_capacity (if
-				(@doc "Clamp a conservative byte-derived allocation bound to the real command-row identity domain, without rejecting source bytes.")
-				(arguments_width.gt u64:MAX-I32) (then u32:MAX-I32) (else arguments_width.to-u32)))
+			(let arguments_width (:add argv.len.to-u64 config.len.to-u64))
+			(let argument_capacity
+				(if (:gt? arguments_width u64:MAX-I32)
+					(@doc "Clamp a conservative byte-derived allocation bound to the real command-row identity domain, without rejecting source bytes.")
+					(then u32:MAX-I32)
+					(else arguments_width.to-u32)))
 			(let-mut arguments ([]CommandArgument:alloc argument_capacity))
-			(let invocation (call resolve_timed_command &bytes &argv timing_index
-				&config has_config
-				(&mut nodes) (&mut settings) (&mut arguments)))
+			(let invocation
+				(call resolve_timed_command
+					&bytes
+					&argv
+					timing_index
+					&config
+					has_config
+					(&mut nodes)
+					(&mut settings)
+					(&mut arguments)))
 			(let error invocation/error)
 			(call timing_human (&mut timer) invocation/argv_human)
-			(if
+
+			(if error.gtz?
 				(@doc "Preserve either the argv index or the original JSONC span from command resolution.")
-				error.gtz
 				(then
 					(let human invocation/argv_human)
-					(if
+
+					(if (:eq? invocation/source 1u32)
 						(@doc "The resolver marks configuration errors with source 1.")
-						(invocation/source.eq 1u32)
 						(then
-							(if
+							(if invocation/config_failure/cause.gtz?
 								(@doc "Only an original retained project failure captures its validator form; duplicate/name/effective-option and unrelated errors retain their own paths.")
-								invocation/config_failure/cause.gtz
 								(then
-									(let expected (call config_expectation invocation/config_failure))
-									(return (call report_project_config error invocation/start invocation/end invocation/config_failure &config &expected human))))
-							(return (call report_source &project_file error invocation/start invocation/end &invalid_config &config human))))
-					(if
+									(let expected
+										(call config_expectation invocation/config_failure))
+									(return
+										(call report_project_config
+											error
+											invocation/start
+											invocation/end
+											invocation/config_failure
+											&config
+											&expected
+											human))))
+
+							(return
+								(call report_source
+									&project_file
+									error
+									invocation/start
+									invocation/end
+									&invalid_config
+									&config
+									human))))
+
+					(if (:eq? error 9u32)
 						(@doc "Unknown commands point to discovery help at the original command index.")
-						(error.eq 9u32)
-						(then (return (call report_argv error invocation/argv_index &unknown_command human))))
-					(if
+						(then
+							(return
+								(call report_argv
+									error
+									invocation/argv_index
+									&unknown_command
+									human))))
+
+					(if invocation/unknown_profile
 						(@doc "A validly parsed but absent profile is identified only by its original selection guard, before generic argv reporting.")
-						invocation/unknown_profile
-						(then (return (call report_unknown_profile error invocation/argv_index invocation/option_failure &bytes human))))
+						(then
+							(return
+								(call report_unknown_profile
+									error
+									invocation/argv_index
+									invocation/option_failure
+									&bytes
+									human))))
+
 					(if
+						(:and?
+							(:or? (:eq? error 1u32) (:or? (:eq? error 2u32) (:eq? error 3u32)))
+							invocation/option_failure/argv_index.not-ltz?)
 						(@doc "Only an original shared option rejection has retained parser facts; other argv/config/help errors keep their separate reporting paths.")
-						(((error.eq 1u32).or ((error.eq 2u32).or (error.eq 3u32))).and invocation/option_failure/argv_index.not-ltz)
 						(then
 							(let expected (call option_expectation invocation/option_failure))
-							(return (call report_option_arguments error invocation/argv_index invocation/option_failure &bytes &expected human))))
+							(return
+								(call report_option_arguments
+									error
+									invocation/argv_index
+									invocation/option_failure
+									&bytes
+									&expected
+									human))))
+
 					(return (call report_argv error invocation/argv_index &invalid_arguments human))))
-			(let timing (call command_setting invocation &arguments
-				&nodes &settings 1u32 8i32))
-			(call enable_command_timing (&mut timer) (timing/scalar.eq 1u32))
-			(let style (call command_setting invocation &arguments
-				&nodes &settings 1u32 (call project_compiler_rule 0i32)))
-			(let human (style/scalar.eq 1u32))
+
+			(let timing (call command_setting invocation &arguments &nodes &settings 1u32 8i32))
+			(call enable_command_timing (&mut timer) (:eq? timing/scalar 1u32))
+			(let style
+				(call command_setting
+					invocation
+					&arguments
+					&nodes
+					&settings
+					1u32
+					(call project_compiler_rule 0i32)))
+			(let human (:eq? style/scalar 1u32))
 			(call timing_human (&mut timer) human)
-			(if
+
+			(if (:eq? invocation/command inspect_command)
 				(@doc "Navigation reads saved source facts without entering native setup or compilation.")
-				(invocation/command.eq inspect_command)
-				(then (return (call run_inspect_command &bytes &config invocation
-					&arguments &nodes &settings))))
-			(let supported (call check_native_settings &config invocation
-				&arguments &nodes &settings human))
-			(if
+				(then
+					(return
+						(call run_inspect_command
+							&bytes
+							&config
+							invocation
+							&arguments
+							&nodes
+							&settings))))
+
+			(let supported
+				(call check_native_settings &config invocation &arguments &nodes &settings human))
+
+			(if supported.gtz?
 				(@doc "An unsupported effective setting fails before source discovery, native tools or output publication.")
-				supported.gtz
 				(then (return supported)))
-			(if
+
+			(if (:eq? invocation/command format_command)
 				(@doc "Formatting uses the same validated profile and diagnostics without entering native compilation.")
-				(invocation/command.eq format_command)
-				(then (return (call run_format_command &bytes &config invocation
-					&arguments &nodes &settings human (&mut timer)))))
+				(then
+					(return
+						(call run_format_command
+							&bytes
+							&config
+							invocation
+							&arguments
+							&nodes
+							&settings
+							human
+							(&mut timer)))))
+
 			(let environment (call capture_environment))
-			(let bytes_width (call command_input_capacity bytes.len &config &nodes
-				&settings invocation &arguments &environment))
-			(if
+			(let bytes_width
+				(call command_input_capacity
+					bytes.len
+					&config
+					&nodes
+					&settings
+					invocation
+					&arguments
+					&environment))
+
+			(if (:lt? u64:MAX-U32 bytes_width)
 				(@doc "Expanded paths must fit one signed argument arena before materialization copies their selected bytes.")
-				(u64:MAX-U32.lt bytes_width)
 				(then (return (call report_native_argument_failure human))))
+
 			(let-mut effective_bytes ([]u8:alloc bytes_width.to-u32))
-			(let inputs (call materialize_command_inputs &bytes &config
-				&nodes &settings invocation &environment
-				(&mut effective_bytes) (&mut arguments)))
-			(if
+			(let inputs
+				(call materialize_command_inputs
+					&bytes
+					&config
+					&nodes
+					&settings
+					invocation
+					&environment
+					(&mut effective_bytes)
+					(&mut arguments)))
+
+			(if inputs/invalid.not-ltz?
 				(@doc "Invalid configured paths preserve their original JSON location.")
-				inputs/invalid.not-ltz
 				(then
 					(let invalid nodes[inputs/invalid.to-u32])
-					(let start (if inputs/key (then invalid/key_start) (else invalid/start)))
-					(let end (if inputs/key (then invalid/key_end) (else invalid/end)))
-					(if
-						(@doc "Missing environment names are diagnosed at the configured path that required them.")
-						(inputs/path_error.eq 2u32)
-						(then (return (call report_source &project_file 3u32 start end
-							&unknown_environment_path &config human))))
-					(if
-						(@doc "An explicitly empty build directory cannot select the filesystem root by concatenation.")
-						(inputs/path_error.eq 3u32)
-						(then (return (call report_source &project_file 3u32 start end
-							&empty_build_directory &config human))))
-					(return (call report_source &project_file 3u32 start end
-						&invalid_config &config human))))
-			(if
-				(@doc "An explicit operand must identify one configured association before any source or product is changed.")
-				inputs/ambiguous.not-ltz
-				(then (return (call report_argv 12u32 inputs/ambiguous &ambiguous_source human))))
-			(let effective (call command_with_inputs invocation inputs/rows inputs/operands))
-			(return (call execute_build &effective_bytes[0..inputs/end] &config
-				effective &arguments &nodes &settings human (&mut timer) &environment))))
+					(let start (if inputs/key
+						(then invalid/key_start)
+						(else invalid/start)))
+					(let end (if inputs/key
+						(then invalid/key_end)
+						(else invalid/end)))
 
-	(fn dispatch_native_command
+					(if (:eq? inputs/path_error 2u32)
+						(@doc "Missing environment names are diagnosed at the configured path that required them.")
+						(then
+							(return
+								(call report_source
+									&project_file
+									3u32
+									start
+									end
+									&unknown_environment_path
+									&config
+									human))))
+
+					(if (:eq? inputs/path_error 3u32)
+						(@doc "An explicitly empty build directory cannot select the filesystem root by concatenation.")
+						(then
+							(return
+								(call report_source
+									&project_file
+									3u32
+									start
+									end
+									&empty_build_directory
+									&config
+									human))))
+
+					(return
+						(call report_source
+							&project_file
+							3u32
+							start
+							end
+							&invalid_config
+							&config
+							human))))
+
+			(if inputs/ambiguous.not-ltz?
+				(@doc "An explicit operand must identify one configured association before any source or product is changed.")
+				(then (return (call report_argv 12u32 inputs/ambiguous &ambiguous_source human))))
+
+			(let effective (call command_with_inputs invocation inputs/rows inputs/operands))
+			(return
+				(call execute_build
+					&effective_bytes[0u32..inputs/end]
+					&config
+					effective
+					&arguments
+					&nodes
+					&settings
+					human
+					(&mut timer)
+					&environment))))
+
+	(fn dispatch_native_command (params (argv &[]&[]u8) (timing_index i32) (timer (mut []CommandTiming))) (returns i32)
 		(@doc "Preserve the native parser's user-only argument spans by packing its private byte arena.")
-		(params (argv &[]&[]u8) (timing_index i32) (timer (mut []CommandTiming)))
-		(returns i32)
 		(body
 			(let command (call skip_timing_argument 1i32 timing_index))
 			(let help (call try_help_command &argv command timing_index (&mut timer)))
-			(if help.not-ltz (then (return help)))
+			(if help.not-ltz?
+				(then (return help)))
 			(let count argv.len)
 			(let-mut first 0i32)
-			(if count.gtz (then (first.set 1i32)))
-			(if
+			(if count.gtz?
+				(then (:set first 1i32)))
+
+			(if (:lt? command count.to-i32)
 				(@doc "Version output bypasses project and compiler setup.")
-				(command.lt count.to-i32)
 				(then
 					(let argument argv[command.to-u32])
+
 					(if
-						(@doc "The version command needs neither a byte arena nor a project file.")
-						(((call skip_timing_argument command.inc timing_index).eq count.to-i32).and
+						(:and?
+							(:eq? (call skip_timing_argument command.inc timing_index) count.to-i32)
 							(call is_version_argument &argument))
+						(@doc "The version command needs neither a byte arena nor a project file.")
 						(then (return (call print_version))))))
+
 			(let-mut index first)
 			(let-mut length 0u32)
-			(while
+
+			(while (:lt? index count.to-i32)
 				(@doc "Measure only user arguments before reserving the parser's storage.")
-				(index.lt count.to-i32)
 				(body
-					(let width ([]:len argv[index.to-u32]))
-					(if
+					(let width argv[index.to-u32].len)
+
+					(if (:lt? (:sub u32:MAX length) width)
 						(@doc "The combined argument arena must fit the full unsigned byte domain.")
-						((u32:MAX.sub length).lt width)
 						(then
 							(let written (call write_stderr_line &host_arguments_failed))
 							(return 1i32)))
-					(length.set (length.add width))
-					(index.set index.inc)))
+
+					(:set length (:add length width))
+					(:set index index.inc)))
+
 			(let-mut bytes ([]u8:alloc length))
-			(let-mut spans ([]ArgSpan:alloc (count.sub first.to-u32)))
+			(let-mut spans ([]ArgSpan:alloc (:sub count first.to-u32)))
 			(let-mut offset 0u32)
-			(index.set first)
-			(while
+			(:set index first)
+
+			(while (:lt? index count.to-i32)
 				(@doc "Each original user argument gets one parser span, including empty strings.")
-				(index.lt count.to-i32)
 				(body
 					(let argument argv[index.to-u32])
 					(let end (call append_bytes &argument (&mut bytes) offset))
-					(spans.set (index.sub first).to-u32
-						(ArgSpan:new (start offset) (end end)))
-					(offset.set end)
-					(index.set index.inc)))
+					(:set spans (:to-u32 (:sub index first)) (ArgSpan:new (start offset) (end end)))
+					(:set offset end)
+					(:set index index.inc)))
+
 			(return (call run_native_build &bytes &spans timing_index.dec (&mut timer)))))
 
-	(fn run_native_command
+	(fn run_native_command (params (argv &[]&[]u8)) (returns i32)
 		(@doc "Dispatch once and finish timing after normal output, diagnostics, and cleanup.")
-		(params (argv &[]&[]u8)) (returns i32)
 		(body
 			(let timing_index (call find_timing_argument &argv))
-			(let-mut timer (call begin_command_timing timing_index.not-ltz))
+			(let-mut timer (call begin_command_timing timing_index.not-ltz?))
 			(let status (call dispatch_native_command &argv timing_index (&mut timer)))
 			(call report_timing (&mut timer))
-			(return status)))
-)
+			(return status))))

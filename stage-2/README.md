@@ -758,6 +758,44 @@ build/wovec build input.wove -o build/input
 build/input
 ```
 
+`build --depfile PATH` (short form `-M PATH`) publishes Make dependencies
+alongside exactly one native output. It is an invocation-only output override,
+including default, debug and release builds; it is not a profile setting.
+The depfile is rendered and closed privately before publication. Source,
+native-tool or publication failure preserves the previous executable, depfile
+and retained artifacts. The depfile must not overlap an input or another output.
+
+Dependencies come from actual loaded disk entries, active import spellings,
+selected embeds, the loaded project document, and observed user native/header
+and explicit link inputs. Active aliases remain separate prerequisites.
+Owned generated staging files and synthetic embedded-provider identities are
+excluded. Embedded provider changes follow the compiler executable, which the
+build tool must also retain as a prerequisite. This file inventory does not
+describe environment/flag changes, unobserved search candidates, or native inputs
+whose paths are not exposed by the existing tool facts.
+
+The format uses literal Make escaping and empty missing-input rules, allowing
+deleted inputs to reach the compiler's ordinary diagnostics. Spaces, Unicode,
+`#` and `$` are supported. Control bytes, backslashes, wildcard/pattern/archive
+syntax and other reserved rule bytes are rejected safely rather than emitting
+ambiguous metadata. The error preserves prior outputs.
+
+An unset or empty `wove_dep_target` uses the recorded output spelling. A build
+tool may bind that public Make variable before each include to use its current
+target spelling, including a relative-to-absolute output change:
+
+```make
+wove_dep_target := $(unit)
+include $(unit).d
+wove_dep_target :=
+```
+
+Target expansion happens while each depfile is read, so later bindings cannot
+redirect an earlier file's prerequisites. Bind separately for every include and
+clear the variable afterwards. The caller supplies Make target text: quote
+literal spaces with backslashes, escape `#` in the assignment, and double literal
+`$` in assignment text. No pathname is interpolated into a Make function.
+
 After a successful `check`, numeric conversions to the operand's exact
 resolved type report warning 1, `conversion.same_type`, on stderr. JSON includes
 `"severity":"warning"` and `resolved_type`; `--human` shows the same source span
@@ -772,6 +810,7 @@ defaults, profile inheritance and diagnostics as their long spellings:
 | Short | Long | Commands |
 | --- | --- | --- |
 | `-o` | `--output PATH` | build |
+| `-M` | `--depfile PATH` | build (one output) |
 | `-p` | `--profile NAME` | build, check, test, format |
 | `-j` | `--jobs N` | build, test |
 | `-h` | `--help` | Existing leading or immediately-after-command help positions |

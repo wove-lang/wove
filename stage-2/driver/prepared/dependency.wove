@@ -1,0 +1,130 @@
+(module prepared_dependency_publication
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Publish an already rendered depfile with the existing prepared native output transaction.")
+
+	(use wove-file "./state.wove" (only (type PreparedEntry)))
+	(use wove-file "./make.wove" (only (type MakeDependencies)))
+	(use wove-file "./entry.wove" (only publish_prepared_entry discard_prepared_entry check_prepared_inputs))
+	(use wove-file "./locks.wove" (only lock_output_pair release_output_locks))
+	(use wove-file "../bin/build.wove" (only stage_directory append_path))
+	(use wove-file "../bin/cleanup.wove" (only discard_private_stage))
+	(use wove-file "../bin/library.wove" (only save_library_entry place_library_entry restore_library_entry))
+	(use wove-file "../protection.wove" (only protect_destinations protect_depfile))
+	(use wove-file "../diagnostics.wove" (only report_argv))
+	(use wove-file "../timing.wove" (only (type CommandTiming)))
+	(use wove-file "../../io/write.wove" (only write_new_file))
+	(use c-header "<sys/stat.h>" (only lstat S_ISREG (type Stat)))
+	(use c-header "<errno.h>" (only errno ENOENT))
+
+	(let staged_suffix "/depfile")
+	(let backup_suffix "/previous-depfile")
+	(let dependency_failure "could not publish dependency file")
+
+	(fn dependency_state (params (path &[]u8)) (returns i32)
+		(@doc "Only an absent basename or regular depfile is replaceable; symlinks, directories and special files retain their entries.")
+		(body
+			(let-mut info (Stat:new))
+
+			(if (:ne? (call lstat &path (&mut info)) 0i32)
+				(@doc "A genuinely absent output needs no rollback inode.")
+				(then
+					(if (:eq? errno ENOENT)
+						(@doc "Other inspection errors cannot authorize replacement.")
+						(then (return 0i32)))
+
+					(return -1i32)))
+
+			(if (call S_ISREG info/st_mode)
+				(@doc "The caller explicitly selected this regular output for replacement.")
+				(then (return 1i32)))
+
+			(return -1i32)))
+
+	(fn commit_dependency_entry (params (entry (mut PreparedEntry)) (depfile &[]u8) (staged &[]u8) (backup &[]u8) (index i32) (human bool) (timer (mut []CommandTiming))) (returns i32)
+		(@doc "Hold both actual parent locks across depfile installation and native tree/image publication, restoring the prior depfile on failure.")
+		(body
+			(let locks (call lock_output_pair &entry/target &depfile))
+
+			(if locks/complete.not?
+				(@doc "A lock failure leaves both public entries untouched and discards the prepared native stage.")
+				(then
+					(call discard_prepared_entry (&mut entry))
+					(return (call report_argv 69u32 index &dependency_failure human))))
+
+			(let protection
+				(call protect_depfile
+					(call protect_destinations &entry/target &entry/retained &entry/public_header)
+					&depfile))
+			(let guarded (call check_prepared_inputs &entry protection human))
+			(let state (call dependency_state &depfile))
+			(let-mut status guarded)
+			(let-mut consumed false)
+
+			(if (:and? status.eqz? (:not-lt? state 0i32))
+				(@doc "The complete depfile is already closed and private before any public entry acquires a rollback link.")
+				(then
+					(let saved (call save_library_entry &depfile &backup))
+
+					(if (:and? (:eq? saved state) (call place_library_entry &staged &depfile saved))
+						(@doc "The shared publisher borrows these held locks across default, debug and release output policies.")
+						(then
+							(:set entry/native/publication_locked true)
+							(:set consumed true)
+							(:set
+								status
+								(call publish_prepared_entry (&mut entry) human (&mut timer)))
+
+							(if status.nez?
+								(@doc "A native publication failure restores the exact prior depfile inode or removes only the newly installed entry.")
+								(then (call restore_library_entry &backup &depfile saved))))
+						(else (:set status -1i32))))
+				(else (if status.eqz?
+					(@doc "A blocked dependency destination is diagnosed before replacing any artifact.")
+					(then (:set status -1i32)))))
+
+			(if (:and? status.nez? consumed.not?)
+				(@doc "Only an unconsumed native stage needs cleanup here; the shared publisher closes and discards its own resources exactly once.")
+				(then (call discard_prepared_entry (&mut entry))))
+
+			(call release_output_locks locks)
+
+			(if (:lt? status 0i32)
+				(@doc "Source and native errors keep their original diagnostics; only dependency publication failures add this message.")
+				(then (return (call report_argv 69u32 index &dependency_failure human))))
+
+			(return status)))
+
+	(fn publish_dependency_entry (params (entry (mut PreparedEntry)) (depfile &[]u8) (metadata &MakeDependencies) (index i32) (human bool) (timer (mut []CommandTiming))) (returns i32)
+		(@doc "Stage the complete metadata beside its requested destination so publication and rollback remain on that filesystem.")
+		(body
+			(let directory (call stage_directory &depfile))
+
+			(if directory.len.eqz?
+				(@doc "An unavailable metadata stage cannot change a prior binary or depfile.")
+				(then
+					(call discard_prepared_entry (&mut entry))
+					(return (call report_argv 69u32 index &dependency_failure human))))
+
+			(let staged (call append_path &directory &staged_suffix))
+			(let backup (call append_path &directory &backup_suffix))
+			(let bytes &metadata/bytes)
+
+			(if (:not? (call write_new_file &staged &bytes[0u32..metadata/length]))
+				(@doc "A failed write or close retains all prior artifacts and removes only the owned temporary metadata.")
+				(then
+					(call discard_private_stage &directory)
+					(call discard_prepared_entry (&mut entry))
+					(return (call report_argv 69u32 index &dependency_failure human))))
+
+			(let status
+				(call commit_dependency_entry
+					(&mut entry)
+					&depfile
+					&staged
+					&backup
+					index
+					human
+					(&mut timer)))
+			(call discard_private_stage &directory)
+			(return status))))

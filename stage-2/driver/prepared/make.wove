@@ -1,0 +1,148 @@
+(module prepared_make_dependencies
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Render literal Make prerequisites from selected disk inputs already recorded during ordinary compilation.")
+
+	(use wove-file "../../text/packed.wove" (only argument_end))
+	(use wove-file "../../text/copy.wove" (only write_bytes))
+	(use wove-file "../../text/bytes.wove" (only write_byte))
+	(use wove-file "../../text/write_result.wove" (only (type WriteResult) written_offset write_failed))
+
+	(let unsupported_make_bytes ":;|\\*?[]%=~()&")
+
+	(struct MakeDependencies
+		(@doc "Own the complete bounded depfile buffer without exposing partial metadata after invalid paths or capacity failure.")
+		(fields
+			(bytes []u8)
+			(length u32)
+			(complete bool)))
+
+	(fn make_path (params (path &[]u8) (output (mut []u8)) (offset WriteResult)) (returns WriteResult)
+		(@doc "Escape literal whitespace, comment and dollar bytes; reject Make syntax without a portable literal representation.")
+		(body
+			(if path.len.eqz?
+				(@doc "An empty word cannot name a dependency or target.")
+				(then (return (call write_failed))))
+
+			(let-mut cursor offset)
+
+			(for (let byte) &path
+				(@doc "UTF-8 bytes pass through unchanged; each reserved grammar byte is handled before publication.")
+				(body
+					(if (:or? (:lt? byte 32u8) (:eq? byte 127u8))
+						(@doc "Control bytes have no portable target-and-prerequisite spelling and must never split or inject rules.")
+						(then (return (call write_failed))))
+
+					(for (let reserved) &unsupported_make_bytes
+						(@doc "Portable depfiles reject separators, patterns and archive grammar rather than approximate filenames.")
+						(body
+							(if (:eq? byte reserved)
+								(@doc "No ambiguous rule may reach the destination.")
+								(then (return (call write_failed))))))
+
+					(if (:or? (:eq? byte 32u8) (:eq? byte 35u8))
+						(@doc "Backslash quotes whitespace and comment markers in target and prerequisite words.")
+						(then (:set cursor (call write_byte (&mut output) cursor 92u8))))
+
+					(if (:eq? byte 36u8)
+						(@doc "A doubled dollar remains a literal filename byte instead of a Make variable reference.")
+						(then (:set cursor (call write_byte (&mut output) cursor 36u8))))
+
+					(:set cursor (call write_byte (&mut output) cursor byte))))
+
+			(return cursor)))
+
+	(let bound_target_prefix "ifdef wove_dep_target\n$(wove_dep_target):")
+	(let default_target_prefix "\nelse\n")
+	(let target_suffix "\nendif\n")
+
+	(fn write_make_inputs (params (inputs &[]u8) (output (mut []u8)) (offset WriteResult)) (returns WriteResult)
+		(@doc "Write exactly the persistent recorded input spellings, keeping every active alias and observed user native input.")
+		(body
+			(let-mut cursor offset)
+			(let-mut start 0u32)
+
+			(while (:lt? start inputs.len)
+				(@doc "Source and observed user native inputs remain prerequisites; owned generated records remain protection facts.")
+				(body
+					(let end (call argument_end &inputs start))
+
+					(if (:or? (:eq? end inputs.len) (:not-gt? end start.inc))
+						(@doc "A truncated journal can never authorize a depfile.")
+						(then (return (call write_failed))))
+
+					(if (:ne? inputs[start] 71u8)
+						(@doc "Every selected authored spelling remains required even if another edge shares its inode.")
+						(then
+							(:set cursor (call write_byte (&mut output) cursor 32u8))
+							(:set
+								cursor
+								(call make_path &inputs[start.inc..end] (&mut output) cursor))))
+
+					(:set start end.inc)))
+
+			(return cursor)))
+
+	(fn write_make_dependencies (params (inputs &[]u8) (target &[]u8) (output (mut []u8))) (returns WriteResult)
+		(@doc "Bind the optional public target override at Make read time, otherwise use the exact recorded target, and retain deletion diagnostics.")
+		(body
+			(let-mut cursor
+				(call write_bytes &bound_target_prefix (&mut output) (call written_offset 0u32)))
+			(:set cursor (call write_make_inputs &inputs (&mut output) cursor))
+
+			(if cursor/complete.not?
+				(@doc "Invalid journal framing, unsupported paths and failed capacity remain a failure before any further pass.")
+				(then (return cursor)))
+
+			(:set cursor (call write_bytes &default_target_prefix (&mut output) cursor))
+			(:set cursor (call make_path &target (&mut output) cursor))
+			(:set cursor (call write_byte (&mut output) cursor 58u8))
+			(:set cursor (call write_make_inputs &inputs (&mut output) cursor))
+
+			(if cursor/complete.not?
+				(@doc "Invalid journal framing, unsupported paths and failed capacity remain a failure before any further pass.")
+				(then (return cursor)))
+
+			(:set cursor (call write_bytes &target_suffix (&mut output) cursor))
+			(let-mut start 0u32)
+
+			(while (:lt? start inputs.len)
+				(@doc "An absent prerequisite's empty rule keeps Make from replacing a source diagnostic with its own missing-rule error.")
+				(body
+					(let end (call argument_end &inputs start))
+
+					(if (:ne? inputs[start] 71u8)
+						(@doc "Stubs retain the same exact spelling and escaping as the target prerequisite list.")
+						(then
+							(:set
+								cursor
+								(call make_path &inputs[start.inc..end] (&mut output) cursor))
+							(:set cursor (call write_byte (&mut output) cursor 58u8))
+							(:set cursor (call write_byte (&mut output) cursor 10u8))))
+
+					(:set start end.inc)))
+
+			(return cursor)))
+
+	(fn prepare_make_dependencies (params (inputs &[]u8) (target &[]u8)) (returns MakeDependencies)
+		(@doc "Bound escaping and repeated stubs in u64 before allocating the completed optional metadata.")
+		(body
+			(let capacity
+				(:add (:add (:mul inputs.len.to-u64 6u64) (:mul target.len.to-u64 2u64)) 128u64))
+
+			(if (:gt? capacity u64:MAX-U32)
+				(@doc "An unrepresentable output cannot reserve a partial buffer.")
+				(then
+					(return
+						(MakeDependencies:new
+							(bytes ([]u8:alloc 0u32))
+							(length 0u32)
+							(complete false)))))
+
+			(let-mut output ([]u8:alloc capacity.to-u32))
+			(let written (call write_make_dependencies &inputs &target (&mut output)))
+			(return
+				(MakeDependencies:new
+					(bytes (move output))
+					(length written/next)
+					(complete written/complete))))))
