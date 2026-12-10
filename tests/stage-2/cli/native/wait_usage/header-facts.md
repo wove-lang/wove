@@ -18,15 +18,19 @@ rule that prerequisites precede their public selection:
 1. `sys/wait.h.wove` requires ResourceUsage from `sys/resource.h`.
 2. `sys/resource.h.wove` requires Timeval from `sys/time.h`.
 3. `sys/time.h.wove` requires Stamp from `time.h`.
-4. `time.h.wove` requires Pid from `unistd.h`, which has no bridge prerequisites.
+4. `time.h.wove` requires Pid from `unistd.h`, Size and CharCursor from
+   `stddef.h`, then Char from `stdio.h`.
+5. `stdio.h.wove` requires Offset from `sys/types.h` before its own selection.
 
-The bundled oracle is therefore `unistd.h`, `time.h`, `sys/time.h`,
-`sys/resource.h`, `sys/wait.h`. Later direct and alias selections reuse these
-exact operands. The project fixture replaces the wait bridge and declares an
-additional include-only `stddef.h` prerequisite before ResourceUsage, so its
-oracle begins with `stddef.h` followed by that same chain. This extra operand
-makes project-provider selection observable; silently using the bundled bridge
-cannot satisfy the project oracle.
+The bundled oracle is therefore `unistd.h`, `stddef.h`, `sys/types.h`,
+`stdio.h`, `time.h`, `sys/time.h`, `sys/resource.h`, `sys/wait.h`.
+Later direct and alias selections reuse these exact operands. The project
+fixture replaces the wait bridge and declares an include-only `stddef.h`
+prerequisite before ResourceUsage, so its oracle starts with `stddef.h`,
+`unistd.h`, then the remaining bundled chain without another `stddef.h`.
+That earlier first selection makes project-provider identity observable even
+though both closures now require the same headers; silently using the bundled
+bridge cannot satisfy the project oracle's order.
 
 Every source operand uses angle lookup, so the complete decoded list must have
 `delimiter: 60` on each row. Full-array JSON equality checks names, delimiters,
