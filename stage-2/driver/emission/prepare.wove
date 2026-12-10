@@ -4,27 +4,23 @@
 	(@doc "Establish the ordinary entry facts once and return their existing owners to emission or an internal projection.")
 
 	(use wove-file "../../scalar/optional/types.wove" (only optional_record_capacity))
-
 	(use wove-file "../../source/prepared.wove" (only new_source_facts clear_source_facts (type SourceFacts)))
 	(use wove-file "../../scalar/prepared.wove" (only prune_prepared_trees))
-
 	(use wove-file "../../source/bindings.wove" (only (type BindingView) copy_binding_view binding_view_len))
-
 	(use wove-file "./result.wove" (only (type EntryEmission) entry_status entry_failure entry_with_context))
-	(use wove-file "./workspace.wove" (only (type EntryWorkspace) (type EntryPreparation) (type EntryCPreparation) (type EntryAssets)
-		failed_entry_workspace failed_entry_workspace_with_facts failed_entry_assets absent_entry_c))
+	(use wove-file "./workspace.wove" (only (type EntryWorkspace) (type EntryPreparation) (type EntryCPreparation) (type EntryAssets) failed_entry_workspace failed_entry_workspace_with_facts failed_entry_assets absent_entry_c))
 	(use wove-file "../timing.wove" (only (type CommandTiming) time_phase (value check_phase) (value emit_phase) (value load_phase)))
 	(use wove-file "../protection.wove" (only (type BuildProtection)))
 	(use wove-file "../assets.wove" (only load_graph_assets))
 	(use wove-file "../input_files.wove" (only check_header_inputs check_asset_inputs))
 	(use wove-file "../numeric_target.wove" (only check_numeric_targets))
+	(use wove-file "../../scalar/type_sites.wove" (only (type NumericAbsence)))
 	(use wove-file "../paths.wove" (only directory_width))
 	(use wove-file "../native_plan/report.wove" (only report_native_context))
 	(use wove-file "../native_plan/plan.wove" (only native_plan_enabled report_native_plan))
 	(use wove-file "../scalar_types.wove" (only classify_graph_scalars (type ScalarTypeFacts)))
 	(use wove-file "../../diagnostics/captured.wove" (only no_captured_diagnostic_facts))
-
-	(use wove-file "../../emit/graph.wove" (only prepare_graph_plan_with_syntax check_prepared_graph_plan_with_facts bind_entry_assets prepare_graph_c prepare_graph_modules (type GraphPlan)))
+	(use wove-file "../../emit/graph.wove" (only prepare_graph_plan_with_syntax check_prepared_graph_plan_with_facts bind_entry_assets prepare_graph_c_mode (type GraphPlan)))
 	(use wove-file "../../emit/embeds.wove" (only request_module_embeds))
 	(use wove-file "../../values/bytes.wove" (only compile_values))
 	(use wove-file "../../scalar/generics/workspace.wove" (only graph_function_workspace_with_syntax can_grow_function_workspace (value function_workspace_full)))
@@ -37,208 +33,335 @@
 	(use wove-file "../../scalar/plan.wove" (only (type CallSite)))
 	(use wove-file "../../scalar/tests.wove" (only (type DiscoveredTest)))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
-	(use wove-file "../../source/graph.wove" (only  track_wove_selectors graph_selection (type GraphModule) (type GraphBinding) (type GraphResult)))
+	(use wove-file "../../source/graph.wove" (only track_wove_selectors graph_selection (type GraphModule) (type GraphBinding) (type GraphResult)))
 	(use wove-file "../../source/module.wove" (only (type SelectedDeclaration) (type ModuleRead)))
 	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../../source/assets.wove" (only (type EmbedAsset) (type EmbedCheck)))
 	(use wove-file "../../text/copy.wove" (only append_bytes))
 
-	(fn asset_failure
+	(fn asset_failure (params (files &[]SuppliedFile) (result EmbedCheck)) (returns EntryEmission)
 		(@doc "Convert a host asset error from arena offsets to its defining file's byte coordinates.")
-		(params (files &[]SuppliedFile) (result EmbedCheck)) (returns EntryEmission)
 		(body
 			(let file result/file)
 			(let base files[file.to-u32]/source_start)
-			(return (call entry_failure file
-				(result/start.sub base)
-				(result/end.sub base)
-				result/error true))))
+			(return
+				(call entry_failure
+					file
+					(:sub result/start base)
+					(:sub result/end base)
+					result/error
+					true))))
 
-	(fn check_entry_inputs
+	(fn check_entry_inputs (params (canonical &[]u8) (staged &[]u8) (arena &[]u8) (files &[]SuppliedFile) (bindings &[]GraphBinding) (requests &[]EmbedAsset) (protection BuildProtection) (count i32) (human bool)) (returns i32)
 		(@doc "Check native destination aliases after semantic validation and before opening assets.")
-		(params (canonical &[]u8) (staged &[]u8) (arena &[]u8) (files &[]SuppliedFile)
-			(bindings &[]GraphBinding) (requests &[]EmbedAsset) (protection BuildProtection) (count i32) (human bool))
-		(returns i32)
 		(body
-			(if
+			(if (:or? staged.len.eqz? protection/cc_headers)
 				(@doc "cc checks the selected headers here. bin checks Clang's inputs in the private build.")
-				(staged.len.eqz.or protection/cc_headers)
 				(then
-					(let conflict (call check_header_inputs &canonical &arena
-						&files &bindings protection human))
-					(if conflict.gtz (then (return conflict)))))
-			(if count.eqz (then (return 0i32)))
-			(return (call check_asset_inputs &canonical &arena
-				&files &requests protection human))))
+					(let conflict
+						(call check_header_inputs
+							&canonical
+							&arena
+							&files
+							&bindings
+							protection
+							human))
+					(if conflict.gtz?
+						(then (return conflict)))))
 
-	(fn check_entry_frontend
+			(if count.eqz?
+				(then (return 0i32)))
+			(return (call check_asset_inputs &canonical &arena &files &requests protection human))))
+
+	(fn check_entry_frontend (params (arena &[]u8) (files &[]SuppliedFile) (bindings (mut BindingView)) (nodes &[]SourceNode) (expressions &[]ScalarExpression) (statements &[]ScalarStatement) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (options &[]u8) (libraries &[]u8) (staged &[]u8) (canonical &[]u8) (checked bool) (timer (mut []CommandTiming)) (absent (mut NumericAbsence))) (returns EntryEmission)
 		(@doc "Check only native numeric capabilities required by the checked Wove graph.")
-		(params (arena &[]u8) (files &[]SuppliedFile) (bindings (mut BindingView))
-			(nodes &[]SourceNode) (expressions &[]ScalarExpression) (statements &[]ScalarStatement)
-			(functions &[]ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord)
-			(options &[]u8) (libraries &[]u8) (staged &[]u8) (canonical &[]u8) (checked bool)
-			(timer (mut []CommandTiming))) (returns EntryEmission)
 		(body
 			(let width (call directory_width &staged))
-			(if
+
+			(if checked
 				(@doc "Only a successful semantic plan has checked type rows.")
-				checked
 				(then
-					(let numeric (call check_numeric_targets &arena &files
-						(&mut bindings) &nodes &expressions
-						&statements &functions &parameters
-						&records &options &libraries
-						&staged[0..width] (&mut timer)))
-					(if
+					(let numeric
+						(call check_numeric_targets
+							&arena
+							&files
+							(&mut bindings)
+							&nodes
+							&expressions
+							&statements
+							&functions
+							&parameters
+							&records
+							&options
+							&libraries
+							&staged[0u32..width]
+							(&mut timer)
+							(&mut absent)))
+
+					(if numeric/error.gtz?
 						(@doc "Report an unsupported format before an optional header can fail to declare it.")
-						numeric/error.gtz
 						(then
 							(let site numeric/site)
-							(return (call entry_failure site/file site/start
-								site/end numeric/error false))))))
-			(call time_phase (&mut timer) check_phase)
+							(return
+								(call entry_failure
+									site/file
+									site/start
+									site/end
+									numeric/error
+									false))))))
 
+			(call time_phase (&mut timer) check_phase)
 			(return (call entry_status 0i32))))
 
-	(fn prepare_entry_c
+	(fn prepare_entry_c (params (arena &[]u8) (files &[]SuppliedFile) (bindings (mut BindingView)) (trees &[]ScalarTree) (nodes &[]SourceNode) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (requests &[]EmbedAsset) (plan GraphPlan) (staged &[]u8) (partition i32) (check_only bool) (module_mode bool) (timer (mut []CommandTiming)) (absent NumericAbsence)) (returns EntryCPreparation)
 		(@doc "Bind the established asset ranges and prepare the same includes, helper selection and names once, before either consumer.")
-		(params (arena &[]u8) (files &[]SuppliedFile) (bindings (mut BindingView))
-			(trees &[]ScalarTree) (nodes &[]SourceNode) (functions &[]ScalarFunction)
-			(parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement)
-			(expressions (mut []ScalarExpression)) (requests &[]EmbedAsset) (plan GraphPlan)
-			(staged &[]u8) (partition i32) (check_only bool) (module_mode bool) (timer (mut []CommandTiming)))
-		(returns EntryCPreparation)
 		(body
 			(let embedded (call bind_entry_assets arena.len &files &requests (&mut expressions)))
-			(if
+
+			(if embedded/error.gtz?
 				(@doc "Keep the original asset-binding diagnostic ahead of native inventory and C preparation.")
-				embedded/error.gtz
-				(then (return (EntryCPreparation:new
-					(result (call entry_failure embedded/file embedded/start embedded/end embedded/error false))
-					(prepared (call absent_entry_c))))))
-			(if
+				(then
+					(return
+						(EntryCPreparation:new
+							(result
+								(call entry_failure
+									embedded/file
+									embedded/start
+									embedded/end
+									embedded/error
+									false))
+							(prepared (call absent_entry_c))))))
+
+			(if (call native_plan_enabled)
 				(@doc "The opt-in inventory describes the checked graph without authorizing another emission path.")
-				(call native_plan_enabled)
 				(then
 					(call time_phase (&mut timer) check_phase)
 					(call report_native_context &staged)
-					(let-mut inventory_bindings (call copy_binding_view &bindings/rows (call binding_view_len &bindings)))
-					(if
-						(@doc "Inventory owns a fresh index for its independent mutable facts.")
-						inventory_bindings/complete.not
-						(then (return (EntryCPreparation:new
-							(result (call entry_failure -1i32 0u32 0u32 16u32 false))
-							(prepared (call absent_entry_c))))))
-					(call report_native_plan &arena &files
-						&nodes &functions &parameters
-						&records (&mut inventory_bindings) &statements
-						&expressions partition)))
-			(let skip_c check_only)
-			(if
-				(@doc "Only C emission and native builds need to render the checked Wove graph.")
-				skip_c.not
-				(then (call time_phase (&mut timer) emit_phase)))
-			(let prepared (if
-				(@doc "Choose the one naming preparation required by the consumer before either renderer receives immutable facts.")
-				(module_mode.and skip_c.not)
-				(then (call prepare_graph_modules &arena &files (&mut bindings) &trees &nodes &functions &parameters &records &statements &expressions plan/library_os.not-eqz))
-				(else (call prepare_graph_c &arena &files (&mut bindings) &trees &nodes &functions &parameters &records &statements &expressions 0i32 skip_c plan/library_os.not-eqz))))
-			(return (EntryCPreparation:new (result (call entry_status 0i32)) (prepared (move prepared))))))
+					(let-mut inventory_bindings
+						(call copy_binding_view &bindings/rows (call binding_view_len &bindings)))
 
-	(fn prepare_entry_graph
+					(if inventory_bindings/complete.not?
+						(@doc "Inventory owns a fresh index for its independent mutable facts.")
+						(then
+							(return
+								(EntryCPreparation:new
+									(result (call entry_failure -1i32 0u32 0u32 16u32 false))
+									(prepared (call absent_entry_c))))))
+
+					(call report_native_plan
+						&arena
+						&files
+						&nodes
+						&functions
+						&parameters
+						&records
+						(&mut inventory_bindings)
+						&statements
+						&expressions
+						partition)))
+
+			(let skip_c check_only)
+
+			(if skip_c.not?
+				(@doc "Only C emission and native builds need to render the checked Wove graph.")
+				(then (call time_phase (&mut timer) emit_phase)))
+
+			(let prepared
+				(call prepare_graph_c_mode
+					&arena
+					&files
+					(&mut bindings)
+					&trees
+					&nodes
+					&functions
+					&parameters
+					&records
+					&statements
+					&expressions
+					0i32
+					skip_c
+					plan/library_os.nez?
+					(:and? module_mode skip_c.not?)
+					absent))
+			(return
+				(EntryCPreparation:new (result (call entry_status 0i32)) (prepared (move prepared))))))
+
+	(fn prepare_entry_graph (params (canonical &[]u8) (staged &[]u8) (probe_options &[]u8) (probe_libraries &[]u8) (protection BuildProtection) (check_only bool) (partition i32) (arena &[]u8) (files &[]SuppliedFile) (modules &[]GraphModule) (bindings &[]GraphBinding) (resolved GraphResult) (human bool) (flags &[]u8) (timer (mut []CommandTiming)) (environment &[]u8)) (returns EntryPreparation)
 		(@doc "Keep independent snapshot consumers on the ordinary builder path.")
 		(@expect
 			(tests "stage-2/cli/native/emission/check.py" "stage-2/cli/native/discovery/check.py")
 			(issues "gh:wove-lang/wove:354"))
-		(params (canonical &[]u8) (staged &[]u8)
-			(probe_options &[]u8) (probe_libraries &[]u8)
-			(protection BuildProtection) (check_only bool) (partition i32) (arena &[]u8) (files &[]SuppliedFile)
-			(modules &[]GraphModule) (bindings &[]GraphBinding) (resolved GraphResult) (human bool) (flags &[]u8)
-			(timer (mut []CommandTiming)) (environment &[]u8))
-		(returns EntryPreparation)
 		(body
 			(let-mut syntax (call new_source_facts 0u32))
-			(return (call prepare_entry_graph_with_syntax &canonical &staged &probe_options &probe_libraries protection check_only partition &arena &files &modules &bindings resolved human &flags (&mut timer) &environment (&mut syntax)))))
+			(return
+				(call prepare_entry_graph_with_syntax
+					&canonical
+					&staged
+					&probe_options
+					&probe_libraries
+					protection
+					check_only
+					partition
+					&arena
+					&files
+					&modules
+					&bindings
+					resolved
+					human
+					&flags
+					(&mut timer)
+					&environment
+					(&mut syntax)))))
 
-	(fn prepare_entry_graph_with_syntax
+	(fn prepare_entry_graph_with_syntax (params (canonical &[]u8) (staged &[]u8) (probe_options &[]u8) (probe_libraries &[]u8) (protection BuildProtection) (check_only bool) (partition i32) (arena &[]u8) (files &[]SuppliedFile) (modules &[]GraphModule) (bindings &[]GraphBinding) (resolved GraphResult) (human bool) (flags &[]u8) (timer (mut []CommandTiming)) (environment &[]u8) (syntax (mut SourceFacts))) (returns EntryPreparation)
 		(@doc "Retain the original tree and native-observation owners across the same bounded workspace retries. The caller supplies exactly the published binding rows, including a filtered recovery view.")
 		(@expect
 			(tests "stage-2/cli/native/emission/check.py" "stage-2/cli/native/discovery/check.py")
 			(issues "gh:wove-lang/wove:354"))
-		(params (canonical &[]u8) (staged &[]u8)
-			(probe_options &[]u8) (probe_libraries &[]u8)
-			(protection BuildProtection) (check_only bool) (partition i32) (arena &[]u8) (files &[]SuppliedFile)
-			(modules &[]GraphModule) (bindings &[]GraphBinding) (resolved GraphResult) (human bool) (flags &[]u8)
-			(timer (mut []CommandTiming)) (environment &[]u8) (syntax (mut SourceFacts)))
-		(returns EntryPreparation)
 		(body
 			(let-mut trees ([]ScalarTree:alloc files.len))
-			(let layout (call layout_snapshot_trees &arena &files
-				&modules &bindings (&mut trees) (call graph_selection resolved)))
-			(if
+			(let layout
+				(call layout_snapshot_trees
+					&arena
+					&files
+					&modules
+					&bindings
+					(&mut trees)
+					(call graph_selection resolved)))
+
+			(if layout/error.gtz?
 				(@doc "A layout limit belongs to the original source file.")
-				layout/error.gtz
-				(then (return (EntryPreparation:new (trees (move trees)) (scalars ([]ScalarTypeFacts:alloc 0))
-					(workspace (call failed_entry_workspace (call entry_failure layout/file layout/start layout/end layout/error false)))))))
+				(then
+					(return
+						(EntryPreparation:new
+							(trees (move trees))
+							(scalars ([]ScalarTypeFacts:alloc 0u32))
+							(workspace
+								(call failed_entry_workspace
+									(call entry_failure
+										layout/file
+										layout/start
+										layout/end
+										layout/error
+										false)))))))
+
 			(call prune_prepared_trees (&mut syntax) &files &trees)
-			(let workspace (call graph_function_workspace_with_syntax &arena &files
-				&trees layout/rows (call signature_capacity &bindings) &syntax))
-			(if
+			(let workspace
+				(call graph_function_workspace_with_syntax
+					&arena
+					&files
+					&trees
+					layout/rows
+					(call signature_capacity &bindings)
+					&syntax))
+
+			(if workspace/error.gtz?
 				(@doc "The checked arrays must hold each private declaration before emitting C.")
-				workspace/error.gtz
-				(then (return (EntryPreparation:new (trees (move trees)) (scalars ([]ScalarTypeFacts:alloc 0))
-					(workspace (call failed_entry_workspace (call entry_failure 0i32 0u32 0u32 workspace/error false)))))))
-			(let-mut scalar_facts ([]ScalarTypeFacts:alloc 1))
-			(scalar_facts.set 0 (ScalarTypeFacts:new
-				(nonce ([]u8:alloc 0))
-				(source ([]u8:alloc 0)) (kinds ([]u8:alloc 0))))
+				(then
+					(return
+						(EntryPreparation:new
+							(trees (move trees))
+							(scalars ([]ScalarTypeFacts:alloc 0u32))
+							(workspace
+								(call failed_entry_workspace
+									(call entry_failure 0i32 0u32 0u32 workspace/error false)))))))
+
+			(let-mut scalar_facts ([]ScalarTypeFacts:alloc 1u32))
+			(:set
+				scalar_facts
+				0u32
+				(ScalarTypeFacts:new
+					(nonce ([]u8:alloc 0u32))
+					(source ([]u8:alloc 0u32))
+					(kinds ([]u8:alloc 0u32))))
 			(let-mut rows workspace/rows)
 			(let-mut signatures workspace/functions)
-			(while
-				(@doc "Grow only after checked record carriers or function clones outgrow the private instantiation workspace.")
-				(-1i32.lt rows)
-				(body
-					(let result (call prepare_entry_workspace &canonical &staged &probe_options
-						&probe_libraries
-						protection check_only partition &arena &files &modules
-						&bindings resolved human (&mut trees) rows signatures &flags (&mut scalar_facts) (&mut timer) &environment (&mut syntax)))
-					(call clear_source_facts (&mut syntax))
-					(if
-						(@doc "An instantiation shortage precedes all embedding and publication side effects.")
-						(result/result/error.not-eq function_workspace_full)
-						(then (return (EntryPreparation:new (trees (move trees)) (scalars (move scalar_facts)) (workspace (move result))))))
-					(if
-						(@doc "Preserve the application span once the requested capacity no longer fits.")
-						((call can_grow_function_workspace rows signatures).not)
-						(then (return (EntryPreparation:new (trees (move trees)) (scalars (move scalar_facts))
-							(workspace (call failed_entry_workspace (call entry_failure result/result/file result/result/start result/result/end 16u32 false)))))))
-					(rows.set (rows.add rows))
-					(signatures.set (signatures.add signatures))))
-			(return (EntryPreparation:new (trees (move trees)) (scalars (move scalar_facts))
-				(workspace (call failed_entry_workspace (call entry_failure 0i32 0u32 0u32 16u32 false)))))))
 
-	(fn prepare_entry_workspace
+			(while (:lt? -1i32 rows)
+				(@doc "Grow only after checked record carriers or function clones outgrow the private instantiation workspace.")
+				(body
+					(let result
+						(call prepare_entry_workspace
+							&canonical
+							&staged
+							&probe_options
+							&probe_libraries
+							protection
+							check_only
+							partition
+							&arena
+							&files
+							&modules
+							&bindings
+							resolved
+							human
+							(&mut trees)
+							rows
+							signatures
+							&flags
+							(&mut scalar_facts)
+							(&mut timer)
+							&environment
+							(&mut syntax)))
+					(call clear_source_facts (&mut syntax))
+
+					(if (:ne? result/result/error function_workspace_full)
+						(@doc "An instantiation shortage precedes all embedding and publication side effects.")
+						(then
+							(return
+								(EntryPreparation:new
+									(trees (move trees))
+									(scalars (move scalar_facts))
+									(workspace (move result))))))
+
+					(if (:not? (call can_grow_function_workspace rows signatures))
+						(@doc "Preserve the application span once the requested capacity no longer fits.")
+						(then
+							(return
+								(EntryPreparation:new
+									(trees (move trees))
+									(scalars (move scalar_facts))
+									(workspace
+										(call failed_entry_workspace
+											(call entry_failure
+												result/result/file
+												result/result/start
+												result/result/end
+												16u32
+												false)))))))
+
+					(:set rows (:add rows rows))
+					(:set signatures (:add signatures signatures))))
+
+			(return
+				(EntryPreparation:new
+					(trees (move trees))
+					(scalars (move scalar_facts))
+					(workspace
+						(call failed_entry_workspace
+							(call entry_failure 0i32 0u32 0u32 16u32 false)))))))
+
+	(fn prepare_entry_workspace (params (canonical &[]u8) (staged &[]u8) (probe_options &[]u8) (probe_libraries &[]u8) (protection BuildProtection) (check_only bool) (partition i32) (arena &[]u8) (files &[]SuppliedFile) (modules &[]GraphModule) (resolved_bindings &[]GraphBinding) (resolved GraphResult) (human bool) (trees (mut []ScalarTree)) (rows i32) (signatures i32) (flags &[]u8) (scalar_facts (mut []ScalarTypeFacts)) (timer (mut []CommandTiming)) (environment &[]u8) (syntax (mut SourceFacts))) (returns EntryWorkspace)
 		(@doc "Run the existing per-attempt phases and move the completed owners without another check or graph copy.")
-		(params (canonical &[]u8) (staged &[]u8)
-			(probe_options &[]u8) (probe_libraries &[]u8)
-			(protection BuildProtection) (check_only bool) (partition i32) (arena &[]u8) (files &[]SuppliedFile)
-			(modules &[]GraphModule) (resolved_bindings &[]GraphBinding) (resolved GraphResult) (human bool)
-			(trees (mut []ScalarTree)) (rows i32) (signatures i32) (flags &[]u8)
-			(scalar_facts (mut []ScalarTypeFacts)) (timer (mut []CommandTiming)) (environment &[]u8) (syntax (mut SourceFacts))) (returns EntryWorkspace)
 		(body
 			(call time_phase (&mut timer) check_phase)
 			(let-mut bindings (call copy_binding_view &resolved_bindings resolved_bindings.len))
-			(if
+
+			(if bindings/complete.not?
 				(@doc "An unrepresentable semantic directory follows the existing workspace capacity failure path.")
-				bindings/complete.not
-				(then (return (call failed_entry_workspace (call entry_failure -1i32 0u32 0u32 16u32 false)))))
-			(if
+				(then
+					(return
+						(call failed_entry_workspace
+							(call entry_failure -1i32 0u32 0u32 16u32 false)))))
+
+			(if check_only
 				(@doc "Only check mode records use facts in its private graph binding table.")
-				check_only
 				(then (call track_wove_selectors (&mut bindings/rows))))
-			(let test_executable (resolved/mode.eq 2u32))
+
+			(let test_executable (:eq? resolved/mode 2u32))
 			(let-mut test_capacity 0i32)
-			(if test_executable (then (test_capacity.set signatures)))
+			(if test_executable
+				(then (:set test_capacity signatures)))
 			(let-mut nodes ([]SourceNode:alloc rows.to-u32))
 			(let-mut functions ([]ScalarFunction:alloc signatures.to-u32))
 			(let-mut parameters ([]ScalarParameter:alloc rows.to-u32))
@@ -249,131 +372,317 @@
 			(let-mut sites ([]CallSite:alloc rows.to-u32))
 			(let-mut selected ([]SelectedDeclaration:alloc rows.to-u32))
 			(let-mut views ([]ModuleRead:alloc files.len))
-			(let preparation (call prepare_graph_plan_with_syntax &arena &files
-				&modules (&mut bindings) resolved test_executable
-				(&mut trees) (&mut nodes) (&mut records) (&mut tests)
-				(&mut selected) (&mut views) &flags (&mut syntax)))
+			(let preparation
+				(call prepare_graph_plan_with_syntax
+					&arena
+					&files
+					&modules
+					(&mut bindings)
+					resolved
+					test_executable
+					(&mut trees)
+					(&mut nodes)
+					(&mut records)
+					(&mut tests)
+					(&mut selected)
+					(&mut views)
+					&flags
+					(&mut syntax)))
 			(call clear_source_facts (&mut syntax))
 			(let prepared preparation/signatures)
-			(if
-				(@doc "Only a valid native type prefix can be observed before its signatures receive nominal type codes.")
-				prepared/error.eqz
-				(then
-					(let scalars (call classify_graph_scalars &arena &files
-						&bindings/rows &nodes (&mut records) prepared/records
-						&canonical &probe_options &staged
-						(&mut scalar_facts) (&mut timer)))
-					(if
-						(@doc "A missing or invalid type observation cannot fall through to integer assumptions.")
-						scalars/error.gtz
-						(then (return (call failed_entry_workspace (call entry_failure scalars/file scalars/start scalars/end scalars/error false)))))))
-			(let-mut captured (call no_captured_diagnostic_facts))
-			(let plan (call check_prepared_graph_plan_with_facts &arena &files
-				&modules (&mut bindings) resolved 0i32 test_executable
-				(&mut trees) (&mut nodes) (&mut functions) (&mut parameters)
-				(&mut records) (&mut statements) (&mut expressions)
-				(&mut sites) (&mut tests) preparation &selected &views &flags (&mut captured)))
-			(let error plan/error)
-			(if
-				(@doc "Reuse established native scalar facts when a function workspace shortage requires another plan.")
-				(error.eq function_workspace_full)
-				(then (return (call failed_entry_workspace (call entry_with_context (call entry_failure plan/file plan/start
-					plan/end error false) plan/context)))))
-			(let frontend (call check_entry_frontend &arena &files (&mut bindings)
-				&nodes &expressions &statements
-				&functions &parameters &records
-				&probe_options &probe_libraries &staged &canonical error.eqz (&mut timer)))
-			(if
-				(@doc "A failed frontend check stops before opening embeds or writing C.")
-				frontend/error.gtz
-				(then (return (call failed_entry_workspace frontend))))
-			(if
-				(@doc "Keep semantic diagnostics ahead of all embed and publication effects.")
-				error.gtz
-				(then (return (call failed_entry_workspace_with_facts (call entry_with_context (call entry_failure plan/file plan/start
-					plan/end error false) plan/context) (move captured)))))
-			(call time_phase (&mut timer) check_phase)
-			(let values (call compile_values &arena &environment
-				&files &trees &nodes &statements (&mut expressions)))
-			(let value_check values/checked)
-			(if
-				(@doc "A failed selector or nonconstant path keeps its original source diagnostic before asset I/O.")
-				value_check/error.gtz
-				(then (return (call failed_entry_workspace (call entry_failure value_check/file value_check/start value_check/end value_check/error false)))))
-			(let assets (call prepare_entry_assets &canonical &staged &values/arena &files
-				(&mut bindings) &trees &nodes &functions &parameters &records &statements (&mut expressions)
-				plan protection rows check_only human partition (&mut timer)))
-			(if
-				(@doc "Preserve the established failure before moving any checked owner to a consumer.")
-				(assets/result/error.gtz.or (assets/result/status.not-eqz))
-				(then (return (call failed_entry_workspace assets/result))))
-			(return (EntryWorkspace:new (result assets/result) (graph plan) (emitting check_only.not) (facts (move captured))
-				(bindings (move bindings)) (nodes (move nodes)) (functions (move functions)) (parameters (move parameters))
-				(records (move records)) (statements (move statements)) (expressions (move expressions)) (tests (move tests))
-				(sites (move sites)) (selected (move selected)) (views (move views))
-				(values (move values)) (assets (move assets))))))
 
-	(fn prepare_entry_assets
+			(if prepared/error.eqz?
+				(@doc "Only a valid native type prefix can be observed before its signatures receive nominal type codes.")
+				(then
+					(let scalars
+						(call classify_graph_scalars
+							&arena
+							&files
+							&bindings/rows
+							&nodes
+							(&mut records)
+							prepared/records
+							&canonical
+							&probe_options
+							&staged
+							(&mut scalar_facts)
+							(&mut timer)))
+
+					(if scalars/error.gtz?
+						(@doc "A missing or invalid type observation cannot fall through to integer assumptions.")
+						(then
+							(return
+								(call failed_entry_workspace
+									(call entry_failure
+										scalars/file
+										scalars/start
+										scalars/end
+										scalars/error
+										false)))))))
+
+			(let-mut captured (call no_captured_diagnostic_facts))
+			(let plan
+				(call check_prepared_graph_plan_with_facts
+					&arena
+					&files
+					&modules
+					(&mut bindings)
+					resolved
+					0i32
+					test_executable
+					(&mut trees)
+					(&mut nodes)
+					(&mut functions)
+					(&mut parameters)
+					(&mut records)
+					(&mut statements)
+					(&mut expressions)
+					(&mut sites)
+					(&mut tests)
+					preparation
+					&selected
+					&views
+					&flags
+					(&mut captured)))
+			(let error plan/error)
+
+			(if (:eq? error function_workspace_full)
+				(@doc "Reuse established native scalar facts when a function workspace shortage requires another plan.")
+				(then
+					(return
+						(call failed_entry_workspace
+							(call entry_with_context
+								(call entry_failure plan/file plan/start plan/end error false)
+								plan/context)))))
+
+			(let-mut absent (NumericAbsence:new (mask 0u32)))
+			(let frontend
+				(call check_entry_frontend
+					&arena
+					&files
+					(&mut bindings)
+					&nodes
+					&expressions
+					&statements
+					&functions
+					&parameters
+					&records
+					&probe_options
+					&probe_libraries
+					&staged
+					&canonical
+					error.eqz?
+					(&mut timer)
+					(&mut absent)))
+
+			(if frontend/error.gtz?
+				(@doc "A failed frontend check stops before opening embeds or writing C.")
+				(then (return (call failed_entry_workspace frontend))))
+
+			(if error.gtz?
+				(@doc "Keep semantic diagnostics ahead of all embed and publication effects.")
+				(then
+					(return
+						(call failed_entry_workspace_with_facts
+							(call entry_with_context
+								(call entry_failure plan/file plan/start plan/end error false)
+								plan/context)
+							(move captured)))))
+
+			(call time_phase (&mut timer) check_phase)
+			(let values
+				(call compile_values
+					&arena
+					&environment
+					&files
+					&trees
+					&nodes
+					&statements
+					(&mut expressions)))
+			(let value_check values/checked)
+
+			(if value_check/error.gtz?
+				(@doc "A failed selector or nonconstant path keeps its original source diagnostic before asset I/O.")
+				(then
+					(return
+						(call failed_entry_workspace
+							(call entry_failure
+								value_check/file
+								value_check/start
+								value_check/end
+								value_check/error
+								false)))))
+
+			(let assets
+				(call prepare_entry_assets
+					&canonical
+					&staged
+					&values/arena
+					&files
+					(&mut bindings)
+					&trees
+					&nodes
+					&functions
+					&parameters
+					&records
+					&statements
+					(&mut expressions)
+					plan
+					protection
+					rows
+					check_only
+					human
+					partition
+					(&mut timer)
+					absent))
+
+			(if (:or? assets/result/error.gtz? assets/result/status.nez?)
+				(@doc "Preserve the established failure before moving any checked owner to a consumer.")
+				(then (return (call failed_entry_workspace assets/result))))
+
+			(return
+				(EntryWorkspace:new
+					(result assets/result)
+					(graph plan)
+					(emitting check_only.not?)
+					(facts (move captured))
+					(bindings (move bindings))
+					(nodes (move nodes))
+					(functions (move functions))
+					(parameters (move parameters))
+					(records (move records))
+					(statements (move statements))
+					(expressions (move expressions))
+					(tests (move tests))
+					(sites (move sites))
+					(selected (move selected))
+					(views (move views))
+					(values (move values))
+					(assets (move assets))))))
+
+	(fn prepare_entry_assets (params (canonical &[]u8) (staged &[]u8) (value_arena &[]u8) (files &[]SuppliedFile) (bindings (mut BindingView)) (trees &[]ScalarTree) (nodes &[]SourceNode) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (plan GraphPlan) (protection BuildProtection) (rows i32) (check_only bool) (human bool) (partition i32) (timer (mut []CommandTiming)) (absent NumericAbsence)) (returns EntryAssets)
 		(@doc "Finish the existing asset and C phases under a borrowed source view, ending that loan before the checked owners move.")
-		(params (canonical &[]u8) (staged &[]u8) (value_arena &[]u8) (files &[]SuppliedFile)
-			(bindings (mut BindingView)) (trees &[]ScalarTree) (nodes &[]SourceNode)
-			(functions &[]ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord)
-			(statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (plan GraphPlan)
-			(protection BuildProtection) (rows i32) (check_only bool) (human bool) (partition i32)
-			(timer (mut []CommandTiming))) (returns EntryAssets)
 		(body
 			(let-mut requests ([]EmbedAsset:alloc rows.to-u32))
 			(let count (call request_module_embeds &expressions (&mut requests)))
-			(if
+
+			(if check_only.not?
 				(@doc "Check destination aliases when the driver will publish the unit.")
-				check_only.not
 				(then
-					(let conflict (call check_entry_inputs &canonical
-						&staged &value_arena &files
-						&bindings/rows &requests protection count human))
-					(if conflict.gtz (then (return (call failed_entry_assets (call entry_status conflict)))))))
-			(if
+					(let conflict
+						(call check_entry_inputs
+							&canonical
+							&staged
+							&value_arena
+							&files
+							&bindings/rows
+							&requests
+							protection
+							count
+							human))
+					(if conflict.gtz?
+						(then (return (call failed_entry_assets (call entry_status conflict)))))))
+
+			(if count.eqz?
 				(@doc "An entry without embeds keeps its existing complete source arena.")
-				count.eqz
 				(then
-					(let c_preparation (call prepare_entry_c &value_arena &files (&mut bindings) &trees &nodes
-						&functions &parameters &records &statements (&mut expressions) &requests plan
-						&staged partition check_only (staged.len.gtz.and protection/cc_headers.not) (&mut timer)))
-					(if
+					(let c_preparation
+						(call prepare_entry_c
+							&value_arena
+							&files
+							(&mut bindings)
+							&trees
+							&nodes
+							&functions
+							&parameters
+							&records
+							&statements
+							(&mut expressions)
+							&requests
+							plan
+							&staged
+							partition
+							check_only
+							(:and? staged.len.gtz? protection/cc_headers.not?)
+							(&mut timer)
+							absent))
+
+					(if (:or? c_preparation/result/error.gtz? c_preparation/result/status.nez?)
 						(@doc "A binding failure keeps its original receipt and drops this attempt before returning.")
-						(c_preparation/result/error.gtz.or (c_preparation/result/status.not-eqz))
 						(then (return (call failed_entry_assets c_preparation/result))))
-					(return (EntryAssets:new (result c_preparation/result)
-						(requests (move requests)) (embeds count) (extended ([]u8:alloc 0))
-						(prepared (move c_preparation/prepared))))))
-			(let-mut empty ([]u8:alloc 0))
+
+					(return
+						(EntryAssets:new
+							(result c_preparation/result)
+							(requests (move requests))
+							(embeds count)
+							(extended ([]u8:alloc 0u32))
+							(prepared (move c_preparation/prepared))))))
+
+			(let-mut empty ([]u8:alloc 0u32))
 			(call time_phase (&mut timer) load_phase)
-			(let measured (call load_graph_assets &canonical &value_arena
-				&files (&mut requests) (&mut empty) false))
-			(if
+			(let measured
+				(call load_graph_assets
+					&canonical
+					&value_arena
+					&files
+					(&mut requests)
+					(&mut empty)
+					false))
+
+			(if measured/error.gtz?
 				(@doc "An unavailable embed keeps the defining file's original operand span.")
-				measured/error.gtz
 				(then (return (call failed_entry_assets (call asset_failure &files measured)))))
+
 			(let-mut extended ([]u8:alloc measured/count))
 			(let copied (call append_bytes &value_arena (&mut extended) 0u32))
-			(if
+
+			(if (:ne? copied value_arena.len)
 				(@doc "Every checked source offset still addresses the original byte prefix.")
-				(copied.not-eq value_arena.len)
 				(then (return (call failed_entry_assets (call entry_status 1i32)))))
-			(let loaded (call load_graph_assets &canonical &value_arena
-				&files (&mut requests) (&mut extended) true))
-			(if
+
+			(let loaded
+				(call load_graph_assets
+					&canonical
+					&value_arena
+					&files
+					(&mut requests)
+					(&mut extended)
+					true))
+
+			(if loaded/error.gtz?
 				(@doc "A file that changes during the read cannot reach publication.")
-				loaded/error.gtz
 				(then (return (call failed_entry_assets (call asset_failure &files loaded)))))
-			(let c_preparation (call prepare_entry_c &extended &files (&mut bindings) &trees &nodes
-				&functions &parameters &records &statements (&mut expressions) &requests plan
-				&staged partition check_only (staged.len.gtz.and protection/cc_headers.not) (&mut timer)))
-			(if
+
+			(let c_preparation
+				(call prepare_entry_c
+					&extended
+					&files
+					(&mut bindings)
+					&trees
+					&nodes
+					&functions
+					&parameters
+					&records
+					&statements
+					(&mut expressions)
+					&requests
+					plan
+					&staged
+					partition
+					check_only
+					(:and? staged.len.gtz? protection/cc_headers.not?)
+					(&mut timer)
+					absent))
+
+			(if (:or? c_preparation/result/error.gtz? c_preparation/result/status.nez?)
 				(@doc "A binding failure keeps its original receipt and drops this attempt before returning.")
-				(c_preparation/result/error.gtz.or (c_preparation/result/status.not-eqz))
 				(then (return (call failed_entry_assets c_preparation/result))))
-			(return (EntryAssets:new (result c_preparation/result)
-				(requests (move requests)) (embeds count) (extended (move extended))
-				(prepared (move c_preparation/prepared))))))
-)
+
+			(return
+				(EntryAssets:new
+					(result c_preparation/result)
+					(requests (move requests))
+					(embeds count)
+					(extended (move extended))
+					(prepared (move c_preparation/prepared)))))))

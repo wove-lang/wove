@@ -4,7 +4,6 @@
 	(@doc "Locate checked uses of target-dependent numeric types and verify their native ABI.")
 
 	(use wove-file "../source/bindings.wove" (only (type BindingView)))
-
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "./timing.wove" (only (type CommandTiming) time_phase (value probe_phase)))
 	(use wove-file "./clang.wove" (only clang_program))
@@ -16,25 +15,37 @@
 	(use wove-file "../clang/values.wove" (only clang_probe_value clang_probe_u32 (type ProbeWord)))
 	(use wove-file "../json/reader.wove" (only (type JsonNode)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
-
 	(use wove-file "../source/types.wove" (only builtin_type_keyword is_128bit_integer is_256bit_integer (value i128_type) (value i256_type) (value f16_type) (value f80_type) (value f128_type)))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../scalar/trees.wove" (only source_span_owner))
 	(use wove-file "../scalar/flow.wove" (only (type ScalarStatement)))
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "../scalar/records.wove" (only (type ScalarRecord)))
-	(use wove-file "../scalar/type_sites.wove" (only (type NumericRequest) numeric_request target_numeric_sites))
+	(use wove-file "../scalar/type_sites.wove" (only (type NumericRequest) (type NumericAbsence) numeric_absence numeric_request target_numeric_sites))
 	(use wove-file "../text/match.wove" (only is_three_bytes))
 
 	(struct NumericHints
 		(@doc "Record which target-dependent numeric representations the selected program uses.")
-		(fields (half bool) (extended bool) (quad bool) (wide_integer bool) (bit_integer bool)))
+		(fields
+			(half bool)
+			(extended bool)
+			(quad bool)
+			(wide_integer bool)
+			(bit_integer bool)))
+
 	(struct NumericSupport
 		(@doc "Store the frontend probe result for each target-dependent numeric representation.")
-		(fields (half u32) (extended u32) (quad u32) (wide_integer u32)))
+		(fields
+			(half u32)
+			(extended u32)
+			(quad u32)
+			(wide_integer u32)))
+
 	(struct NumericRejection
 		(@doc "Report a rejected target numeric representation at its first authored use.")
-		(fields (site QuerySite) (error u32)))
+		(fields
+			(site QuerySite)
+			(error u32)))
 
 	(let f16_unavailable 79u32)
 	(let f16_probe_failed 80u32)
@@ -50,23 +61,21 @@
 	(let quad_fact "wvpr_has_float128")
 	(let wide_integer_fact "wvpr_has_int128")
 
-	(fn target_float_keyword
+	(fn target_float_keyword (params (source &[]u8) (start u32)) (returns u32)
 		(@doc "Find a width that depends on the selected frontend's floating ABI.")
-		(params (source &[]u8) (start u32)) (returns u32)
 		(body
-			(if
+			(if (call is_three_bytes &source start 102u8 49u8 54u8)
 				(@doc "Binary16 support is independent of the long-double format.")
-				(call is_three_bytes &source start 102u8 49u8 54u8)
 				(then (return f16_type)))
-			(if
+
+			(if (call is_three_bytes &source start 102u8 56u8 48u8)
 				(@doc "Extended precision requires a native long double with a 64-bit significand.")
-				(call is_three_bytes &source start 102u8 56u8 48u8)
 				(then (return f80_type)))
+
 			(return 0u32)))
 
-	(fn target_numeric_hints
+	(fn target_numeric_hints (params (source &[]u8) (nodes &[]SourceNode)) (returns NumericHints)
 		(@doc "Find potential target-dependent numeric types, operators, or literals in source atoms.")
-		(params (source &[]u8) (nodes &[]SourceNode)) (returns NumericHints)
 		(body
 			(let-mut index 0i32)
 			(let-mut half false)
@@ -74,235 +83,338 @@
 			(let-mut quad false)
 			(let-mut wide_integer false)
 			(let-mut bit_integer false)
-			(while
+
+			(while (:lt? index nodes.len.to-i32)
 				(@doc "Hints route candidates through graph checking. Only a checked use can request Clang.")
-				(index.lt nodes.len.to-i32)
 				(body
 					(let node nodes[index.to-u32])
 					(let start node/start)
 					(let end node/end)
-					(if
+
+					(if (:and? (:eq? node/kind 1u32) (:lt? 2u32 (:sub end start)))
 						(@doc "Only source atoms can name a target-dependent numeric type.")
-						((node/kind.eq 1u32).and
-							(2u32.lt (end.sub start)))
 						(then
 							(let-mut prefix 0u32)
-							(if
-								(@doc "A leading format is a full type name or the head of a typed operation.")
-								(((end.sub start).eq 3u32).or
-									(source[(start.add 3u32)].eq 58u8))
-								(then (prefix.set (call target_float_keyword &source start))))
-							(let suffix (call target_float_keyword &source (end.sub 3u32)))
-							(half.set (half.or
-								((prefix.eq f16_type).or (suffix.eq f16_type))))
-							(extended.set (extended.or
-								((prefix.eq f80_type).or (suffix.eq f80_type))))
-							(if
-								(@doc "A four-byte format can name a type, start an operation, or end a literal.")
-								(3u32.lt (end.sub start))
-								(then
-									(let suffix (call builtin_type_keyword &source (end.sub 4u32) 4u32))
-										(let prefix (call builtin_type_keyword &source start 4u32))
-									(let head (((end.sub start).eq 4u32).or
-										(source[(start.add 4u32)].eq 58u8)))
-									(quad.set (quad.or
-										((suffix.eq f128_type).or
-											(head.and (prefix.eq f128_type)))))
-									(wide_integer.set (wide_integer.or
-										((call is_128bit_integer suffix).or
-											(head.and (call is_128bit_integer prefix)))))
-									(bit_integer.set (bit_integer.or
-										((call is_256bit_integer suffix).or
-											(head.and (call is_256bit_integer prefix)))))))))
-					(index.set index.inc)))
-			(return (NumericHints:new (half half) (extended extended) (quad quad) (wide_integer wide_integer) (bit_integer bit_integer)))))
 
-	(fn has_target_numeric_hint
+							(if
+								(:or?
+									(:eq? (:sub end start) 3u32)
+									(:eq? source[(:add start 3u32)] 58u8))
+								(@doc "A leading format is a full type name or the head of a typed operation.")
+								(then (:set prefix (call target_float_keyword &source start))))
+
+							(let suffix (call target_float_keyword &source (:sub end 3u32)))
+							(:set
+								half
+								(:or? half (:or? (:eq? prefix f16_type) (:eq? suffix f16_type))))
+							(:set
+								extended
+								(:or? extended (:or? (:eq? prefix f80_type) (:eq? suffix f80_type))))
+
+							(if (:lt? 3u32 (:sub end start))
+								(@doc "A four-byte format can name a type, start an operation, or end a literal.")
+								(then
+									(let suffix
+										(call builtin_type_keyword &source (:sub end 4u32) 4u32))
+									(let prefix (call builtin_type_keyword &source start 4u32))
+									(let head
+										(:or?
+											(:eq? (:sub end start) 4u32)
+											(:eq? source[(:add start 4u32)] 58u8)))
+									(:set
+										quad
+										(:or?
+											quad
+											(:or?
+												(:eq? suffix f128_type)
+												(:and? head (:eq? prefix f128_type)))))
+									(:set
+										wide_integer
+										(:or?
+											wide_integer
+											(:or?
+												(call is_128bit_integer suffix)
+												(:and? head (call is_128bit_integer prefix)))))
+									(:set
+										bit_integer
+										(:or?
+											bit_integer
+											(:or?
+												(call is_256bit_integer suffix)
+												(:and? head (call is_256bit_integer prefix)))))))))
+
+					(:set index index.inc)))
+
+			(return
+				(NumericHints:new
+					(half half)
+					(extended extended)
+					(quad quad)
+					(wide_integer wide_integer)
+					(bit_integer bit_integer)))))
+
+	(fn has_target_numeric_hint (params (source &[]u8) (nodes &[]SourceNode)) (returns bool)
 		(@doc "Route target-sensitive numeric atoms through the checked disk graph.")
-		(params (source &[]u8) (nodes &[]SourceNode)) (returns bool)
 		(body
 			(let hints (call target_numeric_hints &source &nodes))
-			(return (hints/half.or
-				(hints/extended.or
-					(hints/quad.or
-					(hints/wide_integer.or hints/bit_integer)))))))
+			(return
+				(:or?
+					hints/half
+					(:or?
+						hints/extended
+						(:or? hints/quad (:or? hints/wide_integer hints/bit_integer)))))))
 
-	(fn target_site
+	(fn target_site (params (files &[]SuppliedFile) (node SourceNode)) (returns QuerySite)
 		(@doc "Convert a checked node's arena offsets into its defining file and byte span.")
-		(params (files &[]SuppliedFile) (node SourceNode)) (returns QuerySite)
 		(body
 			(let start node/start)
 			(let file (call source_span_owner &files start 0i32))
 			(let base files[file.to-u32]/source_start)
-			(return (QuerySite:new (file file) (start (start.sub base))
-				(end (node/end.sub base))))))
+			(return
+				(QuerySite:new (file file) (start (:sub start base)) (end (:sub node/end base))))))
 
-	(fn target_numeric_fact
+	(fn target_numeric_fact (params (capture &[]u8) (index ClangIndex) (nodes &[]JsonNode) (declarations &[]ClangDeclaration) (names &[]u8) (key &[]u8)) (returns ProbeWord)
 		(@doc "Read one unsigned capability value from the selected Clang AST.")
-		(params (capture &[]u8) (index ClangIndex) (nodes &[]JsonNode)
-			(declarations &[]ClangDeclaration) (names &[]u8) (key &[]u8)) (returns ProbeWord)
 		(body
-			(return (call clang_probe_u32 &capture
-				(call clang_probe_value &capture index &nodes
-					&declarations &names &key)))))
+			(return
+				(call clang_probe_u32
+					&capture
+					(call clang_probe_value &capture index &nodes &declarations &names &key)))))
 
-	(fn numeric_fact_status
+	(fn numeric_fact_status (params (fact ProbeWord) (expected u32) (unavailable u32) (failed u32)) (returns u32)
 		(@doc "Check that the capability enum's exact value describes the required ABI.")
-		(params (fact ProbeWord) (expected u32) (unavailable u32) (failed u32)) (returns u32)
 		(body
-			(if
+			(if (:or? fact/error.gtz? (:and? (:eq? expected 1u32) (:lt? 1u32 fact/value)))
 				(@doc "Missing or unusable facts cannot decide target support.")
-				(fact/error.gtz.or
-					((expected.eq 1u32).and (1u32.lt fact/value)))
 				(then (return failed)))
-			(if (fact/value.eq expected) (then (return 0u32)))
+
+			(if (:eq? fact/value expected)
+				(then (return 0u32)))
 			(return unavailable)))
 
-	(fn query_numeric_support
+	(fn query_numeric_support (params (options &[]u8) (directory &[]u8)) (returns NumericSupport)
 		(@doc "Read the archive's capability facts in one query using the selected frontend options.")
-		(params (options &[]u8) (directory &[]u8)) (returns NumericSupport)
 		(body
 			(let program (call clang_program))
-			(let empty ([]u8:alloc 0))
+			(let empty ([]u8:alloc 0u32))
 			(let source (call render_frontend_header_source &empty &float_header))
-			(let result (call observe_header_evidence &program &options
-				&directory &source))
-			(if
+			(let result (call observe_header_evidence &program &options &directory &source))
+
+			(if result/error.gtz?
 				(@doc "Only a successful, indexed capability probe can distinguish availability from failure.")
-				result/error.gtz
-				(then (return (NumericSupport:new (half f16_probe_failed) (extended f80_probe_failed)
-					(quad f128_probe_failed) (wide_integer int128_probe_failed)))))
-			(let capture &(struct:get (struct:get result capture) output))
-			(let nodes &(struct:get (struct:get result tree) nodes))
-			(let declarations &(struct:get (struct:get result table) declarations))
-			(let names &(struct:get (struct:get result table) names))
-			(let index (struct:get (struct:get result table) index))
-			(let half_flag (call target_numeric_fact &capture index
-				&nodes &declarations &names
-				&half_fact))
-			(let mantissa (call target_numeric_fact &capture index
-				&nodes &declarations &names
-				&mantissa_fact))
-			(let quad_flag (call target_numeric_fact &capture index
-				&nodes &declarations &names
-				&quad_fact))
-			(let wide_flag (call target_numeric_fact &capture index
-				&nodes &declarations &names
-				&wide_integer_fact))
-			(let wide_integer (call numeric_fact_status wide_flag 1u32 int128_unavailable int128_probe_failed))
-			(let half (call numeric_fact_status half_flag 1u32 f16_unavailable f16_probe_failed))
-			(let extended (call numeric_fact_status mantissa 64u32 f80_unavailable f80_probe_failed))
-			(let quad_native (call numeric_fact_status mantissa 113u32 f128_unavailable f128_probe_failed))
-			(let quad_extension (call numeric_fact_status quad_flag 1u32 f128_unavailable f128_probe_failed))
-			(let-mut quad 0u32)
-			(if
-				(@doc "Either native spelling suffices. A failed fact matters only when the other spelling is unavailable.")
-				(quad_native.gtz.and quad_extension.gtz)
 				(then
-					(quad.set f128_unavailable)
+					(return
+						(NumericSupport:new
+							(half f16_probe_failed)
+							(extended f80_probe_failed)
+							(quad f128_probe_failed)
+							(wide_integer int128_probe_failed)))))
+
+			(let capture &result/capture/output)
+			(let nodes &result/tree/nodes)
+			(let declarations &result/table/declarations)
+			(let names &result/table/names)
+			(let index result/table/index)
+			(let half_flag
+				(call target_numeric_fact &capture index &nodes &declarations &names &half_fact))
+			(let mantissa
+				(call target_numeric_fact &capture index &nodes &declarations &names &mantissa_fact))
+			(let quad_flag
+				(call target_numeric_fact &capture index &nodes &declarations &names &quad_fact))
+			(let wide_flag
+				(call target_numeric_fact
+					&capture
+					index
+					&nodes
+					&declarations
+					&names
+					&wide_integer_fact))
+			(let wide_integer
+				(call numeric_fact_status wide_flag 1u32 int128_unavailable int128_probe_failed))
+			(let half (call numeric_fact_status half_flag 1u32 f16_unavailable f16_probe_failed))
+			(let extended
+				(call numeric_fact_status mantissa 64u32 f80_unavailable f80_probe_failed))
+			(let quad_native
+				(call numeric_fact_status mantissa 113u32 f128_unavailable f128_probe_failed))
+			(let quad_extension
+				(call numeric_fact_status quad_flag 1u32 f128_unavailable f128_probe_failed))
+			(let-mut quad 0u32)
+
+			(if (:and? quad_native.gtz? quad_extension.gtz?)
+				(@doc "Either native spelling suffices. A failed fact matters only when the other spelling is unavailable.")
+				(then
+					(:set quad f128_unavailable)
+
 					(if
+						(:or?
+							(:eq? quad_native f128_probe_failed)
+							(:eq? quad_extension f128_probe_failed))
 						(@doc "A missing fact prevents a definite unavailable result.")
-						((quad_native.eq f128_probe_failed).or
-							(quad_extension.eq f128_probe_failed))
-						(then (quad.set f128_probe_failed)))))
-			(return (NumericSupport:new (half half) (extended extended) (quad quad) (wide_integer wide_integer)))))
+						(then (:set quad f128_probe_failed)))))
 
-	(fn check_bit_integer_support
+			(return
+				(NumericSupport:new
+					(half half)
+					(extended extended)
+					(quad quad)
+					(wide_integer wide_integer)))))
+
+	(fn check_bit_integer_support (params (files &[]SuppliedFile) (nodes &[]SourceNode) (options &[]u8) (libraries &[]u8) (index i32) (accepted NumericRejection)) (returns NumericRejection)
 		(@doc "Run the independent link probe only for a checked exact 256-bit type or literal.")
-		(params (files &[]SuppliedFile) (nodes &[]SourceNode) (options &[]u8)
-			(libraries &[]u8) (index i32) (accepted NumericRejection)) (returns NumericRejection)
 		(body
-			(if index.ltz (then (return accepted)))
+			(if index.ltz?
+				(then (return accepted)))
 			(let error (call probe_int256 &options &libraries))
-			(return (NumericRejection:new (site (call target_site &files
-				nodes[index.to-u32])) (error error)))))
+			(return
+				(NumericRejection:new
+					(site (call target_site &files nodes[index.to-u32]))
+					(error error)))))
 
-	(fn check_numeric_targets
+	(fn check_numeric_targets (params (source &[]u8) (files &[]SuppliedFile) (bindings (mut BindingView)) (nodes &[]SourceNode) (expressions &[]ScalarExpression) (statements &[]ScalarStatement) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (options &[]u8) (libraries &[]u8) (directory &[]u8) (timer (mut []CommandTiming)) (absent (mut NumericAbsence))) (returns NumericRejection)
 		(@doc "Query only the target-dependent numeric capabilities required by the checked plan.")
-		(params (source &[]u8) (files &[]SuppliedFile) (bindings (mut BindingView))
-			(nodes &[]SourceNode) (expressions &[]ScalarExpression) (statements &[]ScalarStatement)
-			(functions &[]ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord)
-			(options &[]u8) (libraries &[]u8) (directory &[]u8)
-			(timer (mut []CommandTiming))) (returns NumericRejection)
 		(body
-			(let accepted (NumericRejection:new (site (QuerySite:new (file -1i32) (start 0u32) (end 0u32))) (error 0u32)))
+			(let accepted
+				(NumericRejection:new
+					(site (QuerySite:new (file -1i32) (start 0u32) (end 0u32)))
+					(error 0u32)))
 			(let hints (call target_numeric_hints &source &nodes))
 			(let-mut count 0i32)
 			(let-mut half -1i32)
-			(if
+
+			(if hints/half
 				(@doc "Reserve a result slot only for a hinted half capability.")
-				hints/half
-				(then (half.set count) (count.set count.inc)))
+				(then
+					(:set half count)
+					(:set count count.inc)))
+
 			(let-mut extended -1i32)
-			(if
+
+			(if hints/extended
 				(@doc "Reserve a result slot only for a hinted extended capability.")
-				hints/extended
-				(then (extended.set count) (count.set count.inc)))
+				(then
+					(:set extended count)
+					(:set count count.inc)))
+
 			(let-mut quad -1i32)
-			(if
+
+			(if hints/quad
 				(@doc "Reserve a result slot only for a hinted quad capability.")
-				hints/quad
-				(then (quad.set count) (count.set count.inc)))
+				(then
+					(:set quad count)
+					(:set count count.inc)))
+
 			(let-mut wide_integer -1i32)
-			(if
+
+			(if hints/wide_integer
 				(@doc "Reserve a result slot only for a hinted wide integer capability.")
-				hints/wide_integer
-				(then (wide_integer.set count) (count.set count.inc)))
+				(then
+					(:set wide_integer count)
+					(:set count count.inc)))
+
 			(let-mut bit_integer -1i32)
-			(if
+
+			(if hints/bit_integer
 				(@doc "Reserve a result slot only for a hinted bit integer capability.")
-				hints/bit_integer
-				(then (bit_integer.set count) (count.set count.inc)))
+				(then
+					(:set bit_integer count)
+					(:set count count.inc)))
+
 			(let-mut requests ([]NumericRequest:alloc count.to-u32))
-			(if half.not-ltz (then ([]:set requests half.to-u32 (call numeric_request f16_type))))
-			(if extended.not-ltz (then ([]:set requests extended.to-u32 (call numeric_request f80_type))))
-			(if quad.not-ltz (then ([]:set requests quad.to-u32 (call numeric_request f128_type))))
-			(if wide_integer.not-ltz (then ([]:set requests wide_integer.to-u32 (call numeric_request i128_type))))
-			(if bit_integer.not-ltz (then ([]:set requests bit_integer.to-u32 (call numeric_request i256_type))))
-			(call target_numeric_sites &source &nodes (&mut bindings)
-				&expressions &statements &functions &parameters &records (&mut requests))
-			(if half.not-ltz (then (half.set requests[half.to-u32]/site)))
-			(if extended.not-ltz (then (extended.set requests[extended.to-u32]/site)))
-			(if quad.not-ltz (then (quad.set requests[quad.to-u32]/site)))
-			(if wide_integer.not-ltz (then (wide_integer.set requests[wide_integer.to-u32]/site)))
-			(if bit_integer.not-ltz (then (bit_integer.set requests[bit_integer.to-u32]/site)))
+			(if half.not-ltz?
+				(then (:set requests half.to-u32 (call numeric_request f16_type))))
+			(if extended.not-ltz?
+				(then (:set requests extended.to-u32 (call numeric_request f80_type))))
+			(if quad.not-ltz?
+				(then (:set requests quad.to-u32 (call numeric_request f128_type))))
+			(if wide_integer.not-ltz?
+				(then (:set requests wide_integer.to-u32 (call numeric_request i128_type))))
+			(if bit_integer.not-ltz?
+				(then (:set requests bit_integer.to-u32 (call numeric_request i256_type))))
+			(call target_numeric_sites
+				&source
+				&nodes
+				(&mut bindings)
+				&expressions
+				&statements
+				&functions
+				&parameters
+				&records
+				(&mut requests))
+			(let completed (call numeric_absence &requests))
+			(set absent/mask completed/mask)
+			(if half.not-ltz?
+				(then (:set half requests[half.to-u32]/site)))
+			(if extended.not-ltz?
+				(then (:set extended requests[extended.to-u32]/site)))
+			(if quad.not-ltz?
+				(then (:set quad requests[quad.to-u32]/site)))
+			(if wide_integer.not-ltz?
+				(then (:set wide_integer requests[wide_integer.to-u32]/site)))
+			(if bit_integer.not-ltz?
+				(then (:set bit_integer requests[bit_integer.to-u32]/site)))
 			(let-mut first half)
-			(if
+
+			(if first.ltz?
 				(@doc "Choose the first requested width as the owner of the shared query.")
-				first.ltz
-				(then (first.set extended)))
-			(if first.ltz (then (first.set quad)))
-			(if first.ltz (then (first.set wide_integer)))
-			(if
+				(then (:set first extended)))
+
+			(if first.ltz?
+				(then (:set first quad)))
+			(if first.ltz?
+				(then (:set first wide_integer)))
+
+			(if (:or? first.not-ltz? bit_integer.not-ltz?)
 				(@doc "A selected target-dependent width is required before launching a native query.")
-				(first.not-ltz.or bit_integer.not-ltz)
 				(then (call time_phase (&mut timer) probe_phase)))
-			(if
+
+			(if first.ltz?
 				(@doc "The 256-bit link check is independent of the older frontend capability query.")
-				first.ltz
-				(then (return (call check_bit_integer_support &files &nodes
-					&options &libraries bit_integer accepted))))
+				(then
+					(return
+						(call check_bit_integer_support
+							&files
+							&nodes
+							&options
+							&libraries
+							bit_integer
+							accepted))))
+
 			(let site (call target_site &files nodes[first.to-u32]))
 			(let support (call query_numeric_support &options &directory))
-			(if
+
+			(if (:and? (:lt? -1i32 half) support/half.gtz?)
 				(@doc "Retain the original binary16 source span when it is the unsupported width.")
-				((-1i32.lt half).and support/half.gtz)
 				(then (return (NumericRejection:new (site site) (error support/half)))))
-			(if
+
+			(if (:and? (:lt? -1i32 extended) support/extended.gtz?)
 				(@doc "If binary16 passed, report a failed extended-precision check at its own source span.")
-				((-1i32.lt extended).and support/extended.gtz)
-				(then (return (NumericRejection:new (site (call target_site &files
-					nodes[extended.to-u32])) (error support/extended)))))
-			(if
+				(then
+					(return
+						(NumericRejection:new
+							(site (call target_site &files nodes[extended.to-u32]))
+							(error support/extended)))))
+
+			(if (:and? (:lt? -1i32 quad) support/quad.gtz?)
 				(@doc "Report unsupported binary128 at the checked occurrence even when other widths pass.")
-				((-1i32.lt quad).and support/quad.gtz)
-				(then (return (NumericRejection:new (site (call target_site &files
-					nodes[quad.to-u32])) (error support/quad)))))
-			(if
+				(then
+					(return
+						(NumericRejection:new
+							(site (call target_site &files nodes[quad.to-u32]))
+							(error support/quad)))))
+
+			(if (:and? wide_integer.not-ltz? support/wide_integer.gtz?)
 				(@doc "Report missing int128 support at its original checked source occurrence.")
-				(wide_integer.not-ltz.and support/wide_integer.gtz)
-				(then (return (NumericRejection:new (site (call target_site &files
-					nodes[wide_integer.to-u32])) (error support/wide_integer)))))
-			(return (call check_bit_integer_support &files &nodes
-				&options &libraries bit_integer accepted))))
-)
+				(then
+					(return
+						(NumericRejection:new
+							(site (call target_site &files nodes[wide_integer.to-u32]))
+							(error support/wide_integer)))))
+
+			(return
+				(call check_bit_integer_support
+					&files
+					&nodes
+					&options
+					&libraries
+					bit_integer
+					accepted)))))
