@@ -1319,6 +1319,17 @@ infer it from C spelling or revalidate it against a header. Bare
 `(c-ext-scoped)` remains an opaque scoped value and may represent a native
 integer or aggregate as well as a pointer.
 
+A pointer-qualified result may also retain an original exclusive reference to
+a complete native record: `(params (output (mut NativeRecord)))` with
+`(returns NativePointer (from output))`. This uses the checked record address
+and its actual exclusive lease; copies and helpers keep the source restricted
+until the last retaining scope ends, even when the native result is null.
+Readonly, by-value, nullable and adapted record arguments cannot supply this
+result source. The separate alias-output slot contract remains readonly.
+An independent initialized native-record value carries no borrowed contents;
+reading or copying its source still checks live loans in evaluation order.
+The returned opaque pointer gains no field, indexing or position authority.
+
 The pointer-qualified value supports `cursor.is-null`, `(cursor.is-null)`,
 `(:is-null cursor)` and `(owner:is-null cursor)`. A computed operand is evaluated
 once through the ordinary initialized-value path. The result is a bool and
