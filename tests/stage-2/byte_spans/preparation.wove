@@ -6,12 +6,21 @@
 	(use wove-file "../../../stage-2/source/scan.wove"
 		(only check_source_form source_form_admission prepare_source_form build_prepared_semantic_tree
 			build_source_tree build_semantic_tree semantic_tree_rows check_source_metadata (type SourceNode) (type FormCheck) (type IndexRegion) (type PreparedForm)))
-	(use wove-file "../../../stage-2/source/prepared.wove" (only prepare_file retire_file grow_file_facts matching_file new_source_facts (type FileFacts)))
+	(use wove-file "../../../stage-2/source/prepared.wove" (only prepare_file retire_file grow_file_facts matching_file matching_admission retain_source_admission new_source_facts (type FileFacts)))
+	(use wove-file "../../../stage-2/source/c_header_candidates.wove" (only source_header_candidates excluded_c_header_bits))
+	(use wove-file "../../../stage-2/source/workspace.wove" (only prepare_source_workspace))
+
+	(use wove-file "../../../stage-2/driver/disk_files.wove" (only load_new_disk_file disk_space (type DiskFile)))
+	(use wove-file "../../../stage-2/driver/files.wove" (only canonical_path file_stamp))
+	(use wove-file "../../../stage-2/source/graph.wove" (only (type GraphResult) (type DiskEdge)))
+
 	(use wove-file "../../../stage-2/source/module.wove" (only read_module_for_target (type SelectedDeclaration)))
 	(use wove-file "../../../stage-2/source/target.wove" (only default_selection))
 	(use wove-file "../../../stage-2/source/postfix.wove" (only source_bracket_count))
 	(use wove-file "../../../stage-2/json/reader.wove" (only json_parse (type JsonNode)))
 	(use wove-file "../../support/json/table.wove" (only nth code number))
+
+	(let admission_disk_path "tests/stage-2/byte_spans/facts/admission-invalid.bin")
 
 	(let absent_cfg_flags "")
 	(let supplied_cfg_flags "-Dfeature=0\0")
@@ -167,6 +176,87 @@
 			(if (bool:not (call check_saved (& replacement) (& grown/files) 0u32 7u32 replacement_end)) (then (return (bool false))))
 			(return (call check_saved (& source) (& grown/files) 8u32 start end))))
 
+	(fn has_admission (params (files &[]FileFacts) (file u32) (start u32) (end u32) (length u32)) (returns bool)
+		(body (return (call matching_admission &files[file] start end length))))
+
+	(fn has_prepared (params (files &[]FileFacts) (file u32) (start u32) (end u32)) (returns bool)
+		(body (return (call matching_file &files[file] start end))))
+
+	(fn retained_admission (params (source &[]u8) (start u32) (end u32)) (returns bool)
+		(body
+			(let candidates (call source_header_candidates &source))
+			(if (candidates/exclusions.not-eq (call excluded_c_header_bits &source)) (then (return false)))
+			(if ((call same_check candidates/admission (call source_form_admission &source)).not) (then (return false)))
+			(let-mut workspace (call prepare_source_workspace &source))
+			(if ((call same_check workspace/form/checked (call check_source_form &source)).not) (then (return false)))
+			(let-mut facts (call new_source_facts 1u32))
+			(call retain_source_admission (&mut facts/files) 0u32 start end candidates/admission)
+			(if (call has_prepared &facts/files 0u32 start end) (then (return false)))
+			(if ((call has_admission &facts/files 0u32 start end source.len).not) (then (return false)))
+			(call grow_file_facts (&mut facts) 9u32)
+			(if ((call has_admission &facts/files 0u32 start end source.len).not) (then (return false)))
+			(call prepare_file &source start end (&mut facts/files) 0u32)
+			(if ((call check_saved &source &facts/files 0u32 start end).not) (then (return false)))
+			(call retain_source_admission (&mut facts/files) 0u32 start.inc end.inc candidates/admission)
+			(if ((call check_saved &source &facts/files 0u32 start end).not) (then (return false)))
+			(call retain_source_admission (&mut facts/files) 1u32 start.inc end.inc candidates/admission)
+			(if (call has_admission &facts/files 1u32 start end source.len) (then (return false)))
+			(call prepare_file &source start end (&mut facts/files) 1u32)
+			(if ((call check_saved &source &facts/files 1u32 start end).not) (then (return false)))
+			(call retain_source_admission (&mut facts/files) 2u32 start end.inc candidates/admission)
+			(if (call has_admission &facts/files 2u32 start end.inc source.len) (then (return false)))
+			(call prepare_file &source start end.inc (&mut facts/files) 2u32)
+			(if ((call check_saved &source &facts/files 2u32 start end.inc).not) (then (return false)))
+			(let-mut absent ([]FileFacts:alloc 0u32))
+			(call retain_source_admission (&mut absent) 0u32 start end candidates/admission)
+			(return true)))
+
+	(fn mismatched_admissions (params) (returns bool)
+		(body
+			(let bad (embed "facts/admission-invalid.bin"))
+			(let good (embed "facts/admission-ambiguous.bin"))
+			(let bad_fact (call source_header_candidates &bad))
+			(let good_fact (call source_header_candidates &good))
+			(if (bad_fact/exclusions.not-eq 0u64) (then (return false)))
+			(if (bad_fact/admission/error.not-eq 5u32) (then (return false)))
+			(let-mut facts (call new_source_facts 3u32))
+			(call retain_source_admission (&mut facts/files) 0u32 0u32 good.len good_fact/admission)
+			(call prepare_file &bad 9u32 (bad.len.add 9u32) (&mut facts/files) 0u32)
+			(if ((call check_saved &bad &facts/files 0u32 9u32 (bad.len.add 9u32)).not) (then (return false)))
+			(call retain_source_admission (&mut facts/files) 1u32 0u32 bad.len bad_fact/admission)
+			(call prepare_file &good 0u32 good.len (&mut facts/files) 1u32)
+			(if ((call check_saved &good &facts/files 1u32 0u32 good.len).not) (then (return false)))
+			(call prepare_file &bad 0u32 bad.len (&mut facts/files) 2u32)
+			(return (call check_saved &bad &facts/files 2u32 0u32 bad.len))))
+
+	(fn standalone_loader (params) (returns bool)
+		(body
+			(let path (call canonical_path &admission_disk_path))
+			(if path.len.eqz (then (return false)))
+			(let stamp (call file_stamp &path))
+			(let capacity (path.len.add stamp/length))
+			(let-mut arena ([]u8:alloc capacity))
+			(let-mut files ([]DiskFile:alloc 1u32))
+			(let-mut edges ([]DiskEdge:alloc 1u32))
+			(let read (call load_new_disk_file &path stamp (call disk_space 0u32 0i32 0i32)
+				GraphResult:alloc (&mut arena) (&mut files) (&mut edges)))
+			(if (read/error.gtz.or (read/grow.or read/exit_status.not-eqz)) (then (return false)))
+			(if ((read/space/files.not-eq 1i32).or (read/space/bytes.not-eq capacity)) (then (return false)))
+			(let supplied files[0u32]/source)
+			(if supplied/c_header_exclusions.not-eqz (then (return false)))
+			(let source &arena[supplied/source_start..supplied/source_end])
+			(let original (call source_form_admission &source))
+			(if (original/error.not-eq 5u32) (then (return false)))
+			(let-mut facts (call new_source_facts 1u32))
+			(call prepare_file &source supplied/source_start supplied/source_end (&mut facts/files) 0u32)
+			(return (call check_saved &source &facts/files 0u32 supplied/source_start supplied/source_end))))
+
+	(fn zero_exclusions (params) (returns bool)
+		(body
+			(let source (embed "facts/admission-ambiguous.bin"))
+			(let candidates (call source_header_candidates &source))
+			(return (candidates/exclusions.eqz.and candidates/admission/error.eqz))))
+
 	(fn first_selected
 		(params (source (& ([] u8))) (facts (& FileFacts)) (mode u32) (flags (& ([] u8))) (count i32)) (returns i32)
 		(body
@@ -197,6 +287,9 @@
 
 	(fn main (params (args (& ([] (& ([] u8)))))) (returns i32)
 		(body
+			(if ((call standalone_loader).not) (then (return 104i32)))
+			(if ((call mismatched_admissions).not) (then (return 103i32)))
+			(if ((call zero_exclusions).not) (then (return 102i32)))
 			(if (bool:not (call check_selection)) (then (return 101i32)))
 			(let data (embed "preparation.jsonc"))
 			(let-mut json ([]:alloc JsonNode data.len))
@@ -218,6 +311,7 @@
 					(if (bool:not (call check_view (& (parent.range start end)) (& data) (& json) (call nth (& json) row 3i32)))
 						(then (return ordinal)))
 					(if (bool:not (call check_retained (& (parent.range start end)) start end)) (then (return (ordinal.add 100i32))))
+					(if ((call retained_admission &parent[start..end] start end).not) (then (return (ordinal.add 150i32))))
 					(set row json[row.to-u32]/next_sibling)
 					(set ordinal ordinal.inc)))
 			(return 42i32)))

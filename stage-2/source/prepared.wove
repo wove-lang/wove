@@ -4,7 +4,7 @@
 	(@doc "Own one immutable file's established syntax and semantic tree after temporary parser scratch expires.")
 
 	(use wove-file "./scan.wove" (only semantic_tree_rows build_prepared_semantic_tree check_source_metadata (type PreparedForm) (type IndexRegion) (type SourceNode) (type FormCheck)))
-	(use wove-file "./workspace.wove" (only prepare_source_workspace))
+	(use wove-file "./workspace.wove" (only prepare_source_workspace prepare_admitted_source_workspace))
 	(use wove-file "./selected.wove" (only new_source_selections grow_selection_files prepare_selected_file retire_selection (type SourceSelections)))
 	(use wove-file "./target.wove" (only (type SelectionContext)))
 
@@ -22,6 +22,8 @@
 			(known bool)
 			(start u32)
 			(end u32)
+			(admission_known bool)
+			(admission FormCheck)
 			(parsed PreparedSource)))
 
 	(struct SourceFacts
@@ -59,7 +61,7 @@
 	(fn finish_source_file (params (facts (mut SourceFacts)) (file u32) (error u32)) (returns void)
 		(@doc "Keep pristine successful syntax only for an opted-in consuming CLI handoff; compact selections end at final binding.")
 		(body
-			(if (:and facts/retain (:eqz error))
+			(if (:and? facts/retain error.eqz?)
 				(@doc "Capacity retries do not enter this final-use boundary; invalid files never become reusable trees.")
 				(then (call retire_selection (&mut facts/selections/files) file))
 				(else (call retire_source_file (&mut facts) file)))))
@@ -79,6 +81,8 @@
 					(known false)
 					(start 0u32)
 					(end 0u32)
+					(admission_known false)
+					(admission (struct:alloc FormCheck))
 					(parsed
 						(PreparedSource:new
 							(form (struct:alloc FormCheck))
@@ -94,7 +98,58 @@
 	(fn matching_file (params (saved &FileFacts) (start u32) (end u32)) (returns bool)
 		(@doc "Inspect one owning table row through a call-scoped loan that ends before a possible replacement.")
 		(body
-			(return (:and saved/known (:and (:eq saved/start start) (:eq saved/end end))))))
+			(return (:and? saved/known (:eq? saved/start start) (:eq? saved/end end)))))
+
+	(fn file_is_prepared (params (saved &FileFacts)) (returns bool)
+		(@doc "Read the owner state through a short loan before deciding whether its canonical slot may accept an admission.")
+		(body
+			(return saved/known)))
+
+	(fn retain_source_admission (params (files (mut []FileFacts)) (file u32) (start u32) (end u32) (admission FormCheck)) (returns void)
+		(@doc "Publish the original admission into the newly loaded canonical row for its immutable arena range; the loader must never install facts for another or mutated view.")
+		(body
+			(if (:not-lt? file files.len)
+				(@doc "Standalone loaders with no fact owner retain ordinary full admission later.")
+				(then (return)))
+
+			(if (call file_is_prepared &files[file])
+				(@doc "A published syntax owner must not be overwritten by a speculative admission.")
+				(then (return)))
+
+			(let-mut saved (call empty_file_facts))
+			(:set saved/start start)
+			(:set saved/end end)
+			(:set saved/admission_known true)
+			(:set saved/admission admission)
+			(:set files file (move saved))))
+
+	(fn matching_admission (params (saved &FileFacts) (start u32) (end u32) (length u32)) (returns bool)
+		(@doc "Match the invocation-owned immutable view by its canonical row and exact arena bounds, including the submitted view extent; arena growth preserves that byte prefix.")
+		(body
+			(return
+				(:and?
+					saved/admission_known
+					(:eq? saved/start start)
+					(:eq? saved/end end)
+					(:not-lt? end start)
+					(:eq? (:sub end start) length)))))
+
+	(fn prepare_file_tree (params (source &[]u8) (saved &FileFacts) (start u32) (end u32)) (returns PreparedSource)
+		(@doc "Borrow only this canonical slot's original admission; unknown or mismatched views use the generic full validator.")
+		(body
+			(if (call matching_admission &saved start end source.len)
+				(@doc "A saved invalid result reaches preparation here, at the same stage as a fresh validation failure.")
+				(then
+					(let-mut workspace
+						(call prepare_admitted_source_workspace &source saved/admission))
+					(return
+						(call finish_source_tree
+							&source
+							workspace/form
+							&workspace/offsets
+							(&mut workspace/regions)))))
+
+			(return (call prepare_source_tree &source))))
 
 	(fn prepare_file (params (source &[]u8) (start u32) (end u32) (files (mut []FileFacts)) (file u32)) (returns void)
 		(@doc "Prepare an unseen immutable snapshot once; selection and graph collection still run under each caller's context.")
@@ -103,6 +158,7 @@
 				(@doc "The invocation owner preserves canonical row identities and source ranges through table and arena growth.")
 				(then (return)))
 
+			(let parsed (call prepare_file_tree &source &files[file] start end))
 			(:set
 				files
 				file
@@ -110,18 +166,20 @@
 					(known true)
 					(start start)
 					(end end)
-					(parsed (call prepare_source_tree &source))))))
+					(admission_known false)
+					(admission (struct:alloc FormCheck))
+					(parsed (move parsed))))))
 
 	(fn fact_capacity (params (facts &SourceFacts)) (returns u32)
 		(@doc "End the shared table view before its owning store may grow.")
 		(body
 			(let files &facts/files)
-			(return (:len files))))
+			(return files.len)))
 
 	(fn grow_file_facts (params (facts (mut SourceFacts)) (capacity u32)) (returns void)
 		(@doc "Grow the invocation's owning table in place while preserving existing file-local node owners.")
 		(body
-			(while (:lt (call fact_capacity &facts) capacity)
+			(while (:lt? (call fact_capacity &facts) capacity)
 				(@doc "The capacity read's loan ends before appending an explicitly initialized unseen row.")
 				(body
 					(:push facts/files (call empty_file_facts))))
@@ -155,7 +213,7 @@
 		(body
 			(let checked prepared/checked)
 
-			(if (:gtz checked/error)
+			(if checked/error.gtz?
 				(@doc "Structural failures retain the original evidence without allocating nodes.")
 				(then
 					(return
