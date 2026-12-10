@@ -128,11 +128,13 @@ def check_case(fixtures, common, case, variables, tools):
 			# Batch-validation fixtures require a fixed frontend count regardless of export count.
 			for pattern, count in expected.get("counts", {}).items():
 				assert len(re.findall(pattern, text)) == count, (path, pattern, count, text)
-			# The validation unit adds its explicit context before preserving the complete canonical fragment as opaque bytes.
-			if "starts_with" in expected:
-				prefix = root / expected["starts_with"].format_map(variables)
-				context = expected.get("context_prefix", "").encode("utf-8")
-				assert path.read_bytes().startswith(context + prefix.read_bytes()), (path, prefix)
+			# The real Clang input must retain the complete canonical fragment once after its required context.
+			if "canonical_fragment" in expected:
+				canonical = root / expected["canonical_fragment"].format_map(variables)
+				fragment = canonical.read_bytes()
+				validation = path.read_bytes()
+				assert fragment and validation.count(fragment) == 1, (path, canonical)
+				assert validation.find(fragment) > 0, (path, canonical)
 		# Native consumer and linker-introspection commands run only after publication.
 		for phase in case.get("verify", []) + case.get(sys.platform, []):
 			run_phase(root, phase, variables, tools)

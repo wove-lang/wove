@@ -79,9 +79,12 @@ Each aggregation unit selects function linkage once, emits only its inputs'
 prepared native context in authored
 header order, then includes the runtime before any generated module
 fragments. A complete single unit can use private generated linkage; several
-units use external linkage. The library wrapper unit enables checked-view
+units retain external linkage with hidden visibility for generated Wove function
+bodies. This keeps cross-unit calls and original function addresses available
+inside the image. Native declarations, runtime support, storage and other helper
+roles keep their existing linkage. The library wrapper unit enables checked-view
 runtime declarations at that same first include. Public ABI wrappers retain
-their exported names and visibility.
+their exported names and default visibility.
 
 Internal module C/header fragments depend on that unit context. They carry no
 runtime includes or linkage fallbacks and do not promise standalone inclusion

@@ -3,50 +3,69 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Establish the runtime and generated function linkage once at each native compilation boundary.")
 
-	(use wove-file "../modules/linkage.wove" (only (value default_linkage) (value single_unit_linkage)))
-
+	(use wove-file "../modules/linkage.wove" (only (value default_linkage) (value single_unit_linkage) default_linkage_start))
 	(use wove-file "../library_views.wove" (only (value export_view_runtime)))
-
-	(use wove-file "../text.wove" (only c_literal_text))
-
-	(use wove-file "../../text/write_result.wove" (only (type WriteResult)))
+	(use wove-file "../text.wove" (only c_literal_text c_span))
+	(use wove-file "../../text/write_result.wove" (only (type WriteResult) write_failed))
 
 	(let runtime_include "#include \"wove_runtime.h\"\n")
 
-	(fn aggregation_preamble_length
+	(fn aggregation_preamble_length (params (closed bool) (library bool)) (returns u32)
 		(@doc "Measure only the selected linkage and first runtime include, including checked-view declarations for a library wrapper unit.")
-		(params (closed bool) (library bool)) (returns u32)
 		(body
-			(let linkage (if closed (then single_unit_linkage.len) (else default_linkage.len)))
-			(let runtime (if library (then export_view_runtime.len) (else runtime_include.len)))
-			(return (linkage.add runtime))))
+			(let linkage
+				(if closed
+					(@doc "A complete single unit keeps static definitions; multiple units share only hidden implementation symbols.")
+					(then single_unit_linkage.len)
+					(else (:sub default_linkage.len (call default_linkage_start)))))
+			(let runtime (if library
+				(@doc "Library validation and wrappers retain their checked-view runtime context.")
+				(then export_view_runtime.len)
+				(else runtime_include.len)))
+			(return (:add linkage runtime))))
 
-	(fn write_aggregation_linkage
+	(fn write_aggregation_linkage (params (closed bool) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Own generated linkage once per native compilation unit before any selected native context.")
-		(params (closed bool) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
-			(if closed (then (return (call c_literal_text &single_unit_linkage (&mut output) offset writing))))
-			(return (call c_literal_text &default_linkage (&mut output) offset writing))))
+			(if closed
+				(@doc "Keep existing static linkage when this unit contains every Wove body.")
+				(then
+					(return (call c_literal_text &single_unit_linkage (&mut output) offset writing))))
 
-	(fn write_aggregation_runtime
+			(let start (call default_linkage_start))
+
+			(if (:eq? start default_linkage.len)
+				(@doc "A missing macro scaffold must fail before any partial aggregation context is published.")
+				(then (return (call write_failed))))
+
+			(return
+				(call c_span
+					&default_linkage
+					start
+					default_linkage.len
+					(&mut output)
+					offset
+					writing))))
+
+	(fn write_aggregation_runtime (params (library bool) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Load the private runtime once after authored native headers; only library wrapper units need checked export helpers.")
-		(params (library bool) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
-			(if library (then (return (call c_literal_text &export_view_runtime (&mut output) offset writing))))
+			(if library
+				(@doc "Only public library wrappers need the checked export-view runtime declarations.")
+				(then
+					(return (call c_literal_text &export_view_runtime (&mut output) offset writing))))
+
 			(return (call c_literal_text &runtime_include (&mut output) offset writing))))
 
-	(fn write_aggregation_context
+	(fn write_aggregation_context (params (closed bool) (library bool) (native &[]u8) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Preserve the selected native-header order before the unit's private runtime without interpreting any C text.")
-		(params (closed bool) (library bool) (native &[]u8) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
 			(let linkage (call write_aggregation_linkage closed (&mut output) offset writing))
 			(let context (call c_literal_text &native (&mut output) linkage writing))
 			(return (call write_aggregation_runtime library (&mut output) context writing))))
 
-	(fn write_aggregation_preamble
+	(fn write_aggregation_preamble (params (closed bool) (library bool) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Keep context-free support callers on the same unit-owned linkage/runtime writer.")
-		(params (closed bool) (library bool) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
 			(let linkage (call write_aggregation_linkage closed (&mut output) offset writing))
-			(return (call write_aggregation_runtime library (&mut output) linkage writing))))
-)
+			(return (call write_aggregation_runtime library (&mut output) linkage writing)))))
