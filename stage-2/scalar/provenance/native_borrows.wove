@@ -1,76 +1,163 @@
 (module scalar_native_borrow_provenance
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(@doc "Retain the original lender lease of a checked native pointer loan or declared-from call without constructing an opaque native referent or changing ownership.")
+	(@doc "Retain original lender leases for checked shared scalar addresses, native pointer loans and declared-from calls without constructing opaque referents or changing ownership.")
 
 	(use wove-file "../records.wove" (only shared_native_owner_borrow_owner find_shared_native_owner_borrow (type ScalarRecord)))
+	(use wove-file "../records.wove" (only is_place_reference is_mutable_place_reference place_reference_target place_borrow_kind is_storage_scalar_type native_scalar_kind))
 	(use wove-file "../native_owner_types.wove" (only is_native_owner))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression) returned_call_argument))
 	(use wove-file "../descriptor/origin.wove" (only owner_loan_origin))
 	(use wove-file "../places.wove" (only (type PlaceOrigin)))
 	(use wove-file "./context.wove" (only (type ProvenanceContext)))
 	(use wove-file "./evaluation.wove" (only evaluated_provenance))
-	(use wove-file "./values.wove" (only (type LoanOrigins) (type StorageOrigins) (type ValueComponent)
-		provenance_value intern_provenance_value retain_checked_shape))
+	(use wove-file "./values.wove" (only (type LoanOrigins) (type StorageOrigins) (type ValueComponent) provenance_value intern_provenance_value retain_checked_shape))
 	(use wove-file "./sets.wove" (only known_origin_set singleton_origin_set))
 	(use wove-file "./loans.wove" (only register_provenance_loan))
 	(use wove-file "./capture.wove" (only capture_value_loans))
 	(use wove-file "./leaf.wove" (only (type ProvenanceTransfer) unknown_provenance_transfer known_origin_transfer))
 
-	(fn checked_native_borrow_value
+	(fn checked_native_borrow_value (params (context (mut ProvenanceContext)) (type u32) (loans LoanOrigins)) (returns ProvenanceTransfer)
 		(@doc "Only an initialized checked carrier and a genuine nonempty lender lease form this value. An empty child list retains no claim about the opaque native object's contents.")
-		(params (context (mut ProvenanceContext)) (type u32) (loans LoanOrigins)) (returns ProvenanceTransfer)
 		(body
-			(if (loans/identity.eqz.or ((call known_origin_set &context/values/loan_sets loans/identity).not))
+			(if
+				(:or?
+					loans/identity.eqz?
+					(:not? (call known_origin_set &context/values/loan_sets loans/identity)))
 				(then (return (call unknown_provenance_transfer))))
 			(let children ([]ValueComponent:alloc 0u32))
-			(let value (call intern_provenance_value (&mut context/values) type loans (StorageOrigins:new (identity 0u32)) &children))
+			(let value
+				(call intern_provenance_value
+					(&mut context/values)
+					type
+					loans
+					(StorageOrigins:new (identity 0u32))
+					&children))
 			(let checked (call retain_checked_shape (&mut context/values) value true))
 			(return (call known_origin_transfer &context checked))))
 
-	(fn checked_native_handle_loan_provenance
-		(@doc "The existing checked shared native-handle operation supplies the root authority; ordinary owning values and exclusive/storage operations cannot acquire a borrow proof here.")
-		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
-			(row ScalarExpression) (site i32)) (returns ProvenanceTransfer)
+	(fn checked_scalar_address_provenance (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (row ScalarExpression) (site i32)) (returns ProvenanceTransfer)
+		(@doc "Complete an already checked whole shared scalar place address with its actual original lease. No scalar value, pointer spelling or type category alone creates a lender; projected and indirect local addresses retain their separate producers.")
 		(body
-			(if (row/kind.not-eq 58u32) (then (return (call unknown_provenance_transfer))))
+			(if
+				(:or?
+					(:ne? row/kind (call place_borrow_kind))
+					(:or?
+						(:or? row/target.ltz? (:ne? row/projection -1i32))
+						(:or?
+							(:not? (call is_place_reference row/type))
+							(call is_mutable_place_reference row/type))))
+				(@doc "Only the admitted original shared whole-place operation supplies an initialized storage root and readonly access mode. Unknown, mutable, projected and indirect alias paths remain closed.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let target (call place_reference_target &records row/type))
+
+			(if
+				(:and?
+					(:not? (call is_storage_scalar_type target))
+					(:eqz? (call native_scalar_kind &records target)))
+				(@doc "Reuse the existing complete storage-scalar and observed native-scalar facts without inspecting native names, C spellings or the consuming API.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let identity site.to-u32.inc)
+			(let registered
+				(call register_provenance_loan
+					(&mut context/loans)
+					identity
+					site
+					(PlaceOrigin:new
+						(target row/target)
+						(local row/borrowed_owner)
+						(path row/projection))
+					false))
+
+			(if registered.not?
+				(@doc "A failed registration cannot supply a known scalar-address lease or bypass the existing loan table's bounds.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let lease (call singleton_origin_set (&mut context/values/loan_sets) identity))
+			(return
+				(call checked_native_borrow_value
+					(&mut context)
+					row/type
+					(LoanOrigins:new (identity lease))))))
+
+	(fn checked_native_handle_loan_provenance (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (row ScalarExpression) (site i32)) (returns ProvenanceTransfer)
+		(@doc "The existing checked shared native-handle operation supplies the root authority; ordinary owning values and exclusive/storage operations cannot acquire a borrow proof here.")
+		(body
+			(if (:ne? row/kind 58u32)
+				(then (return (call unknown_provenance_transfer))))
 			(let-mut owner (call shared_native_owner_borrow_owner &records row/type))
-			(if (call is_native_owner row/type) (then (owner.set row/type)))
-			(if owner.eqz (then (return (call unknown_provenance_transfer))))
-			(if ((call find_shared_native_owner_borrow &records owner).eqz) (then (return (call unknown_provenance_transfer))))
+			(if (call is_native_owner row/type)
+				(then (:set owner row/type)))
+			(if owner.eqz?
+				(then (return (call unknown_provenance_transfer))))
+			(if (:eqz? (call find_shared_native_owner_borrow &records owner))
+				(then (return (call unknown_provenance_transfer))))
 			(let source (call evaluated_provenance &context/evaluation row/first))
 			(let fact (call provenance_value &context/values source))
-			(if
-				(@doc "Reborrowing a retained shared handle forwards its already evaluated lender obligations rather than lending its local pointer slot or rebuilding from old source text.")
-				((call shared_native_owner_borrow_owner &records fact/type).eq owner)
-				(then
-					(if fact/checked_shape.not (then (return (call unknown_provenance_transfer))))
-					(let loans (call capture_value_loans (&mut context/values) &context/flow source (LoanOrigins:new (identity 0u32))))
-					(return (call checked_native_borrow_value (&mut context) row/type loans))))
-			(let origin (call owner_loan_origin &expressions &records site owner))
-			(if (origin/status.not-eq 2u32) (then (return (call unknown_provenance_transfer))))
-			(let identity site.to-u32.inc)
-			(let registered (call register_provenance_loan (&mut context/loans) identity site
-				(PlaceOrigin:new (target origin/target) (local origin/local) (path origin/place)) false))
-			(if registered.not (then (return (call unknown_provenance_transfer))))
-			(let lease (call singleton_origin_set (&mut context/values/loan_sets) identity))
-			(return (call checked_native_borrow_value (&mut context) row/type (LoanOrigins:new (identity lease))))))
 
-	(fn checked_native_owner_call_provenance
+			(if (:eq? (call shared_native_owner_borrow_owner &records fact/type) owner)
+				(@doc "Reborrowing a retained shared handle forwards its already evaluated lender obligations rather than lending its local pointer slot or rebuilding from old source text.")
+				(then
+					(if fact/checked_shape.not?
+						(then (return (call unknown_provenance_transfer))))
+					(let loans
+						(call capture_value_loans
+							(&mut context/values)
+							&context/flow
+							source
+							(LoanOrigins:new (identity 0u32))))
+					(return (call checked_native_borrow_value (&mut context) row/type loans))))
+
+			(let origin (call owner_loan_origin &expressions &records site owner))
+			(if (:ne? origin/status 2u32)
+				(then (return (call unknown_provenance_transfer))))
+			(let identity site.to-u32.inc)
+			(let registered
+				(call register_provenance_loan
+					(&mut context/loans)
+					identity
+					site
+					(PlaceOrigin:new
+						(target origin/target)
+						(local origin/local)
+						(path origin/place))
+					false))
+			(if registered.not?
+				(then (return (call unknown_provenance_transfer))))
+			(let lease (call singleton_origin_set (&mut context/values/loan_sets) identity))
+			(return
+				(call checked_native_borrow_value
+					(&mut context)
+					row/type
+					(LoanOrigins:new (identity lease))))))
+
+	(fn checked_native_owner_call_provenance (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (row ScalarExpression)) (returns ProvenanceTransfer)
 		(@doc "A resolved declared-from call maps its original formal to the actual evaluated shared loan; an owning pointer or unavailable carrier snapshot cannot invent a lender.")
-		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (row ScalarExpression)) (returns ProvenanceTransfer)
 		(body
 			(let owner (call shared_native_owner_borrow_owner &records row/type))
-			(if (owner.eqz.or (row/kind.not-eq 3u32)) (then (return (call unknown_provenance_transfer))))
+			(if (:or? owner.eqz? (:ne? row/kind 3u32))
+				(then (return (call unknown_provenance_transfer))))
 			(let argument (call returned_call_argument row))
-			(if argument.ltz (then (return (call unknown_provenance_transfer))))
+			(if argument.ltz?
+				(then (return (call unknown_provenance_transfer))))
 			(let source (call evaluated_provenance &context/evaluation argument))
 			(let fact (call provenance_value &context/values source))
+
 			(if
+				(:or?
+					fact/checked_shape.not?
+					(:and?
+						(:ne? fact/type owner)
+						(:ne? (call shared_native_owner_borrow_owner &records fact/type) owner)))
 				(@doc "Only the exact shared loan already checked for this native Owner supplies an initialized pointer carrier and its real lender roots.")
-				(fact/checked_shape.not.or ((fact/type.not-eq owner).and
-					((call shared_native_owner_borrow_owner &records fact/type).not-eq owner)))
 				(then (return (call unknown_provenance_transfer))))
-			(let loans (call capture_value_loans (&mut context/values) &context/flow source (LoanOrigins:new (identity 0u32))))
-			(return (call checked_native_borrow_value (&mut context) row/type loans))))
-)
+
+			(let loans
+				(call capture_value_loans
+					(&mut context/values)
+					&context/flow
+					source
+					(LoanOrigins:new (identity 0u32))))
+			(return (call checked_native_borrow_value (&mut context) row/type loans)))))
