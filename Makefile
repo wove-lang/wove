@@ -263,6 +263,8 @@ NATIVE_INCLUDE_SHARED_INPUTS := tests/stage-2/cli/native/native-includes/main.wo
 	tests/stage-2/cli/native/native-includes/provider.wove
 NATIVE_INCLUDE_INPUTS := $(NATIVE_INCLUDE_FIXTURES)/. $(shell find $(NATIVE_INCLUDE_FIXTURES) -name __pycache__ -prune -o -print | LC_ALL=C sort | sed 's/ /\\ /g') $(NATIVE_INCLUDE_SHARED_INPUTS)
 UNIT_PROGRAMS := $(AGGREGATION_CHECK) $(HASHING_PROGRAMS) $(CHARACTER_PROGRAM) $(JSON_PROGRAMS) $(BYTE_SPAN_PROGRAMS) $(C_EXT_VOCABULARY_PROGRAM) $(CLI_PROGRAMS) $(DIAGNOSTIC_PROGRAM) $(DIAGNOSTIC_ARGV_OPTIONS) $(DIAGNOSTIC_ARGV_READER) $(DIAGNOSTIC_ARGV_PROFILES) $(DIAGNOSTIC_PACKET) $(DIAGNOSTIC_REFERENCE) $(DIAGNOSTIC_CALL_REFERENCE) $(DIAGNOSTIC_ARGUMENT_TYPES) $(DIAGNOSTIC_LEXICAL) $(DIAGNOSTIC_INTEGERS) $(DIAGNOSTIC_DECLARATIONS) $(DIAGNOSTIC_RETURNS) $(DIAGNOSTIC_INITIALIZER_VALUES) $(DIAGNOSTIC_FIELD_REFERENCE) $(DIAGNOSTIC_INDIRECT_ARITY) $(DIAGNOSTIC_GENERIC_ARITY) $(DIAGNOSTIC_GENERIC_TYPE_ARGUMENTS) $(DIAGNOSTIC_GENERIC_CONSTANT_ARGUMENTS) $(DIAGNOSTIC_RETURN_TYPES) $(DIAGNOSTIC_OPERATOR_TYPES) $(DIAGNOSTIC_UNKNOWN_OPERATIONS) $(DIAGNOSTIC_ARRAY_INDEX_TYPES) $(DIAGNOSTIC_ARRAY_STORE_TYPES) $(DIAGNOSTIC_STRUCT_FIELD_STORE_TYPES) $(DIAGNOSTIC_CONTROL_CONDITION_TYPES) $(DIAGNOSTIC_CONTROL_RANGE_BOUND_TYPES) $(DIAGNOSTIC_CONTROL_RANGE_TYPES) $(DIAGNOSTIC_FUNCTION_SECTIONS) $(DIAGNOSTIC_FUNCTION_SECTION_READER) $(DIAGNOSTIC_CONFIG_READER) $(DIAGNOSTIC_CONFIGURATION) $(DIAGNOSTIC_CONFIG_SYNTAX) $(DIAGNOSTIC_STRUCT_FIELD_INITIALIZER_TYPES) $(DIAGNOSTIC_ASSIGNMENT_OWNERSHIP) $(DIAGNOSTIC_LOCAL_ASSIGNMENT_TYPES) $(DIAGNOSTIC_INDIRECT_ARGUMENT_TYPES) $(DIAGNOSTIC_CONVERSION_WARNINGS) $(DIAGNOSTIC_NON_CALLABLE) $(SCALAR_KIND_CHECK) $(BORROWED_TYPE_CHECK) $(DESCRIPTOR_PROVENANCE_CHECK) $(DESCRIPTOR_FORMAL_CHECK) $(NUMERIC_SITE_CHECK) $(DIAGNOSTIC_FUNCTION_REFERENCE) $(DIAGNOSTIC_ASSIGNMENT_TARGET) $(DIAGNOSTIC_ARRAY_RANGE_BOUND_TYPES) $(DIAGNOSTIC_ARRAY_ALLOCATION_COUNT_TYPES) $(DIAGNOSTIC_ARRAY_REPEAT_VALUE_TYPES) $(DIAGNOSTIC_ARRAY_LIST_ELEMENT_TYPES) $(DIAGNOSTIC_ARRAY_PUSH_VALUE_TYPES) $(DIAGNOSTIC_ARRAY_RESERVE_CAPACITY_TYPES) $(DIAGNOSTIC_ARRAY_MUTATION_OPERAND_TYPES) $(DIAGNOSTIC_ENUM_PAYLOAD_TYPES) $(DIAGNOSTIC_ENUM_PAYLOAD_ARITY) $(DIAGNOSTIC_REQUIRED_FIELDS) $(DIAGNOSTIC_RECURSIVE_LAYOUTS) $(DIAGNOSTIC_MATCH_FORMS) $(DIAGNOSTIC_MATCH_BINDERS) $(DIAGNOSTIC_ENUM_VARIANTS) $(DIAGNOSTIC_NOMINAL_TYPE_FACTS) $(DIAGNOSTIC_NOMINAL_TYPES) $(DIAGNOSTIC_DUPLICATE_ENUM_CASES) $(DIAGNOSTIC_MISSING_ENUM_CASES) $(DIAGNOSTIC_DUPLICATE_STRUCT_INITIALIZERS) $(DIAGNOSTIC_CAPTURED_FACTS) $(DIAGNOSTIC_OPERATION_SIGNATURES) $(DIAGNOSTIC_MISSING_RETURN) $(DIAGNOSTIC_UNREACHABLE)
+# These existing native catalogs publish their loaded input closure through the public compiler.
+NATIVE_DEPENDENCY_PROGRAMS := $(sort $(UNIT_PROGRAMS) $(CLANG_UNIT_PROGRAMS) $(SOURCE_SCAN))
 DIAGNOSTIC_PROGRAMS := $(filter $(STAGE2)/diagnostics/%,$(UNIT_PROGRAMS))
 SEED_TARGET := stage-1/target.py
 SEED := stage-1/wovec.py stage-1/boolean_aliases.py stage-1/syntax.py stage-1/compiler.py stage-1/workers.py stage-1/worker_outcomes.py stage-1/tag_enums.py stage-1/bridge_types.py stage-1/environment.py stage-1/inputs.py stage-1/make_deps.py $(SEED_TARGET)
@@ -1841,11 +1843,11 @@ test-stage-2-borrowed: $(BORROWED_TYPE_CHECK) $(DESCRIPTOR_PROVENANCE_CHECK) $(D
 	"$(DESCRIPTOR_FORMAL_CHECK)"
 
 # Build the live Clang fixture with its declared probe template embed.
-$(AST_LIVE): $(AST_FIXTURES)/live.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+$(AST_LIVE): $(AST_FIXTURES)/live.wove $(TEST_COMPILER) Makefile
 	$(call build_unit_program,--cflag=-D_XOPEN_SOURCE=700 --cflag=-D_DARWIN_C_SOURCE --cflag=-D_GNU_SOURCE)
 
 # Check colliding field IDs, repeated identities, nested fields, and exhausted tables.
-$(MEMBER_INDEX_CHECK): tests/stage-2/clang/member_index.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+$(MEMBER_INDEX_CHECK): tests/stage-2/clang/member_index.wove $(TEST_COMPILER) Makefile
 	$(call build_unit_program,--cflag=-D_XOPEN_SOURCE=700 --cflag=-D_DARWIN_C_SOURCE --cflag=-D_GNU_SOURCE)
 
 # Check incremental hashes and field framing against independent digest vectors.
@@ -1921,7 +1923,7 @@ test-native-depfile: $(TEST_COMPILER)
 	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS)) \
 		$(PYTHON) tests/stage-2/cli/native/host_recipe.py "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/depfile/cases.jsonc"
 
-$(SOURCE_SCAN): $(SOURCE_PROBE_ROOT) $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(SOURCE_PROBE_INPUTS) Makefile
+$(SOURCE_SCAN): $(SOURCE_PROBE_ROOT) $(TEST_COMPILER) $(SOURCE_PROBE_INPUTS) Makefile
 	$(call build_unit_program,--cflag=-D_GNU_SOURCE --cflag=-D_DARWIN_C_SOURCE)
 
 # The C consumer checks only seed ABI types and raw record storage, including padding.
@@ -2025,37 +2027,37 @@ $(FINAL_COMPILER): $(NATIVE_COMPILER) $(COMPILER_BUILD_INPUTS) $(BUILD_COMMAND) 
 # Use the public final compiler while retaining each unit program's original C mode and flags.
 define build_unit_program
 	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags --cflag=-std=c11 \
-		$(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) $(1) -o "$@"
+		$(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) $(1) -o "$@" $(if $(filter $@,$(NATIVE_DEPENDENCY_PROGRAMS)),--depfile "$@.d")
 endef
 
-$(SCALAR_KIND_CHECK): tests/stage-2/clang/scalars.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+$(SCALAR_KIND_CHECK): tests/stage-2/clang/scalars.wove $(TEST_COMPILER) Makefile
 	$(call build_unit_program)
 
-$(JSON_PROGRAMS): $(STAGE2)/json/%: $(JSON_FIXTURES)/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(JSON_UNIT_INPUTS) Makefile
+$(JSON_PROGRAMS): $(STAGE2)/json/%: $(JSON_FIXTURES)/%.wove $(TEST_COMPILER) $(JSON_UNIT_INPUTS) Makefile
 	$(call build_unit_program)
 
-$(HASHING_PROGRAMS): $(STAGE2)/hashing/%: $(HASHING_FIXTURES)/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(HASHING_FIXTURE_INPUTS) Makefile
+$(HASHING_PROGRAMS): $(STAGE2)/hashing/%: $(HASHING_FIXTURES)/%.wove $(TEST_COMPILER) $(HASHING_FIXTURE_INPUTS) Makefile
 	$(call build_unit_program)
 
-$(AGGREGATION_CHECK): tests/stage-2/emit/aggregation/plan.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(AGGREGATION_INPUTS) Makefile
+$(AGGREGATION_CHECK): tests/stage-2/emit/aggregation/plan.wove $(TEST_COMPILER) $(AGGREGATION_INPUTS) Makefile
 	$(call build_unit_program)
 
-$(DESCRIPTOR_UNIT_PROGRAMS): $(STAGE2)/%: tests/stage-2/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(DESCRIPTOR_UNIT_INPUTS) Makefile
+$(DESCRIPTOR_UNIT_PROGRAMS): $(STAGE2)/%: tests/stage-2/%.wove $(TEST_COMPILER) $(DESCRIPTOR_UNIT_INPUTS) Makefile
 	$(call build_unit_program)
 
-$(BYTE_SPAN_PROGRAMS): $(STAGE2)/byte_spans/%: $(BYTE_SPAN_FIXTURES)/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(BYTE_SPAN_FIXTURE_INPUTS) Makefile
+$(BYTE_SPAN_PROGRAMS): $(STAGE2)/byte_spans/%: $(BYTE_SPAN_FIXTURES)/%.wove $(TEST_COMPILER) $(BYTE_SPAN_FIXTURE_INPUTS) Makefile
 	$(call build_unit_program)
 
-$(CHARACTER_PROGRAM): $(CHARACTER_FIXTURES)/character.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(CHARACTER_INPUTS) Makefile
+$(CHARACTER_PROGRAM): $(CHARACTER_FIXTURES)/character.wove $(TEST_COMPILER) $(CHARACTER_INPUTS) Makefile
 	$(call build_unit_program)
 
-$(C_EXT_VOCABULARY_PROGRAM): $(C_EXT_VOCABULARY_FIXTURES)/helpers.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(C_EXT_VOCABULARY_INPUTS) Makefile
+$(C_EXT_VOCABULARY_PROGRAM): $(C_EXT_VOCABULARY_FIXTURES)/helpers.wove $(TEST_COMPILER) $(C_EXT_VOCABULARY_INPUTS) Makefile
 	$(call build_unit_program)
 
-$(CLI_PROGRAMS): $(STAGE2)/cli/%: $(CLI_FIXTURES)/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(CLI_UNIT_INPUTS) Makefile
+$(CLI_PROGRAMS): $(STAGE2)/cli/%: $(CLI_FIXTURES)/%.wove $(TEST_COMPILER) $(CLI_UNIT_INPUTS) Makefile
 	$(call build_unit_program)
 
-$(DIAGNOSTIC_PROGRAMS): $(STAGE2)/diagnostics/%: $(DIAGNOSTIC_FIXTURES)/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(DIAGNOSTIC_FIXTURE_INPUTS) Makefile
+$(DIAGNOSTIC_PROGRAMS): $(STAGE2)/diagnostics/%: $(DIAGNOSTIC_FIXTURES)/%.wove $(TEST_COMPILER) $(DIAGNOSTIC_FIXTURE_INPUTS) Makefile
 	$(call build_unit_program)
 
 $(HASHING_NATIVE_PROGRAMS): $(STAGE2)/hashing/native/%: $(HASHING_FIXTURES)/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(HASHING_FIXTURE_INPUTS) Makefile
@@ -2086,11 +2088,22 @@ $(COMMAND_PROGRAM): $(CLI_FIXTURES)/command.wove $(TEST_COMPILER) $(COMPILER_BUI
 	$(call build_unit_program)
 
 # Build the ordinary entry through the shared final compiler with the original C11 flags.
-$(AST_PROBE): $(AST_FIXTURES)/probe.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+$(AST_PROBE): $(AST_FIXTURES)/probe.wove $(TEST_COMPILER) Makefile
 	$(call build_unit_program)
 
 # Append scoped inputs after the source rules so each recipe retains its original $< entry.
 $(CLANG_UNIT_PROGRAMS): $(CLANG_UNIT_INPUTS)
+
+# Append after source rules to preserve every recipe's original $< entry.
+# Missing metadata forces one ordinary rebuild; its timestamp is not an input.
+.PHONY: force-native-deps
+define native_program_dependencies
+$(1): $(if $(wildcard $(1).d),,force-native-deps)
+wove_dep_target := $(1)
+-include $(wildcard $(1).d)
+wove_dep_target :=
+endef
+$(foreach program,$(NATIVE_DEPENDENCY_PROGRAMS),$(eval $(call native_program_dependencies,$(program))))
 
 # Manifest-driven Stage 1 fixtures use the same successful-build sidecar rule.
 $(STAGE1_FIXTURE_C): $(STAGE1)/%.c: $(OWNERSHIP_TESTS)/%.wove $(SEED)
