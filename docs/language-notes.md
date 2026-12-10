@@ -1098,8 +1098,14 @@ Selected native aliases retain their canonical declaration identity, and aliases
 of one function share an instance for equal arguments. Native names and header
 context remain attached to the original bridge.
 
-This supports type parameters in native value and named-reference positions;
-it does not add generic callbacks, operation parameters, or new view/result
+This supports type parameters in native value, named-reference and typed-array
+element positions. For example, `(data (mut []T))` with an explicit
+`(c-ext-array data 1)` specializes the element while preserving the original
+view permission and element bound. Generic arrays use the same element
+admission rules as concrete native arrays; specialization does not turn owners,
+scoped values or Wove aggregates into plain native elements.
+
+It does not add generic callbacks, operation parameters, or new view/result
 transports. Existing native argument, ownership, borrowing and lifecycle rules
 still apply to the concrete signature. In particular, ordinary shared scalar
 loans retain their fixed-function requirement. Specialization does not select
