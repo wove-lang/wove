@@ -2416,3 +2416,28 @@ metadata, ownership and result-origin precedence remains unchanged.
   targets, UTF-8/physical CRLF and earlier result/name/type/ownership controls stay
   on their original paths. New rejection fixtures derive from formatted valid
   programs; the stock runners and artifact/publication contracts are unchanged.
+
+
+## Empty prefixed integer magnitudes (#2755)
+
+- At the existing `plan_suffixed_number` empty-prefixed-digit rejection, retain
+  the exact built-in integer identified by the already isolated suffix. Reuse
+  Source 25, reason 28 and the owned spelling/type message. No validator runs
+  again, expected-type checks do not move, and no renderer resolves a type.
+- The read-only audit classified 309 structured Source 25 records, including
+  existing informative range/spelling reasons and separate generic character,
+  float, suffix, macro and form failures. The unchanged stock baseline passed
+  231 commands. The current consumer audit passed 396 exact JSON/human commands,
+  adopting only five JSON and two human explanatory additions. All fifty full
+  Source 25 graph frames remain unchanged. Structured JSON/JSONC fixtures use
+  the existing reader; malformed fixtures remain outside the audit's parser.
+- Twenty dedicated stock rows retain exact JSON/human output, original primary
+  intervals and failed-publication/input preservation. They cover uppercase and
+  signed prefixes, optional wide spelling without native capability claims,
+  existing type/resolution precedence, unknown/float/absent suffix fallback and
+  an aliased provider's physical UTF-8/CRLF positions. Two repaired programs
+  execute natively and return 42 while retaining signed minima and separators.
+- Existing integer packet tests cover all twelve type keys, unavailable and
+  malformed facts, owned snapshots, capacity boundaries and parser controls.
+  They are reused unchanged; no diagnostic schema, C-alias proof, accepted
+  literal spelling or conversion/wrapping behavior changes.

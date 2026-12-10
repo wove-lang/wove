@@ -73,3 +73,21 @@ two text ranges. Containing records inherit these costs. No constant-cache or
 scanner token record grows here. Packet bounds use the existing bounded-text
 allowance. Successful plain decimal validation keeps its fast path; rejected
 magnitudes may scan farther to establish complete spelling validity.
+
+Issue [#2755](https://github.com/wove-lang/wove/issues/2755) also explains the
+existing empty prefixed-digit rejection when its already isolated suffix is an
+exact built-in integer. `0xi32`, `0bi32` and the supported `0xu32.inc` receiver
+retain Source 25 and their whole original atom, with reason 28 and the existing
+type/spelling rule. This rejection still precedes expected-type compatibility;
+an earlier unresolved value still wins. No validator is run again, and no
+renderer parses a suffix. Unknown, floating and absent suffixes stay generic;
+nonempty invalid digit spellings and native aliases keep their separate paths.
+
+The twenty-row `empty-radix-diagnostics.tsv` manifest keeps both exact renderers
+for five explained rejections and four unchanged precedence/fallback controls.
+It covers uppercase prefixes, signed/unsigned spelling, an optional i256 type
+without claiming native capability, an imported alias with physical UTF-8/CRLF
+coordinates, and two native repairs returning 42 with signed minima, separators
+and unsigned decimal negative zero. Existing packet ownership/capacity/parser
+controls remain unchanged. The consumer audit adopts only five JSON and two
+human expectations; all fifty existing Source 25 graph frames remain exact.
