@@ -21,6 +21,7 @@
 	(use wove-file "../text/character.wove" (only scan_character_span decode_character))
 	(use wove-file "./receiver_words.wove" (only has_receiver_separator preceding_receiver_separator ordinary_receiver_rows scan_receiver_word invalid_receiver_word has_implicit_operand receiver_head_kind type_new_separator is_inferred_operation_head (type ReceiverWord) (value receiver_chain_head) (value postfix_operation_head)))
 	(use wove-file "./head_chains.wove" (only head_chain_base_end head_chain_steps))
+	(use wove-file "./folds.wove" (only fold_operation))
 	(use wove-file "./postfix.wove" (only source_bracket_count has_expression_postfix source_open_form_count postfix_name_end attached_bracket_root has_bracket_root (value index_get_head) (value index_range_head)))
 	(use wove-file "./receiver_context.wove" (only receiver_context constant_receiver_context advance_receiver_context))
 	(use wove-file "./array_heads.wove" (only is_array_head))
@@ -1318,6 +1319,175 @@
 					(receiver_rows 0u32)
 					(failure (call no_source_failure))))))
 
+	(fn fold_extra_operands (params (source &[]u8) (begin u32) (limit u32)) (returns u32)
+		(@doc "Count direct ordinary values with the existing Wove tokenizer, excluding metadata and adjacent index/receiver suffixes; no operand semantics are read.")
+		(body
+			(let-mut cursor begin)
+			(let-mut depth 0u32)
+			(let-mut count 0u32)
+			(let-mut previous begin)
+
+			(while (:lt? cursor limit)
+				(@doc "Nested delimiters and quoted tokens remain opaque to direct-operand counting.")
+				(body
+					(let token (call scan_token_range &source cursor limit true))
+
+					(if token/error.gtz?
+						(@doc "Admission owns malformed source; no fold capacity is needed for an invalid form.")
+						(then (return 0u32)))
+
+					(:set cursor token/end)
+
+					(match
+						(@doc "Only top-level ordinary starts count; nested forms, metadata, brackets and postfix atoms remain complete single values.")
+						token/kind
+						(case End (return 0u32))
+						(case CloseParen (if depth.eqz?
+							(@doc "The owning closer ends its direct operand list.")
+							(then (break)))
+
+							(:set depth depth.dec))
+						(case CloseBracket (if depth.gtz?
+							(@doc "Bracket endpoints never introduce another outer operand.")
+							(then (:set depth depth.dec))))
+						(case OpenParen
+							(if depth.eqz?
+								(@doc "An at-sign head makes this whole direct form metadata rather than an ordinary operand.")
+								(then
+									(let head (call scan_token_range &source token/end limit true))
+									(let-mut metadata false)
+
+									(match
+										(@doc "Only an unquoted at-sign head introduces metadata.")
+										head/kind
+										(case Atom (:set metadata (:eq? source[head/start] 64u8)))
+										(case _))
+
+									(if metadata.not?
+										(@doc "Quoted data heads and ordinary forms still count as one value.")
+										(then (:set count count.inc)))))
+
+							(:set depth depth.inc))
+						(case OpenBracket (:set depth depth.inc))
+						(case _
+							(if
+								(:and?
+									depth.eqz?
+									(:and?.not?
+										(:eq? token/start previous)
+										(:or?
+											(:eq? source[token/start] 46u8)
+											(:eq? source[token/start] 47u8))))
+								(@doc "Only an adjacent dot/path suffix continues the preceding operand token.")
+								(then (:set count count.inc)))))
+
+					(:set previous token/end)))
+
+			(if (:gt? count 2u32)
+				(@doc "Each operand after the first pair needs one binary intermediate.")
+				(then (return (:sub count 2u32))))
+
+			(return 0u32)))
+
+	(fn reserve_fold_prefix (params (nodes (mut []SourceNode)) (tails (mut []i32)) (parent i32) (index i32) (start u32) (end u32) (extra u32)) (returns i32)
+		(@doc "Reserve ordinary head/form pairs before operand rows; kind 132 marks only unfinished construction slots and is removed at the owning closer.")
+		(body
+			(call append_source_child
+				(&mut nodes)
+				(&mut tails)
+				parent
+				index
+				(call new_source_node 1u32 start end parent))
+			(let-mut row index.inc)
+			(let original_start nodes[parent.to-u32]/start)
+			(let-mut owner parent)
+
+			(for (let step) (range 0u32 extra)
+				(@doc "The outermost operation stays at its authored index and every intermediate precedes its children.")
+				(body
+					(call append_source_child
+						(&mut nodes)
+						(&mut tails)
+						owner
+						row
+						(call new_source_node 132u32 original_start end owner))
+					(:set owner row)
+					(:set row row.inc)
+					(call append_source_child
+						(&mut nodes)
+						(&mut tails)
+						owner
+						row
+						(call new_source_node 1u32 start end owner))
+					(:set row row.inc)))
+
+			(return row)))
+
+	(fn finish_fold (params (source &[]u8) (nodes (mut []SourceNode)) (tails (mut []i32)) (parent i32) (end u32)) (returns void)
+		(@doc "Attach two initial values to the innermost step, then one value per outer step; authored metadata stays on the original operation.")
+		(body
+			(let owner nodes[parent.to-u32])
+
+			(if owner/first_child.ltz?
+				(@doc "A malformed empty form has no fold prefix.")
+				(then (return)))
+
+			(let head nodes[owner/first_child.to-u32])
+			(let first head/next_sibling)
+
+			(if (:or? first.ltz? (:ne? nodes[first.to-u32]/kind 132u32))
+				(@doc "Ordinary binary and fixed-arity forms take the unchanged close path.")
+				(then (return)))
+
+			(let-mut child nodes[first.to-u32]/next_sibling)
+			(let-mut reserved nodes[first.to-u32])
+			(:set reserved/next_sibling -1i32)
+			(:set nodes first.to-u32 reserved)
+			(:set tails parent.to-u32 first)
+			(let-mut destination first)
+
+			(while true
+				(@doc "Finalize each reserved intermediate and locate the first pair's destination.")
+				(body
+					(let-mut intermediate nodes[destination.to-u32])
+					(:set intermediate/kind 40u32)
+					(:set intermediate/end end)
+					(:set nodes destination.to-u32 intermediate)
+					(let inner_head nodes[destination.to-u32]/first_child)
+					(let next nodes[inner_head.to-u32]/next_sibling)
+
+					(if next.ltz?
+						(@doc "The deepest step starts with its head only.")
+						(then (break)))
+
+					(:set destination next)))
+
+			(let-mut count 0u32)
+
+			(while child.not-ltz?
+				(@doc "Save the source successor before moving each complete subtree, never duplicating or evaluating an operand.")
+				(body
+					(let-mut item nodes[child.to-u32])
+					(let next item/next_sibling)
+					(let-mut target parent)
+
+					(if (:not? (call is_metadata_form &source &nodes item))
+						(@doc "Only ordinary values advance the fold; metadata remains attached once to its authored root.")
+						(then
+							(if (:not-lt? count 2u32)
+								(@doc "After the first binary pair, the accumulated result is the left operand of its parent.")
+								(then (:set destination nodes[destination.to-u32]/parent)))
+
+							(:set target destination)
+							(:set count count.inc)))
+
+					(:set item/parent target)
+					(:set item/next_sibling -1i32)
+					(call append_source_child (&mut nodes) (&mut tails) target child item)
+					(:set child next)))
+
+			(return)))
+
 	(fn check_source_region (params (source &[]u8) (offsets &[]i32) (regions &[]IndexRegion) (begin u32) (length u32) (expression bool)) (returns FormCheck)
 		(@doc `Validate a document root or exactly one ordinary expression in a bracket.
 
@@ -1455,6 +1625,25 @@
 										(:add
 											receiver_rows
 											(:mul 2u32 (call head_chain_steps &source start end))))))
+
+							(if (:and? needs_tag (:and? kind_is_atom metadata_depth.ltz?))
+								(@doc "Count a binary pair for every extra ordinary operand of a flat scalar base; raw source capacity remains unchanged.")
+								(then
+									(let base (call head_chain_base_end &source start end))
+
+									(if (:gtz? (call fold_operation &source start base))
+										(@doc "Fixed-arity operations do not scan or reserve fold storage.")
+										(then
+											(:set
+												receiver_rows
+												(:add
+													receiver_rows
+													(:mul
+														2u32
+														(call fold_extra_operands
+															&source
+															end
+															length))))))))
 
 							(if (:and? kind_is_atom metadata_depth.ltz?)
 								(@doc "Only unquoted atoms outside metadata can introduce receiver shorthand.")
@@ -3711,6 +3900,11 @@
 					(if kind_is_close_paren
 						(@doc "A closer splices any method operand and finalizes the original span.")
 						(then
+							(if normalize
+								(@doc "Distribute written operands over the reserved binary spine only after every subtree is complete.")
+								(then
+									(call finish_fold &source (&mut nodes) (&mut tails) parent end)))
+
 							(let open nodes[parent.to-u32])
 
 							(if normalize
@@ -3958,6 +4152,36 @@
 																	start
 																	end))))
 													(:set end base)))))
+
+									(if
+										(:and?
+											normalize
+											(:and? head (:and? kind_is_atom metadata.ltz?)))
+										(@doc "Reserve the complete left spine in preorder before writing any authored operand subtree.")
+										(then
+											(if (:gtz? (call fold_operation &source start end))
+												(@doc "Only a flat scalar base can own synthetic binary intermediates.")
+												(then
+													(let extra
+														(call fold_extra_operands
+															&source
+															cursor
+															length))
+
+													(if extra.gtz?
+														(@doc "Binary spellings use the unchanged ordinary builder.")
+														(then
+															(:set
+																index
+																(call reserve_fold_prefix
+																	(&mut nodes)
+																	(&mut tails)
+																	parent
+																	index
+																	start
+																	end
+																	extra))
+															(continue)))))))
 
 									(let-mut word (call invalid_receiver_word))
 									(let-mut bare_shared false)

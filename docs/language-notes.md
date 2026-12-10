@@ -1928,3 +1928,19 @@ queries or malformed responses preserve all selected inputs. An empty change
 selection succeeds without semantic formatting work. Imported dependencies may
 still need checking for changed roots. The Git subset cannot refresh complete
 project caller metadata or supply the complete-project numeric rewrite proof.
+
+### Flat scalar operations
+
+Colon forms for integer `add`, `sub`, `mul`, `div`, `and`, `or`, `xor`, checked
+`add-checked`, `sub-checked`, `mul-checked`, and Boolean `and?`/`or?` (including
+legacy aliases) accept two or more operands. Each flat form is a binary left
+fold: `(:sub a b c)` means `(:sub (:sub a b) c)`. Typed forms follow the same
+rule. Unary result-head suffixes apply to the complete fold.
+
+Each operand is evaluated once in authored order. Each binary step completes
+before the next operand is evaluated, including overflow/division checks.
+Boolean folds keep the existing short-circuit behavior while checking every
+operand statically. Exact types and widths are unchanged; there are no empty
+identities, unary folds, implicit widening, or Boolean xor. Metadata belongs
+once to the authored outer operation. Right-nested subtraction, division and
+checked arithmetic retain their distinct grouping and failure behavior.
