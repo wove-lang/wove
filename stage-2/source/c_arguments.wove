@@ -38,6 +38,7 @@
 			(nullable_reference bool)
 			(owner_mode u8)
 			(nullable bool)
+			(nonnull bool)
 			(nullable_count i32)))
 
 	(struct CArguments
@@ -97,6 +98,7 @@
 	(let callback_type_name "fn-type")
 	(let null_directive "c-ext-null")
 	(let nullable_directive "c-ext-nullable")
+	(let nonnull_directive "c-ext-nonnull")
 	(let nullable_zero_directive "c-ext-nullable-when-zero")
 	(let init_directive "c-ext-init")
 	(let init_always_directive "c-ext-init-always")
@@ -322,6 +324,7 @@
 					(nullable_reference nullable_reference)
 					(owner_mode owner_mode)
 					(nullable false)
+					(nonnull false)
 					(nullable_count -1i32)
 					(literal_count 0u32)))))
 
@@ -579,6 +582,7 @@
 					(nullable_reference prior/nullable_reference)
 					(owner_mode prior/owner_mode)
 					(nullable prior/nullable)
+					(nonnull prior/nonnull)
 					(nullable_count prior/nullable_count)
 					(literal_count resolved_literal)))
 
@@ -949,6 +953,7 @@
 									(nullable_reference slot/nullable_reference)
 									(owner_mode owner_mode)
 									(nullable true)
+									(nonnull slot/nonnull)
 									(nullable_count slot/nullable_count)
 									(literal_count slot/literal_count)))))
 
@@ -981,6 +986,58 @@
 				(then (return (call checked_c_arguments 0i32 extents count false 0i32))))
 
 			(return (call checked_c_arguments count extents 0i32 false 0i32))))
+
+	(fn read_c_nonnull (params (source &[]u8) (nodes &[]SourceNode) (first i32) (directive SourceNode) (begin i32) (contracts (mut []CArgument))) (returns CArguments)
+		(@doc "Bind independent original-byte-backing requirements without changing any native argument adaptation.")
+		(body
+			(if begin.ltz?
+				(@doc "The authored requirement must name at least one visible formal.")
+				(then (return (call c_argument_error_at directive))))
+
+			(let-mut row begin)
+
+			(while row.not-ltz?
+				(@doc "A formal is named once; later extent or pointer directives preserve this fact.")
+				(body
+					(let name nodes[row.to-u32])
+					(let formal (call find_named_c_formal &source &nodes first name))
+
+					(if formal/position.ltz?
+						(@doc "Keep malformed or unknown names at their original declaration operand.")
+						(then (return (call c_formal_reference_error formal))))
+
+					(let type nodes[formal/type_node.to-u32])
+
+					(if (:eq? (call c_byte_slice_type &source &nodes type false) 0u32)
+						(@doc "Only existing shared or exclusive variable u8 descriptors enter this bounded slice.")
+						(then (return (call c_argument_error_at type))))
+
+					(let slot contracts[formal/position.to-u32])
+
+					(if slot/nonnull
+						(@doc "Repeated facts reject rather than producing duplicate checks or ambiguous metadata.")
+						(then (return (call c_argument_error_at name))))
+
+					(:set
+						contracts
+						formal/position.to-u32
+						(CArgument:new
+							(mode slot/mode)
+							(size slot/size)
+							(count slot/count)
+							(literal_count slot/literal_count)
+							(init_statuses slot/init_statuses)
+							(integer slot/integer)
+							(scalar_ref slot/scalar_ref)
+							(record_reference slot/record_reference)
+							(nullable_reference slot/nullable_reference)
+							(owner_mode slot/owner_mode)
+							(nullable slot/nullable)
+							(nonnull true)
+							(nullable_count slot/nullable_count)))
+					(:set row name/next_sibling)))
+
+			(return (call checked_c_arguments 0i32 0i32 0i32 false 0i32))))
 
 	(fn read_c_nullable_zero (params (source &[]u8) (nodes &[]SourceNode) (first i32) (directive SourceNode) (begin i32) (contracts (mut []CArgument))) (returns CArguments)
 		(@doc "Bind conditional nullability to a typed view and one by-value integer formal, retaining identity until all bounds are read.")
@@ -1043,6 +1100,7 @@
 					(nullable_reference slot/nullable_reference)
 					(owner_mode slot/owner_mode)
 					(nullable true)
+					(nonnull slot/nonnull)
 					(nullable_count bound/position)))
 			(return (call checked_c_arguments 0i32 0i32 0i32 false 0i32))))
 
@@ -1132,6 +1190,7 @@
 							(nullable_reference slot/nullable_reference)
 							(owner_mode slot/owner_mode)
 							(nullable slot/nullable)
+							(nonnull slot/nonnull)
 							(nullable_count slot/nullable_count)
 							(literal_count slot/literal_count)))
 					(:set row name/next_sibling)))
@@ -1390,6 +1449,11 @@
 
 			(if null
 				(then (return (call checked_c_arguments 0i32 0i32 0i32 false 0i32))))
+
+			(if (call matches_pragma &source name &nonnull_directive)
+				(@doc "The backing requirement is independent of adaptation order and never changes the native ABI.")
+				(then
+					(return (call read_c_nonnull &source &nodes first node begin (&mut contracts)))))
 
 			(if (call matches_pragma &source name &nullable_zero_directive)
 				(@doc "A zero-count policy composes with its array bound in either metadata order.")
@@ -1685,6 +1749,33 @@
 								(@doc "Literal bounds, different formals and count adaptations remain separate contracts.")
 								(then (return (call c_argument_error_at type))))))
 
+					(if slot/nonnull
+						(@doc "After bounds bind, require an original u8 descriptor on a fixed present native argument.")
+						(then
+							(let bounded
+								(:or?
+									(call is_c_bytes_mode mode)
+									(:or?
+										(call is_c_array_mode mode)
+										(:and?
+											(call is_c_extent_mode mode)
+											(call is_c_void_pointer_mode mode)))))
+
+							(if
+								(:or?
+									(:or?
+										bounded.not?
+										(:eq?
+											(call c_byte_slice_type &source &nodes type false)
+											0u32))
+									(:or?
+										slot/nullable
+										(:or?
+											slot/nullable_count.not-ltz?
+											(:or? arguments/macro arguments/variadic.nez?))))
+								(@doc "Absence policies, scratch, owners, other elements and unsupported call shapes remain separate contracts.")
+								(then (return (call c_argument_error_at type))))))
+
 					(if slot/nullable
 						(@doc "Give each nullable conversion its exact native argument mode.")
 						(then
@@ -1740,6 +1831,7 @@
 											(nullable_reference slot/nullable_reference)
 											(owner_mode slot/owner_mode)
 											(nullable true)
+											(nonnull slot/nonnull)
 											(nullable_count slot/nullable_count)
 											(literal_count slot/literal_count)))))))
 

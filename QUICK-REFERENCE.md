@@ -236,6 +236,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Native scoped output | `(out (mut Cursor) (from input) (writes always))` replaces an initialized `(&mut cursor)`; `(writes maybe)` retains both possible lenders. `c-ext-nullable out` permits native `null`. |
 | Native inline field | `(struct Record (c-type "NativeRecord") (fields (words ([] Sample 4))))`; immediate `len`/`get`/`set`, no escaping view. |
 | Byte access | `(@pragma (c-ext-bytes buffer count))`; `c-ext-bytes-nonpositive buffer count` checks zero accessed bytes for a nonpositive count. |
+| Non-null byte backing | `(c-ext-nonnull buffer)` or `(c-ext-nonnull left right)` requires original bounded `u8` backing even at zero count; extent and permissions stay unchanged. |
 | Native record argument | `(params (value Pair))`; pass a complete non-owning native record by value under its declared C ABI. |
 | C-string parameter | `(@pragma (c-ext-cstr path))` on the bridge function. |
 | Terminated original input | `(@pragma (c-ext-cstr-view text))`; shared `u8` or authored native `char` view contains NUL within its extent. Add `c-ext-nullable` for explicit absence. |
