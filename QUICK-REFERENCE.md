@@ -246,6 +246,9 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Read diagnostics after initialization | `(c-ext-init-read object)` on a fixed native function’s `&Storage` formal permits reads after a completed successful or failed initialization attempt; add `c-ext-nullable` for explicit `null`. |
 | Managed native scalar field | Combine native `struct` fields with `c-ext-owned ... storage`; `owner/field` reads the declared scalar from the active native object. |
 | Native array call bound | `(c-ext-array buffer COUNT)` accepts a literal, integer parameter or selected native integer constant. Parameter names win; imported constant aliases keep the original C name. Present capacity is checked before C without narrowing. Add `(c-ext-nullable buffer)` on a fixed prototype to also accept explicit `null`. |
+| Native element width | `(c-ext-element-size buffer width)` checks the original integer `width` against target-native element size. |
+| Readonly callback sources | `(c-ext-callback-source compare (object key) (element buffer))` names ordered outer sources for exact readonly callback inputs. |
+| Explicit zero-access promise | `(c-ext-array-zero-access buffer)` promises no access through `buffer` and no callback invocation when its named count is zero; only then may its element-width check be conditional. |
 | Null only at zero count | Pair `(c-ext-nullable-when-zero buffer count)` with `(c-ext-array buffer count)` on a fixed prototype. The same by-value integer formal must be zero for explicit null; present views retain capacity and loan checks. |
 | Helper borrows | `&Sample` / `(mut Sample)` lend an exact native value or owner; forward with `&` / `&mut`. |
 | Shared handle result | `(returns &File (from source))` borrows an exact shared `source` formal; retain immutably or forward with the original lender loan. |

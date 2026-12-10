@@ -1117,6 +1117,50 @@ still apply to the concrete signature. In particular, ordinary shared scalar
 loans retain their fixed-function requirement. Specialization does not select
 a C dialect or make an unavailable native interface available.
 
+A fixed synchronous native operation can associate each ordered readonly callback
+input with an original outer source formal:
+
+```wove
+(@pragma (c-ext-array data count) (c-ext-callback-sync compare)
+    (c-ext-callback-source compare (object key) (element data))
+    (c-ext-element-size data width))
+```
+
+Each `(object key)` names one native named-reference formal; each
+`(element data)` names an existing typed-array formal with a declared element-size
+relationship. The number and order of roles must match the complete readonly
+callback signature. After specialization, each pointee has exactly the source's
+canonical type. A key type may differ from the array element type. Equal C
+spellings or byte widths do not replace nominal identity. Duplicate, unknown,
+missing and incompatible relationships are rejected at their authored operands.
+
+The trusted source promise supplies a nonnull, aligned, live, initialized object
+from that source for each receiver invocation. The original source loans remain
+active for the whole native call; readonly callback children may alias and end
+with each invocation. They grant no mutable, stored, retained, dynamic, worker,
+whole-array or returned access. Ordinary argument evaluation, permissions,
+logical subview bounds and native operands remain unchanged.
+
+`(c-ext-element-size data width)` requires an original by-value integer width
+formal and checks it against the target-native size of the exact eligible
+element. The check preserves sign and high bits and follows the original array
+bound check before native entry. It does not replace the raw width or count.
+By default it also applies at zero count. The additional explicit promise
+`(c-ext-array-zero-access data)` means that when this array's named count is zero,
+native code neither accesses any object through `data` nor invokes any callback.
+Only that promise suppresses this width equality at zero. Other count, pointer,
+initialization and lifetime obligations remain independent. Named mutable count
+loans use their existing once-read input snapshot; native post-call mutation of
+that count remains visible. Conditional nullable-array/mutable-count composition
+and literal or constant zero policies are not supported by this first form.
+
+These are trusted native contracts, not C-header or runtime pointer-membership
+audits. Synchronous means every invocation completes before the native operation
+returns; it does not imply thread affinity or arbitrary callback thread safety.
+Nested and joined native entry still obey the existing receiver/runtime rules.
+No result projection or standard collection provider is implied by these input
+relationships.
+
 Bridge declarations are trusted 100%, for bundled and user bridges alike. Wove checks
 calls, types, arity, ownership, and lifetimes against the declared Wove bridge.
 Native type spellings are opaque. It does not compare bridge declarations with
