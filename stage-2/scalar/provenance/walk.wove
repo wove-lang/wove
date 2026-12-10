@@ -11,15 +11,15 @@
 	(use wove-file "../../ir/expression/kinds.wove" (only (value c_null_argument_kind) (value match_value) (value enum_constructor) (value array_push_kind) (value conditional_value) (value array_replace_kind) (value fixed_replace_kind) (value optional_view_unwrap)))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../flow.wove" (only (type ScalarStatement)))
-	(use wove-file "../records.wove" (only (type ScalarRecord) is_shared_wove_reference find_shared_native_owner_borrow is_exclusive_carrier record_receiver_type))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_shared_wove_reference is_exclusive_carrier record_receiver_type))
 	(use wove-file "../records.wove" (only is_scoped_native_value is_optional_readonly_view))
 	(use wove-file "./inline/shapes.wove" (only inline_argument inline_shape_count))
 	(use wove-file "./inline/values.wove" (only complete_inline_actual))
 	(use wove-file "./reference.wove" (only checked_reference_payload))
 	(use wove-file "./values.wove" (only provenance_value))
-	(use wove-file "../owners.wove" (only is_owner_take))
+	(use wove-file "../owners.wove" (only is_owner_take native_handle_consume_kind))
 	(use wove-file "../native_owner_types.wove" (only is_native_owner))
-	(use wove-file "../descriptor/origin.wove" (only owner_loan_origin))
+	(use wove-file "../descriptor/origin.wove" (only native_handle_operation_origin))
 	(use wove-file "../syntax.wove" (only (type EntryRead) entry_at scalar_operator))
 	(use wove-file "../conditional.wove" (only is_pending_value))
 	(use wove-file "../loans.wove" (only checked_access_conflict loan_conflict_at))
@@ -67,9 +67,9 @@
 			(if
 				(:or?
 					remaining.eqz?
-					(:or?
-						(:or? site.ltz? (:not-lt? site.to-u32 nodes.len))
-						(:not-lt? site.to-u32 expressions.len)))
+					site.ltz?
+					(:not-lt? site.to-u32 nodes.len)
+					(:not-lt? site.to-u32 expressions.len))
 				(@doc "An invalid canonical edge or cyclic expression cannot authorize an unknown operation or recurse without a bound.")
 				(then (return (call entry_at (struct:alloc SourceNode) -1i32 24u32))))
 
@@ -196,21 +196,19 @@
 
 					(if
 						(:and?
-							(:eq? row/kind 58u32)
-							(:and?
-								(call is_native_owner expressions[operand.to-u32]/type)
-								(:nez?
-									(call find_shared_native_owner_borrow
-										&records
-										expressions[operand.to-u32]/type))))
-						(@doc "A registered shared pointer-owner result operation evaluates an original native Owner place, not a retaining value of its opaque contents. Its canonical access and genuine root lease remain checked at the loan operation; no unknown pointee temporary is fabricated for the place operand.")
+							(:or?
+								(:eq? row/kind 58u32)
+								(:eq? row/kind (call native_handle_consume_kind)))
+							(call is_native_owner expressions[operand.to-u32]/type))
+						(@doc "An already checked handle borrow or native consuming handoff evaluates its original Owner place, not an implicit snapshot of opaque resource contents. The operation retains its semantic access check; a separate returned-handle carrier registration is not permission for this call-scoped place role.")
 						(then
 							(let origin
-								(call owner_loan_origin
+								(call native_handle_operation_origin
 									&expressions
 									&records
 									site
-									expressions[operand.to-u32]/type))
+									expressions[operand.to-u32]/type
+									row/kind))
 							(if (:eq? origin/status 2u32)
 								(then (:set operand_consumer -1i32)))))
 
@@ -231,7 +229,8 @@
 					(if
 						(:or?
 							(call is_temporary_carrier_borrow row)
-							(:or? (:eq? row/kind 52u32) (:eq? row/kind borrowed_field_view_kind)))
+							(:eq? row/kind 52u32)
+							(:eq? row/kind borrowed_field_view_kind))
 						(@doc "Field spellings are not evaluated, and a materialized subslot borrow has one actual root operand rather than the field path's source siblings. A growth receiver precedes its separately checked value.")
 						(then (set operand -1i32))
 						(else
@@ -248,7 +247,8 @@
 			(if
 				(:and?
 					(:eq? row/kind 52u32)
-					(:and? row/first.not-ltz? (:lt? row/first.to-u32 expressions.len)))
+					row/first.not-ltz?
+					(:lt? row/first.to-u32 expressions.len))
 				(@doc "Even an origin-free scalar or readonly captured field requires a current complete Carrier place. A moved-from parent or an old immutable payload cannot become an unreported unknown inside a later pure consumer.")
 				(then
 					(let receiver expressions[row/first.to-u32])
@@ -288,6 +288,28 @@
 					(&mut context)))
 			(if access/present
 				(then (return (call loan_conflict_at node access))))
+
+			(if (:eq? row/kind (call native_handle_consume_kind))
+				(@doc "The checked native consuming argument transfers the original resource pointer under its existing lifecycle contract. After its actual access check, release this operation's operand temporaries without publishing or retaining a fictitious Wove value for opaque resource contents.")
+				(then
+					(let origin
+						(call native_handle_operation_origin
+							&expressions
+							&records
+							site
+							row/type
+							row/kind))
+
+					(if (:or? (:not? (call is_native_owner row/type)) (:ne? origin/status 2u32))
+						(@doc "A native handoff still requires the exact original checked Owner place; arbitrary pointer values and unsupported operations do not acquire a lifecycle transfer.")
+						(then (return (call entry_at node -1i32 24u32))))
+
+					(if (:not? (call retain_completed_provenance (&mut context) site -1i32 0u32))
+						(@doc "Publish no retained value and retire only this completed handoff's operands, leaving earlier caller operands and actual handle loans live until their own consumer completes.")
+						(then (return (call entry_at node -1i32 24u32))))
+
+					(return (call entry_at node site 0u32))))
+
 			(let exchange
 				(:and?
 					(call is_shared_wove_reference &records row/type)
@@ -313,9 +335,9 @@
 			(if
 				(:or?
 					exchange
-					(:or?
-						(:or? (:eq? row/kind 40u32) (:eq? row/kind 74u32))
-						(:eq? row/kind array_push_kind)))
+					(:eq? row/kind 40u32)
+					(:eq? row/kind 74u32)
+					(:eq? row/kind array_push_kind))
 				(@doc "The checked store's receiver/index/value have now all evaluated. Retain every possible heap capture or update the current inline place only after destination lifetime proof.")
 				(then
 					(let-mut destination row/first)
@@ -435,23 +457,23 @@
 					(if
 						(:or?
 							result/known.not?
-							(:or?
-								payload/known.not?
-								(:not?
-									(call complete_inline_actual
-										&context/values
-										&context/carrier_shapes/inline_shapes
-										&records
-										inline/schema
-										payload/value
-										depth))))
+							payload/known.not?
+							(:not?
+								(call complete_inline_actual
+									&context/values
+									&context/carrier_shapes/inline_shapes
+									&records
+									inline/schema
+									payload/value
+									depth)))
 						(@doc "Only this exact original checked argument/receiver association requests the complete-target boundary; unrelated equal-typed pointer caches supply no payload.")
 						(then (return (call entry_at node -1i32 24u32))))))
 
 			(if
 				(:and?
 					(:eq? row/word output_unwrap_read_use)
-					(:and? (:eq? row/kind optional_view_unwrap) result/known.not?))
+					(:eq? row/kind optional_view_unwrap)
+					result/known.not?)
 				(@doc "A failed original-output payload read cannot disappear when a later origin-free scalar consumes it.")
 				(then (return (call entry_at node -1i32 24u32))))
 
@@ -463,14 +485,11 @@
 				(then
 					(let fact (call provenance_value &context/values result/value))
 
-					(if
-						(:or?
-							result/known.not?
-							(:or? fact/checked_shape.not? (:ne? fact/type row/type)))
+					(if (:or? result/known.not? fact/checked_shape.not? (:ne? fact/type row/type))
 						(@doc "The caller proves initialization, exact representation and complete captured obligations before the actual value is consumed.")
 						(then (return (call entry_at node -1i32 24u32))))))
 
-			(if (:and? context/raw_formals/enabled (:and? (:eq? row/kind 2u32) result/known.not?))
+			(if (:and? context/raw_formals/enabled (:eq? row/kind 2u32) result/known.not?)
 				(@doc "A current raw formal capability is mandatory even when its consuming operation returns an origin-free scalar. Unknown or suspended authority cannot disappear after a pure consumer releases the operand.")
 				(then
 					(let formal (call raw_grant_formal &context/raw_formals row/target))
