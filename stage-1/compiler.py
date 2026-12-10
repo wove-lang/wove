@@ -299,6 +299,7 @@ class NativeFunction:
 	params: tuple[tuple[str, Type], ...]
 	result: Type
 	byte_extents: tuple[tuple[int, int | None, int], ...]
+	nonnull_bytes: tuple[int, ...]
 	c_strings: tuple[int, ...]
 	null_only: frozenset[int]
 	nullable: frozenset[int]
@@ -1537,6 +1538,10 @@ class FunctionEmitter:
 			element = c_type(kind.element)
 			self.emit_line(f"wvrt_check_c_array_native({view}, sizeof({element}), {length}, {site});")
 			actuals[buffer] = f"{values[buffer]}.wvrt_items"
+		# Keep authored original backing checks after every existing extent check.
+		for index in callee.nonnull_bytes:
+			arg_line = sites[index]
+			self.emit_line(f"wvrt_check_c_nonnull_byte_pointer({values[index]}.wvrt_items, -1, {arg_line}, {arg_line});")
 		converted = []
 		# Every converted string uses a byte view and its own source location.
 		for index in callee.c_strings:
@@ -3184,6 +3189,7 @@ class NativeDeclarations:
 			for name in constants):
 			raise SourceError(node.line)
 		extents = {}
+		nonnull = set()
 		arrays = {}
 		strings = set()
 		vectors = set()
@@ -3201,6 +3207,14 @@ class NativeDeclarations:
 			# The trusted bridge supplies the binding; Clang owns availability and native prototypes.
 			if pragma.tag in ("c-ext-optional", "c-ext-prototype"):
 				form(pragma, arity=0)
+				continue
+			# Model only the original-byte descriptor contract consumed by compiler source.
+			if pragma.tag == "c-ext-nonnull":
+				names = tuple(map(identifier, pragma.operands))
+				# Fixed-input bridge names must identify the seed's existing byte views.
+				if not names or any(parameters.get(name) not in (_BYTE_VIEW, _MUT_BYTE_VIEW) for name in names):
+					raise SourceError(pragma.line)
+				nonnull.update(names)
 				continue
 			# A macro uses its declared scalar inputs but contributes no addressable prototype.
 			if pragma.tag == "c-ext-macro":
@@ -3316,6 +3330,9 @@ class NativeDeclarations:
 			isinstance(kind, BufferType) and name not in adapted for name, kind in parameters.items()
 		):
 			raise SourceError(node.line)
+		# A non-null fact composes with the consumed byte extent instead of creating an adapter.
+		if not nonnull.issubset(extents):
+			raise SourceError(node.line)
 		# Hidden constants supply the fixed native call prefix, before any named variadic operand.
 		if variadic_start is not None and any(positions[name] >= variadic_start for name in constants):
 			raise SourceError(node.line)
@@ -3341,6 +3358,7 @@ class NativeDeclarations:
 		return NativeFunction(
 			c_name=symbol, params=tuple(parameters.items()), result=result,
 			byte_extents=tuple(extents.values()),
+			nonnull_bytes=tuple(positions[name] for name in parameters if name in nonnull),
 			c_strings=tuple(positions[name] for name in parameters if name in strings),
 			null_only=frozenset(positions[name] for name in null_only),
 			nullable=frozenset(positions[name] for name in nullable),

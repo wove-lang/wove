@@ -69,6 +69,10 @@ at zero count; owned empty views may supply it, while NULL-backed empty views
 fail before native entry. Counts, the full character operand and the call-scoped
 `memmem` needle are preserved. Native headers select extension availability.
 Pointer null predicates do not grant positions, extents or pointee access.
+The original byte arguments of `memcmp` and Linux `explicit_bzero` also require
+non-null backing at zero count. `strxfrm` and `strxfrm_l` retain their explicit
+zero-capacity destination query exception. Byte extents alone do not turn one
+native API's pointer contract into a rule for unannotated user bridges.
 
 Conversion companions that omit end pointers remain removed. This batch does
 not activate wide-character searches, tokenizers, mutable pointer access or
