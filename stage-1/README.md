@@ -89,7 +89,7 @@ extents and canonical lowering retain their existing restrictions; arbitrary
 value postfixes and generic/layout capabilities are not added to the seed.
 
 Flat colon operations in the compiler-needed arithmetic and Boolean subset accept
-at least two operands. They normalize to binary left folds before lowering:
+at least two operands. Their family resolves once, then they normalize to typed binary left folds:
 `(:sub a b c)` means `(:sub (:sub a b) c)`. This preserves operand evaluation,
 intermediate arithmetic, and Boolean short-circuit order. Metadata belongs to
 the authored outer operation. Existing type and operation coverage is unchanged.

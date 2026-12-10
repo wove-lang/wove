@@ -1781,6 +1781,8 @@ class FunctionEmitter:
 		# Nullary nominal values use their own type rather than entering scalar or record dispatch.
 		if variant is not None:
 			return variant
+		colon_form = (isinstance(node, Form) and not isinstance(node, IndexedReceiver)
+			and ":" in node.tag and "." not in node.tag)
 		node = self.access_form(node)
 		if isinstance(node, Atom) and not node.quoted and node.text in ("true", "false"):
 			node = value_form(node)
@@ -1805,6 +1807,17 @@ class FunctionEmitter:
 			return binding.value
 
 		expr = node = value_form(node)
+		family, separator, operation = expr.tag.partition(":")
+		eligible = operation in ({"and", "or"} if family == BOOL else
+			{"add", "sub", "mul", "div", "and", "or", "xor"})
+		# Resolve an inferred family once before folding; typed intermediate steps avoid repeated prefix probes.
+		if colon_form and separator and eligible and len(expr.operands) > 2 and (family == BOOL or family in SCALAR_LIMITS):
+			left, right, *rest = expr.operands
+			fold = replace(expr, operands=(left, right), metadata=())
+			# Each binary step finishes before its next operand; only the outer operation owns metadata.
+			for operand in rest[:-1]:
+				fold = replace(fold, operands=(fold, operand))
+			return self.expression(replace(expr, operands=(fold, rest[-1])))
 		# The trusted seed lowers only the retained loader's existing worker operations.
 		if expr.tag.startswith("worker:"):
 			return worker_expression(self, expr)
