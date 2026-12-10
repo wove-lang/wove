@@ -190,6 +190,24 @@ a null result retains its conservative output loan. See the
 Static calendar record invalidation and POSIX timer lifecycles retain their
 separate validation requirements.
 
+## Caller-owned stdio input
+
+`fgets` and `fgetws` preserve their original mutable `Char`/`WChar` buffer,
+explicit native `int` capacity and borrowed `File`. Their `CharCursor` and
+`WCharCursor` results retain only the buffer, including native null. Stream
+loans end with the call, so closing the unrelated stream does not release or
+invalidate the caller buffer's loan. Preserve native errno, EOF/error flags,
+stream orientation and locale conversion behavior. Failed output contents
+and termination remain governed by the native outcome; the bridge does not
+allocate a string snapshot or treat embedded NUL data as an early return.
+See [POSIX fgets](https://man7.org/linux/man-pages/man3/fgets.3p.html) and
+[fgetws](https://man7.org/linux/man-pages/man3/fgetws.3p.html).
+
+The generic handle-loan composition is tracked in
+[issue #2786](https://github.com/wove-lang/wove/issues/2786). The separate
+native-owner constructor-component gap in
+[issue #2789](https://github.com/wove-lang/wove/issues/2789) remains open.
+
 <a id="archived-disabled-material"></a>
 
 ## Other unsupported native contracts
