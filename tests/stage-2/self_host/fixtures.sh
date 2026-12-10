@@ -83,7 +83,7 @@ mv "$work/live-template" "$new_asset"
 
 # The source transport discovers imports added outside its original file closure.
 scanner="$output/stage-2/source_scan"
-scanner_unit="$output/stage-2/.wovec-cache/default/source_scan/bin/modules"
+scanner_unit=stage-2/.wovec-cache/default/source_scan/bin/modules
 scanner_provider='tests/stage-2/new/nested/scanner provider.wove'
 scanner_importer=stage-2/source/expectations.wove
 absolute=$(pwd -P)
@@ -96,10 +96,16 @@ add_scanner_import() {
 	cp "$work/scanner-importer" "$scanner_importer"
 }
 
-# Absolute output paths must preserve prior artifacts when an active import is absent.
+# Both output spellings must preserve prior artifacts when an active import is absent.
 check_missing_scanner_import() {
 	if build_fixture "BUILD_DIR=$absolute/$output" "$absolute/$scanner" > "$work/scanner-failure" 2>&1; then
 		printf 'scanner accepted a missing transitive import\n' >&2
+		exit 1
+	fi
+	check_missing_location "$work/scanner-failure" "$scanner_importer"
+	check_unchanged
+	if build_fixture "$scanner" > "$work/scanner-failure" 2>&1; then
+		printf 'relative scanner accepted a missing transitive import\n' >&2
 		exit 1
 	fi
 	check_missing_location "$work/scanner-failure" "$scanner_importer"
@@ -113,13 +119,33 @@ sleep 1
 add_scanner_import "$scanner_provider"
 build_fixture "$scanner"
 "$scanner"
-products="stage-2/source_scan stage-2/.wovec-cache/default/source_scan/bin/modules"
+products="stage-2/source_scan stage-2/source_scan.d $scanner_unit"
 save_products
 sleep 1
 cp stage-2/text/boolean.wove "$scanner_provider"
 build_fixture "$scanner"
-"$python" "$retained_checks" newer "$scanner_unit" "$work/before/stage-2/.wovec-cache/default/source_scan/bin/modules"
-"$python" "$retained_checks" different "$scanner_unit" "$work/before/stage-2/.wovec-cache/default/source_scan/bin/modules"
+"$scanner"
+save_products
+build_fixture "$scanner"
+check_unchanged
+
+# Invalid active source must be adopted even when its import selects no bindings.
+cp "$scanner_provider" "$work/scanner-valid"
+sleep 1
+printf '\n(\n' >> "$scanner_provider"
+if build_fixture "$scanner" > "$work/scanner-failure" 2>&1; then
+	printf 'scanner accepted a malformed transitive import\n' >&2
+	exit 1
+fi
+check_missing_location "$work/scanner-failure" "$scanner_provider" 10
+check_unchanged
+cp "$work/scanner-valid" "$scanner_provider"
+
+# A missing sidecar regenerates through the public compiler with the current absolute target binding.
+rm "$scanner.d"
+build_fixture "BUILD_DIR=$absolute/$output" "$absolute/$scanner"
+test -s "$scanner.d"
+"$scanner"
 save_products
 build_fixture "$scanner"
 check_unchanged
@@ -145,8 +171,8 @@ hash=stage-2/hashing/fnv1a
 json=stage-2/json/utf8
 hash_unit=stage-2/hashing/.wovec-cache/default/fnv1a/bin/modules
 json_unit=stage-2/json/.wovec-cache/default/utf8/bin/modules
-hash_products="$hash $hash_unit"
-json_products="$json $json_unit"
+hash_products="$hash $hash.d $hash_unit"
+json_products="$json $json.d $json_unit"
 products="$hash_products $json_products"
 build_fixture "$output/$hash" "$output/$json"
 save_products
@@ -155,24 +181,38 @@ check_unchanged
 utility_importer=stage-2/hashing/fnv1a.wove
 utility_provider=stage-2/hashing/incremental/nested/provider.wove
 mkdir -p "$(dirname "$utility_provider")"
-cp stage-2/text/boolean.wove "$utility_provider"
+cat > "$utility_provider" <<'WOVE'
+(module incremental_hash_seed
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(let incremental_seed 0x811c9dc5u32))
+WOVE
+cp "$utility_provider" "$work/utility-valid"
 sleep 1
-sed '/(let fnv1a_seed/i\
-	(use wove-file "./incremental/nested/provider.wove" (only))
-' "$utility_importer" > "$work/utility-importer"
+sed -e '/(let fnv1a_seed/i\
+	(use wove-file "./incremental/nested/provider.wove" (only (value incremental_seed)))
+' -e 's/(let fnv1a_seed 0x811c9dc5u32)/(let fnv1a_seed incremental_seed)/' "$utility_importer" > "$work/utility-importer"
 cp "$work/utility-importer" "$utility_importer"
 build_fixture "$output/$hash" "$output/$json"
-cp -Rp "$output/$hash_unit" "$work/hash-before"
+"$output/$hash"
 sleep 1
-cp stage-2/c/identifiers.wove "$utility_provider"
+sed 's/0x811c9dc5u32/0u32/' "$work/utility-valid" > "$utility_provider"
 build_fixture "$output/$hash" "$output/$json"
-"$python" "$retained_checks" different "$output/$hash_unit" "$work/hash-before"
-# Conservative shared prerequisites may rebuild JSON; its complete products must remain equal.
+status=0
+"$output/$hash" || status=$?
+test "$status" -eq 1
+# An unrelated product reuses its exact retained files, timestamps and executable.
 for product in $json_products; do
-	"$python" "$retained_checks" equal "$output/$product" "$work/before/$product"
+	"$python" "$retained_checks" same "$output/$product" "$work/before/$product"
 done
+sleep 1
+cp "$work/utility-valid" "$utility_provider"
+build_fixture "$output/$hash" "$output/$json"
+"$output/$hash"
 products="$hash_products $json_products"
 save_products
+build_fixture "$output/$hash" "$output/$json"
+check_unchanged
 sleep 1
 mv "$utility_provider" "$work/utility-provider"
 if build_fixture "$output/$hash" > "$work/utility-failure" 2>&1; then
