@@ -109,11 +109,17 @@ bounds or position authority. Native alias-output declarations retain their
 separate readonly source admission. The reduced actual `memset` user bridge is
 covered by `tests/stage-2/cli/native/scoped-native-mutable/native-memset.wove`.
 
-Bundled `memcpy`, `memmove` and `memset` remain pending dedicated native member
-coverage. Each must preserve its original destination-pointer result and every
-operand; ordinary Wove loans also restrict overlapping `memmove` views. A void
-result, source-derived loan, readonly destination or hidden operand would
-change these native APIs.
+Bundled `memcpy(destination, source, count)`, `memmove(destination, source,
+count)` and `memset(destination, character, count)` preserve every native operand
+and return `MemoryCursor (from destination)`. Counts use native `Size`, and the
+fill character retains its full `i32` value for native unsigned-byte conversion.
+Original byte extents and non-null backing are checked before entry, including
+zero count. Copy-source loans end with the call. The native member/profile
+controls live in `tests/stage-2/cli/native/memory-write/`.
+
+Ordinary Wove exclusive/shared loans continue to restrict overlapping `memmove`
+views. These declarations do not add overlapping-view authority, mutable
+pointer access, cursor positions or view recovery.
 
 ## Actual descriptor control
 
