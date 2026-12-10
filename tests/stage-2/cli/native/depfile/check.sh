@@ -118,23 +118,7 @@ sleep 1
 mv "$provider" saved/provider
 expect_status 1 make -s -q BIND=yes "OUTPUT=$PWD/program" "WOVEC=$compiler" "$PWD/program"
 expect_status 2 make -s BIND=yes "OUTPUT=$PWD/program" "WOVEC=$compiler" "$PWD/program"
-"$python" - "$provider" stderr <<'PYTHON'
-import json
-from pathlib import Path
-import sys
-
-raw = Path(sys.argv[2]).read_bytes()
-assert raw.endswith(b'\n'), raw
-packets = [json.loads(line) for line in raw.splitlines() if line.startswith(b'{')]
-assert len(packets) == 1, packets
-packet = packets[0]
-source = Path('main.wove').read_bytes()
-anchor = ('(use wove-file "' + sys.argv[1] + '" (only))').encode()
-assert source.count(anchor) == 1
-start = source.index(anchor)
-assert packet['code'] == 27 and packet['location'] == {
-    'kind': 'source', 'file': 'main.wove', 'start': start, 'end': start + len(anchor)}, packet
-PYTHON
+"$python" "$actions" --json stderr "$fixtures/missing-provider.jsonc"
 snapshot after.json
 # Moving the provider is a fixture mutation outside the published set.
 mv saved/provider "$provider"

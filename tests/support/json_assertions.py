@@ -31,7 +31,11 @@ def resolve(value, root, compiler, saved):
         edge = anchor.get("edge", "start")
         if edge not in {"start", "end"}:
             raise ValueError(f"unknown byte-anchor edge {edge}")
-        return ((root / anchor["file"]).read_bytes().index(needle)
+        source = (root / anchor["file"]).read_bytes()
+        # Recipes can require an unambiguous staged byte anchor without language-specific parsing.
+        if "count" in anchor:
+            assert source.count(needle) == anchor["count"], anchor
+        return (source.index(needle)
                 + (len(needle) if edge == "end" else 0) + anchor.get("add", 0))
     if "size" in value:
         return (root / value["size"]).stat().st_size + value.get("add", 0)

@@ -52,6 +52,27 @@ def snapshot(specification):
     return result
 
 
+# Observe LF-framed JSON records together with tool text and its final trailing portion.
+def jsonl_with_text(raw):
+    assert not raw or raw.endswith(b'\n'), raw
+    records, text, trailer = [], [], []
+    # Keep tool text available to external assertions without hiding malformed JSON records.
+    for line in raw.splitlines(keepends=True):
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            # A JSON-looking line must remain a framing or serialization failure.
+            if line.lstrip().startswith((b'{', b'[')):
+                raise
+            text.append(line)
+            trailer.append(line)
+        else:
+            records.append(record)
+            trailer.clear()
+    return {'records': records, 'text': b''.join(text).decode(),
+            'trailer': b''.join(trailer).decode()}
+
+
 # Dispatch generic host work; command lines, paths and expected facts stay in recipes.
 def main():
     action, *arguments = sys.argv[1:]
@@ -83,8 +104,12 @@ def main():
     elif action == '--json':
         path, specification = map(Path, arguments[:2])
         rules = read_recipe(specification)
-        value = ([json.loads(line) for line in path.read_text().splitlines()]
-                 if rules.get('format') == 'jsonl' else json.loads(path.read_text()))
+        # A mixed stream retains its unstructured tool suffix as separate observable data.
+        if rules.get('format') == 'jsonl-with-text':
+            value = jsonl_with_text(path.read_bytes())
+        else:
+            value = ([json.loads(line) for line in path.read_text().splitlines()]
+                     if rules.get('format') == 'jsonl' else json.loads(path.read_text()))
         check_json(value, rules['checks'], Path.cwd(), os.environ['WOVE_RECIPE_COMPILER'], {})
     # Whole-tree snapshots are data-selected and compare exact bytes and native identities.
     elif action == '--snapshot':
