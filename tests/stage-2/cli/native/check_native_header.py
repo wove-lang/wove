@@ -238,7 +238,7 @@ def main():
 					header, standard, [*flags, *extra_flags], source=source,
 					unavailable=None if present else diagnostic, execute=run_fixture,
 					macro=None if run_fixture else required_macros[0], selection=selection,
-					library=mode[3:4] == ["library"])
+					library=mode[3:4] == ["library"], runs=json.loads(mode[4]) if len(mode) > 4 else None)
 
 	# Preserve standalone output while making each scheduled shard's coverage explicit.
 	if shard_count == 1:

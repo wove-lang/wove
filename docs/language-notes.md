@@ -1250,6 +1250,11 @@ checked even at zero count. Copy-source loans end with the call. Ordinary loans
 still restrict overlapping `memmove` views, and the result supplies no pointer
 access or position recovery.
 
+Optional `mempcpy` retains its actual native destination-derived end pointer
+under the same original-view contract. An exact-fit result may be one-past the
+destination; this remains an opaque value without pointer arithmetic,
+dereference or position recovery. Native header/profile availability applies.
+
 An unowned native alias may declare `(@pragma (c-ext-scoped))` to carry
 lender obligations while keeping its exact native by-value ABI:
 

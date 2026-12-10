@@ -6,7 +6,7 @@
 
 static const unsigned char *original;
 static size_t original_length;
-static size_t original_start;
+static size_t original_result_start;
 static unsigned char expected[16];
 static int expected_errno;
 
@@ -16,12 +16,12 @@ bool write_prepare(const unsigned char *destination, size_t length, size_t start
  int32_t character) {
  // Keep every reference operation within fixture-owned capacity and declared views.
  if (length > sizeof expected || start > length || count > length - start ||
-     (operation < 2 && count > width)) {
+     ((operation < 2 || operation == 6) && count > width)) {
   return false;
  }
  original = destination;
  original_length = length;
- original_start = start;
+ original_result_start = start + (operation == 6 ? count : 0);
  memcpy(expected, destination, length);
  errno = EDOM;
  void *returned;
@@ -30,18 +30,22 @@ bool write_prepare(const unsigned char *destination, size_t length, size_t start
   returned = memcpy(expected + start, source, count);
  } else if (operation == 1) {
   returned = memmove(expected + start, source, count);
+#if defined(WOVE_MEMORY_END_COPY)
+ } else if (operation == 6) {
+  returned = mempcpy(expected + start, source, count);
+#endif
  } else {
   returned = memset(expected + start, character, count);
  }
  expected_errno = errno;
  errno = EDOM;
- return returned == expected + start;
+ return returned == expected + original_result_start;
 }
 
 // Observe pointer identity, guard bytes, written bytes and errno without a second Wove source loan.
 bool write_observe(void *result) {
  const int actual_errno = errno;
- return result == original + original_start && actual_errno == expected_errno &&
+ return result == original + original_result_start && actual_errno == expected_errno &&
   memcmp(original, expected, original_length) == 0;
 }
 
