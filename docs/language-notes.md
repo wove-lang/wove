@@ -1312,6 +1312,22 @@ evaluate; after the call, the scalar can be reused or leave scope while the
 result continues retaining its declared destination. This adds no scalar
 result source, projected address, pointer access or extent authority.
 
+A checked shared native-handle argument can accompany a separate scoped
+buffer result without retaining that handle after the call. Its original
+resource lease remains live while later operands evaluate. A later close or
+consume conflicts with that lease; a later use of an already consumed handle
+remains invalid. When only the output buffer is an authored result lender,
+the caller may close the unrelated handle while keeping and copying the buffer
+pointer. A named handle borrow still restricts its actual resource independently
+of the buffer result. These rules do not depend on declaring an additional
+function that returns a borrowed handle.
+
+Already initialized native-owner fields keep their original field root when
+borrowed by such a call. A separate constructor-provenance limitation currently
+affects record initializers containing native owners when the same function
+requires ordered scoped flow; see [issue #2789](https://github.com/wove-lang/wove/issues/2789).
+This does not make an owner copyable or grant access to native resource contents.
+
 A scoped alias whose author declares native pointer/null authority may use
 `(@pragma (c-ext-scoped pointer))`. This qualifier is an explicit bridge
 contract, trusted equally for user and bundled declarations; Wove does not
