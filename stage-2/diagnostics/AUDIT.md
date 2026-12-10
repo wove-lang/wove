@@ -2563,3 +2563,23 @@ metadata, ownership and result-origin precedence remains unchanged.
   assertions. The current final release comes from the normal seed-to-final
   pipeline, with literal version/hash and immutable delivery evidence under
   `build/cli-profile-diagnostics/`.
+
+### Short canonical floating operation failures (#2792, under #826)
+
+- Actual green master `23ea85344` explains unknown numeric/Boolean receivers and
+  canonical integer/Boolean/long floating heads. The minimum-width guard still
+  loses the explicit family for one-byte canonical f16/f32/f64/f80 suffixes;
+  f128 reaches the existing exact namespace proof because its prefix is longer.
+- Retain the same exact type/colon and nonempty suffix at that existing rejection,
+  reusing reason71 `operator.unknown_operation` and its owned packet. Preserve the
+  historical zero opcode for every short head without dispatching newly accepted
+  shorthand, changing operation policy or resolving a type in a renderer.
+- Before captures retain all 147 existing complete CLI outcomes and 29 graph
+  contracts. Precisely adopt the existing short-f32 JSON/human packet and graph
+  context; add width-edge, receiver, unknown-family, earlier name/type and malformed
+  controls. Valid formatted value/binding repairs compute and execute 42 under
+  strict warnings and sanitizers. Direct source-reader controls protect zero
+  opcodes, reset/unavailable facts, exact offset/type domains and empty suffixes.
+- Wrong struct fields, unresolved families, original parse/order/span contracts
+  and genuine native f80/f128 capability failures remain separate. Audit evidence
+  lives under `build/unknown-short-float-operation-audit/`.
