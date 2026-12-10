@@ -85,6 +85,7 @@ Operators use `type:operation`: `(u32:lt width 256u32)` = `(width.lt 256u32)`; `
 | Checked arithmetic | `add-checked`, `sub-checked`, `mul-checked` trap on overflow; `div`, `rem` trap on zero divisors. |
 | Recoverable arithmetic | `(u32:try_add a b (&mut out))` returns `bool`; also `try_sub`, `try_mul`, `try_div`, `try_rem`. Failure preserves `out`. |
 | Integer comparison | `eq`, `lt`, `le`, `gt`, `ge`; zero forms `eqz`, `ltz`, `lez`, `gtz`, `gez`. Prefix `not-` to negate. |
+| Flat scalar operations | `(:or a b c)`, `(:add a b c)`, `(i32:div a b c)`; supported arithmetic/bitwise and Boolean `and?`/`or?` forms accept at least two operands as a binary left fold. |
 | Boolean-result aliases | `eq?`, `ne?`, `lt?`, `lte?`, `gt?`, `gte?`; integer zero forms `eqz?`, `nez?`, `ltz?`, `ltez?`, `gtz?`, `gtez?` and existing `not-` variants. Typed `(u32:gte? a b)`, inferred `(:gte? a b)` and receiver `(a.gte? b)` forms share the same operation. Old names and `ge?` / `le?` / `not-eq?` remain valid. |
 | Integer bits | `and`, `or`, `xor`, `not`; `shl`, `shr`, `rotl`, `rotr` take `i32` counts; `clz`, `ctz`, `popcnt` return `i32`. |
 | Integer conversion | `(int:convert u8 value)`, `(u8:from-u32 value)`, `value.to-u8` check range and trap on failure. `(u8:fits value)` tests it. |
