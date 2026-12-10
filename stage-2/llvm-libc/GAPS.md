@@ -94,6 +94,25 @@ storage. Tokenizers still need
 writable retained input/state authority. These gaps do not authorize a hidden
 copy, synthetic backing, narrowed signature or native replacement.
 
+## Writable binary memory
+
+The existing optional `bzero(destination, count)` declaration preserves its
+native void result, mutable original destination and native-width count.
+It checks the original view's byte extent and requires non-null backing even
+at zero count. Its exclusive loan ends with the synchronous call; owned empty
+storage can supply backing without a fabricated pointer.
+
+`memcpy`, `memmove` and `memset` remain disabled. Each returns the original
+destination pointer, but the current opaque scoped-result contract accepts only
+readonly lenders. For example, declaring the actual `memset` operands as
+`(params (destination (mut []u8)) (character i32) (count Size))` and its result
+as `(returns MemoryCursor (from destination))` is rejected at `destination`.
+`tests/stage-2/cli/native/writable-memory-gap/memset.wove` retains that reduced
+case. Bounds and original backing facts do not supply a mutable result lender.
+The copy APIs have the same result gap, and ordinary Wove loans additionally
+restrict overlapping `memmove` views. Neither a void result, a loan from the
+source, a readonly destination nor hidden operands preserve these native APIs.
+
 ## Actual descriptor control
 
 `fcntl(fd, command, ...)` is exposed under its actual name. The existing generic
