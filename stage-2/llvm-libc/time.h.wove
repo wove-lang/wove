@@ -4,11 +4,13 @@
 
 	(bridge c-header "<time.h>"
 		(@doc "Query calendar time and native clock resolution, and lend caller-owned storage to POSIX clock and sleep controls.")
-		(@expect (tests "stage-2/cli/native/cases.tsv" "stage-2/cli/native/time/profile-cases.tsv"
-				"stage-2/cli/native/time-clocks/profile-cases.tsv")
+		(@expect
+			(tests "stage-2/cli/native/cases.tsv" "stage-2/cli/native/time/profile-cases.tsv" "stage-2/cli/native/time-clocks/profile-cases.tsv")
 			(issues "gh:wove-lang/wove:318" "gh:wove-lang/wove:1620"))
 
 		(use c-header "<unistd.h>" (only (type Pid)))
+		(use c-header "<stddef.h>" (only (type Size) (type CharCursor)))
+		(use c-header "<stdio.h>" (only (type Char)))
 
 		(type Clock
 			(@doc "Identify which native clock clock_gettime or clock_getres should query.")
@@ -20,19 +22,23 @@
 
 		(const CLOCK_REALTIME
 			(@doc "Select the native wall clock; convert its C int selector to Clock at calls.")
-			(@pragma (c-ext-optional)) i32)
+			(@pragma (c-ext-optional))
+			i32)
 
 		(const CLOCK_PROCESS_CPUTIME_ID
 			(@doc "Select native CPU time consumed by the process without extending any process lifetime.")
-			(@pragma (c-ext-optional)) i32)
+			(@pragma (c-ext-optional))
+			i32)
 
 		(const CLOCK_THREAD_CPUTIME_ID
 			(@doc "Select the calling thread's native CPU clock without conferring thread ownership.")
-			(@pragma (c-ext-optional)) i32)
+			(@pragma (c-ext-optional))
+			i32)
 
 		(const TIMER_ABSTIME
 			(@doc "Interpret clock_nanosleep's input as an absolute native deadline. Clang owns availability under the selected SDK and profile.")
-			(@pragma (c-ext-optional)) i32)
+			(@pragma (c-ext-optional))
+			i32)
 
 		(type Time
 			(@doc "Carry native time_t seconds across the target C ABI.")
@@ -45,22 +51,61 @@
 		(struct Stamp
 			(@doc "Pair native seconds and nanoseconds for clock readings and elapsed intervals.")
 			(c-type "struct timespec")
-			(fields (tv_sec Time) (tv_nsec Long)))
+			(fields
+				(tv_sec Time)
+				(tv_nsec Long)))
+
+		(struct Calendar
+			(@doc "Preserve complete native struct tm storage while exposing its nine standard integer fields. tm_year counts from 1900, tm_mon from zero, and tm_isdst retains the native daylight-saving policy; callers coordinate locale and timezone changes.")
+			(c-type "struct tm")
+			(fields
+				(tm_sec i32)
+				(tm_min i32)
+				(tm_hour i32)
+				(tm_mday i32)
+				(tm_mon i32)
+				(tm_year i32)
+				(tm_wday i32)
+				(tm_yday i32)
+				(tm_isdst i32)))
 
 		(const TIME_UTC
 			(@doc "Select the native standard UTC time base, independently of POSIX clock identifiers.")
 			i32)
 
-		(fn time
+		(fn time (params (timer (mut Time))) (returns Time)
 			(@doc "Return native time_t, including its -1 failure value, and also store it through a present exclusive scalar loan. Explicit null requests only the result.")
-			(@pragma (c-ext-nullable timer))
-			(params (timer (mut Time)))
-			(returns Time))
+			(@pragma (c-ext-nullable timer)))
 
-		(fn difftime
-			(@doc "Compute native calendar-time difference in seconds as C double, without replacing libc's arithmetic with integer subtraction.")
-			(params (later Time) (earlier Time))
-			(returns f64))
+		(fn difftime (params (later Time) (earlier Time)) (returns f64)
+			(@doc "Compute native calendar-time difference in seconds as C double, without replacing libc's arithmetic with integer subtraction."))
+
+		(fn mktime (params (calendar (mut Calendar))) (returns Time)
+			(@doc "Normalize the caller's native local-calendar fields in place and return the actual time_t, including its minus-one result. Preserve errno and native timezone/daylight-saving semantics; a minus-one value alone does not distinguish an error from a representable instant.")
+			(@expect
+				(tests "stage-2/cli/native/time-calendar/cases.tsv")
+				(issues "gh:wove-lang/wove:318")))
+
+		(fn strftime (params (output (mut []Char)) (capacity Size) (format &[]u8) (calendar &Calendar)) (returns Size)
+			(@doc "Format the native calendar under the caller's active locale and timezone into capacity original Char elements, including space for NUL. Preserve the raw count excluding NUL; zero may mean empty output or insufficient capacity and does not promise failed output contents.")
+			(@expect
+				(tests "stage-2/cli/native/time-calendar/cases.tsv" "stage-2/cli/native/time-calendar/profile-cases.tsv")
+				(issues "gh:wove-lang/wove:318"))
+			(@pragma (c-ext-array output capacity) (c-ext-cstr format)))
+
+		(fn strptime (params (text &[]u8) (format &[]u8) (calendar (mut Calendar))) (returns CharCursor (from text))
+			(@doc "Parse original terminated text into an already initialized native calendar, preserving partial native field updates and the actual stopping pointer or null. Only the original text lender escapes; format and calendar loans end with the call. Callers coordinate locale/timezone state and interpret fields according to the supplied native format.")
+			(@expect
+				(tests "stage-2/cli/native/time-calendar/optional.tsv" "stage-2/cli/native/time-calendar/profile-cases.tsv")
+				(issues "gh:wove-lang/wove:318"))
+			(@pragma (c-ext-optional) (c-ext-cstr-view text) (c-ext-cstr format)))
+
+		(fn asctime_r (params (calendar &Calendar) (output (mut []Char))) (returns CharCursor (from output))
+			(@doc "Preserve the compatibility API's original caller-buffer result, including native null, and its exclusive lender. Supply at least 26 Char elements and calendar values in the native-defined domain whose representation fits that extent, including newline and NUL. The extent check does not validate calendar ranges or broaden the native formatting contract.")
+			(@expect
+				(tests "stage-2/cli/native/time-calendar/optional.tsv" "stage-2/cli/native/time-calendar/profile-cases.tsv")
+				(issues "gh:wove-lang/wove:318"))
+			(@pragma (c-ext-optional) (c-ext-array output 26)))
 
 		(type ClockTicks
 			(@doc "Keep the canonical native clock_t representation shared by clock and POSIX process accounting; each function retains its own tick units.")
@@ -70,64 +115,46 @@
 			(@doc "Scale clock results in their native tick type; POSIX times uses its own native units.")
 			ClockTicks)
 
-		(fn clock
+		(fn clock (params) (returns ClockTicks)
 			(@doc "Return process CPU clock ticks or the native clock_t minus-one unavailable result without changing signedness or width.")
-			(@expect (tests "stage-2/cli/native/time/profile-cases.tsv") (issues "gh:wove-lang/wove:2399"))
-			(params)
-			(returns ClockTicks))
+			(@expect
+				(tests "stage-2/cli/native/time/profile-cases.tsv")
+				(issues "gh:wove-lang/wove:2399")))
 
-		(fn timespec_get
+		(fn timespec_get (params (stamp (mut Stamp)) (base i32)) (returns i32)
 			(@doc "Fill a nonnull caller-owned Stamp for the requested native base, preserving the original base-or-zero status.")
-			(@pragma (c-ext-optional))
-			(params (stamp (mut Stamp)) (base i32))
-			(returns i32))
+			(@pragma (c-ext-optional)))
 
-		(fn timespec_getres
+		(fn timespec_getres (params (stamp (mut Stamp)) (base i32)) (returns i32)
 			(@doc "Read native base resolution or query support with explicit null. The C23 declaration's availability remains Clang-owned.")
-			(@pragma (c-ext-optional) (c-ext-nullable stamp))
-			(params (stamp (mut Stamp)) (base i32))
-			(returns i32))
+			(@pragma (c-ext-optional) (c-ext-nullable stamp)))
 
-		(fn clock_gettime
-			(@doc "Store the reading in a caller-owned timespec.")
-			(params (clock Clock) (stamp (mut Stamp)))
-			(returns i32))
+		(fn clock_gettime (params (clock Clock) (stamp (mut Stamp))) (returns i32)
+			(@doc "Store the reading in a caller-owned timespec."))
 
-		(fn clock_getres
+		(fn clock_getres (params (clock Clock) (stamp (mut Stamp))) (returns i32)
 			(@doc "Read the selected native clock's resolution into an exclusive Stamp. Keep output nonnull: the audited Darwin CLOCK_REALTIME implementation writes through null. Preserve native status and errno.")
-			(@pragma (cfg (not (os "linux"))) (c-ext-optional))
-			(params (clock Clock) (stamp (mut Stamp)))
-			(returns i32))
+			(@pragma (cfg (not (os "linux"))) (c-ext-optional)))
 
-		(fn clock_getres
+		(fn clock_getres (params (clock Clock) (stamp (mut Stamp))) (returns i32)
 			(@doc "Read Linux native clock resolution into an exclusive Stamp, or query support with explicit null through its verified native contract. Preserve zero or negative-one status and errno.")
-			(@pragma (cfg (os "linux")) (c-ext-optional) (c-ext-nullable stamp))
-			(params (clock Clock) (stamp (mut Stamp)))
-			(returns i32))
+			(@pragma (cfg (os "linux")) (c-ext-optional) (c-ext-nullable stamp)))
 
-		(fn clock_settime
+		(fn clock_settime (params (clock Clock) (stamp &Stamp)) (returns i32)
 			(@doc "Request a native clock update from a shared Stamp without retaining it. Native clock settability, privileges and timestamp validity determine status and errno.")
-			(@pragma (c-ext-optional))
-			(params (clock Clock) (stamp &Stamp))
-			(returns i32))
+			(@pragma (c-ext-optional)))
 
-		(fn clock_getcpuclockid
+		(fn clock_getcpuclockid (params (pid Pid) (clock (mut Clock))) (returns i32)
 			(@doc "Write a process CPU clock identifier to a required exclusive Clock slot. Zero selects the caller; preserve zero or the positive native error number. The identifier does not keep a process alive.")
-			(@pragma (c-ext-optional))
-			(params (pid Pid) (clock (mut Clock)))
-			(returns i32))
+			(@pragma (c-ext-optional)))
 
-		(fn clock_nanosleep
+		(fn clock_nanosleep (params (clock Clock) (flags i32) (duration &Stamp) (remaining (mut Stamp))) (returns i32)
 			(@doc "Sleep against the selected native clock using a shared relative duration or absolute deadline. An optional exclusive remainder is meaningful after an interrupted relative sleep, not an absolute sleep. Preserve zero or the positive native error number; retain neither loan.")
-			(@pragma (c-ext-optional) (c-ext-nullable remaining))
-			(params (clock Clock) (flags i32) (duration &Stamp) (remaining (mut Stamp)))
-			(returns i32))
+			(@pragma (c-ext-optional) (c-ext-nullable remaining)))
 
-		(fn nanosleep
+		(fn nanosleep (params (duration &Stamp) (remaining (mut Stamp))) (returns i32)
 			(@doc "Pause for a shared native duration and optionally store unslept time after interruption. Explicit null discards the remainder; preserve native status and errno.")
-			(@pragma (c-ext-nullable remaining))
-			(params (duration &Stamp) (remaining (mut Stamp)))
-			(returns i32))
+			(@pragma (c-ext-nullable remaining)))
 
 		(disabled
-			(@doc `Calendar record operations and formatting need their own declared struct tm surface and member-level evidence; static calendar/string results and returned interior pointers additionally need storage provenance. POSIX timers retain notification state and require a timer ownership and cancellation protocol. This clock-control slice adds none of those contracts.`))))
+			(@doc "Static calendar/string results retain separate invalidation and storage-provenance contracts; native record-pointer results need their own verified lifetime surface. ctime_r remains excluded by the shared scalar-reference plus mutable retained-result boundary tracked in issue 2758. POSIX timers retain notification state and require timer ownership and cancellation protocols."))))

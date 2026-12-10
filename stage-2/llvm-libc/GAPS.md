@@ -147,6 +147,32 @@ This scalar tail does not claim support for command-dependent pointer, record
 or union arguments. Native errors and descriptor ownership remain the caller's
 responsibility.
 
+## Calendar records and caller-owned text
+
+`time.h` exposes the nine standard integer members of `struct tm` as
+`Calendar`, retaining the complete native allocation and layout. `mktime`
+normalizes that original record and returns native `Time`; callers preserve
+native errno, timezone and daylight-saving interpretation, including the
+ambiguity of a minus-one result. `strftime` writes bounded original `Char`
+storage and retains its native count/empty/truncation behavior.
+
+Optional `strptime` updates an initialized record and retains its actual
+stopping pointer or null from original terminated text. Format and calendar
+loans are call-scoped. Optional `asctime_r` retains the actual original mutable
+output-buffer lender without granting pointer access; its native valid-domain
+and at-least-26-character storage requirements remain the caller's contract.
+Caller coordination of locale/timezone changes and native extension fields
+remains necessary. Native headers select compatibility/profile availability.
+
+`ctime_r` remains disabled by [issue #2758](https://github.com/wove-lang/wove/issues/2758):
+a readonly native scalar-reference operand followed by a separate mutable
+array retained as the scoped result's source is rejected. The unrelated user
+C reduction reproduces this shape; the same arguments with a void result and
+the retained result with a by-value scalar both succeed. No narrowed native
+signature or wrapper replaces this missing composition. Static calendar record
+invalidation, native record-pointer results and POSIX timer lifecycles retain
+their separate validation requirements.
+
 <a id="archived-disabled-material"></a>
 
 ## Other unsupported native contracts
