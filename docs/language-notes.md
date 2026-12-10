@@ -1242,6 +1242,14 @@ type. Mutable loans require writable storage; overlapping loans retain the
 ordinary access rules. These call-scoped formals add no returned reference,
 stored-reference field, callable-signature or owning transport capability.
 
+The bundled `memcpy`, `memmove` and `memset` declarations return an opaque
+`MemoryCursor (from destination)`, retaining the original mutable destination's
+exclusive restrictions. Their counts use native `Size`; `memset` takes the full
+native `i32` character operand. Original view extents and non-null backing are
+checked even at zero count. Copy-source loans end with the call. Ordinary loans
+still restrict overlapping `memmove` views, and the result supplies no pointer
+access or position recovery.
+
 An unowned native alias may declare `(@pragma (c-ext-scoped))` to carry
 lender obligations while keeping its exact native by-value ABI:
 
