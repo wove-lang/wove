@@ -2237,3 +2237,48 @@ metadata, ownership and result-origin precedence remains unchanged.
   Shared-borrow and overlapping-loan precedence, Darwin cfg-hidden availability,
   exit status, empty stdout and LF framing retain their owning contracts. No
   compiler, provider, fixture source, runner or anchor resolver changes.
+
+
+## Named fixed argument type descriptions (#2728)
+
+- Reuse reason12 only after the existing unequal-type guard records an exact
+  argument-root proof. Keep semantic IDs in ResolvedTypeMismatchRead within the
+  checker; display TypeDescription uses a tagged builtin key or canonical Wove
+  name SourceLocation. Record IDs never become scalar-name keys. Original owner
+  qualification is captured before lowering to the handle context marker;
+  TypeQualifier remains independent of the borrow-form permission witness.
+- Admit only fully published fixed direct calls with complete bounded actual /
+  visible-formal order, the original primary bytes, and matching selected formal
+  and seed type. Preserve target/result resolution, arity, ownership and borrow
+  precedence. Worker, indirect, variadic, nested/result and unsupported native or
+  structural families retain their existing explanations or generic failure.
+- Support original nongeneric named structs/enums, native nullptr values and
+  native owners in this bounded display slice. Copy both selected canonical
+  names into existing owned captured-fact bytes while their sources remain live.
+  The expected/actual providers, call site and raw annotation can all differ.
+  Renderers use owned bytes without graph, alias or C-spelling lookup. Missing,
+  partial or homonymous equal-display names fall back to the existing generic
+  message rather than inventing qualification or misleading type equality.
+- Fresh EntryRead and DiagnosticContext constructors explicitly default the new
+  fields; the existing receiver failure copy preserves the proof. Other failure
+  remaps clear it. Existing builtin proof success and scalar-name protocol stay
+  unchanged. No reason, syntax, native compatibility check or public JSON field
+  is added; expected_type / actual_type reuse their existing owned string fields.
+- The inventory covers 976 header rows / 410 authored-input captures, 1,056
+  reasonless Source24 CLI rows with 403 call-enclosed or uncertain candidates,
+  and 410 literal generic human rows with 41 direct candidates and seven encoded
+  controls. Adopt five dedicated JSON, three dedicated human and two focused API
+  expectations, preserving their original status/code/primary and artifact
+  contracts. No header expectation or shared runner changes in this feature.
+  Linux-only native aliases hidden by Darwin cfg are outside the admitted type
+  families; 20 paired real Linux-target controls retain exact original Source24
+  output. Cross-target checks are not claimed as execution on the Linux CI host.
+- Exact public controls cover the three demonstrated mismatch families, imported
+  canonical aliases with independent UTF-8/CRLF providers, generic homonymous
+  fallback and negative resolution/borrow/ownership/variadic/indirect cases.
+  The packet unit overwrites canonical provider bytes before description and all
+  borrowed source/captured bytes before rendering, checks exact JSON and derived
+  exact-fit/short buffers, and rejects incomplete or unrelated proof contexts.
+  Existing moved/uninitialized/loan and encoded lexical controls remain exact on
+  both genuine parent and current products. New public rows pass on both actual
+  seed-built and final products from the retained normal pipeline.

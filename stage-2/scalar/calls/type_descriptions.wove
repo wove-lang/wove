@@ -1,0 +1,111 @@
+(module scalar_call_type_descriptions
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Capture original checker identities and normalize supported named type descriptions before releasing their defining source.")
+
+	(use wove-file "../../diagnostics/type_description_kind.wove" (only (type TypeQualifier)))
+	(use wove-file "../../diagnostics/context.wove" (only (type SourceLocation) (type TypeDescription) no_type_description builtin_type_description named_type_description))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../syntax.wove" (only (type EntryRead) (type ResolvedTypeMismatchRead)))
+	(use wove-file "../flow.wove" (only (value c_handle_reference)))
+	(use wove-file "../native_owner_types.wove" (only is_native_owner))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_record_type record_index native_owner_layout_index is_native_owner_layout (value native_nullptr_count)))
+	(use wove-file "../fields/nominal_types.wove" (only constructor_nominal_layout))
+	(use wove-file "./type_names.wove" (only builtin_name_key))
+
+	(fn capture_resolved_type_mismatch (params (problem EntryRead) (index i32) (expected u32) (actual u32)) (returns EntryRead)
+		(@doc "Preserve the exact resolved rejection's original semantic identities in dedicated checker fields; a handle context marker retains only the checked actual until its original owner wrapper fills the expectation.")
+		(body
+			(if
+				(:or?
+					(:ne? problem/error 24u32)
+					(:or? index.ltz? (:or? actual.eqz? (:eq? expected actual))))
+				(@doc "Only an explicit unequal resolved-type guard supplies this proof; absent values remain ordinary failures.")
+				(then (return problem)))
+
+			(let-mut wanted expected)
+
+			(if (:eq? wanted c_handle_reference)
+				(@doc "A context marker is never retained as a semantic type or a display name.")
+				(then (:set wanted 0u32)))
+
+			(let-mut result problem)
+			(:set
+				result/resolved_mismatch
+				(ResolvedTypeMismatchRead:new
+					(node index)
+					(expected wanted)
+					(actual actual)
+					(expected_qualifier TypeQualifier:Value)
+					(actual_qualifier TypeQualifier:Value)))
+			(return result)))
+
+	(fn original_type_description (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (type u32) (qualifier TypeQualifier)) (returns TypeDescription)
+		(@doc "Use the selected original semantic type's canonical Wove row and physical name location; primitive keys, nominal layout IDs and owner declaration IDs remain separate authorities.")
+		(body
+			(let builtin (call builtin_name_key type))
+
+			(if builtin.gtz?
+				(@doc "This slice describes primitive values only, without introducing a recursive reference printer.")
+				(then
+					(match
+						(@doc "Only original value qualification admits a primitive spelling in this slice.")
+						qualifier
+						(case Value (return (call builtin_type_description builtin)))
+						(case _ (return (call no_type_description))))))
+
+			(let owner (call is_native_owner type))
+			(let-mut row -1i32)
+
+			(if owner
+				(@doc "A native owner carries its canonical declaration identity, not a record-table index.")
+				(then (:set row (call native_owner_layout_index &records type)))
+				(else (if (call is_record_type type)
+					(@doc "Ordinary named structs/enums and the admitted nullptr value use their exact canonical record row.")
+					(then (:set row (call record_index type))))))
+
+			(if (:or? row.ltz? (:not-lt? row.to-u32 records.len))
+				(@doc "Unsupported type families and missing canonical rows have no display authority.")
+				(then (return (call no_type_description))))
+
+			(let layout records[row.to-u32])
+
+			(if
+				(:or?
+					(:or? layout/file.ltz? layout/name.not-gtz?)
+					(:or?
+						(:not-lt? layout/name.to-u32 nodes.len)
+						(:or?
+							layout/declaration.ltz?
+							(:or? layout/generic.not-ltz? layout/specialization.not-ltz?))))
+				(@doc "Only original named nongeneric declarations provide canonical display names; synthetic and specialized rows stay excluded.")
+				(then (return (call no_type_description))))
+
+			(if
+				(:not?
+					(:or?
+						(:and? owner (call is_native_owner_layout layout))
+						(:or?
+							(call constructor_nominal_layout layout)
+							(:and? layout/native.gtz? (:eq? layout/count native_nullptr_count)))))
+				(@doc "Keep other native aliases/records and structural descriptor families outside this bounded named slice.")
+				(then (return (call no_type_description))))
+
+			(let name nodes[layout/name.to-u32])
+
+			(if
+				(:or?
+					(:ne? name/kind 1u32)
+					(:or?
+						(:lt? name/start layout/source_base)
+						(:or? (:not-lt? name/start name/end) (:gt? name/end source.len))))
+				(@doc "The canonical name must be an original nonempty atom within its own defining source view.")
+				(then (return (call no_type_description))))
+
+			(return
+				(call named_type_description
+					(SourceLocation:new
+						(file layout/file)
+						(start (:sub name/start layout/source_base))
+						(end (:sub name/end layout/source_base)))
+					qualifier)))))
