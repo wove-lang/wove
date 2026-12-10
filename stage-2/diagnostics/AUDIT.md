@@ -2282,3 +2282,38 @@ metadata, ownership and result-origin precedence remains unchanged.
   Existing moved/uninitialized/loan and encoded lexical controls remain exact on
   both genuine parent and current products. New public rows pass on both actual
   seed-built and final products from the retained normal pipeline.
+
+
+## Resolved local subjects at temporary loans (#2736)
+
+- The current inventory has 635 existing ownership snapshots: 149 moves and
+  173 named loans already retain their subject/keeper, cause and help. The
+  bounded missing detail is the accessed local name at an existing Source24 /
+  reason3 temporary-loan rejection, not a missing move or lifetime checker.
+- At plan_local's completed find_conflicting_loan guard, retain only the
+  already resolved declaration/target through EntryRead.binding. The adapter
+  first delegates to loan_conflict_at, then admits that local subject only for
+  TemporaryLoanConflict with an earlier site and no existing named keeper.
+  Missing provenance and named/possible/iteration roles remain unchanged.
+  No lookup, graph walk, semantic IR field, diagnostic schema or cause is added.
+- Existing expression-error normalization and owned binding snapshots carry the
+  name to the shared description. Its named access message uses owned text;
+  unavailable names retain the original unnamed message. Original code, primary
+  and earlier-loan spans, separate-operation advice and rejection order remain.
+- The genuine current final compiler reproduces the gap in canonical i32:inc
+  and supported postfix forms. Exact JSON/human fixtures cover both, an earlier
+  unresolved-borrow error and failed-build preservation. A real compiled repair
+  hoists the read before the loan and observes the resulting stored value42.
+  The actual seed-built compiler runs these same public controls.
+- The affected-cause audit executes 77 CLI and 164 header profile rows through
+  the stock runners, using actual host or real Linux-target facts as selected.
+  Ten JSON packets change only their message and added binding; eight exact
+  human counterparts follow. Two API rows retain focused name, reason, exact
+  primary/binding/loan anchors, framing, help and preservation checks. All 164
+  header expectations remain unchanged; cross-target checks are not Linux-host
+  CI execution. Remaining human-only controls preserve exact output.
+- The packet unit checks unavailable loan/name authority and distinct keeper
+  roles, owns exact JSON and human data after overwriting the original source,
+  derives exact-fit/short buffers from the serialized packet, and preserves the
+  unnamed unavailable-evidence fallback. Existing ownership, assignment, keeper,
+  borrow-form and named-type suites pass without changing their other causes.
