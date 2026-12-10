@@ -62,6 +62,14 @@ relayed cursors and initialized mutable end-pointer slots. Null checks retain
 all lenders on both branches. They grant no pointee access, position, extent
 or checked view; bounded cursor positions and views remain unsupported.
 
+`memchr`, `memrchr` and `memmem` expose their complete native bounded binary
+search contracts and exact opaque `void *` result as `MemoryCursor`, borrowed
+from the searched input. The original byte inputs require non-null backing even
+at zero count; owned empty views may supply it, while NULL-backed empty views
+fail before native entry. Counts, the full character operand and the call-scoped
+`memmem` needle are preserved. Native headers select extension availability.
+Pointer null predicates do not grant positions, extents or pointee access.
+
 Conversion companions that omit end pointers remain removed. This batch does
 not activate wide-character searches, tokenizers, mutable pointer access or
 other string and conversion families. Explicit user-authored checked offset
