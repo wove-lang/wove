@@ -1,7 +1,7 @@
 (module source_c_markers
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(@doc "Validate zero-operand markers on selected C bridge declarations.")
+	(@doc "Validate native markers and the explicit scoped-pointer qualifier on selected C bridge declarations.")
 
 	(use wove-file "./scan.wove" (only (type SourceNode)))
 	(use wove-file "./module.wove" (only form_parts next_form_metadata source_keyword (type FormParts)))
@@ -11,6 +11,7 @@
 		(@doc "Distinguish a recognized C bridge annotation from absence and preserve any malformed occurrence.")
 		(fields
 			(present bool)
+			(pointer bool)
 			(start u32)
 			(end u32)
 			(error u32)))
@@ -21,6 +22,7 @@
 	(let long_double_pragma "c-ext-long-double")
 	(let nullptr_type_pragma "c-ext-nullptr-t")
 	(let scoped_alias_pragma "c-ext-scoped")
+	(let pointer_qualifier "pointer")
 	(let lossless_macro_pragma "c-ext-macro-lossless")
 	(let macro_discard_pragma "c-ext-macro-discard")
 	(let macro_integer_pragma "c-ext-macro-integer-literal")
@@ -31,10 +33,13 @@
 		(body
 			(return (call same_bytes &source node/start node/end &spelling 0u32 spelling.len))))
 
-	(fn read_c_marker (params (source &[]u8) (nodes &[]SourceNode) (declaration FormParts) (spelling &[]u8)) (returns CMarker)
-		(@doc "Check one zero-operand marker in a declaration's attached pragma entries.")
+	(fn read_c_marker_qualified (params (source &[]u8) (nodes &[]SourceNode) (declaration FormParts) (spelling &[]u8) (allow_pointer bool)) (returns CMarker)
+		(@doc "Check one native marker, admitting the explicit pointer operand only for scoped aliases.")
 		(body
 			(let-mut present false)
+			(let-mut pointer false)
+			(let-mut start 0u32)
+			(let-mut end 0u32)
 			(let-mut index declaration/metadata)
 
 			(while (:lt? -1i32 index)
@@ -65,23 +70,62 @@
 												&spelling))
 										(@doc "Match the complete marker name at the directive head.")
 										(then
-											(if (:or? present (:lt? -1i32 form/operands))
+											(let-mut qualified false)
+
+											(if (:and? allow_pointer form/operands.not-ltz?)
+												(@doc "Only one exact bare pointer qualifier declares native null authority.")
+												(then
+													(let operand nodes[form/operands.to-u32])
+													(set
+														qualified
+														(:and?
+															(:eq? operand/kind 1u32)
+															(:and?
+																operand/next_sibling.ltz?
+																(call matches_pragma
+																	&source
+																	operand
+																	&pointer_qualifier))))))
+
+											(if
+												(:or?
+													present
+													(:and? form/operands.not-ltz? qualified.not?))
 												(@doc "An argument or a repeated marker is diagnosed at its own form.")
 												(then
 													(return
 														(CMarker:new
 															(present false)
+															(pointer false)
 															(start item/start)
 															(end item/end)
 															(error 23u32)))))
 
-											(:set present true)))
+											(:set present true)
+											(set pointer qualified)
+
+											(if qualified
+												(@doc "Retain the qualifier directive for conflicting declared-role errors.")
+												(then
+													(set start item/start)
+													(set end item/end)))))
 
 									(:set directive item/next_sibling)))))
 
 					(:set index (call next_form_metadata &source &nodes declaration entry))))
 
-			(return (CMarker:new (present present) (start 0u32) (end 0u32) (error 0u32)))))
+			(return
+				(CMarker:new
+					(present present)
+					(pointer pointer)
+					(start start)
+					(end end)
+					(error 0u32)))))
+
+	(fn read_c_marker (params (source &[]u8) (nodes &[]SourceNode) (declaration FormParts) (spelling &[]u8)) (returns CMarker)
+		(@doc "Keep existing native markers strictly zero-operand.")
+		(body
+			(return (call read_c_marker_qualified &source &nodes declaration &spelling false))))
 
 	(fn read_c_null_value (params (source &[]u8) (nodes &[]SourceNode) (declaration FormParts)) (returns CMarker)
 		(@doc "Recognize a native null pointer constant without a general Wove value type.")
@@ -104,7 +148,8 @@
 	(fn read_c_scoped (params (source &[]u8) (nodes &[]SourceNode) (declaration FormParts)) (returns CMarker)
 		(@doc "Read the explicit nominal shared-lender capability without interpreting native representation text.")
 		(body
-			(return (call read_c_marker &source &nodes declaration &scoped_alias_pragma))))
+			(return
+				(call read_c_marker_qualified &source &nodes declaration &scoped_alias_pragma true))))
 
 	(fn read_c_macro_discard (params (source &[]u8) (nodes &[]SourceNode) (formal FormParts)) (returns CMarker)
 		(@doc "Recognize a macro formal whose captured borrow is only evaluated for its effects.")
