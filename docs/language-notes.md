@@ -1304,6 +1304,14 @@ Even a result whose native bits are null retains the declared conservative
 loan. The lender cannot be mutated, moved, replaced or retired while that
 loan is live; its binding's enclosing scope determines the loan duration.
 
+A separate initialized scalar may lend its original whole storage through an
+already admitted shared reference while a native call returns an alias from
+another argument. Builtin and native scalar identities keep the same readonly
+call-scoped lease. Earlier argument loans remain live while later arguments
+evaluate; after the call, the scalar can be reused or leave scope while the
+result continues retaining its declared destination. This adds no scalar
+result source, projected address, pointer access or extent authority.
+
 A scoped alias whose author declares native pointer/null authority may use
 `(@pragma (c-ext-scoped pointer))`. This qualifier is an explicit bridge
 contract, trusted equally for user and bundled declarations; Wove does not
