@@ -2441,3 +2441,30 @@ metadata, ownership and result-origin precedence remains unchanged.
   malformed facts, owned snapshots, capacity boundaries and parser controls.
   They are reused unchanged; no diagnostic schema, C-alias proof, accepted
   literal spelling or conversion/wrapping behavior changes.
+
+
+## Unknown c-ext-nonnull parameters (#2764)
+
+- The recognized nonnull dispatcher now retains only the original exhausted
+  formal lookup's directive witness through the existing helper. Reuse reason
+  115 `bridge.unknown_parameter`, Source23, original operand, actual Wove function
+  and owned packet/help roles. No extra lookup, validation, reason, schema,
+  native signature comparison or renderer resolution is added.
+- The read-only audit classifies 619 exact source-kind Source23 records, including
+  59 bridge-cause records across four cause families, 89 focused declaration
+  contracts, two platform-profile rejections and all sixteen nonnull negatives.
+  Checked semantic inspect is complete/checked/observed. All 193 original stock
+  outcomes pass; exactly one JSON packet gains the existing explanatory cause,
+  parameter reference, directive binding, function note and help. The other
+  192 outcomes retain their complete original contracts.
+- Thirteen new stock rows retain exact JSON/human output and failed-publication
+  preservation. They cover later-name lookup, an aliased provider's physical
+  UTF-8/CRLF positions, unknown-name before a later shape failure, earlier formal
+  and repeated-fact errors, the original rejection's human counterpart and two
+  user/bundled native repairs returning 42. Two graph rows keep exact primaries
+  and add only independently anchored context in the original physical owner.
+- Missing/malformed authority, quoting, repeated name/fact, incompatible types,
+  nullable/extent/macro/variadic contracts and optional-platform selection stay on
+  their existing paths. The fresh general packet root already owns bridge
+  reference snapshots/capacities and array-count producer controls; native
+  assets remain opaque and authored Wove contracts remain trusted.
