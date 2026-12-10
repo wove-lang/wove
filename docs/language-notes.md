@@ -82,6 +82,27 @@ Native prototypes are emitted from the authored types and checked by Clang.
 This does not supply the pointee type, extent or lender mapping needed by
 `const void *` collection comparators.
 
+A synchronous callback can explicitly erase one readonly native-scalar
+reference's native ABI spelling with `(& Scalar (@pragma (c-ext-void-ptr)))`.
+The receiver still takes the exact canonical `&Scalar`; the generated native
+trampoline takes `const void *` for that leaf and forwards the original object
+pointer to the concrete typed receiver. Other leaves can retain their typed
+pointer ABI, including when the same receiver serves both native contracts.
+The marker takes no operands and may occur only once on that full reference
+form. Metadata is retained by formatting.
+
+This adaptation is limited to direct `(fn-ref receiver)` callback actuals.
+It does not create stored or runtime-selected reference-bearing callable
+values, retained or worker endpoints, mutable references, arrays or dereference
+permission for opaque pointers. The authored `&Scalar` contract still promises
+present, aligned, initialized storage live for the invocation; ABI erasure adds
+none of those guarantees. Existing null guards, invocation-local loans and
+reentry rules apply. Clang checks compatibility with the actual native
+prototype; no function-pointer cast or hidden target frame is introduced.
+This provides no collection element-size, base/lender relationship or insertion
+capacity contract.
+
+
 ## Generic struct fields
 
 A field application can use the enclosing struct's generic parameters. For

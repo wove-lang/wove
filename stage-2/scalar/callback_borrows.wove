@@ -3,12 +3,136 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Keep invocation-borrowed native callback signatures separate from storable scalar callable types.")
 	(@expect
-		(tests "stage-2/cli/native/callbacks/cases.tsv")
-		(issues "gh:wove-lang/wove:2807"))
+		(tests "stage-2/cli/native/callbacks/cases.tsv" "stage-2/cli/native/callback-void-pointers/cases.tsv")
+		(issues "gh:wove-lang/wove:2807" "gh:wove-lang/wove:2823"))
 
+	(use wove-file "../hashing/fnv1a.wove" (only fnv1a_byte fnv1a_u32_le (value fnv1a_seed)))
+	(use wove-file "../source/c_markers.wove" (only read_c_marker (type CMarker)))
 	(use wove-file "../source/module.wove" (only form_parts))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
-	(use wove-file "./records.wove" (only (type ScalarRecord) callable_leaf_row))
+	(use wove-file "./records.wove" (only (type ScalarRecord) callable_leaf_row is_place_reference place_reference_target hash_generic_type))
+
+	(let void_pointer_marker "c-ext-void-ptr")
+	(let callback_borrow_leaf_name -18i32)
+
+	(struct CallbackBorrowLeaf
+		(@doc "A private native parameter retains semantic identity independently from readonly object-pointer ABI erasure and its authored type span; it is never an ordinary callable leaf.")
+		(fields
+			(type u32)
+			(next i32)
+			(source i32)
+			(erased bool)
+			(start u32)
+			(end u32)))
+
+	(fn read_callback_borrow_abi (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns CMarker)
+		(@doc "Reuse the existing zero-operand marker reader on the full callback reference form; semantic admission remains the private signature registrar's responsibility.")
+		(body
+			(let-mut marker
+				(call read_c_marker
+					&source
+					&nodes
+					(call form_parts &source &nodes node)
+					&void_pointer_marker))
+
+			(if (:and? marker/present marker/error.eqz?)
+				(@doc "The complete authored reference type is the adaptation declaration; malformed markers keep the marker reader's exact failing directive span.")
+				(then
+					(set marker/start node/start)
+					(set marker/end node/end)))
+
+			(return marker)))
+
+	(fn is_callback_borrow_leaf (params (row ScalarRecord)) (returns bool)
+		(@doc "Private ABI-bearing parameter metadata never denotes an ordinary callable leaf or an emitting value layout.")
+		(body
+			(return (:eq? row/name callback_borrow_leaf_name))))
+
+	(fn callback_borrow_leaf_row (params (index i32) (type u32) (source i32) (next i32) (abi CMarker)) (returns ScalarRecord)
+		(@doc "Keep private callback ABI facts in their own nonemitting row role, leaving all ordinary callable leaves and enclosing function modes unchanged.")
+		(body
+			(let-mut row (call callable_leaf_row index type source next))
+			(set row/name callback_borrow_leaf_name)
+
+			(if abi/present
+				(@doc "One checked bit distinguishes the exact readonly object-pointer ABI from the unchanged typed-pointer ABI.")
+				(then (set row/argument_base 1i32)))
+
+			(set row/source_base abi/start)
+			(set row/fixed_extent abi/end)
+			(return row)))
+
+	(fn callback_borrow_leaf (params (records &[]ScalarRecord) (index i32)) (returns CallbackBorrowLeaf)
+		(@doc "Recover only initialized private callback parameter facts; ordinary callable rows cannot supply native adaptation authority.")
+		(body
+			(if (:or? index.ltz? (:not-lt? index.to-u32 records.len))
+				(@doc "Unavailable rows cannot identify a callback parameter.")
+				(then
+					(return
+						(CallbackBorrowLeaf:new
+							(type 0u32)
+							(next -1i32)
+							(source -1i32)
+							(erased false)
+							(start 0u32)
+							(end 0u32)))))
+
+			(let row records[index.to-u32])
+
+			(if (:ne? row/name callback_borrow_leaf_name)
+				(@doc "The private role is distinct from ordinary callable types and their semantic leaves.")
+				(then
+					(return
+						(CallbackBorrowLeaf:new
+							(type 0u32)
+							(next -1i32)
+							(source -1i32)
+							(erased false)
+							(start 0u32)
+							(end 0u32)))))
+
+			(return
+				(CallbackBorrowLeaf:new
+					(type row/argument_file.to-u32)
+					(next row/count)
+					(source row/first)
+					(erased (:eq? row/argument_base 1i32))
+					(start row/source_base)
+					(end row/fixed_extent)))))
+
+	(fn callback_borrow_identity (params (records &[]ScalarRecord) (result u32) (first i32)) (returns u32)
+		(@doc "Fingerprint the private native signature's exact semantic types and ordered ABI adaptations, independently from source spelling and ordinary callable identity.")
+		(body
+			(let-mut identity
+				(call hash_generic_type &records (call fnv1a_byte fnv1a_seed 113u8) result))
+			(let-mut index first)
+
+			(while index.not-ltz?
+				(@doc "Both semantic pointee identity and ABI erasure contribute; equal receiver types never merge typed and erased callback contracts.")
+				(body
+					(let leaf (call callback_borrow_leaf &records index))
+					(let-mut type leaf/type)
+					(let-mut reference 0u8)
+
+					(if (call is_place_reference type)
+						(@doc "Hash the canonical native pointee identity beneath the readonly reference tag, never its graph-local reference type code.")
+						(then
+							(set reference 1u8)
+							(set type (call place_reference_target &records type))))
+
+					(set
+						identity
+						(call hash_generic_type &records (call fnv1a_byte identity reference) type))
+					(let-mut abi 0u8)
+
+					(if leaf/erased
+						(@doc "Only the checked readonly object-pointer adaptation sets this distinct ABI tag.")
+						(then (set abi 1u8)))
+
+					(set identity (call fnv1a_byte identity abi))
+					(set index leaf/next)))
+
+			(return (call fnv1a_u32_le identity 0u32))))
 
 	(let callback_borrow_name
 		(@doc "Private signature facts never denote a callable value layout.")
