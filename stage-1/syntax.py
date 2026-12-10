@@ -288,6 +288,20 @@ def read_form(children: list[Node], line: int, parents: list[tuple[int, list[Nod
 			if not isinstance(header, Atom) or not header.quoted:
 				raise SourceError(header.line)
 	node = Form(tag, tuple(operands), line, tuple(metadata), tuple(names), head.line)
+	# Flat scalar operations retain the exact evaluation and short-circuit order of a binary left fold.
+	family, separator, operation = tag.partition(":")
+	operation = boolean_alias(operation) or operation
+	eligible = (operation in {"and", "or"} if family == "bool" else
+		operation in {"add", "sub", "mul", "div", "and", "or", "xor"})
+	# Opaque metadata and unrelated families never acquire executable operand grouping.
+	if (not opaque_metadata and separator and eligible and len(node.operands) > 2
+			and (not family or family == "bool" or re.fullmatch(r"[iu](?:8|16|32|64|128|256)", family))):
+		left, right, *rest = node.operands
+		fold = replace(node, operands=(left, right), metadata=())
+		# Only the authored outer operation owns its annotations; intermediate steps are ordinary binary IR.
+		for operand in rest[:-1]:
+			fold = replace(fold, operands=(fold, operand))
+		node = replace(node, operands=(fold, rest[-1]))
 	# A parsed array type supplies exactly the canonical operation's existing type operand.
 	if array_constructor is not None:
 		receiver = form(array_constructor.receiver, "[]")
