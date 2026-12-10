@@ -1829,8 +1829,12 @@ is `format.arrayLengths`; it is off by default, enabled by
 single-argument operations on atomic values: `(:inc i)` becomes `i.inc`,
 `(:to-u32 byte)` becomes `byte.to-u32`, and `(:to-u64 (:len data))` becomes
 `data.len.to-u64`. Names, paths, indices, integer literals and existing bare
-chains qualify. Binary operations and parenthesized operands retain prefix
-heads. Metadata stays attached to its operation. Disable this preference with
+chains qualify. When the operand is a complete colon operation instead, an
+unannotated unary wrapper may fold into that head:
+`(:to-u32 (:or a b))` becomes `(:or.to-u32 a b)`. Atomic shorthand still takes
+precedence, and this does not enable binary receiver syntax. Calls and control
+forms retain their existing spelling. Metadata stays attached to its operation;
+an annotated outer unary form remains separate. Disable this preference with
 `--no-unary-receivers`, `--no-defaults`, or `--numeric-receivers explicit`;
 select it independently with `--unary-receivers` or the profile field.
 Destination-sensitive predicates such as `u32:fits` remain qualified.
