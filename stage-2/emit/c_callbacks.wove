@@ -3,27 +3,19 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Emit synchronous C callbacks with exact native prototypes and scoped Wove views.")
 
-	(use wove-file "../ir/expression/kinds.wove" (only
-		(value c_adapted_callback_argument)))
-
+	(use wove-file "../ir/expression/kinds.wove" (only (value c_adapted_callback_argument)))
+	(use wove-file "./c_callback_borrows.wove" (only write_borrow_callback_adapter))
+	(use wove-file "../scalar/callback_borrows.wove" (only callback_borrow_formal))
+	(use wove-file "../scalar/records.wove" (only (type ScalarRecord)))
 	(use wove-file "./prepared/helpers.wove" (only (type PreparedHelpers)))
-
 	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
-
 	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
-
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
-
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
-
 	(use wove-file "../scalar/callback_types.wove" (only callback_formal_shape (type CallbackShape)))
-
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
-
 	(use wove-file "./function_names.wove" (only write_function_name))
-
 	(use wove-file "./runtime.wove" (only close_runtime_call))
-
 	(use wove-file "./text.wove" (only c_byte c_span c_literal_text write_callback_adapter_name))
 
 	(let error_pointer "int (*)(const char *,int)")
@@ -45,146 +37,226 @@
 	(let pass_walk ",wvrt_walk")
 	(let adapter_end ");}\n")
 
-	(fn write_callback_token
+	(fn write_callback_token (params (source &[]u8) (nodes &[]SourceNode) (index i32) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Emit a C identifier checked as part of the native callback signature.")
-		(params (source &[]u8) (nodes &[]SourceNode) (index i32)
-			(output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
 			(let token nodes[index.to-u32])
-			(return (call c_span &source token/start token/end
-				(&mut output) offset writing))))
+			(return (call c_span &source token/start token/end (&mut output) offset writing))))
 
-	(fn write_callback_formals
+	(fn write_callback_formals (params (source &[]u8) (nodes &[]SourceNode) (shape CallbackShape) (named bool) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Share the precise C callback types between the pointer assertion and the adapter definition.")
-		(params (source &[]u8) (nodes &[]SourceNode) (shape CallbackShape) (named bool)
-			(output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
-			(if
+			(if (:eq? shape/arity 2i32)
 				(@doc "The error adapter receives the original C path and signed error without a record.")
-				(shape/arity.eq 2i32)
 				(then
-					(if
+					(if named
 						(@doc "Use the same error prototype with or without parameter names.")
-						named
-						(then (return (call c_literal_text &error_formals (&mut output) offset writing))))
+						(then
+							(return
+								(call c_literal_text &error_formals (&mut output) offset writing))))
+
 					(return (call c_literal_text &error_pointer (&mut output) offset writing))))
+
 			(let-mut cursor offset)
-			(if
+
+			(if named
 				(@doc "A definition names its operands, while the prototype uses an abstract pointer declarator.")
-				named
-				(then (cursor.set (call c_literal_text &callback_formals
-					(&mut output) cursor writing)))
-				(else (cursor.set (call c_literal_text &callback_pointer
-					(&mut output) cursor writing))))
-			(cursor.set (call write_callback_token &source &nodes
-				shape/status (&mut output) cursor writing))
-			(if
-				(@doc "The status record is const and the next operand keeps the C int type.")
-				named
-				(then (cursor.set (call c_literal_text &named_visit
-					(&mut output) cursor writing)))
-				(else (cursor.set (call c_literal_text &pointer_visit
-					(&mut output) cursor writing))))
-			(let walk shape/walk)
-			(if
-				(@doc "An extended walk receives the position record as a mutable C pointer.")
-				walk.not-ltz
 				(then
-					(cursor.set (call c_literal_text &walk_prefix (&mut output) cursor writing))
-					(cursor.set (call write_callback_token &source &nodes
-						walk (&mut output) cursor writing))
-					(if
+					(:set
+						cursor
+						(call c_literal_text &callback_formals (&mut output) cursor writing)))
+				(else
+					(:set
+						cursor
+						(call c_literal_text &callback_pointer (&mut output) cursor writing))))
+
+			(:set
+				cursor
+				(call write_callback_token &source &nodes shape/status (&mut output) cursor writing))
+
+			(if named
+				(@doc "The status record is const and the next operand keeps the C int type.")
+				(then (:set cursor (call c_literal_text &named_visit (&mut output) cursor writing)))
+				(else
+					(:set cursor (call c_literal_text &pointer_visit (&mut output) cursor writing))))
+
+			(let walk shape/walk)
+
+			(if walk.not-ltz?
+				(@doc "An extended walk receives the position record as a mutable C pointer.")
+				(then
+					(:set cursor (call c_literal_text &walk_prefix (&mut output) cursor writing))
+					(:set
+						cursor
+						(call write_callback_token &source &nodes walk (&mut output) cursor writing))
+
+					(if named
 						(@doc "Use the same pointer qualification with or without a parameter name.")
-						named
-						(then (cursor.set (call c_literal_text &named_walk
-							(&mut output) cursor writing)))
-						(else (cursor.set (call c_literal_text &walk_pointer
-							(&mut output) cursor writing))))))
+						(then
+							(:set
+								cursor
+								(call c_literal_text &named_walk (&mut output) cursor writing)))
+						(else
+							(:set
+								cursor
+								(call c_literal_text &walk_pointer (&mut output) cursor writing))))))
+
 			(return (call c_byte (&mut output) cursor 41u8 writing))))
 
-	(fn write_callback_pointer_type
+	(fn write_callback_pointer_type (params (source &[]u8) (nodes &[]SourceNode) (param ScalarParameter) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Write the exact adapted parameter type within the containing C prototype.")
-		(params (source &[]u8) (nodes &[]SourceNode) (param ScalarParameter)
-			(output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
 			(let shape (call callback_formal_shape &source &nodes param/name))
-			(return (call write_callback_formals &source &nodes shape false
-				(&mut output) offset writing))))
+			(return
+				(call write_callback_formals
+					&source
+					&nodes
+					shape
+					false
+					(&mut output)
+					offset
+					writing))))
 
-	(fn write_callback_adapter
+	(fn write_callback_adapter (params (source &[]u8) (nodes &[]SourceNode) (shape CallbackShape) (function ScalarFunction) (row ScalarExpression) (index i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Lend the original path and any native records for one invocation, returning the result unchanged.")
-		(params (source &[]u8) (nodes &[]SourceNode) (shape CallbackShape) (function ScalarFunction)
-			(row ScalarExpression) (index i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
 			(let-mut cursor (call c_literal_text &adapter_definition (&mut output) offset writing))
-			(cursor.set (call write_callback_adapter_name index (&mut output) cursor &name_plan writing))
-			(cursor.set (call write_callback_formals &source &nodes shape true
-				(&mut output) cursor writing))
+			(:set
+				cursor
+				(call write_callback_adapter_name index (&mut output) cursor &name_plan writing))
+			(:set
+				cursor
+				(call write_callback_formals &source &nodes shape true (&mut output) cursor writing))
 			(let file row/auxiliary_first)
 			(let start row/start)
 			(let end row/end)
-			(let extended shape/walk.not-ltz)
-			(if
+			(let extended shape/walk.not-ltz?)
+
+			(if extended
 				(@doc "The extended callback contract supplies a present position record.")
-				extended
 				(then
-					(cursor.set (call c_literal_text &check_walk (&mut output) cursor writing))
-					(cursor.set (call close_runtime_call (&mut output) cursor file start end writing))
-					(cursor.set (call c_byte (&mut output) cursor 59u8 writing)))
-				(else (cursor.set (call c_byte (&mut output) cursor 123u8 writing))))
-			(cursor.set (call c_literal_text &return_expression (&mut output) cursor writing))
-			(cursor.set (call write_function_name &source &nodes function
-				(&mut output) cursor &name_plan writing))
-			(cursor.set (call c_literal_text &open_path (&mut output) cursor writing))
-			(cursor.set (call close_runtime_call (&mut output) cursor file start end writing))
-			(if
+					(:set cursor (call c_literal_text &check_walk (&mut output) cursor writing))
+					(:set
+						cursor
+						(call close_runtime_call (&mut output) cursor file start end writing))
+					(:set cursor (call c_byte (&mut output) cursor 59u8 writing)))
+				(else (:set cursor (call c_byte (&mut output) cursor 123u8 writing))))
+
+			(:set cursor (call c_literal_text &return_expression (&mut output) cursor writing))
+			(:set
+				cursor
+				(call write_function_name
+					&source
+					&nodes
+					function
+					(&mut output)
+					cursor
+					&name_plan
+					writing))
+			(:set cursor (call c_literal_text &open_path (&mut output) cursor writing))
+			(:set cursor (call close_runtime_call (&mut output) cursor file start end writing))
+
+			(if (:eq? shape/arity 2i32)
 				(@doc "Forward the sign and value of the native error directly to Wove.")
-				(shape/arity.eq 2i32)
 				(then
-					(cursor.set (call c_literal_text &error_argument (&mut output) cursor writing))
+					(:set cursor (call c_literal_text &error_argument (&mut output) cursor writing))
 					(return (call c_literal_text &adapter_end (&mut output) cursor writing))))
-			(cursor.set (call c_literal_text &omit_status (&mut output) cursor writing))
-			(cursor.set (call write_callback_token &source &nodes
-				shape/unavailable (&mut output) cursor writing))
-			(cursor.set (call c_literal_text &status_and_visit (&mut output) cursor writing))
-			(if
+
+			(:set cursor (call c_literal_text &omit_status (&mut output) cursor writing))
+			(:set
+				cursor
+				(call write_callback_token
+					&source
+					&nodes
+					shape/unavailable
+					(&mut output)
+					cursor
+					writing))
+			(:set cursor (call c_literal_text &status_and_visit (&mut output) cursor writing))
+
+			(if extended
 				(@doc "C and Wove retain the same original fourth pointer with their respective access modes.")
-				extended
-				(then (cursor.set (call c_literal_text &pass_walk (&mut output) cursor writing))))
+				(then (:set cursor (call c_literal_text &pass_walk (&mut output) cursor writing))))
+
 			(return (call c_literal_text &adapter_end (&mut output) cursor writing))))
 
-	(fn prepare_callback_adapters
+	(fn write_checked_callback_adapter (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (parameter ScalarParameter) (function ScalarFunction) (row ScalarExpression) (index i32) (output (mut []u8)) (offset WriteResult) (names &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Dispatch from the already checked native-only role while keeping legacy path and file-walk adaptation unchanged.")
+		(body
+			(let borrowed (call callback_borrow_formal &source &nodes &records parameter/name))
+
+			(if borrowed.not-ltz?
+				(@doc "Only an exact private signature can select the scalar-reference adapter.")
+				(then
+					(return
+						(call write_borrow_callback_adapter
+							&source
+							&nodes
+							&records
+							records[borrowed.to-u32]
+							function
+							row
+							index
+							(&mut output)
+							offset
+							&names
+							writing))))
+
+			(let shape (call callback_formal_shape &source &nodes parameter/name))
+			(return
+				(call write_callback_adapter
+					&source
+					&nodes
+					shape
+					function
+					row
+					index
+					(&mut output)
+					offset
+					&names
+					writing))))
+
+	(fn prepare_callback_adapters (params (expressions &[]ScalarExpression) (callbacks (mut []i32))) (returns u32)
 		(@doc "Retain actual adapted callback argument sites once; each site already owns one checked concrete target.")
-		(params (expressions &([] ScalarExpression)) (callbacks (mut ([] i32)))) (returns u32)
 		(body
 			(let-mut count 0u32)
-			(for
+
+			(for (let index row) &expressions
 				(@doc "Unadapted native callbacks have no generated adapter declaration or collision role.")
-				(let index row) &expressions
 				(body
-					(if
+					(if (:eq? row/kind c_adapted_callback_argument)
 						(@doc "Only the checked adapted-argument kind contributes a file-scope helper.")
-						(row/kind.eq c_adapted_callback_argument)
-						(then (callbacks.set count index.to-i32) (count.set count.inc)))))
+						(then
+							(:set callbacks count index.to-i32)
+							(:set count count.inc)))))
+
 			(return count)))
 
-	(fn write_callback_adapters
+	(fn write_callback_adapters (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (expressions &[]ScalarExpression) (helpers &PreparedHelpers) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Render the prepared site list without repeating callback membership selection in either writer pass.")
-		(params (source &[]u8) (nodes &[]SourceNode) (functions &[]ScalarFunction)
-			(parameters &[]ScalarParameter) (expressions &[]ScalarExpression) (helpers &PreparedHelpers)
-			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
 			(let-mut cursor offset)
 			(let callbacks &helpers/callbacks)
-			(for
+
+			(for (let selected) (range 0u32 helpers/callback_count)
 				(@doc "Original expression indices preserve adapter site identity and emission order across aliases.")
-				(let selected) (range 0u32 helpers/callback_count)
 				(body
 					(let index callbacks[selected])
 					(let row expressions[index.to-u32])
 					(let param parameters[row/auxiliary_second.to-u32])
-					(let shape (call callback_formal_shape &source &nodes param/name))
-					(cursor.set (call write_callback_adapter &source &nodes shape
-						functions[row/target.to-u32] row index (&mut output) cursor &name_plan writing))))
-			(return cursor)))
-)
+					(:set
+						cursor
+						(call write_checked_callback_adapter
+							&source
+							&nodes
+							&records
+							param
+							functions[row/target.to-u32]
+							row
+							index
+							(&mut output)
+							cursor
+							&name_plan
+							writing))))
+
+			(return cursor))))
