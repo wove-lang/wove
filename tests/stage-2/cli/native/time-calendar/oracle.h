@@ -22,4 +22,9 @@ bool calendar_prepare_ascii(const struct tm *calendar, const char *output,
  size_t length, size_t start);
 bool calendar_observe_ascii(char *result);
 bool calendar_ascii_pointer(char *result);
+time_t calendar_seed_time(uint32_t index);
+bool calendar_prepare_ctime(const time_t *timer, const char *output,
+ size_t length, size_t start);
+bool calendar_observe_ctime(char *result);
+bool calendar_ctime_pointer(char *result);
 #endif
