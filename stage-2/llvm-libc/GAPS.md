@@ -175,8 +175,20 @@ extent check does not validate the time value. See the
 [POSIX compatibility contract](https://man7.org/linux/man-pages/man3/ctime.3p.html).
 No native operands, values, timezone behavior or errors are replaced.
 
-Static calendar record invalidation, native record-pointer results and POSIX
-timer lifecycles retain their separate validation requirements.
+Optional `gmtime_r` and `localtime_r` take the original shared `Time` and
+exclusive caller-owned `Calendar`, returning its actual `CalendarPointer`
+or native null. The generic mutable native-record lender support in
+[issue #2780](https://github.com/wove-lang/wove/issues/2780) retains only the
+output record through copies and helpers; input storage is call-scoped.
+The opaque result permits null tests without field, dereference or position
+authority. Preserve native errno, timezone/daylight-saving interpretation and
+overflow behavior. Failed output contents remain native-defined, and even
+a null result retains its conservative output loan. See the
+[POSIX UTC](https://man7.org/linux/man-pages/man3/gmtime.3p.html) and
+[local-time contracts](https://man7.org/linux/man-pages/man3/localtime.3p.html).
+
+Static calendar record invalidation and POSIX timer lifecycles retain their
+separate validation requirements.
 
 <a id="archived-disabled-material"></a>
 
