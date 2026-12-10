@@ -2180,3 +2180,38 @@ metadata, ownership and result-origin precedence remains unchanged.
   search or native compatibility checks. Dedicated exact fixtures own explanation
   presentation; ordinary graph/API controls retain their original primary, code,
   framing, behavior and unrelated causes.
+
+
+## Fixed native builtin arguments (#2720)
+
+- Reuse reason12 ScalarArgumentTypeMismatch / call.argument_type_mismatch only
+  for the existing exact EntryRead.mismatch builtin proof at an already resolved
+  fixed native direct-call row. No cause, payload, record or resolver is added.
+- The error-only helper admits a non-entry, nonvariadic native signature only
+  after validating its canonical visible formal interval and complete bounded
+  sibling order, exact failed argument root, distinct known builtin names and
+  the selected formal's builtin type. Hidden native-only const operands do not
+  consume visible ordinals. The ordinary argument loop is structurally unchanged.
+- Existing result/target resolution, arity, guards and row publication remain in
+  their original order. Native aliases and context markers, nominal types,
+  nested/operator/result failures, variadic, worker and indirect calls retain
+  their existing causes or generic diagnostics. Reasons119–125 stay independent.
+- Written native aliases and optional selected formal annotations use existing
+  physical source evidence. Renderers perform no native lookup, compatibility
+  proof or reconstruction. Exact public snapshots include imported bundled and
+  project origins, hidden formals, builtin families and quoted UTF-8/CRLF notes.
+- The expectation inventory covers 1,090 header profile rows / 438 distinct
+  authored input captures, 1,053 reasonless Source24 CLI rows (401 call-enclosed
+  or uncertain staged/wrapper candidates executed), and 410 literal generic24
+  human rows (41 direct-root candidates plus seven encoded-input controls).
+  Only 114 header rows in eight manifests and two dedicated JSON/one human
+  snapshots change. API rows retain count/framing, code, useful type facts and
+  unique staged main.wove primary anchors; the shared header runner is unchanged.
+  The 56 Linux rows are supported by authored Wove contracts and retained exact
+  primary spans; they are not claimed as Linux execution. All 142 affected
+  Darwin origin/profile/standard checks pass through the stock header runner.
+  Both Linux strict-ISO termios type-sid Clang72 alternatives remain unchanged.
+- Genuine normal seed → stage 1 → stage 2 → final build and paired status/code/
+  primary controls pass. Dedicated public rows run on the actual seed-built and
+  final compiler; existing argument packet, borrow-form/native-null precedence,
+  callable, malformed-proof, exact-span and build-publication controls remain.
