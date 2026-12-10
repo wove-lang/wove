@@ -3,10 +3,10 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Organize canonical selective imports without crossing declaration scopes or moving selector metadata.")
 
-	(use wove-file "../../source/scan.wove" (only (type SourceNode) check_source_form build_source_tree is_metadata_form))
-	(use wove-file "../../source/imports.wove" (only import_keyword))
-	(use wove-file "../../source/format/layout.wove" (only render_use_declaration))
 	(use wove-file "../../source/edits.wove" (only (type SourceEdit) record_source_edit))
+	(use wove-file "../../source/format/layout.wove" (only render_use_declaration))
+	(use wove-file "../../source/imports.wove" (only import_keyword))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode) check_source_form build_source_tree is_metadata_form first_ordinary_child))
 	(use wove-file "../../text/bytes.wove" (only same_bytes))
 	(use wove-file "../../text/copy.wove" (only append_bytes))
 	(use wove-file "./edits.wove" (only edited_format_source))
@@ -26,7 +26,7 @@
 		(body
 			(let absent (ImportShape:new (provider -1i32) (key -1i32) (selectors -1i32)))
 			(let node nodes[row.to-u32])
-			(let provider nodes[node/first_child.to-u32]/next_sibling)
+			(let provider (call first_ordinary_child &source &nodes nodes[node/first_child.to-u32]))
 
 			(if provider.ltz?
 				(@doc "A missing provider cannot establish an import identity.")
@@ -38,13 +38,13 @@
 				(@doc "Only Wove-file and C-header imports participate in selective merging.")
 				(then (return absent)))
 
-			(let key nodes[provider.to-u32]/next_sibling)
+			(let key (call first_ordinary_child &source &nodes nodes[provider.to-u32]))
 
 			(if key.ltz?
 				(@doc "The quoted source key must follow the provider.")
 				(then (return absent)))
 
-			(let selectors nodes[key.to-u32]/next_sibling)
+			(let selectors (call first_ordinary_child &source &nodes nodes[key.to-u32]))
 
 			(if selectors.ltz?
 				(@doc "An absent only list cannot be combined with a selective import.")
@@ -52,7 +52,10 @@
 
 			(let list nodes[selectors.to-u32])
 
-			(if (:or? (:ne? list/kind 40u32) list/next_sibling.ltz?.not?)
+			(if
+				(:or?
+					(:ne? list/kind 40u32)
+					(:ltz?.not? (call first_ordinary_child &source &nodes list)))
 				(@doc "Additional operands or trailing metadata retain their declaration boundary.")
 				(then (return absent)))
 
@@ -66,8 +69,10 @@
 				(@doc "Metadata anywhere in the import remains attached to its original owner, including selector pragmas.")
 				(body
 					(if (call is_metadata_form &source &nodes nodes[cursor.to-u32])
-						(@doc "Do not combine independently documented or conditionally selected declarations.")
-						(then (return absent)))
+						(@doc "Keep the ordering key while retaining independently documented or conditional selections.")
+						(then
+							(return
+								(ImportShape:new (provider provider) (key key) (selectors -1i32)))))
 
 					(:set cursor cursor.inc)
 
@@ -80,7 +85,7 @@
 	(fn same_import (params (source &[]u8) (nodes &[]SourceNode) (left ImportShape) (right ImportShape)) (returns bool)
 		(@doc "Match exact provider and quoted source spellings, leaving physical aliases and different import kinds distinct.")
 		(body
-			(if (:or? left/provider.ltz? right/provider.ltz?)
+			(if (:or? left/selectors.ltz? right/selectors.ltz?)
 				(@doc "Metadata-bearing imports have no merge identity.")
 				(then (return false)))
 
@@ -93,37 +98,139 @@
 					(call same_bytes &source a/start a/end &source b/start b/end)
 					(call same_bytes &source x/start x/end &source y/start y/end)))))
 
-	(fn write_import_group (params (source &[]u8) (nodes &[]SourceNode) (members &[]i32) (count u32) (output (mut []u8)) (offset u32)) (returns u32)
+	(fn import_part_order (params (source &[]u8) (left SourceNode) (right SourceNode)) (returns i32)
+		(@doc "Compare complete canonical provider or source spellings bytewise for deterministic locale-independent order.")
+		(body
+			(let-mut a left/start)
+			(let-mut b right/start)
+			(let-mut left_end left/end)
+			(let-mut right_end right/end)
+
+			(if (:eq? left/kind 2u32)
+				(@doc "String delimiters are not part of the source name, so a proper name prefix sorts first even before a space.")
+				(then
+					(:set a a.inc)
+					(:set b b.inc)
+					(:set left_end (:sub left_end 1u32))
+					(:set right_end (:sub right_end 1u32))))
+
+			(while (:and? (:lt? a left_end) (:lt? b right_end))
+				(@doc "The first differing byte determines lexical order.")
+				(body
+					(if (:lt? source[a] source[b])
+						(@doc "The left spelling sorts first.")
+						(then (return -1i32)))
+
+					(if (:gt? source[a] source[b])
+						(@doc "The right spelling sorts first.")
+						(then (return 1i32)))
+
+					(:set a a.inc)
+					(:set b b.inc)))
+
+			(if (:lt? a left_end)
+				(@doc "A proper prefix sorts before the longer spelling.")
+				(then (return 1i32)))
+
+			(if (:lt? b right_end)
+				(@doc "The left spelling is a proper prefix of the right spelling.")
+				(then (return -1i32)))
+
+			(return 0i32)))
+
+	(fn import_before (params (source &[]u8) (nodes &[]SourceNode) (left ImportShape) (right ImportShape)) (returns bool)
+		(@doc "Order by provider first, then source key; equal identities retain their authored relative order.")
+		(body
+			(if (:or? left/provider.ltz? right/provider.ltz?)
+				(@doc "An unrecognized import remains a stable boundary rather than acquiring a fabricated ordering key.")
+				(then (return false)))
+
+			(let kind
+				(call import_part_order
+					&source
+					nodes[left/provider.to-u32]
+					nodes[right/provider.to-u32]))
+
+			(if kind.nez?
+				(@doc "Different providers take precedence over source names.")
+				(then (return kind.ltz?)))
+
+			(return
+				(:lt?
+					(call import_part_order &source nodes[left/key.to-u32] nodes[right/key.to-u32])
+					0i32))))
+
+	(fn import_order (params (source &[]u8) (nodes &[]SourceNode) (shapes &[]ImportShape) (sort bool)) (returns []u32)
+		(@doc "Build a stable permutation without changing selector order or merge leadership.")
+		(body
+			(let-mut order ([]u32:alloc shapes.len))
+
+			(for (let index) (range 0u32 shapes.len)
+				(@doc "Insertion sorting preserves equal-key order and keeps the disabled setting identical to the authored sequence.")
+				(body
+					(let-mut at index)
+
+					(while (:and? sort at.gtz?)
+						(@doc "Move complete earlier declarations only when the new key sorts strictly before them.")
+						(body
+							(let previous order[(:sub at 1u32)])
+
+							(if
+								(:not?
+									(call import_before
+										&source
+										&nodes
+										shapes[index]
+										shapes[previous]))
+								(@doc "Equal or preceding keys terminate this stable insertion.")
+								(then (break)))
+
+							(:set order at previous)
+							(:set at (:sub at 1u32))))
+
+					(:set order at index)))
+
+			(return (move order))))
+
+	(fn write_import_group (params (source &[]u8) (nodes &[]SourceNode) (members &[]i32) (count u32) (merge bool) (sort bool) (output (mut []u8)) (offset u32)) (returns u32)
 		(@doc "Keep the first occurrence and append later matching selectors in their authored order.")
 		(body
 			(let-mut leaders ([]u32:alloc count))
+			(let-mut shapes ([]ImportShape:alloc count))
+
+			(for (let index) (range 0u32 count)
+				(@doc "Capture each import identity once, including metadata-bearing ordering keys.")
+				(body
+					(:set shapes index (call import_shape &source &nodes members[index]))))
 
 			(for (let index) (range 0u32 count)
 				(@doc "Each import belongs to its earliest compatible declaration in this sibling block.")
 				(body
 					(:set leaders index index)
-					(let shape (call import_shape &source &nodes members[index]))
+					(let shape shapes[index])
+
+					(if merge.not?
+						(@doc "Sorting alone keeps all import declarations separate.")
+						(then (continue)))
 
 					(for (let prior) (range 0u32 index)
 						(@doc "Provider and source equality are independent of intervening imports from other sources.")
 						(body
-							(if
-								(call same_import
-									&source
-									&nodes
-									shape
-									(call import_shape &source &nodes members[prior]))
+							(if (call same_import &source &nodes shape shapes[prior])
 								(@doc "The first compatible leader owns the combined selection list.")
 								(then
 									(let leader leaders[prior])
 									(:set leaders index leader)
 									(break)))))))
 
+			(let order (call import_order &source &nodes &shapes sort))
 			(let-mut end offset)
 
-			(for (let index) (range 0u32 count)
-				(@doc "Emit only leaders; each retained import stays a complete declaration.")
+			(for (let position) (range 0u32 count)
+				(@doc "Emit leaders in stable provider/key order; each retained import stays a complete declaration.")
 				(body
+					(let index order[position])
+
 					(if (:ne? leaders[index] index)
 						(@doc "This selection is emitted with its earlier leader.")
 						(then (continue)))
@@ -133,9 +240,9 @@
 						(then (:set end (call append_bytes &import_space (&mut output) end))))
 
 					(let node nodes[members[index].to-u32])
-					(let shape (call import_shape &source &nodes members[index]))
+					(let shape shapes[index])
 
-					(if shape/provider.ltz?
+					(if shape/selectors.ltz?
 						(@doc "Copy metadata-bearing declarations byte for byte.")
 						(then
 							(:set
@@ -158,7 +265,7 @@
 								(@doc "Unrelated imports keep their own selection lists.")
 								(then (continue)))
 
-							(let other (call import_shape &source &nodes members[next]))
+							(let other shapes[next])
 							(let head nodes[nodes[other/selectors.to-u32]/first_child.to-u32])
 							(:set
 								end
@@ -171,7 +278,7 @@
 
 			(return end)))
 
-	(fn format_imports (params (source &[]u8)) (returns []u8)
+	(fn format_imports (params (source &[]u8) (merge bool) (sort bool)) (returns []u8)
 		(@doc "Rewrite consecutive sibling import blocks in the already serialized canonical source.")
 		(body
 			(let checked (call check_source_form &source))
@@ -224,6 +331,8 @@
 							&nodes
 							&members
 							length
+							merge
+							sort
 							(&mut replacement)
 							end))
 					(:set
