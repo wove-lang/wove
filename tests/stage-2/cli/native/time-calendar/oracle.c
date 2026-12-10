@@ -21,6 +21,9 @@ static char *expected_parse_pointer;
 #if defined(WOVE_CAL_ASCII)
 static char *expected_ascii_pointer;
 #endif
+#if defined(WOVE_CAL_CTIME)
+static char *expected_ctime_pointer;
+#endif
 
 // Select a standard C locale; both reference and actual calls retain the same ambient timezone.
 bool calendar_setup(void) { return setlocale(LC_ALL, "C") != NULL; }
@@ -46,6 +49,12 @@ struct tm calendar_seed(uint32_t index) {
   if (local != NULL) { result = *local; }
  }
  return result;
+}
+
+// Derive valid positive calendar instants without guessing the native time_t width or epoch representation.
+time_t calendar_seed_time(uint32_t index) {
+ struct tm calendar = calendar_seed(index);
+ return mktime(&calendar);
 }
 
 // Project only named public fields; native padding and extension storage are never byte snapshots.
@@ -173,4 +182,38 @@ bool calendar_observe_ascii(char *result) {
 
 // Observe the output-derived result after the call-scoped calendar input is reused.
 bool calendar_ascii_pointer(char *result) { return result == expected_ascii_pointer; }
+#endif
+
+#if defined(WOVE_CAL_CTIME)
+// Compare the compatibility API only inside its defined time/26-character domain and original output extent.
+bool calendar_prepare_ctime(const time_t *timer, const char *output,
+ size_t length, size_t start) {
+ // Bound the oracle's real allocation and require the complete native minimum before either write.
+ if (length > sizeof expected_output || start > length || length - start < 26) {
+  return false;
+ }
+ actual_output = output;
+ output_length = length;
+ output_start = start;
+ memcpy(expected_output, output, length);
+ errno = EDOM;
+ char *returned = ctime_r(timer, expected_output + start);
+ expected_errno = errno;
+ expected_ctime_pointer = returned == NULL ? NULL : (char *)output + start;
+ errno = EDOM;
+ return returned == NULL || returned == expected_output + start;
+}
+
+// Preserve actual pointer/null, errno, defined successful text and guards without promising failed output contents.
+bool calendar_observe_ctime(char *result) {
+ const int actual_errno = errno;
+ const size_t after = output_start + 26;
+ return result == expected_ctime_pointer && actual_errno == expected_errno &&
+  memcmp(actual_output, expected_output, output_start) == 0 &&
+  memcmp(actual_output + after, expected_output + after, output_length - after) == 0 &&
+  (result == NULL || memcmp(actual_output + output_start, expected_output + output_start, 26) == 0);
+}
+
+// The result still denotes the original output after its unrelated scalar input is overwritten.
+bool calendar_ctime_pointer(char *result) { return result == expected_ctime_pointer; }
 #endif

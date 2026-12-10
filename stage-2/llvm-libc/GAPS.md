@@ -164,14 +164,19 @@ and at-least-26-character storage requirements remain the caller's contract.
 Caller coordination of locale/timezone changes and native extension fields
 remains necessary. Native headers select compatibility/profile availability.
 
-`ctime_r` remains disabled by [issue #2758](https://github.com/wove-lang/wove/issues/2758):
-a readonly native scalar-reference operand followed by a separate mutable
-array retained as the scoped result's source is rejected. The unrelated user
-C reduction reproduces this shape; the same arguments with a void result and
-the retained result with a by-value scalar both succeed. No narrowed native
-signature or wrapper replaces this missing composition. Static calendar record
-invalidation, native record-pointer results and POSIX timer lifecycles retain
-their separate validation requirements.
+Optional `ctime_r` uses its original shared `Time` reference and mutable
+caller buffer, retaining only the latter through its opaque pointer result.
+The generic scalar-address composition from
+[issue #2758](https://github.com/wove-lang/wove/issues/2758) preserves the
+readonly input's call-scoped lease without adding a result source or pointer
+access. Its compatibility API requires at least 26 `Char` elements and native
+time values whose representation fits the defined domain; the original buffer
+extent check does not validate the time value. See the
+[POSIX compatibility contract](https://man7.org/linux/man-pages/man3/ctime.3p.html).
+No native operands, values, timezone behavior or errors are replaced.
+
+Static calendar record invalidation, native record-pointer results and POSIX
+timer lifecycles retain their separate validation requirements.
 
 <a id="archived-disabled-material"></a>
 
