@@ -210,6 +210,25 @@ record-field transfers; see
 [issue #2789](https://github.com/wove-lang/wove/issues/2789). This preserves the
 same raw stdio contracts and adds no native-content access.
 
+## Native radix-64 snapshots and rand reseeding
+
+Optional `l64a` retains its complete native `Long` input and explicitly copies
+libc's returned text into an owned optional byte snapshot. Zero produces a
+present empty string. Callers use nonnegative inputs and the native low-32-bit,
+least-significant-digit-first encoding; no static pointer or borrowed access is
+granted. Serialize native calls through the copy because subsequent calls may
+overwrite libc's result storage. See the [POSIX contract](https://man7.org/linux/man-pages/man3/a64l.3p.html).
+
+Optional `sranddev` exposes the actual no-argument native operation for reseeding
+`rand` from system entropy. Its process-wide generator state and coordination
+with `srand` and `rand` remain native behavior. Header and feature profiles select
+availability; no alternate generator or seed is substituted. See the
+[Apple manual](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/sranddev.3.html).
+
+These existing scalar/snapshot adapters add no collection comparator contract.
+`qsort`, `bsearch` and related interfaces still require explicit callback element
+width and source authority; synchronous execution alone does not provide it.
+
 <a id="archived-disabled-material"></a>
 
 ## Other unsupported native contracts
