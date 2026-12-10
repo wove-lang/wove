@@ -1,0 +1,134 @@
+(module prepared_output_locks
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Lock the actual native output and depfile parent directories in one physical identity order.")
+
+	(use wove-file "../bin/library.wove" (only open_library_directory))
+	(use wove-file "../paths.wove" (only directory_width))
+	(use wove-file "../files.wove" (only canonical_path device_key same_path_identity (type FileIdentity)))
+	(use c-header "<sys/stat.h>" (only fstat (type Stat)))
+	(use c-header "<sys/file.h>" (only flock LOCK_EX))
+	(use c-header "<unistd.h>" (only close))
+	(use c-header "<errno.h>" (only errno EINTR))
+
+	(struct OutputLocks
+		(@doc "Own each distinct opened parent descriptor once; a failed pair has no live descriptor.")
+		(fields
+			(first i32)
+			(second i32)
+			(complete bool)))
+
+	(let current_directory ".")
+
+	(fn output_parent (params (path &[]u8)) (returns []u8)
+		(@doc "Resolve a publication parent after staging has admitted and created its directory.")
+		(body
+			(let width (call directory_width &path))
+
+			(if width.eqz?
+				(@doc "A bare output belongs to the inherited working directory.")
+				(then (return (call canonical_path &current_directory))))
+
+			(return (call canonical_path &path[0u32..width]))))
+
+	(fn output_lock_identity (params (descriptor i32)) (returns FileIdentity)
+		(@doc "Capture the identity of the opened parent itself so aliases cannot create a second lock owner.")
+		(body
+			(let-mut info (Stat:new))
+
+			(if (:ne? (call fstat descriptor (&mut info)) 0i32)
+				(@doc "An unavailable descriptor cannot establish ordering or alias equivalence.")
+				(then (return (struct:alloc FileIdentity))))
+
+			(return
+				(FileIdentity:new
+					(device (call device_key info/st_dev))
+					(inode info/st_ino.to-u64)
+					(present true)))))
+
+	(fn release_output_locks (params (locks OutputLocks)) (returns void)
+		(@doc "Closing each distinct open description releases its lock on success and all failure paths.")
+		(body
+			(if (:not-lt? locks/second 0i32)
+				(@doc "A deduplicated pair owns no second descriptor.")
+				(then (let closed (call close locks/second))))
+
+			(if (:not-lt? locks/first 0i32)
+				(@doc "The first descriptor also exists when only its lock acquisition failed.")
+				(then (let closed (call close locks/first))))))
+
+	(fn lock_output_descriptor (params (descriptor i32)) (returns bool)
+		(@doc "Acquire the existing native directory advisory lock, retrying only interrupted calls.")
+		(body
+			(while true
+				(@doc "An interrupted lock attempt owns the same descriptor and makes no publication progress.")
+				(body
+					(if (:eqz? (call flock descriptor LOCK_EX))
+						(@doc "The caller retains lock ownership until it closes this descriptor.")
+						(then (return true)))
+
+					(if (:ne? errno EINTR)
+						(@doc "A permanent native error leaves all output entries untouched.")
+						(then (return false)))))))
+
+	(fn lock_output_pair (params (target &[]u8) (depfile &[]u8)) (returns OutputLocks)
+		(@doc "Open both parents first, collapse aliases by actual device/inode, then lock in stable physical order.")
+		(body
+			(let failed (OutputLocks:new (first -1i32) (second -1i32) (complete false)))
+			(let parent (call output_parent &target))
+			(let dependency_parent (call output_parent &depfile))
+
+			(if (:or? parent.len.eqz? dependency_parent.len.eqz?)
+				(@doc "Unavailable publication parents cannot authorize an output transaction.")
+				(then (return failed)))
+
+			(let-mut first (call open_library_directory &parent))
+
+			(if (:lt? first 0i32)
+				(@doc "No directory descriptor was acquired after a failed first open.")
+				(then (return failed)))
+
+			(let-mut second (call open_library_directory &dependency_parent))
+			(let first_identity (call output_lock_identity first))
+			(let second_identity (call output_lock_identity second))
+
+			(if
+				(:or?
+					(:lt? second 0i32)
+					(:or? first_identity/present.not? second_identity/present.not?))
+				(@doc "An incomplete identity pair closes both opens without acquiring a partial publication lock.")
+				(then
+					(call release_output_locks
+						(OutputLocks:new (first first) (second second) (complete false)))
+					(return failed)))
+
+			(if (call same_path_identity first_identity second_identity)
+				(@doc "Canonical spellings and any other native directory aliases share one open-description lock.")
+				(then
+					(let closed (call close second))
+					(:set second -1i32))
+				(else
+					(if
+						(:or?
+							(:gt? first_identity/device second_identity/device)
+							(:and?
+								(:eq? first_identity/device second_identity/device)
+								(:gt? first_identity/inode second_identity/inode)))
+						(@doc "Physical ordering is stable even when two invocations use different aliases for the same parents.")
+						(then
+							(let saved first)
+							(:set first second)
+							(:set second saved)))))
+
+			(let locks (OutputLocks:new (first first) (second second) (complete true)))
+
+			(if
+				(:or?
+					(:not? (call lock_output_descriptor first))
+					(:and? (:not-lt? second 0i32) (:not? (call lock_output_descriptor second))))
+				(@doc "A failed second acquisition releases the first lock before returning failure.")
+				(then
+					(call release_output_locks locks)
+					(return failed)))
+
+			(return locks))))

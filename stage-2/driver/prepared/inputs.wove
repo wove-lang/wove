@@ -13,97 +13,133 @@
 
 	(struct InputJournal
 		(@doc "Keep the borrowed descriptor and its private storage outside every Clang quote-include directory.")
-		(fields (directory []u8) (path []u8) (descriptor i32)))
+		(fields
+			(directory []u8)
+			(path []u8)
+			(descriptor i32)))
 
 	(let path_separator "\0")
+	(let native_input_kind "N")
+	(let source_input_kind "S")
+	(let generated_input_kind "G")
 	(let inventory_failure "could not prepare build inputs")
 	(let directory_suffix "/wove-inputs.XXXXXX")
 	(let input_suffix "/inputs")
 
-	(fn create_input_journal
+	(fn create_input_journal (params) (returns InputJournal)
 		(@doc "Reserve journal storage separately from native source lookup, retaining ownership even if its open fails.")
-		(params) (returns InputJournal)
 		(body
 			(let directory (call create_temporary_directory &directory_suffix))
-			(if
+
+			(if (:or? directory.len.eqz? (:lt? (:sub u32:MAX input_suffix.len) directory.len))
 				(@doc "An unavailable directory cannot name a journal file.")
-				(directory.len.eqz.or ((u32:MAX.sub input_suffix.len).lt directory.len))
-				(then (return (InputJournal:new (directory (move directory))
-					(path ([]u8:alloc 0)) (descriptor -1i32)))))
-			(let-mut path ([]u8:alloc (directory.len.add input_suffix.len)))
+				(then
+					(return
+						(InputJournal:new
+							(directory (move directory))
+							(path ([]u8:alloc 0u32))
+							(descriptor -1i32)))))
+
+			(let-mut path ([]u8:alloc (:add directory.len input_suffix.len)))
 			(let first (call append_bytes &directory (&mut path) 0u32))
 			(let end (call append_bytes &input_suffix (&mut path) first))
 			(let descriptor (call open_new_output &path))
-			(return (InputJournal:new (directory (move directory)) (path (move path)) (descriptor descriptor)))))
+			(return
+				(InputJournal:new
+					(directory (move directory))
+					(path (move path))
+					(descriptor descriptor)))))
 
-	(fn read_inputs
+	(fn read_inputs (params (path &[]u8)) (returns (optional []u8))
 		(@doc "Read the sealed journal's complete regular-file snapshot into its returned owner.")
-		(params (path &[]u8)) (returns (optional []u8))
 		(body
 			(let stamp (call file_stamp &path))
-			(if (stamp/state.not-eq 1u8) (then (return (optional:none []u8))))
+			(if (:ne? stamp/state 1u8)
+				(then (return (optional:none ([] u8)))))
 			(let allocation ([]u8:try-alloc stamp/length))
-			(if allocation.is-null (then (return (move allocation))))
+			(if allocation.is-null
+				(then (return (move allocation))))
 			(let-mut bytes (move allocation.unwrap))
-			(if
+
+			(if (:not? (call read_source_file &path stamp (&mut bytes)))
 				(@doc "A short or changed journal cannot authorize publication.")
-				((call read_source_file &path stamp (&mut bytes)).not)
-				(then (return (optional:none []u8))))
+				(then (return (optional:none ([] u8)))))
+
 			(return (optional:some (move bytes)))))
 
-	(fn remove_input_journal
+	(fn remove_input_journal (params (journal &InputJournal)) (returns bool)
 		(@doc "Remove the journal file and its separate directory without leaving private storage behind.")
-		(params (journal &InputJournal)) (returns bool)
 		(body
-			(let descriptor (struct:get journal descriptor))
-			(let path &(struct:get journal path))
-			(let directory &(struct:get journal directory))
+			(let descriptor journal/descriptor)
+			(let path &journal/path)
+			(let directory &journal/directory)
 			(let-mut cleaned true)
-			(if descriptor.not-ltz (then (cleaned.set ((call unlink &path).eqz))))
-			(if
+			(if descriptor.not-ltz?
+				(then (:set cleaned (:eqz? (call unlink &path)))))
+
+			(if directory.len.gtz?
 				(@doc "A failed open can still own its newly created empty directory.")
-				directory.len.gtz
 				(then
 					(let removed (call rmdir &directory))
-					(cleaned.set (cleaned.and removed.eqz))))
+					(:set cleaned (:and? cleaned removed.eqz?))))
+
 			(return cleaned)))
 
-	(fn seal_inputs
+	(fn seal_inputs (params (journal &InputJournal)) (returns (optional []u8))
 		(@doc "Close exactly once and remove private journal storage on success and every failed preparation path.")
-		(params (journal &InputJournal)) (returns (optional []u8))
 		(body
-			(let descriptor (struct:get journal descriptor))
-			(if
+			(let descriptor journal/descriptor)
+
+			(if descriptor.ltz?
 				(@doc "No descriptor exists after a failed open, but the owned directory still needs cleanup.")
-				descriptor.ltz
 				(then
 					(let cleaned (call remove_input_journal &journal))
-					(return (optional:none []u8))))
+					(return (optional:none ([] u8)))))
+
 			(let closed (call close descriptor))
-			(if
+
+			(if closed.nez?
 				(@doc "Never retry close or expose incomplete journal bytes after a close failure.")
-				closed.not-eqz
 				(then
 					(let cleaned (call remove_input_journal &journal))
-					(return (optional:none []u8))))
-			(let result (call read_inputs &(struct:get journal path)))
+					(return (optional:none ([] u8)))))
+
+			(let result (call read_inputs &journal/path))
 			(let cleaned (call remove_input_journal &journal))
-			(if cleaned.not (then (return (optional:none []u8))))
+			(if cleaned.not?
+				(then (return (optional:none ([] u8)))))
 			(return (move result))))
 
-	(fn record_input
-		(@doc "Append one exact path and its terminator to the caller-owned private journal, or fail preparation.")
-		(params (descriptor i32) (path &[]u8) (human bool)) (returns i32)
+	(fn record_input (params (descriptor i32) (path &[]u8) (human bool)) (returns i32)
+		(@doc "Record a native input for collision protection without exporting private native staging paths as source prerequisites.")
 		(body
-			(if
+			(return (call record_input_kind descriptor &path &native_input_kind human))))
+
+	(fn record_source_input (params (descriptor i32) (path &[]u8) (human bool)) (returns i32)
+		(@doc "Record an actual selected source or local input spelling for protection and dependency export before identity deduplication.")
+		(body
+			(return (call record_input_kind descriptor &path &source_input_kind human))))
+
+	(fn record_generated_input (params (descriptor i32) (path &[]u8) (human bool)) (returns i32)
+		(@doc "Keep an input within this invocation's exclusive generated stage protected without making its temporary name a persistent prerequisite.")
+		(body
+			(return (call record_input_kind descriptor &path &generated_input_kind human))))
+
+	(fn record_input_kind (params (descriptor i32) (path &[]u8) (kind &[]u8) (human bool)) (returns i32)
+		(@doc "Append one kind byte, exact path and terminator to the caller-owned journal, or fail preparation.")
+		(body
+			(if descriptor.ltz?
 				(@doc "Ordinary single-entry calls do not request an input inventory.")
-				descriptor.ltz
 				(then (return 0i32)))
+
 			(if
+				(:not?
+					(:and?
+						(call write_all descriptor &kind)
+						(:and?
+							(call write_all descriptor &path)
+							(call write_all descriptor &path_separator))))
 				(@doc "Write failures cannot leave a partial inventory eligible for publication.")
-				(((call write_all descriptor &path).and
-					(call write_all descriptor &path_separator)).not)
-				(then (return (call report_file &path 65u32 0u32 0u32
-					&inventory_failure human))))
-			(return 0i32)))
-)
+				(then (return (call report_file &path 65u32 0u32 0u32 &inventory_failure human))))
+
+			(return 0i32))))

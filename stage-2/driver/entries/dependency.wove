@@ -1,0 +1,128 @@
+(module command_dependency_output
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Apply one invocation-only depfile override to the existing native entry preparation and publication flow.")
+
+	(use wove-file "./paths.wove" (only resolve_build_paths check_command_inputs discard_build_stage))
+	(use wove-file "./conflicts.wove" (only check_output_conflicts conflicts_with_plan (value conflicting_outputs)))
+	(use wove-file "./group.wove" (only prepare_protected_entry))
+	(use wove-file "./paths.wove" (only (type BuildPaths)))
+	(use wove-file "../prepared/entry.wove" (only prepared_entry_status discard_prepared_entry))
+	(use wove-file "../prepared/make.wove" (only prepare_make_dependencies))
+	(use wove-file "../prepared/dependency.wove" (only publish_dependency_entry))
+	(use wove-file "../protection.wove" (only protect_destinations protect_depfile))
+	(use wove-file "../output.wove" (only valid_output_target))
+	(use wove-file "../diagnostics.wove" (only report_argv (value invalid_target) (value non_utf8_source)))
+	(use wove-file "../timing.wove" (only (type CommandTiming)))
+	(use wove-file "../target_scope/scope.wove" (only (type TargetScope)))
+	(use wove-file "../../source/scan.wove" (only source_invalid))
+	(use wove-file "../../cli/command/args.wove" (only (type CommandArgument)))
+	(use wove-file "../../cli/command/resolve.wove" (only (type CommandInvocation)))
+	(use wove-file "../../config/project.wove" (only (type ProjectSetting)))
+	(use wove-file "../../json/reader.wove" (only (type JsonNode)))
+
+	(let unrepresentable_inputs "build inputs cannot be represented in Make dependencies")
+
+	(fn execute_dependency_entry (params (first i32) (dependency i32) (bytes &[]u8) (config &[]u8) (invocation CommandInvocation) (arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting) (human bool) (timer (mut []CommandTiming)) (environment &[]u8) (targets (mut TargetScope))) (returns i32)
+		(@doc "Resolve one native entry, preserve every selected input, render its completed facts once, then publish both requested outputs.")
+		(body
+			(let option arguments[dependency.to-u32])
+			(let depfile &bytes[option/start..option/end])
+
+			(if (call source_invalid &depfile)
+				(@doc "Output paths retain the public CLI's UTF-8 path and original argv diagnostics.")
+				(then (return (call report_argv 3u32 option/argv_index &non_utf8_source human))))
+
+			(if (:not? (call valid_output_target &depfile))
+				(@doc "An empty basename or directory spelling cannot select a dependency file.")
+				(then (return (call report_argv 3u32 option/argv_index &invalid_target human))))
+
+			(let input arguments[first.to-u32])
+			(let path &bytes[input/start..input/end])
+			(let plan
+				(call resolve_build_paths
+					input
+					&path
+					&bytes
+					&config
+					invocation
+					&arguments
+					&nodes
+					&settings
+					human
+					(&mut timer)
+					(&mut targets)))
+
+			(if plan/status.nez?
+				(@doc "Failed destination resolution retains its original diagnostics and reservation cleanup.")
+				(then
+					(call discard_build_stage &plan)
+					(return plan/status)))
+
+			(let prior ([]BuildPaths:alloc 0u32))
+			(let conflicts (call check_output_conflicts &plan &prior 0i32 human))
+
+			(if (:or? conflicts.nez? (call conflicts_with_plan &depfile &plan))
+				(@doc "Dependency output cannot alias, contain or replace binary, header or retained outputs even before those outputs exist.")
+				(then
+					(call discard_build_stage &plan)
+
+					(if conflicts.nez?
+						(@doc "Keep an already reported conflict as the sole diagnostic.")
+						(then (return conflicts)))
+
+					(return (call report_argv 71u32 option/argv_index &conflicting_outputs human))))
+
+			(let protection
+				(call protect_depfile
+					(call protect_destinations &plan/target &plan/retained &plan/header)
+					&depfile))
+			(let guarded
+				(call check_command_inputs protection &bytes &arguments invocation/rows human))
+
+			(if guarded.nez?
+				(@doc "Roots and the loaded project document survive before any source or native preparation starts.")
+				(then
+					(call discard_build_stage &plan)
+					(return guarded)))
+
+			(let-mut entry
+				(call prepare_protected_entry
+					input
+					&plan
+					&bytes
+					&config
+					invocation
+					&arguments
+					&nodes
+					&settings
+					human
+					(&mut timer)
+					&environment
+					(&mut targets)
+					protection))
+			(let status (call prepared_entry_status &entry human))
+
+			(if status.nez?
+				(@doc "Source, native and input-protection failures discard private output and preserve every prior published artifact.")
+				(then
+					(call discard_prepared_entry (&mut entry))
+					(return status)))
+
+			(let metadata (call prepare_make_dependencies &entry/inputs &plan/target))
+
+			(if metadata/complete.not?
+				(@doc "Unsupported literal paths fail before the depfile or native artifacts can become public.")
+				(then
+					(call discard_prepared_entry (&mut entry))
+					(return
+						(call report_argv 12u32 option/argv_index &unrepresentable_inputs human))))
+
+			(return
+				(call publish_dependency_entry
+					(&mut entry)
+					&depfile
+					&metadata
+					option/argv_index
+					human
+					(&mut timer))))))

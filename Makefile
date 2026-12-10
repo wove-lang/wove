@@ -1915,6 +1915,12 @@ $(BOOTSTRAP_COMPILER): $(STAGE1)/wovec.c $(RUNTIME) $(RUNTIME_HEADER) $(BUILD_CO
 		-include "$(RUNTIME)" "$<" -o "$@"
 
 # General source and supplied-graph protocols use the final compiler with the original feature context.
+.PHONY: test-native-depfile
+NATIVE_CLI_WORK += test-native-depfile
+test-native-depfile: $(TEST_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS)) \
+		$(PYTHON) tests/stage-2/cli/native/host_recipe.py "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/depfile/cases.jsonc"
+
 $(SOURCE_SCAN): $(SOURCE_PROBE_ROOT) $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(SOURCE_PROBE_INPUTS) Makefile
 	$(call build_unit_program,--cflag=-D_GNU_SOURCE --cflag=-D_DARWIN_C_SOURCE)
 

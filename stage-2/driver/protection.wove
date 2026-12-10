@@ -1,7 +1,7 @@
 (module native_input_protection
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(@doc `Check inputs against the exact native output and retained tree before publication.`)
+	(@doc "Check inputs against the exact native output and retained tree before publication.")
 
 	(use wove-file "./files.wove" (only canonical_path path_identity same_path_identity (type FileIdentity)))
 	(use wove-file "./paths.wove" (only directory_width))
@@ -10,106 +10,167 @@
 
 	(struct BuildProtection
 		(@doc "Retain output and build-tree identities so rebuilds can guard input and generated paths.")
-		(fields (target FileIdentity) (retained FileIdentity) (tree FileIdentity) (header FileIdentity)
-			(inputs i32) (cc_headers bool)))
+		(fields
+			(target FileIdentity)
+			(retained FileIdentity)
+			(tree FileIdentity)
+			(header FileIdentity)
+			(depfile FileIdentity)
+			(inputs i32)
+			(cc_headers bool)
+			(generated FileIdentity)))
 
 	(let current_directory ".")
 	(let input_collision "output would overwrite input")
 
-	(fn protect_destinations
-		(@doc `Capture existing destination identities, including symlink targets and hard links to exact files.`)
-		(@expect (tests "stage-2/cli/native/protection.tsv") (issues "gh:wove-lang/wove:216"))
-		(params (target &[]u8) (retained &[]u8) (header &[]u8)) (returns BuildProtection)
+	(fn protect_destinations (params (target &[]u8) (retained &[]u8) (header &[]u8)) (returns BuildProtection)
+		(@doc "Capture existing destination identities, including symlink targets and hard links to exact files.")
+		(@expect
+			(tests "stage-2/cli/native/protection.tsv")
+			(issues "gh:wove-lang/wove:216"))
 		(body
 			(let tree (call retained_tree_end &retained))
-			(return (BuildProtection:new
-				(target (call path_identity &target))
-				(retained (call path_identity &retained))
-				(header (call path_identity &header))
-				(tree (call path_identity &retained[0..tree.to-u32]))
-				(inputs -1i32) (cc_headers false)))))
+			(return
+				(BuildProtection:new
+					(target (call path_identity &target))
+					(retained (call path_identity &retained))
+					(header (call path_identity &header))
+					(depfile (struct:alloc FileIdentity))
+					(tree (call path_identity &retained[0u32..tree.to-u32]))
+					(inputs -1i32)
+					(cc_headers false)
+					(generated (struct:alloc FileIdentity))))))
 
-	(fn no_destination_protection
+	(fn no_destination_protection (params) (returns BuildProtection)
 		(@doc "Supply absent destination identities for a check-only invocation.")
-		(params) (returns BuildProtection)
 		(body
-			(let absent FileIdentity:alloc)
-			(return (BuildProtection:new (target absent) (retained absent) (tree absent) (header absent)
-				(inputs -1i32) (cc_headers false)))))
+			(let absent (struct:alloc FileIdentity))
+			(return
+				(BuildProtection:new
+					(target absent)
+					(retained absent)
+					(tree absent)
+					(header absent)
+					(depfile absent)
+					(inputs -1i32)
+					(cc_headers false)
+					(generated absent)))))
 
-	(fn preparing_inputs
+	(fn preparing_inputs (params (outputs BuildProtection) (descriptor i32) (cc_headers bool) (directory &[]u8)) (returns BuildProtection)
 		(@doc "Lend the preparation journal through existing protection checks while retaining their original destinations.")
-		(params (outputs BuildProtection) (descriptor i32) (cc_headers bool)) (returns BuildProtection)
 		(body
-			(return (BuildProtection:new (target outputs/target) (retained outputs/retained)
-				(tree outputs/tree) (header outputs/header) (inputs descriptor) (cc_headers cc_headers)))))
+			(return
+				(BuildProtection:new
+					(target outputs/target)
+					(retained outputs/retained)
+					(tree outputs/tree)
+					(header outputs/header)
+					(depfile outputs/depfile)
+					(inputs descriptor)
+					(cc_headers cc_headers)
+					(generated (call path_identity &directory))))))
 
-	(fn path_uses_tree
-		(@doc `Check the directory prefixes before resolving a symlink can hide an input's lexical parent.`)
-		(@expect (tests "stage-2/cli/native/protection.tsv") (issues "gh:wove-lang/wove:1966"))
-		(params (path &[]u8) (tree FileIdentity)) (returns bool)
+	(fn protect_depfile (params (outputs BuildProtection) (path &[]u8)) (returns BuildProtection)
+		(@doc "Include the requested dependency output in every existing input identity check without changing the other destinations.")
+		(body
+			(return
+				(BuildProtection:new
+					(target outputs/target)
+					(retained outputs/retained)
+					(tree outputs/tree)
+					(header outputs/header)
+					(depfile (call path_identity &path))
+					(inputs outputs/inputs)
+					(cc_headers outputs/cc_headers)
+					(generated outputs/generated)))))
+
+	(fn path_uses_tree (params (path &[]u8) (tree FileIdentity)) (returns bool)
+		(@doc "Check the directory prefixes before resolving a symlink can hide an input's lexical parent.")
+		(@expect
+			(tests "stage-2/cli/native/protection.tsv")
+			(issues "gh:wove-lang/wove:1966"))
 		(body
 			(let-mut root 0u32)
-			(while
+
+			(while (:lt? root path.len)
 				(@doc "Keep the original leading-slash spellings: a double-slash root can have distinct native semantics.")
-				(root.lt path.len)
 				(body
-					(if (path[root].not-eq 47u8) (then (break)))
-					(root.set root.inc)))
+					(if (:ne? path[root] 47u8)
+						(then (break)))
+					(:set root root.inc)))
+
 			(let-mut stop path.len)
-			(while
+
+			(while stop.gtz?
 				(@doc "Check each ordinary ancestor once, preserving lexical components and the original root spellings.")
-				stop.gtz
 				(body
-					(while
+					(while (:gt? stop root)
 						(@doc "Skip slash-suffixed probes: their failures never ended the original walk, and each bare prefix is still checked.")
-						(stop.gt root)
 						(body
-							(if (path[stop.dec].not-eq 47u8) (then (break)))
-							(stop.set stop.dec)))
-					(if
-						(@doc `Directory identity matches both the requested retained tree and its resolved alias.`)
-						(call same_path_identity tree
-							(call path_identity &path[0..stop]))
+							(if (:ne? path[stop.dec] 47u8)
+								(then (break)))
+							(:set stop stop.dec)))
+
+					(if (call same_path_identity tree (call path_identity &path[0u32..stop]))
+						(@doc "Directory identity matches both the requested retained tree and its resolved alias.")
 						(then (return true)))
-					(let parent (call directory_width &path[0..stop]))
-					(if
+
+					(let parent (call directory_width &path[0u32..stop]))
+
+					(if (:eq? stop parent)
 						(@doc "Only an original slash-only root can remain its own directory prefix; retain the existing shorter-root checks.")
-						(stop.eq parent)
-						(then (stop.set stop.dec))
-						(else (stop.set parent)))))
+						(then (:set stop stop.dec))
+						(else (:set stop parent)))))
+
 			(return false)))
 
-	(fn protected_input
-		(@doc `Reject exact file aliases and inputs that rely on the lexical or resolved retained tree.`)
-		(params (path &[]u8) (outputs BuildProtection)) (returns bool)
+	(fn protected_input (params (path &[]u8) (outputs BuildProtection)) (returns bool)
+		(@doc "Reject exact file aliases and inputs that rely on the lexical or resolved retained tree.")
 		(body
 			(let input (call path_identity &path))
-			(if input/present.not (then (return false)))
+			(if input/present.not?
+				(then (return false)))
+
 			(if
-				(@doc `A destination hard link or symlink can match even with a different filename.`)
-				((call same_path_identity input outputs/target).or
-					((call same_path_identity input outputs/retained).or
-						(call same_path_identity input outputs/header)))
+				(:or?
+					(call same_path_identity input outputs/target)
+					(:or?
+						(call same_path_identity input outputs/retained)
+						(:or?
+							(call same_path_identity input outputs/header)
+							(call same_path_identity input outputs/depfile))))
+				(@doc "A destination hard link or symlink can match even with a different filename.")
 				(then (return true)))
+
 			(let tree outputs/tree)
-			(if tree/present.not (then (return false)))
-			(if (call path_uses_tree &path tree) (then (return true)))
+			(if tree/present.not?
+				(then (return false)))
+			(if (call path_uses_tree &path tree)
+				(then (return true)))
 			(let canonical (call canonical_path &path))
-			(if (call path_uses_tree &canonical tree) (then (return true)))
-			(if
-				(@doc `A relative spelling also relies on its working directory surviving publication.`)
-				(path.len.gtz.and
-					(path[0].not-eq 47u8))
+			(if (call path_uses_tree &canonical tree)
+				(then (return true)))
+
+			(if (:and? path.len.gtz? (:ne? path[0u32] 47u8))
+				(@doc "A relative spelling also relies on its working directory surviving publication.")
 				(then
 					(let cwd (call canonical_path &current_directory))
 					(return (call path_uses_tree &cwd tree))))
+
 			(return false)))
 
-	(fn report_input_collision
-		(@doc `Name the conflicting filesystem input in the JSON diagnostic.`)
-		(params (path &[]u8) (human bool)) (returns i32)
+	(fn report_input_collision (params (path &[]u8) (human bool)) (returns i32)
+		(@doc "Name the conflicting filesystem input in the JSON diagnostic.")
 		(body
 			(let cwd (call canonical_path &current_directory))
-			(return (call report_path_location &path &cwd 71u32
-				0u32 0u32 &input_collision &empty_diagnostic_bytes false human)))))
+			(return
+				(call report_path_location
+					&path
+					&cwd
+					71u32
+					0u32
+					0u32
+					&input_collision
+					&empty_diagnostic_bytes
+					false
+					human)))))

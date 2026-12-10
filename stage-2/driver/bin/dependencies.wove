@@ -10,10 +10,9 @@
 	(use wove-file "../../text/write_result.wove" (only (type WriteResult) written_offset write_failed))
 	(use wove-file "../../text/bytes.wove" (only write_byte))
 	(use wove-file "../diagnostics.wove" (only report_argv))
-	(use wove-file "../files.wove" (only file_stamp file_is_absent path_identity read_source_file))
-	(use wove-file "../protection.wove" (only protected_input report_input_collision (type BuildProtection)))
-	(use wove-file "../prepared/inputs.wove" (only record_input))
-
+	(use wove-file "../files.wove" (only file_stamp file_is_absent path_identity canonical_path read_source_file))
+	(use wove-file "../protection.wove" (only protected_input report_input_collision path_uses_tree (type BuildProtection)))
+	(use wove-file "../prepared/inputs.wove" (only record_input record_generated_input))
 	(use wove-file "../native/path.wove" (only observed_native_path))
 	(use wove-file "../../text/bytes.wove" (only same_bytes))
 	(use wove-file "../../text/copy.wove" (only append_bytes))
@@ -27,227 +26,274 @@
 	(let label_suffix "\"];")
 	(let edge_prefix " -> header_")
 
-	(fn report_dependency_failure
-		(@doc `An unusable trace cannot authorize either publication.`)
-		(params (target_index i32) (human bool)) (returns i32)
-		(body (return (call report_argv 72u32 target_index &dependency_failure human))))
+	(fn report_dependency_failure (params (target_index i32) (human bool)) (returns i32)
+		(@doc "An unusable trace cannot authorize either publication.")
+		(body
+			(return (call report_argv 72u32 target_index &dependency_failure human))))
 
-	(fn span_starts_with
-		(@doc `Check a fixed DOT marker without reading beyond its current line.`)
-		(params (trace &[]u8) (start u32) (end u32) (marker &[]u8)) (returns bool)
+	(fn span_starts_with (params (trace &[]u8) (start u32) (end u32) (marker &[]u8)) (returns bool)
+		(@doc "Check a fixed DOT marker without reading beyond its current line.")
 		(body
 			(let width marker.len)
-			(return (((end.sub start).not-lt width).and
-				(call same_bytes &trace start (start.add width)
-					&marker 0u32 width)))))
+			(return
+				(:and?
+					(:not-lt? (:sub end start) width)
+					(call same_bytes &trace start (:add start width) &marker 0u32 width)))))
 
-	(fn node_id_end
-		(@doc `Find the byte following a DOT node's unsigned decimal identifier.`)
-		(params (trace &[]u8) (start u32) (end u32)) (returns u32)
+	(fn node_id_end (params (trace &[]u8) (start u32) (end u32)) (returns u32)
+		(@doc "Find the byte following a DOT node's unsigned decimal identifier.")
 		(body
 			(let-mut at start)
-			(while
-				(@doc `Numeric node IDs stop before the edge or label marker.`)
-				(at.lt end)
+
+			(while (:lt? at end)
+				(@doc "Numeric node IDs stop before the edge or label marker.")
 				(body
 					(let byte trace[at])
-					(if ((byte.lt 48u8).or (57u8.lt byte)) (then (return at)))
-					(at.set at.inc)))
+					(if (:or? (:lt? byte 48u8) (:lt? 57u8 byte))
+						(then (return at)))
+					(:set at at.inc)))
+
 			(return at)))
 
-	(fn check_existing_header
-		(@doc `A resolved file can alias either exact destination or depend on the retained tree's ancestry.`)
-		(params (path &[]u8) (protection BuildProtection) (human bool)) (returns i32)
+	(fn check_existing_header (params (path &[]u8) (protection BuildProtection) (human bool)) (returns i32)
+		(@doc "A resolved file can alias either exact destination or depend on the retained tree's ancestry.")
 		(body
 			(if (call protected_input &path protection)
 				(then (return (call report_input_collision &path human))))
+
+			(if protection/generated/present
+				(@doc "Only the canonical file's actual owned staging ancestry can classify it as generated; lexical parent components must not hide a user header.")
+				(then
+					(let actual (call canonical_path &path))
+
+					(if (:and? actual.len.gtz? (call path_uses_tree &actual protection/generated))
+						(@doc "A physical file inside the exclusive stage remains protected without exporting its temporary name. All other observed spellings remain required inputs.")
+						(then (return (call record_generated_input protection/inputs &path human))))))
+
 			(return (call record_input protection/inputs &path human))))
 
-	(fn check_header_path
-		(@doc `Check every existing identity that can produce a DOT label. Clang strips the sysroot without marking the label.`)
-		(params (path &[]u8) (root &[]u8) (protection BuildProtection) (target_index i32) (human bool) (native_directory &[]u8)) (returns i32)
+	(fn check_header_path (params (path &[]u8) (root &[]u8) (protection BuildProtection) (target_index i32) (human bool) (native_directory &[]u8)) (returns i32)
+		(@doc "Check every existing identity that can produce a DOT label. Clang strips the sysroot without marking the label.")
 		(body
 			(let resolved (call observed_native_path &native_directory &path))
-			(let present (struct:get (call path_identity &resolved) present))
-			(if
-				(@doc `An existing path outside the sysroot remains a candidate even if its prefixed spelling also exists.`)
-				present
+			(let present (:get (call path_identity &resolved) present))
+
+			(if present
+				(@doc "An existing path outside the sysroot remains a candidate even if its prefixed spelling also exists.")
 				(then
 					(let conflict (call check_existing_header &resolved protection human))
-					(if conflict.gtz (then (return conflict)))))
-			(let width (path.len.to-u64.add root.len.to-u64))
-			(if
-				(@doc `Clang removes the sysroot prefix literally, so restore it without path normalization.`)
-				(root.len.gtz.and (u64:MAX-U32.not-lt width))
+					(if conflict.gtz?
+						(then (return conflict)))))
+
+			(let width (:add path.len.to-u64 root.len.to-u64))
+
+			(if (:and? root.len.gtz? (:not-lt? u64:MAX-U32 width))
+				(@doc "Clang removes the sysroot prefix literally, so restore it without path normalization.")
 				(then
 					(let-mut restored ([]u8:alloc width.to-u32))
 					(let prefix (call append_bytes &root (&mut restored) 0u32))
 					(let end (call append_bytes &path (&mut restored) prefix))
 					(let candidate (call observed_native_path &native_directory &restored))
-					(if
-						(@doc `Check the SDK candidate as well when it names an existing filesystem entry.`)
-						(struct:get (call path_identity &candidate) present)
+
+					(if (:get (call path_identity &candidate) present)
+						(@doc "Check the SDK candidate as well when it names an existing filesystem entry.")
 						(then (return (call check_existing_header &candidate protection human))))))
-			(if present (then (return 0i32)))
+
+			(if present
+				(then (return 0i32)))
 			(return (call report_dependency_failure target_index human))))
 
-	(fn decode_dot_label
-		(@doc `Decode Clang's escaped quoted file bytes without applying JSON's escape grammar.`)
-		(params (source &[]u8) (start u32) (end u32) (output (mut []u8))) (returns WriteResult)
+	(fn decode_dot_label (params (source &[]u8) (start u32) (end u32) (output (mut []u8))) (returns WriteResult)
+		(@doc "Decode Clang's escaped quoted file bytes without applying JSON's escape grammar.")
 		(body
 			(let-mut at start)
 			(let-mut written (call written_offset 0u32))
-			(while
-				(@doc `Each input byte, or pair for a DOT escape, produces one path byte.`)
-				(at.lt end)
+
+			(while (:lt? at end)
+				(@doc "Each input byte, or pair for a DOT escape, produces one path byte.")
 				(body
 					(let-mut byte source[at])
-					(at.set at.inc)
-					(if
-						(@doc `Remove quoting escapes for backslashes, quotes, and DOT record punctuation.`)
-						(byte.eq 92u8)
+					(:set at at.inc)
+
+					(if (:eq? byte 92u8)
+						(@doc "Remove quoting escapes for backslashes, quotes, and DOT record punctuation.")
 						(then
-							(if (at.not-lt end) (then (return (call write_failed))))
-							(byte.set source[at])
-							(at.set at.inc)
-							(if (byte.eq 110u8) (then (byte.set 10u8)))))
-					(if byte.eqz (then (return (call write_failed))))
-					(written.set (call write_byte (&mut output) written byte))))
+							(if (:not-lt? at end)
+								(then (return (call write_failed))))
+							(:set byte source[at])
+							(:set at at.inc)
+							(if (:eq? byte 110u8)
+								(then (:set byte 10u8)))))
+
+					(if byte.eqz?
+						(then (return (call write_failed))))
+					(:set written (call write_byte (&mut output) written byte))))
+
 			(return written)))
 
-	(fn check_graph_row
-		(@doc `Validate a DOT edge or decode and protect a DOT node's quoted file label.`)
-		(params (trace &[]u8) (start u32) (end u32) (root &[]u8) (protection BuildProtection) (target_index i32) (human bool) (native_directory &[]u8)) (returns i32)
+	(fn check_graph_row (params (trace &[]u8) (start u32) (end u32) (root &[]u8) (protection BuildProtection) (target_index i32) (human bool) (native_directory &[]u8)) (returns i32)
+		(@doc "Validate a DOT edge or decode and protect a DOT node's quoted file label.")
 		(body
-			(if
-				(@doc `Each interior row declares a header node or an edge between two header nodes.`)
-				((call span_starts_with &trace start end
-					&node_prefix).not)
+			(if (:not? (call span_starts_with &trace start end &node_prefix))
+				(@doc "Each interior row declares a header node or an edge between two header nodes.")
 				(then (return (call report_dependency_failure target_index human))))
-			(let first (start.add node_prefix.len))
-			(let node_end (call node_id_end &trace first end))
-			(if (first.eq node_end) (then (return (call report_dependency_failure target_index human))))
-			(if
-				(@doc `The edge adds no path of its own. Its destination is another numeric node with a semicolon.`)
-				(call span_starts_with &trace node_end end
-					&edge_prefix)
-				(then
-					(let other (node_end.add edge_prefix.len))
-					(let last end.dec)
-					(if
-						(@doc `Check the entire destination and terminator before ignoring a relationship row.`)
-						((other.lt last).and
-							((trace[last].eq 59u8).and
-								((call node_id_end &trace other last).eq last)))
-						(then (return 0i32)))
-					(return (call report_dependency_failure target_index human))))
-			(if
-				(@doc `Keep both quotes within the label span and require the closing DOT punctuation.`)
-				((call span_starts_with &trace node_end end
-					&label_prefix).not)
-				(then (return (call report_dependency_failure target_index human))))
-			(let quote ((node_end.add label_prefix.len).dec))
-			(let tail (end.sub label_suffix.len))
-			(if
-				(@doc `An empty, truncated, or malformed label cannot stand for a resolved file.`)
-				((quote.inc.not-lt tail).or
-					((call span_starts_with &trace tail end
-						&label_suffix).not))
-				(then (return (call report_dependency_failure target_index human))))
-			(let start_label quote.inc)
-			(let-mut label ([]u8:alloc (tail.sub start_label)))
-			(let width (call decode_dot_label &trace start_label tail (&mut label)))
-			(if
-				(@doc `Use the tool's decoded spelling so characters escaped for DOT still belong to the actual path.`)
-				(width/complete.not.or width/next.eqz)
-				(then (return (call report_dependency_failure target_index human))))
-			(return (call check_header_path &label[0..width/next]
-				&root protection target_index human &native_directory))))
 
-	(fn next_line
-		(@doc `Find an LF or the end of the captured output.`)
-		(params (trace &[]u8) (start u32)) (returns u32)
+			(let first (:add start node_prefix.len))
+			(let node_end (call node_id_end &trace first end))
+			(if (:eq? first node_end)
+				(then (return (call report_dependency_failure target_index human))))
+
+			(if (call span_starts_with &trace node_end end &edge_prefix)
+				(@doc "The edge adds no path of its own. Its destination is another numeric node with a semicolon.")
+				(then
+					(let other (:add node_end edge_prefix.len))
+					(let last end.dec)
+
+					(if
+						(:and?
+							(:lt? other last)
+							(:and?
+								(:eq? trace[last] 59u8)
+								(:eq? (call node_id_end &trace other last) last)))
+						(@doc "Check the entire destination and terminator before ignoring a relationship row.")
+						(then (return 0i32)))
+
+					(return (call report_dependency_failure target_index human))))
+
+			(if (:not? (call span_starts_with &trace node_end end &label_prefix))
+				(@doc "Keep both quotes within the label span and require the closing DOT punctuation.")
+				(then (return (call report_dependency_failure target_index human))))
+
+			(let quote (:dec (:add node_end label_prefix.len)))
+			(let tail (:sub end label_suffix.len))
+
+			(if
+				(:or?
+					(:not-lt? quote.inc tail)
+					(:not? (call span_starts_with &trace tail end &label_suffix)))
+				(@doc "An empty, truncated, or malformed label cannot stand for a resolved file.")
+				(then (return (call report_dependency_failure target_index human))))
+
+			(let start_label quote.inc)
+			(let-mut label ([]u8:alloc (:sub tail start_label)))
+			(let width (call decode_dot_label &trace start_label tail (&mut label)))
+
+			(if (:or? width/complete.not? width/next.eqz?)
+				(@doc "Use the tool's decoded spelling so characters escaped for DOT still belong to the actual path.")
+				(then (return (call report_dependency_failure target_index human))))
+
+			(return
+				(call check_header_path
+					&label[0u32..width/next]
+					&root
+					protection
+					target_index
+					human
+					&native_directory))))
+
+	(fn next_line (params (trace &[]u8) (start u32)) (returns u32)
+		(@doc "Find an LF or the end of the captured output.")
 		(body
 			(let-mut end start)
-			(while
-				(@doc `The last ordinary stdout line need not have a trailing newline.`)
-				((end.lt trace.len).and
-					(trace[end].not-eq 10u8))
-				(body (end.set end.inc)))
+
+			(while (:and? (:lt? end trace.len) (:ne? trace[end] 10u8))
+				(@doc "The last ordinary stdout line need not have a trailing newline.")
+				(body
+					(:set end end.inc)))
+
 			(return end)))
 
-	(fn forward_line
-		(@doc `Preserve the original bounded stdout prefix while excluding the private graph stream.`)
-		(params (trace &[]u8) (start u32) (end u32) (forwarded u32)) (returns u32)
+	(fn forward_line (params (trace &[]u8) (start u32) (end u32) (forwarded u32)) (returns u32)
+		(@doc "Preserve the original bounded stdout prefix while excluding the private graph stream.")
 		(body
-			(let room (65536u32.sub forwarded))
-			(let-mut width (end.sub start))
-			(if (room.lt width) (then (width.set room)))
-			(if
-				(@doc `Only forward initialized bytes that fit the public tool output budget.`)
-				width.gtz
-				(then (let written (call write_stdout
-					&trace[start..(start.add width)]))))
-			(return (forwarded.add width))))
+			(let room (:sub 65536u32 forwarded))
+			(let-mut width (:sub end start))
+			(if (:lt? room width)
+				(then (:set width room)))
 
-	(fn check_header_graphs
-		(@doc `Consume every complete graph and leave ordinary Clang stdout visible to the caller.`)
-		(params (trace &[]u8) (root &[]u8) (protection BuildProtection) (tool_status i32) (required bool) (target_index i32) (human bool) (native_directory &[]u8)) (returns i32)
+			(if width.gtz?
+				(@doc "Only forward initialized bytes that fit the public tool output budget.")
+				(then (let written (call write_stdout &trace[start..(:add start width)]))))
+
+			(return (:add forwarded width))))
+
+	(fn check_header_graphs (params (trace &[]u8) (root &[]u8) (protection BuildProtection) (tool_status i32) (required bool) (target_index i32) (human bool) (native_directory &[]u8)) (returns i32)
+		(@doc "Consume every complete graph and leave ordinary Clang stdout visible to the caller.")
 		(body
 			(let-mut at 0u32)
 			(let-mut forwarded 0u32)
 			(let-mut inside false)
 			(let-mut seen false)
-			(while
-				(@doc `Each frontend appends its graph to the same output descriptor.`)
-				(at.lt trace.len)
+
+			(while (:lt? at trace.len)
+				(@doc "Each frontend appends its graph to the same output descriptor.")
 				(body
 					(let end (call next_line &trace at))
 					(let-mut after end)
-					(if (end.lt trace.len) (then (after.set end.inc)))
-					(if
-						(@doc `Inside a graph, accept its terminator or check a complete dependency row.`)
-						inside
+					(if (:lt? end trace.len)
+						(then (:set after end.inc)))
+
+					(if inside
+						(@doc "Inside a graph, accept its terminator or check a complete dependency row.")
 						(then
-							(if
-								(@doc `Do not count a partial frontend trace as complete.`)
-								(call same_bytes &trace at end
-									&graph_close 0u32 graph_close.len)
-								(then (inside.set false) (seen.set true))
+							(if (call same_bytes &trace at end &graph_close 0u32 graph_close.len)
+								(@doc "Do not count a partial frontend trace as complete.")
+								(then
+									(:set inside false)
+									(:set seen true))
 								(else
-									(let status (call check_graph_row &trace at end
-										&root protection target_index human &native_directory))
-									(if status.gtz (then (return status))))))
+									(let status
+										(call check_graph_row
+											&trace
+											at
+											end
+											&root
+											protection
+											target_index
+											human
+											&native_directory))
+									(if status.gtz?
+										(then (return status))))))
 						(else
-							(if
-								(@doc `Recognize only the compiler's complete graph-opening line as private output.`)
-								(call same_bytes &trace at end
-									&graph_open 0u32 graph_open.len)
-								(then (inside.set true))
-								(else (forwarded.set (call forward_line &trace
-									at after forwarded))))))
-					(at.set after)))
-			(if
-				(@doc `A successful observed frontend must record a complete graph. An object-only link may have none; an interrupted graph is unsafe at any exit status.`)
-				(inside.or (bool:and required (tool_status.eqz.and seen.not)))
+							(if (call same_bytes &trace at end &graph_open 0u32 graph_open.len)
+								(@doc "Recognize only the compiler's complete graph-opening line as private output.")
+								(then (:set inside true))
+								(else
+									(:set forwarded (call forward_line &trace at after forwarded))))))
+
+					(:set at after)))
+
+			(if (:or? inside (:and? required (:and? tool_status.eqz? seen.not?)))
+				(@doc "A successful observed frontend must record a complete graph. An object-only link may have none; an interrupted graph is unsafe at any exit status.")
 				(then (return (call report_dependency_failure target_index human))))
+
 			(return 0i32)))
 
-	(fn check_resolved_headers
-		(@doc `Read the private stream before publishing any shared output.`)
-		(params (path &[]u8) (root &[]u8) (protection BuildProtection) (tool_status i32) (required bool) (target_index i32) (human bool) (native_directory &[]u8)) (returns i32)
+	(fn check_resolved_headers (params (path &[]u8) (root &[]u8) (protection BuildProtection) (tool_status i32) (required bool) (target_index i32) (human bool) (native_directory &[]u8)) (returns i32)
+		(@doc "Read the private stream before publishing any shared output.")
 		(body
 			(let stamp (call file_stamp &path))
 			(let length stamp/length)
-			(if
-				(@doc `A launch failure may precede creation of the private stdout file.`)
-				(tool_status.not-eqz.and (call file_is_absent stamp))
+
+			(if (:and? tool_status.nez? (call file_is_absent stamp))
+				(@doc "A launch failure may precede creation of the private stdout file.")
 				(then (return 0i32)))
-			(if (stamp/state.not-eq 1u8) (then (return (call report_dependency_failure target_index human))))
-			(let-mut trace ([]u8:alloc length))
-			(if
-				(@doc `Check all complete output before either shared path is touched.`)
-				((call read_source_file &path stamp (&mut trace)).not)
+
+			(if (:ne? stamp/state 1u8)
 				(then (return (call report_dependency_failure target_index human))))
-			(return (call check_header_graphs &trace &root protection tool_status required target_index human &native_directory))))
-)
+			(let-mut trace ([]u8:alloc length))
+
+			(if (:not? (call read_source_file &path stamp (&mut trace)))
+				(@doc "Check all complete output before either shared path is touched.")
+				(then (return (call report_dependency_failure target_index human))))
+
+			(return
+				(call check_header_graphs
+					&trace
+					&root
+					protection
+					tool_status
+					required
+					target_index
+					human
+					&native_directory)))))
