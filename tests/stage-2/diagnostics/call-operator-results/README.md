@@ -71,3 +71,10 @@ proof under [#1725](https://github.com/wove-lang/wove/issues/1725). The original
 `bool-operator` JSON/human pair and supplied graph adopt the named Boolean
 operand explanation and guidance; their Source 24 primary remains `270..281`.
 The other exclusions above still apply.
+
+
+Issue [#2781](https://github.com/wove-lang/wove/issues/2781) subsequently adds the
+existing checked floating family to this same parent reader and owned type
+transport. The dedicated floating suite retains the former float fallback
+primary while adopting reason35; all other exclusions and precedence controls
+remain unchanged.
