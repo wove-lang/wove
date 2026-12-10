@@ -1105,8 +1105,14 @@ view permission and element bound. Generic arrays use the same element
 admission rules as concrete native arrays; specialization does not turn owners,
 scoped values or Wove aggregates into plain native elements.
 
-It does not add generic callbacks, operation parameters, or new view/result
-transports. Existing native argument, ownership, borrowing and lifecycle rules
+Existing synchronous native callback leaves also accept checked substitutions:
+by-value and readonly native-alias inputs keep the same concrete type admission,
+nominal identity and callback ABI. Readonly callback inputs remain invocation
+loans for a fixed receiver; specialization does not make them storable, retained,
+mutable, worker-safe or dynamically selected.
+
+It does not add operation parameters or new callback/view/result transports.
+Existing native argument, ownership, borrowing and lifecycle rules
 still apply to the concrete signature. In particular, ordinary shared scalar
 loans retain their fixed-function requirement. Specialization does not select
 a C dialect or make an unavailable native interface available.
