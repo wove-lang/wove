@@ -14,9 +14,9 @@ zero. Result compatibility and target resolution still precede these checks.
 
 A bare target retains its written name and the actual local/parameter binding
 name. An interned structural signature never supplies declaration provenance:
-identical signatures can originate in unrelated providers. Existing accepted
-inline targets contribute counts while omitting unretained names and
-locations. Neither presentation performs a resolver search or invents a
+identical signatures can originate in unrelated providers. A checked inline fn-ref retains its actual selected function declaration
+through #2750 while its message stays unnamed. Other accepted inline targets
+contribute counts while omitting unretained names and locations. Neither presentation performs a resolver search or invents a
 missing value, deletion or repair. No transient or owned record grows.
 
 The immutable before corpus has 45 programs in both output modes, captured
@@ -30,14 +30,14 @@ long names. Twelve controls preserve other resolution, type, direct-call and
 ownership failures and four accepted programs. Arity still precedes argument
 descent where the old checker rejected the call before visiting an argument.
 
-The public manifest fixes 110 cases: 90 paired check outcomes, 16 separately
-frozen cc/bin failures with old target and retained-C protection, and four
-native executions returning 42. The four existing function-value Source 35
-assertions and the paired indirect-arity control in the unresolved-call suite
-adopt the new facts; unrelated generic Source 35 consumers keep
-their previous explanations and the direct-call explanation is unchanged.
+The public manifests retain paired check outcomes, separate failed build
+publication controls, and real native repairs. Ordinary direct calls and authored
+native fixed/variadic signatures remain comparison controls. The selected fn-ref
+extension adds only declaration notes to thirteen JSON and eleven human rows,
+and declaration evidence to two graph frames; original messages, counts,
+primary spans and all unrelated recovery records remain exact.
 
-Nineteen standalone packet scenarios overwrite and release all caller,
+Standalone packet scenarios overwrite and release all caller,
 written-target and declaration buffers before either renderer runs. They
 cover zero/missing counts, inline unnamed calls, absent primary or binding
 snapshots, unavailable/invalid declaration evidence, another provider,
