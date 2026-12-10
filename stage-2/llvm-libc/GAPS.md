@@ -62,6 +62,14 @@ relayed cursors and initialized mutable end-pointer slots. Null checks retain
 all lenders on both branches. They grant no pointee access, position, extent
 or checked view; bounded cursor positions and views remain unsupported.
 
+`memchr`, `memrchr` and `memmem` expose their complete native bounded binary
+search contracts and exact opaque `void *` result as `MemoryCursor`, borrowed
+from the searched input. The original byte inputs require non-null backing even
+at zero count; owned empty views may supply it, while NULL-backed empty views
+fail before native entry. Counts, the full character operand and the call-scoped
+`memmem` needle are preserved. Native headers select extension availability.
+Pointer null predicates do not grant positions, extents or pointee access.
+
 Conversion companions that omit end pointers remain removed. This batch does
 not activate wide-character searches, tokenizers, mutable pointer access or
 other string and conversion families. Explicit user-authored checked offset
@@ -75,11 +83,10 @@ no bridge-owned terminated copy supplies a returned alias. Results preserve the
 shared `CharCursor` identity and searched input lenders. A `strcasestr` needle
 is call-scoped. Header and feature-profile availability remains native selected.
 
-Bounded binary searches remain separate: an empty byte view may have NULL
-backing even at count zero. An authored native non-null requirement must be
-expressed independently of the byte extent; see issue #2730. A user API that
-accepts NULL+0 must retain that contract. Unbounded `rawmemchr` additionally
-requires a matching byte within the original storage. Tokenizers still need
+Bounded binary searches use independent original-view byte-extent and
+non-null backing contracts. Unannotated user APIs retain their NULL+0 contract.
+Unbounded `rawmemchr` additionally requires a matching byte within the original
+storage. Tokenizers still need
 writable retained input/state authority. These gaps do not authorize a hidden
 copy, synthetic backing, narrowed signature or native replacement.
 
