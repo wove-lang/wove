@@ -50,12 +50,17 @@ An invalid-base call must not read its unspecified end pointer.
 
 `strchr`, `strrchr`, `strpbrk` and `strstr` return the actual native pointer,
 including native null, as a `CharCursor` borrowed from the original text.
-The shared opaque `char *` identity is declared in `stddef.h` and reused by
+The shared scoped `char *` pointer identity is declared in `stddef.h` and reused by
 the string, stdlib and inttypes providers. Secondary search inputs are
 call-scoped; the result retains the searched text. These declarations require
 a NUL within the supplied input view. Callers may prepare an ordinary owned
 terminated copy and must keep that actual owner alive while its alias lives.
 Entry argument extents retain their existing meaning and exclude the host NUL.
+
+`CharCursor` supports the ordinary `is-null` predicate, including copied and
+relayed cursors and initialized mutable end-pointer slots. Null checks retain
+all lenders on both branches. They grant no pointee access, position, extent
+or checked view; bounded cursor positions and views remain unsupported.
 
 Conversion companions that omit end pointers remain removed. This batch does
 not activate wide-character searches, tokenizers, mutable pointer access or
