@@ -7,7 +7,7 @@
 	openings go through ordinary tree-based provider selection.`)
 
 	(use wove-file "./token_kind.wove" (only token_is_atom token_is_open_paren token_is_string))
-	(use wove-file "./scan.wove" (only source_invalid scan_token (type Token) (value bridge_head) (value c_header_provider)))
+	(use wove-file "./scan.wove" (only source_invalid source_form_admission (type FormCheck) scan_token (type Token) (value bridge_head) (value c_header_provider)))
 	(use wove-file "./strings.wove" (only decode_string))
 	(use wove-file "../hashing/fnv1a.wove" (only (value fnv1a_seed) fnv1a_span))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
@@ -18,7 +18,7 @@
 		(@doc "Map equal decoded header keys to the same bit, allowing collisions.")
 		(body
 			(let hash (call fnv1a_span fnv1a_seed &key 0u32 key.len))
-			(return (:shl 1u64 (:to-i32 (:and hash 63u32))))))
+			(return (:shl 1u64 (:and.to-i32 hash 63u32)))))
 
 	(fn token_matches (params (source &[]u8) (token Token) (word &[]u8)) (returns bool)
 		(@doc "Compare the exact bare spelling of a token with an opening keyword.")
@@ -69,6 +69,29 @@
 				(@doc "Only use the raw scanner and decoder on an admitted UTF-8 view.")
 				(then (return 0u64)))
 
+			(return (call admitted_c_header_bits &source))))
+
+	(struct HeaderCandidates
+		(@doc "Keep the exact admission result separate from the conservative exclusion mask; zero exclusions never implies valid bytes.")
+		(fields
+			(exclusions u64)
+			(admission FormCheck)))
+
+	(fn source_header_candidates (params (source &[]u8)) (returns HeaderCandidates)
+		(@doc "Admit this newly read immutable view once and retain the original result without reporting an error during header filtering.")
+		(body
+			(let admission (call source_form_admission &source))
+			(let-mut exclusions 0u64)
+
+			(if admission/error.eqz?
+				(@doc "Only an admitted source may enter the unchanged token scan.")
+				(then (:set exclusions (call admitted_c_header_bits &source))))
+
+			(return (HeaderCandidates:new (exclusions exclusions) (admission admission)))))
+
+	(fn admitted_c_header_bits (params (source &[]u8)) (returns u64)
+		(@doc "Read the original token boundaries after this exact view has passed UTF-8 admission.")
+		(body
 			(let-mut possible 0u64)
 			(let-mut cursor 0u32)
 			(let-mut opening false)
@@ -77,7 +100,9 @@
 				(@doc "Walk token boundaries so quoted payloads do not create bridge heads.")
 				(body
 					(let token (call scan_token &source cursor))
+
 					(if token/error.gtz?
+						(@doc "Malformed token boundaries make no header exclusion claim.")
 						(then (return 0u64)))
 
 					(if (:and? opening (call token_matches &source token &bridge_head))
@@ -86,7 +111,9 @@
 							(:set
 								possible
 								(:or possible (call bridge_header_bits &source token/end)))
+
 							(if (:eq? possible all_header_bits)
+								(@doc "A fully ambiguous provider set cannot exclude any header key.")
 								(then (return 0u64)))))
 
 					(:set opening (call token_is_open_paren token/kind))

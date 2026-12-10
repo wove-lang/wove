@@ -13,7 +13,8 @@
 	(use wove-file "./paths.wove" (only join_file_path directory_width))
 	(use wove-file "./files.wove" (only canonical_path empty_path file_stamp read_file_range same_file_stamp (type FileStamp)))
 	(use wove-file "../source/paths.wove" (only append_component (value disk_source_kind) (type SuppliedFile)))
-	(use wove-file "../source/c_header_candidates.wove" (only excluded_c_header_bits))
+	(use wove-file "../source/c_header_candidates.wove" (only source_header_candidates))
+	(use wove-file "../source/prepared.wove" (only retain_source_admission (type FileFacts)))
 	(use wove-file "../source/scan.wove" (only (type Token)))
 	(use wove-file "../source/strings.wove" (only decode_string (type DecodeResult)))
 	(use wove-file "../source/graph.wove" (only (type GraphResult) (type DiskEdge)))
@@ -113,6 +114,21 @@
 			(return (call join_file_path &arena[importer/path_start..importer/path_end] &literal))))
 
 	(fn load_new_disk_file (params (canonical &[]u8) (stamp FileStamp) (used DiskSpace) (request GraphResult) (arena (mut []u8)) (files (mut []DiskFile)) (edges (mut []DiskEdge))) (returns DiskRead)
+		(@doc "Keep the standalone loader's original API and full later admission when no source-fact owner is supplied.")
+		(body
+			(let-mut facts ([]FileFacts:alloc 0u32))
+			(return
+				(call load_new_disk_file_with_facts
+					&canonical
+					stamp
+					used
+					request
+					(&mut arena)
+					(&mut files)
+					(&mut edges)
+					(&mut facts)))))
+
+	(fn load_new_disk_file_with_facts (params (canonical &[]u8) (stamp FileStamp) (used DiskSpace) (request GraphResult) (arena (mut []u8)) (files (mut []DiskFile)) (edges (mut []DiskEdge)) (facts (mut []FileFacts))) (returns DiskRead)
 		(@doc "Make the complete immutable source and path visible to the next resolver pass.")
 		(body
 			(let length stamp/length)
@@ -150,6 +166,13 @@
 					(return rejected)))
 
 			(let copy_path (call append_bytes &canonical (&mut arena) start))
+			(let candidates (call source_header_candidates &arena[copy_path..finish]))
+			(call retain_source_admission
+				(&mut facts)
+				index.to-u32
+				copy_path
+				finish
+				candidates/admission)
 			(:set
 				files
 				index.to-u32
@@ -163,9 +186,7 @@
 							(source_end finish)
 							(source_kind disk_source_kind)
 							(bundled false)
-							(c_header_exclusions
-								(call excluded_c_header_bits
-									&arena[copy_path..finish]))))
+							(c_header_exclusions candidates/exclusions)))
 					(stamp stamp)))
 			(call store_disk_edge (&mut edges) edge request index)
 			(return (call disk_read required 0u32 0u32 0u32 false))))
@@ -185,6 +206,21 @@
 					(&mut output)))))
 
 	(fn load_disk_edge (params (used DiskSpace) (request GraphResult) (protection BuildProtection) (arena (mut []u8)) (files (mut []DiskFile)) (edges (mut []DiskEdge)) (human bool)) (returns DiskRead)
+		(@doc "Preserve standalone edge loading without retaining an admission outside its invocation owner.")
+		(body
+			(let-mut facts ([]FileFacts:alloc 0u32))
+			(return
+				(call load_disk_edge_with_facts
+					used
+					request
+					protection
+					(&mut arena)
+					(&mut files)
+					(&mut edges)
+					human
+					(&mut facts)))))
+
+	(fn load_disk_edge_with_facts (params (used DiskSpace) (request GraphResult) (protection BuildProtection) (arena (mut []u8)) (files (mut []DiskFile)) (edges (mut []DiskEdge)) (human bool) (facts (mut []FileFacts))) (returns DiskRead)
 		(@doc "Decode the selected use, canonicalize it, and load a new identity only when needed.")
 		(body
 			(let edge used/edges)
@@ -232,11 +268,10 @@
 				(:and?
 					(:or?
 						protection/target/present
-						(:or?
-							protection/retained/present
-							(:or?
-								protection/header/present
-								(:or? protection/tree/present protection/depfile/present))))
+						protection/retained/present
+						protection/header/present
+						protection/tree/present
+						protection/depfile/present)
 					(call protected_input_resolved &joined &canonical protection))
 				(@doc "The joined spelling has passed canonical-path admission; absent destinations cannot collide, while existing destinations retain every original spelling and identity check before deduplication.")
 				(then
@@ -282,14 +317,15 @@
 							false))))
 
 			(return
-				(call load_new_disk_file
+				(call load_new_disk_file_with_facts
 					&canonical
 					stamp
 					used
 					request
 					(&mut arena)
 					(&mut files)
-					(&mut edges)))))
+					(&mut edges)
+					(&mut facts)))))
 
 	(fn failed_path_suffix (params (prefix &[]u8) (suffix &[]u8)) (returns []u8)
 		(@doc "Join the physical prefix and unresolved suffix. Retain parent components beyond the first failed lookup.")
@@ -325,7 +361,7 @@
 					(if
 						(:and?
 							length.gtz?
-							(:not? (:and? (:eq? length 1u32) (:eq? suffix[start] 46u8))))
+							(:and?.not? (:eq? length 1u32) (:eq? suffix[start] 46u8)))
 						(@doc "A nonempty component other than a dot stays in the diagnostic key.")
 						(then
 							(:set end (call append_component &suffix start cursor (&mut bytes) end))))
