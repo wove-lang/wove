@@ -1388,6 +1388,7 @@ NATIVE_CLI_WORK += test-native-head-chains
 test-native-head-chains: $(TEST_COMPILER) $(STAGE2)/source/expression-receivers
 	"$(STAGE2)/source/expression-receivers"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/head-chains/cases.jsonc"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/head-chains/format.jsonc"
 
 # Verify inferred operation typing, ordered evaluation, diagnostics and exact formatter IR output.
 .PHONY: test-native-inferred-operations

@@ -1,16 +1,19 @@
 (module compact_format_unary
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(@doc "Shorten one atomic value operand without enabling binary or compound receiver syntax.")
+	(@doc "Prefer atomic unary receivers, then fold a complete colon operation into its unary result head.")
 
 	(use wove-file "../../scan.wove" (only (type SourceNode) first_ordinary_child))
 	(use wove-file "../../module.wove" (only form_parts))
+	(use wove-file "../../head_chains.wove" (only head_chain_base_end))
+	(use wove-file "../../../json/text.wove" (only (as json_keyword write_fragment)))
+	(use wove-file "../../../text/bytes.wove" (only write_byte))
 	(use wove-file "../../receiver_words.wove" (only is_inferred_operation_head))
 	(use wove-file "../headers.wove" (only condition_last))
 	(use wove-file "./constructors.wove" (only constructor_field constructor_context))
 	(use wove-file "./numeric.wove" (only integer_receiver_atom write_scalar_receiver))
 	(use wove-file "./receivers.wove" (only compact_array_length))
-	(use wove-file "./inferred.wove" (only inferred_head_suffix))
+	(use wove-file "./inferred.wove" (only inferred_head_suffix inferred_family_operation))
 	(use wove-file "../../../text/position.wove" (only (type BytePosition) byte_position))
 	(use wove-file "../../../text/write_result.wove" (only (type WriteResult)))
 
@@ -34,44 +37,98 @@
 
 			(return (call inferred_head_suffix &source &nodes index))))
 
+	(fn compound_unary_head (params (source &[]u8) (nodes &[]SourceNode) (operand SourceNode)) (returns bool)
+		(@doc "Fold only a complete value-operation form; calls, constructors and control forms keep their ordinary syntax.")
+		(body
+			(if (:or? (:ne? operand/kind 40u32) operand/first_child.ltz?)
+				(@doc "An atomic receiver has first preference and a missing head cannot name an operation.")
+				(then (return false)))
+
+			(let head nodes[operand/first_child.to-u32])
+
+			(if (:ne? head/kind 1u32)
+				(@doc "The compactor visits raw canonical source, so only a written colon head may absorb another result suffix.")
+				(then (return false)))
+
+			(let base (call head_chain_base_end &source head/start head/end))
+
+			(if (call is_inferred_operation_head &source head/start base head/kind)
+				(@doc "An already inferred base may also carry unary suffixes selected on an earlier pass.")
+				(then (return true)))
+
+			(for (let colon) (range head/start base)
+				(@doc "Explicit bases must be value operations from the same existing family catalog used for inferred formatting.")
+				(body
+					(if (:eq? source[colon] 58u8)
+						(@doc "The first namespace separator owns the base operation.")
+						(then
+							(return
+								(:gtz?
+									(call inferred_family_operation &source head/start colon base)))))))
+
+			(return false)))
+
 	(fn compact_unary_receiver (params (source &[]u8) (nodes &[]SourceNode) (index i32)) (returns bool)
-		(@doc "Require exactly one ordinary atomic operand, excluding field wrappers, generic constraints and parenthesized computations.")
+		(@doc "Require one ordinary value; preserve atomic shorthand priority and keep metadata on its original operation.")
 		(body
 			(let node nodes[index.to-u32])
 
 			(if
-				(:or
+				(:or?
 					(call constructor_field &source &nodes node)
-					(:not (call constructor_context &source &nodes index)))
+					(:not? (call constructor_context &source &nodes index)))
 				(@doc "Initializer labels and uninstantiated source keep their existing meaning and constraints.")
 				(then (return false)))
 
 			(let parts (call form_parts &source &nodes node))
 
-			(if parts/operands.ltz
+			(if parts/operands.ltz?
 				(@doc "Empty forms have no ordinary receiver to shorten.")
 				(then (return false)))
 
 			(let operand nodes[parts/operands.to-u32])
+			(let last_index (call condition_last &source &nodes parts/operands))
+			(let last nodes[last_index.to-u32])
 
-			(if (:not (call integer_receiver_atom &source operand))
-				(@doc "Parenthesized computations stay explicit until a separate preference admits compound receivers.")
-				(then (return false)))
+			(if (:not? (call integer_receiver_atom &source operand))
+				(@doc "An outer annotation cannot be moved onto the base operation, and an attached raw suffix must remain part of its complete receiver.")
+				(then
+					(if
+						(:or?
+							parts/metadata.not-ltz?
+							(:or?
+								(:ne? last_index parts/operands)
+								(:not? (call compound_unary_head &source &nodes operand))))
+						(@doc "Only an unannotated unary wrapper around one complete colon operation can disappear.")
+						(then (return false)))))
 
-			(let last nodes[(:to-u32 (call condition_last &source &nodes parts/operands))])
-
-			(if (:not-ltz (call first_ordinary_child &source &nodes last))
+			(if (:not-ltz? (call first_ordinary_child &source &nodes last))
 				(@doc "A second ordinary value leaves binary operations under their independent receiver preference.")
 				(then (return false)))
 
 			(return (:get (call unary_suffix &source &nodes index) known))))
 
 	(fn write_unary_receiver (params (source &[]u8) (nodes &[]SourceNode) (index i32) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
-		(@doc "Retain metadata on its operation and emit metadata-free results as atoms so successive passes can chain them.")
+		(@doc "Emit atomic receivers first; otherwise append a unary suffix to the complete base head while retaining its operands and metadata.")
 		(body
 			(let node nodes[index.to-u32])
 			(let head nodes[node/first_child.to-u32])
 			(let suffix (call unary_suffix &source &nodes index))
+			(let parts (call form_parts &source &nodes node))
+			(let operand nodes[parts/operands.to-u32])
+
+			(if (:not? (call integer_receiver_atom &source operand))
+				(@doc "The inner form retains its own opener, operands, metadata and closer; only its head gains the result operation.")
+				(then
+					(let base nodes[operand/first_child.to-u32])
+					(let prefix
+						(call write_fragment (&mut output) start &source[operand/start..base/end]))
+					(let dot (call write_byte (&mut output) prefix 46u8))
+					(let operation
+						(call write_fragment (&mut output) dot &source[suffix/value.inc..head/end]))
+					(return
+						(call write_fragment (&mut output) operation &source[base/end..operand/end]))))
+
 			(return
 				(call write_scalar_receiver
 					&source
