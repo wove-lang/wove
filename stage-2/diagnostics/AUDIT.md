@@ -2537,3 +2537,29 @@ metadata, ownership and result-origin precedence remains unchanged.
   library's generic records use other source codes. No native header parsing,
   compatibility reconstruction, broad duplicate header execution or blanket
   expectation refresh is used.
+
+### Repeated command options (#2787, under #826)
+
+- Actual-master `38c7c4a97` profile audit: missing/empty values, unknown options
+  and absent selected profiles already retain their own causes. The existing
+  single-use guard still returned generic argv5 for a second valid occurrence.
+- Capture command, written second option and its original option-token index at
+  that guard after value validation. Reason127 `argv.repeated_option` explains
+  the existing once-only rule through the owned ArgvOptionFacts packet; no
+  renderer lookup, value-grammar inference or prior-occurrence reconstruction.
+- Preserve argv5/exit1, alias/polarity grouping, accepted diagnostic polarity,
+  profile/config ordering, repeatable/reset forms and separate mode-conflict10.
+  Exact JSON/human CLI fixtures and parser/owned-packet controls protect original
+  indices, released/overwritten input, serialization capacity and malformed,
+  unavailable, foreign-code/source/warning evidence fallbacks.
+- Existing focused baseline: 87 complete stock profile/option/configuration rows;
+  retained exact public captures and the namespace-specific expectation inventory
+  live under `build/cli-profile-diagnostic-audit/`. No existing exact argv5 native
+  manifest expectation was found; unrelated numeric namespaces remain unchanged.
+- Validation: 119 complete CLI contracts pass, with all 87 original public
+  outcomes byte-identical; six fresh diagnostic/argv units and all 225 existing
+  command-resolver cases pass. Success controls use real native target facts
+  without asserting private launch counts; rejected rows retain zero-native-work
+  assertions. The current final release comes from the normal seed-to-final
+  pipeline, with literal version/hash and immutable delivery evidence under
+  `build/cli-profile-diagnostics/`.
