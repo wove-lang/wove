@@ -5,63 +5,121 @@
 	(use wove-file "../../source/scan.wove" (only (type SourceNode) check_source_form build_source_tree))
 	(use wove-file "../../source/edits.wove" (only (type SourceEdit) record_source_edit))
 	(use wove-file "../../source/format/compact/model.wove" (only (type CompactOptions)))
+	(use wove-file "../../source/format/compact/folds.wove" (only compact_fold_child))
 	(use wove-file "../../source/format/compact/shapes.wove" (only compact_candidate write_compact_candidate))
 	(use wove-file "../../text/copy.wove" (only append_bytes))
 	(use wove-file "../../text/write_result.wove" (only written_offset))
 	(use wove-file "./edits.wove" (only edited_format_source))
 
-	(fn compact_canonical_source
+	(fn compact_canonical_source (params (source &[]u8) (options CompactOptions)) (returns []u8)
+		(@doc "Flatten canonical typed operations before other shorthand can hide their shared family or fuse a result suffix.")
+		(body
+			(if options/flat_operations
+				(@doc "Complete this independent preference before receiver and inferred-head compaction.")
+				(then
+					(let flat (call compact_source_passes &source options true))
+					(return (call compact_source_passes &flat options false))))
+
+			(return (call compact_source_passes &source options false))))
+
+	(fn compact_source_passes (params (source &[]u8) (options CompactOptions) (folds_only bool)) (returns []u8)
 		(@doc "Rewrite innermost disjoint canonical forms until no selected shorthand remains; each pass decreases bytes or, at equal size, raw node count.")
-		(params (source &[]u8) (options CompactOptions)) (returns []u8)
 		(body
 			(let-mut current ([]u8:alloc source.len))
 			(let copied (call append_bytes &source (&mut current) 0u32))
-			(while
+
+			(while current.len.gtz?
 				(@doc "Reparse through the existing Wove scanner so newly joined paths are available to enclosing shorthand rules.")
-				current.len.gtz
 				(body
 					(let checked (call check_source_form &current))
-					(if checked/error.gtz (then (return ([]u8:alloc 0u32))))
+					(if checked/error.gtz?
+						(then (return ([]u8:alloc 0u32))))
 					(let-mut nodes ([]SourceNode:alloc checked/rows))
 					(let built (call build_source_tree &current checked (&mut nodes)))
 					(let-mut kinds ([]u32:alloc nodes.len))
 					(let-mut blocked ([]bool:alloc nodes.len))
-					(for
+
+					(for (let row node) &nodes
 						(@doc "Mark every candidate's enclosing forms so a parent cannot hide an unfinished child inside a fused token.")
-						(let row node) &nodes
 						(body
-							(let kind (call compact_candidate &current &nodes row.to-i32 options))
-							(kinds.set row kind)
-							(if kind.eqz (then (continue)))
+							(let kind
+								(if folds_only
+									(@doc "Only matching binary groups participate in the first phase.")
+									(then
+										(if
+											(:not-ltz?
+												(call compact_fold_child &current &nodes row.to-i32))
+											(@doc "A selected child loses only its redundant grouping and head.")
+											(then 17u32)
+											(else 0u32)))
+									(else
+										(call compact_candidate &current &nodes row.to-i32 options))))
+							(:set kinds row kind)
+							(if kind.eqz?
+								(then (continue)))
 							(let-mut parent node/parent)
-							(while
+
+							(while parent.gtz?
 								(@doc "Original parent links bound the ancestor walk without recursion.")
-								parent.gtz
 								(body
-									(blocked.set parent.to-u32 true)
-									(parent.set nodes[parent.to-u32]/parent)))))
+									(:set blocked parent.to-u32 true)
+									(:set parent nodes[parent.to-u32]/parent)))))
+
 					(let-mut edits ([]SourceEdit:alloc nodes.len))
 					(let-mut replacement ([]u8:alloc current.len))
 					(let-mut end (call written_offset 0u32))
 					(let-mut count 0i32)
-					(for
+
+					(for (let row node) &nodes
 						(@doc "Source-order iteration emits nonoverlapping replacements into one bounded buffer.")
-						(let row node) &nodes
 						(body
-							(if (kinds[row].eqz.or blocked[row]) (then (continue)))
+							(if (:or? kinds[row].eqz? blocked[row])
+								(then (continue)))
 							(let first end/next)
-							(end.set (call write_compact_candidate &current &nodes row.to-i32 kinds[row] (&mut replacement) end))
-							(if end/complete.not (then (return ([]u8:alloc 0u32))))
-							(count.set (call record_source_edit 0i32 0u32 node/start node/end first end/next (&mut edits) count))
-							(if count.ltz (then (return ([]u8:alloc 0u32))))))
-					(if count.eqz (then (return (move current))))
-					(let rewritten (call edited_format_source &current 0i32 &edits count &replacement[0u32..end/next]))
-					(if (rewritten.len.eqz.or (rewritten.len.gt current.len)) (then (return ([]u8:alloc 0u32))))
-					(if
+							(:set
+								end
+								(call write_compact_candidate
+									&current
+									&nodes
+									row.to-i32
+									kinds[row]
+									(&mut replacement)
+									end))
+							(if end/complete.not?
+								(then (return ([]u8:alloc 0u32))))
+							(:set
+								count
+								(call record_source_edit
+									0i32
+									0u32
+									node/start
+									node/end
+									first
+									end/next
+									(&mut edits)
+									count))
+							(if count.ltz?
+								(then (return ([]u8:alloc 0u32))))))
+
+					(if count.eqz?
+						(then (return (move current))))
+					(let rewritten
+						(call edited_format_source
+							&current
+							0i32
+							&edits
+							count
+							&replacement[0u32..end/next]))
+					(if (:or? rewritten.len.eqz? (:gt? rewritten.len current.len))
+						(then (return ([]u8:alloc 0u32))))
+
+					(if (:eq? rewritten.len current.len)
 						(@doc "A plain set receiver has equal byte length but removes its separate head operand, so the lexicographic progress measure still decreases.")
-						(rewritten.len.eq current.len)
 						(then
 							(let next (call check_source_form &rewritten))
-							(if (next/error.gtz.or (next/rows.not-lt checked/rows)) (then (return ([]u8:alloc 0u32))))))
-					(current.set (move rewritten))))
+							(if (:or? next/error.gtz? (:not-lt? next/rows checked/rows))
+								(then (return ([]u8:alloc 0u32))))))
+
+					(:set current (move rewritten))))
+
 			(return ([]u8:alloc 0u32)))))

@@ -1396,6 +1396,7 @@ NATIVE_CLI_WORK += test-native-variadic-operations
 test-native-variadic-operations: $(TEST_COMPILER) $(STAGE2)/source/expression-receivers
 	"$(STAGE2)/source/expression-receivers"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/variadic/cases.jsonc"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/variadic/format.jsonc"
 
 # Verify inferred operation typing, ordered evaluation, diagnostics and exact formatter IR output.
 .PHONY: test-native-inferred-operations

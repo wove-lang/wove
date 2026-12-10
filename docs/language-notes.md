@@ -1944,3 +1944,13 @@ operand statically. Exact types and widths are unchanged; there are no empty
 identities, unary folds, implicit widening, or Boolean xor. Metadata belongs
 once to the authored outer operation. Right-nested subtraction, division and
 checked arithmetic retain their distinct grouping and failure behavior.
+
+`format.flatOperations` is enabled by default. It removes redundant matching
+operation groups before other shorthand runs. Wrapping integer add/mul and
+bitwise and/or/xor, and Boolean and/or, may absorb either side. Subtraction,
+division and checked arithmetic absorb only an existing left spine; their
+right-hand groups remain intact. Distinct types/operations, annotated child
+groups, and uninstantiated constraints retain their grouping. Operand order
+and intermediate traps are preserved. Disable it with `--no-flat-operations`,
+`--no-defaults`, or the profile field; enable it alone with
+`--no-defaults --flat-operations`. Canonical expansion still emits binary IR.
