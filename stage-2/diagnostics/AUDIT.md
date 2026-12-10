@@ -2159,3 +2159,24 @@ metadata, ownership and result-origin precedence remains unchanged.
   no c-ext-nullable advice. Fresh nonwarning Source24/source-primary bounds
   normalization clears stale facts and retains only bounded optional declaration
   evidence. Other reasons and wrong namespaces remain separate.
+
+
+## Active Wove import cycles (#2716)
+
+- Reason125 ImportCycle / import.cycle marks only the existing canonical Wove
+  state==1 guard after target resolution. Source28, the original closing-use
+  primary, traversal/recovery and error precedence stay unchanged. C prerequisite
+  cycles remain a distinct generic Source28 producer.
+- GraphResult.dependency_entry is one nonowning SourceLocation (12 bytes). Three
+  fresh constructors explicitly use no_source_location; the one explicit copy
+  preserves it. SourceFailure retains only the closed cause, without a wider
+  representation migration or an unrelated payload overload.
+- The rejecting guard snapshots the known active parent's next_use-1 before
+  recovery mutates frames. Checked table/source bounds and canonical parent
+  identity admit only an optional entry import; self cycles omit this note.
+  The label identifies entry into the current module, not a complete cycle path.
+- Fresh Source28 normalization clears stale names, types, counts and permissions.
+  Owned JSON/human output uses captured snapshots without graph traversal, name
+  search or native compatibility checks. Dedicated exact fixtures own explanation
+  presentation; ordinary graph/API controls retain their original primary, code,
+  framing, behavior and unrelated causes.
