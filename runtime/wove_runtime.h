@@ -200,6 +200,9 @@ void wvrt_cstrs_drop(char *const *wvrt_table);
 void wvrt_check_c_bytes(wvrt_slice wvrt_view, int64_t wvrt_size, int64_t wvrt_count,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 
+void wvrt_check_c_nonnull_byte_pointer(const void *wvrt_pointer, int32_t wvrt_file,
+	uint32_t wvrt_start, uint32_t wvrt_end);
+
 void wvrt_check_c_array(wvrt_slice wvrt_view, size_t wvrt_element_size, int64_t wvrt_count,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 

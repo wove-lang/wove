@@ -463,6 +463,15 @@ void wvrt_check_c_bytes(wvrt_slice wvrtview, int64_t wvrtsize, int64_t wvrtcount
 	}
 }
 
+// Enforce only an authored backing requirement, independently of accessed byte counts.
+void wvrt_check_c_nonnull_byte_pointer(const void *wvrt_pointer, int32_t wvrt_file,
+ uint32_t wvrt_start, uint32_t wvrt_end) {
+ // A zero length is not evidence that the actual passed pointer is present.
+ if (wvrt_pointer == NULL) {
+  wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "null C byte pointer");
+ }
+}
+
 // Reject a nonzero original count before passing absent array storage to native code.
 void wvrt_check_c_null_array(bool wvrtzero, int32_t wvrtfile, uint32_t wvrtstart, uint32_t wvrtend) {
 	// The compiler performs this comparison in the original captured integer type.

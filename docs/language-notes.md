@@ -1194,6 +1194,19 @@ an escaping borrow. Argument expressions are captured once in their existing
 order. The policy applies equally to project and bundled bridges and may
 compose with `c-ext-void-ptr`; it does not apply to a size/count product.
 
+`c-ext-nonnull buffer` independently requires a bounded original `u8` view's
+actual backing pointer to be non-null, even when the accessed extent is zero.
+It accepts shared or mutable variable views with byte, nonpositive-byte or
+`u8` array bounds, including the existing void-pointer composition. Multiple
+formal names may be listed. It changes neither the native argument nor its
+extent, permission or result lifetime. Native availability remains independent;
+nullable policies, repeated facts and unsupported adaptations are errors.
+
+All original arguments and bounds are checked before this runtime requirement,
+which reports the original argument span before C is entered. Logical emptiness
+alone proves neither presence nor absence. Unannotated user APIs retain their
+existing NULL-plus-zero contract; no temporary backing is substituted.
+
 A bridge parameter may name a complete non-owning native `struct` directly.
 The argument retains its canonical declared C type, including imports and
 renamed selectors. Wove evaluates it once in the existing argument order and
