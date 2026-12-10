@@ -2215,3 +2215,25 @@ metadata, ownership and result-origin precedence remains unchanged.
   primary controls pass. Dedicated public rows run on the actual seed-built and
   final compiler; existing argument packet, borrow-form/native-null precedence,
   callable, malformed-proof, exact-span and build-publication controls remain.
+
+
+## Linux strfrom floating argument expectation repair (#2720)
+
+- Actual master 500f24ad6 failed each Headers shard at its first bundled c11
+  strfrom-f32 row. The original fixture intentionally passes f64 to strfromf's
+  declared f32 formal; reason12 now correctly explains that existing Source24
+  rejection. The adjacent strfrom-f64 fixture has the opposite builtin mismatch.
+- Adopt only these two labels across ISO, POSIX, XOPEN and extensions, for both
+  bundled and project origins: 16 manifest rows, each retaining c11/c17/c23.
+  Focused checks require one diagnostic, Source24, reason12, both builtin names,
+  visible ordinal4, selected parameter value and unique staged main.wove primary
+  anchors. Dedicated native builtin JSON/human fixtures retain exact wording.
+- The earlier Darwin inventory reached the Linux declarations' cfg-hidden import
+  error29 and therefore did not exercise these type checks. Reproduce the real
+  failure with the existing qualified master-equivalent compiler and actual
+  Clang Linux-target facts from an opaquely copied glibc SDK. This cross-target
+  check is not claimed as execution on the Linux CI host or a native runtime run.
+- Size, LongDouble, native Float32 and Other remain distinct nominal guards.
+  Shared-borrow and overlapping-loan precedence, Darwin cfg-hidden availability,
+  exit status, empty stdout and LF framing retain their owning contracts. No
+  compiler, provider, fixture source, runner or anchor resolver changes.
