@@ -1322,11 +1322,15 @@ pointer. A named handle borrow still restricts its actual resource independently
 of the buffer result. These rules do not depend on declaring an additional
 function that returns a borrowed handle.
 
-Already initialized native-owner fields keep their original field root when
-borrowed by such a call. A separate constructor-provenance limitation currently
-affects record initializers containing native owners when the same function
-requires ordered scoped flow; see [issue #2789](https://github.com/wove-lang/wove/issues/2789).
-This does not make an owner copyable or grant access to native resource contents.
+Native owners received from checked owning calls can initialize ordinary
+record fields even when a later call returns a scoped buffer pointer. Moving
+that owner into another field transfers the original resource and invalidates
+the old slot. Native-owner fields keep their original root when borrowed;
+a copied named resource borrow still blocks moving, closing or replacing its
+owner until the borrow's scope ends. A buffer result whose only declared lender
+is the output does not retain an unrelated resource. These rules also cover
+nullable native results and preserve the existing cleanup behavior; they do not
+make an owner copyable or grant access to native resource contents.
 
 A scoped alias whose author declares native pointer/null authority may use
 `(@pragma (c-ext-scoped pointer))`. This qualifier is an explicit bridge
